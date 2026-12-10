@@ -237,7 +237,7 @@ function AccessDialog({ relay, action, close }: { relay: Relay; action: 'enroll'
   </Dialog>
 }
 
-function TokenResult({ relay }: { relay: Relay }) {
+function TokenResult({ relay, done }: { relay: Relay; done: () => void }) {
   const heading = useRef<HTMLHeadingElement>(null)
   const { token, slug } = relay.shown!
   useEffect(() => { heading.current?.focus() }, [])
@@ -247,7 +247,7 @@ function TokenResult({ relay }: { relay: Relay }) {
     <p>shown once. expires at <Time iso={token.expires_at} />.</p>
     <code className="relay-token">{token.token}</code>
     <div className="actions"><CopyButton text={token.token} label="copy token" className="button primary" />
-      <CopyButton text={command} label="copy enrollment command" /><button type="button" className="button ghost" onClick={relay.clear}>done</button></div>
+      <CopyButton text={command} label="copy enrollment command" /><button type="button" className="button ghost" onClick={done}>done</button></div>
   </section>
 }
 
@@ -257,6 +257,7 @@ export function Component() {
   const view = views.find(name => params.get('view') === name) ?? 'conversations'
   const relay = useRelay(location.key)
   const [dialog, setDialog] = useState<{ action: 'enroll' | Credential; scope: string }>()
+  const addMachine = useRef<HTMLButtonElement>(null)
   const open = (action: 'enroll' | Credential) => setDialog({ action, scope: location.key })
   const unavailable = !relay.online || relay.failed
   const currentDialog = dialog?.scope === location.key && relay.data !== null ? dialog.action : undefined
@@ -264,7 +265,7 @@ export function Component() {
   const viewContent = relay.data ? view === 'conversations' ? <Conversations relay={relay} /> : view === 'joins' ? <Joins relay={relay} /> : <Machines relay={relay} onRevoke={open} /> : null
   return <main className="relay">
     <title>relay · neenmachine</title>
-    <PageHeader title="relay">{relay.data !== null && <button type="button" className="button primary" disabled={!relay.canWrite}
+    <PageHeader title="relay">{relay.data !== null && <button ref={addMachine} type="button" className="button primary" disabled={!relay.canWrite}
       aria-haspopup="dialog" onClick={event => openDialog(event, () => open('enroll'))}>add machine</button>}</PageHeader>
     {relay.data === null ? <StateMessage role="alert" message="not authorized. open relay through the tailnet address with the relay admin’s login." action={retry} /> : <>
       <nav className="relay-views" aria-label="relay views">
@@ -274,7 +275,11 @@ export function Component() {
         }}>{name}</button>)}
       </nav>
       {unavailable && <div className="relay-feedback" role="status"><span>{relayUnavailable}{relay.data && ' showing saved results.'}</span>{retry}</div>}
-      {relay.shown && currentDialog !== 'enroll' && <TokenResult relay={relay} />}
+      {relay.shown && currentDialog !== 'enroll' && <TokenResult relay={relay} done={() => {
+        // The notice leaves with its done button: focus returns to the token's opener.
+        if (addMachine.current) focusLanding(addMachine.current)
+        relay.clear()
+      }} />}
       {relay.dismissal && <p role="status" className="list-note">{relay.dismissal}</p>}
       {viewContent ?? (relay.pending && relay.online ? <SkeletonBody shape={view === 'conversations' ? 'chat' : 'list-detail'} search={params.toString()} status={`loading ${view}…`} /> : null)}
     </>}

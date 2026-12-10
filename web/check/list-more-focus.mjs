@@ -186,8 +186,11 @@ const writes = [
   { ...publish, name: 'pages publish from title 503', from: /^title/ },
   { ...publish, name: 'pages publish from title 409', from: /^title/, status: 409, reply: { detail: 'page changed' } },
   // A replace that conflicts while the page list cannot load leaves "retry page refresh"; a refresh that loads removes it.
-  refresh,
-  { ...refresh, name: 'pages replace refresh, page gone', reply: [] },
+  // `landing`: the text of the element that must hold focus once the write is done.
+  { ...refresh, landing: /^server conflict: page changed\. your draft is kept\.current published page: ux page,/ },
+  { ...refresh, name: 'pages replace refresh, page gone', reply: [], landing: /^this page is no longer published\./ },
+  // `pointer`: WebKit only; a click (a tap at 390) focuses the button's nearest focusable ancestor, not the button.
+  { ...refresh, name: 'pages replace refresh, page gone, pointer', reply: [], landing: /^this page is no longer published\./, pointer: true },
   revoke,
   { ...revoke, name: 'pages revoke unknown result', status: 503, reply: { detail: 'unavailable' } },
   { name: 'board create', path: '/board', fill: ['create a board', 'ux board'], button: 'create board', write: 'POST /board/api/boards',
@@ -214,7 +217,9 @@ const writes = [
 ]
 
 async function pressWrite(browser, engine, viewport, row) {
-  const page = await browser.newPage({ viewport, serviceWorkers: 'block' })
+  if (row.pointer && engine !== 'webkit') return
+  const touch = row.pointer && viewport.width < 600
+  const page = await browser.newPage({ viewport, serviceWorkers: 'block', hasTouch: touch, isMobile: touch })
   page.setDefaultTimeout(5000)
   const [method, path] = row.write.split(' ')
   const label = `${engine} ${viewport.width} ${row.name}`
@@ -248,11 +253,15 @@ async function pressWrite(browser, engine, viewport, row) {
     await page.goto(base + row.path)
     await row.open?.(page)
     if (row.fill) await page.getByLabel(row.fill[0], { exact: true }).fill(row.fill[1])
-    await (row.from ? page.getByLabel(row.from, { exact: typeof row.from === 'string' }) : page.getByRole('button', { name: row.button, exact: true })).focus()
-    await page.keyboard.press(row.key ?? 'Enter')
+    const button = page.getByRole('button', { name: row.button, exact: true })
+    if (row.pointer) await (touch ? button.tap() : button.click())
+    else {
+      await (row.from ? page.getByLabel(row.from, { exact: typeof row.from === 'string' }) : button).focus()
+      await page.keyboard.press(row.key ?? 'Enter')
+    }
     for (let wait = 0; !sent && wait < 100; wait++) await page.waitForTimeout(50)
     const busy = await focus()
-    if (busy !== 'BUTTON busy') failures.push(`${label} busy: expected the busy button, got ${busy}`)
+    if (!row.pointer && busy !== 'BUTTON busy') failures.push(`${label} busy: expected the busy button, got ${busy}`)
     if (sent !== 1) failures.push(`${label}: expected 1 request, got ${sent}`)
     release()
     if (row.leaves) return
@@ -260,12 +269,16 @@ async function pressWrite(browser, engine, viewport, row) {
     await page.waitForTimeout(300)
     const done = await focus()
     if (done === 'BODY') failures.push(`${label} done: focus on BODY`)
-    // The write was keyed, so where focus lands must show it.
+    // A keyed write must show where focus lands; a pointer press shows no ring.
     // A list row draws the ring of its focused link (`.row:has(> a:focus-visible)`).
-    else if (!await page.evaluate(() => {
+    else if (!row.pointer && !await page.evaluate(() => {
       const active = document.activeElement
       return active.matches(':focus-visible') && [active, active.parentElement].some(element => getComputedStyle(element).outlineStyle !== 'none')
     })) failures.push(`${label} done: no visible focus on ${done}`)
+    if (row.landing) {
+      const text = await page.evaluate(() => document.activeElement.textContent.trim())
+      if (!row.landing.test(text)) failures.push(`${label} done: expected focus on ${row.landing}, got ${done} "${text.slice(0, 80)}"`)
+    }
     if (row.next) {
       const name = await page.evaluate(() => document.activeElement.getAttribute('aria-label') ?? document.activeElement.textContent.trim())
       if (name !== row.next) failures.push(`${label} done: expected focus on ${row.next}, got ${name}`)

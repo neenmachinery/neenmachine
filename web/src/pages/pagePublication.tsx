@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useRef, useState } from 'react'
+import { type FormEvent, useEffect, useId, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { UnknownWrite } from '../api'
 import { Dialog } from '../Dialog'
@@ -118,15 +118,21 @@ export function Publication({ command, onClose, onSaved }: {
   const uncertainServer = conflict && !!replace && query.isError
   const refreshRef = useFocusWhen<HTMLButtonElement>(uncertainServer)
   // A refresh that ends the uncertainty removes its own button: focus moves to the notice that the page is gone, else
-  // to the error row, which now names the current published page.
+  // to the error row, which now names the current published page. Focus left behind by the press (the body, the
+  // dialog, or the error row, which a WebKit click focuses) moves; focus on another control stays.
   const missingRef = useRef<HTMLParagraphElement>(null)
   const errorRowRef = useRef<HTMLDivElement>(null)
   const wasUncertain = useRef(false)
   useEffect(() => {
     const landing = (missing ? missingRef : errorRowRef).current
-    if (wasUncertain.current && !uncertainServer && document.activeElement === document.body && landing) focusLanding(landing)
+    const active = document.activeElement
+    const leftBehind = active === document.body || active === landing?.closest('[role=dialog]') || !!errorRowRef.current?.contains(active)
+    if (wasUncertain.current && !uncertainServer && leftBehind && landing) focusLanding(landing)
     wasUncertain.current = uncertainServer
   }, [uncertainServer, missing])
+  const id = useId()
+  // A page that is gone has its own notice; the conflict text would repeat it.
+  const errorRow = ((write.error && !sourceError) || unknown) && !(missing && conflict)
   const blocked = !online || write.isPending || stale || missing || unknown || uncertainServer
 
   function submit(event: FormEvent<HTMLFormElement>, saved: (page: PublishedPage) => void) {
@@ -161,7 +167,7 @@ export function Publication({ command, onClose, onSaved }: {
         notice.success(`${replace ? 'page replaced. the published link is unchanged.' : 'page published.'}${note ? ` ${note}` : ''}`)
       }))}>
         {!online && <p role="status">{pagesOffline}</p>}
-        {missing && <p ref={missingRef} tabIndex={-1} role="alert">this page is no longer published. the replacement draft was not saved to the server.</p>}
+        {missing && <p ref={missingRef} id={`${id}-missing`} aria-labelledby={`${id}-missing`} tabIndex={-1} role="alert">this page is no longer published. the replacement draft was not saved to the server.</p>}
         {stale ? <div className="publication-review">
           <p>draft saved <Time iso={new Date(draft.savedAt).toISOString()} />. its server version differs from the current page.</p>
           <p>draft source: <strong>{draft.name}</strong>. current published page: <strong>{server?.title ?? replace?.title}</strong>.</p>
@@ -191,9 +197,9 @@ export function Publication({ command, onClose, onSaved }: {
         </fieldset>}
         {step === 1 && !stale && <PublishLimits />}
         {/* The write error sits in the dialog's error row, just above the buttons, so they do not move. */}
-        {((write.error && !sourceError) || unknown) && <div ref={errorRowRef} tabIndex={-1} className="form-error" role="alert">
-          <p>{sentence(unknown ? 'status unknown. check published pages before retrying.' : conflict ? `server conflict: ${write.error?.message}` : write.error?.message ?? '')} your draft is kept.</p>
-          {uncertainServer ? <Button ref={refreshRef} compact busy={query.isFetching} onClick={() => void query.refetch()}>retry page refresh</Button> : (conflict || unknown) && <p>{server ? <>current published page: {server.title}, updated <Time iso={server.updated_at} />.</>
+        {errorRow && <div ref={errorRowRef} tabIndex={-1} className="form-error" role="alert" aria-labelledby={`${id}-error ${id}-server`}>
+          <p id={`${id}-error`}>{sentence(unknown ? 'status unknown. check published pages before retrying.' : conflict ? `server conflict: ${write.error?.message}` : write.error?.message ?? '')} your draft is kept.</p>
+          {uncertainServer ? <Button ref={refreshRef} compact busy={query.isFetching} onClick={() => void query.refetch()}>retry page refresh</Button> : (conflict || unknown) && <p id={`${id}-server`}>{server ? <>current published page: {server.title}, updated <Time iso={server.updated_at} />.</>
             : 'the publication list shows server content, not this draft.'}</p>}
           {unknown && <button ref={checkRef} type="button" className="button" onClick={() => { write.reset(); edit({ awaitingResult: false }) }}>i checked published pages</button>}
         </div>}
