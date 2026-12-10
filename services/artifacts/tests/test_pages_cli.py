@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 import time
+from base64 import b64decode
 from hashlib import sha256
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
@@ -228,9 +229,223 @@ def test_every_template_passes_check_once_its_placeholders_are_replaced(tmp_path
     cli.init(kind, root)
     assert errors(root) and all("template text" in e for e in errors(root))
     stub = ["captions.vtt, lesson.mp4, poster.png are still the template stub"]
-    left = [m for m in problems(fill(root), "warning") if "template stub" in m]
+    left = problems(fill(root), "warning")
     assert [m.split(";")[0] for m in left] == (stub if kind == "manim-lesson" else [])
     assert errors(root) == []
+    if kind == "manim-lesson":
+        # Stand-in media make this an authored bundle without adding a renderer
+        # dependency. Leaving the byte-identical scaffold media still warns.
+        (root / "captions.vtt").write_text(
+            "WEBVTT\n\n00:00.000 --> 00:00.500\nA test cue\n"
+        )
+        with (root / "lesson.mp4").open("ab") as file:
+            file.write(b"\x00\x00\x00\x08free")  # empty MP4 free-space box
+        (root / "poster.png").write_bytes(
+            b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAACXBIWXMAAAABAAAAAQBP"
+                "JcTWAAAAGUlEQVR4nGNkYPjPQApgIUn1qIZRDUNKAwBsIAE94xryDgAAAABJRU5ErkJggg=="
+            )
+        )
+    assert cli.run_check(root)[1]["problems"] == []
+
+
+QUALITY_PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<title>Quality fixture</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/_kit/v1/nm-page.css">
+</head>
+<body>
+<h1>Quality fixture</h1>
+{body}
+</body>
+</html>
+"""
+
+
+@pytest.mark.parametrize(
+    ("good", "bad", "finding", "repair"),
+    [
+        (
+            'rel="stylesheet"',
+            'rel="preload"',
+            "no v1 house stylesheet",
+            "inherit kit fixes",
+        ),
+        ('lang="en"', 'lang=" "', "missing document language", "set lang on <html>"),
+        (
+            'name="viewport"',
+            'name="description"',
+            "missing viewport",
+            'add <meta name="viewport"',
+        ),
+        ('<img alt="">', "<img>", "<img> has no alt", "add descriptive alt text"),
+        (
+            '<input id="q"><label for="q">Query</label>',
+            '<input id="q"><label for="other">Query</label>',
+            "<input> has no label",
+            "add a matching <label>",
+        ),
+        ("<h2>Next</h2>", "<h3>Next</h3>", "skips a heading level", "use <h2> here"),
+        (
+            "<table><caption>Counts</caption></table>",
+            "<table></table>",
+            "<table> has no caption",
+            "add a <caption>",
+        ),
+        (
+            '<p style="width: 100%">Text</p>',
+            '<p style="width: 740px">Text</p>',
+            "fixed pixel width",
+            "use a fluid size",
+        ),
+        (
+            "<style>p {white-space: normal}</style>",
+            "<style>p {white-space: nowrap}</style>",
+            "nowrap can force sideways scrolling",
+            "remove nowrap",
+        ),
+        (
+            "<style>p {color: #234} @media (prefers-color-scheme: dark) {p {color: #abc}}</style>",
+            "<style>p {color: #234}</style>",
+            "lacks light/dark treatment",
+            "pair the base color",
+        ),
+    ],
+    ids=[
+        "kit",
+        "lang",
+        "viewport",
+        "alt",
+        "label",
+        "heading",
+        "caption",
+        "width",
+        "nowrap",
+        "color",
+    ],
+)
+def test_design_warning_names_repair(tmp_path, good, bad, finding, repair):
+    page = tmp_path / "index.html"
+    clean = QUALITY_PAGE.format(body="" if good in QUALITY_PAGE else good)
+    page.write_text(clean)
+    assert cli.run_check(page)[1]["problems"] == []
+    page.write_text(clean.replace(good, bad))
+    report = cli.run_check(page)[1]
+    assert report["ok"]
+    (warning,) = report["problems"]
+    assert warning["level"] == "warning" and warning["path"].startswith("index.html")
+    assert finding in warning["message"] and repair in warning["message"]
+
+
+def test_design_lint_skips_examples_and_ordinary_layout(tmp_path):
+    body = """<!-- <h6>example</h6><img><input><table></table> -->
+<pre>&lt;img&gt; p { width: 999px }</pre>
+<script>const html = '<img><input>';</script>
+<template><img><h6>Example</h6><style>p {width: 999px}</style></template>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/example.css">
+<link rel="stylesheet" href="screen.css">
+<figure><div><table><tr><td width="120" style="width: 120px">31</td></tr></table></div>
+<figcaption>Counts</figcaption></figure>
+<label>Notes<textarea><img></textarea></label>
+<button><span>Save</span></button><input type="hidden">
+<span id="search">Search</span><input aria-labelledby="search">
+"""
+    (tmp_path / "index.html").write_text(QUALITY_PAGE.format(body=body))
+    (
+        tmp_path / "screen.css"
+    ).write_text("""/* p { width: 999px; color: red; white-space: nowrap } */
+p::before { content: "}; p { width: 990px; color: blue; white-space: nowrap }"; }
+p { max-width: 999px; width: 100%; }
+figure { width: 800px; max-width: 100%; }
+@media (min-width: 800px) { figure {width: 700px; white-space: nowrap;} }
+p { color: light-dark(#234, #abc); background: var(--paper); }
+""")
+    (tmp_path / "unlinked.css").write_text("p { width: 999px; white-space: nowrap }")
+    assert cli.run_check(tmp_path)[1]["problems"] == []
+
+
+def test_design_css_shared_bundle_files_and_color_opt_in(tmp_path):
+    kit = '<link rel="stylesheet" href="/_kit/v1/nm-page.css">'
+    html = QUALITY_PAGE.format(
+        body='<link rel="stylesheet" href="css/theme.css?v=1">'
+    ).replace(kit, "")
+    (tmp_path / "index.html").write_text(html)
+    sub = tmp_path / "css"
+    sub.mkdir()
+    css = sub / "theme.css"
+    css.write_text(
+        "/* declarations */\n:root { --accent: #432; }\n.pane { min-width: 500px; }"
+    )
+    (tmp_path / "second.htm").write_text(html)
+    warnings = cli.run_check(tmp_path)[1]["problems"]
+    assert [p["path"] for p in warnings] == [
+        "css/theme.css:3",
+        "index.html",
+        "second.htm",
+    ]
+    (tmp_path / "second.htm").write_text(
+        html.replace(
+            "</head>", '<meta name="color-scheme" content="dark light"></head>'
+        )
+    )
+    warnings = cli.run_check(tmp_path)[1]["problems"]
+    assert [p["path"] for p in warnings] == [
+        "css/theme.css:2",
+        "css/theme.css:3",
+        "index.html",
+        "second.htm",
+    ]
+    assert "lacks light/dark treatment" in warnings[0]["message"]
+    css.write_text(
+        ":root { color-scheme: light dark; --accent: #432; }\n/* @media (prefers-color-scheme: dark) { :root { --accent: #fff; } } */"
+    )
+    assert "lacks light/dark treatment" in problems(tmp_path, "warning")[0]
+    with css.open("a") as file:
+        file.write(
+            "\n@media (prefers-color-scheme: dark) { :root { --accent: #abc; } }"
+        )
+    assert (
+        len(problems(tmp_path, "warning")) == 2
+    )  # only missing kit, once per HTML document
+
+
+def test_design_warnings_print_in_order_and_do_not_change_check_exit(tmp_path):
+    page = tmp_path / "index.html"
+    html = QUALITY_PAGE.format(body="<img>\n<h3>Next</h3>")
+    page.write_text(html)
+    host = "http://127.0.0.1:1"
+    stdout, stderr = plain(host, tmp_path, "check", str(page))
+    assert not stderr
+    assert stdout.splitlines() == [
+        'warning: index.html:10: <img> has no alt; add descriptive alt text, or alt="" if decorative',
+        "warning: index.html:11: <h3> skips a heading level; use <h2> here or add the missing parent heading",
+        f"ok: 1 files, {len(html)} bytes",
+    ]
+    page.write_text(
+        html.replace("<img>", '<img src="missing.png">').replace(
+            "</head>", '<base href="./"></head>'
+        )
+    )
+    stdout, stderr = plain(host, tmp_path, "check", str(page), code=1)
+    assert not stderr
+    assert [line.split(":", 1)[0] for line in stdout.splitlines()] == [
+        "error",
+        "error",
+        "warning",
+        "warning",
+        "failed",
+    ]
+    assert "failed: 2 error(s)" in stdout
+    result = run(host, tmp_path, "check", str(page), code=1)
+    assert not result["ok"]
+    assert [p["level"] for p in result["problems"]] == [
+        "error",
+        "error",
+        "warning",
+        "warning",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -663,11 +878,11 @@ def test_init_custom_report(tmp_path, kind, headings):
             "manim-lesson",
             "0d4c1c2a861eebbab2dd1d895975e19f1c578473373174e595753142e50d6bd8",
         ),
-        ("report", "bcd8bbe4691210c28f28f0e63bc411f1aa5105caa9e6c15c6e75affa732e921b"),
+        ("report", "be82ff23cfa13cdb607ae2ef7826c75e64d658b637af5b2299121184aabbd3f4"),
     ],
 )
-def test_init_existing_scaffolds_stay_byte_identical(tmp_path, kind, digest):
-    # Fingerprints from 9a742343, before the theme link became optional.
+def test_init_existing_scaffold_fingerprints(tmp_path, kind, digest):
+    # Fingerprints from 9a742343, except for the caption added to report.
     root = tmp_path / kind
     run("http://127.0.0.1:1", tmp_path, "init", kind, str(root))
     bundle = b"".join(
@@ -730,7 +945,11 @@ def test_publish_defaults_the_title_to_the_html_title_then_the_raw_file_name(
 ):
     page = tmp_path / "café notes.html"
     page.write_text("<!doctype html><title>Café notes</title><p>hello</p>")
-    assert run(origin, tmp_path, "publish", str(page))["title"] == "Café notes"
+    stdout, stderr = plain(origin, tmp_path, "publish", str(page))
+    assert "Café notes" in stdout and "https://pages.test:10000" in stdout
+    assert (
+        "warning: index.html: missing document language; set lang on <html>" in stderr
+    )
     page.write_text("<!doctype html><p>hello</p>")
     assert run(origin, tmp_path, "publish", str(page))["title"] == "café notes"
 
