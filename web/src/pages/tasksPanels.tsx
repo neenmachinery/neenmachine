@@ -16,7 +16,7 @@ import { pageSize, NEW, statusName, arcValue, StatusGlyph, ArcStatusGlyph, statu
 import { pageLeaving, unconfirmed, useCommentDraft } from './commentDraft'
 import { useWrites, writeFailure, RestoreFromTrash, InTrashOrWrongLink, submitKey, ArcForm, DeleteProject, ProjectForm, useProjectArcs, hasTaskDraft, requireSaved, type TicketFields, TicketForm, DocForm } from './tasksForms'
 
-const by = ({ name, login }: Author) => (login && login !== name ? `${name} (${login})` : name)
+import { by, TicketComment, TicketDescription, TicketIdentity } from './ticketContext'
 // A resource the panel shows: the loaded row, else fetched (a direct link, or after a save); 'gone' when it is in Trash.
 type Loaded<T> = T | 'gone' | { error: string } | undefined
 
@@ -340,8 +340,7 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
 
   return (
     <div className="tasks-panel">
-      <p className="event-kind"><StatusGlyph status={ticket.status} /><span className="tasks-key">{ticket.key}</span>
-        <Link to={`/tasks?view=tickets&project=${encodeURIComponent(ticket.project.key)}`}>{ticket.project.name}</Link></p>
+      <TicketIdentity ticket={ticket} project={<Link to={`/tasks?view=tickets&project=${encodeURIComponent(ticket.project.key)}`}>{ticket.project.name}</Link>} />
       {mode === 'edit' ? <>
         {writes.conflict && <Conflict what="ticket" editing reloaded={writes.conflict === 'reloaded'} onReload={reloadCurrent}>
           <details className="tasks-current"><summary>show the current ticket</summary><h3>{ticket.title}</h3>
@@ -366,7 +365,7 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
         </div>
         {writes.conflict && <Conflict what="ticket" editing={false} onReload={reloadCurrent} />}
         <p className="form-error" role="alert">{writes.error}</p>
-        {ticket.body ? <Markdown text={ticket.body} /> : <p className="muted tasks-empty">no description.</p>}
+        <TicketDescription body={ticket.body} />
         {ticket.links.length > 0 && (
           <ul className="tasks-links">
             {ticket.links.map(({ url, title }) => <li key={url}><a href={url} target={url.startsWith('/') ? undefined : '_blank'} rel="noreferrer">{title || url}</a></li>)}
@@ -426,12 +425,7 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
       <h3>comments</h3>
       {comments === undefined ? <p className="muted" role="status">loading…</p>
         : 'error' in comments ? <p className="alert" role="alert">{comments.error}</p>
-        : comments.map((comment) => (
-          <article key={comment.id} className="comment">
-            <p className="meta"><strong>{by(comment.author)}</strong><Ago iso={comment.created_at} /></p>
-            <Markdown text={comment.body} />
-          </article>
-        ))}
+        : comments.map((comment) => <TicketComment key={comment.id} comment={comment} />)}
       {(Array.isArray(comments) ? unconfirmed(draft.outbox, comments) : draft.outbox).map((comment) => (
         <article key={comment.id} className="comment sending">
           <p className="meta" role="status">sending…</p>
