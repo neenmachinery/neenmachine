@@ -57,7 +57,7 @@ def add(db, page_id, version, section, media, at, body, author):
         ).fetchone()
         if page is None:
             raise PageNotFound
-        current = page["last_version"] or 1
+        current = page["last_version"]
         if version is None:
             version = current
         elif not 1 <= version <= current:

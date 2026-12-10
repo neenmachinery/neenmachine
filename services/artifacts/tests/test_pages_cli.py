@@ -8,6 +8,7 @@ from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 from threading import Thread
+from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
 import nm_svc_artifacts.page_manifest as manifest
@@ -586,3 +587,139 @@ def test_history_records_note_and_author_and_explains_conflicts(
     restored = run(origin, tmp_path, "restore", page, "1", "-m", "back")
     assert (restored["id"], restored["version"], restored["file_count"]) == (page, 3, 5)
     assert run(origin, tmp_path, "history", page)[0]["restored_from"] == 1
+
+
+def plain(origin, tmp_path, *args, code=0):
+    proc = subprocess.run(
+        [sys.executable, "-I", "-S", str(CLI), "--server", origin, *args],
+        env={**os.environ, "HOME": str(tmp_path), "no_proxy": "*"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == code, proc.stdout + proc.stderr
+    return proc.stdout, proc.stderr.strip()
+
+
+def add_note(origin, page_id, body):
+    req = Request(
+        f"{origin}/artifacts/api/page-notes",
+        json.dumps({"page_id": page_id, "body": body}).encode(),
+        {"Content-Type": "application/json"},
+    )
+    with urlopen(req, timeout=10) as response:
+        return json.loads(response.read())["id"]
+
+
+def test_agent_loop_reads_notes_and_update_resolves_them(origin, tmp_path, lesson):
+    page = run(origin, tmp_path, "publish", str(lesson))["id"]
+    other = run(origin, tmp_path, "publish", str(lesson))["id"]
+    first = add_note(origin, page, "the proof skips a step\nsee line 3")
+    second = add_note(origin, page, "typo")
+    stray = add_note(origin, other, "elsewhere")
+
+    feed = run(origin, tmp_path, "notes", "--open", "--after", "0", "--json")
+    assert [n["id"] for n in feed["notes"]] == [first, second, stray]
+    assert (feed["next_after"], feed["has_more"]) == (stray, False)
+    assert (
+        run(origin, tmp_path, "notes", page, "--after", str(first))["notes"][0]["id"]
+        == second
+    )
+
+    # A note from another page is refused before anything is uploaded.
+    refused = run(
+        origin, tmp_path, "update", page, str(lesson), "--resolves", str(stray), code=2
+    )
+    assert refused["code"] == "invalid_note_id"
+    assert len(run(origin, tmp_path, "history", page)) == 1
+
+    updated = run(
+        origin,
+        tmp_path,
+        "--as",
+        "math-tutor",
+        "update",
+        page,
+        str(lesson),
+        "--resolves",
+        str(first),
+        "--resolves",
+        str(first),
+    )
+    assert (updated["version"], updated["resolved_notes"]) == (2, [first])
+    [note] = run(origin, tmp_path, "notes", page, "--after", "0")["notes"][:1]
+    assert (note["resolved_version"], note["resolved_by"]) == (2, "math-tutor")
+    assert [n["id"] for n in run(origin, tmp_path, "notes", "--open")["notes"]] == [
+        second,
+        stray,
+    ]
+
+    lines = plain(origin, tmp_path, "notes", page)[0].splitlines()
+    assert lines[1].split() == [
+        str(first), page, "v1", "resolved", "in", "v2", "-", "now", "the", "proof",
+        "skips", "a", "step",
+    ]  # fmt: skip
+    assert lines[-1] == f"next_after {second}"
+
+
+def test_notes_follows_has_more_and_reports_a_reset(
+    origin, tmp_path, lesson, monkeypatch
+):
+    page = run(origin, tmp_path, "publish", str(lesson))["id"]
+    ids = [add_note(origin, page, f"n{i}") for i in range(3)]
+    monkeypatch.setattr(cli, "NOTES_PAGE", 1)
+    feed = cli.notes_feed(origin, None, False, 0)
+    assert [n["id"] for n in feed["notes"]] == ids
+    assert (feed["next_after"], feed["has_more"]) == (ids[-1], False)
+
+    reset = run(origin, tmp_path, "notes", "--after", str(ids[-1] + 1), code=4)
+    assert (reset["code"], reset["next_after"]) == ("reset_required", 0)
+    assert plain(origin, tmp_path, "notes", "--after", "9", code=4)[1].endswith(
+        "fix: forget the note ids you kept and run 'nm-pages notes --after 0'."
+    )
+
+
+def test_update_resolves_partial_failure_keeps_the_update_and_names_the_fix(
+    origin, tmp_path, lesson, monkeypatch, capsys
+):
+    page = run(origin, tmp_path, "publish", str(lesson))["id"]
+    kept, gone = add_note(origin, page, "a"), add_note(origin, page, "b")
+    resolve = cli.resolve_note
+
+    def deleted_meanwhile(base, page_id, n, version, author):
+        if n == gone:  # another client deletes it after the ownership check
+            req = Request(f"{origin}/artifacts/api/page-notes/{n}", method="DELETE")
+            urlopen(req, timeout=10).close()
+        return resolve(base, page_id, n, version, author)
+
+    monkeypatch.setattr(cli, "resolve_note", deleted_meanwhile)
+    argv = ["nm-pages", "--server", origin, "update", page, str(lesson)]
+    monkeypatch.setattr(
+        sys, "argv", [*argv, "--resolves", str(kept), "--resolves", str(gone)]
+    )
+    assert cli.main() == 1
+    line = capsys.readouterr().err.splitlines()[-1]  # after the stub warning
+    assert line == (
+        f"nm-pages: updated {page} to v2, but note {gone} did not resolve (note not found). "
+        f"fix: run 'nm-pages resolve {page} {gone} --version 2'."
+    )
+    assert [v["version"] for v in run(origin, tmp_path, "history", page)] == [2, 1]
+    [note] = run(origin, tmp_path, "notes", page)["notes"]
+    assert (note["id"], note["resolved_version"]) == (kept, 2)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["resolve", "p", "abc"],
+        ["resolve", "p", "0"],
+        ["resolve", "p", "1", "--version", "0"],
+        ["notes", "--after", "-1"],
+        ["notes", "--after", "x"],
+        ["update", "p", ".", "--resolves", "0"],
+    ],
+)
+def test_note_arguments_are_checked_before_any_request(tmp_path, args):
+    failed = run("http://127.0.0.1:9", tmp_path, *args, code=2)
+    assert failed["code"] == "usage"
