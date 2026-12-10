@@ -170,6 +170,8 @@ const glyphs: Record<string, string> = {
   up: 'M8 13V3M4 7l4-4 4 4',
   upload: 'M8 10.5V2.5M4.5 6 8 2.5 11.5 6M2.5 10.5v3h11v-3',
   terminal: 'M2.25 2.75h11.5v10.5H2.25ZM4.75 6l2 2-2 2M8.5 10.5h3',
+  'open-page': 'M7 3H3v10h10V9M8 8l5-5M9 3h4v4',
+  account: 'M10.5 5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0ZM3 13v-1a5 3 0 0 1 10 0v1Z',
   more: 'M3.5 8h.01M8 8h.01M12.5 8h.01',
   done: 'M3 8.5 6.5 12 13 4.5',
   // A page series: a sheet with another behind it.

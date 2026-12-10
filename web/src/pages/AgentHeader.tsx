@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { Button, Input } from '../ui'
+import { Menu } from '../choices'
+import { Button, Glyph, IconButton, Input } from '../ui'
 import { AgentRefusal, type Conversation, readConversation, updateConversation } from './agentApi'
 
 const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
@@ -8,17 +9,19 @@ export function AgentTime({ at }: { at: string }) {
   return <time dateTime={at}>{Number.isNaN(timestamp.valueOf()) ? at : date.format(timestamp)}</time>
 }
 
-export function ConversationHeading({ row, locked, saved }: { row: Conversation; locked: boolean; saved: (row: Conversation) => void }) {
+export function ConversationHeading({ row, locked, saved, audit, setAudit, status }: {
+  row: Conversation; locked: boolean; saved: (row: Conversation) => void; audit: boolean; setAudit: (on: boolean) => void; status: string
+}) {
   const [title, setTitle] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const writing = useRef(false)
-  const rename = useRef<HTMLButtonElement>(null)
+  const more = useRef<HTMLButtonElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const editing = title !== undefined
 
   useLayoutEffect(() => { if (editing) { input.current?.focus(); input.current?.select() } }, [editing])
-  function closeRename() { setTitle(undefined); rename.current?.focus() }
+  function closeRename() { setTitle(undefined); more.current?.focus() }
 
   async function patch(change: { title: string } | { archived: boolean }) {
     if (writing.current) return
@@ -39,11 +42,14 @@ export function ConversationHeading({ row, locked, saved }: { row: Conversation;
   return <>
     <div className="agent-thread-heading">
       <h2 title={row.title}>{row.title}</h2>
-      <div className="agent-actions">
-        {row.archived_at ? <span className="agent-status">archived</span> : <Button ref={rename} aria-expanded={editing}
-          busy={busy} onClick={() => editing ? closeRename() : setTitle(row.title)}>rename</Button>}
-        <Button disabled={locked && !row.archived_at} busy={busy} onClick={() => void patch({ archived: !row.archived_at })}>{row.archived_at ? 'unarchive' : 'archive'}</Button>
-      </div>
+      {row.archived_at && <span className="agent-status">archived</span>}
+      <span className="agent-status" role="status">{status}</span>
+      <Menu label="more conversation actions" trigger={<IconButton ref={more} aria-label="more conversation actions" title="more conversation actions"><Glyph name="more" /></IconButton>}>
+        <button type="button" aria-current={!audit} onClick={() => setAudit(false)}>transcript</button>
+        <button type="button" aria-current={audit} onClick={() => setAudit(true)}>audit</button>
+        {!row.archived_at && <button type="button" disabled={busy || editing} onClick={() => setTitle(row.title)}>rename</button>}
+        <button type="button" disabled={busy || editing || (locked && !row.archived_at)} onClick={() => void patch({ archived: !row.archived_at })}>{row.archived_at ? 'unarchive' : 'archive'}</button>
+      </Menu>
     </div>
     {editing && <form className="agent-rename" onSubmit={(event) => {
       event.preventDefault()

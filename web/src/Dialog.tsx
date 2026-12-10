@@ -75,12 +75,13 @@ type Props = {
   finalFocus?: () => HTMLElement | false
   busy?: boolean
   closeLabel?: string
+  closeIcon?: ReactNode
   className?: string
   children: (cancel: ReactNode, complete: (afterClose?: () => void) => void) => ReactNode
 }
 
 export function Dialog({ open, onOpenChange, title, description, intent, initialFocus = 'first', finalFocus,
-  busy = false, closeLabel = 'cancel', className = '', children }: Props) {
+  busy = false, closeLabel = 'cancel', closeIcon, className = '', children }: Props) {
   const cancel = useRef<HTMLButtonElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const [closing, setClosing] = useState(false)
@@ -161,7 +162,8 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
         {edge(true)}
         <Base.Title ref={heading} className="dialog-title" tabIndex={initialFocus === 'title' ? -1 : undefined}>{title}</Base.Title>
         {description && <Base.Description render={<div />}>{description}</Base.Description>}
-        {children(<Base.Close ref={cancel} className="button ghost dialog-close" disabled={busy}>{closeLabel}</Base.Close>, complete)}
+        {children(<Base.Close ref={cancel} className={closeIcon ? 'icon-button' : 'button ghost dialog-close'}
+          aria-label={closeIcon ? closeLabel : undefined} disabled={busy}>{closeIcon ?? closeLabel}</Base.Close>, complete)}
         {edge(false)}
       </Base.Popup>
     </Base.Portal>
