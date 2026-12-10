@@ -49,20 +49,19 @@ type ListActions<T> = { backFocus: RefObject<HTMLButtonElement | null>; onCreate
 export function Projects({ data, path, q, backFocus, onCreated, onDeleted, onChanged }: { data: Page<Project>; path: string; q: string } & ListActions<Project>) {
   const paging = usePaging(data, path, isProject)
   // Projects are selected by key, so a link names the project.
-  const rows = useMemo(() => paging.items.map((project) => ({ ...project, id: project.key })), [paging.items])
+  const rows = useMemo(() => paging.items.map((project) => ({ id: project.key, project })), [paging.items])
   return (
     <ListDetail items={rows} backLabel="back to projects" backFocus={backFocus}
-      title={(project) => <><span className="tasks-key">{project.key}</span><span className="row-title">{project.name}</span></>}
-      meta={(project) => <>
+      title={({ project }) => <><span className="tasks-key">{project.key}</span><span className="row-title">{project.name}</span></>}
+      meta={({ project }) => <>
         {project.archived && <span className="cell tasks-tag">archived</span>}
         <span className="cell tasks-count">{project.open_ticket_count} open</span>
         <Cell iso={project.updated_at} />
       </>}
-      href={(project) => `/tasks?view=tickets&project=${encodeURIComponent(project.key)}`}
-      panel={(id) => id === NEW
+      href={({ project }) => `/tasks?view=tickets&project=${encodeURIComponent(project.key)}`}
+      panel={(id, row) => id === NEW
         ? <ProjectForm onSaved={onCreated} />
-        // The row's id is the key; the panel confirms a save by the project's own id.
-        : <ProjectPanel key={id} projectKey={id} item={paging.items.find(({ key }) => key === id)} onChanged={onChanged} onDeleted={onDeleted} />}>
+        : <ProjectPanel key={id} projectKey={id} item={row?.project} onChanged={onChanged} onDeleted={onDeleted} />}>
       {rows.length === 0 && <p className="list-note muted">{q ? 'no projects match.' : 'no projects yet. choose new project to start one.'}</p>}
       <More left={paging.total - paging.items.length} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
@@ -75,7 +74,7 @@ export function Tickets({ path, filters, projects, arcs, anchor, backFocus, onCr
   const box = useRef<HTMLDivElement>(null)
   // Tickets are selected by their human key, so `?id=NM-12` opens even when NM-12 is not loaded.
   // Pages arrive in queue order (status group, most urgent, newest), so new rows append below the reader.
-  const rows = useMemo(() => paging.items.map((ticket) => ({ ...ticket, id: ticket.key })), [paging.items])
+  const rows = useMemo(() => paging.items.map((ticket) => ({ id: ticket.key, ticket })), [paging.items])
   const rowAt = (id: string) => box.current?.querySelector<HTMLElement>(`.rows [data-id="${CSS.escape(id)}"]`)
   useLayoutEffect(() => {
     // After `N updates`, the row that was first on screen returns to the same place (after ListDetail's own adjustment).
@@ -85,10 +84,10 @@ export function Tickets({ path, filters, projects, arcs, anchor, backFocus, onCr
   }, [paging.items])
   const filtered = filters.arc || filters.status.length || filters.priority.length || filters.labels.some(validLabel) || filters.q
   return (<div ref={box} className="tasks-tickets">
-    <ListDetail items={rows} backLabel="back to tickets" backFocus={backFocus} group={(ticket) => statusName(ticket.queueStatus)}
+    <ListDetail items={rows} backLabel="back to tickets" backFocus={backFocus} group={({ ticket }) => statusName(ticket.queueStatus)}
       selectionMode="multiple" openOnClick bulkActions={(keys) => <TicketBulk keys={keys} rows={paging.items} />}
-      title={(ticket) => <><span className="tasks-key">{ticket.key}</span><span className="row-title">{ticket.title}</span></>}
-      meta={(ticket) => <>
+      title={({ ticket }) => <><span className="tasks-key">{ticket.key}</span><span className="row-title">{ticket.title}</span></>}
+      meta={({ ticket }) => <>
         <span className="tasks-ticket-scope">
           <span className="cell" title={ticket.project.name}>{ticket.project.name}</span>
           {ticket.arc && <span className="tasks-ticket-dot" aria-hidden="true">·</span>}
