@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from nm_core.manifest import LOOPBACK
 from nm_core.pages import isolation_headers
 from nm_platform import cli
 from nm_platform.doctor import exposed_listeners
@@ -123,17 +124,12 @@ def loopback_listeners(monkeypatch):
         ),
         ("tcp6", "*.443", "io.tailscale.ipn:2498", None),
         ("tcp4", "100.64.0.7.10000", "io.tailscale.ipn:2498", None),
-        (
-            "tcp6",
-            "fd7a:115c:a1e0::.8443",
-            "io.tailscale.ipn:2498",
-            "unexpected Serve port: pid 2498 io.tailscale.ipn [fd7a:115c:a1e0::]:8443",
-        ),
+        ("tcp4", f"{LOOPBACK}.8080", "io.tailscale.ipn:2498", None),
         (
             "tcp4",
             "*.8080",
             "io.tailscale.ipn:2498",
-            "unexpected Serve port: pid 2498 io.tailscale.ipn *:8080",
+            "not loopback: pid 2498 io.tailscale.ipn *:8080",
         ),
         ("tcp4", "*.3283", "ARDAgent:68236", None),
         (
@@ -148,6 +144,23 @@ def test_exposed_listeners(proto, local, process, offender):
     table = NETSTAT_HEADER + netstat_row(proto, local, process) + "\n"
     ports = {443, 10000, 8080, 2019, 8102}
     assert exposed_listeners(table, ports) == ([offender] if offender else [])
+
+
+def test_exposed_listeners_ignore_tailscale_internal_ports():
+    tailscale = "io.tailscale.ipn:2498"
+    table = NETSTAT_HEADER + "\n".join(
+        (
+            netstat_row("tcp6", "*.443", tailscale),
+            netstat_row("tcp4", "*.10000", tailscale),
+            netstat_row("tcp4", "*.35215", tailscale),
+            netstat_row("tcp6", "*.37356", tailscale),
+            netstat_row("tcp4", f"{LOOPBACK}.49472", tailscale),
+            netstat_row("tcp4", "*.8102", "python3.14:3618"),
+        )
+    )
+    assert exposed_listeners(table, {443, 10000, 8102}) == [
+        "not loopback: pid 3618 python3.14 *:8102"
+    ]
 
 
 @pytest.mark.parametrize(

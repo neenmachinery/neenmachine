@@ -1,6 +1,6 @@
 import { Dialog as Base } from '@base-ui/react/dialog'
-import { type KeyboardEvent, type MouseEvent, type ReactNode, type SyntheticEvent, type RefObject, useEffect, useRef, useState } from 'react'
-import { doublePress } from './onePress'
+import { type KeyboardEvent, type MouseEvent, type ReactNode, type SyntheticEvent, type RefObject, useRef, useState } from 'react'
+import { actsOnOnePress, isSecondPress } from './onePress'
 
 // WebKit does not focus buttons on pointer activation. Give Base UI the real opener.
 export function openDialog(event: MouseEvent<HTMLButtonElement>, open: () => void) {
@@ -19,8 +19,6 @@ function ignore(event: SyntheticEvent) {
   event.preventDefault()
   event.stopPropagation()
 }
-
-const onSubmitButton = (target: EventTarget) => target instanceof Element && !!target.closest('[type="submit"]')
 
 function tabOrder(node: HTMLElement) {
   return node.tabIndex > 0 ? node.tabIndex : Infinity
@@ -85,23 +83,9 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
   const cancel = useRef<HTMLButtonElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const [closing, setClosing] = useState(false)
-  // The last press that may start a double press: the one that opened the dialog, or one inside it.
-  const lastPress = useRef(-Infinity)
-  // The last submit. With `ending`, it makes a dialog's primary action run once: see the popup's handlers.
-  const lastSubmit = useRef(-Infinity)
-  // Set at once, before the closing state renders: a press can arrive in between.
+  // Set at once, before the closing state renders: a press can arrive in between. With onePress on the submit buttons
+  // (a double press, and a press before a mutation's busy state renders), it makes a dialog's primary action run once.
   const ending = useRef(false)
-  useEffect(() => {
-    if (!open) return
-    lastPress.current = performance.now()
-    lastSubmit.current = -Infinity
-  }, [open])
-  // A settled write (done or failed) ends the double press: the next press is a retry and acts.
-  const wasBusy = useRef(busy)
-  useEffect(() => {
-    if (wasBusy.current && !busy) lastSubmit.current = -Infinity
-    wasBusy.current = busy
-  }, [busy])
   const afterClose = useRef<(() => void) | undefined>(undefined)
   const complete = (action?: () => void) => {
     afterClose.current = action
@@ -120,7 +104,7 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
 
   return <Base.Root open={open && !closing} onOpenChange={(next, details) => {
     // The second press of a double press can land on the backdrop: on the opener, or inside when the first one shrank the dialog.
-    if (busy || details.reason === 'outside-press' && details.event.timeStamp - lastPress.current < doublePress) details.cancel()
+    if (busy || details.reason === 'outside-press' && isSecondPress(details.event)) details.cancel()
     else if (!next) complete()
   }} onOpenChangeComplete={(next) => {
     if (next) return
@@ -134,22 +118,10 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
   }}>
     <Base.Portal>
       <Base.Backdrop className="dialog-backdrop" />
-      <Base.Popup className={`dialog ${className}`} aria-modal="true" aria-busy={busy || undefined} onKeyDown={containTab}
-        onPointerDown={(event) => {
-          lastPress.current = event.timeStamp
-          // A double press is two presses in a row on the submit button.
-          if (!onSubmitButton(event.target)) lastSubmit.current = -Infinity
-        }}
-        // A closing dialog takes no press. A pointer press on a submit button does nothing as the second press of a
-        // double press: a mutation's busy state renders a task after its press, and a step's submit (continue) becomes
-        // the next step's. A keyboard click (detail 0) is not a double press.
-        onClickCapture={(event) => {
-          if (ending.current || event.detail && onSubmitButton(event.target) && event.timeStamp - lastSubmit.current < doublePress) ignore(event)
-        }}
-        onSubmitCapture={(event) => {
-          if (ending.current) ignore(event)
-          else lastSubmit.current = event.timeStamp
-        }}
+      <Base.Popup ref={actsOnOnePress} className={`dialog ${className}`} aria-modal="true" aria-busy={busy || undefined} onKeyDown={containTab}
+        // A closing dialog takes no press.
+        onClickCapture={(event) => { if (ending.current) ignore(event) }}
+        onSubmitCapture={(event) => { if (ending.current) ignore(event) }}
         onFocus={(event) => {
           // Native media controls can consume keyboard events before they reach the popup.
           const popup = event.currentTarget
