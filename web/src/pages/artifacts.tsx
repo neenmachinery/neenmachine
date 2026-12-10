@@ -273,6 +273,9 @@ function Browser() {
     {browser.loadingMore && online && <p className="list-note" role="status">loading more files…</p>}
     <div ref={browser.edge} className="artifact-page-edge" aria-hidden="true" />
   </>
+  const hints = showColumns
+    ? [...folderCount + items.length ? ['↑ and ↓ to browse'] : [], ...current ? ['← for the parent column'] : [], ...folderCount ? ['→ to open a folder', 'enter to rename a folder'] : [], ...items.length ? ['space for a full preview'] : []]
+    : ['↑ and ↓ to browse', 'enter to open']
   const overview = <aside className="artifact-overview" aria-label="folder overview">
     <h2>{current?.name ?? 'artifacts'}</h2>
     <p>{count(folderCount, 'folder', 'folders')} · {q ? count(total, 'match', 'matches') : count(total, 'file', 'files')}</p>
@@ -281,9 +284,7 @@ function Browser() {
       <Link to={selectIn(folder, file.id)}>{file.name}</Link></li>)}</ul></>}
     {/* The keys that work in the view on screen: Finder columns rename with enter, as in macOS Finder; the list opens
         with it. A touch screen has no keys to name. */}
-    {!matchMedia('(hover: none)').matches && <p className="muted">open a folder or file with one click. use {new Intl.ListFormat('en').format(showColumns
-      ? ['↑ and ↓ to browse', ...current ? ['← for the parent column'] : [], ...folderCount ? ['→ to open a folder', 'enter to rename a folder'] : [], ...items.length ? ['space for a full preview'] : []]
-      : ['↑ and ↓ to browse', 'enter to open'])}.</p>}
+    {!matchMedia('(hover: none)').matches && hints.length > 0 && <p className="muted">open a folder or file with one click. use {new Intl.ListFormat('en').format(hints)}.</p>}
   </aside>
   if (listing === null) return <PageState title="folder not found" page="artifacts" header={<Crumbs path={[]} current="not found" />}
     message="this folder does not exist. it was deleted, or the link is wrong." action={<Link className="button" to="/artifacts">back to artifacts</Link>} />

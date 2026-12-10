@@ -180,13 +180,26 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       ['Escape', preview, '?folder=nested', column],
       // NM-216: Escape in the empty search field gives the keys to the file's column, and the next one closes the preview.
       ['Escape Escape', searchField, '?folder=nested', column],
+      // NM-216: after a typed query (which clears the selection) and Escape, ↓ in the field gives the keys to the
+      // Finder's column, and the next ↓ selects its first row.
+      ['type Escape ArrowDown ArrowDown', searchField, '?folder=nested&id=sample', column],
       // NM-216: ↓ in a column replaces the history entry, as in a list, instead of adding one per file.
       ['ArrowDown', column, '?folder=nested&id=other', column, true],
     ]) {
       await page.goto(`${base}/artifacts?folder=nested&id=sample`)
       await column.getByRole('option', { name: /sample.txt/, selected: true }).waitFor()
       const entries = await page.evaluate(() => history.length)
-      if (focus === searchField) {
+      if (focus === searchField && key.startsWith('type')) {
+        await searchField.click()
+        await page.keyboard.type('sample')
+        await page.waitForURL(url => url.searchParams.get('q') === 'sample')
+        await page.keyboard.press('Escape')
+        await page.waitForURL(url => !url.searchParams.has('q'))
+        await page.keyboard.press('ArrowDown')
+        await column.and(page.locator(':focus')).waitFor({ timeout: 2000 }).catch(() => {})
+        assert.equal(await column.evaluate(node => node === document.activeElement || document.activeElement.tagName), true, `${engine} ArrowDown after Escape in the search field: focus on the file's column`)
+        await page.keyboard.press('ArrowDown')
+      } else if (focus === searchField) {
         await searchField.click()
         await page.keyboard.press('Escape')
         await column.and(page.locator(':focus')).waitFor({ timeout: 2000 }).catch(() => {})

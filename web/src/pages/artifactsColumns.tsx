@@ -106,7 +106,8 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
   function keys(event: KeyboardEvent, level: number, rows: Row[], selection: string | null, focused: string | null) {
     if (event.target !== event.currentTarget || event.defaultPrevented || composing(event) || event.altKey || event.ctrlKey || event.shiftKey) return
     const at = rows.findIndex(({ id }) => id === selection)
-    const row = rows[at]
+    // The keys act on the selected row, else on the ringed one (as Enter on a list's focused row).
+    const row = rows[at] ?? rows.find(({ id }) => id === focused)
     const next = !event.metaKey && listStep(event.key, at >= 0 ? at : rows.findIndex(({ id }) => id === focused), rows.length)
     if (finder.left.keys.includes(event.key) && !event.metaKey) {
       event.preventDefault()

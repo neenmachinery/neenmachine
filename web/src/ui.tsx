@@ -200,10 +200,11 @@ export function Glyph({ name }: { name: string }) {
 export function focusList() {
   const list = document.querySelector<HTMLElement>('.list-column [tabindex="0"], .finder-rows[data-current]') ?? document.querySelector<HTMLElement>('.list-column')
   list?.focus({ preventScroll: true })
+  return !!list
 }
 
 // The page's search box, with a search glyph and a `/` hint. `/` focuses it from outside text fields, and down moves
-// into the results (the list's one tab stop). Escape clears a typed query and keeps focus in the field (never on the
+// into the results (`focusList`). Escape clears a typed query and keeps focus in the field (never on the
 // body); in an empty field it gives the keys back to the list (`focusList`), so the next Escape closes its panel.
 // `onEscape` takes an Escape first (true when it did), and the field keeps its query and focus.
 export function SearchField({ value, onChange, label, placeholder, onEscape }: { value: string; onChange: (value: string) => void; label: string; placeholder: string; onEscape?: () => boolean }) {
@@ -222,8 +223,7 @@ export function SearchField({ value, onChange, label, placeholder, onEscape }: {
       <Glyph name="search" />
       <input ref={input} className="input" type="search" aria-label={label} placeholder={placeholder} title={`${label} (${search.keys[0]})`} aria-keyshortcuts={ariaKeys(search)}
         autoComplete="off" spellCheck={false} value={value} onChange={(event) => onChange(event.target.value)} onKeyDown={(event) => {
-          const row = event.key === 'ArrowDown' && document.querySelector<HTMLElement>('.list-column a[tabindex="0"]')
-          if (row) row.focus()
+          if (event.key === 'ArrowDown') { if (!focusList()) return }
           else if (event.key === 'Escape' && onEscape?.()) { /* handled by the page */ }
           else if (event.key === 'Escape' && value) onChange('')
           else if (event.key === 'Escape') return void focusList()
