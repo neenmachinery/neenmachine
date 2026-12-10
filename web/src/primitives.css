@@ -45,7 +45,7 @@
 .choice-trigger, .choice-input-group {
   position: relative; isolation: isolate; box-sizing: border-box; display: inline-flex; min-width: var(--target-pointer); min-height: var(--target-pointer);
   align-items: center; gap: 6px; border: 0; border-radius: var(--radius-control); outline: 0 solid transparent;
-  outline-offset: var(--focus-ring-offset); background: transparent; color: inherit; font: inherit; touch-action: manipulation;
+  outline-offset: var(--focus-ring-offset); background: transparent; color: inherit; font: 13px/20px var(--font-mono); touch-action: manipulation;
 }
 .choice-trigger { justify-content: space-between; padding: 6px 9px; cursor: default; }
 .choice-trigger::before {
@@ -56,7 +56,7 @@
 .choice-trigger:focus-visible::before, .choice-input:focus-visible, .choice-input-trigger:focus-visible, .choice-input-clear:focus-visible, .choice-box:focus-visible {
   outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset);
 }
-.choice-trigger[data-disabled], .choice-input-group[data-disabled], .choice-box[data-disabled], .choice-option[data-disabled] { color: var(--faint); cursor: not-allowed; }
+.choice-trigger[data-disabled], .choice-input-group[data-disabled], .choice-box[data-disabled], .choice-option[data-disabled] { color: var(--muted); cursor: not-allowed; }
 .choice-trigger-label { color: var(--muted); }
 /* `active` (a filter that narrows the list) is filled once: the drawn box with a mouse, the trigger itself on touch. */
 .choice-trigger[data-active] { color: var(--fg); font-weight: 500; }
@@ -67,7 +67,7 @@
 .choice-popup {
   box-sizing: border-box; min-width: min(var(--anchor-width, 12rem), calc(100vw - 16px)); max-width: min(28rem, calc(100vw - 16px));
   max-height: min(22.5rem, var(--available-height)); overflow: auto; border: 1px solid var(--line-control);
-  border-radius: var(--radius-control); background: var(--bg-pop); color: var(--fg); box-shadow: var(--shadow-pop);
+  border-radius: var(--radius-control); background: var(--bg); color: var(--fg); box-shadow: var(--shadow-pop);
 }
 .choice-tooltip[data-starting-style], .choice-tooltip[data-ending-style] { opacity: 0; transform: scale(.97); }
 .choice-list { max-height: min(22.5rem, var(--available-height)); overflow-y: auto; overscroll-behavior: contain; padding: 4px; }
@@ -80,21 +80,20 @@
   box-sizing: border-box; max-height: min(var(--choice-rows), calc(var(--available-height) - 2px));
 }
 .choice-popup > .choice-list, .choice-menu {
-  background: linear-gradient(var(--bg-pop), var(--bg-pop)) bottom / 100% 16px no-repeat local,
-    linear-gradient(transparent, color-mix(in srgb, var(--fg) 14%, transparent)) bottom / 100% 16px no-repeat scroll, var(--bg-pop);
+  background: linear-gradient(var(--bg), var(--bg)) bottom / 100% 16px no-repeat local,
+    linear-gradient(transparent, color-mix(in srgb, var(--fg) 14%, transparent)) bottom / 100% 16px no-repeat scroll, var(--bg);
 }
 .choice-option {
   box-sizing: border-box; display: flex; min-width: var(--target-pointer); min-height: var(--target-pointer); align-items: center;
   gap: 7px; padding: 6px 8px; border-radius: var(--radius-control); outline: 0; cursor: default; user-select: none;
 }
 .choice-option[data-highlighted] { background: var(--bg-selected); }
-/* An action row (show more, retry) reads as a command after the values; its color mixes the accent toward the text
-   color, so it keeps text contrast in both modes. */
-.choice-option[data-action] { margin-top: 4px; border-top: 1px solid var(--line-soft); border-radius: 0 0 var(--radius-control) var(--radius-control); color: color-mix(in srgb, var(--accent) 60%, var(--fg)); font-weight: 500; }
+/* An action row (show more, retry) reads as a command after the values. */
+.choice-option[data-action] { margin-top: 4px; border-top: 1px solid var(--line-soft); border-radius: var(--radius-control); color: var(--fg); font-weight: 500; }
 .choice-check { display: flex; flex: none; width: 14px; color: var(--accent); visibility: hidden; }
 .choice-check path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .choice-option[data-selected] .choice-check { visibility: visible; }
-.choice-group-label { padding: 8px 8px 4px; color: var(--faint); font-size: 11px; font-weight: 500; }
+.choice-group-label { padding: 8px 8px 4px; color: var(--muted); font: 500 12px/18px var(--font-mono); }
 .choice-hint .failed { color: var(--red); font-weight: 500; }
 /* Popover: a short form, note or command under its trigger; the text wraps, never cut. */
 .choice-pop { min-width: min(16rem, calc(100vw - 16px)); padding: 10px; font-size: 13px; overflow-wrap: anywhere; outline: 0; }
@@ -113,11 +112,11 @@
 /* Combobox.Empty stays mounted as a live region; with no message it must take no space. */
 .choice-empty:empty { padding: 0; }
 .choice-field { display: inline-flex; flex-direction: column; gap: 3px; }
-.choice-field-label { font-size: 12px; font-weight: 600; }
+.choice-field-label { font: 500 12px/18px var(--font-mono); }
 .choice-input-group { gap: 0; }
 .choice-input {
   box-sizing: border-box; width: 100%; height: var(--target-pointer); min-width: 0; padding: 0 var(--target-pointer) 0 9px; border: 1px solid var(--line-control);
-  border-radius: var(--radius-control); outline: 0; background: var(--bg); color: inherit; font: inherit;
+  border-radius: var(--radius-control); outline: 0; background: var(--bg); color: inherit; font: 15px/24px var(--font-sans);
 }
 .choice-input-trigger { position: absolute; right: 0; display: grid; width: var(--target-pointer); height: var(--target-pointer); place-items: center; border: 0; background: transparent; color: var(--muted); }
 .choice-input-trigger path { fill: currentColor; }
@@ -133,7 +132,7 @@
 .choice-menu-item.danger { color: var(--red); }
 .choice-tooltip {
   display: flex; gap: 8px; padding: 4px 7px; border: 1px solid var(--line-control); border-radius: var(--radius-control);
-  background: var(--bg-pop); color: var(--fg); box-shadow: var(--shadow-pop); font-size: 12px; transform-origin: var(--transform-origin);
+  background: var(--bg); color: var(--fg); box-shadow: var(--shadow-pop); font-size: 12px; transform-origin: var(--transform-origin);
   transition: transform 140ms ease-out, opacity 120ms ease-out; white-space: nowrap;
 }
 .choice-tooltip-shortcut { color: var(--muted); }
@@ -148,13 +147,13 @@
 }
 /* The 16px box: drawn by a Checkbox, and shown in each CheckMenu item (filled when the item is checked). */
 .choice-box::before { content: ''; grid-area: 1 / 1; }
-.choice-box::before, .choice-menu-box { width: 16px; height: 16px; border: 1px solid var(--line-control); border-radius: 2px; background: var(--bg); }
+.choice-box::before, .choice-menu-box { width: 16px; height: 16px; border: 1px solid var(--line-control); border-radius: var(--radius-control); background: var(--bg); }
 .choice-box[data-checked]::before, .choice-option[data-checked] > .choice-menu-box { border-color: var(--accent); background: var(--accent); }
 .choice-menu-box { display: grid; flex: none; place-items: center; color: var(--on-accent); }
 .choice-box-mark { z-index: 1; display: flex; grid-area: 1 / 1; }
 .choice-box-mark path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .choice-fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
-.choice-fieldset legend { margin-bottom: 4px; font-weight: 600; }
+.choice-fieldset legend { margin-bottom: 4px; font-weight: 500; }
 .choice-fieldset-items { display: grid; gap: 2px; }
 .choice-radio::before { border-radius: 50%; }
 .choice-radio-mark { z-index: 1; grid-area: 1 / 1; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }

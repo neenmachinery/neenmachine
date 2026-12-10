@@ -5,8 +5,8 @@
   border-bottom: 1px solid var(--line-soft); background: var(--bg);
 }
 .page-reader-heading { display: flex; flex: 1; flex-direction: column; min-width: 0; margin: 0 4px; }
-.page-reader-title { margin: 0; overflow: hidden; font-size: 14px; font-weight: 600; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
-.page-reader-label { overflow: hidden; color: var(--muted); font-size: 11px; line-height: 1.3; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.page-reader-title { font-family: var(--font-mono); margin: 0; overflow: hidden; font-size: 14px; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
+.page-reader-label { overflow: hidden; color: var(--muted); font: 11px/18px var(--font-mono); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 /* A slow frame's line lies on the bar's bottom border, over the bar, never over the page. */
 .page-reader-bar > .frame-loading { right: 0; bottom: -1px; left: 0; }
 .page-reader-bar .button { flex: none; white-space: nowrap; }
@@ -14,7 +14,7 @@
 /* Shown only while focused: a way out right before the page's frame. It sits over the bar's title, so it covers
    neither the page nor a control a pointer could mean to press. */
 .page-reader-skip:not(:focus) { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); border: 0; }
-.page-reader-skip:focus { position: absolute; z-index: var(--layer-header); top: 6px; left: 50%; translate: -50% 0; background: var(--bg-pop); }
+.page-reader-skip:focus { position: absolute; z-index: var(--layer-header); top: 6px; left: 50%; translate: -50% 0; background: var(--bg); }
 .page-reader-note { display: grid; gap: 2px; max-width: 16rem; }
 .page-reader-note > strong { color: var(--fg); font-weight: 500; }
 .page-reader-note time { white-space: nowrap; }
@@ -30,7 +30,7 @@
 .page-reader-body { display: grid; flex: 1; grid-template-columns: minmax(0, 1fr); min-height: 0; }
 .page-reader-body.with-notes { grid-template-columns: minmax(0, 1fr) 340px; }
 .page-reader-body > .html-preview-frame { grid-row: 1; grid-column: 1; }
-.page-reader .html-preview-frame { flex: 1; min-height: 0; height: auto; border: 0; border-radius: 0; }
+.page-reader .html-preview-frame { flex: 1; min-height: 0; height: auto; border: 0; }
 .page-reader .html-preview-frame > iframe { display: block; width: 100%; height: 100%; border: 0; }
 
 @media (pointer: coarse) {
@@ -57,23 +57,24 @@
 /* Preview of an earlier version: one strip under the bar says which version shows, with the way to restore it or leave. */
 .page-reader-preview {
   display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 4px 6px; box-sizing: border-box; min-height: 40px; padding: 4px 8px;
-  border-bottom: 1px solid var(--line-soft); background: var(--bg-group);
+  border-bottom: 1px solid var(--line-soft); background: var(--bg);
 }
-.page-reader-preview > p { flex: 1; min-width: 12rem; margin: 0; overflow: hidden; color: var(--muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
-.page-reader-preview > p strong { color: var(--fg); font-weight: 600; }
+.page-reader-preview > p { flex: 1; min-width: 12rem; margin: 0; overflow: hidden; color: var(--muted); font: 13px/18px var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
+.page-reader-preview > p strong { color: var(--fg); font-weight: 500; }
 .page-reader-preview > p.form-error { flex-basis: 100%; color: var(--red); white-space: normal; }
 
 /* Notes: the open count on the bar's button, then the panel (a sheet on a phone). */
 .page-reader-count { margin-left: 6px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .page-notes { display: flex; grid-row: 1; grid-column: 2; flex-direction: column; min-height: 0; border-left: 1px solid var(--line-soft); background: var(--bg); }
 .page-notes-head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; height: 40px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--line-soft); }
-.page-notes-head > h2 { margin: 0; font-size: 13px; font-weight: 600; }
+.page-notes-head > h2 { margin: 0; font-size: 13px; line-height: 18px; }
 .page-notes .page-notes-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px; }
-.page-notes-body { display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
+.page-notes-body { display: flex; flex-direction: column; gap: 10px; }
 .page-notes-body p { margin: 0; }
 .page-notes-compose { display: grid; gap: 6px; }
-.page-notes-compose > textarea { box-sizing: border-box; width: 100%; min-height: 72px; }
-.page-notes-anchor { display: flex; flex-wrap: wrap; gap: 4px; font-size: 12px; }
+.page-notes-compose > textarea { box-sizing: border-box; width: 100%; min-height: 72px; font: 15px/24px var(--font-sans); }
+@media (max-width: 700px), (pointer: coarse) { .page-notes-compose > textarea { font-size: 16px; } }
+.page-notes-anchor { display: flex; flex-wrap: wrap; gap: 4px; font: 12px/18px var(--font-mono); }
 .page-notes-chip {
   max-width: 100%; height: 22px; padding: 0 6px; overflow: hidden; border: 1px solid var(--line-control); border-radius: var(--radius-control);
   background: none; color: var(--muted); font: inherit; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; touch-action: manipulation;
@@ -82,12 +83,12 @@
 .page-notes-chip[aria-pressed="false"] { text-decoration: line-through; }
 .page-notes-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .page-notes-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.page-notes-count { font-size: 12px; font-variant-numeric: tabular-nums; }
+.page-notes-count { font: 12px/18px var(--font-mono); font-variant-numeric: tabular-nums; }
 .page-notes-list { margin: 0; padding: 0; list-style: none; }
 .page-note { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; padding: 10px 0; border-top: 1px solid var(--line-soft); }
 .page-note:last-child { border-bottom: 1px solid var(--line-soft); }
 .page-note.pending { opacity: .6; }
-.page-note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.page-note-text { font: 15px/24px var(--font-sans); white-space: pre-wrap; overflow-wrap: anywhere; }
 .page-note.resolved .page-note-text { color: var(--muted); }
 .page-note-toggle { display: inline-grid; justify-items: start; }
 .page-note-toggle > * { grid-area: 1 / 1; }
@@ -96,7 +97,7 @@
 .page-note .page-note-more { justify-self: start; }
 .page-notes-viewing { color: var(--fg); font-size: 12px; }
 .page-note-meta {
-  display: flex; gap: .35em; color: var(--muted); font-size: 12px; line-height: 1.5;
+  display: flex; gap: .35em; color: var(--muted); font: 12px/18px var(--font-mono);
   block-size: 1.5em; font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 .page-note-meta > :not(.page-note-author, .page-note-anchor) { flex: none; }
@@ -110,7 +111,7 @@
 .page-note-controls > .button, .page-note-resolution > :not(.page-note-resolver) { flex: none; }
 .page-note-resolution {
   display: flex; gap: .3em; min-inline-size: 0; margin-inline-start: auto;
-  color: var(--muted); font-size: 12px; line-height: 1.5; white-space: nowrap;
+  color: var(--muted); font: 12px/18px var(--font-mono); white-space: nowrap;
 }
 .page-note-resolver { overflow: hidden; text-overflow: ellipsis; }
 /* A ghost button's text lines up with the note's text: its padding and border go out to the left. */
@@ -131,9 +132,9 @@
 .page-history-list > li:last-child { border-bottom: 1px solid var(--line-soft); }
 .page-history-list p { margin: 0 0 2px; }
 .page-history-head { display: flex; align-items: center; gap: 8px; }
-.page-history-current { padding: 0 6px; border: 1px solid var(--line-strong); border-radius: var(--radius-control); color: var(--muted); font-size: 11px; line-height: 18px; }
+.page-history-current { padding: 0 6px; border: 1px solid var(--line-strong); border-radius: var(--radius-control); color: var(--muted); font: 11px/18px var(--font-mono); }
 .page-history-title { overflow-wrap: anywhere; }
-.page-history-meta { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.page-history-meta { color: var(--muted); font: 12px/18px var(--font-mono); font-variant-numeric: tabular-nums; }
 .page-history-list .actions { margin-top: 8px; }
 .page-history-restore { display: inline-grid; justify-items: center; }
 .page-history-restore > span { grid-area: 1 / 1; }
