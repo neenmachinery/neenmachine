@@ -167,7 +167,7 @@ const second = page('radar')
 const savedAt = '2026-12-10T00:00:00Z'
 
 type OpenScenario = {
-  patch: (item?: typeof first) => Promise<(ok?: boolean) => Promise<void>>
+  patch: (item?: typeof first, reopen?: boolean) => Promise<(ok?: boolean) => Promise<void>>
   read: () => (result?: 'abort' | 'fail') => Promise<string | null | undefined>
   markers: (...ids: string[]) => void
   savedTime: () => string | null | undefined
@@ -216,6 +216,14 @@ test.each<[string, (scenario: OpenScenario) => Promise<void>]>([
     markers()
     expect(savedTime()).toBe(savedAt)
   }],
+  ['reopening within a minute retries a failed open', async ({ patch, savedTime, markers }) => {
+    await (await patch())()
+    markers(first.id)
+    expect(savedTime()).toBeNull() // A failed attempt cannot become the reader's recent saved open.
+    await (await patch(first, true))(true)
+    markers()
+    expect(savedTime()).toBe(savedAt)
+  }],
   ['duplicate failure for the same page replaces its marker', async ({ patch, read, markers }) => {
     await (await patch())()
     const failAgain = await patch()
@@ -241,18 +249,22 @@ test.each<[string, (scenario: OpenScenario) => Promise<void>]>([
   const client = new QueryClient()
   const root = createRoot(container as unknown as Element)
   let library: ReturnType<typeof usePages>['query']
-  let open: ReturnType<typeof usePageState>['mutateAsync']
+  let pageState: ReturnType<typeof usePageState>
   let unsaved: ReturnType<typeof useUnsavedOpens>
   function Probe() {
     library = usePages(false).query
-    open = usePageState().mutateAsync
+    pageState = usePageState()
     unsaved = useUnsavedOpens()
     return null
   }
   const turn = () => new Promise(resolve => setTimeout(resolve, 0))
-  const patch: OpenScenario['patch'] = async (item = first) => {
+  const patch: OpenScenario['patch'] = async (item = first, reopen = false) => {
     let result!: Promise<unknown>
-    await act(async () => { result = open({ page: item, change: { opened: true } }).catch(error => error) })
+    await act(async () => {
+      const write = reopen ? pageState.recordOpen(library.data!.find(page => page.id === item.id)!)
+        : pageState.mutateAsync({ page: item, change: { opened: true } })
+      result = Promise.resolve(write).catch(error => error)
+    })
     const reply = answerPatch
     if (!reply) throw new Error('PATCH did not start')
     answerPatch = undefined

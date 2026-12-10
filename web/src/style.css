@@ -1423,7 +1423,11 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 /* 13rem fits a kind option with a three-digit count, so the list keeps its trigger's width. */
 .pages-filter-row { display: grid; grid-template-columns: repeat(3, minmax(0, 13rem)); gap: 8px; min-height: var(--target-pointer); }
 /* From three card tracks (the toolbar and the cards share the gutter), each menu takes one track, so its edges are the cards'. */
-@container pages-toolbar (width >= calc(49.5rem + 40px)) { .pages-filter-row { grid-template-columns: repeat(auto-fill, minmax(16.5rem, 1fr)); column-gap: 20px; } }
+@container pages-toolbar (width >= calc(49.5rem + 40px)) {
+  .pages-filter-row, .pages-toolbar-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(16.5rem, 1fr)); column-gap: 20px; }
+  .pages-toolbar-row .search-field { width: 100%; max-width: none; }
+  .pages-toolbar-row .segmented { grid-column: -2 / -1; }
+}
 .pages-filter-select .choice-trigger { width: 100%; }
 /* Filter chips (pages library, activity) show only the value; the active fill marks a set filter, and the name stays for screen readers. */
 :is(.pages-filter-select, .activity .filter-bar) .choice-trigger-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -1524,8 +1528,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .pages-text-note { margin: 0; padding: 8px var(--gutter) 16px; color: var(--muted); font-size: 13px; }
 .pages-text-note p { margin: 0 0 8px; }
 /* A quick answer never shows `searching`. */
-.pages-text-wait { animation: pages-text-wait 0s .4s both; }
-@keyframes pages-text-wait { from { visibility: hidden; } }
 .page-snippet { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--muted); font-size: 13px; font-weight: 400; line-height: 1.4; white-space: normal; overflow-wrap: anywhere; }
 .page-snippet mark { border-radius: 2px; background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--fg); }
 .page-snippet-at { margin-inline-end: 4px; color: var(--faint); font-variant-numeric: tabular-nums; }

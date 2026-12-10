@@ -144,7 +144,7 @@ type Shown = { page: PublishedPage; match?: PageMatch }[]
 
 // The text search's part of a search, under the local results: its hits, each with the snippet it matched on, or why
 // there are none for this query. `others`: the local search found pages.
-function TextHits({ text, hits, others, results }: { text: TextSearch; hits: Shown; others: boolean; results: (shown: Shown) => ReactNode }) {
+function TextHits({ text, hits, others, results, retryLanding }: { text: TextSearch; hits: Shown; others: boolean; results: (shown: Shown) => ReactNode; retryLanding: () => HTMLElement | null | undefined }) {
   const section = useRef<HTMLElement>(null)
   const retried = useRef(false)
   // The retry button goes once a retry works: focus goes on to the first hit, else stays in this section. Not when
@@ -152,8 +152,10 @@ function TextHits({ text, hits, others, results }: { text: TextSearch; hits: Sho
   useEffect(() => {
     if (!retried.current || text.state === 'failed') return
     retried.current = false
-    if (document.activeElement === document.body) focusLanding(section.current!.querySelector<HTMLElement>('a[data-id]') ?? section.current!)
-  }, [text.state])
+    if (document.activeElement !== document.body) return
+    const target = section.current?.querySelector<HTMLElement>('a[data-id]') ?? section.current ?? retryLanding()
+    if (target) focusLanding(target)
+  }, [text.state, retryLanding])
   // Nothing to show: no region either.
   if (text.state === 'answer' && !hits.length && !others) return null
   return <section ref={section} tabIndex={-1} className="pages-text" aria-labelledby={hits.length ? 'pages-text-title' : undefined}
@@ -163,8 +165,6 @@ function TextHits({ text, hits, others, results }: { text: TextSearch; hits: Sho
     {text.state === 'offline' && <p className="pages-text-note" role="status">text search needs a connection.</p>}
     {text.state === 'failed' && <div className="pages-text-note" role="alert"><p>could not search page text.</p>
       <Button busy={text.retrying} onClick={() => { retried.current = true; void text.retry() }}>retry text search</Button></div>}
-    {/* Shown only when the answer is slow, so a quick one does not flash it. */}
-    {text.state === 'waiting' && <p className="pages-text-note pages-text-wait" role="status">searching page text…</p>}
     {text.state === 'answer' && !hits.length && others && <p className="pages-text-note">no other matches in page text.</p>}
   </section>
 }
@@ -274,13 +274,14 @@ export function Component() {
     event.preventDefault()
     void openReader(id)
   }
-  // A new page the filters would hide clears them, so back from its reader shows its row. The search stays while
-  // the page text is searched: the write resets its answer, and the new page shows as a hit if its text matches.
-  const published = (page: PublishedPage) => {
+  // Keep the search only if Back can show this page in its local results or fresh text hits.
+  const published = async (page: PublishedPage) => {
+    const start = window.location.href
     const shown = (params: typeof filterParams) => pageFilters([page, ...library], params).items.some(item => item.id === page.id)
-    const hiddenBySearch = (text.state === 'off' || text.state === 'long') && !shown({ ...filterParams, kind: '', tag: '', status: '' })
+    const hiddenBySearch = !shown({ ...filterParams, kind: '', tag: '', status: '' }) && !await text.matchesPublished(page.id)
     const hiddenByFilters = !shown({ ...filterParams, query: '' })
-    void openReader(page.id, { ...(hiddenBySearch && { q: null }), ...(hiddenByFilters && { kind: null, tag: null, status: null }) })
+    if (window.location.href !== start) return
+    await openReader(page.id, { ...(hiddenBySearch && { q: null }), ...(hiddenByFilters && { kind: null, tag: null, status: null }) })
     return hiddenBySearch || hiddenByFilters ? 'filters cleared to show it.' : undefined
   }
   const open = (page: PublishedPage) => ({ to: pageLink(page.id), 'data-id': page.id, onClick: (event: MouseEvent<HTMLAnchorElement>) => read(event, page.id) })
@@ -338,7 +339,8 @@ export function Component() {
       {!narrowed && !!series.length && <SeriesShelf series={series} view={view} read={read} />}
       {shelved && !!items.length && <h2 className="pages-all-title">all pages</h2>}
       {!!items.length && results(items.map(page => ({ page })))}
-      {text.state !== 'off' && !!library.length && <TextHits text={text} hits={hits} others={!!items.length} results={results} />}
+      {text.state !== 'off' && !!library.length && <TextHits text={text} hits={hits} others={!!items.length} results={results}
+        retryLanding={() => list.current?.querySelector<HTMLInputElement>('input[type="search"]')} />}
       {query.isPending && online && <>
         <span className="sr-only" role="status">loading pages…</span>
         <ul className={`page-skeleton ${view === 'cards' ? 'page-cards' : 'rows page-rows'}`} aria-hidden="true">
