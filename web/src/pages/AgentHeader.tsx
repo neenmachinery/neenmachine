@@ -1,16 +1,17 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { Menu } from '../choices'
+import { closePopups, Menu } from '../choices'
 import { Button, Glyph, IconButton, Input } from '../ui'
+import { AgentAccounts } from './AgentAccounts'
 import { AgentRefusal, type Conversation, readConversation, updateConversation } from './agentApi'
 
-const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
-export function AgentTime({ at }: { at: string }) {
-  const timestamp = new Date(at)
-  return <time dateTime={at}>{Number.isNaN(timestamp.valueOf()) ? at : date.format(timestamp)}</time>
+export function ThreadBack({ onBack }: { onBack: () => void }) {
+  return <IconButton className="agent-thread-back" aria-label="back to conversations" title="back to conversations (esc)" onClick={onBack}>
+    <span aria-hidden="true">←</span>
+  </IconButton>
 }
 
-export function ConversationHeading({ row, locked, saved, audit, setAudit, status }: {
-  row: Conversation; locked: boolean; saved: (row: Conversation) => void; audit: boolean; setAudit: (on: boolean) => void; status: string
+export function ConversationHeading({ row, locked, saved, audit, setAudit, status, onBack }: {
+  onBack?: () => void; row: Conversation; locked: boolean; saved: (row: Conversation) => void; audit: boolean; setAudit: (on: boolean) => void; status: string
 }) {
   const [title, setTitle] = useState<string>()
   const [busy, setBusy] = useState(false)
@@ -39,17 +40,21 @@ export function ConversationHeading({ row, locked, saved, audit, setAudit, statu
     } finally { writing.current = false; setBusy(false) }
   }
 
+  const actions = (openAccounts?: () => void) => <Menu label="more conversation actions" trigger={<IconButton ref={more} aria-label="more conversation actions" title="more conversation actions"><Glyph name="more" /></IconButton>}>
+    <button type="button" aria-current={!audit} onClick={() => setAudit(false)}>transcript</button>
+    <button type="button" aria-current={audit} onClick={() => setAudit(true)}>audit</button>
+    {!row.archived_at && <button type="button" disabled={busy || editing} onClick={() => setTitle(row.title)}>rename</button>}
+    <button type="button" disabled={busy || editing || (locked && !row.archived_at)} onClick={() => void patch({ archived: !row.archived_at })}>{row.archived_at ? 'unarchive' : 'archive'}</button>
+    {openAccounts && <button type="button" aria-haspopup="dialog" onClick={() => { closePopups(); openAccounts() }}>accounts and limits</button>}
+  </Menu>
+
   return <>
     <div className="agent-thread-heading">
+      {onBack && <ThreadBack onBack={onBack} />}
       <h2 title={row.title}>{row.title}</h2>
       {row.archived_at && <span className="agent-status">archived</span>}
       <span className="agent-status" role="status">{status}</span>
-      <Menu label="more conversation actions" trigger={<IconButton ref={more} aria-label="more conversation actions" title="more conversation actions"><Glyph name="more" /></IconButton>}>
-        <button type="button" aria-current={!audit} onClick={() => setAudit(false)}>transcript</button>
-        <button type="button" aria-current={audit} onClick={() => setAudit(true)}>audit</button>
-        {!row.archived_at && <button type="button" disabled={busy || editing} onClick={() => setTitle(row.title)}>rename</button>}
-        <button type="button" disabled={busy || editing || (locked && !row.archived_at)} onClick={() => void patch({ archived: !row.archived_at })}>{row.archived_at ? 'unarchive' : 'archive'}</button>
-      </Menu>
+      {onBack ? <AgentAccounts menu={{ opener: more, render: actions }} /> : actions()}
     </div>
     {editing && <form className="agent-rename" onSubmit={(event) => {
       event.preventDefault()

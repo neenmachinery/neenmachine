@@ -14,7 +14,7 @@ const row = { id: 'sample', title: 'morning review', updated_at: now, archived_a
 const label = 'Operations account with an intentionally long label for narrow screens'
 const code = 'daily_limit_reached'
 let feed
-const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: 18244, strictPort: true },
+const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: Number(process.env.AGENT_ACCOUNTS_PORT ?? 0), strictPort: true },
   plugins: [{ name: 'stream', configurePreviewServer(server) {
     server.middlewares.use((req, res, next) => {
       if (req.url !== '/agent/api/conversations/sample/events') return next()
@@ -113,7 +113,7 @@ async function verify(browser, name, width, colorScheme) {
   }
   try {
     await page.goto(`${base}/agent?id=${row.id}`)
-    await page.getByText('auto-approve', { exact: true }).waitFor()
+    await page.getByRole('heading', { name: row.title }).waitFor()
     const message = page.getByRole('textbox', { name: 'message', exact: true })
     await message.fill('preserve this draft')
     await press(button(page, 'send message'))
@@ -122,8 +122,12 @@ async function verify(browser, name, width, colorScheme) {
     feed.write('id: 1\nevent: turn\ndata: {"state":"idle","error":"This account reached its current limit. Choose another account, then send again."}\n\n')
     await message.fill('another explicit send')
     await page.getByText(/this account reached its current limit/i).waitFor()
-    const opener = button(page, 'accounts and limits')
-    await press(opener)
+    const opener = button(page, 'more conversation actions')
+    async function openAccounts() {
+      await press(opener)
+      await press(page.getByRole('menuitem', { name: 'accounts and limits', exact: true }))
+    }
+    await openAccounts()
     await dialog.getByText('3 of 20 this minute', { exact: true }).waitFor()
     await dialog.getByRole('button', { name: 'sign in again to work', exact: true }).waitFor()
     await dialog.getByText(/this account reached its current limit/i).waitFor()
@@ -180,7 +184,7 @@ async function verify(browser, name, width, colorScheme) {
         observer.observe(document.body, { childList: true, subtree: true, attributes: true })
         return frame
       }, ['refresh usage', 'sign in to codex', 'sign in to claude', 'close'])
-      await press(opener)
+      await openAccounts()
       const targets = await page.waitForFunction((frame) => frame.targets, opening)
       for (const { name, width, height } of await targets.jsonValue()) {
         assert.ok(width >= 44 && height >= 44,
