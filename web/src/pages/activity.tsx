@@ -10,7 +10,7 @@ import type { MarkdownProps } from '../Markdown'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
 import { type ChoiceOption, CutStart, Glyph as FileGlyph, PageHeader, Popover, SearchField, Select } from '../ui'
-import { kindLabel, kindOfName } from './artifactsApi'
+import { kindOfName } from './artifactsApi'
 import { isArcRef, isComment, priorities as ticketPriorities, statuses, type Comment, type Status, type Ticket } from './tasksApi'
 import { statusName } from './tasksFilters'
 import { TicketComment, TicketDescription, TicketIdentity } from './ticketContext'
@@ -410,28 +410,23 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     setAttempt(attempt + 1)
   }}>retry</button>
   const kindLine = event && <p className="event-kind"><Glyph source={event.source} kind={event.kind} />{label(event.kind)}</p>
-  // Until the file itself loads, and when it cannot (deleted, an error), the event says which file it is, with the kind
-  // its name gives: the same line the loaded file shows, so it does not change on load.
-  const fileName = event ? displayTitle(event) : 'uploaded file'
-  const fileHead = <>
-    <p className="event-kind"><FileGlyph name={kindOfName(fileName)} />{kindLabel({ name: fileName, mime: '', kind: kindOfName(fileName) })}</p>
-    <h2 className="artifact-name">{fileName}</h2>
-  </>
   const fileId = artifact && typeof reply === 'object' && !reply.error && reply.status !== 404 && reply.detail?.type === 'neenmachine' && reply.detail.artifact_id
+  // The shared summary supplies the destination once it knows the file's current folder.
+  const openArtifact = artifact && typeof event.url === 'string' && /^\/artifacts\/[0-9a-f]{32}$/.test(event.url)
+    ? <p><Link className="button" to={event.url}>open in artifacts</Link></p> : null
   return <article className="event-detail" aria-busy={reply === 'loading' || retrying}>
-    {/* An uploaded file, once loaded, shows the artifacts panel's header (name, kind) and facts (time) instead. */}
-    {event && !artifact && kindLine}
-    {!artifact && (parent ? <p>{title}</p> : <h2>{title ?? 'activity event'}</h2>)}
+    {kindLine}
+    {parent ? <p>{title}</p> : <h2 className={artifact ? 'artifact-name' : undefined}>{title ?? 'activity event'}</h2>}
     {gitDetail && event?.title !== gitDetail.context.title && <p>{event?.title}</p>}
-    {artifact && !fileId && fileHead}
     {!event && reply !== 'loading' && <p className="muted">this event is not in the loaded list.</p>}
-    {event && !artifact && <p className="meta">
+    {event && <p className="meta">
       <span>{event.source}</span>
       {event.actor && <span>{event.actor}</span>}
       {event.scope && <span>{event.scope}</span>}
       <Time iso={event.occurred_at} />
     </p>}
     {!parent && openTicket}
+    {!fileId && openArtifact}
     {gitDetail && <p className="meta"><span>current {gitName}</span><span>{gitDetail.state}</span><span>{gitDetail.author ?? 'unknown author'}</span></p>}
     {!ticketEvent && event && href && <p><a className={`button${gitObject ? ' activity-ticket-link' : ''}`} href={gitObject ? href.split('#')[0] : href} target="_blank" rel="noreferrer noopener">
       {gitObject ? `open ${gitName} on GitHub` : event.source === 'neenmachine' ? 'open' : `open on ${event.source}`}<span aria-hidden="true"> ↗</span>
@@ -446,15 +441,13 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
       : reply === 'failed' ? <p role="alert">details are unavailable. {retry}</p>
       // A missing event (404) has no event to retry; provider errors (403, 502, 503) can pass on a later try.
       // 403: the repo is outside NM_GITHUB_REPOS. Not a failure; the original page is one click away.
-      // The event goes once the poller sees its file is deleted.
-      : reply.status === 404 && artifact ? <p className="muted">this file was deleted.</p>
+      : reply.status === 404 && artifact ? <p className="muted">activity event not found.</p>
       : reply.status === 404 && gitObject ? <div><h3>{gitName} unavailable</h3><p className="muted">it may have been deleted or is no longer visible.</p></div>
       : reply.status === 403 && reply.error === 'GitHub denied access to this object' ? <p className="muted">GitHub denied access to this {gitName}.</p>
       : reply.status === 403 ? <p className="muted">details are not enabled for {event?.scope ?? 'this repository'}.</p>
       : reply.error ? <p role="alert">details are unavailable: {reply.error.toLowerCase()}.{reply.event && <> {retry}</>}</p>
-      : fileId ? <Uploaded id={fileId} head={fileHead} />
-      // A reply from before the artifact preview shipped has no artifact_id.
-      : artifact && reply.detail?.type === 'neenmachine' ? <p className="muted">reload the page to see the preview.</p>
+      : fileId ? <Uploaded id={fileId} fallbackLink={openArtifact} />
+      : artifact ? <p className="muted">no artifact preview is available for this event.</p>
       : parent ? <TicketParent detail={parent} link={openTicket} />
       : reply.detail ? <DetailView detail={reply.detail} markdown={{
         repo: event?.source === 'github' ? event.scope ?? undefined : undefined, event: id, itemUrl: href ?? undefined,
@@ -658,12 +651,11 @@ function PrDetail({ detail, markdown }: { detail: Extract<Detail, { type: 'githu
   </>
 }
 
-// An uploaded file: its own header, facts and preview, as in the artifacts panel.
-function Uploaded({ id, head }: { id: string; head: ReactNode }) {
+function Uploaded({ id, fallbackLink }: { id: string; fallbackLink: ReactNode }) {
   const [module, setModule] = useState(preview)
   useEffect(() => void (module === undefined && loadPreview().then(setModule, () => setModule(null))), [module])
-  if (module === null) return <>{head}<p role="alert">cannot load the preview. reload the page.</p></>
-  return module ? <module.ArtifactSummary id={id} head={head} /> : <>{head}<p className="muted" role="status">loading preview…</p></>
+  if (module === null) return <>{fallbackLink}<p role="alert">cannot load the preview. reload the page.</p></>
+  return module ? <module.ArtifactSummary id={id} head={fallbackLink} /> : <>{fallbackLink}<p className="muted" role="status">loading preview…</p></>
 }
 
 function problem(detail: GitHubParent, section: keyof GitHubParent['problems']) {
