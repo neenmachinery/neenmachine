@@ -54,6 +54,13 @@ class Rejected(Exception):
         data = error.get("data")
         code = data.get("code") if isinstance(data, dict) else None
         self.safe_code = code if isinstance(code, str) else None
+        reason = data.get("reason") if isinstance(data, dict) else None
+        self.callback_reason = (
+            reason
+            if self.code == -32602
+            and reason in ("callback_url_invalid", "state_mismatch")
+            else None
+        )
         self.context_code = (
             data.get("code") if self.code == -32602 and isinstance(data, dict) else None
         )
@@ -827,6 +834,13 @@ class Engine:
         try:
             return await self.client.call(method, **params)
         except Rejected as exc:
+            if method == "login_complete" and exc.callback_reason:
+                detail = (
+                    "This URL is from a different sign-in. Paste the URL from this attempt."
+                    if exc.callback_reason == "state_mismatch"
+                    else "Paste the full URL from the browser after sign-in."
+                )
+                raise Problem(422, exc.callback_reason, detail) from None
             status, code, detail = {
                 (-32602, None): (422, "invalid", "Invalid account or sign-in request."),
                 (-32004, None): (409, "turn_running", "A turn is already running."),
@@ -838,7 +852,7 @@ class Engine:
                 (-32005, "login_not_pending"): (
                     409,
                     "login_not_pending",
-                    "No sign-in is pending.",
+                    "This sign-in expired or is no longer pending. Start sign-in again.",
                 ),
                 (-32005, "login_callback_already_submitted"): (
                     409,
@@ -955,6 +969,8 @@ class Engine:
                     "Open the sign-in link in a browser on the agent host.",
                 )
             try:
+                # All login calls use the same controller until disconnect; a new
+                # connection cannot submit a callback for the previous one.
                 result = await self._account_rpc(action, provider=provider, **params)
                 if action == "login_complete":
                     if result.get("state") != "pending":
