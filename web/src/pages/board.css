@@ -1,6 +1,5 @@
-/* Share the legacy layer so existing board overrides still win by specificity.
-   Keep the dependency CSS on the lazy board route. */
-@import "@excalidraw/excalidraw/index.css" layer(legacy);
+/* Keep the dependency CSS on the lazy board route, below app-owned rules. */
+@import "@excalidraw/excalidraw/index.css" layer(vendor);
 
 @layer legacy {
 .content > main.board-editor,

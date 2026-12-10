@@ -22,9 +22,9 @@ function auditStylesheets() {
   const imports = {
     'app.css': ['"tailwindcss/theme.css" layer(theme)', '"tailwindcss/utilities.css" layer(utilities) source(none)',
       '"./skeleton.css"', '"./style.css"', '"./primitives.css"'],
-    'pages/board.css': ['"@excalidraw/excalidraw/index.css" layer(legacy)'],
+    'pages/board.css': ['"@excalidraw/excalidraw/index.css" layer(vendor)'],
   }
-  const order = 'theme, base, legacy, components, utilities, vendor-overrides'
+  const order = 'theme, base, vendor, legacy, components, vendor-overrides, utilities'
   const existingImportant = new Set([
     'style.css:.picker-head:margin:0',
     'skeleton.css:.content:has(> .skeleton-page.route-pending) > :not(.route-pending):display:none',
