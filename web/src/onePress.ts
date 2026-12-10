@@ -135,17 +135,20 @@ function onBusy(records: MutationRecord[]) {
 const listeners = [['pointerdown', onDown], ['pointerup', onUp], ['click', onClick], ['pointercancel', onCancel],
   ['contextmenu', onCancel], ['keydown', onKey], ['keyup', onKeyUp]] as const
 let busy: MutationObserver | undefined
-// At import, for good: `isSecondPress` needs the press that opened a dialog, before the dialog's guard. Without a
-// window (a unit test that imports a page) nothing listens, and nothing calls `actsOnOnePress`.
-if (typeof window !== 'undefined' && typeof MutationObserver !== 'undefined') {
+// Once, for good, at import: `isSecondPress` needs the press that opened a dialog, before the dialog's guard. A module
+// loaded with no window (a unit test that imports a page before its fake window exists) listens at its first guard.
+function listen() {
+  if (busy) return
   busy = new MutationObserver(onBusy)
   for (const [type, listener] of listeners) window.addEventListener(type, listener as EventListener, true)
 }
+if (typeof window !== 'undefined' && typeof MutationObserver !== 'undefined') listen()
 
 export function actsOnOnePress(element: Element | null) {
   if (!element) return
+  listen()
   guards.add(element)
-  busy?.observe(element, { subtree: true, attributeFilter: ['aria-disabled'], attributeOldValue: true })
+  busy!.observe(element, { subtree: true, attributeFilter: ['aria-disabled'], attributeOldValue: true })
   return () => { guards.delete(element) }
 }
 
