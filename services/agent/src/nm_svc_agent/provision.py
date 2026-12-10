@@ -8,8 +8,7 @@ from pathlib import Path
 from nm_core.agent import approval_mode
 from nm_core.manifest import LOOPBACK
 
-from .mutations import MUTATIONS
-from .tools import MCP_PATH, TOOLS
+from .tools import MCP_PATH, NM_DESCRIBE, NM_QUERY, NM_WRITE
 from .zeta_client import Rejected, Unavailable, probe
 
 # The exact allowlist also excludes built-ins added by a future pin.
@@ -41,9 +40,9 @@ DENY = [
 
 def settings(port):
     enforce = approval_mode() == "ask"
-    offered = [f"nm__{name}" for name in TOOLS | MUTATIONS]
-    allow = [f"nm__{name}" for name in TOOLS] if enforce else offered
-    ask = [f"nm__{name}" for name in MUTATIONS] if enforce else []
+    offered = [f"nm__{name}" for name in (NM_QUERY, NM_WRITE, NM_DESCRIBE)]
+    ask = [f"nm__{NM_WRITE}"] if enforce else []
+    allow = [name for name in offered if name not in ask]
     # At this pin the registry checks `tools` before approval, denying unlisted
     # calls. Hello's approval default is only ask/allow; never enable yolo.
     return {

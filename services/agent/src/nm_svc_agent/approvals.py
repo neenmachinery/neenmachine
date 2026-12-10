@@ -122,7 +122,16 @@ class Approvals:
         )
 
     def record_tool(
-        self, db, id, conversation, session, delivery, tool, kind, result=None
+        self,
+        db,
+        id,
+        conversation,
+        session,
+        delivery,
+        tool,
+        kind,
+        result=None,
+        read_after=None,
     ):
         row = {
             "id": id,
@@ -139,6 +148,8 @@ class Approvals:
         }[kind]
         if result == "unknown":
             summary = "Action outcome unknown"
+        if read_after:
+            summary += f": read {read_after} before trying again"
         self.record(db, row, kind, result=result, summary=summary, unprompted=True)
         return None, []
 

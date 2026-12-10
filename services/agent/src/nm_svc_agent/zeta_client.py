@@ -18,8 +18,8 @@ from nm_core.db import DatabaseBusy
 from . import accounts, context
 from .approvals import Approvals
 from .conversations import DEFAULT_TITLE, context_label, key, message, now
-from .mutations import MUTATIONS, digest, execute
-from .tools import TOOLS, project
+from .registry import RegistryError
+from .tools import NM_DESCRIBE, NM_QUERY, NM_WRITE, selection
 
 FEATURES = (
     "session_mcp_bindings",
@@ -280,7 +280,6 @@ class Engine:
         except ValueError:
             self.daily_limits = None
             self.config_error = "Daily limits must be positive integers."
-        self.tools.approval_mode = self.mode
         self.status = self._status(
             "unavailable",
             self.config_error or "engine not connected",
@@ -557,15 +556,15 @@ class Engine:
             return
         name, call_id = call.get("name"), call.get("id")
         try:
-            mutation = MUTATIONS[name.removeprefix("nm__")]
             if (
-                not name.startswith("nm__")
+                name != f"nm__{NM_WRITE}"
                 or not isinstance(call_id, str)
                 or frame.get("delegated")
             ):
                 raise ValueError
-            args = mutation.validate(call.get("arguments"))
-        except AttributeError, ValueError, KeyError:
+            action, params = selection(NM_WRITE, call.get("arguments"))
+            validated = self.tools.registry.prepare_write(action, params)
+        except ValueError:
             if not replay:
                 await self._deny(request_id)
             return
@@ -574,11 +573,11 @@ class Engine:
             "id": id,
             "conversation_id": self.conversation,
             "call_id": key(self.delivery, "tool", call_id),
-            "tool": name.removeprefix("nm__"),
+            "tool": validated.name,
             "state": "pending",
             "created_at": now(),
             "decided_at": None,
-        } | mutation.render(args)
+        } | validated.preview
         await self.store.propose(
             self.conversation,
             self._tool_message(view["call_id"], view["tool"], "running", id),
@@ -587,8 +586,8 @@ class Engine:
             self.session,
             request_id,
             self.delivery,
-            digest(args),
-            mutation.read,
+            validated.digest,
+            validated.read_after,
         )
 
     async def _resolution(self, frame):
@@ -669,8 +668,8 @@ class Engine:
                     ) from None
                 raise unavailable() from None
 
-    async def mutate(self, name, args, headers):
-        mutation = MUTATIONS[name]
+    async def mutate(self, validated, headers):
+        name = validated.name
         async with self.lock:
             if (
                 not self.tools.valid(headers)
@@ -689,43 +688,37 @@ class Engine:
             else:
                 audit = None
                 id = await self.approvals.write(
-                    self.approvals.claim, self.conversation, name, digest(args)
+                    self.approvals.claim, self.conversation, name, validated.digest
                 )
         if not id:
-            if await self.approvals.unknown(self.conversation, name, digest(args)):
-                return {
-                    "error": "outcome_unknown",
-                    "detail": f"outcome unknown: read {mutation.read} before trying again",
-                }
+            if await self.approvals.unknown(self.conversation, name, validated.digest):
+                return {"error": "outcome_unknown", "read_after": validated.read_after}
             return {"error": "approval_required"}
         result = "unknown"
         try:
-            result, value = await asyncio.to_thread(
-                execute,
-                self.tools.manifests[mutation.service],
-                self.tools.relay,
-                name,
-                args,
-                id,
+            value = await asyncio.to_thread(
+                self.tools.registry.execute_write, validated, id
             )
+            code = value.get("error") if isinstance(value, dict) else None
+            result = {
+                None: "done",
+                "conflict": "stale",
+                "outcome_unknown": "unknown",
+                "result_too_large": "unknown",
+                "not_enrolled": "not_enrolled",
+            }.get(code, "failed")
+            return value
         finally:
             if audit:
                 await self.approvals.write(
-                    self.approvals.record_tool, *audit, "result", result
+                    self.approvals.record_tool,
+                    *audit,
+                    "result",
+                    result,
+                    validated.read_after if result in {"unknown", "stale"} else None,
                 )
             else:
                 await self.approvals.write(self.approvals.result, id, result)
-        if result == "done":
-            return {"ok": True, "receipt": project(value)}
-        if result in ("stale", "unknown"):
-            text = {"stale": "conflict: repeat", "unknown": "outcome unknown: read"}[
-                result
-            ]
-            return {
-                "error": "conflict" if result == "stale" else "outcome_unknown",
-                "detail": f"{text} {mutation.read} before trying again",
-            }
-        return value or {"error": "write_failed"}
 
     def assistant_id(self):
         return key(self.delivery, "assistant", self.assistant)
@@ -748,8 +741,21 @@ class Engine:
         if not isinstance(name, str) or not isinstance(call_id, str):
             return
         id = key(self.delivery, "tool", call_id)
-        name = name.removeprefix("nm__") if name.startswith("nm__") else None
-        known = name in TOOLS | MUTATIONS
+        outer = name.removeprefix("nm__") if name.startswith("nm__") else None
+        registry = self.tools.registry
+        try:
+            selected, _ = selection(outer, call.get("arguments"))
+        except RegistryError:
+            selected = None
+        if (
+            outer == NM_WRITE
+            and registry.is_write(selected)
+            or outer == NM_QUERY
+            and registry.is_query(selected)
+        ):
+            name = selected
+        else:
+            name = NM_DESCRIBE if outer == NM_DESCRIBE else None
         if state == "running":
             await self.approvals.write(
                 self.approvals.record_tool,
@@ -757,13 +763,13 @@ class Engine:
                 self.conversation,
                 self.session,
                 self.delivery,
-                name if known else "unknown_tool",
+                name or "unknown_tool",
                 "tool",
             )
-        if not known:
+        if name is None:
             return
         approval_id = None
-        if self.mode == "ask" and name in MUTATIONS:
+        if self.mode == "ask" and registry.is_write(name):
             approval_id = await self.approvals.for_call(self.conversation, id)
         if approval_id and state != "running":
             await self.approvals.write(self.approvals.tool_ended, approval_id)
@@ -772,14 +778,15 @@ class Engine:
         )
 
     def _tool_message(self, id, name, state, approval_id):
+        write = self.tools.registry.is_write(name)
         summary = {
             "running": (
                 "Waiting for approval" if self.mode == "ask" else "Running action"
             )
-            if name in MUTATIONS
+            if write
             else "Reading",
-            "done": "Action complete" if name in MUTATIONS else "Read complete",
-            "error": "Action failed" if name in MUTATIONS else "Read failed",
+            "done": "Action complete" if write else "Read complete",
+            "error": "Action failed" if write else "Read failed",
         }[state]
         tool = {
             "call_id": id,

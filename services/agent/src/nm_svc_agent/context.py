@@ -8,7 +8,7 @@ from typing import Literal
 from nm_core.manifest import LOOPBACK
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from .tools import MAX_UPSTREAM
+from .relay import MAX_UPSTREAM
 
 FEATURE = "send_host_context"
 MAX_BYTES = 16_384

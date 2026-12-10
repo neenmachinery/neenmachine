@@ -1,20 +1,21 @@
 """Deny-by-default tool contracts. Not wired to MCP until the cutover."""
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
 from enum import StrEnum
-from http.client import HTTPException
+from http.client import HTTPConnection, HTTPException
 from importlib import import_module
 from math import isfinite
 from types import MappingProxyType
-from typing import Annotated
-from urllib.parse import quote, urlencode
+from typing import Annotated, Literal
+from urllib.parse import quote, urlencode, urlsplit
 
 from fastapi.routing import APIRoute, RouteContext, iter_route_contexts
-from pydantic import BaseModel, Field, TypeAdapter
+from nm_core.manifest import LOOPBACK
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
-from . import mutations, tools
 from .relay import UpstreamTooLarge, request
 
 
@@ -42,6 +43,7 @@ class Route:
     query: str = ""
     variants: tuple[tuple[str, str], ...] = ()
     permanent: bool = False
+    undo: str | None = None
 
 
 # fmt: off
@@ -72,8 +74,8 @@ ALLOWLIST = (
     Route("ticket.comment.create", WRITE, "tasks", "POST", "/tickets/{key}/comments", "Add a ticket comment.", policy="comment", read_after="ticket.comments"),
     Route("ticket.update", WRITE, "tasks", "PATCH", "/tickets/{key}", "Update a ticket at its version.", policy="ticket_patch", read_after="ticket.get"),
     Route("artifact.trash", WRITE, "artifacts", "DELETE", "/files/{id}", "Move an artifact to recoverable trash.", policy="trash", read_after="artifact_trash.list", reversible=True, restore="artifact.restore", variants=(("folders", "/folders/{id}"),)),
-    Route("artifact.restore", WRITE, "artifacts", "POST", "/trash/{id}/restore", "Restore a trashed artifact.", read_after="artifact_trash.list"),
-    Route("board.apply", WRITE, "board", "POST", "/boards/{board_id}/apply", "Apply board operations.", policy="apply", read_after="board.scene"),
+    Route("artifact.restore", WRITE, "artifacts", "POST", "/trash/{id}/restore", "Restore a trashed artifact.", read_after="artifact_trash.list", undo="Move the restored item back to trash."),
+    Route("board.apply", WRITE, "board", "POST", "/boards/{board_id}/apply", "Apply board operations.", policy="apply", read_after="board.scene", undo="Undo this batch in board history."),
     Route("board.undo", WRITE, "board", "POST", "/boards/{board_id}/operations/{operation_id}/undo", "Undo a board operation.", policy="undo", read_after="board.history"),
     Route("page.publish", WRITE, "artifacts", "POST", "/pages/from-artifact", "Publish from an artifact or folder.", policy="publish", read_after="pages.list", variants=(("folder", "/pages/from-folder"),)),
     Route("page.update", WRITE, "artifacts", "PUT", "/pages/{id}/from-artifact", "Replace a page at its current version.", policy="replace", read_after="page.get", variants=(("folder", "/pages/{id}/from-folder"),)),
@@ -157,14 +159,89 @@ _POLICIES = frozenset(
         "send",
     ]
 )
+MAX_BODY = 32_768
+MAX_RESULT_TEXT = 24_000
+
+
+Id = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,100}$")]
+Version = Annotated[int, Field(ge=1, le=2**63 - 1)]
+Text = Annotated[str, Field(min_length=1, max_length=4000)]
+Title = Annotated[str, Field(min_length=1, max_length=200)]
+
+
+class _PolicyInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class _PolicyTarget(_PolicyInput):
+    id: Id
+
+
+class _PolicyArtifactTrash(_PolicyTarget):
+    kind: Literal["files", "folders"]
+
+
+class _PolicyPageSource(_PolicyTarget):
+    source: Literal["artifact", "folder"]
+
+
+class _PolicyPagePublish(_PolicyPageSource):
+    title: Title | None = None
+
+
+class _PolicyPageUpdate(_PolicyPageSource):
+    page_id: Id
+    version: Version
+    note: Annotated[str, Field(min_length=1, max_length=500)] | None = None
+
+
+class _PolicyDeleteElement(_PolicyTarget):
+    op: Literal["delete"]
+    if_revision: Version
+
+
+class _PolicyEditText(_PolicyTarget):
+    op: Literal["edit_text"]
+    if_revision: Version
+    text: Text
+
+
+class _PolicyRestyle(_PolicyTarget):
+    op: Literal["restyle"]
+    if_revision: Version
+    role: Literal["heading", "primary", "note", "decision", "risk", "muted"]
+
+
+class _PolicyBoardApply(_PolicyTarget):
+    operations: Annotated[
+        list[_PolicyDeleteElement | _PolicyEditText | _PolicyRestyle],
+        Field(min_length=1, max_length=8),
+    ]
+
+
+class _PolicyBoardUndo(_PolicyTarget):
+    operation_id: Id
+
+
+class _PolicyRelaySend(_PolicyInput):
+    to: Annotated[
+        str,
+        Field(pattern=r"^[a-z0-9-]{1,32}/[A-Za-z0-9_.-]{1,128}/[A-Za-z0-9_-]{1,32}$"),
+    ]
+    kind: Literal["bug_report", "change_request", "question", "info", "reply"]
+    title: Title
+    body: Text
+    in_reply_to: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")] | None = None
+
+
 _MODELS = MappingProxyType(
     {
-        "trash": mutations.ArtifactTrash,
-        "apply": mutations.BoardApply,
-        "undo": mutations.BoardUndo,
-        "publish": mutations.PagePublish,
-        "replace": mutations.PageUpdate,
-        "send": mutations.RelaySend,
+        "trash": _PolicyArtifactTrash,
+        "apply": _PolicyBoardApply,
+        "undo": _PolicyBoardUndo,
+        "publish": _PolicyPagePublish,
+        "replace": _PolicyPageUpdate,
+        "send": _PolicyRelaySend,
     }
 )
 
@@ -181,9 +258,11 @@ def _routes(service):
 
 
 class RegistryError(ValueError):
-    def __init__(self, code):
+    def __init__(self, code, name=None, issues=()):
         super().__init__(code)
         self.code = code
+        self.name = name
+        self.issues = issues
 
 
 def _unique(pairs):
@@ -228,7 +307,7 @@ def decode_params(raw: str | bytes):
         raise RegistryError("invalid_params") from None
 
 
-_ID = TypeAdapter(mutations.Id)
+_ID = TypeAdapter(Id)
 _LIMIT = TypeAdapter(Annotated[int, Field(ge=1, le=30)])
 _OFFSET = TypeAdapter(Annotated[int, Field(ge=0, le=2**31 - 1)])
 _SEARCH = TypeAdapter(Annotated[str, Field(max_length=200)])
@@ -242,7 +321,7 @@ _TICKET_FILTERS = {
             str,
             Field(
                 max_length=100,
-                pattern=tools.TOOLS["tasks_tickets"].properties["status"]["pattern"],
+                pattern=r"^(backlog|todo|in_progress|done|canceled)(,(backlog|todo|in_progress|done|canceled))*$",
             ),
         ]
     ),
@@ -410,13 +489,15 @@ def _contract(row, route):
         else:
             _merge(properties, {"cursor": _SEARCH.json_schema()})
     elif row.policy in {"ticket_patch", "comment"}:
-        legacy = (
-            mutations.TicketPatch if row.policy == "ticket_patch" else mutations.Comment
-        )
-        props, _, old_defs = _split_schema(legacy.model_json_schema())
-        for k in properties.keys() & props.keys():
-            properties[k] = {"allOf": [properties[k], props[k]]}
-        defs = defs | old_defs
+        properties["body"] |= {"maxLength": 4000}
+        if row.policy == "comment":
+            properties["body"]["minLength"] = 1
+        else:
+            ref = properties["links"]["anyOf"][0]["items"]["$ref"]
+            defs[ref.removeprefix("#/$defs/")]["properties"]["url"] |= {
+                "format": "uri",
+                "maxLength": 2000,
+            }
     return _Contract(route, model, tuple(fields), _schema(properties, required, defs))
 
 
@@ -440,6 +521,9 @@ class _Call:
 @dataclass(frozen=True)
 class ValidatedWrite:
     name: str
+    read_after: str
+    digest: str
+    preview: dict
     _call: _Call
     _owner: object
 
@@ -541,7 +625,7 @@ class Registry:
             )
         row, contracts = self._entries[name]
         if kind is not None and row.kind is not kind:
-            raise RegistryError("wrong_tool")
+            raise RegistryError("wrong_tool", name)
         return row, contracts
 
     def describe(self, name):
@@ -559,21 +643,44 @@ class Registry:
         row, contracts = self._lookup(name, kind)
         try:
             return row, self._normalize(row, contracts, params)
+        except RegistryError:
+            raise
+        except ValidationError as exc:
+            issues = [
+                {
+                    "path": ("params" + "".join(f".{part}" for part in item["loc"]))[
+                        :96
+                    ],
+                    "message": item["msg"][:160],
+                }
+                for item in exc.errors(
+                    include_url=False, include_context=False, include_input=False
+                )[:8]
+            ]
+            raise RegistryError("invalid_params", name, issues) from None
         except ValueError, KeyError, TypeError, RecursionError:
-            raise RegistryError("invalid_params") from None
+            raise RegistryError("invalid_params", name) from None
 
     def _normalize(self, row, contracts, params):
         if type(params) is not dict:
             raise ValueError
         _check_json(params)
-        if len(json.dumps(params, ensure_ascii=False).encode()) > tools.MAX_BODY:
+        if len(json.dumps(params, ensure_ascii=False).encode()) > MAX_BODY:
             raise ValueError
         contract = next(iter(contracts.values()))
         schema = contract.schema
-        if params.keys() - schema["properties"].keys() or not params.keys() >= set(
-            schema["required"]
-        ):
-            raise ValueError
+        missing = sorted(set(schema["required"]) - params.keys())
+        extra = params.keys() - schema["properties"].keys()
+        if missing or extra:
+            issues = [
+                {"path": f"params.{key}", "message": "Field required."}
+                for key in missing[:8]
+            ]
+            if extra and len(issues) < 8:
+                issues.append(
+                    {"path": "params", "message": "Remove fields not in the schema."}
+                )
+            raise RegistryError("invalid_params", row.name, issues)
         args = dict(params)
         policy = row.policy
         if model := _MODELS.get(policy):
@@ -588,13 +695,10 @@ class Registry:
                 args["id"] = args.pop("page_id")
         elif policy in {"apply", "undo"}:
             args["board_id"] = args.pop("id")
-        elif policy in {"ticket_patch", "comment"}:
-            legacy = (
-                mutations.TicketPatch if policy == "ticket_patch" else mutations.Comment
-            )
-            legacy.model_validate(
-                {"id": args["key"]} | {k: v for k, v in args.items() if k != "key"}
-            )
+        elif policy in {"ticket_patch", "comment"} and "body" in args:
+            TypeAdapter(
+                Text if policy == "comment" else Annotated[str, Field(max_length=4000)]
+            ).validate_python(args["body"], strict=True)
         path_args, query = {}, {}
         for name, field, adapter, path in contract.fields:
             if name not in args:
@@ -667,6 +771,18 @@ class Registry:
             )
             value = adapter.validate_python(args, strict=True, extra="forbid")
             args = value.model_dump(mode="json", by_alias=True, exclude_unset=True)
+            if policy == "ticket_patch":
+                for link in args.get("links") or []:
+                    url = link["url"]
+                    parsed = urlsplit(url)
+                    if (
+                        len(url) > 2000
+                        or parsed.scheme not in {"http", "https"}
+                        or not parsed.hostname
+                        or parsed.username is not None
+                        or any(ch.isspace() for ch in url)
+                    ):
+                        raise ValueError
             body = json.dumps(args, ensure_ascii=False, allow_nan=False)
             body.encode()
         elif args:
@@ -687,8 +803,50 @@ class Registry:
         return self._execute(row, call)
 
     def prepare_write(self, name, params):
-        _, call = self._prepare(name, params, WRITE)
-        return ValidatedWrite(name, call, self)
+        row, call = self._prepare(name, params, WRITE)
+        digest = hashlib.sha256(
+            json.dumps([name, params], sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        fields = dict(params)
+        target_field = next(
+            (k for k in ("page_id", "to", "id", "key", "project_key") if k in fields),
+            None,
+        )
+        target = fields.pop(target_field, name)
+        kind = {"project_key": "project", "to": "relay address"}.get(
+            target_field, name.split(".")[0]
+        )
+        if row.policy == "publish":
+            kind = "page source"
+        elif row.restore:
+            kind = "folder" if params["kind"] == "folders" else "artifact"
+        elif name == "artifact.restore":
+            kind = "trash entry"
+        undo = row.undo or (
+            f"Run {row.restore} to restore the item." if row.restore else None
+        )
+        preview = {
+            "action": f"{row.description.rstrip('.')} ({name})",
+            "target": {"kind": kind, "id": target, "label": target},
+            "body": fields.pop("body", None)
+            if row.policy in {"comment", "send"}
+            else None,
+            "changes": [
+                {
+                    "field": k,
+                    "before": None,
+                    "after": v
+                    if isinstance(v, str)
+                    else json.dumps(v, ensure_ascii=False, sort_keys=True),
+                }
+                for k, v in fields.items()
+            ]
+            or None,
+            "reversible": bool(undo),
+            "undo": undo,
+            "read_after": row.read_after,
+        }
+        return ValidatedWrite(name, row.read_after, digest, preview, call, self)
 
     def execute_write(self, validated, operation_id):
         if type(validated) is not ValidatedWrite or validated._owner is not self:
@@ -710,15 +868,7 @@ class Registry:
         bearer = None
         try:
             if policy == "range":
-                return _cap(
-                    tools._get(
-                        manifest,
-                        manifest.route + "/api" + call.path,
-                        {},
-                        raw=True,
-                        offset=call.offset,
-                    )
-                )
+                return _cap(_read_range(manifest, call.path, call.offset))
             if row.service == "relay":
                 bearer = self._relay.token()
                 if bearer is None:
@@ -794,12 +944,15 @@ class Registry:
                         for item in value["items"]
                     ]
                 }
-        return _cap(tools.project(value, fields=PROFILES[row.service]), row.read_after)
+        if not isinstance(value, (dict, list)):
+            return _failure(row, 503)
+        return _cap(_project(value, fields=PROFILES[row.service]), row.read_after)
 
 
 def _cap(value, read_after=""):
     try:
-        if len(json.dumps(value, allow_nan=False)) <= tools.MAX_RESULT_TEXT:
+        wire = {"ok": True, "receipt": value} if read_after else value
+        if len(json.dumps(wire, allow_nan=False)) <= MAX_RESULT_TEXT:
             return value
     except ValueError:
         return (
@@ -824,3 +977,67 @@ def _failure(row, status):
             }
         return {"error": "write_failed"}
     return {"error": "upstream_unavailable" if status >= 500 else "read_failed"}
+
+
+def _project(value, depth=0, *, fields):
+    if depth > 6:
+        return None
+    if isinstance(value, dict):
+        return {
+            k: _project(v, depth + 1, fields=fields)
+            for k, v in value.items()
+            if k in fields
+        }
+    if isinstance(value, list):
+        return [_project(v, depth + 1, fields=fields) for v in value[:30]]
+    return value[:4000] if isinstance(value, str) else value
+
+
+def _read_range(manifest, path, offset):
+    connection = HTTPConnection(LOOPBACK, manifest.port, timeout=2)
+    try:
+        connection.request(
+            "GET",
+            manifest.route + "/api" + path,
+            headers={"Range": f"bytes={offset}-{offset + 4095}"},
+        )
+        with connection.getresponse() as response:
+            if response.status == 404:
+                return {"error": "not_found"}
+            if response.status == 416:
+                return {"error": "offset_out_of_range"}
+            if response.status == 206:
+                mime = (response.getheader("Content-Type") or "").split(";")[0]
+                if not (
+                    mime.startswith("text/")
+                    or mime in {"application/json", "application/xml"}
+                ):
+                    return {"error": "not_text"}
+                match = re.fullmatch(
+                    r"bytes (\d+)-(\d+)/(\d+)",
+                    response.getheader("Content-Range") or "",
+                )
+                if (
+                    not match
+                    or int(match[1]) != offset
+                    or not offset <= int(match[2]) < min(int(match[3]), offset + 4096)
+                ):
+                    return {"error": "read_failed"}
+                data = response.read(4097)
+                if len(data) != int(match[2]) - offset + 1:
+                    return {"error": "read_failed"}
+                end = offset + len(data)
+                return {
+                    "text": data.decode("utf-8", "replace"),
+                    "offset": offset,
+                    "next_offset": end if end < int(match[3]) else None,
+                }
+            return {
+                "error": "upstream_unavailable"
+                if response.status >= 500
+                else "read_failed"
+            }
+    except OSError, HTTPException, ValueError:
+        return {"error": "upstream_unavailable"}
+    finally:
+        connection.close()

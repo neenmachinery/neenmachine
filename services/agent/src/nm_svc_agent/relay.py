@@ -10,17 +10,12 @@ import threading
 import time
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
-from urllib.parse import urlencode
 
 from nm_core.config import data_dir
 from nm_core.manifest import LOOPBACK
 
 MAX_UPSTREAM = 2**20
 SECRET = re.compile(r"[A-Za-z0-9_-]{43}")
-NOT_ENROLLED = {
-    "error": "not_enrolled",
-    "detail": "Run bin/nm agent-relay-enroll <token> on the host.",
-}
 
 
 def relay_file():
@@ -206,29 +201,6 @@ class Relay:
             except OSError, HTTPException, ValueError:
                 pass
             await asyncio.sleep(30)
-
-    def read(self, name, args):
-        try:
-            bearer = self.token()
-            if bearer is None:
-                return NOT_ENROLLED
-            inbox = name == "relay_inbox"
-            status, value = request(
-                self.manifest,
-                "GET",
-                "/stream" if inbox else "/addresses?" + urlencode(args),
-                bearer=bearer,
-                inbox=inbox,
-            )
-            if status == 200 and isinstance(value, dict):
-                return (
-                    value
-                    if inbox
-                    else {k: value[k] for k in ("items", "next_cursor") if k in value}
-                )
-        except OSError, HTTPException, ValueError:
-            pass
-        return {"error": "relay_unavailable"}
 
 
 if __name__ == "__main__":
