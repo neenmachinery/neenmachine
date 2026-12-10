@@ -339,13 +339,14 @@ export function Popover({ label, trigger, side = 'bottom', initialFocusId, child
   </BasePopover.Root>
 }
 
-export function Checkbox({ checked, onCheckedChange, label, disabled = false }: {
+export function Checkbox({ checked, onCheckedChange, label, disabled = false, indeterminate }: {
   checked: boolean
+  indeterminate?: boolean
   onCheckedChange: (checked: boolean) => void
   label: ReactNode
   disabled?: boolean
 }) {
-  return <label className="choice-check-label"><BaseCheckbox.Root className="choice-box" data-ui="choice-box" checked={checked}
+  return <label className="choice-check-label"><BaseCheckbox.Root className="choice-box" data-ui="choice-box" checked={checked} indeterminate={indeterminate}
     onCheckedChange={onCheckedChange} disabled={disabled}><BaseCheckbox.Indicator className="choice-box-mark">{check}</BaseCheckbox.Indicator>
   </BaseCheckbox.Root><span>{label}</span></label>
 }

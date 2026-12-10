@@ -29,7 +29,6 @@
 .board-title-button .icon { display: none; width: 14px; height: 14px; color: var(--muted); }
 .board-title-input { width: min(100%, 40ch); padding: 0 10px; }
 
-@media (hover: hover) { .board-editor .board-title-button.button.ghost:hover { background: var(--bg-selected); } }
 @media (pointer: coarse) {
   .board-title-input { font-size: 16px; }
   /* On touch the 28px control keeps a 44px hit area, and a pencil says it can be renamed. */
@@ -108,7 +107,7 @@
 .board-history p { margin: 4px 0 8px; color: var(--muted); }
 .board-image { display: block; max-width: 100%; max-height: 65dvh; margin-bottom: 12px; object-fit: contain; }
 @media (width > 700px) {
-  .dialog.board-history-sheet { inset: 0 0 0 auto; width: 320px; height: 100dvh; max-height: none; margin: 0; border-width: 0 0 0 1px; }
+  .dialog.board-history-sheet { inset: 0 0 0 auto; width: 320px; height: 100dvh; max-height: none; margin: 0; }
 }
 @media (max-width: 700px), (pointer: coarse) {
   .board-editor .button, .board-peers summary, .board-canvas .excalidraw label.ToolIcon, .board-canvas .excalidraw .App-menu_bottom button, .board-canvas .excalidraw .App-bottom-bar button, .board-zoom button { min-width: 44px; min-height: 44px; }

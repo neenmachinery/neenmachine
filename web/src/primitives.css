@@ -1,19 +1,8 @@
 :is([data-ui="button"], [data-ui="icon-button"], [data-ui="link-button"], [data-ui="list-row"],
   [data-ui="breadcrumb"], [data-ui="menu-item"], [data-ui="input"]) {
   box-sizing: border-box;
-  min-width: var(--target-pointer);
-  border-radius: var(--radius-control);
-  min-height: var(--target-pointer);
-  outline: 0 solid transparent;
-  outline-offset: var(--focus-ring-offset);
-  scroll-margin: var(--focus-space);
-  touch-action: manipulation;
-}
-
-:is([data-ui="button"], [data-ui="icon-button"], [data-ui="link-button"], [data-ui="list-row"],
-  [data-ui="breadcrumb"], [data-ui="menu-item"], [data-ui="input"]):focus-visible {
-  outline: var(--focus-ring-width) solid var(--accent);
-  outline-offset: var(--focus-ring-offset);
+  min-width: var(--target-pointer); min-height: var(--target-pointer);
+  scroll-margin: var(--focus-space); touch-action: manipulation;
 }
 
 [data-ui="button"], [data-ui="input"] { height: var(--target-pointer); }
@@ -23,7 +12,7 @@
 [data-ui="list-row"] { padding: 0 8px; }
 [data-ui="breadcrumb"] { padding: 0 6px; }
 [data-ui="menu-item"] {
-  width: 100%; padding: 8px 10px; border: 0; background: none; color: inherit; font: inherit; text-align: left;
+  width: 100%; padding: 8px 10px; color: inherit; font: inherit; text-align: left;
 }
 [data-ui="input"] { padding: 0 10px; }
 .collapsed .brand[data-ui="link-button"] { padding: 6px; }
@@ -38,36 +27,80 @@
   [data-ui="button"], [data-ui="input"] { height: var(--target-coarse); }
   [data-ui="icon-button"] { width: var(--target-coarse); height: var(--target-coarse); }
 }
+/* Shared control state: surfaces, markers, disabled feedback and keyboard focus. */
+:where(.button, .icon-button, .input, .select, :is(button, a).menu-row, .choice-trigger,
+  .choice-input, .choice-input-trigger, .choice-input-clear, .choice-option, .choice-box, .choice-menu-box,
+  .segmented, .segmented label, .segmented input, a.tasks-tag, .page-notes-chip,
+  [data-ui="button"], [data-ui="icon-button"], [data-ui="link-button"], [data-ui="breadcrumb"],
+  [data-ui="list-row"], [data-ui="menu-item"], [data-ui="input"], input[aria-hidden="true"]) {
+  border: 0; border-radius: var(--radius-control); background: transparent; box-shadow: none;
+  outline-style: none;
+}
+:where(.button, .icon-button, .input, .select, :is(button, a).menu-row, .choice-trigger,
+  .choice-input, .choice-input-trigger, .choice-input-clear, .choice-option, .choice-box,
+  a.tasks-tag, .page-notes-chip, [data-ui]):focus-visible, .segmented label:has(:focus-visible) {
+  outline: var(--focus-ring-width) solid var(--control-focus, var(--accent)); outline-offset: var(--focus-ring-offset);
+}
+:where(.icon-button:not([data-ui])):focus-visible, .segmented label:has(:focus-visible) { outline-offset: -2px; }
+:where(.segmented input):focus-visible { outline: var(--focus-ring-width) solid var(--control-focus, var(--accent)); }
+:where(.dialog, .choice-popup, .choice-tooltip) {
+  border: 0 solid var(--line-strong); background: var(--bg); color: var(--fg); box-shadow: var(--shadow-pop);
+  outline-style: none;
+}
+.button.primary:not(:where(.agent-compose > *)) { background: var(--fg); color: var(--bg); }
+.button.ghost, .agent-compose > :is(.primary, .agent-stop), :where(.icon-button) { color: var(--muted); }
+:where(.button):is(:disabled, [aria-disabled="true"]) { opacity: .55; cursor: default; }
+:where(.choice-trigger, .choice-input-group, .choice-box, .choice-option)[data-disabled] { color: var(--muted); cursor: not-allowed; }
+:where(.icon-button, button.menu-row):is(:disabled, [aria-disabled="true"]) { opacity: .35; cursor: default; }
+.choice-trigger::before { display: none; }
+.choice-trigger[data-active] { color: var(--fg); font-weight: 500; }
+:where(.button, .page-notes-chip):is([aria-pressed="true"], [aria-selected="true"]),
+  .segmented label:has(:checked), .choice-option[data-highlighted] { color: var(--fg); text-decoration: underline; }
+:where(.button, .icon-button, button.menu-row)[data-failed] { color: var(--red); }
+:where(.button, .icon-button, :is(button, a).menu-row):active:not(:disabled, [aria-disabled="true"]) { text-decoration: underline; }
+@media (hover: hover) and (pointer: fine) {
+  :where(.button, .icon-button, :is(button, a).menu-row, .choice-trigger, .choice-option,
+    .segmented label, a.tasks-tag, .publication-path button):hover:not(:disabled, [aria-disabled="true"], [data-disabled]) { text-decoration: underline; }
+}
+.agent-compose-card:focus-within { outline: var(--focus-ring-width) solid var(--control-focus, var(--accent)); }
+
+/* Fixed visual slots; the underlying native/Base UI controls still name and announce the state. */
+.choice-box::before, .choice-menu-box::before, .segmented label::before {
+  display: inline-block; flex: none; inline-size: 3ch; border: 0; box-shadow: none;
+  font: 500 13px/20px var(--font-mono); white-space: pre; color: currentColor;
+}
+.choice-box::before, .choice-menu-box::before { content: '[ ]' / ''; }
+.choice-box[data-checked]::before, .choice-option[data-checked] > .choice-menu-box::before { content: '[x]' / ''; }
+.choice-box[data-indeterminate]::before { content: '[-]' / ''; }
+.choice-radio::before, .segmented label::before { content: '( )' / ''; }
+.choice-radio[data-checked]::before, .segmented label:has(:checked)::before { content: '(*)' / ''; }
+.choice-box-mark, .choice-radio-mark { display: none; }
+.choice-check { visibility: hidden; }
+.choice-option:is([data-selected], [data-highlighted]) .choice-check { visibility: visible; }
+@media (forced-colors: active) {
+  :root { --control-focus: Highlight; }
+  :where(.choice-box, .choice-menu-box, .choice-radio, .segmented label) { color: CanvasText; }
+  :where(.choice-box, .choice-option, .choice-trigger)[data-disabled],
+    :where(.button, .icon-button, button.menu-row):is(:disabled, [aria-disabled="true"]) { color: GrayText; opacity: 1; }
+}
+
 .choice-positioner { z-index: var(--layer-popup); outline: 0; }
 /* DismissLayer (an open Select list or Menu): on the popup's layer, before the positioner, so it is above every layer the
    trigger can live in (header, top bar, sheet, dialog) and below the popup. The press on it only closes the popup. */
 .choice-backdrop { position: fixed; inset: 0; z-index: var(--layer-popup); }
 .choice-trigger, .choice-input-group {
   position: relative; isolation: isolate; box-sizing: border-box; display: inline-flex; min-width: var(--target-pointer); min-height: var(--target-pointer);
-  align-items: center; gap: 6px; border: 0; border-radius: var(--radius-control); outline: 0 solid transparent;
-  outline-offset: var(--focus-ring-offset); background: transparent; color: inherit; font: 13px/20px var(--font-mono); touch-action: manipulation;
+  align-items: center; gap: 6px; color: inherit; font: 13px/20px var(--font-mono); touch-action: manipulation;
 }
 .choice-trigger { justify-content: space-between; padding: 6px 9px; cursor: default; }
-.choice-trigger::before {
-  content: ''; position: absolute; inset: 6px 0; z-index: -1; border: 1px solid var(--line-control);
-  border-radius: var(--radius-control); background: var(--bg);
-}
-/* A Select trigger's ring is on its drawn box (::before), not its larger hit area; on touch the trigger is the box. */
-.choice-trigger:focus-visible::before, .choice-input:focus-visible, .choice-input-trigger:focus-visible, .choice-input-clear:focus-visible, .choice-box:focus-visible {
-  outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset);
-}
-.choice-trigger[data-disabled], .choice-input-group[data-disabled], .choice-box[data-disabled], .choice-option[data-disabled] { color: var(--muted); cursor: not-allowed; }
 .choice-trigger-label { color: var(--muted); }
-/* `active` (a filter that narrows the list) is filled once: the drawn box with a mouse, the trigger itself on touch. */
-.choice-trigger[data-active] { color: var(--fg); font-weight: 500; }
-.choice-trigger[data-active]::before { border-color: var(--line-strong); background: var(--bg-selected); }
 .choice-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .choice-caret { display: flex; flex: none; color: var(--muted); }
 .choice-caret path { fill: currentColor; }
 .choice-popup {
   box-sizing: border-box; min-width: min(var(--anchor-width, 12rem), calc(100vw - 16px)); max-width: min(28rem, calc(100vw - 16px));
-  max-height: min(22.5rem, var(--available-height)); overflow: auto; border: 1px solid var(--line-control);
-  border-radius: var(--radius-control); background: var(--bg); color: var(--fg); box-shadow: var(--shadow-pop);
+  max-height: min(22.5rem, var(--available-height)); overflow: auto;
+  border-radius: var(--radius-control);
 }
 .choice-tooltip[data-starting-style], .choice-tooltip[data-ending-style] { opacity: 0; transform: scale(.97); }
 .choice-list { max-height: min(22.5rem, var(--available-height)); overflow-y: auto; overscroll-behavior: contain; padding: 4px; }
@@ -85,14 +118,12 @@
 }
 .choice-option {
   box-sizing: border-box; display: flex; min-width: var(--target-pointer); min-height: var(--target-pointer); align-items: center;
-  gap: 7px; padding: 6px 8px; border-radius: var(--radius-control); outline: 0; cursor: default; user-select: none;
+  gap: 7px; padding: 6px 8px; cursor: default; user-select: none;
 }
-.choice-option[data-highlighted] { background: var(--bg-selected); }
 /* An action row (show more, retry) reads as a command after the values. */
-.choice-option[data-action] { margin-top: 4px; border-top: 1px solid var(--line-soft); border-radius: var(--radius-control); color: var(--fg); font-weight: 500; }
-.choice-check { display: flex; flex: none; width: 14px; color: var(--accent); visibility: hidden; }
+.choice-option[data-action] { margin-top: 4px; border-radius: var(--radius-control); color: var(--fg); font-weight: 500; }
+.choice-check { display: flex; flex: none; width: 14px; color: var(--accent); }
 .choice-check path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-.choice-option[data-selected] .choice-check { visibility: visible; }
 .choice-group-label { padding: 8px 8px 4px; color: var(--muted); font: 500 12px/18px var(--font-mono); }
 .choice-hint .failed { color: var(--red); font-weight: 500; }
 /* Popover: a short form, note or command under its trigger; the text wraps, never cut. */
@@ -115,24 +146,23 @@
 .choice-field-label { font: 500 12px/18px var(--font-mono); }
 .choice-input-group { gap: 0; }
 .choice-input {
-  box-sizing: border-box; width: 100%; height: var(--target-pointer); min-width: 0; padding: 0 var(--target-pointer) 0 9px; border: 1px solid var(--line-control);
-  border-radius: var(--radius-control); outline: 0; background: var(--bg); color: inherit; font: 15px/24px var(--font-sans);
+  box-sizing: border-box; width: 100%; height: var(--target-pointer); min-width: 0; padding: 0 var(--target-pointer) 0 9px; color: inherit; font: 15px/24px var(--font-sans);
 }
-.choice-input-trigger { position: absolute; right: 0; display: grid; width: var(--target-pointer); height: var(--target-pointer); place-items: center; border: 0; background: transparent; color: var(--muted); }
+.choice-input-trigger { position: absolute; right: 0; display: grid; width: var(--target-pointer); height: var(--target-pointer); place-items: center; color: var(--muted); }
 .choice-input-trigger path { fill: currentColor; }
-.choice-input-clear { position: absolute; right: var(--target-pointer); display: grid; width: var(--target-pointer); height: var(--target-pointer); place-items: center; padding: 0; border: 0; background: transparent; color: var(--muted); }
+.choice-input-clear { position: absolute; right: var(--target-pointer); display: grid; width: var(--target-pointer); height: var(--target-pointer); place-items: center; padding: 0; color: var(--muted); }
 .choice-input-clear path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
 .choice-input-group:has(.choice-input-clear) .choice-input { padding-right: calc(2 * var(--target-pointer)); }
 .choice-virtual { height: min(22.5rem, var(--available-height)); }
 /* A menu is a short set of commands, not a list to scroll: it grows to the room it has, so no row is cut at its edge.
    Only a menu taller than that room scrolls, with the list's shade at its bottom edge while rows hide below. */
 .choice-menu { max-height: var(--available-height); padding: 4px; overscroll-behavior: contain; }
-.choice-menu-note { margin: 4px 0 0; padding: 6px 8px 4px; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-.choice-menu-item { width: 100%; justify-content: space-between; border: 0; background: transparent; color: inherit; font: inherit; text-decoration: none; }
+.choice-menu-note { margin: 4px 0 0; padding: 6px 8px 4px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.choice-menu-item { width: 100%; justify-content: space-between; color: inherit; font: inherit; text-decoration: none; }
 .choice-menu-item.danger { color: var(--red); }
 .choice-tooltip {
-  display: flex; gap: 8px; padding: 4px 7px; border: 1px solid var(--line-control); border-radius: var(--radius-control);
-  background: var(--bg); color: var(--fg); box-shadow: var(--shadow-pop); font-size: 12px; transform-origin: var(--transform-origin);
+  display: flex; gap: 8px; padding: 4px 7px; border-radius: var(--radius-control);
+  font-size: 12px; transform-origin: var(--transform-origin);
   transition: transform 140ms ease-out, opacity 120ms ease-out; white-space: nowrap;
 }
 .choice-tooltip-shortcut { color: var(--muted); }
@@ -142,35 +172,20 @@
 .choice-check-label > span:not(.choice-box) { display: flex; align-items: center; gap: 7px; }
 .choice-box {
   box-sizing: border-box; display: grid; width: var(--target-pointer); height: var(--target-pointer); flex: none; place-items: center;
-  padding: 0; border: 0; border-radius: var(--radius-control); outline: 0 solid transparent; outline-offset: var(--focus-ring-offset);
-  background: transparent; color: var(--on-accent);
+  padding: 0; color: inherit;
 }
-/* The 16px box: drawn by a Checkbox, and shown in each CheckMenu item (filled when the item is checked). */
-.choice-box::before { content: ''; grid-area: 1 / 1; }
-.choice-box::before, .choice-menu-box { width: 16px; height: 16px; border: 1px solid var(--line-control); border-radius: var(--radius-control); background: var(--bg); }
-.choice-box[data-checked]::before, .choice-option[data-checked] > .choice-menu-box { border-color: var(--accent); background: var(--accent); }
-.choice-menu-box { display: grid; flex: none; place-items: center; color: var(--on-accent); }
-.choice-box-mark { z-index: 1; display: flex; grid-area: 1 / 1; }
-.choice-box-mark path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.choice-menu-box { display: grid; flex: none; place-items: center; }
 .choice-fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .choice-fieldset legend { margin-bottom: 4px; font-weight: 500; }
 .choice-fieldset-items { display: grid; gap: 2px; }
-.choice-radio::before { border-radius: 50%; }
-.choice-radio-mark { z-index: 1; grid-area: 1 / 1; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .palette .choice-field { display: block; }
 .palette .choice-input-group { width: calc(100% - 2 * var(--focus-space)); margin: var(--focus-space); }
-.palette .choice-input { height: 48px; border: 0; border-bottom: 1px solid var(--line-soft); font-size: 15px; }
+.palette .choice-input { height: 48px; font-size: 15px; }
 .palette .choice-list { max-height: min(22rem, 50dvh); }
 
-@media (hover: hover) and (pointer: fine) {
-  .choice-trigger:not([data-disabled]):hover::before, .choice-option:not([data-disabled]):hover { background: var(--bg-hover); }
-}
 @media (pointer: coarse) {
   .choice-trigger, .choice-input-group, .choice-option, .choice-check-label { min-width: var(--target-coarse); min-height: var(--target-coarse); }
-  .choice-trigger { padding-block: 0; border: 1px solid var(--line-control); background: var(--bg); }
-  .choice-trigger::before { display: none; }
-  .choice-trigger[data-active] { border-color: var(--line-strong); background: var(--bg-selected); }
-  .choice-trigger:focus-visible { outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset); }
+  .choice-trigger { padding-block: 0; }
   .choice-popup > .choice-list { --choice-rows: calc(7.5 * var(--target-coarse) + 8px); }
   .choice-input { padding-right: var(--target-coarse); }
   .choice-input-clear { right: var(--target-coarse); width: var(--target-coarse); height: var(--target-coarse); }
