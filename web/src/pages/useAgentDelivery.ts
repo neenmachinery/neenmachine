@@ -13,7 +13,7 @@ export function useAgentDrafts() {
 }
 
 export function useAgentDelivery(id: string | null, store: ReturnType<typeof useAgentDrafts>, messages: Message[], canWrite: boolean,
-  receive: (id: string, message: Message) => void, unavailable: () => void, hostContext: boolean, refreshStatus: () => void) {
+  receive: (id: string, message: Message) => Promise<void>, unavailable: () => void, hostContext: boolean, refreshStatus: () => void) {
   const draft = store.drafts.get(id) ?? { text: '' }
   const failedOnServer = messages.find((row) => draft.failed?.body.delivery_id === row.delivery_id)
   const unresolved = messages.some((row) => row.state === 'delivery_unknown')
@@ -31,14 +31,14 @@ export function useAgentDelivery(id: string | null, store: ReturnType<typeof use
       return
     }
     store.pending.current.add(id)
-    store.set(id, { sending: body, error: '' })
+    store.set(id, { text: body.text, sending: body, error: '' })
     try {
       const result = await sendDelivery(body)
       const unknown = result.message.state === 'delivery_unknown'
       const failure = unknown ? { body, unknown } : undefined
       store.set(id, { failed: id === null ? undefined : failure, ...(unresolved ? {} : { text: '' }) })
       if (id === null && failure) store.set(result.conversation_id, { failed: failure })
-      receive(result.conversation_id, result.message)
+      await receive(result.conversation_id, result.message)
     } catch (cause) {
       const refused = cause instanceof AgentRefusal
       if (refused && cause.limit && !draft.failed?.unknown) {

@@ -352,6 +352,68 @@ def test_reconciles_an_accepted_send_after_lost_ack_and_restarts(tmp_path):
     run_peer(tmp_path, test)
 
 
+@pytest.mark.parametrize("target", ["new", "default", "manual"])
+def test_first_send_creates_and_titles_once_under_concurrent_retry(
+    tmp_path, monkeypatch, target
+):
+    async def test(peer, path):
+        store = await Conversations.open()
+        existing = await store.create("An existing conversation")
+        selected = (
+            None
+            if target == "new"
+            else await store.create(
+                "New conversation" if target == "default" else "Keep my title"
+            )
+        )
+        engine = Engine(store, Tools({}), path, "pin")
+        monkeypatch.setattr(app.state, "engine", engine, raising=False)
+        runner = asyncio.create_task(engine.run())
+        try:
+            await wait_for(lambda: engine.status["engine"] == "ready")
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app),
+                base_url="http://test/agent/api/",
+            ) as client:
+                delivery = str(uuid4())
+                body = {
+                    "conversation_id": selected["id"] if selected else None,
+                    "text": "#   Check blockers\n  for launch",
+                    "delivery_id": delivery,
+                }
+                if not selected:
+                    body["new_conversation"] = True
+                first, retry = await asyncio.gather(
+                    *(client.post("messages", json=body) for _ in range(2))
+                )
+                assert first.status_code == retry.status_code == 202
+                assert first.json() == retry.json()
+                id = first.json()["conversation_id"]
+                assert id != existing["id"]
+                assert not selected or id == selected["id"]
+                assert {row["id"] for row in await store.rows()} == {id, existing["id"]}
+                assert peer.sends == [delivery]
+                detail = await store.detail(id)
+                title = (
+                    "Keep my title"
+                    if target == "manual"
+                    else "Check blockers for launch"
+                )
+                assert detail["title"] == title
+                assert detail["messages"] == [first.json()["message"]]
+                assert [
+                    data["title"]
+                    for cid, _, kind, data in store.frames
+                    if cid == id and kind == "title"
+                ] == ([] if target == "manual" else [title])
+                assert (await store.detail(existing["id"]))["messages"] == []
+        finally:
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
+    run_peer(tmp_path, test)
+
+
 def test_live_delta_and_replayed_tool_project_once(tmp_path):
     async def test(peer, path):
         engine = Engine(await Conversations.open(), Tools({}), path, "pin")

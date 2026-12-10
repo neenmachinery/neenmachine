@@ -47,6 +47,8 @@ function applyEvent(state: ThreadState, event: AgentEvent, replay: boolean): Thr
         ? state.tools.map((row) => row.call_id === tool.call_id ? { ...row, ...tool } : row) : [...state.tools, tool]
       return { ...state, tools }
     }
+    case 'title':
+      return state.conversation ? { ...state, conversation: { ...state.conversation, title: event.title } } : state
     case 'message':
       return { ...commit(state, event.message), auditVersion: state.auditVersion + 1 }
     case 'approval':
@@ -131,7 +133,7 @@ export function useAgentThread(id: string | null, signals: ThreadSignals) {
             if (event.type === 'status') latest.current.engine(event)
             if (event.type === 'turn') latest.current.turn()
             if (event.type === 'approval' && event.approval.conversation_id === conversationId) latest.current.approval(event.approval)
-            if (event.type === 'turn' || event.type === 'message' || event.type === 'approval') latest.current.changed()
+            if (event.type === 'turn' || event.type === 'message' || event.type === 'title' || event.type === 'approval') latest.current.changed()
           }
           if (event.type !== 'approval' || event.approval.conversation_id === conversationId) dispatch({ eventId, event })
         })

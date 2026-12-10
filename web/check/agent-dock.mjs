@@ -16,6 +16,10 @@ const row = { id: 'example', title: 'service overview and the follow-up checklis
 const older = { ...row, id: 'older', title: 'Previous handoff', updated_at: '2024-01-01T12:00:00Z', preview: 'No action needed.' }
 const archivedRow = { ...older, id: 'archived', title: 'Completed review', archived_at: now }
 const fresh = { ...row, id: 'fresh', title: 'ticket follow-up', preview: '' }
+const blank = { ...fresh, id: 'blank', title: 'New conversation' }
+const publication = { id: 'a'.repeat(32), title: 'Release notes', updated_at: now, size: 1, file_count: 1, version: 1,
+  subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null,
+  cover_url: null, last_opened_at: null, done_at: null, progress: null, series: null }
 const author = { name: 'fixture', login: null }
 const ticket = { id: '2'.repeat(32), key: 'ZETA-1', number: 1, title: 'OpenAI-compatible model backend (OpenRouter, Gemini API, local servers and more)', status: 'todo', priority: 'none', labels: [],
   comment_count: 0, version: 1, created_at: now, updated_at: now, created_by: author, updated_by: author, body: '', links: [],
@@ -47,6 +51,8 @@ const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url
         case '/tasks/api/tickets': return reply({ items: [ticket], next_cursor: null, has_more: false })
         case '/tasks/api/tickets/ZETA-1': return reply(ticket)
         case '/tasks/api/changes': return reply({ items: [], next: 0, has_more: false, reset_required: false })
+        case '/artifacts/api/pages': return reply([{ ...publication, url: `http://${req.headers.host}/fixture-page` }])
+        case `/artifacts/api/pages/${publication.id}`: return reply({ ...publication, url: `http://${req.headers.host}/fixture-page` })
         case '/agent/api/status': return reply({ engine: 'ready', approval_mode: 'auto', host_context: mock.capable })
         case '/agent/api/approvals': return reply({ approvals: [] })
         case '/agent/api/conversations':
@@ -54,9 +60,15 @@ const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url
           if (searchParams.get('archived') === 'true') return reply({ conversations: [archivedRow] })
           if (searchParams.get('q')) return reply({ conversations: [{ ...row, match: { message_id: 'answer', snippet: [{ text: '# **', hit: false }, { text: 'Service', hit: true }, { text: '** `status`', hit: false }] } }] })
           return reply({ conversations: mock.creates ? [fresh, row, older] : [row, older] })
+        case '/agent/api/conversations/blank': return reply({ ...blank, title: mock.blankMessage?.text ?? blank.title,
+          messages: mock.blankMessage ? [mock.blankMessage] : [], approvals: [], last_event_id: mock.cursor })
+        case '/agent/api/conversations/started': return reply({ ...blank, id: 'started', title: mock.started.text,
+          messages: [mock.started], approvals: [], last_event_id: mock.cursor })
         case '/agent/api/conversations/fresh': return reply({ ...fresh, messages: mock.freshMessages, approvals: [], last_event_id: mock.cursor })
         case '/agent/api/conversations/example': return reply({ ...row, messages: mock.messages, approvals: [], last_event_id: mock.cursor })
         case '/agent/api/conversations/example/audit': return reply({ events: [] })
+        case '/agent/api/conversations/blank/events':
+        case '/agent/api/conversations/started/events':
         case '/agent/api/conversations/fresh/events':
         case '/agent/api/conversations/example/events': {
           mock.opens++
@@ -81,7 +93,18 @@ const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url
             mock.sends.push(data)
             const user = message(data.delivery_id, 'user', data.text, { state: 'sent', delivery_id: data.delivery_id,
               context: data.context ? { ...data.context, label: 'Service restart · canonical' } : null })
+            if (data.new_conversation) {
+              mock.started = user
+              return reply({ conversation_id: 'started', message: user }, 202)
+            }
             const id = data.conversation_id ?? row.id
+            if (id === blank.id) {
+              mock.blankMessage = user
+              for (const [feed, conversation] of mock.feeds) if (conversation === id) {
+                feed.write(`id: ${++mock.cursor}\nevent: title\ndata: ${JSON.stringify({ title: user.text })}\n\n`)
+              }
+              return reply({ conversation_id: id, message: user }, 202)
+            }
             const messages = id === fresh.id ? mock.freshMessages : mock.messages
             messages.push(user)
             for (const [feed, conversation] of mock.feeds) if (conversation === id) {
@@ -97,6 +120,49 @@ const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url
     })
   } }] })
 const base = `http://127.0.0.1:${server.httpServer.address().port}`
+async function checkStartStage(page, touch, stem) {
+  const main = page.locator('main.agent')
+  const card = main.locator('.agent-compose-card')
+  const railNew = main.getByRole('button', { name: 'new conversation', exact: true })
+  const prompts = main.getByRole('group', { name: 'suggested prompts' }).getByRole('button')
+  const count = mock.sends.length
+  const creates = mock.creates
+  await page.goto(`${base}/agent`)
+  await railNew.waitFor()
+  if (touch) {
+    assert.equal(await card.isVisible(), false, 'no stray composer under mobile history')
+    await page.screenshot({ path: resolve(shots, `start-list-${stem}.png`) })
+  }
+  for (const [id, suffix] of [[null, 'unselected'], [blank.id, 'blank']]) {
+    if (!id && touch) continue
+    if (id) await page.goto(`${base}/agent?id=${id}`)
+    const first = prompts.first()
+    await first.waitFor()
+    assert.equal(await prompts.count(), 4)
+    for (const prompt of await prompts.all()) assert.ok(await prompt.isVisible())
+    const composer = await card.boundingBox()
+    const thread = await main.locator('.agent-thread-start:visible').boundingBox()
+    const midpoint = (composer.y + composer.height / 2 - thread.y) / thread.height
+    if (!touch) assert.ok(midpoint >= 0.35 && midpoint <= 0.58, `composer midpoint: ${midpoint}`)
+    console.log(`${stem} ${suffix} composer midpoint ${(100 * midpoint).toFixed(1)}%`)
+    await page.screenshot({ path: resolve(shots, `start-${suffix}-${stem}.png`) })
+    const title = await first.innerText()
+    await page.waitForFunction(() => !document.querySelector('.agent-prompts button')?.disabled)
+    await first.evaluate((button, isUnselected) => {
+      button.click()
+      button.click()
+      if (isUnselected) document.querySelector('.agent-rail-bar button').click()
+    }, !id)
+    await page.waitForURL(`${base}/agent?id=${id ?? 'started'}`)
+    await main.getByRole('heading', { name: title, exact: true }).waitFor()
+    await main.getByRole('region', { name: 'message history' }).getByText(title, { exact: true }).waitFor()
+    const { conversation_id, new_conversation, text } = mock.sends.at(-1)
+    assert.deepEqual([conversation_id, new_conversation, text], [id, id ? undefined : true, title])
+  }
+  assert.equal(mock.sends.length - count, touch ? 1 : 2, 'one send per burst of clicks')
+  assert.equal(mock.creates, creates, 'rapid rail press does not create a second conversation')
+}
+
 async function oneLine(row, label) {
   const { height, expected, clipped } = await row.evaluate(el => {
     const bounds = el.getBoundingClientRect()
@@ -517,6 +583,7 @@ try {
           if (touch) await trigger.tap()
           else await trigger.click()
           await chip.filter({ hasText: `${ticket.key} ${ticket.title}` }).waitFor()
+          await dock.getByRole('button', { name: 'Check this ticket for blockers', exact: true }).waitFor()
           const form = dock.locator('.agent-form')
           await dock.evaluate(el => Promise.allSettled(el.getAnimations().map(animation => animation.finished)))
           const bounds = await dock.boundingBox()
@@ -626,6 +693,15 @@ try {
             await palette.waitFor({ state: 'hidden' })
             assert.equal(await dock.isVisible(), true, 'Escape closes only the command palette')
           }
+          mock.capable = true
+          await page.goto(`${base}/pages/${publication.id}`)
+          await page.getByRole('heading', { name: publication.title, exact: true }).waitFor()
+          if (touch) await page.keyboard.press(']')
+          else await trigger.click()
+          await dock.getByRole('button', { name: 'Summarize key takeaways', exact: true }).waitFor()
+          assert.equal(await dock.getByRole('button', { name: 'Check this ticket for blockers', exact: true }).count(), 0)
+          await page.screenshot({ path: resolve(shots, `page-prompts-${stem}.png`), animations: 'disabled' })
+          await checkStartStage(page, touch, stem)
           console.log(`pass ${engine.name()} ${width} ${scheme}`)
         } finally { await context.close() }
       }
