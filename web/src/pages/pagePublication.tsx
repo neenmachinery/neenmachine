@@ -63,7 +63,7 @@ export function RevokePublication({ page, onClose, onRevoked }: {
 }
 
 export function Publication({ command, onClose, onSaved }: {
-  command: Command; onClose: () => void; onSaved?: (page: PublishedPage) => string | void
+  command: Command; onClose: () => void; onSaved?: (page: PublishedPage) => string | void | Promise<string | void>
 }) {
   const navigate = useNavigate()
   const replace = command.action === 'replace' ? command.page : undefined
@@ -153,9 +153,9 @@ export function Publication({ command, onClose, onSaved }: {
     <Dialog open={!closeForHistory} title={label} onOpenChange={() => { if (cleanHistory) blocker.reset(); flush(); onClose() }} busy={write.isPending} className="publication"
       closeLabel={dirty ? 'close and keep draft' : 'cancel'} description={replace && <>replace the files for <strong>{replace.title}</strong>. the published link stays the same.
         a page.json title in the new files renames the page. the current version stays in history, which keeps the newest 20 versions.</>}>
-      {(cancel, complete) => <form onSubmit={event => submit(event, page => complete(() => {
+      {(cancel, complete) => <form onSubmit={event => submit(event, page => complete(async () => {
         // The owner may add one sentence to the notice, for example why the library changed.
-        const note = onSaved ? onSaved(page) : void navigate(pageLink(page.id))
+        const note = onSaved ? await onSaved(page) : void navigate(pageLink(page.id))
         notice.success(`${replace ? 'page replaced. the published link is unchanged.' : 'page published.'}${note ? ` ${note}` : ''}`)
       }))}>
         {!online && <p role="status">{pagesOffline}</p>}
