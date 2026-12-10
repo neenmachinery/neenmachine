@@ -29,7 +29,7 @@ const geometry = rows => rows.evaluateAll(items => items.map(row => ({
 async function round(browser, width, colorScheme, gap, label) {
   const touch = width === 390
   // Leave room for all four fixed targets even when the old layout wraps at 125%.
-  const page = await browser.newPage({ viewport: { width, height: touch ? 1000 : 900 }, hasTouch: touch,
+  const page = await browser.newPage({ viewport: { width, height: touch ? 1300 : 900 }, hasTouch: touch,
     isMobile: touch, colorScheme, reducedMotion: 'reduce', serviceWorkers: 'block' })
   page.setDefaultTimeout(5000)
   // At 15px, each name fits with “just now” but wraps with “1 min ago” on the old layout.
@@ -72,10 +72,6 @@ async function round(browser, width, colorScheme, gap, label) {
     await page.waitForFunction(() => {
       const sheet = document.querySelector('.page-notes-sheet')
       return !sheet || !sheet.hasAttribute('data-starting-style') && sheet.getAnimations().length === 0
-    })
-    // Align the last row to the bottom of the scroller before capturing the fixed targets.
-    if (touch) await surface.locator('.page-notes-body').evaluate(body => {
-      body.scrollTop = Math.max(0, body.scrollHeight - body.clientHeight - 6)
     })
     const timeLabels = () => rows.locator('.page-note-meta time').allTextContents()
     assert.deepEqual(await timeLabels(), ['just now', 'just now', '58 min ago', 'just now'])
