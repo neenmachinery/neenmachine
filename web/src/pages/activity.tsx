@@ -416,7 +416,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     ? <p><Link className="button" to={event.url}>open in artifacts</Link></p> : null
   return <article className="event-detail" aria-busy={reply === 'loading' || retrying}>
     {kindLine}
-    {parent ? <p>{title}</p> : <h2 className={artifact ? 'artifact-name' : undefined}>{title ?? 'activity event'}</h2>}
+    {parent || artifact ? <p>{title}</p> : <h2>{title ?? 'activity event'}</h2>}
     {gitDetail && event?.title !== gitDetail.context.title && <p>{event?.title}</p>}
     {!event && reply !== 'loading' && <p className="muted">this event is not in the loaded list.</p>}
     {event && <p className="meta">
