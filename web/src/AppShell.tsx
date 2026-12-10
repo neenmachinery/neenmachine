@@ -77,7 +77,7 @@ export function ResizeHandle({ name, label, edge, min, max, column }: {
 
   return (
     <div className="resize-handle" role="separator" aria-orientation="vertical" aria-label={label} tabIndex={0}
-      aria-valuenow={width ?? fallback} aria-valuemin={min} aria-valuemax={Math.round(max()) || undefined}
+      aria-valuenow={width ? clamp(width) : fallback} aria-valuemin={min} aria-valuemax={Math.round(max()) || undefined}
       title="drag to resize, double-click to reset"
       onPointerDown={(event) => {
         if (event.button !== 0) return
@@ -123,6 +123,8 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   const [open, setOpen] = useState(false)
   const [palette, setPalette] = useState(false)
   const [collapsed, setCollapsed] = useState(() => stored(collapsedKey) === '1')
+  // The sidebar's minimum width has one owner, `--sidebar-min` in style.css, which also clamps the grid column.
+  const [sidebarMin] = useState(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sidebar-min')))
   // The rail exists only on a desktop; at phone width the menu shows the labels, so no tooltips.
   const desktop = useDesktop()
   const sidebar = useRef<HTMLElement>(null)
@@ -305,7 +307,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
           {desktop && agentTrigger(false)}
           {revision && !collapsed && <small className="revision" title="deployed git revision">deployed <code>{revision}</code></small>}
         </div>
-        {!collapsed && <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={180} max={() => 360} column={() => sidebar.current} />}
+        {!collapsed && <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={sidebarMin} max={() => 360} column={() => sidebar.current} />}
       </aside>
       <div className="content" ref={content}><PreviewDockTrigger.Provider value={agentTrigger(true)}>{children}</PreviewDockTrigger.Provider></div>
       {dockVisible && <AgentDock panel={dockPanel} close={() => setDock(false)} returnFocus={returnDockFocus} />}
