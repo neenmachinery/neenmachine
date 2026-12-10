@@ -8,7 +8,8 @@ const rules: [RegExp, string][] = [
   [/\btimeStamp\b/, 'reads an event time'],
   [/\bdoublePress\b/, 'uses the double-press window'],
   [/\b(?:const|let|var)\s+\w*(?:[Dd]ouble|[Pp]ress|[Cc]lick)\w*\s*=\s*\d/, 'defines a press window'],
-  [/(?:performance|Date)\.now\(\)\s*-[^\n]*[<>]=?\s*\d{3}\b/, 'compares a clock difference with a press-sized window'],
+  // A press-sized number, or a named window (`gapMs`), whatever its name.
+  [/(?:performance|Date)\.now\(\)\s*-[^\n]*[<>]=?\s*(?:\d{3}\b|[A-Za-z_$])/, 'compares a clock difference with a window'],
 ]
 
 const sources = async () => (await readdir(new URL('../src/', import.meta.url), { recursive: true }))
