@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { Table } from './csv'
 import type { DiffLine } from './highlight'
 import type { Hast, ParseContext } from './markdownParse'
@@ -85,6 +85,31 @@ export function useTextWorker<T>(ask: ((done: (value: T | null) => void) => () =
   const [reply, setReply] = useState<{ key: unknown[]; value: T | null }>()
   useEffect(() => ask?.((value) => setReply({ key, value })), key)
   return reply && reply.key.length === key.length && reply.key.every((part, n) => Object.is(part, key[n])) ? reply.value : undefined
+}
+
+// Keep the last tree while the reply grows. Parse whole snapshots so later GFM rows, list items,
+// and link definitions can still change earlier blocks. One request at a time, coalesced between replies.
+export function useAgentMarkdown(text: string | undefined, streaming: boolean) {
+  const [reply, setReply] = useState<{ text: string; tree: Hast | null }>()
+  const nextParseAt = useRef(0)
+  const pending = text !== undefined && text !== reply?.text
+  const committed = streaming ? undefined : text
+  const parseLatest = useEffectEvent(() => {
+    if (text === undefined) return
+    const snapshot = text
+    nextParseAt.current = performance.now() + 90
+    return textWorker.parse(snapshot, { agent: true }, (tree) => setReply({ text: snapshot, tree }))
+  })
+  useEffect(() => {
+    if (!pending) return
+    // Count worker time toward the cadence; a slow parse must not add another full interval.
+    const wait = nextParseAt.current - performance.now()
+    if (!streaming || !reply || wait <= 0) return parseLatest()
+    let cancel: (() => void) | undefined
+    const timer = setTimeout(() => { cancel = parseLatest() }, wait)
+    return () => { clearTimeout(timer); cancel?.() }
+  }, [pending, committed, streaming, reply])
+  return reply?.tree
 }
 
 // One worker for the page, kept for the life of the tab: only the first request pays its start.

@@ -132,7 +132,7 @@ function DeleteVersion({ page, version, onClose, finalFocus }: {
       })
     }}>
       {remove.error && !gone && <p className="form-error" role="alert">{sentence(remove.error.message)}</p>}
-      <div className="actions">{cancel}<Button ref={actsOnOnePress} tabIndex={0} type="submit" className="danger" busy={remove.isPending} disabled={!online}>
+      <div className="actions">{cancel}<Button tabIndex={0} type="submit" className="danger" busy={remove.isPending} disabled={!online}>
         {remove.isPending ? 'deleting…' : 'delete version'}</Button></div>
     </form>}
   </Dialog>

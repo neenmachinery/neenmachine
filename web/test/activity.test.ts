@@ -4,12 +4,14 @@ import { listSkips, stepTo } from '../src/ListDetail'
 import { applyChanges, selectRow } from '../src/urlParams'
 import { kindUnder, mergeNewest, prTab, readFilters, seekMore, timeline } from '../src/pages/activity'
 import { listStep } from '../src/ui'
+import { replaceGlobals } from './globals'
 
 test('notice imports without a document event listener', () => {
   // A fresh process isolates both the partial document and the notice module cache.
   const { exitCode, stderr } = Bun.spawnSync([process.execPath, '-e', `
     await import(${JSON.stringify(import.meta.resolve('sonner'))})
-    globalThis.document = { querySelector: () => null }
+    const { replaceGlobals } = await import(${JSON.stringify(new URL('./globals.ts', import.meta.url).href)})
+    replaceGlobals({ document: { querySelector: () => null } })
     await import(${JSON.stringify(new URL('../src/notice.tsx', import.meta.url).href)})
   `])
   expect({ exitCode, error: stderr.toString() }).toEqual({ exitCode: 0, error: '' })
@@ -90,10 +92,10 @@ const keyOn = (key: string, ...within: string[]) => {
 const panel = { contains: () => true } as unknown as Element
 
 test('list keys reach the list from the panel tabs and buttons, not from its media and scroll boxes', () => {
-  // underModal reads the page; bun has none. Put it back after, other files check for a missing document.
-  const page = globalThis.document
+  // underModal reads the page; bun has none.
   let caret: object | null = null
-  globalThis.document = { querySelector: () => null, getSelection: () => ({ focusNode: caret }) } as unknown as Document
+  let modal: object | null = null
+  const restore = replaceGlobals({ document: { querySelector: () => modal, getSelection: () => ({ focusNode: caret }) } })
   try {
     for (const key of ['j', 'k', 'ArrowDown', 'ArrowUp']) expect(listSkips(keyOn(key, '[role=tab]'), panel)).toBe(false)
     expect(listSkips(keyOn('Enter', '[role=tab]'), panel)).toBe(true)
@@ -117,10 +119,10 @@ test('list keys reach the list from the panel tabs and buttons, not from its med
     expect(listSkips(keyOn('j', 'input'), null)).toBe(true)
     expect(listSkips(keyOn('j', '.choice-popup'), null)).toBe(true)
     // An open modal dialog (the image viewer) takes every key.
-    globalThis.document = { querySelector: () => ({}) } as unknown as Document
+    modal = {}
     expect(listSkips(keyOn('j'), null)).toBe(true)
   } finally {
-    globalThis.document = page
+    restore()
   }
 })
 

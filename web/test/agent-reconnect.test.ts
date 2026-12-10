@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { mock } from 'node:test'
 
 import { listConversations, readConversation, readEngine, watchEvents } from '../src/pages/agentApi'
+import { replaceGlobals } from './globals'
 
 const row = { id: 'inbox', title: 'inbox', running: false, updated_at: '2026-12-09', archived_at: null }
 
@@ -90,10 +91,9 @@ async function withThread(fetch: (url: string) => Response, check: (fixture: {
   const win = Object.assign(new EventTarget(), { HTMLIFrameElement: class {} })
   const doc = Object.assign(new EventTarget(), { nodeType: 9, defaultView: win })
   const container = Object.assign(new EventTarget(), { nodeType: 1, tagName: 'DIV', ownerDocument: doc })
-  const saved = { fetch: globalThis.fetch, window: globalThis.window, IS_REACT_ACT_ENVIRONMENT: Reflect.get(globalThis, 'IS_REACT_ACT_ENVIRONMENT') }
   const error = console.error
   const logs: unknown[][] = []
-  Object.assign(globalThis, { window: win, IS_REACT_ACT_ENVIRONMENT: true, fetch: async (url: string) => fetch(url) })
+  const restore = replaceGlobals({ window: win, IS_REACT_ACT_ENVIRONMENT: true, fetch: async (url: string) => fetch(url) })
   const root = createRoot(container as unknown as Element)
   let thread!: ReturnType<typeof useAgentThread>
   function Page() {
@@ -108,7 +108,7 @@ async function withThread(fetch: (url: string) => Response, check: (fixture: {
   } finally {
     await act(async () => root.unmount())
     mock.timers.reset()
-    Object.assign(globalThis, saved)
+    restore()
     console.error = error
   }
 }
