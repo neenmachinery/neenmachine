@@ -96,13 +96,14 @@ export function AgentAccounts({ compact = false }: { compact?: boolean }) {
 
   const openAccounts = (event: MouseEvent<HTMLButtonElement>) => openDialog(event, () => { setOpen(true); check(); checkAccounts() })
 
-  // While no session is resident, the next session uses the default account.
-  const idle = accounts?.accounts.find((account) => account.default)
+  // The summary names the resident session's account; with no resident session, the next one uses the default account.
+  const resident = accounts?.accounts.find((account) => account.current)
+  const idle = resident ? undefined : accounts?.accounts.find((account) => account.default)
   const idleProvider = idle && (accountProvider[idle.id.split(':')[0]] ?? idle.id.split(':')[0])
   return <>
-    {!compact && accounts && !accountsError && <span className="agent-status agent-account-summary" title={current?.label ?? idle?.id}>
+    {!compact && accounts && !accountsError && <span className="agent-status agent-account-summary" title={(current ?? resident)?.label ?? idle?.id}>
       {current ? `${current.label}${currentUsage ? ` · ${currentUsage.used_percent}% used${current.usage.freshness === 'now' ? '' : ' (last known)'}` : ''}`
-        : idle ? `${idle.label} (${idleProvider})` : accounts.accounts.length ? 'current account unknown' : 'no account'}
+        : resident ? resident.label : idle ? `${idle.label} (${idleProvider})` : accounts.accounts.length ? 'current account unknown' : 'no account'}
     </span>}
     {compact ? <IconButton ref={opener} aria-haspopup="dialog" aria-label="accounts and limits" title="accounts and limits" onClick={openAccounts}><Glyph name="account" /></IconButton>
       : <Button ref={opener} aria-haspopup="dialog" onClick={openAccounts}>accounts and limits</Button>}
