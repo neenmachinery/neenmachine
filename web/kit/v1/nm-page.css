@@ -99,10 +99,11 @@ table { width: 100%; border-collapse: collapse; margin: 0 0 1.1rem; font: 14.5px
 th, td { text-align: left; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--line); }
 th:not(:first-child), td:not(:first-child) { text-align: right; }
 th { color: var(--muted); font-weight: 600; }
-/* wrap long words and urls without collapsing short columns; scroll only the table if it still cannot fit */
-table.text { display: block; overflow-x: auto; }
-
-table.text :is(th, td) { text-align: left; vertical-align: top; min-width: calc(1.5rem + 4ch); overflow-wrap: anywhere; }
+table.text { display: block; overflow-x: auto; container-type: inline-size; }
+/* An empty caption lets the rows share one table layout that is at least as wide as the scroller. */
+table.text::before { content: ""; display: table-caption; min-width: 100cqw; }
+table.text :is(th, td) { text-align: left; vertical-align: top; overflow-wrap: break-word; }
+table.text :is(a, code) { overflow-wrap: anywhere; }
 tr:last-child td { border-bottom: 0; }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(6.5rem, 1fr)); gap: 0.75rem; margin: 1.75rem 0; }
 .stats > * { background: var(--panel); padding: 0.8rem 1rem; }

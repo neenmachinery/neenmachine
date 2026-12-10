@@ -757,6 +757,12 @@ def test_note_commands_name_an_unknown_page(origin, tmp_path, lesson, command):
     assert err.splitlines()[-1] == (
         "nm-pages: page nope not found. fix: check the page id; run 'nm-pages list'."
     )
+    assert run(origin, tmp_path, command, "nope", *suffix[command], code=3) == {
+        "ok": False,
+        "status": 404,
+        "code": "page_not_found",
+        "detail": "page nope not found.",
+    }
 
 
 @pytest.mark.parametrize("command", ["resolve", "update"])

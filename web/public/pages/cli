@@ -394,7 +394,9 @@ def api_error(response):
         fix = VERSION_FIXES[detail]
     return Failure(
         exit_code,
-        "http_error",
+        "page_not_found"
+        if status == 404 and detail == "Page not found"
+        else "http_error",
         detail if isinstance(detail, str) else f"pages returned HTTP {status}.",
         fix,
         status=status,
@@ -1155,7 +1157,7 @@ def require_page(base, page_id):
     try:
         request(base, "GET", f"/pages/{quote(page_id, safe='')}")
     except Failure as exc:
-        if exc.error["status"] == 404:
+        if exc.error["code"] == "page_not_found":
             exc.error["detail"] = f"page {page_id} not found."
         raise
 
@@ -1715,8 +1717,8 @@ render()
 </div>
 <h2 id="summary">Summary</h2>
 <p>Lead with the finding, then the evidence.</p>
-<!-- class="text": a table of words, every column left-aligned and wrapping. A plain table (below)
-     right-aligns every column after the first, for numbers. -->
+<!-- class="text": a table of words, wrapping at spaces. Put long URLs and paths in a link
+     or inline code so they can break anywhere. A plain table (below) right-aligns numeric columns. -->
 <table class="text">
 <thead><tr><th>Question</th><th>Recommendation</th><th>Why</th></tr></thead>
 <tbody><tr><td>What needs a decision</td><td>The option to take</td><td>One line of evidence or reasoning.</td></tr></tbody>
