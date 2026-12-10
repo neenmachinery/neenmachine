@@ -67,19 +67,38 @@ export class MiniDocument {
   createComment(text: string): MiniNode { const node = new MiniNode(this, '#comment'); node.textContent = text; return node }
 }
 
-const documentShim = new MiniDocument()
-const globalObject = globalThis as Record<string, unknown>
-globalObject.window = globalObject
-globalObject.navigator = { platform: 'Bun', userAgent: 'Bun' }
-globalObject.document = documentShim
-globalObject.location = { origin: 'http://localhost', href: 'http://localhost/' }
-globalObject.devicePixelRatio = 1
-globalObject.Element = MiniNode
-globalObject.HTMLElement = MiniNode
-globalObject.SVGElement = MiniNode
-globalObject.HTMLCanvasElement = MiniCanvas
-globalObject.FontFace = class { family: string; constructor(family: string) { this.family = family } load() { return Promise.resolve(this) } }
-globalObject.Path2D = class { constructor(_path?: string) {} }
+// The renderer owns these globals only while it renders, then puts back exactly what was there: tests share one
+// process, so a shim left installed (or one another test replaced) would break whichever file runs next.
+const domShim: Record<string, unknown> = {
+  window: globalThis,
+  navigator: { platform: 'Bun', userAgent: 'Bun' },
+  document: new MiniDocument(),
+  location: { origin: 'http://localhost', href: 'http://localhost/' },
+  devicePixelRatio: 1,
+  Element: MiniNode,
+  HTMLElement: MiniNode,
+  SVGElement: MiniNode,
+  HTMLCanvasElement: MiniCanvas,
+  FontFace: class { family: string; constructor(family: string) { this.family = family } load() { return Promise.resolve(this) } },
+  Path2D: class { constructor(_path?: string) {} },
+}
+// Overlapping renders share one install: the first in installs, the last out restores.
+let rendering = 0
+let restoreDom = () => {}
+async function withDom<T>(render: () => Promise<T>): Promise<T> {
+  if (rendering++ === 0) {
+    const saved = Object.keys(domShim).map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const)
+    for (const [name, value] of Object.entries(domShim)) Object.defineProperty(globalThis, name, { configurable: true, enumerable: true, writable: true, value })
+    restoreDom = () => {
+      for (const [name, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor)
+        else Reflect.deleteProperty(globalThis, name)
+      }
+    }
+  }
+  try { return await render() }
+  finally { if (--rendering === 0) restoreDom() }
+}
 
 const allowedTags = new Set(['svg', 'defs', 'clipPath', 'mask', 'g', 'rect', 'ellipse', 'path', 'text'])
 const allowedAttributes = new Set([
@@ -216,7 +235,11 @@ function validateRasterOutput(png: Uint8Array, width: number, height: number): v
   if (png.byteLength > MAX_OUTPUT_BYTES || ![137, 80, 78, 71, 13, 10, 26, 10].every((byte, index) => png[index] === byte)) throw new Error('renderer output is not a bounded PNG')
 }
 
-export async function renderBoard(inputBytes: Uint8Array, checkCandidate: boolean | string[] = false): Promise<{ png: Uint8Array; warnings: Warning[]; pixels: Uint8Array; width: number; height: number; svg: string }> {
+type Rendered = { png: Uint8Array; warnings: Warning[]; pixels: Uint8Array; width: number; height: number; svg: string }
+export const renderBoard = (inputBytes: Uint8Array, checkCandidate: boolean | string[] = false): Promise<Rendered> =>
+  withDom(() => render(inputBytes, checkCandidate))
+
+async function render(inputBytes: Uint8Array, checkCandidate: boolean | string[]): Promise<Rendered> {
   const input = parseInput(inputBytes)
   const manifest = await loadManifest(input.font_path)
   const excalidraw = await import('@excalidraw/excalidraw')

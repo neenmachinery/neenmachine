@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createMemoryRouter, type Location, RouterProvider } from 'react-router'
 import { attachRouter, type ParamChanges, planWrite, type Snapshot, type Unwritten, useUrlSearch } from '../src/urlParams'
+import { replaceGlobals } from './globals'
 
 const at = (href: string, key: string, state: unknown = null): Location => {
   const url = new URL(href, 'http://x.invalid')
@@ -75,9 +76,8 @@ test("a commit the owner did not write resets the box to the URL's q and cancels
     return null
   }
   const router = createMemoryRouter([{ path: '/tasks', Component: Page }], { initialEntries: ['/tasks?q=a'] })
-  const saved = { window: globalThis.window, act: Reflect.get(globalThis, 'IS_REACT_ACT_ENVIRONMENT') }
   doc.defaultView = { event: undefined, document: doc, HTMLIFrameElement: class {}, history: { get state() { return { key: router.state.location.key } } } }
-  Object.assign(globalThis, { window: doc.defaultView, IS_REACT_ACT_ENVIRONMENT: true })
+  const restore = replaceGlobals({ window: doc.defaultView, IS_REACT_ACT_ENVIRONMENT: true })
   const root = createRoot(container as unknown as Element)
   try {
     attachRouter(router)
@@ -92,6 +92,6 @@ test("a commit the owner did not write resets the box to the URL's q and cancels
   } finally {
     await act(async () => root.unmount())
     router.dispose()
-    Object.assign(globalThis, { window: saved.window, IS_REACT_ACT_ENVIRONMENT: saved.act })
+    restore()
   }
 })

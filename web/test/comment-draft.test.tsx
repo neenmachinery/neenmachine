@@ -1,11 +1,13 @@
-import { beforeEach, expect, test } from 'bun:test'
+import { beforeAll, beforeEach, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import type { Comment } from '../src/pages/tasksApi'
+import { useGlobals } from './globals'
 
 // The module listens for page unload when it loads.
-Object.assign(globalThis, { window: { addEventListener() {}, removeEventListener() {}, clearTimeout() {}, setTimeout() {} } })
-const { useCommentDraft } = await import('../src/pages/commentDraft')
+useGlobals({ window: { addEventListener() {}, removeEventListener() {}, clearTimeout() {}, setTimeout() {} } })
+let useCommentDraft: typeof import('../src/pages/commentDraft').useCommentDraft
+beforeAll(async () => { ({ useCommentDraft } = await import('../src/pages/commentDraft')) })
 const key = 'nm:task:["/tasks","comment:NM-1"]'
 beforeEach(() => {
   const entries = new Map<string, string>()
