@@ -285,9 +285,9 @@ const ticketHref = (url: unknown): url is string => typeof url === 'string' && /
 function isTicketContext(value: any, event: Activity): value is TicketContext {
   const { ticket, change, comments } = value
   return ticketHref(value.url) && value.url === event?.url && event.source === 'neenmachine' && ticketKinds.has(event.kind) &&
-    typeof ticket?.key === 'string' && typeof ticket.title === 'string' && typeof ticket.body === 'string' &&
+    'string' === typeof ticket?.key && typeof ticket.title === 'string' && typeof ticket.body === 'string' &&
     typeof ticket.body_truncated === 'boolean' && statuses.includes(ticket.status) && ticketPriorities.includes(ticket.priority) &&
-    typeof ticket.project?.id === 'string' && typeof ticket.project.key === 'string' && typeof ticket.project.name === 'string' &&
+    typeof ticket.project?.id === 'string' && 'string' === typeof ticket.project.key && typeof ticket.project.name === 'string' &&
     (ticket.arc === null || isArcRef(ticket.arc)) &&
     (change?.type === 'status' ? (change.before === null || statuses.includes(change.before)) && statuses.includes(change.after)
       : change?.type === 'comment' ? typeof change.comment_id === 'string' : change?.type === 'other' && typeof change.label === 'string') &&
