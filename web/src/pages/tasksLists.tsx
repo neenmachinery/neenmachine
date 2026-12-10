@@ -59,9 +59,10 @@ export function Projects({ data, path, q, backFocus, onCreated, onDeleted, onCha
         <Cell iso={project.updated_at} />
       </>}
       href={(project) => `/tasks?view=tickets&project=${encodeURIComponent(project.key)}`}
-      panel={(id, row) => id === NEW
+      panel={(id) => id === NEW
         ? <ProjectForm onSaved={onCreated} />
-        : <ProjectPanel key={id} projectKey={id} item={row} onChanged={onChanged} onDeleted={onDeleted} />}>
+        // The row's id is the key; the panel confirms a save by the project's own id.
+        : <ProjectPanel key={id} projectKey={id} item={paging.items.find(({ key }) => key === id)} onChanged={onChanged} onDeleted={onDeleted} />}>
       {rows.length === 0 && <p className="list-note muted">{q ? 'no projects match.' : 'no projects yet. choose new project to start one.'}</p>}
       <More left={paging.total - paging.items.length} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
