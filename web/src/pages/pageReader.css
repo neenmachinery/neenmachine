@@ -84,7 +84,7 @@
 .page-notes-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .page-notes-count { font-size: 12px; font-variant-numeric: tabular-nums; }
 .page-notes-list { margin: 0; padding: 0; list-style: none; }
-.page-note { display: grid; gap: 3px; padding: 10px 0; border-top: 1px solid var(--line-soft); }
+.page-note { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; padding: 10px 0; border-top: 1px solid var(--line-soft); }
 .page-note:last-child { border-bottom: 1px solid var(--line-soft); }
 .page-note.pending { opacity: .6; }
 .page-note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -95,8 +95,24 @@
 .page-note-text.clamped { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 12; line-clamp: 12; }
 .page-note .page-note-more { justify-self: start; }
 .page-notes-viewing { color: var(--fg); font-size: 12px; }
-.page-note-meta { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.page-note-meta {
+  display: flex; gap: .35em; color: var(--muted); font-size: 12px; line-height: 1.5;
+  block-size: 1.5em; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.page-note-meta > :not(.page-note-author, .page-note-anchor) { flex: none; }
+.page-note-author { flex: 0 1 auto; }
+/* Give up the anchor before cutting into the author. */
+.page-note-anchor { flex-shrink: 10000; }
+.page-note-author, .page-note-anchor { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
+.page-note-status[aria-hidden] { visibility: hidden; }
 .page-note .actions { margin-top: 4px; }
+.page-note .page-note-controls { flex-wrap: nowrap; }
+.page-note-controls > .button, .page-note-resolution > :not(.page-note-resolver) { flex: none; }
+.page-note-resolution {
+  display: flex; gap: .3em; min-inline-size: 0; margin-inline-start: auto;
+  color: var(--muted); font-size: 12px; line-height: 1.5; white-space: nowrap;
+}
+.page-note-resolver { overflow: hidden; text-overflow: ellipsis; }
 /* A ghost button's text lines up with the note's text: its padding and border go out to the left. */
 .page-note :is(.actions > .button.ghost:first-child, .page-note-more) { margin-left: -11px; }
 /* Inset, so the ring is not clipped at the edge of the list that scrolls. */
