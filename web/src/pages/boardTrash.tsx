@@ -87,11 +87,13 @@ export function rowSettle(list: () => Element | null | undefined) {
 
 // Focus for rows that leave or come back: a row that leaves while it holds focus hands it to the next row (the previous
 // at the end, `fallback` when none is left); a row that comes back takes focus when focus was lost or in the list.
+// A keyed leave lands on the same control in the next row (its trash, not its link), so the next Enter does the same thing.
 export function useRowFocus(list: RefObject<HTMLUListElement | null>, rows: { id: string }[], fallback: () => HTMLElement | null | undefined) {
   const shown = useRef(rows)
   shown.current = rows
-  const target = useRef<string | null | undefined>(undefined)
+  const target = useRef<{ id: string | null; control: number }>(undefined)
   const row = (id: string) => list.current?.querySelector<HTMLElement>(`[data-board="${CSS.escape(id)}"]`)
+  const controls = (id: string) => [...row(id)?.querySelectorAll<HTMLElement>('a, button') ?? []]
   const [settle] = useState(() => rowSettle(() => list.current))
   // Capture on the document runs before React's root listener, so no row action sees the dropped click.
   useEffect(() => {
@@ -99,21 +101,24 @@ export function useRowFocus(list: RefObject<HTMLUListElement | null>, rows: { id
     return () => document.removeEventListener('click', settle.click, true)
   }, [settle])
   useLayoutEffect(() => {
-    const id = target.current
-    if (id === undefined) return
+    const next = target.current
+    if (!next) return
     target.current = undefined
-    ;(id === null ? fallback() : row(id)?.querySelector<HTMLElement>('a, button'))?.focus()
+    ;(next.id === null ? fallback() : controls(next.id)[next.control])?.focus()
   }, [rows])
   return {
     // `held`: the row's own control had focus, even if a dialog it opened has it now.
     leaving(id: string, held = false) {
       const at = shown.current.findIndex((item) => item.id === id)
       settle.left()
-      if (at >= 0 && (held || focusLost() || row(id)?.contains(document.activeElement))) target.current = (shown.current[at + 1] ?? shown.current[at - 1])?.id ?? null
+      const active = document.activeElement as HTMLElement | null
+      const keyed = active?.matches(':focus-visible') ? controls(id).indexOf(active) : -1
+      if (at >= 0 && (held || focusLost() || row(id)?.contains(active)))
+        target.current = { id: (shown.current[at + 1] ?? shown.current[at - 1])?.id ?? null, control: Math.max(keyed, 0) }
       return at
     },
     arriving(id: string) {
-      if (focusLost() || list.current?.contains(document.activeElement)) target.current = id
+      if (focusLost() || list.current?.contains(document.activeElement)) target.current = { id, control: 0 }
     },
   }
 }

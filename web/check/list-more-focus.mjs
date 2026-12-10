@@ -112,7 +112,7 @@ const writeFixtures = {
   '/artifacts/api/limits': { max_bytes: 2_000_000 },
   '/artifacts/api/pages': [published],
   '/artifacts/api/page-notes': { notes: [], next_after: 0, has_more: false, reset_required: false },
-  '/board/api/boards': { items: [], total: 0, limit: 50, offset: 0 },
+  '/board/api/boards': { items: [hex(8), hex(9)].map((id, n) => ({ id, title: `ux board${n ? ' 2' : ''}`, revision: 1, updated_at: now })), total: 2, limit: 50, offset: 0 },
   '/board/api/trash': { items: [{ id: hex(8), title: 'ux board', deleted_at: now, purge_at: future }], total: 1, offset: 0 },
   '/relay/api/admin/machines': { items: [machine], next_cursor: null },
   '/relay/api/admin/enrollment-tokens': { items: [token], next_cursor: null },
@@ -174,6 +174,9 @@ const writes = [
   { ...revoke, name: 'pages revoke unknown result', status: 503, reply: { detail: 'unavailable' } },
   { name: 'board create', path: '/board', fill: ['create a board', 'ux board'], button: 'create board', write: 'POST /board/api/boards',
     reply: { id: hex(8), title: 'ux board', revision: 0, updated_at: now }, leaves: true },
+  // `next`: the control that must hold focus once the write is done; a second Enter there must not leave the page.
+  { name: 'board list trash', path: '/board', button: 'move ux board to trash', write: `DELETE /board/api/boards/${hex(8)}`,
+    reply: { id: hex(8), title: 'ux board', deleted_at: now, purge_at: future }, next: 'move ux board 2 to trash' },
   { name: 'board trash purge', path: '/board/trash', open: press('delete ux board permanently'), button: 'delete permanently',
     write: `DELETE /board/api/trash/${hex(8)}`, reply: {} },
   // `after`: the lists the server returns once the write is done. A revoke removes its own opener from the panel.
@@ -243,6 +246,13 @@ async function pressWrite(browser, engine, viewport, row) {
       const active = document.activeElement
       return active.matches(':focus-visible') && [active, active.parentElement].some(element => getComputedStyle(element).outlineStyle !== 'none')
     })) failures.push(`${label} done: no visible focus on ${done}`)
+    if (row.next) {
+      const name = await page.evaluate(() => document.activeElement.getAttribute('aria-label') ?? document.activeElement.textContent.trim())
+      if (name !== row.next) failures.push(`${label} done: expected focus on ${row.next}, got ${name}`)
+      await page.keyboard.press('Enter')
+      await page.waitForTimeout(300)
+      if (new URL(page.url()).pathname !== row.path) failures.push(`${label}: the next Enter left ${row.path} for ${new URL(page.url()).pathname}`)
+    }
   } catch (error) {
     failures.push(`${label}: ${error.message.split('\n')[0]}`)
   } finally {

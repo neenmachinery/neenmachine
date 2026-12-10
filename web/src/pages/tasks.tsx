@@ -209,7 +209,8 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
 
       <div className="filter-bar" role="search" aria-label={listName}>
         {!desktop && <TaskViewSwitcher filters={filters} />}
-        <TicketFilters filters={filters} listName={listName} projectOptions={projectOptions} arcOptions={arcOptions} setFilter={setFilter} />
+        {/* The pending URL's filters while the list loads, so a second pick adds to the first instead of replacing it. */}
+        <TicketFilters filters={pending ? readFilters(new URLSearchParams(navigation.location.search)) : filters} listName={listName} projectOptions={projectOptions} arcOptions={arcOptions} setFilter={setFilter} />
         {view === 'projects' && (
           <button type="button" className="button ghost toggle" aria-pressed={filters.archived} onClick={() => setFilter({ archived: filters.archived ? null : 'all' })}>include archived</button>
         )}
