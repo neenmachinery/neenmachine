@@ -269,8 +269,9 @@ function NoteActions({ note, online, pending, write }: { note: ShownNote; online
   </div>
   const resolved = note.status === 'resolved'
   return <div className="actions">
-    {/* Safari's mouse press does not focus a button; this one stays, so focus stays on it. */}
-    <Button ref={actsOnOnePress} compact className="ghost" disabled={!online} onClick={event => {
+    {/* Safari's mouse press does not focus a button, and blurs the one that had focus: the press keeps focus where it
+        was, and the click (not an ignored one) puts it here. The button stays, so focus stays on it. */}
+    <Button ref={actsOnOnePress} compact className="ghost" disabled={!online} onMouseDown={event => event.preventDefault()} onClick={event => {
       event.currentTarget.focus()
       write({ resolve: note, resolved: !resolved })
     }}>{resolved ? 'reopen' : 'resolve'}</Button>
