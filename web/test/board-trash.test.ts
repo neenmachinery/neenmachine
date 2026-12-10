@@ -11,10 +11,10 @@ afterAll(actsOnOnePress({ localName: 'div', contains: () => false } as unknown a
 // first (window capture), then the list's settle (document capture).
 let clock = 0
 const noop = () => {}
-function press(settle: ReturnType<typeof rowSettle>, target: object, at: number, detail = 1) {
+function press(settle: ReturnType<typeof rowSettle>, target: object, at: number, detail = 1, x = 0) {
   const timeStamp = clock + at
   if (detail) {
-    dispatch('pointerdown', { target, timeStamp, preventDefault: noop, stopPropagation: noop })
+    dispatch('pointerdown', { target, timeStamp, clientX: x, clientY: 0, preventDefault: noop, stopPropagation: noop })
     dispatch('pointerup', { target, timeStamp })
   }
   let dropped = false
@@ -25,12 +25,13 @@ function press(settle: ReturnType<typeof rowSettle>, target: object, at: number,
 }
 
 const control = { closest: () => control }
-function rows(gap: number, { leaves = true, detail = 1, inside = true, on = control as object } = {}) {
+// `apart`: the second tap is on another row's control, that many px below the first (0: the row that moved up).
+function rows(gap: number, { leaves = true, detail = 1, inside = true, on = control as object, apart = 0 } = {}) {
   clock += 100_000
   const settle = rowSettle(() => ({ contains: () => inside }) as unknown as Element)
   const acted: number[] = []
   for (const [row, at] of [[1, 1000], [2, 1000 + gap]]) {
-    if (!press(settle, on, at, detail)) continue
+    if (!press(settle, row === 2 && apart ? { closest: () => control } : on, at, detail, row === 2 ? apart : 0)) continue
     acted.push(row)
     if (leaves) settle.left() // the request finished before the second tap: the row leaves at once
   }
@@ -44,6 +45,11 @@ test('a double tap on a row action acts on one row, not on the row that moved un
 
 test('a deliberate second tap after the double-press window acts on the next row', () => {
   expect(rows(550)).toEqual([1, 2])
+})
+
+// Restoring one board, then another further down (NM-196).
+test('a tap on another row at another spot acts, even after a row left', () => {
+  expect(rows(300, { apart: 40 })).toEqual([1, 2])
 })
 
 test('a double tap acts twice when no row left in between', () => {

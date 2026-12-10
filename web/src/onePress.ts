@@ -1,45 +1,56 @@
 // The one owner of double-press timing. Nothing else compares event times for a press (test/press-owner.test.ts).
 //
 // One press acts once, for a button whose press writes (publish, restore, delete): use `actsOnOnePress` as the ref of the
-// button, or of a container (a dialog) whose submit buttons write. After a guarded button acts, a second press of the
-// same kind within `doublePress` ms on any guarded button does nothing. One window for all of them, because the first
-// press can change what sits under the pointer or the focus (a list refetches, a dialog closes, continue becomes
-// publish), so the second press of a double press lands on another write button.
-// - pointer: a press acts only if it began on this button while enabled, and is not the second press of a double press
-//   (a guarded button acted, by pointer or key, within the window). A pointerdown anywhere else ends a double press.
-// - keyboard (detail 0), or a click with no pointerdown before it (some assistive tech): acts unless a guarded button
-//   acted by key within the window, even with a pointerdown elsewhere in between (Enter pressed twice while a dialog
-//   closes). A key after a pointer press is a new press. A pointer press after a key press is still a double press.
+// button, or of a container (a dialog) whose submit buttons write. After a guarded button acts, a second press within
+// `doublePress` ms does nothing if it is the second half of a double press: on the same button, or (pointer only) on the
+// same screen spot, because the first press moved another write button under the pointer (a dialog's continue becomes
+// publish, a row leaves and the next row moves up). A press on another button at another spot is a new press and acts
+// (resolving one note, then the next, 300 ms apart).
+// - pointer: a press acts only if it began on this button while enabled, and is not the second half of a double press
+//   (by pointer or key). A pointerdown anywhere else ends a double press.
+// - keyboard (detail 0), or a click with no pointerdown before it (some assistive tech): acts unless the same key acted on
+//   the same button within the window, even with a pointerdown elsewhere in between (Enter pressed twice while a dialog
+//   closes). A key after a pointer press is a new press. A pointer press after a key press on the same button is still a
+//   double press.
 // - a held key: its repeats never act. Enter on a guarded button, or in a field of a form whose submit is guarded, acts on
 //   the first keydown only (a held Enter on continue would otherwise publish from the name field once the window ends).
 //   Once a key press acted, its repeats do nothing anywhere until its keyup: the write can move focus to another control
 //   (save view gives it back to the view menu's trigger), and the repeats would press it.
 // - a failed write ends the double press: once the button that acted is no longer busy (`aria-disabled`) and the page
 //   shows an error (an alert, or an error notice), its next press is a retry and acts. A write that succeeded keeps the
-//   window. Another write button stays in the window.
+//   window. Another write button at the same spot stays in the window.
 // A press on a disabled button does nothing at all: it keeps focus where it was, so a popup it would close stays open.
-// `isSecondPress` tells a dialog that a press outside it is the second press of a double press (on its opener, or inside
-// it when the first press shrank it), so the dialog stays open.
-// A double press is two presses within the platform's default double-click time (500 ms on macOS and Windows).
-// The checks in check/*.mjs that press twice mirror this value.
+// `isSecondPress` tells a dialog that a press outside it is the second half of a double press (on its opener, or inside
+// it when the first press shrank it: the same spot), so the dialog stays open.
+// A double press is two presses within the platform's default double-click time (500 ms on macOS and Windows), at most
+// `spot` px apart unless on the same target. The checks in check/*.mjs that press twice mirror this value.
 const doublePress = 500
+const spot = 8
+
+// A press: when it began (pointerdown, or a key's click), on what, and where (a key press has no spot).
+type Press = { at: number; on: EventTarget | null; x?: number; y?: number }
+// Whether `event` is the second half of a double press that began with `first`.
+const doubles = (first: Press | undefined, event: Event, on: EventTarget | null) => !!first && event.timeStamp - first.at < doublePress
+  && (first.on === on || first.x !== undefined && first.y !== undefined
+    && Math.hypot((event as PointerEvent).clientX - first.x, (event as PointerEvent).clientY - first.y) <= spot)
 
 const guards = new Set<Element>()
-// When a guarded button last acted by key; when the current double press began: the pointerdown of the press that
-// acted, or the click of a key (a pointerdown elsewhere ends it); when the last pointerdown began.
-let keyed = -Infinity
-let pressed = -Infinity
-let lastDown = -Infinity
+// The last key press that acted, and which key; the press that began the current double press: the pointerdown of the
+// press that acted, or the click of a key (a pointerdown elsewhere ends it); the last pointerdown.
+let keyed: (Press & { key?: string }) | undefined
+let pressed: Press | undefined
+let lastDown: Press | undefined
 // The guarded button whose write settled since it last acted.
 let settled: Element | undefined
-// The Enter or Space that is down; the one whose press acted, until its keyup.
+// The Enter or Space that is down; the one whose press acted, until its keyup; the last one pressed.
 let keyDown: string | undefined
 let held: string | undefined
-// The pointerdown since the last click: on which guarded button (null: elsewhere), whether it may act, and whether it
-// came within the window of the pointerdown before it. A pointerdown whose click never came (a drag released off the
+let lastKey: string | undefined
+// The pointerdown since the last click: on which guarded button (null: elsewhere), whether it may act, whether it is the
+// second half of a double press with the pointerdown before it, and the press it begins. A pointerdown whose click never came (a drag released off the
 // window) stops counting `doublePress` ms after its pointerup, so it cannot swallow a later click with no pointerdown.
-let down: { on: Element | null; acts: boolean; second: boolean; at: number; until?: number } | undefined
-// Clicks that are the second press of a double press.
+let down: { on: Element | null; acts: boolean; second: boolean; press?: Press; until?: number } | undefined
+// Clicks that are the second half of a double press.
 const seconds = new WeakSet<Event>()
 
 // The guarded button at `node`: a guarded button, or a submit button inside a guarded container.
@@ -54,19 +65,19 @@ function guarded(node: unknown) {
 
 // All on the window, in capture: before a popup's outside-press handler, React's handlers, and a form's submit.
 function onDown(event: PointerEvent) {
-  const second = event.timeStamp - lastDown < doublePress
-  lastDown = event.timeStamp
+  const second = doubles(lastDown, event, event.target)
+  lastDown = { at: event.timeStamp, on: event.target, x: event.clientX, y: event.clientY }
   const button = guarded(event.target)
   if (!button) {
-    pressed = -Infinity
-    down = { on: null, acts: false, second, at: event.timeStamp }
+    pressed = undefined
+    down = { on: null, acts: false, second }
     return
   }
   if (button.disabled) {
     event.preventDefault()
     event.stopPropagation()
   }
-  down = { on: button, acts: !button.disabled && (event.timeStamp - pressed >= doublePress || retry(button)), second, at: event.timeStamp }
+  down = { on: button, acts: !button.disabled && (!doubles(pressed, event, button) || retry(button)), second, press: { ...lastDown, on: button } }
 }
 
 // A press on the button whose write failed is a retry. The failure shows as an alert, or an error notice.
@@ -80,12 +91,12 @@ function onClick(event: MouseEvent) {
   if (event.detail && press?.second) seconds.add(event)
   if (!button) return
   const byKey = !(event.detail && press)
-  const acts = byKey ? event.timeStamp - keyed >= doublePress || retry(button) : press.on === button && press.acts
+  const acts = byKey ? !(doubles(keyed, event, button) && keyed?.key === lastKey) || retry(button) : press.on === button && press.acts
   if (acts) {
     // Pointerdown to pointerdown: WebKit fires a tap's click up to 9 ms after its pointerdown.
-    pressed = byKey ? event.timeStamp : press.at
+    pressed = byKey ? { at: event.timeStamp, on: button } : press.press
     if (byKey) {
-      keyed = event.timeStamp
+      keyed = { at: event.timeStamp, on: button, key: lastKey }
       held = keyDown
     }
     settled = undefined
@@ -107,7 +118,7 @@ const onCancel = () => { down = undefined }
 function onKey(event: KeyboardEvent) {
   if (event.key !== 'Enter' && event.key !== ' ') return
   if (!event.repeat) {
-    keyDown = event.key
+    keyDown = lastKey = event.key
     held = undefined
   } else if (event.key === held) {
     event.preventDefault()
@@ -152,5 +163,5 @@ export function actsOnOnePress(element: Element | null) {
   return () => { guards.delete(element) }
 }
 
-// A pointer click that began within the window of the press before it.
+// A pointer click that began within the window of the press before it, on the same target or the same spot.
 export const isSecondPress = (event: Event) => seconds.has(event)

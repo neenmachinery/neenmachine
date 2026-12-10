@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test'
 import { busyEnds, dispatch } from './press-window'
 import { actsOnOnePress, isSecondPress } from '../src/onePress'
 
-// A press is a pointerdown on `on` at `at` ms, then (unless `on` is disabled or elsewhere) a pointerup and a click on
+// A press is a pointerdown on `on` at `at` ms and `x` px (default 0: the buttons sit at one spot), then (unless `on` is disabled or elsewhere) a pointerup and a click on
 // it. A key is a click with detail 0 and no pointerdown. An Enter is a keydown, then (unless prevented) the click it
 // makes: on the button, or from a field on the form's submit button (a). The rows count how many clicks act (reach
 // the button's own handlers). The fake DOM runs the window's capture listeners, as a browser does. A settle is the
@@ -25,9 +25,9 @@ afterEach(() => cleanups.splice(0).forEach(cleanup => cleanup()))
 type On = 'a' | 'b'
 type Step = {
   down?: On | 'elsewhere'; up?: boolean; click?: On | 'elsewhere'; enter?: On | 'field' | 'opener'; repeat?: boolean; keyup?: boolean
-  contextmenu?: boolean; at: number; detail?: number; disable?: boolean; enable?: boolean; settle?: On; fail?: boolean
+  contextmenu?: boolean; at: number; x?: number; detail?: number; disable?: boolean; enable?: boolean; settle?: On; fail?: boolean
 }
-const press = (on: On, at: number): Step => ({ down: on, up: true, click: on, at })
+const press = (on: On, at: number, x = 0): Step => ({ down: on, up: true, click: on, at, x })
 const key = (on: On, at: number): Step => ({ click: on, at, detail: 0 })
 const enter = (on: On | 'field' | 'opener', at: number, repeat = false): Step => ({ enter: on, repeat, at })
 // A held Enter: the first keydown, then repeats from 500 ms every 30 ms to 1 s.
@@ -51,7 +51,7 @@ function acts(steps: Step[]) {
     const timeStamp = clock + step.at
     const noop = () => {}
     if (step.keyup) dispatch('keyup', { target: targets.opener, key: 'Enter', timeStamp })
-    if (step.down) dispatch('pointerdown', { target: targets[step.down], timeStamp, preventDefault: noop, stopPropagation: noop })
+    if (step.down) dispatch('pointerdown', { target: targets[step.down], timeStamp, clientX: step.x ?? 0, clientY: 0, preventDefault: noop, stopPropagation: noop })
     if (step.contextmenu) dispatch('contextmenu', { target: targets[step.down ?? 'elsewhere'], timeStamp })
     if (step.up) dispatch('pointerup', { target: targets[step.down ?? 'elsewhere'], timeStamp })
     let clicked = step.click && targets[step.click]
@@ -82,6 +82,12 @@ test.each<[string, Step[], number]>([
     { down: 'a', at: 1505 }, { up: true, click: 'a', at: 1513 }], 2],
   // The first press changed what is under the pointer: a list refetched and another row's restore moved there.
   ['a double press whose second press lands on another write button', [press('a', 1000), press('b', 1100)], 1],
+  ['a different write button at the same spot 300 ms later (the layout moved)', [press('a', 1000), press('b', 1300)], 1],
+  ['the same button twice 300 ms apart', [press('a', 1000, 0), press('a', 1300, 6)], 1],
+  // Resolving one note, then the next one down: each press acts (NM-196).
+  ['two write buttons at different spots, 250 ms apart', [press('a', 1000, 0), press('b', 1250, 40)], 2],
+  ['two write buttons at different spots, 400 ms apart', [press('a', 1000, 0), press('b', 1400, 40)], 2],
+  ['three presses on two write buttons at different spots, 300 ms apart', [press('a', 1000, 0), press('b', 1300, 40), press('a', 1600, 0)], 3],
   ['a press that starts elsewhere', [{ down: 'elsewhere', click: 'a', at: 1000 }], 0],
   ['a press elsewhere between two presses', [press('a', 1000), { down: 'elsewhere', at: 1100 }, press('a', 1200)], 2],
   ['a press on the disabled button, then on the enabled one', [{ ...press('a', 1000), disable: true }, { ...press('a', 1100), enable: true }], 1],
@@ -94,6 +100,7 @@ test.each<[string, Step[], number]>([
   // A key after a pointer press is a new press (Enter on publish just after a click on continue, the same button).
   ['a press, then a key on another write button 200 ms later', [press('a', 1000), key('b', 1200)], 2],
   ['a press, then a key on the same button 200 ms later', [press('a', 1000), key('a', 1200)], 2],
+  ['a key, then a key on another write button 200 ms later', [key('a', 1000), key('b', 1200)], 2],
   ['a key, a press elsewhere, then a key 200 ms later', [key('a', 1000), { down: 'elsewhere', at: 1100 }, key('a', 1200)], 1],
   ['a key, then a press 200 ms later', [key('a', 1000), press('a', 1200)], 1],
   // A held key repeats past the window: only its first keydown acts.
@@ -126,19 +133,23 @@ test.each<[string, Step[], number]>([
 })
 
 // A dialog stays open for a press outside it that is the second press of a double press.
-test.each<[string, number, boolean]>([
-  ['a press 200 ms after the press before it is a second press', 200, true],
-  ['a press 600 ms after the press before it is not', 600, false],
-])('%s', (_, gap, expected) => {
+// `apart`: the second press is on another target, that many px away (0: the dialog's backdrop under the opener).
+test.each<[string, number, number | undefined, boolean]>([
+  ['a press 200 ms after the press before it is a second press', 200, undefined, true],
+  ['a press 600 ms after the press before it is not', 600, undefined, false],
+  ['a press on another target at the same spot 200 ms later is a second press', 200, 0, true],
+  ['a press on another target 40 px away 200 ms later is not', 200, 40, false],
+])('%s', (_, gap, apart, expected) => {
   cleanups.push(actsOnOnePress(target() as unknown as HTMLButtonElement)!)
   clock += 100_000
-  const elsewhere = target()
+  const first = target()
+  const second = apart === undefined ? first : target()
   const noop = () => {}
   let click = {}
-  for (const at of [1000, 1000 + gap]) {
-    dispatch('pointerdown', { target: elsewhere, timeStamp: clock + at, preventDefault: noop, stopPropagation: noop })
-    dispatch('pointerup', { target: elsewhere, timeStamp: clock + at })
-    click = { target: elsewhere, detail: 1, timeStamp: clock + at, preventDefault: noop, stopImmediatePropagation: noop }
+  for (const [at, on, x] of [[1000, first, 0], [1000 + gap, second, apart ?? 0]] as const) {
+    dispatch('pointerdown', { target: on, timeStamp: clock + at, clientX: x, clientY: 0, preventDefault: noop, stopPropagation: noop })
+    dispatch('pointerup', { target: on, timeStamp: clock + at })
+    click = { target: on, detail: 1, timeStamp: clock + at, preventDefault: noop, stopImmediatePropagation: noop }
     dispatch('click', click)
   }
   expect(isSecondPress(click as Event)).toBe(expected)
