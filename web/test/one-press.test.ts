@@ -9,14 +9,14 @@ import { actsOnOnePress, isSecondPress } from '../src/onePress'
 // the button's own handlers). The fake DOM runs the window's capture listeners, as a browser does. A settle is the
 // button leaving its busy state (`aria-disabled` "true" to none), as the browser's MutationObserver reports it; a failed
 // one also shows an alert. `opener` is a plain button, as the view menu's trigger that gets focus back after a save.
-type Target = { disabled: boolean; type: string; form: object | null; localName: string; contains: (node: unknown) => boolean; getAttribute: () => null
-  textContent: string; getBoundingClientRect: () => object }
+type Target = { disabled: boolean; type: string; form: object | null; localName: string; contains: (node: unknown) => boolean
+  getAttribute: (name: string) => string | null; advances: boolean; textContent: string; getBoundingClientRect: () => object }
 
 const form = {}
 function target(localName = 'button'): Target {
   // A 44 px button around the spot x 0, y 0.
-  const node: Target = { disabled: false, type: 'submit', form, localName, contains: other => other === node, getAttribute: () => null,
-    textContent: 'continue', getBoundingClientRect: () => ({ left: -22, right: 22, top: -22, bottom: 22 }) }
+  const node: Target = { disabled: false, type: 'submit', form, localName, contains: other => other === node,
+    getAttribute: name => name === 'data-advances' && node.advances ? '' : null, advances: false, textContent: 'continue', getBoundingClientRect: () => ({ left: -22, right: 22, top: -22, bottom: 22 }) }
   return node
 }
 // The page's alerts: a failed write shows one. Only for this file's tests: a page module reads a real document at import.
@@ -29,8 +29,8 @@ type On = 'a' | 'b'
 type Step = {
   down?: On | 'elsewhere'; up?: boolean; click?: On | 'elsewhere'; enter?: On | 'field' | 'opener'; repeat?: boolean; keyup?: boolean
   contextmenu?: boolean; at: number; x?: number; pointer?: string; detail?: number; disable?: boolean; enable?: boolean; settle?: On; fail?: boolean
-  // The new label of button a, before this step: the first press put another step there.
-  label?: string
+  // Button a advances a flow (`data-advances`), from this step on; its new label, before this step.
+  advances?: boolean; label?: string
 }
 const press = (on: On, at: number, x = 0, pointer = 'mouse'): Step => ({ down: on, up: true, click: on, at, x, pointer })
 const key = (on: On, at: number): Step => ({ click: on, at, detail: 0 })
@@ -49,6 +49,7 @@ function acts(steps: Step[]) {
   alerts.length = 0
   let count = 0
   for (const step of steps) {
+    if (step.advances) a.advances = true
     if (step.label) a.textContent = step.label
     if (step.disable) a.disabled = true
     if (step.enable) a.disabled = false
@@ -103,14 +104,17 @@ test.each<[string, Step[], number]>([
   ['a press on the disabled button, then on the enabled one', [{ ...press('a', 1000), disable: true }, { ...press('a', 1100), enable: true }], 1],
   // The button is enabled between the pointerdown and the click: the press began on a disabled button.
   ['a press that begins on the disabled button and ends on the enabled one', [{ down: 'a', at: 1000, disable: true }, { up: true, click: 'a', at: 1100, enable: true }], 0],
-  // continue became publish page at the spot of the press: a later press there waits for the new step to be seen (NM-210).
-  ['touch: continue, then publish page at its spot 700 ms later', [press('a', 1000, 0, 'touch'), { ...press('a', 1700, 0, 'touch'), label: 'publish page' }], 1],
-  ['touch: continue, then publish page at its spot 990 ms later', [press('a', 1000, 0, 'touch'), { ...press('a', 1990, 0, 'touch'), label: 'publish page' }], 1],
-  ['touch: continue, then publish page at its spot 1010 ms later', [press('a', 1000, 0, 'touch'), { ...press('a', 2010, 0, 'touch'), label: 'publish page' }], 2],
-  ['mouse: continue, then publish page 30 px away (out of its rect) 700 ms later', [press('a', 1000, 0), { ...press('a', 1700, 30), label: 'publish page' }], 2],
-  ['touch: continue, a tap elsewhere, then publish page at its spot', [press('a', 1000, 0, 'touch'), { down: 'elsewhere', at: 1400 }, { ...press('a', 1700, 0, 'touch'), label: 'publish page' }], 2],
-  ['a key on continue, then publish page by pointer 700 ms later', [key('a', 1000), { ...press('a', 1700, 0, 'touch'), label: 'publish page' }], 2],
-  ['the same label at the same spot 700 ms later', [press('a', 1000, 0, 'touch'), press('a', 1700, 0, 'touch')], 2],
+  // continue advances the flow: publish page took its spot, and a later press there waits for the new step to be seen (NM-210).
+  ['touch: continue, then its spot 700 ms later', [{ ...press('a', 1000, 0, 'touch'), advances: true }, press('a', 1700, 0, 'touch')], 1],
+  ['touch: continue, then its spot 990 ms later, on another write button', [{ ...press('a', 1000, 0, 'touch'), advances: true }, press('b', 1990, 0, 'touch')], 1],
+  ['touch: continue, then its spot 1010 ms later', [{ ...press('a', 1000, 0, 'touch'), advances: true }, press('a', 2010, 0, 'touch')], 2],
+  ['mouse: continue, then 30 px away (out of its rect) 700 ms later', [{ ...press('a', 1000, 0), advances: true }, press('a', 1700, 30)], 2],
+  ['touch: continue, a tap elsewhere, then its spot', [{ ...press('a', 1000, 0, 'touch'), advances: true }, { down: 'elsewhere', at: 1400 }, press('a', 1700, 0, 'touch')], 2],
+  ['touch: continue, a key on another write button, then its spot', [{ ...press('a', 1000, 0, 'touch'), advances: true }, key('b', 1400), press('a', 1700, 0, 'touch')], 3],
+  ['a key on continue, then its spot by pointer 700 ms later', [{ ...key('a', 1000), advances: true }, press('a', 1700, 0, 'touch')], 2],
+  ['touch: continue fails, then a retry at its spot 700 ms later', [{ ...press('a', 1000, 0, 'touch'), advances: true }, { settle: 'a', fail: true, at: 1300 }, press('a', 1700, 0, 'touch')], 2],
+  // A toggle (resolve becomes reopen) does not advance a flow: a deliberate press on its new label acts.
+  ['a button that does not advance, relabelled under the pointer, 700 ms later', [press('a', 1000, 0, 'touch'), { ...press('a', 1700, 0, 'touch'), label: 'reopen' }], 2],
   // Enter pressed twice while the dialog closes, its focus still on a write button.
   ['two keys 30 ms apart', [key('a', 1000), key('a', 1030)], 1],
   ['two keys 150 ms apart', [key('a', 1000), key('a', 1150)], 1],

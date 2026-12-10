@@ -21,10 +21,10 @@
 // - a failed write ends the double press: once the button that acted is no longer busy (`aria-disabled`) and the page
 //   shows an error (an alert, or an error notice), its next press is a retry and acts. A write that succeeded keeps the
 //   window. Another write button at the same spot stays in the window.
-// - a relabelled button: a pointer press within `settle` ms of the press that acted, inside the rect of the button that
-//   acted, does nothing on a guarded button that now reads otherwise. The first press put a new step there (a phone
-//   sheet's continue becomes publish page at the same spot): the user has not seen it yet. The same label is the same
-//   action (the next row's delete), and a press elsewhere on the new step ends this, as it ends a double press.
+// - an advancing button (`data-advances`: it moves a multi-step flow on, and the next step can put another control where it
+//   was): after a pointer press on it acts, a pointer press within `settle` ms inside its rect does nothing, whatever is
+//   there now (a phone sheet's continue becomes publish page at the same spot): the user has not seen the new step yet.
+//   A pointer press outside the rect, a key press, or a retry ends this, as it ends a double press. No other button has it.
 // A press on a disabled button does nothing at all: it keeps focus where it was, so a popup it would close stays open.
 // `isSecondPress` tells a dialog that a press outside it is the second half of a double press (on its opener, or inside
 // it when the first press shrank it: the same spot), so the dialog stays open.
@@ -37,17 +37,16 @@ const settle = 1000
 const spot = (pointer?: string) => pointer === 'touch' ? 24 : 8
 
 // A press: when it began (pointerdown, or a key's click), on what, and where (a key press has no spot). A pointer press
-// on a guarded button also keeps that button's label and rect.
-type Press = { at: number; on: EventTarget | null; x?: number; y?: number; pointer?: string; label?: string | null; rect?: DOMRect }
+// on an advancing button also keeps that button's rect.
+type Press = { at: number; on: EventTarget | null; x?: number; y?: number; pointer?: string; rect?: DOMRect }
 // Whether `event` is the second half of a double press that began with `first`.
 const doubles = (first: Press | undefined, event: Event, on: EventTarget | null) => !!first && event.timeStamp - first.at < doublePress
   && (first.on === on || first.x !== undefined && first.y !== undefined
     && Math.hypot((event as PointerEvent).clientX - first.x, (event as PointerEvent).clientY - first.y) <= spot(first.pointer))
 
-// Whether `event` is a pointer press, within `settle` ms of `first` and inside its button's rect, on a button that now
-// reads otherwise.
-const relabelled = (first: Press | undefined, event: PointerEvent, button: Element) => !!first?.rect && event.timeStamp - first.at < settle
-  && first.label !== button.textContent && event.clientX >= first.rect.left && event.clientX <= first.rect.right
+// Whether `event` is a pointer press within `settle` ms of an advancing press `first`, inside its button's rect.
+const unseen = (first: Press | undefined, event: PointerEvent) => !!first?.rect && event.timeStamp - first.at < settle
+  && event.clientX >= first.rect.left && event.clientX <= first.rect.right
   && event.clientY >= first.rect.top && event.clientY <= first.rect.bottom
 
 const guards = new Set<Element>()
@@ -94,8 +93,8 @@ function onDown(event: PointerEvent) {
     event.preventDefault()
     event.stopPropagation()
   }
-  down = { on: button, acts: !button.disabled && (!doubles(pressed, event, button) && !relabelled(pressed, event, button) || retry(button)), second,
-    press: { ...lastDown, on: button, label: button.textContent, rect: button.getBoundingClientRect() } }
+  down = { on: button, acts: !button.disabled && (!doubles(pressed, event, button) && !unseen(pressed, event) || retry(button)), second,
+    press: { ...lastDown, on: button, rect: button.getAttribute('data-advances') === null ? undefined : button.getBoundingClientRect() } }
 }
 
 // A press on the button whose write failed is a retry. The failure shows as an alert, or an error notice.
