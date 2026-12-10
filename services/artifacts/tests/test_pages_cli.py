@@ -746,13 +746,13 @@ def test_update_refuses_a_missing_page_or_note_before_any_change(
     origin, tmp_path, lesson
 ):
     page = run(origin, tmp_path, "publish", str(lesson))["id"]
-    out, err = plain(
+    _, err = plain(
         origin, tmp_path, "update", "nope", str(lesson), "--resolves", "1", code=3
     )
     assert err.splitlines()[-1].startswith(  # after the stub warning
         "nm-pages: page not found. fix: check the page id;"
     ), err
-    out, err = plain(
+    _, err = plain(
         origin, tmp_path, "update", page, str(lesson), "--resolves", "999", code=3
     )
     assert err.splitlines()[-1] == (

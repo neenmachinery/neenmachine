@@ -55,7 +55,7 @@ strong { font-weight: 600; }
 pre { margin: 0 0 1.1rem; padding: 0.9rem 1rem; background: var(--panel); overflow-x: auto; font: 14px/1.55 var(--mono); tab-size: 4; }
 pre code { font: inherit; background: none; padding: 0; border-radius: 0; }
 
-/* figures: a cream panel with ink drawings, "Figure N - title:" caption in sans */
+/* figures: a cream panel with ink drawings, "Figure N – title." caption in sans */
 figure { margin: 2.25rem 0; }
 .panel { background: var(--panel); padding: clamp(1rem, 3vw, 2rem); }
 .panel.grid { background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px); background-size: 22px 22px; background-position: -1px -1px; }
@@ -99,6 +99,11 @@ table { width: 100%; border-collapse: collapse; margin: 0 0 1.1rem; font: 14.5px
 th, td { text-align: left; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--line); }
 th:not(:first-child), td:not(:first-child) { text-align: right; }
 th { color: var(--muted); font-weight: 600; }
+/* a table of words (most report tables): every column left-aligned and top-aligned; it wraps at spaces,
+   and code (a path, an id) breaks anywhere rather than widening the page */
+table.text :is(th, td) { text-align: left; vertical-align: top; overflow-wrap: break-word; }
+table.text code { overflow-wrap: anywhere; }
+@media (max-width: 480px) { table.text :is(th, td) { padding-inline: 0.4rem; } }
 tr:last-child td { border-bottom: 0; }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(6.5rem, 1fr)); gap: 0.75rem; margin: 1.75rem 0; }
 .stats > * { background: var(--panel); padding: 0.8rem 1rem; }
