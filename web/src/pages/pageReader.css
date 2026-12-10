@@ -84,7 +84,7 @@
 .page-notes-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .page-notes-count { font-size: 12px; font-variant-numeric: tabular-nums; }
 .page-notes-list { margin: 0; padding: 0; list-style: none; }
-.page-note { display: grid; gap: 3px; padding: 10px 0; border-top: 1px solid var(--line-soft); }
+.page-note { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; padding: 10px 0; border-top: 1px solid var(--line-soft); }
 .page-note:last-child { border-bottom: 1px solid var(--line-soft); }
 .page-note.pending { opacity: .6; }
 .page-note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
