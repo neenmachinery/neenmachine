@@ -3,18 +3,27 @@ import { AgentRefusal, type Delivery, type Message, sendDelivery } from './agent
 
 type Draft = { text: string; failed?: { body: Delivery; unknown: boolean }; sending?: Delivery; error?: string }
 
-// Keep unresolved delivery IDs with their drafts when the operator selects another thread.
+// The shell owns these drafts; switching surfaces only changes which slot is read.
 export function useAgentDrafts() {
-  const [drafts, setDrafts] = useState<Map<string | null, Draft>>(new Map())
+  const [threads, setThreads] = useState<Map<string, Draft>>(new Map())
+  const [newDraft, setNewDraft] = useState<Draft>({ text: '' })
   const pending = useRef(new Set<string | null>())
-  return { drafts, pending, set(id: string | null, change: Partial<Draft>) {
-    setDrafts((rows) => new Map(rows).set(id, { text: '', ...rows.get(id), ...change }))
-  } }
+  return { pending, newPending: !!newDraft.sending,
+    get: (id: string | null) => id === null ? newDraft : threads.get(id),
+    set(id: string | null, change: Partial<Draft>) {
+      if (id === null) setNewDraft((draft) => ({ ...draft, ...change }))
+      else setThreads((rows) => new Map(rows).set(id, { text: '', ...rows.get(id), ...change }))
+    }, resetNew() {
+      if (pending.current.has(null)) return false
+      // Clear the composer without losing the original body of an unconfirmed send.
+      setNewDraft((draft) => draft.failed?.unknown ? { ...draft, text: '' } : { text: '' })
+      return true
+    } }
 }
 
 export function useAgentDelivery(id: string | null, store: ReturnType<typeof useAgentDrafts>, messages: Message[], canWrite: boolean,
   receive: (id: string, message: Message) => Promise<void>, unavailable: () => void, hostContext: boolean, refreshStatus: () => void) {
-  const draft = store.drafts.get(id) ?? { text: '' }
+  const draft = store.get(id) ?? { text: '' }
   const confirmed = !!draft.failed && messages.some((row) => row.delivery_id === draft.failed?.body.delivery_id && row.state === 'sent')
   const unresolved = messages.find((row) => row.state === 'delivery_unknown' && row.delivery_id)
   const failure = (confirmed ? undefined : draft.failed) ?? (id && unresolved?.delivery_id ? { unknown: true, body: {

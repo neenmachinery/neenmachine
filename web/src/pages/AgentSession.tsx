@@ -1,7 +1,7 @@
 import { createContext, type ReactNode, useContext, useEffect, useReducer, useRef, useState } from 'react'
 import { useLocation } from 'react-router'
 import { setUrlParams } from '../urlParams'
-import { type Accounts, type ConversationRow, AgentRefusal, reportConnectionFailure, createConversation, type Engine, type EngineDetails, type EngineStatus, listConversations, readAccounts, readEngine } from './agentApi'
+import { type Accounts, type ConversationRow, reportConnectionFailure, type Engine, type EngineDetails, type EngineStatus, listConversations, readAccounts, readEngine } from './agentApi'
 import { useAgentLogin } from './AgentLogin'
 import { useAgentApprovals } from './useAgentApprovals'
 import { useAgentDelivery, useAgentDrafts } from './useAgentDelivery'
@@ -14,16 +14,17 @@ export const agentNavigationState = (path: string) => path === '/agent' ? { resu
 function useSession(dockOpen: boolean, onPage: boolean) {
   const { key, search, state } = useLocation()
   const params = new URLSearchParams(search)
+  const composing = onPage && params.get('tab') === 'draft' && !params.get('id')
   const selected = onPage ? params.get('id') || null : null
   // Undefined allows the first dock visit to resume recents. Null is an explicit unsent draft.
   const [retained, retain] = useState<string | null | undefined>(undefined)
-  if (selected && selected !== retained) retain(selected)
+  if (composing ? retained !== null : selected && selected !== retained) retain(selected)
   // Shell navigation resumes the thread; page controls that clear the id do not.
   const [entry, setEntry] = useState({ onPage, key, resume: false })
   const moved = onPage !== entry.onPage || key !== entry.key
   const resumes = moved ? onPage && (!entry.onPage || (!search && state?.resumeAgent === true)) : entry.resume
   if (moved) setEntry({ onPage, key, resume: resumes })
-  const resume = onPage && !selected && resumes ? retained : null
+  const resume = onPage && !composing && !selected && resumes ? retained : null
   const id = (onPage ? selected ?? resume : retained) ?? null
   useEffect(() => {
     if (resume) void setUrlParams({ id: resume }, state?.resumeAgent ? { state: null } : undefined)
@@ -119,8 +120,12 @@ function useSession(dockOpen: boolean, onPage: boolean) {
     reconnect: () => { check(); approvals.refresh(); changed() } })
   const ready = engine === 'ready' && (!id || thread.connected)
   const archived = !!thread.conversation?.archived_at
-  const newConversation = useNewConversation(changed, drafts.pending.current)
-  const canWrite = ready && !archived && !thread.running && (!!id || !newConversation.creating)
+  const canWrite = ready && !archived && !thread.running
+  function startConversation() {
+    if (!drafts.resetNew()) return
+    if (onPage) void setUrlParams({ id: null, archived: null, tab: 'draft', q: null }, { push: true })
+    else retain(null)
+  }
   const location = useRef({ onPage, id, browsingArchive: params.get('archived') === 'true' })
   location.current = { onPage, id, browsingArchive: params.get('archived') === 'true' }
   const draft = useAgentDelivery(id, drafts, thread.messages, canWrite, async (resolved, message) => {
@@ -133,8 +138,8 @@ function useSession(dockOpen: boolean, onPage: boolean) {
     if (location.current.onPage && !location.current.browsingArchive) await setUrlParams({ id: resolved, tab: null, q: null }, { push: true })
   }, () => updateStatus({ engine: 'unavailable' }), hostContext, check)
 
-  return { id, retain, version, changed, engine, hostContext, checking, check, approvals, inbox, retryInbox,
-    awaitingRecent: retained === undefined, thread, draft, newConversation, ready, archived, canWrite, details, accounts, accountsError, checkAccounts, acceptAccounts, login, setLoginVisible }
+  return { id, retain, composing, startConversation, newPending: drafts.newPending, version, changed, engine, hostContext, checking, check, approvals, inbox, retryInbox,
+    awaitingRecent: retained === undefined, thread, draft, ready, archived, canWrite, details, accounts, accountsError, checkAccounts, acceptAccounts, login, setLoginVisible }
 }
 
 export function AgentSession({ children, dockOpen, onPage }: { children: ReactNode; dockOpen: boolean; onPage: boolean }) {
@@ -146,27 +151,4 @@ export function useAgentSession() {
   const session = useContext(Session)
   if (!session) throw new Error('agent session owner missing')
   return session
-}
-
-function useNewConversation(changed: () => void, pending: Set<string | null>) {
-  const [creating, setCreating] = useState(false)
-  const [createError, setCreateError] = useState('')
-  async function create(select: (id: string) => void | Promise<void>) {
-    if (pending.has(null)) return
-    pending.add(null)
-    setCreating(true)
-    setCreateError('')
-    try {
-      const row = await createConversation()
-      changed()
-      await select(row.id)
-    } catch (cause) {
-      setCreateError(cause instanceof AgentRefusal ? cause.message : 'creation not confirmed. check the list before retrying.')
-      changed()
-    } finally {
-      pending.delete(null)
-      setCreating(false)
-    }
-  }
-  return { create, creating, createError }
 }
