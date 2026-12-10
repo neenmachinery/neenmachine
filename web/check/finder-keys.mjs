@@ -171,23 +171,32 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
 
     const column = page.getByRole('listbox', { name: 'nested', exact: true })
     const preview = page.getByRole('region', { name: 'preview' }).getByRole('link', { name: 'full page' })
+    const searchField = page.getByRole('searchbox').first()
     for (const [key, focus, expected, lands, replaces] of [
       ['Meta+ArrowUp', column, '?folder=parent'],
       ['Meta+ArrowUp', preview, '?folder=parent'],
       ['ArrowLeft', column, '?folder=nested'],
       // NM-212: Escape closes the preview as it closes a list's panel, and focus goes back to the file's column.
       ['Escape', preview, '?folder=nested', column],
+      // NM-216: Escape in the empty search field gives the keys to the file's column, and the next one closes the preview.
+      ['Escape Escape', searchField, '?folder=nested', column],
       // NM-216: ↓ in a column replaces the history entry, as in a list, instead of adding one per file.
       ['ArrowDown', column, '?folder=nested&id=other', column, true],
     ]) {
       await page.goto(`${base}/artifacts?folder=nested&id=sample`)
       await column.getByRole('option', { name: /sample.txt/, selected: true }).waitFor()
       const entries = await page.evaluate(() => history.length)
-      await focus.press(key)
+      if (focus === searchField) {
+        await searchField.click()
+        await page.keyboard.press('Escape')
+        await column.and(page.locator(':focus')).waitFor({ timeout: 2000 }).catch(() => {})
+        assert.equal(await column.evaluate(node => node === document.activeElement || document.activeElement.tagName), true, `${engine} Escape in the empty search field: focus on the file's column`)
+        await page.keyboard.press('Escape')
+      } else await focus.press(key)
       await page.waitForURL(url => url.search === expected, { timeout: 3000 }).catch(error => {
         if (error.name !== 'TimeoutError') throw error
       })
-      const label = `${engine} ${key} from ${focus === column ? 'active column' : 'preview'}`
+      const label = `${engine} ${key} from ${focus === column ? 'active column' : focus === searchField ? 'empty search field' : 'preview'}`
       assert.equal(new URL(page.url()).search, expected, label)
       // The URL changes a frame before the router redraws the page, so focus may land just after it.
       if (lands) await lands.and(page.locator(':focus')).waitFor({ timeout: 2000 }).catch(() => assert.fail(`${label}: focus on the file's column`))

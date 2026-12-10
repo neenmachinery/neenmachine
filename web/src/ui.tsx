@@ -196,8 +196,15 @@ export function Glyph({ name }: { name: string }) {
   )
 }
 
-// The page's search box, with a search glyph and a `/` hint. `/` focuses it from outside text fields, escape
-// clears it and keeps focus in it (never on the body), and down moves into the results (the list's one tab stop).
+// Gives the keys back to the page's list: its one tab stop (else the list itself) or the Finder's current column.
+export function focusList() {
+  const list = document.querySelector<HTMLElement>('.list-column [tabindex="0"], .finder-rows[data-current]') ?? document.querySelector<HTMLElement>('.list-column')
+  list?.focus({ preventScroll: true })
+}
+
+// The page's search box, with a search glyph and a `/` hint. `/` focuses it from outside text fields, and down moves
+// into the results (the list's one tab stop). Escape clears a typed query and keeps focus in the field (never on the
+// body); in an empty field it gives the keys back to the list (`focusList`), so the next Escape closes its panel.
 // `onEscape` takes an Escape first (true when it did), and the field keeps its query and focus.
 export function SearchField({ value, onChange, label, placeholder, onEscape }: { value: string; onChange: (value: string) => void; label: string; placeholder: string; onEscape?: () => boolean }) {
   const input = useRef<HTMLInputElement>(null)
@@ -218,7 +225,8 @@ export function SearchField({ value, onChange, label, placeholder, onEscape }: {
           const row = event.key === 'ArrowDown' && document.querySelector<HTMLElement>('.list-column a[tabindex="0"]')
           if (row) row.focus()
           else if (event.key === 'Escape' && onEscape?.()) { /* handled by the page */ }
-          else if (event.key === 'Escape') onChange('')
+          else if (event.key === 'Escape' && value) onChange('')
+          else if (event.key === 'Escape') return void focusList()
           else return
           event.preventDefault()
         }} />

@@ -12,7 +12,7 @@ import { usePrefetchTextWorker } from '../textWorker'
 import { size } from '../size'
 import { notice } from '../notice'
 import { shortcuts } from '../shortcuts'
-import { Button, CutStart, Glyph, Icon, ignoreHotkey, Menu, PageHeader, PageState, Popover, SearchField, Segmented, useFinderColumns } from '../ui'
+import { Button, CutStart, focusList, Glyph, Icon, ignoreHotkey, Menu, PageHeader, PageState, Popover, SearchField, Segmented, useFinderColumns } from '../ui'
 import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { ArtifactHead, Where } from '../ArtifactPreview'
 import { ArtifactView, FolderPicker, useMoveFile } from './artifact'
@@ -149,7 +149,7 @@ function Browser() {
     if (selection.size) setSelection(new Map())
     else {
       setQuery('')
-      document.querySelector<HTMLElement>('.artifact-workspace .list-column')?.focus({ preventScroll: true })
+      focusList()
     }
     return true
   }
