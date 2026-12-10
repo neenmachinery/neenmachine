@@ -1,7 +1,9 @@
-import { createContext, type ReactNode, useRef, useState, useSyncExternalStore } from 'react'
+import { createContext, type ReactNode, useRef, useSyncExternalStore } from 'react'
 import { Link } from 'react-router'
 import { ResizeHandle } from './AppShell'
 import { Dialog } from './Dialog'
+import { date } from './Time'
+import { defaultConversationTitle, plainPreview } from './pages/agentApi'
 import { Button, composing, focusLanding, Glyph, holdsFocus, Icon, IconButton, Menu } from './ui'
 import { useAgentSession } from './pages/AgentSession'
 import { AgentThread } from './pages/AgentThread'
@@ -17,21 +19,30 @@ function subscribe(change: () => void) {
 export const useAgentPanel = () => useSyncExternalStore(subscribe, () => panelQuery().matches)
 
 export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close: () => void; returnFocus: () => HTMLElement | null }) {
-  const { id, retain, inbox, draft, newConversation, thread } = useAgentSession()
-  const { create, creating } = newConversation
+  const { id, retain, inbox, draft, thread } = useAgentSession()
   const switcher = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLElement>(null)
-  const [focusId, setFocusId] = useState<string | null>(null)
+  const composer = useRef<HTMLTextAreaElement>(null)
+  const focusComposer = useRef(false)
   const title = thread.conversation?.title ?? inbox.rows?.find(row => row.id === id)?.title ?? 'Conversations'
   const full = id ? `/agent?${new URLSearchParams({ id })}` : '/agent'
-  const body = (closeControl: ReactNode) => <AgentThread focusComposer={!!id && id === focusId} dockBar={{
-    switcher: <Menu label="recent conversations" trigger={<Button ref={switcher} className="ghost agent-dock-switcher" aria-label={`switch conversation: ${title}`} title={title}>
+  const body = (closeControl: ReactNode) => <AgentThread dockBar={{
+    composer,
+    switcher: <Menu label="recent conversations" finalFocus={() => {
+      if (!focusComposer.current) return true
+      focusComposer.current = false
+      return composer.current ?? true
+    }} trigger={<Button ref={switcher} className="ghost agent-dock-switcher" aria-label={`switch conversation: ${title}`} title={title}>
       <span>{title}</span><Glyph name="chevron" />
     </Button>}>
-      {(inbox.rows ?? []).map(row => <button key={row.id} type="button" aria-current={row.id === id ? 'true' : undefined} onClick={() => { setFocusId(null); retain(row.id) }}>
-        <span>{row.id === id ? title : row.title}</span>
+      {(inbox.rows ?? []).map(row => <button key={row.id} type="button" aria-current={row.id === id ? 'true' : undefined} onClick={() => retain(row.id)}>
+        <span>{(row.id === id ? title : row.title) === defaultConversationTitle
+          ? `Untitled · ${plainPreview(row.preview).trim() || date.format(new Date(row.updated_at))}` : row.id === id ? title : row.title}</span>
       </button>)}
-      <Button busy={creating} disabled={draft.pendingDelivery?.conversation_id === null} onClick={() => void create((next) => { retain(next); setFocusId(next) })}>New conversation</Button>
+      <button type="button" className="agent-dock-new" data-ui="menu-item" aria-label="New conversation"
+        disabled={draft.pendingDelivery?.conversation_id === null} onClick={() => { focusComposer.current = true; retain(null) }}>
+        <Glyph name="plus" />New
+      </button>
     </Menu>,
     controls: <Link className="icon-button" data-ui="icon-button" aria-label="open agent page" title="open agent page" to={full} onClick={close}><Glyph name="open-page" /></Link>,
     close: closeControl,

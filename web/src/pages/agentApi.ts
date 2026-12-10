@@ -3,6 +3,13 @@ import { isWriteRefusal, readJson } from '../api'
 import { agentFrames } from './agentSse'
 
 const api = '/agent/api'
+// Preview excerpts can end inside a Markdown span, so strip its delimiters even if unpaired.
+export function plainPreview(text: string) {
+  return text.replace(/^\s{0,3}(?:#{1,6}|>|[-+])(?=\s|$)\s*/gm, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[*`~]|(?<!\w)_+|_+(?!\w)/g, '')
+}
+
+export const defaultConversationTitle = 'New conversation'
 export const conversationPath = (id: string) => `/conversations/${encodeURIComponent(id)}`
 export type Engine = 'ready' | 'connecting' | 'unavailable'
 export type EngineStatus = { engine: Engine; reason?: string }

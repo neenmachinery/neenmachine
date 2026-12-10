@@ -14,10 +14,11 @@ const now = '2026-12-07T12:00:00Z'
 const activity = { id: 1, source: 'neenmachine', kind: 'service_up', title: 'agent service restarted', url: null, scope: null, actor: null, occurred_at: now }
 const row = { id: 'example', title: 'service overview and the follow-up checklist for the scheduled restart across the workspace and every dependent service', updated_at: new Date().toISOString(), archived_at: null, running: false, preview: '# Service restart\n**The agent is ready** — run `status` before reopening the workspace.\n'.repeat(6), pending_approvals: 0 }
 const older = { ...row, id: 'older', title: 'Previous handoff', updated_at: '2024-01-01T12:00:00Z', preview: 'No action needed.' }
-const recent = [row, older, ...Array.from({ length: 5 }, (_, i) => ({ ...older, id: `prior-${i}`, title: `Prior work ${i + 1}` }))]
 const archivedRow = { ...older, id: 'archived', title: 'Completed review', archived_at: now }
 const fresh = { ...row, id: 'fresh', title: 'ticket follow-up', preview: '' }
-const blank = { ...fresh, id: 'blank', title: 'New conversation' }
+const blank = { ...fresh, id: 'blank', title: 'New conversation', updated_at: older.updated_at }
+const untitledPreview = { ...blank, id: 'untitled-preview', preview: '**Check** the backup first.' }
+const recent = [row, older, blank, untitledPreview, ...Array.from({ length: 3 }, (_, i) => ({ ...older, id: `prior-${i}`, title: `Prior work ${i + 1}` }))]
 const publication = { id: 'a'.repeat(32), title: 'Release notes', updated_at: now, size: 1, file_count: 1, version: 1,
   subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null,
   cover_url: null, last_opened_at: null, done_at: null, progress: null, series: null }
@@ -60,12 +61,12 @@ const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url
           if (req.method === 'POST') { mock.creates++; return reply(fresh, 201) }
           if (searchParams.get('archived') === 'true') return reply({ conversations: [archivedRow] })
           if (searchParams.get('q')) return reply({ conversations: [{ ...row, match: { message_id: 'answer', snippet: [{ text: '# **', hit: false }, { text: 'Service', hit: true }, { text: '** `status`', hit: false }] } }] })
-          return reply({ conversations: mock.creates ? [fresh, ...recent] : recent })
+          return reply({ conversations: mock.freshStarts ? [fresh, ...recent] : recent })
         case '/agent/api/conversations/blank': return reply({ ...blank, title: mock.blankMessage?.text ?? blank.title,
           messages: mock.blankMessage ? [mock.blankMessage] : [], approvals: [], last_event_id: mock.cursor })
         case '/agent/api/conversations/started': return reply({ ...blank, id: 'started', title: mock.started.text,
           messages: [mock.started], approvals: [], last_event_id: mock.cursor })
-        case '/agent/api/conversations/fresh': return reply({ ...fresh, messages: mock.freshMessages, approvals: [], last_event_id: mock.cursor })
+        case '/agent/api/conversations/fresh': return reply({ ...fresh, running: !!mock.freshRunning, messages: mock.freshMessages, approvals: [], last_event_id: mock.cursor })
         case '/agent/api/conversations/older': return reply({ ...older, messages: [], approvals: [], last_event_id: mock.cursor })
         case '/agent/api/conversations/example': return reply({ ...row, messages: mock.messages, approvals: [], last_event_id: mock.cursor })
         case '/agent/api/conversations/example/audit': return reply({ events: [] })
@@ -84,6 +85,7 @@ const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url
         case '/agent/api/conversations/fresh/abort':
           if (req.method !== 'POST') return reply({}, 405)
           mock.aborts++
+          mock.freshRunning = false
           for (const [feed, conversation] of mock.feeds) if (conversation === fresh.id) {
             feed.write(`id: ${++mock.cursor}\nevent: turn\ndata: {"state":"idle","error":null}\n\n`)
           }
@@ -96,6 +98,12 @@ const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url
             mock.sends.push(data)
             const user = message(data.delivery_id, 'user', data.text, { state: 'sent', delivery_id: data.delivery_id,
               context: data.context ? { ...data.context, label: 'Service restart · canonical' } : null })
+            if (data.new_conversation && data.context?.kind === 'ticket') {
+              mock.freshStarts++
+              mock.freshMessages.push(user)
+              mock.freshRunning = true
+              return reply({ conversation_id: fresh.id, message: user }, 202)
+            }
             if (data.new_conversation) {
               mock.started = user
               return reply({ conversation_id: 'started', message: user }, 202)
@@ -614,7 +622,7 @@ async function checkFeedback(page, stem) {
     assert.equal(mock.messages.filter(row => row.delivery_id === body.delivery_id).length, 1)
   })
   await verify('dock-detach', async () => {
-    mock.creates = 0
+    mock.freshStarts = 0
 
     await page.goto(`${base}/activity?id=1`)
     const touch = page.viewportSize().width === 390
@@ -651,8 +659,9 @@ try {
     const browser = await engine.launch()
     try {
       for (const width of [1101, 1440, 390]) for (const scheme of ['light', 'dark']) {
+        if (process.env.AGENT_DOCK_FOCUSED === '1' && !((width === 1101 && scheme === 'dark') || (width === 390 && scheme === 'light'))) continue
         const touch = width === 390
-        mock = { capable: true, feeds: new Map(), messages: [...history], sends: [], aborts: 0, creates: 0, freshMessages: [], cursor: 10, opens: 0 }
+        mock = { capable: true, feeds: new Map(), messages: [...history], sends: [], aborts: 0, creates: 0, freshMessages: [], freshStarts: 0, cursor: 10, opens: 0 }
         const context = await browser.newContext({ viewport: { width, height: touch ? 844 : 900 }, hasTouch: touch,
           colorScheme: scheme, reducedMotion: touch ? 'reduce' : 'no-preference', serviceWorkers: 'block' })
         try {
@@ -823,9 +832,39 @@ try {
           const openSwitcher = () => touch ? switcher.tap() : switcher.press('ArrowDown')
           await openSwitcher()
           await choose(row.title).waitFor()
-          assert.deepEqual((await recentMenu.getByRole('menuitem').allTextContents()).map(text => text.trim()),
-            [...recent.slice(0, 6).map(row => row.title), 'New conversation'])
+          const items = recentMenu.getByRole('menuitem')
+          const newAction = items.last()
+          const actionText = (await newAction.innerText()).trim()
+          const labels = (await items.allTextContents()).map(text => text.trim())
+          assert.deepEqual([await choose('New conversation').count(), labels.filter(label => label === actionText).length],
+            [1, 1], 'the create action has a unique accessible name and visible label')
+          const border = await newAction.evaluate(el => {
+            const style = getComputedStyle(el)
+            return ['top', 'right', 'bottom', 'left'].filter(side =>
+              parseFloat(style.getPropertyValue(`border-${side}-width`)) > 0 &&
+              !['transparent', 'rgba(0, 0, 0, 0)'].includes(style.getPropertyValue(`border-${side}-color`)))
+          })
+          assert.deepEqual(border, [], 'the unfocused create action has no visible border')
+          const blankTime = await page.evaluate(at => new Intl.DateTimeFormat(undefined, {
+            weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+          }).format(new Date(at)), blank.updated_at)
+          const untitled = [`Untitled · ${blankTime}`, 'Untitled · Check the backup first.']
+          assert.deepEqual(labels, [row.title, older.title, ...untitled, ...recent.slice(4, 6).map(row => row.title), 'New'])
+          assert.equal(await newAction.locator('svg[aria-hidden=true]').count(), 1)
+          await choose(untitled[0]).waitFor()
+          await choose(untitled[1]).waitFor()
+          if (touch) for (const target of [newAction, ...untitled.map(choose)]) {
+            const { width, height } = await target.boundingBox()
+            assert.ok(width >= 44 && height >= 44, 'switcher controls keep 44px touch targets')
+          }
           await page.screenshot({ path: resolve(shots, `${stem}-switcher.png`), animations: 'disabled' })
+          await page.keyboard.down('Escape')
+          await recentMenu.waitFor({ state: 'hidden' })
+          await switcher.and(page.locator(':focus')).waitFor()
+          await page.keyboard.down('Escape')
+          await page.keyboard.up('Escape')
+          assert.equal(await dock.isVisible(), true, 'held Escape closes only the conversation menu')
+          await openSwitcher()
           if (touch) await choose(older.title).tap()
           else {
             await choose(row.title).and(page.locator(':focus')).waitFor()
@@ -839,11 +878,13 @@ try {
           await openSwitcher()
           if (touch) await choose('New conversation').tap()
           else await choose('New conversation').press('Enter')
-          await dock.getByRole('region', { name: fresh.title, exact: true }).waitFor()
+          await recentMenu.waitFor({ state: 'hidden' })
           await page.waitForFunction(() => document.activeElement?.matches('.agent-form textarea')).catch(async error => {
             throw new Error(`New conversation should focus composer; active: ${await page.locator(':focus').evaluateAll(nodes => nodes.map(node => node.outerHTML.slice(0, 200)))}`, { cause: error })
           })
-          assert.equal(mock.creates, 1)
+          assert.deepEqual([mock.creates, mock.sends.length], [0, 2], 'dock New makes no conversation or message write')
+          await dock.getByRole('region', { name: 'message composer', exact: true }).waitFor()
+          assert.equal(await dock.getByRole('link', { name: 'open agent page' }).getAttribute('href'), '/agent')
           assert.equal(page.url(), `${base}/tasks?id=${ticket.key}`)
           await chip.filter({ hasText: `${ticket.key} ${ticket.title}` }).waitFor()
           const send = dock.getByRole('button', { name: 'send message', exact: true })
@@ -893,8 +934,13 @@ try {
           }
           await ack
           await user.waitFor()
-          assert.equal(mock.sends[2].conversation_id, fresh.id)
-          assert.deepEqual(mock.sends[2].context, { kind: 'ticket', id: ticket.key })
+          const { conversation_id, new_conversation, delivery_id, context: sentContext } = mock.sends[2]
+          assert.deepEqual([conversation_id, new_conversation, sentContext], [null, true, { kind: 'ticket', id: ticket.key }])
+          assert.match(delivery_id, /^[0-9a-f-]{36}$/)
+          assert.deepEqual([mock.creates, mock.sends.length, mock.freshStarts, mock.freshMessages.length], [0, 3, 1, 1],
+            'first send creates exactly one conversation with one delivery and no separate POST')
+          assert.equal(mock.freshMessages[0].delivery_id, delivery_id)
+          assert.equal(page.url(), `${base}/tasks?id=${ticket.key}`)
           const stop = dock.getByRole('button', { name: 'stop generating', exact: true })
           await stop.waitFor()
           if (width !== 1101) await checkActivity(page, dock, stem)

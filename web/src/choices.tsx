@@ -249,7 +249,7 @@ function swallowTap() {
   const timer = setTimeout(done, 1000)
 }
 
-function MenuFrame({ label, trigger, note, children }: { label: string; trigger: ReactElement; note?: ReactNode; children: ReactNode }) {
+function MenuFrame({ label, trigger, note, finalFocus, children }: { label: string; trigger: ReactElement; note?: ReactNode; finalFocus?: BaseMenu.Popup.Props['finalFocus']; children: ReactNode }) {
   const noteId = useId()
   const closable = useClosable()
   return <BaseMenu.Root {...closable}>
@@ -257,7 +257,7 @@ function MenuFrame({ label, trigger, note, children }: { label: string; trigger:
     <BaseMenu.Portal>
       <DismissLayer of={BaseMenu.Backdrop} />
       <BaseMenu.Positioner className="choice-positioner" sideOffset={4} align="start">
-        <BaseMenu.Popup className="choice-popup choice-menu" aria-label={label} aria-describedby={note ? noteId : undefined}>
+        <BaseMenu.Popup finalFocus={finalFocus} className="choice-popup choice-menu" aria-label={label} aria-describedby={note ? noteId : undefined}>
           {children}
           {note && <p id={noteId} className="choice-menu-note">{note}</p>}
         </BaseMenu.Popup>
@@ -268,8 +268,8 @@ function MenuFrame({ label, trigger, note, children }: { label: string; trigger:
 
 // Each child (a button, or a link) is one item. `note` is quiet text under the items (metadata), not an item; it
 // describes the menu, so screen readers read it too.
-export function Menu({ label, trigger, note, children }: { label: string; trigger: ReactElement; note?: ReactNode; children: ReactNode }) {
-  return <MenuFrame label={label} trigger={trigger} note={note}>
+export function Menu({ label, trigger, note, finalFocus, children }: { label: string; trigger: ReactElement; note?: ReactNode; finalFocus?: BaseMenu.Popup.Props['finalFocus']; children: ReactNode }) {
+  return <MenuFrame label={label} trigger={trigger} note={note} finalFocus={finalFocus}>
     {Children.map(children, (child) => isValidElement<{ disabled?: boolean }>(child) && (child.type === 'a'
       ? <BaseMenu.LinkItem className="choice-option choice-menu-item" render={child} />
       : <BaseMenu.Item className="choice-option choice-menu-item" render={child} nativeButton disabled={child.props.disabled} />))}

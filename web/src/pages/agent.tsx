@@ -6,15 +6,9 @@ import { Button, SearchField, StateMessage } from '../ui'
 import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { AgentAccounts } from './AgentAccounts'
 import { ApprovalCard } from './AgentApproval'
-import { reportConnectionFailure, type ConversationRow, listConversations } from './agentApi'
+import { reportConnectionFailure, type ConversationRow, listConversations, plainPreview } from './agentApi'
 import { AgentThread } from './AgentThread'
 import { useAgentSession } from './AgentSession'
-
-// Preview excerpts can end inside a Markdown span, so strip its delimiters even if unpaired.
-function plainPreview(text: string) {
-  return text.replace(/^\s{0,3}(?:#{1,6}|>|[-+])(?=\s|$)\s*/gm, '')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[*`~]|(?<!\w)_+|_+(?!\w)/g, '')
-}
 
 function dateGroup({ updated_at }: ConversationRow) {
   const at = +new Date(updated_at)

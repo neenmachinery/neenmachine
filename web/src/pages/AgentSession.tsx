@@ -15,7 +15,8 @@ function useSession(dockOpen: boolean, onPage: boolean) {
   const { key, search, state } = useLocation()
   const params = new URLSearchParams(search)
   const selected = onPage ? params.get('id') || null : null
-  const [retained, retain] = useState<string | null>(null)
+  // Undefined allows the first dock visit to resume recents. Null is an explicit unsent draft.
+  const [retained, retain] = useState<string | null | undefined>(undefined)
   if (selected && selected !== retained) retain(selected)
   // Shell navigation resumes the thread; page controls that clear the id do not.
   const [entry, setEntry] = useState({ onPage, key, resume: false })
@@ -23,7 +24,7 @@ function useSession(dockOpen: boolean, onPage: boolean) {
   const resumes = moved ? onPage && (!entry.onPage || (!search && state?.resumeAgent === true)) : entry.resume
   if (moved) setEntry({ onPage, key, resume: resumes })
   const resume = onPage && !selected && resumes ? retained : null
-  const id = onPage ? selected ?? resume : retained
+  const id = (onPage ? selected ?? resume : retained) ?? null
   useEffect(() => {
     if (resume) void setUrlParams({ id: resume }, state?.resumeAgent ? { state: null } : undefined)
   }, [resume, key, state])
@@ -104,7 +105,7 @@ function useSession(dockOpen: boolean, onPage: boolean) {
     const ctrl = new AbortController()
     void listConversations(false, '', ctrl.signal).then((rows) => {
       if (ctrl.signal.aborted) return
-      if (rows[0]) retain((current) => current ?? rows[0].id)
+      if (rows[0]) retain((current) => current === undefined ? rows[0].id : current)
       setInbox({ rows: rows.slice(0, 6) })
     }, (cause) => {
       if (ctrl.signal.aborted) return
@@ -133,7 +134,7 @@ function useSession(dockOpen: boolean, onPage: boolean) {
   }, () => updateStatus({ engine: 'unavailable' }), hostContext, check)
 
   return { id, retain, version, changed, engine, hostContext, checking, check, approvals, inbox, retryInbox,
-    thread, draft, newConversation, ready, archived, canWrite, details, accounts, accountsError, checkAccounts, acceptAccounts, login, setLoginVisible }
+    awaitingRecent: retained === undefined, thread, draft, newConversation, ready, archived, canWrite, details, accounts, accountsError, checkAccounts, acceptAccounts, login, setLoginVisible }
 }
 
 export function AgentSession({ children, dockOpen, onPage }: { children: ReactNode; dockOpen: boolean; onPage: boolean }) {
