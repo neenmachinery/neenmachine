@@ -1,4 +1,4 @@
-import { focusManager, MutationObserver, onlineManager, queryOptions, useMutation, useMutationState, useQuery, useQueryClient, type Mutation, type QueryClient, type QueryFunctionContext } from '@tanstack/react-query'
+import { focusManager, MutationObserver, onlineManager, queryOptions, useMutation, useQuery, useQueryClient, type QueryClient, type QueryFunctionContext } from '@tanstack/react-query'
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { isWriteRefusal, UnknownWrite } from '../api'
 import { store, stored } from '../storage'
@@ -6,12 +6,54 @@ import { ArtifactRefusal } from './artifactCommands'
 import { useArtifactsOnline } from './artifactsQuery'
 import { addNote, deleteNote, deleteVersion, listNotes, listPages, listVersions, publishPage, resolveNote, restoreVersion, revokePage, searchPages, setPageState, type NoteAnchor, type PageHit, type PageNote, type PageSource, type PageStateChange, type PublishedPage } from './pagesApi'
 
+// One failed attempt per page, scoped to the query client and independent of mutation-cache lifetime.
+type UnsavedOpen = { readonly at: string }
+type UnsavedOpens = ReadonlyMap<string, UnsavedOpen>
+const openStores = new WeakMap<QueryClient, ReturnType<typeof createOpenStore>>()
+
+function createOpenStore() {
+  let markers: UnsavedOpens = new Map()
+  const listeners = new Set<() => void>()
+  const update = (next: UnsavedOpens) => {
+    markers = next
+    for (const notify of listeners) notify()
+  }
+  return {
+    snapshot: () => markers,
+    subscribe: (notify: () => void) => { listeners.add(notify); return () => { listeners.delete(notify) } },
+    fail: (id: string, at: string) => update(new Map(markers).set(id, { at })),
+    saved: (id: string) => {
+      if (!markers.has(id)) return
+      const next = new Map(markers)
+      next.delete(id)
+      update(next)
+    },
+    reconcile: (settled: UnsavedOpens) => {
+      const next = new Map(markers)
+      for (const [id, attempt] of settled) if (markers.get(id) === attempt) next.delete(id)
+      if (next.size !== markers.size) update(next)
+    },
+  }
+}
+
+function unsavedOpens(client: QueryClient) {
+  let store = openStores.get(client)
+  if (!store) { store = createOpenStore(); openStores.set(client, store) }
+  return store
+}
+
+export function useUnsavedOpens(): UnsavedOpens {
+  const { subscribe, snapshot } = unsavedOpens(useQueryClient())
+  return useSyncExternalStore(subscribe, snapshot)
+}
+
 export async function readPageLibrary({ client, signal }: QueryFunctionContext) {
+  const opens = unsavedOpens(client)
+  // This response cannot reconcile a failure that settled after the request began.
+  const settled = opens.snapshot()
   const library = await listPages(signal)
   signal.throwIfAborted()
-  // A real list read supersedes settled open failures, even when the response data is unchanged.
-  const mutations = client.getMutationCache()
-  for (const open of mutations.findAll({ status: 'error', predicate: isOpen })) mutations.remove(open)
+  opens.reconcile(settled)
   return library
 }
 
@@ -219,8 +261,6 @@ const setPage = (client: QueryClient, id: string, update: (page: PublishedPage) 
 // Every reading-state write (open, done, and any later field) shares one scope, so they reach the server one after
 // another in the order they were made, and their replies land in that order.
 const pageStateScope = 'page-state'
-const isOpen = (mutation: Mutation) => mutation.options.scope?.id === pageStateScope
-  && 'opened' in (mutation.state.variables as { change: PageStateChange }).change
 // Another state write for this page still waits or runs: its reply is newer, so this one must not overwrite the row.
 const laterState = (client: QueryClient, id: string) => client.getMutationCache().findAll({
   status: 'pending', predicate: mutation => mutation.options.scope?.id === pageStateScope
@@ -246,25 +286,23 @@ export function usePageState() {
       const before = client.getQueryData(pages.queryKey)?.find(row => row.id === page.id)
       const now = new Date().toISOString()
       setPage(client, page.id, row => ({ ...row, ...('opened' in change ? { last_opened_at: now } : { done_at: change.done ? now : null }) }))
-      return before
+      return { before, at: now }
     },
-    onSuccess: saved => { if (!laterState(client, saved.id)) setPage(client, saved.id, () => saved) },
-    onError: (_error, { page, change }, before) => {
-      if ('progress' in change || 'opened' in change || laterState(client, page.id)) return
+    onSuccess: (saved, { change }) => {
+      if (!laterState(client, saved.id)) setPage(client, saved.id, () => saved)
+      if ('opened' in change) unsavedOpens(client).saved(saved.id)
+    },
+    onError: (_error, { page, change }, optimistic) => {
+      if ('opened' in change) {
+        if (optimistic) unsavedOpens(client).fail(page.id, optimistic.at)
+        return
+      }
+      if ('progress' in change || laterState(client, page.id)) return
+      const before = optimistic?.before
       if (before) setPage(client, page.id, () => before)
       void refresh(client)
     },
   })
-}
-
-// The pages whose newest open record failed (see usePageState).
-export function useUnsavedOpens() {
-  const opens = useMutationState({
-    filters: { predicate: isOpen },
-    select: mutation => ({ id: (mutation.state.variables as { page: PublishedPage }).page.id, failed: mutation.state.status === 'error' }),
-  })
-  // In the order they were made: the last one per page wins.
-  return new Set([...new Map(opens.map(open => [open.id, open.failed]))].filter(([, failed]) => failed).map(([id]) => id))
 }
 
 // Reader notes: one page's notes, newest first. A note being added shows at once (`pending`, with a negative id) until

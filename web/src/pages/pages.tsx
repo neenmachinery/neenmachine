@@ -188,8 +188,11 @@ export function Component() {
 
   const narrowed = !!(search.trim() || kind || tag || status)
   // Continue shows on the whole library only: a search or filter result is the list itself.
-  const shelf = narrowed ? [] : continueShelf(library)
   const unsaved = useUnsavedOpens()
+  const shelf = narrowed ? [] : continueShelf(library.map(page => {
+    const attempt = unsaved.get(page.id)
+    return attempt ? { ...page, last_opened_at: attempt.at } : page
+  }))
   const series = seriesShelf(library)
   const shelved = !!shelf.length || (!narrowed && !!series.length)
   const parts = new Map<string, Part>(series.flatMap(({ parts }) => parts.map((page, at) => [page.id, { n: at + 1, m: parts.length }] as const)))

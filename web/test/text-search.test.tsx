@@ -11,7 +11,7 @@ doc.documentElement = container
 doc.defaultView = { event: undefined, document: doc, HTMLIFrameElement: class {}, ...listen }
 Object.assign(globalThis, { window: doc.defaultView, IS_REACT_ACT_ENVIRONMENT: true })
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { onLine: true } })
-const { useTextSearch, maxTextQuery, pageWrites, usePages, usePageState, useUnsavedOpens } = await import('../src/pages/pagesQuery')
+const { useTextSearch, maxTextQuery, pageWrites, readPageLibrary, usePages, usePageState, useUnsavedOpens } = await import('../src/pages/pagesQuery')
 
 const page = (id: string, version = 1) => ({
   id, title: id, url: `https://pages.test:10000/p/${id}/`, updated_at: '2026-12-09T00:00:00Z', version, size: 1, file_count: 1,
@@ -162,16 +162,80 @@ test('back to this tab, a saved search answer is read again, however young: anot
   } finally { focusManager.setFocused(undefined); close() }
 })
 
-test('a successful pages read clears the unsaved open even when the server saved it before the response failed', async () => {
-  const first = page('kalman')
-  const opened = { ...first, last_opened_at: '2026-12-10T00:00:00Z' }
-  let serverPage: typeof first | typeof opened = first
+const first = page('kalman')
+const second = page('radar')
+const savedAt = '2026-12-10T00:00:00Z'
+
+type OpenScenario = {
+  patch: (item?: typeof first) => Promise<(ok?: boolean) => Promise<void>>
+  read: () => (result?: 'abort' | 'fail') => Promise<string | null | undefined>
+  markers: (...ids: string[]) => void
+  savedTime: () => string | null | undefined
+}
+
+test.each<[string, (scenario: OpenScenario) => Promise<void>]>([
+  ['failed open then successful read uses server truth even after a lost PATCH reply', async ({ patch, read, markers }) => {
+    await (await patch())()
+    markers(first.id)
+    expect(await read()()).toBe(savedAt)
+    markers()
+  }],
+  ['overlap: failure during a read survives that read but not the next', async ({ patch, read, markers }) => {
+    const failOpen = await patch()
+    const finishRead = read()
+    await failOpen()
+    markers(first.id)
+    await finishRead()
+    markers(first.id)
+    await read()()
+    markers()
+  }],
+  ['aborted read keeps a settled failure', async ({ patch, read, markers }) => {
+    await (await patch())()
+    await read()('abort')
+    markers(first.id)
+  }],
+  ['failed read keeps a settled failure', async ({ patch, read, markers }) => {
+    await (await patch())()
+    await read()('fail')
+    markers(first.id)
+  }],
+  ['read between two failures clears only the earlier one', async ({ patch, read, markers }) => {
+    await (await patch())()
+    const failSecond = await patch(second)
+    const finishRead = read()
+    await failSecond()
+    markers(first.id, second.id)
+    await finishRead()
+    markers(second.id)
+  }],
+  ['successful open after a failure clears the marker and shows the saved time', async ({ patch, markers, savedTime }) => {
+    await (await patch())()
+    markers(first.id)
+    await (await patch())(true)
+    markers()
+    expect(savedTime()).toBe(savedAt)
+  }],
+  ['duplicate failure for the same page replaces its marker', async ({ patch, read, markers }) => {
+    await (await patch())()
+    const failAgain = await patch()
+    const finishRead = read()
+    await failAgain()
+    markers(first.id)
+    await finishRead()
+    markers(first.id)
+    await read()()
+    markers()
+  }],
+])('failed-open markers: %s', async (_name, scenario) => {
+  const saved = globalThis.fetch
+  const server = [first, second].map(item => ({ ...item, last_opened_at: null as string | null }))
+  let get: Promise<Response> | undefined
+  const heldReads = new Set<(response: Response) => void>()
+  let answerPatch: ((response: Response) => void) | undefined
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
-    if (url === '/artifacts/api/pages/kalman' && init?.method === 'PATCH') {
-      serverPage = opened
-      throw new TypeError('connection lost after commit')
-    }
-    if (url === '/artifacts/api/pages') return Response.json([serverPage])
+    if (url === '/artifacts/api/pages') return get ?? Response.json(server)
+    if (init?.method === 'PATCH') return new Promise<Response>(resolve => { answerPatch = resolve })
     throw new Error(`unexpected request: ${url}`)
   }) as typeof fetch
   const client = new QueryClient()
@@ -180,25 +244,66 @@ test('a successful pages read clears the unsaved open even when the server saved
   let open: ReturnType<typeof usePageState>['mutateAsync']
   let unsaved: ReturnType<typeof useUnsavedOpens>
   function Probe() {
-    library = usePages().query
+    library = usePages(false).query
     open = usePageState().mutateAsync
     unsaved = useUnsavedOpens()
     return null
   }
   const turn = () => new Promise(resolve => setTimeout(resolve, 0))
+  const patch: OpenScenario['patch'] = async (item = first) => {
+    let result!: Promise<unknown>
+    await act(async () => { result = open({ page: item, change: { opened: true } }).catch(error => error) })
+    const reply = answerPatch
+    if (!reply) throw new Error('PATCH did not start')
+    answerPatch = undefined
+    return async (ok = false) => act(async () => {
+      const row = server.find(page => page.id === item.id)!
+      row.last_opened_at = savedAt // A lost reply can still follow a committed open.
+      reply(ok ? Response.json(row) : new Response('lost reply', { status: 502 }))
+      expect(await result instanceof Error).toBe(!ok)
+      await turn()
+    })
+  }
+  // Start the same read the palette uses, holding the response made from the server's state at request time.
+  const read: OpenScenario['read'] = () => {
+    const controller = new AbortController()
+    const response = Response.json(server)
+    const { promise, resolve } = Promise.withResolvers<Response>()
+    heldReads.add(resolve)
+    get = promise
+    const result = readPageLibrary({ client, queryKey: ['pages'], signal: controller.signal, meta: undefined }).catch(error => error)
+    get = undefined
+    return async (outcome) => {
+      let time: string | null | undefined
+      await act(async () => {
+        heldReads.delete(resolve)
+        if (outcome === 'abort') controller.abort()
+        resolve(outcome === 'fail' ? new Response('down', { status: 502 }) : response)
+        const answer = await result
+        if (outcome) expect(answer).toBeInstanceOf(Error)
+        else {
+          if (!Array.isArray(answer)) throw answer
+          time = answer[0]?.last_opened_at
+        }
+        await turn()
+      })
+      return time
+    }
+  }
   try {
     await act(async () => root.render(<QueryClientProvider client={client}><Probe /></QueryClientProvider>))
     await act(async () => { await library.refetch(); await turn() })
-    await act(async () => {
-      await expect(open({ page: first, change: { opened: true } })).rejects.toThrow('connection lost after commit')
-      await turn()
+    await scenario({
+      patch,
+      read,
+      markers: (...ids) => expect([...unsaved.keys()].sort()).toEqual(ids.sort()),
+      savedTime: () => library.data?.[0]?.last_opened_at,
     })
-    expect(unsaved!.has(first.id)).toBe(true)
-    await act(async () => {
-      const result = await library.refetch({ throwOnError: true })
-      expect(result.data?.[0]?.last_opened_at).toBe(opened.last_opened_at)
-    })
-    await act(turn)
-    expect(unsaved!.has(first.id)).toBe(false) // The Continue tile must no longer say "open not saved".
-  } finally { act(() => root.unmount()); client.clear() }
+  } finally {
+    for (const finish of heldReads) finish(new Response('test ended', { status: 502 }))
+    answerPatch?.(new Response('test ended', { status: 502 }))
+    act(() => root.unmount())
+    client.clear()
+    globalThis.fetch = saved
+  }
 })
