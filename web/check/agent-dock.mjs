@@ -14,7 +14,7 @@ const activity = { id: 1, source: 'neenmachine', kind: 'service_up', title: 'age
 const row = { id: 'example', title: 'service overview', updated_at: now, archived_at: null, running: false, preview: 'agent is ready', pending_approvals: 0 }
 const fresh = { ...row, id: 'fresh', title: 'ticket follow-up', preview: '' }
 const author = { name: 'fixture', login: null }
-const ticket = { id: '2'.repeat(32), key: 'ZETA-1', number: 1, title: 'test ticket', status: 'todo', priority: 'none', labels: [],
+const ticket = { id: '2'.repeat(32), key: 'ZETA-1', number: 1, title: 'OpenAI-compatible model backend (OpenRouter, Gemini API, local servers and more)', status: 'todo', priority: 'none', labels: [],
   comment_count: 0, version: 1, created_at: now, updated_at: now, created_by: author, updated_by: author, body: '', links: [],
   project: { id: '1'.repeat(32), key: 'ZETA', name: 'fixture' }, arc: null }
 const message = (id, role, text, extra) => ({ id, role, text, state: null, tool: null, delivery_id: null, ...extra })
@@ -24,7 +24,7 @@ const history = [message('question', 'user', 'what needs attention this morning?
     call_id: `call-${i}`, name: toolNames[i % toolNames.length], status: i === 2 ? 'error' : 'done', summary: i === 2 ? 'artifact not found' : 'read complete',
   } })), message('answer', 'assistant', 'the agent service is back online. one artifact was not available.')]
 let mock
-const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: 0 },
+const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: Number(process.env.AGENT_DOCK_PORT ?? 0), strictPort: true },
   plugins: [{ name: 'agent-proof', configurePreviewServer(server) {
     server.middlewares.use((req, res, next) => {
       const path = new URL(req.url, 'http://local').pathname
@@ -57,6 +57,13 @@ const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url
           res.once('close', () => feeds.delete(res))
           return
         }
+        case '/agent/api/conversations/fresh/abort':
+          if (req.method !== 'POST') return reply({}, 405)
+          mock.aborts++
+          for (const [feed, conversation] of mock.feeds) if (conversation === fresh.id) {
+            feed.write(`id: ${++mock.cursor}\nevent: turn\ndata: {"state":"idle","error":null}\n\n`)
+          }
+          return reply({}, 202)
         case '/agent/api/messages': {
           let raw = ''
           req.on('data', (chunk) => { raw += chunk })
@@ -70,6 +77,7 @@ const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url
             messages.push(user)
             for (const [feed, conversation] of mock.feeds) if (conversation === id) {
               feed.write(`id: ${++mock.cursor}\nevent: message\ndata: ${JSON.stringify(user)}\n\n`)
+              if (id === fresh.id) feed.write(`id: ${++mock.cursor}\nevent: turn\ndata: {"state":"running","error":null}\n\n`)
             }
             reply({ conversation_id: id, message: user }, 202)
           })
@@ -134,7 +142,7 @@ try {
     try {
       for (const width of [1101, 1440, 390]) for (const scheme of ['light', 'dark']) {
         const touch = width === 390
-        mock = { capable: true, feeds: new Map(), messages: [...history], sends: [], creates: 0, freshMessages: [], cursor: 10, opens: 0 }
+        mock = { capable: true, feeds: new Map(), messages: [...history], sends: [], aborts: 0, creates: 0, freshMessages: [], cursor: 10, opens: 0 }
         const context = await browser.newContext({ viewport: { width, height: touch ? 844 : 900 }, hasTouch: touch,
           colorScheme: scheme, serviceWorkers: 'block' })
         try {
@@ -196,8 +204,9 @@ try {
           assert.ok((await composer.inputValue()).endsWith('\n'))
           if (touch) {
             await composer.press('Enter')
+            assert.ok((await composer.inputValue()).endsWith('\n\n'), 'touch Enter inserts another newline')
             assert.equal(mock.sends.length, 0)
-            await dock.getByRole('button', { name: 'send', exact: true }).tap()
+            await dock.getByRole('button', { name: 'send message', exact: true }).tap()
           } else await composer.press('Enter')
           await dock.getByText('Service restart · canonical', { exact: true }).waitFor()
           assert.deepEqual(mock.sends[0].context, { kind: 'activity', id: '1' })
@@ -206,7 +215,7 @@ try {
           await page.screenshot({ path: resolve(shots, filename) })
           await dock.getByRole('button', { name: 'remove page context' }).click()
           assert.equal(await chip.count(), 0)
-          await dock.getByRole('button', { name: 'send', exact: true }).click()
+          await dock.getByRole('button', { name: 'send message', exact: true }).click()
           await dock.getByText('draft to keep', { exact: true }).waitFor()
           assert.equal('context' in mock.sends[1], false)
           if (!touch) {
@@ -257,6 +266,20 @@ try {
           if (touch) await trigger.tap()
           else await trigger.click()
           await chip.filter({ hasText: `${ticket.key} ${ticket.title}` }).waitFor()
+          const form = dock.locator('.agent-form')
+          await dock.evaluate(el => Promise.allSettled(el.getAnimations().map(animation => animation.finished)))
+          const bounds = await dock.boundingBox()
+          const { height } = page.viewportSize()
+          for (const [label, control] of [
+            ['context chip', chip],
+            ['remove context', chip.getByRole('button', { name: 'remove page context' })],
+            ['send', form.locator('button[type=submit]')],
+          ]) {
+            const box = await control.boundingBox()
+            assert.ok(box && box.x >= bounds.x && box.x + box.width <= Math.min(width, bounds.x + bounds.width) &&
+              box.y >= Math.max(0, bounds.y) && box.y + box.height <= Math.min(height, bounds.y + bounds.height),
+            `/tasks ${width}×${height}: ${label} stays inside dock and viewport (right ${box && box.x + box.width}, dock right ${bounds.x + bounds.width})`)
+          }
           const create = dock.getByRole('button', { name: 'new conversation', exact: true })
           assert.equal(await create.isVisible(), true, 'dock header offers new conversation with a selected ticket')
           await create.click()
@@ -265,11 +288,32 @@ try {
           assert.equal(mock.creates, 1)
           assert.equal(page.url(), `${base}/tasks?id=${ticket.key}`)
           await chip.filter({ hasText: `${ticket.key} ${ticket.title}` }).waitFor()
+          const send = dock.getByRole('button', { name: 'send message', exact: true })
+          assert.equal(await send.isDisabled(), true, 'idle empty composer disables Send')
+          const initialHeight = await composer.evaluate(el => el.clientHeight)
+          const sixLines = Array.from({ length: 6 }, (_, i) => `Draft point ${i + 1}`).join('\n')
+          await composer.fill(sixLines)
+          const grownHeight = await composer.evaluate(el => el.clientHeight)
+          assert.ok(grownHeight > initialHeight && grownHeight <= 200, 'six lines grow the textarea within the 200px cap')
+          await page.screenshot({ path: resolve(shots, `composer-${filename}`), animations: 'disabled' })
+          await composer.fill(`${sixLines}\n${sixLines}`)
+          const { height: clamped, scrollHeight, overflowX } = await composer.evaluate(el => ({
+            height: el.getBoundingClientRect().height, scrollHeight: el.scrollHeight,
+            overflowX: el.scrollWidth > el.clientWidth || el.form.scrollWidth > el.form.clientWidth,
+          }))
+          assert.ok(clamped > grownHeight && clamped <= 200 && scrollHeight > clamped, 'long drafts clamp and scroll internally')
+          assert.equal(overflowX, false, 'the textarea and form do not overflow horizontally')
           await composer.fill('follow up on the ticket')
-          await dock.getByRole('button', { name: 'send', exact: true }).click()
+          if (touch) await send.tap()
+          else await composer.press('Enter')
           await dock.getByText('follow up on the ticket', { exact: true }).waitFor()
           assert.equal(mock.sends[2].conversation_id, fresh.id)
           assert.deepEqual(mock.sends[2].context, { kind: 'ticket', id: ticket.key })
+          const stop = dock.getByRole('button', { name: 'stop generating', exact: true })
+          if (touch) await stop.tap()
+          else await stop.click()
+          await send.waitFor()
+          assert.equal(mock.aborts, 1, 'Stop sends one abort request and restores Send')
           const opens = mock.opens
           await dock.getByRole('link', { name: 'open agent page' }).click()
           await page.waitForURL(`${base}/agent?id=${fresh.id}`)
@@ -282,7 +326,7 @@ try {
           await composer.waitFor()
           assert.equal(await chip.count(), 0)
           await composer.fill('send without capability')
-          await dock.getByRole('button', { name: 'send', exact: true }).click()
+          await dock.getByRole('button', { name: 'send message', exact: true }).click()
           await dock.getByText('send without capability', { exact: true }).waitFor()
           assert.equal('context' in mock.sends[3], false)
           if (!touch) {
