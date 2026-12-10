@@ -171,10 +171,12 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
 
     const column = page.getByRole('listbox', { name: 'nested', exact: true })
     const preview = page.getByRole('region', { name: 'preview' }).getByRole('link', { name: 'full page' })
-    for (const [key, focus, expected] of [
+    for (const [key, focus, expected, lands] of [
       ['Meta+ArrowUp', column, '?folder=parent'],
       ['Meta+ArrowUp', preview, '?folder=parent'],
       ['ArrowLeft', column, '?folder=nested'],
+      // NM-212: Escape closes the preview as it closes a list's panel, and focus goes back to the file's column.
+      ['Escape', preview, '?folder=nested', column],
     ]) {
       await page.goto(`${base}/artifacts?folder=nested&id=sample`)
       await column.getByRole('option', { name: /sample.txt/, selected: true }).waitFor()
@@ -184,6 +186,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       })
       const label = `${engine} ${key} from ${focus === column ? 'active column' : 'preview'}`
       assert.equal(new URL(page.url()).search, expected, label)
+      if (lands) assert.equal(await lands.evaluate(node => node === document.activeElement), true, `${label}: focus on the file's column`)
       console.log(`ok ${label}: ${expected}`)
     }
 
