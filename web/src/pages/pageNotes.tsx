@@ -285,7 +285,7 @@ function NoteActions({ note, online, pending, write }: { note: ShownNote; online
     {/* Safari's mouse press does not focus a button, and blurs the one that had focus: the press keeps focus where it
         was, and the click (not an ignored one) puts it here. The button stays, so focus stays on it. */}
     <Button ref={actsOnOnePress} compact className="ghost" disabled={!online} onMouseDown={event => event.preventDefault()} onClick={event => {
-      event.currentTarget.focus()
+      event.currentTarget.focus({ preventScroll: true })
       write({ resolve: note, resolved: !resolved })
     }}>
       {/* Both words take the same cell, so the button keeps the wider one's width and `delete…` does not move. */}

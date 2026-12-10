@@ -18,7 +18,7 @@ const published = { id, title: 'reader notes fixture', url: `${base}/reader-fixt
   version: resolvedVersion, size: 100, file_count: 1, subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null,
   author: null, source_ticket: null, cover_url: null, last_opened_at: now, done_at: null, progress: null, series: null }
 const order = [4, 3, 2, 1]
-const initialNotes = [...order].reverse().map(idNum => ({ id: idNum, page_id: id, version: 1, section: idNum === 3 ? 'relative-time-boundary-and-row-height' : null, media: null, at: null,
+const initialNotes = [...order].reverse().map(idNum => ({ id: idNum, page_id: id, version: 1, section: idNum === 2 || idNum === 3 ? 'relative-time-boundary-and-row-height-and-note-metadata' : null, media: null, at: null,
   body: `reader note ${idNum}`, author: 'reader',
   created_at: idNum === 2 ? earlier : now, status: 'open', resolved_at: null, resolved_by: null, resolved_version: null }))
 const geometry = rows => rows.evaluateAll(items => items.map(row => ({
@@ -36,7 +36,6 @@ async function round(browser, width, colorScheme, gap, label) {
   const page = await browser.newPage({ viewport: { width, height: touch ? 1500 : 900 }, hasTouch: touch,
     isMobile: touch, colorScheme, reducedMotion: 'reduce', serviceWorkers: 'block' })
   page.setDefaultTimeout(5000)
-  // At 15px, each name fits with “just now” but wraps with “1 min ago” on the old layout.
   const author = touch ? 'fixture reader with long names' : 'fixture reader with name'
   const notes = initialNotes.map(note => ({ ...note, author: note.id === 3 ? author : note.author }))
   const writes = []
@@ -63,7 +62,6 @@ async function round(browser, width, colorScheme, gap, label) {
     })
     await page.route('**/reader-fixture.html', route => route.fulfill({ contentType: 'text/html', body: '<h1>Reader notes fixture</h1><p>Four notes for a fixed-position resolve pass.</p>' }))
     await page.goto(`${base}/pages/${id}`)
-    await page.addStyleTag({ content: '.page-note .page-note-meta { font-size: 15px; }' }) // 125% of the default 12px.
     const opener = page.locator('button.page-reader-notes')
     await (touch ? opener.tap() : opener.click())
     const surface = touch ? page.getByRole('dialog', { name: 'notes' }) : page.getByRole('region', { name: 'notes' })
@@ -77,6 +75,8 @@ async function round(browser, width, colorScheme, gap, label) {
       const sheet = document.querySelector('.page-notes-sheet')
       return !sheet || !sheet.hasAttribute('data-starting-style') && sheet.getAnimations().length === 0
     })
+    const metaFontSize = await rows.locator('.page-note-meta').evaluateAll(items => [...new Set(items.map(item => getComputedStyle(item).fontSize))])
+    await page.addStyleTag({ content: '.page-note .page-note-meta { font-size: 15px; }' }) // 125% of the default 12px.
     const timeLabels = () => rows.locator('.page-note-meta time').allTextContents()
     assert.deepEqual(await timeLabels(), ['just now', 'just now', '58 min ago', 'just now'])
     const before = await geometry(rows)
@@ -139,6 +139,7 @@ async function round(browser, width, colorScheme, gap, label) {
       assert.deepEqual(layout, { inside: true, oneLine: true, ellipsized: true },
         'resolution details stay right of the buttons, on one line, with only the resolver truncated')
     }
+    const resolutionFontSize = await details.evaluateAll(items => [...new Set(items.map(item => getComputedStyle(item).fontSize))])
     const ax = await rows.first().ariaSnapshot()
     assert.ok(ax.includes(`by ${resolver}`) && ax.includes(`in v${resolvedVersion}`), 'the full version and resolver must be accessible')
     assert.equal(ax.match(/\bresolved\b/g)?.length, 1, 'announce resolved only in the meta line')
@@ -159,6 +160,16 @@ async function round(browser, width, colorScheme, gap, label) {
     assert.deepEqual(visibility, { ellipses: [true, true], fullyVisible: [true, true, true] },
       'truncate author and anchor without clipping id, time or status')
 
+    const authorWidths = await rows.locator('.page-note-author:has(+ .page-note-location .page-note-anchor[title*="section "])').evaluateAll(authors => authors.map(author => {
+      const probe = document.createElement('span')
+      probe.style.cssText = 'position:absolute; inline-size:8ch'
+      author.append(probe)
+      const floor = probe.getBoundingClientRect().width
+      probe.remove()
+      return { width: author.getBoundingClientRect().width, min: Math.min(floor, author.scrollWidth) }
+    }))
+    assert.equal(authorWidths.length, 2, 'measure the long and short authors next to long anchors')
+
     // Re-arm the same controls, then reopen at the original coordinates too.
     await wait(550)
     await run(2)
@@ -172,6 +183,31 @@ async function round(browser, width, colorScheme, gap, label) {
     assert.equal(await toggles.count(), order.length)
     assert.ok(notes.every(note => note.status === 'open'))
     assert.equal(await details.count(), 0, 'reopening removes the resolution details')
+    // Clip the first resolve button at the scroller edge without Playwright scrolling it into view.
+    const scroller = surface.locator('.page-notes-body')
+    const button = toggles.first()
+    const [x, y, scrollBefore] = await button.evaluate(button => {
+      const list = button.closest('.page-notes-body')
+      document.activeElement.blur()
+      const clipHeight = button.getBoundingClientRect().bottom - list.getBoundingClientRect().top - 8
+      list.style.boxSizing = 'border-box'
+      list.style.maxBlockSize = `${clipHeight}px`
+      list.scrollTop = 0
+      const box = button.getBoundingClientRect()
+      return [box.x + box.width / 2, box.y + box.height / 2, list.scrollTop]
+    })
+    assert.ok(await button.evaluate((button, [x, y]) => {
+      const list = button.closest('.page-notes-body')
+      const edge = list.getBoundingClientRect().top + list.clientTop + list.clientHeight
+      return y < edge && edge < button.getBoundingClientRect().bottom && button.contains(document.elementFromPoint(x, y))
+    }, [x, y]), 'press must hit a partly visible button')
+    await press(x, y)
+    await rows.first().getByRole('button', { name: 'reopen', exact: true }).waitFor()
+    const scrollAfter = await scroller.evaluate(list => list.scrollTop)
+    console.log(`${label}: meta ${metaFontSize}, resolution ${resolutionFontSize}, author widths ${JSON.stringify(authorWidths)}, clipped resolve scrollTop ${scrollBefore} -> ${scrollAfter}`)
+    assert.deepEqual({ metaFontSize, resolutionFontSize, authorFloor: authorWidths.every(({ width, min }) => width >= min - 0.5), scrollAfter },
+      { metaFontSize: ['12px'], resolutionFontSize: ['12px'], authorFloor: true, scrollAfter: scrollBefore },
+      'match main’s 12px type, keep at least 8ch (or the full short author), and do not scroll on a clipped resolve')
     console.log(`${label}: PASS (resolve and reopen)`)
   } finally {
     await page.close()
