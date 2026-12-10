@@ -10,7 +10,9 @@
 // submit while busy or within a double press. The server answers at once. Two rows per primary action: a fast double
 // press (the second press can land before a mutation's busy state renders), and a second press on the closing dialog.
 // Two presses in one task (before a mutation's busy state renders) send one write.
-// A settled write ends the double press: a quick retry after a failed write acts. A slow server takes no second Enter.
+// A failed write ends the double press: a quick retry after a failed write acts. A slow server takes no second Enter.
+// The window runs pointerdown to pointerdown: publish 500-501 ms after continue acts, also where a tap's click comes late
+// (WebKit touch). A held Enter on save view saves once, and its repeats do not open the view menu that gets focus back.
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
@@ -136,6 +138,8 @@ const rows = [
     .map(row => ({ ...row, data: writeFixtures, fail: row.dialog.endsWith('page') ? 409 : 503, rule: 'retry 300 ms after a failed write: 2 writes', run: retryPress })),
   // A slow server: a second Enter while the write is out sends nothing.
   { ...primaries.find(row => row.dialog === 'save view'), data: writeFixtures, hold: 1000, rule: 'Enter twice, slow server: 1 write', run: enterTwice },
+  { ...primaries.find(row => row.dialog === 'save view'), data: writeFixtures, hold: 220, rule: 'held Enter: 1 write, no menu', run: heldEnter },
+  { ...primaries.find(row => row.dialog === 'publish page'), data: writeFixtures, rule: 'publish 500-501 ms after continue: 1 write', run: pressAfterWindow },
   // WebKit does not focus a button on a mouse press: an opener that skips openDialog gets focus back nowhere near it.
   { dialog: 'delete ux.txt permanently?', path: `/artifacts?view=trash&id=${trashed.id}`, opener: button('delete permanently'), data: writeFixtures,
     desktop: true, rule: 'Escape returns focus to the opener', run: escapeToOpener },
@@ -322,6 +326,54 @@ async function enterTwice(page, row) {
   await page.keyboard.press('Enter')
   await page.waitForTimeout(row.hold + 800)
   return writesAre(page, row, 1)
+}
+
+// A held Enter: a keydown, then repeats every 35 ms for 1 s. The save closes the dialog, and focus goes back to the view
+// menu's trigger while the key is still down.
+async function heldEnter(page, row) {
+  const dialog = await primaryOpen(page, row)
+  await dialog.getByRole('textbox', { name: 'name' }).focus()
+  await page.keyboard.down('Enter')
+  for (let repeat = 0; repeat < 28; repeat++) {
+    await page.waitForTimeout(35)
+    await page.keyboard.down('Enter')
+  }
+  await page.keyboard.up('Enter')
+  await page.waitForTimeout(800)
+  if (await page.locator('[role="menu"]:visible').count()) return 'the view menu opened'
+  return writesAre(page, row, 1)
+}
+
+// continue, then publish page just past the window, the gap taken between the two pointerdowns in the page. Each try
+// opens the dialog in a new tab (a dropped publish leaves a draft in the first); the first gap of 500-501 ms counts. WebKit
+// fires a tap's click 1-9 ms after its pointerdown: a window measured from that click drops this press.
+async function pressAfterWindow(first, row, touch) {
+  const gaps = []
+  let aim = doublePress
+  for (let attempt = 0, page = first; attempt < 8; attempt++, page = await first.context().newPage()) {
+    page.writes = first.writes
+    page.writes.length = 0
+    const dialog = await opened(page, publish)
+    await page.waitForTimeout(doublePress + 100)
+    await page.evaluate(() => {
+      window.downs = []
+      addEventListener('pointerdown', event => window.downs.push(event.timeStamp), true)
+    })
+    const advance = await boxOf(page, dialog.getByRole('button', { name: 'continue', exact: true }))
+    await press(page, touch, advance.x + advance.width / 2, advance.y + advance.height / 2, 1)
+    // After step 2 has settled, then a busy wait in the page up to the aimed time.
+    await page.waitForFunction(() => window.downs.length && performance.now() >= window.downs[0] + 300, null, { polling: 'raf' })
+    const target = await boxOf(page, dialog.getByRole('button', { name: row.primary, exact: true }))
+    await page.evaluate(until => { while (performance.now() < window.downs[0] + until); }, aim)
+    await press(page, touch, target.x + target.width / 2, target.y + target.height / 2, 1)
+    await page.waitForTimeout(800)
+    const gap = await page.evaluate(() => window.downs[1] - window.downs[0])
+    gaps.push(gap.toFixed(1))
+    const writes = writesAre(page, row, 1)
+    if (gap >= doublePress && gap <= doublePress + 1) return writes === 'ok' ? 'ok' : `gap ${gap.toFixed(1)} ms: ${writes}`
+    aim += doublePress + 0.5 - gap
+  }
+  return `no gap of 500-501 ms: ${gaps.join(', ')}`
 }
 
 async function escapeToOpener(page, row) {
