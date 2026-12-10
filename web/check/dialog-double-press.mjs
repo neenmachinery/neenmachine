@@ -25,6 +25,8 @@ import { preview } from 'vite'
 
 // Mirrors doublePress in src/onePress.ts, which node cannot import.
 const doublePress = 500
+// Mirrors settle in src/onePress.ts: a press at the spot of continue reaches publish page only after it.
+const settle = 1000
 
 const now = '2026-12-07T12:00:00Z'
 const project = { id: '1'.repeat(32), key: 'ZETA', name: 'dialog', description: '', archived: false, version: 1,
@@ -104,6 +106,8 @@ const primaries = [
   { dialog: 'publish page', path: '/pages', open: click('publish page'), ready: async dialog => {
     await dialog.locator('input[type=file]').setInputFiles(html)
     await dialog.getByRole('button', { name: 'continue', exact: true }).click()
+    // At 390 publish page is where continue was: the user sees step 2 before pressing it.
+    await dialog.page().waitForTimeout(settle)
   }, primary: 'publish page', write: 'POST /artifacts/api/pages', reply: published },
   { dialog: 'replace page', path: '/pages/ux-page', open: pageActions('replace…'), ready: async dialog => {
     await dialog.locator('input[type=file]').setInputFiles(html)
