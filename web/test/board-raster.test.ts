@@ -3,6 +3,8 @@ import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { MiniDocument, MiniNode, renderBoard, sanitizeExport } from '../src/boardRasterCli'
+import { replaceGlobals } from './globals'
+import { pressGlobals } from './press-window'
 
 const root = resolve(import.meta.dir, '..')
 const assets = resolve(root, '../services/board/src/nm_svc_board/assets/fonts')
@@ -44,6 +46,27 @@ describe('authoritative board export', () => {
     }])
     expect(first.svg).not.toContain('<script>')
     expect(first.svg).toContain('&lt;/text&gt;&lt;script&gt;&amp;xxe;')
+  })
+
+  // NM-203: bun runs every test file in one process. Whatever an earlier file left in the DOM globals, the export renders
+  // the same PNG, and leaves every global it shims as it found it.
+  const shimmed = ['window', 'document', 'navigator', 'location', 'devicePixelRatio', 'Element', 'HTMLElement', 'SVGElement', 'HTMLCanvasElement', 'FontFace', 'Path2D']
+  let expected: Uint8Array | undefined
+  test.each([
+    ['no DOM globals', {}],
+    ["press-window's window, which has no location (compositor, one-press, then raster with -t)", { window: pressGlobals.window }],
+    ['no document (one-press at 8468e47 deleted it: compositor, one-press, then raster)', { document: undefined }],
+    ["a test's own window and document", { window: { addEventListener() {} }, document: { querySelector: () => null } }],
+  ])('renders after %s', async (_, globals) => {
+    expected ??= (await renderBoard(input())).png
+    const restore = replaceGlobals(globals)
+    try {
+      const before = shimmed.map(name => Object.getOwnPropertyDescriptor(globalThis, name))
+      expect((await renderBoard(input())).png).toEqual(expected)
+      shimmed.forEach((name, index) => expect(Object.getOwnPropertyDescriptor(globalThis, name)?.value, name).toBe(before[index]?.value))
+    } finally {
+      restore()
+    }
   })
 
   test('the sole SVG sanitizer rejects active and external content', () => {

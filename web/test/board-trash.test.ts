@@ -1,10 +1,14 @@
-import { afterAll, expect, test } from 'bun:test'
-import { dispatch } from './press-window'
+import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { useGlobals } from './globals'
+import { dispatch, pressGlobals } from './press-window'
 import { actsOnOnePress } from '../src/onePress'
 import { rowSettle } from '../src/pages/boardTrash'
 
+useGlobals(pressGlobals)
 // onePress listens from its first guard on (an earlier file may have loaded it without a window).
-afterAll(actsOnOnePress({ localName: 'div', contains: () => false } as unknown as Element)!)
+let unguard = () => {}
+beforeAll(() => { unguard = actsOnOnePress({ localName: 'div', contains: () => false } as unknown as Element)! })
+afterAll(() => unguard())
 
 // A row action: one tap trashes or restores its row, the row leaves, and the next row's same button moves into place.
 // A tap is a pointerdown, a pointerup and a click at `at` ms; a key is a click with detail 0. onePress sees each event
