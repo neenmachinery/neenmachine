@@ -1,4 +1,5 @@
 import { Dialog } from '../Dialog'
+import { isWriteRefusal, UnknownWrite } from '../api'
 import { holdFocusForWrite } from '../formWrite'
 import { type FormEvent, type KeyboardEvent as KeyEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router'
@@ -33,7 +34,7 @@ export function useWrites(what: string, onGone: () => void, trashQuery: string) 
     focusInvalid(form.current, refusedField.current)
     refusedField.current = undefined
   }, [busy])
-  // `doing` names the write in its failure message: "could not save the project: <reason>".
+  // `doing` names the write in its failure message (`writeFailure`).
   async function run(action: () => Promise<void>, doing = `save the ${what}`) {
     holdFocusForWrite(form.current)
     setBusy(true)
@@ -47,13 +48,20 @@ export function useWrites(what: string, onGone: () => void, trashQuery: string) 
       else {
         setError(error instanceof ApiError && error.status === 404
           ? <>this {error.code === 'project_not_found' ? 'project' : what} was moved to trash. copy your draft, or <RestoreFromTrash q={trashQuery} /> to save it.</>
-          : `could not ${doing}: ${failure(error)}`)
+          : writeFailure(doing, error))
         refusedField.current = error
       }
     }
     setBusy(false)
   }
   return { busy, error, setError, conflict, setConflict, form, run, reset: () => { setError(''); setConflict(null) } }
+}
+
+// A failed write's message, ending in one full stop. A refusal (4xx) did not write: "could not save the arc: <reason>.".
+// Any other failure (5xx, no response, an answer the page cannot read) may have written, so the result is unknown.
+export function writeFailure(doing: string, error: unknown) {
+  if (error instanceof ApiError && isWriteRefusal(error.status)) return `could not ${doing}: ${error.message.replace(/[\s.!?…]+$/, '')}.`
+  return `tried to ${doing}: ${(error instanceof UnknownWrite ? error : new UnknownWrite(error)).message}`
 }
 
 function focusInvalid(form: HTMLFormElement | null, error: unknown) {
@@ -129,7 +137,7 @@ export function DraftReview({ draft }: { draft: TaskDraft }) {
 }
 
 export function requireSaved(expected: boolean) {
-  if (!expected) throw new Error('the tasks service did not confirm this save. your draft is kept.')
+  if (!expected) throw new Error('the tasks service sent an answer this page did not expect.')
 }
 
 type ArcFields = { title: string; description: string; status: ArcStatus }
@@ -195,7 +203,7 @@ export function DeleteProject({ project, onClose, onDeleted, onChanged }: { proj
       if (error instanceof ApiError && error.code === 'stale_update' && isProject(error.current)) {
         onChanged(error.current as Project)
         setChanged(true)
-      } else setError(failure(error))
+      } else setError(writeFailure('move the project to trash', error))
     }
     setBusy(false)
   }

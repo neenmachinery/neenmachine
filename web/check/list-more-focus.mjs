@@ -136,6 +136,7 @@ const editTicket = async (page) => {
   await page.waitForTimeout(300)
 }
 const revoke = { name: 'pages revoke', path: '/pages/ux-page', open: menu('page actions', 'revoke…'), button: 'revoke page', write: 'DELETE /artifacts/api/pages/ux-page', reply: null }
+let reloadArmed = false
 const writes = [
   { name: 'tasks archive', path: `/tasks?view=projects&id=${key}`, button: 'archive', write: `PATCH /tasks/api/projects/${key}`, reply: { ...uxProject, archived: true, version: 2 } },
   { name: 'tasks overview retry', path: `/tasks?view=projects&id=${key}`, button: 'retry', write: `GET /tasks/api/projects/${key}/arcs`, fail: true,
@@ -143,6 +144,17 @@ const writes = [
   { name: 'tasks project save', path: `/tasks?view=projects&id=${key}`, open: press('edit'), button: 'save', write: `PATCH /tasks/api/projects/${key}`, reply: { ...uxProject, version: 2 } },
   { name: 'tasks project save from field', path: `/tasks?view=projects&id=${key}`, open: press('edit'), from: 'name', button: 'save',
     write: `PATCH /tasks/api/projects/${key}`, reply: { ...uxProject, version: 2 } },
+  // An archive that meets a newer version offers `reload current`; the reload removes that button, so focus goes to `edit`.
+  // `idle`: the control has no busy state.
+  { name: 'tasks reload current', path: `/tasks?view=projects&id=${key}`, open: async (page) => {
+    reloadArmed = false
+    await page.route(`**/tasks/api/projects/${key}`, route => route.request().method() === 'PATCH'
+      ? route.fulfill({ status: 409, json: { detail: 'project changed', code: 'stale_update', current: { ...uxProject, version: 2 } } })
+      : route.fallback())
+    await press('archive')(page)
+    await page.getByRole('button', { name: 'reload current', exact: true }).waitFor()
+    reloadArmed = true
+  }, button: 'reload current', idle: true, write: `GET /tasks/api/projects/${key}`, match: () => reloadArmed, reply: { ...uxProject, version: 2 } },
   // Ticket edit saves through its own mutation, not the form write helper. A conflict keeps the form open.
   { name: 'tasks ticket save from title 409', path: '/tasks?view=tickets&id=UX-1', open: editTicket, from: 'title', button: 'save',
     write: 'PATCH /tasks/api/tickets/UX-1', status: 409, reply: { detail: 'ticket changed' } },
@@ -232,7 +244,7 @@ async function pressWrite(browser, engine, viewport, row) {
     await page.keyboard.press(row.key ?? 'Enter')
     for (let wait = 0; !sent && wait < 100; wait++) await page.waitForTimeout(50)
     const busy = await focus()
-    if (busy !== 'BUTTON busy') failures.push(`${label} busy: expected the busy button, got ${busy}`)
+    if (busy !== (row.idle ? 'BUTTON idle' : 'BUTTON busy')) failures.push(`${label} busy: expected the busy button, got ${busy}`)
     if (sent !== 1) failures.push(`${label}: expected 1 request, got ${sent}`)
     release()
     if (row.leaves) return

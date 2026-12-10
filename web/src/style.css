@@ -1237,7 +1237,8 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .tasks-controls .tasks-tag { max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; white-space: normal; }
 @media (hover: hover) and (pointer: fine) { a.tasks-tag:hover { background: var(--bg-hover); border-color: var(--line-strong); color: var(--fg); } }
 .tasks-tickets .row {
-  grid-template-columns: minmax(0, 3fr) repeat(2, minmax(0, 1fr)) 4rem minmax(0, 1fr) 10.5rem;
+  /* 701-860px: status is hidden; priority fits "no priority" at 12px, as on wider lists. */
+  grid-template-columns: minmax(0, 3fr) repeat(2, minmax(0, 1fr)) 5rem minmax(0, 1fr) 10.5rem;
   box-sizing: border-box;
   column-gap: 8px;
   min-height: 36px;
@@ -1388,6 +1389,10 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .tasks-label-filter { flex: 1 1 6rem; width: auto; }
   .tasks-arc-filter { display: block; flex: 1 1 100%; }
   .tasks-arc-filter .choice-trigger { width: 100%; }
+  /* A title that needs the row's width keeps it: the meta wraps under it, kept whole and at the end. */
+  .tasks-arc-row { flex-wrap: wrap; row-gap: 2px; }
+  .tasks-arc-row .row-title { flex: 1 1 auto; max-width: calc(100% - 24px); }
+  .tasks-arc-meta { margin-inline-start: auto; }
   .tasks-arc-row .row-title {
     display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal;
   }
