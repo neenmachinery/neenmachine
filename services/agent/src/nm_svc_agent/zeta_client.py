@@ -799,7 +799,13 @@ class Engine:
         await self.approvals.write(
             self.approvals.settle, self.conversation, self.delivery, reason == "restart"
         )
-        await self.store.idle(self.conversation, error, notice, rejected=rejected)
+        await self.store.idle(
+            self.conversation,
+            error,
+            notice,
+            rejected=rejected,
+            engine_rejected=self.delivery if reason == "rejected" else None,
+        )
         self.delivery = None
         self.restarted_turn = False
 
