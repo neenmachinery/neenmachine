@@ -131,8 +131,8 @@ export function Publication({ command, onClose, onSaved }: {
     wasUncertain.current = uncertainServer
   }, [uncertainServer, missing])
   const id = useId()
-  // A page that is gone has its own notice; the conflict text would repeat it.
-  const errorRow = ((write.error && !sourceError) || unknown) && !(missing && conflict)
+  // A page that is gone has its own notice; the conflict text would repeat it, unless a later refresh failed and needs its retry.
+  const errorRow = ((write.error && !sourceError) || unknown) && !(missing && conflict && !uncertainServer)
   const blocked = !online || write.isPending || stale || missing || unknown || uncertainServer
 
   function submit(event: FormEvent<HTMLFormElement>, saved: (page: PublishedPage) => void) {
@@ -167,7 +167,7 @@ export function Publication({ command, onClose, onSaved }: {
         notice.success(`${replace ? 'page replaced. the published link is unchanged.' : 'page published.'}${note ? ` ${note}` : ''}`)
       }))}>
         {!online && <p role="status">{pagesOffline}</p>}
-        {missing && <p ref={missingRef} id={`${id}-missing`} aria-labelledby={`${id}-missing`} tabIndex={-1} role="alert">this page is no longer published. the replacement draft was not saved to the server.</p>}
+        {missing && <p ref={missingRef} id={`${id}-missing`} aria-labelledby={`${id}-missing`} tabIndex={-1} className="form-error" role="alert">this page is no longer published. the replacement draft was not saved to the server.</p>}
         {stale ? <div className="publication-review">
           <p>draft saved <Time iso={new Date(draft.savedAt).toISOString()} />. its server version differs from the current page.</p>
           <p>draft source: <strong>{draft.name}</strong>. current published page: <strong>{server?.title ?? replace?.title}</strong>.</p>
