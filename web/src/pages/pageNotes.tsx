@@ -65,6 +65,11 @@ type NotesProps = {
 // action, else the previous row's, else the filter. Rows report it as they leave; the list moves focus once the DOM is updated.
 type Leaving = { next: Element | null; previous: Element | null }
 
+function landing({ next, previous }: Leaving, filter: HTMLElement | null) {
+  const row = [next, previous].find(row => row?.isConnected)
+  return row?.querySelector<HTMLElement>('.actions button') ?? row?.querySelector<HTMLElement>('button') ?? filter?.querySelector<HTMLElement>('input:checked')
+}
+
 function Notes({ page, viewing, here, field, caret, autoFocus }: NotesProps) {
   const notes = usePageNotes(page.id)
   const writes = useNoteWrites(page.id)
@@ -79,9 +84,7 @@ function Notes({ page, viewing, here, field, caret, autoFocus }: NotesProps) {
     const gone = leaving.current
     if (!gone) return
     leaving.current = null
-    const row = [gone.next, gone.previous].find(row => row?.isConnected)
-    ;(row?.querySelector<HTMLElement>('.actions button') ?? row?.querySelector<HTMLElement>('button')
-      ?? filterRef.current?.querySelector<HTMLInputElement>('input:checked'))?.focus()
+    landing(gone, filterRef.current)?.focus()
   })
   const open = notes.data?.filter(note => note.status === 'open') ?? []
   const shown = filter === 'all' ? notes.data ?? [] : open
