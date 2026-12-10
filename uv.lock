@@ -261,10 +261,22 @@ version = "0.1.0"
 source = { editable = "services/agent" }
 dependencies = [
     { name = "neenmachine-core" },
+    { name = "neenmachine-service-activity" },
+    { name = "neenmachine-service-artifacts" },
+    { name = "neenmachine-service-board" },
+    { name = "neenmachine-service-relay" },
+    { name = "neenmachine-service-tasks" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "neenmachine-core", editable = "core" }]
+requires-dist = [
+    { name = "neenmachine-core", editable = "core" },
+    { name = "neenmachine-service-activity", editable = "services/activity" },
+    { name = "neenmachine-service-artifacts", editable = "services/artifacts" },
+    { name = "neenmachine-service-board", editable = "services/board" },
+    { name = "neenmachine-service-relay", editable = "services/relay" },
+    { name = "neenmachine-service-tasks", editable = "services/tasks" },
+]
 
 [[package]]
 name = "neenmachine-service-artifacts"

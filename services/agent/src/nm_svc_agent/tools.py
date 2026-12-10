@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from nm_core.manifest import LOOPBACK
 
 from .mutations import MUTATIONS
-from .relay import Relay
+from .relay import MAX_UPSTREAM, Relay
 
 MCP_PATH = "/agent/api/mcp"
 ID = {"type": "string", "pattern": r"^[A-Za-z0-9_-]{1,100}$"}
@@ -24,7 +24,7 @@ OFFSET = {"type": "integer", "minimum": 0, "maximum": 2**31 - 1}
 PAGING = {"limit": LIMIT, "offset": OFFSET}
 SEARCH = PAGING | {"q": Q}
 MAX_BODY = 32_768
-MAX_UPSTREAM = 2**20
+MAX_RESULT_TEXT = 24_000
 TICKET_COUNT_PAGES = 5
 TICKET_COUNT_LIMIT = 200
 
@@ -287,13 +287,17 @@ FIELDS = frozenset(
 )
 
 
-def project(value, depth=0):
+def project(value, depth=0, *, fields=FIELDS):
     if depth > 6:
         return None
     if isinstance(value, dict):
-        return {k: project(v, depth + 1) for k, v in value.items() if k in FIELDS}
+        return {
+            k: project(v, depth + 1, fields=fields)
+            for k, v in value.items()
+            if k in fields
+        }
     if isinstance(value, list):
-        return [project(v, depth + 1) for v in value[:30]]
+        return [project(v, depth + 1, fields=fields) for v in value[:30]]
     return value[:4000] if isinstance(value, str) else value
 
 
@@ -511,7 +515,7 @@ class Tools:
             except ValueError:
                 value = {"error": "invalid_arguments"}
             text = json.dumps(value, ensure_ascii=True)
-            if len(text) > 24_000:
+            if len(text) > MAX_RESULT_TEXT:
                 value = {"error": "result_too_large"}
                 text = json.dumps(value)
             result = {
