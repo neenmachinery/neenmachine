@@ -1,6 +1,6 @@
 import { type ReactNode, type RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Dialog, openDialog } from '../Dialog'
-import { Button, Glyph, IconButton } from '../ui'
+import { Button, Glyph, Icon } from '../ui'
 import { type Account, accountExhausted, AgentRefusal, changeAccount, type EngineDetails } from './agentApi'
 import { AgentLogin } from './AgentLogin'
 import { useAgentSession } from './AgentSession'
@@ -17,48 +17,67 @@ const accountProvider: Record<string, string> = { anthropic: 'claude', codex: 'c
 const utc = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC', timeZoneName: 'short' })
 const count = (n: number) => n.toLocaleString()
 
+function Meter({ percent }: { percent: number }) {
+  return <span className="agent-meter" aria-hidden="true" data-level={percent >= 95 ? 'red' : percent >= 80 ? 'amber' : undefined}>
+    <span style={{ width: `${Math.max(0, Math.min(100, percent))}%` }} />
+  </span>
+}
+
+function windowLabel(minutes: number) {
+  if (minutes >= 2880 && minutes % 1440 === 0) return `${minutes / 1440}-day usage window`
+  if (minutes % 60 === 0) return `${minutes / 60}-hour usage window`
+  return `${minutes}-minute usage window`
+}
+
+function Limit({ label, used, max, suffix }: { label: string; used?: number; max?: number; suffix?: string }) {
+  return <div className="agent-limit">
+    <dt>{label}</dt><dd>{used !== undefined && max !== undefined ? `${count(used)} of ${count(max)}${suffix ?? ''}` : 'unknown'}</dd>
+    {used !== undefined && max !== undefined && max > 0 && <Meter percent={100 * used / max} />}
+  </div>
+}
+
 function EngineFacts({ details, engine }: { details?: Partial<EngineDetails>; engine?: string }) {
   const { resident, limits } = details ?? {}
   const { rate, daily } = limits ?? {}
   return <>
     <section className="agent-settings-section">
-      <h3>limits</h3>
-      <dl className="agent-settings-facts">
-        <dt>request rate</dt><dd>{rate ? `${count(rate.used)} of ${count(rate.limit)} this minute` : 'unknown'}</dd>
-        <dt>daily requests</dt><dd>{daily ? `${count(daily.requests)} of ${count(daily.request_limit)}` : 'unknown'}</dd>
-        <dt>daily tokens</dt><dd>{daily ? `${count(daily.tokens)} of ${count(daily.token_limit)}` : 'unknown'}</dd>
-        {daily && <><dt>daily reset</dt><dd><time dateTime={daily.reset_at}>{utc.format(new Date(daily.reset_at))}</time></dd></>}
-        <dt>controllers / sessions</dt><dd>{resident ? `${resident.controllers}/${resident.controller_limit} controllers · ${resident.sessions}/${resident.session_limit} sessions` : 'unknown'}</dd>
+      <h3>Local guardrails</h3>
+      <dl className="agent-limits">
+        <Limit label="Daily messages" used={daily?.requests} max={daily?.request_limit} />
+        <Limit label="Daily tokens" used={daily?.tokens} max={daily?.token_limit} />
+        <Limit label="Burst rate" used={rate?.used} max={rate?.limit} suffix=" this minute" />
       </dl>
+      {daily && <p className="agent-status">Daily reset · <time dateTime={daily.reset_at}>{utc.format(new Date(daily.reset_at))}</time></p>}
       {daily?.blocked && <p className="agent-error">daily ceiling reached. send again after the reset.</p>}
     </section>
-    <section className="agent-settings-section">
-      <h3>engine</h3>
+    <details className="agent-settings-section agent-diagnostics">
+      <summary><Glyph name="chevron" /> Engine diagnostics <span className="agent-status">· {engine ?? 'checking'}</span></summary>
       <dl className="agent-settings-facts">
-        <dt>status</dt><dd>{engine ?? 'checking'}</dd>
         {details?.degraded_cause && <><dt>degraded cause</dt><dd>{details.degraded_cause.replaceAll('_', ' ')}</dd></>}
         <dt>revision / protocol</dt><dd><code title={details?.zeta_revision ?? undefined}>{details?.zeta_revision?.slice(0, 8) ?? 'unknown'}</code> · {details?.protocol_version ?? 'unknown'}</dd>
+        <dt>controllers / sessions</dt><dd>{resident ? `${resident.controllers}/${resident.controller_limit} controllers · ${resident.sessions}/${resident.session_limit} sessions` : 'unknown'}</dd>
         <dt>last reconnect</dt><dd>{details?.last_reconnect_at ? <AgentTime at={details.last_reconnect_at} /> : 'unknown'}</dd>
         <dt>capabilities</dt><dd>{details?.capabilities?.join(', ') || 'none reported'}</dd>
       </dl>
-    </section>
+    </details>
   </>
 }
 
 function Usage({ usage }: { usage: Account['usage'] }) {
-  return <div className="agent-status agent-usage">
-    <div>{usage.freshness === 'now' ? 'usage up to date' : usage.freshness === 'stale' ? 'usage stale' : 'usage unknown'}{usage.snapshot && <> · updated <AgentTime at={usage.snapshot.captured_at} /></>}</div>
-    {usage.error && <div>latest usage refresh failed; showing last known usage if available.</div>}
-    {usage.snapshot?.windows.map((window) => <div key={window.kind}>
-      {window.window_minutes % 60 ? `${window.window_minutes} min` : `${window.window_minutes / 60} hr`}: {window.used_percent}% used
-      {window.resets_at && <> · resets <AgentTime at={window.resets_at} /></>}
+  return <div className="agent-usage">
+    {usage.snapshot?.windows.map((window) => <div className="agent-limit" key={window.kind}>
+      <span>{windowLabel(window.window_minutes)}</span><strong>{window.used_percent}% used</strong>
+      <Meter percent={window.used_percent} />
+      {window.resets_at && <span className="agent-status">Resets <AgentTime at={window.resets_at} /></span>}
     </div>)}
+    <div className="agent-status">{usage.freshness === 'now' ? 'Usage up to date' : usage.freshness === 'stale' ? 'Usage stale' : 'Usage unknown'}{usage.snapshot && <> · updated <AgentTime at={usage.snapshot.captured_at} /></>}</div>
+    {usage.error && <div className="agent-status">latest usage refresh failed; showing last known usage if available.</div>}
   </div>
 }
 
 type Confirmation = { action: 'switch' | 'logout'; account: Account; conversationId: string; title: string }
 
-export function AgentAccounts({ menu }: { menu?: { opener: RefObject<HTMLButtonElement | null>; render: (open: () => void) => ReactNode } }) {
+export function AgentAccounts({ menu, dock }: { dock?: boolean; menu?: { opener: RefObject<HTMLButtonElement | null>; render: (open: () => void) => ReactNode } }) {
   const { id, details, engine, thread, draft, accounts, accountsError, checkAccounts, acceptAccounts, check, archived, login, setLoginVisible } = useAgentSession()
   const conversation = thread.conversation?.id === id ? thread.conversation : undefined
   const [open, setOpen] = useState(false)
@@ -69,7 +88,7 @@ export function AgentAccounts({ menu }: { menu?: { opener: RefObject<HTMLButtonE
   const writing = useRef(false)
   const safe = useRef<HTMLButtonElement>(null)
   const button = useRef<HTMLButtonElement>(null)
-  const opener = menu?.opener ?? button
+  const fromPill = useRef(false)
   const confirmationHeading = useId()
   const accountsHeading = useRef<HTMLHeadingElement>(null)
   useEffect(() => { setLoginVisible(open); return () => setLoginVisible(false) }, [open, setLoginVisible])
@@ -99,17 +118,32 @@ export function AgentAccounts({ menu }: { menu?: { opener: RefObject<HTMLButtonE
     } finally { checkAccounts(); check(); writing.current = false; setBusy(false) }
   }
 
-  const openAccounts = () => { setOpen(true); check(); checkAccounts() }
+  const summary = current ?? accounts?.accounts.find((account) => account.default)
+  const provider = summary && accountProvider[summary.id.split(':', 1)[0]]
+  // With more than one window, surface the one closest to its limit.
+  const percent = summary?.usage.snapshot?.windows.reduce<number | undefined>((max, window) =>
+    Math.max(max ?? 0, window.used_percent), undefined)
+  const usageLabel = provider && (percent === undefined ? `${provider}, usage unknown` :
+    `${provider}, ${percent}% used${summary.usage.freshness === 'stale' ? ', stale' : ''}`)
+  const openAccounts = (pill: boolean) => { fromPill.current = pill; setOpen(true); check(); checkAccounts() }
 
   return <>
-    {menu ? menu.render(openAccounts) : <IconButton ref={button} aria-haspopup="dialog" aria-label="accounts and limits" title="accounts and limits"
-      onClick={(event) => openDialog(event, openAccounts)}><Glyph name="account" /></IconButton>}
+    {(!menu || !dock) && <Button ref={button} className={`ghost agent-usage-trigger${menu ? ' agent-usage-wide' : ''}`} aria-haspopup="dialog"
+      aria-label={usageLabel ? `accounts and limits: ${usageLabel}` : 'accounts and limits'} title="accounts and limits"
+      onClick={(event) => openDialog(event, () => openAccounts(true))}>
+      {provider ? <span className="agent-usage-pill">{provider}
+        {percent !== undefined && <Meter percent={percent} />}<span>{percent === undefined ? '—' : `${percent}%`}</span>
+      </span> : <Glyph name="account" />}
+    </Button>}
+    {menu?.render(() => openAccounts(false))}
     <Dialog open={open} onOpenChange={(next) => {
       setOpen(next)
       if (!next) { confirm(undefined); setFault(''); setNotice('') }
-    }} title="accounts and limits" className="agent-settings" initialFocus="title" finalFocus={() => opener.current ?? false}
-      closeLabel="close" busy={busy || login.busy}>
+    }} title="accounts and limits" className="agent-settings" initialFocus="title"
+      finalFocus={() => (fromPill.current && button.current?.getClientRects().length ? button.current : menu?.opener.current) ?? false}
+      closeLabel="Close" closeIcon={<Icon name="close" />} busy={busy || login.busy}>
       {(close) => <>
+        <div className="agent-settings-close">{close}</div>
         <section className="agent-settings-section">
           <div className="agent-settings-bar"><h3 ref={accountsHeading} tabIndex={-1}>accounts</h3><Button disabled={locked || !accounts?.accounts.length || !!confirmation} busy={busy && !confirmation} onClick={() => void change('usage/refresh')}>refresh usage</Button></div>
           {accountsError ? <div className="agent-actions"><p role="alert" className="agent-error">could not read accounts.</p><Button onClick={checkAccounts}>retry list</Button></div>
@@ -122,9 +156,9 @@ export function AgentAccounts({ menu }: { menu?: { opener: RefObject<HTMLButtonE
             const providerId = accounts.providers.find((item) => item.id === provider)?.id
             const isCurrent = account.id === current?.id
             const rowActions = { disabled: locked || busy || !!confirmation }
-            return <div key={account.id} className="agent-account-row">
+            return <div key={account.id} className="agent-account-row" data-featured={account.id === summary?.id || undefined}>
               <strong>{account.label}</strong>
-              <div className="agent-status">{provider}{isCurrent && ' · current'}{account.default && ' · default'} · {account.available ? 'available' : 'unavailable'}</div>
+              <div className="agent-status">{provider}{isCurrent && ' · active'}{account.default && ' · default'} · {account.available ? 'available' : 'unavailable'}</div>
               <Usage usage={account.usage} />
               <div className="agent-actions">
                 {account.available && !isCurrent && <Button {...rowActions} aria-label={`switch to ${account.label}`} onClick={() => {
@@ -132,7 +166,7 @@ export function AgentAccounts({ menu }: { menu?: { opener: RefObject<HTMLButtonE
                 }}>switch</Button>}
                 {providerId && <Button disabled={engine !== 'ready' || login.busy || !!login.pending || !!confirmation} aria-label={`sign in again to ${account.label}`}
                   onClick={() => login.start(providerId, account.id)}>sign in again</Button>}
-                <Button {...rowActions} aria-label={`remove ${account.label} locally`} onClick={() => {
+                <Button {...rowActions} className="ghost agent-account-remove" aria-label={`remove ${account.label} locally`} onClick={() => {
                   if (conversation) confirm({ action: 'logout', account, conversationId: conversation.id, title: conversation.title })
                 }}>remove locally</Button>
               </div>
@@ -153,7 +187,6 @@ export function AgentAccounts({ menu }: { menu?: { opener: RefObject<HTMLButtonE
         </section>
         <AgentLogin login={login} canPaste={details?.login_callback === true} providers={accounts?.providers.map((item) => item.id) ?? []} enabled={engine === 'ready' && !confirmation} />
         <EngineFacts details={details} engine={engine} />
-        <div className="dialog-actions">{close}</div>
       </>}
     </Dialog>
   </>
