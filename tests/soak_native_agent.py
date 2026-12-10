@@ -219,7 +219,8 @@ def soak(root, zeta):
             api_start()
             state = ready()
             assert state["login_callback"] is False
-            print(f"ready initial_rss_kib={rss()}", flush=True)
+            initial = rss()
+            print(f"ready initial_rss_kib={initial}", flush=True)
             warm = request("POST", "conversations", 201, json={})["id"]
             day = datetime.now(UTC).date()
             for i in range(20):
@@ -232,11 +233,35 @@ def soak(root, zeta):
             ]
             maximum = 0
             zeta_restarts = api_restarts = 0
+            last_api_restart = float("-inf")
+            pending_unloads = {}
+
+            def check_resident():
+                nonlocal maximum
+                observed = resident(path)
+                at = time.monotonic()
+                maximum = max(maximum, observed)
+                # Detached sessions get 90 s grace (zeta a60ad869a, serve-protocol.md §Multi-controller limits, lines 394–419).
+                limit = 2 if at - last_api_restart < 120 else 1
+                assert observed <= limit, (observed, limit, api_restarts, zeta_restarts)
+                for restart, started in pending_unloads.items():
+                    elapsed = at - started
+                    assert elapsed <= 150, (restart, elapsed, observed)
+                    if observed == 1:
+                        print(
+                            f"api_restart={restart} resident_one_seconds={elapsed:.2f}",
+                            flush=True,
+                        )
+                if observed == 1:
+                    pending_unloads.clear()
+
             for i in range(500):
                 due = began + i * 1800 / 500
                 done.wait(max(0, due - time.monotonic()))
                 conversation = conversations[i % len(conversations)]
                 payload = turn(conversation, i, finish=i != 0 and i % 40 != 19)
+                if pending_unloads:
+                    check_resident()
                 if i == 0 or i % 50 == 49 and i != 499:
                     before = request("GET", "status")["last_reconnect_at"]
                     stop("zeta", signal.SIGKILL if i == 0 else signal.SIGTERM)
@@ -257,20 +282,23 @@ def soak(root, zeta):
                     zeta_restarts += 1
                 if i % 20 == 19:
                     stop("api")
+                    last_api_restart = time.monotonic()
                     api_start()
                     ready()
                     idle(conversation)
-                    request("POST", "messages", 202, json=payload)
+                    replay = request("POST", "messages", 202, json=payload)
+                    assert replay["message"]["state"] == "sent"
                     assert isinstance(request("GET", "accounts")["accounts"], list)
                     api_restarts += 1
                 if i % 10 == 9:
-                    maximum = max(maximum, resident(path))
+                    check_resident()
                     counts = request("GET", "status")["resident"]
-                    assert (
-                        maximum <= 1
-                        and counts["controllers"] == 1
-                        and counts["sessions"] <= 1
+                    assert counts["controllers"] == 1 and counts["sessions"] <= 1, (
+                        counts
                     )
+                if i % 20 == 19:
+                    # Start polling after the next send, when the new controller has a session.
+                    pending_unloads[api_restarts] = last_api_restart
                 if i % 50 == 49:
                     print(
                         f"turns={i + 1} api_restarts={api_restarts} zeta_restarts={zeta_restarts} resident_max={maximum}",
@@ -295,9 +323,13 @@ def soak(root, zeta):
             )
             assert "Retry-After" in response.headers
             assert api_restarts == 25 and zeta_restarts == 10
+            while pending_unloads:
+                check_resident()
+                if pending_unloads:
+                    done.wait(1)
             elapsed = time.monotonic() - began
-            peak = max(value for stamp, value in samples if stamp >= began)
             final = rss()
+            peak = max(initial, baseline, final, *(value for _, value in samples))
             medians = [
                 statistics.median(
                     value
@@ -330,6 +362,11 @@ def soak(root, zeta):
                 raise AssertionError("scratch process group survived cleanup")
             with socket.socket() as conn:
                 assert conn.connect_ex(("127.0.0.1", port)) != 0
+        for name in ("api", "zeta"):
+            assert (
+                b"ConversationIntegrityError"
+                not in (root / (name + ".stdio")).read_bytes()
+            ), name
 
 
 if __name__ == "__main__":
