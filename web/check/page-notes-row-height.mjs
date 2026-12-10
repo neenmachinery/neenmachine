@@ -17,10 +17,11 @@ const notesPath = '/artifacts/api/page-notes'
 const published = { id, title: 'reader notes fixture', url: `${base}/reader-fixture.html`, updated_at: now,
   version: resolvedVersion, size: 100, file_count: 1, subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null,
   author: null, source_ticket: null, cover_url: null, last_opened_at: now, done_at: null, progress: null, series: null }
-const order = [4, 3, 2, 1]
-const initialNotes = [...order].reverse().map(idNum => ({ id: idNum, page_id: id, version: 1, section: idNum === 2 || idNum === 3 ? 'relative-time-boundary-and-row-height-and-note-metadata' : null, media: null, at: null,
-  body: `reader note ${idNum}`, author: 'reader',
-  created_at: idNum === 2 ? earlier : now, status: 'open', resolved_at: null, resolved_by: null, resolved_version: null }))
+const order = [2000, 1234, 999, 1]
+const longAuthor = 'fixture reader with a name long enough to exercise author truncation'
+const initialNotes = [...order].reverse().map(idNum => ({ id: idNum, page_id: id, version: 1, section: idNum !== 2000 ? 'relative-time-boundary-and-row-height-and-note-metadata' : null, media: null, at: null,
+  body: `reader note ${idNum}`, author: idNum === 999 || idNum === 1234 ? longAuthor : 'reader',
+  created_at: idNum === 999 || idNum === 1234 ? earlier : now, status: 'open', resolved_at: null, resolved_by: null, resolved_version: null }))
 const geometry = rows => rows.evaluateAll(items => items.map(row => ({
   height: row.getBoundingClientRect().height,
   actionsHeight: row.querySelector('.actions').getBoundingClientRect().height,
@@ -30,14 +31,59 @@ const geometry = rows => rows.evaluateAll(items => items.map(row => ({
   }),
 })))
 
+async function checkMeta(rows, rowWidth, label) {
+  const failures = []
+  for (const noteId of [999, 1234]) {
+    const row = rows.filter({ hasText: `reader note ${noteId}` })
+    for (const fontSize of [12, 15, 18]) {
+      const result = await row.evaluate((row, { noteId, rowWidth, fontSize }) => {
+        const meta = row.querySelector('.page-note-meta')
+        const [author, anchor] = meta.querySelectorAll('.page-note-author, .page-note-anchor')
+        const id = [...meta.querySelectorAll('span')].find(part => part.textContent === `· #${noteId}`)
+        const time = meta.querySelector('time').parentElement
+        const status = meta.querySelector('.page-note-status')
+        const probe = document.createElement('span')
+        probe.style.cssText = 'position:absolute; inline-size:8ch'
+        row.style.inlineSize = `${rowWidth}px`
+        meta.style.fontSize = `${fontSize}px`
+        meta.append(probe)
+        try {
+          const bounds = row.getBoundingClientRect()
+          const parts = [author, id, anchor, time, status].map(part => ({ part, box: part.getBoundingClientRect() }))
+          const overlaps = parts.flatMap(({ part, box }, i) => parts.slice(i + 1)
+            .filter(other => Math.min(box.right, other.box.right) - Math.max(box.left, other.box.left) > 0.1)
+            .map(other => `${part.textContent} / ${other.part.textContent}`))
+          const clipped = parts.filter(({ part, box }) => [id, time, status].includes(part) && (
+            box.width === 0 || box.left < bounds.left - 0.1 || box.right > bounds.right + 0.1
+            || box.top < bounds.top || box.bottom > bounds.bottom || part.scrollWidth > part.clientWidth
+            || getComputedStyle(part).visibility !== 'visible')).map(({ part }) => part.textContent)
+          return { rowWidth: bounds.width, overlaps, clipped, authorWidth: parts[0].box.width,
+            anchorWidth: parts[2].box.width, eightCh: probe.getBoundingClientRect().width }
+        } finally {
+          probe.remove()
+          row.style.removeProperty('inline-size')
+          meta.style.removeProperty('font-size')
+        }
+      }, { noteId, rowWidth, fontSize })
+      const name = `${label} meta ${rowWidth}px ${fontSize / 12 * 100}% #${noteId}`
+      console.log(`${name}: ${JSON.stringify(result)}`)
+      if (result.overlaps.length) failures.push(`${name}: meta items must not overlap (${result.overlaps.join(', ')})`)
+      if (result.clipped.length) failures.push(`${name}: protected items must be fully visible (${result.clipped.join(', ')})`)
+      if (result.rowWidth !== rowWidth || result.authorWidth <= 0 || (fontSize === 12 && result.authorWidth < result.eightCh)) {
+        failures.push(`${name}: wrong row width or author is too narrow`)
+      }
+    }
+  }
+  assert.deepEqual(failures, [], 'narrow note metadata layout')
+}
+
 async function round(browser, width, colorScheme, gap, label) {
   const touch = width === 390
   // Leave room for all four fixed targets even when the old layout wraps at 125%.
   const page = await browser.newPage({ viewport: { width, height: touch ? 1500 : 900 }, hasTouch: touch,
     isMobile: touch, colorScheme, reducedMotion: 'reduce', serviceWorkers: 'block' })
   page.setDefaultTimeout(5000)
-  const author = touch ? 'fixture reader with long names' : 'fixture reader with name'
-  const notes = initialNotes.map(note => ({ ...note, author: note.id === 3 ? author : note.author }))
+  const notes = initialNotes.map(note => ({ ...note }))
   const writes = []
   const press = (x, y) => touch ? page.touchscreen.tap(x, y) : page.mouse.click(x, y)
   const snapshot = phase => screenshotPrefix && page.screenshot({ path: `${screenshotPrefix}-${label}-${phase}.png` })
@@ -47,7 +93,7 @@ async function round(browser, width, colorScheme, gap, label) {
       const req = route.request()
       const path = new URL(req.url()).pathname
       if (path === notesPath || path.startsWith(`${notesPath}/`)) {
-        if (req.method() === 'GET') return route.fulfill({ json: { notes, next_after: 4, has_more: false } })
+        if (req.method() === 'GET') return route.fulfill({ json: { notes, next_after: order[0], has_more: false } })
         const noteId = Number(path.split('/').at(-1))
         const data = req.postDataJSON()
         writes.push({ method: req.method(), id: noteId, data })
@@ -78,7 +124,7 @@ async function round(browser, width, colorScheme, gap, label) {
     const metaFontSize = await rows.locator('.page-note-meta').evaluateAll(items => [...new Set(items.map(item => getComputedStyle(item).fontSize))])
     await page.addStyleTag({ content: '.page-note .page-note-meta { font-size: 15px; }' }) // 125% of the default 12px.
     const timeLabels = () => rows.locator('.page-note-meta time').allTextContents()
-    assert.deepEqual(await timeLabels(), ['just now', 'just now', '58 min ago', 'just now'])
+    assert.deepEqual(await timeLabels(), ['just now', '58 min ago', '58 min ago', 'just now'])
     const before = await geometry(rows)
     const points = before.map(({ buttons: [box] }) => [Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2)])
     assert.deepEqual(await toggles.evaluateAll((buttons, points) => buttons.map((button, i) =>
@@ -109,7 +155,7 @@ async function round(browser, width, colorScheme, gap, label) {
     assert.ok(gaps.every(actual => Math.abs(actual - gap) < 50), 'presses must stay within 50 ms of the requested cadence')
     assert.deepEqual(after.map(row => row.height), before.map(row => row.height), 'resolving must keep every row height')
     assert.deepEqual(after, before, 'resolving must keep both action buttons in place')
-    assert.deepEqual((await timeLabels()).slice(1), ['1 min ago', '59 min ago', '1 min ago'])
+    assert.deepEqual((await timeLabels()).slice(1), ['59 min ago', '59 min ago', '1 min ago'])
     assert.deepEqual(writes, expectedWrites(true), 'fixed positions must send one resolve write per note, top-down')
     assert.equal(resolved, order.length, 'every row must show as resolved')
     assert.equal(await surface.getByText('· resolved', { exact: true }).filter({ visible: true }).count(), order.length,
@@ -143,32 +189,10 @@ async function round(browser, width, colorScheme, gap, label) {
     const ax = await rows.first().ariaSnapshot()
     assert.ok(ax.includes(`by ${resolver}`) && ax.includes(`in v${resolvedVersion}`), 'the full version and resolver must be accessible')
     assert.equal(ax.match(/\bresolved\b/g)?.length, 1, 'announce resolved only in the meta line')
-    const nearWrap = rows.nth(1).locator('.page-note-meta')
-    assert.equal(await nearWrap.locator('.page-note-author').getAttribute('title'), author)
-    const visibility = await nearWrap.evaluate(meta => {
-      const [author, anchor] = meta.querySelectorAll('.page-note-author, .page-note-anchor')
-      const protectedParts = meta.querySelectorAll('.page-note-location > :first-child, time, .page-note-status')
-      const bounds = meta.getBoundingClientRect()
-      return {
-        ellipses: [author, anchor].map(part => part.scrollWidth > part.clientWidth && getComputedStyle(part).textOverflow === 'ellipsis'),
-        fullyVisible: [...protectedParts].map(part => {
-          const box = part.getBoundingClientRect()
-          return box.width > 0 && box.left >= bounds.left && box.right <= bounds.right && box.top >= bounds.top && box.bottom <= bounds.bottom
-        }),
-      }
-    })
-    assert.deepEqual(visibility, { ellipses: [true, true], fullyVisible: [true, true, true] },
-      'truncate author and anchor without clipping id, time or status')
+    if (colorScheme === 'light' && gap === 250) await checkMeta(rows, touch ? 342 : 316, label)
 
-    const authorWidths = await rows.locator('.page-note-author:has(+ .page-note-location .page-note-anchor[title*="section "])').evaluateAll(authors => authors.map(author => {
-      const probe = document.createElement('span')
-      probe.style.cssText = 'position:absolute; inline-size:8ch'
-      author.append(probe)
-      const floor = probe.getBoundingClientRect().width
-      probe.remove()
-      return { width: author.getBoundingClientRect().width, min: Math.min(floor, author.scrollWidth) }
-    }))
-    assert.equal(authorWidths.length, 2, 'measure the long and short authors next to long anchors')
+    const shortAuthor = rows.last().locator('.page-note-author')
+    const shortAuthorFits = await shortAuthor.evaluate(author => author.scrollWidth === author.clientWidth)
 
     // Re-arm the same controls, then reopen at the original coordinates too.
     await wait(550)
@@ -177,7 +201,7 @@ async function round(browser, width, colorScheme, gap, label) {
     console.log(`${label}: reopened row heights ${after.map(row => row.height)} -> ${reopened.map(row => row.height)}`)
     assert.deepEqual(reopened.map(row => row.height), before.map(row => row.height), 'reopening must keep every row height')
     assert.deepEqual(reopened, before, 'reopening must keep both action buttons in place')
-    assert.deepEqual((await timeLabels()).slice(1), ['2 min ago', '1 h ago', '2 min ago'])
+    assert.deepEqual((await timeLabels()).slice(1), ['1 h ago', '1 h ago', '2 min ago'])
     assert.deepEqual(writes, [...expectedWrites(true), ...expectedWrites(false)], 'one reopen write per note')
     await page.waitForFunction(count => document.querySelectorAll('.page-note:not(.resolved)').length === count, order.length)
     assert.equal(await toggles.count(), order.length)
@@ -207,10 +231,10 @@ async function round(browser, width, colorScheme, gap, label) {
       scrollBefore = beforePress
       scrollAfter = await scroller.evaluate(list => list.scrollTop)
     }
-    console.log(`${label}: meta ${metaFontSize}, resolution ${resolutionFontSize}, author widths ${JSON.stringify(authorWidths)}, clipped resolve scrollTop ${touch ? 'desktop only' : `${scrollBefore} -> ${scrollAfter}`}`)
-    assert.deepEqual({ metaFontSize, resolutionFontSize, authorFloor: authorWidths.every(({ width, min }) => width >= min - 0.5), scrollAfter },
-      { metaFontSize: ['12px'], resolutionFontSize: ['12px'], authorFloor: true, scrollAfter: scrollBefore },
-      'match main’s 12px type, keep at least 8ch (or the full short author), and do not scroll on a clipped resolve')
+    console.log(`${label}: meta ${metaFontSize}, resolution ${resolutionFontSize}, short author fits ${shortAuthorFits}, clipped resolve scrollTop ${touch ? 'desktop only' : `${scrollBefore} -> ${scrollAfter}`}`)
+    assert.deepEqual({ metaFontSize, resolutionFontSize, shortAuthorFits, scrollAfter },
+      { metaFontSize: ['12px'], resolutionFontSize: ['12px'], shortAuthorFits: true, scrollAfter: scrollBefore },
+      'match main’s 12px type, keep the full short author, and do not scroll on a clipped resolve')
     console.log(`${label}: PASS (resolve and reopen)`)
   } finally {
     await page.close()

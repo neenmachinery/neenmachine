@@ -99,11 +99,11 @@
   display: flex; gap: .35em; color: var(--muted); font-size: 12px; line-height: 1.5;
   block-size: 1.5em; font-variant-numeric: tabular-nums; white-space: nowrap;
 }
-.page-note-meta > :not(.page-note-context), .page-note-location > :not(.page-note-anchor) { flex: none; }
-.page-note-context, .page-note-location { display: flex; gap: .35em; min-inline-size: 0; }
-/* Reserve 8ch for the author, capped at the full name width. */
-.page-note-author { flex: 1 0 8ch; max-inline-size: max-content; }
-.page-note-author, .page-note-anchor { overflow: hidden; text-overflow: ellipsis; }
+.page-note-meta > :not(.page-note-author, .page-note-anchor) { flex: none; }
+.page-note-author { flex: 0 1 auto; }
+/* Give up the anchor before cutting into the author. */
+.page-note-anchor { flex-shrink: 10000; }
+.page-note-author, .page-note-anchor { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
 .page-note-status[aria-hidden] { visibility: hidden; }
 .page-note .actions { margin-top: 4px; }
 .page-note .page-note-controls { flex-wrap: nowrap; }

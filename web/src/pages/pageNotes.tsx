@@ -211,13 +211,9 @@ function Note({ note, online, pending, failure, write, onLeave }: {
   return <li ref={row} className={note.pending ? 'page-note pending' : resolved ? 'page-note resolved' : 'page-note'}
     aria-busy={note.pending || pending || undefined}>
     <p className="page-note-meta">
-      <span className="page-note-context">
-        {!note.pending && note.author && <span className="page-note-author" title={note.author}>{note.author}</span>}
-        <span className="page-note-location">
-          {!note.pending && <span>{note.author ? '· ' : ''}#{note.id}</span>}
-          <span className="page-note-anchor" title={anchor}>{note.pending ? '' : '· '}{anchor}</span>
-        </span>
-      </span>
+      {!note.pending && note.author && <span className="page-note-author" title={note.author}>{note.author}</span>}
+      {!note.pending && <span>{note.author ? '· ' : ''}#{note.id}</span>}
+      <span className="page-note-anchor" title={anchor}>{note.pending ? '' : '· '}{anchor}</span>
       {note.pending ? <span>· saving…</span> : <>
         <span>· <Ago iso={note.created_at} /></span>
         <span className="page-note-status" aria-hidden={!resolved || undefined}>· resolved</span>
