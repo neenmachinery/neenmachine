@@ -28,12 +28,13 @@ test('the lead is cut by width: a CJK lead keeps half the characters a Latin one
 })
 
 test('the cut keeps graphemes whole: no lone accent, flags stay paired', () => {
-  const accents = kept('e\u0301'.repeat(60))
-  expect(accents.normalize('NFC')).toBe('é'.repeat(32))
+  // A trailing letter puts an odd count of code points before the hit, so a cut by code points lands inside a pair.
+  const accents = kept(`${'e\u0301'.repeat(60)}a`)
   expect(/^\p{M}/u.test(accents)).toBe(false)
-  const flags = kept('🇨🇦🇫🇷'.repeat(20))
+  expect(accents.normalize('NFC')).toBe(`${'é'.repeat(31)}a`)
+  const flags = kept(`${'🇨🇦🇫🇷'.repeat(20)}a`)
   // Every flag is a whole pair of regional indicators, in its original order.
-  const pairs = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(flags)].map(({ segment }) => segment)
+  const pairs = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(flags.slice(0, -1))].map(({ segment }) => segment)
   expect(pairs.every(pair => pair === '🇨🇦' || pair === '🇫🇷')).toBe(true)
   expect(pairs.every(pair => [...pair].length === 2)).toBe(true)
 })
