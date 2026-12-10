@@ -99,7 +99,9 @@ const matrices = [
   { name: 'narrow phone', viewport: { width: 320, height: 844 }, minimum: 44, coarse: true, platform: 'Linux x86_64' },
 ]
 const themes = ['light', 'dark']
-const browsers = [['chromium', chromium], ['webkit', webkit]]
+// CI sets SWEEP_BROWSER=chromium to run one engine; by hand both engines run.
+const browsers = [['chromium', chromium], ['webkit', webkit]].filter(([name]) => !process.env.SWEEP_BROWSER || name === process.env.SWEEP_BROWSER)
+assert.ok(browsers.length, `SWEEP_BROWSER must be chromium or webkit, not ${process.env.SWEEP_BROWSER}`)
 const inventory = []
 const brands = []
 const minimumSidebar = []

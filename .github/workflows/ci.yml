@@ -60,3 +60,22 @@ jobs:
         working-directory: web
       - run: bun run test
         working-directory: web
+      # The interaction sweep runs on Chromium only here; WebKit and the other web/check scripts stay manual.
+      - id: playwright
+        run: echo "version=$(node -p "require('./node_modules/playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+        working-directory: web
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}-chromium-headless-shell
+      - run: ./node_modules/.bin/playwright install --with-deps --only-shell chromium
+        working-directory: web
+      - name: interaction sweep (chromium)
+        working-directory: web
+        env:
+          SWEEP_BROWSER: chromium
+        run: |
+          ./node_modules/.bin/vite preview --host 127.0.0.1 --port 4173 --strictPort &
+          trap "kill $!" EXIT
+          curl -fsS --retry 30 --retry-connrefused --retry-delay 1 -o /dev/null http://127.0.0.1:4173/
+          node check/interaction-sweep.mjs http://127.0.0.1:4173
