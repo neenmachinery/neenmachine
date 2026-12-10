@@ -149,7 +149,8 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
 } & ListSelection & (
   // The item is undefined when `?id=` is not in the loaded rows (a later page, or deleted).
   { panel: (id: string, item: T | undefined) => ReactNode; renderDetail?: never } |
-  // Replace the default back bar and preview resize handle. ListDetail still owns the panel and its navigation.
+  // Replace the default panel presentation: the back bar, resize handle, and its agentTrigger.
+  // Callers that need the agent action must supply it. ListDetail still owns panel navigation.
   { panel?: never; renderDetail: (id: string, dismiss: () => void) => ReactNode }
 )) {
   const multiple = selection.selectionMode === 'multiple' ? selection : null
@@ -213,6 +214,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
     } else if (previous && (onPhone || document.activeElement === document.body || document.activeElement === list.current)) {
       if (locator.focus(previous)) return
       if (backFocus?.current) backFocus.current.focus()
+      // With renderDetail, backLabel still identifies the back owner for focus return even without the default bar; /agent relies on it.
       else if (backLabel && !locator.focus(tabbable)) list.current?.focus()
     }
   }, [selected])
