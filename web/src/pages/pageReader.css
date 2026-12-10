@@ -88,11 +88,14 @@
 .page-note:last-child { border-bottom: 1px solid var(--line-soft); }
 .page-note.pending { opacity: .6; }
 .page-note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.page-note-text.clamped { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 12; line-clamp: 12; }
+.page-note .page-note-more { justify-self: start; }
+.page-notes-viewing { color: var(--fg); font-size: 12px; }
 .page-note-meta { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .page-note .actions { margin-top: 4px; }
 .page-note-ask > span { color: var(--muted); }
 .dialog.page-notes-sheet { display: flex; flex-direction: column; height: 70dvh; }
-.page-notes-sheet .page-notes-body { flex: 1; }
+.page-notes-sheet .page-notes-body { flex: 1; min-height: 0; overflow: auto; }
 .page-notes-close { justify-content: flex-end; margin-top: 10px; }
 
 /* History: one version per row, text first, its actions under it. */

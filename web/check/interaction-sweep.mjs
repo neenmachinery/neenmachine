@@ -67,6 +67,7 @@ const fixtures = [
     label: 'pages', path: '/pages', sentinel: (page) => page.getByText('ux route page', { exact: true }),
     responses: {
       '/artifacts/api/pages': [publishedPage],
+      '/artifacts/api/page-notes': { notes: [], next_after: 0, has_more: false, reset_required: false },
     },
   },
   {

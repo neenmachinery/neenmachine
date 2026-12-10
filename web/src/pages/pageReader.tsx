@@ -1,12 +1,12 @@
 import { useAgentContextRef } from '../AgentContextRef'
-import { type ReactNode, type Ref, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import { type ReactNode, type Ref, type RefObject, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { FrameLoading, HtmlFrame } from '../ArtifactPreview'
 import { notice } from '../notice'
 import { Time } from '../Time'
 import { size } from '../size'
 import { ariaKeys, shortcuts } from '../shortcuts'
-import { Button, focusLanding, Glyph, ignoreHotkey, Menu, PageState, useDesktop } from '../ui'
+import { Button, focusLanding, Glyph, ignoreHotkey, Menu, PageState } from '../ui'
 import { setUrlParams } from '../urlParams'
 import { copyText } from './artifactCommands'
 import { useBridge } from './pageBridge'
@@ -63,12 +63,11 @@ export function Component() {
   // The step control a series step used and the part it opened, and the series' step controls.
   const stepped = useRef<{ step: Step; to: string }>(null)
   const steps = useRef<HTMLElement>(null)
-  // The notes beside the page (a sheet on a phone). Not in the URL: back never closes them.
+  // The notes beside the page, or a sheet where the page would get too narrow. Not in the URL: back never closes them.
   const [notesOpen, setNotesOpen] = useState(false)
   const notesButton = useRef<HTMLButtonElement>(null)
-  const desktop = useDesktop()
-  const notes = usePageNotes(id)
-  const openNotes = notes.data?.filter(note => note.status === 'open').length ?? 0
+  const [body, setBody] = useState<HTMLDivElement | null>(null)
+  const beside = useBeside(body)
   // Where the reader is in the current version's page (nm-bridge); a preview has no bridge: the whole page.
   const here = useRef<() => NoteAnchor>(null)
 
@@ -141,37 +140,14 @@ export function Component() {
       label={series && <span className="page-reader-label" title={series.title}>part {series.at + 1} of {series.parts.length} · {series.title}</span>}>
       {series && <SeriesNav {...series} reader={reader} navRef={steps} onStep={(step, to) => { stepped.current = { step, to }; recordStep(reader, to) }} />}
       <a className="button page-reader-open" href={page.url} target="_blank" rel="noopener noreferrer" aria-label="open live page"><span>open<span className="page-reader-wide"> live page</span></span></a>
-      <button ref={notesButton} type="button" className="button page-reader-notes" aria-expanded={notesOpen} aria-controls={notesOpen && desktop ? 'page-notes' : undefined}
-        aria-label={openNotes ? `notes, ${openNotes} open` : 'notes'} title="notes (n)" aria-keyshortcuts={ariaKeys(shortcuts.pages.notes)}
-        onClick={event => { event.currentTarget.focus({ preventScroll: true }); setNotesOpen(!notesOpen) }}>
-        notes{openNotes > 0 && <span className="page-reader-count">{openNotes}</span>}</button>
-      <Menu label="page actions" trigger={<button ref={more} type="button" className="icon-button" aria-label="page actions" title="page actions"><Glyph name="more" /></button>}
-        note={<span className="page-reader-note"><strong>{page.title}</strong>
-          {/* The bar cuts the series' name on a phone, and touch has no tooltip: the menu shows it whole. */}
-          {series && <span>part {series.at + 1} of {series.parts.length} · {series.title}</span>}
-          <span className="page-reader-link" title={page.url}>{page.url}</span>
-          <span>updated&nbsp;<Time iso={page.updated_at} /></span>
-          {/* A line may break before a separator, never after it. */}
-          <span>version&nbsp;{page.version} ·&nbsp;{page.file_count}&nbsp;{page.file_count === 1 ? 'file' : 'files'} ·&nbsp;{size(page.size)}</span>
-          {!online && <span>offline. reconnect to mark done, open history, replace, or revoke this page.</span>}</span>}>
-        <button type="button" onClick={() => void copyText(page.url, 'cannot copy here. open this menu again and select the link under the actions.')}>copy link</button>
-        <button type="button" onClick={() => setReloads(reloads => reloads + 1)}>reload page</button>
-        <button type="button" disabled={!online} onClick={() => pageState.mutate({ page, change: { done: !page.done_at } }, {
-          // One notice per page's done state: a newer result replaces the previous one.
-          onSuccess: () => notice.success(page.done_at ? 'marked not done.' : 'marked done.', { id: `page-done-${page.id}` }),
-          onError: () => notice.error(page.done_at ? 'could not mark the page not done. try again.' : 'could not mark the page done. try again.', { id: `page-done-${page.id}` }),
-        })}>
-          {page.done_at ? 'mark not done' : 'mark done'}</button>
-        <button type="button" disabled={!online} onClick={open('history')}>history…</button>
-        <button type="button" disabled={!online} onClick={open('replace')}>replace…</button>
-        <button type="button" className="danger" disabled={!online} onClick={open('revoke')}>revoke…</button>
-      </Menu>
+      <NotesButton id={page.id} open={notesOpen} beside={beside} buttonRef={notesButton} onToggle={() => setNotesOpen(!notesOpen)} />
+      <PageActions page={page} online={online} series={series} more={more} open={open} onReload={() => setReloads(reloads => reloads + 1)} />
     </ReaderBar>
     {preview !== undefined && <PreviewStrip page={page} preview={preview} shown={shown} failed={failed} online={online} onLeave={leavePreview} />}
     {/* The frame keeps its parent and place whether the notes show or not: moving an iframe reloads its page. The notes
         come first in the DOM (Tab: bar, notes, frame) and show on the right. */}
-    <div className={notesOpen && desktop ? 'page-reader-body with-notes' : 'page-reader-body'}>
-      {notesOpen && <PageNotes key={page.id} page={page} desktop={desktop} here={() => here.current?.() ?? { section: null, media: null }}
+    <div ref={setBody} className={notesOpen && beside ? 'page-reader-body with-notes' : 'page-reader-body'}>
+      {notesOpen && <PageNotes key={page.id} page={page} desktop={beside} viewing={preview} here={() => here.current?.() ?? { section: null, media: null }}
         opener={notesButton} onClose={() => setNotesOpen(false)} />}
       {/* Shift+tab from the frame lands here and goes on to the back control; tab from the bar shows it as a way out. */}
       <button type="button" tabIndex={0} className="button page-reader-skip" onClick={goBack} onFocus={event => { if (!event.relatedTarget) backButton.current?.focus() }}>close page</button>
@@ -188,6 +164,64 @@ export function Component() {
       goBack()
     }} />}
   </main>
+}
+
+// The page's actions: its facts, the link, a reload, done, history, replace, and revoke. `open` starts a dialog.
+function PageActions({ page, online, series, more, open, onReload }: {
+  page: PublishedPage; online: boolean; series?: { parts: PublishedPage[]; at: number; title: string }; more: RefObject<HTMLButtonElement | null>
+  open: (action: 'history' | 'replace' | 'revoke') => () => void; onReload: () => void
+}) {
+  const pageState = usePageState()
+  return <Menu label="page actions" trigger={<button ref={more} type="button" className="icon-button" aria-label="page actions" title="page actions"><Glyph name="more" /></button>}
+    note={<span className="page-reader-note"><strong>{page.title}</strong>
+      {/* The bar cuts the series' name on a phone, and touch has no tooltip: the menu shows it whole. */}
+      {series && <span>part {series.at + 1} of {series.parts.length} · {series.title}</span>}
+      <span className="page-reader-link" title={page.url}>{page.url}</span>
+      <span>updated&nbsp;<Time iso={page.updated_at} /></span>
+      {/* A line may break before a separator, never after it. */}
+      <span>version&nbsp;{page.version} ·&nbsp;{page.file_count}&nbsp;{page.file_count === 1 ? 'file' : 'files'} ·&nbsp;{size(page.size)}</span>
+      {!online && <span>offline. reconnect to mark done, open history, replace, or revoke this page.</span>}</span>}>
+    <button type="button" onClick={() => void copyText(page.url, 'cannot copy here. open this menu again and select the link under the actions.')}>copy link</button>
+    <button type="button" onClick={onReload}>reload page</button>
+    <button type="button" disabled={!online} onClick={() => pageState.mutate({ page, change: { done: !page.done_at } }, {
+      // One notice per page's done state: a newer result replaces the previous one.
+      onSuccess: () => notice.success(page.done_at ? 'marked not done.' : 'marked done.', { id: `page-done-${page.id}` }),
+      onError: () => notice.error(page.done_at ? 'could not mark the page not done. try again.' : 'could not mark the page done. try again.', { id: `page-done-${page.id}` }),
+    })}>
+      {page.done_at ? 'mark not done' : 'mark done'}</button>
+    <button type="button" disabled={!online} onClick={open('history')}>history…</button>
+    <button type="button" disabled={!online} onClick={open('replace')}>replace…</button>
+    <button type="button" className="danger" disabled={!online} onClick={open('revoke')}>revoke…</button>
+  </Menu>
+}
+
+// The notes button, with the count of open notes.
+function NotesButton({ id, open, beside, buttonRef, onToggle }: {
+  id: string; open: boolean; beside: boolean; buttonRef: Ref<HTMLButtonElement>; onToggle: () => void
+}) {
+  const notes = usePageNotes(id)
+  const count = notes.data?.filter(note => note.status === 'open').length ?? 0
+  return <button ref={buttonRef} type="button" className="button page-reader-notes" aria-expanded={open} aria-controls={open && beside ? 'page-notes' : undefined}
+    aria-label={count ? `notes, ${count} open` : 'notes'} title="notes (n)" aria-keyshortcuts={ariaKeys(shortcuts.pages.notes)}
+    onClick={event => { event.currentTarget.focus({ preventScroll: true }); onToggle() }}>
+    notes{count > 0 && <span className="page-reader-count">{count}</span>}</button>
+}
+
+// The notes show beside the page while the page keeps at least `frameMin` px next to their `notesWidth` px column
+// (page-reader.css); in a narrower reader (a phone, a tablet, a window with the sidebar or the agent dock) they open as a sheet.
+const notesWidth = 340
+const frameMin = 480
+function useBeside(body: HTMLElement | null) {
+  const [beside, setBeside] = useState(false)
+  useLayoutEffect(() => {
+    if (!body) return
+    const measure = () => setBeside(body.clientWidth >= notesWidth + frameMin)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(body)
+    return () => observer.disconnect()
+  }, [body])
+  return beside
 }
 
 type Step = 'previous' | 'next'

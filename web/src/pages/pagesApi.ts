@@ -158,7 +158,7 @@ export type PageNote = {
 // Where the reader was when the note was written: what `here()` of the bridge gives, each part optional.
 export type NoteAnchor = { section: string | null; media: { id: string; t: number } | null }
 
-export const isNote = (note: any): note is PageNote => Number.isInteger(note?.id) && typeof note.page_id === 'string' &&
+const isNote = (note: any): note is PageNote => Number.isInteger(note?.id) && typeof note.page_id === 'string' &&
   Number.isInteger(note.version) && (note.section === null || bridgeId(note.section)) &&
   (note.media === null ? note.at === null : bridgeId(note.media) && bridgeTime(note.at)) && typeof note.body === 'string' &&
   textOrNull(note.author) && typeof note.created_at === 'string' && (note.status === 'open' || note.status === 'resolved') &&

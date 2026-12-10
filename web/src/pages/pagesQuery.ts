@@ -253,7 +253,7 @@ export const notesOffline = 'offline. reconnect to add, resolve, or delete notes
 
 // The unsent note per page, for this tab: it stays when the notes close, the reader is left, or a save fails (the
 // failed text comes back, with the reason in `error`).
-export type NoteDraft = { text: string; error: string }
+type NoteDraft = { text: string; error: string }
 const noDraft: NoteDraft = { text: '', error: '' }
 const drafts = new Map<string, NoteDraft>()
 const draftListeners = new Set<() => void>()
@@ -275,10 +275,12 @@ let lastTemp = 0
 const newestFirst = (a: PageNote, b: PageNote) => b.id - a.id
 
 // What went wrong, in the panel's words. A refusal means the server did not take it; anything else may have reached it.
-export function noteFailure(write: NoteWrite, error: unknown) {
+function noteFailure(write: NoteWrite, error: unknown) {
   if (!(error instanceof ArtifactRefusal)) return error instanceof Error && error.message === notesOffline ? notesOffline
     : 'the connection failed. the list is read again: check it before you try again.'
   if (error.status === 404) return 'add' in write ? 'this page is no longer published.' : 'this note was deleted meanwhile.'
+  // The gateway's answer when the service is down or did not answer in time.
+  if (error.status >= 500) return 'the server did not answer. try again.'
   return sentence(error.message)
 }
 
