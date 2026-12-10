@@ -833,7 +833,7 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
 @media (min-width: 701px) {
   .panel-bar { position: relative; }
   /* The kind line sits in the panel bar, beside the close button, in every panel (activity and artifacts). */
-  .event-detail .event-kind, .panel-body > .event-kind:first-child { min-height: 28px; margin-top: -34px; padding-right: 36px; }
+  .event-detail > .event-kind:first-child, .panel-body > .event-kind:first-child { min-height: 28px; margin-top: -34px; padding-right: 36px; }
 }
 /* A failed source in the poll status: a plain-text button whose popover gives the reason. */
 .poll-status > .button { width: auto; height: auto; padding: 0; border: 0; background: none; color: inherit; font: inherit; }
