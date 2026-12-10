@@ -83,7 +83,7 @@
 .page-notes-chip[aria-pressed="false"] { text-decoration: line-through; }
 .page-notes-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .page-notes-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.page-notes-count { font: 12px/18px var(--font-mono);-numeric: tabular-nums; }
+.page-notes-count { font: 12px/18px var(--font-mono); font-variant-numeric: tabular-nums; }
 .page-notes-list { margin: 0; padding: 0; list-style: none; }
 .page-note { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; padding: 10px 0; border-top: 1px solid var(--line-soft); }
 .page-note:last-child { border-bottom: 1px solid var(--line-soft); }
@@ -134,7 +134,7 @@
 .page-history-head { display: flex; align-items: center; gap: 8px; }
 .page-history-current { padding: 0 6px; border: 1px solid var(--line-strong); border-radius: var(--radius-control); color: var(--muted); font: 11px/18px var(--font-mono); }
 .page-history-title { overflow-wrap: anywhere; }
-.page-history-meta { color: var(--muted); font: 12px/18px var(--font-mono);-numeric: tabular-nums; }
+.page-history-meta { color: var(--muted); font: 12px/18px var(--font-mono); font-variant-numeric: tabular-nums; }
 .page-history-list .actions { margin-top: 8px; }
 .page-history-restore { display: inline-grid; justify-items: center; }
 .page-history-restore > span { grid-area: 1 / 1; }
