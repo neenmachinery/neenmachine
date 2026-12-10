@@ -234,33 +234,45 @@ def soak(root, zeta):
             maximum = 0
             zeta_restarts = api_restarts = 0
             last_api_restart = float("-inf")
-            pending_unloads = {}
+            pending_unload = False
+            schedule_delay = 0
 
             def check_resident():
-                nonlocal maximum
+                nonlocal maximum, pending_unload
                 observed = resident(path)
                 at = time.monotonic()
                 maximum = max(maximum, observed)
                 # Detached sessions get 90 s grace (zeta a60ad869a, serve-protocol.md §Multi-controller limits, lines 394–419).
                 limit = 2 if at - last_api_restart < 120 else 1
                 assert observed <= limit, (observed, limit, api_restarts, zeta_restarts)
-                for restart, started in pending_unloads.items():
-                    elapsed = at - started
-                    assert elapsed <= 150, (restart, elapsed, observed)
+                if pending_unload:
+                    elapsed = at - last_api_restart
+                    assert elapsed <= 150, (api_restarts, elapsed, observed)
                     if observed == 1:
                         print(
-                            f"api_restart={restart} resident_one_seconds={elapsed:.2f}",
+                            f"api_restart={api_restarts} resident_one_seconds={elapsed:.2f}",
                             flush=True,
                         )
-                if observed == 1:
-                    pending_unloads.clear()
+                        pending_unload = False
+                return observed
+
+            def wait_for_one():
+                deadline = time.monotonic() + 150
+                while check_resident() != 1:
+                    assert time.monotonic() < deadline, "expected one resident session"
+                    done.wait(1)
 
             for i in range(500):
-                due = began + i * 1800 / 500
+                due = began + i * 1800 / 500 + schedule_delay
                 done.wait(max(0, due - time.monotonic()))
                 conversation = conversations[i % len(conversations)]
                 payload = turn(conversation, i, finish=i != 0 and i % 40 != 19)
-                if pending_unloads:
+                if i % 20 == 19:
+                    # Check before a coincident zeta restart clears the attached session.
+                    waiting = time.monotonic()
+                    wait_for_one()
+                    schedule_delay += time.monotonic() - waiting
+                elif pending_unload:
                     check_resident()
                 if i == 0 or i % 50 == 49 and i != 499:
                     before = request("GET", "status")["last_reconnect_at"]
@@ -298,7 +310,7 @@ def soak(root, zeta):
                     )
                 if i % 20 == 19:
                     # Start polling after the next send, when the new controller has a session.
-                    pending_unloads[api_restarts] = last_api_restart
+                    pending_unload = True
                 if i % 50 == 49:
                     print(
                         f"turns={i + 1} api_restarts={api_restarts} zeta_restarts={zeta_restarts} resident_max={maximum}",
@@ -323,23 +335,24 @@ def soak(root, zeta):
             )
             assert "Retry-After" in response.headers
             assert api_restarts == 25 and zeta_restarts == 10
-            while pending_unloads:
-                check_resident()
-                if pending_unloads:
-                    done.wait(1)
-            elapsed = time.monotonic() - began
+            wait_for_one()
+            ended = time.monotonic()
+            elapsed = ended - began
             final = rss()
-            peak = max(initial, baseline, final, *(value for _, value in samples))
+            post_warm_peak = max(
+                baseline, final, *(value for stamp, value in samples if stamp >= began)
+            )
+            peak = max(initial, post_warm_peak, *(value for _, value in samples))
             medians = [
                 statistics.median(
                     value
                     for stamp, value in samples
-                    if began + n * 300 <= stamp < began + (n + 1) * 300
+                    if ended - n * 300 <= stamp < ended - (n - 1) * 300
                 )
-                for n in range(1, 6)
+                for n in range(5, 0, -1)
             ]
             print(
-                f"seconds={elapsed:.1f} baseline_kib={baseline} peak_kib={peak} final_kib={final} medians_kib={medians} daily={limits}",
+                f"seconds={elapsed:.1f} baseline_kib={baseline} peak_kib={peak} post_warm_peak_kib={post_warm_peak} final_kib={final} medians_kib={medians} daily={limits}",
                 flush=True,
             )
             assert peak < 1024**2 and final <= baseline + 64 * 1024
