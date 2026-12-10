@@ -100,7 +100,9 @@ const matrices = [
   { name: 'narrow phone', viewport: { width: 320, height: 844 }, minimum: 44, coarse: true, platform: 'Linux x86_64' },
 ]
 const themes = ['light', 'dark']
-const browsers = [['chromium', chromium], ['webkit', webkit]]
+// CI sets SWEEP_BROWSER=chromium to run one engine; by hand both engines run.
+const browsers = [['chromium', chromium], ['webkit', webkit]].filter(([name]) => !process.env.SWEEP_BROWSER || name === process.env.SWEEP_BROWSER)
+assert.ok(browsers.length, `SWEEP_BROWSER must be chromium or webkit, not ${process.env.SWEEP_BROWSER}`)
 const inventory = []
 const brands = []
 const minimumSidebar = []
@@ -284,13 +286,20 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
 }
 
 // Every expanded sidebar label (the brand and each nav link) shows in full: no ellipsis, no cut.
+// The brand label shrinks to fit its text, so its own box has no margin to measure; the brand's slack is the free
+// space between the brand link and the next visible control in its row, and it must not be negative (no overlap).
 async function assertSidebarFits(page, label) {
   const labels = await page.locator('.sidebar .nav-label').evaluateAll((nodes) => nodes.map((node) => ({
     name: node.closest('.brand') ? 'neenmachine brand' : node.textContent, width: node.clientWidth, fullWidth: node.scrollWidth,
   })))
   const clipped = labels.filter(({ width, fullWidth }) => width + .01 < fullWidth).map(({ name, width, fullWidth }) => `${name} shows ${width} of ${fullWidth}px`)
   assert.deepEqual(clipped, [], `${label}: sidebar labels are clipped`)
-  brands.push({ label, width: labels[0].width, fullWidth: labels[0].fullWidth })
+  const slack = await page.locator('.sidebar-top .brand').evaluate((brand) => {
+    const next = [...brand.parentElement.children].find((node) => node !== brand && node.getBoundingClientRect().width > 0)
+    return next.getBoundingClientRect().left - brand.getBoundingClientRect().right
+  })
+  assert.ok(slack >= 0, `${label}: the brand overlaps the next sidebar control by ${-slack}px`)
+  brands.push({ label, slack, text: labels[0].fullWidth })
 }
 
 const focused = (target) => target.and(target.page().locator(':focus')).waitFor({ timeout: 5000 })
@@ -686,10 +695,9 @@ for (const [browserName, browserType] of browsers) {
 
 const smallestWidth = Math.min(...inventory.map(({ width }) => width))
 const smallestHeight = Math.min(...inventory.map(({ height }) => height))
-const narrowestBrand = Math.min(...brands.map(({ width }) => width))
-const widestBrandText = Math.max(...brands.map(({ fullWidth }) => fullWidth))
+const tightestBrand = brands.reduce((least, brand) => brand.slack < least.slack ? brand : least)
 console.log(`PASS interaction sweep: ${matrixCases} route/browser/viewport/theme cases, ${stateCount} loaded/conditional states, ${inventory.length} primitive instances`)
 console.log(`targets: ${smallestWidth.toFixed(2)}px minimum width, ${smallestHeight.toFixed(2)}px minimum height`)
-console.log(`expanded desktop brand: ${narrowestBrand}px available for ${widestBrandText}px neenmachine label`)
+console.log(`expanded desktop brand: ${tightestBrand.slack.toFixed(2)}px slack before the next control, ${tightestBrand.text}px neenmachine label (${tightestBrand.label})`)
 console.log(`minimum sidebar: ${minimumSidebar.length} cases at ${minimumSidebar[0].width}px, ${Math.round(minimumSidebar.reduce((sum, { ms }) => sum + ms, 0))}ms added`)
 console.log(`scroll containment: ${containment.length}/${matrixCases} routes kept the document at the viewport height`)
