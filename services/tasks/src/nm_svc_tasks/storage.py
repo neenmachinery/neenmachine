@@ -1600,7 +1600,8 @@ def _preview_body(body, limit):
 
 
 def _comment_window(db, ticket_id, comment_id):
-    source = "SELECT * FROM comments WHERE ticket_id = ?"
+    source = """SELECT id, body, created_at, author, author_login
+                FROM comments WHERE ticket_id = ?"""
     latest = db.execute(
         f"{source} ORDER BY created_at DESC, id DESC LIMIT ?",
         (ticket_id, _CONTEXT_COMMENT_LIMIT + 1),
