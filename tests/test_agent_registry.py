@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute, iter_route_contexts
 from nm_core.manifest import discover
 from nm_svc_agent import registry as reg
-from nm_svc_agent import relay, tools
+from nm_svc_agent import relay
 from pydantic import BaseModel
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,7 +82,7 @@ def wire(monkeypatch):
         pytest.fail("unexpected real upstream connection")
 
     monkeypatch.setattr(relay, "HTTPConnection", blocked)
-    monkeypatch.setattr(tools, "HTTPConnection", blocked)
+    monkeypatch.setattr(reg, "HTTPConnection", blocked)
 
     def response(manifest, method, path, *args, **kwargs):
         if method == "GET" and path == "/pages/page":
@@ -103,7 +103,7 @@ def wire(monkeypatch):
     request = Mock(side_effect=response)
     get = Mock(return_value={"text": "range", "offset": 7, "next_offset": None})
     monkeypatch.setattr(reg, "request", request)
-    monkeypatch.setattr(tools, "_get", get)
+    monkeypatch.setattr(reg, "_read_range", get)
     return request, get
 
 
@@ -177,9 +177,7 @@ def test_wire_and_closed_params(
         request.assert_not_called()
         value = registry.execute_write(value, OP)
     if name == "artifact.text":
-        get.assert_called_once_with(
-            manifests[service], "/artifacts/api" + path, {}, raw=True, offset=7
-        )
+        get.assert_called_once_with(manifests[service], path, 7)
         request.assert_not_called()
         assert value["text"] == "range"
         return
@@ -615,7 +613,7 @@ def test_artifact_range_transport(
 ):
     conn, response = _http(
         monkeypatch,
-        tools,
+        reg,
         status,
         {"Content-Type": ctype, "Content-Range": content_range},
     )
@@ -657,7 +655,7 @@ def test_json_transport_cap_and_author(monkeypatch, registry):
 
 
 @pytest.mark.parametrize("ticks,count", [([0] * 11, 10), ([0, 0, 1, 2], 2)])
-def test_relay_inbox_uses_bearer_and_bounded_collection(
+def test_relay_stream_uses_bearer_and_bounded_collection(
     monkeypatch, registry, ticks, count
 ):
     conn, response = _http(monkeypatch, relay, 200)

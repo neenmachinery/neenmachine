@@ -3,7 +3,6 @@ import inspect
 import json
 import os
 import plistlib
-import re
 import subprocess
 import sys
 import tomllib
@@ -24,10 +23,10 @@ from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT
 from nm_platform.agent_zeta import NAME, launch, ready
 from nm_platform.render import agent_plist
-from nm_svc_agent import accounts, context, mutations, relay
+from nm_svc_agent import accounts, context, registry, relay
 from nm_svc_agent.app import app
 from nm_svc_agent.conversations import Conversations, message
-from nm_svc_agent.tools import MCP_PATH, TOOLS, Tools
+from nm_svc_agent.tools import MCP_PATH, Tools
 from nm_svc_agent.zeta_client import FEATURES, Engine, Problem, Unavailable, probe
 
 
@@ -61,6 +60,7 @@ class Peer:
         self.callback_value = None
         self.reject_context = None
         self.decisions = []
+        self.aborts = []
         self.pending_approvals = []
         self.history = []
         self.writer = None
@@ -202,6 +202,9 @@ class Peer:
                             "state": "pending",
                             "authorization_url": self.callback_value,
                         }
+                    case "abort":
+                        self.aborts.append(params["session_id"])
+                        result = {}
                     case "approve" | "deny":
                         assert params["scope"] == "once"
                         self.decisions.append((method, params["request_id"]))
@@ -321,7 +324,9 @@ def test_reconciles_an_accepted_send_after_lost_ack_and_restarts(tmp_path):
         peer.lose_ack = True
         delivery = str(uuid4())
         store = await Conversations.open()
-        engine = Engine(store, Tools({}), path, "pin")
+        engine = Engine(
+            store, Tools({m.name: m for m in discover(REPO_ROOT)}), path, "pin"
+        )
         task = asyncio.create_task(engine.run())
         try:
             await wait_for(lambda: engine.status["engine"] == "ready")
@@ -333,7 +338,12 @@ def test_reconciles_an_accepted_send_after_lost_ack_and_restarts(tmp_path):
             await asyncio.gather(task, return_exceptions=True)
         peer.instance = "restart"
         peer.running = False
-        engine = Engine(await Conversations.open(), Tools({}), path, "pin")
+        engine = Engine(
+            await Conversations.open(),
+            Tools({m.name: m for m in discover(REPO_ROOT)}),
+            path,
+            "pin",
+        )
         task = asyncio.create_task(engine.run())
         try:
             await wait_for(lambda: engine.status["engine"] == "ready")
@@ -366,7 +376,9 @@ def test_first_send_creates_and_titles_once_under_concurrent_retry(
                 "New conversation" if target == "default" else "Keep my title"
             )
         )
-        engine = Engine(store, Tools({}), path, "pin")
+        engine = Engine(
+            store, Tools({m.name: m for m in discover(REPO_ROOT)}), path, "pin"
+        )
         monkeypatch.setattr(app.state, "engine", engine, raising=False)
         runner = asyncio.create_task(engine.run())
         try:
@@ -416,7 +428,12 @@ def test_first_send_creates_and_titles_once_under_concurrent_retry(
 
 def test_live_delta_and_replayed_tool_project_once(tmp_path):
     async def test(peer, path):
-        engine = Engine(await Conversations.open(), Tools({}), path, "pin")
+        engine = Engine(
+            await Conversations.open(),
+            Tools({m.name: m for m in discover(REPO_ROOT)}),
+            path,
+            "pin",
+        )
         delivery = str(uuid4())
         task = asyncio.create_task(engine.run())
         try:
@@ -430,8 +447,8 @@ def test_live_delta_and_replayed_tool_project_once(tmp_path):
             await peer.event("assistant_message", message=reply)
             call = {
                 "id": "call-1",
-                "name": "nm__tasks_projects",
-                "arguments": {"q": "private"},
+                "name": "nm__nm_query",
+                "arguments": {"resource": "projects.list", "params": {"q": "private"}},
             }
             await peer.event("tool_start", tool_call=call)
 
@@ -479,7 +496,7 @@ def test_live_delta_and_replayed_tool_project_once(tmp_path):
 
 
 def test_mcp_rejects_stale_wrong_or_missing_bearer(monkeypatch):
-    tools = Tools({})
+    tools = Tools({m.name: m for m in discover(REPO_ROOT)})
     app = FastAPI()
     app.post(MCP_PATH)(tools.endpoint)
     token = tools.bind("one")[0]["headers"]
@@ -494,9 +511,213 @@ def test_mcp_rejects_stale_wrong_or_missing_bearer(monkeypatch):
 
 
 @pytest.fixture
+def mcp():
+    tools = Tools({m.name: m for m in discover(REPO_ROOT)})
+    app = FastAPI()
+    app.post(MCP_PATH)(tools.endpoint)
+    return tools, app
+
+
+def mcp_frame(tool, **args):
+    return {
+        "id": 1,
+        "jsonrpc": "2.0",
+        "method": "tools/call",
+        "params": {"name": tool, "arguments": args},
+    }
+
+
+def mcp_value(response):
+    assert response.status_code == 200, response.text
+    result = response.json()["result"]
+    text = result["content"][0]["text"]
+    assert len(text) <= 24_000
+    value = json.loads(text)
+    assert result["isError"] is (isinstance(value, dict) and "error" in value)
+    return value
+
+
+def test_generic_mcp_tools_describe_and_fail_closed(mcp, monkeypatch):
+    tools, app = mcp
+    upstream = MagicMock(side_effect=AssertionError("validation opened a connection"))
+    monkeypatch.setattr(relay, "HTTPConnection", upstream)
+    headers = tools.bind("test")[0]["headers"]
+    with TestClient(app, headers=headers) as client:
+        listed = client.post(
+            MCP_PATH, json={"id": 1, "jsonrpc": "2.0", "method": "tools/list"}
+        )
+        definitions = listed.json()["result"]["tools"]
+        assert [entry["name"] for entry in definitions] == [
+            "nm_query",
+            "nm_write",
+            "nm_describe",
+        ]
+        size = len(json.dumps(definitions))
+        assert size < 2500 and (size + 3) // 4 <= 600
+        query, write, describe = [
+            entry["inputSchema"]["properties"] for entry in definitions
+        ]
+        reads, writes = query["resource"]["enum"], write["action"]["enum"]
+        assert len(reads) == 23 and len(writes) == 12
+        assert set(describe["name"]["enum"]) == set(reads) | set(writes)
+        assert set(reads).isdisjoint(writes)
+        assert query["params"] == write["params"] == {"type": "object"}
+
+        def call(tool, **args):
+            return mcp_value(client.post(MCP_PATH, json=mcp_frame(tool, **args)))
+
+        schema = call("nm_describe", name="ticket.create")
+        assert set(schema) == {"name", "kind", "description", "params_schema"}
+        assert schema["name"] == "ticket.create" and schema["kind"] == "write"
+        assert schema["params_schema"]["additionalProperties"] is False
+        assert set(schema["params_schema"]["required"]) == {"project_key", "title"}
+        assert (
+            call("nm_describe", name="page.revoke")["error"]["code"]
+            == "unknown_resource"
+        )
+        assert (
+            call("nm_write", action="page.revoke", params={})["error"]["code"]
+            == "unknown_action"
+        )
+        assert (
+            call("nm_query", resource="ticket.update", params={})["error"]["hint"]
+            == "Use nm_write."
+        )
+        assert (
+            call("nm_write", action="ticket.get", params={})["error"]["hint"]
+            == "Use nm_query."
+        )
+        params = {"project_key": "NM", "title": "Example"}
+        injected = call(
+            "nm_write", action="ticket.create", params=params | {"author": "private"}
+        )["error"]
+        assert injected["code"] == "invalid_params" and "private" not in str(injected)
+        error = call(
+            "nm_write", action="ticket.create", params=params | {"labels": [True] * 12}
+        )["error"]
+        assert error["code"] == "invalid_params"
+        assert len(error["issues"]) == 8
+        assert all(
+            len(issue["message"]) <= 160 and len(issue["path"]) <= 96
+            for issue in error["issues"]
+        )
+        assert error["hint"] == "Call nm_describe with name=ticket.create."
+        assert client.post(MCP_PATH, content=b"x" * 32_769).status_code == 413
+    upstream.assert_not_called()
+
+
+def test_mcp_rechecks_bearer_after_stream_and_read_queue(mcp, monkeypatch):
+    tools, _ = mcp
+    upstream = MagicMock(side_effect=AssertionError("stale request reached registry"))
+    monkeypatch.setattr(tools.registry, "query", upstream)
+
+    async def run():
+        from starlette.datastructures import Headers
+
+        frame = json.dumps(
+            mcp_frame("nm_query", resource="projects.list", params={})
+        ).encode()
+        token = tools.bind("one")[0]["headers"]
+        entered = asyncio.Event()
+
+        async def stream():
+            yield frame
+            entered.set()
+
+        request = SimpleNamespace(headers=Headers(token), method="POST", stream=stream)
+        assert tools.read_slots._value == 4
+        for _ in range(4):
+            await asyncio.wait_for(tools.read_slots.acquire(), 2)
+        async with asyncio.TaskGroup() as group:
+            pending = group.create_task(tools.endpoint(request))
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                tools.bind("two")
+            finally:
+                for _ in range(4):
+                    tools.read_slots.release()
+        assert pending.result().status_code == 401
+
+        token = tools.bind("three")[0]["headers"]
+
+        async def rotate():
+            yield frame
+            tools.bind("four")
+
+        request = SimpleNamespace(headers=Headers(token), method="POST", stream=rotate)
+        assert (await tools.endpoint(request)).status_code == 401
+
+    asyncio.run(run())
+    upstream.assert_not_called()
+
+
+def test_mcp_creates_use_agent_identity_and_audit(tmp_path, monkeypatch):
+    monkeypatch.setenv("NM_AGENT_APPROVALS", "auto")
+    connection = MagicMock()
+    response = connection.getresponse.return_value.__enter__.return_value
+    response.status = 201
+    response.read.return_value = b'{"id":"created","author":"excluded"}'
+    monkeypatch.setattr(relay, "HTTPConnection", lambda host, port, **kw: connection)
+
+    async def test(peer, path):
+        tools = Tools({m.name: m for m in discover(REPO_ROOT)})
+        store = await Conversations.open()
+        engine = Engine(store, tools, path, "pin")
+        app = FastAPI()
+        app.post(MCP_PATH)(tools.endpoint)
+        runner = asyncio.create_task(engine.run())
+        try:
+            await wait_for(lambda: engine.status["engine"] == "ready")
+            id, _ = await engine.submit(None, "create three records", str(uuid4()))
+            authorization = f"Bearer {tools.binding[1]}"
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app),
+                base_url="http://test",
+                headers={"Authorization": authorization},
+            ) as client:
+                for resource in ("ticket", "arc", "doc"):
+                    frame = mcp_frame(
+                        "nm_write",
+                        action=f"{resource}.create",
+                        params={"project_key": "NM", "title": " Example "},
+                    )
+                    result = mcp_value(await client.post(MCP_PATH, json=frame))
+                    assert result == {"ok": True, "receipt": {"id": "created"}}
+                    method, path, body, headers = connection.request.call_args.args
+                    assert (method, path, json.loads(body)) == (
+                        "POST",
+                        f"/tasks/api/projects/NM/{resource}s",
+                        {"title": "Example"},
+                    )
+                    assert headers == {
+                        "X-Neenmachine-Author": "agent",
+                        "Content-Type": "application/json",
+                    }
+                assert connection.request.call_count == 3
+                response.status = 502
+                response.read.return_value = b'{"body":"private"}'
+                result = mcp_value(await client.post(MCP_PATH, json=frame))["error"]
+                assert result["code"] == "outcome_unknown"
+                assert "nm_query" in result["hint"] and "private" not in str(result)
+            audit = await store.audit(id)
+            assert [row["tool"] for row in audit] == [
+                f"{r}.create" for r in ("ticket", "arc", "doc", "doc") for _ in range(2)
+            ]
+            assert audit[-1]["result"] == "unknown"
+            assert "doc.get" in audit[-1]["summary"]
+            await engine.abort(id)
+            assert peer.aborts == [engine.session]
+        finally:
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
+    run_peer(tmp_path, test)
+
+
+@pytest.fixture
 def call_task_tool(monkeypatch):
     def setup(upstream):
-        def request(method, path, *, headers):
+        def request(method, path, body, headers):
             assert method == "GET"
             body = json.dumps(upstream(path)).encode()
             response = connection.getresponse.return_value.__enter__.return_value
@@ -506,7 +727,7 @@ def call_task_tool(monkeypatch):
         connection = MagicMock()
         connection.request.side_effect = request
         monkeypatch.setattr(
-            "nm_svc_agent.tools.HTTPConnection", lambda *a, **kw: connection
+            "nm_svc_agent.relay.HTTPConnection", lambda *a, **kw: connection
         )
         tools = Tools({m.name: m for m in discover(REPO_ROOT)})
         app = FastAPI()
@@ -518,7 +739,10 @@ def call_task_tool(monkeypatch):
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "tools/call",
-                "params": {"name": name, "arguments": arguments},
+                "params": {
+                    "name": "nm_query",
+                    "arguments": {"resource": name, "params": arguments},
+                },
             }
             with TestClient(app) as client:
                 result = client.post(MCP_PATH, headers=headers, json=frame).json()[
@@ -531,7 +755,7 @@ def call_task_tool(monkeypatch):
     return setup
 
 
-def test_tasks_projects_exposes_key_not_opaque_id(call_task_tool):
+def test_projects_list_exposes_key_not_opaque_id(call_task_tool):
     opaque_id = "a" * 32
 
     def upstream(path):
@@ -539,21 +763,27 @@ def test_tasks_projects_exposes_key_not_opaque_id(call_task_tool):
         return {"items": [{"id": opaque_id, "key": "NM", "name": "neenmachine"}]}
 
     call = call_task_tool(upstream)
-    assert call("tasks_projects")["items"] == [{"key": "NM", "name": "neenmachine"}]
-    assert call("tasks_tickets", project=opaque_id) == {"error": "invalid_arguments"}
+    assert call("projects.list")["items"] == [{"key": "NM", "name": "neenmachine"}]
+    assert call("tickets.list", project=opaque_id)["error"]["code"] == "invalid_params"
 
 
 @pytest.mark.parametrize("limit", [1, 20])
-def test_tasks_tickets_filters_and_returns_total_on_each_page(call_task_tool, limit):
+def test_ticket_cursor_preserves_filters_without_extra_fetches(call_task_tool, limit):
     tickets = [{"key": f"NM-{n}"} for n in range(1, 15)]
     requests = []
+    from nm_svc_tasks.model import ticket_cursor
+
+    stamp = "2026-12-10T00:00:00.000000Z"
+    cursor = ticket_cursor(1, 2, stamp, "f" * 32, stamp)
     filters = {"project": "NM", "status": "in_progress", "arc": "none", "q": "native"}
 
     def upstream(url):
         path = urlsplit(url)
         assert path.path == "/tasks/api/tickets"
         params = parse_qs(path.query)
-        start = int(params.pop("cursor", ["0"])[0])
+        start = int("cursor" in params)
+        if start:
+            assert params.pop("cursor") == [cursor]
         size = int(params.pop("limit")[0])
         assert params == {key: [value] for key, value in filters.items()}
         requests.append((start, size))
@@ -561,55 +791,23 @@ def test_tasks_tickets_filters_and_returns_total_on_each_page(call_task_tool, li
         more = end < len(tickets)
         return {
             "items": tickets[start:end],
-            "next_cursor": str(end) if more else None,
+            "next_cursor": cursor if more else None,
             "has_more": more,
         }
 
     call = call_task_tool(upstream)
-    page = call("tasks_tickets", limit=limit, **filters)
-    assert page["total"] == 14
+    page = call("tickets.list", limit=limit, **filters)
+    assert "total" not in page
     assert page["items"] == tickets[:limit]
     assert requests[0] == (0, limit)
     if page["next_cursor"] is not None:
-        assert requests == [(0, 1), (1, 200)]
-        page = call("tasks_tickets", limit=limit, cursor=page["next_cursor"], **filters)
+        assert requests == [(0, 1)]
+        page = call("tickets.list", limit=limit, cursor=page["next_cursor"], **filters)
         assert page["items"] == tickets[1:2]
-        assert page["total"] == 14
-        assert requests[-2:] == [(1, 1), (0, 200)]
+        assert "total" not in page
+        assert requests[-2:] == [(0, 1), (1, 1)]
     else:
         assert requests == [(0, 20)]
-
-
-def test_tasks_tickets_does_not_return_partial_total(call_task_tool):
-    requests = []
-
-    def upstream(url):
-        requests.append(url)
-        return {
-            "items": [{"key": "NM-1"}],
-            "next_cursor": str(len(requests)),
-            "has_more": True,
-        }
-
-    page = call_task_tool(upstream)("tasks_tickets", limit=1)
-    assert page["total"] is None
-    assert page["items"] == [{"key": "NM-1"}]
-    assert page["next_cursor"] == "1"
-    assert len(requests) == 6
-
-
-@pytest.mark.parametrize(
-    "args",
-    [
-        {"id": "../trash", "offset": 0},
-        {"id": "id"},
-        {"id": "id", "offset": True},
-        {"id": "id", "offset": 0, "path": "/tmp"},
-    ],
-)
-def test_artifact_text_does_not_accept_untyped_paths_or_offsets(args):
-    with pytest.raises(ValueError):
-        TOOLS["artifacts_text"].validate(args)
 
 
 @pytest.mark.parametrize("mode", ["ask", "auto"])
@@ -653,17 +851,13 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch, mode):
         f"http://127.0.0.1:8107{MCP_PATH}"
     )
     rules = tomllib.loads(files["settings.toml"])
-    reads = [f"nm__{name}" for name in TOOLS]
-    writes = [f"nm__{name}" for name in mutations.MUTATIONS]
+    offered = ["nm__nm_query", "nm__nm_write", "nm__nm_describe"]
+    ask = ["nm__nm_write"] if mode == "ask" else []
     assert rules["enforce_approvals"] is (mode == "ask")
     assert rules["yolo"] is False
-    assert rules["approval"]["allow"] == (reads if mode == "ask" else reads + writes)
-    assert rules["approval"]["ask"] == (writes if mode == "ask" else [])
-    assert set(rules["tools"]) == set(reads + writes)
-    verb_map = Path(__file__).resolve().parents[1] / "web/src/pages/agentTools.ts"
-    assert set(re.findall(r"^  (\w+): \[", verb_map.read_text(), re.MULTILINE)) == (
-        TOOLS.keys() | mutations.MUTATIONS.keys()
-    )
+    assert rules["approval"]["allow"] == [name for name in offered if name not in ask]
+    assert rules["approval"]["ask"] == ask
+    assert rules["tools"] == offered
     assert not set(rules["approval"]["allow"]) & set(rules["approval"]["ask"])
     builtins = {"bash", "read", "write", "agent", "websearch", "task"}
     assert builtins <= set(rules["approval"]["deny"])
@@ -699,7 +893,13 @@ def test_unknown_delivery_returns_503_with_engine_offline():
 def test_missing_account_projects_safe_notice_and_turn_error(tmp_path):
     async def test(peer, path):
         store = await Conversations.open()
-        engine = Engine(store, Tools({}), path, "pin", provider="claude")
+        engine = Engine(
+            store,
+            Tools({m.name: m for m in discover(REPO_ROOT)}),
+            path,
+            "pin",
+            provider="claude",
+        )
         task = asyncio.create_task(engine.run())
         try:
             await wait_for(lambda: engine.status["engine"] == "ready")
@@ -796,11 +996,11 @@ def test_approval_decision_race_and_exact_args(tmp_path, monkeypatch, decision):
     monkeypatch.setenv("NM_AGENT_APPROVALS", "ask")
     calls = []
 
-    def upstream(manifest, method, path, payload, bearer, *, author):
+    def upstream(manifest, method, path, payload, bearer, *, author, **kwargs):
         calls.append((method, path, payload, author))
         return 409, {"code": "stale_update"}
 
-    monkeypatch.setattr(mutations, "request", upstream)
+    monkeypatch.setattr(registry, "request", upstream)
 
     async def test(peer, path):
         store = await Conversations.open()
@@ -823,11 +1023,20 @@ def test_approval_decision_race_and_exact_args(tmp_path, monkeypatch, decision):
         try:
             await wait_for(lambda: engine.status["engine"] == "ready")
             id, _ = await engine.submit(None, "please update", str(uuid4()))
-            args = {"id": "NM-1", "version": 2, "title": "New"}
-            call = {"id": "call", "name": "nm__tasks_edit", "arguments": args}
+            args = {"key": "NM-1", "version": 2, "title": "New"}
+            call = {
+                "id": "call",
+                "name": "nm__nm_write",
+                "arguments": {"action": "ticket.update", "params": args},
+            }
             await peer.event("approval_request", request_id="request", tool_call=call)
             await wait_for(store.pending)
             approval = (await store.pending())[0]
+            assert approval["tool"] == "ticket.update"
+            assert "ticket.update" in approval["action"]
+            assert approval["target"]["id"] == "NM-1"
+            assert approval["read_after"] == "ticket.get"
+            assert approval["reversible"] is False
             assert approval["changes"] == [
                 {"field": "version", "before": None, "after": "2"},
                 {"field": "title", "before": None, "after": "New"},
@@ -837,9 +1046,11 @@ def test_approval_decision_race_and_exact_args(tmp_path, monkeypatch, decision):
             ] == approval["id"]
             checked.set()
             headers = [f"Bearer {tools.binding[1]}"]
-            assert (await engine.mutate("tasks_edit", args, headers))[
-                "error"
-            ] == "approval_required"
+            assert (
+                await engine.mutate(
+                    tools.registry.prepare_write("ticket.update", args), headers
+                )
+            )["error"] == "approval_required"
             decisions = await asyncio.gather(
                 *[engine.decide(approval["id"], decision, "hash") for _ in range(2)],
                 return_exceptions=True,
@@ -852,25 +1063,38 @@ def test_approval_decision_race_and_exact_args(tmp_path, monkeypatch, decision):
             assert peer.decisions == [(decision, "request")]
             if decision == "approve":
                 assert (
-                    await engine.mutate("tasks_edit", args | {"version": 3}, headers)
+                    await engine.mutate(
+                        tools.registry.prepare_write(
+                            "ticket.update", args | {"version": 3}
+                        ),
+                        headers,
+                    )
                 )["error"] == "approval_required"
-                result = await engine.mutate("tasks_edit", args, headers)
-                assert (
-                    result["error"] == "conflict" and "tasks_ticket" in result["detail"]
+                result = await engine.mutate(
+                    tools.registry.prepare_write("ticket.update", args), headers
                 )
-                assert (await engine.mutate("tasks_edit", args, headers))[
-                    "error"
-                ] == "approval_required"
+                assert (
+                    result["error"] == "conflict"
+                    and result["read_after"] == "ticket.get"
+                )
+                assert (
+                    await engine.mutate(
+                        tools.registry.prepare_write("ticket.update", args), headers
+                    )
+                )["error"] == "approval_required"
                 assert calls == [
                     ("PATCH", "/tickets/NM-1", {"title": "New", "version": 2}, True)
                 ]
                 assert (await store.detail(id))["approvals"][0]["state"] == "stale"
             else:
-                assert (await engine.mutate("tasks_edit", args, headers))[
-                    "error"
-                ] == "approval_required"
+                assert (
+                    await engine.mutate(
+                        tools.registry.prepare_write("ticket.update", args), headers
+                    )
+                )["error"] == "approval_required"
                 assert not calls
             audit = await store.audit(id)
+            assert {r["tool"] for r in audit} == {"ticket.update"}
             assert [r["type"] for r in audit] == (
                 ["proposal", "decision", "dispatched", "result"]
                 if decision == "approve"
@@ -886,7 +1110,6 @@ def test_approval_decision_race_and_exact_args(tmp_path, monkeypatch, decision):
 
 def test_relay_enrollment_keeps_bearer_private(monkeypatch):
     secret = "b" * 43
-    assert "agent-relay-enroll" in relay.Relay(None).read("relay_inbox", {})["detail"]
     monkeypatch.setattr(relay, "request", lambda *args: (201, {"bearer": secret}))
     relay.enroll("a" * 43, None)
     assert relay.relay_file().stat().st_mode & 0o777 == 0o600
@@ -959,13 +1182,13 @@ def upstream(*args):
         os.fsync(file.fileno())
     if phase == 'dispatched':
         os._exit(72)
-    return 'done', {}
+    return {}
 
 async def run():
     store = await Conversations.open()
     tools = Tools({m.name:m for m in discover(REPO_ROOT)})
     engine = zeta_client.Engine(store,tools,Path(socket),'pin')
-    zeta_client.execute = upstream
+    tools.registry.execute_write = upstream
     propose = store.propose
     async def project_proposal(*args):
         await propose(*args)
@@ -989,8 +1212,8 @@ async def run():
         while not (pending := await store.pending()):
             await asyncio.sleep(.01)
         await engine.decide(pending[0]['id'],'approve','hash')
-        result = await tools.mutate('tasks_comment',{'id':'NM-1','body':'one exact comment'},[f'Bearer {tools.binding[1]}'])
-        assert result['ok'] is True
+        result = await tools.mutate(tools.registry.prepare_write('ticket.comment.create', {'key':'NM-1','body':'one exact comment'}),[f'Bearer {tools.binding[1]}'])
+        assert result == {}
         os._exit(72)
 asyncio.run(run())
 """
@@ -1003,15 +1226,19 @@ asyncio.run(run())
 def test_api_process_death_never_repeats_mutation(tmp_path, monkeypatch, phase):
     monkeypatch.setenv("NM_AGENT_APPROVALS", "ask")
     journal = tmp_path / "product-action"
-    args = {"id": "NM-1", "body": "one exact comment"}
-    call = {"id": "call", "name": "nm__tasks_comment", "arguments": args}
+    args = {"key": "NM-1", "body": "one exact comment"}
+    call = {
+        "id": "call",
+        "name": "nm__nm_write",
+        "arguments": {"action": "ticket.comment.create", "params": args},
+    }
 
     def upstream(*_):
         with journal.open("a") as file:
             file.write("one mutation\n")
-        return "done", {}
+        return {}
 
-    monkeypatch.setattr("nm_svc_agent.zeta_client.execute", upstream)
+    monkeypatch.setattr(registry.Registry, "execute_write", upstream)
 
     async def test(peer, path):
         delivery = str(uuid4())
@@ -1085,9 +1312,12 @@ def test_api_process_death_never_repeats_mutation(tmp_path, monkeypatch, phase):
             if phase == "intent_expired":
                 assert approval["state"] == "expired"
                 assert await store.pending() == []
-                assert (await tools.mutate("tasks_comment", args, headers))[
-                    "error"
-                ] == "approval_required"
+                assert (
+                    await tools.mutate(
+                        tools.registry.prepare_write("ticket.comment.create", args),
+                        headers,
+                    )
+                )["error"] == "approval_required"
                 assert peer.decisions == []
                 assert not journal.exists()
                 assert [
@@ -1108,13 +1338,15 @@ def test_api_process_death_never_repeats_mutation(tmp_path, monkeypatch, phase):
                 with pytest.raises(Problem) as rejected:
                     await engine.decide(approval["id"], "approve", "hash")
                 assert rejected.value.code == "not_pending"
-            result = await tools.mutate("tasks_comment", args, headers)
+            result = await tools.mutate(
+                tools.registry.prepare_write("ticket.comment.create", args), headers
+            )
             if phase in ("proposed", "intent", "forwarded"):
-                assert result == {"ok": True, "receipt": {}}
+                assert result == {}
             elif phase == "dispatched":
                 assert (
                     result["error"] == "outcome_unknown"
-                    and "tasks_comments" in result["detail"]
+                    and result["read_after"] == "ticket.comments"
                 )
             else:
                 assert result["error"] == "approval_required"
@@ -1158,8 +1390,11 @@ def test_engine_restart_closes_replayed_pending_approval(tmp_path, monkeypatch):
                 "request_id": "request",
                 "tool_call": {
                     "id": "once",
-                    "name": "nm__tasks_comment",
-                    "arguments": {"id": "NM-1", "body": "hello"},
+                    "name": "nm__nm_write",
+                    "arguments": {
+                        "action": "ticket.comment.create",
+                        "params": {"key": "NM-1", "body": "hello"},
+                    },
                 },
             },
         ]
@@ -1189,7 +1424,7 @@ def test_auto_mutation_is_journaled_without_approval(tmp_path, monkeypatch, outc
     monkeypatch.delenv("NM_AGENT_APPROVALS", raising=False)
     calls = []
 
-    def upstream(manifest, method, path, payload, bearer, *, author):
+    def upstream(manifest, method, path, payload, bearer, *, author, **kwargs):
         from contextlib import closing
 
         from nm_core.db import connect
@@ -1197,14 +1432,14 @@ def test_auto_mutation_is_journaled_without_approval(tmp_path, monkeypatch, outc
         with closing(connect("agent")) as db:
             assert (
                 db.execute(
-                    "SELECT type FROM audit_events WHERE tool='tasks_edit'"
+                    "SELECT type FROM audit_events WHERE tool='ticket.update'"
                 ).fetchone()[0]
                 == "dispatched"
             )
         calls.append((method, path, payload, author))
         return (200, {}) if outcome == "done" else (502, {})
 
-    monkeypatch.setattr(mutations, "request", upstream)
+    monkeypatch.setattr(registry, "request", upstream)
 
     async def test(peer, path):
         store = await Conversations.open()
@@ -1215,15 +1450,17 @@ def test_auto_mutation_is_journaled_without_approval(tmp_path, monkeypatch, outc
             await wait_for(lambda: engine.status["engine"] == "ready")
             assert engine.status["approval_mode"] == "auto"
             id, _ = await engine.submit(None, "update", str(uuid4()))
-            args = {"id": "NM-1", "version": 2, "title": "New"}
+            args = {"key": "NM-1", "version": 2, "title": "New"}
             headers = [f"Bearer {tools.binding[1]}"]
-            result = await tools.mutate("tasks_edit", args, headers)
+            result = await tools.mutate(
+                tools.registry.prepare_write("ticket.update", args), headers
+            )
             assert result == (
-                {"ok": True, "receipt": {}}
+                {}
                 if outcome == "done"
                 else {
                     "error": "outcome_unknown",
-                    "detail": "outcome unknown: read tasks_ticket before trying again",
+                    "read_after": "ticket.get",
                 }
             )
             assert calls == [
@@ -1234,9 +1471,12 @@ def test_auto_mutation_is_journaled_without_approval(tmp_path, monkeypatch, outc
             await peer.event(
                 "tool_start",
                 tool_call={
-                    "name": "nm__tasks_ticket",
+                    "name": "nm__nm_query",
                     "id": "read",
-                    "arguments": {"id": "private"},
+                    "arguments": {
+                        "resource": "ticket.get",
+                        "params": {"key": "private"},
+                    },
                 },
             )
             await peer.event(
@@ -1250,9 +1490,9 @@ def test_auto_mutation_is_journaled_without_approval(tmp_path, monkeypatch, outc
             assert [
                 (r["type"], r["tool"], r["result"], r["approval_id"]) for r in audit
             ] == [
-                ("dispatched", "tasks_edit", None, None),
-                ("result", "tasks_edit", outcome, None),
-                ("tool", "tasks_ticket", None, None),
+                ("dispatched", "ticket.update", None, None),
+                ("result", "ticket.update", outcome, None),
+                ("tool", "ticket.get", None, None),
             ]
             assert "private" not in str(audit)
         finally:
@@ -1484,7 +1724,7 @@ def test_context_delivery_contract(tmp_path, monkeypatch, feature):
                     "data": body["context"]
                     | {"title": "Title\n line", "body": injection},
                 }
-                assert engine.mode == tools.approval_mode == "ask"
+                assert engine.mode == "ask"
                 assert await store.pending() == []
                 assert peer.decisions == []
                 peer.lose_ack = False
@@ -1549,7 +1789,9 @@ def test_account_and_login_authority(tmp_path, monkeypatch, caplog, supported):
             }
         ]
         store = await Conversations.open()
-        engine = Engine(store, Tools({}), path, "pin")
+        engine = Engine(
+            store, Tools({m.name: m for m in discover(REPO_ROOT)}), path, "pin"
+        )
         monkeypatch.setattr(app.state, "engine", engine, raising=False)
         runner = asyncio.create_task(engine.run())
         try:
@@ -1682,7 +1924,9 @@ def test_native_limits_count_only_admitted_deliveries(tmp_path, monkeypatch):
 
     async def test(peer, path):
         store = await Conversations.open()
-        engine = Engine(store, Tools({}), path, "pin")
+        engine = Engine(
+            store, Tools({m.name: m for m in discover(REPO_ROOT)}), path, "pin"
+        )
         monkeypatch.setattr(app.state, "engine", engine, raising=False)
         runner = asyncio.create_task(engine.run())
         user = {"Tailscale-User-Login": "rate-fixture"}

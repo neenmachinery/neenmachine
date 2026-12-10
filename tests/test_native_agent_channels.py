@@ -88,8 +88,8 @@ def test_channel_order_deduplication_recovery_and_egress(
                 "tool_start",
                 tool_call={
                     "id": "tool-1",
-                    "name": "nm__tasks_projects",
-                    "arguments": {},
+                    "name": "nm__nm_query",
+                    "arguments": {"resource": "projects.list", "params": {}},
                 },
             )
             await wait_for(lambda: engine.seq == 2)
