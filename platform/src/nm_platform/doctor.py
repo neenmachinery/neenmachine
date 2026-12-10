@@ -19,13 +19,7 @@ from nm_core.manifest import LOOPBACK, Manifest
 from nm_core.pages import isolation_headers, pages_origins
 
 from . import agent_status
-from .ports import (
-    ACHILLES_HTTPS,
-    GATEWAY_HTTPS,
-    PAGES_HTTPS,
-    gateway_port,
-    listener_ports,
-)
+from .ports import GATEWAY_HTTPS, PAGES_HTTPS, gateway_port, listener_ports
 from .render import service_args
 from .serve import ServePlan, serve_command, serve_plan
 
@@ -47,7 +41,7 @@ def _loopback(address: str) -> bool:
 # It may listen on tailnet or all addresses, but only on the Serve HTTPS ports;
 # any other port held by that name is still an offender.
 SERVE_PROCESS = "io.tailscale.ipn"
-SERVE_HTTPS = {GATEWAY_HTTPS, ACHILLES_HTTPS, PAGES_HTTPS}
+SERVE_HTTPS = {GATEWAY_HTTPS, PAGES_HTTPS}
 # One macOS `netstat -anv -p tcp` LISTEN row: local `<host>.<port>`, then the
 # `process:pid` column when present (an unparsed process is still checked).
 _LISTEN_ROW = re.compile(
@@ -68,8 +62,7 @@ def _listen_table() -> str:
 
 
 def exposed_listeners(table: str, ports: set[int]) -> list[str]:
-    """Return `pid <pid> <command> <address>:<port>` for each listener on one of
-    `ports` that is not bound to loopback, from macOS `netstat -anv -p tcp`."""
+    """Find non-loopback platform listeners and unexpected Serve ports in netstat."""
     rows = [row for line in table.splitlines() if (row := _LISTEN_ROW.match(line))]
     if not rows:
         # The gateway always listens, so no rows means netstat output changed.
@@ -78,14 +71,16 @@ def exposed_listeners(table: str, ports: set[int]) -> list[str]:
     for row in rows:
         host, port = row["host"], int(row["port"])
         command, pid = row["command"] or "unknown", row["pid"] or "?"
-        if (
-            port not in ports
-            or host in {LOOPBACK, "::1"}
-            or (command == SERVE_PROCESS and port in SERVE_HTTPS)
-        ):
+        if command == SERVE_PROCESS:
+            if port in SERVE_HTTPS:
+                continue
+            reason = "unexpected Serve port"
+        elif port in ports and host not in {LOOPBACK, "::1"}:
+            reason = "not loopback"
+        else:
             continue
         host = f"[{host}]" if ":" in host else host
-        offenders.append(f"pid {pid} {command} {host}:{port}")
+        offenders.append(f"{reason}: pid {pid} {command} {host}:{port}")
     return offenders
 
 
@@ -259,8 +254,8 @@ def doctor(
         report(
             "TCP listeners",
             not offenders,
-            "neenmachine ports bound to loopback only",
-            "not loopback: " + "; ".join(offenders),
+            "expected Serve ports and loopback-only neenmachine listeners",
+            "; ".join(offenders),
         )
     except ValueError as exc:
         report("TCP listeners", False, "", str(exc))
@@ -361,7 +356,7 @@ def doctor(
                 "Serve entries",
                 not extra,
                 "expected mappings only",
-                f"unexpected: {', '.join(extra)}",
+                f"unexpected: {', '.join(extra)}; run bin/nm expose to restore the expected mappings",
             )
 
     try:

@@ -31,7 +31,7 @@ const stack = spawn('uv', ['run', '--locked', 'python', '-c', `
 import json, os, signal, socket, sys, threading, time
 from pathlib import Path
 root = Path(sys.argv[1])
-for key in ("NM_ARTIFACTS_DIR", "ACHILLES_HOSTED_APP_PORT", "NM_GATEWAY_PORT", "NM_PAGES_PORT"):
+for key in ("NM_ARTIFACTS_DIR", "NM_GATEWAY_PORT", "NM_PAGES_PORT"):
     os.environ.pop(key, None)
 os.environ.update(NM_DATA_DIR=str(root / "data"), NM_LOG_DIR=str(root / "logs"), NM_PAGES_ORIGIN="${PAGES}")
 import uvicorn

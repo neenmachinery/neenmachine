@@ -7,14 +7,7 @@ from dataclasses import dataclass
 from nm_core.manifest import LOOPBACK, Manifest
 from nm_core.pages import pages_origins
 
-from .ports import (
-    ACHILLES_HTTPS,
-    ACHILLES_PORT_SETTING,
-    GATEWAY_HTTPS,
-    PAGES_HTTPS,
-    gateway_port,
-    listener_ports,
-)
+from .ports import GATEWAY_HTTPS, PAGES_HTTPS, gateway_port, listener_ports
 
 TAILSCALE = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 
@@ -24,14 +17,12 @@ class ServePlan:
     pages_origin: str
     gateway: int
     pages: int
-    achilles: int
 
     def mappings(self) -> tuple[tuple[str, int, str], ...]:
         return tuple(
             (name, https, f"http://{LOOPBACK}:{local}")
             for name, https, local in (
                 ("gateway", GATEWAY_HTTPS, self.gateway),
-                ("hosted Achilles", ACHILLES_HTTPS, self.achilles),
                 ("pages", PAGES_HTTPS, self.pages),
             )
         )
@@ -42,10 +33,8 @@ def serve_plan(manifests: Mapping[str, Manifest], env: Mapping[str, str]) -> Ser
     ports = listener_ports(manifests.values(), gateway, env)
     if ports.pages is None:
         raise ValueError("Serve requires the artifacts service for the pages listener")
-    if ports.achilles is None:
-        raise ValueError(f"set {ACHILLES_PORT_SETTING} to the hosted Achilles app port")
     origin, _ = pages_origins(env.get("NM_PAGES_ORIGIN", ""))
-    return ServePlan(origin, gateway, ports.pages, ports.achilles)
+    return ServePlan(origin, gateway, ports.pages)
 
 
 def serve_command(env: Mapping[str, str], *args: str) -> list[str]:
@@ -54,6 +43,12 @@ def serve_command(env: Mapping[str, str], *args: str) -> list[str]:
 
 def expose(manifests: Mapping[str, Manifest], env: Mapping[str, str]) -> None:
     plan = serve_plan(manifests, env)
+    try:
+        subprocess.run(serve_command(env, "reset"), check=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise ValueError(
+            "Host-wide Serve reset failed; check Serve status before retrying"
+        ) from exc
     for name, https, target in plan.mappings():
         try:
             subprocess.run(
@@ -64,14 +59,12 @@ def expose(manifests: Mapping[str, Manifest], env: Mapping[str, str]) -> None:
                 f"Serve HTTPS {https} ({name}) -> {target} failed; "
                 "earlier mappings may still be active; check Serve status before retrying"
             ) from exc
-    print(
-        "Serve configured on the tailnet: gateway (443), hosted Achilles (8443), pages (10000)"
-    )
+    print("Serve configured on the tailnet: gateway (443), pages (10000)")
 
 
 def unexpose(env: Mapping[str, str]) -> None:
     subprocess.run(serve_command(env, "reset"), check=True)
     print(
-        "Host-wide Serve reset removed all mappings together, including gateway (443), "
-        "hosted Achilles (8443), and pages (10000). nm expose restores all three."
+        "Host-wide Serve reset removed all mappings together, including gateway (443) "
+        "and pages (10000). bin/nm expose restores both."
     )
