@@ -19,8 +19,12 @@ export function connectionFailure(step: 'status' | 'list', cause: unknown) {
   return message
 }
 export type Tool = { call_id: string; name: string; status: 'running' | 'done' | 'error'; summary: string; approval_id?: string | null }
+const contextKinds = ['ticket', 'artifact', 'page', 'board', 'activity'] as const
+export type ContextRef = { kind: typeof contextKinds[number]; id: string }
+export type ContextLabel = ContextRef & { label: string }
 export type Message = {
   id: string; role: 'user' | 'assistant' | 'tool' | 'notice'; text: string
+  context?: ContextLabel | null
   delivery_id: string | null; state: 'sent' | 'delivery_unknown' | null; tool: Tool | null
 }
 export type Conversation = {
@@ -52,13 +56,15 @@ const isConversation = (row: any): row is Conversation => text(row?.id) && text(
 const isRow = (row: any) => text(row?.preview) && isId(row.pending_approvals)
   && (row.match == null || (Array.isArray(row.match.snippet) && row.match.snippet.every((part: any) =>
     text(part?.text) && typeof part.hit === 'boolean'))) && isConversation(row)
-export type Delivery = { conversation_id: string | null; text: string; delivery_id: string }
+export type Delivery = { conversation_id: string | null; text: string; delivery_id: string; context?: ContextRef }
 
 const isEngine = (value: unknown): value is Engine => value === 'ready' || value === 'connecting' || value === 'unavailable'
 const isTool = (body: any): body is Tool => body && typeof body.call_id === 'string' && typeof body.name === 'string'
   && ['running', 'done', 'error'].includes(body.status) && typeof body.summary === 'string'
 const isMessage = (body: any): body is Message => body && typeof body.id === 'string' && typeof body.text === 'string'
   && ['user', 'assistant', 'tool', 'notice'].includes(body.role) && (body.tool === null || isTool(body.tool))
+  && (body.context == null || (contextKinds.includes(body.context.kind) && text(body.context.id)
+    && text(body.context.label) && body.context.label.length > 0 && [...body.context.label].length <= 80))
   && (body.delivery_id === null || typeof body.delivery_id === 'string') && [null, 'sent', 'delivery_unknown'].includes(body.state)
 const isId = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 // Own the timeout and forward cancellation for as long as the response body is in use.
@@ -92,9 +98,16 @@ function get<T>(path: string, signal: AbortSignal, valid: (body: any) => boolean
   return request(path, { cache: 'no-store', signal }, 10_000, (response) => readJson<T>(response, valid))
 }
 
-export async function readEngine(signal: AbortSignal): Promise<EngineStatus & { auto: boolean }> {
-  const body = await get<{ engine: Engine; reason?: unknown; approval_mode?: unknown }>('/status', signal, (body) => isEngine(body?.engine))
-  return { engine: body.engine, reason: text(body.reason) ? body.reason : undefined, auto: body.approval_mode === 'auto' }
+export type EngineDetails = {
+  zeta_revision: string | null; protocol_version: string | null; last_reconnect_at: string | null; degraded_cause: string | null
+  capabilities: string[]; login_callback: boolean
+  resident: { controllers: number; controller_limit: number; sessions: number; session_limit: number }
+  limits: { rate: { used: number; limit: number }; daily: { requests: number; request_limit: number; tokens: number; token_limit: number; reset_at: string; blocked: boolean } | null }
+}
+
+export async function readEngine(signal: AbortSignal) {
+  const body = await get<Partial<EngineDetails> & { engine: Engine; reason?: unknown; approval_mode?: unknown; host_context?: unknown }>('/status', signal, (body) => isEngine(body?.engine))
+  return { details: body, engine: body.engine, reason: text(body.reason) ? body.reason : undefined, auto: body.approval_mode === 'auto', hostContext: body.host_context === true }
 }
 
 export async function listConversations(archived: boolean, q: string, signal: AbortSignal) {
@@ -128,7 +141,7 @@ export async function readAudit(id: string, signal: AbortSignal) {
 }
 
 export class AgentRefusal extends Error {
-  constructor(readonly code: string, detail: string) { super(detail) }
+  constructor(readonly code: string, detail: string, readonly limit?: string) { super(detail) }
 }
 
 function write<T>(path: string, status: number, read: (response: Response) => Promise<T>, body?: object, method = 'POST') {
@@ -139,12 +152,69 @@ function write<T>(path: string, status: number, read: (response: Response) => Pr
       const error = await response.json().catch(() => null)
       if (isWriteRefusal(response.status) || (response.status === 503 && error?.error === 'engine_unavailable')) {
         throw new AgentRefusal(typeof error?.error === 'string' ? error.error : '',
-          typeof error?.detail === 'string' ? error.detail : 'the agent refused the request.')
+          typeof error?.detail === 'string' ? error.detail : 'the agent refused the request.',
+          path === '/messages' && response.status === 429 ? sendLimit(error) : undefined)
       }
       throw new Error('unconfirmed request')
     }
     return read(response)
   })
+}
+
+export const accountExhausted = 'This account reached its current limit. Choose another account, then send again.'
+
+function sendLimit(body: any) {
+  if (body?.error !== 'rate_limited' && body?.error !== 'daily_limit_reached') return
+  const daily = body.error === 'daily_limit_reached'
+  const tokens = body.limit_kind === 'daily_tokens'
+  const ceiling = daily ? tokens ? body.daily?.token_limit : body.daily?.request_limit : 20
+  const count = Number.isInteger(ceiling) ? ` (${ceiling.toLocaleString()} ${tokens ? 'tokens' : 'messages'})` : ''
+  const reset = typeof body.resets_at === 'string' ? new Date(body.resets_at) : new Date(NaN)
+  const when = Number.isNaN(+reset) ? 'after the limit resets' : `after ${reset.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })} local time`
+  return `${daily ? 'daily' : 'rate'} limit reached${count}. send again ${when}.`
+}
+
+export type Provider = 'claude' | 'codex'
+export type Account = {
+  id: string; label: string; available: boolean; current: boolean; default: boolean
+  usage: { freshness: string; error?: string | null; snapshot: { captured_at: string; windows: { kind: string; used_percent: number; window_minutes: number; resets_at: string | null }[] } | null }
+}
+export type Accounts = { resident_conversation_id: string | null; accounts: Account[]; providers: { id: Provider; credentials_present: boolean }[] }
+const isProvider = (value: unknown): value is Provider => value === 'claude' || value === 'codex'
+const isAccount = (row: any) => text(row?.id) && text(row.label) && typeof row.available === 'boolean'
+  && typeof row.current === 'boolean' && typeof row.default === 'boolean' && text(row.usage?.freshness)
+  && (row.usage.snapshot === null || text(row.usage.snapshot?.captured_at) && Array.isArray(row.usage.snapshot.windows)
+    && row.usage.snapshot.windows.every((window: any) => text(window?.kind) && Number.isFinite(window.used_percent)
+      && Number.isFinite(window.window_minutes) && (window.resets_at === null || text(window.resets_at))))
+
+export function readAccounts(signal: AbortSignal) {
+  return get<Accounts>('/accounts', signal, (body) => (body?.resident_conversation_id === null || text(body?.resident_conversation_id))
+    && Array.isArray(body.accounts) && body.accounts.every(isAccount) && Array.isArray(body.providers)
+    && body.providers.every((row: any) => isProvider(row?.id)))
+}
+
+export function changeAccount(conversation_id: string, action: 'switch' | 'logout' | 'usage/refresh', account?: string) {
+  return write(`/accounts/${action}`, 200, (response) => readJson<{ accounts: Account[] }>(response,
+    (body) => Array.isArray(body?.accounts) && body.accounts.every(isAccount)),
+  { conversation_id, ...(account && { account, confirm: true }) })
+}
+
+export type LoginState = 'idle' | 'pending' | 'succeeded' | 'failed' | 'cancelled'
+type LoginResult = { state: LoginState }
+const isLogin = (body: any) => ['idle', 'pending', 'succeeded', 'failed', 'cancelled'].includes(body?.state)
+const loginPath = (provider: Provider) => `/accounts/login/${provider}`
+export function readLogin(provider: Provider, signal: AbortSignal) {
+  return get<LoginResult>(loginPath(provider), signal, isLogin)
+}
+export function startLogin(provider: Provider, account?: string) {
+  return write(loginPath(provider), 202, (response) => readJson<LoginResult & { authorization_url?: string }>(response,
+    (body) => isLogin(body) && (body.state !== 'pending' || text(body.authorization_url))), account ? { account } : {})
+}
+export function cancelLogin(provider: Provider) {
+  return write(loginPath(provider), 200, (response) => readJson<LoginResult>(response, isLogin), undefined, 'DELETE')
+}
+export function submitLogin(provider: Provider, callback_url: string) {
+  return write(`${loginPath(provider)}/callback`, 202, async () => {}, { callback_url })
 }
 
 export function sendDelivery(body: Delivery) {

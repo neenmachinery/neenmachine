@@ -1,3 +1,4 @@
+import { useAgentContextRef } from '../AgentContextRef'
 import { type KeyboardEvent as KeyEvent, type ReactNode, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react'
 import { type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData } from 'react-router'
 import { ListDetail, ListMore } from '../ListDetail'
@@ -326,6 +327,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
   }, [id, attempt])
 
   const event = (typeof reply === 'object' && reply.event) || item
+  useAgentContextRef('activity', event?.id, event?.title)
   const artifact = event?.kind === 'artifact_uploaded'
   // Fetch the preview code while the detail loads.
   useEffect(() => void (artifact && loadPreview().catch(() => {})), [artifact])

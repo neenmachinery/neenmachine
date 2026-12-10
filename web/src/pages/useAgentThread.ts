@@ -52,7 +52,7 @@ function applyEvent(state: ThreadState, event: AgentEvent, replay: boolean): Thr
     case 'approval':
       return { ...state, approvals: upsert(state.approvals, event.approval), auditVersion: state.auditVersion + 1 }
     case 'turn':
-      return { ...state, running: event.running, error: event.error ?? state.error,
+      return { ...state, running: event.running, error: event.running ? '' : event.error ?? state.error,
         partial: event.running ? state.partial : undefined,
         tools: event.running ? state.tools : state.tools.filter((row) => row.status !== 'running'),
         auditVersion: state.auditVersion + 1 }
@@ -75,16 +75,28 @@ type ThreadSignals = {
   engine: (status: EngineStatus) => void
   approval: (approval: Approval) => void
   reconnect: () => void
+  turn: () => void
   changed: () => void
 }
 
-// Mounted per selected conversation: neither late events nor writes can land in another transcript.
+// Scope snapshots, events and delayed writes to one selection, without remounting the shell.
 export function useAgentThread(id: string | null, signals: ThreadSignals) {
-  const [state, dispatch] = useReducer(reduce, initial)
+  const [state, commitAction] = useReducer((state: ThreadState, action: Action | 'reset') =>
+    action === 'reset' ? initial : reduce(state, action), initial)
   const [connected, setConnected] = useState(false)
   const [loadError, setLoadError] = useState('')
   const [aborting, setAborting] = useState(false)
-  const abortPending = useRef(false)
+  const [selection, select] = useState(() => ({ id, abortPending: false }))
+  const current = useRef(selection)
+  current.current = selection
+  if (selection.id !== id) {
+    select({ id, abortPending: false })
+    commitAction('reset')
+    setConnected(false)
+    setLoadError('')
+    setAborting(false)
+  }
+  const dispatch = (action: Action) => { if (current.current === selection) commitAction(action) }
   const latest = useRef(signals)
   latest.current = signals
 
@@ -102,26 +114,29 @@ export function useAgentThread(id: string | null, signals: ThreadSignals) {
       let step: Step = 'snapshot'
       try {
         const snapshot = await readConversation(conversationId, signal)
-        if (signal.aborted) return
+        if (signal.aborted || current.current !== selection) return
         delete lastFailure.snapshot
         dispatch({ snapshot })
         step = 'stream'
         await watchEvents(conversationId, cursor ?? snapshot.last_event_id, signal, () => {
+          if (signal.aborted || current.current !== selection) return
           delete lastFailure.stream
           delay = 2_000
           setLoadError('')
           setConnected(true)
         }, (eventId, event) => {
+          if (signal.aborted || current.current !== selection) return
           cursor = eventId
           if (eventId > snapshot.last_event_id) {
             if (event.type === 'status') latest.current.engine(event)
+            if (event.type === 'turn') latest.current.turn()
             if (event.type === 'approval' && event.approval.conversation_id === conversationId) latest.current.approval(event.approval)
             if (event.type === 'turn' || event.type === 'message' || event.type === 'approval') latest.current.changed()
           }
           if (event.type !== 'approval' || event.approval.conversation_id === conversationId) dispatch({ eventId, event })
         })
       } catch (cause) {
-        if (signal.aborted) return
+        if (signal.aborted || current.current !== selection) return
         const message = connectionFailureMessage(step, cause)
         // WebKit can reject the stream before pagehide aborts it on reload.
         report = setTimeout(() => {
@@ -164,15 +179,15 @@ export function useAgentThread(id: string | null, signals: ThreadSignals) {
   }, [id])
 
   async function abort() {
-    if (!id || abortPending.current) return
-    abortPending.current = true
+    if (!id || selection.abortPending) return
+    selection.abortPending = true
     setAborting(true)
     dispatch({ error: '' })
     try { await abortTurn(id) } catch (cause) {
       dispatch({ error: cause instanceof AgentRefusal ? cause.message : 'abort not confirmed. try again if the turn is still running.' })
     } finally {
-      abortPending.current = false
-      setAborting(false)
+      selection.abortPending = false
+      if (current.current === selection) setAborting(false)
     }
   }
 

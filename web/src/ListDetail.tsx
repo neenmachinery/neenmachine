@@ -1,3 +1,4 @@
+import { PreviewDockTrigger } from './AgentDock'
 import { createContext, type FocusEvent, memo, type MouseEvent, type ReactNode, type RefObject, useEffect, useId, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useNavigationType } from 'react-router'
 import { intentPrefetch, useIntent } from './intentPrefetch'
@@ -161,6 +162,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   const { key } = useLocation()
   const navigation = useNavigationType()
   const selected = params.get('id')
+  const agentTrigger = useContext(PreviewDockTrigger)
   // Fast or repeated keys arrive before the URL change renders: move from the last chosen row.
   const chosen = useRef(selected)
   chosen.current = selected
@@ -376,6 +378,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
             {backLabel ? <button type="button" className="button ghost" onClick={dismissPanel}><span aria-hidden="true">←</span> {backLabel}</button>
               : <button type="button" className="icon-button" aria-label="close preview" title="close (esc)"
                 onClick={dismissPanel}><Icon name="close" /></button>}
+            {agentTrigger}
           </div>
           <div className="panel-body">{panel(selected, items.find(({ id }) => id === selected))}</div>
         </section>

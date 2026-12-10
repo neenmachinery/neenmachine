@@ -13,7 +13,7 @@ export function useAgentDrafts() {
 }
 
 export function useAgentDelivery(id: string | null, store: ReturnType<typeof useAgentDrafts>, messages: Message[], canWrite: boolean,
-  receive: (id: string, message: Message) => void, unavailable: () => void) {
+  receive: (id: string, message: Message) => void, unavailable: () => void, hostContext: boolean, refreshStatus: () => void) {
   const draft = store.drafts.get(id) ?? { text: '' }
   const failedOnServer = messages.find((row) => draft.failed?.body.delivery_id === row.delivery_id)
   const unresolved = messages.some((row) => row.state === 'delivery_unknown')
@@ -25,6 +25,11 @@ export function useAgentDelivery(id: string | null, store: ReturnType<typeof use
 
   async function deliver(body: Delivery) {
     if (!canWrite || store.pending.current.has(id)) return
+    if (body.context && !hostContext) {
+      store.set(id, { error: 'page context is unavailable. check the connection before retrying.' })
+      refreshStatus()
+      return
+    }
     store.pending.current.add(id)
     store.set(id, { sending: true, error: '' })
     try {
@@ -36,7 +41,13 @@ export function useAgentDelivery(id: string | null, store: ReturnType<typeof use
       receive(result.conversation_id, result.message)
     } catch (cause) {
       const refused = cause instanceof AgentRefusal
+      if (refused && cause.limit && !draft.failed?.unknown) {
+        store.set(id, { error: cause.limit, failed: undefined })
+        refreshStatus()
+        return
+      }
       if (refused && cause.code === 'engine_unavailable') unavailable()
+      if (refused && cause.code === 'context_unsupported') refreshStatus()
       store.set(id, { error: refused ? cause.message : '', failed: { body, unknown: draft.failed?.unknown === true || !refused } })
     } finally {
       store.pending.current.delete(id)

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AgentRefusal, type Approval, decideApproval, type Decision, pendingApprovals, readConversation } from './agentApi'
 
-export function useAgentApprovals(changed: () => void) {
+export function useAgentApprovals(changed: () => void, active: boolean) {
   const [pending, setPending] = useState<Approval[]>([])
   const [settled, setSettled] = useState<Map<string, Approval>>(new Map())
   const [busy, setBusy] = useState<Set<string>>(new Set())
@@ -25,6 +25,7 @@ export function useAgentApprovals(changed: () => void) {
   }, [])
 
   useEffect(() => {
+    if (!active) return
     const resume = () => { if (!document.hidden) refresh() }
     refresh()
     const timer = setInterval(resume, 30_000)
@@ -36,7 +37,7 @@ export function useAgentApprovals(changed: () => void) {
       window.removeEventListener('focus', resume)
       document.removeEventListener('visibilitychange', resume)
     }
-  }, [refresh])
+  }, [active, refresh])
 
   function receive(approval: Approval) {
     if (terminal.current.has(approval.id)) return

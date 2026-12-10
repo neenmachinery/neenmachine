@@ -72,6 +72,7 @@ tests and checks that start Caddy use `nm_platform.scratch.scratch_gateway`: it 
 - `.cache/zeta` points to the active detached checkout under `.cache/zeta-releases/<sha>`. each release runs its own frozen uv environment at its exact path. provisioning refuses edited checkouts and keeps the active, previous, and installed release; it prunes only other clean SHA-named release directories. use the normal neenmachine rollback to select a prior pin. before changing pins, test stored-format compatibility and reconnect against private scratch state; do not roll back past a future declared zeta writer floor.
 - `NM_AGENT_PROVIDER` defaults to `codex` and also accepts `claude`; `NM_AGENT_MODEL` optionally sets the model. zeta sessions live at `$NM_DATA_DIR/agent/zeta` and credentials at `$NM_DATA_DIR/agent/accounts`, separate from the normal zeta home. do not copy shared credentials into this installation. `/agent/healthz` is API liveness; `/agent/api/status` reports engine readiness. the normal SQLite backup includes `agent.db`, not zeta transcripts or accounts.
 - `NM_AGENT_APPROVALS` defaults to `auto`, which runs allowed tools without prompts; `ask` requires one-time approval for mutations.
+- `NM_AGENT_DAILY_REQUEST_LIMIT` and `NM_AGENT_DAILY_TOKEN_LIMIT` default to 200 requests and 1,000,000 locally observed input + output tokens per UTC day. both must be positive integers. the rolling limit is 20 new messages per 60 seconds per Serve identity; the engine keeps one controller and at most one attached session.
 - after provisioning, run `bin/nm agent-login codex` or `bin/nm agent-login claude` from deploy for the configured provider. add `--account NAME` to select a name. sign-in is interactive and saves credentials only in the private agent account store.
 
 ## operations
@@ -150,6 +151,9 @@ nm-pages restore <page-id> <n> [-m N] # version n becomes current again as a new
 nm-pages delete-version <page-id> <n> # delete one earlier version; the current one stays
 nm-pages list | show <page-id> | delete <page-id>  # delete revokes the page and every version
 nm-pages search <query> [--json]      # text and caption matches, best first
+nm-pages notes [<page-id>] [--open] [--after N] [--json]  # reader notes after note id N, oldest first; exits 4 on reset_required: run again with --after 0
+nm-pages resolve <page-id> <n> [--version V]  # note n resolved, fixed in version V
+nm-pages update <page-id> ./lesson --resolves <n> [--resolves <n>]  # refuses notes of other pages, then resolves them in the new version; exit 1 names any resolve left to run
 ```
 
 writes send `--as NAME` (or `NM_PAGES_AUTHOR`) as `X-Neenmachine-Author`, the version's author; without it the server records the Serve login. `restore` sends the current version it just read as `if_current`, so a restore that races another write fails with 409 instead of making a new version.

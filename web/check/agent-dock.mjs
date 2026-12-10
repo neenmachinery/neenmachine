@@ -1,0 +1,245 @@
+// Run after `bun run build`: node check/agent-dock.mjs <screenshot-directory>
+import assert from 'node:assert/strict'
+import { mkdir } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { chromium, webkit } from 'playwright'
+import { preview } from 'vite'
+
+const shots = process.argv[2]
+if (!shots) throw new Error('pass the screenshot output directory')
+await mkdir(shots, { recursive: true })
+const now = '2026-12-07T12:00:00Z'
+const activity = { id: 1, source: 'neenmachine', kind: 'service_up', title: 'agent service restarted', url: null, scope: null, actor: null, occurred_at: now }
+const row = { id: 'example', title: 'service overview', updated_at: now, archived_at: null, running: false, preview: 'agent is ready', pending_approvals: 0 }
+const fresh = { ...row, id: 'fresh', title: 'ticket follow-up', preview: '' }
+const author = { name: 'fixture', login: null }
+const ticket = { id: '2'.repeat(32), key: 'ZETA-1', number: 1, title: 'test ticket', status: 'todo', priority: 'none', labels: [],
+  comment_count: 0, version: 1, created_at: now, updated_at: now, created_by: author, updated_by: author, body: '', links: [],
+  project: { id: '1'.repeat(32), key: 'ZETA', name: 'fixture' }, arc: null }
+const message = (id, role, text, extra) => ({ id, role, text, state: null, tool: null, delivery_id: null, ...extra })
+const toolNames = ['activity_events', 'tasks_tickets', 'artifacts_get', 'pages_list', 'board_get']
+const history = [message('question', 'user', 'what needs attention this morning?'),
+  ...Array.from({ length: 10 }, (_, i) => message(`tool-${i}`, 'tool', '', { tool: {
+    call_id: `call-${i}`, name: toolNames[i % toolNames.length], status: i === 2 ? 'error' : 'done', summary: i === 2 ? 'artifact not found' : 'read complete',
+  } })), message('answer', 'assistant', 'the agent service is back online. one artifact was not available.')]
+let mock
+const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: 0 },
+  plugins: [{ name: 'agent-proof', configurePreviewServer(server) {
+    server.middlewares.use((req, res, next) => {
+      const path = new URL(req.url, 'http://local').pathname
+      if (!path.includes('/api/')) return next()
+      const reply = (body, code = 200) => res.writeHead(code, { 'Content-Type': 'application/json' }).end(JSON.stringify(body))
+      switch (path) {
+        case '/activity/api/events': return reply({ events: [activity], next: null })
+        case '/activity/api/events/1/detail': return reply({ event: activity, detail: null, error: null })
+        case '/activity/api/sources': return reply({ sources: ['github', 'linear', 'neenmachine'].map(name => ({ name, status: 'ok', last_polled_at: now })), kinds: { github: [], linear: [], neenmachine: ['service_up'] } })
+        case '/api/services': return reply({ services: [], checked_at: now, revision: 'fixture', error: null, storage: null })
+        case '/tasks/api/projects':
+        case '/tasks/api/views': return reply({ items: [], total: 0, limit: 50, offset: 0 })
+        case '/tasks/api/tickets': return reply({ items: [ticket], next_cursor: null, has_more: false })
+        case '/tasks/api/tickets/ZETA-1': return reply(ticket)
+        case '/tasks/api/changes': return reply({ items: [], next: 0, has_more: false, reset_required: false })
+        case '/agent/api/status': return reply({ engine: 'ready', host_context: mock.capable })
+        case '/agent/api/approvals': return reply({ approvals: [] })
+        case '/agent/api/conversations':
+          if (req.method === 'POST') { mock.creates++; return reply(fresh, 201) }
+          return reply({ conversations: mock.creates ? [fresh, row] : [row] })
+        case '/agent/api/conversations/fresh': return reply({ ...fresh, messages: mock.freshMessages, approvals: [], last_event_id: mock.cursor })
+        case '/agent/api/conversations/example': return reply({ ...row, messages: mock.messages, approvals: [], last_event_id: mock.cursor })
+        case '/agent/api/conversations/example/audit': return reply({ events: [] })
+        case '/agent/api/conversations/fresh/events':
+        case '/agent/api/conversations/example/events': {
+          mock.opens++
+          const feeds = mock.feeds
+          res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' }).write(': ready\n\n')
+          feeds.set(res, path.split('/').at(-2))
+          res.once('close', () => feeds.delete(res))
+          return
+        }
+        case '/agent/api/messages': {
+          let raw = ''
+          req.on('data', (chunk) => { raw += chunk })
+          req.on('end', () => {
+            const data = JSON.parse(raw)
+            mock.sends.push(data)
+            const user = message(data.delivery_id, 'user', data.text, { state: 'sent', delivery_id: data.delivery_id,
+              context: data.context ? { ...data.context, label: 'Service restart · canonical' } : null })
+            const id = data.conversation_id ?? row.id
+            const messages = id === fresh.id ? mock.freshMessages : mock.messages
+            messages.push(user)
+            for (const [feed, conversation] of mock.feeds) if (conversation === id) {
+              feed.write(`id: ${++mock.cursor}\nevent: message\ndata: ${JSON.stringify(user)}\n\n`)
+            }
+            reply({ conversation_id: id, message: user }, 202)
+          })
+          return
+        }
+        default: return reply({ items: [], conversations: [], next: null })
+      }
+    })
+  } }] })
+const base = `http://127.0.0.1:${server.httpServer.address().port}`
+try {
+  for (const engine of [chromium, webkit]) {
+    const browser = await engine.launch()
+    try {
+      for (const width of [1440, 390]) for (const scheme of ['light', 'dark']) {
+        const touch = width === 390
+        mock = { capable: true, feeds: new Map(), messages: [...history], sends: [], creates: 0, freshMessages: [], cursor: 10, opens: 0 }
+        const context = await browser.newContext({ viewport: { width, height: touch ? 844 : 900 }, hasTouch: touch,
+          colorScheme: scheme, serviceWorkers: 'block' })
+        try {
+          const page = await context.newPage()
+          page.setDefaultTimeout(6000)
+          await page.goto(`${base}/activity?id=1`)
+          const trigger = page.locator(touch ? '.agent-preview-trigger' : '.agent-shell-trigger')
+          await trigger.waitFor()
+          page.on('pageerror', error => console.error(error))
+          const dock = touch ? page.getByRole('dialog', { name: 'agent', exact: true }) : page.getByRole('complementary', { name: 'agent dock' })
+          if (touch) await trigger.tap()
+          else {
+            const dockButton = dock.getByRole('button', { name: 'new conversation', exact: true })
+            const opener = page.getByRole('combobox', { name: 'source all sources', exact: true })
+            await trigger.click()
+            assert.equal(await dockButton.evaluate(el => el === document.activeElement), true, 'click-open focuses the desktop dock')
+            await page.keyboard.press('Escape')
+            assert.equal(await dock.count(), 0, 'Escape closes the desktop dock after click-open')
+            assert.equal(await trigger.evaluate(el => el === document.activeElement), true, 'Escape returns focus to the dock button')
+
+            await opener.focus()
+            await page.keyboard.press(']')
+            assert.equal(await dockButton.evaluate(el => el === document.activeElement), true, 'shortcut-open focuses the desktop dock')
+            await dockButton.dispatchEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true })
+            assert.equal(await dock.isVisible(), true, 'Escape during IME composition leaves the desktop dock open')
+            await page.keyboard.press('Escape')
+            assert.equal(await dock.count(), 0, 'Escape closes the desktop dock after shortcut-open')
+            assert.equal(await opener.evaluate(el => el === document.activeElement), true, 'Escape returns focus to the shortcut opener')
+
+            await page.keyboard.press(']')
+          }
+          const composer = dock.getByRole('textbox', { name: 'message', exact: true })
+          const chip = dock.locator('.agent-context-chip')
+          await chip.filter({ hasText: activity.title }).waitFor().catch(async error => { console.error(await page.locator('body').innerText()); throw error })
+          assert.equal(await dock.locator('.agent-compose-hint').isVisible(), !touch)
+          const group = dock.locator('.agent-tool-group summary')
+          assert.equal(await group.count(), 1)
+          assert.match(await group.textContent(), /used 10 tools.*1 failed.*activity_events/s)
+          await group.click()
+          await dock.getByText('artifact not found', { exact: true }).waitFor()
+          await group.click()
+          await composer.fill('tell me more about the restart')
+          await composer.dispatchEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true })
+          assert.equal(mock.sends.length, 0)
+          await composer.press('Shift+Enter')
+          assert.ok((await composer.inputValue()).endsWith('\n'))
+          if (touch) {
+            await composer.press('Enter')
+            assert.equal(mock.sends.length, 0)
+            await dock.getByRole('button', { name: 'send', exact: true }).tap()
+          } else await composer.press('Enter')
+          await dock.getByText('Service restart · canonical', { exact: true }).waitFor()
+          assert.deepEqual(mock.sends[0].context, { kind: 'activity', id: '1' })
+          await composer.fill('draft to keep')
+          const filename = `${engine.name()}-${width}-${scheme}.png`
+          await page.screenshot({ path: resolve(shots, filename) })
+          await dock.getByRole('button', { name: 'remove page context' }).click()
+          assert.equal(await chip.count(), 0)
+          await dock.getByRole('button', { name: 'send', exact: true }).click()
+          await dock.getByText('draft to keep', { exact: true }).waitFor()
+          assert.equal('context' in mock.sends[1], false)
+          if (!touch) {
+            await page.getByRole('link', { name: 'home', exact: true }).click()
+            await page.waitForURL(`${base}/`)
+            assert.equal(await chip.count(), 0)
+            await dock.getByText('Service restart · canonical', { exact: true }).waitFor()
+          }
+          await composer.fill('unsent draft to share')
+          const historyLength = await page.evaluate(() => history.length)
+          if (touch) await dock.getByRole('link', { name: 'open agent page' }).click()
+          else {
+            const nav = page.getByRole('navigation', { name: 'main' }).getByRole('link', { name: 'agent', exact: true })
+            assert.equal(await nav.getAttribute('href'), '/agent')
+            await nav.click()
+          }
+          await page.locator('main.agent').getByText('Service restart · canonical', { exact: true }).waitFor()
+            .catch(error => assert.fail(`${touch ? 'dock link' : 'plain /agent from sidebar'} keeps the dock conversation visible: ${error.message}`))
+          await page.waitForURL(`${base}/agent?id=example`)
+          assert.equal(await page.getByRole('textbox', { name: 'message', exact: true }).inputValue(), 'unsent draft to share')
+          assert.equal(await page.evaluate(() => history.length), historyLength + 1, 'restoring the id replaces the nav entry')
+          assert.equal(mock.opens, 1, 'route and surface switches reuse the original event stream')
+          assert.equal(mock.feeds.size, 1, 'the original event stream is still open')
+          const priorKey = await page.evaluate(() => window.history.state.key)
+          const reentryLength = await page.evaluate(() => history.length)
+          if (touch) {
+            await page.keyboard.press(await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k'))
+            await page.getByRole('combobox', { name: 'page or search text' }).fill('agent')
+            await page.getByRole('option', { name: /^agent\b/ }).click()
+          } else await page.getByRole('navigation', { name: 'main' }).getByRole('link', { name: 'agent', exact: true }).click()
+          await page.waitForFunction(key => window.history.state.key !== key, priorKey)
+          await page.waitForURL(`${base}/agent?id=example`).catch(() => assert.fail('plain /agent re-entry keeps the selected thread'))
+          await page.locator('main.agent').getByText('Service restart · canonical', { exact: true }).waitFor()
+          assert.equal(await page.evaluate(() => history.length), reentryLength + 1, 're-entry replaces the plain URL')
+          assert.equal(mock.opens, 1, 're-entry does not reopen the event stream')
+          assert.equal(mock.feeds.size, 1)
+          if (touch) {
+            await page.getByRole('button', { name: 'conversations', exact: true }).click()
+            await page.waitForURL(`${base}/agent`)
+            await page.getByRole('link', { name: /service overview/ }).waitFor()
+          }
+          await page.goto(`${base}/tasks?id=${ticket.key}`)
+          if (touch) await trigger.tap()
+          else await trigger.click()
+          await chip.filter({ hasText: `${ticket.key} ${ticket.title}` }).waitFor()
+          const create = dock.getByRole('button', { name: 'new conversation', exact: true })
+          assert.equal(await create.isVisible(), true, 'dock header offers new conversation with a selected ticket')
+          await create.click()
+          await dock.getByRole('heading', { name: fresh.title, exact: true }).waitFor()
+          await page.waitForFunction(() => document.activeElement?.matches('.agent-form textarea'))
+          assert.equal(mock.creates, 1)
+          assert.equal(page.url(), `${base}/tasks?id=${ticket.key}`)
+          await chip.filter({ hasText: `${ticket.key} ${ticket.title}` }).waitFor()
+          await composer.fill('follow up on the ticket')
+          await dock.getByRole('button', { name: 'send', exact: true }).click()
+          await dock.getByText('follow up on the ticket', { exact: true }).waitFor()
+          assert.equal(mock.sends[2].conversation_id, fresh.id)
+          assert.deepEqual(mock.sends[2].context, { kind: 'ticket', id: ticket.key })
+          const opens = mock.opens
+          await dock.getByRole('link', { name: 'open agent page' }).click()
+          await page.waitForURL(`${base}/agent?id=${fresh.id}`)
+          await page.locator('main.agent').getByText('follow up on the ticket', { exact: true }).waitFor()
+          assert.equal(mock.opens, opens, 'the new conversation stream is shared with /agent')
+          mock.capable = false
+          await page.goto(`${base}/activity?id=1`)
+          if (touch) await trigger.tap()
+          else await trigger.click()
+          await composer.waitFor()
+          assert.equal(await chip.count(), 0)
+          await composer.fill('send without capability')
+          await dock.getByRole('button', { name: 'send', exact: true }).click()
+          await dock.getByText('send without capability', { exact: true }).waitFor()
+          assert.equal('context' in mock.sends[3], false)
+          if (!touch) {
+            const outside = page.getByRole('combobox', { name: 'source all sources', exact: true })
+            await outside.focus()
+            assert.equal(await outside.evaluate(el => el === document.activeElement), true, 'the desktop dock allows focus outside it')
+            await page.keyboard.press('Escape')
+            assert.equal(await dock.isVisible(), true, 'Escape outside the desktop dock leaves it open')
+
+            await dock.getByRole('button', { name: 'new conversation', exact: true }).focus()
+            await page.keyboard.press(await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k'))
+            const palette = page.getByRole('combobox', { name: 'page or search text' })
+            await palette.waitFor()
+            await page.keyboard.press('Escape')
+            await palette.waitFor({ state: 'hidden' })
+            assert.equal(await dock.isVisible(), true, 'Escape closes only the command palette')
+          }
+          console.log(`pass ${engine.name()} ${width} ${scheme}`)
+        } finally { await context.close() }
+      }
+    } finally { await browser.close() }
+  }
+} finally {
+  for (const feed of mock?.feeds.keys() ?? []) feed.end()
+  await new Promise((done) => server.httpServer.close(done))
+}

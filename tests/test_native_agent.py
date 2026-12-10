@@ -23,7 +23,7 @@ from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT
 from nm_platform.agent_zeta import NAME, launch, ready
 from nm_platform.render import agent_plist
-from nm_svc_agent import context, mutations, relay
+from nm_svc_agent import accounts, context, mutations, relay
 from nm_svc_agent.app import app
 from nm_svc_agent.conversations import Conversations, message
 from nm_svc_agent.tools import MCP_PATH, TOOLS, Tools
@@ -52,6 +52,12 @@ class Peer:
         self.sends = []
         self.send_params = []
         self.host_context = True
+        self.callback = False
+        self.account_calls = []
+        self.account_rows = []
+        self.session_number = 0
+        self.login_error = None
+        self.callback_value = None
         self.reject_context = None
         self.decisions = []
         self.pending_approvals = []
@@ -90,6 +96,8 @@ class Peer:
                         features = [*FEATURES]
                         if self.host_context and context.FEATURE in params["features"]:
                             features.append(context.FEATURE)
+                        if self.callback and accounts.CALLBACK in params["features"]:
+                            features.append(accounts.CALLBACK)
                         result = {
                             "enforce_approvals": self.enforce,
                             "default_approval_mode": "ask",
@@ -104,7 +112,12 @@ class Peer:
                         assert params["mcp_bindings"][0]["headers"][
                             "Authorization"
                         ].startswith("Bearer ")
-                        result = {"session": {"session_id": "session"}}
+                        if method == "new_session":
+                            self.session_number += 1
+                        session = params.get(
+                            "session_id", f"session-{self.session_number}"
+                        )
+                        result = {"session": {"session_id": session}}
                     case "session_history_and_subscribe":
                         self.writer, self.sequence = writer, 0
                         result = {
@@ -116,7 +129,64 @@ class Peer:
                             "messages": self.history,
                         }
                     case "account_list":
-                        result = {"revision": "catalog", "data": {"accounts": []}}
+                        result = {
+                            "revision": "a" * 64,
+                            "data": {"accounts": self.account_rows},
+                        }
+                    case "account_switch" | "account_logout" | "account_refresh":
+                        self.account_calls.append((method, params))
+                        result = {
+                            "accounts": self.account_rows,
+                            "message": "provider-body-sentinel",
+                        }
+                    case "login_providers":
+                        result = {
+                            "providers": [
+                                {
+                                    "provider": "codex",
+                                    "credentials_present": True,
+                                    "access_token": "access-token-sentinel",
+                                }
+                            ]
+                        }
+                    case "login_start":
+                        result = {
+                            "state": "pending",
+                            "authorization_url": "https://auth.openai.com/oauth/authorize?state=transient",
+                        }
+                    case "login_status":
+                        result = {
+                            "state": "failed",
+                            "error": {
+                                "code": "login_callback_error",
+                                "message": "provider-body-sentinel",
+                            },
+                        }
+                    case "login_cancel":
+                        result = {"state": "cancelled"}
+                    case "login_complete":
+                        self.callback_value = params["callback_url"]
+                        if self.login_error:
+                            code, name = self.login_error
+                            await self.write(
+                                writer,
+                                {
+                                    "id": frame["id"],
+                                    "error": {
+                                        "code": code,
+                                        "data": {
+                                            "code": name,
+                                            "callback": self.callback_value,
+                                        },
+                                        "message": "provider-body-sentinel",
+                                    },
+                                },
+                            )
+                            continue
+                        result = {
+                            "state": "pending",
+                            "authorization_url": self.callback_value,
+                        }
                     case "approve" | "deny":
                         assert params["scope"] == "once"
                         self.decisions.append((method, params["request_id"]))
@@ -1365,5 +1435,204 @@ def test_context_delivery_contract(tmp_path, monkeypatch, feature):
             finally:
                 runner.cancel()
                 await asyncio.gather(runner, return_exceptions=True)
+
+    run_peer(tmp_path, test)
+
+
+@pytest.mark.parametrize("supported", [False, True])
+def test_account_and_login_authority(tmp_path, monkeypatch, caplog, supported):
+    secret = (
+        "http://localhost:1455/auth/callback?code=authorization-code-sentinel&state=x"
+    )
+    sentinels = (
+        b"authorization-code-sentinel",
+        b"provider-body-sentinel",
+        b"access-token-sentinel",
+    )
+
+    async def test(peer, path):
+        peer.callback = supported
+        peer.account_rows = [
+            {
+                "account": "codex:work",
+                "label": "work",
+                "available": True,
+                "detail": "access-token-sentinel",
+                "current": True,
+                "usage": {"error": "provider-body-sentinel", "snapshot": None},
+            }
+        ]
+        store = await Conversations.open()
+        engine = Engine(store, Tools({}), path, "pin")
+        monkeypatch.setattr(app.state, "engine", engine, raising=False)
+        runner = asyncio.create_task(engine.run())
+        try:
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app),
+                base_url="http://test/agent/api/",
+            ) as client:
+
+                async def check(method, route, code=200, **kwargs):
+                    response = await client.request(method, route, **kwargs)
+                    assert response.status_code == code, response.text
+                    assert response.headers["cache-control"] == "no-store"
+                    assert not any(value in response.content for value in sentinels)
+                    return response.json()
+
+                await wait_for(lambda: engine.status["engine"] == "ready")
+                initial = await check("GET", "accounts")
+                assert initial["resident_conversation_id"] is None
+                assert not initial["accounts"][0]["current"]
+                a, b = [
+                    (await check("POST", "conversations", 201, json={}))["id"]
+                    for _ in range(2)
+                ]
+                target = {
+                    "conversation_id": a,
+                    "account": "codex:work",
+                    "confirm": True,
+                }
+                await check(
+                    "POST", "accounts/switch", 422, json=target | {"confirm": "true"}
+                )
+                await check(
+                    "POST",
+                    "accounts/switch",
+                    404,
+                    json=target | {"conversation_id": "absent"},
+                )
+                assert not peer.account_calls
+                assert (await check("POST", "accounts/switch", json=target))[
+                    "replay"
+                ] is False
+                await check(
+                    "POST", "accounts/usage/refresh", json={"conversation_id": b}
+                )
+                await check("POST", "accounts/logout", json=target)
+                assert peer.account_calls == [
+                    (
+                        "account_switch",
+                        {"session_id": "session-1", "account": "codex:work"},
+                    ),
+                    ("account_refresh", {"session_id": "session-2"}),
+                    (
+                        "account_logout",
+                        {"session_id": "session-1", "account": "codex:work"},
+                    ),
+                ]
+                assert not peer.sends
+                assert (await check("GET", "accounts"))["resident_conversation_id"] == a
+                assert (await check("GET", "status"))["login_callback"] is supported
+                login = "accounts/login/codex"
+                assert (await check("POST", login, 202, json={}))["state"] == "pending"
+                callback = login + "/callback"
+                body = {"callback_url": secret}
+                await check("POST", callback, 422, json=body | {"extra": secret})
+                if supported:
+                    assert await check("POST", callback, 202, json=body) == {
+                        "state": "pending"
+                    }
+                    assert peer.callback_value == secret
+                    for rpc_code, code, status in (
+                        (-32602, "invalid_params", 422),
+                        (-32005, "login_not_pending", 409),
+                        (-32005, "login_callback_already_submitted", 409),
+                    ):
+                        peer.login_error = (rpc_code, code)
+                        result = await check("POST", callback, status, json=body)
+                        assert result["error"] == ("invalid" if status == 422 else code)
+                else:
+                    assert (await check("POST", callback, 409, json=body))[
+                        "error"
+                    ] == "login_callback_unsupported"
+                    assert peer.callback_value is None
+                assert (await check("GET", login))["state"] == "failed"
+                assert (await check("DELETE", login))["state"] == "cancelled"
+                for conversation in (a, b):
+                    await check("GET", f"conversations/{conversation}/audit")
+                    await check("GET", f"conversations/{conversation}")
+        finally:
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
+    run_peer(tmp_path, test)
+    for sentinel in sentinels:
+        assert sentinel not in caplog.text.encode()
+        assert all(
+            sentinel not in p.read_bytes() for p in data_dir().glob("agent/agent.db*")
+        )
+
+
+def test_native_limits_count_only_admitted_deliveries(tmp_path, monkeypatch):
+    monkeypatch.setenv("NM_AGENT_DAILY_TOKEN_LIMIT", "10")
+
+    async def test(peer, path):
+        store = await Conversations.open()
+        engine = Engine(store, Tools({}), path, "pin")
+        monkeypatch.setattr(app.state, "engine", engine, raising=False)
+        runner = asyncio.create_task(engine.run())
+        user = {"Tailscale-User-Login": "rate-fixture"}
+        try:
+            await wait_for(lambda: engine.status["engine"] == "ready")
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app),
+                base_url="http://test/agent/api/",
+            ) as client:
+                body = {"conversation_id": None, "text": "hello"}
+                for _ in range(20):
+                    delivery = body | {"delivery_id": str(uuid4())}
+                    accepted = await client.post(
+                        "messages", json=delivery, headers=user
+                    )
+                    assert accepted.status_code == 202
+                    peer.running = False
+                    await peer.event("served_turn_end", reason="completed")
+                    await wait_for(lambda: engine.delivery is None)
+                blocked = await client.post(
+                    "messages", json=body | {"delivery_id": str(uuid4())}, headers=user
+                )
+                assert blocked.status_code == 429
+                assert blocked.json()["code"] == "rate_limited"
+                assert blocked.json()["limit_kind"] == "rate"
+                assert blocked.json()["resets_at"].endswith("+00:00")
+                assert 0 < int(blocked.headers["retry-after"]) <= 60
+                assert (
+                    await client.post("messages", json=delivery, headers=user)
+                ).status_code == 202
+                delivery = body | {"delivery_id": str(uuid4())}
+                assert (await client.post("messages", json=delivery)).status_code == 202
+                await peer.event(
+                    "usage",
+                    usage={
+                        "input_tokens": 11,
+                        "output_tokens": True,
+                        "cached_tokens": 99,
+                    },
+                )
+                peer.sequence -= 1
+                await peer.event("usage", usage={"input_tokens": 11})
+                peer.running = False
+                await peer.event("served_turn_end", reason="completed")
+                await wait_for(lambda: engine.delivery is None)
+                status = (await client.get("status", headers=user)).json()["limits"]
+                assert status["rate"]["used"] == 20
+                assert status["daily"]["tokens"] == 11
+                assert status["daily"]["requests"] == 21
+                blocked = await client.post(
+                    "messages", json=body | {"delivery_id": str(uuid4())}
+                )
+                assert blocked.status_code == 429
+                assert blocked.json()["code"] == "daily_limit_reached"
+                assert blocked.json()["limit_kind"] == "daily_tokens"
+                assert blocked.json()["resets_at"] == status["daily"]["reset_at"]
+                assert 0 < int(blocked.headers["retry-after"]) <= 86400
+                assert (await client.post("messages", json=delivery)).status_code == 202
+                assert len(peer.sends) == 21
+                assert await (await Conversations.open()).daily(
+                    status["daily"]["day"]
+                ) == (21, 11, 0)
+        finally:
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
 
     run_peer(tmp_path, test)

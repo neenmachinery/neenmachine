@@ -15,6 +15,9 @@ const project = { id: '1'.repeat(32), key: 'ZETA', name: 'overlay', description:
 const ticket = { id: '2'.repeat(32), key: 'ZETA-1', number: 1, title: 'overlay ticket', status: 'todo', priority: 'none', labels: [],
   comment_count: 0, version: 1, created_at: now, updated_at: now, project: { id: project.id, key: project.key, name: project.name }, arc: null }
 const fixtures = {
+  '/agent/api/status': { engine: 'ready', host_context: false },
+  '/agent/api/approvals': { approvals: [] },
+  '/agent/api/conversations': { conversations: [] },
   '/api/services': { checked_at: now, revision: 'fixture', error: null, storage: null, services: [] },
   '/activity/api/sources': {
     sources: [{ name: 'github', status: 'failed', last_polled_at: now, last_success_at: null, error: 'fixture failure' },
@@ -23,6 +26,7 @@ const fixtures = {
     kinds: { github: Array.from({ length: 120 }, (_, index) => `kind_${index}`), linear: ['issue_created'], neenmachine: ['service_up'] },
   },
   '/activity/api/events': { next: null, events: [{ id: 1, source: 'neenmachine', kind: 'service_up', title: 'overlay event', url: null, scope: null, actor: null, occurred_at: now }] },
+  '/activity/api/events/1/detail': { detail: null, error: null },
   '/artifacts/api/files': { folders: [], path: [], items: [], total: 0 },
   '/artifacts/api/limits': { max_bytes: 2_000_000 },
   '/artifacts/api/pages': [],
@@ -49,7 +53,10 @@ const overlays = [
   { kind: 'Popover (upload with curl)', rule: 'palette', path: '/artifacts', opener: button('upload with curl'), overlay: (page) => page.getByRole('dialog', { name: 'upload with curl' }) },
   { kind: 'Popover (? shortcuts)', rule: 'palette', path: '/activity', opener: button('keyboard shortcuts'), overlay: (page) => page.getByRole('dialog', { name: 'keyboard shortcuts' }), desktop: true },
   { kind: 'Dialog (publish page)', rule: 'modal', path: '/pages', opener: button('publish page'), overlay: (page) => page.getByRole('dialog', { name: 'publish page' }) },
+  { kind: 'Dialog (agent accounts)', rule: 'modal', path: '/agent', opener: button('accounts and limits'), overlay: (page) => page.getByRole('dialog', { name: 'accounts and limits' }) },
   { kind: 'sheet (phone filters)', rule: 'modal', path: '/tasks', opener: (page) => page.getByRole('button', { name: /^filters/ }), overlay: (page) => page.locator('.dialog[data-open]'), phone: true },
+  { kind: 'sheet (agent dock)', rule: 'modal', path: '/tasks', opener: button('agent dock'), overlay: (page) => page.getByRole('dialog', { name: 'agent', exact: true }), phone: true,
+    check: checkDock },
   { kind: 'sheet (phone menu)', rule: 'modal', path: '/activity', opener: button('open menu'), overlay: (page) => page.getByRole('dialog', { name: 'main' }), phone: true },
 ]
 
@@ -64,14 +71,15 @@ try {
         const touch = width < 700
         for (const row of overlays) {
           if ((row.desktop && touch) || (row.phone && !touch)) continue
-          const context = await browser.newContext({ viewport: { width, height: touch ? 844 : 900 }, hasTouch: touch, serviceWorkers: 'block' })
+          const context = await browser.newContext({ viewport: { width, height: touch ? 844 : 900 }, hasTouch: touch,
+            isMobile: touch && row.check === checkDock, serviceWorkers: 'block' })
           context.setDefaultTimeout(5000)
           await context.route('**/api/**', (route) => {
             if (route.request().method() !== 'GET') return route.abort()
             return route.fulfill({ json: fixtures[new URL(route.request().url()).pathname] ?? empty })
           })
           const page = await context.newPage()
-          const actual = await check(page, row).catch((error) => `error: ${error.message.split('\n')[0]}`)
+          const actual = await (row.check ?? check)(page, row).catch((error) => `error: ${error.message.split('\n')[0]}`)
           results.push({ case: `${engine.name()} ${width}`, overlay: row.kind, rule: row.rule, actual, ok: actual === 'ok' })
           await context.close()
         }
@@ -108,7 +116,46 @@ async function check(page, { rule, path, opener, overlay }) {
   await page.goto(base + path)
   const trigger = opener(page)
   await trigger.click()
-  await overlay(page).waitFor()
+  return checkOpenOverlay(page, rule, overlay(page), trigger)
+}
+
+async function checkDock(page, { rule, path, opener, overlay }) {
+  const problems = []
+  const preview = page.locator('.detail-panel')
+  for (const route of [path, '/activity?id=1']) for (const mode of ['tap', '] from body', '] from focused element']) {
+    const inPreview = route !== path
+    await page.goto(base + route)
+    if (!inPreview) await page.getByText('overlay ticket', { exact: true }).waitFor()
+    const trigger = inPreview ? preview.getByRole('button', { name: 'agent dock', exact: true }) : opener(page)
+    await trigger.waitFor()
+    const focused = inPreview ? preview : button('open menu')(page)
+    const open = async () => {
+      if (mode === 'tap') return trigger.tap()
+      if (mode === '] from body') await page.evaluate(() => document.activeElement?.blur())
+      else await focused.focus()
+      await page.keyboard.press(']')
+    }
+    const target = mode === '] from focused element' ? focused : trigger
+    const sheet = overlay(page)
+    if (mode !== 'tap') {
+      // Test Escape without ⌘K first, so a stacked palette cannot mask a focus-return failure.
+      await open()
+      await sheet.waitFor()
+      const failure = await escapeOverlay(page, sheet, target)
+      if (failure) problems.push(`${route} ${mode}, Escape alone: ${failure}`)
+    }
+    await open()
+    await sheet.waitFor()
+    const composer = sheet.locator('textarea:enabled')
+    await composer.fill('draft ')
+    const result = await checkOpenOverlay(page, rule, sheet, target, composer)
+    if (result !== 'ok') problems.push(`${route} ${mode}, ⌘K then Escape: ${result}`)
+  }
+  return problems.join('; ') || 'ok'
+}
+
+async function checkOpenOverlay(page, rule, overlay, trigger, composer) {
+  await overlay.waitFor()
   const palette = page.locator('.dialog.palette')
   const paletteInput = page.getByRole('combobox', { name: 'page or search text' })
   await page.keyboard.press(await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k'))
@@ -118,22 +165,33 @@ async function check(page, { rule, path, opener, overlay }) {
     await page.keyboard.type('zq')
     const typed = await paletteInput.inputValue()
     if (typed !== 'zq') problems.push(`palette input "${typed}" (focus: ${await active(page)})`)
-    if (await overlay(page).isVisible()) problems.push('overlay still open under the palette')
+    if (await overlay.isVisible()) problems.push('overlay still open under the palette')
   } else {
     await page.waitForTimeout(300)
     if (await palette.count()) problems.push('palette opened')
     await page.keyboard.type('zq')
-    if (!(await page.evaluate(() => !!document.activeElement?.closest('.dialog[data-open]')))) problems.push(`focus left the modal (${await active(page)})`)
+    if (!await overlay.isVisible()) problems.push('modal closed on ⌘K')
+    else {
+      if (!(await overlay.evaluate((node) => node.contains(document.activeElement)))) problems.push(`focus left the modal (${await active(page)})`)
+      if (composer && await composer.inputValue() !== 'draft zq') problems.push('typed text did not stay in the dock composer')
+    }
     const leaked = await page.evaluate(() => [...document.querySelectorAll('input, textarea')]
       .filter((field) => field.value.includes('zq') && !field.closest('.dialog[data-open]')).length)
     if (leaked) problems.push('typed text reached the page')
   }
+  const failure = await escapeOverlay(page, overlay, trigger)
+  if (failure) problems.push(failure)
+  return problems.join('; ') || 'ok'
+}
+
+async function escapeOverlay(page, overlay, trigger) {
   await page.keyboard.press('Escape')
   await page.waitForTimeout(400)
-  if (await palette.count()) problems.push('palette still open after one Escape')
-  if (await overlay(page).count() && await overlay(page).isVisible()) problems.push('overlay open after one Escape')
+  const problems = []
+  if (await page.locator('.dialog.palette').count()) problems.push('palette still open after one Escape')
+  if (await overlay.isVisible()) problems.push('overlay open after one Escape')
   if (!(await trigger.evaluate((node) => node === document.activeElement))) problems.push(`focus on ${await active(page)}, not the opener`)
-  return problems.join('; ') || 'ok'
+  return problems.join('; ')
 }
 
 // A tap a few px below the open list: nothing of it may reach the list, and no option is picked.

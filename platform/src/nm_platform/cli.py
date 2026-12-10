@@ -20,7 +20,7 @@ from nm_core.logging import private_log_dir
 from nm_core.manifest import LOOPBACK, Manifest, discover
 from nm_core.runs import Runs
 
-from . import agent_zeta
+from . import agent_status, agent_zeta
 from .doctor import doctor
 from .ports import admin_port, gateway_port, listener_ports
 from .render import (
@@ -385,6 +385,10 @@ def _status(manifests: dict[str, Manifest], home: Path) -> None:
     for name, (_, state) in inspected.items():
         suffix = f"; healthz: {health(manifests[name])}" if name in manifests else ""
         print(f"{name}: {state or 'not loaded'}{suffix}")
+        if name == "agent" and suffix == "; healthz: ok":
+            print(
+                f"agent engine: {agent_status.describe(agent_status.read(manifests[name].port))}"
+            )
 
 
 def _runs(manifest: Manifest, limit: int, home: Path) -> None:

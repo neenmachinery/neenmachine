@@ -1,3 +1,6 @@
+import { AgentContextOwner } from './AgentContextRef'
+import { AgentDock, PreviewDockTrigger, useAgentPanel } from './AgentDock'
+import { agentNavigationState, AgentSession } from './pages/AgentSession'
 import { useQuery } from '@tanstack/react-query'
 import { Dialog, openDialog } from './Dialog'
 import { Fragment, type MouseEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -74,7 +77,7 @@ export function ResizeHandle({ name, label, edge, min, max, column }: {
 
   return (
     <div className="resize-handle" role="separator" aria-orientation="vertical" aria-label={label} tabIndex={0}
-      aria-valuenow={width ?? fallback} aria-valuemin={min} aria-valuemax={Math.round(max()) || undefined}
+      aria-valuenow={width ? clamp(width) : fallback} aria-valuemin={min} aria-valuemax={Math.round(max()) || undefined}
       title="drag to resize, double-click to reset"
       onPointerDown={(event) => {
         if (event.button !== 0) return
@@ -110,7 +113,7 @@ type NavPage = { path: string; name: string; icon: IconName; observe?: ReturnTyp
 // The collapsed rail hides the label visually, so the tooltip names the link; expanded, the label is visible.
 function NavItem({ path, name, icon, observe, rail, onClick }: NavPage & { rail: boolean; onClick?: (event: MouseEvent<HTMLAnchorElement>) => void }) {
   return <Tooltip content={name} placement="right" disabled={!rail}>
-    <ListRow {...useIntent(observe)} to={path} end={path === '/'} viewTransition onClick={onClick}>
+    <ListRow {...useIntent(observe)} to={path} state={agentNavigationState(path)} end={path === '/'} viewTransition onClick={onClick}>
       <Icon name={icon} /><span className="nav-label">{name}</span>
     </ListRow>
   </Tooltip>
@@ -120,10 +123,34 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   const [open, setOpen] = useState(false)
   const [palette, setPalette] = useState(false)
   const [collapsed, setCollapsed] = useState(() => stored(collapsedKey) === '1')
+  // The sidebar's minimum width has one owner, `--sidebar-min` in style.css, which also clamps the grid column.
+  const [sidebarMin] = useState(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sidebar-min')))
   // The rail exists only on a desktop; at phone width the menu shows the labels, so no tooltips.
   const desktop = useDesktop()
   const sidebar = useRef<HTMLElement>(null)
   const { pathname, key } = useLocation()
+  const onAgentPage = pathname === '/agent'
+  const [dock, setDock] = useState(false)
+  const dockPanel = useAgentPanel()
+  const dockVisible = dock && !onAgentPage
+  const dockTrigger = useRef<HTMLButtonElement>(null)
+  const previewDockTrigger = useRef<HTMLButtonElement>(null)
+  const dockOpener = useRef<HTMLElement>(null)
+  const visibleDockTrigger = () => previewDockTrigger.current?.getClientRects().length ? previewDockTrigger.current : dockTrigger.current
+  const returnDockFocus = () => dockOpener.current?.isConnected ? dockOpener.current : visibleDockTrigger()
+  const toggleDock = () => {
+    if (dockVisible) {
+      const target = returnDockFocus()
+      if (target) target.focus()
+    }
+    else {
+      const opener = document.activeElement
+      dockOpener.current = opener instanceof HTMLElement && opener !== document.body ? opener : visibleDockTrigger()
+      closePopups()
+    }
+    setDock(!dockVisible)
+  }
+  useLayoutEffect(() => { if (dockVisible && dockPanel) document.querySelector<HTMLElement>('#agent-dock button')?.focus() }, [dockVisible, dockPanel])
   const navigation = useNavigationType()
   const nextPath = useNavigation().location?.pathname
   const content = useRef<HTMLDivElement>(null)
@@ -227,8 +254,26 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [])
 
-  return (<>
-    <div className={collapsed ? 'app collapsed' : 'app'} onMouseOver={fullTextTip}>
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (onAgentPage || !shortcuts.everywhere.agent.keys.includes(event.key) || ignoreHotkey(event)) return
+      event.preventDefault()
+      toggleDock()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  })
+
+  const agentTrigger = (preview: boolean) => !onAgentPage && <Tooltip content="agent dock" shortcut={<Caps shortcut={shortcuts.everywhere.agent} />}>
+    <IconButton ref={preview ? previewDockTrigger : dockTrigger} className={preview ? 'agent-preview-trigger' : 'agent-shell-trigger'}
+      aria-label="agent dock" aria-expanded={dockVisible} aria-haspopup={dockPanel ? undefined : 'dialog'}
+      aria-keyshortcuts={ariaKeys(shortcuts.everywhere.agent)} onClick={(event) => openDialog(event, toggleDock)}>
+      <Icon name="agent" />
+    </IconButton>
+  </Tooltip>
+
+  return (<AgentContextOwner><AgentSession dockOpen={dockVisible} onPage={onAgentPage}>
+    <div className={`app${collapsed ? ' collapsed' : ''}${dockVisible && dockPanel ? ' with-agent-dock' : ''}`} onMouseOver={fullTextTip}>
       <aside ref={sidebar} className="sidebar">
         <div className="sidebar-top">
           <LinkButton {...brandIntent} to="/" className="brand" viewTransition>
@@ -241,6 +286,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
               <Icon name="search" /><span className="touch-label">search</span>
             </IconButton>
           </Tooltip>
+          {!desktop && agentTrigger(false)}
           <IconButton className="menu-button" aria-haspopup="dialog" aria-expanded={open} aria-label="open menu"
             onClick={(event) => openDialog(event, () => setOpen(true))}>
             <Icon name="menu" />
@@ -258,11 +304,13 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
         <div className="sidebar-foot">
           {/* `?` first: the home-only revision after it must not move it. */}
           <Shortcuts />
+          {desktop && agentTrigger(false)}
           {revision && !collapsed && <small className="revision" title="deployed git revision">deployed <code>{revision}</code></small>}
         </div>
-        {!collapsed && <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={180} max={() => 360} column={() => sidebar.current} />}
+        {!collapsed && <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={sidebarMin} max={() => 360} column={() => sidebar.current} />}
       </aside>
-      <div className="content" ref={content}>{children}</div>
+      <div className="content" ref={content}><PreviewDockTrigger.Provider value={agentTrigger(true)}>{children}</PreviewDockTrigger.Provider></div>
+      {dockVisible && <AgentDock panel={dockPanel} close={() => setDock(false)} returnFocus={returnDockFocus} />}
       <Palette open={palette} pages={pages} onOpenChange={setPalette} returnFocus={paletteReturn} />
       <SiteMenu open={open && !desktop} pages={pages} onOpenChange={setOpen} />
     </div>
@@ -272,7 +320,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
       mobileOffset={{ left: 8, right: 8, bottom: 'calc(8px + env(safe-area-inset-bottom))' }}
       className="notices" containerAriaLabel="notifications" hotkey={['altKey', 'KeyN']}
       toastOptions={{ unstyled: true, classNames: { toast: 'notice', actionButton: 'button ghost' } }} />
-  </>)
+  </AgentSession></AgentContextOwner>)
 }
 
 // Key caps for one shortcut, from the shortcut table.
@@ -374,7 +422,7 @@ function SiteMenu({ open, pages, onOpenChange }: { open: boolean; pages: NavPage
         {pages.map((page) => <NavItem key={page.path} {...page} rail={false} onClick={(event) => {
           if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
           event.preventDefault()
-          complete(() => navigate(page.path, { viewTransition: true }))
+          complete(() => navigate(page.path, { state: agentNavigationState(page.path), viewTransition: true }))
         }} />)}
       </nav>
       {cancel}
@@ -396,7 +444,7 @@ function Palette({ open, pages, onOpenChange, returnFocus }: { open: boolean; pa
   const pick = (value: string, complete: (afterClose: () => void) => void) => {
     const to = new URL(value, location.href)
     leaving.current = to.pathname !== location.pathname
-    complete(() => navigate(value, { viewTransition: true }))
+    complete(() => navigate(value, { state: agentNavigationState(value), viewTransition: true }))
   }
   return <Dialog open={open} onOpenChange={onOpenChange} title="go to a page or search" className="palette" closeLabel="close search" finalFocus={finalFocus}>
     {(cancel, complete) => <PaletteSearch pages={pages} pick={(value) => pick(value, complete)} cancel={cancel} />}
