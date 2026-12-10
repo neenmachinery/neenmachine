@@ -6,6 +6,7 @@ import { Glyph, composing, listStep } from '../ui'
 import { size } from '../size'
 import { shortcuts } from '../shortcuts'
 import { setUrlParams } from '../urlParams'
+import { useDismissOnEscape } from '../ListDetail'
 import { type Artifact, type Crumb, type Folder, type Listing, folderUrl, selectIn } from './artifactsApi'
 
 export type Row = { id: string; folder: Folder; file?: undefined } | { id: string; file: Artifact; folder?: undefined }
@@ -35,6 +36,14 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
   const [over, setOver] = useState<string | null>(null)
   const focus = useRef<number | null>(null)
   const last = crumbs.length - 1
+  // Escape closes the preview as it closes a list's panel; focus goes back to the file's column (the last one).
+  const previewPanel = useRef<HTMLElement>(null)
+  useDismissOnEscape(previewPanel, () => {
+    if (!file) return false
+    focus.current = last
+    void setUrlParams({ id: null })
+    return true
+  })
 
   // The strip ends at the last column and fills up to the side pane's least width. Past that it hides whole columns
   // until the open folder's column can take the rest by narrowing to its least width; it never cuts a column.
@@ -117,6 +126,9 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
       event.preventDefault()
       if (row.folder) onFolderCommand({ folder: row.folder, mode: 'trash' })
       else onFileTrash()
+    } else if (event.key === 'Backspace') {
+      // The column owns Backspace: WebKit would otherwise go back in history.
+      event.preventDefault()
     }
   }
 
@@ -157,7 +169,7 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
               })} over={over} />
           ))}
         </div>
-        {file ? <section className="finder-preview detail-panel" aria-label="preview"><div className="panel-body">{preview}</div></section> : overview}
+        {file ? <section ref={previewPanel} className="finder-preview detail-panel" aria-label="preview"><div className="panel-body">{preview}</div></section> : overview}
       </div>
       <nav className="finder-path" aria-label="path">
         {crumbs.map((crumb, level) => (
