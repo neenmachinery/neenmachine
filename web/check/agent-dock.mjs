@@ -150,7 +150,7 @@ async function checkPageNew(page, stem) {
     assert.equal(await composer.inputValue(), '', '/agent New selects a blank composer')
     const text = 'First message from New'
     await composer.fill(text)
-    await main.getByRole('button', { name: 'send', exact: true }).click()
+    await main.getByRole('button', { name: 'send message', exact: true }).click()
     await page.waitForURL(`${base}/agent?id=started`)
     await main.getByRole('heading', { name: text, exact: true }).waitFor()
     assert.equal(await main.getByRole('region', { name: 'message history' }).getByText(text, { exact: true }).count(), 1)
