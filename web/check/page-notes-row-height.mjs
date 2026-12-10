@@ -30,7 +30,7 @@ async function round(browser, width, colorScheme, gap, label) {
   const touch = width === 390
   // Leave room for all four fixed targets even when the old layout wraps at 125%.
   const page = await browser.newPage({ viewport: { width, height: touch ? 1000 : 900 }, hasTouch: touch,
-    isMobile: touch, colorScheme, serviceWorkers: 'block' })
+    isMobile: touch, colorScheme, reducedMotion: 'reduce', serviceWorkers: 'block' })
   page.setDefaultTimeout(5000)
   // At 15px, each name fits with “just now” but wraps with “1 min ago” on the old layout.
   const author = touch ? 'fixture reader with long names' : 'fixture reader with name'
@@ -68,11 +68,10 @@ async function round(browser, width, colorScheme, gap, label) {
     await toggles.last().waitFor()
     assert.equal(await toggles.count(), order.length)
     await page.evaluate(() => document.fonts.ready)
-    // Expose all four targets together in the sheet's scroller before recording any coordinates.
-    await surface.evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)))
-    await surface.locator('.page-notes-body').evaluate(body => {
-      // Leave the first button clear of the clipping edge so focusing it does not scroll the sheet.
-      body.scrollTop = body.scrollHeight - body.clientHeight - 6
+    // Wait out the sheet's opening transform before measuring viewport coordinates.
+    await page.waitForFunction(() => {
+      const sheet = document.querySelector('.page-notes-sheet')
+      return !sheet || !sheet.hasAttribute('data-starting-style') && sheet.getAnimations().length === 0
     })
     const timeLabels = () => rows.locator('.page-note-meta time').allTextContents()
     assert.deepEqual(await timeLabels(), ['just now', 'just now', '58 min ago', 'just now'])
