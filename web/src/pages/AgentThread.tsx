@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { Button } from '../ui'
 import { setUrlParams, useUrlParams } from '../urlParams'
 import { useAgentPageContext } from '../AgentContextRef'
 import { AgentComposer } from './AgentComposer'
@@ -34,11 +33,7 @@ export function AgentThread({ fullPage = false, listError = '', focusComposer = 
     {id && <>
       {conversation && <div className="agent-thread-bar">
         <ConversationHeading row={conversation} locked={running || !!draft.sending || pendingApproval}
-          saved={(row) => { dispatch({ conversation: row }); changed() }} />
-        <div className="agent-thread-view"><div className="agent-actions">
-          <Button aria-pressed={!audit} onClick={() => setAudit(false)}>transcript</Button>
-          <Button aria-pressed={audit} onClick={() => setAudit(true)}>audit</Button>
-        </div><span className="agent-status" role="status">{status}</span></div>
+          saved={(row) => { dispatch({ conversation: row }); changed() }} audit={audit} setAudit={setAudit} status={status} />
       </div>}
       {audit ? <AgentAudit id={id} version={thread.auditVersion} /> :
         <AgentTranscript id={id} thread={thread} draft={draft} approvals={approvals} cardFor={cardFor} canWrite={canWrite} />}

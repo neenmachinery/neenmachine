@@ -1,6 +1,6 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { type MouseEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Dialog, openDialog } from '../Dialog'
-import { Button } from '../ui'
+import { Button, Glyph, IconButton } from '../ui'
 import { type Account, accountExhausted, AgentRefusal, changeAccount, type EngineDetails } from './agentApi'
 import { AgentTime } from './AgentHeader'
 import { AgentLogin } from './AgentLogin'
@@ -53,7 +53,7 @@ function Usage({ usage }: { usage: Account['usage'] }) {
 
 type Confirmation = { action: 'switch' | 'logout'; account: Account; conversationId: string; title: string }
 
-export function AgentAccounts() {
+export function AgentAccounts({ compact = false }: { compact?: boolean }) {
   const { id, details, engine, thread, draft, accounts, accountsError, checkAccounts, acceptAccounts, check, archived, login, setLoginVisible } = useAgentSession()
   const conversation = thread.conversation?.id === id ? thread.conversation : undefined
   const [open, setOpen] = useState(false)
@@ -94,12 +94,19 @@ export function AgentAccounts() {
     } finally { checkAccounts(); check(); writing.current = false; setBusy(false) }
   }
 
+  const openAccounts = (event: MouseEvent<HTMLButtonElement>) => openDialog(event, () => { setOpen(true); check(); checkAccounts() })
+
+  // The summary names the resident session's account; with no resident session, the next one uses the default account.
+  const resident = accounts?.accounts.find((account) => account.current)
+  const idle = resident ? undefined : accounts?.accounts.find((account) => account.default)
+  const idleProvider = idle && (accountProvider[idle.id.split(':')[0]] ?? idle.id.split(':')[0])
   return <>
-    {accounts && !accountsError && <span className="agent-status agent-account-summary" title={current?.label}>
+    {!compact && accounts && !accountsError && <span className="agent-status agent-account-summary" title={(current ?? resident)?.label ?? idle?.id}>
       {current ? `${current.label}${currentUsage ? ` · ${currentUsage.used_percent}% used${current.usage.freshness === 'now' ? '' : ' (last known)'}` : ''}`
-        : accounts.accounts.length ? 'current account unknown' : 'no account'}
+        : resident ? resident.label : idle ? `${idle.label} (${idleProvider})` : accounts.accounts.length ? 'current account unknown' : 'no account'}
     </span>}
-    <Button ref={opener} aria-haspopup="dialog" onClick={(event) => openDialog(event, () => { setOpen(true); check(); checkAccounts() })}>accounts and limits</Button>
+    {compact ? <IconButton ref={opener} aria-haspopup="dialog" aria-label="accounts and limits" title="accounts and limits" onClick={openAccounts}><Glyph name="account" /></IconButton>
+      : <Button ref={opener} aria-haspopup="dialog" onClick={openAccounts}>accounts and limits</Button>}
     <Dialog open={open} onOpenChange={(next) => {
       setOpen(next)
       if (!next) { confirm(undefined); setFault(''); setNotice('') }

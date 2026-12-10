@@ -40,7 +40,7 @@ const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url
         case '/tasks/api/tickets': return reply({ items: [ticket], next_cursor: null, has_more: false })
         case '/tasks/api/tickets/ZETA-1': return reply(ticket)
         case '/tasks/api/changes': return reply({ items: [], next: 0, has_more: false, reset_required: false })
-        case '/agent/api/status': return reply({ engine: 'ready', host_context: mock.capable })
+        case '/agent/api/status': return reply({ engine: 'ready', approval_mode: 'auto', host_context: mock.capable })
         case '/agent/api/approvals': return reply({ approvals: [] })
         case '/agent/api/conversations':
           if (req.method === 'POST') { mock.creates++; return reply(fresh, 201) }
@@ -80,11 +80,59 @@ const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url
     })
   } }] })
 const base = `http://127.0.0.1:${server.httpServer.address().port}`
+async function oneLine(row, label) {
+  const { height, expected, clipped } = await row.evaluate(el => {
+    const bounds = el.getBoundingClientRect()
+    const css = getComputedStyle(el)
+    const children = [...el.children].filter(child => child.getBoundingClientRect().height)
+    const expected = Math.max(...children.map(child => child.getBoundingClientRect().height)) +
+      ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth'].reduce((sum, prop) => sum + parseFloat(css[prop]), 0)
+    const clipped = children.some(child => {
+      const rect = child.getBoundingClientRect()
+      return rect.left < bounds.left || rect.right > bounds.right ||
+        (!child.matches('h2') && child.scrollWidth > child.clientWidth)
+    })
+    return { height: bounds.height, expected, clipped }
+  })
+  assert.equal(height, expected, `${label}: height must equal one line`)
+  assert.equal(clipped, false, `${label}: no clipped controls or status labels`)
+}
+
+async function conversationMenu(page, scope, shot, afterEscape) {
+  const more = scope.getByRole('button', { name: 'more conversation actions', exact: true })
+  const menu = page.getByRole('menu', { name: 'more conversation actions', exact: true })
+  const item = name => menu.getByRole('menuitem', { name, exact: true })
+  await more.press('ArrowDown')
+  await menu.waitFor()
+  for (const name of ['transcript', 'audit', 'rename', 'archive']) assert.equal(await item(name).isEnabled(), true)
+  await item('transcript').and(page.locator(':focus')).waitFor()
+  await page.keyboard.press('ArrowDown')
+  await item('audit').and(page.locator(':focus')).waitFor()
+  if (shot) await page.screenshot({ path: shot, animations: 'disabled' })
+  await page.keyboard.press('Escape')
+  await menu.waitFor({ state: 'hidden' })
+  assert.equal(await scope.isVisible(), true, 'menu Escape leaves the dock or sheet open')
+  assert.equal(await more.evaluate(el => el === document.activeElement), true, 'menu Escape returns focus to its button')
+  if (afterEscape) await afterEscape()
+  await more.click()
+  await item('rename').click()
+  const input = scope.getByRole('textbox', { name: 'conversation title' })
+  await input.waitFor()
+  assert.equal(await input.evaluate(el => el === document.activeElement), true, 'rename takes focus from the menu')
+  await input.press('Escape')
+  await more.click()
+  await item('audit').click()
+  await scope.getByText('no audit events yet.').waitFor()
+  await more.click()
+  await item('transcript').click()
+  await scope.getByText(history[0].text, { exact: true }).waitFor()
+}
+
 try {
   for (const engine of [chromium, webkit]) {
     const browser = await engine.launch()
     try {
-      for (const width of [1440, 390]) for (const scheme of ['light', 'dark']) {
+      for (const width of [1101, 1440, 390]) for (const scheme of ['light', 'dark']) {
         const touch = width === 390
         mock = { capable: true, feeds: new Map(), messages: [...history], sends: [], creates: 0, freshMessages: [], cursor: 10, opens: 0 }
         const context = await browser.newContext({ viewport: { width, height: touch ? 844 : 900 }, hasTouch: touch,
@@ -118,6 +166,19 @@ try {
 
             await page.keyboard.press(']')
           }
+          const label = `${width}px ${touch ? 'sheet' : 'dock'}`
+          const stem = `${engine.name()}-${width}-${scheme}`
+          await dock.getByText('auto-approve', { exact: true }).waitFor()
+          await dock.getByRole('heading', { name: row.title, exact: true }).waitFor()
+          if (width === 1101) assert.equal(await dock.evaluate(el => el.offsetWidth), 352, 'minimum desktop dock width')
+          await oneLine(dock.locator('.agent-dock-bar'), `${label} header`)
+          await oneLine(dock.locator('.agent-thread-bar'), `${label} thread header`)
+          await oneLine(dock.locator('.agent-thread-heading'), `${label} conversation row`)
+          await conversationMenu(page, dock, resolve(shots, `${stem}-menu.png`), touch ? undefined : async () => {
+            await page.keyboard.press('Escape')
+            assert.equal(await dock.count(), 0, 'second Escape closes the desktop dock')
+            await page.keyboard.press(']')
+          })
           const composer = dock.getByRole('textbox', { name: 'message', exact: true })
           const chip = dock.locator('.agent-context-chip')
           await chip.filter({ hasText: activity.title }).waitFor().catch(async error => { console.error(await page.locator('body').innerText()); throw error })
@@ -165,6 +226,11 @@ try {
           await page.locator('main.agent').getByText('Service restart · canonical', { exact: true }).waitFor()
             .catch(error => assert.fail(`${touch ? 'dock link' : 'plain /agent from sidebar'} keeps the dock conversation visible: ${error.message}`))
           await page.waitForURL(`${base}/agent?id=example`)
+          const main = page.locator('main.agent')
+          if (!touch) await oneLine(main.locator('.page-header .page-actions'), `${width}px /agent page actions`)
+          await oneLine(main.locator('.agent-thread-bar'), `${width}px /agent thread header`)
+          await oneLine(main.locator('.agent-thread-heading'), `${width}px /agent conversation row`)
+          await page.screenshot({ path: resolve(shots, `${stem}-agent-page.png`) })
           assert.equal(await page.getByRole('textbox', { name: 'message', exact: true }).inputValue(), 'unsent draft to share')
           assert.equal(await page.evaluate(() => history.length), historyLength + 1, 'restoring the id replaces the nav entry')
           assert.equal(mock.opens, 1, 'route and surface switches reuse the original event stream')

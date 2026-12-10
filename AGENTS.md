@@ -13,7 +13,7 @@
 
 one platform, many services: one surface for pipelines and tools, not a separate host or gateway for each.
 
-- launchd supervises each FastAPI service and Caddy. Caddy routes requests by path using config generated from service manifests. the gateway, its admin endpoint, and every service bind only to `127.0.0.1`. ordinary tailnet Serve shares only the Caddy gateway, the separate Caddy pages listener, and the hosted Achilles app. do not enable public exposure.
+- launchd supervises each FastAPI service and Caddy. Caddy routes requests by path using config generated from service manifests. the gateway, its admin endpoint, and every service bind only to `127.0.0.1`. ordinary tailnet Serve shares only the Caddy gateway and the separate Caddy pages listener. do not enable public exposure.
 - services run as a single uvicorn process (launchd plists use one worker); do not run with `--workers`.
 - services are FastAPI apps; all pages live in `web/`. the agent also serves a text/event-stream endpoint.
 - shared core provides manifest validation, config and secrets, per-service SQLite, in-process scheduling, JSON logs, log-only notifications, and `nm_core.web.install_guard` (env loading and the request guard) for every app.
@@ -56,7 +56,7 @@ run these commands on macOS with Bun and Caddy on `PATH` and an active user GUI 
 - `bin/nm up [name]`: sync the Python workspace with `uv sync --locked`, then install locked web dependencies and build the app. a failed sync or build leaves `web/dist` unchanged. activate the selected service (all if omitted), dashboard, and Caddy. wait up to about 30 seconds for HTTP 200 from each activated service's `/healthz` route on loopback. on timeout, exit nonzero and name the services that did not respond with 200; there is no automatic rollback. the gateway uses `NM_GATEWAY_PORT` (default `8080`).
 - `bin/nm down [name]`: stop the selected service and remove its LaunchAgent. omit the name to also stop Caddy. run `down` before removing a service from the checkout.
 - `bin/nm status`: show each job's launchd state and probe service health directly on loopback.
-- `bin/nm doctor`: check secret names (present or missing), `.env` permissions, rendered loopback listeners, live TCP listeners (any non-loopback listener on a neenmachine port fails; Serve may listen only on 443, 8443, and 10000), launchd jobs, pages origin, all three exact Serve HTTPS mappings and nothing else (any other port, TCP forward, foreground session, or Serve service fails), whether Funnel is off, and whether the newest complete SQLite backup is at most 36 hours old. read-only; exits nonzero on problems. a GitHub rate limit prints a warning and does not fail.
+- `bin/nm doctor`: check secret names (present or missing), `.env` permissions, rendered loopback listeners, live TCP listeners (any non-loopback listener on a neenmachine port fails; Serve may listen only on 443 and 10000), launchd jobs, pages origin, exactly two Serve HTTPS mappings and nothing else (any other port, TCP forward, foreground session, or Serve service fails), whether Funnel is off, and whether the newest complete SQLite backup is at most 36 hours old. read-only; exits nonzero on problems. run `bin/nm expose` to replace unexpected Serve mappings. a GitHub rate limit prints a warning and does not fail.
 - `bin/nm backup`: make a complete SQLite snapshot set now from the deploy checkout.
 - `bin/nm logs <name> [-f]`: tail the launchd-captured `<name>.out.log` and `<name>.err.log` (startup errors, crash tracebacks), then the app log `<name>.log` (JSON lines, rotated at 5 MB with 3 backups), from `NM_LOG_DIR` (default below; created owner-only, mode 0700). use `caddy` for gateway logs.
 
@@ -68,6 +68,8 @@ tests and checks that start Caddy use `nm_platform.scratch.scratch_gateway`: it 
 
 ## native agent operations
 
+- open `/agent` from the main app on the gateway (443). the native agent does not need a separate Serve mapping.
+
 - from deploy, run `bin/nm up agent` to provision the revision in `zeta.rev`, check a scratch engine, then start the private `agent-zeta` job before the agent API. `bin/nm down agent` stops the API first. inspect the engine with `bin/nm status`, `bin/nm doctor`, and `bin/nm logs agent-zeta`. `up` with no name still activates the other services if zeta fails, then exits nonzero for the skipped agent.
 - `.cache/zeta` points to the active detached checkout under `.cache/zeta-releases/<sha>`. each release runs its own frozen uv environment at its exact path. provisioning refuses edited checkouts and keeps the active, previous, and installed release; it prunes only other clean SHA-named release directories. use the normal neenmachine rollback to select a prior pin. before changing pins, test stored-format compatibility and reconnect against private scratch state; do not roll back past a future declared zeta writer floor.
 - `NM_AGENT_PROVIDER` defaults to `codex` and also accepts `claude`; `NM_AGENT_MODEL` optionally sets the model. zeta sessions live at `$NM_DATA_DIR/agent/zeta` and credentials at `$NM_DATA_DIR/agent/accounts`, separate from the normal zeta home. do not copy shared credentials into this installation. `/agent/healthz` is API liveness; `/agent/api/status` reports engine readiness. the normal SQLite backup includes `agent.db`, not zeta transcripts or accounts.
@@ -78,25 +80,25 @@ tests and checks that start Caddy use `nm_platform.scratch.scratch_gateway`: it 
 ## operations
 
 - first deploy (after merge): from a repo worktree, `git fetch origin` and `git worktree add --detach ~/fun/machine/.worktrees/deploy origin/main`. use that deploy checkout, never the primary checkout. from deploy, run `uv sync --locked && bin/nm up`.
-- tailnet only: `bin/nm expose` in the deploy checkout owns all three Serve mappings. use the same settings as the running apps and confirm the hosted Achilles identity gate is ready before exposing it. put host-specific settings in the ignored `.env` or exported environment.
+- tailnet only: `bin/nm expose` in the deploy checkout resets the host-wide Serve configuration and restores only the gateway and pages mappings below. use the same settings as the running apps. put host-specific settings in the ignored `.env` or exported environment.
 
   | HTTPS | loopback target |
   | --- | --- |
   | `443` | Caddy gateway at `NM_GATEWAY_PORT` (default `8080`) |
-  | `8443` | hosted Achilles at its existing `ACHILLES_HOSTED_APP_PORT` (required; use the exact port from the hosted supervisor, not the zeta control or WebSocket port) |
   | `10000` | dedicated Caddy pages listener at `NM_PAGES_PORT` (default `8081`). set `NM_PAGES_ORIGIN` to the machine's exact HTTPS origin on `10000`, not the loopback target |
 
-  `expose` checks configured port conflicts before changing Serve. if a mapping fails, it exits nonzero and earlier changes may remain; inspect Serve status before retry or rollback. the cli defaults to `/Applications/Tailscale.app/Contents/MacOS/Tailscale`; override it with `NM_TAILSCALE` if needed. no Funnel, tagging, Tailscale Service, or admin-console operation is part of this flow.
+  `expose` validates configuration before the reset, which briefly interrupts both endpoints. if a mapping fails, it exits nonzero and Serve may be partly restored; inspect Serve status before retry or rollback. the cli defaults to `/Applications/Tailscale.app/Contents/MacOS/Tailscale`; override it with `NM_TAILSCALE` if needed. no Funnel, tagging, Tailscale Service, or admin-console operation is part of this flow.
 - update: `deploy=~/fun/machine/.worktrees/deploy; git -C "$deploy" fetch && git -C "$deploy" checkout --detach origin/main && (cd "$deploy" && bin/nm up)`. save the previous sha before updating.
 - check from deploy: `bin/nm status`. from a tailnet client: `curl https://<machine>.<tailnet>.ts.net/`, replacing the placeholders.
-- rollback: from deploy, `git checkout --detach <previous-sha> && bin/nm up`. if rolling back removes a service, run `bin/nm down <name>` before changing revisions.
+- rollback: from deploy, `git checkout --detach <previous-sha> && bin/nm up`. if rolling back an exposure change, run `bin/nm expose` at the previous revision to restore its mappings. if rolling back removes a service, run `bin/nm down <name>` before changing revisions.
 - the artifacts rollback floor is the merge commit of the artifact trash release (PR #151); until it ships, the floor is `af58a0e`. never roll back below the floor: older code does not match the artifacts schema. forward-fix instead.
 - a rollback below the pages series release (NM-158) keeps existing pages, but the older code rejects a `page.json` with a `series` key: publishing or replacing such a bundle returns 422 until a forward-fix. this is not a floor.
 - a rollback below the pages versions release (NM-162) keeps every page and version row; the older code ignores them. a page it replaces loses its then-current version from history, and the versions of a page it revokes are deleted at the next forward startup. this is not a floor.
 - a rollback below the pages search release (NM-165) keeps the `page_text` table; the older code never reads or writes it, so search is gone until roll-forward, pages it publishes are not indexed, and rows of the snapshots it replaces or revokes stay behind. the next forward startup deletes those rows and indexes every page without rows, before the first request. this is not a floor.
 - the board rollback floor is `ce793a4` (board trash release). never roll back below it: older code does not accept the board trash schema. forward-fix instead.
-- stop: `bin/nm unexpose` resets the entire host's Serve configuration, removing the gateway, hosted Achilles, and pages mappings together. `bin/nm expose` restores all three from the same settings. use `bin/nm down` separately to stop neenmachine processes. neither exposure command starts or stops hosted Achilles.
-- after an approved exposure change, run `bin/nm doctor` from deploy. verify the gateway, hosted Achilles, and an approved published pages URL from a tailnet client; verify the pages upstream receives no Tailscale identity headers. testing reset and restoration interrupts all three endpoints and needs separate approval.
+- stop: `bin/nm unexpose` resets the entire host's Serve configuration, removing the gateway and pages mappings together. `bin/nm expose` restores both from the same settings. use `bin/nm down` separately to stop neenmachine processes.
+- after an approved exposure change, run `bin/nm doctor` from deploy. verify the gateway (including `/agent`) and an approved published pages URL from a tailnet client; verify the pages upstream receives no Tailscale identity headers. testing reset and restoration interrupts both endpoints and needs separate approval.
+- NM-181 retired hosted Achilles and kept its data.
 
 ## sqlite backup and restore
 
@@ -269,7 +271,7 @@ tk --json project create NM 'neenmachine'
 tk --json project show NM
 tk --json project edit NM --description 'automation host'
 tk --json arc list NM
-tk --json arc create NM 'Hosting Achilles' --status active --body 'Delivery plan'
+tk --json arc create NM 'Agent operations' --status active --body 'Delivery plan'
 tk --json arc show <arc-id>
 tk --json arc edit <arc-id> --status done
 tk --json ticket list --project NM --arc <arc-id>
