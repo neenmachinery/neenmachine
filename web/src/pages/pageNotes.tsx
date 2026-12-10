@@ -12,15 +12,15 @@ const maxNote = 4000
 const warnFrom = 3600
 const length = (text: string) => [...text].length
 
-// The reader's notes on this page: beside the frame on a desktop (a region, before the frame in the DOM so Tab reaches
-// it first), a sheet on a phone. `here` reads where the reader is in the page now. Escape closes it, never the reader;
+// The reader's notes on this page: `beside` the frame when it is wide enough (a region, before the frame in the DOM so
+// Tab reaches it first), else a sheet. `here` reads where the reader is in the page now. Escape closes it, never the reader;
 // focus goes back to `opener`.
 // `viewing`: the earlier version a preview shows; a note still goes on the current version.
-export function PageNotes({ page, desktop, viewing, here, opener, onClose }: {
-  page: PublishedPage; desktop: boolean; viewing?: number; here: () => NoteAnchor; opener: RefObject<HTMLButtonElement | null>; onClose: () => void
+export function PageNotes({ page, beside, viewing, here, opener, onClose }: {
+  page: PublishedPage; beside: boolean; viewing?: number; here: () => NoteAnchor; opener: RefObject<HTMLButtonElement | null>; onClose: () => void
 }) {
   const field = useRef<HTMLTextAreaElement>(null)
-  if (!desktop) return <Dialog open title="notes" closeLabel="close" className="page-notes-sheet" initialFocus={field}
+  if (!beside) return <Dialog open title="notes" closeLabel="close" className="page-notes-sheet" initialFocus={field}
     finalFocus={() => opener.current ?? false} onOpenChange={onClose}>
     {close => <><Notes page={page} viewing={viewing} here={here} field={field} autoFocus={false} /><div className="actions page-notes-close">{close}</div></>}
   </Dialog>

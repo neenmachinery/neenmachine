@@ -147,7 +147,7 @@ export function Component() {
     {/* The frame keeps its parent and place whether the notes show or not: moving an iframe reloads its page. The notes
         come first in the DOM (Tab: bar, notes, frame) and show on the right. */}
     <div ref={setBody} className={notesOpen && beside ? 'page-reader-body with-notes' : 'page-reader-body'}>
-      {notesOpen && <PageNotes key={page.id} page={page} desktop={beside} viewing={preview} here={() => here.current?.() ?? { section: null, media: null }}
+      {notesOpen && <PageNotes key={page.id} page={page} beside={beside} viewing={preview} here={() => here.current?.() ?? { section: null, media: null }}
         opener={notesButton} onClose={() => setNotesOpen(false)} />}
       {/* Shift+tab from the frame lands here and goes on to the back control; tab from the bar shows it as a way out. */}
       <button type="button" tabIndex={0} className="button page-reader-skip" onClick={goBack} onFocus={event => { if (!event.relatedTarget) backButton.current?.focus() }}>close page</button>
