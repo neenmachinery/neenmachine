@@ -2,8 +2,10 @@ import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { Button, Input } from '../ui'
 import { AgentRefusal, cancelLogin, type LoginState, type Provider, readLogin, startLogin, submitLogin } from './agentApi'
 
+const expired = 'this sign-in expired or is no longer pending. start sign-in again.'
+
 export function useAgentLogin(open: boolean, refresh: () => void) {
-  const [attempt, setAttempt] = useState<{ provider: Provider; state: LoginState }>()
+  const [attempt, setAttempt] = useState<{ provider: Provider; state: LoginState; submitted?: boolean }>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const writing = useRef(false)
@@ -15,11 +17,16 @@ export function useAgentLogin(open: boolean, refresh: () => void) {
     let timer: ReturnType<typeof setTimeout>
     async function poll(provider: Provider) {
       try {
-        const { state } = await readLogin(provider, ctrl.signal)
+        const { state, error } = await readLogin(provider, ctrl.signal)
         if (ctrl.signal.aborted) return
         if (state !== 'pending') {
           setAttempt({ provider, state })
           if (state === 'succeeded') refresh()
+          if (state === 'idle' || error?.code === 'login_timeout') setError(expired)
+          else if (state === 'failed') setError(error?.code === 'login_callback_error'
+            ? 'the provider did not complete sign-in. start sign-in again.'
+            : 'sign-in failed. start again or use the host command.')
+          else setError('')
           return
         }
       } catch {
@@ -70,7 +77,31 @@ export function useAgentLogin(open: boolean, refresh: () => void) {
     const value = field.value.trim()
     field.value = ''
     if (!pending || !value) return
-    void run(() => submitLogin(pending, value), 'address not accepted. check the full address and try again if sign-in is still pending.')
+    void run(async () => {
+      try {
+        await submitLogin(pending, value)
+      } catch (cause) {
+        if (!(cause instanceof AgentRefusal)) throw cause
+        switch (cause.code) {
+          case 'login_not_pending':
+            setAttempt(undefined)
+            setError(expired)
+            return
+          case 'state_mismatch':
+            setError('this URL is from a different sign-in. paste the URL from this attempt.')
+            return
+          case 'callback_url_invalid':
+          case 'invalid':
+            setError('URL not accepted. paste the full URL from your browser’s address bar.')
+            return
+          case 'login_callback_already_submitted':
+            break
+          default:
+            throw cause
+        }
+      }
+      setAttempt({ provider: pending, state: 'pending', submitted: true })
+    }, 'could not confirm submission. check the sign-in status or try again.')
   }
 
   return { attempt, pending, error, busy, start, callback, cancel: () => {
@@ -90,13 +121,14 @@ export function AgentLogin({ login, canPaste, providers, enabled }: {
   return <section className="agent-settings-section">
     <h3>sign in</h3>
     {!canPaste && <p className="agent-status">open sign-in in a browser on the agent host, or run <code>bin/nm agent-login &lt;provider&gt;</code> there.</p>}
+    {canPaste && !pending && <p className="agent-status">open sign-in, then paste the URL your browser shows.</p>}
     {pending ? <>
-      <p role="status">waiting for {pending} sign-in…</p>
-      {canPaste && <form className="agent-login-form" autoComplete="off" onSubmit={callback}>
-        <label>finished the login on another device? paste the address it ended on
-          <Input aria-label="callback address" type="password" inputMode="url" autoComplete="off" spellCheck={false} maxLength={4096} required readOnly={busy} />
+      <p role="status">{attempt?.submitted ? `finishing ${pending} sign-in…` : `waiting for ${pending} sign-in…`}</p>
+      {canPaste && !attempt?.submitted && <form className="agent-login-form" autoComplete="off" onSubmit={callback}>
+        <label>after sign-in, paste the full URL from your browser’s address bar, even if the page did not load.
+          <Input aria-label="sign-in callback URL" type="password" inputMode="url" autoComplete="off" spellCheck={false} maxLength={4096} required readOnly={busy} />
         </label>
-        <Button type="submit" busy={busy}>submit address</Button>
+        <Button type="submit" busy={busy}>submit URL</Button>
       </form>}
       <Button disabled={busy} onClick={cancel}>cancel sign-in</Button>
     </> : <div className="agent-actions">
@@ -104,7 +136,7 @@ export function AgentLogin({ login, canPaste, providers, enabled }: {
     </div>}
     {attempt?.state === 'succeeded' && <p role="status">signed in to {attempt.provider}.</p>}
     {attempt?.state === 'cancelled' && <p role="status">sign-in cancelled.</p>}
-    {attempt?.state === 'failed' && <p role="alert" className="agent-error">sign-in failed. start again or use the host command.</p>}
+    {attempt?.state === 'failed' && !error && <p role="alert" className="agent-error">sign-in failed. start again or use the host command.</p>}
     {error && <p className="agent-error" role="alert">{error}</p>}
   </section>
 }
