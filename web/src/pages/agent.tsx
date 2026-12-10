@@ -8,7 +8,7 @@ import { AgentAccounts } from './AgentAccounts'
 import { ApprovalCard } from './AgentApproval'
 import { connectionFailure, type ConversationRow, listConversations } from './agentApi'
 import { AgentThread } from './AgentThread'
-import { useAgentSession, useNewConversation } from './AgentSession'
+import { useAgentSession } from './AgentSession'
 
 // Preview excerpts can end inside a Markdown span, so strip its delimiters even if unpaired.
 function plainPreview(text: string) {
@@ -33,10 +33,10 @@ export function Component() {
   const archived = params.get('archived') === 'true'
   const q = (params.get('q') ?? '').trim().slice(0, 200)
   const [search, setSearch] = useUrlSearch({ drop: [], trim: true })
-  const { version, changed, engine, statusError, checking, check, approvals, thread, id: threadId } = useAgentSession()
+  const { version, changed, engine, statusError, checking, check, approvals, thread, id: threadId, draft, newConversation } = useAgentSession()
   const [list, setList] = useState<{ archived: boolean; q: string; rows: ConversationRow[] }>()
   const [listError, setListError] = useState('')
-  const { create, creating, createError } = useNewConversation()
+  const { create, creating, createError } = newConversation
   const workspace = useRef<HTMLDivElement>(null)
   const selection = useRef({ id, archived })
   selection.current = { id, archived }
@@ -79,7 +79,7 @@ export function Component() {
           </span>}
         </div>} renderDetail={(_, dismiss) => <AgentThread key={threadId} listError={listError} fullPage onBack={dismiss} />} toolbar={<>
           <header className="agent-rail-bar"><h1>agent</h1>
-            <Button busy={creating} onClick={startConversation}>new conversation</Button>
+            <Button busy={creating} disabled={draft.pendingDelivery?.conversation_id === null} onClick={startConversation}>new conversation</Button>
             {!id && <AgentAccounts />}
           </header>
           <div className="agent-list-tools">

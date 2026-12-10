@@ -13,6 +13,18 @@ from nm_core.db import connect, transaction
 
 from .approvals import SCHEMA, audit, initialize_audit, views
 
+DEFAULT_TITLE = "New conversation"
+
+
+def first_message_title(text):
+    excerpt = " ".join(text.split()).removeprefix("# ")
+    if not excerpt or excerpt == DEFAULT_TITLE:
+        return "First message"
+    if len(excerpt) <= 64:
+        return excerpt
+    cut = excerpt[:64].rpartition(" ")[0]
+    return (cut if len(cut) >= 40 else excerpt[:63]) + "…"
+
 
 def now():
     return datetime.now(UTC).isoformat()
@@ -329,12 +341,12 @@ class _Database:
                 "UPDATE conversations SET zeta_session=? WHERE id=?", (session, id)
             )
 
-    def start(self, id, session, value, instance, snapshot):
+    def start(self, id, session, value, instance, snapshot, initial_title):
         with closing(connect("agent")) as db, transaction(db, write=True):
             db.execute(
                 """INSERT INTO conversations (id,title,created_at,updated_at,zeta_session)
-                          VALUES (?,'inbox',?,?,?) ON CONFLICT(id) DO UPDATE SET zeta_session=excluded.zeta_session""",
-                (id, value["created_at"], value["created_at"], session),
+                          VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET zeta_session=excluded.zeta_session""",
+                (id, initial_title, value["created_at"], value["created_at"], session),
             )
             self._put(db, id, value)
             source = db.execute(
@@ -418,11 +430,22 @@ class _Database:
             return self._upsert(db, id, value) + approval_frames
 
     def confirm(self, delivery):
-        if found := self.delivery(delivery):
-            id, value = found
-            if value["state"] != "sent":
-                return self.put(id, value | {"state": "sent"})
-        return []
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            row = db.execute(
+                f"{_MESSAGES} WHERE m.delivery_id=?", (delivery,)
+            ).fetchone()
+            if row is None or row["state"] == "sent":
+                return []
+            id, value = row["conversation_id"], self._message(row)
+            title = first_message_title(value["text"])
+            renamed = db.execute(
+                """UPDATE conversations SET title=? WHERE id=? AND title=?
+                   AND NOT EXISTS (SELECT 1 FROM messages
+                                   WHERE conversation_id=? AND role='user' AND state='sent')""",
+                (title, id, DEFAULT_TITLE, id),
+            ).rowcount
+            frames = self._upsert(db, id, value | {"state": "sent"})
+            return frames + ([(id, "title", {"title": title})] if renamed else [])
 
     def idle(self, id, error, notice, rejected, engine_rejected):
         frames = []
@@ -518,8 +541,12 @@ class Conversations:
     async def bind_session(self, id, session):
         await asyncio.to_thread(self._db.bind_session, id, session)
 
-    async def start(self, id, session, value, instance, snapshot=None):
-        await self._project(self._db.start, id, session, value, instance, snapshot)
+    async def start(
+        self, id, session, value, instance, snapshot=None, initial_title="inbox"
+    ):
+        await self._project(
+            self._db.start, id, session, value, instance, snapshot, initial_title
+        )
 
     async def running(self, id, delivery, instance):
         await self._project(self._db.running, id, delivery, instance)

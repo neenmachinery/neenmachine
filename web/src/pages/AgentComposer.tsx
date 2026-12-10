@@ -11,8 +11,9 @@ function fitDraft(field: HTMLTextAreaElement) {
   field.scrollTop = scrollTop
 }
 
-export function AgentComposer({ id, draft, ready, canWrite, unavailable, checking, check, thread, context, removeContext, focusOnReady }: {
+export function AgentComposer({ id, draft, ready, canWrite, unavailable, checking, check, thread, context, removeContext, focusOnReady, stage, newConversation, prompts }: {
   id: string | null; draft: ReturnType<typeof useAgentDelivery>; ready: boolean; canWrite: boolean; unavailable: boolean
+  stage: boolean; newConversation: boolean; prompts?: string[]
   checking: boolean; check: () => void; thread: ReturnType<typeof useAgentThread>; context?: ContextLabel; removeContext: () => void; focusOnReady: boolean
 }) {
   const { messages, running } = thread
@@ -41,13 +42,20 @@ export function AgentComposer({ id, draft, ready, canWrite, unavailable, checkin
   }, [])
   const field = useId()
   const error = draft.error || thread.error
-  const blocked = !canWrite || !!draft.failed || draft.unresolved || !draft.text.trim()
+  const blocked = !canWrite || !!draft.failed || draft.unresolved
+  function send(text: string) {
+    if (blocked || draft.sending || !text) return
+    void draft.deliver({ conversation_id: id, text, delivery_id: crypto.randomUUID(),
+      ...(newConversation && { new_conversation: true }), ...(context && { context: { kind: context.kind, id: context.id } }) })
+  }
   return <form className="agent-form" onSubmit={(event) => {
       event.preventDefault()
-      if (blocked || draft.sending) return
-      void draft.deliver({ conversation_id: id, text: draft.text.trim(), delivery_id: crypto.randomUUID(), ...(context && { context: { kind: context.kind, id: context.id } }) })
+      send(draft.text.trim())
     }}>
-      {!id && <p className="agent-status agent-compose-note">send to the most recent conversation, or start an inbox if none exists.</p>}
+      {stage && <div className="agent-start-intro">
+        <h2>What can I help with?</h2>
+        <p>Search your workspace, make sense of updates, or plan what to do next.</p>
+      </div>}
       {unavailable && <div className="agent-actions"><span role="status">agent unavailable</span><Button busy={checking} onClick={check}>retry connection</Button></div>}
       {error && <p className={error !== accountExhausted && messages.at(-1)?.role === 'notice' && messages.at(-1)?.text === error ? 'sr-only' : 'agent-error'} role="alert">{error}</p>}
       {thread.error === accountExhausted && error !== accountExhausted && <p className="agent-error" role="alert">{accountExhausted}</p>}
@@ -72,11 +80,16 @@ export function AgentComposer({ id, draft, ready, canWrite, unavailable, checkin
             }} />
           {running ? <Button className="agent-stop" aria-label="stop generating" title="stop generating" busy={thread.aborting}
             onClick={() => void thread.abort()}><Glyph name="stop" /></Button> :
-            <Button type="submit" className="primary" aria-label="send message" title="send message" disabled={blocked} busy={draft.sending}>
+            <Button type="submit" className="primary" aria-label="send message" title="send message" disabled={blocked || !draft.text.trim()} busy={draft.sending}>
               <Glyph name="up" />
             </Button>}
         </div>
         <p className="agent-status agent-compose-hint">enter to send, shift+enter for a new line</p>
       </div>
+      {prompts && (stage || (!draft.text.trim() && !running && !draft.sending && !draft.failed)) &&
+        <div className="agent-prompts" role="group" aria-label="suggested prompts">
+          {prompts.map((prompt) => <Button key={prompt} className="ghost" disabled={blocked || draft.sending || !!draft.text.trim()}
+            onClick={() => send(prompt)}>{prompt}</Button>)}
+        </div>}
     </form>
 }
