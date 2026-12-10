@@ -1,36 +1,45 @@
-import { afterEach, expect, test } from 'bun:test'
-import { actsOnOnePress } from '../src/onePress'
+import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test'
+import { busyEnds, dispatch } from './press-window'
+import { actsOnOnePress, isSecondPress } from '../src/onePress'
 
-// A press is a pointerdown on `on` at `at` ms, then (unless `on` is disabled or elsewhere) a pointerup and a click on
+// A press is a pointerdown on `on` at `at` ms and `x` px (default 0: the buttons sit at one spot), then (unless `on` is disabled or elsewhere) a pointerup and a click on
 // it. A key is a click with detail 0 and no pointerdown. An Enter is a keydown, then (unless prevented) the click it
 // makes: on the button, or from a field on the form's submit button (a). The rows count how many clicks act (reach
-// the button's own handlers). The fake DOM runs the window's capture listeners, as a browser does.
-type Listener = (event: object) => void
-type Target = { disabled: boolean; type: string; form: object | null; localName: string; contains: (node: unknown) => boolean }
-const windowListeners = new Map<string, Set<Listener>>()
-Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: {
-  addEventListener: (type: string, listener: Listener) => windowListeners.set(type, (windowListeners.get(type) ?? new Set()).add(listener)),
-  removeEventListener: (type: string, listener: Listener) => windowListeners.get(type)?.delete(listener),
-} })
+// the button's own handlers). The fake DOM runs the window's capture listeners, as a browser does. A settle is the
+// button leaving its busy state (`aria-disabled` "true" to none), as the browser's MutationObserver reports it; a failed
+// one also shows an alert. `opener` is a plain button, as the view menu's trigger that gets focus back after a save.
+type Target = { disabled: boolean; type: string; form: object | null; localName: string; contains: (node: unknown) => boolean; getAttribute: () => null }
 
 const form = {}
 function target(localName = 'button'): Target {
-  const node: Target = { disabled: false, type: 'submit', form, localName, contains: other => other === node }
+  const node: Target = { disabled: false, type: 'submit', form, localName, contains: other => other === node, getAttribute: () => null }
   return node
 }
+// The page's alerts: a failed write shows one. Only for this file: a page module reads a real document at import.
+const alerts: { textContent: string }[] = []
+// Put back the document that was there before: another file's module (the board renderer) can own a shim for the whole run.
+let saved: PropertyDescriptor | undefined
+beforeAll(() => {
+  saved = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  Object.defineProperty(globalThis, 'document', { configurable: true, writable: true, value: { querySelectorAll: () => alerts } })
+})
+afterAll(() => {
+  if (saved) Object.defineProperty(globalThis, 'document', saved)
+  else delete (globalThis as { document?: unknown }).document
+})
 const cleanups: (() => void)[] = []
 afterEach(() => cleanups.splice(0).forEach(cleanup => cleanup()))
 
 type On = 'a' | 'b'
 type Step = {
-  down?: On | 'elsewhere'; up?: boolean; click?: On | 'elsewhere'; enter?: On | 'field'; repeat?: boolean; contextmenu?: boolean
-  at: number; detail?: number; disable?: boolean; enable?: boolean
+  down?: On | 'elsewhere'; up?: boolean; click?: On | 'elsewhere'; enter?: On | 'field' | 'opener'; repeat?: boolean; keyup?: boolean
+  contextmenu?: boolean; at: number; x?: number; pointer?: string; detail?: number; disable?: boolean; enable?: boolean; settle?: On; fail?: boolean
 }
-const press = (on: On, at: number): Step => ({ down: on, up: true, click: on, at })
+const press = (on: On, at: number, x = 0, pointer = 'mouse'): Step => ({ down: on, up: true, click: on, at, x, pointer })
 const key = (on: On, at: number): Step => ({ click: on, at, detail: 0 })
-const enter = (on: On | 'field', at: number, repeat = false): Step => ({ enter: on, repeat, at })
+const enter = (on: On | 'field' | 'opener', at: number, repeat = false): Step => ({ enter: on, repeat, at })
 // A held Enter: the first keydown, then repeats from 500 ms every 30 ms to 1 s.
-const held = (on: On | 'field') => [enter(on, 1000), ...Array.from({ length: 17 }, (_, n) => enter(on, 1500 + n * 30, true))]
+const held = (on: On | 'field' | 'opener') => [enter(on, 1000), ...Array.from({ length: 17 }, (_, n) => enter(on, 1500 + n * 30, true))]
 
 // Event time only grows: each row starts long after the one before.
 let clock = 0
@@ -39,21 +48,24 @@ function acts(steps: Step[]) {
   const a = target()
   const b = target()
   for (const button of [a, b]) cleanups.push(actsOnOnePress(button as unknown as HTMLButtonElement)!)
-  const targets = { a, b, elsewhere: target(), field: target('input') }
-  const dispatch = (type: string, event: object) => { for (const listener of windowListeners.get(type) ?? []) listener(event) }
+  const targets = { a, b, elsewhere: target(), field: target('input'), opener: target() }
+  alerts.length = 0
   let count = 0
   for (const step of steps) {
     if (step.disable) a.disabled = true
     if (step.enable) a.disabled = false
+    if (step.fail) alerts.push({ textContent: 'refused' })
+    if (step.settle) busyEnds([{ target: targets[step.settle], oldValue: 'true' }])
     const timeStamp = clock + step.at
     const noop = () => {}
-    if (step.down) dispatch('pointerdown', { target: targets[step.down], timeStamp, preventDefault: noop, stopPropagation: noop })
+    if (step.keyup) dispatch('keyup', { target: targets.opener, key: 'Enter', timeStamp })
+    if (step.down) dispatch('pointerdown', { target: targets[step.down], timeStamp, clientX: step.x ?? 0, clientY: 0, pointerType: step.pointer ?? 'mouse', preventDefault: noop, stopPropagation: noop })
     if (step.contextmenu) dispatch('contextmenu', { target: targets[step.down ?? 'elsewhere'], timeStamp })
     if (step.up) dispatch('pointerup', { target: targets[step.down ?? 'elsewhere'], timeStamp })
     let clicked = step.click && targets[step.click]
     if (step.enter) {
       let prevented = false
-      dispatch('keydown', { target: targets[step.enter], key: 'Enter', repeat: !!step.repeat, timeStamp, preventDefault: () => { prevented = true } })
+      dispatch('keydown', { target: targets[step.enter], key: 'Enter', repeat: !!step.repeat, timeStamp, preventDefault: () => { prevented = true }, stopPropagation: noop })
       if (prevented) continue
       clicked = step.enter === 'field' ? a : targets[step.enter]
     }
@@ -73,8 +85,21 @@ test.each<[string, Step[], number]>([
   ['two presses 350 ms apart', [press('a', 1000), press('a', 1350)], 1],
   ['two presses 450 ms apart', [press('a', 1000), press('a', 1450)], 1],
   ['two presses 550 ms apart', [press('a', 1000), press('a', 1550)], 2],
+  // The window runs pointerdown to pointerdown: a WebKit tap fires its click up to 9 ms after its pointerdown.
+  ['two taps 505 ms apart, each click 8 ms after its pointerdown', [{ down: 'a', at: 1000 }, { up: true, click: 'a', at: 1008 },
+    { down: 'a', at: 1505 }, { up: true, click: 'a', at: 1513 }], 2],
   // The first press changed what is under the pointer: a list refetched and another row's restore moved there.
   ['a double press whose second press lands on another write button', [press('a', 1000), press('b', 1100)], 1],
+  ['a different write button at the same spot 300 ms later (the layout moved)', [press('a', 1000), press('b', 1300)], 1],
+  ['the same button twice 300 ms apart', [press('a', 1000, 0), press('a', 1300, 6)], 1],
+  // Resolving one note, then the next one down: each press acts (NM-196).
+  ['two write buttons at different spots, 250 ms apart', [press('a', 1000, 0), press('b', 1250, 40)], 2],
+  ['two write buttons at different spots, 400 ms apart', [press('a', 1000, 0), press('b', 1400, 40)], 2],
+  ['three presses on two write buttons at different spots, 300 ms apart', [press('a', 1000, 0), press('b', 1300, 40), press('a', 1600, 0)], 3],
+  // A finger's double tap lands apart: after row a left, its second tap 15 px off hits row b (board trash, notes).
+  ['touch: a second tap 15 px off on another button after the first row left', [press('a', 1000, 0, 'touch'), { settle: 'a', at: 1100 }, press('b', 1200, 15, 'touch')], 1],
+  ['mouse: a press 15 px off on another button 200 ms later', [press('a', 1000, 0), press('b', 1200, 15)], 2],
+  ['touch: a tap 40 px off on another button 200 ms later', [press('a', 1000, 0, 'touch'), press('b', 1200, 40, 'touch')], 2],
   ['a press that starts elsewhere', [{ down: 'elsewhere', click: 'a', at: 1000 }], 0],
   ['a press elsewhere between two presses', [press('a', 1000), { down: 'elsewhere', at: 1100 }, press('a', 1200)], 2],
   ['a press on the disabled button, then on the enabled one', [{ ...press('a', 1000), disable: true }, { ...press('a', 1100), enable: true }], 1],
@@ -84,13 +109,20 @@ test.each<[string, Step[], number]>([
   ['two keys 30 ms apart', [key('a', 1000), key('a', 1030)], 1],
   ['two keys 150 ms apart', [key('a', 1000), key('a', 1150)], 1],
   ['two keys 600 ms apart', [key('a', 1000), key('a', 1600)], 2],
-  ['a press, then a key on another write button 200 ms later', [press('a', 1000), key('b', 1200)], 1],
-  ['a press, a press elsewhere, then a key 200 ms later', [press('a', 1000), { down: 'elsewhere', at: 1100 }, key('a', 1200)], 1],
+  // A key after a pointer press is a new press (Enter on publish just after a click on continue, the same button).
+  ['a press, then a key on another write button 200 ms later', [press('a', 1000), key('b', 1200)], 2],
+  ['a press, then a key on the same button 200 ms later', [press('a', 1000), key('a', 1200)], 2],
+  ['a key, then a key on another write button 200 ms later', [key('a', 1000), key('b', 1200)], 2],
+  ['a key, a press elsewhere, then a key 200 ms later', [key('a', 1000), { down: 'elsewhere', at: 1100 }, key('a', 1200)], 1],
   ['a key, then a press 200 ms later', [key('a', 1000), press('a', 1200)], 1],
   // A held key repeats past the window: only its first keydown acts.
   ['a held Enter on a write button', held('a'), 1],
   // continue moved focus to the name field: the repeats would submit the form (publish page) once the window ends.
   ['a held Enter on continue, then on the field of its form', [enter('a', 1000), ...held('field').slice(1)], 1],
+  // save view gave focus back to the view menu's trigger: the repeats would open the menu.
+  ['a held Enter on a write button, then on a plain button', [enter('a', 1000), ...held('opener').slice(1)], 1],
+  ['a held Enter on a write button, its keyup, then Enter on a plain button', [enter('a', 1000), ...held('opener').slice(1),
+    { keyup: true, at: 2100 }, enter('opener', 2200)], 2],
   ['a repeated Enter in a field of a form with a guarded submit', [enter('field', 1000, true)], 0],
   ['two Enters in a field 600 ms apart', [enter('field', 1000), enter('field', 1600)], 2],
   // Some assistive tech clicks with a detail but no pointerdown: it acts like a key, never swallowed for good.
@@ -100,6 +132,37 @@ test.each<[string, Step[], number]>([
   // A pointerdown with no click: a right click (context menu), or a drag released off the window.
   ['a click with no pointerdown after a context menu', [{ down: 'elsewhere', contextmenu: true, at: 1000 }, { click: 'a', at: 2000 }], 1],
   ['a click with no pointerdown after a drag off the window', [{ down: 'elsewhere', up: true, at: 1000 }, { click: 'a', at: 2000 }], 1],
+  // A failed write ends the double press for its own button: the next press is a retry.
+  ['a press, its write fails, a press 300 ms later', [press('a', 1000), { settle: 'a', fail: true, at: 1100 }, press('a', 1300)], 2],
+  ['a key, its write fails, a key 300 ms later', [key('a', 1000), { settle: 'a', fail: true, at: 1100 }, key('a', 1300)], 2],
+  ['a press, its write fails, a press on another write button 300 ms later', [press('a', 1000), { settle: 'a', fail: true, at: 1100 }, press('b', 1300)], 1],
+  ['a double press on the retry after a failure', [press('a', 1000), { settle: 'a', fail: true, at: 1100 }, press('a', 1300), press('a', 1400)], 2],
+  // A write that succeeded keeps the window: a restore whose strip outlives it would send a second, stale restore.
+  ['a press, its write succeeds, a press 300 ms later', [press('a', 1000), { settle: 'a', at: 1100 }, press('a', 1300)], 1],
+  ['a key, its write succeeds, a key 300 ms later', [key('a', 1000), { settle: 'a', at: 1100 }, key('a', 1300)], 1],
 ])('%s', (_, steps, expected) => {
   expect(acts(steps)).toBe(expected)
+})
+
+// A dialog stays open for a press outside it that is the second press of a double press.
+// `apart`: the second press is on another target, that many px away (0: the dialog's backdrop under the opener).
+test.each<[string, number, number | undefined, boolean]>([
+  ['a press 200 ms after the press before it is a second press', 200, undefined, true],
+  ['a press 600 ms after the press before it is not', 600, undefined, false],
+  ['a press on another target at the same spot 200 ms later is a second press', 200, 0, true],
+  ['a press on another target 40 px away 200 ms later is not', 200, 40, false],
+])('%s', (_, gap, apart, expected) => {
+  cleanups.push(actsOnOnePress(target() as unknown as HTMLButtonElement)!)
+  clock += 100_000
+  const first = target()
+  const second = apart === undefined ? first : target()
+  const noop = () => {}
+  let click = {}
+  for (const [at, on, x] of [[1000, first, 0], [1000 + gap, second, apart ?? 0]] as const) {
+    dispatch('pointerdown', { target: on, timeStamp: clock + at, clientX: x, clientY: 0, preventDefault: noop, stopPropagation: noop })
+    dispatch('pointerup', { target: on, timeStamp: clock + at })
+    click = { target: on, detail: 1, timeStamp: clock + at, preventDefault: noop, stopImmediatePropagation: noop }
+    dispatch('click', click)
+  }
+  expect(isSecondPress(click as Event)).toBe(expected)
 })

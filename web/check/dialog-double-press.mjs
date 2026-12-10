@@ -9,7 +9,11 @@
 // A double press on a dialog's primary action sends its write once: the dialog ignores a press while it is closing, and a
 // submit while busy or within a double press. The server answers at once. Two rows per primary action: a fast double
 // press (the second press can land before a mutation's busy state renders), and a second press on the closing dialog.
-// A settled write ends the double press: a quick retry after a failed write acts. A slow server takes no second Enter.
+// Two presses in one task (before a mutation's busy state renders) send one write.
+// A failed write ends the double press: a quick retry after a failed write acts. A slow server takes no second Enter.
+// The window runs pointerdown to pointerdown: publish 500-501 ms after continue acts, also where a tap's click comes late
+// (WebKit touch). A held Enter on save view saves once, and its repeats do not open the view menu that gets focus back.
+// The double press is per control or spot: presses on two rows' write buttons 300 ms apart each write once (NM-196).
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
@@ -56,6 +60,7 @@ const trashed = { id: hex(3), root_type: 'file', root_id: file.id, name: file.na
 const published = { id: 'ux-page', title: 'ux page', url: 'https://pages.invalid/ux/', updated_at: now, version: 1, size: 1, file_count: 1,
   subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null,
   last_opened_at: null, done_at: null, progress: null, series: null }
+const boards = [1, 2, 3].map(n => ({ id: `board-${n}`, title: `board ${n}`, revision: 1, updated_at: now }))
 const machine = { id: hex(4), slug: 'laptop', created_at: now, revoked_at: null }
 const enrollment = { id: hex(5), created_at: now, expires_at: '2099-01-01T00:00:00Z' }
 const writeFixtures = {
@@ -129,11 +134,19 @@ const rows = [
   { ...publish, rule: 'single backdrop press', run: backdropPress },
   ...primaries.map(row => ({ ...row, data: writeFixtures, rule: 'double press on primary: 1 write', run: primaryPress })),
   ...primaries.map(row => ({ ...row, data: writeFixtures, rule: 'second press as it closes: 1 write', closing: true, run: primaryPress })),
-  // A failed write ends the double press: a quick retry sends it again.
-  ...primaries.filter(row => ['save view', 'add machine'].includes(row.dialog))
-    .map(row => ({ ...row, data: writeFixtures, fail: true, rule: 'retry 300 ms after a failed write: 2 writes', run: retryPress })),
+  { ...primaries.find(row => row.dialog === 'save view'), data: writeFixtures, rule: 'two presses in one task: 1 write', run: sameTaskPress },
+  // A failed write ends the double press: a quick retry sends it again. Pages refuse with 409: a 503 leaves the result
+  // unknown, and publish waits for a refresh.
+  ...primaries.filter(row => ['save view', 'add machine', 'publish page', 'replace page'].includes(row.dialog))
+    .map(row => ({ ...row, data: writeFixtures, fail: row.dialog.endsWith('page') ? 409 : 503, rule: 'retry 300 ms after a failed write: 2 writes', run: retryPress })),
   // A slow server: a second Enter while the write is out sends nothing.
   { ...primaries.find(row => row.dialog === 'save view'), data: writeFixtures, hold: 1000, rule: 'Enter twice, slow server: 1 write', run: enterTwice },
+  { ...primaries.find(row => row.dialog === 'save view'), data: writeFixtures, hold: 220, rule: 'held Enter: 1 write, no menu', run: heldEnter },
+  { ...primaries.find(row => row.dialog === 'publish page'), data: writeFixtures, rule: 'publish 500-501 ms after continue: 1 write', run: pressAfterWindow },
+  // Not a dialog: two write buttons at two spots. The server holds the first write, so no row leaves in between.
+  { dialog: 'board list', path: '/board', hold: 1000, rule: 'two rows 300 ms apart: 2 writes', run: twoRows,
+    data: { ...writeFixtures, '/board/api/boards': { items: boards, total: boards.length, limit: 50, offset: 0 } },
+    replies: Object.fromEntries(boards.map(board => [`DELETE /board/api/boards/${board.id}`, { ...board, deleted_at: now, purge_at: '2099-01-01T00:00:00Z' }])) },
   // WebKit does not focus a button on a mouse press: an opener that skips openDialog gets focus back nowhere near it.
   { dialog: 'delete ux.txt permanently?', path: `/artifacts?view=trash&id=${trashed.id}`, opener: button('delete permanently'), data: writeFixtures,
     desktop: true, rule: 'Escape returns focus to the opener', run: escapeToOpener },
@@ -160,9 +173,11 @@ try {
             // The reader marks a page opened; that is not the dialog's write.
             if (request.postData() === '{"opened":true}') return route.fulfill({ json: published })
             writes.push(`${request.method()} ${url.pathname}`)
-            if (row.fail && writes.length === 1) return route.fulfill({ status: 503, json: { detail: 'unavailable' } })
+            if (row.fail && writes.length === 1) return route.fulfill({ status: row.fail, json: { detail: 'refused' } })
             if (row.hold) await new Promise(resolve => setTimeout(resolve, row.hold))
-            return `${request.method()} ${url.pathname}` === row.write ? route.fulfill({ json: row.reply }) : route.abort()
+            const write = `${request.method()} ${url.pathname}`
+            if (write === row.write) return route.fulfill({ json: row.reply })
+            return write in (row.replies ?? {}) ? route.fulfill({ json: row.replies[write] }) : route.abort()
           })
           const page = await context.newPage()
           page.writes = writes
@@ -286,13 +301,30 @@ async function retryPress(page, row, touch) {
   const start = Date.now()
   await press(page, touch, x, y, 1)
   await dialog.getByRole('alert').filter({ hasText: /\S/ }).waitFor({ timeout: 2000 })
+  // The error can move the button (publish at 1440): retry where it is now.
+  const moved = await boxOf(page, dialog.getByRole('button', { name: row.primary, exact: true }))
   await page.waitForTimeout(Math.max(0, 300 - (Date.now() - start)))
   // Within the OS double-click time, so a mouse press counts as the second click.
-  if (touch) await page.touchscreen.tap(x, y)
-  else await page.mouse.click(x, y, { clickCount: 2 })
+  const [rx, ry] = [moved.x + moved.width / 2, moved.y + moved.height / 2]
+  if (touch) await page.touchscreen.tap(rx, ry)
+  else await page.mouse.click(rx, ry, { clickCount: rx === x && ry === y ? 2 : 1 })
   if (Date.now() - start >= doublePress) return 'not a quick retry: the error showed too late'
   await page.waitForTimeout(800)
   return writesAre(page, row, 2)
+}
+
+// Synthetic presses: a person cannot press twice within one task, but a busy state can render a task late.
+async function sameTaskPress(page, row) {
+  const dialog = await primaryOpen(page, row)
+  await dialog.getByRole('button', { name: row.primary, exact: true }).evaluate(button => {
+    for (const detail of [1, 2]) {
+      button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, composed: true, isPrimary: true }))
+      button.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, composed: true, isPrimary: true }))
+      button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true, detail }))
+    }
+  })
+  await page.waitForTimeout(800)
+  return writesAre(page, row, 1)
 }
 
 async function enterTwice(page, row) {
@@ -303,6 +335,72 @@ async function enterTwice(page, row) {
   await page.keyboard.press('Enter')
   await page.waitForTimeout(row.hold + 800)
   return writesAre(page, row, 1)
+}
+
+// A held Enter: a keydown, then repeats every 35 ms for 1 s. The save closes the dialog, and focus goes back to the view
+// menu's trigger while the key is still down.
+async function heldEnter(page, row) {
+  const dialog = await primaryOpen(page, row)
+  await dialog.getByRole('textbox', { name: 'name' }).focus()
+  await page.keyboard.down('Enter')
+  for (let repeat = 0; repeat < 28; repeat++) {
+    await page.waitForTimeout(35)
+    await page.keyboard.down('Enter')
+  }
+  await page.keyboard.up('Enter')
+  await page.waitForTimeout(800)
+  if (await page.locator('[role="menu"]:visible').count()) return 'the view menu opened'
+  return writesAre(page, row, 1)
+}
+
+// continue, then publish page just past the window, the gap taken between the two pointerdowns in the page. Each try
+// opens the dialog in a new tab (a dropped publish leaves a draft in the first); the first gap of 500-501 ms counts. WebKit
+// fires a tap's click 1-9 ms after its pointerdown: a window measured from that click drops this press.
+async function pressAfterWindow(first, row, touch) {
+  const gaps = []
+  let aim = doublePress
+  for (let attempt = 0, page = first; attempt < 8; attempt++, page = await first.context().newPage()) {
+    page.writes = first.writes
+    page.writes.length = 0
+    const dialog = await opened(page, publish)
+    await page.waitForTimeout(doublePress + 100)
+    await page.evaluate(() => {
+      window.downs = []
+      addEventListener('pointerdown', event => window.downs.push(event.timeStamp), true)
+    })
+    const advance = await boxOf(page, dialog.getByRole('button', { name: 'continue', exact: true }))
+    await press(page, touch, advance.x + advance.width / 2, advance.y + advance.height / 2, 1)
+    // After step 2 has settled, then a busy wait in the page up to the aimed time.
+    await page.waitForFunction(() => window.downs.length && performance.now() >= window.downs[0] + 300, null, { polling: 'raf' })
+    const target = await boxOf(page, dialog.getByRole('button', { name: row.primary, exact: true }))
+    await page.evaluate(until => { while (performance.now() < window.downs[0] + until); }, aim)
+    await press(page, touch, target.x + target.width / 2, target.y + target.height / 2, 1)
+    await page.waitForTimeout(800)
+    const gap = await page.evaluate(() => window.downs[1] - window.downs[0])
+    gaps.push(gap.toFixed(1))
+    const writes = writesAre(page, row, 1)
+    if (gap >= doublePress && gap <= doublePress + 1) return writes === 'ok' ? 'ok' : `gap ${gap.toFixed(1)} ms: ${writes}`
+    aim += doublePress + 0.5 - gap
+  }
+  return `no gap of 500-501 ms: ${gaps.join(', ')}`
+}
+
+// Trash board 1, then board 2 (the next row down) 300 ms later, by pointer: another control at another spot is a new
+// press, not the second half of a double press.
+async function twoRows(page, row, touch) {
+  await page.goto(base + row.path)
+  const buttons = ['board 1', 'board 2'].map(title => page.getByRole('button', { name: `move ${title} to trash`, exact: true }))
+  await buttons[1].waitFor()
+  await page.waitForTimeout(doublePress + 100)
+  const [first, second] = [await boxOf(page, buttons[0]), await boxOf(page, buttons[1])]
+  const start = Date.now()
+  await press(page, touch, first.x + first.width / 2, first.y + first.height / 2, 1)
+  await page.waitForTimeout(Math.max(0, 300 - (Date.now() - start)))
+  await press(page, touch, second.x + second.width / 2, second.y + second.height / 2, 1)
+  if (Date.now() - start >= doublePress) return 'not within the window: the second press came too late'
+  await page.waitForTimeout(row.hold + 800)
+  const expected = boards.slice(0, 2).map(board => `DELETE /board/api/boards/${board.id}`)
+  return page.writes.join(', ') === expected.join(', ') ? 'ok' : `writes: ${page.writes.join(', ') || 'none'}`
 }
 
 async function escapeToOpener(page, row) {
