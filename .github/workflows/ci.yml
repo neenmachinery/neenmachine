@@ -15,7 +15,8 @@ concurrency:
 
 jobs:
   checks:
-    runs-on: ubuntu-latest
+    # Pinned until the pinned Playwright version supports Ubuntu 26.04 dependencies.
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v6
@@ -43,7 +44,8 @@ jobs:
       - run: uv run pytest -rs -n auto
 
   web:
-    runs-on: ubuntu-latest
+    # Pinned until the pinned Playwright version supports Ubuntu 26.04 dependencies.
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v6
