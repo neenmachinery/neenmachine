@@ -28,7 +28,7 @@ const ticket = { id: '2'.repeat(32), key: 'ZETA-1', number: 1, title: 'OpenAI-co
   project: { id: '1'.repeat(32), key: 'ZETA', name: 'fixture' }, arc: null }
 const message = (id, role, text, extra) => ({ id, role, text, state: null, tool: null, delivery_id: null, ...extra })
 const notice = message('notice', 'notice', 'The account reached its limit. Choose another account, then send again.')
-const toolNames = ['activity_list', 'tasks_tickets', 'artifacts_file', 'pages_list', 'unfamiliar_tool']
+const toolNames = ['activity.list', 'tickets.list', 'artifact.get', 'pages.list', 'unfamiliar_tool']
 const json = '{"status": "ready"}'
 const markdown = ['# Service overview', '', 'The service is **back online**.', '', '- check the restart', '',
   '| Source | Status |', '|---|---|', '| Agent | Ready |', '', '```json', json, '```'].join('\n')
@@ -506,7 +506,7 @@ function emitFresh(type, data) {
 }
 
 async function checkActivity(page, dock, stem) {
-  const names = ['tasks_ticket', 'pages_list', 'activity_list']
+  const names = ['ticket.get', 'pages.list', 'activity.list']
   const steps = names.map((name, i) => ({ name, call_id: `live-${i}`, status: 'running', summary: 'Reading' }))
   const group = dock.locator('.agent-tool-group')
   const summary = group.locator('summary')
@@ -891,7 +891,7 @@ try {
           const group = dock.locator('.agent-tool-group summary')
           assert.equal(await group.count(), 1)
           assert.match(await group.textContent(), /1 failed.*10 steps/s)
-          assert.doesNotMatch(await group.textContent(), /unfamiliar_tool|activity_list/)
+          assert.doesNotMatch(await group.textContent(), /unfamiliar_tool|activity\.list/)
           await group.click()
           await dock.locator('.tool-step').filter({ hasText: 'Inspecting artifact' }).getByText('failed', { exact: true }).waitFor()
           await dock.locator('.tool-step').getByText('Completed step', { exact: true }).first().waitFor()
