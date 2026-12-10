@@ -27,9 +27,9 @@ const tickets = Array.from({ length: 3 }, (_, index) => ({
   labels: [], comment_count: 0, version: 1, created_at: now, updated_at: now, project: { id: project.id, key: project.key, name: project.name }, arc: null,
 }))
 const events = Array.from({ length: 5 }, (_, i) => ({ id: i + 1, source: i ? 'neenmachine' : 'github', kind: i ? 'artifact_uploaded' : 'pr_opened',
-  title: `ticket event ${i + 1}`, url: null, occurred_at: now }))
-const pr = { type: 'github_pr', number: 7, url: 'https://github.invalid/pr/7', title: 'ticket event 1', state: 'open', author: 'url', head: 'a', base: 'main',
-  created_at: now, merged_at: null, closed_at: null, labels: [], review_count: 0, comment_count: 0, review_comment_count: 0, files: [], files_truncated: false,
+  title: `ticket event ${i + 1}`, url: i ? null : 'https://github.com/example/project/pull/7', occurred_at: now }))
+const pr = { type: 'github_pr', context: { type: 'pr', number: 7, url: events[0].url, title: 'ticket event 1' }, state: 'open', author: 'url', head: 'a', base: 'main',
+  created_at: now, merged_at: null, closed_at: null, labels: [], checks: null, reviews: null, conversation: null, problems: {}, files: [], files_truncated: false,
   body: 'body', body_truncated: false }
 const file = (i) => ({ id: `ticket-file-${i}`, name: `ticket file ${i}.txt`, kind: 'text', mime: 'text/plain', size: 7, sha256: '0'.repeat(64),
   created_at: now, folder_id: null, raw_url: `/artifacts/api/files/ticket-file-${i}/raw`, download_url: `/artifacts/api/files/ticket-file-${i}/raw?download=1` })

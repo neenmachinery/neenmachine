@@ -299,18 +299,23 @@ class GitHub:
         self, repo: str, *segments: str, accept: str | None = None, **query: int
     ) -> object:
         """Read one JSON response from an allowlisted repo, with escaped path segments."""
+        return self.repo_json_with_headers(repo, *segments, accept=accept, **query)[0]
+
+    def repo_json_with_headers(
+        self, repo: str, *segments: str, accept: str | None = None, **query: int | str
+    ) -> tuple[object, dict[bytes, bytes]]:
+        """Read one allowlisted response and its headers without following pagination."""
         repo = self._repo(repo)
         if any(
             not part or {".", ".."}.intersection(part.split("/")) for part in segments
         ):
             raise GitHubError("ref", "invalid GitHub path segment")
         path = "/".join(quote(part, safe="") for part in segments)
-        payload, _ = _get(
+        return _get(
             f"repos/{repo}/{path}" + (f"?{urlencode(query)}" if query else ""),
             accept,
             self._env,
         )
-        return payload
 
     def pull_review_count(self, repo: str, number: int) -> int | None:
         """Use the last page number at one review per page, without following links."""

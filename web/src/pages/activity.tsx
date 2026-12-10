@@ -295,17 +295,46 @@ function isTicketContext(value: any, event: Activity): value is TicketContext {
     comments.every(comment => isComment(comment) && typeof comment.event === 'boolean' && typeof comment.body_truncated === 'boolean')
 }
 
+const githubProblems = {
+  rate_limit: 'GitHub rate limit reached.', missing: 'It may have been deleted or is no longer visible.',
+  access: 'GitHub did not grant access.', upstream: 'GitHub did not return this part of the preview.',
+} as const
+
+type GitHubParent = Body & {
+  context: { type: 'pr' | 'issue'; number: number; title: string; url: string }
+  state: 'open' | 'closed' | 'merged'; author: Text
+  checks: { total: number; passed: number; failed: number; pending: number; other: number; truncated: boolean } | null
+  reviews: { total: Count; approved: number; changes_requested: number; commented: number; dismissed: number; truncated: boolean } | null
+  conversation: { items: (Body & { id: string; author: Text; created_at: Text; state: Text; event: boolean })[]; truncated_before: boolean; truncated_after: boolean } | null
+  problems: Partial<Record<'checks' | 'reviews' | 'review_count' | 'conversation' | 'event' | 'files', keyof typeof githubProblems>>
+}
+
+function isGitHubParent(value: any, event: Activity | null): value is GitHubParent {
+  const { context, checks, reviews, conversation, problems } = value
+  const text = (v: unknown) => v === null || typeof v === 'string'
+  const body = (v: any) => v && text(v.body) && typeof v.body_truncated === 'boolean'
+  const count = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
+  const summary = (v: any, keys: string[]) => v && keys.every(key => count(v[key])) && typeof v.truncated === 'boolean'
+  return event?.source === 'github' && context && (context.type === 'issue' || context.type === 'pr') &&
+    count(context.number) && typeof context.title === 'string' && typeof context.url === 'string' &&
+    context.url === event.url?.split('#')[0] && ['open', 'closed', 'merged'].includes(value.state) && text(value.author) && body(value) &&
+    (checks === null || summary(checks, ['total', 'passed', 'failed', 'pending', 'other'])) &&
+    (reviews === null || (summary(reviews, ['approved', 'changes_requested', 'commented', 'dismissed']) && (reviews.total === null || count(reviews.total)))) &&
+    (conversation === null || (Array.isArray(conversation?.items) && conversation.items.length <= 5 &&
+      typeof conversation.truncated_before === 'boolean' && typeof conversation.truncated_after === 'boolean' &&
+      conversation.items.every((item: any) => body(item) && typeof item.id === 'string' && text(item.author) && text(item.state) &&
+        (item.created_at === null || timestamp(item.created_at)) && typeof item.event === 'boolean'))) &&
+    problems && typeof problems === 'object' && Object.values(problems).every(reason => typeof reason === 'string' && Object.hasOwn(githubProblems, reason)) &&
+    (value.type !== 'github_pr' || ((value.files === null || (Array.isArray(value.files) && value.files.length <= 20)) &&
+      typeof value.files_truncated === 'boolean' && Array.isArray(value.labels)))
+}
+
 type Detail =
   | TicketContext
-  | Body & {
-    type: 'github_pr'; number: number; url: string; title: Text; state: Text; author: Text; head: Text; base: Text
-    created_at: Text; merged_at: Text; closed_at: Text; labels: string[]
-    review_count: Count; comment_count: Count; review_comment_count: Count; files: PrFile[]; files_truncated: boolean
-  }
-  | Body & {
-    type: 'github_issue' | 'github_comment' | 'github_review'
-    context: { type: 'issue' | 'pr'; number: number; title: Text; url: string }
-    review?: { state: Text } | null
+  | GitHubParent & { type: 'github_parent' }
+  | GitHubParent & {
+    type: 'github_pr'; head: Text; base: Text; created_at: Text; merged_at: Text; closed_at: Text
+    labels: string[]; files: PrFile[] | null; files_truncated: boolean
   }
   | {
     type: 'github_push'; url: string; commits_truncated: boolean
@@ -347,6 +376,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
         (body.detail === null || typeof body.detail?.type === 'string'))) throw new Error('unexpected response')
       if ((body.detail?.type === 'neenmachine_ticket' && !isTicketContext(body.detail, body.event)) ||
         (response.ok && body.event?.source === 'neenmachine' && ticketKinds.has(body.event.kind) && body.detail?.type !== 'neenmachine_ticket')) throw new Error('unexpected ticket context')
+      if (['github_parent', 'github_pr'].includes(body.detail?.type) && !isGitHubParent(body.detail, body.event)) throw new Error('unexpected GitHub context')
       if (controller.signal.aborted) return
       if (response.ok) details.set(id, body)
       setReply({ ...body, status: response.status })
@@ -369,8 +399,10 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
   useEffect(() => void (artifact && loadPreview().catch(() => {})), [artifact])
   // An uploaded file opens in artifacts from its preview instead.
   const href = event && !artifact ? itemHref(event.url) : null
-  // The PR title can change after the event; prefer the current one.
-  const title = (typeof reply === 'object' && reply.detail?.type === 'github_pr' && reply.detail.title) || event?.title
+  const gitDetail = typeof reply === 'object' && (reply.detail?.type === 'github_parent' || reply.detail?.type === 'github_pr') ? reply.detail : null
+  const gitObject = event?.source === 'github' && href ? /^https:\/\/github\.com\/[^/]+\/[^/]+\/(pull|issues)\/[1-9]\d*(?:#.*)?$/.exec(href)?.[1] : null
+  const gitName = gitObject === 'pull' ? 'pull request' : 'issue'
+  const title = gitDetail ? `#${gitDetail.context.number} ${gitDetail.context.title}` : event?.title
   const retry = <button type="button" className="text-action" aria-disabled={retrying || undefined} onClick={() => {
     if (retrying) return
     if (ticketEvent) setRetrying(true)
@@ -390,6 +422,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     {/* An uploaded file, once loaded, shows the artifacts panel's header (name, kind) and facts (time) instead. */}
     {event && !artifact && kindLine}
     {!artifact && (parent ? <p>{title}</p> : <h2>{title ?? 'activity event'}</h2>)}
+    {gitDetail && event?.title !== gitDetail.context.title && <p>{event?.title}</p>}
     {artifact && !fileId && fileHead}
     {!event && reply !== 'loading' && <p className="muted">this event is not in the loaded list.</p>}
     {event && !artifact && <p className="meta">
@@ -399,8 +432,9 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
       <Time iso={event.occurred_at} />
     </p>}
     {!parent && openTicket}
-    {!ticketEvent && event && href && <p><a className="button" href={href} target="_blank" rel="noreferrer noopener">
-      {event.source === 'neenmachine' ? 'open' : `open on ${event.source}`}<span aria-hidden="true"> ↗</span>
+    {gitDetail && <p className="meta"><span>current {gitName}</span><span>{gitDetail.state}</span><span>{gitDetail.author ?? 'unknown author'}</span></p>}
+    {!ticketEvent && event && href && <p><a className={`button${gitObject ? ' activity-ticket-link' : ''}`} href={gitObject ? href.split('#')[0] : href} target="_blank" rel="noreferrer noopener">
+      {gitObject ? `open ${gitName} on GitHub` : event.source === 'neenmachine' ? 'open' : `open on ${event.source}`}<span aria-hidden="true"> ↗</span>
     </a></p>}
     {reply === 'loading' ? <p className="muted" role="status">{ticketEvent ? 'loading ticket context…' : 'loading details…'}</p>
       : ticketEvent && (reply === 'failed' || reply.error) ?
@@ -414,6 +448,8 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
       // 403: the repo is outside NM_GITHUB_REPOS. Not a failure; the original page is one click away.
       // The event goes once the poller sees its file is deleted.
       : reply.status === 404 && artifact ? <p className="muted">this file was deleted.</p>
+      : reply.status === 404 && gitObject ? <div><h3>{gitName} unavailable</h3><p className="muted">it may have been deleted or is no longer visible.</p></div>
+      : reply.status === 403 && reply.error === 'GitHub denied access to this object' ? <p className="muted">GitHub denied access to this {gitName}.</p>
       : reply.status === 403 ? <p className="muted">details are not enabled for {event?.scope ?? 'this repository'}.</p>
       : reply.error ? <p role="alert">details are unavailable: {reply.error.toLowerCase()}.{reply.event && <> {retry}</>}</p>
       : fileId ? <Uploaded id={fileId} head={fileHead} />
@@ -428,21 +464,6 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
 }
 
 function TicketParent({ detail: { ticket, change, comments, comments_truncated }, link }: { detail: TicketContext; link: ReactNode }) {
-  const description = useRef<HTMLDivElement>(null)
-  const descriptionId = useId()
-  const [expanded, setExpanded] = useState(false)
-  const [overflows, setOverflows] = useState(false)
-  useEffect(() => {
-    if (expanded || ticket.body_truncated) return
-    const box = description.current!
-    const measure = () => setOverflows(box.scrollHeight > box.clientHeight)
-    const observer = new ResizeObserver(measure)
-    observer.observe(box)
-    if (box.firstElementChild) observer.observe(box.firstElementChild)
-    measure()
-    return () => observer.disconnect()
-  }, [expanded, ticket.body_truncated])
-
   return <div className="activity-ticket">
     <TicketIdentity ticket={ticket} project={<span>{ticket.project.name}</span>} />
     <h2>{ticket.title}</h2>
@@ -458,17 +479,9 @@ function TicketParent({ detail: { ticket, change, comments, comments_truncated }
     </section>}
     <section>
       <h3>description</h3>
-      <div id={descriptionId} ref={description} className="activity-ticket-description" data-collapsed={!expanded && !ticket.body_truncated}
-        tabIndex={!expanded && overflows ? 0 : undefined} aria-label={!expanded && overflows ? 'ticket description preview' : undefined}>
+      <ContextDescription truncated={ticket.body_truncated} shortened="description is shortened. open ticket for the full description.">
         <TicketDescription body={ticket.body} />
-      </div>
-      {ticket.body_truncated ? <p className="muted">description is shortened. open ticket for the full description.</p>
-        : (overflows || expanded) && <button type="button" className="text-action" aria-expanded={expanded} aria-controls={descriptionId}
-          onClick={(event) => {
-            const button = event.currentTarget
-            setExpanded(!expanded)
-            if (expanded) requestAnimationFrame(() => button.scrollIntoView({ block: 'nearest' }))
-          }}>{expanded ? 'show less' : 'show more'}</button>}
+      </ContextDescription>
     </section>
     <section>
       <h3>recent comments</h3>
@@ -480,6 +493,37 @@ function TicketParent({ detail: { ticket, change, comments, comments_truncated }
       {comments_truncated && <p className="muted">showing {comments.length} comments. open ticket for the full conversation.</p>}
     </section>
   </div>
+}
+
+function ContextDescription({ children, truncated, shortened }: { children: ReactNode; truncated: boolean; shortened: string }) {
+  const description = useRef<HTMLDivElement>(null)
+  const descriptionId = useId()
+  const [expanded, setExpanded] = useState(false)
+  const [overflows, setOverflows] = useState(false)
+  useEffect(() => {
+    if (expanded || truncated) return
+    const box = description.current!
+    const measure = () => setOverflows(box.scrollHeight > box.clientHeight)
+    const observer = new ResizeObserver(measure)
+    observer.observe(box)
+    if (box.firstElementChild) observer.observe(box.firstElementChild)
+    measure()
+    return () => observer.disconnect()
+  }, [expanded, truncated])
+
+  return <>
+      <div id={descriptionId} ref={description} className="activity-ticket-description" data-collapsed={!expanded && !truncated}
+        tabIndex={!expanded && overflows ? 0 : undefined} aria-label={!expanded && overflows ? 'description preview' : undefined}>
+        <div>{children}</div>
+      </div>
+      {truncated ? <p className="muted">{shortened}</p>
+        : (overflows || expanded) && <button type="button" className="text-action" aria-expanded={expanded} aria-controls={descriptionId}
+          onClick={(event) => {
+            const button = event.currentTarget
+            setExpanded(!expanded)
+            if (expanded) requestAnimationFrame(() => button.scrollIntoView({ block: 'nearest' }))
+          }}>{expanded ? 'show less' : 'show more'}</button>}
+  </>
 }
 
 function Facts({ rows }: { rows: [string, ReactNode][] }) {
@@ -570,26 +614,24 @@ function PrDetail({ detail, markdown }: { detail: Extract<Detail, { type: 'githu
     buttons.current[name]?.focus()
     if (name !== tab) show(name, true)
   }
-  const files = detail.files.length
+  const files = detail.files?.length ?? 0
   return <>
     <div role="tablist" className="pr-tabs" aria-label="pull request" onKeyDown={onKeyDown}>
       {prTabs.map(name => <button key={name} ref={button => { buttons.current[name] = button }} type="button" role="tab"
         id={`${id}-${name}`} className="button ghost toggle" aria-selected={name === tab} aria-controls={name === tab ? `${id}-panel` : undefined}
         tabIndex={name === tab ? 0 : -1} onClick={() => name !== tab && show(name, false)}>
-        {name === 'files' ? <>files <span className="muted">{detail.files_truncated ? `${files}+` : files}</span></> : name}
+        {name === 'files' ? <>files <span className="muted">{detail.files_truncated ? `${files}+` : detail.files === null ? null : files}</span></> : name}
       </button>)}
     </div>
     <div role="tabpanel" tabIndex={0} id={`${id}-panel`} aria-labelledby={`${id}-${tab}`}>
       {tab === 'description' ? <>
         <Facts rows={[
-          ['pull request', `#${detail.number}`], ['state', detail.merged_at ? 'merged' : detail.state], ['author', detail.author],
           ['branch', detail.head && detail.base && <code>{detail.head} → {detail.base}</code>],
           ['opened', when(detail.created_at)], ['merged', when(detail.merged_at)],
           ['closed', !detail.merged_at && when(detail.closed_at)], ['labels', detail.labels.join(', ')],
-          ['reviews', detail.review_count], ['comments', detail.comment_count], ['inline comments', detail.review_comment_count],
         ]} />
-        <BodyText text={detail.body} truncated={detail.body_truncated} empty="no description." markdown={markdown} />
-      </> : <>
+        <GitHubContext detail={detail} markdown={markdown} />
+      </> : detail.files === null ? <p className="muted">files are unavailable. {problem(detail, 'files')}</p> : <>
         {files === 0 && <p className="muted">no changed files.</p>}
         {files > 3 && <ul className="file-list" aria-label="changed files">{detail.files.map((file, n) => <li key={n}>
           <a href={`#${id}-file-${n}`} onClick={event => {
@@ -609,7 +651,7 @@ function PrDetail({ detail, markdown }: { detail: Extract<Detail, { type: 'githu
           {file.patch_truncated && <p className="muted">diff cut at 300 lines.</p>}
         </section>)}
         {(detail.files_truncated || detail.files.some(file => file.patch_truncated || !file.patch)) && <p>
-          {detail.files_truncated && 'showing the first 20 files. '}<a href={`${detail.url}/files`} {...external}>view all files on github</a>
+          {detail.files_truncated && 'showing the first 20 files. '}open the pull request to see the full diff.
         </p>}
       </>}
     </div>
@@ -624,23 +666,70 @@ function Uploaded({ id, head }: { id: string; head: ReactNode }) {
   return module ? <module.ArtifactSummary id={id} head={head} /> : <>{head}<p className="muted" role="status">loading preview…</p></>
 }
 
+function problem(detail: GitHubParent, section: keyof GitHubParent['problems']) {
+  const reason = detail.problems[section]
+  return reason && githubProblems[reason]
+}
+
+function GitHubContext({ detail, markdown }: { detail: GitHubParent; markdown: Context }) {
+  const { context, checks, reviews, conversation } = detail
+  const reviewEvent = markdown.itemUrl?.includes('#pullrequestreview-')
+  const around = markdown.itemUrl?.includes('#')
+  const parentMarkdown = { ...markdown, itemUrl: context.url }
+  return <div className="activity-ticket">
+    <section>
+      <h3>description</h3>
+      <ContextDescription truncated={detail.body_truncated} shortened="description is shortened. open on GitHub to read the rest.">
+        <BodyText text={detail.body} truncated={false} empty="no description." markdown={parentMarkdown} />
+      </ContextDescription>
+    </section>
+    {context.type === 'pr' && <section>
+      <h3>checks and reviews</h3>
+      <Facts rows={[
+        ['checks', checks ? checks.total === 0 ? 'no check runs.' : <>
+          {checks.passed} passed · {checks.pending} pending · {checks.failed} failed{checks.other > 0 && ` · ${checks.other} neutral or skipped`}
+          {checks.truncated && <> · showing {checks.passed + checks.pending + checks.failed + checks.other} of {checks.total}</>}
+        </> : <>checks unavailable. {problem(detail, 'checks')}</>],
+        ['reviews', reviews ? reviews.total === 0 ? 'no reviews yet.' : <>
+          {reviews.approved} approved · {reviews.changes_requested} changes requested · {reviews.commented} commented
+          {reviews.dismissed > 0 && ` · ${reviews.dismissed} dismissed`}
+          {reviews.truncated && <> · based on at most the first 20 reviews{reviews.total !== null && ` of ${reviews.total}`}. {problem(detail, 'review_count')}</>}
+        </> : <>reviews unavailable. {problem(detail, 'reviews')}</>],
+      ]} />
+    </section>}
+    <section>
+      <h3>{reviewEvent ? 'conversation around this review' : around ? 'conversation around this comment' : 'recent comments'}</h3>
+      {problem(detail, 'event') && <p className="muted">the event {reviewEvent ? 'review' : 'comment'} is unavailable. {problem(detail, 'event')}</p>}
+      {(conversation === null || problem(detail, 'conversation')) && <p className="muted">{conversation ? 'nearby conversation' : 'conversation'} unavailable. {problem(detail, 'conversation')}</p>}
+      {conversation?.items.length === 0 && <p className="muted">{reviewEvent ? 'no reviews to show.' : 'no comments yet.'}</p>}
+      {conversation?.items.map(item => <article key={item.id} className={item.event ? 'comment activity-change' : 'comment'}>
+        <p className="meta">
+          {item.event && <strong>{reviewEvent ? 'event review' : 'event comment'}</strong>}
+          <span>{item.author ?? 'unknown author'}</span>{item.created_at && <Time iso={item.created_at} />}
+          {item.state && <span className={`review-state ${item.state}`}>{item.state.replaceAll('_', ' ')}</span>}
+        </p>
+        <ContextDescription truncated={item.body_truncated} shortened="this message is shortened. open on GitHub to read the rest.">
+          <BodyText text={item.body} truncated={false} empty="no text." markdown={item.event ? markdown : parentMarkdown} />
+        </ContextDescription>
+      </article>)}
+      {conversation && (conversation.truncated_before || conversation.truncated_after) && <p className="muted">this is a partial conversation. open on GitHub for the full thread.</p>}
+    </section>
+  </div>
+}
+
 function DetailView({ detail, markdown }: { detail: Detail; markdown: Context }) {
   switch (detail.type) {
     case 'github_pr': return <PrDetail detail={detail} markdown={markdown} />
-    case 'github_issue': case 'github_comment': case 'github_review': return <>
-      <p><a href={detail.context.url} {...external}>{detail.context.type === 'pr' ? 'PR' : 'issue'} #{detail.context.number}</a>
-        {detail.context.title && <> · {detail.context.title}</>}</p>
-      {detail.review?.state && <p><span className={`review-state ${detail.review.state}`}>{detail.review.state.replaceAll('_', ' ')}</span></p>}
-      <BodyText text={detail.body} truncated={detail.body_truncated} empty="no text." markdown={markdown} />
-    </>
+    case 'github_parent': return <GitHubContext detail={detail} markdown={markdown} />
     case 'github_push': return <>
+      {detail.commits.length === 0 && <p className="muted">no commits returned.</p>}
       <ul className="commits">{detail.commits.map((commit, n) => <li key={n}>
         {commit.sha && markdown.repo ? <a href={`https://github.com/${markdown.repo}/commit/${commit.sha}`} {...external}><code>{commit.sha.slice(0, 7)}</code></a>
           : <code>{commit.sha?.slice(0, 7) ?? '???????'}</code>} {commit.message?.slice(0, 200).split('\n')[0] ?? ''}
         {commit.message_truncated && <span className="muted"> (message cut)</span>}
         {commit.author && <span className="muted"> · {commit.author}</span>}
       </li>)}</ul>
-      {detail.commits_truncated && <p className="muted">some commits are not shown. <a href={detail.url} {...external}>view on github</a></p>}
+      {detail.commits_truncated && <p className="muted">some commits are not shown. open on GitHub for the full range.</p>}
     </>
     case 'github_create': return <Facts rows={[['ref', detail.ref && <code>{detail.ref}</code>]]} />
     case 'github_release': return <>
