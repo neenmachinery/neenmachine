@@ -366,6 +366,78 @@ p { color: light-dark(#234, #abc); background: var(--paper); }
     assert cli.run_check(tmp_path)[1]["problems"] == []
 
 
+def test_design_color_lint_finds_literals_throughout_values(tmp_path):
+    page = tmp_path / "index.html"
+    html = QUALITY_PAGE.format(body="<style>CSS</style>")
+    colors = """.x {
+  border: 1px solid #f00;
+  background: linear-gradient(#fff, #000);
+  color: var(--ink, #123);
+  box-shadow: 0 0 4px rgb(0 0 0 / 30%);
+  text-shadow: 1px 1px red;
+}"""
+    base = """:root { color-scheme: light dark; }
+.y {
+  --label: '#abc red rgb(0 0 0)';
+  --other-label: "#def white";
+  --image: url(red.svg#abc) url("red).svg#abc");
+  background: var(--blue-tint) url(#abc), url("#def");
+  color: var(--ink, light-dark(#123, #abc));
+}"""
+    for name in ("red.svg", "red).svg"):
+        (tmp_path / name).write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
+    page.write_text(html.replace("CSS", f"{base}\n{colors}"))
+    messages = problems(tmp_path, "warning")
+    assert [
+        msg.partition("custom color (")[2].partition(")")[0] for msg in messages
+    ] == [
+        "border",
+        "background",
+        "color",
+        "box-shadow",
+        "text-shadow",
+    ]
+    page.write_text(
+        html.replace(
+            "CSS",
+            f"""{base}
+@media (prefers-color-scheme: light) {{ {colors} }}
+@media (prefers-color-scheme: dark) {{ {colors} }}""",
+        )
+    )
+    assert cli.run_check(tmp_path)[1]["problems"] == []
+
+
+def test_design_phone_lint_skips_desktop_and_uncertain_media(tmp_path):
+    page = tmp_path / "index.html"
+    html = QUALITY_PAGE.format(body="<style>CSS</style>")
+    rule = ".x { width: 700px; white-space: nowrap; }"
+    queries = (
+        "screen and (min-width: 800px)",
+        "(prefers-color-scheme: dark) and (min-width: 800px)",
+        "screen and (width > 800px)",
+        "print",
+        "not screen and (min-width: 800px)",
+        "(min-width: 800px), (orientation: landscape)",
+        "screen and (max-width: 389px)",
+    )
+    css = "\n".join(f"@media {query} {{ {rule} }}" for query in queries)
+    css += (
+        f"\n@media {queries[0]} {{ @media (prefers-color-scheme: dark) {{ {rule} }} }}"
+    )
+    page.write_text(html.replace("CSS", css))
+    assert cli.run_check(page)[1]["problems"] == []
+
+    for css in (
+        rule,
+        f"@media (prefers-color-scheme: dark) {{ {rule} }}",
+        f"@media only screen and (min-width: 390px) and (max-width: 550px) {{ {rule} }}",
+    ):
+        page.write_text(html.replace("CSS", css))
+        width, nowrap = problems(page, "warning")
+        assert "fixed pixel width" in width and "white-space: nowrap" in nowrap
+
+
 def test_design_css_shared_bundle_files_and_color_opt_in(tmp_path):
     kit = '<link rel="stylesheet" href="/_kit/v1/nm-page.css">'
     html = QUALITY_PAGE.format(

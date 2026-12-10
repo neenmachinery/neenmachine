@@ -1080,23 +1080,25 @@ def reload_warning(url, parts):
     )
 
 
+_CSS_STRING = r""""(?:[^"\\\n\r\f]++|\\[\s\S])*+"?|'(?:[^'\\\n\r\f]++|\\[\s\S])*+'?"""
 # Recognize boundaries without treating comments, strings or url(...) as declarations.
 _CSS_TOKEN = re.compile(
-    r"""/\*(?:[^*]++|\*(?!/))*+(?:\*/|$)|"(?:[^"\\\n\r\f]++|\\[\s\S])*+"?|'
-        (?:[^'\\\n\r\f]++|\\[\s\S])*+'?|\\[\s\S]|[{}();\[\]]""",
-    re.VERBOSE,
+    rf"/\*(?:[^*]++|\*(?!/))*+(?:\*/|$)|{_CSS_STRING}|\\[\s\S]|[{{}}();\[\]]"
 )
-_SCHEME_MEDIA = re.compile(
-    r"@media\s*\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)", re.IGNORECASE
-)
-_DESKTOP_MEDIA = re.compile(
-    r"@media\s*\(\s*min-width\s*:\s*(\d+(?:\.\d+)?)px\s*\)", re.IGNORECASE
-)
+_SCHEME_TERM = r"\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)"
+_SCHEME_MEDIA = re.compile(rf"@media\s*{_SCHEME_TERM}", re.IGNORECASE)
+_SCREEN_MEDIA = re.compile(r"(?:only\s+)?(?:all|screen)")
 _PIXELS = re.compile(r"\+?(\d+(?:\.\d+)?|\.\d+)px")
+_WIDTH_TERM = re.compile(rf"\(\s*(min|max)-width\s*:\s*{_PIXELS.pattern}\s*\)")
+_PHONE_WIDTH = 390
+_COLOR_VALUE_TOKEN = re.compile(
+    rf"url\((?:{_CSS_STRING}|\\[\s\S]|[^)'\"\\]++)*+\)?"
+    rf"|{_CSS_STRING}|\\[\s\S]|\#[\w-]++|[\w-]++\(?|[()]"
+)
 _LITERAL_COLOR = re.compile(
-    r"#(?:[a-f0-9]{3}|[a-f0-9]{4}|[a-f0-9]{6}|[a-f0-9]{8})(?![\w-])"
+    r"#(?:[a-f0-9]{3}|[a-f0-9]{4}|[a-f0-9]{6}|[a-f0-9]{8})"
     r"|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\("
-    r"|(?:black|white|gray|grey|silver|red|maroon|purple|fuchsia|green|lime|olive|yellow|navy|blue|teal|aqua|orange|rebeccapurple)\b"
+    r"|black|white|gray|grey|silver|red|maroon|purple|fuchsia|green|lime|olive|yellow|navy|blue|teal|aqua|orange|rebeccapurple"
 )
 _COLOR_PROPERTIES = {
     "color",
@@ -1147,6 +1149,43 @@ def css_statements(text, start_line):
     )
 
 
+def media_applies_to_phone(query):
+    # shortcut: only simple conjunctions are understood; skip ambiguous queries
+    # rather than guessing about alternatives, negation, or unknown features.
+    terms = [term.strip() for term in re.split(r"(?<=\s)and(?=\s)", query)]
+    if _SCREEN_MEDIA.fullmatch(terms[0]):
+        terms = terms[1:]
+    for term in terms:
+        if re.fullmatch(_SCHEME_TERM, term):
+            continue
+        match = _WIDTH_TERM.fullmatch(term)
+        if not match:
+            return False
+        bound, pixels = match.groups()
+        if (
+            float(pixels) > _PHONE_WIDTH
+            if bound == "min"
+            else float(pixels) < _PHONE_WIDTH
+        ):
+            return False
+    return True
+
+
+def has_literal_color(value):
+    # A light-dark() value already supplies both schemes, even inside a fallback.
+    paired_depth = 0
+    for match in _COLOR_VALUE_TOKEN.finditer(value):
+        token = match[0]
+        if token == "light-dark(" or (paired_depth and token.endswith("(")):
+            paired_depth += 1
+        elif paired_depth:
+            if token == ")":
+                paired_depth -= 1
+        elif _LITERAL_COLOR.fullmatch(token):
+            return True
+    return False
+
+
 class QualityCSS:
     def __init__(self):
         self.both_schemes = False
@@ -1156,19 +1195,20 @@ class QualityCSS:
     def scan(self, text, line, inline=False):
         # shortcut: no cascade, selector matching, imports or CSS escape decoding;
         # keep the lint to common authored forms until browser checks are needed.
-        frames = [(None if inline else "@root", "base", False, {})]
+        frames = [(None if inline else "@root", "base", True, {})]
         for statement, where, delimiter in css_statements(text, line):
-            selector, scheme, desktop, declarations = frames[-1]
+            selector, scheme, phone, declarations = frames[-1]
             if delimiter == "{":
                 if inline:
                     break
                 if match := _SCHEME_MEDIA.fullmatch(statement):
                     scheme = match[1].lower()
-                elif statement.lower().startswith("@media"):
+                elif re.match(r"@media(?![\w-])", statement, re.IGNORECASE):
                     scheme = "conditional"
-                if match := _DESKTOP_MEDIA.fullmatch(statement):
-                    desktop |= float(match[1]) > 390
-                frames.append((statement or "@invalid", scheme, desktop, {}))
+                    phone = phone and media_applies_to_phone(
+                        statement[6:].strip().lower()
+                    )
+                frames.append((statement or "@invalid", scheme, phone, {}))
                 continue
             if selector is None or not selector.startswith("@"):
                 prop, colon, value = statement.partition(":")
@@ -1197,7 +1237,7 @@ class QualityCSS:
                         or prop.endswith("-color")
                         or prop.startswith("--")
                     ):
-                        literal = bool(_LITERAL_COLOR.match(value))
+                        literal = has_literal_color(value)
                         if (
                             literal
                             or (scheme in {"light", "dark"})
@@ -1209,7 +1249,7 @@ class QualityCSS:
                                 where if literal else None
                             )
             if delimiter in {"}", ""}:
-                if not desktop:
+                if phone:
                     self.mobile.extend(self.mobile_findings(declarations))
                 if len(frames) > 1:
                     frames.pop()
@@ -1224,7 +1264,7 @@ class QualityCSS:
                 and declarations.get(bound, (0, ""))[1] == "100%"
             ):
                 continue
-            if (match := _PIXELS.fullmatch(value)) and float(match[1]) > 390:
+            if (match := _PIXELS.fullmatch(value)) and float(match[1]) > _PHONE_WIDTH:
                 yield (
                     where,
                     f"fixed pixel {prop} can exceed a 390px phone; use a fluid size (for example width: 100%; max-width: 42rem)",
