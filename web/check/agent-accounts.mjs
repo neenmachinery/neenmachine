@@ -162,6 +162,32 @@ async function verify(browser, name, width, colorScheme) {
     capable = false
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
     await dialog.getByText(/open sign-in in a browser on the agent host/).waitFor()
+    if (touch) {
+      await page.keyboard.press('Escape')
+      await dialog.waitFor({ state: 'detached' })
+      // Capture the opening geometry without racing the dialog transition from Node.
+      const opening = await page.evaluateHandle((names) => {
+        const frame = { targets: null }
+        const observer = new MutationObserver(() => {
+          const popup = document.querySelector('.agent-settings[data-open]')
+          if (!popup) return
+          const buttons = [...popup.querySelectorAll('button')]
+          const targets = names.map((name) => buttons.find((node) => node.textContent.trim() === name))
+          if (targets.some((node) => !node)) return
+          frame.targets = targets.map((node, i) => ({ name: names[i], ...node.getBoundingClientRect().toJSON() }))
+          observer.disconnect()
+        })
+        observer.observe(document.body, { childList: true, subtree: true, attributes: true })
+        return frame
+      }, ['refresh usage', 'sign in to codex', 'sign in to claude', 'close'])
+      await press(opener)
+      const targets = await page.waitForFunction((frame) => frame.targets, opening)
+      for (const { name, width, height } of await targets.jsonValue()) {
+        assert.ok(width >= 44 && height >= 44,
+          `${stem} capability-false: ${name} must be at least 44×44px; got ${width.toFixed(2)}×${height.toFixed(2)}px`)
+      }
+      assert.equal(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth), true)
+    }
     await openLogin()
     await dialog.getByText(/waiting for codex/).waitFor()
     assert.equal(await field.count(), 0)
