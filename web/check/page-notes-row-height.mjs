@@ -29,7 +29,7 @@ const geometry = rows => rows.evaluateAll(items => items.map(row => ({
 async function round(browser, width, colorScheme, gap, label) {
   const touch = width === 390
   // Leave room for all four fixed targets even when the old layout wraps at 125%.
-  const page = await browser.newPage({ viewport: { width, height: touch ? 1300 : 900 }, hasTouch: touch,
+  const page = await browser.newPage({ viewport: { width, height: touch ? 1500 : 900 }, hasTouch: touch,
     isMobile: touch, colorScheme, reducedMotion: 'reduce', serviceWorkers: 'block' })
   page.setDefaultTimeout(5000)
   // At 15px, each name fits with “just now” but wraps with “1 min ago” on the old layout.
