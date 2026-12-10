@@ -58,7 +58,10 @@ def _host(url: str) -> str | None:
 
 def _urls(found: dict) -> set[str]:
     texts = [found.get("body"), found.get("description")]
-    texts += [comment.get("body") for comment in found.get("comments", [])]
+    comments = found.get("comments", []) or (found.get("conversation") or {}).get(
+        "items", []
+    )
+    texts += [comment.get("body") for comment in comments]
     return {
         url.rstrip(".,;:!?*_~")
         for text in texts

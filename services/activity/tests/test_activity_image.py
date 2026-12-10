@@ -40,7 +40,13 @@ def proxy(tmp_path, monkeypatch):
     monkeypatch.setattr(detail, "_cache", {})
     monkeypatch.setattr(image, "_signed", {})
     gh_calls, sent, replies = [], [], {}
-    pull = {"title": "t", "body": f"![shot]({_ASSET})\n![raw]({_SIGNED})\n"}
+    pull = {
+        "number": 9,
+        "state": "open",
+        "comments": 0,
+        "title": "t",
+        "body": f"![shot]({_ASSET})\n![raw]({_SIGNED})\n",
+    }
 
     def gh_get(path, accept=None, environ=None):
         gh_calls.append((path, accept))
@@ -51,6 +57,7 @@ def proxy(tmp_path, monkeypatch):
             f"repos/{_REPO}/pulls/9": pull,
             f"repos/{_REPO}/pulls/9/files?per_page=21": [],
             f"repos/{_REPO}/pulls/9/reviews?per_page=1": [],
+            f"repos/{_REPO}/pulls/9/reviews?per_page=20": [],
         }[path], {}
 
     data = json.loads(

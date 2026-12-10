@@ -102,6 +102,11 @@ def test_pr_files_and_caps(request_detail, monkeypatch):
             "pulls/9": (pr, {}),
             "pulls/9/files?per_page=21": (files, {}),
             "pulls/9/reviews?per_page=1": ([fixture["review"]], {b"link": links}),
+            "pulls/9/reviews?per_page=20": ([fixture["review"]], {}),
+            f"commits/{'a' * 40}/check-runs?per_page=100": (
+                {"check_runs": [], "total_count": 0},
+                {},
+            ),
         },
     )
     response = request_detail("github", "pr_merged", f"{_GH}/pull/9")
@@ -109,19 +114,17 @@ def test_pr_files_and_caps(request_detail, monkeypatch):
     result = response.json()
     detail = result["detail"]
     assert result["event"]["kind"] == "pr_merged" and result["error"] is None
-    assert detail["type"] == "github_pr" and detail["url"] == f"{_GH}/pull/9"
+    assert detail["type"] == "github_pr" and detail["context"]["url"] == f"{_GH}/pull/9"
     assert detail["author"] == "octocat" and (detail["head"], detail["base"]) == (
         "preview",
         "main",
     )
     assert detail["labels"] == ["bug"] and detail["merged_at"] == _AT
-    assert (
-        detail["review_count"],
-        detail["comment_count"],
-        detail["review_comment_count"],
-    ) == (12, 3, 2)
+    assert detail["state"] == "merged"
+    assert detail["reviews"]["total"] == 12 and detail["reviews"]["approved"] == 1
+    assert detail["checks"]["total"] == 0 and detail["conversation"]["items"] == []
     assert detail["body"].startswith("## Preview\n<em>Raw text</em>\n[redacted]\n")
-    assert detail["body_truncated"] and len(detail["body"].encode()) <= 65536
+    assert detail["body_truncated"] and len(detail["body"].encode()) <= 16384
     assert len(detail["files"]) == 20 and detail["files_truncated"]
     assert detail["files"][0] == {
         "filename": "preview.ts",
@@ -136,46 +139,6 @@ def test_pr_files_and_caps(request_detail, monkeypatch):
         and not detail["files"][1]["patch_truncated"]
         and detail["files"][1]["previous_filename"] == "old-icon.png"
     )
-
-
-def test_github_issue_comment_and_review_context(request_detail, monkeypatch):
-    fixture = _fixture("github")
-    _github_responses(
-        monkeypatch,
-        {
-            "issues/7": (fixture["issue"], {}),
-            "issues/comments/123": (fixture["comment"], {}),
-            "pulls/9": (fixture["pull"], {}),
-            "pulls/9/reviews/456": (fixture["review"], {}),
-        },
-    )
-    context = {
-        "type": "issue",
-        "number": 7,
-        "title": "Broken preview",
-        "url": f"{_GH}/issues/7",
-    }
-    for kind, path, body in (
-        ("issue_opened", "issues/7", "issue"),
-        ("comment", "issues/7#issuecomment-123", "comment"),
-        ("review", "pull/9#pullrequestreview-456", "review"),
-    ):
-        response = request_detail("github", kind, f"{_GH}/{path}")
-        assert response.status_code == 200
-        assert response.json()["detail"] == {
-            "type": f"github_{body}",
-            "body": fixture[body]["body"],
-            "body_truncated": False,
-            "context": context
-            if body != "review"
-            else {
-                "type": "pr",
-                "number": 9,
-                "title": "Fix the preview",
-                "url": f"{_GH}/pull/9",
-            },
-            **({"review": {"state": "approved"}} if body == "review" else {}),
-        }
 
 
 def test_github_push_commits(request_detail, monkeypatch):
@@ -309,12 +272,12 @@ def test_upstream_errors_keep_the_event(request_detail, monkeypatch):
 
     monkeypatch.setattr(github, "_get", failed)
     response = request_detail("github", "issue_opened", f"{_GH}/issues/7")
-    assert response.status_code == 502
+    assert response.status_code == 404
     payload = response.json()
     assert payload == {
         "event": payload["event"],
         "detail": None,
-        "error": "GitHub detail request failed",
+        "error": "GitHub parent unavailable",
     }
     assert payload["event"]["id"] == 1 and "fake credential" not in response.text
     response = request_detail("linear", "issue_created", _LINEAR, scope="ENG")
@@ -376,7 +339,7 @@ def test_detail_cache(request_detail, monkeypatch):
             response = client.get(url)
             assert (response.status_code, len(calls)) == (status, total)
             if status == 200:
-                assert response.json()["detail"]["type"] == "github_issue"
+                assert response.json()["detail"]["type"] == "github_parent"
                 assert response.json()["event"]["id"] == 1
 
         # 403 is not cached: once the repo is allowlisted, the next open fetches.
@@ -399,10 +362,10 @@ def test_detail_cache(request_detail, monkeypatch):
 @pytest.mark.parametrize(
     ("kind", "path", "state", "lifetime"),
     [
-        # SHA-named commits and a closed or merged PR's files no longer change.
+        # SHA-named commits no longer change, but every PR conversation can.
         ("push", f"compare/{'a' * 40}...{'b' * 40}", None, 24 * 3600),
-        ("pr_merged", "pull/9", "closed", 24 * 3600),
-        ("pr_closed", "pull/9", "closed", 24 * 3600),
+        ("pr_merged", "pull/9", "closed", detail._CACHE_SECONDS),
+        ("pr_closed", "pull/9", "closed", detail._CACHE_SECONDS),
         # The PR state, not the event kind, decides: an opened PR may be merged later.
         ("pr_opened", "pull/9", "open", detail._CACHE_SECONDS),
         ("issue_closed", "issues/7", "closed", detail._CACHE_SECONDS),
@@ -423,6 +386,8 @@ def test_detail_cache_lifetime(
             return fixture["files"], {}
         if path.startswith("pulls/9/reviews"):
             return [fixture["review"]], {}
+        if "/check-runs?" in path:
+            return {"check_runs": [], "total_count": 0}, {}
         return {**fixture["pull" if path == "pulls/9" else "issue"], "state": state}, {}
 
     monkeypatch.setattr(github, "_get", get)
@@ -444,7 +409,7 @@ def test_detail_cache_drops_expired_entries_on_store(request_detail, monkeypatch
         monkeypatch,
         {
             "issues/7": (_fixture("github")["issue"], {}),
-            "issues/8": (_fixture("github")["issue"], {}),
+            "issues/8": ({**_fixture("github")["issue"], "number": 8}, {}),
         },
     )
     request_detail("github", "issue_opened", f"{_GH}/issues/7")
@@ -580,7 +545,10 @@ def test_consecutive_polls_reuse_warm_details(request_detail, monkeypatch):
 
     def get(path, accept=None, environ=None):
         calls.append(path)
-        return _fixture("github")["issue"], {}
+        return {
+            **_fixture("github")["issue"],
+            "number": int(path.rsplit("/", 1)[-1]),
+        }, {}
 
     monkeypatch.setattr(github, "_get", get)
     monkeypatch.setattr(detail, "monotonic", lambda: now[0])
@@ -893,3 +861,208 @@ def test_ticket_detail_validates_sequence_before_fetch(
     )
     assert response.status_code == 502
     assert requests == []
+
+
+@pytest.mark.parametrize("inline", [False, True])
+@pytest.mark.parametrize("drift", [False, True])
+def test_github_comment_window(request_detail, monkeypatch, inline, drift):
+    fixture = _fixture("github")
+    parent = "pulls/9" if inline else "issues/7"
+    event_path = "pull/9#discussion_r106" if inline else "issues/7#issuecomment-106"
+    exact = "pulls/comments/106" if inline else "issues/comments/106"
+    parent_row = fixture["pull" if inline else "issue"]
+    parent_row["review_comments" if inline else "comments"] = 14
+    rows = [{"id": n, "body": str(n), "created_at": _AT} for n in range(101, 115)]
+    long_body = "credential\n" + "€" * 8192
+    monkeypatch.setenv("GH_TOKEN", "credential")
+    event = dict(rows[5], body=long_body, html_url=f"{_GH}/{event_path}")
+    responses = {
+        parent: (parent_row, {}),
+        exact: (event, {}),
+        f"{parent}/comments?per_page=1&since=2026-12-01T02%3A59%3A59Z": (
+            [event],
+            {b"link": b'<https://other.invalid/?page=9>; rel="last"'},
+        ),
+        f"{parent}/comments?per_page=5&page=2": (
+            rows[6:11] if drift else rows[5:10],
+            {},
+        ),
+    }
+    if not drift:
+        responses[f"{parent}/comments?per_page=5&page=1"] = rows[:5], {}
+    if inline:
+        responses.update(
+            {
+                "pulls/9/reviews?per_page=1": ([], {}),
+                "pulls/9/reviews?per_page=20": ([], {}),
+                f"commits/{'a' * 40}/check-runs?per_page=100": (
+                    {"total_count": 0, "check_runs": []},
+                    {},
+                ),
+            }
+        )
+    calls = []
+
+    def get(path, accept=None, environ=None):
+        calls.append(path)
+        assert path.startswith(f"repos/{_REPO}/")
+        return responses[path.removeprefix(f"repos/{_REPO}/")]
+
+    monkeypatch.setattr(github, "_get", get)
+    response = request_detail("github", "comment", f"{_GH}/{event_path}")
+    assert response.status_code == 200
+    parent_context = response.json()["detail"]
+    assert parent_context["context"]["type"] == ("pr" if inline else "issue")
+    assert parent_context["body"] == parent_row["body"]
+    assert (parent_context["checks"] is not None) == inline
+    assert parent_context["problems"] == {}
+    window = parent_context["conversation"]
+    assert window["truncated_before"] and window["truncated_after"]
+    assert [item["id"] for item in window["items"]] == (
+        ["106"] if drift else ["104", "105", "106", "107", "108"]
+    )
+    (shown,) = [item for item in window["items"] if item["event"]]
+    assert shown["id"] == "106" and shown["body_truncated"]
+    assert (
+        shown["body"].startswith("[redacted]\n€")
+        and len(shown["body"].encode()) <= 8192
+    )
+    assert len(calls) == len(set(calls)) == len(responses)
+    assert len(calls) <= (8 if inline else 5)
+
+
+@pytest.mark.parametrize("event_id", [4, 21])
+def test_github_review_and_check_summary(request_detail, monkeypatch, event_id):
+    parent = _fixture("github")["pull"]
+    rows = [
+        {"id": n, "state": "COMMENTED", "user": {"login": str(n)}, "submitted_at": _AT}
+        for n in range(1, 22)
+    ]
+    rows[0].update(state="APPROVED", user={"login": "author"})
+    rows[1].update(state="CHANGES_REQUESTED", user={"login": "Author"})
+    rows[2].update(state="PENDING", user={"login": "AUTHOR"}, submitted_at=None)
+    rows[-1].update(state="APPROVED")  # cannot change the first-20 summary
+    checks = [
+        {"status": "completed", "conclusion": c}
+        for c in ("success", "failure", "neutral")
+    ]
+    checks += [{"status": "in_progress", "conclusion": None}] * 97 + [
+        {"status": "completed", "conclusion": "success"}
+    ]
+    responses = {
+        "pulls/9": (parent, {}),
+        f"pulls/9/reviews/{event_id}": (rows[event_id - 1], {}),
+        "pulls/9/reviews?per_page=20": (rows, {}),
+        "pulls/9/reviews?per_page=1": (
+            [rows[0]],
+            {
+                b"link": b'<https://api.github.com/?page=2>; rel="next", <https://api.github.com/?page=21>; rel="last"'
+            },
+        ),
+        f"commits/{'a' * 40}/check-runs?per_page=100": (
+            {"total_count": 101, "check_runs": checks},
+            {},
+        ),
+    }
+    calls = []
+
+    def get(path, accept=None, environ=None):
+        calls.append(path)
+        if "check-runs" in path:
+            assert accept == "application/vnd.github+json"
+        return responses[path.removeprefix(f"repos/{_REPO}/")]
+
+    monkeypatch.setattr(github, "_get", get)
+    response = request_detail(
+        "github", "review", f"{_GH}/pull/9#pullrequestreview-{event_id}"
+    )
+    context = response.json()["detail"]
+    assert response.status_code == 200 and context["problems"] == {}
+    assert context["checks"] == {
+        "total": 101,
+        "passed": 1,
+        "failed": 1,
+        "pending": 97,
+        "other": 1,
+        "truncated": True,
+    }
+    assert context["reviews"] == {
+        "total": 21,
+        "approved": 0,
+        "changes_requested": 1,
+        "commented": 17,
+        "dismissed": 0,
+        "truncated": True,
+    }
+    items = context["conversation"]["items"]
+    assert [item["id"] for item in items] == (
+        ["2", "3", "4", "5", "6"] if event_id == 4 else ["21"]
+    )
+    assert [item["id"] for item in items if item["event"]] == [str(event_id)]
+    assert len(calls) == 5
+
+
+@pytest.mark.parametrize(
+    ("kind", "status", "expected"),
+    [
+        ("http", 403, 403),
+        ("http", 500, 502),
+        ("rate_limit", 403, 503),
+    ],
+)
+def test_github_parent_errors(request_detail, monkeypatch, kind, status, expected):
+    def get(path, accept=None, environ=None):
+        raise github.GitHubError(kind, "private error", status=status)
+
+    monkeypatch.setattr(github, "_get", get)
+    response = request_detail("github", "pr_opened", f"{_GH}/pull/9")
+    assert response.status_code == expected
+    assert response.json()["event"] and response.json()["detail"] is None
+    assert "private error" not in response.text
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [{"number": True}, {"state": {"open": True}}, {"body": []}, {"pull_request": {}}],
+)
+def test_github_parent_rejects_invalid_shape(request_detail, monkeypatch, patch):
+    issue = {**_fixture("github")["issue"], **patch}
+    _github_responses(monkeypatch, {"issues/7": (issue, {})})
+    response = request_detail("github", "issue_opened", f"{_GH}/issues/7")
+    assert response.status_code == 502 and response.json()["detail"] is None
+
+
+def test_github_partial_detail_preserves_parent(request_detail, monkeypatch):
+    fixture = _fixture("github")
+    parent = dict(fixture["pull"], comments=2)
+    responses = {
+        "pulls/9": (parent, {}),
+        "pulls/9/reviews?per_page=20": ([dict(fixture["review"], state={})], {}),
+        "pulls/9/reviews?per_page=1": ([fixture["review"]], {}),
+        "issues/9/comments?per_page=5&page=1": ([{"id": True}, {}], {}),
+    }
+
+    def get(path, accept=None, environ=None):
+        if "check-runs" in path:
+            raise github.GitHubError("rate_limit", "private", status=429)
+        if "issues/comments/123" in path:
+            raise github.GitHubError("http", "private", status=404)
+        return responses[path.removeprefix(f"repos/{_REPO}/")]
+
+    monkeypatch.setattr(github, "_get", get)
+    response = request_detail("github", "comment", f"{_GH}/pull/9#issuecomment-123")
+    assert response.status_code == 200
+    context = response.json()["detail"]
+    assert context["body"] == parent["body"]
+    assert (
+        context["checks"] is None
+        and context["reviews"] is None
+        and context["conversation"] is None
+    )
+    assert context["problems"] == {
+        "event": "missing",
+        "checks": "rate_limit",
+        "reviews": "upstream",
+        "conversation": "upstream",
+    }
+    assert "private" not in response.text
