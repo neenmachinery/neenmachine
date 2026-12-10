@@ -15,13 +15,17 @@ export function useAgentDrafts() {
 export function useAgentDelivery(id: string | null, store: ReturnType<typeof useAgentDrafts>, messages: Message[], canWrite: boolean,
   receive: (id: string, message: Message) => Promise<void>, unavailable: () => void, hostContext: boolean, refreshStatus: () => void) {
   const draft = store.drafts.get(id) ?? { text: '' }
-  const failedOnServer = messages.find((row) => draft.failed?.body.delivery_id === row.delivery_id)
-  const unresolved = messages.some((row) => row.state === 'delivery_unknown')
+  const confirmed = !!draft.failed && messages.some((row) => row.delivery_id === draft.failed?.body.delivery_id && row.state === 'sent')
+  const unresolved = messages.find((row) => row.state === 'delivery_unknown' && row.delivery_id)
+  const failure = (confirmed ? undefined : draft.failed) ?? (id && unresolved?.delivery_id ? { unknown: true, body: {
+    conversation_id: id, text: unresolved.text, delivery_id: unresolved.delivery_id,
+    ...(unresolved.context && { context: { kind: unresolved.context.kind, id: unresolved.context.id } }),
+  } } : undefined)
   useEffect(() => {
-    if (failedOnServer?.state === 'sent') store.set(id, {
-      failed: undefined, error: '', text: draft.text.trim() === failedOnServer.text ? '' : draft.text,
+    if (confirmed) store.set(id, {
+      failed: undefined, error: '', text: draft.text.trim() === draft.failed?.body.text ? '' : draft.text,
     })
-  }, [failedOnServer])
+  }, [id, confirmed, draft.failed])
 
   async function deliver(body: Delivery) {
     if (!canWrite || store.pending.current.has(id)) return
@@ -31,30 +35,35 @@ export function useAgentDelivery(id: string | null, store: ReturnType<typeof use
       return
     }
     store.pending.current.add(id)
-    store.set(id, { text: body.text, sending: body, error: '' })
+    store.set(id, { ...(failure ? {} : { text: body.text }), sending: body, error: '' })
     try {
       const result = await sendDelivery(body)
       const unknown = result.message.state === 'delivery_unknown'
-      const failure = unknown ? { body, unknown } : undefined
-      store.set(id, { failed: id === null ? undefined : failure, ...(unresolved ? {} : { text: '' }) })
-      if (id === null && failure) store.set(result.conversation_id, { failed: failure })
+      const nextFailure = unknown ? { body, unknown } : undefined
+      const remaining = !failure ? (unknown ? body.text : '') : !unknown && draft.text.trim() === body.text ? '' : draft.text
+      if (id === null) {
+        store.set(id, { failed: undefined, text: '' })
+        if (nextFailure || remaining) store.set(result.conversation_id, { failed: nextFailure, text: remaining })
+      } else store.set(id, { failed: nextFailure, text: remaining })
       await receive(result.conversation_id, result.message)
     } catch (cause) {
       const refused = cause instanceof AgentRefusal
-      if (refused && cause.limit && !draft.failed?.unknown) {
+      if (refused && cause.limit && !failure?.unknown) {
         store.set(id, { error: cause.limit, failed: undefined })
         refreshStatus()
         return
       }
       if (refused && cause.code === 'engine_unavailable') unavailable()
       if (refused && cause.code === 'context_unsupported') refreshStatus()
-      store.set(id, { error: refused ? cause.message : '', failed: { body, unknown: draft.failed?.unknown === true || !refused } })
+      store.set(id, { error: '', failed: { body, unknown: failure?.unknown === true || !refused } })
     } finally {
       store.pending.current.delete(id)
       store.set(id, { sending: undefined })
     }
   }
 
-  return { ...draft, sending: !!draft.sending, pendingDelivery: draft.sending, deliver, unresolved, failedOnServer,
-    edit: (text: string) => store.set(id, { text }), clearFailure: () => store.set(id, { failed: undefined, error: '' }) }
+  return { text: draft.text, error: draft.error, sending: !!draft.sending, pendingDelivery: draft.sending, deliver, failure,
+    edit: (text: string) => store.set(id, { text }), keepEditing: () => {
+      if (!store.pending.current.has(id) && !failure?.unknown) store.set(id, { failed: undefined, error: '' })
+    } }
 }

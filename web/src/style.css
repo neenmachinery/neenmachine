@@ -1858,10 +1858,16 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
   .agent-compose > .button { width: var(--target-coarse); }
   .agent-compose > textarea.input { min-height: var(--target-coarse); }
 }
-.agent-error { margin: 0; overflow-wrap: anywhere; }
+.agent-error { margin: 0; overflow-wrap: anywhere; color: color-mix(in srgb, var(--fg) 70%, var(--red)); }
+.agent-banner { --agent-signal: var(--yellow); display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+  justify-content: space-between; padding: 8px 12px; border-radius: var(--radius-control);
+  border: 1px solid color-mix(in srgb, var(--agent-signal) 45%, var(--line-control));
+  background: color-mix(in srgb, var(--agent-signal) 12%, var(--bg-pop)); color: var(--fg); }
+.agent-banner.danger { --agent-signal: var(--red); }
+.agent-banner p { margin: 2px 0 0; }
+.agent-feedback-inset:empty { display: none; }
 .agent-compose-hint { display: none; margin: 0; }
 @media (pointer: fine) { .agent-compose-hint { display: block; } }
-.agent-delivery { color: var(--muted); }
 .agent-inset { padding: 8px var(--gutter); }
 .agent-audit { overflow: auto; flex: 1; min-height: 0; }
 .agent-audit ol { margin: 0; padding: 0; list-style: none; }

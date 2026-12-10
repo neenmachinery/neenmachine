@@ -86,7 +86,8 @@ export function useAgentThread(id: string | null, signals: ThreadSignals) {
   const [state, commitAction] = useReducer((state: ThreadState, action: Action | 'reset') =>
     action === 'reset' ? initial : reduce(state, action), initial)
   const [connected, setConnected] = useState(false)
-  const [loadError, setLoadError] = useState('')
+  const [connectionIssue, setConnectionIssue] = useState<'snapshot' | 'stream' | 'missing'>()
+  const retryConnection = useRef<() => void>(undefined)
   const [aborting, setAborting] = useState(false)
   const [selection, select] = useState(() => ({ id, abortPending: false }))
   const current = useRef(selection)
@@ -95,7 +96,7 @@ export function useAgentThread(id: string | null, signals: ThreadSignals) {
     select({ id, abortPending: false })
     commitAction('reset')
     setConnected(false)
-    setLoadError('')
+    setConnectionIssue(undefined)
     setAborting(false)
   }
   const dispatch = (action: Action) => { if (current.current === selection) commitAction(action) }
@@ -124,7 +125,7 @@ export function useAgentThread(id: string | null, signals: ThreadSignals) {
           if (signal.aborted || current.current !== selection) return
           delete lastFailure.stream
           delay = 2_000
-          setLoadError('')
+          setConnectionIssue(undefined)
           setConnected(true)
         }, (eventId, event) => {
           if (signal.aborted || current.current !== selection) return
@@ -146,7 +147,7 @@ export function useAgentThread(id: string | null, signals: ThreadSignals) {
             console.error(`[agent] ${message}`)
             lastFailure[step] = message
           }
-          setLoadError(message)
+          setConnectionIssue(cause instanceof AgentRefusal && cause.code === 'not_found' ? 'missing' : step)
           setConnected(false)
         }, 1_000)
         if (cause instanceof AgentRefusal && cause.code === 'not_found') return
@@ -162,18 +163,21 @@ export function useAgentThread(id: string | null, signals: ThreadSignals) {
       clearTimeout(report)
       clearTimeout(retry)
     }
-    const resume = (event: PageTransitionEvent) => {
-      if (!event.persisted || !ctrl.signal.aborted) return
+    const reconnect = () => {
+      stop()
       ctrl = new AbortController()
       delay = 2_000
       setConnected(false)
       latest.current.reconnect()
       void connect(id, ctrl.signal)
     }
+    const resume = (event: PageTransitionEvent) => { if (event.persisted && ctrl.signal.aborted) reconnect() }
+    retryConnection.current = reconnect
     window.addEventListener('pagehide', stop)
     window.addEventListener('pageshow', resume)
     void connect(id, ctrl.signal)
     return () => {
+      retryConnection.current = undefined
       window.removeEventListener('pagehide', stop)
       window.removeEventListener('pageshow', resume)
       stop()
@@ -193,5 +197,5 @@ export function useAgentThread(id: string | null, signals: ThreadSignals) {
     }
   }
 
-  return { ...state, connected, loadError, dispatch, abort, aborting }
+  return { ...state, connected, connectionIssue, reconnect: () => retryConnection.current?.(), dispatch, abort, aborting }
 }

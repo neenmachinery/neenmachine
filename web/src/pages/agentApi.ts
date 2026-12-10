@@ -13,10 +13,8 @@ export function connectionFailureMessage(step: 'status' | 'list' | 'snapshot' | 
   return `${step}: ${message}`
 }
 
-export function connectionFailure(step: 'status' | 'list', cause: unknown) {
-  const message = connectionFailureMessage(step, cause)
-  console.error(`[agent] ${message}`)
-  return message
+export function reportConnectionFailure(step: 'status' | 'list', cause: unknown) {
+  console.error(`[agent] ${connectionFailureMessage(step, cause)}`)
 }
 export type Tool = { call_id: string; name: string; status: 'running' | 'done' | 'error'; summary: string; approval_id?: string | null }
 const contextKinds = ['ticket', 'artifact', 'page', 'board', 'activity'] as const
