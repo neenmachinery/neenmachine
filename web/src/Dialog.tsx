@@ -1,5 +1,5 @@
 import { Dialog as Base } from '@base-ui/react/dialog'
-import { type KeyboardEvent, type MouseEvent, type ReactNode, type SyntheticEvent, type RefObject, useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, type MouseEvent, type ReactNode, type SyntheticEvent, type RefObject, useRef, useState } from 'react'
 import { actsOnOnePress, isSecondPress } from './onePress'
 
 // WebKit does not focus buttons on pointer activation. Give Base UI the real opener.
@@ -61,29 +61,6 @@ function containTab(event: KeyboardEvent<HTMLElement>) {
   }
 }
 
-// A multi-step dialog keeps, as its minimum height (on a desktop, style.css), the height it had when its step last
-// changed: a shorter next step leaves the spot of the button just pressed inside the dialog, so a second press there does
-// not land on the backdrop and close it. Within a step the dialog fits its content. A window resize drops the minimum.
-function useStepFloor(step: number | undefined) {
-  const popup = useRef<HTMLElement>(null)
-  // The height on screen before this render: the observer runs after layout, this effect before it.
-  const height = useRef(0)
-  useLayoutEffect(() => { popup.current?.style.setProperty('--dialog-step-floor', `${height.current}px`) }, [step])
-  const observe = useCallback((node: HTMLElement) => {
-    popup.current = node
-    const observer = new ResizeObserver(() => { height.current = node.offsetHeight })
-    observer.observe(node)
-    const reset = () => node.style.removeProperty('--dialog-step-floor')
-    window.addEventListener('resize', reset)
-    return () => {
-      observer.disconnect()
-      window.removeEventListener('resize', reset)
-      popup.current = null
-    }
-  }, [])
-  return step === undefined ? undefined : observe
-}
-
 type Props = {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -94,9 +71,8 @@ type Props = {
   initialFocus?: 'first' | 'cancel' | 'title' | RefObject<HTMLElement | null>
   // Default: Base UI returns focus to the element focused before open. A function names the element, or false for none.
   finalFocus?: () => HTMLElement | false
+  // Set (true or false) by a dialog that waits on a write: it can show a write error, so its footer keeps a row for it (style.css).
   busy?: boolean
-  // The current step of a dialog whose content changes height between steps (publish: choose the source, then name the page).
-  step?: number
   closeLabel?: string
   closeIcon?: ReactNode
   className?: string
@@ -104,7 +80,7 @@ type Props = {
 }
 
 export function Dialog({ open, onOpenChange, title, description, intent, initialFocus = 'first', finalFocus,
-  busy = false, step, closeLabel = 'cancel', closeIcon, className = '', children }: Props) {
+  busy, closeLabel = 'cancel', closeIcon, className = '', children }: Props) {
   const cancel = useRef<HTMLButtonElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const [closing, setClosing] = useState(false)
@@ -112,12 +88,6 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
   // (a double press, and a press before a mutation's busy state renders), it makes a dialog's primary action run once.
   const ending = useRef(false)
   const afterClose = useRef<(() => void) | undefined>(undefined)
-  const stepFloor = useStepFloor(step)
-  // The title is the popup's child: its ref reaches the popup without a second ref on the popup.
-  const titleRef = useCallback((node: HTMLHeadingElement | null) => {
-    heading.current = node
-    return node?.parentElement ? stepFloor?.(node.parentElement) : undefined
-  }, [stepFloor])
   const complete = (action?: () => void) => {
     afterClose.current = action
     ending.current = true
@@ -149,7 +119,7 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
   }}>
     <Base.Portal>
       <Base.Backdrop className="dialog-backdrop" forceRender />
-      <Base.Popup ref={actsOnOnePress} className={`dialog ${className}`} aria-modal="true" aria-busy={busy || undefined} onKeyDown={containTab}
+      <Base.Popup ref={actsOnOnePress} className={`dialog ${className}`} aria-modal="true" aria-busy={busy || undefined} data-error-row={busy === undefined ? undefined : ''} onKeyDown={containTab}
         // A closing dialog takes no press.
         onClickCapture={(event) => { if (ending.current) ignore(event) }}
         onSubmitCapture={(event) => { if (ending.current) ignore(event) }}
@@ -161,10 +131,9 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
         onKeyUp={(event) => {
           if (event.key === 'Tab' && !event.currentTarget.ownerDocument.activeElement?.matches(mediaControls)) setEdges(event.currentTarget, -1)
         }}
-        data-step={step}
         initialFocus={intent === 'danger' || initialFocus === 'cancel' ? cancel : initialFocus === 'title' ? heading : initialFocus === 'first' ? true : initialFocus} finalFocus={finalFocus}>
         {edge(true)}
-        <Base.Title ref={titleRef} className="dialog-title" tabIndex={initialFocus === 'title' ? -1 : undefined}>{title}</Base.Title>
+        <Base.Title ref={heading} className="dialog-title" tabIndex={initialFocus === 'title' ? -1 : undefined}>{title}</Base.Title>
         {description && <Base.Description render={<div />}>{description}</Base.Description>}
         {children(<Base.Close ref={cancel} className={closeIcon ? 'icon-button' : 'button ghost dialog-close'}
           aria-label={closeIcon ? closeLabel : undefined} disabled={busy}>{closeIcon ?? closeLabel}</Base.Close>, complete)}

@@ -3,6 +3,7 @@
 // first press makes it shorter and the second lands on the backdrop, and not on its opener, when the first press opens it
 // and the second lands on the new backdrop. A single backdrop press after the double-press window still closes it.
 // Multi-step dialogs, whose advancing button keeps the dialog open: /pages publish (`continue`, step 1 to the shorter step 2).
+// A later press on the continue spot (500-900 ms, 1440) writes nothing: it lands on the backdrop and closes the dialog.
 // Openers: every dialog opener sits outside the centered dialog (1440) or above the bottom sheet (390), so on the backdrop.
 // The rows cover each opener place: a page header (publish page, add machine), the shell (search, menu), a toolbar (filters).
 // Openers that need data first (row actions, trash, board, viewer) sit in the same places and share the one Dialog rule.
@@ -135,6 +136,8 @@ const rows = [
   ...openers.map(row => ({ ...row, rule: 'double press on opener', run: openerPress })),
   { ...publish, rule: 'double press on advance', run: advancePress },
   { ...publish, rule: 'single backdrop press', run: backdropPress },
+  // A late second press on the continue spot lands on whatever step 2 put there: it must never write.
+  { ...publish, desktop: true, rule: 'continue, then its spot at 500, 700, 900 ms: 0 writes', run: latePress },
   ...primaries.map(row => ({ ...row, data: writeFixtures, rule: 'double press on primary: 1 write', run: primaryPress })),
   ...primaries.map(row => ({ ...row, data: writeFixtures, rule: 'second press as it closes: 1 write', closing: true, run: primaryPress })),
   { ...primaries.find(row => row.dialog === 'save view'), data: writeFixtures, rule: 'two presses in one task: 1 write', run: sameTaskPress },
@@ -276,6 +279,26 @@ async function advancePress(page, row, touch) {
   if (page.writes.length) return `writes: ${page.writes.join(', ')}`
   if (!await dialog.isVisible()) return 'dialog closed'
   return await dialog.getByRole('heading', { name: row.advanced, exact: true }).isVisible() ? 'ok' : 'dialog did not advance'
+}
+
+// continue, then one press on the same spot after the double-press window. Each delay opens the dialog in a new tab, so
+// no draft carries over.
+async function latePress(first, row, touch) {
+  const found = []
+  for (const [index, delay] of [500, 700, 900].entries()) {
+    const page = index ? await first.context().newPage() : first
+    page.writes = first.writes
+    const dialog = await opened(page, row)
+    await page.waitForTimeout(doublePress + 100)
+    const box = await boxOf(page, dialog.getByRole('button', { name: row.advance, exact: true }))
+    await press(page, touch, box.x + box.width / 2, box.y + box.height / 2, 1)
+    await page.waitForTimeout(delay)
+    await press(page, touch, box.x + box.width / 2, box.y + box.height / 2, 1)
+    await page.waitForTimeout(800)
+    if (page.writes.length) found.push(`${delay} ms: ${page.writes.join(', ')}`)
+    page.writes.length = 0
+  }
+  return found.length ? `writes: ${found.join('; ')}` : 'ok'
 }
 
 async function primaryPress(page, row, touch) {

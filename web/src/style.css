@@ -938,28 +938,17 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .dialog-actions .button { min-height: var(--target-pointer); }
 .dialog fieldset { border: 0; padding: 0; margin: 0; }
 .dialog form .input { box-sizing: border-box; width: 100%; }
-/* A dialog's footer with a write button keeps one error row free above it: a gap, one 18px line, a gap. A write error goes
-   directly before the footer and takes that row: on a one-line error the buttons stay where they were, so a retry
+/* A dialog that waits on a write (Dialog.tsx data-error-row) keeps one error row free above its footer: a gap, one 18px
+   line, a gap. A write error goes directly before the footer and takes that row: on a one-line error the buttons stay where they were, so a retry
    presses the button, not the error (NM-188). */
 .dialog { --error-gap: 6px; --error-row: calc(18px + 2 * var(--error-gap)); }
-.dialog > :is(.actions, .tasks-actions):has(.primary, .danger), .dialog > form > .actions:has(.primary, .danger) {
+.dialog[data-error-row] > :is(.actions, .tasks-actions):has(.primary, .danger), .dialog[data-error-row] > form > .actions:has(.primary, .danger) {
   margin-top: 0; padding-top: var(--error-row);
 }
 .dialog > .form-error:has(+ :is(.actions, .tasks-actions)), .dialog > form > .form-error:has(+ .actions) {
   box-sizing: border-box; min-height: var(--error-row); margin: 0; padding-block: var(--error-gap); line-height: 18px;
 }
 .dialog .form-error + :is(.actions, .tasks-actions) { --error-row: 0px; }
-/* A multi-step dialog keeps a minimum height across steps (Dialog.tsx useStepFloor); its spare room sits above the footer.
-   The primary button sits at the footer's end, so the next step's primary covers the spot of the one before: a second
-   press there is a double press on a write button, not a press on back or discard draft. A flex column does not collapse
-   margins: the form's first child takes the title's gap. A phone sheet keeps its buttons at the screen's bottom edge. */
-@media (min-width: 701px) {
-  .dialog[data-step] { display: flex; flex-direction: column; min-height: var(--dialog-step-floor, auto); }
-  .dialog[data-step] > form { display: flex; flex: 1 0 auto; flex-direction: column; }
-  .dialog[data-step] > form > :first-child { margin-top: 0; }
-  .dialog[data-step] > form > .actions { margin-top: auto; }
-  .dialog[data-step] > form > .actions > .primary { margin-inline-start: auto; }
-}
 @media (max-width: 700px) {
   .dialog { inset: auto 0 0; width: 100%; max-height: calc(100dvh - max(12px, env(safe-area-inset-top)));
     padding: 16px max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
