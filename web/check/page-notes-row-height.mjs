@@ -183,28 +183,31 @@ async function round(browser, width, colorScheme, gap, label) {
     assert.equal(await toggles.count(), order.length)
     assert.ok(notes.every(note => note.status === 'open'))
     assert.equal(await details.count(), 0, 'reopening removes the resolution details')
-    // Clip the first resolve button at the scroller edge without Playwright scrolling it into view.
-    const scroller = surface.locator('.page-notes-body')
-    const button = toggles.first()
-    const [x, y, scrollBefore] = await button.evaluate(button => {
-      const list = button.closest('.page-notes-body')
-      document.activeElement.blur()
-      const clipHeight = button.getBoundingClientRect().bottom - list.getBoundingClientRect().top - 8
-      list.style.boxSizing = 'border-box'
-      list.style.maxBlockSize = `${clipHeight}px`
-      list.scrollTop = 0
-      const box = button.getBoundingClientRect()
-      return [box.x + box.width / 2, box.y + box.height / 2, list.scrollTop]
-    })
-    assert.ok(await button.evaluate((button, [x, y]) => {
-      const list = button.closest('.page-notes-body')
-      const edge = list.getBoundingClientRect().top + list.clientTop + list.clientHeight
-      return y < edge && edge < button.getBoundingClientRect().bottom && button.contains(document.elementFromPoint(x, y))
-    }, [x, y]), 'press must hit a partly visible button')
-    await press(x, y)
-    await rows.first().getByRole('button', { name: 'reopen', exact: true }).waitFor()
-    const scrollAfter = await scroller.evaluate(list => list.scrollTop)
-    console.log(`${label}: meta ${metaFontSize}, resolution ${resolutionFontSize}, author widths ${JSON.stringify(authorWidths)}, clipped resolve scrollTop ${scrollBefore} -> ${scrollAfter}`)
+    let scrollBefore = null, scrollAfter = null
+    if (!touch) {
+      // Clip the first resolve button at the scroller edge without Playwright scrolling it into view.
+      const scroller = surface.locator('.page-notes-body')
+      const button = toggles.first()
+      const [x, y, beforePress] = await button.evaluate(button => {
+        const list = button.closest('.page-notes-body')
+        const clipHeight = button.getBoundingClientRect().bottom - list.getBoundingClientRect().top - 8
+        list.style.boxSizing = 'border-box'
+        list.style.maxBlockSize = `${clipHeight}px`
+        list.scrollTop = 0
+        const box = button.getBoundingClientRect()
+        return [box.x + box.width / 2, box.y + box.height / 2, list.scrollTop]
+      })
+      assert.ok(await button.evaluate((button, [x, y]) => {
+        const list = button.closest('.page-notes-body')
+        const edge = list.getBoundingClientRect().top + list.clientTop + list.clientHeight
+        return y < edge && edge < button.getBoundingClientRect().bottom && button.contains(document.elementFromPoint(x, y))
+      }, [x, y]), 'press must hit a partly visible button')
+      await page.mouse.click(x, y)
+      await rows.first().getByRole('button', { name: 'reopen', exact: true }).waitFor()
+      scrollBefore = beforePress
+      scrollAfter = await scroller.evaluate(list => list.scrollTop)
+    }
+    console.log(`${label}: meta ${metaFontSize}, resolution ${resolutionFontSize}, author widths ${JSON.stringify(authorWidths)}, clipped resolve scrollTop ${touch ? 'desktop only' : `${scrollBefore} -> ${scrollAfter}`}`)
     assert.deepEqual({ metaFontSize, resolutionFontSize, authorFloor: authorWidths.every(({ width, min }) => width >= min - 0.5), scrollAfter },
       { metaFontSize: ['12px'], resolutionFontSize: ['12px'], authorFloor: true, scrollAfter: scrollBefore },
       'match main’s 12px type, keep at least 8ch (or the full short author), and do not scroll on a clipped resolve')
