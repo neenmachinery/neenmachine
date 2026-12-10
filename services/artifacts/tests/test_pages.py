@@ -1,3 +1,4 @@
+import os
 import re
 import sqlite3
 import zipfile
@@ -5,6 +6,7 @@ from base64 import urlsafe_b64decode
 from contextlib import closing
 from hashlib import sha256
 from io import BytesIO
+from pathlib import Path
 from stat import S_IFLNK
 from struct import pack_into
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
@@ -247,6 +249,96 @@ def test_commit_failure_preserves_existing_records_and_bytes(store):
         assert blob.read_bytes() == b"shared"
         assert set(store.root.glob("*/*")) == {blob}
     assert store.db.execute("SELECT count(*) FROM page_snapshots").fetchone()[0] == 2
+
+
+def test_recovery_does_not_stat_reference_paths(store, monkeypatch):
+    kept = artifact(store, "kept.txt", b"shared")
+    artifact(store, "duplicate.txt", b"shared")
+    missing = artifact(store, "missing.txt", b"lost")
+    paths = {store.blob_path(row["sha256"]) for row in (kept, missing)}
+    store.blob_path(missing["sha256"]).unlink()
+    stat = os.stat
+
+    def no_reference_stat(path, *args, **kwargs):
+        if not isinstance(path, int):
+            assert Path(os.fsdecode(path)) not in paths, (
+                "recovery must not stat a reference path"
+            )
+        return stat(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "stat", no_reference_stat)
+        store.recover()
+
+
+@pytest.mark.parametrize("linked_shard", [False, True])
+def test_recovery_keeps_symlinks_and_counts_readable_targets(
+    store, tmp_path, caplog, linked_shard
+):
+    kept = artifact(store, "kept.txt", b"shared")
+    missing = artifact(store, "missing.txt", b"lost")
+    kept_path = store.blob_path(kept["sha256"])
+    missing_path = store.blob_path(missing["sha256"])
+    missing_path.unlink()
+    missing_path.symlink_to(tmp_path / "absent")
+    target = tmp_path / "target"
+    if linked_shard:
+        kept_path.parent.rename(target)
+        kept_path.parent.symlink_to(target, target_is_directory=True)
+    else:
+        kept_path.rename(target)
+        kept_path.symlink_to(target)
+    orphan_name = kept_path.parent.name + "0" * 62
+    orphan = kept_path.with_name(orphan_name)
+    if linked_shard:
+        orphan.write_bytes(b"leave this alone")
+    else:
+        orphan.symlink_to(target)
+    upload_link = store.root / ".upload-abcdefgh"
+    upload_link.symlink_to(kept_path)
+
+    store.recover()
+
+    assert kept_path.read_bytes() == b"shared"
+    assert orphan.is_file()
+    assert missing_path.is_symlink()
+    assert upload_link.is_symlink()
+    assert [record.message for record in caplog.records] == [
+        f"Missing blob {missing['sha256']} for artifact {missing['id']}"
+    ]
+
+
+def test_recovery_does_not_delete_case_variants(store, caplog):
+    kept = artifact(store, "kept.txt", b"shared")
+    path = store.blob_path(kept["sha256"])
+    variant = path.rename(path.with_name(path.name.upper()))
+    variant_shard = path.parent.rename(path.parent.with_name(path.parent.name.upper()))
+    variant = variant_shard / variant.name
+    expected = (
+        []
+        if path.is_file()
+        else [f"Missing blob {kept['sha256']} for artifact {kept['id']}"]
+    )
+
+    store.recover()
+
+    assert variant.read_bytes() == b"shared"
+    assert [record.message for record in caplog.records] == expected
+
+
+def test_recovery_reports_missing_page_asset_once(store, caplog):
+    publisher = PagePublisher(store)
+    data = b"<h1>shared</h1>"
+    first = publisher.create_snapshot(html(data))
+    second = publisher.create_snapshot(html(data))
+    sha = sha256(data).hexdigest()
+    store.blob_path(sha).unlink()
+
+    store.recover()
+
+    assert [record.message for record in caplog.records] == [
+        f"Missing blob {sha} for page snapshot {min(first.id, second.id)}"
+    ]
 
 
 def test_shared_bytes_survive_recovery_source_deletion_and_active_reader(store):

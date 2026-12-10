@@ -278,17 +278,48 @@ def _unlink_best_effort(path: Path):
         _LOG.exception("Cannot remove %s", path)
 
 
-def _shard_blobs(shard: Path):
-    if not re.fullmatch(r"[0-9a-f]{2}", shard.name) or not shard.is_dir():
-        return
-    for blob in shard.iterdir():
-        if (
-            blob.name.startswith(shard.name)
-            and re.fullmatch(r"[0-9a-f]{64}", blob.name)
-            and not blob.is_symlink()
-            and blob.is_file()
-        ):
-            yield blob
+def _scan_blobs(root: Path) -> tuple[set[str], set[str], list[Path]]:
+    """List deletable blobs, other readable hashes, and abandoned upload paths."""
+    physical = set()
+    aliases = set()
+    uploads = []
+    hash_name = re.compile(r"[0-9a-fA-F]{64}")
+    with os.scandir(root) as shards:
+        for shard in shards:
+            if re.fullmatch(r"\.upload-[a-z0-9_]{8}", shard.name) and shard.is_file(
+                follow_symlinks=False
+            ):
+                uploads.append(Path(shard.path))
+            prefix = shard.name.lower()
+            if not re.fullmatch(r"[0-9a-f]{2}", prefix):
+                continue
+            canonical_shard = shard.name == prefix
+            real_shard = canonical_shard and shard.is_dir(follow_symlinks=False)
+            if not real_shard and not Path(shard.path).is_dir():
+                continue
+            if not canonical_shard and not (root / prefix).is_dir():
+                continue
+            try:
+                entries = os.scandir(shard.path)
+            except PermissionError:
+                if real_shard:
+                    raise
+                continue
+            with entries:
+                for blob in entries:
+                    sha = blob.name.lower()
+                    if not sha.startswith(prefix) or not hash_name.fullmatch(blob.name):
+                        continue
+                    if canonical_shard and blob.name == sha:
+                        if blob.is_file(follow_symlinks=False):
+                            (physical if real_shard else aliases).add(sha)
+                            continue
+                        if not blob.is_symlink():
+                            continue
+                    # A symlink or a case alias can satisfy a reference but is not deletable.
+                    if (root / prefix / sha).is_file():
+                        aliases.add(sha)
+    return physical, aliases, uploads
 
 
 class Storage:
@@ -363,32 +394,31 @@ class Storage:
         return self.root / sha[:2] / sha
 
     def recover(self):
-        for row in self.db.execute("SELECT id, sha256 FROM files"):
-            sha = row["sha256"]
-            if not self.blob_path(sha).is_file():
-                _LOG.error("Missing blob %s for artifact %s", sha, row["id"])
-        for row in self.db.execute(
-            "SELECT sha256, min(snapshot_id) AS snapshot_id FROM page_assets GROUP BY sha256"
-        ):
-            if not self.blob_path(row["sha256"]).is_file():
-                _LOG.error(
-                    "Missing blob %s for page snapshot %s",
-                    row["sha256"],
-                    row["snapshot_id"],
-                )
-
         referenced = {
             row[0]
             for row in self.db.execute("SELECT DISTINCT sha256 FROM blob_references")
         }
-        for entry in self.root.iterdir():
-            if entry.is_symlink():
-                continue
-            if re.fullmatch(r"\.upload-[a-z0-9_]{8}", entry.name) and entry.is_file():
-                _unlink_best_effort(entry)
-            for blob in _shard_blobs(entry):
-                if blob.name not in referenced:
-                    self._retire_unreferenced(blob.name)
+        physical, aliases, uploads = _scan_blobs(self.root)
+        missing = referenced - physical - aliases
+        if missing:
+            for row in self.db.execute("SELECT id, sha256 FROM files"):
+                sha = row["sha256"]
+                if sha in missing:
+                    _LOG.error("Missing blob %s for artifact %s", sha, row["id"])
+            for row in self.db.execute(
+                "SELECT sha256, min(snapshot_id) AS snapshot_id FROM page_assets GROUP BY sha256"
+            ):
+                if row["sha256"] in missing:
+                    _LOG.error(
+                        "Missing blob %s for page snapshot %s",
+                        row["sha256"],
+                        row["snapshot_id"],
+                    )
+
+        for upload in uploads:
+            _unlink_best_effort(upload)
+        for sha in physical - referenced:
+            self._retire_unreferenced(sha)
 
     @contextmanager
     def stage(self):
