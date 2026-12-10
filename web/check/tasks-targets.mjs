@@ -303,6 +303,41 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       assert.deepEqual(errors, [], `${mode}: no page, console, or fixture errors`)
       await page.close()
     }
+
+    // Row `filters quick picks`: with slow reads, a second status tap in the phone filters sheet (120 ms after the
+    // first, while the first is still loading) adds to the first pick instead of replacing it.
+    {
+      const mode = `${engine}/390/coarse/filters quick picks`
+      const page = await browser.newPage({ viewport: { width: 390, height: 900 }, hasTouch: true, serviceWorkers: 'block' })
+      try {
+        page.setDefaultTimeout(5000)
+        await page.route('**/api/**', async route => {
+          const json = responses[new URL(route.request().url()).pathname]
+          if (route.request().method() !== 'GET' || !json) return route.abort()
+          await new Promise(resolve => setTimeout(resolve, 220))
+          return route.fulfill({ json }).catch(() => {})
+        })
+        await page.goto(`${base}/tasks`)
+        await page.getByRole('link', { name: /UX-1 ticket 1/ }).waitFor()
+        await page.getByRole('button', { name: 'filters', exact: true }).tap()
+        const status = page.getByRole('dialog', { name: 'filter tickets' }).getByRole('group', { name: 'status', exact: true })
+        await status.getByRole('checkbox').first().waitFor()
+        await page.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running'))
+        const tap = async name => {
+          const box = await status.getByRole('checkbox', { name, exact: true }).boundingBox()
+          await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
+        }
+        await tap('backlog')
+        await page.waitForTimeout(120)
+        await tap('todo')
+        await page.waitForTimeout(1100)
+        const search = new URL(page.url()).search
+        assert.ok(search.endsWith('status=backlog%2Ctodo'), `${mode}: expected the URL to end with status=backlog%2Ctodo, got ${search}`)
+        console.log(`${mode}: both picks stick`)
+      } finally {
+        await page.close()
+      }
+    }
   } finally {
     await browser.close()
   }
