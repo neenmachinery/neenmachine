@@ -29,7 +29,7 @@ const geometry = rows => rows.evaluateAll(items => items.map(row => ({
 async function round(browser, width, colorScheme, gap, label) {
   const touch = width === 390
   // Leave room for all four fixed targets even when the old layout wraps at 125%.
-  const page = await browser.newPage({ viewport: { width, height: touch ? 940 : 900 }, hasTouch: touch,
+  const page = await browser.newPage({ viewport: { width, height: touch ? 1000 : 900 }, hasTouch: touch,
     isMobile: touch, colorScheme, serviceWorkers: 'block' })
   page.setDefaultTimeout(5000)
   // At 15px, each name fits with “just now” but wraps with “1 min ago” on the old layout.
@@ -133,6 +133,7 @@ async function round(browser, width, colorScheme, gap, label) {
     await wait(550)
     await run(2)
     const reopened = await geometry(rows)
+    console.log(`${label}: reopened row heights ${after.map(row => row.height)} -> ${reopened.map(row => row.height)}`)
     assert.deepEqual(reopened.map(row => row.height), before.map(row => row.height), 'reopening must keep every row height')
     assert.deepEqual(reopened, before, 'reopening must keep both action buttons in place')
     assert.deepEqual((await timeLabels()).slice(1), ['2 min ago', '1 h ago', '2 min ago'])
