@@ -14,6 +14,8 @@ const file = {
 }
 
 const focusFailures = []
+// Files a fulfilled DELETE moved to Trash: the listing leaves them out, as the server would.
+const gone = new Set()
 for (const [engine, type] of Object.entries({ chromium, webkit })) {
   const browser = await type.launch()
   try {
@@ -29,7 +31,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       if (url.pathname === '/artifacts/api/files') {
         const folder = url.searchParams.get('folder') || null
         const depth = folders.findIndex(({ id }) => id === folder) + 1
-        const items = folder === file.folder_id ? [file, { ...file, id: 'other', name: 'other.txt' }] : []
+        const items = folder === file.folder_id ? [file, ...['other', 'third'].map(id => ({ ...file, id, name: `${id}.txt` }))].filter(({ id }) => !gone.has(id)) : []
         return route.fulfill({ json: { path: folders.slice(0, depth), folders: folders.filter(({ parent_id }) => parent_id === folder), items, total: items.length } })
       }
       return route.fulfill({ json: { services: [], max_bytes: 1048576 } })
@@ -235,7 +237,43 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     assert.equal(await page.getByRole('button', { name: 'undo', exact: true }).isVisible(), true, `${engine}: ⌘⌫ on the ringed row offers undo`)
     writes.length = 0
     await page.unroute('**/artifacts/api/files/sample', trashed)
-    console.log(`ok ${engine}: ⌘⌫ moves the ringed file to Trash with undo`)
+    console.log(`ok ${engine}: ⌘⌫ on the ringed row moves the ringed file to Trash with undo`)
+
+    // NM-216: a held ⌘⌫ (repeated keydowns) moves one file, not the next row that each move makes current.
+    const held = (route) => {
+      if (route.request().method() !== 'DELETE') return route.fallback()
+      const id = new URL(route.request().url()).pathname.split('/').pop()
+      writes.push(`DELETE ${new URL(route.request().url()).pathname}`)
+      gone.add(id)
+      return route.fulfill({ json: { id: `entry-${id}`, root_type: 'file', root_id: id, name: `${id}.txt`, deleted_at: created_at, path: [], folders: 0, files: 1, size: 7 } })
+    }
+    await page.route('**/artifacts/api/files/*', held)
+    for (const row of ['ringed', 'selected']) {
+      gone.clear()
+      await page.goto(`${base}/artifacts?folder=nested&id=sample`)
+      await column.getByRole('option', { name: /sample.txt/, selected: true }).waitFor()
+      if (row === 'ringed') {
+        await preview.press('Escape')
+        await page.waitForURL(url => url.search === '?folder=nested')
+      } else await column.focus()
+      await column.and(page.locator(':focus')).waitFor({ timeout: 2000 })
+      await page.keyboard.down('Meta')
+      await page.keyboard.down('Backspace')
+      await page.getByRole('button', { name: 'undo', exact: true }).waitFor({ timeout: 3000 }).catch(() => {})
+      // After the first move the next row is current: each later keydown of the held key is a repeat.
+      for (let n = 0; n < 6; n += 1) {
+        await page.waitForTimeout(60)
+        await page.keyboard.down('Backspace')
+      }
+      await page.waitForTimeout(500)
+      await page.keyboard.up('Backspace')
+      await page.keyboard.up('Meta')
+      assert.deepEqual(writes, ['DELETE /artifacts/api/files/sample'], `${engine}: a held ⌘⌫ on the ${row} row sends one move to Trash`)
+      writes.length = 0
+      console.log(`ok ${engine}: a held ⌘⌫ on the ${row} row moves one file`)
+    }
+    await page.unroute('**/artifacts/api/files/*', held)
+    gone.clear()
 
     // NM-130: a folder made from the new folder popover takes focus in its Finder column, by keyboard and by mouse.
     await page.route('**/artifacts/api/folders', async (route) => {

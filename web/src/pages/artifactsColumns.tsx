@@ -130,6 +130,8 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
       onFolderCommand({ folder: row.folder, mode: 'rename' })
     } else if (online && finder.delete.keys.includes(event.key) && event.metaKey && row) {
       event.preventDefault()
+      // A held ⌘⌫ moves one item: each move selects the next row, so a repeat would trash it too.
+      if (event.repeat) return
       if (row.folder) onFolderCommand({ folder: row.folder, mode: 'trash' })
       else onFileTrash(row.file)
     } else if (event.key === 'Backspace') {
