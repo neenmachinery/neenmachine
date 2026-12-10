@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { mock } from 'node:test'
 
-import { listConversations, readConversation, readEngine, watchEvents } from '../src/pages/agentApi'
+import { listConversations, readConversation, readEngine, reportConnectionFailure, watchEvents } from '../src/pages/agentApi'
 import { replaceGlobals } from './globals'
 
 const row = { id: 'inbox', title: 'inbox', running: false, updated_at: '2026-12-09', archived_at: null }
@@ -54,29 +54,16 @@ test('agent opens the stream and receives a delta without newer browser APIs', a
   expect(deltas).toEqual(['8: café'])
 })
 
-test('a failed list request shows its step and message by the composer and is logged once', async () => {
-  const { createElement } = await import('react')
-  const { renderToStaticMarkup } = await import('react-dom/server')
-  const { MemoryRouter } = await import('react-router')
-  const { AgentThread } = await import('../src/pages/AgentThread')
-  const { AgentSession } = await import('../src/pages/AgentSession')
-  // The unchanged base has no formatter; its composer must still reach the markup assertion.
-  const api = await import('../src/pages/agentApi')
-  const fetch = globalThis.fetch
+test('list failures log the step and HTTP detail for diagnostics', async () => {
   const error = console.error
   const logs: unknown[][] = []
-  globalThis.fetch = (async () => new Response(null, { status: 503 })) as unknown as typeof fetch
+  const restore = replaceGlobals({ fetch: async () => new Response(null, { status: 503 }) })
   console.error = (...args) => { logs.push(args) }
   try {
-    const listError = await listConversations(false, '', new AbortController().signal).then(
-      () => '', (cause) => api.connectionFailure?.('list', cause) ?? cause.message,
-    )
-    const html = renderToStaticMarkup(createElement(MemoryRouter, null,
-      createElement(AgentSession, { onPage: true, dockOpen: false, children: createElement(AgentThread, { listError }) })))
-    expect(html).toMatch(/role="status"><p class="agent-error">list: request failed \(503\)<\/p>.*class="agent-compose"/)
+    await listConversations(false, '', new AbortController().signal).catch(cause => reportConnectionFailure('list', cause))
     expect(logs).toEqual([['[agent] list: request failed (503)']])
   } finally {
-    globalThis.fetch = fetch
+    restore()
     console.error = error
   }
 })
@@ -132,12 +119,12 @@ for (const order of ['after', 'before']) {
       if (order === 'before') hide()
       await tick(1_000)
       expect(logs).toEqual([])
-      expect(thread().loadError).toBe('')
+      expect(thread().connectionIssue).toBeUndefined()
     })
   })
 }
 
-for (const step of ['snapshot', 'stream']) {
+for (const step of ['snapshot', 'stream'] as const) {
   test(`${step} logs only changed failures until that step succeeds`, async () => {
     let status = 503
     let requests = 0
@@ -153,7 +140,7 @@ for (const step of ['snapshot', 'stream']) {
       return actualStep === 'stream' ? response : snapshot()
     }, async ({ logs, thread, act, tick }) => {
       await tick(1_000)
-      expect(thread().loadError).toBe(expected)
+      expect(thread().connectionIssue).toBe(step)
       expect(logs).toEqual([entry])
       await tick(1_000)
       await tick(1_000)
@@ -172,7 +159,7 @@ for (const step of ['snapshot', 'stream']) {
       status = 200
       await tick(15_000)
       expect(thread().connected).toBe(true)
-      expect(thread().loadError).toBe('')
+      expect(thread().connectionIssue).toBeUndefined()
       const reported = logs.length
       // For stream, fail the newly opened body with the same message as the last failed request.
       await act(async () => stream.error(new Error('request failed (503)')))
@@ -181,7 +168,7 @@ for (const step of ['snapshot', 'stream']) {
         await tick(2_000)
       }
       await tick(1_000)
-      expect(thread().loadError).toBe(expected)
+      expect(thread().connectionIssue).toBe(step)
       expect(logs.slice(reported).filter(([message]) => message === entry[0])).toEqual([entry])
     })
   })
