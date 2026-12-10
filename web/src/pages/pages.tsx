@@ -8,9 +8,10 @@ import { type ParamChanges, setUrlParams, useUrlParams, useUrlSearch } from '../
 import { Button, focusLanding, Glyph, holdsFocus, ignoreHotkey, PageHeader, SearchField, Segmented, Select } from '../ui'
 import { continueShelf, type FilterChoice, pageFilters, type SeriesEntry, seriesShelf } from './pageFilters'
 import { Publication } from './pagePublication'
+import { nearHit } from './pageSnippet'
 import { keptPublication } from './publicationDraft'
 import { clock, pageLink, type PageMatch, type PublishedPage } from './pagesApi'
-import { libraryFocus, maxTextQuery, pagesOffline, readerState, usePages, useTextSearch, type LibraryState, type TextSearch } from './pagesQuery'
+import { libraryFocus, maxTextQuery, pagesOffline, readerState, usePages, useTextSearch, useUnsavedOpens, type LibraryState, type TextSearch } from './pagesQuery'
 // The reader's styles come with the library, so a tap before the idle prefetch finishes does not wait on them.
 import './pageReader.css'
 
@@ -35,21 +36,20 @@ function length({ duration_sec: seconds, reading_time_min: minutes }: PublishedP
 // caption's time for a caption hit (the page opens at its start; it does not seek).
 function Snippet({ match }: { match: PageMatch }) {
   return <span className="page-snippet">{match.at !== null && <><span className="page-snippet-at">caption {clock(match.at)}</span>{' '}</>}
-    {nearHit(match.snippet).map((part, at) => part.hit ? <mark key={at}>{part.text}</mark> : part.text)}</span>
+    {nearHit(match.snippet, emWidth, lead).map((part, at) => part.hit ? <mark key={at}>{part.text}</mark> : part.text)}</span>
 }
 
-// The snippet shows in two lines at most: the text before its first marked word is cut to about `lead` characters
-// (from a word start, after a `…`), so that word always shows. Text only. The word joiner keeps a line from breaking
-// after the `…` alone, which would cost a whole line of a narrow card.
-const lead = 40
-function nearHit(parts: PageMatch['snippet']): PageMatch['snippet'] {
-  const first = parts.findIndex(part => part.hit)
-  const before = [...parts.slice(0, Math.max(first, 0)).map(part => part.text).join('')]
-  if (first < 0 || before.length <= lead) return parts
-  const kept = before.slice(-lead).join('')
-  const word = kept.search(/\s\S/)
-  return [{ text: `…\u2060${word >= 0 && word < lead / 2 ? kept.slice(word + 1) : kept}`, hit: false }, ...parts.slice(first)]
+// A text's rendered width in em of the page font, so the snippet's lead is cut by width and not by character count.
+let ruler: CanvasRenderingContext2D | null = null
+function emWidth(text: string) {
+  if (!ruler) {
+    ruler = document.createElement('canvas').getContext('2d')!
+    ruler.font = `100px ${getComputedStyle(document.body).fontFamily}`
+  }
+  return ruler.measureText(text).width / 100
 }
+// About one line of the narrowest snippet (a phone card's text column, ~17em), so the first mark starts by line 2.
+const lead = 16
 
 function Cover({ page }: { page: PublishedPage }) {
   const [failed, setFailed] = useState(false)
@@ -144,7 +144,7 @@ type Shown = { page: PublishedPage; match?: PageMatch }[]
 
 // The text search's part of a search, under the local results: its hits, each with the snippet it matched on, or why
 // there are none for this query. `others`: the local search found pages.
-function TextHits({ text, hits, others, results }: { text: TextSearch; hits: Shown; others: boolean; results: (shown: Shown) => ReactNode }) {
+function TextHits({ text, hits, others, results, retryLanding }: { text: TextSearch; hits: Shown; others: boolean; results: (shown: Shown) => ReactNode; retryLanding: () => HTMLElement | null | undefined }) {
   const section = useRef<HTMLElement>(null)
   const retried = useRef(false)
   // The retry button goes once a retry works: focus goes on to the first hit, else stays in this section. Not when
@@ -152,19 +152,19 @@ function TextHits({ text, hits, others, results }: { text: TextSearch; hits: Sho
   useEffect(() => {
     if (!retried.current || text.state === 'failed') return
     retried.current = false
-    if (document.activeElement === document.body) focusLanding(section.current!.querySelector<HTMLElement>('a[data-id]') ?? section.current!)
-  }, [text.state])
+    if (document.activeElement !== document.body) return
+    const target = section.current?.querySelector<HTMLElement>('a[data-id]') ?? section.current ?? retryLanding()
+    if (target) focusLanding(target)
+  }, [text.state, retryLanding])
   // Nothing to show: no region either.
   if (text.state === 'answer' && !hits.length && !others) return null
   return <section ref={section} tabIndex={-1} className="pages-text" aria-labelledby={hits.length ? 'pages-text-title' : undefined}
     aria-label={hits.length ? undefined : 'in page text'} aria-busy={text.state === 'waiting' || undefined}>
     {!!hits.length && <><h2 id="pages-text-title" className="pages-all-title">in page text</h2>{results(hits)}</>}
-    {text.state === 'long' && <p className="pages-text-note" role="status">search text is too long for page text ({text.length} of {maxTextQuery} characters); shorten it.</p>}
+    {text.state === 'long' && <p className="pages-text-note" role="status">page text search takes up to {maxTextQuery} characters; this search has {text.length}.</p>}
     {text.state === 'offline' && <p className="pages-text-note" role="status">text search needs a connection.</p>}
     {text.state === 'failed' && <div className="pages-text-note" role="alert"><p>could not search page text.</p>
       <Button busy={text.retrying} onClick={() => { retried.current = true; void text.retry() }}>retry text search</Button></div>}
-    {/* Shown only when the answer is slow, so a quick one does not flash it. */}
-    {text.state === 'waiting' && <p className="pages-text-note pages-text-wait" role="status">searching page text…</p>}
     {text.state === 'answer' && !hits.length && others && <p className="pages-text-note">no other matches in page text.</p>}
   </section>
 }
@@ -188,7 +188,11 @@ export function Component() {
 
   const narrowed = !!(search.trim() || kind || tag || status)
   // Continue shows on the whole library only: a search or filter result is the list itself.
-  const shelf = narrowed ? [] : continueShelf(library)
+  const unsaved = useUnsavedOpens()
+  const shelf = narrowed ? [] : continueShelf(library.map(page => {
+    const attempt = unsaved.get(page.id)
+    return attempt ? { ...page, last_opened_at: attempt.at } : page
+  }))
   const series = seriesShelf(library)
   const shelved = !!shelf.length || (!narrowed && !!series.length)
   const parts = new Map<string, Part>(series.flatMap(({ parts }) => parts.map((page, at) => [page.id, { n: at + 1, m: parts.length }] as const)))
@@ -207,9 +211,11 @@ export function Component() {
     <Glyph name="upload" />{!publishing && keptPublication(location.pathname) ? 'resume draft' : 'publish page'}</Button>
   const retry = <Button disabled={!online} busy={query.isFetching} onClick={() => void query.refetch()}>retry pages</Button>
 
-  // Back from the reader lands on the page that was open, or on the heading when it was revoked. After the shell's
-  // heading focus (a layout effect), so this wins. A reload keeps the state: a palette opened during the load keeps focus.
-  // A text hit's row waits for this query's answer. Lands once per page: a later answer does not take focus back.
+  // Back from the reader lands on the page that was open. When it is not shown (revoked, or no longer in the filter),
+  // on the empty state's `show all` if the list is empty, else on the heading. After the shell's heading focus (a
+  // layout effect), so this wins. A reload keeps the state: a palette opened during the load keeps focus.
+  // A text hit's row waits for this query's answer. Lands once per page, and only while focus is still where the
+  // shell put it (the heading) or nowhere: a slow answer does not take focus from where the user moved it.
   const loaded = !!query.data
   const landed = useRef<string>(undefined)
   useEffect(() => {
@@ -217,11 +223,13 @@ export function Component() {
     const row = list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(focus)}"]`)
     if (!row && text.state === 'waiting') return
     landed.current = focus
-    if (holdsFocus()) return
+    const heading = document.querySelector<HTMLElement>('main.pages h1')
+    if (holdsFocus() || ![document.body, heading].includes(document.activeElement as HTMLElement | null)) return
     if (row) row.focus()
     else {
-      const heading = document.querySelector<HTMLElement>('main.pages h1')
-      if (heading) focusLanding(heading)
+      const empty = list.current?.querySelector<HTMLElement>('.empty-state button')
+      if (empty) focusLanding(empty)
+      else if (heading) focusLanding(heading)
     }
   }, [loaded, focus, text.state])
 
@@ -266,11 +274,15 @@ export function Component() {
     event.preventDefault()
     void openReader(id)
   }
-  // A new page the search or filters would hide clears them, so back from its reader shows its row.
-  const published = (page: PublishedPage) => {
-    const shown = pageFilters([page, ...library], filterParams).items.some(item => item.id === page.id)
-    void openReader(page.id, shown ? {} : { q: null, kind: null, tag: null, status: null })
-    return shown ? undefined : 'filters cleared to show it.'
+  // Keep the search only if Back can show this page in its local results or fresh text hits.
+  const published = async (page: PublishedPage) => {
+    const start = window.location.href
+    const shown = (params: typeof filterParams) => pageFilters([page, ...library], params).items.some(item => item.id === page.id)
+    const hiddenBySearch = !shown({ ...filterParams, kind: '', tag: '', status: '' }) && !await text.matchesPublished(page.id)
+    const hiddenByFilters = !shown({ ...filterParams, query: '' })
+    if (window.location.href !== start) return
+    await openReader(page.id, { ...(hiddenBySearch && { q: null }), ...(hiddenByFilters && { kind: null, tag: null, status: null }) })
+    return hiddenBySearch || hiddenByFilters ? 'filters cleared to show it.' : undefined
   }
   const open = (page: PublishedPage) => ({ to: pageLink(page.id), 'data-id': page.id, onClick: (event: MouseEvent<HTMLAnchorElement>) => read(event, page.id) })
   // The library's pages as cards or rows; a text hit shows its snippet in place of the subtitle.
@@ -298,8 +310,9 @@ export function Component() {
       <div className="pages-toolbar">
         {(!!library.length || query.isPending) && <div className="pages-toolbar-row">
           <SearchField label="search pages" placeholder="search pages…" value={search} onChange={setSearch} />
-          {/* While a search or filter narrows the library, a quiet count beside the search; in the row, so the list does not move. */}
-          <p className="pages-count" role="status">{narrowed && !!found && `${found} ${found === 1 ? 'page' : 'pages'}`}</p>
+          {/* While a search or filter narrows the library, a quiet count beside the search; in the row, so the list does not move.
+              While the page text answer is still out, the count would be short: it says so instead. */}
+          <p className="pages-count" role="status">{text.state === 'waiting' ? 'searching…' : narrowed && !!found && `${found} ${found === 1 ? 'page' : 'pages'}`}</p>
           <Segmented label="show pages as" name="pages-view" value={view} onChange={showView}
             options={[{ value: 'cards', label: 'cards' }, { value: 'list', label: 'list' }]} />
         </div>}
@@ -319,13 +332,15 @@ export function Component() {
           <Link className="page-tile" to={pageLink(page.id)} onClick={event => read(event, page.id)}><Glyph name={page.kind ?? 'page'} />
             <span className="page-tile-text"><span className="page-tile-name" title={page.title}>{page.title}</span>
               <span className="page-meta">{parts.has(page.id) && <span className="page-part">part {parts.get(page.id)!.n} of {parts.get(page.id)!.m}</span>}
-                {page.kind && <span>{page.kind}</span>}<span>opened <Ago iso={page.last_opened_at!} /></span></span></span></Link>
+                {page.kind && <span>{page.kind}</span>}{unsaved.has(page.id)
+                  ? <span className="page-unsaved">open not saved</span> : <span>opened <Ago iso={page.last_opened_at!} /></span>}</span></span></Link>
         </li>)}</ul>
       </section>}
       {!narrowed && !!series.length && <SeriesShelf series={series} view={view} read={read} />}
       {shelved && !!items.length && <h2 className="pages-all-title">all pages</h2>}
       {!!items.length && results(items.map(page => ({ page })))}
-      {text.state !== 'off' && !!library.length && <TextHits text={text} hits={hits} others={!!items.length} results={results} />}
+      {text.state !== 'off' && !!library.length && <TextHits text={text} hits={hits} others={!!items.length} results={results}
+        retryLanding={() => list.current?.querySelector<HTMLInputElement>('input[type="search"]')} />}
       {query.isPending && online && <>
         <span className="sr-only" role="status">loading pages…</span>
         <ul className={`page-skeleton ${view === 'cards' ? 'page-cards' : 'rows page-rows'}`} aria-hidden="true">
