@@ -284,7 +284,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
               <Icon name="search" /><span className="touch-label">search</span>
             </IconButton>
           </Tooltip>
-          {agentTrigger(false)}
+          {!desktop && agentTrigger(false)}
           <IconButton className="menu-button" aria-haspopup="dialog" aria-expanded={open} aria-label="open menu"
             onClick={(event) => openDialog(event, () => setOpen(true))}>
             <Icon name="menu" />
@@ -302,6 +302,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
         <div className="sidebar-foot">
           {/* `?` first: the home-only revision after it must not move it. */}
           <Shortcuts />
+          {desktop && agentTrigger(false)}
           {revision && !collapsed && <small className="revision" title="deployed git revision">deployed <code>{revision}</code></small>}
         </div>
         {!collapsed && <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={180} max={() => 360} column={() => sidebar.current} />}

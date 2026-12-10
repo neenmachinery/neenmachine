@@ -869,7 +869,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 
 /* Slice 6a, shell interactions: the resizable and collapsible sidebar, the resizable preview panel and the
    shortcuts popover. Widths come from ResizeHandle as root variables (--sidebar-width, --panel-width). */
-.sidebar-foot { position: relative; display: flex; align-items: center; gap: 8px; margin-top: auto; }
+.sidebar-foot { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: auto; }
 .sidebar-foot .revision { margin-top: 0; }
 
 /* A thin line shows on hover, focus and drag; the hit area is 8px wide, centered on the column edge. */
