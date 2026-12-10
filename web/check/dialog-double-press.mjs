@@ -11,7 +11,9 @@
 // press (the second press can land before a mutation's busy state renders), and a second press on the closing dialog.
 // Two presses in one task (before a mutation's busy state renders) send one write.
 // A failed write ends the double press: a quick retry after a failed write acts. A slow server takes no second Enter.
-// An unknown result (503) may have written: its retry sends nothing until a refresh (add machine, NM-188).
+// An unknown result (503) may have written: its retry sends nothing until a refresh (add machine, NM-188). So does a
+// write whose check read fails (add machine): the relay comes back, the retry still sends nothing. Cancel and reopen after
+// an unknown result allows one new write: a double press on the reopened dialog sends it once (revoke machine, 20 runs).
 // The window runs pointerdown to pointerdown: publish 500-501 ms after continue acts, also where a tap's click comes late
 // (WebKit touch). A held Enter on save view saves once, and its repeats do not open the view menu that gets focus back.
 // The double press is per control or spot: presses on two rows' write buttons 300 ms apart each write once (NM-196).
@@ -142,6 +144,9 @@ const rows = [
     .map(row => ({ ...row, data: writeFixtures, fail: row.dialog.endsWith('page') ? 409 : 503, rule: 'retry 300 ms after a failed write: 2 writes', run: retryPress })),
   // An unknown result (503) may have created a token: create token stays disabled until a refresh (NM-188).
   { ...primaries.find(row => row.dialog === 'add machine'), data: writeFixtures, fail: 503, retried: 1, rule: 'retry after an unknown result: 1 write', run: retryPress },
+  { ...primaries.find(row => row.dialog === 'add machine'), data: writeFixtures, unverified: true, rule: 'retry after an unverified write: 1 write', run: unverifiedPress },
+  ...Array.from({ length: 5 }, () => ({ ...primaries.find(row => row.dialog === 'revoke laptop?'), data: writeFixtures, fail: 503,
+    rule: '503, cancel, reopen, double press 150 ms: 1 write', run: reopenPress })),
   // A slow server: a second Enter while the write is out sends nothing.
   { ...primaries.find(row => row.dialog === 'save view'), data: writeFixtures, hold: 1000, rule: 'Enter twice, slow server: 1 write', run: enterTwice },
   { ...primaries.find(row => row.dialog === 'save view'), data: writeFixtures, hold: 220, rule: 'held Enter: 1 write, no menu', run: heldEnter },
@@ -169,13 +174,22 @@ try {
           const context = await browser.newContext({ viewport: { width, height: touch ? 844 : 900 }, hasTouch: touch, isMobile: touch && engine === chromium, serviceWorkers: 'block' })
           context.setDefaultTimeout(5000)
           const writes = []
+          // `unverified`: the relay reads that check the write fail.
+          let failReads = 0
           await context.route('**/api/**', async route => {
             const request = route.request()
             const url = new URL(request.url())
-            if (request.method() === 'GET') return route.fulfill({ json: read(row, url, writes.length > 0) ?? { services: [] } })
+            if (request.method() === 'GET' && failReads && url.pathname.startsWith('/relay/')) {
+              failReads--
+              return route.fulfill({ status: 500, json: { detail: 'down' } })
+            }
+            // A failed first write changed nothing: the lists stay as they were.
+            if (request.method() === 'GET') return route.fulfill({ json: read(row, url, writes.length > (row.fail ? 1 : 0)) ?? { services: [] } })
             // The reader marks a page opened; that is not the dialog's write.
             if (request.postData() === '{"opened":true}') return route.fulfill({ json: published })
             writes.push(`${request.method()} ${url.pathname}`)
+            // Its check reads the four relay lists.
+            if (row.unverified) failReads = 4
             if (row.fail && writes.length === 1) return route.fulfill({ status: row.fail, json: { detail: 'refused' } })
             if (row.hold) await new Promise(resolve => setTimeout(resolve, row.hold))
             const write = `${request.method()} ${url.pathname}`
@@ -314,6 +328,44 @@ async function retryPress(page, row, touch) {
   if (Date.now() - start >= doublePress) return 'not a quick retry: the error showed too late'
   await page.waitForTimeout(800)
   return writesAre(page, row, row.retried ?? 2)
+}
+
+// The write went through, and the reads that check it failed: the relay shows as unreachable until its next refresh.
+// After that, the error still blocks the retry (it would create a second token).
+async function unverifiedPress(page, row, touch) {
+  const dialog = await primaryOpen(page, row)
+  const box = await boxOf(page, dialog.getByRole('button', { name: row.primary, exact: true }))
+  await press(page, touch, box.x + box.width / 2, box.y + box.height / 2, 1)
+  await dialog.getByRole('alert').filter({ hasText: /\S/ }).waitFor({ timeout: 2000 })
+  await page.locator('.relay-feedback').waitFor({ state: 'detached', timeout: 8000 })
+  await press(page, touch, box.x + box.width / 2, box.y + box.height / 2, 1)
+  await page.waitForTimeout(800)
+  return writesAre(page, row, 1)
+}
+
+// An unknown result, then cancel and reopen: the reopened dialog allows one write, and a double press sends it once.
+async function reopenPress(page, row, touch) {
+  const dialog = await primaryOpen(page, row)
+  const primary = dialog.getByRole('button', { name: row.primary, exact: true })
+  let box = await boxOf(page, primary)
+  await press(page, touch, box.x + box.width / 2, box.y + box.height / 2, 1)
+  await dialog.getByRole('alert').filter({ hasText: /\S/ }).waitFor({ timeout: 2000 })
+  await dialog.getByRole('button', { name: 'cancel', exact: true }).click()
+  await dialog.waitFor({ state: 'hidden' })
+  await page.waitForTimeout(300)
+  await row.open(page)
+  await dialog.waitFor()
+  await dialog.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)))
+  await page.waitForTimeout(doublePress + 100)
+  box = await boxOf(page, primary)
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+  if (touch) await page.touchscreen.tap(x, y)
+  else await page.mouse.click(x, y)
+  await page.waitForTimeout(150)
+  if (touch) await page.touchscreen.tap(x, y)
+  else await page.mouse.click(x, y, { clickCount: 2 })
+  await page.waitForTimeout(800)
+  return page.writes.length === 2 && page.writes.every(write => write === row.write) ? 'ok' : `writes: ${page.writes.join(', ')}`
 }
 
 // Synthetic presses: a person cannot press twice within one task, but a busy state can render a task late.

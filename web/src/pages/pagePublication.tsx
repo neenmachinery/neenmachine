@@ -2,10 +2,10 @@ import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { UnknownWrite } from '../api'
 import { Dialog } from '../Dialog'
-import { holdFocusForWrite, useUnknownResult } from '../formWrite'
+import { holdFocusForWrite, useFocusWhen, useUnknownResult } from '../formWrite'
 import { Time } from '../Time'
 import { notice } from '../notice'
-import { Button, focusLanding, RadioGroup } from '../ui'
+import { Button, RadioGroup } from '../ui'
 import { ArtifactRefusal } from './artifactCommands'
 import { api, type Crumb } from './artifactsApi'
 import { pageLink, type PageSource, type PublishedPage, type SourceKind } from './pagesApi'
@@ -27,13 +27,6 @@ function PublishLimits() {
     <p>no authored <code>&lt;base&gt;</code>, direct workers (including module workers), forms, popups, persistent storage, or server router fallback.</p>
     <p>external loads are limited to scripts and styles from cdn.jsdelivr.net, unpkg.com, cdnjs.cloudflare.com, and esm.sh.</p>
   </details>
-}
-
-// A write result that disables the focused submit moves focus to the element this ref marks, not to the page body.
-function useFocusWhen<T extends HTMLElement>(when: boolean) {
-  const ref = useRef<T>(null)
-  useEffect(() => { if (when && ref.current) focusLanding(ref.current) }, [when])
-  return ref
 }
 
 // Server messages may lack a final period ("invalid ZIP archive"); the draft note follows as its own sentence.
@@ -149,7 +142,7 @@ export function Publication({ command, onClose, onSaved }: {
   }
 
   return <>
-    <Dialog open={!closeForHistory} title={label} onOpenChange={() => { if (cleanHistory) blocker.reset(); flush(); onClose() }} busy={write.isPending} className="publication" multiStep
+    <Dialog open={!closeForHistory} title={label} onOpenChange={() => { if (cleanHistory) blocker.reset(); flush(); onClose() }} busy={write.isPending} className="publication" step={step}
       closeLabel={dirty ? 'close and keep draft' : 'cancel'} description={replace && <>replace the files for <strong>{replace.title}</strong>. the published link stays the same.
         a page.json title in the new files renames the page. the current version stays in history, which keeps the newest 20 versions.</>}>
       {(cancel, complete) => <form onSubmit={event => submit(event, page => complete(async () => {
@@ -159,12 +152,6 @@ export function Publication({ command, onClose, onSaved }: {
       }))}>
         {!online && <p role="status">{pagesOffline}</p>}
         {missing && <p role="alert">this page is no longer published. the replacement draft was not saved to the server.</p>}
-        {((write.error && !sourceError) || unknown) && <div className="form-error" role="alert">
-          <p>{sentence(unknown ? 'status unknown. check published pages before retrying.' : conflict ? `server conflict: ${write.error?.message}` : write.error?.message ?? '')} your draft is kept.</p>
-          {uncertainServer ? <button ref={refreshRef} type="button" className="button" onClick={() => void query.refetch()}>retry page refresh</button> : (conflict || unknown) && <p>{server ? <>current published page: {server.title}, updated <Time iso={server.updated_at} />.</>
-            : 'the publication list shows server content, not this draft.'}</p>}
-          {unknown && <button ref={checkRef} type="button" className="button" onClick={() => { write.reset(); edit({ awaitingResult: false }) }}>i checked published pages</button>}
-        </div>}
         {stale ? <div className="publication-review">
           <p>draft saved <Time iso={new Date(draft.savedAt).toISOString()} />. its server version differs from the current page.</p>
           <p>draft source: <strong>{draft.name}</strong>. current published page: <strong>{server?.title ?? replace?.title}</strong>.</p>
@@ -193,6 +180,13 @@ export function Publication({ command, onClose, onSaved }: {
           </>}
         </fieldset>}
         {step === 1 && !stale && <PublishLimits />}
+        {/* The write error sits in the dialog's error row, just above the buttons, so they do not move. */}
+        {((write.error && !sourceError) || unknown) && <div className="form-error" role="alert">
+          <p>{sentence(unknown ? 'status unknown. check published pages before retrying.' : conflict ? `server conflict: ${write.error?.message}` : write.error?.message ?? '')} your draft is kept.</p>
+          {uncertainServer ? <button ref={refreshRef} type="button" className="button" onClick={() => void query.refetch()}>retry page refresh</button> : (conflict || unknown) && <p>{server ? <>current published page: {server.title}, updated <Time iso={server.updated_at} />.</>
+            : 'the publication list shows server content, not this draft.'}</p>}
+          {unknown && <button ref={checkRef} type="button" className="button" onClick={() => { write.reset(); edit({ awaitingResult: false }) }}>i checked published pages</button>}
+        </div>}
         <div className="actions">
           {cancel}
           {step === 2 && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => edit({ step: 1 })}>back</button>}

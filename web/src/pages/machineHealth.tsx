@@ -158,7 +158,7 @@ export function Component() {
       finalFocus={() => opener.current?.isConnected ? opener.current : refresh.current ?? false}
       description={<>this hides <strong>{confirm?.name}</strong> from the default view and stops its reports, but keeps history until it expires.
         use <code>nm-sync uninstall</code> on the machine first. you can restore it from “show retired”.</>}>
-      {(cancel, complete) => <div className="dialog-actions">{cancel}
+      {(cancel, complete) => <div className="actions dialog-actions">{cancel}
         <Button className="primary" onClick={() => {
           if (confirm) complete(() => {
             if (!showRetired && refresh.current) {
