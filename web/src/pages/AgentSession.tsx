@@ -1,7 +1,8 @@
 import { createContext, type ReactNode, useContext, useEffect, useReducer, useRef, useState } from 'react'
 import { useLocation } from 'react-router'
 import { setUrlParams } from '../urlParams'
-import { connectionFailure, type Engine, type EngineStatus, listConversations, readEngine } from './agentApi'
+import { type Accounts, connectionFailure, type Engine, type EngineDetails, type EngineStatus, listConversations, readAccounts, readEngine } from './agentApi'
+import { useAgentLogin } from './AgentLogin'
 import { useAgentApprovals } from './useAgentApprovals'
 import { useAgentDelivery, useAgentDrafts } from './useAgentDelivery'
 import { useAgentThread } from './useAgentThread'
@@ -32,6 +33,26 @@ function useSession(dockOpen: boolean, onPage: boolean) {
   const [hostContext, setHostContext] = useState(false)
   const [checking, setChecking] = useState(false)
   const statusRead = useRef<AbortController>(null)
+  const [details, setDetails] = useState<Partial<EngineDetails>>()
+  const [accounts, setAccounts] = useState<Accounts>()
+  const [accountsError, setAccountsError] = useState(false)
+  const accountRead = useRef<AbortController>(null)
+  function checkAccounts() {
+    accountRead.current?.abort()
+    const ctrl = new AbortController()
+    accountRead.current = ctrl
+    void readAccounts(ctrl.signal).then((next) => {
+      if (ctrl.signal.aborted) return
+      setAccounts(next)
+      setAccountsError(false)
+    }, () => { if (!ctrl.signal.aborted) setAccountsError(true) })
+  }
+  function acceptAccounts(conversationId: string, rows: Accounts['accounts']) {
+    accountRead.current?.abort()
+    setAccounts((previous) => previous && { ...previous, resident_conversation_id: conversationId, accounts: rows })
+  }
+  const [loginVisible, setLoginVisible] = useState(false)
+  const login = useAgentLogin(loginVisible, checkAccounts)
   const approvals = useAgentApprovals(changed, activated)
   const drafts = useAgentDrafts()
 
@@ -47,11 +68,13 @@ function useSession(dockOpen: boolean, onPage: boolean) {
     setChecking(true)
     void readEngine(ctrl.signal).then((next) => {
       if (ctrl.signal.aborted) return
+      setDetails(next.details)
       setAuto(next.auto)
       setHostContext(next.hostContext)
       updateStatus(next)
     }, (cause) => {
       if (ctrl.signal.aborted) return
+      setDetails(undefined)
       setHostContext(false)
       setEngine('unavailable')
       setStatusError(connectionFailure('status', cause))
@@ -61,11 +84,13 @@ function useSession(dockOpen: boolean, onPage: boolean) {
   useEffect(() => {
     if (!activated) return
     check()
-    const resume = () => { if (!document.hidden) { check(); changed() } }
+    checkAccounts()
+    const resume = () => { if (!document.hidden) { check(); checkAccounts(); changed() } }
     window.addEventListener('focus', resume)
     document.addEventListener('visibilitychange', resume)
     return () => {
       statusRead.current?.abort()
+      accountRead.current?.abort()
       window.removeEventListener('focus', resume)
       document.removeEventListener('visibilitychange', resume)
     }
@@ -88,7 +113,7 @@ function useSession(dockOpen: boolean, onPage: boolean) {
     return () => ctrl.abort()
   }, [dockOpen, onPage, id, inboxRetry])
 
-  const thread = useAgentThread(id, { engine: updateStatus, approval: approvals.receive, changed,
+  const thread = useAgentThread(id, { engine: (next) => { updateStatus(next); check(); checkAccounts() }, turn: () => { check(); checkAccounts() }, approval: approvals.receive, changed,
     reconnect: () => { check(); approvals.refresh(); changed() } })
   const ready = engine === 'ready' && (!id || thread.connected)
   const archived = !!thread.conversation?.archived_at
@@ -97,6 +122,8 @@ function useSession(dockOpen: boolean, onPage: boolean) {
   location.current = { onPage, id, browsingArchive: params.get('archived') === 'true' }
   const draft = useAgentDelivery(id, drafts, thread.messages, canWrite, (resolved, message) => {
     changed()
+    check()
+    checkAccounts()
     if (id === resolved) thread.dispatch({ delivery: message })
     if (id !== null || location.current.id !== null) return
     retain(resolved)
@@ -104,7 +131,7 @@ function useSession(dockOpen: boolean, onPage: boolean) {
   }, () => updateStatus({ engine: 'unavailable' }), hostContext, check)
 
   return { id, version, changed, engine, statusError, auto, hostContext, checking, check, approvals, inbox, retryInbox,
-    thread, draft, ready, archived, canWrite }
+    thread, draft, ready, archived, canWrite, details, accounts, accountsError, checkAccounts, acceptAccounts, login, setLoginVisible }
 }
 
 export function AgentSession({ children, dockOpen, onPage }: { children: ReactNode; dockOpen: boolean; onPage: boolean }) {

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ListDetail } from '../ListDetail'
 import { Button, Input, PageHeader, StateMessage } from '../ui'
 import { selectRow, setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
+import { AgentAccounts } from './AgentAccounts'
 import { ApprovalCard } from './AgentApproval'
 import { AgentRefusal, connectionFailure, type ConversationRow, createConversation, listConversations } from './agentApi'
 import { AgentThread } from './AgentThread'
@@ -62,6 +63,7 @@ export function Component() {
       {auto && <span className="agent-status">auto-approve</span>}
       {archived && !id && statusError && <span className="agent-error" role="status">{statusError}</span>}
       {unavailable && <Button busy={checking} onClick={check}>retry connection</Button>}
+      <AgentAccounts />
     </PageHeader>
     {!!(approvals.pending.length || approvals.readError || approvals.error) && <aside className="agent-tray" aria-labelledby="agent-tray-title">
       <div className="agent-tray-heading"><h2 id="agent-tray-title">needs approval <span>{approvals.pending.length || ''}</span></h2></div>
