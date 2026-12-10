@@ -359,6 +359,18 @@ def test_pages_cli_guide_customize_recipe_wraps_long_urls():
     )
 
 
+def test_pages_kit_headings_wrap_long_content():
+    css = (CLI.parents[2] / "kit/v1/nm-page.css").read_text()
+    for heading in ("h1", "h2", "h3"):
+        wrap_rule = (
+            rf"(?:^|,)\s*{heading}\s*(?:,\s*h[123]\s*)*\{{"
+            r"[^}]*\boverflow-wrap:\s*anywhere\s*;"
+        )
+        assert re.search(wrap_rule, css, re.MULTILINE), (
+            f"{heading} must wrap unbroken text"
+        )
+
+
 def test_check_accepts_every_kit_file(lesson):
     index = lesson / "index.html"
     links = "".join(
