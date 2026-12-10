@@ -211,6 +211,26 @@ def test_wire_and_closed_params(
     assert value == expected
 
 
+@pytest.mark.parametrize(
+    "name,collection,row_id",
+    [
+        ("artifacts.list", "folders", "child-folder"),
+        ("artifact_trash.list", "items", "trash-entry"),
+    ],
+    ids=["artifacts.list", "artifact_trash.list"],
+)
+def test_artifact_list_parent_projection(registry, wire, name, collection, row_id):
+    request, _ = wire
+    retained = {"id": row_id, "name": "Reports", "parent_id": "parent-folder"}
+    request.side_effect = None
+    request.return_value = (
+        200,
+        {collection: [retained | {"author": "private", "unknown_future": "private"}]},
+    )
+
+    assert registry.query(name, {}) == {collection: [retained]}
+
+
 # This independent deny matrix names every permanent category from the design.
 PERMANENT = [
     ("tasks", "/trash/{batch_id}"),

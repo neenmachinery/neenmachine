@@ -112,7 +112,7 @@ PROFILES = MappingProxyType(
         "artifacts": frozenset(
             (
                 _COMMON
-                + " files folders pages versions entries mime size trash_id current current_version published_at subtitle summary text tags note match snippet at hit series slug position path folder_id"
+                + " files folders pages versions entries mime size trash_id current current_version published_at subtitle summary text tags note match snippet at hit series slug position path folder_id parent_id"
             ).split()
         ),
         "board": frozenset(
