@@ -87,14 +87,6 @@ def external_ids(source: str, kind: str, limit: int) -> list[str]:
     return [row[0] for row in rows]
 
 
-def external_id(event_id: int) -> str | None:
-    with closing(connect("activity")) as db, transaction(db):
-        row = db.execute(
-            "SELECT external_id FROM events WHERE id = ?", (event_id,)
-        ).fetchone()
-    return row[0] if row is not None else None
-
-
 def delete_events(source: str, external_ids: list[str]) -> None:
     with closing(connect("activity")) as db, transaction(db, write=True):
         db.executemany(
@@ -109,9 +101,10 @@ EVENT_COLUMNS = "id, source, kind, title, url, scope, actor, occurred_at"
 def get_event(event_id: int) -> dict | None:
     with closing(connect("activity")) as db, transaction(db):
         row = db.execute(
-            f"SELECT {EVENT_COLUMNS} FROM events WHERE id = ?", (event_id,)
+            f"SELECT {EVENT_COLUMNS}, external_id, extra FROM events WHERE id = ?",
+            (event_id,),
         ).fetchone()
-    return dict(row) if row is not None else None
+    return dict(row, extra=json.loads(row["extra"])) if row is not None else None
 
 
 def list_events(

@@ -730,3 +730,166 @@ def test_warm_skips_one_failing_event_and_stops_at_a_rate_limit(
     batch[:] = [event(n) for n in range(6, 9)]
     runner.poll_linear()
     assert len(fetched) == 1
+
+
+_TICKET_URL = "/tasks?view=tickets&project=NM&id=NM-1"
+
+
+class _TasksReply(io.BytesIO):
+    def __init__(self, status, body):
+        super().__init__(json.dumps(body).encode())
+        self.status = status
+
+
+def _stub_tasks(monkeypatch, *replies):
+    requests = []
+    responses = iter(replies)
+
+    class Connection:
+        def __init__(self, host, port, timeout):
+            assert (host, port, timeout) == ("127.0.0.1", ticket_manifest.port, 5)
+
+        def request(self, method, path):
+            requests.append((method, path))
+
+        def getresponse(self):
+            reply = next(responses)
+            if isinstance(reply, Exception):
+                raise reply
+            return _TasksReply(*reply)
+
+        def close(self):
+            pass
+
+    from nm_svc_activity import ticket_context
+
+    ticket_manifest = ticket_context.load_manifest(ticket_context._TASKS_MANIFEST)
+    monkeypatch.setattr(ticket_context.http.client, "HTTPConnection", Connection)
+    return requests
+
+
+def _tasks_context(**changes):
+    return {
+        "kind": "ticket_status_changed",
+        "ticket": {
+            "key": "NM-1",
+            "title": "Ticket",
+            "status": "done",
+            "priority": "none",
+            "project": {"id": "project", "key": "NM", "name": "Neenmachine"},
+            "arc": None,
+            "body": "Description",
+            "body_truncated": False,
+        },
+        "before_status": "todo",
+        "after_status": "in_progress",
+        "comment_id": None,
+        "comments": [],
+        "comments_truncated": False,
+        **changes,
+    }
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "change"),
+    [
+        (
+            "todo",
+            "in_progress",
+            {"type": "status", "before": "todo", "after": "in_progress"},
+        ),
+        (
+            None,
+            "in_progress",
+            {"type": "status", "before": None, "after": "in_progress"},
+        ),
+        (None, None, {"type": "other", "label": "Status changed"}),
+    ],
+)
+def test_ticket_detail_status(request_detail, monkeypatch, before, after, change):
+    snapshot = _tasks_context(before_status=before, after_status=after)
+    requests = _stub_tasks(monkeypatch, (200, snapshot))
+    response = request_detail(
+        "neenmachine", "ticket_status_changed", _TICKET_URL, external_id="task_event:27"
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert "external_id" not in payload["event"] and "extra" not in payload["event"]
+    assert payload["detail"] == {
+        "type": "neenmachine_ticket",
+        "url": _TICKET_URL,
+        "ticket": snapshot["ticket"],
+        "change": change,
+        "comments": [],
+        "comments_truncated": False,
+    }
+    assert requests == [("GET", "/tasks/api/events/27/context")]
+
+
+def test_ticket_detail_marks_comment(request_detail, monkeypatch):
+    comment = {
+        "id": "comment",
+        "body": "This event",
+        "created_at": _AT,
+        "author": {"name": "example", "login": None},
+        "body_truncated": False,
+        "event": True,
+    }
+    _stub_tasks(
+        monkeypatch,
+        (
+            200,
+            _tasks_context(
+                kind="ticket_commented",
+                before_status=None,
+                after_status=None,
+                comment_id="comment",
+                comments=[comment],
+            ),
+        ),
+    )
+    response = request_detail(
+        "neenmachine", "ticket_commented", _TICKET_URL, external_id="task_event:31"
+    )
+    assert response.status_code == 200
+    parent = response.json()["detail"]
+    assert parent["change"] == {"type": "comment", "comment_id": "comment"}
+    assert parent["comments"] == [comment]
+
+
+@pytest.mark.parametrize(
+    ("reply", "status", "error"),
+    [
+        ((404, {}), 404, "Ticket unavailable"),
+        ((500, {}), 502, "Could not load the ticket context."),
+        ((200, {"ticket": {}}), 502, "Could not load the ticket context."),
+        (TimeoutError(), 502, "Could not load the ticket context."),
+        (ConnectionRefusedError(), 502, "Could not load the ticket context."),
+    ],
+)
+def test_ticket_detail_maps_failures_without_caching(
+    request_detail, monkeypatch, reply, status, error
+):
+    _stub_tasks(monkeypatch, reply)
+    response = request_detail(
+        "neenmachine", "ticket_status_changed", _TICKET_URL, external_id="task_event:27"
+    )
+    assert response.status_code == status
+    payload = response.json()
+    assert payload["event"]["url"] == _TICKET_URL
+    assert payload["detail"] is None and payload["error"] == error
+    assert not detail._cache
+
+
+@pytest.mark.parametrize(
+    "external_id", ["task_event:01", "task_event:9223372036854775808", "task_event:1/2"]
+)
+def test_ticket_detail_validates_sequence_before_fetch(
+    request_detail, monkeypatch, external_id
+):
+    requests = _stub_tasks(monkeypatch)
+    response = request_detail(
+        "neenmachine", "ticket_status_changed", _TICKET_URL, external_id=external_id
+    )
+    assert response.status_code == 502
+    assert requests == []

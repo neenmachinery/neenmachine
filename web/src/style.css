@@ -403,6 +403,16 @@ dd { margin: 0; }
 .event-kind { font-family: var(--font-mono); font-size: 12px; line-height: 18px; display: flex; align-items: center; gap: 8px; margin: 0 0 8px; color: var(--muted); font-weight: 500; }
 .event-detail .meta { margin-top: .35rem; font-size: 12px; }
 .event-detail .button { margin-top: .5rem; }
+/* Ticket context stays inside the existing Activity detail panel. */
+.activity-ticket { margin-top: 1.5rem; overflow-wrap: anywhere; }
+.activity-ticket > section { margin-top: 1.5rem; }
+.activity-ticket h3 { margin: 0 0 .5rem; }
+.activity-ticket .activity-change { background: var(--bg-selected); padding: .75rem; border: 1px solid var(--line-strong); }
+.activity-ticket .activity-change > :last-child { margin-bottom: 0; }
+.activity-ticket .activity-ticket-description[data-collapsed="true"] { max-height: 18rem; overflow: auto; }
+@media (pointer: coarse) {
+  .activity-ticket-link, .activity-ticket .text-action { min-height: var(--target-coarse); }
+}
 
 @media (max-width: 700px) {
   /* The sidebar becomes a top bar; its menu button opens the nav in a sheet (SiteMenu). */

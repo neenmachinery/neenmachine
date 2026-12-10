@@ -1,6 +1,6 @@
 import { useAgentContextRef } from '../AgentContextRef'
 import { type KeyboardEvent as KeyEvent, type ReactNode, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react'
-import { type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData } from 'react-router'
+import { type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, Link, useLoaderData } from 'react-router'
 import { ListDetail, ListMore } from '../ListDetail'
 import { languageOf } from '../Code'
 import { Markdown } from '../Markdown'
@@ -11,6 +11,9 @@ import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
 import { type ChoiceOption, CutStart, Glyph as FileGlyph, PageHeader, Popover, SearchField, Select } from '../ui'
 import { kindLabel, kindOfName } from './artifactsApi'
+import { isArcRef, isComment, priorities as ticketPriorities, statuses, type Comment, type Status, type Ticket } from './tasksApi'
+import { statusName } from './tasksFilters'
+import { TicketComment, TicketDescription, TicketIdentity } from './ticketContext'
 import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 
 // The artifacts preview loads with the first uploaded file opened, not with this page. Not React.lazy: Suspense holds
@@ -267,7 +270,33 @@ type Text = string | null
 type Count = number | null
 type Body = { body: Text; body_truncated: boolean }
 type PrFile = { filename: Text; previous_filename?: Text; status: Text; additions: Count; deletions: Count; patch: Text; patch_truncated: boolean }
+type TicketContext = {
+  type: 'neenmachine_ticket'; url: string
+  ticket: Pick<Ticket, 'key' | 'title' | 'status' | 'priority' | 'project' | 'arc' | 'body'> & { body_truncated: boolean }
+  change: { type: 'status'; before: Status | null; after: Status }
+    | { type: 'comment'; comment_id: string } | { type: 'other'; label: string }
+  comments: (Comment & { body_truncated: boolean; event: boolean })[]
+  comments_truncated: boolean
+}
+
+const ticketKinds = new Set(['ticket_created', 'ticket_status_changed', 'ticket_commented'])
+const ticketHref = (url: unknown): url is string => typeof url === 'string' && /^\/tasks\?view=tickets&project=([A-Z][A-Z0-9]{1,9})&id=\1-[1-9][0-9]{0,18}$/.test(url)
+
+function isTicketContext(value: any, event: Activity): value is TicketContext {
+  const { ticket, change, comments } = value
+  return ticketHref(value.url) && value.url === event?.url && event.source === 'neenmachine' && ticketKinds.has(event.kind) &&
+    'string' === typeof ticket?.key && typeof ticket.title === 'string' && typeof ticket.body === 'string' &&
+    typeof ticket.body_truncated === 'boolean' && statuses.includes(ticket.status) && ticketPriorities.includes(ticket.priority) &&
+    typeof ticket.project?.id === 'string' && 'string' === typeof ticket.project.key && typeof ticket.project.name === 'string' &&
+    (ticket.arc === null || isArcRef(ticket.arc)) &&
+    (change?.type === 'status' ? (change.before === null || statuses.includes(change.before)) && statuses.includes(change.after)
+      : change?.type === 'comment' ? typeof change.comment_id === 'string' : change?.type === 'other' && typeof change.label === 'string') &&
+    typeof value.comments_truncated === 'boolean' && Array.isArray(comments) && comments.length <= 5 &&
+    comments.every(comment => isComment(comment) && typeof comment.event === 'boolean' && typeof comment.body_truncated === 'boolean')
+}
+
 type Detail =
+  | TicketContext
   | Body & {
     type: 'github_pr'; number: number; url: string; title: Text; state: Text; author: Text; head: Text; base: Text
     created_at: Text; merged_at: Text; closed_at: Text; labels: string[]
@@ -300,6 +329,7 @@ let lastRequest = -Infinity
 function EventPanel({ id, item }: { id: string; item?: Activity }) {
   const [reply, setReply] = useState<DetailReply | 'loading' | 'failed'>(details.get(id) ?? 'loading')
   const [attempt, setAttempt] = useState(0)
+  const [retrying, setRetrying] = useState(false)
   useEffect(() => {
     if (details.has(id)) return
     const controller = new AbortController()
@@ -315,11 +345,14 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
       if (!(body && typeof body === 'object' && (body.event === null || (typeof body.event?.kind === 'string' &&
         typeof body.event.title === 'string' && timestamp(body.event.occurred_at))) && (body.error === null || typeof body.error === 'string') &&
         (body.detail === null || typeof body.detail?.type === 'string'))) throw new Error('unexpected response')
+      if ((body.detail?.type === 'neenmachine_ticket' && !isTicketContext(body.detail, body.event)) ||
+        (response.ok && body.event?.source === 'neenmachine' && ticketKinds.has(body.event.kind) && body.detail?.type !== 'neenmachine_ticket')) throw new Error('unexpected ticket context')
+      if (controller.signal.aborted) return
       if (response.ok) details.set(id, body)
       setReply({ ...body, status: response.status })
     }).catch(() => {
       if (!controller.signal.aborted) setReply('failed')
-    }), wait)
+    }).finally(() => { if (!controller.signal.aborted) setRetrying(false) }), wait)
     return () => {
       window.clearTimeout(timer)
       controller.abort()
@@ -329,14 +362,19 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
   const event = (typeof reply === 'object' && reply.event) || item
   useAgentContextRef('activity', event?.id, event?.title)
   const artifact = event?.kind === 'artifact_uploaded'
+  const ticketEvent = event?.source === 'neenmachine' && ticketKinds.has(event.kind)
+  const parent = typeof reply === 'object' && reply.detail?.type === 'neenmachine_ticket' ? reply.detail : null
+  const openTicket = ticketEvent && ticketHref(event?.url) ? <p><Link className="button activity-ticket-link" to={event.url}>open ticket</Link></p> : null
   // Fetch the preview code while the detail loads.
   useEffect(() => void (artifact && loadPreview().catch(() => {})), [artifact])
   // An uploaded file opens in artifacts from its preview instead.
   const href = event && !artifact ? itemHref(event.url) : null
   // The PR title can change after the event; prefer the current one.
   const title = (typeof reply === 'object' && reply.detail?.type === 'github_pr' && reply.detail.title) || event?.title
-  const retry = <button type="button" className="text-action" onClick={() => {
-    setReply('loading')
+  const retry = <button type="button" className="text-action" aria-disabled={retrying || undefined} onClick={() => {
+    if (retrying) return
+    if (ticketEvent) setRetrying(true)
+    else setReply('loading')
     setAttempt(attempt + 1)
   }}>retry</button>
   const kindLine = event && <p className="event-kind"><Glyph source={event.source} kind={event.kind} />{label(event.kind)}</p>
@@ -348,10 +386,10 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     <h2 className="artifact-name">{fileName}</h2>
   </>
   const fileId = artifact && typeof reply === 'object' && !reply.error && reply.status !== 404 && reply.detail?.type === 'neenmachine' && reply.detail.artifact_id
-  return <article className="event-detail" aria-busy={reply === 'loading'}>
+  return <article className="event-detail" aria-busy={reply === 'loading' || retrying}>
     {/* An uploaded file, once loaded, shows the artifacts panel's header (name, kind) and facts (time) instead. */}
     {event && !artifact && kindLine}
-    {!artifact && <h2>{title ?? 'activity event'}</h2>}
+    {!artifact && (parent ? <p>{title}</p> : <h2>{title ?? 'activity event'}</h2>)}
     {artifact && !fileId && fileHead}
     {!event && reply !== 'loading' && <p className="muted">this event is not in the loaded list.</p>}
     {event && !artifact && <p className="meta">
@@ -360,10 +398,17 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
       {event.scope && <span>{event.scope}</span>}
       <Time iso={event.occurred_at} />
     </p>}
-    {event && href && <p><a className="button" href={href} target="_blank" rel="noreferrer noopener">
+    {!parent && openTicket}
+    {!ticketEvent && event && href && <p><a className="button" href={href} target="_blank" rel="noreferrer noopener">
       {event.source === 'neenmachine' ? 'open' : `open on ${event.source}`}<span aria-hidden="true"> ↗</span>
     </a></p>}
-    {reply === 'loading' ? <p className="muted" role="status">loading details…</p>
+    {reply === 'loading' ? <p className="muted" role="status">{ticketEvent ? 'loading ticket context…' : 'loading details…'}</p>
+      : ticketEvent && (reply === 'failed' || reply.error) ?
+        (typeof reply === 'object' && reply.status === 404 && reply.event
+          ? <div><h3>ticket unavailable</h3><p className="muted">it may be deleted, in trash, or no longer visible.</p></div>
+          : typeof reply === 'object' && reply.status === 404
+            ? <p className="muted">activity event not found.</p>
+            : <p role="alert">could not load the ticket context. {retry}</p>)
       : reply === 'failed' ? <p role="alert">details are unavailable. {retry}</p>
       // A missing event (404) has no event to retry; provider errors (403, 502, 503) can pass on a later try.
       // 403: the repo is outside NM_GITHUB_REPOS. Not a failure; the original page is one click away.
@@ -374,11 +419,67 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
       : fileId ? <Uploaded id={fileId} head={fileHead} />
       // A reply from before the artifact preview shipped has no artifact_id.
       : artifact && reply.detail?.type === 'neenmachine' ? <p className="muted">reload the page to see the preview.</p>
+      : parent ? <TicketParent detail={parent} link={openTicket} />
       : reply.detail ? <DetailView detail={reply.detail} markdown={{
         repo: event?.source === 'github' ? event.scope ?? undefined : undefined, event: id, itemUrl: href ?? undefined,
       }} />
       : <p className="muted">no details for this event.</p>}
   </article>
+}
+
+function TicketParent({ detail: { ticket, change, comments, comments_truncated }, link }: { detail: TicketContext; link: ReactNode }) {
+  const description = useRef<HTMLDivElement>(null)
+  const descriptionId = useId()
+  const [expanded, setExpanded] = useState(false)
+  const [overflows, setOverflows] = useState(false)
+  useEffect(() => {
+    if (expanded || ticket.body_truncated) return
+    const box = description.current!
+    const measure = () => setOverflows(box.scrollHeight > box.clientHeight)
+    const observer = new ResizeObserver(measure)
+    observer.observe(box)
+    if (box.firstElementChild) observer.observe(box.firstElementChild)
+    measure()
+    return () => observer.disconnect()
+  }, [expanded, ticket.body_truncated])
+
+  return <div className="activity-ticket">
+    <TicketIdentity ticket={ticket} project={<span>{ticket.project.name}</span>} />
+    <h2>{ticket.title}</h2>
+    <p className="meta"><span>current ticket</span><span className="tasks-tag">{statusName(ticket.status)}</span>
+      {ticket.arc && <span className="tasks-tag">{ticket.arc.title}</span>}
+    </p>
+    {link}
+    {change.type !== 'comment' && <section className="activity-change">
+      <h3>event change</h3>
+      <p>{change.type === 'other' ? change.label : change.before
+        ? <>{statusName(change.before)} <span aria-label="to">→</span> {statusName(change.after)}</>
+        : <>status changed to {statusName(change.after)}</>}</p>
+    </section>}
+    <section>
+      <h3>description</h3>
+      <div id={descriptionId} ref={description} className="activity-ticket-description" data-collapsed={!expanded && !ticket.body_truncated}
+        tabIndex={!expanded && overflows ? 0 : undefined} aria-label={!expanded && overflows ? 'ticket description preview' : undefined}>
+        <TicketDescription body={ticket.body} />
+      </div>
+      {ticket.body_truncated ? <p className="muted">description is shortened. open ticket for the full description.</p>
+        : (overflows || expanded) && <button type="button" className="text-action" aria-expanded={expanded} aria-controls={descriptionId}
+          onClick={(event) => {
+            const button = event.currentTarget
+            setExpanded(!expanded)
+            if (expanded) requestAnimationFrame(() => button.scrollIntoView({ block: 'nearest' }))
+          }}>{expanded ? 'show less' : 'show more'}</button>}
+    </section>
+    <section>
+      <h3>recent comments</h3>
+      {comments.length === 0 && <p className="muted">no comments yet.</p>}
+      {comments.map(comment => <TicketComment key={comment.id} comment={comment} className={comment.event ? 'activity-change' : undefined}
+        label={comment.event ? 'event comment' : undefined}>
+        {comment.body_truncated && <p className="muted">comment is shortened. open ticket to read it in full.</p>}
+      </TicketComment>)}
+      {comments_truncated && <p className="muted">showing {comments.length} comments. open ticket for the full conversation.</p>}
+    </section>
+  </div>
 }
 
 function Facts({ rows }: { rows: [string, ReactNode][] }) {

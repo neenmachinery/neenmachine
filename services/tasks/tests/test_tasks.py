@@ -1253,3 +1253,101 @@ def test_bulk_edit_200_tickets_commits_all_versions_and_changes(client, database
     assert set(task_changes(database)[before:]) == {
         (row["id"], "update", 2) for row in tickets
     }
+
+
+def test_event_context_status_and_legacy_defaults(client, database):
+    create_project(client)
+    arc = create_arc(client, title="Activity context")
+    ticket = create_ticket(client, arc_id=arc["id"], status="todo", body="Description")
+    moved = result(
+        client.patch(
+            TICKET, json={"version": ticket["version"], "status": "in_progress"}
+        )
+    )
+    result(client.patch(TICKET, json={"version": moved["version"], "status": "done"}))
+    feed = result(client.get(EVENTS))
+    sequence = feed["events"][1]["id"]
+    url = f"{EVENTS}/{sequence}/context"
+    context = result(client.get(url))
+    assert (context["before_status"], context["after_status"]) == (
+        "todo",
+        "in_progress",
+    )
+    assert context["ticket"]["status"] == "done"
+    assert context["ticket"]["arc"] == ticket["arc"]
+    assert context["comments"] == [] and not context["comments_truncated"]
+    assert (
+        result(client.get(url, headers={"X-Forwarded-Host": "example.test"}), 404)[
+            "code"
+        ]
+        == "ticket_not_found"
+    )
+
+    # Re-create the pre-context schema with the existing rows, then start twice.
+    with closing(sqlite3.connect(database)) as db, db:
+        for column in ("before_status", "after_status", "comment_id"):
+            db.execute(f"ALTER TABLE events DROP COLUMN {column}")
+    storage.initialize()
+    storage.initialize()
+    assert result(client.get(EVENTS)) == feed
+    legacy = result(client.get(url))
+    assert (legacy["before_status"], legacy["after_status"], legacy["comment_id"]) == (
+        None,
+        None,
+        None,
+    )
+    assert legacy["ticket"] == context["ticket"]
+
+
+def test_event_context_comment_window_bounds_and_trashed_ticket(client):
+    create_project(client)
+    ticket = create_ticket(client, body="x" + "🙂" * 4096)
+    comments = [
+        result(
+            client.post(
+                f"{TICKET}/comments",
+                json={"body": "x" + "🙂" * 2048 if i == 3 else str(i)},
+            ),
+            201,
+        )
+        for i in range(9)
+    ]
+    events = result(client.get(EVENTS))["events"]
+    url = f"{EVENTS}/{events[4]['id']}/context"
+    context = result(client.get(url))
+    ids = [comment["comment"]["id"] for comment in comments]
+    assert context["comment_id"] == ids[3]
+    assert [comment["id"] for comment in context["comments"]] == ids[1:6]
+    assert [comment["event"] for comment in context["comments"]] == [
+        False,
+        False,
+        True,
+        False,
+        False,
+    ]
+    assert context["comments_truncated"]
+    highlighted = context["comments"][2]
+    assert highlighted["body_truncated"] and highlighted["body"] == "x" + "🙂" * 2047
+    assert (
+        context["ticket"]["body_truncated"]
+        and context["ticket"]["body"] == "x" + "🙂" * 4095
+    )
+    for event, expected in (
+        (events[0], ids[-5:]),
+        (events[1], [*ids[:3], *ids[-2:]]),
+        (events[-1], ids[-5:]),
+    ):
+        preview = result(client.get(f"{EVENTS}/{event['id']}/context"))
+        assert [comment["id"] for comment in preview["comments"]] == expected
+    assert result(client.get(TICKET))["body"] == ticket["body"]
+    for sequence in ("garbage", "9223372036854775808", "999"):
+        assert (
+            result(client.get(f"{EVENTS}/{sequence}/context"), 404)["code"]
+            == "ticket_not_found"
+        )
+    trash = result(
+        client.delete(TICKET, params={"version": comments[-1]["ticket_version"]})
+    )
+    assert result(client.get(url), 404)["code"] == "ticket_not_found"
+    result(client.delete(f"{API}/trash/{trash['id']}"), 204)
+    assert result(client.get(url), 404)["code"] == "ticket_not_found"

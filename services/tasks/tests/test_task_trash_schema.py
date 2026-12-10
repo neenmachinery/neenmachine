@@ -332,7 +332,7 @@ def test_migration_rerun_on_an_expanded_database_changes_nothing(client, databas
     storage.initialize()
     assert schema(database) == before
     with closing(sqlite3.connect(database)) as db:
-        for table, added in storage._TRASH_COLUMNS.items():
+        for table, added in storage._ADDED_COLUMNS.items():
             names = [row[1] for row in db.execute(f"PRAGMA table_xinfo({table})")]
             assert names[-len(added) :] == list(added), table
             assert all(names.count(column) == 1 for column in added), table
