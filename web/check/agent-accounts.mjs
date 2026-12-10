@@ -14,7 +14,7 @@ const row = { id: 'sample', title: 'morning review', updated_at: now, archived_a
 const label = 'Operations account with an intentionally long label for narrow screens'
 const code = 'daily_limit_reached'
 let feed
-const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: 0 },
+const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: 18244, strictPort: true },
   plugins: [{ name: 'stream', configurePreviewServer(server) {
     server.middlewares.use((req, res, next) => {
       if (req.url !== '/agent/api/conversations/sample/events') return next()
@@ -84,7 +84,9 @@ async function verify(browser, name, width, colorScheme) {
         return reply({ state: login })
       case '/agent/api/accounts/login/codex/callback':
         assert.equal(req.postDataJSON().callback_url === callback, true)
-        if (++callbacks === 1) return reply({ error: 'invalid', detail: callback }, 422)
+        const error = ['callback_url_invalid', 'state_mismatch', 'login_not_pending'][callbacks++]
+        if (error === 'login_not_pending') login = 'idle'
+        if (error) return reply({ error, detail: callback }, error === 'login_not_pending' ? 409 : 422)
         login = 'succeeded'; return reply({ state: 'pending' }, 202)
       case '/agent/api/messages':
         sends++; return reply({ code, error: code, limit_kind: 'daily_requests', resets_at: now, daily: status.limits.daily }, 429)
@@ -114,7 +116,7 @@ async function verify(browser, name, width, colorScheme) {
     await page.getByText('auto-approve', { exact: true }).waitFor()
     const message = page.getByRole('textbox', { name: 'message', exact: true })
     await message.fill('preserve this draft')
-    await press(button(page, 'send'))
+    await press(button(page, 'send message'))
     await page.getByText(/daily limit reached \(200 messages\).*02:00 local time/).waitFor()
     assert.equal(await message.inputValue(), 'preserve this draft')
     feed.write('id: 1\nevent: turn\ndata: {"state":"idle","error":"This account reached its current limit. Choose another account, then send again."}\n\n')
@@ -141,20 +143,51 @@ async function verify(browser, name, width, colorScheme) {
     await press(button(dialog, 'refresh usage'))
     await dialog.getByText(/latest usage refresh failed/).waitFor()
     assert.equal(sends, 1)
+    await dialog.getByText('open sign-in, then paste the URL your browser shows.').waitFor()
     await openLogin()
-    const field = dialog.locator('input[type=password]')
+    const field = dialog.getByLabel('sign-in callback URL')
+    for (const error of [/URL not accepted/, /URL is from a different sign-in/, /sign-in expired/]) {
+      await field.fill(callback)
+      await press(button(dialog, 'submit URL'))
+      await dialog.getByText(error).waitFor()
+      assert.equal((await dialog.innerText()).includes(callback), false)
+      if (error.source.includes('expired')) assert.equal(await field.count(), 0)
+      else assert.equal(await field.inputValue(), '')
+      if (error.source.includes('different')) await shot('login')
+    }
+    await openLogin()
     await field.fill(callback)
-    await press(button(dialog, 'submit address'))
-    await dialog.getByText(/address not accepted/).waitFor()
-    assert.equal(await field.inputValue(), '')
-    assert.equal((await dialog.innerText()).includes(callback), false)
-    await shot('login')
-    await field.fill(callback)
-    await press(button(dialog, 'submit address'))
+    await press(button(dialog, 'submit URL'))
     await dialog.getByText('signed in to codex.').waitFor()
     capable = false
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
     await dialog.getByText(/open sign-in in a browser on the agent host/).waitFor()
+    if (touch) {
+      await page.keyboard.press('Escape')
+      await dialog.waitFor({ state: 'detached' })
+      // Capture the opening geometry without racing the dialog transition from Node.
+      const opening = await page.evaluateHandle((names) => {
+        const frame = { targets: null }
+        const observer = new MutationObserver(() => {
+          const popup = document.querySelector('.agent-settings[data-open]')
+          if (!popup) return
+          const buttons = [...popup.querySelectorAll('button')]
+          const targets = names.map((name) => buttons.find((node) => node.textContent.trim() === name))
+          if (targets.some((node) => !node)) return
+          frame.targets = targets.map((node, i) => ({ name: names[i], ...node.getBoundingClientRect().toJSON() }))
+          observer.disconnect()
+        })
+        observer.observe(document.body, { childList: true, subtree: true, attributes: true })
+        return frame
+      }, ['refresh usage', 'sign in to codex', 'sign in to claude', 'close'])
+      await press(opener)
+      const targets = await page.waitForFunction((frame) => frame.targets, opening)
+      for (const { name, width, height } of await targets.jsonValue()) {
+        assert.ok(width >= 44 && height >= 44,
+          `${stem} capability-false: ${name} must be at least 44×44px; got ${width.toFixed(2)}×${height.toFixed(2)}px`)
+      }
+      assert.equal(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth), true)
+    }
     await openLogin()
     await dialog.getByText(/waiting for codex/).waitFor()
     assert.equal(await field.count(), 0)

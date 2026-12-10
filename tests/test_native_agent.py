@@ -88,6 +88,7 @@ class Peer:
         )
 
     async def handle(self, reader, writer):
+        logins = {}
         try:
             while line := await reader.readline():
                 frame = json.loads(line)
@@ -151,24 +152,31 @@ class Peer:
                             ]
                         }
                     case "login_start":
+                        logins[params["provider"]] = "pending"
                         result = {
                             "state": "pending",
                             "authorization_url": "https://auth.openai.com/oauth/authorize?state=transient",
                         }
                     case "login_status":
-                        result = {
-                            "state": "failed",
-                            "error": {
+                        result = {"state": logins.get(params["provider"], "idle")}
+                        if result["state"] == "failed":
+                            result["error"] = {
                                 "code": "login_callback_error",
                                 "message": "provider-body-sentinel",
-                            },
-                        }
+                            }
                     case "login_cancel":
+                        logins.pop(params["provider"], None)
                         result = {"state": "cancelled"}
                     case "login_complete":
+                        provider = params["provider"]
                         self.callback_value = params["callback_url"]
-                        if self.login_error:
-                            code, name = self.login_error
+                        error = self.login_error
+                        if provider not in logins:
+                            error = (-32005, "login_not_pending", None)
+                        elif logins[provider] != "pending":
+                            error = (-32005, "login_callback_already_submitted", None)
+                        if error:
+                            code, name, reason = error
                             await self.write(
                                 writer,
                                 {
@@ -177,6 +185,7 @@ class Peer:
                                         "code": code,
                                         "data": {
                                             "code": name,
+                                            "reason": reason,
                                             "callback": self.callback_value,
                                         },
                                         "message": "provider-body-sentinel",
@@ -184,6 +193,11 @@ class Peer:
                                 },
                             )
                             continue
+                        logins[provider] = (
+                            "failed"
+                            if "?error=" in self.callback_value
+                            else "succeeded"
+                        )
                         result = {
                             "state": "pending",
                             "authorization_url": self.callback_value,
@@ -1449,7 +1463,12 @@ def test_account_and_login_authority(tmp_path, monkeypatch, caplog, supported):
     secret = (
         "http://localhost:1455/auth/callback?code=authorization-code-sentinel&state=x"
     )
+    provider_error = (
+        "http://localhost:1455/auth/callback?error=provider-body-sentinel&state=x"
+    )
     sentinels = (
+        secret.encode(),
+        provider_error.encode(),
         b"authorization-code-sentinel",
         b"provider-body-sentinel",
         b"access-token-sentinel",
@@ -1534,24 +1553,52 @@ def test_account_and_login_authority(tmp_path, monkeypatch, caplog, supported):
                 body = {"callback_url": secret}
                 await check("POST", callback, 422, json=body | {"extra": secret})
                 if supported:
+                    for reason in ("callback_url_invalid", "state_mismatch"):
+                        peer.login_error = (-32602, "invalid_params", reason)
+                        result = await check("POST", callback, 422, json=body)
+                        assert result["error"] == reason
+                        assert (await check("GET", login))["state"] == "pending"
+                    peer.login_error = (-32602, "invalid_params", secret)
+                    assert (await check("POST", callback, 422, json=body))[
+                        "error"
+                    ] == "invalid"
+                    peer.login_error = None
                     assert await check("POST", callback, 202, json=body) == {
                         "state": "pending"
                     }
                     assert peer.callback_value == secret
-                    for rpc_code, code, status in (
-                        (-32602, "invalid_params", 422),
-                        (-32005, "login_not_pending", 409),
-                        (-32005, "login_callback_already_submitted", 409),
-                    ):
-                        peer.login_error = (rpc_code, code)
-                        result = await check("POST", callback, status, json=body)
-                        assert result["error"] == ("invalid" if status == 422 else code)
+                    assert (await check("GET", login))["state"] == "succeeded"
+                    assert (await check("POST", callback, 409, json=body))[
+                        "error"
+                    ] == "login_callback_already_submitted"
+                    await check("POST", login, 202, json={})
+                    assert await check(
+                        "POST", callback, 202, json={"callback_url": provider_error}
+                    ) == {"state": "pending"}
+                    assert await check("GET", login) == {
+                        "state": "failed",
+                        "error": {
+                            "code": "login_callback_error",
+                            "message": "The provider did not complete sign-in.",
+                        },
+                    }
+                    await check("POST", login, 202, json={})
+                    old_client = engine.client
+                    old_client.writer.close()
+                    await wait_for(
+                        lambda: (
+                            engine.client is not old_client
+                            and engine.status["engine"] == "ready"
+                        )
+                    )
+                    assert (await check("POST", callback, 409, json=body))[
+                        "error"
+                    ] == "login_not_pending"
                 else:
                     assert (await check("POST", callback, 409, json=body))[
                         "error"
                     ] == "login_callback_unsupported"
                     assert peer.callback_value is None
-                assert (await check("GET", login))["state"] == "failed"
                 assert (await check("DELETE", login))["state"] == "cancelled"
                 for conversation in (a, b):
                     await check("GET", f"conversations/{conversation}/audit")
@@ -1564,7 +1611,7 @@ def test_account_and_login_authority(tmp_path, monkeypatch, caplog, supported):
     for sentinel in sentinels:
         assert sentinel not in caplog.text.encode()
         assert all(
-            sentinel not in p.read_bytes() for p in data_dir().glob("agent/agent.db*")
+            sentinel not in p.read_bytes() for p in data_dir().rglob("*") if p.is_file()
         )
 
 
