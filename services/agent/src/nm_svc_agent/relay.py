@@ -15,6 +15,7 @@ from urllib.parse import urlencode
 from nm_core.config import data_dir
 from nm_core.manifest import LOOPBACK
 
+MAX_UPSTREAM = 2**20
 SECRET = re.compile(r"[A-Za-z0-9_-]{43}")
 NOT_ENROLLED = {
     "error": "not_enrolled",
@@ -46,8 +47,20 @@ def load_bearer():
         return None
 
 
+class UpstreamTooLarge(ValueError):
+    pass
+
+
 def request(
-    manifest, method, path, payload=None, bearer=None, *, inbox=False, author=False
+    manifest,
+    method,
+    path,
+    payload=None,
+    bearer=None,
+    *,
+    inbox=False,
+    author=False,
+    strict_result=False,
 ):
     headers = {"X-Neenmachine-Author": "agent"} if author else {}
     if bearer:
@@ -65,10 +78,17 @@ def request(
         with conn.getresponse() as response:
             if inbox and response.status == 200:
                 messages = []
+                remaining = MAX_UPSTREAM
                 deadline = time.monotonic() + 2
                 try:
                     while len(messages) < 10 and time.monotonic() < deadline:
-                        line = response.readline(131072)
+                        line = response.readline(
+                            min(131072, remaining + 1) if strict_result else 131072
+                        )
+                        if strict_result:
+                            remaining -= len(line)
+                            if remaining < 0:
+                                raise UpstreamTooLarge
                         if not line:
                             break
                         if line.startswith(b"data: "):
@@ -95,12 +115,16 @@ def request(
                 except TimeoutError:
                     pass
                 return 200, {"messages": messages}
-            raw = response.read((1 << 20) + 1)
-            if len(raw) > 1 << 20:
+            raw = response.read(MAX_UPSTREAM + 1)
+            if len(raw) > MAX_UPSTREAM:
+                if strict_result:
+                    raise UpstreamTooLarge
                 return response.status, {}
             try:
                 return response.status, json.loads(raw) if raw else {}
             except ValueError:
+                if strict_result and 200 <= response.status < 300:
+                    raise
                 return response.status, {}
     finally:
         conn.close()

@@ -2,7 +2,14 @@
 name = "neenmachine-service-agent"
 version = "0.1.0"
 requires-python = ">=3.14"
-dependencies = ["neenmachine-core"]
+dependencies = [
+    "neenmachine-core",
+    "neenmachine-service-activity",
+    "neenmachine-service-artifacts",
+    "neenmachine-service-board",
+    "neenmachine-service-relay",
+    "neenmachine-service-tasks",
+]
 
 [build-system]
 requires = ["uv_build>=0.13,<0.14"]
@@ -10,6 +17,11 @@ build-backend = "uv_build"
 
 [tool.uv.sources]
 neenmachine-core = { workspace = true }
+neenmachine-service-activity = { workspace = true }
+neenmachine-service-artifacts = { workspace = true }
+neenmachine-service-board = { workspace = true }
+neenmachine-service-relay = { workspace = true }
+neenmachine-service-tasks = { workspace = true }
 
 [tool.uv.build-backend]
 module-name = "nm_svc_agent"
