@@ -526,6 +526,10 @@ def test_doctor_checks_serve_and_launch_agreement(
     elif drift == "exposed listener":
         table = NETSTAT_HEADER + netstat_row("tcp4", "*.8181", "caddy:4715")
         monkeypatch.setattr("nm_platform.doctor._listen_table", lambda: table)
+    elif drift is None:
+        # The retired upstream can keep running while Serve has only two mappings.
+        table = NETSTAT_HEADER + netstat_row("tcp4", "127.0.0.1.5261", "uvicorn:6")
+        monkeypatch.setattr("nm_platform.doctor._listen_table", lambda: table)
     args = ["caddy", "run", "--config", str(config), "--adapter", "caddyfile"]
     if drift == "Caddy launch":
         args[3] = str(tmp_path / "other-caddyfile")
