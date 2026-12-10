@@ -135,7 +135,23 @@ const editTicket = async (page) => {
   await press('edit')(page)
   await page.waitForTimeout(300)
 }
+// The write is the refresh only: the page list's earlier loads pass.
+let refreshing = false
+const refresh = { name: 'pages replace refresh', path: '/pages/ux-page', open: async (page) => {
+  refreshing = false
+  await menu('page actions', 'replace…')(page)
+  await page.locator('input[type=file]').setInputFiles({ name: 'ux.html', mimeType: 'text/html', buffer: Buffer.from('<title>ux</title>') })
+  // Later routes win over the row's own: the replace conflicts, then the page list's refresh fails.
+  const reply = (method, status, detail) => route => route.request().method() === method ? route.fulfill({ status, json: { detail } }) : route.fallback()
+  const routes = [['**/artifacts/api/pages', reply('GET', 503, 'unavailable')], ['**/artifacts/api/pages/ux-page', reply('PUT', 409, 'page changed')]]
+  for (const [url, handler] of routes) await page.route(url, handler)
+  await press('replace page')(page)
+  await page.getByRole('button', { name: 'retry page refresh', exact: true }).waitFor()
+  for (const [url, handler] of routes) await page.unroute(url, handler)
+  refreshing = true
+}, button: 'retry page refresh', write: 'GET /artifacts/api/pages', match: () => refreshing, reply: [published] }
 const revoke = { name: 'pages revoke', path: '/pages/ux-page', open: menu('page actions', 'revoke…'), button: 'revoke page', write: 'DELETE /artifacts/api/pages/ux-page', reply: null }
+let reloadArmed = false
 const writes = [
   { name: 'tasks archive', path: `/tasks?view=projects&id=${key}`, button: 'archive', write: `PATCH /tasks/api/projects/${key}`, reply: { ...uxProject, archived: true, version: 2 } },
   { name: 'tasks overview retry', path: `/tasks?view=projects&id=${key}`, button: 'retry', write: `GET /tasks/api/projects/${key}/arcs`, fail: true,
@@ -143,6 +159,17 @@ const writes = [
   { name: 'tasks project save', path: `/tasks?view=projects&id=${key}`, open: press('edit'), button: 'save', write: `PATCH /tasks/api/projects/${key}`, reply: { ...uxProject, version: 2 } },
   { name: 'tasks project save from field', path: `/tasks?view=projects&id=${key}`, open: press('edit'), from: 'name', button: 'save',
     write: `PATCH /tasks/api/projects/${key}`, reply: { ...uxProject, version: 2 } },
+  // An archive that meets a newer version offers `reload current`; the reload removes that button, so focus goes to `edit`.
+  // `idle`: the control has no busy state.
+  { name: 'tasks reload current', path: `/tasks?view=projects&id=${key}`, open: async (page) => {
+    reloadArmed = false
+    await page.route(`**/tasks/api/projects/${key}`, route => route.request().method() === 'PATCH'
+      ? route.fulfill({ status: 409, json: { detail: 'project changed', code: 'stale_update', current: { ...uxProject, version: 2 } } })
+      : route.fallback())
+    await press('archive')(page)
+    await page.getByRole('button', { name: 'reload current', exact: true }).waitFor()
+    reloadArmed = true
+  }, button: 'reload current', idle: true, write: `GET /tasks/api/projects/${key}`, match: () => reloadArmed, reply: { ...uxProject, version: 2 } },
   // Ticket edit saves through its own mutation, not the form write helper. A conflict keeps the form open.
   { name: 'tasks ticket save from title 409', path: '/tasks?view=tickets&id=UX-1', open: editTicket, from: 'title', button: 'save',
     write: 'PATCH /tasks/api/tickets/UX-1', status: 409, reply: { detail: 'ticket changed' } },
@@ -170,6 +197,12 @@ const writes = [
   // Enter in the title field (step 2 starts there) is the usual way to publish.
   { ...publish, name: 'pages publish from title 503', from: /^title/ },
   { ...publish, name: 'pages publish from title 409', from: /^title/, status: 409, reply: { detail: 'page changed' } },
+  // A replace that conflicts while the page list cannot load leaves "retry page refresh"; a refresh that loads removes it.
+  // `landing`: the text of the element that must hold focus once the write is done.
+  { ...refresh, landing: /^server conflict: page changed\. your draft is kept\.current published page: ux page,/ },
+  { ...refresh, name: 'pages replace refresh, page gone', reply: [], landing: /^this page is no longer published\./ },
+  // `pointer`: WebKit only; a click (a tap at 390) focuses the button's nearest focusable ancestor, not the button.
+  { ...refresh, name: 'pages replace refresh, page gone, pointer', reply: [], landing: /^this page is no longer published\./, pointer: true },
   revoke,
   { ...revoke, name: 'pages revoke unknown result', status: 503, reply: { detail: 'unavailable' } },
   { name: 'board create', path: '/board', fill: ['create a board', 'ux board'], button: 'create board', write: 'POST /board/api/boards',
@@ -186,15 +219,19 @@ const writes = [
   { name: 'relay revoke token', path: `/relay?view=machines&id=t-${token.id}`, open: press('revoke token…'), button: 'confirm revoke',
     write: `DELETE /relay/api/admin/enrollment-tokens/${token.id}`, reply: { ok: true },
     after: { '/relay/api/admin/enrollment-tokens': { items: [], next_cursor: null } } },
+  // The token is shown once: focus lands on its notice, not on the add machine opener.
   { name: 'relay enroll', path: '/relay?view=machines', open: press('add machine'), fill: ['machine name', 'desk'], button: 'create token',
-    write: 'POST /relay/api/admin/enrollment-tokens', reply: { id: hex(9), created_at: now, expires_at: future, token: 'x'.repeat(43) } },
+    write: 'POST /relay/api/admin/enrollment-tokens', reply: { id: hex(9), created_at: now, expires_at: future, token: 'x'.repeat(43) }, next: 'enroll desk',
+    after: { '/relay/api/admin/enrollment-tokens': { items: [token, { id: hex(9), created_at: now, expires_at: future }], next_cursor: null } } },
   // The chat loads older messages as its start shows; the failed load leaves a retry there.
   { name: 'relay chat retry', path: '/relay', open: (page) => page.locator('.relay-chats [data-id]').first().click(), button: 'retry',
     write: 'GET /relay/api/admin/messages', match: (url) => url.searchParams.has('cursor'), fail: true, reply: { items: [message(2)], next_cursor: null } },
 ]
 
 async function pressWrite(browser, engine, viewport, row) {
-  const page = await browser.newPage({ viewport, serviceWorkers: 'block' })
+  if (row.pointer && engine !== 'webkit') return
+  const touch = row.pointer && viewport.width < 600
+  const page = await browser.newPage({ viewport, serviceWorkers: 'block', hasTouch: touch, isMobile: touch })
   page.setDefaultTimeout(5000)
   const [method, path] = row.write.split(' ')
   const label = `${engine} ${viewport.width} ${row.name}`
@@ -228,11 +265,15 @@ async function pressWrite(browser, engine, viewport, row) {
     await page.goto(base + row.path)
     await row.open?.(page)
     if (row.fill) await page.getByLabel(row.fill[0], { exact: true }).fill(row.fill[1])
-    await (row.from ? page.getByLabel(row.from, { exact: typeof row.from === 'string' }) : page.getByRole('button', { name: row.button, exact: true })).focus()
-    await page.keyboard.press(row.key ?? 'Enter')
+    const button = page.getByRole('button', { name: row.button, exact: true })
+    if (row.pointer) await (touch ? button.tap() : button.click())
+    else {
+      await (row.from ? page.getByLabel(row.from, { exact: typeof row.from === 'string' }) : button).focus()
+      await page.keyboard.press(row.key ?? 'Enter')
+    }
     for (let wait = 0; !sent && wait < 100; wait++) await page.waitForTimeout(50)
     const busy = await focus()
-    if (busy !== 'BUTTON busy') failures.push(`${label} busy: expected the busy button, got ${busy}`)
+    if (!row.pointer && busy !== (row.idle ? 'BUTTON idle' : 'BUTTON busy')) failures.push(`${label} busy: expected the busy button, got ${busy}`)
     if (sent !== 1) failures.push(`${label}: expected 1 request, got ${sent}`)
     release()
     if (row.leaves) return
@@ -240,18 +281,23 @@ async function pressWrite(browser, engine, viewport, row) {
     await page.waitForTimeout(300)
     const done = await focus()
     if (done === 'BODY') failures.push(`${label} done: focus on BODY`)
-    // The write was keyed, so where focus lands must show it.
+    // A keyed write must show where focus lands; a pointer press shows no ring.
     // A list row draws the ring of its focused link (`.row:has(> a:focus-visible)`).
-    else if (!await page.evaluate(() => {
+    else if (!row.pointer && !await page.evaluate(() => {
       const active = document.activeElement
       return active.matches(':focus-visible') && [active, active.parentElement].some(element => getComputedStyle(element).outlineStyle !== 'none')
     })) failures.push(`${label} done: no visible focus on ${done}`)
+    if (row.landing) {
+      const text = await page.evaluate(() => document.activeElement.textContent.trim())
+      if (!row.landing.test(text)) failures.push(`${label} done: expected focus on ${row.landing}, got ${done} "${text.slice(0, 80)}"`)
+    }
     if (row.next) {
       const name = await page.evaluate(() => document.activeElement.getAttribute('aria-label') ?? document.activeElement.textContent.trim())
       if (name !== row.next) failures.push(`${label} done: expected focus on ${row.next}, got ${name}`)
       await page.keyboard.press('Enter')
       await page.waitForTimeout(300)
-      if (new URL(page.url()).pathname !== row.path) failures.push(`${label}: the next Enter left ${row.path} for ${new URL(page.url()).pathname}`)
+      const path = new URL(row.path, base).pathname
+      if (new URL(page.url()).pathname !== path) failures.push(`${label}: the next Enter left ${path} for ${new URL(page.url()).pathname}`)
     }
   } catch (error) {
     failures.push(`${label}: ${error.message.split('\n')[0]}`)
