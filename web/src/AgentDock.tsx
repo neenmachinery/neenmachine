@@ -1,8 +1,8 @@
-import { createContext, type ReactNode, useState, useSyncExternalStore } from 'react'
+import { createContext, type ReactNode, useRef, useState, useSyncExternalStore } from 'react'
 import { Link } from 'react-router'
+import { ResizeHandle } from './AppShell'
 import { Dialog } from './Dialog'
-import { Button, composing, focusLanding, Glyph, holdsFocus, Icon, IconButton, StateMessage } from './ui'
-import { AgentAccounts } from './pages/AgentAccounts'
+import { Button, composing, focusLanding, Glyph, holdsFocus, Icon, IconButton, Menu } from './ui'
 import { useAgentSession } from './pages/AgentSession'
 import { AgentThread } from './pages/AgentThread'
 
@@ -17,35 +17,44 @@ function subscribe(change: () => void) {
 export const useAgentPanel = () => useSyncExternalStore(subscribe, () => panelQuery().matches)
 
 export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close: () => void; returnFocus: () => HTMLElement | null }) {
-  const { id, retain, inbox, retryInbox, auto, draft, newConversation } = useAgentSession()
-  const { create, creating, createError } = newConversation
+  const { id, retain, inbox, auto, draft, newConversation, thread } = useAgentSession()
+  const { create, creating } = newConversation
+  const switcher = useRef<HTMLButtonElement>(null)
+  const panelRef = useRef<HTMLElement>(null)
   const [focusId, setFocusId] = useState<string | null>(null)
+  const title = thread.conversation?.title ?? inbox.rows?.find(row => row.id === id)?.title ?? 'Conversations'
   const full = id ? `/agent?${new URLSearchParams({ id })}` : '/agent'
-  const body = <>{createError && <p className="agent-error agent-inset" role="alert">{createError}</p>}{!id && inbox.loading ? <StateMessage message="loading conversations…" />
-    : !id && inbox.error ? <StateMessage role="alert" message={inbox.error} action={<Button onClick={retryInbox}>retry list</Button>} />
-    : <AgentThread key={id} focusComposer={!!id && id === focusId} />}</>
-  const bar = (closeControl: ReactNode) => <div className="agent-dock-bar">
-    <Button className="primary" busy={creating} disabled={draft.pendingDelivery?.conversation_id === null} onClick={() => void create((next) => { retain(next); setFocusId(next) })}>new conversation</Button>
-    <Link className="icon-button" aria-label="open agent page" title="open agent page" to={full} onClick={close}><Glyph name="open-page" /></Link>
-    {auto && <span className="agent-status">auto-approve</span>}
-    <AgentAccounts />
-    {closeControl}
-  </div>
+  const body = (closeControl: ReactNode) => <AgentThread focusComposer={!!id && id === focusId} dockBar={{
+    switcher: <Menu label="recent conversations" trigger={<Button ref={switcher} className="ghost agent-dock-switcher" aria-label={`switch conversation: ${title}`} title={title}>
+      <span>{title}</span><Glyph name="chevron" />
+    </Button>}>
+      {(inbox.rows ?? []).map(row => <button key={row.id} type="button" aria-current={row.id === id ? 'true' : undefined} onClick={() => { setFocusId(null); retain(row.id) }}>
+        <span>{row.id === id ? title : row.title}</span>
+      </button>)}
+      <Button busy={creating} disabled={draft.pendingDelivery?.conversation_id === null} onClick={() => void create((next) => { retain(next); setFocusId(next) })}>New conversation</Button>
+    </Menu>,
+    controls: <>
+      <span className="agent-status" title={auto ? 'auto-approve' : undefined}>{auto && 'auto-approve'}</span>
+      <Link className="icon-button" data-ui="icon-button" aria-label="open agent page" title="open agent page" to={full} onClick={close}><Glyph name="open-page" /></Link>
+    </>,
+    close: closeControl,
+  }} />
   if (panel) {
     const dismiss = () => {
       close()
       const opener = returnFocus()
       if (opener) focusLanding(opener)
     }
-    return <aside id="agent-dock" className="agent agent-dock" aria-label="agent dock" onKeyDown={(event) => {
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
+    return <aside ref={panelRef} id="agent-dock" className="agent agent-dock" aria-label="agent dock" onKeyDown={(event) => {
       if (event.key !== 'Escape' || event.defaultPrevented || composing(event) || holdsFocus()) return
       // React events from a portalled popup can bubble here even though focus is outside the panel.
       if (!event.currentTarget.contains(event.target as Node)) return
       event.preventDefault()
       dismiss()
     }}>
-      {bar(<IconButton aria-label="close agent dock" onClick={dismiss}><Icon name="close" /></IconButton>)}
-      {body}
+      {body(<IconButton aria-label="close agent dock" onClick={dismiss}><Icon name="close" /></IconButton>)}
+      <ResizeHandle name="agent-dock" label="resize agent dock" edge="left" min={22 * rem} max={() => 36 * rem} column={() => panelRef.current} />
     </aside>
   }
   const finalFocus = () => {
@@ -57,7 +66,7 @@ export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close
     return false as const
   }
   return <Dialog open closeIcon={<Icon name="close" />} onOpenChange={close} title="agent" className="agent agent-sheet" closeLabel="close agent dock"
-    initialFocus="title" finalFocus={finalFocus}>
-    {(cancel) => <>{bar(cancel)}{body}</>}
+    initialFocus={switcher} finalFocus={finalFocus}>
+    {body}
   </Dialog>
 }
