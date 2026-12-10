@@ -186,7 +186,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       })
       const label = `${engine} ${key} from ${focus === column ? 'active column' : 'preview'}`
       assert.equal(new URL(page.url()).search, expected, label)
-      if (lands) assert.equal(await lands.evaluate(node => node === document.activeElement), true, `${label}: focus on the file's column`)
+      // The URL changes a frame before the router redraws the page, so focus may land just after it.
+      if (lands) await lands.and(page.locator(':focus')).waitFor({ timeout: 2000 }).catch(() => assert.fail(`${label}: focus on the file's column`))
       console.log(`ok ${label}: ${expected}`)
     }
 
