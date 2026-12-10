@@ -349,6 +349,16 @@ def events(after: str = "0", limit: Annotated[int, Query(ge=1, le=200)] = 200):
     return storage.list_events(event_cursor(after), limit)
 
 
+@api.get("/events/{sequence}/context")
+def event_context(sequence: str, request: Request):
+    # Caddy always sets X-Forwarded-Host. Only direct service callers use this read.
+    if "x-forwarded-host" in request.headers or not (
+        re.fullmatch(r"[1-9][0-9]{0,18}", sequence) and int(sequence) <= MAX_INTEGER
+    ):
+        raise TaskError(404, "ticket_not_found", "ticket for this event was not found.")
+    return storage.event_context(int(sequence))
+
+
 @api.get("/changes")
 def changes(
     after: str | None = None,

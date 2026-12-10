@@ -170,12 +170,11 @@ CREATE TABLE IF NOT EXISTS saved_views (
     {_AUDIT}
 );
 """
-# Trash columns (and the batch author) are added by ALTER on every database, new or old, so all
-# share one shape.
 # A row with deleted_at set is trashed: every active read hides it and its descendants.
 # Active reads test `+x.deleted_at IS NULL`: the unary + keeps the planner on the list indexes
 # instead of the trash index, which every active row matches.
-_TRASH_COLUMNS = {
+_ADDED_COLUMNS = {
+    "events": ("before_status", "after_status", "comment_id"),
     "projects": ("trash_batch_id",),  # projects.deleted_at predates trash
     "arcs": ("deleted_at", "trash_batch_id"),
     "tickets": ("deleted_at", "trash_batch_id"),
@@ -206,7 +205,7 @@ def initialize():
         db.execute(
             f"CREATE INDEX IF NOT EXISTS tickets_arc_queue ON tickets(arc_id, {_QUEUE_INDEX})"
         )
-        for table, added in _TRASH_COLUMNS.items():
+        for table, added in _ADDED_COLUMNS.items():
             present = {
                 row["name"] for row in db.execute(f"PRAGMA table_xinfo({table})")
             }
@@ -608,6 +607,18 @@ def _ticket(db, key):
     )
 
 
+def _ticket_arc(row):
+    return (
+        {
+            "id": row["arc_ref_id"],
+            "title": row["arc_ref_title"],
+            "status": row["arc_ref_status"],
+        }
+        if row["arc_ref_id"] is not None
+        else None
+    )
+
+
 def _ticket_resource(db, row, *, full=True):
     value = {
         **{
@@ -626,15 +637,7 @@ def _ticket_resource(db, row, *, full=True):
             )
         },
         "project": _project_ref(row),
-        "arc": (
-            {
-                "id": row["arc_ref_id"],
-                "title": row["arc_ref_title"],
-                "status": row["arc_ref_status"],
-            }
-            if row["arc_ref_id"] is not None
-            else None
-        ),
+        "arc": _ticket_arc(row),
         "labels": [
             label[0]
             for label in db.execute(
@@ -827,6 +830,8 @@ def _patch_ticket(db, row, payload: TicketPatch, author: Author):
             now,
             row["id"],
             key,
+            before_status=row["status"],
+            after_status=payload.status,
         )
 
 
@@ -1031,6 +1036,7 @@ def add_comment(key, body, author: Author):
             now,
             row["id"],
             key,
+            comment_id=comment["id"],
         )
         return {"comment": _comment_resource(comment), "ticket_version": version}
 
@@ -1506,10 +1512,24 @@ def prune_changes():
         return deleted
 
 
-def _event(db, kind, title, project_key, author, now, ticket_id=None, ticket_key=None):
+def _event(
+    db,
+    kind,
+    title,
+    project_key,
+    author,
+    now,
+    ticket_id=None,
+    ticket_key=None,
+    *,
+    before_status=None,
+    after_status=None,
+    comment_id=None,
+):
     db.execute(
-        """INSERT INTO events(kind, ticket_id, ticket_key, title, project_key, author, author_login, occurred_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        """INSERT INTO events(kind, ticket_id, ticket_key, title, project_key, author, author_login, occurred_at,
+            before_status, after_status, comment_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             kind,
             ticket_id,
@@ -1519,6 +1539,9 @@ def _event(db, kind, title, project_key, author, now, ticket_id=None, ticket_key
             author.name,
             author.login,
             now,
+            before_status,
+            after_status,
+            comment_id,
         ),
     )
 
@@ -1563,3 +1586,85 @@ def list_events(after, limit):
         "next_after": items[-1]["id"] if items else after,
         "has_more": len(rows) > limit,
     }
+
+
+_CONTEXT_COMMENT_LIMIT = 5
+
+
+def _preview_body(body, limit):
+    raw = body.encode("utf-8")
+    return {
+        "body": raw[:limit].decode("utf-8", errors="ignore"),
+        "body_truncated": len(raw) > limit,
+    }
+
+
+def _comment_window(db, ticket_id, comment_id):
+    source = "SELECT * FROM comments WHERE ticket_id = ?"
+    latest = db.execute(
+        f"{source} ORDER BY created_at DESC, id DESC LIMIT ?",
+        (ticket_id, _CONTEXT_COMMENT_LIMIT + 1),
+    ).fetchall()
+    selected = {}
+    event = (
+        db.execute(f"{source} AND id = ?", (ticket_id, comment_id)).fetchone()
+        if comment_id
+        else None
+    )
+    if event is not None:
+        selected[comment_id] = event
+        for op, order in (("<", "DESC"), (">", "ASC")):
+            neighbors = db.execute(
+                f"""{source} AND (created_at, id) {op} (?, ?)
+                    ORDER BY created_at {order}, id {order} LIMIT 2""",
+                (ticket_id, event["created_at"], comment_id),
+            )
+            selected.update((row["id"], row) for row in neighbors)
+    for row in latest:
+        if len(selected) == _CONTEXT_COMMENT_LIMIT:
+            break
+        selected[row["id"]] = row
+    return [
+        {
+            **_comment_resource(row),
+            **_preview_body(row["body"], 8 * 1024),
+            "event": row["id"] == comment_id,
+        }
+        for row in sorted(
+            selected.values(), key=lambda row: (row["created_at"], row["id"])
+        )
+    ], len(latest) > _CONTEXT_COMMENT_LIMIT
+
+
+def event_context(sequence):
+    with _transaction() as db:
+        row = _required(
+            db.execute(
+                f"""SELECT t.id, t.title, t.body, t.status, t.priority, {_PROJECT_REF},
+                    {_HUMAN_KEY} AS key, a.id AS arc_ref_id, a.title AS arc_ref_title,
+                    a.status AS arc_ref_status, e.kind, e.before_status, e.after_status, e.comment_id
+                    {_TICKET_FROM} JOIN events e ON e.ticket_id = t.id
+                    WHERE e.id = ? AND {_TICKET_ACTIVE}""",
+                (sequence,),
+            ).fetchone(),
+            "ticket",
+            "for this event",
+        )
+        comments, truncated = _comment_window(db, row["id"], row["comment_id"])
+        return {
+            "ticket": {
+                **{
+                    field: row[field]
+                    for field in ("key", "title", "status", "priority")
+                },
+                "project": _project_ref(row),
+                "arc": _ticket_arc(row),
+                **_preview_body(row["body"], 16 * 1024),
+            },
+            "kind": row["kind"],
+            "before_status": row["before_status"],
+            "after_status": row["after_status"],
+            "comment_id": row["comment_id"],
+            "comments": comments,
+            "comments_truncated": truncated,
+        }

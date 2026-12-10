@@ -1,3 +1,4 @@
+import http.client
 import logging
 import os
 import re
@@ -9,8 +10,8 @@ from urllib.parse import unquote
 
 from nm_core.github import GitHub, GitHubError
 
-from . import linear, store
-from .model import NotConfigured
+from . import linear, ticket_context
+from .model import TASK_KINDS, NotConfigured
 
 _TEXT_BYTES = 64 * 1024
 _PATCH_LINES = 300
@@ -341,9 +342,7 @@ def _local(event):
     )
     # The poller stores `artifact_uploaded:{id}`; the artifacts page fetches the file by that id.
     artifact = (
-        re.fullmatch(
-            r"artifact_uploaded:([0-9a-f]{32})", store.external_id(event["id"]) or ""
-        )
+        re.fullmatch(r"artifact_uploaded:([0-9a-f]{32})", event["external_id"])
         if kind == "artifact_uploaded"
         else None
     )
@@ -380,7 +379,7 @@ def resolve(event: dict, repo_root: Path) -> tuple[int, dict]:
     """Fetch a preview for a stored event, reusing a recent successful fetch."""
     hit, cached = _cached(event["id"])
     if hit:
-        return 200, {"event": event, "detail": cached, "error": None}
+        return 200, {"event": _public_event(event), "detail": cached, "error": None}
     return _refresh(event, repo_root)
 
 
@@ -436,10 +435,30 @@ def warm(events: list[dict], repo_root: Path) -> None:
         _LOG.warning("activity detail warm skipped %d failed events", failed)
 
 
+def _public_event(event: dict) -> dict:
+    return {
+        key: value
+        for key, value in event.items()
+        if key not in {"external_id", "extra"}
+    }
+
+
 def _fetch(event: dict, repo_root: Path) -> tuple[int, dict]:
     """Fetch a preview for a stored event without changing the activity feed."""
     source = event["source"]
-    payload = {"event": event, "detail": None, "error": None}
+    payload = {"event": _public_event(event), "detail": None, "error": None}
+    if (
+        source == "neenmachine"
+        and event["kind"] in TASK_KINDS
+        and event["kind"] != "project_deleted"
+    ):
+        try:
+            payload["detail"] = ticket_context.resolve(event)
+        except ticket_context.TicketMissing:
+            return 404, dict(payload, error="Ticket unavailable")
+        except OSError, http.client.HTTPException, ValueError:
+            return 502, dict(payload, error="Could not load the ticket context.")
+        return 200, payload
     provider = "GitHub" if source == "github" else "Linear"
     try:
         if source == "github":
