@@ -243,10 +243,10 @@ function ViewDialog({ action, close }: { action: ViewAction; close: () => void }
           aria-invalid={write.error && !current ? true : undefined} aria-describedby={write.error ? 'tasks-view-error' : undefined}
           onChange={event => { setName(event.target.value); if (write.error && !current) write.reset() }} />
       </label>}
-      {write.error && <p className="alert" id="tasks-view-error" role="alert">{failure(write.error)}
+      {write.error && <p className="form-error" id="tasks-view-error" role="alert">{failure(write.error)}
         {current && <> current name: “{current.name}” (version {current.version}). reopen the action to use the current version.</>}
       </p>}
-      <div className="dialog-actions">
+      <div className="actions dialog-actions">
         {cancel}<Button className={deleting ? 'danger' : 'primary'} type="submit" busy={write.isPending}
           disabled={!canSubmit}>{write.isPending ? 'working…' : title}</Button>
       </div>

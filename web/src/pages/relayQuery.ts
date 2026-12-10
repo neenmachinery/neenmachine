@@ -1,5 +1,6 @@
 import { onlineManager, replaceEqualDeep, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { UnknownWrite } from '../api'
 import { denied, issueToken, readPage, revokeCredential, type Collections, type Collection, type NewToken, type Page } from './relayApi'
 import { mergeMessages, type Threads } from './relayConversations'
 
@@ -142,7 +143,8 @@ export function useRelay(scope: string) {
         throw error
       }
       const fresh = await reconcile()
-      if (!fresh) throw new Error('relay accepted the request, but current access could not be verified. refresh before trying again.')
+      // The write went through, but its result is not confirmed: a retry could write twice (a second token).
+      if (!fresh) throw new UnknownWrite(new Error('relay accepted the request, but current access could not be verified'))
       accept(result, fresh)
     } finally {
       writing.current = false

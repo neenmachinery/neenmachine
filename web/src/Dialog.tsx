@@ -71,6 +71,7 @@ type Props = {
   initialFocus?: 'first' | 'cancel' | 'title' | RefObject<HTMLElement | null>
   // Default: Base UI returns focus to the element focused before open. A function names the element, or false for none.
   finalFocus?: () => HTMLElement | false
+  // Set (true or false) by a dialog that waits on a write: it can show a write error, so its footer keeps a row for it (style.css).
   busy?: boolean
   closeLabel?: string
   closeIcon?: ReactNode
@@ -79,7 +80,7 @@ type Props = {
 }
 
 export function Dialog({ open, onOpenChange, title, description, intent, initialFocus = 'first', finalFocus,
-  busy = false, closeLabel = 'cancel', closeIcon, className = '', children }: Props) {
+  busy, closeLabel = 'cancel', closeIcon, className = '', children }: Props) {
   const cancel = useRef<HTMLButtonElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const [closing, setClosing] = useState(false)
@@ -118,7 +119,7 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
   }}>
     <Base.Portal>
       <Base.Backdrop className="dialog-backdrop" forceRender />
-      <Base.Popup ref={actsOnOnePress} className={`dialog ${className}`} aria-modal="true" aria-busy={busy || undefined} onKeyDown={containTab}
+      <Base.Popup ref={actsOnOnePress} className={`dialog ${className}`} aria-modal="true" aria-busy={busy || undefined} data-error-row={busy === undefined ? undefined : ''} onKeyDown={containTab}
         // A closing dialog takes no press.
         onClickCapture={(event) => { if (ending.current) ignore(event) }}
         onSubmitCapture={(event) => { if (ending.current) ignore(event) }}
