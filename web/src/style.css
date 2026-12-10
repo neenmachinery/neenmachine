@@ -653,7 +653,7 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .picker-list { max-height: 15rem; margin: 0; padding: 0; overflow: auto; list-style: none; }
 .picker-list button .glyph:last-child { width: 12px; color: var(--faint); }
 /* The move error keeps its one line even when empty: on an error the move button stays where it was (NM-188). */
-.picker > .form-error { display: block; min-height: 18px; margin: 0; line-height: 18px; }
+.picker[data-error-row] > .form-error { display: block; min-height: 18px; margin: 0; line-height: 18px; }
 
 /* Rows: folder and file icons, then right-aligned kind, size and time columns. */
 .file-glyph { color: var(--muted); }

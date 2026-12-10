@@ -114,8 +114,10 @@ export function useMoveFile() {
   }
 }
 
-export function FolderPicker({ start, run, unavailable }: {
+export function FolderPicker({ start, run, unavailable, errorRow = true }: {
   start: string; run: (at: string, name: string, path: Crumb[]) => Promise<void>; unavailable?: (at: string) => boolean
+  // false when run never throws (it reports its own failures), so no empty error row is kept.
+  errorRow?: boolean
 }) {
   const [at, setAt] = useState(start)
   const online = useArtifactsOnline()
@@ -147,7 +149,7 @@ export function FolderPicker({ start, run, unavailable }: {
   }
 
   return (
-    <div ref={picker} className="picker">
+    <div ref={picker} className="picker" data-error-row={errorRow ? '' : undefined}>
       <p className="picker-head">
         {at ? <button type="button" className="icon-button" aria-label="up one folder" title="up one folder" disabled={busy}
           onClick={() => setAt(path.at(-2)?.id ?? '')}><Glyph name="up" /></button> : <Glyph name="folder" />}
