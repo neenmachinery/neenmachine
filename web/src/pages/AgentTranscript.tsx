@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Markdown, MarkdownCopy } from '../Markdown'
 import { Button, StateMessage } from '../ui'
 import { ApprovalCard, type Approvals } from './AgentApproval'
 import { AgentTime } from './AgentHeader'
@@ -80,31 +81,40 @@ export function AgentTranscript({ id, thread, draft, approvals, cardFor, canWrit
     const approval = cardFor(tool)
     return <><ToolText tool={tool} />{approval && <ApprovalCard approval={approval} approvals={approvals} />}</>
   }
-  return <div className="chat-scroll" ref={scroll} role="region" aria-label="message history" tabIndex={0}
-        onScroll={(event) => {
-          const box = event.currentTarget
-          follow.current = box.scrollHeight - box.clientHeight - box.scrollTop < 32
-        }}>
-        {messages.length || partial || tools.length ? <ol className="chat-bubbles">
-          {groupRows(messages, tools).map((row) => row.type === 'tools' ? <ToolGroup key={row.key} tools={row.tools} showTool={showTool} cardFor={cardFor} /> : (() => {
-            const { message } = row
-            return <li className={`chat-bubble${message.role === 'user' ? ' right' : ''}${message.tool && cardFor(message.tool) ? ' agent-tool-approval' : ''}`} key={message.id}>
-            {message.tool ? showTool(message.tool) : <>
-              <div className="chat-byline"><strong>{message.role === 'user' ? 'you' : message.role === 'assistant' ? 'agent' : message.role}</strong></div>
-              {message.context && <span className="agent-context-label">{message.context.label}</span>}
-              {message.text && <p className="chat-text">{message.text}</p>}
-            </>}
-            {message.state === 'delivery_unknown' && message.delivery_id && <div className="agent-actions agent-delivery">
-              <span>delivery unknown</span><Button disabled={!canWrite} busy={draft.sending} onClick={() => void draft.deliver(
-                draft.failed?.body.delivery_id === message.delivery_id ? draft.failed.body :
-                  { conversation_id: id, delivery_id: message.delivery_id!, text: message.text,
-                    ...(message.context && { context: { kind: message.context.kind, id: message.context.id } }) })}>retry delivery</Button>
-            </div>}
+  const rows = groupRows(messages, tools)
+  if (partial) rows.push({ type: 'message', message: { ...partial, role: 'assistant', state: null, tool: null, delivery_id: null } })
+  return <div className="chat-scroll agent-history" ref={scroll} role="region" aria-label="message history" tabIndex={0}
+    onScroll={(event) => {
+      const box = event.currentTarget
+      follow.current = box.scrollHeight - box.clientHeight - box.scrollTop < 32
+    }}>
+    {rows.length ? <ol className="agent-transcript" role="list">
+      {rows.map((row) => {
+        if (row.type === 'tools') return <ToolGroup key={row.key} tools={row.tools} showTool={showTool} cardFor={cardFor} />
+        const { message } = row
+        if (message.role === 'assistant') {
+          const streaming = message.id === partial?.id
+          return <li className="agent-assistant" key={message.id}>
+            <span className="sr-only">Assistant</span>
+            <Markdown text={message.text} agent streaming={streaming} />
+            {!streaming && message.text && <div className="agent-message-actions"><MarkdownCopy source={message.text} label="Copy message" /></div>}
           </li>
-          })())}
-          {partial && <li className="chat-bubble" key={partial.id}>
-            <div className="chat-byline"><strong>agent</strong></div><p className="chat-text">{partial.text}</p>
-          </li>}
-        </ol> : !thread.loadError && <div className="agent-empty"><StateMessage message={conversation ? 'no messages yet.' : 'loading conversation…'} /></div>}
-      </div>
+        }
+        if (message.role === 'notice') return <li className="agent-notice" key={message.id}>
+          <strong>Notice</strong><p>{message.text}</p>
+        </li>
+        return <li className="agent-user" key={message.id}>
+          <span className="sr-only">You</span>
+          {message.context && <span className="agent-context-label">{message.context.label}</span>}
+          {message.text && <p className="agent-user-text">{message.text}</p>}
+          {message.state === 'delivery_unknown' && message.delivery_id && <div className="agent-actions agent-delivery">
+            <span>delivery unknown</span><Button disabled={!canWrite} busy={draft.sending} onClick={() => void draft.deliver(
+              draft.failed?.body.delivery_id === message.delivery_id ? draft.failed.body :
+                { conversation_id: id, delivery_id: message.delivery_id!, text: message.text,
+                  ...(message.context && { context: { kind: message.context.kind, id: message.context.id } }) })}>retry delivery</Button>
+          </div>}
+        </li>
+      })}
+    </ol> : !thread.loadError && <div className="agent-empty"><StateMessage message={conversation ? 'no messages yet.' : 'loading conversation…'} /></div>}
+  </div>
 }

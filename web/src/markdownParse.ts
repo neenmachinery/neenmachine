@@ -17,12 +17,12 @@ import { highlight } from './highlight'
 // `repo` (owner/name) is the GitHub repository the text belongs to: it links @user, #123, owner/repo#123
 // and commit shas, and resolves relative links and images. `event` is the activity event the text comes
 // from: images on auth-gated hosts load through its image proxy. Returns sanitized hast as plain JSON.
-export type ParseContext = { repo?: string; event?: number | string }
+export type ParseContext = { repo?: string; event?: number | string; agent?: boolean }
 
 export function parseMarkdown(text: string, context: ParseContext = {}): Hast {
   const processor = unified().use(remarkParse).use(remarkGfm).use(remarkRefs, context.repo)
     // The sanitizer prefixes every id with `user-content-` (so text cannot clobber the page's own ids).
-    .use(remarkRehype, { allowDangerousHtml: true, clobberPrefix: '' })
+    .use(remarkRehype, { allowDangerousHtml: !context.agent, clobberPrefix: '' })
     .use(rehypeRaw).use(rehypeSanitize).use(() => (tree: Hast) => finish(tree, context))
   return processor.runSync(processor.parse(text), text) as Hast
 }
@@ -51,10 +51,10 @@ function finish(tree: Hast, context: ParseContext) {
     delete node.position
     if (node.tagName === 'pre') {
       const code = fence(node)
-      if (code?.mermaid) code.mermaid = diagrams++ < autoDiagrams && code.source!.length <= diagramCap ? 'draw' : 'ask'
+      if (code?.mermaid && !context.agent) code.mermaid = diagrams++ < autoDiagrams && code.source!.length <= diagramCap ? 'draw' : 'ask'
     }
     if (node.tagName === 'a') resolveLink(node, context)
-    if (node.tagName === 'img') resolveImage(node, context)
+    if (node.tagName === 'img' && !context.agent) resolveImage(node, context)
     if (!node.children) return
     if (depth < maxDepth) {
       for (const child of node.children) walk(child, depth + 1)
@@ -102,11 +102,14 @@ const absolute = (url: string) => {
 const repoPath = (path: string) => path.replace(/^(\.\/|\/)+/, '')
 
 // A link's target: a page anchor, an absolute web or mail URL, or a path in the repo; else no href.
-function resolveLink(a: Hast, { repo }: ParseContext) {
+const appPath = /^\/(?:tasks|activity|artifacts|board|pages|(?:artifacts|board|pages)\/[\w-]+)\/?(?:[?#].*)?$/
+
+function resolveLink(a: Hast, { repo, agent }: ParseContext) {
   const props = a.properties ??= {}
   const href = typeof props.href === 'string' ? props.href : ''
   let url: string | null = null
   if (href.startsWith('#')) url = href.startsWith(`#${idPrefix}`) ? href : `#${idPrefix}${href.slice(1)}`
+  else if (agent && appPath.test(href)) url = href
   else if (href) {
     const parsed = absolute(href)
     url = parsed !== undefined ? parsed?.href ?? null : repo ? `https://github.com/${repo}/blob/HEAD/${repoPath(href)}` : null

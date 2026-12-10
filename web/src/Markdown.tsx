@@ -2,19 +2,24 @@ import { toJsxRuntime } from 'hast-util-to-jsx-runtime'
 import { type ComponentType, type JSX, type ReactNode, type Ref, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
 import type { MermaidConfig } from 'mermaid'
+import { Link } from 'react-router'
+import { Button } from './ui'
 import type { Hast } from './markdownParse'
-import { textWorker, useTextWorker } from './textWorker'
+import { textWorker, useAgentMarkdown, useTextWorker } from './textWorker'
 
 // Untrusted markdown (PR, issue, comment and ticket bodies, markdown files) the way GitHub shows it.
 // `repo` (owner/name) is the GitHub repository the text belongs to: it links @user, #123, owner/repo#123
 // and commit shas, and resolves relative links and images. `event` is the activity event the text comes
 // from: images on auth-gated hosts load through its image proxy. `itemUrl` is the original page.
-export type MarkdownProps = { text: string; repo?: string; event?: number | string; itemUrl?: string }
+export type MarkdownProps = { text: string; repo?: string; event?: number | string; itemUrl?: string; agent?: boolean; streaming?: boolean }
 
 // The parse runs in the text worker with a deadline (see textWorker.ts); a body it cannot finish shows as text.
-export function Markdown({ text, repo, event, itemUrl }: MarkdownProps) {
-  const tree = useTextWorker<Hast>((done) => textWorker.parse(text, { repo, event }, done), text, repo, event)
-  const content = useMemo(() => tree && renderTree(tree, { itemUrl }), [tree, itemUrl])
+export function Markdown({ text, repo, event, itemUrl, agent, streaming = false }: MarkdownProps) {
+  const documentTree = useTextWorker<Hast>(agent ? undefined : (done) => textWorker.parse(text, { repo, event }, done), text, repo, event, agent)
+  const transcriptTree = useAgentMarkdown(agent ? text : undefined, streaming)
+  const tree = agent ? transcriptTree : documentTree
+  const content = useMemo(() => tree && renderTree(tree, { itemUrl, agent }), [tree, itemUrl, agent])
+  if (agent) return <div className="markdown">{tree?.children?.length ? content : <p className="agent-markdown-plain">{text}</p>}</div>
   // One wrapper in every state, so the body never remounts (an opened <details> stays open).
   return <div className="markdown" aria-busy={tree === undefined}>
     {tree === undefined && <p className="muted markdown-loading">loading…</p>}
@@ -22,7 +27,7 @@ export function Markdown({ text, repo, event, itemUrl }: MarkdownProps) {
   </div>
 }
 
-type Context = { itemUrl?: string }
+type Context = { itemUrl?: string; agent?: boolean }
 
 // The sanitized tree as React elements with this page's components (what react-markdown does inside).
 // The worker has already decided everything that reads the text (see markdownParse.ts).
@@ -120,7 +125,28 @@ function CodeBlock({ children, ref }: { children: ReactNode; ref?: Ref<HTMLPreEl
   return <pre ref={ref} tabIndex={0} aria-label="code block">{children}</pre>
 }
 
-function makeComponents({ itemUrl }: Context): Components {
+export function MarkdownCopy({ source, label }: { source: string; label: string }) {
+  const [status, setStatus] = useState('')
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(timer.current), [])
+  async function copy() {
+    clearTimeout(timer.current)
+    setStatus('')
+    try {
+      await navigator.clipboard.writeText(source)
+      setStatus('Copied')
+    } catch {
+      setStatus('Could not copy. Select the text and copy it.')
+    }
+    timer.current = setTimeout(() => setStatus(''), 2500)
+  }
+  return <span className="agent-copy">
+    <Button className="ghost" aria-label={label} onClick={() => void copy()}>Copy</Button>
+    <span className="agent-copy-status" role="status">{status}</span>
+  </span>
+}
+
+function makeComponents({ itemUrl, agent }: Context): Components {
   return {
     // Headings sit under the page's own h1 and the panel's h2.
     h1: 'h3', h2: 'h4', h3: 'h5', h4: 'h6', h5: 'h6',
@@ -128,14 +154,22 @@ function makeComponents({ itemUrl }: Context): Components {
     a({ href, children, ...rest }) {
       const props = { ...rest, node: undefined } // The hast node is not an attribute.
       if (!href) return <>{children}</>
+      if (agent && href[0] === '/') return <Link to={href} {...props}>{children}</Link>
       return href[0] === '#' ? <a href={href} {...props}>{children}</a> : <a href={href} target="_blank" rel="noreferrer noopener" {...props}>{children}</a>
     },
-    img: ({ src, alt, title, width, height, node }) => <Image src={typeof src === 'string' ? src : undefined} alt={alt} title={title} width={width} height={height} node={node} itemUrl={itemUrl} />,
+    img: ({ src, alt, title, width, height, node }) => agent ? (alt || 'image') : <Image src={typeof src === 'string' ? src : undefined} alt={alt} title={title} width={width} height={height} node={node} itemUrl={itemUrl} />,
+    table: agent ? ({ children }) => <div className="agent-table" tabIndex={0} role="region" aria-label="table"><table>{children}</table></div> : 'table',
     pre({ node, children }) {
       const code = (node as Hast | undefined)?.children?.[0]
       if (code?.source === undefined) return <CodeBlock>{children}</CodeBlock>
-      if (code.mermaid) return <Mermaid code={code.source} auto={code.mermaid === 'draw'} />
-      return <CodeBlock>{code.html ? <code className="hljs" dangerouslySetInnerHTML={{ __html: code.html }} /> : <code>{code.source}</code>}</CodeBlock>
+      if (!agent && code.mermaid) return <Mermaid code={code.source} auto={code.mermaid === 'draw'} />
+      const block = <CodeBlock>{code.html ? <code className="hljs" dangerouslySetInnerHTML={{ __html: code.html }} /> : <code>{code.source}</code>}</CodeBlock>
+      if (!agent) return block
+      const language = (code.properties?.className as string[] | undefined)?.find(name => name.startsWith('language-'))?.slice(9)
+      return <div className="agent-code">
+        <div className="agent-code-bar"><span>{language || 'code'}</span><MarkdownCopy source={code.source} label="Copy code" /></div>
+        {block}
+      </div>
     },
   }
 }
