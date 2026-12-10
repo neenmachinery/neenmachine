@@ -99,11 +99,10 @@ table { width: 100%; border-collapse: collapse; margin: 0 0 1.1rem; font: 14.5px
 th, td { text-align: left; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--line); }
 th:not(:first-child), td:not(:first-child) { text-align: right; }
 th { color: var(--muted); font-weight: 600; }
-/* a table of words (most report tables): every column left-aligned and top-aligned; it wraps at spaces,
-   and code (a path, an id) breaks anywhere rather than widening the page */
-table.text :is(th, td) { text-align: left; vertical-align: top; overflow-wrap: break-word; }
-table.text code { overflow-wrap: anywhere; }
-@media (max-width: 480px) { table.text :is(th, td) { padding-inline: 0.4rem; } }
+/* wrap long words and urls without collapsing short columns; scroll only the table if it still cannot fit */
+table.text { display: block; overflow-x: auto; }
+
+table.text :is(th, td) { text-align: left; vertical-align: top; min-width: calc(1.5rem + 4ch); overflow-wrap: anywhere; }
 tr:last-child td { border-bottom: 0; }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(6.5rem, 1fr)); gap: 0.75rem; margin: 1.75rem 0; }
 .stats > * { background: var(--panel); padding: 0.8rem 1rem; }
@@ -121,8 +120,8 @@ output { font: 600 14.5px/1.4 var(--sans); font-variant-numeric: tabular-nums; }
 .panel svg + p { margin-top: 0.75rem; }
 
 /* sideways scrollers keep a visible thin scrollbar, so a cut-off line reads as "scroll", not "truncated" */
-.katex-display::-webkit-scrollbar, pre::-webkit-scrollbar, .scroll::-webkit-scrollbar { height: 6px; }
-.katex-display::-webkit-scrollbar-thumb, pre::-webkit-scrollbar-thumb, .scroll::-webkit-scrollbar-thumb { background: var(--muted); border-radius: 3px; }
-.katex-display::-webkit-scrollbar-track, pre::-webkit-scrollbar-track, .scroll::-webkit-scrollbar-track { background: transparent; }
+.katex-display::-webkit-scrollbar, pre::-webkit-scrollbar, .scroll::-webkit-scrollbar, table.text::-webkit-scrollbar { height: 6px; }
+.katex-display::-webkit-scrollbar-thumb, pre::-webkit-scrollbar-thumb, .scroll::-webkit-scrollbar-thumb, table.text::-webkit-scrollbar-thumb { background: var(--muted); border-radius: 3px; }
+.katex-display::-webkit-scrollbar-track, pre::-webkit-scrollbar-track, .scroll::-webkit-scrollbar-track, table.text::-webkit-scrollbar-track { background: transparent; }
 
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }

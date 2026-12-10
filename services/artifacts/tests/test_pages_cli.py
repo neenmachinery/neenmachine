@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import socket
 import subprocess
 import sys
@@ -617,22 +618,16 @@ def test_agent_loop_reads_notes_and_update_resolves_them(origin, tmp_path, lesso
     other = run(origin, tmp_path, "publish", str(lesson))["id"]
     first = add_note(origin, page, "the proof skips a step\nsee line 3\nand 4")
     second = add_note(origin, page, "typo", section="proof", media="clip", at=72.5)
-    stray = add_note(origin, other, "elsewhere")
+    stray = add_note(origin, other, "elsewhere", media="clip", at=3)
+    long = add_note(origin, page, "later", media="clip", at=3723)
 
     feed = run(origin, tmp_path, "notes", "--open", "--after", "0", "--json")
-    assert [n["id"] for n in feed["notes"]] == [first, second, stray]
-    assert (feed["next_after"], feed["has_more"]) == (stray, False)
+    assert [n["id"] for n in feed["notes"]] == [first, second, stray, long]
+    assert (feed["next_after"], feed["has_more"]) == (long, False)
     assert (
         run(origin, tmp_path, "notes", page, "--after", str(first))["notes"][0]["id"]
         == second
     )
-
-    # A note from another page is refused before anything is uploaded.
-    refused = run(
-        origin, tmp_path, "update", page, str(lesson), "--resolves", str(stray), code=2
-    )
-    assert refused["code"] == "invalid_note_id"
-    assert len(run(origin, tmp_path, "history", page)) == 1
 
     updated = run(
         origin,
@@ -653,6 +648,7 @@ def test_agent_loop_reads_notes_and_update_resolves_them(origin, tmp_path, lesso
     assert [n["id"] for n in run(origin, tmp_path, "notes", "--open")["notes"]] == [
         second,
         stray,
+        long,
     ]
 
     lines = plain(origin, tmp_path, "notes", page)[0].splitlines()
@@ -661,10 +657,12 @@ def test_agent_loop_reads_notes_and_update_resolves_them(origin, tmp_path, lesso
         "skips", "a", "step", "(+2", "lines)",
     ]  # fmt: skip
     assert lines[2].split() == [
-        str(second), page, "v1", "#proof", "clip", "@", "01:12", "open", "-", "now",
+        str(second), page, "v1", "#proof", "clip", "@", "1:12", "open", "-", "now",
         "typo",
     ]  # fmt: skip
-    assert lines[-1] == f"next_after {second}"
+    assert "clip @ 1:02:03" in lines[3]
+    assert lines[-1] == f"next_after {long}"
+    assert "clip @ 0:03" in plain(origin, tmp_path, "notes", other)[0]
 
 
 def test_notes_follows_has_more_and_reports_a_reset(
@@ -717,9 +715,13 @@ def test_update_resolves_partial_failure_keeps_the_update_and_names_the_fix(
     )
     assert cli.main() == 1
     line = capsys.readouterr().err.splitlines()[-1]  # after the stub warning
-    assert line == (
-        f"nm-pages: updated {page} to v2, but note {gone} did not resolve (note not found). "
-        f"fix: run 'nm-pages --as 'math tutor' resolve {page} {gone} --version 2'."
+    detail, command = line.split(" fix: run ", 1)
+    assert shlex.split(command) == [
+        "nm-pages", "--as", "math tutor", "resolve", page, str(gone), "--version", "2",
+    ]  # fmt: skip
+    assert detail == (
+        f"nm-pages: updated {page} to v2, but note {gone} did not resolve "
+        f"(note {gone} not found)."
     )
     assert [v["version"] for v in run(origin, tmp_path, "history", page)] == [2, 1]
     [note] = run(origin, tmp_path, "notes", page)["notes"]
@@ -742,19 +744,26 @@ def test_note_arguments_are_checked_before_any_request(tmp_path, args):
     assert failed["code"] == "usage"
 
 
-def test_update_refuses_a_missing_page_or_note_before_any_change(
-    origin, tmp_path, lesson
-):
+@pytest.mark.parametrize("command", ["notes", "resolve", "update"])
+def test_note_commands_name_an_unknown_page(origin, tmp_path, lesson, command):
     page = run(origin, tmp_path, "publish", str(lesson))["id"]
-    _, err = plain(
-        origin, tmp_path, "update", "nope", str(lesson), "--resolves", "1", code=3
+    note = str(add_note(origin, page, "typo"))
+    suffix = {
+        "notes": [],
+        "resolve": [note],
+        "update": [str(lesson), "--resolves", note],
+    }
+    _, err = plain(origin, tmp_path, command, "nope", *suffix[command], code=3)
+    assert err.splitlines()[-1] == (
+        "nm-pages: page nope not found. fix: check the page id; run 'nm-pages list'."
     )
-    assert err.splitlines()[-1].startswith(  # after the stub warning
-        "nm-pages: page not found. fix: check the page id;"
-    ), err
-    _, err = plain(
-        origin, tmp_path, "update", page, str(lesson), "--resolves", "999", code=3
-    )
+
+
+@pytest.mark.parametrize("command", ["resolve", "update"])
+def test_resolve_commands_name_a_missing_note(origin, tmp_path, lesson, command):
+    page = run(origin, tmp_path, "publish", str(lesson))["id"]
+    suffix = [str(lesson), "--resolves"] if command == "update" else []
+    _, err = plain(origin, tmp_path, command, page, *suffix, "999", code=3)
     assert err.splitlines()[-1] == (
         f"nm-pages: note 999 not found. fix: run 'nm-pages notes {page}' "
         "for its note ids and versions."
@@ -762,26 +771,35 @@ def test_update_refuses_a_missing_page_or_note_before_any_change(
     assert len(run(origin, tmp_path, "history", page)) == 1
 
 
-def test_resolve_sends_the_page_so_another_pages_note_stays_open(
-    origin, tmp_path, lesson
-):
+@pytest.mark.parametrize("command", ["resolve", "update"])
+def test_resolve_commands_refuse_another_pages_note(origin, tmp_path, lesson, command):
     page = run(origin, tmp_path, "publish", str(lesson))["id"]
     other = run(origin, tmp_path, "publish", str(lesson))["id"]
     note = add_note(origin, other, "elsewhere")
-    failed = run(origin, tmp_path, "resolve", page, str(note), code=4)
-    assert failed["detail"] == f"note {note} is on another page"
+    suffix = [str(lesson), "--resolves"] if command == "update" else []
+    _, err = plain(origin, tmp_path, command, page, *suffix, str(note), code=4)
+    assert err.splitlines()[-1] == (
+        f"nm-pages: note {note} is not on page {page}. "
+        f"fix: run 'nm-pages notes {page}' for its note ids and versions."
+    )
     [kept] = run(origin, tmp_path, "notes", other)["notes"]
     assert kept["status"] == "open"
+    assert len(run(origin, tmp_path, "history", page)) == 1
 
 
-def test_update_resolves_prints_the_version_the_server_keeps(origin, tmp_path, lesson):
+def test_update_resolves_reports_all_bad_ids_before_upload(origin, tmp_path, lesson):
     page = run(origin, tmp_path, "publish", str(lesson))["id"]
-    note = add_note(origin, page, "typo")
-    run(origin, tmp_path, "resolve", page, str(note), "--version", "1")
-    out, _ = plain(
-        origin, tmp_path, "update", page, str(lesson), "--resolves", str(note)
-    )
-    [kept] = run(origin, tmp_path, "notes", page)["notes"]
+    other = run(origin, tmp_path, "publish", str(lesson))["id"]
+    own = add_note(origin, page, "here")
+    stray = add_note(origin, other, "elsewhere")
+    args = [
+        arg for n in (999, stray, own, 998, stray) for arg in ("--resolves", str(n))
+    ]
+    failed = run(origin, tmp_path, "update", page, str(lesson), *args, code=3)
     assert (
-        out.splitlines()[-1] == f"resolved note {note} in v{kept['resolved_version']}"
+        failed["detail"]
+        == f"notes 999, 998 not found; note {stray} is not on page {page}."
     )
+    assert len(run(origin, tmp_path, "history", page)) == 1
+    [kept] = run(origin, tmp_path, "notes", page)["notes"]
+    assert kept["status"] == "open"

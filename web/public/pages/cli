@@ -1088,23 +1088,13 @@ def update(base, page_id, path, note, author, resolves):
     endpoint = f"/pages/{quote(page_id, safe='')}"
     # Refuse a missing page or note, or another page's note, before any change.
     if resolves:
-        request(base, "GET", endpoint)
         owned = {n["id"] for n in notes_feed(base, page_id, False, 0)["notes"]}
-        stray = [n for n in resolves if n not in owned]
-        if missing := [n for n in stray if not note_exists(base, n)]:
-            raise Failure(
-                3,
-                "note_not_found",
-                f"note {', '.join(map(str, missing))} not found.",
-                f"run 'nm-pages notes {page_id}' for its note ids and versions.",
-            )
-        if stray:
-            raise Failure(
-                2,
-                "invalid_note_id",
-                f"note {', '.join(map(str, stray))} is not on page {page_id}.",
-                f"run 'nm-pages notes {page_id}' for its note ids.",
-            )
+        missing, misplaced = [], []
+        for n in resolves:
+            if n not in owned:
+                (misplaced if note_exists(base, n) else missing).append(n)
+        if missing or misplaced:
+            raise note_lookup_failure(page_id, missing, misplaced)
     fields = {} if note is None else {"note": note}
     page = upload(base, "PUT", endpoint, path, files, fields, author)
     version, resolved, failed, causes = page["version"], [], [], []
@@ -1116,16 +1106,19 @@ def update(base, page_id, path, note, author, resolves):
             detail = exc.error["detail"].rstrip(".")
             causes.append(detail[0].lower() + detail[1:] if detail else detail)
     if failed:  # the update stands; name the resolves left to run, as the same author
-        by = f"--as {shlex.quote(author)} " if author else ""
-        commands = " and ".join(
-            f"'nm-pages {by}resolve {page_id} {n} --version {version}'" for n in failed
+        by = ["--as", author] if author else []
+        commands = "; ".join(
+            shlex.join(
+                ["nm-pages", *by, "resolve", page_id, str(n), "--version", str(version)]
+            )
+            for n in failed
         )
         raise Failure(
             1,
             "resolve_failed",
             f"updated {page_id} to v{version}, but note {', '.join(map(str, failed))} "
             f"did not resolve ({'; '.join(dict.fromkeys(causes))})",
-            f"run {commands}.",
+            f"run {commands}",
             extra={"page": page, "unresolved": failed},
         )
     if not resolves:
@@ -1158,8 +1151,41 @@ def note_exists(base, n):
     return [note["id"] for note in feed["notes"]] == [n]
 
 
+def require_page(base, page_id):
+    try:
+        request(base, "GET", f"/pages/{quote(page_id, safe='')}")
+    except Failure as exc:
+        if exc.error["status"] == 404:
+            exc.error["detail"] = f"page {page_id} not found."
+        raise
+
+
+def note_fix(page_id):
+    return f"run 'nm-pages notes {page_id}' for its note ids and versions."
+
+
+def note_lookup_failure(page_id, missing=(), misplaced=()):
+    details = []
+    if missing:
+        label = "note" if len(missing) == 1 else "notes"
+        details.append(f"{label} {', '.join(map(str, missing))} not found")
+    if misplaced:
+        ids = ", ".join(map(str, misplaced))
+        subject = f"note {ids} is" if len(misplaced) == 1 else f"notes {ids} are"
+        details.append(f"{subject} not on page {page_id}")
+    return Failure(
+        3 if missing else 4,
+        "note_not_found" if missing else "invalid_note_id",
+        "; ".join(details) + ".",
+        note_fix(page_id),
+        status=404 if missing else 409,
+    )
+
+
 def notes_feed(base, page_id, open_only, after):
     """Every note after the cursor, oldest first, in the API's shape (follows has_more)."""
+    if page_id is not None:
+        require_page(base, page_id)
     start, notes = after, []
     while True:
         query = {"after": after, "limit": NOTES_PAGE}
@@ -1204,8 +1230,12 @@ def resolve_note(base, page_id, n, version, author):
             author=author,
         )
     except Failure as exc:
-        if exc.error["status"] in {404, 409, 422}:
-            exc.fix = f"run 'nm-pages notes {page_id}' for its note ids and versions."
+        if exc.error["status"] == 404:
+            raise note_lookup_failure(page_id, missing=[n]) from None
+        if exc.error["status"] == 409:
+            raise note_lookup_failure(page_id, misplaced=[n]) from None
+        if exc.error["status"] == 422:
+            exc.fix = note_fix(page_id)
         raise
 
 
@@ -1790,6 +1820,7 @@ def execute(args):
     if command == "notes":
         return notes_feed(base, args.id, args.open, args.after)
     if command == "resolve":
+        require_page(base, args.id)
         return resolve_note(base, args.id, args.n, args.version, author)
     page = f"/pages/{quote(args.id, safe='')}" if "id" in args else None
     if command == "show":
@@ -1901,7 +1932,7 @@ def note_row(n):
         body += f" (+{len(more)} line{'s' if len(more) > 1 else ''})"
     anchor = [f"#{n['section']}"] if n["section"] else []
     if n["media"]:
-        anchor.append(f"{n['media']} @ {clock(int(n['at']))}")
+        anchor.append(f"{n['media']} @ {clock(int(n['at']), pad_minutes=False)}")
     by = n["author"] or "-"
     return (
         str(n["id"]),
@@ -1935,14 +1966,14 @@ def table(rows):
     )
 
 
-def clock(seconds):
-    """72 -> 01:12; 3723 -> 1:02:03."""
+def clock(seconds, *, pad_minutes=True):
+    """72 -> 01:12 (or 1:12); 3723 -> 1:02:03."""
     hours, rest = divmod(seconds, 3600)
-    return (
-        f"{hours}:{rest // 60:02d}:{rest % 60:02d}"
-        if hours
-        else f"{rest // 60:02d}:{rest % 60:02d}"
-    )
+    minutes, seconds = divmod(rest, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{seconds:02d}"
+    minute = f"{minutes:02d}" if pad_minutes else str(minutes)
+    return f"{minute}:{seconds:02d}"
 
 
 def local_minute(stamp):
