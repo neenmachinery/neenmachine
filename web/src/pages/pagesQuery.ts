@@ -362,13 +362,15 @@ export function noteWriter(client: QueryClient, page: string) {
     const id = target(write)?.id
     if (id !== undefined && client.getMutationCache().findAll({ mutationKey: options.mutationKey, status: 'pending' })
       .some(mutation => target(mutation.state.variables as NoteWrite | undefined)?.id === id)) return
-    new MutationObserver(client, options).mutate(write).catch(() => {})
+    // Reset once settled, so the mutation is no longer observed and leaves the cache after its gcTime.
+    const observer = new MutationObserver(client, options)
+    observer.mutate(write).catch(() => {}).finally(() => observer.reset())
   }
 }
 
 // One write hook for a page's notes, and each note's newest resolve, reopen, or delete: whether it is on its way, and
-// why it failed. Kept in the mutation cache, so a row that leaves the list (resolved under `open`) and comes back
-// after a failure still shows the reason.
+// why it failed. Kept in the mutation cache, so a row that unmounts (a layout switch) and comes back still shows the
+// reason.
 export function useNoteWrites(page: string) {
   const client = useQueryClient()
   const mutate = useMemo(() => noteWriter(client, page), [client, page])

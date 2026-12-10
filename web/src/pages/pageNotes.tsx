@@ -61,7 +61,7 @@ type NotesProps = {
   autoFocus: boolean
 }
 
-// Where focus goes when the row that holds it leaves the list (deleted, or resolved under `open`): the next row's first
+// Where focus goes when the row that holds it leaves the list (deleted here, or changed elsewhere): the next row's first
 // action, else the previous row's, else the filter. Rows report it as they leave; the list moves focus once the DOM is updated.
 type Leaving = { next: Element | null; previous: Element | null }
 
@@ -75,6 +75,18 @@ function Notes({ page, viewing, here, field, caret, autoFocus }: NotesProps) {
   const writes = useNoteWrites(page.id)
   const { online } = usePages(false)
   const [filter, setFilter] = useState<'open' | 'all'>('open')
+  // Notes resolved here stay in their place under `open`, shown as resolved, until the notes close or the filter changes:
+  // a row that left at once would put the next note's resolve under a still pointer, and the second press of a slow
+  // double press would resolve it too. Now that press reopens the same note, in view.
+  const [kept, setKept] = useState<ReadonlySet<number>>(() => new Set())
+  const show = (next: 'open' | 'all') => {
+    setFilter(next)
+    setKept(new Set())
+  }
+  const write = (change: NoteWrite) => {
+    if ('resolve' in change && change.resolved) setKept(kept => new Set(kept).add(change.resolve.id))
+    writes.mutate(change)
+  }
   const filterRef = useRef<HTMLDivElement>(null)
   const leaving = useRef<Leaving>(null)
   const onLeave = useCallback((row: HTMLLIElement) => {
@@ -87,25 +99,26 @@ function Notes({ page, viewing, here, field, caret, autoFocus }: NotesProps) {
     landing(gone, filterRef.current)?.focus()
   })
   const open = notes.data?.filter(note => note.status === 'open') ?? []
-  const shown = filter === 'all' ? notes.data ?? [] : open
+  const shown = filter === 'all' ? notes.data ?? [] : notes.data?.filter(note => note.status === 'open' || kept.has(note.id)) ?? []
   const resolved = (notes.data?.length ?? 0) - open.length
   return <div className="page-notes-body">
     <Composer page={page} viewing={viewing} here={here} field={field} caret={caret} autoFocus={autoFocus} online={online} add={add => writes.mutate({ add })} />
-    <div ref={filterRef}><Segmented label="show notes" name="page-notes-filter" value={filter} onChange={setFilter}
+    <div ref={filterRef}><Segmented label="show notes" name="page-notes-filter" value={filter} onChange={show}
       options={[{ value: 'open', label: 'open' }, { value: 'all', label: 'all' }]} /></div>
     {notes.isPending ? <p className="muted" role="status">loading notes…</p>
       : notes.isError && !notes.data ? <p role="alert">could not load the notes. <Button busy={notes.isFetching} disabled={!online} onClick={() => void notes.refetch()}>retry</Button></p>
       : <NoteList shown={shown} empty={filter === 'open' && resolved ? `no open notes. ${resolved} resolved under all.` : 'no notes yet.'}
-        online={online} writes={writes} onLeave={onLeave} />}
+        online={online} state={writes.state} write={write} onLeave={onLeave} />}
   </div>
 }
 
-function NoteList({ shown, empty, online, writes, onLeave }: {
-  shown: ShownNote[]; empty: string; online: boolean; writes: ReturnType<typeof useNoteWrites>; onLeave: (row: HTMLLIElement) => void
+function NoteList({ shown, empty, online, state, write, onLeave }: {
+  shown: ShownNote[]; empty: string; online: boolean; state: ReturnType<typeof useNoteWrites>['state']; write: (write: NoteWrite) => void
+  onLeave: (row: HTMLLIElement) => void
 }) {
   if (!shown.length) return <p className="muted">{empty}</p>
-  return <ol className="page-notes-list">{shown.map(note => <Note key={note.id} note={note} online={online} {...writes.state(note.id)}
-    write={writes.mutate} onLeave={onLeave} />)}</ol>
+  return <ol className="page-notes-list">{shown.map(note => <Note key={note.id} note={note} online={online} {...state(note.id)}
+    write={write} onLeave={onLeave} />)}</ol>
 }
 
 // Where the note was written: its id (what `nm-pages resolve` takes), the version, the section, and the video time, as
@@ -127,7 +140,13 @@ function Composer({ page, viewing, here, field, caret, autoFocus, online, add }:
     const element = field.current
     const kept = caret.current
     caret.current = null
-    if (!element || !kept) return
+    if (!element) return
+    // Else a draft goes on where it ends.
+    if (!kept) {
+      element.setSelectionRange(element.value.length, element.value.length)
+      element.scrollTop = element.scrollHeight
+      return
+    }
     element.setSelectionRange(kept.start, kept.end, kept.direction)
     element.focus({ preventScroll: true })
     element.scrollTop = kept.scroll
@@ -153,7 +172,11 @@ function Composer({ page, viewing, here, field, caret, autoFocus, online, add }:
     <textarea ref={field} id="page-note-text" className="input" rows={3} placeholder="add a note" autoFocus={autoFocus} value={draft.text}
       aria-describedby="page-note-help" aria-invalid={over || undefined}
       onChange={event => setNoteDraft(page.id, { text: event.currentTarget.value, error: draft.error })}
-      onKeyDown={event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !composing(event)) { event.preventDefault(); save() } }} />
+      onKeyDown={event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !composing(event)) {
+        event.preventDefault()
+        // A held key saves once.
+        if (!event.repeat) save()
+      } }} />
     <div className="page-notes-anchor" role="group" aria-label="the note is about">
       {anchor.section && chip('section', `section ${anchor.section}`)}
       {anchor.media && chip('media', `${anchor.media.id} @ ${clock(anchor.media.t)}`)}
@@ -171,8 +194,8 @@ function Composer({ page, viewing, here, field, caret, autoFocus, online, add }:
 }
 
 // One note: where, what, who and when, and its actions. A row that leaves the list with focus in it reports to `onLeave`;
-// so does one left after a write pressed in it, with focus nowhere in particular (Safari's mouse press does not focus a
-// button, and blurs the one that had focus).
+// so does one deleted from it, with focus nowhere in particular (Safari's mouse press does not focus a button, and blurs
+// the one that had focus). Its state comes after the actions, so they do not move when it shows.
 function Note({ note, online, pending, failure, write, onLeave }: {
   note: ShownNote; online: boolean; pending: boolean; failure?: string; write: (write: NoteWrite) => void; onLeave: (row: HTMLLIElement) => void
 }) {
@@ -188,10 +211,13 @@ function Note({ note, online, pending, failure, write, onLeave }: {
     <p className="page-note-meta">{anchorLine(note)}</p>
     <NoteText body={note.body} />
     <p className="page-note-meta">{note.pending ? 'saving…' : <>{note.author && <>{note.author} · </>}<Ago iso={note.created_at} /></>}</p>
+    {failure && <p className="form-error" role="alert">{failure}</p>}
+    {!note.pending && <NoteActions note={note} online={online} pending={pending} write={change => {
+      if ('remove' in change) wrote.current = true
+      write(change)
+    }} />}
     {note.status === 'resolved' && <p className="page-note-meta page-note-resolved">
       resolved{note.resolved_version !== null && ` in v${note.resolved_version}`}{note.resolved_by && ` by ${note.resolved_by}`}</p>}
-    {failure && <p className="form-error" role="alert">{failure}</p>}
-    {!note.pending && <NoteActions note={note} online={online} pending={pending} write={change => { wrote.current = true; write(change) }} />}
   </li>
 }
 
@@ -243,8 +269,11 @@ function NoteActions({ note, online, pending, write }: { note: ShownNote; online
   </div>
   const resolved = note.status === 'resolved'
   return <div className="actions">
-    <Button ref={actsOnOnePress} compact className="ghost" disabled={!online}
-      onClick={() => write({ resolve: note, resolved: !resolved })}>{resolved ? 'reopen' : 'resolve'}</Button>
+    {/* Safari's mouse press does not focus a button; this one stays, so focus stays on it. */}
+    <Button ref={actsOnOnePress} compact className="ghost" disabled={!online} onClick={event => {
+      event.currentTarget.focus()
+      write({ resolve: note, resolved: !resolved })
+    }}>{resolved ? 'reopen' : 'resolve'}</Button>
     <Button ref={ask} compact className="ghost danger" busy={pending} disabled={!online} aria-label={`delete note ${note.id}…`}
       onClick={() => setAsk(true)}>delete…</Button>
   </div>

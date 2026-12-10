@@ -100,7 +100,8 @@
 .page-note-ask > span { color: var(--muted); }
 .dialog.page-notes-sheet { display: flex; flex-direction: column; max-height: 70dvh; }
 /* Lines at both ends of the part that scrolls, under the title and above close. */
-.page-notes-sheet .page-notes-body { flex: 1; min-height: 0; overflow: auto; padding-top: 10px; border-block: 1px solid var(--line-soft); }
+/* Side padding, as in the panel, so the ghost actions that go out to the left keep their whole ring and hover fill. */
+.page-notes-sheet .page-notes-body { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px 0; margin-inline: -12px; border-block: 1px solid var(--line-soft); }
 .page-notes-sheet .page-note:last-child { border-bottom: 0; }
 .page-notes-close { justify-content: flex-end; margin-top: 10px; }
 
