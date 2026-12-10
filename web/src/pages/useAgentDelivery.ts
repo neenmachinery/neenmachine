@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { AgentRefusal, type Delivery, type Message, sendDelivery } from './agentApi'
 
-type Draft = { text: string; failed?: { body: Delivery; unknown: boolean }; sending?: boolean; error?: string }
+type Draft = { text: string; failed?: { body: Delivery; unknown: boolean }; sending?: Delivery; error?: string }
 
 // Keep unresolved delivery IDs with their drafts when the operator selects another thread.
 export function useAgentDrafts() {
@@ -31,7 +31,7 @@ export function useAgentDelivery(id: string | null, store: ReturnType<typeof use
       return
     }
     store.pending.current.add(id)
-    store.set(id, { sending: true, error: '' })
+    store.set(id, { sending: body, error: '' })
     try {
       const result = await sendDelivery(body)
       const unknown = result.message.state === 'delivery_unknown'
@@ -51,10 +51,10 @@ export function useAgentDelivery(id: string | null, store: ReturnType<typeof use
       store.set(id, { error: refused ? cause.message : '', failed: { body, unknown: draft.failed?.unknown === true || !refused } })
     } finally {
       store.pending.current.delete(id)
-      store.set(id, { sending: false })
+      store.set(id, { sending: undefined })
     }
   }
 
-  return { ...draft, deliver, unresolved, failedOnServer,
+  return { ...draft, sending: !!draft.sending, pendingDelivery: draft.sending, deliver, unresolved, failedOnServer,
     edit: (text: string) => store.set(id, { text }), clearFailure: () => store.set(id, { failed: undefined, error: '' }) }
 }
