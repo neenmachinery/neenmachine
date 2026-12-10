@@ -814,13 +814,13 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .markdown .task-list-item input { margin: 0 .4rem 0 0; vertical-align: -.1em; }
 .markdown table { display: block; width: max-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; font-size: .92em; }
 /* A wide table or diagram scrolls; edge shadows show there is more (macOS hides the scrollbar until you scroll). */
-.markdown :is(table, .mermaid) {
+.markdown :is(table, .mermaid, .agent-table) {
   background: linear-gradient(to right, var(--bg) 30%, transparent) left / 2rem 100% no-repeat local,
     linear-gradient(to left, var(--bg) 30%, transparent) right / 2rem 100% no-repeat local,
     radial-gradient(farthest-side at 0 50%, var(--edge-shadow), transparent) left / 1rem 100% no-repeat scroll,
     radial-gradient(farthest-side at 100% 50%, var(--edge-shadow), transparent) right / 1rem 100% no-repeat scroll;
   --edge-shadow: rgb(0 0 0 / .25); }
-@media (prefers-color-scheme: dark) { .markdown :is(table, .mermaid) { --edge-shadow: rgb(255 255 255 / .16); } }
+@media (prefers-color-scheme: dark) { .markdown :is(table, .mermaid, .agent-table) { --edge-shadow: rgb(255 255 255 / .16); } }
 .markdown :is(th, td) { padding: .3rem .7rem; border: 1px solid var(--line-soft); vertical-align: top; }
 .markdown th { background: var(--bg-group); font-weight: 600; text-align: left; }
 .markdown hr { height: 0; border: 0; border-top: 1px solid var(--line-strong); }
@@ -1766,11 +1766,52 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .agent-rename { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 var(--gutter) 8px; }
 .agent-rename > .input { flex: 1 1 12rem; min-width: 0; }
 .agent .button[aria-pressed=true] { background: var(--bg-selected); color: var(--fg); }
-.agent .chat-bubbles { max-width: 52rem; }
-.agent .chat-scroll { min-height: 0; }
-.agent .chat-text { font-size: 14px; }
+.agent-thread { --agent-max-w: 46rem; }
+.agent-history { min-height: 0; scrollbar-gutter: stable; }
+.agent-transcript { display: flex; flex-direction: column; flex: none; gap: 26px; box-sizing: border-box;
+  width: 100%; max-width: var(--agent-max-w); margin: 0 auto; padding: 28px var(--gutter) 44px; list-style: none; }
+.agent-user { align-self: end; display: grid; justify-items: end; gap: 4px; min-width: 0; max-width: min(82%, 38rem); overflow-wrap: anywhere; }
+.agent-user-text { margin: 0; padding: 10px 15px; border-radius: var(--radius-panel); background: var(--bg-selected);
+  font-size: 14.5px; line-height: 1.55; white-space: pre-wrap; }
+.agent-user .agent-context-label { margin: 0; }
+.agent-assistant { width: 100%; min-width: 0; }
+.agent-assistant > .markdown { margin: 0; font-size: 15px; line-height: 1.68; overflow-wrap: anywhere; }
+.agent-assistant .markdown > :first-child { margin-block-start: 0; }
+.agent-assistant .markdown > :last-child { margin-block-end: 0; }
+.agent-assistant .markdown h3 { font-size: 17px; line-height: 1.35; font-weight: 650; letter-spacing: -.015em; text-wrap: balance; }
+.agent-assistant .markdown h4 { font-size: 14.5px; line-height: 1.4; font-weight: 600; text-wrap: balance; }
+.agent-assistant .markdown :is(h3, h4) { margin: 18px 0 6px; }
+.agent-assistant .markdown a { color: inherit; text-decoration: underline; text-decoration-color: var(--faint); text-underline-offset: .18em; }
+.agent-assistant .markdown p { text-wrap: pretty; }
+.agent-assistant .markdown :not(pre) > code { padding: .05em .35em; border: 1px solid var(--line-soft); background: var(--bg-group); font-size: .86em; }
+.agent-table { margin-block-end: .75rem; overflow-x: auto; }
+.agent-assistant .agent-table table { display: table; width: 100%; margin: 0; background: none; font-size: 13.5px; line-height: 1.45; }
+.agent-assistant .markdown :is(th, td) { border: 0; border-bottom: 1px solid var(--line-soft); }
+.agent-assistant .markdown th { background: transparent; }
+.agent-assistant .markdown .agent-markdown-plain { white-space: pre-wrap; }
+.agent-code { margin-block-end: .75rem; border: 1px solid var(--line-soft); border-radius: var(--radius-float); background: var(--bg-sidebar); }
+.agent-code-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-inline: 10px 4px;
+  border-bottom: 1px solid var(--line-soft); color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.agent-assistant .agent-code pre { margin: 0; border: 0; background: transparent; font-size: 12.5px; line-height: 1.55; }
+.agent-message-actions { width: fit-content; }
+.agent-copy { display: inline-flex; align-items: center; font-size: 12px; color: var(--muted); }
+.agent-copy > .button { min-width: var(--target-pointer); }
+.agent-copy-status { overflow-wrap: anywhere; }
+@media (hover: hover) and (pointer: fine) {
+  .agent-assistant:not(:hover, :focus-within) .agent-message-actions:not(:has(.agent-copy-status:not(:empty))) { opacity: 0; }
+}
+.agent-notice { padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--orange) 32%, var(--bg)); border-radius: var(--radius-panel);
+  background: color-mix(in srgb, var(--orange) 9%, var(--bg)); font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.agent-notice p { margin: 2px 0 0; white-space: pre-wrap; }
+.agent-dock .agent-transcript { gap: 18px; padding-block: 18px 28px; }
+.agent-dock .agent-assistant > .markdown { font-size: 14px; line-height: 1.62; }
+@media (max-width: 700px) {
+  .agent-transcript { gap: 20px; padding-block: 18px 28px; }
+  .agent-user-text { font-size: 15px; }
+  .agent-assistant > .markdown { line-height: 1.62; }
+}
 .agent-empty { margin: auto; padding-inline: var(--gutter); text-align: center; }
-.agent-form { flex: none; box-sizing: border-box; width: 100%; max-width: 46rem; margin-inline: auto;
+.agent-form { flex: none; box-sizing: border-box; width: 100%; max-width: var(--agent-max-w); margin-inline: auto;
   padding: 12px var(--gutter) max(12px, env(safe-area-inset-bottom)); display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .agent-compose-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 8px;
   border: 1px solid var(--line-control); border-radius: var(--radius-float); background: var(--bg-pop); }
@@ -1794,7 +1835,6 @@ textarea.input { height: auto; padding: 8px; font-size: 14px; line-height: 1.55;
 .agent-compose-hint { display: none; margin: 0; }
 @media (pointer: fine) { .agent-compose-hint { display: block; } }
 .agent-delivery { color: var(--muted); }
-.chat-bubble .agent-delivery { margin-top: 8px; }
 .agent-inset { padding: 8px var(--gutter); }
 .agent-audit { overflow: auto; flex: 1; min-height: 0; }
 .agent-audit ol { margin: 0; padding: 0; list-style: none; }
