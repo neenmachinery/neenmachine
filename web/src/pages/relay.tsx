@@ -210,6 +210,7 @@ function AccessDialog({ relay, action, close }: { relay: Relay; action: 'enroll'
       ? 'this ends the machine credential and makes its joins stale. this cannot be undone.' : 'this token will no longer enroll a machine.'}>
     {(cancel, complete) => <form onSubmit={async event => {
       event.preventDefault()
+      setError(undefined)
       const signal = lifetime.current!.signal
       try {
         if (enrollment) {
@@ -225,7 +226,7 @@ function AccessDialog({ relay, action, close }: { relay: Relay; action: 'enroll'
       {enrollment && <label>machine name<input className="input" name="slug" required maxLength={32} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="e.g. laptop" /></label>}
       {!relay.online && <p role="status">{relayUnavailable}</p>}
       {error && <p ref={errorRef} tabIndex={-1} role="alert" className="form-error">{error.message}</p>}
-      <div className="actions">{cancel}<Button type="submit" className={enrollment ? 'primary' : 'danger'} busy={relay.busy} disabled={!relay.online || relay.failed || blocked}>
+      <div className="actions">{cancel}<Button type="submit" className={enrollment ? 'primary' : 'danger'} busy={relay.busy} failed={!!error} disabled={!relay.online || relay.failed || blocked}>
         {relay.busy ? enrollment ? 'creating…' : 'revoking…' : enrollment ? 'create token' : 'confirm revoke'}
       </Button></div>
     </form>}

@@ -499,7 +499,7 @@ function RenameFolderDialog({ folder, onClose }: { folder: Crumb; onClose: () =>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="actions dialog-actions">
         {cancel}
-        <Button type="submit" className="primary" busy={busy} disabled={!online}>{busy ? 'saving…' : 'save'}</Button>
+        <Button type="submit" className="primary" busy={busy} failed={!!error} disabled={!online}>{busy ? 'saving…' : 'save'}</Button>
       </div>
     </form>}
   </Dialog>

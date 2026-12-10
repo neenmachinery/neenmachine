@@ -100,7 +100,8 @@ export function AgentComposer({ id, draft, ready, canWrite, thread, context, rem
             }} />
           {running ? <Button className="agent-stop" aria-label="stop generating" title="stop generating" busy={thread.aborting}
             onClick={() => void thread.abort()}><Glyph name="stop" /></Button> :
-            <Button type="submit" className="primary" aria-label="send message" title="send message" disabled={blocked || !draft.text.trim()} busy={draft.sending}>
+            <Button type="submit" className="primary" aria-label="send message" title="send message" disabled={blocked || !draft.text.trim()} busy={draft.sending}
+              failed={!!(draft.error || draft.failure)}>
               <Glyph name="up" />
             </Button>}
         </div>

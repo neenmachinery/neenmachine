@@ -10,15 +10,17 @@ const classes = (...names: (string | undefined)[]) => names.filter(Boolean).join
 
 // `busy`: the button is working (loading, refreshing, retrying). It stays focusable and ignores presses, because a
 // `disabled` button drops keyboard focus to the page. Use `disabled` only for an action that is not available.
+// `failed`: the button's last write failed (`data-failed`). Give it with `busy` on a guarded write button (onePress.ts):
+// when busy ends failed, the next press is a retry and acts at once.
 // `compact`: the plain `.button` control height (28px on a desktop), for a row of plain `.button` siblings; without it,
 // the primitive's pointer target height.
-export const Button = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { busy?: boolean; compact?: boolean }>(function Button({ className, type = 'button', busy, compact, onClick, ...props }, ref) {
-  return <button {...props} ref={ref} type={type} className={classes('button', className)} data-ui={compact ? undefined : 'button'}
+export const Button = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { busy?: boolean; failed?: boolean; compact?: boolean }>(function Button({ className, type = 'button', busy, failed, compact, onClick, ...props }, ref) {
+  return <button {...props} ref={ref} type={type} className={classes('button', className)} data-ui={compact ? undefined : 'button'} data-failed={failed || undefined}
     aria-disabled={busy || props['aria-disabled']} onClick={busy ? (event) => event.preventDefault() : onClick} />
 })
 
-export const IconButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement>>(function IconButton({ className, type = 'button', ...props }, ref) {
-  return <button {...props} ref={ref} type={type} className={classes('icon-button', className)} data-ui="icon-button" />
+export const IconButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { failed?: boolean }>(function IconButton({ className, type = 'button', failed, ...props }, ref) {
+  return <button {...props} ref={ref} type={type} className={classes('icon-button', className)} data-ui="icon-button" data-failed={failed || undefined} />
 })
 
 export function LinkButton({ className, ...props }: Omit<NavLinkProps, 'className'> & { className?: string }) {

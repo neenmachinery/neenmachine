@@ -176,7 +176,7 @@ export function AgentAccounts({ menu, dock }: { dock?: boolean; menu?: { opener:
                 <p id={confirmationHeading}>{confirmation.action === 'switch' ? <>switch <strong>{confirmation.title}</strong> to <strong>{account.label}</strong>? no message will be resent.</>
                   : <>remove <strong>{account.label}</strong> from this zeta installation using <strong>{confirmation.title}</strong>? this does not revoke access at the provider.</>}</p>
                 <div className="agent-actions"><Button ref={safe} onClick={back} disabled={busy}>back</Button>
-                  <Button type="submit" className={confirmation.action === 'logout' ? 'danger' : 'primary'} disabled={locked || conversation?.id !== confirmation.conversationId} busy={busy}>
+                  <Button type="submit" className={confirmation.action === 'logout' ? 'danger' : 'primary'} disabled={locked || conversation?.id !== confirmation.conversationId} busy={busy} failed={!!fault}>
                     {confirmation.action === 'switch' ? 'confirm switch' : 'confirm removal'}</Button></div>
                 {fault && <p role="alert" className="agent-error">{fault}</p>}
               </form>}

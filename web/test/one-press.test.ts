@@ -8,18 +8,19 @@ import { actsOnOnePress, isSecondPress } from '../src/onePress'
 // makes: on the button, or from a field on the form's submit button (a). The rows count how many clicks act (reach
 // the button's own handlers). The fake DOM runs the window's capture listeners, as a browser does. A settle is the
 // button leaving its busy state (`aria-disabled` "true" to none), as the browser's MutationObserver reports it; a failed
-// one also shows an alert. `opener` is a plain button, as the view menu's trigger that gets focus back after a save.
+// one is marked `data-failed` by its caller. `alert` puts an alert on the page that is not this write's. `opener` is a
+// plain button, as the view menu's trigger that gets focus back after a save.
 type Target = { disabled: boolean; type: string; form: object | null; localName: string; contains: (node: unknown) => boolean
-  getAttribute: (name: string) => string | null; advances: boolean; textContent: string; getBoundingClientRect: () => object }
+  getAttribute: (name: string) => string | null; advances: boolean; failed: boolean; textContent: string; getBoundingClientRect: () => object }
 
 const form = {}
 function target(localName = 'button'): Target {
   // A 44 px button around the spot x 0, y 0.
   const node: Target = { disabled: false, type: 'submit', form, localName, contains: other => other === node,
-    getAttribute: name => name === 'data-advances' && node.advances ? '' : null, advances: false, textContent: 'continue', getBoundingClientRect: () => ({ left: -22, right: 22, top: -22, bottom: 22 }) }
+    getAttribute: name => name === 'data-advances' && node.advances || name === 'data-failed' && node.failed ? '' : null, advances: false, failed: false, textContent: 'continue', getBoundingClientRect: () => ({ left: -22, right: 22, top: -22, bottom: 22 }) }
   return node
 }
-// The page's alerts: a failed write shows one. Only for this file's tests: a page module reads a real document at import.
+// The page's alerts, none of them a write's outcome. Only for this file's tests: a page module reads a real document at import.
 const alerts: { textContent: string }[] = []
 useGlobals({ ...pressGlobals, document: { querySelectorAll: () => alerts } })
 const cleanups: (() => void)[] = []
@@ -28,7 +29,7 @@ afterEach(() => cleanups.splice(0).forEach(cleanup => cleanup()))
 type On = 'a' | 'b'
 type Step = {
   down?: On | 'elsewhere'; up?: boolean; click?: On | 'elsewhere'; enter?: On | 'field' | 'opener'; repeat?: boolean; keyup?: boolean
-  contextmenu?: boolean; at: number; x?: number; pointer?: string; detail?: number; disable?: boolean; enable?: boolean; settle?: On; fail?: boolean
+  contextmenu?: boolean; at: number; x?: number; pointer?: string; detail?: number; disable?: boolean; enable?: boolean; settle?: On; fail?: boolean; alert?: boolean
   // Button a advances a flow (`data-advances`), from this step on; its new label, before this step.
   advances?: boolean; label?: string
 }
@@ -53,8 +54,11 @@ function acts(steps: Step[]) {
     if (step.label) a.textContent = step.label
     if (step.disable) a.disabled = true
     if (step.enable) a.disabled = false
-    if (step.fail) alerts.push({ textContent: 'refused' })
-    if (step.settle) busyEnds([{ target: targets[step.settle], oldValue: 'true' }])
+    if (step.alert) alerts.push({ textContent: 'could not load the versions.' })
+    if (step.settle) {
+      targets[step.settle].failed = !!step.fail
+      busyEnds([{ target: targets[step.settle], oldValue: 'true' }])
+    }
     const timeStamp = clock + step.at
     const noop = () => {}
     if (step.keyup) dispatch('keyup', { target: targets.opener, key: 'Enter', timeStamp })
@@ -142,14 +146,20 @@ test.each<[string, Step[], number]>([
   // A pointerdown with no click: a right click (context menu), or a drag released off the window.
   ['a click with no pointerdown after a context menu', [{ down: 'elsewhere', contextmenu: true, at: 1000 }, { click: 'a', at: 2000 }], 1],
   ['a click with no pointerdown after a drag off the window', [{ down: 'elsewhere', up: true, at: 1000 }, { click: 'a', at: 2000 }], 1],
-  // A failed write ends the double press for its own button: the next press is a retry.
-  ['a press, its write fails, a press 300 ms later', [press('a', 1000), { settle: 'a', fail: true, at: 1100 }, press('a', 1300)], 2],
+  // A failed write ends the double press for its own button: the next press is a retry. Only the caller knows the
+  // outcome (NM-194): a failure that shows no alert is still a failure.
+  ['a press, its write fails (no alert), a press 300 ms later', [press('a', 1000), { settle: 'a', fail: true, at: 1100 }, press('a', 1300)], 2],
   ['a key, its write fails, a key 300 ms later', [key('a', 1000), { settle: 'a', fail: true, at: 1100 }, key('a', 1300)], 2],
   ['a press, its write fails, a press on another write button 300 ms later', [press('a', 1000), { settle: 'a', fail: true, at: 1100 }, press('b', 1300)], 1],
   ['a double press on the retry after a failure', [press('a', 1000), { settle: 'a', fail: true, at: 1100 }, press('a', 1300), press('a', 1400)], 2],
+  ['a press fails, the retry succeeds, a press 150 ms after the retry', [press('a', 1000), { settle: 'a', fail: true, at: 1100 }, press('a', 1300),
+    { settle: 'a', at: 1400 }, press('a', 1450)], 2],
   // A write that succeeded keeps the window: a restore whose strip outlives it would send a second, stale restore.
   ['a press, its write succeeds, a press 300 ms later', [press('a', 1000), { settle: 'a', at: 1100 }, press('a', 1300)], 1],
   ['a key, its write succeeds, a key 300 ms later', [key('a', 1000), { settle: 'a', at: 1100 }, key('a', 1300)], 1],
+  // An alert that is not this write's (a list that could not load, an old error) does not make a success a failure.
+  ['an old alert on the page, a press, its write succeeds, a press 300 ms later', [{ alert: true, at: 900 }, press('a', 1000), { settle: 'a', at: 1100 }, press('a', 1300)], 1],
+  ['an old alert on the page, a key, its write succeeds, a key 300 ms later', [{ alert: true, at: 900 }, key('a', 1000), { settle: 'a', at: 1100 }, key('a', 1300)], 1],
 ])('%s', (_, steps, expected) => {
   expect(acts(steps)).toBe(expected)
 })

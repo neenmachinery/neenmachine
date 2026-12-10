@@ -42,7 +42,7 @@ export function PreviewStrip({ page, preview, shown, failed, online, onLeave }: 
       {shown && <>{shown.title !== page.title && <> · titled “{shown.title}”</>} · <Ago iso={shown.created_at} />{shown.note && <> · <span title={shown.note}>{shown.note}</span></>}</>}
       {failed && <> · could not load this version.</>}</p>
     {failure && <p className="form-error" role="alert">{failure}</p>}
-    <Button ref={actsOnOnePress} tabIndex={0} compact className="primary" busy={pending} disabled={!online || !shown}
+    <Button ref={actsOnOnePress} tabIndex={0} compact className="primary" busy={pending} failed={!!failure} disabled={!online || !shown}
       onClick={() => restore(page, preview, onLeave)}>restore this version</Button>
     <Button tabIndex={0} compact className="ghost" onClick={onLeave}>back to current</Button>
   </div>
