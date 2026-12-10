@@ -3,7 +3,8 @@
 // first press makes it shorter and the second lands on the backdrop, and not on its opener, when the first press opens it
 // and the second lands on the new backdrop. A single backdrop press after the double-press window still closes it.
 // Multi-step dialogs, whose advancing button keeps the dialog open: /pages publish (`continue`, step 1 to the shorter step 2).
-// A later press on the continue spot (500-900 ms, 1440) writes nothing: it lands on the backdrop and closes the dialog.
+// A later press on the continue spot (500-900 ms) writes nothing: at 1440 it lands on the backdrop and closes the dialog;
+// at 390 it lands on publish page, which takes no press at the spot of continue for 1 s after it (NM-210).
 // Openers: every dialog opener sits outside the centered dialog (1440) or above the bottom sheet (390), so on the backdrop.
 // The rows cover each opener place: a page header (publish page, add machine), the shell (search, menu), a toolbar (filters).
 // Openers that need data first (row actions, trash, board, viewer) sit in the same places and share the one Dialog rule.
@@ -15,8 +16,7 @@
 // An unknown result (503) may have written: its retry sends nothing until a refresh (add machine, NM-188). So does a
 // write whose check read fails (add machine): the relay comes back, the retry still sends nothing. Cancel and reopen after
 // an unknown result allows one new write: a double press on the reopened dialog sends it once (revoke machine, 20 runs).
-// The window runs pointerdown to pointerdown: publish 500-501 ms after continue acts, also where a tap's click comes late
-// (WebKit touch). A held Enter on save view saves once, and its repeats do not open the view menu that gets focus back.
+// The window runs pointerdown to pointerdown: publish 500-501 ms after continue acts (1440, where publish is elsewhere). A held Enter on save view saves once, and its repeats do not open the view menu that gets focus back.
 // The double press is per control or spot: presses on two rows' write buttons 300 ms apart each write once (NM-196).
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
@@ -137,7 +137,7 @@ const rows = [
   { ...publish, rule: 'double press on advance', run: advancePress },
   { ...publish, rule: 'single backdrop press', run: backdropPress },
   // A late second press on the continue spot lands on whatever step 2 put there: it must never write.
-  { ...publish, desktop: true, rule: 'continue, then its spot at 500, 700, 900 ms: 0 writes', run: latePress },
+  { ...publish, rule: 'continue, then its spot at 500, 700, 900 ms: 0 writes', run: latePress },
   ...primaries.map(row => ({ ...row, data: writeFixtures, rule: 'double press on primary: 1 write', run: primaryPress })),
   ...primaries.map(row => ({ ...row, data: writeFixtures, rule: 'second press as it closes: 1 write', closing: true, run: primaryPress })),
   { ...primaries.find(row => row.dialog === 'save view'), data: writeFixtures, rule: 'two presses in one task: 1 write', run: sameTaskPress },
@@ -153,7 +153,8 @@ const rows = [
   // A slow server: a second Enter while the write is out sends nothing.
   { ...primaries.find(row => row.dialog === 'save view'), data: writeFixtures, hold: 1000, rule: 'Enter twice, slow server: 1 write', run: enterTwice },
   { ...primaries.find(row => row.dialog === 'save view'), data: writeFixtures, hold: 220, rule: 'held Enter: 1 write, no menu', run: heldEnter },
-  { ...primaries.find(row => row.dialog === 'publish page'), data: writeFixtures, rule: 'publish 500-501 ms after continue: 1 write', run: pressAfterWindow },
+  // At 390 publish page sits at the spot of continue: the late-press rows cover it.
+  { ...primaries.find(row => row.dialog === 'publish page'), data: writeFixtures, desktop: true, rule: 'publish 500-501 ms after continue: 1 write', run: pressAfterWindow },
   // Not a dialog: two write buttons at two spots. The server holds the first write, so no row leaves in between.
   { dialog: 'board list', path: '/board', hold: 1000, rule: 'two rows 300 ms apart: 2 writes', run: twoRows,
     data: { ...writeFixtures, '/board/api/boards': { items: boards, total: boards.length, limit: 50, offset: 0 } },
@@ -432,8 +433,7 @@ async function heldEnter(page, row) {
 }
 
 // continue, then publish page just past the window, the gap taken between the two pointerdowns in the page. Each try
-// opens the dialog in a new tab (a dropped publish leaves a draft in the first); the first gap of 500-501 ms counts. WebKit
-// fires a tap's click 1-9 ms after its pointerdown: a window measured from that click drops this press.
+// opens the dialog in a new tab (a dropped publish leaves a draft in the first); the first gap of 500-501 ms counts.
 async function pressAfterWindow(first, row, touch) {
   const gaps = []
   let aim = doublePress

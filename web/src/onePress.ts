@@ -22,18 +22,31 @@
 // A press on a disabled button does nothing at all: it keeps focus where it was, so a popup it would close stays open.
 // `isSecondPress` tells a dialog that a press outside it is the second half of a double press (on its opener, or inside
 // it when the first press shrank it: the same spot), so the dialog stays open.
+// - a relabelled button: a pointer press within `settle` ms of the press that acted, inside the rect of the button that
+//   acted, does nothing on a guarded button that now reads otherwise. The first press put a new step there (a phone
+//   sheet's continue becomes publish page at the same spot): the user has not seen it yet. The same label is the same
+//   action (the next row's delete), and a press elsewhere on the new step ends this, as it ends a double press.
 // A double press is two presses within the platform's default double-click time (500 ms on macOS and Windows), at most
 // `spot` px apart unless on the same target. The checks in check/*.mjs that press twice mirror the mouse value.
 const doublePress = 500
+// Long enough to see that a step changed; a deliberate press on the new step comes later.
+const settle = 1000
 // A mouse or pen does not move between the halves; a finger's two taps land apart. Touch stays under the 44 px row pitch.
 const spot = (pointer?: string) => pointer === 'touch' ? 24 : 8
 
-// A press: when it began (pointerdown, or a key's click), on what, and where (a key press has no spot).
-type Press = { at: number; on: EventTarget | null; x?: number; y?: number; pointer?: string }
+// A press: when it began (pointerdown, or a key's click), on what, and where (a key press has no spot). A pointer press
+// on a guarded button also keeps that button's label and rect.
+type Press = { at: number; on: EventTarget | null; x?: number; y?: number; pointer?: string; label?: string | null; rect?: DOMRect }
 // Whether `event` is the second half of a double press that began with `first`.
 const doubles = (first: Press | undefined, event: Event, on: EventTarget | null) => !!first && event.timeStamp - first.at < doublePress
   && (first.on === on || first.x !== undefined && first.y !== undefined
     && Math.hypot((event as PointerEvent).clientX - first.x, (event as PointerEvent).clientY - first.y) <= spot(first.pointer))
+
+// Whether `event` is a pointer press, within `settle` ms of `first` and inside its button's rect, on a button that now
+// reads otherwise.
+const relabelled = (first: Press | undefined, event: PointerEvent, button: Element) => !!first?.rect && event.timeStamp - first.at < settle
+  && first.label !== button.textContent && event.clientX >= first.rect.left && event.clientX <= first.rect.right
+  && event.clientY >= first.rect.top && event.clientY <= first.rect.bottom
 
 const guards = new Set<Element>()
 // The last key press that acted, and which key; the press that began the current double press: the pointerdown of the
@@ -79,7 +92,8 @@ function onDown(event: PointerEvent) {
     event.preventDefault()
     event.stopPropagation()
   }
-  down = { on: button, acts: !button.disabled && (!doubles(pressed, event, button) || retry(button)), second, press: { ...lastDown, on: button } }
+  down = { on: button, acts: !button.disabled && (!doubles(pressed, event, button) && !relabelled(pressed, event, button) || retry(button)), second,
+    press: { ...lastDown, on: button, label: button.textContent, rect: button.getBoundingClientRect() } }
 }
 
 // A press on the button whose write failed is a retry. The failure shows as an alert, or an error notice.
