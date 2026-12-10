@@ -1,4 +1,4 @@
-import { MutationObserver, onlineManager, queryOptions, useMutation, useMutationState, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { MutationObserver, onlineManager, queryOptions, useMutation, useMutationState, useQuery, useQueryClient, type QueryClient, type QueryFunctionContext } from '@tanstack/react-query'
 import { useMemo, useState, useSyncExternalStore } from 'react'
 import { isWriteRefusal, UnknownWrite } from '../api'
 import { store, stored } from '../storage'
@@ -6,9 +6,60 @@ import { ArtifactRefusal } from './artifactCommands'
 import { useArtifactsOnline } from './artifactsQuery'
 import { addNote, deleteNote, deleteVersion, listNotes, listPages, listVersions, publishPage, resolveNote, restoreVersion, revokePage, searchPages, setPageState, type NoteAnchor, type PageHit, type PageNote, type PageSource, type PageStateChange, type PublishedPage } from './pagesApi'
 
+// One failed attempt per page, scoped to the query client and independent of mutation-cache lifetime.
+type UnsavedOpen = { readonly at: string }
+type UnsavedOpens = ReadonlyMap<string, UnsavedOpen>
+const openStores = new WeakMap<QueryClient, ReturnType<typeof createOpenStore>>()
+
+function createOpenStore() {
+  let markers: UnsavedOpens = new Map()
+  const listeners = new Set<() => void>()
+  const update = (next: UnsavedOpens) => {
+    markers = next
+    for (const notify of listeners) notify()
+  }
+  return {
+    snapshot: () => markers,
+    subscribe: (notify: () => void) => { listeners.add(notify); return () => { listeners.delete(notify) } },
+    fail: (id: string, at: string) => update(new Map(markers).set(id, { at })),
+    saved: (id: string) => {
+      if (!markers.has(id)) return
+      const next = new Map(markers)
+      next.delete(id)
+      update(next)
+    },
+    reconcile: (settled: UnsavedOpens) => {
+      const next = new Map(markers)
+      for (const [id, attempt] of settled) if (markers.get(id) === attempt) next.delete(id)
+      if (next.size !== markers.size) update(next)
+    },
+  }
+}
+
+function unsavedOpens(client: QueryClient) {
+  let store = openStores.get(client)
+  if (!store) { store = createOpenStore(); openStores.set(client, store) }
+  return store
+}
+
+export function useUnsavedOpens(): UnsavedOpens {
+  const { subscribe, snapshot } = unsavedOpens(useQueryClient())
+  return useSyncExternalStore(subscribe, snapshot)
+}
+
+export async function readPageLibrary({ client, signal }: QueryFunctionContext) {
+  const opens = unsavedOpens(client)
+  // This response cannot reconcile a failure that settled after the request began.
+  const settled = opens.snapshot()
+  const library = await listPages(signal)
+  signal.throwIfAborted()
+  opens.reconcile(settled)
+  return library
+}
+
 const pages = queryOptions({
   queryKey: ['pages'],
-  queryFn: ({ signal }) => listPages(signal),
+  queryFn: readPageLibrary,
   staleTime: 15_000,
   gcTime: 10 * 60_000,
   retry: false,
@@ -23,15 +74,22 @@ export const maxTextQuery = 200
 // The text search for the q the local filter shows now (the trimmed search box), from 2 characters. A request runs
 // once the URL has that q (the box, 250 ms later); a saved answer for this q shows at once. Another q's answer never
 // shows, so a click can never open it. Its own key root: the list's cancel and refresh must not reach it. A page write
-// resets every saved answer (see pageWrites): its hits and snippets may no longer be in the page.
+// resets saved answers (see pageWrites). A tab return refreshes the active answer without clearing its shown hits.
 // `waiting`: no answer for this q yet. `offline`: none, and no connection to get one. `long`: q is longer than the
 // server takes, so no request is sent.
 // `length`: q's length in characters.
-export type TextSearch = { state: SearchState; length: number; hits: PageHit[]; retry: () => Promise<unknown>; retrying: boolean }
+export type TextSearch = { state: SearchState; length: number; hits: PageHit[]; matchesPublished: (id: string) => Promise<boolean>; retry: () => Promise<unknown>; retrying: boolean }
 type SearchState = 'off' | 'long' | 'waiting' | 'offline' | 'failed' | 'answer'
 const searchRoot = ['pages-search']
 // Characters as the server counts them (code points, Python `len`), not UTF-16 units: an emoji is one.
 const textLength = (q: string) => [...q].length
+// Reset, not invalidated, since an invalidated answer still shows while it is read again: a shown search waits for its
+// new answer, and a saved one is read again when it shows.
+const resetSearches = (client: QueryClient) => void client.resetQueries({ queryKey: searchRoot })
+const textSearch = (q: string) => queryOptions({
+  queryKey: [...searchRoot, q], queryFn: ({ signal }) => searchPages(q, AbortSignal.any([signal, AbortSignal.timeout(5000)])),
+  staleTime: 15_000, gcTime: 10 * 60_000, retry: false, refetchOnWindowFocus: 'always',
+})
 
 function searchState(length: number, answered: boolean, failed: boolean, online: boolean): SearchState {
   if (length < 2) return 'off'
@@ -45,18 +103,21 @@ export function useTextSearch(box: string, url: string): TextSearch {
   const q = box.trim()
   const length = textLength(q)
   const online = useArtifactsOnline()
+  const client = useQueryClient()
   const [retried, setRetried] = useState<string>()
   const enabled = length >= 2 && length <= maxTextQuery && q === url.trim()
-  const query = useQuery({
-    queryKey: [...searchRoot, q], queryFn: ({ signal }) => searchPages(q, signal), enabled, staleTime: 15_000, gcTime: 10 * 60_000, retry: false,
-  })
+  const options = textSearch(q)
+  const query = useQuery({ ...options, enabled })
+  // A publish resets the old answer. Use that same fresh request before deciding what Back should show.
+  const matchesPublished = async (id: string) => length >= 2 && length <= maxTextQuery && onlineManager.isOnline()
+    && client.fetchQuery({ ...options, networkMode: 'always' }).then(hits => hits.some(hit => hit.id === id), () => false)
   // A failure shows only for this q's own request: a saved one is `waiting` until the URL has this q and its request
   // runs. A new fetch after a failure clears the error; a retry from the alert keeps it (the retry busy) until an
   // answer is in, any other fetch is `waiting`.
   const failed = enabled && (query.isError || (query.isFetching && retried === q))
   const state = searchState(length, !!query.data, failed, online)
   const retry = () => { setRetried(q); return query.refetch().finally(() => setRetried(undefined)) }
-  return { state, length, hits: state === 'answer' ? query.data! : [], retry, retrying: query.isFetching }
+  return { state, length, hits: state === 'answer' ? query.data! : [], matchesPublished, retry, retrying: query.isFetching }
 }
 
 export const pagesOffline = 'offline. reconnect to publish, replace, or revoke a page.'
@@ -176,10 +237,8 @@ export function pageWrites(client: QueryClient) {
         return await failed(client, write, error)
       } finally {
         // Every write but a version delete can change the current text: no saved search answer may show its old hits.
-        // Reset, not invalidated, since an invalidated answer still shows while it is read again: a shown search waits
-        // for its new answer, and a saved one is read again when it shows. Also after a failure: the write may have
-        // reached the server.
-        if (!('deleteVersion' in write)) void client.resetQueries({ queryKey: searchRoot })
+        // Also after a failure: the write may have reached the server.
+        if (!('deleteVersion' in write)) resetSearches(client)
         if (history) {
           changingHistory.delete(history)
           void client.invalidateQueries({ queryKey: versionsKey(history) })
@@ -212,13 +271,11 @@ const laterState = (client: QueryClient, id: string) => client.getMutationCache(
     && (mutation.state.variables as { page: PublishedPage } | undefined)?.page.id === id,
 }).length > 1
 
-// Reading state, shown at once. It keeps the page's place in the library (updated_at does not change). A failed write
-// puts the page back as it was, then reads the list again in case the server took it.
-// Progress is the exception: the bridge holds its newest value until the server has it, so a progress write shows
-// nothing early, rolls nothing back, and does not cancel a library read; the bridge sends a failed one again.
+// Done state is optimistic and rolls back on failure. Open timestamps in the library are confirmed server values;
+// a failed open stays on Continue via its separate marker. The bridge owns retrying failed progress writes.
 export function usePageState() {
   const client = useQueryClient()
-  return useMutation({
+  const mutation = useMutation({
     networkMode: 'always',
     retry: false,
     scope: { id: pageStateScope },
@@ -226,18 +283,34 @@ export function usePageState() {
     onMutate: async ({ page, change }) => {
       if ('progress' in change) return
       await client.cancelQueries(pages)
+      const at = new Date().toISOString()
+      if ('opened' in change) return { at }
       const before = client.getQueryData(pages.queryKey)?.find(row => row.id === page.id)
-      const now = new Date().toISOString()
-      setPage(client, page.id, row => ({ ...row, ...('opened' in change ? { last_opened_at: now } : { done_at: change.done ? now : null }) }))
-      return before
+      setPage(client, page.id, row => ({ ...row, done_at: change.done ? at : null }))
+      return { before, at }
     },
-    onSuccess: saved => { if (!laterState(client, saved.id)) setPage(client, saved.id, () => saved) },
-    onError: (_error, { page, change }, before) => {
+    onSuccess: (saved, { change }) => {
+      if (!laterState(client, saved.id)) setPage(client, saved.id, () => saved)
+      if ('opened' in change) unsavedOpens(client).saved(saved.id)
+    },
+    onError: (_error, { page, change }, optimistic) => {
+      if ('opened' in change) {
+        if (optimistic) unsavedOpens(client).fail(page.id, optimistic.at)
+        return
+      }
       if ('progress' in change || laterState(client, page.id)) return
+      const before = optimistic?.before
       if (before) setPage(client, page.id, () => before)
       void refresh(client)
     },
   })
+  const recordOpen = (page: PublishedPage, step = false) => {
+    // A series step or an unsaved attempt is never covered by an earlier saved open.
+    if (!step && !unsavedOpens(client).snapshot().has(page.id) && page.last_opened_at
+      && Date.now() - Date.parse(page.last_opened_at) < 60_000) return
+    return mutation.mutateAsync({ page, change: { opened: true } })
+  }
+  return { ...mutation, recordOpen }
 }
 
 // Reader notes: one page's notes, newest first. A note being added shows at once (`pending`, with a negative id) until
