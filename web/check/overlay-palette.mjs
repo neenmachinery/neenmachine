@@ -138,7 +138,7 @@ try {
   console.table(results)
   await server.close()
 }
-assert.deepEqual(results.filter(({ ok }) => !ok), [], '⌘K over an open overlay follows its rule')
+assert.deepEqual(results.filter(({ ok }) => !ok), [], 'each open overlay follows its rule: ⌘K, Escape, a held Escape')
 
 async function check(page, { rule, path, opener, overlay }) {
   await page.goto(base + path)
