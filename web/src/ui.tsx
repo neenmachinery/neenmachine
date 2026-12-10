@@ -138,6 +138,22 @@ export const focusLanding = (landing: HTMLElement) => landing.focus({ preventScr
 // A dialog, list or menu holds focus while it is open; nothing that lands focus takes it from one.
 export const holdsFocus = () => underModal() || popupsOpen() || document.querySelector(expandedTrigger) !== null
 
+// One held Escape closes one layer (NM-207). The top dialog, sheet, list or menu closes on the keydown; once it is gone,
+// a repeat would close the layer below it (a dialog, or a page layer such as a list's panel). A press that began with
+// one open ends there: its repeats reach nothing. The next press (keyup, then keydown) closes the next layer.
+// main.tsx starts it; in window capture, before Base UI's dismiss and every page's own Escape.
+export function oneLayerPerEscape() {
+  let held = false
+  window.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return
+    if (!event.repeat) held = holdsFocus()
+    else if (held) {
+      event.preventDefault()
+      event.stopPropagation()
+    }
+  }, true)
+}
+
 // A key another layer handled, with unexpected modifiers, or under a modal is not a window hotkey.
 export const handledKey = (event: KeyboardEvent, metaKey = false) =>
   event.defaultPrevented || Boolean(event.metaKey) !== metaKey || event.ctrlKey || event.altKey || underModal()
