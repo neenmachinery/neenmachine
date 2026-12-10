@@ -85,12 +85,12 @@ async function check(page, colorScheme, phone) {
   await addProbe('#visual :is(.input, .choice-input)', ['IBM Plex Sans', phone ? '16px' : '15px', '24px'])
   for (const [selector, size, leading] of [['#visual > h1', 20, 26], ['#visual > h2', 16, 21], ['#visual .page-header h1', 14, 18],
     ['.sidebar nav a', 13, 20], ['#visual .button', 13, 20], ['#visual label, #visual th', 12, 18], ['#visual code', 13, 18], ['.revision, #visual .tasks-key, #visual time', 12, 18]])
-    await addProbe(selector, ['IBM Plex Mono', `${size}px`, `${leading}px`])
+    await addProbe(selector, ['JetBrains Mono', `${size}px`, `${leading}px`])
   const numerals = await page.locator('.revision, #visual :is(time, code, .tasks-key)').evaluateAll(els => els.map(el => getComputedStyle(el).fontVariantNumeric))
   assert(numerals.every(value => value === 'tabular-nums'), 'tabular numerals in keys and metadata')
   for (const heading of await page.locator('#visual :is(h1,h2,h3,h4,h5,h6)').all()) {
     const [family, weight] = await heading.evaluate(el => { const s = getComputedStyle(el); return [s.fontFamily, s.fontWeight] })
-    assert.match(family, /IBM Plex Mono/)
+    assert.match(family, /JetBrains Mono/)
     assert.equal(weight, '400')
   }
   const button = page.locator('#visual .primary')
@@ -137,6 +137,7 @@ for (const engine of [chromium, webkit]) {
         viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 } })
       try {
         const external = new Set(), fonts = new Set()
+        let recordFonts = false
         await page.route('**/*', route => {
           const url = new URL(route.request().url())
           if (url.origin !== base) { external.add(url.href); return route.abort() }
@@ -145,7 +146,8 @@ for (const engine of [chromium, webkit]) {
           return route.continue()
         })
         page.on('response', res => {
-          if (res.ok() && res.request().resourceType() === 'font') fonts.add(new URL(res.url()).pathname)
+          const { origin, pathname } = new URL(res.url())
+          if (recordFonts && res.ok() && origin === base && res.request().resourceType() === 'font' && pathname.endsWith('.woff2')) fonts.add(pathname)
         })
         // Load route-owned styles through Vite's route chunks rather than copying CSS into the probes.
         const lazySheets = []
@@ -154,27 +156,29 @@ for (const engine of [chromium, webkit]) {
           const [, response] = await Promise.all([page.goto(base + path), pending])
           lazySheets.push(response.url())
         }
+        // The board bootstrap loads canvas fonts; measure the app shell after the lazy sheets resolve.
+        recordFonts = true
         await page.goto(base)
         await page.getByText('ux-shell-service', { exact: true }).waitFor()
-        for (const url of lazySheets) await page.addStyleTag({ url })
         await page.evaluate(html => {
           const fixture = document.createElement('section')
           fixture.id = 'visual'; fixture.innerHTML = html
           document.body.prepend(fixture)
         }, probes)
         const loaded = await page.evaluate(async () => {
-          const faces = ['Sans', 'Mono'].flatMap(family => [400, 500].map(weight => `${weight} 15px "IBM Plex ${family}"`))
-          await Promise.all(faces.map(face => document.fonts.load(face, 'Neenmachine 123')))
+          const faces = ['400 15px "IBM Plex Sans"', '500 15px "IBM Plex Sans"', '400 15px "JetBrains Mono"', '500 15px "JetBrains Mono"']
+          const matches = await Promise.all(faces.map(face => document.fonts.load(face, 'Neenmachine 123')))
           await document.fonts.ready
-          return faces.map(face => document.fonts.check(face, 'Neenmachine 123'))
+          return matches.map(([face]) => face?.status === 'loaded')
         })
         assert.deepEqual(loaded, [true, true, true, true])
+        const fontResponses = [...fonts].sort()
+        assert.deepEqual(fontResponses.map(path => path.replace(/-[\w-]{8}\.woff2$/, '')),
+          ['/assets/IBMPlexSans-Medium', '/assets/IBMPlexSans-Regular', '/assets/JetBrainsMono-Medium', '/assets/JetBrainsMono-Regular'], 'four hashed local font responses')
+        for (const url of lazySheets) await page.addStyleTag({ url })
         const minimum = await check(page, colorScheme, phone)
         assert.deepEqual([...external], [], 'no external font or CDN requests')
-        const plex = [...fonts].filter(path => path.includes('IBMPlex'))
-        assert.deepEqual(plex.map(path => path.replace(/-[\w-]{8}\.woff2$/, '')).sort(),
-          ['Mono-Medium', 'Mono-Regular', 'Sans-Medium', 'Sans-Regular'].map(face => `/assets/IBMPlex${face}`), 'four hashed local IBM Plex responses')
-        console.log(`${engine.name()} ${colorScheme} ${phone ? 390 : 1440}: pass, minimum contrast ${minimum}:1; ${plex.sort().join(', ')}`)
+        console.log(`${engine.name()} ${colorScheme} ${phone ? 390 : 1440}: pass, minimum contrast ${minimum}:1; ${fontResponses.join(', ')}`)
       } finally { await page.close() }
     }
   } finally { await browser.close() }
