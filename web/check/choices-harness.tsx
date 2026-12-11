@@ -31,10 +31,10 @@ function Harness() {
     <MultiSelect label="choose several" values={many} options={options} onValuesChange={setMany} summary="choices" disabled={disabled} />
     <Checkbox label="include archived" checked={checked} onCheckedChange={setChecked} disabled={disabled} />
     <RadioGroup label="display density" value={radio} options={[{ value: 'one', label: 'comfortable' }, { value: 'two', label: 'compact', disabled }]} onValueChange={setRadio} />
-    <Menu label="more choices" trigger={<button data-ui="button" type="button" disabled={disabled}>more choices</button>}>
+    <Menu label="more choices" trigger={<Button disabled={disabled}>more choices</Button>}>
       <button type="button">first action</button><button type="button">second action</button>
     </Menu>
-    <Tooltip content="extra context"><button data-ui="button" type="button">details</button></Tooltip>
+    <Tooltip content="extra context"><Button>details</Button></Tooltip>
   </main>
 }
 
