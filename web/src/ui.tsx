@@ -8,7 +8,7 @@ export { CheckGroup, CheckMenu, Checkbox, closePopups, Combobox, DismissLayer, M
 
 const classes = (...names: (string | undefined)[]) => names.filter(Boolean).join(' ')
 
-const focus = 'outline-none outline-offset-(--focus-ring-offset) focus-visible:[outline:var(--focus-ring-width)_solid_var(--accent)] forced-colors:focus-visible:[outline-color:Highlight]'
+const focus = 'outline-none outline-offset-(--focus-ring-offset) focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] forced-colors:focus-visible:[outline-color:Highlight]'
 const target = 'min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse'
 const flat = 'box-border rounded-control border-0 bg-transparent touch-manipulation scroll-m-(--focus-space)'
 const press = '[@media(hover:hover)_and_(pointer:fine)]:enabled:not-aria-disabled:hover:underline enabled:not-aria-disabled:active:underline data-[popup-open]:underline aria-expanded:underline'
@@ -17,7 +17,7 @@ const disabled = 'disabled:cursor-default aria-disabled:cursor-default forced-co
 // Base Dialog.Close uses these same native control treatments without changing its Base UI render path.
 export const buttonStyle = classes(flat, focus, press, disabled,
   'inline-flex items-center justify-center gap-[6px] px-[10px] py-0 font-mono text-[13px]/[20px] font-medium text-fg no-underline select-none cursor-pointer',
-  'disabled:opacity-55 aria-disabled:opacity-55 aria-pressed:underline aria-selected:underline [&.ghost]:text-muted [&.danger]:text-danger data-[failed]:text-danger [&.primary:not(.agent-compose_>_*)]:bg-primary [&.primary:not(.agent-compose_>_*)]:text-on-primary [.agent-compose_>&]:text-muted [.agent-compose_>&]:bg-transparent [.agent-compose_>&]:disabled:opacity-55 [.agent-account-remove&]:enabled:not-aria-disabled:text-danger [&.filter-clear]:px-[6px] [&.filter-clear]:font-normal [&_.glyph]:-ml-[2px]',
+  'disabled:opacity-55 aria-disabled:opacity-55 aria-pressed:underline aria-selected:underline [&.ghost]:text-muted [&.danger]:text-danger data-[failed]:text-danger [&.primary:not(.agent-compose_>_*)]:bg-fg [&.primary:not(.agent-compose_>_*)]:text-canvas [.agent-compose_>&]:text-muted [.agent-compose_>&]:bg-transparent [.agent-compose_>&]:disabled:opacity-55 [.agent-account-remove&]:enabled:not-aria-disabled:text-danger [&.filter-clear]:px-[6px] [&.filter-clear]:font-normal [&_.glyph]:-ml-[2px]',
   '[.poll-status_>&]:px-0 [.poll-status_>&]:h-auto [.poll-status_>&]:[font:inherit] [.poll-status_>&:not([data-failed])]:text-inherit [.tasks-ticket-choices_>&]:text-muted [:is(.tasks-views,.tasks_.filter-bar,.tasks-filters)_>&]:min-h-(--tasks-target) [.tasks-ticket-choices_>&]:min-h-(--tasks-target) [.tasks-ticket-choices_>&]:font-normal [.agent-compose_>&]:px-0')
 export const iconButtonStyle = classes(flat, focus, press, disabled, target,
   'inline-grid size-target-pointer pointer-coarse:size-target-coarse place-items-center p-0 text-muted cursor-pointer disabled:opacity-35 aria-disabled:opacity-35 data-[failed]:text-danger')
@@ -79,7 +79,7 @@ export type IconName = keyof typeof paths
 
 export function Icon({ name }: { name: IconName }) {
   return (
-    <svg className="icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+    <svg className="icon shrink-0" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
       <path d={paths[name]} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   )
@@ -88,11 +88,11 @@ export function Icon({ name }: { name: IconName }) {
 // The page's slim top bar: the title on the left, the page's actions on the right.
 // `beside` sits after the heading on its line but outside it, so a control there is not part of the heading's name.
 export function PageHeader({ title, beside, focusable, children }: { title: ReactNode; beside?: ReactNode; focusable?: boolean; children?: ReactNode }) {
-  const heading = <h1 tabIndex={focusable ? -1 : undefined}>{title}</h1>
+  const heading = <h1 className="m-0 text-[14px]/[18px] tracking-normal" tabIndex={focusable ? -1 : undefined}>{title}</h1>
   return (
-    <header className="page-header">
+    <header className="page-header sticky top-0 z-(--layer-header) box-border flex h-(--header-height) items-center justify-between gap-4 border-b border-solid border-line-soft bg-canvas px-gutter">
       {beside ? <div className="page-title">{heading}{beside}</div> : heading}
-      {children && <div className="page-actions">{children}</div>}
+      {children && <div className="page-actions flex min-w-0 items-center gap-2">{children}</div>}
     </header>
   )
 }
@@ -103,7 +103,7 @@ export function Segmented<T extends string>({ label, name, value, options, onCha
 }) {
   return <fieldset className="segmented m-0 inline-flex min-w-0 flex-none gap-[2px] border-0 p-[2px] pointer-coarse:p-0">
     <legend className="sr-only">{label}</legend>
-    {options.map((option) => <label key={option.value} title={option.title} data-primitive="" className={classes(target, 'relative inline-flex items-center gap-[6px] whitespace-nowrap px-2 font-mono text-[13px] font-medium text-muted select-none cursor-pointer touch-manipulation pointer-coarse:px-[10px] pointer-coarse:text-[15px] has-checked:text-fg has-checked:underline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-focus -outline-offset-2 forced-colors:has-[:focus-visible]:outline-[Highlight] [@media(hover:hover)_and_(pointer:fine)]:hover:underline')}>
+    {options.map((option) => <label key={option.value} title={option.title} data-primitive="" className={classes(target, 'relative inline-flex items-center gap-[6px] whitespace-nowrap px-2 font-mono text-[13px] font-medium text-muted select-none cursor-pointer touch-manipulation pointer-coarse:px-[10px] pointer-coarse:text-[15px] has-checked:text-fg has-checked:underline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-fg -outline-offset-2 forced-colors:has-[:focus-visible]:outline-[Highlight] [@media(hover:hover)_and_(pointer:fine)]:hover:underline')}>
       <span aria-hidden="true" className="w-[3ch] shrink-0 whitespace-pre [[data-primitive]:not(:has(:checked))>&]:hidden">(*)</span><span aria-hidden="true" className="w-[3ch] shrink-0 whitespace-pre [[data-primitive]:has(:checked)>&]:hidden">( )</span>
       <input data-primitive="" className="absolute inset-0 size-full m-0 opacity-0 cursor-inherit" type="radio" name={name} value={option.value} checked={value === option.value} onChange={() => onChange(option.value)} />{option.label}
     </label>)}
@@ -112,9 +112,9 @@ export function Segmented<T extends string>({ label, name, value, options, onCha
 
 // Text cut at its start when too long, so its end (file name, nearest folder, agent) stays in view. The rtl box
 // moves the cut to the start; the ltr isolate keeps edge characters (`_`, `-`, `/`) in their real place. The inner
-// span carries the mask of a flush cut (style.css).
+// span masks the clipped glyph beneath the decorative ellipsis.
 export function CutStart({ className, title, children }: { className: string; title?: string; children: string }) {
-  return <span className={className} dir="rtl" title={title}><bdi dir="ltr"><span>{children}</span></bdi></span>
+  return <span className={classes(className, "@container overflow-hidden text-clip whitespace-nowrap text-left")} dir="rtl" title={title}><bdi className="relative inline-block [--cut:min(100%-100cqw,(100%-100cqw)*1000)] before:pointer-events-none before:absolute before:left-(--cut) before:content-['…'/'']" dir="ltr"><span className="inline-block [mask-image:linear-gradient(to_right,transparent_calc(var(--cut)+1em),#000_calc(var(--cut)+1.75em))]">{children}</span></bdi></span>
 }
 
 // Desktop is wider than the phone layout (ListDetail's `phone` query).
@@ -207,7 +207,7 @@ const kindGlyph: Record<string, string> = { image: 'image', audio: 'audio', vide
 export function Glyph({ name }: { name: string }) {
   const d = glyphs[name] ?? glyphs[kindGlyph[name] ?? 'file']
   return (
-    <svg className={`glyph file-glyph ${name === 'folder' ? 'folder' : ''}`} viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+    <svg className={`glyph shrink-0 ${name === 'folder' ? 'text-fg' : 'text-muted'}`} viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
       <path d={d} fill={name === 'stop' ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={name === 'more' ? 2.25 : 1.5} strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   )
@@ -251,14 +251,14 @@ export function SearchField({ value, onChange, label, placeholder, onEscape }: {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
   return (
-    <div className="search-field">
+    <div className="search-field relative flex w-64 max-w-full items-center [.filter-bar_&]:ml-auto [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:[.filter-bar_&]:order-first [@media(max-width:700px)]:[.filter-bar_&]:ml-0 [@media(max-width:700px)]:[.filter-bar_&]:flex-[1_1_100%] [&>.glyph]:pointer-events-none [&>.glyph]:absolute [&>.glyph]:left-2 [&>.glyph]:size-3.5 [&>.glyph]:text-muted [&_kbd]:pointer-events-none [&_kbd]:absolute [&_kbd]:right-1.5 focus-within:[&_kbd]:hidden has-[input:not(:placeholder-shown)]:[&_kbd]:hidden pointer-coarse:[&_kbd]:hidden">
       <Glyph name="search" />
       <input ref={input} className={classes('input', inputStyle, 'w-full pl-7 text-ellipsis [:is(.tasks_.filter-bar,.tasks-filters)_&]:min-h-(--tasks-target) [&::-webkit-search-cancel-button]:hidden [:is(.activity,.artifact-search)_&]:min-w-0 pointer-fine:placeholder-shown:pr-[30px] [.search-field:has(.search-clear)_&]:pr-7')} data-primitive="" type="search" aria-label={label} placeholder={placeholder} title={`${label} (${search.keys[0]})`} aria-keyshortcuts={ariaKeys(search)}
         autoComplete="off" spellCheck={false} value={value} onChange={(event) => onChange(event.target.value)} onKeyDown={(event) => {
           if (searchFieldKey(event.key, event.currentTarget, value ? () => onChange('') : null, onEscape)) event.preventDefault()
         }} />
       {/* The field's one clear control (the native one is hidden): a press keeps focus in the input. */}
-      {value && <IconButton className="search-clear" aria-label="clear search" onPointerDown={(event) => event.preventDefault()}
+      {value && <IconButton className="search-clear absolute right-0.5 [--spacing-target-pointer:24px] [&_.icon]:size-3 pointer-coarse:right-0 pointer-coarse:justify-items-end pointer-coarse:pr-[9px]" aria-label="clear search" onPointerDown={(event) => event.preventDefault()}
         onClick={() => { onChange(''); input.current?.focus() }}><Icon name="close" /></IconButton>}
       <kbd aria-hidden="true">{search.keys[0]}</kbd>
     </div>
@@ -280,7 +280,7 @@ export function PageState({ title, header = title, page = '', role, message, act
   title: string; header?: ReactNode; page?: string; role?: 'alert'; message: ReactNode; action?: ReactNode
 }) {
   return (
-    <main className={`page ${page}`}>
+    <main className={`page ${page} [.content>&]:max-w-none [.content>&]:p-0`}>
       <title>{`${title} · neenmachine`}</title>
       <PageHeader title={header} />
       <StateMessage role={role} message={message} action={action} />
@@ -291,7 +291,7 @@ export function PageState({ title, header = title, page = '', role, message, act
 // The state's message and its way out, also under a page's own header and tabs (relay).
 export function StateMessage({ role, message, action }: { role?: 'alert'; message: ReactNode; action?: ReactNode }) {
   return (
-    <div className="page-body page-state">
+    <div className="page-body page-state box-border max-w-[44rem] px-gutter pt-6 pb-16 [&>p]:m-0 [&>p]:mb-4">
       <p role={role}>{message}</p>
       {action}
     </div>

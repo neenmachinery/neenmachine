@@ -53,11 +53,11 @@ function TrashRow({ batch, result, restore, openProject }: {
   return <li className="grid grid-cols-[minmax(0,1fr)_minmax(0,13rem)] gap-x-[16px] gap-y-[8px] px-[2px] py-[10px] border-t border-line-soft [&_:is(h4,p)]:m-0 [&_:is(h4,p)]:mb-[4px] [@media(max-width:550px)]:grid-cols-1" data-batch={batch.id}>
     <div>
       <h4 tabIndex={-1} data-trash-batch-heading="">{name}</h4>
-      <p className="muted">{batch.root_type} · {batch.project.name} ({batch.project.key})</p>
-      {batch.root_type === 'project' && <p className="muted">
+      <p className="text-muted">{batch.root_type} · {batch.project.name} ({batch.project.key})</p>
+      {batch.root_type === 'project' && <p className="text-muted">
         {plural(batch.counts.arcs, 'arc')} · {plural(batch.counts.tickets, 'ticket')} · {plural(batch.counts.docs, 'doc')}
       </p>}
-      <p className="muted">deleted <time dateTime={batch.deleted_at}>{deletedTime.format(new Date(batch.deleted_at))}</time>
+      <p className="text-muted">deleted <time dateTime={batch.deleted_at}>{deletedTime.format(new Date(batch.deleted_at))}</time>
         {batch.deleted_by && <> · by {batch.deleted_by.name}</>}
       </p>
     </div>
@@ -121,7 +121,7 @@ export function TasksTrash({ filters }: { filters: Filters }) {
   else if (!list.data.length) content = <p role="status">Trash is empty.</p>
   else if (!matches.length) content = <p role="status">no matches in Trash.</p>
   else content = [...projects].map(([id, rows]) => <section key={id} aria-labelledby={`trash-${id}`}>
-    <h2 id={`trash-${id}`}>{rows[0].project.name} <span className="muted">{rows[0].project.key}</span></h2>
+    <h2 id={`trash-${id}`}>{rows[0].project.name} <span className="text-muted">{rows[0].project.key}</span></h2>
     {[...groupBy(rows, row => row.root_type)].map(([type, batches]) => <section key={type} aria-labelledby={`trash-${id}-${type}`}>
       <h3 id={`trash-${id}-${type}`}>{plural(batches.length, type)}</h3>
       <ul>{batches.map(batch => <TrashRow key={batch.id} batch={batch} result={results[batch.id]}

@@ -13,7 +13,7 @@ export function ApprovalCard({ approval, approvals }: { approval: Approval; appr
   const title = useId()
   const { id, action, target, changes, body, reversible, undo, state } = approval
   const busy = approvals.busy.has(id)
-  return <article className="box-border min-w-0 wrap-anywhere rounded-panel border border-(--line-control) bg-canvas px-[12px] py-[10px] [aside_&]:min-w-[min(100%,20rem)] [aside_&]:flex-[0_1_34rem] [@media(max-width:700px)]:[aside_&]:flex-none [li_&]:mt-[8px] [li_&]:border-0 [li_&]:border-t [li_&]:bg-transparent [li_&]:px-0 [li_&]:pt-[8px] [li_&]:pb-0" aria-labelledby={title}>
+  return <article className="box-border min-w-0 wrap-anywhere rounded-panel border border-(--color-line-control) bg-canvas px-[12px] py-[10px] [aside_&]:min-w-[min(100%,20rem)] [aside_&]:flex-[0_1_34rem] [@media(max-width:700px)]:[aside_&]:flex-none [li_&]:mt-[8px] [li_&]:border-0 [li_&]:border-t [li_&]:bg-transparent [li_&]:px-0 [li_&]:pt-[8px] [li_&]:pb-0" aria-labelledby={title}>
     <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]"><strong id={title}>{action}</strong><span className="text-[12px]/normal text-muted" role="status">{labels[state]}</span></div>
     <p className="mx-0 mt-[3px] mb-0 whitespace-pre-wrap wrap-anywhere">{target.label}</p>
     {changes?.map(({ field, before, after }, index) => <dl className="my-[8px] rounded-control border border-line-soft px-[8px] py-[6px]" key={index}>

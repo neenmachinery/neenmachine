@@ -3,12 +3,12 @@ import { createContext, type FocusEvent, memo, type MouseEvent, type ReactNode, 
 import { useLocation, useNavigate, useNavigationType } from 'react-router'
 import { intentPrefetch, useIntent } from './intentPrefetch'
 import { ResizeHandle } from './AppShell'
-import { Button, handledKey, Icon, ignoreHotkey } from './ui'
+import { Button, IconButton, handledKey, Icon, ignoreHotkey } from './ui'
 import { useListSelection, type ListSelection } from './useListSelection'
 import { selectRow, setUrlParams, useUrlHref, useUrlParams } from './urlParams'
 
 export const phone = '(max-width: 700px)'
-// The panel overlays the list here; style.css uses the same width and the same caps (85%, else 60%).
+// The panel overlays the list here; the layout utilities below uses the same width and the same caps (85%, else 60%).
 const overlay = '(max-width: 1100px)'
 
 // The list's scroll position per history entry, so browser back returns to the same place.
@@ -121,15 +121,16 @@ const sameFields = (a: object, b: object) => {
 // redraws two rows, not the list. `title` and `meta` must therefore render from the item alone: they
 // are new functions on every page render and are not compared. Rows are plain links (the list follows clicks),
 // because a router link redraws on every URL change.
+const rowTarget = 'flex min-w-0 min-h-row items-center gap-[10px] pl-gutter pr-3 text-fg font-medium no-underline [scroll-margin:var(--group-label-height)_0_calc(var(--spacing-row)*1.5)] after:absolute after:inset-0 focus-visible:outline-none [&>.glyph:last-child:not(:first-child)]:ml-auto'
 const Row = memo(function Row({ item, href, selected, current, picked, tabbable, title, meta, prefetchItem }: RowProps<{ id: string }>) {
   const observe = useMemo(() => prefetchItem && intentPrefetch(() => prefetchItem(item.id)), [prefetchItem, item.id])
   const intent = useIntent(observe)
   return (
     // `current` marks the open row (as in single lists); `picked` marks a multi-selected row. Both can show at once.
-    <li className={`row${current ? ' selected' : ''}${picked ? ' picked' : ''}`}>
+    <li className={`row relative grid grid-flow-col grid-cols-[minmax(13rem,1fr)] items-center min-h-row border-b border-solid border-line-soft text-[13px] [.selected&]:bg-selected [.picked&]:bg-picked [.picked.selected&]:shadow-[inset_0_0_0_1px_var(--color-fg)] [@media(hover:hover)]:[&:not(.selected,.picked):hover]:bg-hover [&:has(>:is(a,.list-select-row):focus-visible)]:outline-2 [&:has(>:is(a,.list-select-row):focus-visible)]:outline-fg -outline-offset-2 [&>:not(a,.list-select-row)]:pointer-events-none [&>:last-child:not(a,.list-select-row)]:pr-gutter [@container(max-width:300px)]:[&>:nth-last-child(2):has(+.cell.time):not(a)]:pr-gutter${current ? ' selected' : ''}${picked ? ' picked' : ''}`}>
       {href === undefined
-        ? <button {...intent} type="button" className="list-select-row" data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-pressed={selected}>{title(item)}</button>
-        : <a {...intent} href={href} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-current={current || undefined} aria-description={selected && !current ? 'selected' : undefined}>{title(item)}</a>}
+        ? <button {...intent} type="button" className={`list-select-row border-0 bg-transparent text-start [font:inherit] cursor-pointer touch-manipulation [@media(max-width:700px),(pointer:coarse)]:min-h-target-coarse ${rowTarget}`} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-pressed={selected}>{title(item)}</button>
+        : <a {...intent} className={rowTarget} href={href} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-current={current || undefined} aria-description={selected && !current ? 'selected' : undefined}>{title(item)}</a>}
       {meta(item)}
     </li>
   )
@@ -358,8 +359,8 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   }, [items])
 
   return (
-    <div ref={root} className={selected ? 'list-detail open' : 'list-detail'}>
-      <div ref={list} className="list-column" tabIndex={-1} onClick={follow} aria-busy={busy || undefined}
+    <div ref={root} className={`list-detail grid grid-cols-[minmax(0,1fr)] items-start ${selected ? 'open [@media(min-width:1101px)]:[--panel-w:clamp(320px,var(--panel-width,min(44rem,46%)),60%)] [@media(min-width:1101px)]:grid-cols-[minmax(0,1fr)_var(--panel-w)] [@media(min-width:701px)_and_(max-width:1100px)]:[--panel-w:clamp(320px,var(--panel-width,min(36rem,85%)),85%)] [@media(min-width:701px)_and_(max-width:1100px)]:[&>*]:[grid-area:1/1]' : ''}`}>
+      <div ref={list} className="list-column relative @container [overflow-anchor:none] overscroll-contain focus:outline-none aria-busy:[&_.rows]:opacity-55 aria-busy:[&_.row]:pointer-events-none [@media(min-width:701px)_and_(max-width:1100px)]:[.open>&]:box-border [@media(min-width:701px)_and_(max-width:1100px)]:[.open>&]:pr-(--panel-w) [@media(min-width:1101px)]:[.open>&]:[grid-area:1/1]" tabIndex={-1} onClick={follow} aria-busy={busy || undefined}
         onFocus={locator.onFocus} onBlur={locator.onBlur}
         onPointerDown={bulk.onPointerDown} onPointerMove={bulk.onPointerMove} onPointerUp={bulk.stopPress}
         onPointerCancel={bulk.stopPress} onContextMenu={bulk.onContextMenu}
@@ -368,9 +369,9 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
         {!multiple?.openOnClick && bulk.bar}
         {groups.map(([name, rows], index) => (
           <section key={index}>
-            {group && <h2 className="group-label">{name}</h2>}
+            {group && <h2 className="group-label sticky top-0 z-[2] m-0 box-border flex h-(--group-label-height) items-center gap-2 border-b border-solid border-line-soft bg-canvas px-gutter font-mono text-[12px]/[18px] font-medium">{name}</h2>}
             {/* While busy the rows take no pointer events, so a press lands here: keep focus where it was. */}
-            <ul className="rows" onMouseDown={busy ? (event) => event.preventDefault() : undefined}>
+            <ul className="rows m-0 list-none p-0" onMouseDown={busy ? (event) => event.preventDefault() : undefined}>
               {rows.map((item) => (
                 <Row key={item.id} item={item} href={multiple && !multiple.openOnClick ? undefined : link?.(item) ?? select(item.id)}
                   selected={bulk.ids ? bulk.ids.has(item.id) : item.id === selected} current={item.id === selected} picked={bulk.ids?.has(item.id)}
@@ -381,21 +382,21 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
         ))}
         <ListRows value={locator.rows}>{children}</ListRows>
       </div>
-      {/* A list whose rows open on click keeps its bar under the list (style.css), so it never covers a row or the scroll end. */}
+      {/* A list whose rows open on click keeps its bar under the list (the layout utilities below), so it never covers a row or the scroll end. */}
       {multiple?.openOnClick && bulk.bar}
       {selected && !renderDetail && (
         <ResizeHandle name="panel" label="resize preview" edge="left" min={320}
           max={() => (root.current?.clientWidth ?? 0) * (window.matchMedia(overlay).matches ? 0.85 : 0.6)} column={() => side.current} />
       )}
       {selected && (
-        <section ref={side} className="detail-panel" aria-label="preview" tabIndex={-1} onFocus={nameByTitle}>
-          {!renderDetail && <div className="panel-bar">
-            {backLabel ? <button type="button" className="button ghost" onClick={dismissPanel}><span aria-hidden="true">←</span> {backLabel}</button>
-              : <button type="button" className="icon-button" aria-label="close preview" title="close (esc)"
-                onClick={dismissPanel}><Icon name="close" /></button>}
+        <section ref={side} className="detail-panel box-border overflow-auto overscroll-contain border-l border-solid border-line-soft bg-canvas [--sticky-bar:0px] [--sticky-tabs:0px] scroll-pt-[calc(var(--sticky-bar)+var(--sticky-tabs)+8px)] focus:outline-none [&_h2]:m-0 [&_h2]:mb-[.35rem] [&_h2]:text-[18px] [&_h2]:tracking-[-.01em] [@media(min-width:701px)]:h-full [@media(min-width:701px)_and_(max-width:1100px)]:z-[3] [@media(min-width:701px)_and_(max-width:1100px)]:w-(--panel-w) [@media(min-width:701px)_and_(max-width:1100px)]:justify-self-end [@media(min-width:701px)_and_(max-width:1100px)]:border-l-0 [@media(min-width:701px)_and_(max-width:1100px)]:shadow-pop [@media(min-width:1101px)]:[grid-area:1/2] [@media(max-width:700px)]:fixed [@media(max-width:700px)]:inset-0 [@media(max-width:700px)]:z-(--layer-sheet) [@media(max-width:700px)]:border-l-0 [@media(max-width:700px)]:[--sticky-bar:calc(var(--spacing-target-coarse)+24px)] [@media(max-width:700px)]:pt-[env(safe-area-inset-top)] [@media(max-width:700px)]:pb-[env(safe-area-inset-bottom)] [@media(max-width:700px)]:[:root:has(&)_body]:overflow-hidden" aria-label="preview" tabIndex={-1} onFocus={nameByTitle}>
+          {!renderDetail && <div className="panel-bar relative top-0 z-[1] flex h-10 items-center justify-end px-3 [@media(max-width:700px)]:sticky [@media(max-width:700px)]:box-border [@media(max-width:700px)]:h-(--sticky-bar) [@media(max-width:700px)]:bg-canvas [@media(max-width:700px)]:px-4 [@media(max-width:700px)]:pt-2">
+            {backLabel ? <Button className="ghost" onClick={dismissPanel}><span aria-hidden="true">←</span> {backLabel}</Button>
+              : <IconButton className="focus-visible:-outline-offset-2" aria-label="close preview" title="close (esc)"
+                onClick={dismissPanel}><Icon name="close" /></IconButton>}
             {agentTrigger}
           </div>}
-          <div className="panel-body">{renderDetail ? renderDetail(selected, dismissPanel) : panel(selected, items.find(({ id }) => id === selected))}</div>
+          <div className="panel-body px-7 pb-10 [@media(max-width:700px)]:px-4 [@media(max-width:700px)]:pb-8 [@media(min-width:701px)]:[&>.event-kind:first-child]:min-h-7 [@media(min-width:701px)]:[&>.event-kind:first-child]:-mt-[34px] [@media(min-width:701px)]:[&>.event-kind:first-child]:pr-9">{renderDetail ? renderDetail(selected, dismissPanel) : panel(selected, items.find(({ id }) => id === selected))}</div>
         </section>
       )}
     </div>
@@ -428,7 +429,7 @@ export function ListMore({ more, label, loading = 'loading…', onLoad, children
   }, [busy])
   if (more === 'done') return null
   return (
-    <p className="list-note list-more">
+    <p className="list-note list-more m-0 px-gutter py-3 flex flex-wrap items-center gap-2.5">
       {failed && <span role="alert">{more}</span>}
       <Button ref={button} className="ghost" busy={busy} onClick={() => {
         resume.current = rows().length

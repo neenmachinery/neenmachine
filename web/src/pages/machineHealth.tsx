@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Dialog, openDialog } from '../Dialog'
 import { size } from '../size'
 import { Ago, Time } from '../Time'
-import { Button, focusLanding, PageHeader, PageState, StateMessage } from '../ui'
+import { buttonStyle, Button, focusLanding, PageHeader, PageState, StateMessage } from '../ui'
 import { type Machine, type NamedPath, useMachineHealth } from './machineHealthQuery'
 
 const title = 'machine health'
@@ -57,7 +57,7 @@ function MachineCard({ machine, locked, onRetire, onRestore }: {
 
   return <article className="min-w-0 border border-line-strong rounded-panel p-[14px] wrap-anywhere tabular-nums" aria-labelledby={id}>
     <header>
-      <div className="mb-[3px] flex items-baseline justify-between gap-[8px]"><h2 className="m-0 text-[16px]" id={id}>{machine.name}</h2><span className="shrink-0 rounded-control border border-line-strong bg-canvas px-[6px] py-[2px] font-mono text-[12px]/[18px] font-medium data-[state=healthy]:text-added data-[state=critical]:text-deleted data-[state=warning]:bg-[color-mix(in_srgb,var(--yellow)_14%,var(--bg))]" data-state={state}>{state}</span></div>
+      <div className="mb-[3px] flex items-baseline justify-between gap-[8px]"><h2 className="m-0 text-[16px]" id={id}>{machine.name}</h2><span className="shrink-0 rounded-control border border-line-strong bg-canvas px-[6px] py-[2px] font-mono text-[12px]/[18px] font-medium data-[state=healthy]:text-added data-[state=critical]:text-deleted data-[state=warning]:bg-[color-mix(in_srgb,var(--color-warning)_14%,var(--color-canvas))]" data-state={state}>{state}</span></div>
       <p className="m-0 text-[12px] text-muted">reported <Ago iso={machine.last_report_at} />{lastKnown && <> · last known</>}</p>
       {lastKnown && <p className="m-0 text-[12px] text-muted">last received <Time iso={machine.last_report_at} /></p>}
       {latest && latest.observed_at !== machine.last_report_at && <p className="m-0 text-[12px] text-muted">measured <Ago iso={latest.observed_at} /></p>}
@@ -149,7 +149,7 @@ export function Component() {
       {snapshot.isPaused && <p role="status" className="m-0 text-[12px] text-muted">waiting for a connection to refresh.</p>}
       {notice && <p role="alert" className="my-[6px] mx-0 font-medium text-deleted">{notice}</p>}
       {!visible.length ? <StateMessage message={retired.length ? 'no active machines. use show retired to view or restore a retired machine.' : <>no reports yet. update the <code>nm-sync</code> client on a machine, then run <code>nm-sync run</code>. reports appear after its first full run.</>}
-          action={!retired.length && <a className="button" data-ui="button" href="/sync/cli" download="nm-sync">download nm-sync</a>} />
+          action={!retired.length && <a data-primitive="" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} data-ui="button" href="/sync/cli" download="nm-sync">download nm-sync</a>} />
         : <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,20rem),1fr))] items-start gap-[12px]">{visible.map((machine) => <MachineCard key={machine.id} machine={machine} locked={!!pending}
           onRetire={() => setConfirm(machine)} onRestore={() => change({ id: machine.id, retired: false })} />)}</div>}
     </div>
@@ -157,7 +157,7 @@ export function Component() {
       finalFocus={opener => opener ?? refresh.current ?? false}
       description={<>this hides <strong>{confirm?.name}</strong> from the default view and stops its reports, but keeps history until it expires.
         use <code>nm-sync uninstall</code> on the machine first. you can restore it from “show retired”.</>}>
-      {(cancel, complete) => <div className="actions dialog-actions">{cancel}
+      {(cancel, complete) => <div className="actions flex flex-wrap items-center gap-1.5 dialog-actions mt-2.5">{cancel}
         <Button className="primary" onClick={() => {
           if (confirm) complete(() => {
             if (!showRetired && refresh.current) {

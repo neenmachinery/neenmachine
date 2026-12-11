@@ -34,7 +34,7 @@ export function PageNotes({ page, beside, viewing, here, opener, onClose }: {
   const notes = { page, viewing, here, field, caret, kept, setKept }
   if (!beside) return <Dialog open title="notes" closeLabel="close" className="page-notes-sheet flex max-h-[70dvh] flex-col [&_.page-notes-body]:-mx-[12px] [&_.page-notes-body]:border-y [&_.page-notes-body]:border-line-soft [&_.page-notes-body]:px-[12px] [&_.page-notes-body]:pt-[10px] [&_.page-note:last-child]:border-b-0" initialFocus={field}
     finalFocus={() => !shown.current && opener.current || false} onOpenChange={onClose}>
-    {close => <><Notes {...notes} autoFocus={false} /><div className="actions justify-end mt-[10px]">{close}</div></>}
+    {close => <><Notes {...notes} autoFocus={false} /><div className="actions flex flex-wrap items-center gap-1.5 justify-end mt-[10px]">{close}</div></>}
   </Dialog>
   const close = () => {
     onClose()
@@ -48,7 +48,7 @@ export function PageNotes({ page, beside, viewing, here, opener, onClose }: {
     close()
   }}>
     <header className="flex h-[40px] flex-none items-center justify-between gap-[8px] border-b border-line-soft pr-[8px] pl-[12px]"><h2 id="page-notes-title" className="m-0 text-[13px]/[18px]">notes</h2>
-      <button type="button" className="button ghost" title="close notes (esc)" onClick={close}>close</button></header>
+      <Button className="ghost" title="close notes (esc)" onClick={close}>close</Button></header>
     <Notes {...notes} autoFocus />
   </section>
 }
@@ -105,7 +105,7 @@ function Notes({ page, viewing, here, field, caret, autoFocus, kept, setKept }: 
     <Composer page={page} viewing={viewing} here={here} field={field} caret={caret} autoFocus={autoFocus} online={online} add={add => writes.mutate({ add })} />
     <div ref={filterRef}><Segmented label="show notes" name="page-notes-filter" value={filter} onChange={show}
       options={[{ value: 'open', label: 'open' }, { value: 'all', label: 'all' }]} /></div>
-    {notes.isPending ? <p className="muted" role="status">loading notes…</p>
+    {notes.isPending ? <p className="text-muted" role="status">loading notes…</p>
       : notes.isError && !notes.data ? <p role="alert">could not load the notes. <Button busy={notes.isFetching} disabled={!online} onClick={() => void notes.refetch()}>retry</Button></p>
       : <NoteList shown={shown} empty={filter === 'open' && resolved ? `no open notes. ${resolved} resolved under all.` : 'no notes yet.'}
         online={online} state={writes.state} write={write} onLeave={onLeave} />}
@@ -116,7 +116,7 @@ function NoteList({ shown, empty, online, state, write, onLeave }: {
   shown: ShownNote[]; empty: string; online: boolean; state: ReturnType<typeof useNoteWrites>['state']; write: (write: NoteWrite) => void
   onLeave: (row: HTMLLIElement) => void
 }) {
-  if (!shown.length) return <p className="muted">{empty}</p>
+  if (!shown.length) return <p className="text-muted">{empty}</p>
   return <ol className="m-0 list-none p-0">{shown.map(note => <Note key={note.id} note={note} online={online} {...state(note.id)}
     write={write} onLeave={onLeave} />)}</ol>
 }
@@ -163,12 +163,12 @@ function Composer({ page, viewing, here, field, caret, autoFocus, online, add }:
     setAnchor(here())
     setKeep({ section: true, media: true })
   }
-  const chip = (part: 'section' | 'media', label: string) => <button type="button" className="h-[22px] max-w-full truncate rounded-control border border-(--line-control) px-[6px] bg-transparent text-muted [font:inherit] cursor-pointer touch-manipulation aria-pressed:border-line-strong aria-pressed:bg-selected aria-pressed:text-fg aria-[pressed=false]:line-through focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-1" aria-pressed={keep[part]}
+  const chip = (part: 'section' | 'media', label: string) => <button type="button" className="h-[22px] max-w-full truncate rounded-control border border-(--color-line-control) px-[6px] bg-transparent text-muted [font:inherit] cursor-pointer touch-manipulation aria-pressed:border-line-strong aria-pressed:bg-selected aria-pressed:text-fg aria-[pressed=false]:line-through focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-1" aria-pressed={keep[part]}
     title={keep[part] ? 'press to leave this out of the note' : 'press to add this to the note'}
     onClick={() => setKeep(keep => ({ ...keep, [part]: !keep[part] }))}>{label}</button>
   return <form className="page-notes-compose grid gap-[6px]" onSubmit={event => { event.preventDefault(); save() }}>
     <label className="sr-only" htmlFor="page-note-text">add a note</label>
-    <textarea ref={field} id="page-note-text" className="input box-border w-full min-h-[72px] font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px]" rows={3} placeholder="add a note" autoFocus={autoFocus} value={draft.text}
+    <textarea ref={field} id="page-note-text" data-primitive="" className="input box-border w-full min-h-[72px] font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] resize-y rounded-control px-2 py-2 focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-1" rows={3} placeholder="add a note" autoFocus={autoFocus} value={draft.text}
       aria-describedby="page-note-help" aria-invalid={over || undefined}
       onChange={event => setNoteDraft(page.id, { text: event.currentTarget.value, error: draft.error })}
       onKeyDown={event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !composing(event)) {
@@ -179,11 +179,11 @@ function Composer({ page, viewing, here, field, caret, autoFocus, online, add }:
     <div className="flex flex-wrap gap-[4px] font-mono text-[12px]/[18px]" role="group" aria-label="the note is about">
       {anchor.section && chip('section', `section ${anchor.section}`)}
       {anchor.media && chip('media', `${anchor.media.id} @ ${clock(anchor.media.t)}`)}
-      {!anchor.section && !anchor.media && <span className="muted">whole page</span>}
+      {!anchor.section && !anchor.media && <span className="text-muted">whole page</span>}
     </div>
     {viewing !== undefined && <p className="text-[12px] text-fg">you are viewing v{viewing}. notes go on the current version, v{page.version}.</p>}
-    {draft.error && <p className="form-error" role="alert">{draft.error}</p>}
-    {!online && <p className="muted" role="status">{notesOffline}</p>}
+    {draft.error && <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{draft.error}</p>}
+    {!online && <p className="text-muted" role="status">{notesOffline}</p>}
     <div className="flex items-center justify-between gap-[8px]">
       <span id="page-note-help" className={`font-mono text-[12px]/[18px] tabular-nums ${over ? 'form-error' : 'muted'}`}>
         {count >= warnFrom ? `${count.toLocaleString()} / ${maxNote.toLocaleString()}${over ? ': too long to save' : ''}` : hint()}</span>
@@ -220,7 +220,7 @@ function Note({ note, online, pending, failure, write, onLeave }: {
       </>}
     </p>
     <NoteText body={note.body} />
-    {failure && <p className="form-error" role="alert">{failure}</p>}
+    {failure && <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{failure}</p>}
     {!note.pending && <NoteActions note={note} online={online} pending={pending} failed={!!failure} write={change => {
       if ('remove' in change) wrote.current = true
       write(change)
@@ -262,7 +262,7 @@ function NoteActions({ note, online, pending, failed, write }: { note: ShownNote
     moved.current = true
     setAsking(on)
   }
-  if (asking) return <div className="actions mt-[4px] [&>span]:text-muted [&>.button.ghost:first-child]:-ml-[11px]" onKeyDown={event => {
+  if (asking) return <div className="actions flex flex-wrap items-center gap-1.5 mt-[4px] [&>span]:text-muted [&>.button.ghost:first-child]:-ml-[11px]" onKeyDown={event => {
     if (event.key !== 'Escape' || composing(event)) return
     // Only the question closes, not the notes.
     event.preventDefault()
@@ -277,7 +277,7 @@ function NoteActions({ note, online, pending, failed, write }: { note: ShownNote
   const resolved = note.status === 'resolved'
   const version = note.resolved_version !== null ? `in v${note.resolved_version}` : ''
   const resolver = note.resolved_by ? `by ${note.resolved_by}` : ''
-  return <div className="actions page-note-controls mt-[4px] flex-nowrap [&>.button]:flex-none [&>.button.ghost:first-child]:-ml-[11px]">
+  return <div className="actions flex flex-wrap items-center gap-1.5 page-note-controls mt-[4px] flex-nowrap [&>.button]:flex-none [&>.button.ghost:first-child]:-ml-[11px]">
     {/* Safari's mouse press does not focus a button, and blurs the one that had focus: the press keeps focus where it
         was, and the click (not an ignored one) puts it here. The button stays, so focus stays on it. */}
     <Button ref={actsOnOnePress} compact className="ghost" disabled={!online} onMouseDown={event => event.preventDefault()} onClick={event => {

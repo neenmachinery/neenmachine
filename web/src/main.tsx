@@ -10,7 +10,7 @@ import { lazyRoute } from './intentPrefetch'
 import { attachRouter } from './urlParams'
 import { type Shape, SkeletonPage } from './Skeleton'
 import { shortcuts } from './shortcuts'
-import { type IconName, PageState, watchInputKind } from './ui'
+import { buttonStyle, type IconName, PageState, watchInputKind } from './ui'
 
 // `icon` is optional so a page that `bin/nm new` appends compiles; it shows the generic page icon until one is picked.
 type Page = { path: string; name: string; icon?: IconName; lazy: () => Promise<object>; shape?: Shape }
@@ -142,15 +142,15 @@ function Unavailable({ name, shape }: { name: string; shape: Shape }) {
   const error = useRouteError()
   const message = isRouteErrorResponse(error) && typeof error.data === 'string'
     ? error.data : 'cannot reach this service. check the connection, then retry.'
-  const retry = <a className="button" href="">retry</a>
+  const retry = <a data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} href="">retry</a>
   if (!navigator.onLine) return <SkeletonPage name={name} shape={shape} search={search} status="" actions={retry}
-    error={<p className="list-note" role="alert">{message}</p>} />
+    error={<p className="list-note m-0 px-gutter py-3" role="alert">{message}</p>} />
   return <PageState title={name} role="alert" message={message} action={retry} />
 }
 
 function NotFound() {
-  return <PageState title="not found" message={<>there is no page at this address.<span className="key-hint"> press{' '}
-    <Caps shortcut={shortcuts.everywhere.palette} /> to find one.</span></>} action={<Link className="button" to="/">go to home</Link>} />
+  return <PageState title="not found" message={<>there is no page at this address.<span className="key-hint pointer-coarse:hidden"> press{' '}
+    <Caps shortcut={shortcuts.everywhere.palette} /> to find one.</span></>} action={<Link data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to="/">go to home</Link>} />
 }
 
 watchInputKind()

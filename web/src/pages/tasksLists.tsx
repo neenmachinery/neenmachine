@@ -41,7 +41,7 @@ function More({ left, more, loadMore }: { left: number | null; more: string; loa
 }
 
 function Cell({ iso }: { iso: string }) {
-  return <span className="cell time w-[5.5rem] [.tasks-tickets_&]:w-auto [.tasks-tickets_&]:text-end [.tasks-tickets_&]:tabular-nums [@container(max-width:700px)]:[.tasks-tickets_&]:hidden [@media(min-width:701px)]:[@container(max-width:700px)]:[.list-detail.open_&]:block [@media(min-width:701px)]:[@container(max-width:520px)]:[.list-detail.open_&]:hidden"><Ago iso={iso} /></span>
+  return <span className="cell truncate text-end text-[12px] text-muted time [@container(max-width:300px)]:hidden w-[5.5rem] [.tasks-tickets_&]:w-auto [.tasks-tickets_&]:text-end [.tasks-tickets_&]:tabular-nums [@container(max-width:700px)]:[.tasks-tickets_&]:hidden [@media(min-width:701px)]:[@container(max-width:700px)]:[.list-detail.open_&]:block [@media(min-width:701px)]:[@container(max-width:520px)]:[.list-detail.open_&]:hidden"><Ago iso={iso} /></span>
 }
 
 type ListActions<T> = { backFocus: RefObject<HTMLButtonElement | null>; onCreated: (item: T) => void; onDeleted: (entry: TrashEntry) => void; onChanged: () => void }
@@ -52,17 +52,17 @@ export function Projects({ data, path, q, backFocus, onCreated, onDeleted, onCha
   const rows = useMemo(() => paging.items.map((project) => ({ id: project.key, project })), [paging.items])
   return (
     <ListDetail items={rows} backLabel="back to projects" backFocus={backFocus}
-      title={({ project }) => <><span className="tasks-key font-mono text-[12px]/[18px] shrink-0 text-muted font-normal">{project.key}</span><span className="row-title">{project.name}</span></>}
+      title={({ project }) => <><span className="tasks-key font-mono text-[12px]/[18px] shrink-0 text-muted font-normal">{project.key}</span><span className="row-title truncate">{project.name}</span></>}
       meta={({ project }) => <>
-        {project.archived && <span className="cell inline-block px-[6px] text-muted text-[11px]/[18px] font-medium no-underline whitespace-nowrap shrink-0 mr-[8px]">archived</span>}
-        <span className="cell tasks-count w-[4.5rem] [@container(max-width:360px)]:w-auto [@container(max-width:360px)]:pr-(--gutter) [@container(max-width:360px)]:[&+.time]:hidden">{project.open_ticket_count} open</span>
+        {project.archived && <span className="cell truncate text-end text-[12px] text-muted inline-block px-[6px] text-[11px]/[18px] font-medium no-underline whitespace-nowrap shrink-0 mr-[8px]">archived</span>}
+        <span className="cell truncate text-end text-[12px] text-muted tasks-count w-[4.5rem] [@container(max-width:360px)]:w-auto [@container(max-width:360px)]:pr-(--spacing-gutter) [@container(max-width:360px)]:[&+.time]:hidden">{project.open_ticket_count} open</span>
         <Cell iso={project.updated_at} />
       </>}
       href={({ project }) => `/tasks?view=tickets&project=${encodeURIComponent(project.key)}`}
       panel={(id, row) => id === NEW
         ? <ProjectForm onSaved={onCreated} />
         : <ProjectPanel key={id} projectKey={id} item={row?.project} onChanged={onChanged} onDeleted={onDeleted} />}>
-      {rows.length === 0 && <p className="list-note muted">{q ? 'no projects match.' : 'no projects yet. choose new project to start one.'}</p>}
+      {rows.length === 0 && <p className="list-note m-0 px-gutter py-3 text-muted">{q ? 'no projects match.' : 'no projects yet. choose new project to start one.'}</p>}
       <More left={paging.total - paging.items.length} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
   )
@@ -83,21 +83,21 @@ export function Tickets({ path, filters, projects, arcs, anchor, backFocus, onCr
     if (list && row) list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - anchor.current!.top
   }, [paging.items])
   const filtered = filters.arc || filters.status.length || filters.priority.length || filters.labels.some(validLabel) || filters.q
-  return (<div ref={box} className="tasks-tickets contents [&_.list-detail]:grid-rows-[minmax(0,1fr)_auto] [&_.list-column]:[grid-area:1/1] [&_.list-bulk]:static [&_.list-bulk]:[grid-area:2/1] [&_.list-bulk]:border-t [&_.list-bulk]:border-line-soft [&_.list-bulk_.button]:min-w-target-pointer [&_.list-bulk[data-idle]]:[grid-area:1/1] [&_.list-bulk[data-idle]]:self-end [&_.list-bulk[data-idle]]:justify-self-start [&_.list-bulk[data-idle]]:z-[2] [&_.list-bulk[data-idle]]:border-transparent [&_.list-bulk[data-idle]]:bg-transparent [&_.list-bulk[data-idle]]:pointer-events-none [&_.list-bulk[data-idle]_.button]:pointer-events-auto [@media(max-width:700px),(pointer:coarse)]:[&_.list-detail:has(>.list-bulk[data-idle])>.list-column]:scroll-pb-[calc(var(--target)+14px)] [@media(max-width:700px),(pointer:coarse)]:[&_.list-column]:[-webkit-touch-callout:none] [@media(max-width:700px),(pointer:coarse)]:[&_.list-column]:[-webkit-tap-highlight-color:transparent] [@media(min-width:1101px)]:[&_.detail-panel]:[grid-row:1/3] [@media(max-width:1100px)]:[&_.list-detail.open>.detail-panel]:[grid-row:1/3] [&_.row]:grid-cols-[minmax(0,3fr)_repeat(2,minmax(0,1fr))_5rem_minmax(0,1fr)_10.5rem] [&_.row]:box-border [&_.row]:gap-x-[8px] [&_.row]:min-h-[36px] [&_.row]:[@container(min-width:861px)]:grid-cols-[minmax(0,3fr)_repeat(2,minmax(0,1fr))_6.5rem_5rem_minmax(0,1fr)_minmax(4rem,10.5rem)] [&_.row]:[@container(max-width:700px)]:[grid:auto_auto/minmax(0,1fr)_auto] [&_.row]:[@container(max-width:700px)]:gap-y-[2px] [&_.row]:[@container(max-width:700px)]:px-(--gutter) [&_.row]:[@container(max-width:700px)]:pb-[6px] [&_.row]:[@container(max-width:700px)]:min-h-(--target) [&_.row>:is(a,.list-select-row)]:min-h-[35px] [&_.row>:is(a,.list-select-row)]:pr-0 [&_.row>:is(a,.list-select-row)]:[@container(max-width:700px)]:col-span-full [&_.row>:is(a,.list-select-row)]:[@container(max-width:700px)]:min-h-0 [&_.row>:is(a,.list-select-row)]:[@container(max-width:700px)]:p-0 [&_.row>:is(a,.list-select-row)]:[@media(max-width:700px),(any-pointer:coarse)]:min-h-(--target) [@media(min-width:701px)]:[@container(max-width:700px)]:[&_.list-detail.open_.row]:[grid:auto/minmax(0,1fr)_5rem_13rem] [@media(min-width:701px)]:[@container(max-width:700px)]:[&_.list-detail.open_.row]:gap-y-0 [@media(min-width:701px)]:[@container(max-width:700px)]:[&_.list-detail.open_.row]:p-0 [@media(min-width:701px)]:[@container(max-width:700px)]:[&_.list-detail.open_.row]:min-h-[36px] [@media(min-width:701px)]:[@container(max-width:700px)]:[&_.list-detail.open_.row>:is(a,.list-select-row)]:col-auto [@media(min-width:701px)]:[@container(max-width:700px)]:[&_.list-detail.open_.row>:is(a,.list-select-row)]:min-h-[35px] [@media(min-width:701px)]:[@container(max-width:700px)]:[&_.list-detail.open_.row>:is(a,.list-select-row)]:p-0 [@media(min-width:701px)]:[@container(max-width:700px)]:[&_.list-detail.open_.row>:is(a,.list-select-row)]:pl-(--gutter) [@media(min-width:701px)]:[@container(max-width:520px)]:[&_.list-detail.open_.row]:grid-cols-[minmax(0,1fr)_5rem] [@media(min-width:701px)]:[@container(max-width:520px)]:[&_.list-detail.open_.row]:pr-(--gutter) [@media(min-width:701px)]:[@container(max-width:300px)]:[&_.list-detail.open_.row]:grid-cols-[minmax(0,1fr)] [&_.cell:not(.time)]:text-start">
+  return (<div ref={box} className="tasks-tickets contents [&_.list-detail]:grid-rows-[minmax(0,1fr)_auto] [&_.list-column]:[grid-area:1/1] [&_.list-bulk]:static [&_.list-bulk]:[grid-area:2/1] [&_.list-bulk]:border-t [&_.list-bulk]:border-line-soft [&_.list-bulk_.button]:min-w-target-pointer [&_.list-bulk[data-idle]]:[grid-area:1/1] [&_.list-bulk[data-idle]]:self-end [&_.list-bulk[data-idle]]:justify-self-start [&_.list-bulk[data-idle]]:z-[2] [&_.list-bulk[data-idle]]:border-transparent [&_.list-bulk[data-idle]]:bg-transparent [&_.list-bulk[data-idle]]:pointer-events-none [&_.list-bulk[data-idle]_.button]:pointer-events-auto [@media(max-width:700px),(pointer:coarse)]:[&_.list-detail:has(>.list-bulk[data-idle])>.list-column]:scroll-pb-[calc(var(--spacing-target-coarse)+14px)] [@media(max-width:700px),(pointer:coarse)]:[&_.list-column]:[-webkit-touch-callout:none] [@media(max-width:700px),(pointer:coarse)]:[&_.list-column]:[-webkit-tap-highlight-color:transparent] [@media(min-width:1101px)]:[&_.detail-panel]:[grid-row:1/3] [@media(max-width:1100px)]:[&_.list-detail.open>.detail-panel]:[grid-row:1/3] [&_.row]:grid-cols-[minmax(0,3fr)_repeat(2,minmax(0,1fr))_5rem_minmax(0,1fr)_10.5rem] [&_.row]:box-border [&_.row]:gap-x-[8px] [&_.row]:min-h-[36px] [&_.row]:[@container(min-width:861px)]:grid-cols-[minmax(0,3fr)_repeat(2,minmax(0,1fr))_6.5rem_5rem_minmax(0,1fr)_minmax(4rem,10.5rem)] [&_.row]:[@container(max-width:700px)]:[grid:auto_auto/minmax(0,1fr)_auto] [&_.row]:[@container(max-width:700px)]:gap-y-[2px] [&_.row]:[@container(max-width:700px)]:px-(--spacing-gutter) [&_.row]:[@container(max-width:700px)]:pb-[6px] [&_.row]:[@container(max-width:700px)]:min-h-(--spacing-target-coarse) [&_.row>:is(a,.list-select-row)]:min-h-target-pointer [&_.row>:is(a,.list-select-row)]:pr-0 [&_.row>:is(a,.list-select-row)]:[@container(max-width:700px)]:col-span-full [&_.row>:is(a,.list-select-row)]:[@container(max-width:700px)]:p-0 [&_.row>:is(a,.list-select-row)]:[@media(max-width:700px),(any-pointer:coarse)]:min-h-(--spacing-target-coarse) [@media(min-width:701px)]:[@container(max-width:700px)]:[&_.list-detail.open_.row]:[grid:auto/minmax(0,1fr)_5rem_13rem] [@media(min-width:701px)]:[@container(max-width:700px)]:[&_.list-detail.open_.row]:gap-y-0 [@media(min-width:701px)]:[@container(max-width:700px)]:[&_.list-detail.open_.row]:p-0 [@media(min-width:701px)]:[@container(max-width:700px)]:[&_.list-detail.open_.row]:min-h-[36px] [@media(min-width:701px)]:[@container(max-width:700px)]:[&_.list-detail.open_.row>:is(a,.list-select-row)]:col-auto [@media(min-width:701px)]:[@container(max-width:700px)]:[&_.list-detail.open_.row>:is(a,.list-select-row)]:min-h-target-pointer [@media(min-width:701px)_and_(any-pointer:coarse)]:[@container(max-width:700px)]:[&_.list-detail.open_.row>:is(a,.list-select-row)]:min-h-target-coarse [@media(min-width:701px)]:[@container(max-width:700px)]:[&_.list-detail.open_.row>:is(a,.list-select-row)]:p-0 [@media(min-width:701px)]:[@container(max-width:700px)]:[&_.list-detail.open_.row>:is(a,.list-select-row)]:pl-(--spacing-gutter) [@media(min-width:701px)]:[@container(max-width:520px)]:[&_.list-detail.open_.row]:grid-cols-[minmax(0,1fr)_5rem] [@media(min-width:701px)]:[@container(max-width:520px)]:[&_.list-detail.open_.row]:pr-(--spacing-gutter) [@media(min-width:701px)]:[@container(max-width:300px)]:[&_.list-detail.open_.row]:grid-cols-[minmax(0,1fr)] [&_.cell:not(.time)]:text-start">
     <ListDetail items={rows} backLabel="back to tickets" backFocus={backFocus} group={({ ticket }) => statusName(ticket.queueStatus)}
       selectionMode="multiple" openOnClick bulkActions={(keys) => <TicketBulk keys={keys} rows={paging.items} />}
-      title={({ ticket }) => <><span className="tasks-key font-mono text-[12px]/[18px] shrink-0 text-muted font-normal w-[6.5rem] tabular-nums [@container(max-width:700px)]:w-auto [@media(min-width:701px)]:[@container(max-width:700px)]:[.list-detail.open_&]:w-[6.5rem] [@media(min-width:701px)]:[@container(max-width:300px)]:[.list-detail.open_&]:w-auto">{ticket.key}</span><span className="row-title">{ticket.title}</span></>}
+      title={({ ticket }) => <><span className="tasks-key font-mono text-[12px]/[18px] shrink-0 text-muted font-normal w-[6.5rem] tabular-nums [@container(max-width:700px)]:w-auto [@media(min-width:701px)]:[@container(max-width:700px)]:[.list-detail.open_&]:w-[6.5rem] [@media(min-width:701px)]:[@container(max-width:300px)]:[.list-detail.open_&]:w-auto">{ticket.key}</span><span className="row-title truncate">{ticket.title}</span></>}
       meta={({ ticket }) => <>
         <span className="contents [@container(max-width:700px)]:flex [@container(max-width:700px)]:items-center [@container(max-width:700px)]:gap-[4px] [@container(max-width:700px)]:min-w-0 [@media(min-width:701px)]:[@container(max-width:700px)]:[.list-detail.open_&]:hidden">
-          <span className="cell" title={ticket.project.name}>{ticket.project.name}</span>
+          <span className="cell truncate text-end text-[12px] text-muted" title={ticket.project.name}>{ticket.project.name}</span>
           {ticket.arc && <span className="hidden [@container(max-width:700px)]:inline-flex [@container(max-width:700px)]:items-center [@container(max-width:700px)]:gap-[4px] [@container(max-width:700px)]:text-muted [@container(max-width:700px)]:text-xs [@media(min-width:701px)]:[@container(max-width:700px)]:[.list-detail.open_&]:hidden" aria-hidden="true">·</span>}
-          <span className="cell" title={ticket.arc?.title}>{ticket.arc?.title}</span>
+          <span className="cell truncate text-end text-[12px] text-muted" title={ticket.arc?.title}>{ticket.arc?.title}</span>
         </span>
         <span className="contents [@container(max-width:700px)]:flex [@container(max-width:700px)]:items-center [@container(max-width:700px)]:gap-[8px] [@container(max-width:700px)]:min-w-0 [@media(min-width:701px)]:[@container(max-width:700px)]:[.list-detail.open_&]:contents">
           <span className="tasks-ticket-status inline-flex items-center gap-[4px] whitespace-nowrap [@container(max-width:700px)]:text-xs [@container(max-width:700px)]:text-muted [@container(min-width:701px)_and_(max-width:860px)]:hidden [@media(min-width:701px)]:[@container(max-width:700px)]:[.list-detail.open_&]:hidden"><StatusGlyph status={ticket.status} />{statusName(ticket.status)}</span>
-          <span className={`cell tasks-priority [&.urgent]:text-fg [&.urgent]:font-medium [@media(min-width:701px)]:[@container(max-width:300px)]:[.list-detail.open_&]:hidden ${ticket.priority}`}>{ticket.priority === 'none' ? 'no priority' : ticket.priority}</span>
+          <span className={`cell truncate text-end text-[12px] text-muted tasks-priority [&.urgent]:text-fg [&.urgent]:font-medium [@media(min-width:701px)]:[@container(max-width:300px)]:[.list-detail.open_&]:hidden ${ticket.priority}`}>{ticket.priority === 'none' ? 'no priority' : ticket.priority}</span>
         </span>
-        <span className="cell flex gap-[4px] [@container(max-width:700px)]:hidden" title={ticket.labels.join(', ')}>{ticket.labels.map((label) => <span key={label} className="inline-block px-[6px] text-muted text-[11px]/[18px] font-medium no-underline whitespace-nowrap">{label}</span>)}</span>
+        <span className="cell truncate text-end text-[12px] text-muted flex gap-[4px] [@container(max-width:700px)]:hidden" title={ticket.labels.join(', ')}>{ticket.labels.map((label) => <span key={label} className="inline-block px-[6px] text-muted text-[11px]/[18px] font-medium no-underline whitespace-nowrap">{label}</span>)}</span>
         <Cell iso={ticket.updated_at} />
       </>}
       href={() => null}
@@ -105,14 +105,14 @@ export function Tickets({ path, filters, projects, arcs, anchor, backFocus, onCr
         ? <TicketForm key={JSON.stringify([filters.project, filters.arc])} projects={projects} project={filters.project} arcs={arcs} arc={filters.arc} onSaved={onCreated} />
         : <TicketPanel key={id} ticketKey={id} onChanged={onChanged} onDeleted={onDeleted} />}>
       <p className="sr-only" aria-live="polite">{plural(rows.length, 'ticket')}{paging.hasMore ? ' shown, more available' : ''}</p>
-      {paging.error ? <p className="alert" role="alert">{failure(paging.error)}</p>
-        : paging.loading ? <p className="list-note muted" role="status">loading…</p>
-        : paging.missing ? <p className="list-note muted">{filters.arc && filters.arc !== 'none' ? <>arc unavailable. <Link to={`/tasks?${new URLSearchParams({ view: filters.view, ...(filters.project ? { project: filters.project } : {}) })}`}>clear arc filter</Link>.</> : <><InTrashOrWrongLink what={`project ${filters.project}`} q={filters.project ?? ''} />, or see <Link to="/tasks?view=tickets">all tickets</Link>.</>}</p>
+      {paging.error ? <p className="font-medium" role="alert">{failure(paging.error)}</p>
+        : paging.loading ? <p className="list-note m-0 px-gutter py-3 text-muted" role="status">loading…</p>
+        : paging.missing ? <p className="list-note m-0 px-gutter py-3 text-muted">{filters.arc && filters.arc !== 'none' ? <>arc unavailable. <Link to={`/tasks?${new URLSearchParams({ view: filters.view, ...(filters.project ? { project: filters.project } : {}) })}`}>clear arc filter</Link>.</> : <><InTrashOrWrongLink what={`project ${filters.project}`} q={filters.project ?? ''} />, or see <Link to="/tasks?view=tickets">all tickets</Link>.</>}</p>
         : rows.length === 0 && (filtered || projects.length
-          ? <p className="list-note muted">{filtered ? 'no tickets match these filters.' : filters.view === 'history' ? 'no tickets in history yet. done and canceled tickets move here after seven days.' : 'no tickets in this queue. choose new ticket to add one.'}</p>
-          : <div className="empty-state">
+          ? <p className="list-note m-0 px-gutter py-3 text-muted">{filtered ? 'no tickets match these filters.' : filters.view === 'history' ? 'no tickets in history yet. done and canceled tickets move here after seven days.' : 'no tickets in this queue. choose new ticket to add one.'}</p>
+          : <div className="empty-state px-gutter py-4 text-muted [&_p]:m-0 [&_p]:mb-2.5">
             <p>no projects yet. create a project first, then add tickets to it.</p>
-            <span className="empty-actions"><Link data-primitive="" className={`${buttonStyle} button  h-control`} data-panel-opener="empty-tickets" to={`/tasks?view=projects&id=${NEW}`}>new project</Link></span>
+            <span className="empty-actions flex flex-wrap gap-2"><Link data-primitive="" className={`${buttonStyle} button  h-control`} data-panel-opener="empty-tickets" to={`/tasks?view=projects&id=${NEW}`}>new project</Link></span>
           </div>)}
       <More left={paging.hasMore ? null : 0} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
@@ -190,18 +190,18 @@ function BulkDialog({ action, tickets, onClose, onApply }: { action: BulkAction 
     : field === 'priority' ? priorityOptions.map(({ value, label }) => ({ value, label }))
     : [{ value: 'none', label: 'unassigned' }, ...(arcs.data?.items.map((arc) => ({ value: arc.id, label: arc.title })) ?? [])]
   const count = plural(tickets.length, 'ticket')
-  return <Dialog open onOpenChange={(open) => { if (!open) onClose() }} title={action === 'edit' ? `edit ${count}` : `edit ${action} for ${count}`} className="tasks-bulk-dialog grid gap-[10px] [&_label]:grid [&_label]:gap-[4px] [@media(max-width:700px),(pointer:coarse)]:[&_:is(.button,.choice-trigger)]:min-h-(--target) [@media(max-width:700px),(pointer:coarse)]:[&_:is(.button,.choice-trigger)]:min-w-(--target)">
+  return <Dialog open onOpenChange={(open) => { if (!open) onClose() }} title={action === 'edit' ? `edit ${count}` : `edit ${action} for ${count}`} className="tasks-bulk-dialog grid gap-[10px] [&_label]:grid [&_label]:gap-[4px] [@media(max-width:700px),(pointer:coarse)]:[&_:is(.button,.choice-trigger)]:min-h-(--spacing-target-coarse) [@media(max-width:700px),(pointer:coarse)]:[&_:is(.button,.choice-trigger)]:min-w-(--spacing-target-coarse)">
     {(cancel, complete) => <>
       {action === 'edit' && <Select label="field" value={field ?? ''} options={bulkActions.map((name) => ({ value: name, label: name }))}
         onValueChange={(next) => { setField(next as BulkAction); setValue('') }} />}
       {field === 'labels' ? <>
         <Select label="label action" options={[{ value: 'add', label: 'add' }, { value: 'remove', label: 'remove' }]} value={remove ? 'remove' : 'add'} onValueChange={(next) => setRemove(next === 'remove')} />
         <label>labels <Input value={value} onChange={(event) => setValue(event.target.value)} placeholder="comma- or space-separated" /></label>
-        {value && !edit && <p className="muted">use 1–20 labels, each up to 32 letters, numbers, underscores or hyphens.</p>}
+        {value && !edit && <p className="text-muted">use 1–20 labels, each up to 32 letters, numbers, underscores or hyphens.</p>}
       </> : field && <Select label={field} value={value} onValueChange={setValue} options={options} />}
-      {field === 'arc' && (!project ? <p className="muted">select tickets from one project to assign an arc.</p>
+      {field === 'arc' && (!project ? <p className="text-muted">select tickets from one project to assign an arc.</p>
         : arcs.isError && <p role="alert">{failure(arcs.error)} <Button onClick={() => void arcs.refetch()}>retry</Button></p>)}
-      <div className="dialog-actions">{cancel}<Button className="primary" disabled={!edit} onClick={() => {
+      <div className="dialog-actions mt-2.5 flex items-center gap-1.5">{cancel}<Button className="primary" disabled={!edit} onClick={() => {
         // Applied before the dialog closes, so the rows show the change at once.
         if (edit) { onApply(edit); complete() }
       }}>apply</Button></div>
@@ -214,15 +214,15 @@ export function Docs({ data, path, filters, project, missing, backFocus, onCreat
   const paging = usePaging(data, path, isDoc)
   return (
     <ListDetail items={paging.items} backLabel="back to docs" backFocus={backFocus}
-      title={(doc) => <><Glyph name="text" /><span className="row-title">{doc.title}</span></>}
+      title={(doc) => <><Glyph name="text" /><span className="row-title truncate">{doc.title}</span></>}
       meta={(doc) => <Cell iso={doc.updated_at} />}
       href={() => null}
       panel={(id, row) => id === NEW
-        ? project ? <DocForm key={project.key} project={project.key} onSaved={onCreated} /> : <p className="muted">choose a project first.</p>
+        ? project ? <DocForm key={project.key} project={project.key} onSaved={onCreated} /> : <p className="text-muted">choose a project first.</p>
         : <DocPanel key={id} docId={id} item={row} onChanged={onChanged} onDeleted={onDeleted} />}>
-      {!filters.project ? <p className="list-note muted">docs belong to a project. choose one above or <Link to="/tasks?view=projects">browse projects</Link>.</p>
-        : missing ? <p className="list-note muted"><InTrashOrWrongLink what={`project ${filters.project}`} q={filters.project} />.</p>
-        : paging.items.length === 0 && <p className="list-note muted">{filters.q ? 'no docs match.' : `no docs in ${filters.project} yet. choose new doc to write one.`}</p>}
+      {!filters.project ? <p className="list-note m-0 px-gutter py-3 text-muted">docs belong to a project. choose one above or <Link to="/tasks?view=projects">browse projects</Link>.</p>
+        : missing ? <p className="list-note m-0 px-gutter py-3 text-muted"><InTrashOrWrongLink what={`project ${filters.project}`} q={filters.project} />.</p>
+        : paging.items.length === 0 && <p className="list-note m-0 px-gutter py-3 text-muted">{filters.q ? 'no docs match.' : `no docs in ${filters.project} yet. choose new doc to write one.`}</p>}
       <More left={paging.total - paging.items.length} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
   )

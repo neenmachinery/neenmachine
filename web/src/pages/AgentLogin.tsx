@@ -136,7 +136,7 @@ export function AgentLogin({ login, canPaste, providers, enabled }: {
     </div>}
     {attempt?.state === 'succeeded' && <p role="status">signed in to {attempt.provider}.</p>}
     {attempt?.state === 'cancelled' && <p role="status">sign-in cancelled.</p>}
-    {attempt?.state === 'failed' && !error && <p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--fg)_70%,var(--red))]">sign-in failed. start again or use the host command.</p>}
-    {error && <p className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--fg)_70%,var(--red))]" role="alert">{error}</p>}
+    {attempt?.state === 'failed' && !error && <p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">sign-in failed. start again or use the host command.</p>}
+    {error && <p className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]" role="alert">{error}</p>}
   </section>
 }

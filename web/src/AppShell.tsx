@@ -80,9 +80,7 @@ export function ResizeHandle({ name, label, edge, min, max, column }: {
   }
 
   return (
-    <div className={name === 'sidebar'
-      ? 'absolute inset-y-0 -right-[4px] z-[6] w-[8px] cursor-col-resize touch-none focus-visible:outline-none after:absolute after:inset-y-0 after:inset-x-[3px] after:rounded-control after:bg-focus after:opacity-0 after:transition-[opacity] after:duration-[120ms] after:[transition-timing-function:ease] [@media(hover:hover)]:hover:after:opacity-100 [@media(hover:hover)]:hover:after:delay-[150ms] focus-visible:after:opacity-100 focus-visible:after:delay-0 active:after:opacity-100 active:after:delay-0 [@media(max-width:700px)]:hidden'
-      : 'resize-handle'} role="separator" aria-orientation="vertical" aria-label={label} tabIndex={0}
+    <div className={`absolute inset-y-0 -right-[4px] z-[6] w-[8px] cursor-col-resize touch-none focus-visible:outline-none after:absolute after:inset-y-0 after:inset-x-[3px] after:rounded-control after:bg-fg after:opacity-0 after:transition-[opacity] after:duration-[120ms] after:[transition-timing-function:ease] [@media(hover:hover)]:hover:after:opacity-100 [@media(hover:hover)]:hover:after:delay-[150ms] focus-visible:after:opacity-100 focus-visible:after:delay-0 active:after:opacity-100 active:after:delay-0 [@media(max-width:700px)]:hidden ${name === 'panel' ? 'resize-handle [.list-detail>&]:relative [.list-detail>&]:inset-auto [.list-detail>&]:[grid-area:1/1/2/-1] [.list-detail>&]:justify-self-end [.list-detail>&]:self-stretch [.list-detail>&]:z-[4] [.list-detail>&]:mr-[calc(var(--panel-w)-4px)]' : ''}`} role="separator" aria-orientation="vertical" aria-label={label} tabIndex={0}
       aria-valuenow={width ? clamp(width) : fallback} aria-valuemin={min} aria-valuemax={Math.round(max()) || undefined}
       title="drag to resize, double-click to reset"
       onPointerDown={(event) => {
@@ -285,7 +283,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
         aria-label="agent dock" aria-expanded={dockVisible} aria-haspopup={dockPanel ? undefined : 'dialog'}
         aria-keyshortcuts={ariaKeys(shortcuts.everywhere.agent)} onClick={(event) => openDialog(event, toggleDock)}>
         <Icon name="agent" />
-        {expanded && <><span>Agent</span><span className="key-hint ms-auto"><Caps shortcut={shortcuts.everywhere.agent} /></span></>}
+        {expanded && <><span>Agent</span><span className="key-hint pointer-coarse:hidden ms-auto"><Caps shortcut={shortcuts.everywhere.agent} /></span></>}
       </Trigger>
     </Tooltip>
   }
@@ -294,23 +292,23 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     <div className={`app grid h-dvh
       ${dockVisible && dockPanel
         ? `grid-cols-[var(--shell-sidebar)_minmax(0,1fr)_clamp(22rem,var(--agent-dock-width,26rem),36rem)] ${collapsed ? '[--shell-sidebar:56px]' : '[--shell-sidebar:clamp(var(--sidebar-min),var(--sidebar-width),360px)]'}`
-        : `grid-cols-[var(--shell-sidebar)_minmax(0,1fr)] [--shell-sidebar:clamp(var(--sidebar-min),var(--sidebar-width),360px)] ${collapsed ? '[@media(min-width:701px)]:[--shell-sidebar:56px] [@media(min-width:701px)]:pointer-coarse:[--shell-sidebar:calc(var(--target)+17px)]' : ''}`}
+        : `grid-cols-[var(--shell-sidebar)_minmax(0,1fr)] [--shell-sidebar:clamp(var(--sidebar-min),var(--sidebar-width),360px)] ${collapsed ? '[@media(min-width:701px)]:[--shell-sidebar:56px] [@media(min-width:701px)]:pointer-coarse:[--shell-sidebar:calc(var(--spacing-target-coarse)+17px)]' : ''}`}
       [@media(max-width:700px)]:grid-cols-[minmax(0,1fr)]
       [@media(max-width:700px)]:[&:not(:has(>_.content_>_main.page-reader,>_.content_>_main.agent-selected))]:grid-rows-[auto_minmax(0,1fr)]
       [@media(max-width:700px)]:has-[>_.content_>_main:is(.page-reader,.agent-selected)]:grid-rows-[minmax(0,1fr)]`} onMouseOver={fullTextTip}>
       <aside ref={sidebar} className={`sidebar relative min-h-0 flex-col gap-[8px] bg-canvas
-        [@media(width>700px)]:flex [@media(width>700px)]:[border-right:1px_solid_var(--line-soft)]
+        [@media(width>700px)]:flex [@media(width>700px)]:[border-right:1px_solid_var(--color-line-soft)]
         [@media(max-width:700px)]:[.app:not(:has(>_.content_>_main:is(.page-reader,.agent-selected)))>&]:flex
         [@media(max-width:700px)]:[.app:has(>_.content_>_main:is(.page-reader,.agent-selected))>&]:hidden
         [@media(max-width:700px)]:[.app:has(.artifacts-browser[data-detail],.relay_.list-detail.open)>&]:invisible
-        [@media(max-width:700px)]:z-(--layer-top-bar) [@media(max-width:700px)]:[border-bottom:1px_solid_var(--line-soft)]
+        [@media(max-width:700px)]:z-(--layer-top-bar) [@media(max-width:700px)]:[border-bottom:1px_solid_var(--color-line-soft)]
         [@media(max-width:700px)]:[padding:calc(4px+env(safe-area-inset-top))_8px_4px_10px]
         ${collapsed && desktop ? '[@media(width>700px)]:[padding:10px_8px_12px]' : '[@media(width>700px)]:[padding:10px_10px_12px]'}`}>
-        <div className={`sidebar-top flex h-[32px] items-center justify-between pointer-coarse:h-(--target)
-          [@media(min-width:701px)]:pointer-coarse:-mr-[8px] [@media(max-width:700px)]:h-(--target) [&>.icon-button]:flex-none
+        <div className={`sidebar-top flex h-[32px] items-center justify-between pointer-coarse:h-(--spacing-target-coarse)
+          [@media(min-width:701px)]:pointer-coarse:-mr-[8px] [@media(max-width:700px)]:h-(--spacing-target-coarse) [&>.icon-button]:flex-none
           ${collapsed ? '[@media(min-width:701px)]:[&]:h-auto [@media(min-width:701px)]:flex-col [@media(min-width:701px)]:gap-[8px] [@media(min-width:701px)]:[&]:mr-0' : ''}`}>
           <LinkButton {...brandIntent} to="/" className={`brand flex items-center gap-[8px] font-mono text-[13px]/[20px] font-medium tracking-[-.01em] no-underline pointer-coarse:gap-[6px] ${collapsed ? 'justify-center p-[6px]' : 'mr-auto'}`} viewTransition>
-            <span className="grid size-[20px] place-items-center rounded-control bg-primary font-medium text-[12px]/[1] text-on-primary" aria-hidden="true">n</span><span className={`nav-label truncate ${collapsed ? '[@media(min-width:701px)]:absolute [@media(min-width:701px)]:size-px [@media(min-width:701px)]:[clip-path:inset(50%)]' : ''}`}>neenmachine</span>
+            <span className="grid size-[20px] place-items-center rounded-control bg-fg font-medium text-[12px]/[1] text-canvas" aria-hidden="true">n</span><span className={`nav-label truncate ${collapsed ? '[@media(min-width:701px)]:absolute [@media(min-width:701px)]:size-px [@media(min-width:701px)]:[clip-path:inset(50%)]' : ''}`}>neenmachine</span>
           </LinkButton>
           <Tooltip content="search" shortcut={<Caps shortcut={shortcuts.everywhere.palette} />}>
             <IconButton className="pointer-coarse:[&]:w-auto pointer-coarse:px-[10px]" aria-haspopup="dialog" aria-expanded={palette} aria-label="go to a page or search"
@@ -342,7 +340,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
         </div>
         {!collapsed && <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={sidebarMin} max={() => 360} column={() => sidebar.current} />}
       </aside>
-      <div className="content min-h-0 min-w-0 [&:not(:has(.board-editor,.board-loading))]:overflow-auto scroll-pt-[calc(var(--header-height)+8px)]" ref={content}><PreviewDockTrigger.Provider value={agentTrigger(true)}>{children}</PreviewDockTrigger.Provider></div>
+      <div className="content has-[>.skeleton-page.route-pending]:[&>:not(.route-pending)]:hidden! min-h-0 min-w-0 [&:not(:has(.board-editor,.board-loading))]:overflow-auto scroll-pt-[calc(var(--header-height)+8px)]" ref={content}><PreviewDockTrigger.Provider value={agentTrigger(true)}>{children}</PreviewDockTrigger.Provider></div>
       {dockVisible && <AgentDock panel={dockPanel} close={() => setDock(false)} returnFocus={returnDockFocus} />}
       <Palette open={palette} pages={pages} onOpenChange={setPalette} returnFocus={paletteReturn} />
       <SiteMenu open={open && !desktop} pages={pages} onOpenChange={setOpen} />
@@ -368,7 +366,7 @@ function Shortcuts() {
       <IconButton {...props} data-shortcuts-trigger="" aria-label="keyboard shortcuts" aria-keyshortcuts={shortcuts.everywhere.help.keys[0]}><Glyph name="help" /></IconButton>
     </Tooltip>}>
       {() => <>
-        <h2 className="shortcuts-title">keyboard shortcuts</h2>
+        <h2 className="shortcuts-title m-0 mb-0.5 text-inherit">keyboard shortcuts</h2>
         {Object.entries(shortcuts).map(([group, rows]) => {
           if (group === 'finder columns' && !columns) return null
           if (group === 'lists' && columns) return null
@@ -378,8 +376,8 @@ function Shortcuts() {
           if (!visible.length) return null
           return (
             <Fragment key={group}>
-              <h3 className="shortcuts-group">{group}</h3>
-              <dl className="shortcuts">
+              <h3 className="shortcuts-group mt-3 mb-1.5 text-[11px] font-medium text-muted">{group}</h3>
+              <dl className="shortcuts m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 [&_div]:contents [&_dt]:flex [&_dt]:flex-wrap [&_dt]:gap-1 [&_dd]:text-fg">
                 {visible.map((shortcut) => (
                   <div key={shortcut.what}><dt><Caps shortcut={shortcut} /></dt><dd>{shortcut.what}</dd></div>
                 ))}
@@ -476,7 +474,7 @@ function Palette({ open, pages, onOpenChange, returnFocus }: { open: boolean; pa
     leaving.current = to.pathname !== location.pathname
     complete(() => navigate(value, { state: agentNavigationState(value), viewTransition: true }))
   }
-  return <Dialog open={open} onOpenChange={onOpenChange} title="go to a page or search" className="palette" closeLabel="close search" finalFocus={finalFocus}>
+  return <Dialog open={open} onOpenChange={onOpenChange} title="go to a page or search" className="palette [&]:p-0 [@media(max-width:700px)]:[&]:inset-[0_0_auto] [@media(max-width:700px)]:[&]:p-[env(safe-area-inset-top)_env(safe-area-inset-right)_0_env(safe-area-inset-left)] [@media(max-width:700px)]:origin-top" closeLabel="close search" finalFocus={finalFocus}>
     {(cancel, complete) => <PaletteSearch pages={pages} pick={(value) => pick(value, complete)} cancel={cancel} />}
   </Dialog>
 }
@@ -495,7 +493,7 @@ function PaletteSearch({ pages, pick, cancel }: { pages: { path: string; name: s
     queryFn: async ({ signal }) => (await (await import('./pages/boardApi')).listBoards(50, 0, signal)).items,
   })
   const options = paletteOptions(pages, text, { published: published.data, boards: boards.data })
-  return <div className="palette-body" onKeyDown={(event) => {
+  return <div className="palette-body flex max-h-inherit flex-col" onKeyDown={(event) => {
     // Base UI picks the highlighted row on Enter but leaves ⌘Enter to the host; the palette accepts it like Enter.
     if (event.defaultPrevented || composing(event) || event.key !== 'Enter' || !event.metaKey || !(event.target instanceof HTMLInputElement)) return
     const active = event.target.getAttribute('aria-activedescendant')
@@ -503,8 +501,8 @@ function PaletteSearch({ pages, pick, cancel }: { pages: { path: string; name: s
   }}>
     <Combobox label="page or search text" value="" options={options} onValueChange={pick} query={text} onQueryChange={setText}
       placeholder="go to a page or search…" inline />
-    <div className="palette-footer">
-      <p className="palette-foot" aria-hidden="true">
+    <div className="palette-footer flex items-center justify-between gap-1.5 border-t border-solid border-line-soft px-3 py-1.5 [&_.dialog-close]:ml-auto">
+      <p className="palette-foot flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-muted [.dialog_&]:m-0 [&>span]:inline-flex [&>span]:items-center [&>span]:gap-1 pointer-coarse:hidden" aria-hidden="true">
         {Object.values(shortcuts['menus and the palette']).map((shortcut) => <span key={shortcut.what}><Caps shortcut={shortcut} /> {shortcut.what}</span>)}
       </p>
       {cancel}

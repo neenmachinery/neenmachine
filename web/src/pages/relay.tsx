@@ -5,7 +5,7 @@ import { useUnknownResult } from '../formWrite'
 import { ListDetail, ListMore, ListRows } from '../ListDetail'
 import { SkeletonBody } from '../Skeleton'
 import { Time } from '../Time'
-import { Button, focusLanding, PageHeader, StateMessage, factsStyle } from '../ui'
+import { Input, Button, focusLanding, PageHeader, StateMessage, factsStyle } from '../ui'
 import { CopyButton, shellQuote } from './artifactCommands'
 import { slugPattern, type Collection, type Join, type Machine, type Token } from './relayApi'
 import type { Bubble, Conversation } from './relayConversations'
@@ -24,9 +24,9 @@ function Facts({ rows, className = '' }: { rows: [string, ReactNode][]; classNam
 }
 
 function JoinPanel({ join }: { join?: Join }) {
-  if (!join) return <p className="muted">this join is not in the loaded list.</p>
+  if (!join) return <p className="text-muted">this join is not in the loaded list.</p>
   return <article className="event-detail">
-    <p className="event-kind">{join.state === 'active' ? 'active join' : 'stale join'}</p>
+    <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-[12px]/[18px] font-medium text-muted">{join.state === 'active' ? 'active join' : 'stale join'}</p>
     <h2><code>{join.address}</code></h2>
     <Facts rows={[
       ['state', join.state], ['lease', <>{join.state === 'active' ? 'ends ' : 'ended '}<Time iso={join.lease_expires_at} /></>],
@@ -79,7 +79,7 @@ function Thread({ pair, relay }: { pair: Conversation; relay: Relay }) {
   }, [canLoad, relay.data?.messages, relay.older])
 
   return <>
-    <h2 className="chat-heading m-0 flex-none wrap-anywhere [border-bottom:1px_solid_var(--line-soft)] px-gutter pt-[8px] pb-[12px]" tabIndex={-1}>{pair.label}</h2><DetailStatus relay={relay} />
+    <h2 className="chat-heading m-0 flex-none wrap-anywhere [border-bottom:1px_solid_var(--color-line-soft)] px-gutter pt-[8px] pb-[12px]" tabIndex={-1}>{pair.label}</h2><DetailStatus relay={relay} />
     <ChatHistory box={scroll} latest={pair.latest.id}>
       <div ref={top} className="min-h-px flex-none"><ListRows value={() => scroll.current ? [scroll.current] : []}>
         {/* Older messages load as the start scrolls into view; only a failed load shows, as a retry. */}
@@ -133,18 +133,18 @@ function Conversations({ relay }: { relay: Relay }) {
     [@media(min-width:701px)]:[&_.list-detail.open]:grid-cols-[minmax(0,min(36%,24rem))_minmax(0,1fr)]
     [@media(min-width:701px)]:[&_.list-detail.open>.list-column]:[grid-area:1/1] [@media(min-width:701px)]:[&_.list-detail.open>.list-column]:p-0
     [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:[grid-area:1/2] [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:w-full
-    [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:shadow-none [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:[border-left:1px_solid_var(--line-soft)]
+    [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:shadow-none [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:[border-left:1px_solid_var(--color-line-soft)]
     [@media(max-width:700px)]:[&_.panel-bar]:static [@media(max-width:700px)]:[&_.panel-bar]:h-auto [@media(max-width:700px)]:[&_.panel-bar]:min-h-target-coarse`}>
     <ListDetail items={data.threads.pairs} href={listHref} backLabel="back to conversations" title={pairTitle} meta={pairMeta}
       panel={(_, pair) => <ListRows value={() => document.querySelectorAll<HTMLElement>('.relay-chats :is(.chat-heading, .chat-missing h2)')}>
         {pair ? <Thread key={pair.id} pair={pair} relay={relay} /> : <div className="chat-missing wrap-anywhere px-gutter pt-[8px] pb-[12px]">
           <h2 tabIndex={-1}>conversation unavailable</h2><DetailStatus relay={relay} />
-          <p className="muted">{data.messages ? 'this conversation is not in the loaded messages.' : 'this conversation has no retained messages.'}</p>
+          <p className="text-muted">{data.messages ? 'this conversation is not in the loaded messages.' : 'this conversation has no retained messages.'}</p>
         </div>}
         {/* After the search, focus lands on the panel's heading: the conversation it found, else still unavailable. */}
         <ListMore more={pair ? 'done' : olderMore(relay, 'messages', !!data.messages)} label="search older messages" onLoad={() => relay.older('messages')} />
       </ListRows>}>
-      {!data.threads.pairs.length && <p className="empty-state">{noConversations}</p>}
+      {!data.threads.pairs.length && <p className="empty-state px-gutter py-4 text-muted [&_p]:m-0 [&_p]:mb-2.5">{noConversations}</p>}
     </ListDetail>
   </div>
 }
@@ -155,7 +155,7 @@ function Joins({ relay }: { relay: Relay }) {
     title={j => <span className="truncate">{j.address}</span>}
     meta={j => <span className="text-right text-[12px] text-muted">{j.state}</span>}
     panel={(_, join) => <><DetailStatus relay={relay} /><JoinPanel join={join} /></>}>
-    {!joins.items.length && <p className="empty-state">no joins yet. an agent appears here after it runs <code>zeta relay join</code>.</p>}
+    {!joins.items.length && <p className="empty-state px-gutter py-4 text-muted [&_p]:m-0 [&_p]:mb-2.5">no joins yet. an agent appears here after it runs <code>zeta relay join</code>.</p>}
     <ListMore more={olderMore(relay, 'joins', !!joins.next_cursor)} label="load older joins" onLoad={() => relay.older('joins')} />
   </ListDetail>
 }
@@ -169,8 +169,8 @@ function Machines({ relay, onRevoke }: { relay: Relay; onRevoke: (credential: Cr
     }))
     return [...rows(false), ...tokens.items.map(token => ({ id: `t-${token.id}`, token, group: 'pending enrollments' })), ...rows(true)]
   }, [machines.items, tokens.items])
-  const revoke = (credential: Credential) => <button type="button" className="button danger" disabled={!relay.canWrite} aria-haspopup="dialog"
-    onClick={event => openDialog(event, () => onRevoke(credential))}>revoke {credential.name === 'machines' ? 'machine' : 'token'}…</button>
+  const revoke = (credential: Credential) => <Button className="danger" disabled={!relay.canWrite} aria-haspopup="dialog"
+    onClick={event => openDialog(event, () => onRevoke(credential))}>revoke {credential.name === 'machines' ? 'machine' : 'token'}…</Button>
   return <ListDetail<MachineRow> items={items} href={listHref} backLabel="back to machines" group={row => row.group}
     title={row => <span className="truncate">{'machine' in row ? row.machine.slug : 'enrollment token'}</span>}
     meta={row => <span className="text-right text-[12px] text-muted">{'machine' in row ? row.machine.revoked_at ? 'revoked' : 'active' : <>expires <ChatTime iso={row.token.expires_at} /></>}</span>}
@@ -178,7 +178,7 @@ function Machines({ relay, onRevoke }: { relay: Relay; onRevoke: (credential: Cr
       if (!row) return <><h2 tabIndex={-1}>access record unavailable</h2><p>the record is not loaded, or the token was used, revoked, or expired.</p></>
       if ('token' in row) return <article className="event-detail">
         <h2 tabIndex={-1}>pending enrollment</h2><DetailStatus relay={relay} /><Facts rows={[[ 'expires', <Time iso={row.token.expires_at} />], ['id', <code>{row.token.id}</code>]]} />
-        <p className="muted">the token value is only shown when it is created.</p>
+        <p className="text-muted">the token value is only shown when it is created.</p>
         {revoke({ name: 'enrollment-tokens', id: row.token.id, label: 'enrollment token' })}
       </article>
       const { machine } = row
@@ -189,7 +189,7 @@ function Machines({ relay, onRevoke }: { relay: Relay; onRevoke: (credential: Cr
           : revoke({ name: 'machines', id: machine.id, label: machine.slug })}
       </article>
     }}>
-    {!items.length && <p className="empty-state">no machines enrolled yet. use add machine to create a one-time enrollment token.</p>}
+    {!items.length && <p className="empty-state px-gutter py-4 text-muted [&_p]:m-0 [&_p]:mb-2.5">no machines enrolled yet. use add machine to create a one-time enrollment token.</p>}
     <ListMore more={olderMore(relay, 'machines', !!machines.next_cursor)} label="load older machines" onLoad={() => relay.older('machines')} />
     <ListMore more={olderMore(relay, 'enrollment-tokens', !!tokens.next_cursor)} label="load older tokens" onLoad={() => relay.older('enrollment-tokens')} />
   </ListDetail>
@@ -219,7 +219,7 @@ function AccessDialog({ relay, action, close }: { relay: Relay; action: 'enroll'
     return false as const
   }
   return <Dialog open onOpenChange={close} busy={relay.busy} className={`[&_:is(.button,.input)]:min-h-(--relay-target) [&_:is(.button,.input)]:min-w-(--relay-target)
-    [--relay-target:var(--target-pointer)] [@media(max-width:700px)]:[--relay-target:var(--target-coarse)] pointer-coarse:[--relay-target:var(--target-coarse)]
+    [--relay-target:var(--spacing-target-pointer)] [@media(max-width:700px)]:[--relay-target:var(--spacing-target-coarse)] pointer-coarse:[--relay-target:var(--spacing-target-coarse)]
     [@media(max-width:700px)]:[&_.input]:text-[16px] pointer-coarse:[&_.input]:text-[16px]`} finalFocus={finalFocus}
     title={enrollment ? 'add machine' : `revoke ${action.label}?`} intent={enrollment ? 'default' : 'danger'}
     description={enrollment ? 'create a one-time token. run the enrollment command on the new machine.' : action.name === 'machines'
@@ -240,11 +240,11 @@ function AccessDialog({ relay, action, close }: { relay: Relay; action: 'enroll'
         if (!signal.aborted) setError(error instanceof Error ? error : new Error('relay request failed.'))
       }
     }}>
-      {enrollment && <label className="grid gap-[8px]">machine name<input className="input" name="slug" required maxLength={32} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="e.g. laptop" /></label>}
+      {enrollment && <label className="grid gap-[8px]">machine name<Input name="slug" required maxLength={32} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="e.g. laptop" /></label>}
       {!relay.online && <p role="status">{relayUnavailable}</p>}
       {/* The form gap already separates the error and the action row. */}
-      {error && <p ref={errorRef} tabIndex={-1} role="alert" className="form-error has-[+.actions]:mb-[-8px]">{error.message}</p>}
-      <div className="actions">{cancel}<Button type="submit" className={enrollment ? 'primary' : 'danger'} busy={relay.busy} failed={!!error} disabled={!relay.online || relay.failed || blocked}>
+      {error && <p ref={errorRef} tabIndex={-1} role="alert" className="form-error m-0 text-[12px] text-danger empty:hidden has-[+.actions]:mb-[-8px]">{error.message}</p>}
+      <div className="actions flex flex-wrap items-center gap-1.5">{cancel}<Button type="submit" className={enrollment ? 'primary' : 'danger'} busy={relay.busy} failed={!!error} disabled={!relay.online || relay.failed || blocked}>
         {relay.busy ? enrollment ? 'creating…' : 'revoking…' : enrollment ? 'create token' : 'confirm revoke'}
       </Button></div>
     </form>}
@@ -256,12 +256,12 @@ function TokenResult({ relay, done }: { relay: Relay; done: () => void }) {
   const { token, slug } = relay.shown!
   useEffect(() => { heading.current?.focus() }, [])
   const command = `zeta relay enroll --server ${shellQuote(location.origin)} --machine ${slug} --token ${token.token}`
-  return <section className="flex-none [border-block:1px_solid_var(--line-soft)] bg-canvas px-gutter py-[12px]" aria-labelledby="token-title">
+  return <section className="flex-none [border-block:1px_solid_var(--color-line-soft)] bg-canvas px-gutter py-[12px]" aria-labelledby="token-title">
     <h2 className="m-[0_0_4px]" id="token-title" ref={heading} tabIndex={-1}>enroll {slug}</h2>
     <p className="m-[0_0_8px]">shown once. expires at <Time iso={token.expires_at} />.</p>
-    <code className="relay-token mb-[8px] block select-all wrap-anywhere rounded-control border border-solid border-(--line-control) bg-canvas px-[10px] py-[8px]">{token.token}</code>
-    <div className="actions"><CopyButton text={token.token} label="copy token" className="button primary" />
-      <CopyButton text={command} label="copy enrollment command" /><button type="button" className="button ghost" onClick={done}>done</button></div>
+    <code className="relay-token mb-[8px] block select-all wrap-anywhere rounded-control border border-solid border-(--color-line-control) bg-canvas px-[10px] py-[8px]">{token.token}</code>
+    <div className="actions flex flex-wrap items-center gap-1.5"><CopyButton text={token.token} label="copy token" className="primary" />
+      <CopyButton text={command} label="copy enrollment command" /><Button className="ghost" onClick={done}>done</Button></div>
   </section>
 }
 
@@ -277,21 +277,21 @@ export function Component() {
   const currentDialog = dialog?.scope === location.key && relay.data !== null ? dialog.action : undefined
   const retry = <Button disabled={!relay.online} busy={relay.fetching} onClick={relay.retry}>refresh relay</Button>
   const viewContent = relay.data ? view === 'conversations' ? <Conversations relay={relay} /> : view === 'joins' ? <Joins relay={relay} /> : <Machines relay={relay} onRevoke={open} /> : null
-  return <main className={`relay flex h-full max-w-none flex-col p-0 [--relay-target:var(--target-pointer)] [@media(max-width:700px)]:[--relay-target:var(--target-coarse)] pointer-coarse:[--relay-target:var(--target-coarse)]
+  return <main className={`relay flex h-full max-w-none flex-col p-0 [--relay-target:var(--spacing-target-pointer)] [@media(max-width:700px)]:[--relay-target:var(--spacing-target-coarse)] pointer-coarse:[--relay-target:var(--spacing-target-coarse)]
     [&_.list-detail]:min-h-0 [&_.list-detail]:flex-1
     [&_.list-column]:h-full [&_.list-column]:overflow-auto
     [&_.row]:grid-cols-[minmax(0,1fr)_auto]
     [&_:is(.button,.row>a,.chat-bubble_summary)]:min-h-(--relay-target) [&_:is(.button,.row>a,.chat-bubble_summary)]:min-w-(--relay-target)
     [@media(max-width:700px)]:[&_.list-detail.open>.list-column]:invisible [@media(max-width:700px)]:[&:has(.list-detail.open)>:not(.list-detail,.relay-chats)]:invisible`}>
     <title>relay · neenmachine</title>
-    <PageHeader title="relay">{relay.data !== null && <button ref={addMachine} type="button" className="button primary" disabled={!relay.canWrite}
-      aria-haspopup="dialog" onClick={event => openDialog(event, () => open('enroll'))}>add machine</button>}</PageHeader>
+    <PageHeader title="relay">{relay.data !== null && <Button ref={addMachine}  className="primary" disabled={!relay.canWrite}
+      aria-haspopup="dialog" onClick={event => openDialog(event, () => open('enroll'))}>add machine</Button>}</PageHeader>
     {relay.data === null ? <StateMessage role="alert" message="not authorized. open relay through the tailnet address with the relay admin’s login." action={retry} /> : <>
-      <nav className="mx-gutter mt-0 mb-[8px] flex gap-[2px] self-start rounded-panel border border-solid border-(--line-control) p-[2px] [&_.button]:px-[8px]" aria-label="relay views">
-        {views.map(name => <button key={name} type="button" className="button ghost toggle" aria-pressed={name === view} onClick={() => {
+      <nav className="mx-gutter mt-0 mb-[8px] flex gap-[2px] self-start rounded-panel border border-solid border-(--color-line-control) p-[2px] [&_.button]:px-[8px]" aria-label="relay views">
+        {views.map(name => <Button key={name}  className="ghost" aria-pressed={name === view} onClick={() => {
           // A view opens with no row: its rows are not the last view's.
           if (name !== view) void setUrlParams({ view: name === 'conversations' ? null : name, id: null, tab: null }, { push: true })
-        }}>{name}</button>)}
+        }}>{name}</Button>)}
       </nav>
       {unavailable && <div className="relay-feedback flex flex-wrap items-center gap-x-[10px] gap-y-[4px] px-gutter py-[6px] text-muted" role="status"><span>{relayUnavailable}{relay.data && ' showing saved results.'}</span>{retry}</div>}
       {relay.shown && currentDialog !== 'enroll' && <TokenResult relay={relay} done={() => {
@@ -299,7 +299,7 @@ export function Component() {
         if (addMachine.current) focusLanding(addMachine.current)
         relay.clear()
       }} />}
-      {relay.dismissal && <p role="status" className="list-note">{relay.dismissal}</p>}
+      {relay.dismissal && <p role="status" className="list-note m-0 px-gutter py-3">{relay.dismissal}</p>}
       {viewContent ?? (relay.pending && relay.online ? <SkeletonBody shape={view === 'conversations' ? 'chat' : 'list-detail'} search={params.toString()} status={`loading ${view}…`} /> : null)}
     </>}
     {currentDialog && <AccessDialog key={location.key} relay={relay} action={currentDialog} close={() => setDialog(undefined)} />}

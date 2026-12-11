@@ -24,13 +24,6 @@ test.each([
   expect(interactionGeometryViolations(`${selector} { height: 1px }`)).toHaveLength(1)
 })
 
-test('keeps legacy option row geometry page-owned', async () => {
-  const css = await readFile(new URL('../src/style.css', import.meta.url), 'utf8')
-  expect(css).toContain('min-height: var(--menu-row, 28px);\n  padding: 4px 8px;')
-  expect(css).toContain('.menu-row:not(:where([data-primitive])) { --menu-row: var(--target); }')
-  expect(interactionGeometryViolations('.option { min-height: 28px; padding: 4px 8px }')).toEqual([])
-})
-
 test.each([
   'height: 40px',
   'min-height: var(--target)',

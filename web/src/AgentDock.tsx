@@ -4,7 +4,7 @@ import { ResizeHandle } from './AppShell'
 import { Dialog, focusInModal } from './Dialog'
 import { date } from './Time'
 import { defaultConversationTitle, plainPreview } from './pages/agentApi'
-import { Button, composing, focusLanding, Glyph, holdsFocus, Icon, IconButton, Menu } from './ui'
+import { iconButtonStyle, Button, composing, focusLanding, Glyph, holdsFocus, Icon, IconButton, Menu } from './ui'
 import { useAgentSession } from './pages/AgentSession'
 import { AgentThread } from './pages/AgentThread'
 
@@ -44,7 +44,7 @@ export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close
         <Glyph name="plus" />New
       </button>
     </Menu>,
-    controls: <Link className="icon-button inline-flex min-h-target-pointer min-w-target-pointer items-center justify-center pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse" data-ui="icon-button" aria-label="open agent page" title="open agent page" to={full} onClick={close}><Glyph name="open-page" /></Link>,
+    controls: <Link data-primitive="" className={`${iconButtonStyle} icon-button inline-flex min-h-target-pointer min-w-target-pointer items-center justify-center pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} data-ui="icon-button" aria-label="open agent page" title="open agent page" to={full} onClick={close}><Glyph name="open-page" /></Link>,
     close: closeControl,
   }} />
   if (panel) {

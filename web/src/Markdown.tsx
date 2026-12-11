@@ -23,14 +23,14 @@ export function Markdown({ text, repo, event, itemUrl, agent, streaming = false 
   if (agent) return <div className={`${proseStyle} ${inlineCode} [&_:not(pre)>code]:border [&_:not(pre)>code]:border-line-soft [&_:not(pre)>code]:bg-canvas [&_:not(pre)>code]:px-[.35em] [&_:not(pre)>code]:text-[.86em] font-sans text-[15px]/[24px] wrap-anywhere [&>:first-child]:mt-0! [&>:last-child]:mb-0! [&_p]:text-pretty`}>{tree?.children?.length ? content : <p className="agent-markdown-plain whitespace-pre-wrap">{text}</p>}</div>
   // One wrapper in every state, so the body never remounts (an opened <details> stays open).
   return <div className={`${proseStyle} ${inlineCode} mt-[1.25rem] [.comment_&]:mt-[.4rem] [.tasks-preview_&]:mt-[.75rem] [.preview_&]:mt-0 [&_:not(pre)>code]:bg-line-soft [&_:not(pre)>code]:px-[.3em]`} aria-busy={tree === undefined}>
-    {tree === undefined && <p className="muted markdown-loading m-0! transition-[visibility] transition-discrete duration-0 delay-300 starting:invisible">loading…</p>}
-    {tree === null ? <><p className="muted">cannot render this text right now; showing it as text.</p><pre className={`markdown-plain ${blockStyle} m-[0_0_.75rem] whitespace-pre-wrap [.preview_&]:whitespace-pre [.preview_&]:wrap-normal`}>{text}</pre></> : content}
+    {tree === undefined && <p className="text-muted markdown-loading m-0! transition-[visibility] transition-discrete duration-0 delay-300 starting:invisible">loading…</p>}
+    {tree === null ? <><p className="text-muted">cannot render this text right now; showing it as text.</p><pre className={`markdown-plain ${blockStyle} m-[0_0_.75rem] whitespace-pre-wrap [.preview_&]:whitespace-pre [.preview_&]:wrap-normal`}>{text}</pre></> : content}
   </div>
 }
 
 // The local layers move with the content; the stationary layers show the remaining scroll range.
 const scrollEdges = `[--edge-shadow:rgb(0_0_0_/_0.25)] dark:[--edge-shadow:rgb(255_255_255_/_0.16)]
-  [background:linear-gradient(to_right,var(--bg)_30%,transparent)_left/2rem_100%_no-repeat_local,linear-gradient(to_left,var(--bg)_30%,transparent)_right/2rem_100%_no-repeat_local,radial-gradient(farthest-side_at_0_50%,var(--edge-shadow),transparent)_left/1rem_100%_no-repeat_scroll,radial-gradient(farthest-side_at_100%_50%,var(--edge-shadow),transparent)_right/1rem_100%_no-repeat_scroll]`
+  [background:linear-gradient(to_right,var(--color-canvas)_30%,transparent)_left/2rem_100%_no-repeat_local,linear-gradient(to_left,var(--color-canvas)_30%,transparent)_right/2rem_100%_no-repeat_local,radial-gradient(farthest-side_at_0_50%,var(--edge-shadow),transparent)_left/1rem_100%_no-repeat_scroll,radial-gradient(farthest-side_at_100%_50%,var(--edge-shadow),transparent)_right/1rem_100%_no-repeat_scroll]`
 
 const proseStyle = `markdown relative wrap-break-word
   [&_:is(p,ul,ol,blockquote)]:m-[0_0_.75rem] [&_p]:whitespace-pre-line
@@ -130,9 +130,9 @@ function Mermaid({ code, auto }: { code: string; auto: boolean }) {
     <div role="img" aria-label="mermaid diagram" dangerouslySetInnerHTML={{ __html: svg }} />
   </div>
   return <>
-    {!draw && <p className="muted">diagram not drawn; showing its source. <button type="button" className="text-action" onClick={() => setAsked(true)}>draw diagram</button></p>}
+    {!draw && <p className="text-muted">diagram not drawn; showing its source. <button type="button" className="min-h-target-coarse -mx-[.35rem] -my-3 border-0 bg-transparent px-[.35rem] py-3 text-muted [font:inherit] underline decoration-line-strong underline-offset-[.2em] cursor-pointer touch-manipulation hover:enabled:text-fg hover:enabled:decoration-current active:enabled:text-fg disabled:no-underline disabled:cursor-progress" onClick={() => setAsked(true)}>draw diagram</button></p>}
     <CodeBlock ref={source}><code>{code}</code></CodeBlock>
-    {failed && <p className="muted">cannot draw this mermaid diagram; showing its source.</p>}
+    {failed && <p className="text-muted">cannot draw this mermaid diagram; showing its source.</p>}
   </>
 }
 
