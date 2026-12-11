@@ -127,7 +127,8 @@ function Conversations({ relay }: { relay: Relay }) {
     [&_.row>a]:flex-col [&_.row>a]:items-stretch [&_.row>a]:justify-center [&_.row>a]:gap-[2px] [&_.row>a]:py-[10px]
     [&_time]:whitespace-nowrap [&_time]:text-[12px] [&_time]:text-muted [&_time]:tabular-nums
     [&_.resize-handle]:hidden [&_.detail-panel]:flex [&_.detail-panel]:flex-col [&_.detail-panel]:overflow-hidden
-    [&_.panel-bar]:flex-none [&_.panel-bar]:justify-start [&_.panel-bar]:px-gutter [&_.panel-bar]:py-0
+    [&_.panel-bar]:flex-none [&_.panel-bar]:px-gutter [&_.panel-bar]:py-0
+    [@media(min-width:701px)]:[&_.panel-bar]:justify-start [@media(max-width:700px)]:[&_.panel-bar:not(:has(.agent-preview-trigger))]:justify-start
     [&_.panel-body]:flex [&_.panel-body]:min-h-0 [&_.panel-body]:flex-1 [&_.panel-body]:flex-col [&_.panel-body]:p-0
     [@media(min-width:701px)]:[&_.list-detail.open]:grid-cols-[minmax(0,min(36%,24rem))_minmax(0,1fr)]
     [@media(min-width:701px)]:[&_.list-detail.open>.list-column]:[grid-area:1/1] [@media(min-width:701px)]:[&_.list-detail.open>.list-column]:p-0
