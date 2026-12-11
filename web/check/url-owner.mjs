@@ -270,15 +270,28 @@ try {
           if (added !== 1) problems.push(`${added} entries added, not 1`)
           return problems.join('; ') || 'ok'
         }
+        // Measure before typing so locator actionability frames do not shift the timed click past the debounce.
+        const typeThenClick = async (box, row, after) => {
+          await row.scrollIntoViewIfNeeded()
+          await box.click()
+          const target = await row.elementHandle()
+          try {
+            const center = await target.evaluate((element) => {
+              const { left, top, width, height } = element.getBoundingClientRect()
+              return { x: left + width / 2, y: top + height / 2 }
+            })
+            await p.keyboard.type('ticket')
+            await wait(after)
+            assert.ok(await target.evaluate((element, { x, y }) => element.contains(document.elementFromPoint(x, y)), center), 'the intended row owns the click point')
+            await p.mouse.click(center.x, center.y)
+          } finally { await target.dispose() }
+        }
         // R: type `ticket`, click row 2 `after` ms later.
         const rowClick = async (place, latency, after, row) => {
           const entries = await open(place)
           const start = await length()
           delay = latency
-          await boxes[place](p).click()
-          await p.keyboard.type('ticket')
-          await wait(after)
-          await row().click()
+          await typeThenClick(boxes[place](p), row(), after)
           await wait(latency + 1000)
           const url = new URL(base + here())
           const added = await length() - start
@@ -307,18 +320,8 @@ try {
           const entries = await open('artifacts')
           const start = await length()
           const row = p.locator('.list-column a[data-id], .finder [role="option"]').filter({ hasText: folder.name }).first()
-          await row.scrollIntoViewIfNeeded()
           delay = latency
-          await boxes.artifacts(p).click()
-          const center = await row.evaluate((element) => {
-            const { left, top, width, height } = element.getBoundingClientRect()
-            return { x: left + width / 2, y: top + height / 2 }
-          })
-          await p.keyboard.type('ticket')
-          await wait(after)
-          // Avoid locator.click's stability frames shifting the timed press; require a hit on the intended folder.
-          assert.ok(await row.evaluate((element, { x, y }) => element.contains(document.elementFromPoint(x, y)), center), 'the folder row still owns the click point')
-          await p.mouse.click(center.x, center.y)
+          await typeThenClick(boxes.artifacts(p), row, after)
           await wait(latency + 1000)
           const problems = []
           if (here() !== `/artifacts?folder=${folder.id}`) problems.push(`opened ${here()}`)
