@@ -1088,7 +1088,7 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
 .tasks-views .button { min-width: var(--tasks-target); }
 :is(.tasks-views, .tasks .filter-bar, .tasks-filters) { --tasks-target: var(--target-pointer); }
 .tasks-views .button,
-:is(.tasks .filter-bar, .tasks-filters) > :is(.button, .input),
+:is(.tasks .filter-bar, .tasks-filters) > :is(.button, .input):not(:where([data-primitive])) { min-height: var(--tasks-target); }
 /* Inline in the filter bar; a wrapping group of its own in the phone filter sheet. */
 .tasks-filters { display: contents; }
 .dialog .tasks-filters { display: flex; flex-wrap: wrap; gap: 6px; }
