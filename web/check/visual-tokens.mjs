@@ -47,7 +47,7 @@ function auditEntryLayer(file, rules, order) {
   assert.deepEqual(rules.filter(node => node.name === 'source').map(node => node.params),
     ['"./ui.tsx"', '"./choices.tsx"', '"./Dialog.tsx"', '"./AppShell.tsx"',
       '"./Markdown.tsx"', '"./Code.tsx"', '"./ArtifactPreview.tsx"', '"./ImageViewer.tsx"', '"./notice.tsx"',
-      '"./pages/activity.tsx"', '"./pages/artifact.tsx"', '"./pages/artifacts.tsx"', '"./pages/artifactsColumns.tsx"', '"./pages/artifactsTrash.tsx"', '"./pages/dashboard.tsx"', '"./pages/machineHealth.tsx"', '"./pages/pageReader.tsx"', '"./pages/relay.tsx"', '"./pages/tasksPanels.tsx"', '"./pages/ticketContext.tsx"',
+      '"./pages/activity.tsx"', '"./pages/artifact.tsx"', '"./pages/artifacts.tsx"', '"./pages/artifactsColumns.tsx"', '"./pages/artifactsTrash.tsx"', '"./pages/dashboard.tsx"', '"./pages/machineHealth.tsx"', '"./pages/pageHistory.tsx"', '"./pages/pageNotes.tsx"', '"./pages/pagePreview.tsx"', '"./pages/pagePublication.tsx"', '"./pages/pageReader.tsx"', '"./pages/pages.tsx"', '"./pages/publicationSource.tsx"', '"./pages/relay.tsx"', '"./pages/tasksPanels.tsx"', '"./pages/ticketContext.tsx"',
       '"../check/choices-harness.tsx"'])
   assert.equal(rules[0].name, 'layer')
   assert.equal(rules[0].params, order)
@@ -99,7 +99,7 @@ function auditStylesheets() {
     'pages/board.css:.board-editor *, .board-history-sheet *, .board-image-dialog *:transition-duration:0s',
   ])
   const files = readdirSync(new URL('src/', web), { recursive: true }).filter(path => path.endsWith('.css')).sort()
-  assert.deepEqual(files, ['app.css', 'pages/board.css', 'pages/boards.css', 'pages/pageReader.css', 'skeleton.css', 'style.css'])
+  assert.deepEqual(files, ['app.css', 'pages/board.css', 'pages/boards.css', 'skeleton.css', 'style.css'])
   for (const file of files) {
     const css = postcss.parse(read(`src/${file}`), { from: `src/${file}` })
     const rules = css.nodes.filter(node => node.type !== 'comment')

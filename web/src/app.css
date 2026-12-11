@@ -6,7 +6,7 @@
 @import "./skeleton.css";
 @import "./style.css";
 
-/* Only migrated seams and their public-state fixture, not pages or the published kit. */
+/* Only migrated seams and their public-state fixture, not unmigrated routes or the published kit. */
 @source "./ui.tsx";
 @source "./choices.tsx";
 @source "./Dialog.tsx";
@@ -23,7 +23,13 @@
 @source "./pages/artifactsTrash.tsx";
 @source "./pages/dashboard.tsx";
 @source "./pages/machineHealth.tsx";
+@source "./pages/pageHistory.tsx";
+@source "./pages/pageNotes.tsx";
+@source "./pages/pagePreview.tsx";
+@source "./pages/pagePublication.tsx";
 @source "./pages/pageReader.tsx";
+@source "./pages/pages.tsx";
+@source "./pages/publicationSource.tsx";
 @source "./pages/relay.tsx";
 @source "./pages/tasksPanels.tsx";
 @source "./pages/ticketContext.tsx";

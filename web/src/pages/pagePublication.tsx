@@ -21,7 +21,7 @@ type Command = { action: 'publish'; kind?: never } | { action: 'publish'; kind: 
 const sourceKinds = [{ value: 'upload', label: 'upload file' }, { value: 'artifact', label: 'artifact' }, { value: 'folder', label: 'folder' }]
 
 function PublishLimits() {
-  return <details className="publish-limits">
+  return <details className="text-muted [&>summary]:w-fit [&>summary]:content-center [&>summary]:cursor-pointer [&>p:first-of-type]:mt-[8px]">
     <summary>publishing limits</summary>
     <p>use a standalone HTML file, or a ZIP or folder with <code>index.html</code> at its root. use relative asset paths.</p>
     <p>no authored <code>&lt;base&gt;</code>, direct workers (including module workers), forms, popups, persistent storage, or server router fallback.</p>
@@ -32,6 +32,14 @@ function PublishLimits() {
 // Server messages may lack a final period ("invalid ZIP archive"); the draft note follows as its own sentence.
 const sentence = (text: string) => /[.!?]$/.test(text) ? text : `${text}.`
 
+// Keep the dialog top fixed while the steps change height; the phone footer wraps in DOM order.
+const publicationDialog = `publication wrap-anywhere [&_.choice-trigger]:mb-[10px] [&_:is(p,details)]:m-0 [&_:is(p,details)]:mb-[10px]
+      [&_.input]:box-border [&_.input]:w-full [&_.input]:min-w-0 [&_.choice-fieldset-items]:mb-[8px]
+      [&_.choice-fieldset_legend]:absolute [&_.choice-fieldset_legend]:size-px [&_.choice-fieldset_legend]:overflow-hidden [&_.choice-fieldset_legend]:[clip-path:inset(50%)] [&_.choice-fieldset_legend]:whitespace-nowrap
+      [&_.form-error]:mt-[8px] [&_.form-error]:mb-[12px] [&_.form-error>:last-child]:mb-0 [&_:is(.button:not(.dialog-close),.input,summary)]:min-h-(--target) [&_.dialog-close]:min-h-target-pointer pointer-coarse:[&_.dialog-close]:min-h-target-coarse [@media(max-width:700px)]:[&_.dialog-close]:min-h-target-coarse [&_:is(.button:not(.dialog-close),.input,summary)]:min-w-(--target)
+      [@media(min-width:701px)]:mt-[min(12vh,96px)] [@media(max-width:700px)]:[&_form>.actions>.button]:flex-[1_1_auto] [@media(max-width:700px)]:[&_form>.actions>.button]:whitespace-nowrap [@media(max-width:700px)]:[&_form>.actions>.button.primary]:basis-full
+      [@media(max-width:700px)]:[&_:is(.input,.choice-input)]:text-[16px] pointer-coarse:[&_:is(.input,.choice-input)]:text-[16px]`
+
 export function RevokePublication({ page, onClose, onRevoked }: {
   page: PublishedPage; onClose: () => void; onRevoked: () => void
 }) {
@@ -39,7 +47,7 @@ export function RevokePublication({ page, onClose, onRevoked }: {
   const write = usePageWrite()
   const notes = usePageNotes(page.id).data?.length
   const { blocked, errorRef } = useUnknownResult<HTMLParagraphElement>(write.error)
-  return <Dialog open title={`revoke ${page.title}?`} intent="danger" busy={write.isPending} className="publication" onOpenChange={onClose}
+  return <Dialog open title={`revoke ${page.title}?`} intent="danger" busy={write.isPending} className={publicationDialog} onOpenChange={onClose}
     description={`the published link will stop working, and the page is deleted with every version in its history${
       notes === undefined ? ' and its notes' : notes ? `. its ${notes} ${notes === 1 ? 'note is' : 'notes are'} deleted too` : ''}. revocation is irreversible.`}>
     {(cancel, complete) => <form onSubmit={event => {
@@ -158,7 +166,7 @@ export function Publication({ command, onClose, onSaved }: {
   }
 
   return <>
-    <Dialog open={!closeForHistory} title={label} onOpenChange={() => { if (cleanHistory) blocker.reset(); flush(); onClose() }} busy={write.isPending} className="publication"
+    <Dialog open={!closeForHistory} title={label} onOpenChange={() => { if (cleanHistory) blocker.reset(); flush(); onClose() }} busy={write.isPending} className={publicationDialog}
       closeLabel={dirty ? 'close and keep draft' : 'cancel'} description={replace && <>replace the files for <strong>{replace.title}</strong>. the published link stays the same.
         a page.json title in the new files renames the page. the current version stays in history, which keeps the newest 20 versions.</>}>
       {(cancel, complete) => <form onSubmit={event => submit(event, page => complete(async () => {
@@ -168,11 +176,11 @@ export function Publication({ command, onClose, onSaved }: {
       }))}>
         {!online && <p role="status">{pagesOffline}</p>}
         {missing && <p ref={missingRef} id={`${id}-missing`} aria-labelledby={`${id}-missing`} tabIndex={-1} className="form-error" role="alert">this page is no longer published. the replacement draft was not saved to the server.</p>}
-        {stale ? <div className="publication-review">
+        {stale ? <div>
           <p>draft saved <Time iso={new Date(draft.savedAt).toISOString()} />. its server version differs from the current page.</p>
           <p>draft source: <strong>{draft.name}</strong>. current published page: <strong>{server?.title ?? replace?.title}</strong>.</p>
           <button type="button" className="button" onClick={() => replaceDraft(() => edit({}), true)}>apply saved draft</button>
-        </div> : <fieldset disabled={write.isPending} className="publication-stage">
+        </div> : <fieldset disabled={write.isPending} className="mt-[16px] mb-[12px] min-w-0 border-0 p-0 [&_h3]:m-0 [&_h3]:mb-[8px] [&_h3]:text-[length:1rem] [&>label]:grid [&>label]:gap-[4px]">
           <h3 ref={stage} tabIndex={-1}>{step === 1 ? 'choose the source' : 'name the page'}</h3>
           {step === 1 && <RadioGroup label="source kind" value={draft.kind} options={sourceKinds} onValueChange={value => {
             if (value === draft.kind) return
@@ -187,12 +195,12 @@ export function Publication({ command, onClose, onSaved }: {
             onSource={(chosen, ready = true) => { write.reset(); setSourceNamed(ready); edit({ source: chosen?.id ?? '', name: chosen?.name ?? '' }) }} />)}
           {step === 1 && sourceError && <p ref={sourceErrorRef} tabIndex={-1} className="form-error" role="alert">{sentence(write.error?.message ?? '')} choose a different {draft.kind === 'folder' ? 'folder' : 'file'}.</p>}
           {step === 2 && <>
-            <p className="publication-file"><span className="muted">from</span><strong>{draft.name}</strong></p>
+            <p className="publication-file flex flex-wrap items-center gap-[8px] [&>strong]:min-w-0"><span className="muted">from</span><strong>{draft.name}</strong></p>
             <label><span>title <span className="muted">(optional)</span></span><input ref={titleField} className="input" name="title" autoComplete="off" enterKeyHint="go" value={draft.title}
               placeholder={html ? ownTitle ?? derivedTitle : 'the page’s own title'} aria-describedby="publication-title-hint" onChange={event => edit({ title: event.currentTarget.value })} /></label>
             {/* The hint names the default title in full; a long one is cut in the field. */}
-            <p id="publication-title-hint" className="muted">{html ? <>leave empty to use <span className="publication-default-title">“{ownTitle ?? derivedTitle}”</span>.</>
-              : <>leave empty to use the title in page.json or index.html, or <span className="publication-default-title">“{derivedTitle}”</span> if neither has one.</>}</p>
+            <p id="publication-title-hint" className="muted">{html ? <>leave empty to use <span className="wrap-anywhere">“{ownTitle ?? derivedTitle}”</span>.</>
+              : <>leave empty to use the title in page.json or index.html, or <span className="wrap-anywhere">“{derivedTitle}”</span> if neither has one.</>}</p>
           </>}
         </fieldset>}
         {step === 1 && !stale && <PublishLimits />}
