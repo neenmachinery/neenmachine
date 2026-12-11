@@ -141,7 +141,7 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
   }
 
   return (
-    <div className="finder flex flex-1 flex-col min-h-0 border-t border-line-soft">
+    <div className="finder flex flex-1 flex-col min-h-0">
       <div className="finder-main [--finder-least:320px] flex flex-1 min-h-0">
         <div ref={strip} className="finder-strip max-w-[calc(100%-var(--finder-least))] flex min-w-0 overflow-x-auto overflow-y-hidden overscroll-x-contain scrollbar-thin">
           {crumbs.map(({ id, name }, level) => (
@@ -246,7 +246,7 @@ function Column({ folder, name, current, revision, selected, focused, last, more
         {rows.map((row, index) => {
           const name = row.folder ? row.folder.name : row.file.name
           return <div key={row.id} id={`${id}-${index}`} role="option" aria-selected={index === active} title={name}
-            className={`finder-row flex items-center gap-[8px] h-[var(--spacing-control)] px-[8px] rounded-control text-[13px] cursor-default select-none [&>.glyph]:flex-none [&>.glyph]:text-muted [&>*]:pointer-events-none ${over === row.id ? 'drop bg-[color-mix(in_srgb,var(--color-fg)_24%,transparent)]' : 'aria-selected:bg-selected [&:not([aria-selected=true])]:hover:bg-hover'}${index === shown && index !== active ? ' focused' : ''}`} {...rowProps(row)}>
+            className={`finder-row flex items-center gap-[8px] min-h-row px-[8px] text-[13px] cursor-default select-none [&>.glyph]:flex-none [&>.glyph]:text-muted [&>*]:pointer-events-none ${over === row.id ? 'drop bg-[color-mix(in_srgb,var(--color-fg)_24%,transparent)]' : 'aria-selected:bg-selected [@media(hover:hover)_and_(pointer:fine)]:[&:not([aria-selected=true])]:hover:bg-hover'}${index === shown && index !== active ? ' focused' : ''}`} {...rowProps(row)}>
             <Glyph name={row.folder ? 'folder' : row.file.kind} />
             <span className="finder-name flex-1 min-w-0 truncate">{name}</span>
             {row.folder ? <Glyph name="chevron" /> : <span className="finder-size flex-none font-mono font-normal text-[12px]/[18px] text-muted">{size(row.file.size)}</span>}

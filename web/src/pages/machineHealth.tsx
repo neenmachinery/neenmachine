@@ -55,9 +55,9 @@ function MachineCard({ machine, locked, onRetire, onRestore }: {
   const reasons = warnings.filter((reason) => reason !== 'stale' && !unavailable.has(reason))
   const { disk, sync, scratch, worktrees, system, battery } = latest ?? {}
 
-  return <article className="min-w-0 border border-line-strong rounded-panel p-[14px] wrap-anywhere tabular-nums" aria-labelledby={id}>
+  return <article className="min-w-0 py-[14px] wrap-anywhere tabular-nums" aria-labelledby={id}>
     <header>
-      <div className="mb-[3px] flex items-baseline justify-between gap-[8px]"><h2 className="m-0 text-[16px]" id={id}>{machine.name}</h2><span className="shrink-0 rounded-control border border-line-strong bg-canvas px-[6px] py-[2px] font-mono text-[12px]/[18px] font-medium data-[state=healthy]:text-added data-[state=critical]:text-deleted data-[state=warning]:bg-[color-mix(in_srgb,var(--color-warning)_14%,var(--color-canvas))]" data-state={state}>{state}</span></div>
+      <div className="mb-[3px] flex items-baseline justify-between gap-[8px]"><h2 className="m-0 text-[16px]" id={id}>{machine.name}</h2><span className="shrink-0 px-[6px] py-[2px] font-mono text-[12px]/[18px] font-medium data-[state=healthy]:text-added data-[state=critical]:text-deleted data-[state=warning]:bg-[color-mix(in_srgb,var(--color-warning)_14%,var(--color-canvas))]" data-state={state}>{state}</span></div>
       <p className="m-0 text-[12px] text-muted">reported <Ago iso={machine.last_report_at} />{lastKnown && <> · last known</>}</p>
       {lastKnown && <p className="m-0 text-[12px] text-muted">last received <Time iso={machine.last_report_at} /></p>}
       {latest && latest.observed_at !== machine.last_report_at && <p className="m-0 text-[12px] text-muted">measured <Ago iso={latest.observed_at} /></p>}

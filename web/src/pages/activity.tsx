@@ -891,7 +891,7 @@ export function Component() {
         {sources.map(source => <PollStatus key={source.name} source={source} />)}
       </div>
     </RouteActions>
-    <div ref={filterBar} className="relative flex flex-nowrap items-center gap-[6px] border-b border-line-soft px-gutter py-[8px]
+    <div ref={filterBar} className="relative flex flex-nowrap items-center gap-[6px] px-gutter py-[8px]
       [&>.search-field]:ml-auto [&>.search-field]:min-w-0 [&_.choice-trigger-label]:sr-only [&_.choice-value]:flex-1 [&_.choice-value]:text-start
       [@media(max-width:700px)]:grid [@media(max-width:700px)]:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] [@media(max-width:700px)]:items-stretch
       [@media(max-width:700px)]:has-[>.button]:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_fit-content(25%)]

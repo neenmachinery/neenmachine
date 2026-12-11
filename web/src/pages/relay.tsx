@@ -287,7 +287,7 @@ export function Component() {
     <RouteActions title="relay">{relay.data !== null && <Button ref={addMachine}  className="primary" disabled={!relay.canWrite}
       aria-haspopup="dialog" onClick={event => openDialog(event, () => open('enroll'))}>add machine</Button>}</RouteActions>
     {relay.data === null ? <StateMessage role="alert" message="not authorized. open relay through the tailnet address with the relay admin’s login." action={retry} /> : <>
-      <nav className="mx-gutter mt-0 mb-[8px] flex gap-[2px] self-start rounded-panel border border-solid border-(--color-line-control) p-[2px] [&_.button]:px-[8px]" aria-label="relay views">
+      <nav className="mx-gutter mt-0 mb-[8px] flex gap-[2px] self-start p-[2px] [&_.button]:px-[8px]" aria-label="relay views">
         {views.map(name => <Button key={name}  className="ghost" aria-pressed={name === view} onClick={() => {
           // A view opens with no row: its rows are not the last view's.
           if (name !== view) void setUrlParams({ view: name === 'conversations' ? null : name, id: null, tab: null }, { push: true })

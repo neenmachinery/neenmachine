@@ -32,12 +32,12 @@ export function SkeletonBody({ shape, search = '', status = 'loading…' }: { sh
   return <>
     {status && <span className="sr-only" role="status">{status}</span>}
     <div className="skeleton-body [&_i]:block [&_i]:h-2 [&_i]:min-w-0 [&_i]:bg-line-soft" data-shape={body.shape} data-layout={body.layout} aria-hidden="true">
-      {shape === 'tasks' && <div className="filter-bar skeleton-filters flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line-soft px-gutter py-2 [&>i]:h-control [&>i]:w-[min(12ch,20vw)] [&>i]:bg-line-soft"><i /><i /><i /><i /></div>}
+      {shape === 'tasks' && <div className="filter-bar skeleton-filters flex shrink-0 flex-wrap items-center gap-1.5 px-gutter py-2 [&>i]:h-control [&>i]:w-[min(12ch,20vw)] [&>i]:bg-line-soft"><i /><i /><i /><i /></div>}
       {shape === 'home' && <div className="skeleton-summary m-0 flex min-h-row items-center px-gutter py-3 [&>i]:w-[14ch]"><i /></div>}
       <div className={`skeleton-layout grid grid-cols-[minmax(0,1fr)] ${body.detail ? 'with-detail [@media(min-width:701px)]:grid-cols-[minmax(0,1fr)_min(46%,44rem)] [@media(min-width:701px)]:[.skeleton-body[data-shape=chat]_&]:grid-cols-[min(36%,24rem)_minmax(0,1fr)]' : ''} [.skeleton-body[data-layout=columns]_&]:grid-cols-[216px_minmax(0,1fr)]`}>
         <div className="skeleton-list [@media(max-width:700px)]:[.with-detail>&]:hidden [.skeleton-body[data-layout=columns]_&]:bg-canvas [.skeleton-body[data-layout=columns]_&]:p-1">
-          {body.grouped && <div className="group-label box-border flex h-(--group-label-height) items-center border-b border-line-soft bg-canvas px-gutter [&>i]:w-[14ch]"><i /></div>}
-          {eight.map((i) => <div className="skeleton-row box-border grid h-row grid-cols-[16px_minmax(0,1fr)_min(12%,9ch)] items-center gap-2.5 border-b border-line-soft px-gutter [&>i:nth-child(2)]:w-3/5 [&>i:nth-child(2)]:max-w-[34ch] even:[&>i:nth-child(2)]:w-[42%] [.skeleton-body[data-layout=columns]_&]:h-control [.skeleton-body[data-layout=columns]_&]:grid-cols-[16px_1fr_8px] [.skeleton-body[data-layout=columns]_&]:border-0 [.skeleton-body[data-layout=columns]_&]:px-2 [.skeleton-body[data-layout=columns]_&>i:last-child]:hidden [.skeleton-body[data-shape=chat]_&]:h-[calc(var(--spacing-row)+12px)] [.skeleton-body[data-shape=trash]_&]:h-[calc(var(--spacing-row)+10.5px)] [@media(max-width:700px)]:[.skeleton-body[data-shape=trash]_&]:h-[calc(var(--spacing-row)+9px)] [.skeleton-body[data-shape=trash]_&>i:nth-child(4)]:col-start-2 [.skeleton-body[data-shape=trash]_&>i:nth-child(4)]:w-[30%]" key={i}><i /><i /><i /><i /></div>)}
+          {body.grouped && <div className="group-label box-border flex h-(--group-label-height) items-center bg-canvas px-gutter [&>i]:w-[14ch]"><i /></div>}
+          {eight.map((i) => <div className="skeleton-row grid h-row grid-cols-[16px_minmax(0,1fr)_min(12%,9ch)] items-center gap-2.5 px-gutter [&>i:nth-child(2)]:w-3/5 [&>i:nth-child(2)]:max-w-[34ch] even:[&>i:nth-child(2)]:w-[42%] [.skeleton-body[data-layout=columns]_&]:h-control [.skeleton-body[data-layout=columns]_&]:grid-cols-[16px_1fr_8px] [.skeleton-body[data-layout=columns]_&]:border-0 [.skeleton-body[data-layout=columns]_&]:px-2 [.skeleton-body[data-layout=columns]_&>i:last-child]:hidden [.skeleton-body[data-shape=chat]_&]:h-[calc(var(--spacing-row)+12px)] [.skeleton-body[data-shape=trash]_&]:h-[calc(var(--spacing-row)+10.5px)] [@media(max-width:700px)]:[.skeleton-body[data-shape=trash]_&]:h-[calc(var(--spacing-row)+9px)] [.skeleton-body[data-shape=trash]_&>i:nth-child(4)]:col-start-2 [.skeleton-body[data-shape=trash]_&>i:nth-child(4)]:w-[30%]" key={i}><i /><i /><i /><i /></div>)}
         </div>
         {body.showDetail && <SkeletonDetail />}
       </div>
@@ -67,7 +67,7 @@ export function SkeletonPage({ name, shape, search, actions, pending, status = `
         <div className="skeleton-actions" aria-hidden="true"><i /></div>
       </>}
     </RouteActions>
-    {shape === 'chat' && <div className="filter-bar skeleton-filters flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line-soft px-gutter py-2 [&>i]:h-control [&>i]:w-[min(12ch,20vw)] [&>i]:bg-line-soft" aria-hidden="true"><i /><i /><i /></div>}
+    {shape === 'chat' && <div className="filter-bar skeleton-filters flex shrink-0 flex-wrap items-center gap-1.5 px-gutter py-2 [&>i]:h-control [&>i]:w-[min(12ch,20vw)] [&>i]:bg-line-soft" aria-hidden="true"><i /><i /><i /></div>}
     {error}
     <SkeletonBody shape={shape} search={search} status={status} />
   </main>

@@ -50,7 +50,7 @@ function TrashRow({ batch, result, restore, openProject }: {
   const name = batch.key ? `${batch.key} · ${batch.title}` : batch.title
   const busy = result?.kind === 'busy'
   const path = result?.kind === 'restored' ? result.path : undefined
-  return <li className="grid grid-cols-[minmax(0,1fr)_minmax(0,13rem)] gap-x-[16px] gap-y-[8px] px-[2px] py-[10px] border-t border-line-soft [&_:is(h4,p)]:m-0 [&_:is(h4,p)]:mb-[4px] [@media(max-width:550px)]:grid-cols-1" data-batch={batch.id}>
+  return <li className="grid grid-cols-[minmax(0,1fr)_minmax(0,13rem)] gap-x-[16px] gap-y-[8px] px-[2px] py-[10px] [&_:is(h4,p)]:m-0 [&_:is(h4,p)]:mb-[4px] [@media(max-width:550px)]:grid-cols-1" data-batch={batch.id}>
     <div>
       <h4 tabIndex={-1} data-trash-batch-heading="">{name}</h4>
       <p className="text-muted">{batch.root_type} · {batch.project.name} ({batch.project.key})</p>

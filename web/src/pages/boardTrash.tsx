@@ -177,12 +177,12 @@ export function Component() {
         <section className="[&>.list-note]:mt-[12px] [&>.list-note]:p-0" aria-labelledby="trash-heading">
           <h2 className="mx-[8px] mt-[24px] mb-[8px] text-[13px]/[18px]" id="trash-heading">in trash</h2>
           {pages.total === 0 ? (
-            <div className="m-0 border-y [border-block-style:solid] border-line-soft px-[8px] py-[16px] text-muted"><p className="m-0 text-fg">trash is empty</p><p className="m-0">boards you move to trash stay here for 30 days.</p></div>
+            <div className="m-0 px-[8px] py-[16px] text-muted"><p className="m-0 text-fg">trash is empty</p><p className="m-0">boards you move to trash stay here for 30 days.</p></div>
           ) : (<>
             <p className="mx-[8px] mt-0 mb-[12px] text-muted">boards in trash are deleted permanently after 30 days.</p>
-            <ul ref={list} className="m-0 list-none border-t [border-top-style:solid] border-line-soft p-0">
+            <ul ref={list} className="m-0 list-none p-0">
               {pages.items.map((board) => (
-                <li key={board.id} data-board={board.id} className="flex flex-wrap items-center gap-x-[16px] gap-y-[6px] border-b [border-bottom-style:solid] border-line-soft py-[6px] pl-[8px]">
+                <li key={board.id} data-board={board.id} className="flex flex-wrap items-center gap-x-[16px] gap-y-[6px] py-[6px] pl-[8px]">
                   <span className="grid min-w-0 flex-1 gap-[2px] [@media(width<=480px)]:basis-full">
                     <span className="min-w-0 truncate [@media(width<=480px)]:w-full [@media(width<=480px)]:whitespace-normal [@media(width<=480px)]:wrap-anywhere">{board.title}</span>
                     <span className="flex flex-none gap-[12px] whitespace-nowrap font-mono text-[12px]/[18px] text-muted [@media(width<=480px)]:w-full [@media(width<=480px)]:gap-[8px] flex-wrap gap-y-0"><span>deleted <Ago iso={board.deleted_at} /></span><span>{purges(board.purge_at)}</span></span>

@@ -47,7 +47,7 @@ export const artifactSearch = [
   'pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.search-field]:flex-1 pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.search-field]:min-w-0 pointer-coarse:[@container_artifacts_(max-width:1119px)]:order-1 pointer-coarse:[@container_artifacts_(max-width:1119px)]:flex-[1_1_100%] pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.search-field]:flex-1',
   'pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.search-field]:min-w-0',
 ].join(' ')
-export const artifactStatus = 'artifact-status m-0 px-[var(--spacing-gutter)] py-[8px] border-b border-line-soft'
+export const artifactStatus = 'artifact-status m-0 px-[var(--spacing-gutter)] py-[8px]'
 export const artifactKind = 'cell kind w-[4.5rem] [@media(max-width:700px)]:hidden [@container(max-width:600px)]:hidden'
 
 // Quiet, collapsed curl help for sending files from another machine. `copy` is the command as plain text.
@@ -380,7 +380,7 @@ function Browser() {
       {!online && <p className={artifactStatus} role="status">offline · changes are unavailable.</p>}
       {limits.isError && online && <p className={artifactStatus} role="status">upload unavailable. <Button onClick={() => void limits.refetch()}>retry upload setup</Button></p>}
 
-      {hasUploads && <ul className="uploads flex-none max-h-[30%] overflow-auto grid gap-[4px] m-0 py-[4px] px-[var(--spacing-gutter)] border-b border-line-soft list-none" aria-label="uploads to this folder">
+      {hasUploads && <ul className="uploads flex-none max-h-[30%] overflow-auto grid gap-[4px] m-0 py-[4px] px-[var(--spacing-gutter)] list-none" aria-label="uploads to this folder">
         {uploads.filter((upload) => upload.folder === folder).map(({ id, file, state, progress, message }) => <li key={id} className="flex flex-wrap items-center gap-x-[8px] gap-y-[4px] text-[13px]">
           <span className="upload-name min-w-0 flex-1 truncate">{file.name}</span>
           {(state === 'queued' || state === 'sending') && <progress className="flex-[0_1_8rem] min-w-0 h-[4px] accent-focus" max={1} value={state === 'queued' ? 0 : progress} aria-label={`${file.name} upload`} />}
