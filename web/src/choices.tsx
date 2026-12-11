@@ -23,12 +23,31 @@ export type ChoiceOption = {
   group?: string
 }
 
-const check = <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" /></svg>
-const cross = <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m4.5 4.5 7 7m0-7-7 7" /></svg>
-const caret = <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m5 6 3 3 3-3" /></svg>
+const focus = 'outline-none outline-offset-(--focus-ring-offset) focus-visible:[outline:var(--focus-ring-width)_solid_var(--accent)] forced-colors:focus-visible:[outline-color:Highlight]'
+const target = 'min-w-target-pointer min-h-target-pointer pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse'
+const disabled = 'data-[disabled]:cursor-not-allowed data-[disabled]:text-muted forced-colors:data-[disabled]:text-[GrayText]'
+const flat = 'box-border border-0 rounded-control bg-transparent touch-manipulation'
+const hover = '[@media(hover:hover)_and_(pointer:fine)]:not-data-[disabled]:hover:underline not-data-[disabled]:active:underline'
+const optionStyle = `choice-option ${flat} ${focus} ${target} ${disabled} ${hover} flex items-center gap-[7px] px-2 py-[6px] cursor-default select-none data-[highlighted]:not-data-[disabled]:text-fg data-[highlighted]:not-data-[disabled]:underline data-[selected]:not-data-[disabled]:text-fg data-[action]:mt-1 data-[action]:font-medium`
+const indicatorStyle = 'choice-check flex w-[14px] shrink-0 text-focus invisible [[data-selected]>&]:visible [[data-highlighted]>&]:visible [.palette_&]:hidden'
+const menuItemStyle = `${optionStyle} choice-menu-item w-full justify-between text-inherit [font:inherit] no-underline [&.danger]:text-danger disabled:opacity-35 aria-disabled:opacity-35 forced-colors:aria-disabled:opacity-100`
+const positionerStyle = 'choice-positioner z-(--layer-popup) outline-none'
+const popupStyle = 'choice-popup box-border min-w-[min(var(--anchor-width,12rem),calc(100vw-16px))] max-w-[min(28rem,calc(100vw-16px))] data-[fit]:max-w-[min(20rem,calc(100vw-16px))] max-h-[min(22.5rem,var(--available-height))] overflow-auto has-[>.choice-list]:max-h-none has-[>.choice-list]:overflow-hidden border-0 rounded-control bg-canvas text-fg [box-shadow:var(--shadow-pop)] outline-none'
+// The local cover hides the scroll cue once the last option is in view.
+const scrollCue = '[background:linear-gradient(var(--bg),var(--bg))_bottom/100%_16px_no-repeat_local,linear-gradient(transparent,color-mix(in_srgb,var(--fg)_14%,transparent))_bottom/100%_16px_no-repeat_scroll,var(--bg)]'
+const listStyle = `choice-list max-h-[min(22.5rem,var(--available-height))] overflow-y-auto overscroll-contain p-1 [.choice-popup>&]:box-border [.choice-popup>&]:max-h-[min(calc(7.5*var(--target-pointer)+8px),var(--available-height))] pointer-coarse:[.choice-popup>&]:max-h-[min(calc(7.5*var(--target-coarse)+8px),var(--available-height))] ${scrollCue} [.palette_&]:max-h-[min(22rem,50dvh)] pointer-coarse:[.palette_&]:max-h-[min(26rem,60dvh)]`
+const boxStyle = `choice-box ${flat} ${focus} ${disabled} ${hover} grid size-target-pointer pointer-coarse:size-target-coarse shrink-0 place-items-center p-0 text-fg`
+const markerStyle = 'inline-block w-[3ch] shrink-0 whitespace-pre font-mono text-[13px]/[20px] font-medium forced-colors:forced-color-adjust-none forced-colors:text-[CanvasText] forced-colors:[[data-disabled]>&]:text-[GrayText]'
+const labelStyle = `choice-check-label ${target} flex items-center gap-2 cursor-default touch-manipulation [&>span:not(.choice-box)]:flex [&>span:not(.choice-box)]:items-center [&>span:not(.choice-box)]:gap-[7px] [.tasks-filters_&]:min-h-(--tasks-target)`
+const fieldsetStyle = 'choice-fieldset m-0 min-w-0 border-0 p-0 [&_legend]:mb-1 [&_legend]:font-medium'
+const inputButtonStyle = `${flat} ${focus} ${hover} ${disabled} absolute grid size-target-pointer pointer-coarse:size-target-coarse place-items-center p-0 text-muted`
+
+const check = <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" className="fill-none stroke-current stroke-[1.5] [stroke-linecap:round] [stroke-linejoin:round]"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" /></svg>
+const cross = <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" className="fill-none stroke-current stroke-[1.5] [stroke-linecap:round]"><path d="m4.5 4.5 7 7m0-7-7 7" /></svg>
+const caret = <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" className="fill-current"><path d="m5 6 3 3 3-3" /></svg>
 
 function OptionCopy({ option }: { option: ChoiceOption }) {
-  return <>{option.icon && <span className="choice-icon">{option.icon}</span>}<span className="choice-copy"><span>{option.label}</span>{option.hint && <span className="choice-hint">{option.hint}</span>}</span></>
+  return <>{option.icon && <span className="choice-icon flex shrink-0 [.palette_&]:text-muted">{option.icon}</span>}<span className="choice-copy flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-3 gap-y-0 [&>span:first-child]:wrap-anywhere"><span>{option.label}</span>{option.hint && <span className="choice-hint max-w-full truncate text-muted text-xs [&_.failed]:text-danger [&_.failed]:font-medium">{option.hint}</span>}</span></>
 }
 
 // The arrow keys, Home and End skip disabled options, like a native select. (Base UI keeps them reachable.)
@@ -45,14 +64,14 @@ function skipDisabled(event: KeyboardEvent<HTMLElement>) {
 }
 
 function SelectItem({ option }: { option: ChoiceOption }) {
-  return <BaseSelect.Item value={option.value} disabled={option.disabled} className="choice-option">
-    <BaseSelect.ItemIndicator className="choice-check" keepMounted>{check}</BaseSelect.ItemIndicator>
-    <BaseSelect.ItemText render={<span className="choice-item-text" />}><OptionCopy option={option} /></BaseSelect.ItemText>
+  return <BaseSelect.Item value={option.value} disabled={option.disabled} data-primitive="" className={optionStyle}>
+    <BaseSelect.ItemIndicator className={indicatorStyle} keepMounted>{check}</BaseSelect.ItemIndicator>
+    <BaseSelect.ItemText render={<span className="choice-item-text flex min-w-0 flex-1 items-baseline justify-between gap-3" />}><OptionCopy option={option} /></BaseSelect.ItemText>
   </BaseSelect.Item>
 }
 
 function SelectItems({ options }: { options: ChoiceOption[] }) {
-  if (!options.length) return <div className="choice-empty">no options</div>
+  if (!options.length) return <div className="choice-empty p-3 text-muted empty:p-0">no options</div>
   const runs: ChoiceOption[][] = []
   for (const option of options) {
     const run = runs.at(-1)
@@ -60,7 +79,7 @@ function SelectItems({ options }: { options: ChoiceOption[] }) {
     else runs.push([option])
   }
   return runs.map((run) => run[0].group
-    ? <BaseSelect.Group key={`group-${run[0].value}`}><BaseSelect.GroupLabel className="choice-group-label">{run[0].group}</BaseSelect.GroupLabel>
+    ? <BaseSelect.Group key={`group-${run[0].value}`}><BaseSelect.GroupLabel className="choice-group-label px-2 pt-2 pb-1 text-muted font-mono text-[12px]/[18px] font-medium">{run[0].group}</BaseSelect.GroupLabel>
       {run.map((option) => <SelectItem key={option.value} option={option} />)}</BaseSelect.Group>
     : run.map((option) => <SelectItem key={option.value} option={option} />))
 }
@@ -83,15 +102,15 @@ export function Select({ label, value, options, onValueChange, placeholder, disa
   const selected = options.find((option) => option.value === value)
   return (
     <BaseSelect.Root {...closable} items={options} value={selected?.value ?? null} onValueChange={(next) => next !== null && next !== selected?.value && onValueChange(next)} disabled={disabled}>
-      <BaseSelect.Trigger className="choice-trigger" data-ui="choice-trigger" data-active={active || undefined} aria-labelledby={`${id}-label ${id}-value`}>
-        <span id={`${id}-label`} className="choice-trigger-label">{label}</span><BaseSelect.Value id={`${id}-value`} className="choice-value">{selected ? selected.group ? `${selected.group} ${selected.label}` : selected.label : placeholder ?? 'choose…'}</BaseSelect.Value>
-        <BaseSelect.Icon className="choice-caret">{caret}</BaseSelect.Icon>
+      <BaseSelect.Trigger data-primitive="" className={`choice-trigger ${flat} ${focus} ${target} ${disabled} ${hover} relative inline-flex items-center justify-between gap-[6px] px-[9px] py-[6px] pointer-coarse:py-0 font-mono text-[13px]/[20px] text-inherit cursor-default data-[active]:text-fg data-[active]:font-medium data-[popup-open]:underline [.activity_&]:min-w-0`} data-ui="choice-trigger" data-active={active || undefined} aria-labelledby={`${id}-label ${id}-value`}>
+        <span id={`${id}-label`} className="choice-trigger-label text-muted">{label}</span><BaseSelect.Value id={`${id}-value`} className="choice-value min-w-0 truncate">{selected ? selected.group ? `${selected.group} ${selected.label}` : selected.label : placeholder ?? 'choose…'}</BaseSelect.Value>
+        <BaseSelect.Icon className="choice-caret flex shrink-0 text-muted">{caret}</BaseSelect.Icon>
       </BaseSelect.Trigger>
       <BaseSelect.Portal>
         <DismissLayer of={BaseSelect.Backdrop} />
-        <BaseSelect.Positioner className="choice-positioner" sideOffset={4} align="start" alignItemWithTrigger={false} collisionPadding={8}>
-          <BaseSelect.Popup className="choice-popup" data-fit={fit || undefined}>
-            <BaseSelect.List className="choice-list" onKeyDownCapture={skipDisabled}><SelectItems options={options} /></BaseSelect.List>
+        <BaseSelect.Positioner data-primitive="" className={positionerStyle} sideOffset={4} align="start" alignItemWithTrigger={false} collisionPadding={8}>
+          <BaseSelect.Popup data-primitive="" className={popupStyle} data-fit={fit || undefined}>
+            <BaseSelect.List className={listStyle} onKeyDownCapture={skipDisabled}><SelectItems options={options} /></BaseSelect.List>
           </BaseSelect.Popup>
         </BaseSelect.Positioner>
       </BaseSelect.Portal>
@@ -100,9 +119,9 @@ export function Select({ label, value, options, onValueChange, placeholder, disa
 }
 
 function ComboItem({ option, index, count }: { option: ChoiceOption; index?: number; count?: number }) {
-  return <BaseCombobox.Item index={index} value={option} disabled={option.disabled} className="choice-option" data-action={option.action || undefined}
+  return <BaseCombobox.Item index={index} value={option} disabled={option.disabled} data-primitive="" className={optionStyle} data-action={option.action || undefined}
     aria-setsize={count} aria-posinset={index === undefined ? undefined : index + 1}>
-    <BaseCombobox.ItemIndicator className="choice-check">{check}</BaseCombobox.ItemIndicator>
+    <BaseCombobox.ItemIndicator className={indicatorStyle}>{check}</BaseCombobox.ItemIndicator>
     <OptionCopy option={option} />
   </BaseCombobox.Item>
 }
@@ -110,10 +129,10 @@ function ComboItem({ option, index, count }: { option: ChoiceOption; index?: num
 function ComboList({ listRef, empty = 'no options' }: { listRef?: RefObject<VirtuosoHandle | null>; empty?: string }) {
   const options = BaseCombobox.useFilteredItems<ChoiceOption>()
   return <>
-    <BaseCombobox.Empty className="choice-empty">{empty}</BaseCombobox.Empty>
-    <BaseCombobox.List className="choice-list">
-      {listRef && options.length > 0 ? <Suspense fallback={<div className="choice-empty" role="status">loading options…</div>}>
-        <VirtualChoiceRows ref={listRef} className="choice-virtual"
+    <BaseCombobox.Empty className="choice-empty p-3 text-muted empty:p-0">{empty}</BaseCombobox.Empty>
+    <BaseCombobox.List className={listStyle}>
+      {listRef && options.length > 0 ? <Suspense fallback={<div className="choice-empty p-3 text-muted empty:p-0" role="status">loading options…</div>}>
+        <VirtualChoiceRows ref={listRef} className="choice-virtual h-[min(22.5rem,var(--available-height))]"
           style={{ height: `min(${options.length * 44}px, 19rem, var(--available-height, 50dvh))` }} data={options}
           computeItemKey={(_, option) => option.value} overscan={160}
           itemContent={(index, option) => <ComboItem option={option} index={index} count={options.length} />} />
@@ -130,18 +149,18 @@ function ComboField({ label, placeholder, inline, listRef, popupClassName = '', 
   const id = useId()
   const list = <ComboList listRef={listRef} empty={empty} />
   return <>
-    <div className="choice-field">
-      <label htmlFor={id} className="choice-field-label">{label}</label>
-      <BaseCombobox.InputGroup className="choice-input-group">
+    <div className="choice-field inline-flex flex-col gap-[3px] [.palette_&]:block">
+      <label htmlFor={id} className="choice-field-label font-mono text-[12px]/[18px] font-medium [.palette_&]:sr-only">{label}</label>
+      <BaseCombobox.InputGroup className={`choice-input-group ${flat} ${target} ${disabled} relative isolate inline-flex items-center [.palette_&]:w-[calc(100%-2*var(--focus-space))] [.palette_&]:m-(--focus-space)`}>
         {/* Inline (the palette) focuses on mount, so keys typed as the dialog opens are not lost before its own focus step. */}
-        <BaseCombobox.Input id={id} className="choice-input" data-ui="choice-input" placeholder={placeholder} autoComplete="off" spellCheck={false} autoFocus={inline} enterKeyHint={enterKeyHint} />
-        {onClear && <button type="button" className="choice-input-clear" aria-label={`clear ${label}`} onMouseDown={(event) => event.preventDefault()} onClick={onClear}>{cross}</button>}
-        {!inline && <BaseCombobox.Trigger className="choice-input-trigger" aria-label={`open ${label}`}>{caret}</BaseCombobox.Trigger>}
+        <BaseCombobox.Input data-primitive="" id={id} className={`choice-input ${flat} ${focus} ${disabled} h-target-pointer pointer-coarse:h-target-coarse min-w-0 w-full pl-[9px] pr-target-pointer pointer-coarse:pr-target-coarse [.choice-input-group:has(.choice-input-clear)_&]:pr-[calc(2*var(--target-pointer))] pointer-coarse:[.choice-input-group:has(.choice-input-clear)_&]:pr-[calc(2*var(--target-coarse))] py-0 font-sans text-[15px]/[24px] pointer-coarse:text-[16px] text-inherit placeholder:text-muted [.palette_&]:h-12 [.palette_&]:text-[15px]`} data-ui="choice-input" placeholder={placeholder} autoComplete="off" spellCheck={false} autoFocus={inline} enterKeyHint={enterKeyHint} />
+        {onClear && <button data-primitive="" type="button" className={`choice-input-clear ${inputButtonStyle} right-target-pointer pointer-coarse:right-target-coarse`} aria-label={`clear ${label}`} onMouseDown={(event) => event.preventDefault()} onClick={onClear}>{cross}</button>}
+        {!inline && <BaseCombobox.Trigger data-primitive="" className={`choice-input-trigger ${inputButtonStyle} right-0 data-[popup-open]:text-fg`} aria-label={`open ${label}`}>{caret}</BaseCombobox.Trigger>}
       </BaseCombobox.InputGroup>
     </div>
     {inline ? list : <BaseCombobox.Portal>
-      <BaseCombobox.Positioner className="choice-positioner" sideOffset={4} align="start">
-        <BaseCombobox.Popup className={`choice-popup ${popupClassName}`}>{list}</BaseCombobox.Popup>
+      <BaseCombobox.Positioner data-primitive="" className={positionerStyle} sideOffset={4} align="start">
+        <BaseCombobox.Popup data-primitive="" className={`${popupStyle} ${popupClassName}`}>{list}</BaseCombobox.Popup>
       </BaseCombobox.Positioner>
     </BaseCombobox.Portal>}
   </>
@@ -220,7 +239,7 @@ export function useClosable() {
 // popup and above every layer a trigger can live in (page, header, top bar, sheet, dialog), so the press that closes
 // the popup only closes it and never presses what is under it.
 export function DismissLayer({ of: Backdrop }: { of: typeof BaseSelect.Backdrop | typeof BaseMenu.Backdrop | typeof BasePopover.Backdrop }) {
-  return <Backdrop className="choice-backdrop" onPointerDown={swallowTap} />
+  return <Backdrop className="choice-backdrop fixed inset-0 z-(--layer-popup)" onPointerDown={swallowTap} />
 }
 
 // The whole tap on the layer only closes: WebKit's touch adjustment can send its mouse events and click to the nearest
@@ -256,10 +275,10 @@ function MenuFrame({ label, trigger, note, finalFocus, children }: { label: stri
     <BaseMenu.Trigger render={trigger} />
     <BaseMenu.Portal>
       <DismissLayer of={BaseMenu.Backdrop} />
-      <BaseMenu.Positioner className="choice-positioner" sideOffset={4} align="start">
-        <BaseMenu.Popup finalFocus={finalFocus} className="choice-popup choice-menu" aria-label={label} aria-describedby={note ? noteId : undefined}>
+      <BaseMenu.Positioner data-primitive="" className={positionerStyle} sideOffset={4} align="start">
+        <BaseMenu.Popup data-primitive="" finalFocus={finalFocus} className={`${popupStyle} choice-menu ${scrollCue} max-h-(--available-height) p-1 overscroll-contain`} aria-label={label} aria-describedby={note ? noteId : undefined}>
           {children}
-          {note && <p id={noteId} className="choice-menu-note">{note}</p>}
+          {note && <p id={noteId} className="choice-menu-note m-[4px_0_0] px-2 pt-[6px] pb-1 text-muted text-xs wrap-anywhere">{note}</p>}
         </BaseMenu.Popup>
       </BaseMenu.Positioner>
     </BaseMenu.Portal>
@@ -271,8 +290,8 @@ function MenuFrame({ label, trigger, note, finalFocus, children }: { label: stri
 export function Menu({ label, trigger, note, finalFocus, children }: { label: string; trigger: ReactElement; note?: ReactNode; finalFocus?: BaseMenu.Popup.Props['finalFocus']; children: ReactNode }) {
   return <MenuFrame label={label} trigger={trigger} note={note} finalFocus={finalFocus}>
     {Children.map(children, (child) => isValidElement<{ disabled?: boolean }>(child) && (child.type === 'a'
-      ? <BaseMenu.LinkItem className="choice-option choice-menu-item" render={child} />
-      : <BaseMenu.Item className="choice-option choice-menu-item" render={child} nativeButton disabled={child.props.disabled} />))}
+      ? <BaseMenu.LinkItem data-primitive="" className={menuItemStyle} render={child} />
+      : <BaseMenu.Item data-primitive="" className={menuItemStyle} render={child} nativeButton disabled={child.props.disabled} />))}
   </MenuFrame>
 }
 
@@ -285,10 +304,11 @@ export function CheckMenu({ label, trigger, options, values, onValuesChange }: {
   label: string; trigger: ReactElement; options: ChoiceOption[]; values: string[]; onValuesChange: (values: string[]) => void
 }) {
   return <MenuFrame label={label} trigger={trigger}>
-    {options.map((option) => <BaseMenu.CheckboxItem key={option.value} className="choice-option choice-menu-item" closeOnClick={false}
+    {options.map((option) => <BaseMenu.CheckboxItem key={option.value} data-primitive="" className={menuItemStyle} closeOnClick={false}
       checked={values.includes(option.value)} disabled={option.disabled}
       onCheckedChange={(checked) => onValuesChange(toggled(options, values, option.value, checked))}>
-      <span className="choice-menu-box"><BaseMenu.CheckboxItemIndicator className="choice-box-mark">{check}</BaseMenu.CheckboxItemIndicator></span>
+      <span aria-hidden="true" className={`${markerStyle} [[data-checked]>&]:hidden`}>[ ]</span>
+      <span aria-hidden="true" className={`${markerStyle} [:not([data-checked])>&]:hidden`}>[x]</span>
       <OptionCopy option={option} />
     </BaseMenu.CheckboxItem>)}
   </MenuFrame>
@@ -298,7 +318,7 @@ export function CheckMenu({ label, trigger, options, values, onValuesChange }: {
 export function CheckGroup({ label, options, values, onValuesChange }: {
   label: string; options: ChoiceOption[]; values: string[]; onValuesChange: (values: string[]) => void
 }) {
-  return <fieldset className="choice-fieldset"><legend>{label}</legend><div className="choice-fieldset-items">
+  return <fieldset className={fieldsetStyle}><legend>{label}</legend><div className="choice-fieldset-items grid gap-[2px]">
     {options.map((option) => <Checkbox key={option.value} checked={values.includes(option.value)} disabled={option.disabled}
       onCheckedChange={(checked) => onValuesChange(toggled(options, values, option.value, checked))} label={<OptionCopy option={option} />} />)}
   </div></fieldset>
@@ -326,8 +346,8 @@ export function Popover({ label, trigger, side = 'bottom', initialFocusId, child
     <BasePopover.Trigger render={trigger} />
     <BasePopover.Portal>
       <DismissLayer of={BasePopover.Backdrop} />
-      <BasePopover.Positioner className="choice-positioner" side={side} sideOffset={4} align="start" collisionPadding={8}>
-        <BasePopover.Popup className="choice-popup choice-pop" aria-label={label} initialFocus={initialFocusId ? () => document.getElementById(initialFocusId) : undefined} finalFocus={() => {
+      <BasePopover.Positioner data-primitive="" className={positionerStyle} side={side} sideOffset={4} align="start" collisionPadding={8}>
+        <BasePopover.Popup data-primitive="" className={`${popupStyle} choice-pop min-w-[min(16rem,calc(100vw-16px))] p-[10px] text-[13px] wrap-anywhere [&_p]:m-[0_0_8px] [&>p:last-child]:m-0 [&_.input]:min-w-0 [&_.input]:max-w-full`} aria-label={label} initialFocus={initialFocusId ? () => document.getElementById(initialFocusId) : undefined} finalFocus={() => {
           // Closed by another layer that took focus (the palette, through closePopups): focus stays there.
           if (focusInModal()) return false
           const to = focusTo.current?.()
@@ -339,14 +359,17 @@ export function Popover({ label, trigger, side = 'bottom', initialFocusId, child
   </BasePopover.Root>
 }
 
-export function Checkbox({ checked, onCheckedChange, label, disabled = false }: {
+export function Checkbox({ checked, onCheckedChange, label, disabled = false, indeterminate }: {
+  indeterminate?: boolean
   checked: boolean
   onCheckedChange: (checked: boolean) => void
   label: ReactNode
   disabled?: boolean
 }) {
-  return <label className="choice-check-label"><BaseCheckbox.Root className="choice-box" data-ui="choice-box" checked={checked}
-    onCheckedChange={onCheckedChange} disabled={disabled}><BaseCheckbox.Indicator className="choice-box-mark">{check}</BaseCheckbox.Indicator>
+  return <label className={labelStyle}><BaseCheckbox.Root data-primitive="" className={boxStyle} data-ui="choice-box" checked={checked} indeterminate={indeterminate}
+    onCheckedChange={onCheckedChange} disabled={disabled}><span aria-hidden="true" className={`${markerStyle} [[data-checked]>&]:hidden [[data-indeterminate]>&]:hidden`}>[ ]</span>
+    <span aria-hidden="true" className={`${markerStyle} [[data-unchecked]>&]:hidden [[data-indeterminate]>&]:hidden`}>[x]</span>
+    <span aria-hidden="true" className={`${markerStyle} [:not([data-indeterminate])>&]:hidden`}>[-]</span>
   </BaseCheckbox.Root><span>{label}</span></label>
 }
 
@@ -358,10 +381,11 @@ export function RadioGroup({ label, value, options, onValueChange, disabled = fa
   disabled?: boolean
 }) {
   const legendId = useId()
-  return <fieldset className="choice-fieldset"><legend id={legendId}>{label}</legend><BaseRadioGroup aria-labelledby={legendId} className="choice-fieldset-items" value={value}
-    onValueChange={onValueChange} disabled={disabled}>{options.map((option) => <label className="choice-check-label" key={option.value}>
-      <BaseRadio.Root className="choice-box choice-radio" data-ui="choice-radio" value={option.value} disabled={option.disabled}>
-        <BaseRadio.Indicator className="choice-radio-mark" />
+  return <fieldset className={fieldsetStyle}><legend id={legendId}>{label}</legend><BaseRadioGroup aria-labelledby={legendId} className="choice-fieldset-items grid gap-[2px]" value={value}
+    onValueChange={onValueChange} disabled={disabled}>{options.map((option) => <label className={labelStyle} key={option.value}>
+      <BaseRadio.Root data-primitive="" className={`${boxStyle} choice-radio`} data-ui="choice-radio" value={option.value} disabled={option.disabled}>
+        <span aria-hidden="true" className={`${markerStyle} [[data-checked]>&]:hidden`}>( )</span>
+        <span aria-hidden="true" className={`${markerStyle} [[data-unchecked]>&]:hidden`}>(*)</span>
       </BaseRadio.Root><span>{option.label}</span>
     </label>)}</BaseRadioGroup></fieldset>
 }
@@ -377,8 +401,8 @@ export function Tooltip({ content, shortcut, placement = 'top', disabled = false
     <BaseTooltip.Root>
       <BaseTooltip.Trigger render={children} delay={300} disabled={disabled} />
       <BaseTooltip.Portal>
-        <BaseTooltip.Positioner className="choice-positioner tooltip-positioner" side={placement} sideOffset={7}>
-          <BaseTooltip.Popup className="choice-tooltip" role="tooltip"><span>{content}</span>{shortcut && <span className="choice-tooltip-shortcut">{shortcut}</span>}</BaseTooltip.Popup>
+        <BaseTooltip.Positioner className={`${positionerStyle} tooltip-positioner pointer-coarse:hidden`} side={placement} sideOffset={7}>
+          <BaseTooltip.Popup data-primitive="" className={`choice-tooltip flex gap-2 px-[7px] py-1 border-0 rounded-control bg-canvas text-fg [box-shadow:var(--shadow-pop)] text-[12px] whitespace-nowrap origin-(--transform-origin) [transition:transform_140ms_ease-out,opacity_120ms_ease-out] data-[starting-style]:opacity-0 data-[ending-style]:opacity-0 data-[starting-style]:[transform:scale(.97)] data-[ending-style]:[transform:scale(.97)] data-[instant]:[transition:none] motion-reduce:[transition:opacity_80ms_ease-out] motion-reduce:data-[starting-style]:transform-none motion-reduce:data-[ending-style]:transform-none`} role="tooltip"><span>{content}</span>{shortcut && <span className="choice-tooltip-shortcut text-muted">{shortcut}</span>}</BaseTooltip.Popup>
         </BaseTooltip.Positioner>
       </BaseTooltip.Portal>
     </BaseTooltip.Root>

@@ -1,5 +1,6 @@
 import { Dialog as Base } from '@base-ui/react/dialog'
 import { type KeyboardEvent, type MouseEvent, type ReactNode, type SyntheticEvent, type RefObject, useRef, useState } from 'react'
+import { buttonStyle, iconButtonStyle } from './ui'
 import { actsOnOnePress, isSecondPress } from './onePress'
 
 // WebKit does not focus buttons on pointer activation. Give Base UI the real opener.
@@ -79,6 +80,10 @@ type Props = {
   children: (cancel: ReactNode, complete: (afterClose?: () => void) => void) => ReactNode
 }
 
+const transition = 'fixed z-(--layer-dialog) opacity-100 duration-160 ease-out data-[starting-style]:opacity-0 data-[ending-style]:opacity-0 data-[ending-style]:duration-120 motion-reduce:data-[open]:[transition:none] motion-reduce:data-[closed]:[transition:none]'
+// Phone filter and account targets must stay full-size throughout the fade.
+const popupStyle = `${transition} transition-[opacity,scale] rounded-float border-0 [box-shadow:var(--shadow-pop)] focus:outline-none [&:not(.viewer)]:bg-canvas [&:not(.viewer)]:text-fg motion-safe:[@media(min-width:701px)]:[&:not(.viewer):is([data-starting-style],[data-ending-style])]:scale-[.97] motion-safe:[@media(max-width:700px)]:[&:not(.viewer,.agent-settings,:has(>.tasks-filters)):is([data-starting-style],[data-ending-style])]:scale-[.97] [&.palette]:[transition:none]`
+
 export function Dialog({ open, onOpenChange, title, description, intent, initialFocus = 'first', finalFocus,
   busy, closeLabel = 'cancel', closeIcon, className = '', children }: Props) {
   const cancel = useRef<HTMLButtonElement>(null)
@@ -118,8 +123,8 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
     action?.()
   }}>
     <Base.Portal>
-      <Base.Backdrop className="dialog-backdrop" forceRender />
-      <Base.Popup ref={actsOnOnePress} className={`dialog ${className}`} aria-modal="true" aria-busy={busy || undefined} data-error-row={busy === undefined ? undefined : ''} onKeyDown={containTab}
+      <Base.Backdrop className={`dialog-backdrop ${transition} inset-0 bg-scrim transition-opacity [&:has(~.dialog.palette)]:[transition:none]`} forceRender />
+      <Base.Popup ref={actsOnOnePress} data-primitive="" className={`dialog ${popupStyle} ${className}`} aria-modal="true" aria-busy={busy || undefined} data-error-row={busy === undefined ? undefined : ''} onKeyDown={containTab}
         // A closing dialog takes no press.
         onClickCapture={(event) => { if (ending.current) ignore(event) }}
         onSubmitCapture={(event) => { if (ending.current) ignore(event) }}
@@ -135,7 +140,7 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
         {edge(true)}
         <Base.Title ref={heading} className="dialog-title" tabIndex={initialFocus === 'title' ? -1 : undefined}>{title}</Base.Title>
         {description && <Base.Description render={<div />}>{description}</Base.Description>}
-        {children(<Base.Close ref={cancel} className={closeIcon ? 'icon-button' : 'button ghost dialog-close'}
+        {children(<Base.Close ref={cancel} data-primitive="" className={closeIcon ? `icon-button ${iconButtonStyle}` : `button ghost dialog-close ${buttonStyle} min-h-target-pointer pointer-coarse:min-h-target-coarse [@media(max-width:700px)]:min-h-target-coarse [.viewer_&]:text-[#e4e5e9] [.viewer_&]:hover:bg-[rgb(255_255_255_/_0.12)]`}
           aria-label={closeIcon ? closeLabel : undefined} disabled={busy}>{closeIcon ?? closeLabel}</Base.Close>, complete)}
         {edge(false)}
       </Base.Popup>

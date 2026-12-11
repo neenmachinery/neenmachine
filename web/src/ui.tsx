@@ -8,6 +8,22 @@ export { CheckGroup, CheckMenu, Checkbox, closePopups, Combobox, DismissLayer, M
 
 const classes = (...names: (string | undefined)[]) => names.filter(Boolean).join(' ')
 
+const focus = 'outline-none outline-offset-(--focus-ring-offset) focus-visible:[outline:var(--focus-ring-width)_solid_var(--accent)] forced-colors:focus-visible:[outline-color:Highlight]'
+const target = 'min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse'
+const flat = 'box-border rounded-control border-0 bg-transparent touch-manipulation scroll-m-(--focus-space)'
+const press = '[@media(hover:hover)_and_(pointer:fine)]:enabled:not-aria-disabled:hover:underline enabled:not-aria-disabled:active:underline data-[popup-open]:underline aria-expanded:underline'
+const disabled = 'disabled:cursor-default aria-disabled:cursor-default forced-colors:disabled:text-[GrayText] forced-colors:aria-disabled:text-[GrayText] forced-colors:disabled:opacity-100 forced-colors:aria-disabled:opacity-100'
+
+// Base Dialog.Close uses these same native control treatments without changing its Base UI render path.
+export const buttonStyle = classes(flat, focus, press, disabled,
+  'inline-flex items-center justify-center gap-[6px] px-[10px] py-0 font-mono text-[13px]/[20px] font-medium text-fg no-underline select-none cursor-pointer',
+  'disabled:opacity-55 aria-disabled:opacity-55 aria-pressed:underline aria-selected:underline [&.ghost]:text-muted [&.danger]:text-danger data-[failed]:text-danger [&.primary:not(.agent-compose_>_*)]:bg-primary [&.primary:not(.agent-compose_>_*)]:text-on-primary [.agent-compose_>&]:text-muted [.agent-compose_>&]:bg-transparent [.agent-compose_>&]:disabled:opacity-55 [.agent-account-remove&]:enabled:not-aria-disabled:text-danger [&.filter-clear]:px-[6px] [&.filter-clear]:font-normal [&_.glyph]:-ml-[2px]',
+  '[.poll-status_>&]:px-0 [.poll-status_>&]:h-auto [.poll-status_>&]:[font:inherit] [.poll-status_>&:not([data-failed])]:text-inherit [.site-menu_>&]:text-[length:inherit] [.tasks-ticket-choices_>&]:text-muted [.tasks-ticket-choices_>&]:font-normal [.agent-compose_>&]:px-0')
+export const iconButtonStyle = classes(flat, focus, press, disabled, target,
+  'inline-grid [@media(min-width:701px)]:[.sidebar_&.menu-button]:hidden size-target-pointer pointer-coarse:size-target-coarse place-items-center p-0 text-muted cursor-pointer disabled:opacity-35 aria-disabled:opacity-35 data-[failed]:text-danger pointer-coarse:[&.search-button]:w-auto pointer-coarse:[&.search-button]:px-[10px]')
+const inputStyle = classes(flat, focus, target,
+  'h-target-pointer pointer-coarse:h-target-coarse px-[10px] py-0 font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] text-fg placeholder:text-muted')
+
 // `busy`: the button is working (loading, refreshing, retrying). It stays focusable and ignores presses, because a
 // `disabled` button drops keyboard focus to the page. Use `disabled` only for an action that is not available.
 // `failed`: the button's last write failed (`data-failed`). Give it with `busy` on a guarded write button (onePress.ts):
@@ -15,28 +31,28 @@ const classes = (...names: (string | undefined)[]) => names.filter(Boolean).join
 // `compact`: the plain `.button` control height (28px on a desktop), for a row of plain `.button` siblings; without it,
 // the primitive's pointer target height.
 export const Button = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { busy?: boolean; failed?: boolean; compact?: boolean }>(function Button({ className, type = 'button', busy, failed, compact, onClick, ...props }, ref) {
-  return <button {...props} ref={ref} type={type} className={classes('button', className)} data-ui={compact ? undefined : 'button'} data-failed={failed || undefined}
+  return <button {...props} ref={ref} type={type} className={classes('button', buttonStyle, compact ? 'h-control' : classes(target, 'h-target-pointer pointer-coarse:h-target-coarse'), className)} data-primitive="" data-ui={compact ? undefined : 'button'} data-failed={failed || undefined}
     aria-disabled={busy || props['aria-disabled']} onClick={busy ? (event) => event.preventDefault() : onClick} />
 })
 
 export const IconButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { failed?: boolean }>(function IconButton({ className, type = 'button', failed, ...props }, ref) {
-  return <button {...props} ref={ref} type={type} className={classes('icon-button', className)} data-ui="icon-button" data-failed={failed || undefined} />
+  return <button {...props} ref={ref} type={type} className={classes('icon-button', iconButtonStyle, className)} data-primitive="" data-ui="icon-button" data-failed={failed || undefined} />
 })
 
 export function LinkButton({ className, ...props }: Omit<NavLinkProps, 'className'> & { className?: string }) {
-  return <NavLink {...props} className={classes('link-button', className)} data-ui="link-button" />
+  return <NavLink {...props} className={classes('link-button', flat, focus, target, 'px-[6px] [.collapsed_&.brand]:p-[6px]', className)} data-primitive="" data-ui="link-button" />
 }
 
 export function ListRow({ className, ...props }: Omit<NavLinkProps, 'className'> & { className?: string }) {
-  return <NavLink {...props} className={classes('list-row', className)} data-ui="list-row" />
+  return <NavLink {...props} className={classes('list-row', flat, focus, target, 'px-2 [.collapsed_.sidebar_&]:p-0 [.boards-list_&]:min-w-0 aria-[current=page]:text-fg aria-[current=page]:underline [@media(hover:hover)_and_(pointer:fine)]:hover:underline active:underline', className)} data-primitive="" data-ui="list-row" />
 }
 
 export function Breadcrumb({ className, ...props }: LinkProps) {
-  return <Link {...props} className={classes('breadcrumb', className)} data-ui="breadcrumb" />
+  return <Link {...props} className={classes('breadcrumb', flat, focus, target, 'px-[6px] active:underline', className)} data-primitive="" data-ui="breadcrumb" />
 }
 
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function Input({ className, ...props }, ref) {
-  return <input {...props} ref={ref} className={classes('input', className)} data-ui="input" />
+  return <input {...props} ref={ref} className={classes('input', inputStyle, className)} data-primitive="" data-ui="input" />
 })
 
 const search = shortcuts.everywhere.search
@@ -85,10 +101,11 @@ export function PageHeader({ title, beside, focusable, children }: { title: Reac
 export function Segmented<T extends string>({ label, name, value, options, onChange }: {
   label: string; name: string; value: T; options: { value: T; label: ReactNode; title?: string }[]; onChange: (value: T) => void
 }) {
-  return <fieldset className="segmented">
+  return <fieldset className="segmented m-0 inline-flex min-w-0 flex-none gap-[2px] border-0 p-[2px] pointer-coarse:p-0">
     <legend className="sr-only">{label}</legend>
-    {options.map((option) => <label key={option.value} title={option.title}>
-      <input type="radio" name={name} value={option.value} checked={value === option.value} onChange={() => onChange(option.value)} />{option.label}
+    {options.map((option) => <label key={option.value} title={option.title} data-primitive="" className={classes(target, 'relative inline-flex items-center gap-[6px] whitespace-nowrap px-2 font-mono text-[13px] font-medium text-muted select-none cursor-pointer touch-manipulation pointer-coarse:px-[10px] pointer-coarse:text-[15px] has-checked:text-fg has-checked:underline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-focus -outline-offset-2 forced-colors:has-[:focus-visible]:outline-[Highlight] [@media(hover:hover)_and_(pointer:fine)]:hover:underline')}>
+      <span aria-hidden="true" className="w-[3ch] shrink-0 whitespace-pre [[data-primitive]:not(:has(:checked))>&]:hidden">(*)</span><span aria-hidden="true" className="w-[3ch] shrink-0 whitespace-pre [[data-primitive]:has(:checked)>&]:hidden">( )</span>
+      <input data-primitive="" className="absolute inset-0 size-full m-0 opacity-0 cursor-inherit" type="radio" name={name} value={option.value} checked={value === option.value} onChange={() => onChange(option.value)} />{option.label}
     </label>)}
   </fieldset>
 }
@@ -236,7 +253,7 @@ export function SearchField({ value, onChange, label, placeholder, onEscape }: {
   return (
     <div className="search-field">
       <Glyph name="search" />
-      <input ref={input} className="input" type="search" aria-label={label} placeholder={placeholder} title={`${label} (${search.keys[0]})`} aria-keyshortcuts={ariaKeys(search)}
+      <input ref={input} className={classes('input', inputStyle, 'w-full pl-7 text-ellipsis [&::-webkit-search-cancel-button]:hidden [:is(.activity,.artifact-search)_&]:min-w-0 pointer-fine:placeholder-shown:pr-[30px] [.search-field:has(.search-clear)_&]:pr-7')} data-primitive="" type="search" aria-label={label} placeholder={placeholder} title={`${label} (${search.keys[0]})`} aria-keyshortcuts={ariaKeys(search)}
         autoComplete="off" spellCheck={false} value={value} onChange={(event) => onChange(event.target.value)} onKeyDown={(event) => {
           if (searchFieldKey(event.key, event.currentTarget, value ? () => onChange('') : null, onEscape)) event.preventDefault()
         }} />

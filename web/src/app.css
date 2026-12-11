@@ -1,13 +1,16 @@
 @layer theme, base, vendor, legacy, components, vendor-overrides, utilities;
 
 @import "tailwindcss/theme.css" layer(theme);
-/* Keep scanning off until the first utility migration: legacy classes such as
-   sr-only already match utility names. */
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 
 @import "./skeleton.css";
 @import "./style.css";
-@import "./primitives.css";
+
+/* Only migrated seams and their public-state fixture, not pages or the published kit. */
+@source "./ui.tsx";
+@source "./choices.tsx";
+@source "./Dialog.tsx";
+@source "../check/choices-harness.tsx";
 
 @font-face {
   font-family: 'IBM Plex Sans';

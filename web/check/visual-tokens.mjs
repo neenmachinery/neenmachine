@@ -2,9 +2,13 @@
 // Manual check against a built preview: node check/visual-tokens.mjs http://127.0.0.1:4173
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { readdirSync, readFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import postcss from 'postcss'
 import { chromium, webkit } from 'playwright'
+
+const rawFamilies = ['button', 'icon-button', 'input', 'select', 'menu-row', 'nav a', 'data-ui']
+const rawOwners = Object.fromEntries(rawFamilies.map(family => [family, new Set()]))
 
 function auditStylesheets() {
   const web = new URL('../', import.meta.url)
@@ -21,7 +25,7 @@ function auditStylesheets() {
 
   const imports = {
     'app.css': ['"tailwindcss/theme.css" layer(theme)', '"tailwindcss/utilities.css" layer(utilities) source(none)',
-      '"./skeleton.css"', '"./style.css"', '"./primitives.css"'],
+      '"./skeleton.css"', '"./style.css"'],
     'pages/board.css': ['"@excalidraw/excalidraw/index.css" layer(vendor)'],
   }
   const order = 'theme, base, vendor, legacy, components, vendor-overrides, utilities'
@@ -41,7 +45,7 @@ function auditStylesheets() {
     'pages/board.css:.board-editor *, .board-history-sheet *, .board-image-dialog *:transition-duration:0s',
   ])
   const files = readdirSync(new URL('src/', web), { recursive: true }).filter(path => path.endsWith('.css')).sort()
-  assert.deepEqual(files, ['app.css', 'pages/board.css', 'pages/boards.css', 'pages/pageReader.css', 'primitives.css', 'skeleton.css', 'style.css'])
+  assert.deepEqual(files, ['app.css', 'pages/board.css', 'pages/boards.css', 'pages/pageReader.css', 'skeleton.css', 'style.css'])
   for (const file of files) {
     const css = postcss.parse(read(`src/${file}`), { from: `src/${file}` })
     const rules = css.nodes.filter(node => node.type !== 'comment')
@@ -54,11 +58,13 @@ function auditStylesheets() {
       if (node.name === 'layer' && node !== rules[0]) assert(node.nodes, `${file}: unexpected layer order declaration`)
     })
     if (file === 'app.css') {
+      assert.deepEqual(rules.filter(node => node.name === 'source').map(node => node.params),
+        ['"./ui.tsx"', '"./choices.tsx"', '"./Dialog.tsx"', '"../check/choices-harness.tsx"'])
       assert.equal(rules[0].name, 'layer')
       assert.equal(rules[0].params, order)
       assert.equal(rules[0].nodes, undefined)
       for (const node of rules.slice(1)) {
-        assert(node.type === 'atrule' && (['import', 'font-face', 'theme'].includes(node.name) ||
+        assert(node.type === 'atrule' && (['import', 'font-face', 'theme', 'source'].includes(node.name) ||
           node.name === 'layer' && node.params === 'base'), `${file}: unexpected ${node}`)
       }
     } else {
@@ -67,6 +73,15 @@ function auditStylesheets() {
         `${file}: put temporary authored CSS in one @layer legacy block`)
       authored[0].walkAtRules('layer', () => assert.fail(`${file}: unexpected nested layer`))
     }
+    if (file === 'style.css') css.walkRules(rule => {
+      for (const selector of rule.selectors) {
+        if (!selector.includes(':not(:where([data-primitive]))') && !selector.includes(':where(:not([data-primitive]))') && selector !== '.select' && !selector.startsWith('.select ') && !selector.startsWith(':is(.input:not(:where([data-primitive])), .select)')) continue
+        for (const family of rawFamilies) {
+          const pattern = family === 'data-ui' ? /\[data-ui=/ : family === 'nav a' ? /nav a/ : new RegExp(`\\.${family}(?![\\w-])`)
+          if (pattern.test(selector)) rawOwners[family].add(selector.replace(/::[\w-]+$/, ''))
+        }
+      }
+    })
     css.walkDecls(node => {
       if (!node.important) return
       assert(existingImportant.delete(`${file}:${node.parent.selector}:${node.prop}:${node.value}`), `${file}: new or changed ${node}`)
@@ -75,7 +90,8 @@ function auditStylesheets() {
   const git = (...args) => execFileSync('git', args, { cwd: web, encoding: 'utf8' }).trim()
   assert.equal(git('diff', '--name-only', 'origin/main...HEAD', '--', 'kit/v1'), '', 'published kit changed in this branch')
   assert.equal(git('status', '--short', '--', 'kit/v1'), '', 'published kit changed in the worktree')
-  console.log('tailwind coexistence source audit: pass')
+  for (const [family, selectors] of Object.entries(rawOwners)) assert(selectors.size, `missing raw owner inventory: ${family}`)
+  console.log('tailwind coexistence source audit: pass', Object.fromEntries(Object.entries(rawOwners).map(([family, selectors]) => [family, selectors.size])))
 }
 
 auditStylesheets()
@@ -103,14 +119,13 @@ const probes = `
   <div class="agent-assistant"><div class="markdown"><p>The agent is ready.</p><div class="agent-markdown-plain">All checks passed.</div></div></div>
   <p class="page-note-text">The proof skips a step.</p><p class="lede">Review the active services.</p>
   <label for="visual-input">search</label><input class="input" id="visual-input" value="service">
-  <textarea class="input">follow-up checklist</textarea><input class="choice-input" value="ready">
+  <textarea class="input">follow-up checklist</textarea>
   <div class="agent-compose"><textarea class="input">check the backup</textarea></div>
   <div class="page-notes-compose"><textarea class="input">add a note</textarea></div>
   <input class="board-title-input input" value="ux board">
   <button class="button primary" data-ui="button">create</button><span class="tasks-key">UX-1</span><time>${now}</time>
   <i class="status-dot"></i><i class="agent-spinner"></i><span class="board-connection live">live</span>
-  <button class="choice-radio"><i class="choice-radio-mark"></i></button>
-  <button class="choice-box"></button><i class="choice-menu-box"></i><button class="viewer-nav">next</button>
+  <button class="viewer-nav">next</button>
   <div class="board-canvas"><div class="excalidraw"><div class="App-menu_top"><div class="App-toolbar">toolbar</div></div></div></div>`
 
 function luminance(rgb) {
@@ -196,12 +211,12 @@ async function check(page, colorScheme, phone) {
   const rounded = await page.locator('#visual *, #root *').evaluateAll(els => els.flatMap(el => {
     if (!el.getClientRects().length || getComputedStyle(el).visibility === 'hidden') return []
     const style = getComputedStyle(el)
-    const want = el.matches('.status-dot, .choice-radio-mark, .agent-spinner') ? '50%' : '0px'
+    const want = el.matches('.status-dot, .agent-spinner') ? '50%' : '0px'
     return ['borderTopLeftRadius', 'borderTopRightRadius', 'borderBottomLeftRadius', 'borderBottomRightRadius']
       .filter(prop => style[prop] !== want).map(prop => `${el.tagName}.${el.className} ${prop}=${style[prop]} expected ${want}`)
   }))
   assert.deepEqual(rounded, [])
-  for (const [selector, want] of [['.choice-box', '0px'], ['.choice-radio', '50%'], ['.board-connection', '50%']]) {
+  for (const [selector, want] of [['.board-connection', '50%']]) {
     const radius = await page.locator(`#visual ${selector}`).evaluate(el => getComputedStyle(el, '::before').borderRadius)
     assert.equal(radius, want, `${selector}::before`)
   }
@@ -261,4 +276,318 @@ for (const engine of [chromium, webkit]) {
       } finally { await page.close() }
     }
   } finally { await browser.close() }
+}
+
+// BEGIN computed control contract (also used by the scratch route capture).
+const actionable = 'button, a[href], input:not([type=hidden], [type=range], [type=file], [type=color]), select, textarea, [role=button], [role=combobox], [role=checkbox], [role=radio], [role=switch], [role=menuitem], [role=menuitemcheckbox], [role=menuitemradio], [role=option], [role=tab]'
+const excluded = '.sidebar, .site-menu, .tasks-views, .row > a, .list-select-row, .finder-row, [data-ui="list-row"], .board-canvas .excalidraw, .board-zoom, .board-peers, .viewer-button'
+const surfaces = 'main, .dialog, .choice-popup, .agent-sheet, .detail-panel, .notices .notice, .chat-bubble, .agent-user-text, .markdown, pre'
+function controlContract(elements, { actionable, excluded, surfaces, sweep = false, overlay = false }) {
+  const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
+  const pixel = (...colors) => {
+    ctx.clearRect(0, 0, 1, 1)
+    for (const color of colors) { ctx.fillStyle = color; ctx.fillRect(0, 0, 1, 1) }
+    return [...ctx.getImageData(0, 0, 1, 1).data]
+  }
+  const swatch = document.createElement('i')
+  document.body.append(swatch)
+  const token = (prop, value) => { swatch.style[prop] = value; return getComputedStyle(swatch)[prop] }
+  const borders = ['Top', 'Right', 'Bottom', 'Left']
+  const ground = el => {
+    const stack = []
+    for (; el; el = el.parentElement) stack.unshift(getComputedStyle(el).backgroundColor)
+    return stack
+  }
+  const area = el => { const r = el.getBoundingClientRect(); return r.width * r.height }
+  const all = []
+  for (const el of elements) {
+    const s = getComputedStyle(el)
+    if (sweep && (!area(el) || s.visibility !== 'visible' || el.closest(excluded))) continue
+    const primary = el.matches('.button.primary:not(.agent-compose > *)')
+    const border = borders.map(side => s[`border${side}Width`])
+    const focus = el.matches(':focus-visible')
+    const forced = matchMedia('(forced-colors: active)').matches
+    const wantColor = token('color', forced ? 'Highlight' : 'var(--accent)')
+    const wantShadow = overlay ? token('boxShadow', 'var(--shadow-pop)') : 'none'
+    const fill = overlay || primary ? token('backgroundColor', overlay ? 'var(--bg)' : 'var(--fg)') : null
+    const bad = []
+    if (s.borderRadius !== '0px') bad.push('radius')
+    if (border.some(width => width !== '0px')) bad.push('border')
+    if (s.boxShadow !== wantShadow) bad.push('shadow')
+    if ((!overlay && s.backgroundImage !== 'none') || (fill ? String(pixel(s.backgroundColor)) !== String(pixel(fill)) : pixel(s.backgroundColor)[3] !== 0)) bad.push('background')
+    if (focus && !overlay ? s.outlineStyle !== 'solid' || s.outlineWidth !== '2px' || String(pixel(s.outlineColor)) !== String(pixel(wantColor)) : s.outlineStyle !== 'none') bad.push('outline')
+    const wrappers = []
+    for (let parent = el.parentElement; !overlay && parent && !parent.matches(surfaces); parent = parent.parentElement) {
+      if (area(parent) > 6 * area(el) || parent.querySelectorAll(actionable).length > 6 || parent.matches('.agent-compose-card, .agent-compose')) continue
+      const p = getComputedStyle(parent)
+      const boxed = borders.every(side => parseFloat(p[`border${side}Width`]) > 0 && !/^(hidden|none)$/.test(p[`border${side}Style`]) && pixel(p[`border${side}Color`])[3] > 0)
+      const under = ground(parent.parentElement)
+      if (boxed || p.boxShadow !== 'none' || String(pixel(...under, p.backgroundColor)) !== String(pixel(...under))) {
+        wrappers.push(parent.className || parent.tagName)
+        bad.push('wrapper')
+      }
+    }
+    all.push({ element: `${el.tagName}.${el.className}`, label: el.getAttribute('aria-label') || el.textContent.trim().slice(0, 60),
+      border, background: s.backgroundColor, shadow: s.boxShadow, outline: s.outline, focus, primary, wrappers, bad })
+  }
+  swatch.remove()
+  return all
+}
+// END computed control contract.
+
+const args = { actionable, excluded, surfaces }
+const readControl = (locator, overlay = false) => locator.evaluateAll(controlContract, { ...args, overlay })
+const offenders = values => values.filter(v => v.bad.length)
+const gallery = '/check/choices-harness.html?states'
+const choice = (page, role, name) => page.getByRole(role, { name, exact: true })
+const btn = (page, name) => choice(page, 'button', name)
+async function attr(locator, key, expected) { assert.equal(await locator.getAttribute(key), expected, key) }
+async function marker(locator, expected) {
+  const result = await locator.evaluate(el => [...el.querySelectorAll(':scope > span[aria-hidden="true"]')]
+    .filter(node => node.getClientRects().length).map(node => {
+      const s = getComputedStyle(node)
+      return [node.textContent, s.fontFamily, s.borderWidth, s.boxShadow]
+    }))
+  assert.equal(result.length, 1)
+  assert.equal(result[0][0], expected)
+  assert.match(result[0][1], /JetBrains Mono/)
+  assert.deepEqual(result[0].slice(2), ['0px', 'none'])
+  return result[0]
+}
+
+const decoration = el => el.evaluate(node => getComputedStyle(node).textDecorationLine)
+const secondary = p => p.locator('[data-state-case="secondary"]')
+const checkbox = (p, name) => choice(p, 'checkbox', name)
+const radio = (p, name) => choice(p, 'radio', name)
+const press = (el, phone) => phone ? el.tap() : el.click()
+async function tabTo(page, target) {
+  for (let i = 0; i < 150; i++) {
+    await page.keyboard.press(page.context().browser().browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab')
+    if (await target.evaluate(el => el === document.activeElement)) return
+  }
+  assert.fail(`Tab did not reach ${target}`)
+}
+
+const rows = {
+  default: async ({ page, specimen }) => {
+    const el = secondary(page)
+    assert(await el.isEnabled())
+    await specimen(el)
+  },
+  hover: async ({ page, specimen }) => {
+    const ghost = btn(page, 'ghost')
+    const fine = await page.evaluate(() => matchMedia('(hover:hover) and (pointer:fine)').matches)
+    if (fine) { await ghost.hover(); assert(await ghost.evaluate(el => el.matches(':hover'))) }
+    else { await ghost.tap(); await page.mouse.move(0, 0) }
+    await specimen(ghost)
+    assert.equal(await decoration(ghost), fine ? 'underline' : 'none')
+  },
+  'active/pressed': async ({ page, phone, specimen, shot }) => {
+    const el = secondary(page)
+    if (!phone) await el.hover()
+    const touch = phone && await page.context().newCDPSession(page).catch(() => null)
+    if (touch) {
+      const r = await el.boundingBox()
+      await touch.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x:r.x+r.width/2,y:r.y+r.height/2}]})
+    } else {
+      await el.hover()
+      await page.mouse.down()
+    }
+    try { await specimen(el); await shot() }
+    finally {
+      if (touch) await touch.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []})
+      else await page.mouse.up()
+    }
+    if (phone && !touch) {
+      await el.tap()
+      await specimen(el)
+    }
+    await tabTo(page, el)
+    await page.keyboard.down('Space')
+    try { await specimen(el) } finally { await page.keyboard.up('Space') }
+    const toggle = btn(page, 'toggle')
+    await press(toggle, phone)
+    await attr(toggle, 'aria-pressed', 'true')
+    await specimen(toggle)
+    assert.equal(await decoration(toggle), 'underline')
+  },
+  selected: async ({ page, specimen }) => {
+    const trigger = page.locator('.choice-trigger')
+    await tabTo(page, trigger)
+    await page.keyboard.press('Enter')
+    const option = page.getByRole('option', {selected: true})
+    await specimen(option)
+    assert(await option.locator(':scope > .choice-check').isVisible())
+  },
+  checked: async ({ page, phone, specimen, shot, result }) => {
+    const check = checkbox(page, 'checked example')
+    await attr(check, 'aria-checked', 'true')
+    await specimen(check)
+    result.markers = [await marker(check, '[x]')]
+    await shot()
+    await press(btn(page, 'gallery checks'), phone)
+    const item = page.getByRole('menuitemcheckbox').first()
+    await attr(item, 'aria-checked', 'true')
+    await specimen(item)
+    result.markers.push(await marker(item, '[x]'))
+  },
+  unchecked: async ({ page, specimen, result }) => {
+    const check = checkbox(page, 'unchecked example'), opt = radio(page, 'dense')
+    for (const el of [check, opt]) { await attr(el, 'aria-checked', 'false'); await specimen(el) }
+    result.markers = [await marker(check, '[ ]'), await marker(opt, '( )')]
+  },
+  indeterminate: async ({ page, specimen, result }) => {
+    const check = checkbox(page, 'mixed example')
+    const mixed = await check.getAttribute('data-indeterminate')
+    assert.notEqual(mixed, null)
+    await attr(check, 'aria-checked', 'mixed')
+    await specimen(check)
+    result.markers = [await marker(check, '[-]')]
+  },
+  disabled: async ({ page, phone, specimen, shot, result }) => {
+    const button = btn(page, 'disabled action'), check = checkbox(page, 'checked example')
+    for (const el of [button, check]) { assert(await el.isDisabled()); await specimen(el) }
+    result.markers = [await marker(check, '[x]')]
+    await shot()
+    await press(btn(page, 'gallery checks'), phone)
+    const row = page.getByRole('menuitemcheckbox').nth(1)
+    assert(await row.isDisabled())
+    await specimen(row)
+  },
+  'busy/loading': async ({ page, phone, specimen, result }) => {
+    const action = page.locator('[data-state-case="busy"]')
+    const before = await action.boundingBox()
+    await press(btn(page, 'toggle loading'), phone)
+    await attr(action, 'aria-disabled', 'true')
+    const after = await action.boundingBox()
+    result.geometry = {before, after}
+    assert.deepEqual(after, before)
+    await specimen(action)
+  },
+  'error/retry': async ({ page, phone, specimen, result }) => {
+    await press(btn(page, 'gallery dialog'), phone)
+    const action = btn(page, 'retry')
+    await action.waitFor()
+    await page.locator('.dialog[data-open]').evaluate(async el => {
+      await document.fonts.ready
+      await new Promise(resolve => requestAnimationFrame(resolve))
+      await Promise.all(el.getAnimations().map(animation => animation.finished))
+    })
+    const before = await action.boundingBox()
+    await press(action, phone)
+    await page.getByText('the write failed; retry', {exact: true}).waitFor()
+    assert.notEqual(await action.getAttribute('data-failed'), null)
+    const after = await action.boundingBox()
+    result.geometry = {before, after}
+    assert.deepEqual(after, before)
+    await specimen(action)
+  },
+  'open/closed': async ({ page, specimen, shot }) => {
+    for (const trigger of [page.locator('.choice-trigger'), btn(page, 'gallery menu'), btn(page, 'gallery dialog')]) {
+      await specimen(trigger)
+      await tabTo(page, trigger)
+      await page.keyboard.press('Enter')
+      const overlay = page.locator(':is(.choice-popup, .dialog)[data-open]')
+      await specimen(overlay, true)
+      await shot()
+      await page.keyboard.press('Escape')
+      await overlay.waitFor({state:'hidden'})
+      await page.waitForFunction(el => el === document.activeElement, await trigger.elementHandle())
+    }
+  },
+  'keyboard focus-visible': async ({ page, phone, specimen, shot }) => {
+    for (const el of [secondary(page), choice(page, 'textbox', 'action field'), page.locator('.choice-trigger'), checkbox(page, 'checked example')]) {
+      await tabTo(page, el)
+      assert(await el.evaluate(node => node.matches(':focus-visible')))
+      await specimen(el)
+      if (await el.evaluate(node => node.matches('.choice-trigger'))) {
+        const pseudo = await el.evaluate(node => {
+          const s = getComputedStyle(node, '::before')
+          return [s.content, s.borderWidth, s.backgroundImage, s.boxShadow, s.outlineStyle]
+        })
+        assert.deepEqual(pseudo, ['none', '0px', 'none', 'none', 'none'])
+      }
+      await shot()
+    }
+    await press(secondary(page), phone)
+    assert(!await secondary(page).evaluate(el => el.matches(':focus-visible')))
+    await specimen(secondary(page))
+  },
+  'forced-colors/high-contrast': async ({ page, specimen, result }) => {
+    result.markers = []
+    for (const [el, content] of [[checkbox(page, 'checked example'), '[x]'], [checkbox(page, 'unchecked example'), '[ ]'],
+      [checkbox(page, 'mixed example'), '[-]'], [radio(page, 'normal'), '(*)'], [radio(page, 'dense'), '( )']]) {
+      result.markers.push(await marker(el, content))
+      await specimen(el)
+    }
+    await tabTo(page, secondary(page))
+    await specimen(secondary(page))
+  },
+  'desktop/phone': async ({ page, specimen, phone }) => {
+    for (const el of [secondary(page), btn(page, 'inspect'), choice(page, 'textbox', 'action field'), page.locator('.choice-trigger'), checkbox(page, 'checked example'), radio(page, 'normal')]) {
+      await specimen(el)
+      const {width, height} = await el.boundingBox(), min = phone ? 44 : 40
+      assert(width >= min && height >= min, `measured ${width}×${height} on ${el}`)
+    }
+  },
+}
+
+// The state fixture is a dev-only entry, intentionally absent from the production build.
+if (process.argv[3]) {
+  const stateBase = new URL(process.argv[3]).origin
+  assert.equal(new URL(stateBase).hostname, '127.0.0.1')
+  const out = process.argv[4]
+  assert(out, 'pass an empty evidence directory after the gallery dev URL')
+  mkdirSync(out, { recursive: true })
+  assert.deepEqual(readdirSync(out), [])
+  const results = [], errors = []
+  for (const engine of [chromium, webkit]) {
+    const browser = await engine.launch()
+    try {
+      for (const phone of [false, true]) for (const colorScheme of ['light', 'dark', 'forced']) {
+        const forced = colorScheme === 'forced'
+        const states = forced ? ['forced-colors/high-contrast'] : Object.keys(rows)
+        for (const state of states) {
+          const width = phone ? 390 : 1440
+          const result = { engine: engine.name(), width, colorScheme, state, specimens: [] }
+          results.push(result)
+          const name = `${result.engine}-${width}-${colorScheme}-${state.replaceAll(/[^a-z-]/g, '-')}`
+          const page = await browser.newPage({ viewport: { width, height: phone ? 844 : 900 }, hasTouch: phone, isMobile: phone,
+            colorScheme: forced ? 'light' : colorScheme, forcedColors: forced ? 'active' : 'none', reducedMotion: 'reduce' })
+          page.setDefaultTimeout(3500)
+          let shots = 0
+          const shot = () => page.screenshot({ path: join(out, `${name}-${++shots}.png`), fullPage: true, timeout: 5000 })
+          try {
+            await page.goto(`${stateBase}${gallery}${state === 'disabled' ? '&disabled' : ''}`)
+            await page.getByRole('heading', { name: 'control states' }).waitFor()
+            await page.evaluate(() => document.fonts.ready)
+            assert.equal(await page.evaluate(() => matchMedia('(forced-colors: active)').matches), forced)
+            const specimen = async (el, overlay = false) => {
+              await el.waitFor()
+              const values = await readControl(el, overlay)
+              assert(values.length)
+              result.specimens.push(...values)
+              assert.deepEqual(offenders(values), [])
+            }
+            await rows[state]({ page, phone, specimen, shot, result })
+            const owners = Object.fromEntries(Object.entries(rawOwners).map(([family, selectors]) => [family, [...selectors]]))
+            result.ownership = await page.locator('[data-primitive]').evaluateAll((nodes, owners) => ({
+              identities: nodes.length,
+              overlap: Object.entries(owners).flatMap(([family, selectors]) => selectors.flatMap(selector =>
+                nodes.some(node => node.matches(selector)) ? [{ family, selector }] : [])),
+            }), owners)
+            assert(result.ownership.identities > 0)
+            assert.deepEqual(result.ownership.overlap, [])
+            if (!shots) await shot()
+          } catch (error) {
+            errors.push(`${name}: ${error.message}`)
+          } finally { await page.context().close() }
+        }
+      }
+    } finally { await browser.close() }
+  }
+  writeFileSync(join(out, 'result.json'), JSON.stringify({ results, errors }, null, 2))
+  assert.deepEqual(errors, [])
+  assert.equal(results.length, Object.keys(rows).length * 8 + 4)
+  console.log(`${results.length} state rows passed (${results.reduce((n, row) => n + row.specimens.length, 0)} computed specimens)`)
 }

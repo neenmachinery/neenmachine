@@ -1,7 +1,6 @@
 import postcss from 'postcss'
 import selectorParser from 'postcss-selector-parser'
 
-export const interactionGeometryOwner = 'src/primitives.css'
 export const migratedInteractionSelectors = Object.freeze([
   '.brand',
   '.palette-input',
@@ -25,6 +24,8 @@ const contains = (nodes, match) => nodes.some((node) => match(node) ||
 
 function ownsSelector(selector) {
   const nodes = subject(selector)
+  // Raw routes may use the old data-ui hints, but cannot match a public primitive.
+  if (nodes.some(node => node.toString() === ':not(:where([data-primitive]))')) return false
   const direct = contains(nodes, (node) =>
     node.type === 'class' && migratedClasses.has(node.value) ||
     node.type === 'attribute' && node.attribute === 'data-ui',
@@ -37,7 +38,6 @@ function ownsSelector(selector) {
 const ownsMigratedInteraction = (text) => selectorParser().astSync(text).nodes.some(ownsSelector)
 
 export function interactionGeometryViolations(css, from = '<css>') {
-  if (from === interactionGeometryOwner || from.endsWith(`/${interactionGeometryOwner}`)) return []
   const root = postcss.parse(css, { from })
   const violations = []
   root.walkRules((rule) => {

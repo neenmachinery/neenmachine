@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Checkbox, Combobox, Menu, MultiSelect, RadioGroup, Select, Tooltip, type ChoiceOption } from '../src/choices'
+import { CheckMenu, Checkbox, Combobox, Menu, MultiSelect, RadioGroup, Select, Tooltip, type ChoiceOption } from '../src/choices'
+import { Button, IconButton, Input, Segmented } from '../src/ui'
 import { Dialog } from '../src/Dialog'
 import '../src/app.css'
 
@@ -62,4 +63,43 @@ function Layers() {
   </div>
 }
 
-createRoot(document.getElementById('root')!).render(params.has('layers') ? <Layers /> : <Harness />)
+function StateGallery() {
+  const [dialog, setDialog] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [toggle, setToggle] = useState(false)
+  const [mode, setMode] = useState('list')
+  const [selected, setSelected] = useState(few[0].value)
+  const [checks, setChecks] = useState([few[0].value])
+  return <main style={{ maxWidth: 540, margin: '16px auto', padding: '0 12px', display: 'grid', gap: 8 }}>
+    <h1>control states</h1>
+    <div className="actions">
+      <Button data-state-case="secondary">secondary</Button><Button className="ghost">ghost</Button>
+      <Button disabled={disabled}>disabled action</Button><IconButton aria-label="inspect">+</IconButton>
+      <Button className="toggle" aria-pressed={toggle} onClick={() => setToggle(!toggle)}>toggle</Button>
+    </div>
+    <Input aria-label="action field" placeholder="type here" />
+    <Segmented label="layout" name="layout" options={[{value: 'list', label: 'list'}, {value: 'grid', label: 'grid'}]} value={mode} onChange={setMode} />
+    <Select active label="gallery select" value={selected} options={few} onValueChange={setSelected} />
+    <Combobox label="gallery combobox" value={selected} options={few} onValueChange={setSelected} />
+    <div style={{display: 'flex', flexWrap: 'wrap', gap: 8}}>
+      <Checkbox label="checked example" checked onCheckedChange={() => {}} disabled={disabled} />
+      <Checkbox label="unchecked example" checked={false} onCheckedChange={() => {}} />
+      <Checkbox label="mixed example" checked={false} indeterminate onCheckedChange={() => {}} />
+    </div>
+    <RadioGroup label="density" value="normal" options={[{value: 'normal', label: 'normal'}, {value: 'dense', label: 'dense'}]} onValueChange={() => {}} />
+    <div className="actions">
+      <CheckMenu label="gallery checks" trigger={<Button>gallery checks</Button>} options={few} values={checks} onValuesChange={setChecks} />
+      <Menu label="gallery menu" trigger={<Button>gallery menu</Button>}><Button>menu action</Button></Menu>
+      <Button onClick={() => setDialog(true)}>gallery dialog</Button>
+      <Button busy={busy} data-state-case="busy" onClick={() => setBusy(false)}>loading action</Button><Button onClick={() => setBusy(!busy)}>toggle loading</Button>
+    </div>
+    <Dialog open={dialog} onOpenChange={setDialog} title="gallery dialog" busy={false}>{(cancel) => <>
+      <Input aria-label="title" placeholder="title" /><Input aria-label="description" placeholder="description" />
+      {failed && <p className="form-error" role="status">the write failed; retry</p>}
+      <div className="actions">{cancel}<Button failed={failed} onClick={() => setFailed(!failed)}>retry</Button><Button className="primary">save</Button></div>
+    </>}</Dialog>
+  </main>
+}
+
+createRoot(document.getElementById('root')!).render(params.has('layers') ? <Layers /> : params.has('states') ? <StateGallery /> : <Harness />)
