@@ -154,7 +154,7 @@ async function verify(browser, name, width, colorScheme) {
     await dialog.getByText('7-day usage window', { exact: true }).first().waitFor()
     assert.doesNotMatch(await dialog.innerText(), /168 hr/)
     const meters = dialog.locator('.agent-meter')
-    for (const [i, percent, token] of [[0, 22, '--color-fg'], [1, 80, '--orange'], [2, 95, '--color-danger'],
+    for (const [i, percent, token] of [[0, 22, '--color-fg'], [1, 80, '--color-orange'], [2, 95, '--color-danger'],
       [3, 100, '--color-danger'], [4, 18.42, '--color-fg'], [5, 15, '--color-fg']]) {
       await checkMeter(meters.nth(i), percent, token)
     }
