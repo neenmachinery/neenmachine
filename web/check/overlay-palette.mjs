@@ -6,6 +6,7 @@
 // next press closes the layer below (NM-207). With no layer open at the start, a held Escape acts once: on a new-ticket
 // draft it opens "leave this draft?" once and never closes it, and in the phone artifact viewer it takes one step back (NM-211).
 import assert from 'node:assert/strict'
+import { settledExit, settledOpen, paint } from './settled-overlay.mjs'
 import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
 import { preview } from 'vite'
@@ -68,16 +69,11 @@ const overlays = [
       assert.ok(await composer.evaluate(el => document.activeElement === el), 'composer has focus before ⌘K')
       await page.keyboard.press('Meta+k')
       await palette.getByRole('combobox', { name: 'page or search text' }).waitFor()
-      // Let the open palette paint before dismissing it.
-      await palette.evaluate(el => new Promise(resolve => {
-        requestAnimationFrame(() => requestAnimationFrame(() =>
-          Promise.all(el.getAnimations().map(animation => animation.finished)).then(resolve)))
-      }))
+      const popup = await palette.elementHandle()
+      await settledOpen(page, popup)
       await page.keyboard.press('Escape')
-      // Sample after one paint, not after the exit transition or a focus retry.
-      const restored = await composer.evaluate(el => new Promise(resolve => {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve(document.activeElement === el)))
-      }))
+      await settledExit(page, popup)
+      const restored = await composer.evaluate(el => document.activeElement === el)
       if (!restored) return `press ${i}/20: focus on ${await active(page)}`
       assert.equal(await palette.count(), 0, 'one Escape closes the palette')
     }
@@ -222,7 +218,8 @@ async function checkDock(page, { rule, path, opener, overlay }) {
 }
 
 async function checkOpenOverlay(page, rule, overlay, trigger, composer) {
-  await overlay.waitFor()
+  const layer = await overlay.evaluateHandle(node => node.closest('.choice-popup') ?? node)
+  await settledOpen(page, layer)
   const palette = page.locator('.dialog.palette')
   const paletteInput = page.getByRole('combobox', { name: 'page or search text' })
   await page.keyboard.press(await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k'))
@@ -232,9 +229,9 @@ async function checkOpenOverlay(page, rule, overlay, trigger, composer) {
     await page.keyboard.type('zq')
     const typed = await paletteInput.inputValue()
     if (typed !== 'zq') problems.push(`palette input "${typed}" (focus: ${await active(page)})`)
-    if (await overlay.isVisible()) problems.push('overlay still open under the palette')
+    await settledExit(page, layer, true)
   } else {
-    await page.waitForTimeout(300)
+    await paint(page)
     if (await palette.count()) problems.push('palette opened')
     await page.keyboard.type('zq')
     if (!await overlay.isVisible()) problems.push('modal closed on ⌘K')
@@ -252,8 +249,9 @@ async function checkOpenOverlay(page, rule, overlay, trigger, composer) {
 }
 
 async function escapeOverlay(page, overlay, trigger) {
+  const node = await (await page.locator('.dialog.palette').count() ? page.locator('.dialog.palette') : overlay).elementHandle()
   await page.keyboard.press('Escape')
-  await page.waitForTimeout(400)
+  await settledExit(page, node)
   const problems = []
   if (await page.locator('.dialog.palette').count()) problems.push('palette still open after one Escape')
   if (await overlay.isVisible()) problems.push('overlay open after one Escape')
@@ -297,13 +295,14 @@ async function heldEscape(page, lower, upperOpener, lowerOpener) {
     window.repeats = 0
     window.addEventListener('keydown', (event) => { if (event.key === 'Escape' && event.repeat) window.repeats++ }, true)
   })
+  const upper = await page.locator('.dialog[data-open]:not(:has(~.dialog[data-open])), .choice-popup[data-open]').last().elementHandle()
   await page.keyboard.down('Escape')
   for (let repeat = 0; repeat < 4; repeat++) {
-    await page.waitForTimeout(80)
+    await paint(page)
     await page.keyboard.down('Escape')
   }
   await page.keyboard.up('Escape')
-  await page.waitForTimeout(400)
+  await settledExit(page, upper, true)
   const problems = []
   const repeats = await page.evaluate(() => window.repeats)
   if (repeats < 4) problems.push(`${repeats} repeat keydowns sent, not 4`)
@@ -324,11 +323,11 @@ async function holdEscape(page) {
   })
   await page.keyboard.down('Escape')
   for (let repeat = 0; repeat < 4; repeat++) {
-    await page.waitForTimeout(80)
+    await paint(page)
     await page.keyboard.down('Escape')
   }
   await page.keyboard.up('Escape')
-  await page.waitForTimeout(400)
+  await paint(page)
   const repeats = await page.evaluate(() => window.repeats)
   return repeats < 4 ? [`${repeats} repeat keydowns sent, not 4`] : []
 }
@@ -343,7 +342,7 @@ async function heldOnDraft(page) {
     window.flips = []
     let open = false
     new MutationObserver(() => {
-      const now = !!document.querySelector('.tasks-draft-leave[data-open]')
+      const now = [...document.querySelectorAll('.dialog[data-open]')].some(popup => popup.querySelector('h2')?.textContent === 'leave this draft?')
       if (now === open) return
       open = now
       window.flips.push(open ? 'open' : 'closed')
@@ -352,7 +351,9 @@ async function heldOnDraft(page) {
   const problems = await holdEscape(page)
   const flips = await page.evaluate(() => window.flips.join(', '))
   if (flips !== 'open') problems.push(`"leave this draft?" ${flips || 'never opened'}, not opened once`)
-  const keep = page.getByRole('dialog', { name: 'leave this draft?' }).getByRole('button', { name: 'keep editing' })
+  const draft = page.getByRole('dialog', { name: 'leave this draft?' })
+  if (await draft.count()) await settledOpen(page, await draft.elementHandle())
+  const keep = draft.getByRole('button', { name: 'keep editing' })
   if (!await keep.isVisible()) problems.push('"leave this draft?" is not open after the hold')
   else if (!(await keep.evaluate((node) => node === document.activeElement))) problems.push(`focus on ${await active(page)}, not keep editing`)
   return problems.join('; ') || 'ok'
@@ -382,8 +383,9 @@ async function dismissTouch(page, below) {
       if (event.target.closest?.('.choice-popup')) window.reached.push(`${type} on ${event.target.className}`)
     }, true)
   })
+  const node = await popup.elementHandle()
   await page.touchscreen.tap(box.x + 20, box.y + box.height + below)
-  await page.waitForTimeout(400)
+  await settledExit(page, node, true)
   const problems = await page.evaluate(() => window.reached)
   if (new URL(page.url()).searchParams.has('source')) problems.push(`picked ${new URL(page.url()).search}`)
   // A Select keeps its closed list mounted, marked data-closed.
@@ -396,13 +398,13 @@ async function dismissTouch(page, below) {
 async function cancelledPress(page) {
   await page.goto(base + '/activity')
   await page.getByRole('combobox', { name: 'source all sources', exact: true }).click()
-  await page.locator('.choice-popup [role=listbox]').waitFor()
+  const node = await page.locator('.choice-popup[data-open]').elementHandle()
   await page.locator('.choice-backdrop').evaluate((layer) => {
     layer.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', isPrimary: true }))
     layer.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerType: 'touch', isPrimary: true }))
   })
   await page.keyboard.press('Escape')
-  await page.locator('.choice-popup[data-open]').waitFor({ state: 'detached' })
+  await settledExit(page, node, true)
   await page.locator('#site-nav').getByRole('link', { name: 'pages', exact: true }).click()
   return page.waitForURL('**/pages', { timeout: 500 }).then(() => 'ok', () => `click dropped, still at ${new URL(page.url()).pathname}`)
 }
@@ -412,14 +414,13 @@ async function cancelledPress(page) {
 async function rightClickThenKey(page) {
   await page.goto(base + '/activity')
   await page.getByRole('combobox', { name: 'source all sources', exact: true }).click()
-  await page.locator('.choice-popup [role=listbox]').waitFor()
+  const node = await page.locator('.choice-popup[data-open]').elementHandle()
   const box = await page.locator('.choice-popup').boundingBox()
   await page.mouse.click(box.x + 20, box.y + box.height + 40, { button: 'right' })
   // WebKit keeps the list open after a right-click.
   if (await page.locator('.choice-popup[data-open]').count()) await page.keyboard.press('Escape')
-  await page.locator('.choice-popup[data-open]').waitFor({ state: 'detached' })
-  await button('keyboard shortcuts')(page).focus()
-  await page.keyboard.press('Enter')
+  await settledExit(page, node, true)
+  await button('keyboard shortcuts')(page).press('Enter')
   return page.getByRole('dialog', { name: 'keyboard shortcuts' }).waitFor({ timeout: 500 })
     .then(() => 'ok', async () => `Enter dropped (focus on ${await active(page)})`)
 }

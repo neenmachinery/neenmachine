@@ -46,7 +46,7 @@ function uptime(seconds: number) {
 }
 
 function MachineCard({ machine, locked, onRetire, onRestore }: {
-  machine: Machine; locked: boolean; onRetire: (opener: HTMLButtonElement) => void; onRestore: () => void
+  machine: Machine; locked: boolean; onRetire: () => void; onRestore: () => void
 }) {
   const id = useId()
   const { latest, history, warnings, state } = machine
@@ -102,7 +102,7 @@ function MachineCard({ machine, locked, onRetire, onRestore }: {
     </section>
     <footer className="mt-[12px] flex justify-end border-t border-line-soft pt-[4px]"><Button className="ghost" busy={locked || machine.state === 'checking'} onClick={(event) => {
       if (retired) { event.currentTarget.focus({ preventScroll: true }); onRestore() }
-      else openDialog(event, () => onRetire(event.currentTarget))
+      else openDialog(event, onRetire)
     }}>{retired ? 'restore' : 'retire machine'}</Button></footer>
   </article>
 }
@@ -121,7 +121,6 @@ export function Component() {
   const [showRetired, setShowRetired] = useState(false)
   const [confirm, setConfirm] = useState<Machine>()
   const refresh = useRef<HTMLButtonElement>(null)
-  const opener = useRef<HTMLButtonElement>(null)
   const reload = () => { void snapshot.refetch({ cancelRefetch: false }) }
   if (!machines) return <PageState title={title} role={snapshot.isError ? 'alert' : undefined}
     message={snapshot.isError ? 'cannot load machine health. check the connection and retry.' : snapshot.isPaused ? 'waiting for a connection…' : 'loading machine health…'}
@@ -152,10 +151,10 @@ export function Component() {
       {!visible.length ? <StateMessage message={retired.length ? 'no active machines. use show retired to view or restore a retired machine.' : <>no reports yet. update the <code>nm-sync</code> client on a machine, then run <code>nm-sync run</code>. reports appear after its first full run.</>}
           action={!retired.length && <a className="button" data-ui="button" href="/sync/cli" download="nm-sync">download nm-sync</a>} />
         : <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,20rem),1fr))] items-start gap-[12px]">{visible.map((machine) => <MachineCard key={machine.id} machine={machine} locked={!!pending}
-          onRetire={(button) => { opener.current = button; setConfirm(machine) }} onRestore={() => change({ id: machine.id, retired: false })} />)}</div>}
+          onRetire={() => setConfirm(machine)} onRestore={() => change({ id: machine.id, retired: false })} />)}</div>}
     </div>
     <Dialog open={!!confirm} onOpenChange={(open) => { if (!open) setConfirm(undefined) }} title="retire machine?" initialFocus="cancel"
-      finalFocus={() => opener.current?.isConnected ? opener.current : refresh.current ?? false}
+      finalFocus={opener => opener ?? refresh.current ?? false}
       description={<>this hides <strong>{confirm?.name}</strong> from the default view and stops its reports, but keeps history until it expires.
         use <code>nm-sync uninstall</code> on the machine first. you can restore it from “show retired”.</>}>
       {(cancel, complete) => <div className="actions dialog-actions">{cancel}

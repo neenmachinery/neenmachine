@@ -459,19 +459,15 @@ export function DocForm({ doc, project, busy, error, formRef, onSubmit, onCancel
   )
 }
 
-type DraftGuard = Pick<ReturnType<typeof useDraftScope>, 'blocker' | 'clear' | 'flush'>
-export function TaskDraftGuard(props: DraftGuard) {
-  return props.blocker.state === 'blocked' ? <DraftLeave {...props} blocker={props.blocker} /> : null
-}
-
-function DraftLeave({ blocker, clear, flush }: DraftGuard & { blocker: Extract<DraftGuard['blocker'], { state: 'blocked' }> }) {
-  const leaving = useRef(false)
+type DraftGuard = Pick<ReturnType<typeof useDraftScope>, 'navigation' | 'clear' | 'flush'>
+export function TaskDraftGuard({ navigation, clear, flush }: DraftGuard) {
+  if (navigation.state !== 'blocked') return null
   return <Dialog open title="leave this draft?" className="[&_:is(.button,.input,select)]:min-h-(--target) [&_:is(.button,.input,select)]:min-w-(--target)" description="keep editing here, discard unsaved changes, or keep them in this tab for later." closeLabel="keep editing"
-    initialFocus="cancel" onOpenChange={() => { if (!leaving.current) blocker.reset() }}>
+    initialFocus="cancel" onOpenChange={navigation.cancel} finalFocus={navigation.finalFocus}>
     {(cancel, complete) => <div className="actions flex flex-wrap items-center gap-[6px] mt-[16px] mb-0 mx-0">
       {cancel}
-      <Button compact type="button" className="ghost" onClick={() => { leaving.current = true; complete(() => { clear(); blocker.proceed() }) }}>discard</Button>
-      <Button compact type="button" className="primary" onClick={() => { leaving.current = true; complete(() => { flush(); blocker.proceed() }) }}>leave and keep draft</Button>
+      <Button compact type="button" className="ghost" onClick={() => complete(navigation.proceed(clear))}>discard</Button>
+      <Button compact type="button" className="primary" onClick={() => complete(navigation.proceed(flush))}>leave and keep draft</Button>
     </div>}
   </Dialog>
 }

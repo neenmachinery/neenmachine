@@ -207,12 +207,11 @@ function AccessDialog({ relay, action, close }: { relay: Relay; action: 'enroll'
   const enrollment = action === 'enroll'
   // A revoke removes its opener from the panel; focus then lands on the panel's heading, above the result. It is focused
   // here, as the shell does: Base UI would move focus from the panel to its first control.
-  const [opener] = useState(() => document.activeElement)
   // A created token: TokenResult focuses its heading as it mounts, once the dialog has closed.
   const created = useRef(false)
-  const finalFocus = () => {
+  const finalFocus = (opener: HTMLElement | null) => {
     if (created.current) return false as const
-    if (opener instanceof HTMLElement && opener.isConnected) return opener
+    if (opener) return opener
     queueMicrotask(() => {
       const heading = document.querySelector<HTMLElement>('.relay .detail-panel h2')
       if (heading) focusLanding(heading)

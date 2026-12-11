@@ -3,7 +3,7 @@ import { type KeyboardEvent, type MouseEvent, type ReactNode, type SyntheticEven
 import { buttonStyle, iconButtonStyle } from './ui'
 import { actsOnOnePress, isSecondPress } from './onePress'
 
-// WebKit does not focus buttons on pointer activation. Give Base UI the real opener.
+// WebKit does not focus buttons on pointer activation. Give Dialog the real opener.
 export function openDialog(event: MouseEvent<HTMLButtonElement>, open: () => void) {
   event.currentTarget.focus({ preventScroll: true })
   open()
@@ -70,8 +70,8 @@ type Props = {
   intent?: 'default' | 'danger'
   // 'title': the dialog's title, the same target on every open, whatever the content holds yet.
   initialFocus?: 'first' | 'cancel' | 'title' | RefObject<HTMLElement | null>
-  // Default: Base UI returns focus to the element focused before open. A function names the element, or false for none.
-  finalFocus?: () => HTMLElement | false
+  // Override the captured opener, or return false to leave focus alone.
+  finalFocus?: (opener: HTMLElement | null) => HTMLElement | false
   // Set (true or false) by a dialog that waits on a write: it can show a write error, so its footer keeps a row for it (style.css).
   busy?: boolean
   closeLabel?: string
@@ -86,6 +86,21 @@ const popupStyle = `${transition} transition-[opacity,scale] rounded-float borde
 
 export function Dialog({ open, onOpenChange, title, description, intent, initialFocus = 'first', finalFocus,
   busy, closeLabel = 'cancel', closeIcon, className = '', children }: Props) {
+  // Take the snapshot before the popup can move initial focus. Keep it through exit.
+  const [cycle, setCycle] = useState<{ open: boolean; opener: HTMLElement | null; popup: boolean }>({ open: false, opener: null, popup: false })
+  if (open !== cycle.open) {
+    if (open) {
+      const active = document.activeElement
+      // A menu item goes away when its command opens the dialog. Let Base UI restore its trigger.
+      const popup = !!active?.closest('.choice-popup')
+      setCycle({ open, popup, opener: !popup && active instanceof HTMLElement && active !== document.body && active.isConnected ? active : null })
+    } else setCycle({ ...cycle, open })
+  }
+  const restoreFocus = finalFocus || !cycle.popup ? () => {
+    const opener = cycle.opener?.isConnected ? cycle.opener : null
+    const target = finalFocus ? finalFocus(opener) : opener
+    return target && target.isConnected ? target : false
+  } : undefined
   const cancel = useRef<HTMLButtonElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const [closing, setClosing] = useState(false)
@@ -136,7 +151,7 @@ export function Dialog({ open, onOpenChange, title, description, intent, initial
         onKeyUp={(event) => {
           if (event.key === 'Tab' && !event.currentTarget.ownerDocument.activeElement?.matches(mediaControls)) setEdges(event.currentTarget, -1)
         }}
-        initialFocus={intent === 'danger' || initialFocus === 'cancel' ? cancel : initialFocus === 'title' ? heading : initialFocus === 'first' ? true : initialFocus} finalFocus={finalFocus}>
+        initialFocus={intent === 'danger' || initialFocus === 'cancel' ? cancel : initialFocus === 'title' ? heading : initialFocus === 'first' ? true : initialFocus} finalFocus={restoreFocus}>
         {edge(true)}
         <Base.Title ref={heading} className="dialog-title" tabIndex={initialFocus === 'title' ? -1 : undefined}>{title}</Base.Title>
         {description && <Base.Description render={<div />}>{description}</Base.Description>}

@@ -21,6 +21,7 @@
 // The double press is per control or spot: presses on two rows' write buttons 300 ms apart each write once (NM-196).
 // Only an advancing button (continue) holds its spot for 1 s: a note's reopen 600 or 900 ms after its resolve writes.
 import assert from 'node:assert/strict'
+import { settledExit, settledOpen } from './settled-overlay.mjs'
 import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
 import { preview } from 'vite'
@@ -388,9 +389,9 @@ async function reopenPress(page, row, touch) {
   let box = await boxOf(page, primary)
   await press(page, touch, box.x + box.width / 2, box.y + box.height / 2, 1)
   await dialog.getByRole('alert').filter({ hasText: /\S/ }).waitFor({ timeout: 2000 })
+  const popup = await dialog.elementHandle()
   await dialog.getByRole('button', { name: 'cancel', exact: true }).click()
-  await dialog.waitFor({ state: 'hidden' })
-  await page.waitForTimeout(300)
+  await settledExit(page, popup)
   await row.open(page)
   await dialog.waitFor()
   await dialog.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)))
@@ -525,9 +526,10 @@ async function escapeToOpener(page, row) {
   const opener = row.opener(page)
   await opener.click()
   const dialog = page.getByRole('dialog', { name: row.dialog, exact: true })
-  await dialog.waitFor()
+  const popup = await dialog.elementHandle()
+  await settledOpen(page, popup)
   await page.keyboard.press('Escape')
-  await dialog.waitFor({ state: 'hidden' })
+  await settledExit(page, popup)
   return await opener.evaluate(node => node === document.activeElement) ? 'ok'
     : `focus on ${await page.evaluate(() => (document.activeElement?.textContent?.trim() || document.activeElement?.tagName)?.slice(0, 40))}`
 }
@@ -538,7 +540,8 @@ async function backdropPress(page, row, touch) {
   const title = await dialog.locator('.dialog-title').boundingBox()
   await press(page, touch, title.x + 2, title.y + 2, 1)
   await page.waitForTimeout(doublePress + 200)
+  const popup = await dialog.elementHandle()
   await press(page, touch, 8, 8, 1)
-  await dialog.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {})
-  return await dialog.isVisible() ? 'dialog stayed open' : 'ok'
+  await settledExit(page, popup)
+  return 'ok'
 }
