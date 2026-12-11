@@ -117,6 +117,8 @@ const history = async (page, activate) => {
   await pressItem(page, 'history…')
 }
 const pagesLink = page => page.locator('#site-nav').getByRole('link', { name: 'pages', exact: true })
+const draftValue = 'scratch draft'
+const publicationTitle = page => page.getByRole('textbox', { name: 'title (optional)' })
 const selectTicket = page => page.getByRole('link', { name: /^UX-1/ }).click({ modifiers: ['Shift'] })
 const escapeRoutes = [
   { path: '/tasks', trigger: 'agent dock', name: 'agent', phone: true },
@@ -154,20 +156,30 @@ const escapeRoutes = [
   ...[['/tasks', 'new ticket', '#ticket-title'],
     ['/tasks?view=projects', 'new project', '#project-name'],
     ['/tasks?view=docs&project=UX', 'new doc', '#doc-title']].map(([path, create, field]) => ({
-    path, opener: pagesLink, name: 'leave this draft?', open: page => pagesLink(page).press('Enter'),
+    path, opener: pagesLink, name: 'leave this draft?', open: page => page.keyboard.press('Enter'), draft: page => page.locator(field),
     async setup(page) {
       await button(page, create).click()
-      await page.locator(field).fill('scratch draft')
+      await page.locator(field).fill(draftValue)
     },
   })),
-  { path: '/', opener: page => page.getByRole('textbox', { name: 'title (optional)' }), name: 'leave this draft?', open: page => page.goBack(), setup: async page => {
-    await pagesLink(page).click()
-    await button(page, 'publish page').click()
-    const publish = page.getByRole('dialog', { name: 'publish page', exact: true })
-    await publish.locator('input[type=file]').setInputFiles({ name: 'ux.html', mimeType: 'text/html', buffer: Buffer.from('<p>scratch draft</p>') })
-    await button(publish, 'continue').click()
-    await publish.getByRole('textbox', { name: 'title (optional)' }).fill('scratch draft')
-  } },
+  ...[false, true].map(pending => ({ path: '/', pending,
+    opener: pending ? page => page.getByRole('heading', { name: 'name the page' }) : publicationTitle,
+    draft: publicationTitle, name: pending ? 'publication in progress' : 'leave this draft?',
+    open: page => page.goBack(), async setup(page) {
+      await pagesLink(page).click()
+      await button(page, 'publish page').click()
+      const publish = page.getByRole('dialog', { name: 'publish page', exact: true })
+      await publish.locator('input[type=file]').setInputFiles({ name: 'ux.html', mimeType: 'text/html', buffer: Buffer.from('<p>scratch draft</p>') })
+      await button(publish, 'continue').click()
+      await publicationTitle(page).fill(draftValue)
+      if (pending) {
+        const posted = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname === '/artifacts/api/pages')
+        await button(publish, 'publish page').press('Enter')
+        await posted
+        await publish.and(page.locator('[aria-busy=true]')).waitFor()
+      }
+    },
+  })),
   { path: relay, trigger: 'add machine', name: 'add machine' },
   { path: `${relay}&id=m-${machine.id}`, trigger: 'revoke machine…', name: 'revoke laptop?' },
   { path: `${relay}&id=t-${token.id}`, trigger: 'revoke token…', name: 'revoke enrollment token?' },
@@ -191,8 +203,11 @@ async function exerciseEscape(page, spec, touch) {
   await spec.setup?.(page, activate)
   const trigger = spec.opener?.(page) ?? button(page, spec.trigger)
   const opener = await trigger.elementHandle()
-  if (spec.open) await spec.open(page)
-  else await activate(trigger)
+  const sourceUrl = page.url()
+  if (spec.open) {
+    await trigger.focus()
+    await spec.open(page)
+  } else await activate(trigger)
   if (spec.submenu) await page.getByRole('menuitem', { name: spec.submenu, exact: true }).press('ArrowRight')
   if (spec.item) await pressItem(page, spec.item)
   const dialog = page.getByRole('dialog', { name: spec.name, exact: true })
@@ -204,6 +219,8 @@ async function exerciseEscape(page, spec, touch) {
   assert.ok(await popup.evaluate(node => node.contains(document.activeElement)), 'settled open must focus inside the dialog')
   await page.keyboard.press('Escape')
   await assertDetached(page, popup, opener)
+  assert.equal(page.url(), sourceUrl, 'Escape must keep the source URL')
+  if (spec.draft) assert.equal(await spec.draft(page).inputValue(), draftValue, 'Escape must retain the draft')
 }
 
 // Compare dialog kinds, not the utility classes that paint them.
@@ -291,6 +308,7 @@ async function exercise(page, spec, touch, label, keys) {
   await page.goto(new URL(spec.path, base).href)
   await opener.waitFor()
   const wasLocked = await page.evaluate(locked)
+  const sourceUrl = page.url()
   const open = async () => {
     await activate(opener)
     if (spec.command) await activate(page.getByRole('menu', { name: folderActions, exact: true }).getByRole('menuitem', { name: spec.command, exact: true }))
@@ -303,6 +321,7 @@ async function exercise(page, spec, touch, label, keys) {
   }
   const closed = async (popup, trigger) => {
     await assertDetached(page, popup, trigger)
+    assert.equal(page.url(), sourceUrl, 'dismissal must keep the source URL')
     assert.equal(await page.locator(openLayers).count(), 0)
     await focused(opener)
     assert.equal(await opener.evaluate(node => !!node.closest('[aria-hidden="true"]')), false)
@@ -389,7 +408,12 @@ function serveVideo(route) {
 }
 
 const selected = process.env.DIALOG_GATE_ROW
-const cases = [...routes, ...escapeRoutes].filter(spec => !selected || spec.name === selected)
+// NM-236: keep standalone board/history and palette traversal/pointer probes
+// runnable, but separate from the migrated-route Escape contract. The palette
+// still runs its real Escape + exact-opener row in the default table.
+const standalone = routes.filter(spec => spec.style === 'palette' || spec.style === boardHistoryStyle)
+const legacy = process.env.DIALOG_GATE_SCOPE === 'standalone'
+const cases = (legacy ? standalone : [...routes.filter(spec => spec.style !== boardHistoryStyle), ...escapeRoutes]).filter(spec => !selected || spec.name === selected)
 assert.ok(cases.length, `no dialog row matched ${selected}`)
 console.log(`${cases.length} dialog rows`)
 let failures = 0
@@ -398,8 +422,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
   console.log(`${engine} ${browser.version()}`)
   try {
     for (const [width, height] of [[1440, 1000], [390, 844]]) for (const spec of cases) {
-      const escapeOnly = escapeRoutes.includes(spec)
-      if (escapeOnly && width !== (spec.phone ? 390 : 1440)) continue
+      const escapeOnly = escapeRoutes.includes(spec) || (!legacy && spec.name === palette)
+      if (escapeRoutes.includes(spec) && width !== (spec.phone ? 390 : 1440)) continue
       const label = `${engine} ${width} ${spec.path} :: ${spec.name}`
       const touch = width === 390
       const page = await browser.newPage({ viewport: { width, height }, hasTouch: touch, isMobile: touch, serviceWorkers: 'block' })
@@ -424,9 +448,16 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           } }), { headers: { 'Content-Type': 'text/event-stream' } }))
         }
       }, id)
+      // Hold one intercepted publication until the row closes. It never reaches the origin.
+      const { promise: finishRow, resolve: finish } = Promise.withResolvers()
+      let posts = 0
       await page.route('**/*', async route => {
         const request = route.request()
         const url = new URL(request.url())
+        if (spec.pending && url.origin === base.origin && url.pathname === '/artifacts/api/pages' && request.method() === 'POST' && ++posts === 1) {
+          await finishRow
+          return route.abort().catch(() => {})
+        }
         const boardPresence = spec.style === boardHistoryStyle && (request.method() === 'POST' && url.pathname === `/board/api/boards/${id}/presence` || ['PATCH', 'DELETE'].includes(request.method()) && url.pathname === `/board/api/boards/${id}/presence/gate`)
         // The page reader records an open: its one write, answered with the page.
         const readerOpen = request.method() === 'PATCH' && url.pathname.startsWith('/artifacts/api/pages/') && request.postData() === '{"opened":true}'
@@ -450,6 +481,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       try {
         const keys = engine === 'webkit' ? ['Tab', 'Shift+Tab', 'Alt+Tab', 'Alt+Shift+Tab'] : ['Tab', 'Shift+Tab']
         const count = escapeOnly ? await exerciseEscape(page, spec, touch) : await exercise(page, spec, touch, label, keys)
+        assert.equal(posts, spec.pending ? 1 : 0)
         assert.deepEqual(errors, [], `${label}: console/network errors`)
         console.log(escapeOnly ? `PASS ${label} (settled Escape)` : `PASS ${label} (${count} tabbable${spec.style === boardHistoryStyle ? ' + one/zero' : ''}; ${known.size} known console errors; no unexpected console/network errors)`)
       } catch (error) {
@@ -457,7 +489,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         console.error(`FAIL ${label}: ${error.stack}\n${JSON.stringify(errors)}`)
       } finally {
         for (const warning of known) console.log(`NOTE ${label}: ${warning}`)
-        await page.context().close()
+        try { await page.context().close() } finally { finish() }
       }
     }
   } finally {

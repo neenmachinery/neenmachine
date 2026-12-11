@@ -54,7 +54,19 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await page.goBack()
       const leave = page.getByRole('dialog', { name: 'leave this draft?' })
       await leave.getByRole('button', { name: 'keep editing', exact: true }).click()
-      await leave.waitFor({ state: 'hidden' })
+      await leave.waitFor({ state: 'detached' })
+      assert.equal(await title.inputValue(), 'restored page title')
+      // Proceed through the same blocked POP. The source dialog must not steal
+      // focus from the destination, and Forward must still reach the kept draft.
+      await page.goBack()
+      await leave.getByRole('button', { name: 'leave and keep draft', exact: true }).click()
+      await page.waitForURL(base + '/')
+      await page.getByRole('heading', { name: 'home', exact: true }).and(page.locator(':focus')).waitFor()
+      await page.goForward()
+      await page.waitForURL(base + '/pages')
+      await page.getByRole('button', { name: 'resume draft', exact: true }).click()
+      await setFile()
+      await button('continue').click()
       assert.equal(await title.inputValue(), 'restored page title')
       await button('back').click()
       await button('discard draft').click()
@@ -62,7 +74,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       assert.deepEqual(await page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith('nm:'))), [])
       assert.deepEqual(errors, [])
       assert.deepEqual(writes, [])
-      console.log(`${engine}/${width}/light: metadata, file reselection, keep editing, discard and no overflow passed`)
+      console.log(`${engine}/${width}/light: metadata, file reselection, keep editing, proceed through Back/Forward, discard and no overflow passed`)
       await page.close()
     }
   } finally { await browser.close() }

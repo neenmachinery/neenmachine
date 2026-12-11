@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useLocation } from 'react-router'
-import { draftKey, readSessionDraft, useDraftBlocker, useDraftUnload, useSessionDraft } from '../sessionDraft'
+import { draftKey, readSessionDraft, useDraftNavigation, useDraftUnload, useSessionDraft } from '../sessionDraft'
 
 type DraftFields = {
   kind: 'upload' | 'artifact' | 'folder'
@@ -29,7 +29,7 @@ export function usePublicationDraft(entity: string, version: string, initial: Dr
   const [clean, setClean] = useState(() => ({ ...initial, savedAt: Date.now() }))
   const draft = slot.record ?? clean
   const dirty = !!slot.record
-  const blocker = useDraftBlocker(() => busy || slot.dirty(), true)
+  const navigation = useDraftNavigation(() => busy || slot.dirty(), true)
   useDraftUnload(dirty || busy, slot.flush)
 
   function edit(fields: Partial<DraftFields>) {
@@ -44,5 +44,5 @@ export function usePublicationDraft(entity: string, version: string, initial: Dr
     slot.clear()
   }
 
-  return { draft, dirty, stale: !!slot.record && slot.record.version !== version, blocker, edit, flush: slot.flush, clear }
+  return { draft, dirty, stale: !!slot.record && slot.record.version !== version, navigation, edit, flush: slot.flush, clear }
 }
