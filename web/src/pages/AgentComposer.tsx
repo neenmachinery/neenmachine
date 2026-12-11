@@ -91,7 +91,7 @@ export function AgentComposer({ id, draft, ready, canWrite, thread, context, rem
         </div>}
         <label className="sr-only" htmlFor={field}>message</label>
         <div className="agent-compose grid grid-cols-[minmax(0,1fr)_auto] items-end gap-[8px] [&>.button]:w-target-pointer [&>.button]:px-0 pointer-coarse:[&>.button]:w-target-coarse [&>.button_.glyph]:text-inherit">
-          <textarea id={field} data-primitive="" className="input field-sizing-content w-full min-h-target-pointer max-h-[200px] resize-none overflow-auto border-0 bg-transparent p-[8px] font-sans text-[15px]/[24px] focus-visible:outline-none pointer-coarse:min-h-target-coarse pointer-coarse:text-[16px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px] resize-y rounded-control px-2 py-2 focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-1" ref={composer} rows={1} maxLength={8000}
+          <textarea id={field} data-primitive="" className="input box-border field-sizing-content w-full min-h-target-pointer max-h-[200px] resize-none overflow-auto border-0 bg-transparent p-[8px] font-sans text-[15px]/[24px] focus-visible:outline-none pointer-coarse:min-h-target-coarse pointer-coarse:text-[16px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px] rounded-control" ref={composer} rows={1} maxLength={8000}
             placeholder="write a message" disabled={!ready} readOnly={draft.sending} value={draft.text} onChange={(event) => draft.edit(event.target.value)}
             onKeyDown={(event) => {
               if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || composing(event)
