@@ -9,7 +9,7 @@ export function Notices() {
     mobileOffset={{ left: 8, right: 8, bottom: 'calc(8px + env(safe-area-inset-bottom))' }}
     className="notices" containerAriaLabel="notifications" hotkey={['altKey', 'KeyN']}
     toastOptions={{ unstyled: true, classNames: {
-      toast: 'notice flex items-center gap-[8px] w-(--width) max-w-[calc(100vw-16px)] px-[10px] py-[8px] bg-canvas text-fg border border-[color:var(--line-control)] rounded-control shadow-pop text-[13px] data-[visible=false]:invisible data-[visible=false]:pointer-events-none',
+      toast: 'notice flex items-center gap-[8px] w-(--width) max-w-[calc(100vw-16px)] px-[10px] py-[8px] bg-canvas text-fg border border-[color:var(--line-control)] rounded-control [box-shadow:var(--shadow-pop)] text-[13px] data-[visible=false]:invisible data-[visible=false]:pointer-events-none',
       content: 'flex-1 min-w-0 wrap-anywhere', icon: 'flex-none flex [&_svg]:size-[16px]', actionButton: noticeAction,
     } }} />
 }
