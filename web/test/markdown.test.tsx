@@ -10,6 +10,17 @@ import { createTextWorker } from '../src/textWorker'
 const html = (text: string, repo?: string) =>
   renderToStaticMarkup(<>{renderTree(parseMarkdown(text, { repo, event: 865 }), { itemUrl: 'https://linear.app/x/issue/PHO-1' })}</>)
 
+// Compare the rendered tags and attributes without pinning presentation classes. Keep any
+// class used by these assertions as a whole token, and check banned markup on the raw output.
+const structure = (markup: string) => markup.replace(
+  /(<(?:h[3-6]|table|th|td|pre|code|details|summary|kbd|img|span|del|hr)\b[^>]*?) class="([^"]*)"/g,
+  (_, tag: string, value: string) => {
+    const hooks = value.split(/\s+/).filter(name => name === 'hljs' || name === 'image-fallback')
+    if (tag === '<span' && !hooks.length) return `${tag} class="${value}"`
+    return hooks.length ? `${tag} class="${hooks.join(' ')}"` : tag
+  },
+)
+
 // [input, text that must not appear in the output]
 const unsafe: [string, string][] = [
   ['[a](javascript:alert(1))', 'javascript:'],
@@ -34,7 +45,7 @@ test.each(unsafe)('unsafe markup is inert: %s', (input, banned) => {
 })
 
 test('an SVG renders only as an image source', () => {
-  expect(html('![logo](https://example.com/logo.svg)')).toContain('<img src="https://example.com/logo.svg" alt="logo" loading="lazy"/>')
+  expect(structure(html('![logo](https://example.com/logo.svg)'))).toContain('<img src="https://example.com/logo.svg" alt="logo" loading="lazy"/>')
 })
 
 // One row per markdown row of the render audit: [name, input, expected substrings, absent substrings, repo].
@@ -76,7 +87,8 @@ const gfm: [string, string, string[], string[]?, string?][] = [
 
 test.each(gfm)('gfm: %s', (_, input, expected, absent = [], repo = 'o/r') => {
   const out = html(input, repo || undefined)
-  for (const text of expected) expect(out).toContain(text)
+  const rendered = structure(out)
+  for (const text of expected) expect(rendered).toContain(text)
   for (const text of absent) expect(out).not.toContain(text)
 })
 
@@ -97,8 +109,8 @@ const wideTables: [string, string, number, string][] = [
 
 test.each(wideTables)('a table of %s is cut and says so', (_, input, cells, note) => {
   const out = html(input)
-  expect(out.split('<th>').length - 1).toBe(100)
-  expect(out.split('<td>').length - 1).toBe(cells)
+  expect(out.match(/<th(?=[\s>])/g)?.length ?? 0).toBe(100)
+  expect(out.match(/<td(?=[\s>])/g)?.length ?? 0).toBe(cells)
   expect(out).toContain(`<em>${note}</em>`)
 })
 
