@@ -260,7 +260,7 @@ function TokenResult({ relay, done }: { relay: Relay; done: () => void }) {
   return <section className="flex-none [border-block:1px_solid_var(--line-soft)] bg-canvas px-gutter py-[12px]" aria-labelledby="token-title">
     <h2 className="m-[0_0_4px]" id="token-title" ref={heading} tabIndex={-1}>enroll {slug}</h2>
     <p className="m-[0_0_8px]">shown once. expires at <Time iso={token.expires_at} />.</p>
-    <code className="mb-[8px] block select-all wrap-anywhere rounded-control border border-solid border-(--line-control) bg-canvas px-[10px] py-[8px]">{token.token}</code>
+    <code className="relay-token mb-[8px] block select-all wrap-anywhere rounded-control border border-solid border-(--line-control) bg-canvas px-[10px] py-[8px]">{token.token}</code>
     <div className="actions"><CopyButton text={token.token} label="copy token" className="button primary" />
       <CopyButton text={command} label="copy enrollment command" /><button type="button" className="button ghost" onClick={done}>done</button></div>
   </section>
@@ -294,7 +294,7 @@ export function Component() {
           if (name !== view) void setUrlParams({ view: name === 'conversations' ? null : name, id: null, tab: null }, { push: true })
         }}>{name}</button>)}
       </nav>
-      {unavailable && <div className="flex flex-wrap items-center gap-x-[10px] gap-y-[4px] px-gutter py-[6px] text-muted" role="status"><span>{relayUnavailable}{relay.data && ' showing saved results.'}</span>{retry}</div>}
+      {unavailable && <div className="relay-feedback flex flex-wrap items-center gap-x-[10px] gap-y-[4px] px-gutter py-[6px] text-muted" role="status"><span>{relayUnavailable}{relay.data && ' showing saved results.'}</span>{retry}</div>}
       {relay.shown && currentDialog !== 'enroll' && <TokenResult relay={relay} done={() => {
         // The notice leaves with its done button: focus returns to the token's opener.
         if (addMachine.current) focusLanding(addMachine.current)
