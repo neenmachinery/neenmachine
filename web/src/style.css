@@ -1527,6 +1527,8 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
   :is(.pages, .publication) .input, .publication .choice-input { font-size: 16px; }
 }
 
+/* The raw Tasks view menu and submenu share the dismiss layer with migrated popups. */
+.choice-positioner:has(> .tasks-view-menu):not(:where([data-primitive])) { z-index: var(--layer-popup); outline: 0; }
 .tasks-view-menu { width: min(15rem, calc(100vw - 16px)); }
 .tasks-view-menu [role="menuitem"] { touch-action: manipulation; }
 .tasks-view-separator { margin: 4px; border: 0; border-top: 1px solid var(--line-soft); }

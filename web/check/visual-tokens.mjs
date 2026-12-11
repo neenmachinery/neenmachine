@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import postcss from 'postcss'
 import { chromium, webkit } from 'playwright'
 
-const rawFamilies = ['button', 'icon-button', 'input', 'select', 'menu-row', 'nav a', 'data-ui']
+const rawFamilies = ['button', 'icon-button', 'input', 'select', 'menu-row', 'nav a', 'data-ui', 'choice-positioner']
 const rawOwners = Object.fromEntries(rawFamilies.map(family => [family, new Set()]))
 
 function auditStylesheets() {
