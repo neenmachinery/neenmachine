@@ -84,7 +84,7 @@ function ToolGroup({ tools, approvals, cardFor }: { tools: Tool[]; approvals: Ap
   const label = toolGroupLabel(steps, active, pending, failed)
   return <li className="agent-tool-group -mt-[14px] min-w-0 font-mono text-[13px]/[20px] text-muted"><details open={pending || undefined}>
     <summary className="flex min-h-target-pointer w-fit max-w-full cursor-pointer list-none items-center gap-[6px] whitespace-nowrap rounded-control px-[4px] pointer-coarse:min-h-target-coarse hover:bg-hover hover:text-fg [&::-webkit-details-marker]:hidden [&>.glyph:last-child]:size-[13px] [&>.glyph:last-child]:flex-none [details[open]>&>.glyph:last-child]:rotate-90 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph:last-child]:transition-transform motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph:last-child]:duration-150 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph:last-child]:ease-out">
-      {active.length > 0 ? <span className="agent-spinner size-[13px] flex-none rounded-full border border-(--line-control) border-t-focus motion-safe:animate-spin motion-safe:[animation-duration:750ms] motion-reduce:border-focus" aria-hidden="true" />
+      {active.length > 0 ? <span className="agent-spinner size-[13px] flex-none rounded-[50%] border border-(--line-control) border-t-focus motion-safe:animate-spin motion-safe:[animation-duration:750ms] motion-reduce:border-focus" aria-hidden="true" />
         : failed ? <span className="font-medium text-danger" aria-hidden="true">!</span> : <span className="agent-step-done flex text-positive"><Glyph name="done" /></span>}
       <span className="min-w-0 truncate" title={label}>{label}</span>
       <span className="flex-none tabular-nums">· {tools.length} {tools.length === 1 ? 'step' : 'steps'}</span>
@@ -188,7 +188,7 @@ export function AgentTranscript({ thread, draft, approvals, cardFor }: {
           {message.text && <p className="agent-user-text m-0 whitespace-pre-wrap rounded-panel bg-selected px-[15px] py-[10px] font-sans text-[15px]/[24px]">{message.text}</p>}
         </li>
       })}
-      {thinking && <li className="-mt-[14px] min-w-0 font-mono text-[13px]/[20px] text-muted [&>div]:flex [&>div]:min-h-[30px] [&>div]:items-center [&>div]:gap-[6px]"><div role="status"><span className="agent-spinner size-[13px] flex-none rounded-full border border-(--line-control) border-t-focus motion-safe:animate-spin motion-safe:[animation-duration:750ms] motion-reduce:border-focus" aria-hidden="true" />Thinking…</div></li>}
+      {thinking && <li className="-mt-[14px] min-w-0 font-mono text-[13px]/[20px] text-muted [&>div]:flex [&>div]:min-h-[30px] [&>div]:items-center [&>div]:gap-[6px]"><div role="status"><span className="agent-spinner size-[13px] flex-none rounded-[50%] border border-(--line-control) border-t-focus motion-safe:animate-spin motion-safe:[animation-duration:750ms] motion-reduce:border-focus" aria-hidden="true" />Thinking…</div></li>}
     </ol> : !conversation && !thread.connectionIssue && <div className="m-auto px-gutter text-center"><StateMessage message="loading conversation…" /></div>}
   </div>{showJump && <IconButton className="absolute start-1/2 bottom-[8px] z-1 -translate-x-1/2 rounded-control border border-(--line-control) bg-canvas [&>.glyph]:rotate-180" aria-label="Jump to bottom" title="Jump to bottom" onClick={jumpToBottom}><Glyph name="up" /></IconButton>}</div>
 }

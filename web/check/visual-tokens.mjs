@@ -160,7 +160,7 @@ const probes = `
   <div class="page-notes-compose"><textarea class="input">add a note</textarea></div>
   <input class="board-title-input input" value="ux board">
   <button class="button primary" data-ui="button">create</button><span class="font-mono text-[12px]/[18px] text-muted" id="visual-key">UX-1</span><time>${now}</time>
-  <i class="status-dot"></i><i class="agent-spinner"></i><span class="board-connection live">live</span>
+  <i class="agent-spinner rounded-[50%]"></i><span class="board-connection live">live</span>
   <button class="viewer-nav">next</button>
   <div class="board-canvas"><div class="excalidraw"><div class="App-menu_top"><div class="App-toolbar">toolbar</div></div></div></div>`
 
@@ -249,7 +249,7 @@ async function check(page, colorScheme, phone) {
   const rounded = await page.locator('#visual *, #root *').evaluateAll(els => els.flatMap(el => {
     if (!el.getClientRects().length || getComputedStyle(el).visibility === 'hidden') return []
     const style = getComputedStyle(el)
-    const want = el.matches('.status-dot, .agent-spinner') ? '50%' : '0px'
+    const want = el.matches('.agent-spinner') ? '50%' : '0px'
     return ['borderTopLeftRadius', 'borderTopRightRadius', 'borderBottomLeftRadius', 'borderBottomRightRadius']
       .filter(prop => style[prop] !== want).map(prop => `${el.tagName}.${el.className} ${prop}=${style[prop]} expected ${want}`)
   }))
