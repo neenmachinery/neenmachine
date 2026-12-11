@@ -263,20 +263,25 @@ async function localScenario(browser, settings, tag) {
 
     state.step = 'automatic older failure, retry and anchor'
     await history.evaluate(box => { box.scrollTop = 25 })
-    const earlier = main.getByRole('alert').filter({ hasText: 'could not load older messages.' })
+    const errorText = 'could not load older messages.'
+    const older = history.locator('.list-more').filter({ has: page.getByRole('alert').filter({ hasText: errorText }) })
+    const earlier = older.getByRole('alert').filter({ hasText: errorText })
     await visible(earlier)
     assert.equal(await button(history, 'show older messages').count(), 0)
     state.olderFailure = false
     // Capture at the same interaction that invokes retry; locator auto-scroll may reposition the inline button.
-    const retry = button(earlier, 'retry')
+    const retry = button(older, 'retry')
     await retry.scrollIntoViewIfNeeded()
     const before = await position(history)
     await retry.click()
+    const oldMessage = history.getByText(oldTitle, { exact: true })
+    // The alert disappears while retry is still loading; sample the anchor after the older page renders.
+    await visible(oldMessage)
     await hidden(earlier)
     const after = await position(history, before.id)
     assert.equal(after.id, before.id, 'older retry preserves the anchored message')
     assert.ok(Math.abs(after.offset - before.offset) <= 2 && after.unique, 'older retry preserves offset and dedupes rows')
-    assert.equal(await history.getByText(oldTitle, { exact: true }).count(), 1)
+    assert.equal(await oldMessage.count(), 1)
 
     state.step = 'incremental 4s and offline'
     await history.evaluate(box => { box.scrollTop = 160 })
@@ -348,16 +353,24 @@ async function localScenario(browser, settings, tag) {
     await hidden(confirm)
     assert.equal(state.writes.filter(write => write === 'revoke').length, 0)
     await revoke.click()
+    const submit = button(confirm, 'confirm revoke')
     for (const [status, message] of [[403, /not authorized/], [409, /conflict/], [503, /status unknown/]]) {
       state.outcome = status
-      await button(confirm, 'confirm revoke').click()
+      await submit.click()
       await visible(confirm.getByRole('alert').filter({ hasText: message }))
       assert.equal(state.machines[0].revoked_at, null)
     }
+    assert.ok(await submit.isDisabled(), 'unknown revoke result blocks another submit in this dialog')
+    // Refresh the machine state before opening a new confirmation for the poll race.
+    await cancel.click()
+    await hidden(confirm)
+    await page.reload()
+    await revoke.click()
+    assert.equal(state.writes.filter(write => write === 'revoke').length, 3, 'refresh and reopen do not repeat the write')
     state.step = 'revoke poll race and authorization loss'
     state.outcome = undefined
     state.holdWrite = hold()
-    await button(confirm, 'confirm revoke').click()
+    await submit.click()
     await visible(button(confirm, 'revoking…'))
     const stale = hold()
     state.holdRead = stale
