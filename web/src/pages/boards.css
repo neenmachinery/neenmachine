@@ -1,3 +1,4 @@
+@layer legacy {
 .content > main.boards-page { max-width: none; padding: 0; }
 .boards-body { box-sizing: border-box; width: 100%; max-width: 44rem; padding: 24px var(--gutter) 64px; }
 .board-create { display: grid; gap: 6px; padding-bottom: 24px; border-bottom: 1px solid var(--line-soft); }
@@ -39,4 +40,5 @@
   .board-row-meta { width: 100%; justify-content: space-between; gap: 8px; }
   .board-trash-text { flex-basis: 100%; }
   .board-trash-text > .board-row-meta { justify-content: flex-start; }
+}
 }

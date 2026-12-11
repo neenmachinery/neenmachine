@@ -1,3 +1,4 @@
+@layer legacy {
 :is([data-ui="button"], [data-ui="icon-button"], [data-ui="link-button"], [data-ui="list-row"],
   [data-ui="breadcrumb"], [data-ui="menu-item"], [data-ui="input"]) {
   box-sizing: border-box;
@@ -185,4 +186,5 @@
 @media (prefers-reduced-motion: reduce) {
   .choice-tooltip { transition: opacity 80ms ease-out; }
   .choice-tooltip[data-starting-style], .choice-tooltip[data-ending-style] { transform: none; }
+}
 }

@@ -1,6 +1,85 @@
+// Source-only: node check/visual-tokens.mjs --source-only
 // Manual check against a built preview: node check/visual-tokens.mjs http://127.0.0.1:4173
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { readdirSync, readFileSync } from 'node:fs'
+import postcss from 'postcss'
 import { chromium, webkit } from 'playwright'
+
+function auditStylesheets() {
+  const web = new URL('../', import.meta.url)
+  const read = (path) => readFileSync(new URL(path, web), 'utf8')
+  const { devDependencies } = JSON.parse(read('package.json'))
+  for (const name of ['tailwindcss', '@tailwindcss/vite']) {
+    assert.match(devDependencies[name], /^4\./, `${name} must be pinned to v4`)
+    assert.match(JSON.parse(read(`node_modules/${name}/package.json`)).version, /^4\./)
+  }
+  const config = read('vite.config.ts')
+  assert.match(config, /import tailwindcss from ['"]@tailwindcss\/vite['"]/)
+  assert.match(config, /plugins:\s*\[[^\n]*\btailwindcss\(/)
+  assert.deepEqual([...read('src/main.tsx').matchAll(/^import ['"](.*\.css)['"]/gm)].map(match => match[1]), ['./app.css'])
+
+  const imports = {
+    'app.css': ['"tailwindcss/theme.css" layer(theme)', '"tailwindcss/utilities.css" layer(utilities) source(none)',
+      '"./skeleton.css"', '"./style.css"', '"./primitives.css"'],
+    'pages/board.css': ['"@excalidraw/excalidraw/index.css" layer(vendor)'],
+  }
+  const order = 'theme, base, vendor, legacy, components, vendor-overrides, utilities'
+  const existingImportant = new Set([
+    'style.css:.picker-head:margin:0',
+    'skeleton.css:.content:has(> .skeleton-page.route-pending) > :not(.route-pending):display:none',
+    `pages/board.css:.board-canvas .excalidraw label[title^="Embeddable"],
+.board-canvas .excalidraw label[title^="Laser"],
+.board-canvas .excalidraw label[title^="Keep selected"],
+.board-canvas .excalidraw label[title^="Hand"],
+.board-canvas .excalidraw .App-toolbar__extra-tools-trigger,
+.board-canvas .excalidraw [data-testid="main-menu-trigger"],
+.board-canvas .excalidraw label[title="Library"],
+.board-canvas .excalidraw .help-icon,
+.board-canvas .excalidraw .disable-zen-mode:display:none`,
+    'pages/board.css:.board-editor *, .board-history-sheet *, .board-image-dialog *:animation-duration:0s',
+    'pages/board.css:.board-editor *, .board-history-sheet *, .board-image-dialog *:transition-duration:0s',
+  ])
+  const files = readdirSync(new URL('src/', web), { recursive: true }).filter(path => path.endsWith('.css')).sort()
+  assert.deepEqual(files, ['app.css', 'pages/board.css', 'pages/boards.css', 'pages/pageReader.css', 'primitives.css', 'skeleton.css', 'style.css'])
+  for (const file of files) {
+    const css = postcss.parse(read(`src/${file}`), { from: `src/${file}` })
+    const rules = css.nodes.filter(node => node.type !== 'comment')
+    const topImports = rules.filter(node => node.name === 'import')
+    // Exact import allowlist also rejects the full Tailwind entry (which includes Preflight).
+    assert.deepEqual(topImports.map(node => node.params), imports[file] ?? [], `${file}: unexpected CSS import`)
+    css.walkAtRules(node => {
+      assert.notEqual(node.name.toLowerCase(), 'apply', `${file}: do not use @apply`)
+      if (node.name.toLowerCase() === 'import') assert(topImports.includes(node), `${file}: nested CSS import`)
+      if (node.name === 'layer' && node !== rules[0]) assert(node.nodes, `${file}: unexpected layer order declaration`)
+    })
+    if (file === 'app.css') {
+      assert.equal(rules[0].name, 'layer')
+      assert.equal(rules[0].params, order)
+      assert.equal(rules[0].nodes, undefined)
+      for (const node of rules.slice(1)) {
+        assert(node.type === 'atrule' && (['import', 'font-face', 'theme'].includes(node.name) ||
+          node.name === 'layer' && node.params === 'base'), `${file}: unexpected ${node}`)
+      }
+    } else {
+      const authored = rules.filter(node => !topImports.includes(node))
+      assert(authored.length === 1 && authored[0].name === 'layer' && authored[0].params === 'legacy' && authored[0].nodes,
+        `${file}: put temporary authored CSS in one @layer legacy block`)
+      authored[0].walkAtRules('layer', () => assert.fail(`${file}: unexpected nested layer`))
+    }
+    css.walkDecls(node => {
+      if (!node.important) return
+      assert(existingImportant.delete(`${file}:${node.parent.selector}:${node.prop}:${node.value}`), `${file}: new or changed ${node}`)
+    })
+  }
+  const git = (...args) => execFileSync('git', args, { cwd: web, encoding: 'utf8' }).trim()
+  assert.equal(git('diff', '--name-only', 'origin/main...HEAD', '--', 'kit/v1'), '', 'published kit changed in this branch')
+  assert.equal(git('status', '--short', '--', 'kit/v1'), '', 'published kit changed in the worktree')
+  console.log('tailwind coexistence source audit: pass')
+}
+
+auditStylesheets()
+if (process.argv[2] === '--source-only') process.exit(0)
 
 assert(process.argv[2], 'pass the built preview URL')
 const base = new URL(process.argv[2]).origin

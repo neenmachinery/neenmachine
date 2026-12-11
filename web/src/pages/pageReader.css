@@ -1,3 +1,4 @@
+@layer legacy {
 /* The reader: one slim bar, then the page's frame to the bottom of the window. Nothing else scrolls. */
 .content > main.page-reader { position: relative; display: flex; flex-direction: column; max-width: none; height: 100%; padding: 0; }
 .page-reader-bar {
@@ -144,4 +145,5 @@
 @media (max-width: 700px) {
   .page-reader-preview { padding: 4px max(8px, env(safe-area-inset-right)) 4px max(8px, env(safe-area-inset-left)); }
   .page-reader-preview > p { flex-basis: 100%; }
+}
 }

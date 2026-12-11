@@ -1,3 +1,4 @@
+import './app.css'
 import { focusManager, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { useEffect, useLayoutEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -10,8 +11,6 @@ import { attachRouter } from './urlParams'
 import { type Shape, SkeletonPage } from './Skeleton'
 import { shortcuts } from './shortcuts'
 import { type IconName, PageState, watchInputKind } from './ui'
-import './style.css'
-import './primitives.css'
 
 // `icon` is optional so a page that `bin/nm new` appends compiles; it shows the generic page icon until one is picked.
 type Page = { path: string; name: string; icon?: IconName; lazy: () => Promise<object>; shape?: Shape }

@@ -2,8 +2,7 @@ import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Checkbox, Combobox, Menu, MultiSelect, RadioGroup, Select, Tooltip, type ChoiceOption } from '../src/choices'
 import { Dialog } from '../src/Dialog'
-import '../src/style.css'
-import '../src/primitives.css'
+import '../src/app.css'
 
 const params = new URLSearchParams(location.search)
 const count = Number(params.get('count') ?? 12)

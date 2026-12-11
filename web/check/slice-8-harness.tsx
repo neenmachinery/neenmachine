@@ -5,8 +5,7 @@ import { RouterProvider } from 'react-router/dom'
 import { ListDetail } from '../src/ListDetail'
 import { attachRouter } from '../src/urlParams'
 import { Button } from '../src/ui'
-import '../src/style.css'
-import '../src/primitives.css'
+import '../src/app.css'
 
 const loaded = Array.from({ length: 80 }, (_, index) => ({ id: String(index + 1) }))
 const matchingCount = 50_000
