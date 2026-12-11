@@ -45,7 +45,7 @@ function auditEntryLayer(file, rules, order) {
     ['"./ui.tsx"', '"./choices.tsx"', '"./Dialog.tsx"', '"./AppShell.tsx"',
       '"./AgentDock.tsx"', '"./pages/agent.tsx"', '"./pages/AgentAccounts.tsx"', '"./pages/AgentApproval.tsx"', '"./pages/AgentComposer.tsx"', '"./pages/AgentHeader.tsx"', '"./pages/AgentLogin.tsx"', '"./pages/AgentThread.tsx"', '"./pages/AgentTranscript.tsx"', '"./Skeleton.tsx"',
       '"./Markdown.tsx"', '"./Code.tsx"', '"./ArtifactPreview.tsx"', '"./ImageViewer.tsx"', '"./notice.tsx"',
-      '"./pages/activity.tsx"', '"./pages/artifact.tsx"', '"./pages/artifacts.tsx"', '"./pages/artifactsColumns.tsx"', '"./pages/artifactsTrash.tsx"', '"./pages/dashboard.tsx"', '"./pages/machineHealth.tsx"', '"./pages/pageHistory.tsx"', '"./pages/pageNotes.tsx"', '"./pages/pagePreview.tsx"', '"./pages/pagePublication.tsx"', '"./pages/pageReader.tsx"', '"./pages/pages.tsx"', '"./pages/publicationSource.tsx"', '"./pages/relay.tsx"', '"./pages/tasks.tsx"', '"./pages/tasksFilters.tsx"', '"./pages/tasksForms.tsx"', '"./pages/tasksLists.tsx"', '"./pages/tasksPanels.tsx"', '"./pages/tasksTrash.tsx"', '"./useListSelection.tsx"', '"./pages/ticketContext.tsx"',
+      '"./pages/activity.tsx"', '"./pages/artifact.tsx"', '"./pages/artifacts.tsx"', '"./pages/artifactsColumns.tsx"', '"./pages/artifactsTrash.tsx"', '"./pages/board.tsx"', '"./pages/boards.tsx"', '"./pages/boardTrash.tsx"', '"./pages/dashboard.tsx"', '"./pages/machineHealth.tsx"', '"./pages/pageHistory.tsx"', '"./pages/pageNotes.tsx"', '"./pages/pagePreview.tsx"', '"./pages/pagePublication.tsx"', '"./pages/pageReader.tsx"', '"./pages/pages.tsx"', '"./pages/publicationSource.tsx"', '"./pages/relay.tsx"', '"./pages/tasks.tsx"', '"./pages/tasksFilters.tsx"', '"./pages/tasksForms.tsx"', '"./pages/tasksLists.tsx"', '"./pages/tasksPanels.tsx"', '"./pages/tasksTrash.tsx"', '"./useListSelection.tsx"', '"./pages/ticketContext.tsx"',
       '"../check/choices-harness.tsx"'])
   assert.equal(rules[0].name, 'layer')
   assert.equal(rules[0].params, order)
@@ -84,20 +84,9 @@ function auditStylesheets() {
   const order = 'theme, base, vendor, legacy, components, vendor-overrides, utilities'
   const existingImportant = new Set([
     'skeleton.css:.content:has(> .skeleton-page.route-pending) > :not(.route-pending):display:none',
-    `pages/board.css:.board-canvas .excalidraw label[title^="Embeddable"],
-.board-canvas .excalidraw label[title^="Laser"],
-.board-canvas .excalidraw label[title^="Keep selected"],
-.board-canvas .excalidraw label[title^="Hand"],
-.board-canvas .excalidraw .App-toolbar__extra-tools-trigger,
-.board-canvas .excalidraw [data-testid="main-menu-trigger"],
-.board-canvas .excalidraw label[title="Library"],
-.board-canvas .excalidraw .help-icon,
-.board-canvas .excalidraw .disable-zen-mode:display:none`,
-    'pages/board.css:.board-editor *, .board-history-sheet *, .board-image-dialog *:animation-duration:0s',
-    'pages/board.css:.board-editor *, .board-history-sheet *, .board-image-dialog *:transition-duration:0s',
   ])
   const files = readdirSync(new URL('src/', web), { recursive: true }).filter(path => path.endsWith('.css')).sort()
-  assert.deepEqual(files, ['app.css', 'pages/board.css', 'pages/boards.css', 'skeleton.css', 'style.css'])
+  assert.deepEqual(files, ['app.css', 'pages/board.css', 'skeleton.css', 'style.css'])
   for (const file of files) {
     const css = postcss.parse(read(`src/${file}`), { from: `src/${file}` })
     const rules = css.nodes.filter(node => node.type !== 'comment')
@@ -106,7 +95,15 @@ function auditStylesheets() {
     assert.deepEqual(topImports.map(node => node.params), imports[file] ?? [], `${file}: unexpected CSS import`)
     auditAtRules(css, file, rules[0], topImports)
     if (file === 'app.css') auditEntryLayer(file, rules, order)
-    else auditLegacyLayer(file, rules, topImports)
+    else if (file === 'pages/board.css') {
+      const [dependency, overrides] = rules
+      assert(rules.length === 2 && dependency === topImports[0] && overrides.name === 'layer' && overrides.params === 'vendor-overrides' && overrides.nodes,
+        `${file}: expected the lazy vendor import followed by one vendor-overrides layer`)
+      overrides.walkAtRules(rule => assert.equal(rule.name, 'media', `${file}: unexpected adapter at-rule`))
+      overrides.walkRules(rule => {
+        for (const selector of rule.selectors) assert.match(selector, /^\.board-canvas \.excalidraw(?:$|[ :])/, `${file}: app-owned selector ${selector}`)
+      })
+    } else auditLegacyLayer(file, rules, topImports)
     if (file === 'style.css') css.walkRules(rule => {
       assert.doesNotMatch(rule.selector, /\.(?:app|sidebar(?:-top|-foot)?|brand(?:-mark)?|nav-label|site-menu|revision|collapsed|collapse-button|touch-label|search-button|menu-button|agent-(?:shell|footer)-trigger|with-agent-dock|resizing)(?![\w-])/,
         `restored a legacy shell owner: ${rule.selector}`)
@@ -160,7 +157,7 @@ const probes = `
   <div class="page-notes-compose"><textarea class="input">add a note</textarea></div>
   <input class="board-title-input input" value="ux board">
   <button class="button primary" data-ui="button">create</button><span class="font-mono text-[12px]/[18px] text-muted" id="visual-key">UX-1</span><time>${now}</time>
-  <i class="agent-spinner rounded-[50%]"></i><span class="board-connection live">live</span>
+  <i class="agent-spinner rounded-[50%]"></i><span class="board-connection before:mr-[5px] before:mb-px before:inline-block before:size-[6px] before:rounded-[50%] before:bg-positive">live</span>
   <button class="viewer-nav">next</button>
   <div class="board-canvas"><div class="excalidraw"><div class="App-menu_top"><div class="App-toolbar">toolbar</div></div></div></div>`
 

@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { settledExit, settledOpen } from './settled-overlay.mjs'
 import { chromium, webkit } from 'playwright'
 import { boardBlockedChords } from '../src/shortcuts.ts'
 
@@ -187,11 +188,14 @@ async function imageSurface(page) {
   await page.getByRole('button', { name: 'view board image', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'board image', exact: true })
   await dialog.waitFor()
+  const popup = await dialog.elementHandle()
+  await settledOpen(page, popup)
   await namedControls(page, 'board image open')
   await dialog.getByRole('link', { name: /download/i }).waitFor()
   await namedControls(page, 'board image ready')
   await page.keyboard.press('Escape')
-  await dialog.waitFor({ state: 'hidden' })
+  await settledExit(page, popup)
+  await page.getByRole('button', { name: 'view board image', exact: true }).and(page.locator(':focus')).waitFor()
 }
 
 async function menuMatrix(page, { stored }) {
@@ -798,15 +802,20 @@ async function selectiveUndo(page, { id, apply, stored }) {
   await target.getByText("this operation can't be undone", { exact: true }).waitFor()
   assert.equal(await target.getByRole('button', { name: 'undo operation' }).count(), 0)
   await namedControls(page, 'history conflict')
+  const popup = await page.getByRole('dialog', { name: 'board history' }).elementHandle()
+  await settledOpen(page, popup)
   await page.keyboard.press('Escape')
-  await page.getByRole('dialog', { name: 'board history' }).waitFor({ state: 'hidden' })
+  await settledExit(page, popup)
+  await page.getByRole('button', { name: 'history', exact: true }).and(page.locator(':focus')).waitFor()
   await revision(page, 7)
   assert.deepEqual(await stored(), beforeUndo)
   console.log(`  ${id}: draft retained and recoverable; peer revision 7, real HTTP 409, exact feedback, unchanged durable scene, history recovery`)
 }
 
 const fixtures = ['flow-long-labels', 'stack-mixed-human', 'cluster-dense-neighbors', 'compare-unicode', 'lanes-connections']
-const viewports = [{ width: 1440, height: 900 }, { width: 320, height: 568 }]
+const viewports = [{ width: 1440, height: 900 }, { width: 390, height: 844 }]
+// The binding phone matrix is 390px. Keep the narrow toolbar capture on one fixture.
+const visualViewports = name => name === fixtures[0] ? [...viewports, { width: 320, height: 568 }] : viewports
 const themes = ['light', 'dark']
 const engines = [chromium, webkit]
 
@@ -854,7 +863,7 @@ async function capture(browser, origin, engine, board, viewport, theme) {
   const size = `${viewport.width}x${viewport.height}`
   const file = `${board.name}-${size}-${theme}-${engine}.png`
   const page = await browser.newPage({ serviceWorkers: 'block', colorScheme: theme,
-    viewport, deviceScaleFactor: 1, hasTouch: viewport.width === 320, isMobile: viewport.width === 320 })
+    viewport, deviceScaleFactor: 1, hasTouch: viewport.width < 700, isMobile: viewport.width < 700 })
   page.setDefaultTimeout(timeout)
   page.setDefaultNavigationTimeout(timeout)
   await page.addInitScript(() => { window.EXCALIDRAW_ASSET_PATH = `${location.origin}/_board-assets/` })
@@ -915,12 +924,12 @@ async function capture(browser, origin, engine, board, viewport, theme) {
 
 async function writeMatrix(captures) {
   const pending = new Map(captures.map(cell => [cell.file, cell]))
-  assert.equal(captures.length, 40)
-  assert.equal(pending.size, 40, 'duplicate capture')
+  assert.equal(captures.length, 44)
+  assert.equal(pending.size, 44, 'duplicate capture')
   assert.deepEqual((await readdir(evidence)).sort(), [...pending.keys()].sort())
   const panels = []
   const template = (await readFile(new URL('./board-release-panel.html', import.meta.url), 'utf8')).trimEnd()
-  for (const fixture of fixtures) for (const { width, height } of viewports) for (const theme of themes) {
+  for (const fixture of fixtures) for (const { width, height } of visualViewports(fixture)) for (const theme of themes) {
     const viewport = `${width}x${height}`
     const key = `${fixture}-${viewport}-${theme}`
     const pair = engines.map(browser => {
@@ -939,9 +948,9 @@ async function writeMatrix(captures) {
     panels.push({ fixture, viewport, theme, panel, review, captures: pair })
   }
   assert.equal(pending.size, 0, 'unexpected capture')
-  assert.equal(new Set(panels.map(pair => pair.panel)).size, 20)
+  assert.equal(new Set(panels.map(pair => pair.panel)).size, 22)
   await writeFile(join(evidence, 'manifest.json'), JSON.stringify({ revision: sha, panels }, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
-  console.log('visual gate: 40 raw captures, 20 paired review panels, hard metrics and browser audits passed')
+  console.log('visual gate: 44 raw captures, 22 paired review panels, hard metrics and browser audits passed')
 }
 
 try {
@@ -1005,7 +1014,7 @@ for module in (db, migration, storage, scene, render, layout):
     const browser = await engine.launch({ timeout })
     try {
       if (evidence) {
-        for (const board of boards) for (const viewport of viewports) for (const theme of themes) {
+        for (const board of boards) for (const viewport of visualViewports(board.name)) for (const theme of themes) {
           captures.push(await capture(browser, origin, engine.name(), board, viewport, theme))
         }
         continue

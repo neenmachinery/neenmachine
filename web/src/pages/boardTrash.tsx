@@ -7,7 +7,6 @@ import { actsOnOnePress, isSecondPress } from '../onePress'
 import { Ago } from '../Time'
 import { Button, PageHeader } from '../ui'
 import { BoardFailure, type BoardSummary, listTrash, purgeBoard, restoreBoard, type TrashedBoard, trashBoard } from './boardApi'
-import './boards.css'
 
 export const PAGE_SIZE = 50
 // Its own path, so the shell moves focus to its heading like any page change.
@@ -169,26 +168,26 @@ export function Component() {
   }
 
   return (
-    <main className="boards-page page">
+    <main className="page max-w-none p-0">
       <title>trash · board · neenmachine</title>
       <PageHeader title="board trash">
-        <Link ref={close} className="button ghost" to="/board">close trash</Link>
+        <Link ref={close} className="button ghost min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse" to="/board">close trash</Link>
       </PageHeader>
-      <div className="boards-body">
-        <section className="boards-list" aria-labelledby="trash-heading">
-          <h2 id="trash-heading">in trash</h2>
+      <div className="box-border w-full max-w-[44rem] px-gutter pt-[24px] pb-[64px] [@media(width<=480px)]:pt-[16px]">
+        <section className="[&>.list-note]:mt-[12px] [&>.list-note]:p-0" aria-labelledby="trash-heading">
+          <h2 className="mx-[8px] mt-[24px] mb-[8px] text-[13px]/[18px]" id="trash-heading">in trash</h2>
           {pages.total === 0 ? (
-            <div className="boards-empty"><p>trash is empty</p><p>boards you move to trash stay here for 30 days.</p></div>
+            <div className="m-0 border-y [border-block-style:solid] border-line-soft px-[8px] py-[16px] text-muted"><p className="m-0 text-fg">trash is empty</p><p className="m-0">boards you move to trash stay here for 30 days.</p></div>
           ) : (<>
-            <p className="boards-note">boards in trash are deleted permanently after 30 days.</p>
-            <ul ref={list}>
+            <p className="mx-[8px] mt-0 mb-[12px] text-muted">boards in trash are deleted permanently after 30 days.</p>
+            <ul ref={list} className="m-0 list-none border-t [border-top-style:solid] border-line-soft p-0">
               {pages.items.map((board) => (
-                <li key={board.id} data-board={board.id} className="board-trash-row">
-                  <span className="board-trash-text">
-                    <span className="board-row-title">{board.title}</span>
-                    <span className="board-row-meta"><span>deleted <Ago iso={board.deleted_at} /></span><span>{purges(board.purge_at)}</span></span>
+                <li key={board.id} data-board={board.id} className="flex flex-wrap items-center gap-x-[16px] gap-y-[6px] border-b [border-bottom-style:solid] border-line-soft py-[6px] pl-[8px]">
+                  <span className="grid min-w-0 flex-1 gap-[2px] [@media(width<=480px)]:basis-full">
+                    <span className="min-w-0 truncate [@media(width<=480px)]:w-full [@media(width<=480px)]:whitespace-normal [@media(width<=480px)]:wrap-anywhere">{board.title}</span>
+                    <span className="flex flex-none gap-[12px] whitespace-nowrap font-mono text-[12px]/[18px] text-muted [@media(width<=480px)]:w-full [@media(width<=480px)]:gap-[8px] flex-wrap gap-y-0"><span>deleted <Ago iso={board.deleted_at} /></span><span>{purges(board.purge_at)}</span></span>
                   </span>
-                  <span className="board-trash-actions">
+                  <span className="board-trash-actions ml-auto flex flex-none gap-[4px]">
                     <Button ref={actsOnOnePress} busy={busy.has(board.id)} failed={failed === board.id} aria-label={`restore ${board.title}`} onClick={() => void restore(board)}>
                       {busy.has(board.id) ? 'restoring…' : 'restore'}</Button>
                     <Button className="danger" aria-haspopup="dialog" aria-label={`delete ${board.title} permanently`}
@@ -200,7 +199,7 @@ export function Component() {
           </>)}
           <ListRows value={() => list.current?.querySelectorAll<HTMLElement>('li > .board-trash-actions > button:first-child') ?? []}>
             <ListMore label="older boards" onLoad={() => void pages.loadOlder()} more={pages.more}>
-              <span className="boards-count">{pages.items.length} of {pages.total}</span>
+              <span className="font-mono text-[12px]/[18px] tabular-nums text-muted">{pages.items.length} of {pages.total}</span>
             </ListMore>
           </ListRows>
         </section>

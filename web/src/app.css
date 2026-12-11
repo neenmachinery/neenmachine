@@ -31,6 +31,9 @@
 @source "./pages/artifacts.tsx";
 @source "./pages/artifactsColumns.tsx";
 @source "./pages/artifactsTrash.tsx";
+@source "./pages/board.tsx";
+@source "./pages/boards.tsx";
+@source "./pages/boardTrash.tsx";
 @source "./pages/dashboard.tsx";
 @source "./pages/machineHealth.tsx";
 @source "./pages/pageHistory.tsx";
