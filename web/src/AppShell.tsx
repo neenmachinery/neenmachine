@@ -501,7 +501,7 @@ function PaletteSearch({ pages, pick, cancel }: { pages: { path: string; name: s
   }}>
     <Combobox label="page or search text" value="" options={options} onValueChange={pick} query={text} onQueryChange={setText}
       placeholder="go to a page or search…" inline />
-    <div className="palette-footer flex items-center justify-between gap-1.5 border-t border-solid border-line-soft px-3 py-1.5 [&_.dialog-close]:ml-auto">
+    <div className="palette-footer flex items-center justify-between gap-1.5 border-t border-line-soft px-3 py-1.5 [&_.dialog-close]:ml-auto">
       <p className="palette-foot flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-muted [.dialog_&]:m-0 [&>span]:inline-flex [&>span]:items-center [&>span]:gap-1 pointer-coarse:hidden" aria-hidden="true">
         {Object.values(shortcuts['menus and the palette']).map((shortcut) => <span key={shortcut.what}><Caps shortcut={shortcut} /> {shortcut.what}</span>)}
       </p>

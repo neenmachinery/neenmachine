@@ -90,7 +90,7 @@ export function Icon({ name }: { name: IconName }) {
 export function PageHeader({ title, beside, focusable, children }: { title: ReactNode; beside?: ReactNode; focusable?: boolean; children?: ReactNode }) {
   const heading = <h1 className="m-0 text-[14px]/[18px] tracking-normal" tabIndex={focusable ? -1 : undefined}>{title}</h1>
   return (
-    <header className="page-header sticky top-0 z-(--layer-header) box-border flex h-(--header-height) items-center justify-between gap-4 border-b border-solid border-line-soft bg-canvas px-gutter">
+    <header className="page-header sticky top-0 z-(--layer-header) box-border flex h-(--header-height) items-center justify-between gap-4 border-b border-line-soft bg-canvas px-gutter">
       {beside ? <div className="page-title">{heading}{beside}</div> : heading}
       {children && <div className="page-actions flex min-w-0 items-center gap-2">{children}</div>}
     </header>
@@ -251,7 +251,7 @@ export function SearchField({ value, onChange, label, placeholder, onEscape }: {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
   return (
-    <div className="search-field relative flex w-64 max-w-full items-center [.filter-bar_&]:ml-auto [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:[.filter-bar_&]:order-first [@media(max-width:700px)]:[.filter-bar_&]:ml-0 [@media(max-width:700px)]:[.filter-bar_&]:flex-[1_1_100%] [&>.glyph]:pointer-events-none [&>.glyph]:absolute [&>.glyph]:left-2 [&>.glyph]:size-3.5 [&>.glyph]:text-muted [&_kbd]:pointer-events-none [&_kbd]:absolute [&_kbd]:right-1.5 focus-within:[&_kbd]:hidden has-[input:not(:placeholder-shown)]:[&_kbd]:hidden pointer-coarse:[&_kbd]:hidden">
+    <div className="search-field relative flex w-64 max-w-full items-center [.filter-bar_&]:ml-auto [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:[:where(.filter-bar)_&]:order-first [@media(max-width:700px)]:[.filter-bar_&]:ml-0 [@media(max-width:700px)]:[:where(.filter-bar)_&]:flex-[1_1_100%] [&>.glyph]:pointer-events-none [&>.glyph]:absolute [&>.glyph]:left-2 [&>.glyph]:size-3.5 [&>.glyph]:text-muted [&_kbd]:pointer-events-none [&_kbd]:absolute [&_kbd]:right-1.5 focus-within:[&_kbd]:hidden has-[input:not(:placeholder-shown)]:[&_kbd]:hidden pointer-coarse:[&_kbd]:hidden">
       <Glyph name="search" />
       <input ref={input} className={classes('input', inputStyle, 'w-full pl-7 text-ellipsis [:is(.tasks_.filter-bar,.tasks-filters)_&]:min-h-(--tasks-target) [&::-webkit-search-cancel-button]:hidden [:is(.activity,.artifact-search)_&]:min-w-0 pointer-fine:placeholder-shown:pr-[30px] [.search-field:has(.search-clear)_&]:pr-7')} data-primitive="" type="search" aria-label={label} placeholder={placeholder} title={`${label} (${search.keys[0]})`} aria-keyshortcuts={ariaKeys(search)}
         autoComplete="off" spellCheck={false} value={value} onChange={(event) => onChange(event.target.value)} onKeyDown={(event) => {
