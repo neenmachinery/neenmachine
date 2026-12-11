@@ -5,7 +5,7 @@ import { type RefObject, useLayoutEffect, useMemo, useRef, useState } from 'reac
 import { Link } from 'react-router'
 import { ListDetail, ListMore } from '../ListDetail'
 import { Ago } from '../Time'
-import { Button, Glyph, Input, Select } from '../ui'
+import { Button, Glyph, Input, Select, buttonStyle } from '../ui'
 import { type Arc, type Doc, failure, get, isArc, isDoc, isPage, isProject, parseLabels, projectPath, type Page, type Priority, type Project, type Status, type Ticket, type TicketSummary, type TrashEntry } from './tasksApi'
 import { NEW, validLabel, statusName, type Filters, StatusGlyph, plural, statusOptions, priorityOptions } from './tasksFilters'
 import { ProjectForm, TicketForm, DocForm, InTrashOrWrongLink } from './tasksForms'
@@ -41,7 +41,7 @@ function More({ left, more, loadMore }: { left: number | null; more: string; loa
 }
 
 function Cell({ iso }: { iso: string }) {
-  return <span className="cell time"><Ago iso={iso} /></span>
+  return <span className="cell time w-[5.5rem] [.tasks-tickets_&]:w-auto [.tasks-tickets_&]:text-end [.tasks-tickets_&]:tabular-nums [@container(max-width:700px)]:[.tasks-tickets_&]:hidden [@media(min-width:701px)]:[@container(max-width:700px)]:[.list-detail.open_&]:block [@media(min-width:701px)]:[@container(max-width:520px)]:[.list-detail.open_&]:hidden"><Ago iso={iso} /></span>
 }
 
 type ListActions<T> = { backFocus: RefObject<HTMLButtonElement | null>; onCreated: (item: T) => void; onDeleted: (entry: TrashEntry) => void; onChanged: () => void }
@@ -52,10 +52,10 @@ export function Projects({ data, path, q, backFocus, onCreated, onDeleted, onCha
   const rows = useMemo(() => paging.items.map((project) => ({ id: project.key, project })), [paging.items])
   return (
     <ListDetail items={rows} backLabel="back to projects" backFocus={backFocus}
-      title={({ project }) => <><span className="tasks-key">{project.key}</span><span className="row-title">{project.name}</span></>}
+      title={({ project }) => <><span className="tasks-key font-mono text-[12px]/[18px] shrink-0 text-muted font-normal">{project.key}</span><span className="row-title">{project.name}</span></>}
       meta={({ project }) => <>
-        {project.archived && <span className="cell tasks-tag">archived</span>}
-        <span className="cell tasks-count">{project.open_ticket_count} open</span>
+        {project.archived && <span className="cell inline-block px-[6px] text-muted text-[11px]/[18px] font-medium no-underline whitespace-nowrap shrink-0 mr-[8px]">archived</span>}
+        <span className="cell tasks-count w-[4.5rem] [@container(max-width:360px)]:w-auto [@container(max-width:360px)]:pr-(--gutter) [@container(max-width:360px)]:[&+.time]:hidden">{project.open_ticket_count} open</span>
         <Cell iso={project.updated_at} />
       </>}
       href={({ project }) => `/tasks?view=tickets&project=${encodeURIComponent(project.key)}`}
@@ -83,21 +83,21 @@ export function Tickets({ path, filters, projects, arcs, anchor, backFocus, onCr
     if (list && row) list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - anchor.current!.top
   }, [paging.items])
   const filtered = filters.arc || filters.status.length || filters.priority.length || filters.labels.some(validLabel) || filters.q
-  return (<div ref={box} className="tasks-tickets">
+  return (<div ref={box} className="tasks-tickets contents [&_.list-detail]:grid-rows-[minmax(0,1fr)_auto] [&_.list-column]:[grid-area:1/1] [&_.list-bulk]:static [&_.list-bulk]:[grid-area:2/1] [&_.list-bulk]:border-t [&_.list-bulk]:border-line-soft [&_.list-bulk_.button]:min-w-target-pointer [&_.list-bulk[data-idle]]:[grid-area:1/1] [&_.list-bulk[data-idle]]:self-end [&_.list-bulk[data-idle]]:justify-self-start [&_.list-bulk[data-idle]]:z-[2] [&_.list-bulk[data-idle]]:border-transparent [&_.list-bulk[data-idle]]:bg-transparent [&_.list-bulk[data-idle]]:pointer-events-none [&_.list-bulk[data-idle]_.button]:pointer-events-auto [@media(max-width:700px),(pointer:coarse)]:[&_.list-detail:has(>.list-bulk[data-idle])>.list-column]:scroll-pb-[calc(var(--target)+14px)] [@media(max-width:700px),(pointer:coarse)]:[&_.list-column]:[-webkit-touch-callout:none] [@media(max-width:700px),(pointer:coarse)]:[&_.list-column]:[-webkit-tap-highlight-color:transparent] [@media(min-width:1101px)]:[&_.detail-panel]:[grid-row:1/3] [@media(max-width:1100px)]:[&_.list-detail.open>.detail-panel]:[grid-row:1/3] [&_.row]:grid-cols-[minmax(0,3fr)_repeat(2,minmax(0,1fr))_5rem_minmax(0,1fr)_10.5rem] [&_.row]:box-border [&_.row]:gap-x-[8px] [&_.row]:min-h-[36px] [&_.row]:[@container(min-width:861px)]:grid-cols-[minmax(0,3fr)_repeat(2,minmax(0,1fr))_6.5rem_5rem_minmax(0,1fr)_minmax(4rem,10.5rem)] [&_.row]:[@container(max-width:700px)]:[grid:auto_auto/minmax(0,1fr)_auto] [&_.row]:[@container(max-width:700px)]:gap-y-[2px] [&_.row]:[@container(max-width:700px)]:px-(--gutter) [&_.row]:[@container(max-width:700px)]:pb-[6px] [&_.row]:[@container(max-width:700px)]:min-h-(--target) [&_.row>:is(a,.list-select-row)]:min-h-[35px] [&_.row>:is(a,.list-select-row)]:pr-0 [&_.row>:is(a,.list-select-row)]:[@container(max-width:700px)]:col-span-full [&_.row>:is(a,.list-select-row)]:[@container(max-width:700px)]:min-h-0 [&_.row>:is(a,.list-select-row)]:[@container(max-width:700px)]:p-0 [&_.row>:is(a,.list-select-row)]:[@media(max-width:700px),(any-pointer:coarse)]:min-h-(--target) [@media(min-width:701px)]:[@container(max-width:700px)]:[&_.list-detail.open_.row]:[grid:auto/minmax(0,1fr)_5rem_13rem] [@media(min-width:701px)]:[@container(max-width:700px)]:[&_.list-detail.open_.row]:gap-y-0 [@media(min-width:701px)]:[@container(max-width:700px)]:[&_.list-detail.open_.row]:p-0 [@media(min-width:701px)]:[@container(max-width:700px)]:[&_.list-detail.open_.row]:min-h-[36px] [@media(min-width:701px)]:[@container(max-width:700px)]:[&_.list-detail.open_.row>:is(a,.list-select-row)]:col-auto [@media(min-width:701px)]:[@container(max-width:700px)]:[&_.list-detail.open_.row>:is(a,.list-select-row)]:min-h-[35px] [@media(min-width:701px)]:[@container(max-width:700px)]:[&_.list-detail.open_.row>:is(a,.list-select-row)]:p-0 [@media(min-width:701px)]:[@container(max-width:700px)]:[&_.list-detail.open_.row>:is(a,.list-select-row)]:pl-(--gutter) [@media(min-width:701px)]:[@container(max-width:520px)]:[&_.list-detail.open_.row]:grid-cols-[minmax(0,1fr)_5rem] [@media(min-width:701px)]:[@container(max-width:520px)]:[&_.list-detail.open_.row]:pr-(--gutter) [@media(min-width:701px)]:[@container(max-width:300px)]:[&_.list-detail.open_.row]:grid-cols-[minmax(0,1fr)] [&_.cell:not(.time)]:text-start">
     <ListDetail items={rows} backLabel="back to tickets" backFocus={backFocus} group={({ ticket }) => statusName(ticket.queueStatus)}
       selectionMode="multiple" openOnClick bulkActions={(keys) => <TicketBulk keys={keys} rows={paging.items} />}
-      title={({ ticket }) => <><span className="tasks-key">{ticket.key}</span><span className="row-title">{ticket.title}</span></>}
+      title={({ ticket }) => <><span className="tasks-key font-mono text-[12px]/[18px] shrink-0 text-muted font-normal w-[6.5rem] tabular-nums [@container(max-width:700px)]:w-auto [@media(min-width:701px)]:[@container(max-width:700px)]:[.list-detail.open_&]:w-[6.5rem] [@media(min-width:701px)]:[@container(max-width:300px)]:[.list-detail.open_&]:w-auto">{ticket.key}</span><span className="row-title">{ticket.title}</span></>}
       meta={({ ticket }) => <>
-        <span className="tasks-ticket-scope">
+        <span className="contents [@container(max-width:700px)]:flex [@container(max-width:700px)]:items-center [@container(max-width:700px)]:gap-[4px] [@container(max-width:700px)]:min-w-0 [@media(min-width:701px)]:[@container(max-width:700px)]:[.list-detail.open_&]:hidden">
           <span className="cell" title={ticket.project.name}>{ticket.project.name}</span>
-          {ticket.arc && <span className="tasks-ticket-dot" aria-hidden="true">·</span>}
+          {ticket.arc && <span className="hidden [@container(max-width:700px)]:inline-flex [@container(max-width:700px)]:items-center [@container(max-width:700px)]:gap-[4px] [@container(max-width:700px)]:text-muted [@container(max-width:700px)]:text-xs [@media(min-width:701px)]:[@container(max-width:700px)]:[.list-detail.open_&]:hidden" aria-hidden="true">·</span>}
           <span className="cell" title={ticket.arc?.title}>{ticket.arc?.title}</span>
         </span>
-        <span className="tasks-ticket-state">
-          <span className="tasks-ticket-status"><StatusGlyph status={ticket.status} />{statusName(ticket.status)}</span>
-          <span className={`cell tasks-priority ${ticket.priority}`}>{ticket.priority === 'none' ? 'no priority' : ticket.priority}</span>
+        <span className="contents [@container(max-width:700px)]:flex [@container(max-width:700px)]:items-center [@container(max-width:700px)]:gap-[8px] [@container(max-width:700px)]:min-w-0 [@media(min-width:701px)]:[@container(max-width:700px)]:[.list-detail.open_&]:contents">
+          <span className="tasks-ticket-status inline-flex items-center gap-[4px] whitespace-nowrap [@container(max-width:700px)]:text-xs [@container(max-width:700px)]:text-muted [@container(min-width:701px)_and_(max-width:860px)]:hidden [@media(min-width:701px)]:[@container(max-width:700px)]:[.list-detail.open_&]:hidden"><StatusGlyph status={ticket.status} />{statusName(ticket.status)}</span>
+          <span className={`cell tasks-priority [&.urgent]:text-fg [&.urgent]:font-medium [@media(min-width:701px)]:[@container(max-width:300px)]:[.list-detail.open_&]:hidden ${ticket.priority}`}>{ticket.priority === 'none' ? 'no priority' : ticket.priority}</span>
         </span>
-        <span className="cell tasks-labels" title={ticket.labels.join(', ')}>{ticket.labels.map((label) => <span key={label} className="tasks-tag">{label}</span>)}</span>
+        <span className="cell flex gap-[4px] [@container(max-width:700px)]:hidden" title={ticket.labels.join(', ')}>{ticket.labels.map((label) => <span key={label} className="inline-block px-[6px] text-muted text-[11px]/[18px] font-medium no-underline whitespace-nowrap">{label}</span>)}</span>
         <Cell iso={ticket.updated_at} />
       </>}
       href={() => null}
@@ -112,7 +112,7 @@ export function Tickets({ path, filters, projects, arcs, anchor, backFocus, onCr
           ? <p className="list-note muted">{filtered ? 'no tickets match these filters.' : filters.view === 'history' ? 'no tickets in history yet. done and canceled tickets move here after seven days.' : 'no tickets in this queue. choose new ticket to add one.'}</p>
           : <div className="empty-state">
             <p>no projects yet. create a project first, then add tickets to it.</p>
-            <span className="empty-actions"><Link className="button" data-panel-opener="empty-tickets" to={`/tasks?view=projects&id=${NEW}`}>new project</Link></span>
+            <span className="empty-actions"><Link data-primitive="" className={`${buttonStyle} button  h-control`} data-panel-opener="empty-tickets" to={`/tasks?view=projects&id=${NEW}`}>new project</Link></span>
           </div>)}
       <More left={paging.hasMore ? null : 0} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
@@ -150,11 +150,11 @@ function TicketBulk({ keys, rows }: { keys: ReadonlySet<string>; rows: TicketSum
   }
   return <>
     <span className="sr-only" role="status"><span key={notice.sequence}>{notice.text}</span></span>
-    {[...bulkActions, 'edit' as const].map((name) => <Button key={name} className={name === 'edit' ? 'tasks-bulk-edit' : 'tasks-bulk-field'}
+    {[...bulkActions, 'edit' as const].map((name) => <Button key={name} className={name === 'edit' ? '[@media(min-width:701px)]:hidden' : '[@media(max-width:700px)]:hidden'}
       aria-disabled={!allowed || write.isPending} onClick={(event) => {
         if (allowed && !write.isPending) openDialog(event, () => setAction(name))
       }}>{name}</Button>)}
-    {!allowed && <p className="tasks-bulk-message">edit up to {bulkLimit} tickets at once.</p>}
+    {!allowed && <p className="tasks-bulk-message basis-full min-w-0 m-0 wrap-anywhere [&_[role=alert]]:text-danger [&_[role=alert]]:font-medium [&_.button]:ms-[6px]">edit up to {bulkLimit} tickets at once.</p>}
     {write.isError && <BulkFailure error={write.error} failed={write.variables.tickets} rows={rows} keys={keys}
       onRetry={(tickets) => start(tickets, write.variables.edit, true)} />}
     {action && <BulkDialog action={action} tickets={selected} onClose={() => setAction(null)} onApply={(edit) => start(selected, edit)} />}
@@ -169,7 +169,7 @@ function BulkFailure({ error, failed, rows, keys, onRetry }:
   const rest = failed.filter(({ id }) => shown.has(id))
   // Offered only while the selection is still the failed request's rows in this view.
   const retry = rest.length > 0 && rest.length === keys.size && rest.every(({ key }) => keys.has(key))
-  return <div className="tasks-bulk-message">
+  return <div className="tasks-bulk-message basis-full min-w-0 m-0 wrap-anywhere [&_[role=alert]]:text-danger [&_[role=alert]]:font-medium [&_.button]:ms-[6px]">
     <span role="alert">{failure(error)}{gone.length > 0 && ` ${gone.map(({ key }) => key).join(', ')} ${gone.length === 1 ? 'is' : 'are'} no longer in the loaded rows.`}</span>
     {retry && <Button onClick={() => onRetry(rest)}>{gone.length ? `reapply to the other ${plural(rest.length, 'ticket')}` : 'reload and reapply'}</Button>}
   </div>
@@ -190,7 +190,7 @@ function BulkDialog({ action, tickets, onClose, onApply }: { action: BulkAction 
     : field === 'priority' ? priorityOptions.map(({ value, label }) => ({ value, label }))
     : [{ value: 'none', label: 'unassigned' }, ...(arcs.data?.items.map((arc) => ({ value: arc.id, label: arc.title })) ?? [])]
   const count = plural(tickets.length, 'ticket')
-  return <Dialog open onOpenChange={(open) => { if (!open) onClose() }} title={action === 'edit' ? `edit ${count}` : `edit ${action} for ${count}`} className="tasks-bulk-dialog">
+  return <Dialog open onOpenChange={(open) => { if (!open) onClose() }} title={action === 'edit' ? `edit ${count}` : `edit ${action} for ${count}`} className="tasks-bulk-dialog grid gap-[10px] [&_label]:grid [&_label]:gap-[4px] [@media(max-width:700px),(pointer:coarse)]:[&_:is(.button,.choice-trigger)]:min-h-(--target) [@media(max-width:700px),(pointer:coarse)]:[&_:is(.button,.choice-trigger)]:min-w-(--target)">
     {(cancel, complete) => <>
       {action === 'edit' && <Select label="field" value={field ?? ''} options={bulkActions.map((name) => ({ value: name, label: name }))}
         onValueChange={(next) => { setField(next as BulkAction); setValue('') }} />}

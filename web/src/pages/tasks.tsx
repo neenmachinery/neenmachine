@@ -3,7 +3,7 @@ import { feedRunning, refreshTickets, useTaskChanges } from './tasksQuery'
 import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { data, Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigation, useNavigationType, useRevalidator } from 'react-router'
 import { notice } from '../notice'
-import { type ChoiceOption, PageHeader, SearchField, useDesktop } from '../ui'
+import { Button, type ChoiceOption, PageHeader, buttonStyle, SearchField, useDesktop } from '../ui'
 import { selectRow, setUrlParams, type ParamChanges, useUrlParams, useUrlSearch } from '../urlParams'
 import { ApiError, type Arc, type Doc, get, type ChangePage, isArc, isChangePage, isDoc, isPage, isProject, type Page, type Project, projectPath, query, type TrashEntry } from './tasksApi'
 import { type View, TaskViewSwitcher, TicketFilters, pageSize, NEW, isTicketView, statusName, readFilters, ticketListPath, plural } from './tasksFilters'
@@ -192,29 +192,29 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
 
   return (
     <SessionDraftScope value={drafts.slots}>
-    <main ref={main} className="tasks" aria-busy={pending || undefined} onClickCapture={rememberPanelOpener}>
+    <main ref={main} className="tasks [.content>&]:flex [.content>&]:h-full [.content>&]:max-w-none [.content>&]:flex-col [.content>&]:p-0 [&_.list-detail]:min-h-0 [@container(max-width:360px)]:[&_.row:has(>.tasks-count)]:grid-cols-[minmax(0,1fr)] [&_.list-detail]:flex-1 [&_.list-column]:h-full [&_.list-column]:overflow-auto [&_:is(.list-column,.detail-panel)]:box-border [&_:is(.list-column,.detail-panel)]:pb-[calc(var(--notice-action)+42px+env(safe-area-inset-bottom))] [&_.panel-bar]:justify-start [&_.panel-bar_.button]:min-h-(--target) [&_.panel-bar_.button]:min-w-(--target) [@media(max-width:700px)]:[&_.page-header]:flex-nowrap [@media(max-width:700px)]:[&_.page-header]:h-auto [@media(max-width:700px)]:[&_.page-header]:py-[6px] [@media(max-width:700px)]:[&_.page-header]:gap-[6px] [@media(max-width:700px)]:[&_.page-actions]:contents [@media(max-width:700px)]:[&_.page-header_h1]:shrink-0" aria-busy={pending || undefined} onClickCapture={rememberPanelOpener}>
       <title>{`${view}${current ? ` · ${current.key}` : ''} · tasks · neenmachine`}</title>
       <PageHeader title="tasks">
-        <span className="tasks-feed" role="status">
-          {changes.paused && <span className="tasks-feed-text muted">updates paused</span>}
-          {changes.paused === 'failed' && <button ref={keepFocus} type="button" className="button ghost" onClick={() => void changes.retry()}>retry</button>}
-          {tickets && changes.updates > 0 && <button ref={keepFocus} type="button" className="button" onClick={showUpdates}>{plural(changes.updates, 'update')}</button>}
+        <span className="inline-flex min-w-0 items-center gap-[4px] text-xs [&>.button]:flex-none [@media(max-width:700px)]:flex-1 [@media(max-width:700px)]:justify-end" role="status">
+          {changes.paused && <span className="min-w-0 truncate text-muted">updates paused</span>}
+          {changes.paused === 'failed' && <Button ref={keepFocus} type="button" className="ghost" onClick={() => void changes.retry()}>retry</Button>}
+          {tickets && changes.updates > 0 && <Button ref={keepFocus} type="button" onClick={showUpdates}>{plural(changes.updates, 'update')}</Button>}
         </span>
-        <nav className="tasks-views" aria-label="views">
+        <nav className="tasks-views flex gap-[2px] [--tasks-target:var(--target-pointer)] [@media(max-width:700px),(any-pointer:coarse)]:[--tasks-target:var(--target)]" aria-label="views">
           {desktop && <TaskViewSwitcher filters={filters} />}
-          {(['projects', 'docs'] as const).map(name => <Link key={name} className="button ghost" to={viewUrl(name)} aria-current={name === view ? 'page' : undefined}>{name}</Link>)}
+          {(['projects', 'docs'] as const).map(name => <Link key={name} data-primitive="" className={`${buttonStyle} button ghost min-h-(--tasks-target) min-w-(--tasks-target) aria-current:bg-selected aria-current:text-fg [@media(max-width:700px)]:px-[4px]`} to={viewUrl(name)} aria-current={name === view ? 'page' : undefined}>{name}</Link>)}
         </nav>
         {(view !== 'docs' || (current && !missing)) && (
-          <button ref={createOpener} type="button" className="button primary" onClick={() => void setUrlParams(selectRow(params, NEW), { push: true })}
-            aria-label={`new ${noun}`}>{desktop ? `new ${noun}` : 'new'}</button>
+          <Button ref={createOpener} type="button" className="primary" onClick={() => void setUrlParams(selectRow(params, NEW), { push: true })}
+            aria-label={`new ${noun}`}>{desktop ? `new ${noun}` : 'new'}</Button>
         )}
       </PageHeader>
 
-      <div className="filter-bar" role="search" aria-label={listName}>
+      <div className="filter-bar [--tasks-target:var(--target-pointer)] [@media(max-width:700px),(any-pointer:coarse)]:[--tasks-target:var(--target)] [@media(max-width:700px)]:[&_.search-field]:flex-[1_1_7rem] [@media(max-width:700px)]:[&_.search-field]:order-0" role="search" aria-label={listName}>
         {!desktop && <TaskViewSwitcher filters={filters} />}
         <TicketFilters filters={shown} listName={listName} projectOptions={projectOptions} arcOptions={arcOptions} setFilter={setFilter} />
         {view === 'projects' && (
-          <button type="button" className="button ghost toggle" aria-pressed={filters.archived} onClick={() => setFilter({ archived: filters.archived ? null : 'all' })}>include archived</button>
+          <Button type="button" className="ghost" aria-pressed={filters.archived} onClick={() => setFilter({ archived: filters.archived ? null : 'all' })}>include archived</Button>
         )}
         {(view !== 'docs' || project) && (
           <SearchField label={`search ${listName}`} placeholder={`search ${listName}`} value={search} onChange={setSearch} />

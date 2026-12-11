@@ -58,11 +58,11 @@ export function SkeletonPage({ name, shape, search, actions, pending, status = `
     if (!pending || !held || skeleton.contains(held) || (held !== document.body && !skeleton.parentElement!.contains(held))) return
     focusLanding(skeleton.querySelector('h1')!)
   }, [pending])
-  return <main ref={main} className={`skeleton-page${pending ? ' route-pending' : ''}${shape === 'tasks' ? ' tasks' : shape === 'finder' ? ' artifacts' : ''}`}>
+  return <main ref={main} className={`skeleton-page${pending ? ' route-pending' : ''}${shape === 'tasks' ? ' tasks [.content>&]:flex [.content>&]:h-full [.content>&]:max-w-none [.content>&]:flex-col [.content>&]:p-0' : shape === 'finder' ? ' artifacts' : ''}`}>
     <title>{`${name} · neenmachine`}</title>
     <PageHeader title={name} focusable={pending}>
       {actions ?? <>
-        {shape === 'tasks' && <div className="tasks-views skeleton-actions" aria-hidden="true"><i /><i /><i /></div>}
+        {shape === 'tasks' && <div className="tasks-views skeleton-actions flex gap-0.5" aria-hidden="true"><i /><i /><i /></div>}
         {shape === 'finder' && <div className="artifact-search skeleton-actions" aria-hidden="true"><i /></div>}
         <div className="skeleton-actions" aria-hidden="true"><i /></div>
       </>}

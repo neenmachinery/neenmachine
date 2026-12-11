@@ -11,6 +11,7 @@
 @source "./choices.tsx";
 @source "./Dialog.tsx";
 @source "./AppShell.tsx";
+@source "./Skeleton.tsx";
 @source "./Markdown.tsx";
 @source "./Code.tsx";
 @source "./ArtifactPreview.tsx";
@@ -31,7 +32,13 @@
 @source "./pages/pages.tsx";
 @source "./pages/publicationSource.tsx";
 @source "./pages/relay.tsx";
+@source "./pages/tasks.tsx";
+@source "./pages/tasksFilters.tsx";
+@source "./pages/tasksForms.tsx";
+@source "./pages/tasksLists.tsx";
 @source "./pages/tasksPanels.tsx";
+@source "./pages/tasksTrash.tsx";
+@source "./useListSelection.tsx";
 @source "./pages/ticketContext.tsx";
 @source "../check/choices-harness.tsx";
 
