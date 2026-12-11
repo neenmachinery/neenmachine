@@ -54,7 +54,7 @@ export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close
       if (opener) focusLanding(opener)
     }
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
-    return <aside ref={panelRef} id="agent-dock" className="agent-dock relative flex min-h-0 min-w-0 flex-col bg-canvas [&>.resize-handle]:[inset-inline:-4px_auto]" aria-label="agent dock" onKeyDown={(event) => {
+    return <aside ref={panelRef} id="agent-dock" className="agent-dock relative flex min-h-0 min-w-0 flex-col bg-canvas" aria-label="agent dock" onKeyDown={(event) => {
       if (event.key !== 'Escape' || event.defaultPrevented || composing(event) || holdsFocus()) return
       // React events from a portalled popup can bubble here even though focus is outside the panel.
       if (!event.currentTarget.contains(event.target as Node)) return
