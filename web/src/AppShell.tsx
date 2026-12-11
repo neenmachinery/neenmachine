@@ -280,7 +280,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     return <Tooltip content="agent dock" shortcut={<Caps shortcut={shortcuts.everywhere.agent} />} disabled={expanded}>
       <Trigger ref={preview ? previewDockTrigger : dockTrigger}
         className={preview
-          ? 'agent-preview-trigger'
+          ? 'agent-preview-trigger [@media(max-width:700px)]:[.panel-bar:has(>&)]:flex [@media(max-width:700px)]:[.panel-bar:has(>&)]:items-center [@media(max-width:700px)]:[.panel-bar:has(>&)]:justify-between'
           : `agent-shell-trigger [@media(max-width:700px)]:flex-none [@media(max-width:700px)]:[.app:has(.panel-bar_.agent-preview-trigger)_&]:invisible ${expanded ? 'w-full text-start' : '[@media(min-width:701px)]:mx-auto'}`}
         aria-label="agent dock" aria-expanded={dockVisible} aria-haspopup={dockPanel ? undefined : 'dialog'}
         aria-keyshortcuts={ariaKeys(shortcuts.everywhere.agent)} onClick={(event) => openDialog(event, toggleDock)}>

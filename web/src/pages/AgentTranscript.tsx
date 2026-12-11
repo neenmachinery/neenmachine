@@ -19,12 +19,12 @@ export function AgentAudit({ id, version }: { id: string; version: number }) {
     }, () => { if (!ctrl.signal.aborted) setError(true) })
     return () => ctrl.abort()
   }, [id, version, retry])
-  return <div className="agent-audit" role="region" aria-label="conversation audit" tabIndex={0}>
+  return <div className="min-h-0 flex-1 overflow-auto" role="region" aria-label="conversation audit" tabIndex={0}>
     {error && <StateMessage role="alert" message="cannot load audit." action={<Button onClick={() => setRetry((n) => n + 1)}>retry audit</Button>} />}
-    {events?.length ? <ol>{events.map((row) => <li key={row.id}>
-      <div className="agent-audit-facts"><strong>{row.type}</strong><AgentTime at={row.at} /></div>
-      <p className="agent-exact">{[row.tool, row.summary, row.decision, row.result].filter(Boolean).join(' · ')}</p>
-      {(row.approval_id || row.delivery_id) && <p className="agent-exact agent-audit-ids">
+    {events?.length ? <ol className="m-0 list-none p-0">{events.map((row) => <li className="border-b border-line-soft px-gutter py-[12px]" key={row.id}>
+      <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px] justify-between [&>time]:font-mono [&>time]:text-[12px]/[18px] [&>time]:tabular-nums [&>time]:text-muted"><strong>{row.type}</strong><AgentTime at={row.at} /></div>
+      <p className="mx-0 mt-[3px] mb-0 whitespace-pre-wrap wrap-anywhere">{[row.tool, row.summary, row.decision, row.result].filter(Boolean).join(' · ')}</p>
+      {(row.approval_id || row.delivery_id) && <p className="mx-0 mt-[3px] mb-0 whitespace-pre-wrap wrap-anywhere font-mono text-[12px]/[18px] tabular-nums text-muted">
         {[row.approval_id && `approval: ${row.approval_id}`, row.delivery_id && `delivery: ${row.delivery_id}`].filter(Boolean).join(' · ')}
       </p>}
     </li>)}</ol> : !error && <StateMessage message={events ? 'no audit events yet.' : 'loading audit…'} />}
@@ -82,18 +82,18 @@ function ToolGroup({ tools, approvals, cardFor }: { tools: Tool[]; approvals: Ap
   const active = steps.filter(({ tool }) => tool.status === 'running')
   const pending = steps.some(({ approval }) => approval?.state === 'pending')
   const label = toolGroupLabel(steps, active, pending, failed)
-  return <li className="agent-tool-group"><details open={pending || undefined}>
-    <summary>
-      {active.length > 0 ? <span className="agent-spinner" aria-hidden="true" />
-        : failed ? <span className="agent-step-error" aria-hidden="true">!</span> : <span className="agent-step-done"><Glyph name="done" /></span>}
-      <span className="agent-tool-label" title={label}>{label}</span>
-      <span className="agent-step-count">· {tools.length} {tools.length === 1 ? 'step' : 'steps'}</span>
+  return <li className="agent-tool-group -mt-[14px] min-w-0 font-mono text-[13px]/[20px] text-muted"><details open={pending || undefined}>
+    <summary className="flex min-h-target-pointer w-fit max-w-full cursor-pointer list-none items-center gap-[6px] whitespace-nowrap rounded-control px-[4px] pointer-coarse:min-h-target-coarse hover:bg-hover hover:text-fg [&::-webkit-details-marker]:hidden [&>.glyph:last-child]:size-[13px] [&>.glyph:last-child]:flex-none [details[open]>&>.glyph:last-child]:rotate-90 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph:last-child]:transition-transform motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph:last-child]:duration-150 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph:last-child]:ease-out">
+      {active.length > 0 ? <span className="agent-spinner size-[13px] flex-none rounded-[50%] border border-(--line-control) border-t-focus motion-safe:animate-spin motion-safe:[animation-duration:750ms] motion-reduce:border-focus" aria-hidden="true" />
+        : failed ? <span className="font-medium text-danger" aria-hidden="true">!</span> : <span className="agent-step-done flex text-positive"><Glyph name="done" /></span>}
+      <span className="min-w-0 truncate" title={label}>{label}</span>
+      <span className="flex-none tabular-nums">· {tools.length} {tools.length === 1 ? 'step' : 'steps'}</span>
       <Glyph name="chevron" />
     </summary>
-    <ol className="agent-timeline" role="list">{steps.map(({ tool, words, approval }) => <li key={tool.call_id} className="tool-step">
-      <div className="agent-step-line">
+    <ol className="mt-[2px] mr-0 mb-0 ml-[10px] list-none border-l border-line-soft py-0 pr-0 pl-[12px]" role="list">{steps.map(({ tool, words, approval }) => <li key={tool.call_id} className="tool-step">
+      <div className="flex items-baseline justify-between gap-[8px] py-[4px] [&>:first-child]:text-fg">
         <span>{tool.status === 'running' ? `${words[0]}…` : tool.status === 'error' ? words[0] : words[1]}</span>
-        <span className={tool.status === 'error' ? 'agent-step-error' : undefined}>{tool.status === 'error' ? 'failed' : tool.status}</span>
+        <span className={tool.status === 'error' ? 'font-medium text-danger' : undefined}>{tool.status === 'error' ? 'failed' : tool.status}</span>
       </div>
       {approval && <ApprovalCard approval={approval} approvals={approvals} />}
     </li>)}</ol>
@@ -165,30 +165,30 @@ export function AgentTranscript({ thread, draft, approvals, cardFor }: {
   const hasRows = rows.length > 0
   const { scroll, list, showJump, onScroll, jumpToBottom } = useScrollFollow(hasRows)
 
-  return <div className="agent-transcript-pane"><div className="chat-scroll agent-history" ref={scroll} role="region" aria-label="message history" tabIndex={0}
+  return <div className="relative flex min-h-0 flex-1"><div className="agent-history relative flex min-h-0 flex-1 flex-col overflow-auto overscroll-contain [overflow-anchor:none] [scrollbar-gutter:stable] focus-visible:-outline-offset-[8px]" ref={scroll} role="region" aria-label="message history" tabIndex={0}
     onScroll={onScroll}>
-    {hasRows ? <ol className="agent-transcript" role="list" ref={list}>
+    {hasRows ? <ol className="mx-auto my-0 box-border flex w-full max-w-[46rem] flex-none list-none flex-col gap-[26px] px-gutter pt-[28px] pb-[44px] [.agent-dock_&]:gap-[18px] [.agent-dock_&]:pt-[18px] [.agent-dock_&]:pb-[28px] [@media(max-width:700px)]:gap-[20px] [@media(max-width:700px)]:pt-[18px] [@media(max-width:700px)]:pb-[28px]" role="list" ref={list}>
       {rows.map((row) => {
         if (row.type === 'tools') return <ToolGroup key={row.key} tools={row.tools} approvals={approvals} cardFor={cardFor} />
         const { message } = row
         if (message.role === 'assistant') {
           const streaming = message.id === partial?.id
-          return <li className="agent-assistant" key={message.id}>
+          return <li className="agent-assistant group w-full min-w-0" key={message.id}>
             <span className="sr-only">Assistant</span>
             <Markdown text={message.text} agent streaming={streaming} />
-            {!streaming && message.text && <div className="agent-message-actions"><MarkdownCopy source={message.text} label="Copy message" /></div>}
+            {!streaming && message.text && <div className="w-fit [@media(hover:hover)_and_(pointer:fine)]:not-has-[.agent-copy-status:not(:empty)]:group-not-hover:group-not-focus-within:opacity-0 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:transition-opacity motion-safe:[@media(hover:hover)_and_(pointer:fine)]:duration-120 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:ease-out group-focus-within:duration-0"><MarkdownCopy source={message.text} label="Copy message" /></div>}
           </li>
         }
-        if (message.role === 'notice') return <li className="agent-notice" key={message.id}>
+        if (message.role === 'notice') return <li className="agent-notice wrap-anywhere rounded-panel border border-[color:color-mix(in_srgb,var(--orange)_32%,var(--bg))] bg-[color-mix(in_srgb,var(--orange)_9%,var(--bg))] px-[12px] py-[10px] text-[13.5px]/[1.5] [&>p]:mx-0 [&>p]:mt-[2px] [&>p]:mb-0 [&>p]:whitespace-pre-wrap" key={message.id}>
           <strong>Notice</strong><p>{message.text}</p>
         </li>
-        return <li className="agent-user" key={message.id}>
+        return <li className="agent-user grid min-w-0 max-w-[min(82%,38rem)] justify-items-end gap-[4px] self-end wrap-anywhere" key={message.id}>
           <span className="sr-only">You</span>
-          {message.context && <span className="agent-context-label">{message.context.label}</span>}
-          {message.text && <p className="agent-user-text">{message.text}</p>}
+          {message.context && <span className="m-0 inline-block rounded-control border border-line-soft bg-canvas px-[6px] py-[2px] text-[12px]/normal text-muted">{message.context.label}</span>}
+          {message.text && <p className="agent-user-text m-0 whitespace-pre-wrap rounded-panel bg-selected px-[15px] py-[10px] font-sans text-[15px]/[24px]">{message.text}</p>}
         </li>
       })}
-      {thinking && <li className="agent-thinking"><div role="status"><span className="agent-spinner" aria-hidden="true" />Thinking…</div></li>}
-    </ol> : !conversation && !thread.connectionIssue && <div className="agent-empty"><StateMessage message="loading conversation…" /></div>}
-  </div>{showJump && <IconButton className="agent-jump" aria-label="Jump to bottom" title="Jump to bottom" onClick={jumpToBottom}><Glyph name="up" /></IconButton>}</div>
+      {thinking && <li className="-mt-[14px] min-w-0 font-mono text-[13px]/[20px] text-muted [&>div]:flex [&>div]:min-h-[30px] [&>div]:items-center [&>div]:gap-[6px]"><div role="status"><span className="agent-spinner size-[13px] flex-none rounded-[50%] border border-(--line-control) border-t-focus motion-safe:animate-spin motion-safe:[animation-duration:750ms] motion-reduce:border-focus" aria-hidden="true" />Thinking…</div></li>}
+    </ol> : !conversation && !thread.connectionIssue && <div className="m-auto px-gutter text-center"><StateMessage message="loading conversation…" /></div>}
+  </div>{showJump && <IconButton className="absolute start-1/2 bottom-[8px] z-1 -translate-x-1/2 rounded-control border border-(--line-control) bg-canvas [&>.glyph]:rotate-180" aria-label="Jump to bottom" title="Jump to bottom" onClick={jumpToBottom}><Glyph name="up" /></IconButton>}</div>
 }

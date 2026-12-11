@@ -43,23 +43,23 @@ export function AgentThread({ fullPage = false, onBack, dockBar }: { fullPage?: 
     ? <StateMessage role="alert" message={inbox.error} action={<Button onClick={retryInbox}>retry list</Button>} />
     : <StateMessage message="loading conversations…" />)
   const showComposer = !inboxState && !archived && !audit && (!id || !!conversation)
-  return <section className={stage ? 'agent-thread agent-thread-start' : 'agent-thread'} aria-label={conversation?.title ?? 'message composer'}>
-    {dockBar ? <header className="agent-dock-bar">
+  return <section className={`agent-thread flex min-h-0 min-w-0 flex-1 flex-col ${stage ? 'agent-thread-start overflow-y-auto [&>form]:my-auto' : ''}`} aria-label={conversation?.title ?? 'message composer'}>
+    {dockBar ? <header className="agent-dock-bar grid flex-none grid-cols-[minmax(0,1fr)_repeat(3,auto)] grid-rows-[48px] items-center px-[8px] [&>:is(.button,.icon-button)]:row-start-1 [.agent-sheet_&]:grid-rows-[44px] [.agent-sheet_&]:px-[4px]">
       {dockBar.switcher}
       {dockBar.controls}
       {heading ?? <AgentAccounts />}
       {dockBar.close}
-    </header> : (heading || onBack) && <header className="agent-thread-bar">
-      {heading ?? <div className="agent-thread-heading">{onBack && <ThreadBack onBack={onBack} />}<h2>conversation</h2></div>}
+    </header> : (heading || onBack) && <header className="agent-thread-bar flex-none border-b border-line-soft">
+      {heading ?? <div className="flex min-h-[47px] items-center gap-[8px] px-[12px] [&>:is(.button,.icon-button)]:flex-none [@media(max-width:700px)]:pt-[env(safe-area-inset-top)] [@media(max-width:700px)]:ps-[max(4px,env(safe-area-inset-left))] [@media(max-width:700px)]:pe-[max(4px,env(safe-area-inset-right))]">{onBack && <ThreadBack onBack={onBack} />}<h2 className="m-0 min-w-0 flex-1 truncate text-[15px]">conversation</h2></div>}
     </header>}
     {inboxState}
     {(id || (dockBar && draft.sending)) && <>
       {audit && id ? <AgentAudit id={id} version={thread.auditVersion} /> :
         !stage && <AgentTranscript key={id} thread={thread} draft={draft} approvals={approvals} cardFor={cardFor} />}
     </>}
-    {!fullPage && approvals.error && <p className="agent-error agent-inset" role="status">{approvals.error}</p>}
+    {!fullPage && approvals.error && <p className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--fg)_70%,var(--red))] px-gutter py-[8px]" role="status">{approvals.error}</p>}
     {showComposer ? <AgentComposer key={id} composerRef={dockBar?.composer} id={id} draft={draft} thread={thread} ready={ready} canWrite={canWrite}
       context={context} removeContext={page.removeContext}
-      stage={stage} prompts={prompts} /> : <div className="agent-inset agent-feedback-inset"><AgentFeedback /></div>}
+      stage={stage} prompts={prompts} /> : <div className="px-gutter py-[8px] empty:hidden"><AgentFeedback /></div>}
   </section>
 }

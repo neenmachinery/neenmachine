@@ -11,6 +11,15 @@
 @source "./choices.tsx";
 @source "./Dialog.tsx";
 @source "./AppShell.tsx";
+@source "./AgentDock.tsx";
+@source "./pages/agent.tsx";
+@source "./pages/AgentAccounts.tsx";
+@source "./pages/AgentApproval.tsx";
+@source "./pages/AgentComposer.tsx";
+@source "./pages/AgentHeader.tsx";
+@source "./pages/AgentLogin.tsx";
+@source "./pages/AgentThread.tsx";
+@source "./pages/AgentTranscript.tsx";
 @source "./Skeleton.tsx";
 @source "./Markdown.tsx";
 @source "./Code.tsx";

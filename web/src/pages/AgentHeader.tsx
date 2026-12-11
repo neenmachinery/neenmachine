@@ -5,7 +5,7 @@ import { AgentAccounts } from './AgentAccounts'
 import { AgentRefusal, type Conversation, readConversation, updateConversation } from './agentApi'
 
 export function ThreadBack({ onBack }: { onBack: () => void }) {
-  return <IconButton className="agent-thread-back" aria-label="back to conversations" title="back to conversations (esc)" onClick={onBack}>
+  return <IconButton className="[@media(min-width:701px)]:hidden [@media(max-width:700px)]:inline-flex [@media(max-width:700px)]:justify-center [@media(max-width:700px)]:text-[18px]" aria-label="back to conversations" title="back to conversations (esc)" onClick={onBack}>
     <span aria-hidden="true">←</span>
   </IconButton>
 }
@@ -48,17 +48,17 @@ export function ConversationHeading({ row, locked, saved, audit, setAudit, statu
     <button type="button" aria-haspopup="dialog" onClick={() => { closePopups(); openAccounts() }}>accounts and limits</button>
   </Menu>
 
-  const state = <>{row.archived_at && <span className="agent-status">archived</span>}
-    <span className="agent-status" title={status || undefined} role="status">{status}</span></>
+  const state = <>{row.archived_at && <span className="text-[12px]/normal text-muted flex-none truncate [.agent-dock-bar_&]:max-w-[4.25rem] [@media(max-width:700px)]:min-w-0 [@media(max-width:700px)]:max-w-[35%] [.agent-dock-bar_&]:[@media(max-width:700px)]:max-w-[4.25rem]">archived</span>}
+    <span className="text-[12px]/normal text-muted flex-none truncate [.agent-dock-bar_&]:max-w-[4.25rem] [@media(max-width:700px)]:min-w-0 [@media(max-width:700px)]:max-w-[35%] [.agent-dock-bar_&]:[@media(max-width:700px)]:max-w-[4.25rem]" title={status || undefined} role="status">{status}</span></>
   const moreControl = <AgentAccounts dock={dock} menu={{ opener: more, render: actions }} />
   return <>
-    {dock ? <div className="agent-dock-actions">{state}{moreControl}</div> : <div className="agent-thread-heading">
+    {dock ? <div className="row-start-1 flex items-center">{state}{moreControl}</div> : <div className="flex min-h-[47px] items-center gap-[8px] px-[12px] [&>:is(.button,.icon-button)]:flex-none [@media(max-width:700px)]:pt-[env(safe-area-inset-top)] [@media(max-width:700px)]:ps-[max(4px,env(safe-area-inset-left))] [@media(max-width:700px)]:pe-[max(4px,env(safe-area-inset-right))]">
       {onBack && <ThreadBack onBack={onBack} />}
-      <h2 title={row.title}>{row.title}</h2>
+      <h2 className="m-0 min-w-0 flex-1 truncate text-[15px]" title={row.title}>{row.title}</h2>
       {state}
       {moreControl}
     </div>}
-    {editing && <form className="agent-rename" onSubmit={(event) => {
+    {editing && <form className="col-span-full flex flex-wrap gap-[6px] px-gutter pb-[8px] [&>.input]:min-w-0 [&>.input]:flex-[1_1_12rem]" onSubmit={(event) => {
       event.preventDefault()
       if (title.trim() && title.trim() !== row.title) void patch({ title: title.trim() })
     }} onKeyDown={(event) => {
@@ -68,7 +68,7 @@ export function ConversationHeading({ row, locked, saved, audit, setAudit, statu
       <Button type="submit" className="primary" busy={busy} failed={!!error} disabled={!title.trim() || title.trim() === row.title}>save</Button>
       <Button busy={busy} onClick={closeRename}>cancel</Button>
     </form>}
-    {error && <p className="agent-error agent-inset" role="alert">{error}</p>}
+    {error && <p className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--fg)_70%,var(--red))] col-span-full px-gutter py-[8px]" role="alert">{error}</p>}
   </>
 }
 

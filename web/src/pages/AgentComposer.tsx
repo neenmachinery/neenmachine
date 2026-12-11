@@ -38,9 +38,10 @@ export function AgentFeedback({ edit }: { edit?: () => void }) {
   } else if (thread.error && !thread.messages.some(message => message.role === 'notice' && message.text === thread.error)) {
     banner = { title: 'The last action could not be completed', detail: 'Check the conversation before trying again.', tone: 'danger' }
   } else return null
-  return <div className={`agent-banner ${banner.tone}`}>
+  return <div className={`agent-banner ${banner.tone} flex flex-wrap items-center justify-between gap-x-[12px] gap-y-[6px] rounded-control border px-[12px] py-[8px] text-fg [&_p]:mx-0 [&_p]:mt-[2px] [&_p]:mb-0
+    ${banner.tone === 'danger' ? 'border-[color:color-mix(in_srgb,var(--red)_45%,var(--line-control))] bg-[color-mix(in_srgb,var(--red)_12%,var(--bg))]' : 'border-[color:color-mix(in_srgb,var(--yellow)_45%,var(--line-control))] bg-[color-mix(in_srgb,var(--yellow)_12%,var(--bg))]'}`}>
     <div role="status"><strong>{banner.title}</strong>{banner.detail && <p>{banner.detail}</p>}</div>
-    {banner.actions && <div className="agent-actions">{banner.actions}</div>}
+    {banner.actions && <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]">{banner.actions}</div>}
   </div>
 }
 
@@ -75,22 +76,22 @@ export function AgentComposer({ id, draft, ready, canWrite, thread, context, rem
     void draft.deliver({ conversation_id: id, text, delivery_id: crypto.randomUUID(),
       ...(!id && { new_conversation: true }), ...(context && { context: { kind: context.kind, id: context.id } }) })
   }
-  return <form className="agent-form" onSubmit={(event) => {
+  return <form className="agent-form mx-auto box-border grid w-full max-w-[46rem] flex-none grid-cols-[minmax(0,1fr)] gap-[8px] px-gutter pt-[12px] pb-[max(12px,env(safe-area-inset-bottom))] [.agent-dock_&]:mt-auto [.agent-sheet_&]:mt-auto" onSubmit={(event) => {
       event.preventDefault()
       send(draft.text.trim())
     }}>
-      {stage && <div className="agent-start-intro">
-        <h2>What can I help with?</h2>
-        <p>Search your workspace, make sense of updates, or plan what to do next.</p>
+      {stage && <div className="pb-[12px] text-center">
+        <h2 className="mx-0 mt-0 mb-[6px] text-[clamp(22px,3vw,30px)] tracking-[-.025em]">What can I help with?</h2>
+        <p className="m-0 text-muted">Search your workspace, make sense of updates, or plan what to do next.</p>
       </div>}
       <AgentFeedback edit={() => composer.current?.focus()} />
-      <div className="agent-compose-card">
-        {context && <div className="agent-context-chip"><span title={context.label}>{context.label}</span>
-          <IconButton aria-label="remove page context" disabled={draft.sending} onClick={removeContext}><Icon name="close" /></IconButton>
+      <div className="agent-compose-card grid grid-cols-[minmax(0,1fr)] gap-[6px] rounded-float border border-(--line-control) bg-canvas p-[8px] focus-within:border-focus">
+        {context && <div className="agent-context-chip box-border flex min-w-0 max-w-full items-center justify-self-start rounded-control border border-line-soft bg-canvas pl-[8px] text-[12px]/normal text-muted"><span className="min-w-0 truncate" title={context.label}>{context.label}</span>
+          <IconButton className="flex-none" aria-label="remove page context" disabled={draft.sending} onClick={removeContext}><Icon name="close" /></IconButton>
         </div>}
         <label className="sr-only" htmlFor={field}>message</label>
-        <div className="agent-compose">
-          <textarea id={field} className="input" ref={composer} rows={1} maxLength={8000}
+        <div className="agent-compose grid grid-cols-[minmax(0,1fr)_auto] items-end gap-[8px] [&>.button]:w-target-pointer [&>.button]:px-0 pointer-coarse:[&>.button]:w-target-coarse [&>.button_.glyph]:text-inherit">
+          <textarea id={field} className="input field-sizing-content w-full min-h-target-pointer max-h-[200px] resize-none overflow-auto border-0 bg-transparent p-[8px] font-sans text-[15px]/[24px] focus-visible:outline-none pointer-coarse:min-h-target-coarse pointer-coarse:text-[16px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]" ref={composer} rows={1} maxLength={8000}
             placeholder="write a message" disabled={!ready} readOnly={draft.sending} value={draft.text} onChange={(event) => draft.edit(event.target.value)}
             onKeyDown={(event) => {
               if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || composing(event)
@@ -98,17 +99,17 @@ export function AgentComposer({ id, draft, ready, canWrite, thread, context, rem
               event.preventDefault()
               if (!blocked && !draft.sending) event.currentTarget.form?.requestSubmit()
             }} />
-          {running ? <Button className="agent-stop" aria-label="stop generating" title="stop generating" busy={thread.aborting}
+          {running ? <Button aria-label="stop generating" title="stop generating" busy={thread.aborting}
             onClick={() => void thread.abort()}><Glyph name="stop" /></Button> :
             <Button type="submit" className="primary" aria-label="send message" title="send message" disabled={blocked || !draft.text.trim()} busy={draft.sending}
               failed={!!(draft.error || draft.failure)}>
               <Glyph name="up" />
             </Button>}
         </div>
-        <p className="agent-status agent-compose-hint">enter to send, shift+enter for a new line</p>
+        <p className="agent-compose-hint m-0 hidden pointer-fine:block text-[12px]/normal text-muted">enter to send, shift+enter for a new line</p>
       </div>
       {prompts && (stage || (!draft.text.trim() && !running && !draft.sending && !draft.failure)) &&
-        <div className="agent-prompts" role="group" aria-label="suggested prompts">
+        <div className={`agent-prompts flex flex-wrap gap-x-[8px] gap-y-[4px] ${stage ? 'justify-center' : ''}`} role="group" aria-label="suggested prompts">
           {prompts.map((prompt) => <Button key={prompt} className="ghost" disabled={blocked || draft.sending || !!draft.text.trim()}
             onClick={() => send(prompt)}>{prompt}</Button>)}
         </div>}

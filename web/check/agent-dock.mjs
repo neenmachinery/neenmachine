@@ -368,7 +368,7 @@ async function resizeDock(page, dock, trigger) {
 
 async function fullPageChrome(page, main, touch, stem) {
   const bar = main.locator('.agent-thread-bar')
-  const chat = main.locator('.chat-scroll')
+  const chat = main.getByRole('region', { name: 'message history' })
   const rail = main.locator('.list-column')
   const back = main.getByRole('button', { name: 'back to conversations' })
   await bar.waitFor()
