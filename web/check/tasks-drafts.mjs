@@ -1,5 +1,6 @@
 // Run against the local worktree Vite server. Every API response is isolated in Playwright.
 import assert from 'node:assert/strict'
+import { settledExit } from './settled-overlay.mjs'
 import { chromium, webkit } from 'playwright'
 
 const [base, only, evidence] = process.argv.slice(2)
@@ -16,10 +17,11 @@ const tickets = [1, 2].map(number => ({ ...audit, id: String(number).repeat(32),
 const collection = items => ({ items, total: items.length, limit: 50, offset: 0 })
 const queue = { items: tickets, has_more: false, next_cursor: null }
 
-for (const [engine, type] of Object.entries(only ? { chromium } : { chromium, webkit })) {
+const proceedOnly = only === 'proceed'
+for (const [engine, type] of Object.entries(only && !proceedOnly ? { chromium } : { chromium, webkit })) {
   const browser = await type.launch()
   try {
-    for (const width of only ? [390] : [1440, 390, 320]) for (const colorScheme of only ? ['light'] : ['light', 'dark']) {
+    for (const width of proceedOnly ? [1440, 390] : only ? [390] : [1440, 390, 320]) for (const colorScheme of only ? ['light'] : ['light', 'dark']) {
       const phone = width < 500
       const mode = `${engine}/${width}/${colorScheme}`
       const page = await browser.newPage({ viewport: { width, height: 850 }, isMobile: phone, hasTouch: phone, colorScheme, serviceWorkers: 'block' })
@@ -100,8 +102,9 @@ for (const [engine, type] of Object.entries(only ? { chromium } : { chromium, we
         assert.deepEqual(await dialog.getByRole('button').allTextContents(), ['keep editing', 'discard', 'leave and keep draft'])
         if (measure) for (const control of await dialog.getByRole('button').all()) await target(control)
         await overflow()
+        const popup = await dialog.elementHandle()
         await button(choice, dialog).click()
-        await dialog.waitFor({ state: 'hidden' })
+        await settledExit(page, popup)
       }
       const back = () => page.evaluate(() => history.back())
       const forward = () => page.evaluate(() => history.forward())
@@ -294,6 +297,37 @@ for (const [engine, type] of Object.entries(only ? { chromium } : { chromium, we
         await page.waitForTimeout(50)
         await frames()
         await expect('lost reply saved', { listed: [...saved, 'lost reply', 'lands first'], value: '', focused: true })
+      }
+      if (!only || proceedOnly) {
+        for (const [choice, expected] of [['discard', ''], ['leave and keep draft', 'scratch proceed']]) {
+          await visit('/')
+          const nav = phone ? page.getByRole('dialog', { name: 'main', exact: true }) : page.locator('#site-nav')
+          if (phone) await button('open menu').click()
+          await nav.getByRole('link', { name: 'tasks', exact: true }).click()
+          await wait('/tasks')
+          await button('new ticket').click()
+          await text('ticket-title').fill('scratch proceed')
+          const source = page.url()
+          assert.equal(new URL(source).searchParams.get('id'), 'new')
+          await back()
+          await choose(choice, false)
+          await wait('/tasks')
+          assert.ok(!(await page.locator('#ticket-title:focus').count()), 'proceed must not return focus to the source field')
+          await back()
+          await wait('/')
+          await page.getByRole('heading', { name: 'home', exact: true }).and(page.locator(':focus')).waitFor()
+          await forward()
+          await wait('/tasks')
+          await forward()
+          await page.waitForURL(source)
+          await equals(text('ticket-title'), expected, `${choice} preserves Forward and the expected draft`)
+        }
+        if (proceedOnly) {
+          assert.deepEqual(errors, [])
+          console.log(`${mode}: discard/keep proceed, destination focus and Back/Forward passed`)
+          await page.close()
+          continue
+        }
       }
       if (only === 'nm25') { await nm25(); continue }
       if (only === 'nm26') { await nm26(); continue }

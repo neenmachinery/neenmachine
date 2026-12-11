@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { settledExit } from './settled-overlay.mjs'
 import { chromium, webkit } from 'playwright'
 import { healthFixture } from './machine-health-fixture.mjs'
 
@@ -316,8 +317,9 @@ async function pressPaletteShortcut(page, shortcut) {
 }
 
 async function closeWithEscape(page, dialog) {
+  const popup = await dialog.elementHandle()
   await page.keyboard.press('Escape')
-  await dialog.waitFor({ state: 'detached' })
+  await settledExit(page, popup)
 }
 
 // `open` presses the opener; a menu item opens the dialog through its menu and returns focus to the menu button (the opener).
@@ -353,9 +355,10 @@ async function checkDismiss(page, dialog, opener, initial, matrix, outside = fal
     await focused(initial)
     // The Dialog ignores a backdrop press within its double-press window after open: a single press comes later.
     await page.waitForTimeout(doublePress + 100)
+    const popup = await dialog.elementHandle()
     if (matrix.coarse) await page.touchscreen.tap(4, 4)
     else await page.mouse.click(4, 4)
-    await dialog.waitFor({ state: 'detached', timeout: 5000 })
+    await settledExit(page, popup)
     await focused(opener)
   }
   await page.waitForFunction((wasLocked) => [document.documentElement, document.body].some((el) => getComputedStyle(el).overflowY === 'hidden') === wasLocked, alreadyLocked, { timeout: 5000 })
@@ -439,8 +442,9 @@ async function exerciseViewer(page, matrix) {
     responseGate.resolve()
   }
   await brokenViewer.getByRole('alert').waitFor()
+  const popup = await brokenViewer.elementHandle()
   await button(brokenViewer, 'close viewer').click()
-  await brokenViewer.waitFor({ state: 'detached' })
+  await settledExit(page, popup)
   await focused(opener)
 }
 
@@ -465,8 +469,9 @@ async function exerciseProject(page, matrix, errors) {
   assert.equal(await dialog.getAttribute('aria-busy'), 'true')
   await dialog.getByText(/changed since you opened/).waitFor()
   await dialog.getByText(/25 tickets/).waitFor()
+  const popup = await dialog.elementHandle()
   await cancel.click()
-  await dialog.waitFor({ state: 'detached' })
+  await settledExit(page, popup)
   await focused(opener)
   const expected = errors.findIndex((line) => /409|Conflict/.test(line))
   if (expected !== -1) errors.splice(expected, 1)
@@ -483,8 +488,9 @@ async function replayPopupTab(browser, linkTab) {
     await page.getByRole('combobox', { name, exact: true }).or(page.getByRole('button', { name, exact: true })).click()
     const popup = page.getByRole('listbox')
     await popup.waitFor({ timeout: 5000 })
+    const node = await popup.evaluateHandle(node => node.closest('.choice-popup') ?? node)
     await page.keyboard.press(linkTab)
-    await popup.waitFor({ state: 'hidden', timeout: 5000 })
+    await settledExit(page, node, true)
     const focus = await page.evaluate(() => document.activeElement?.textContent?.trim() === 'browse projects'
       && document.activeElement?.getAttribute('href') === '/tasks?view=projects')
     assert.equal(focus, true, 'NM-24/R6: Tab must land on browse projects, the next tab stop after the project picker')
@@ -558,10 +564,9 @@ async function replayDismissPress(browser, browserName, matrix) {
       await press(spec.opener(page))
       await spec.popup(page).waitFor()
       await settle(spec.popup(page))
+      const node = await spec.popup(page).first().evaluateHandle(node => node.closest('.choice-popup') ?? node)
       await press(under)
-      await spec.popup(page).first().waitFor({ state: 'hidden', timeout: 5000 })
-      // Give a leaked press time to open its popup, follow its link or take focus.
-      await page.waitForTimeout(300)
+      await settledExit(page, node, true)
       assert.equal(await popups.count(), shown, `${label}: the closing press opened the control under it`)
       assert.equal(page.url(), url, `${label}: the closing press followed a link under it`)
       assert.equal(await under.evaluate((node) => (node.closest('a, button, [role="combobox"], [role="option"]') ?? node).contains(document.activeElement)), false, `${label}: the closing press focused the control under it`)
@@ -592,9 +597,9 @@ async function replaySameValue(browser) {
     await page.goto(new URL('/tasks?id=UX-1', base).href)
     const status = page.locator('.detail-panel').getByRole('combobox', { name: 'status todo', exact: true })
     await status.click()
+    const node = await page.getByRole('listbox').evaluateHandle(node => node.closest('.choice-popup') ?? node)
     await page.getByRole('option', { name: 'todo', exact: true }).click()
-    await page.getByRole('listbox').waitFor({ state: 'hidden', timeout: 5000 })
-    await page.waitForTimeout(300)
+    await settledExit(page, node, true)
     assert.deepEqual(writes, [], `${label}: sent a write`)
   } finally {
     await context.close()

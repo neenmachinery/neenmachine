@@ -105,11 +105,52 @@ export function updateSessionDraft<T extends object>(key: string, read: () => Sa
   } catch {}
 }
 
-export function useDraftBlocker(dirty: () => boolean, cleanPop = false) {
+export function useDraftNavigation(dirty: () => boolean, cleanPop = false) {
   const latest = useRef(dirty)
   latest.current = dirty
-  return useBlocker(({ currentLocation, nextLocation, historyAction }) =>
-    currentLocation.key !== nextLocation.key && (latest.current() || (cleanPop && historyAction === 'POP')))
+  type Attempt = { decision: 'pending' | 'cancel' | 'proceed' }
+  const attempt = useRef<Attempt>(null)
+  const [settled, setSettled] = useState<Attempt | null>(null)
+  const blocker = useBlocker(({ currentLocation, nextLocation, historyAction }) => {
+    if (currentLocation.key === nextLocation.key || !(latest.current() || cleanPop && historyAction === 'POP')) return false
+    attempt.current = { decision: 'pending' }
+    return true
+  })
+  useLayoutEffect(() => {
+    if (blocker.state !== 'blocked') {
+      attempt.current = null
+      setSettled(null)
+    }
+  }, [blocker.state])
+
+  // Keep this attempt available to Dialog's focus cleanup even after reset.
+  const current = attempt.current
+  return {
+    // The dialog resets its internal closing state at exit. Hide the settled
+    // confirmation in that same render, before the router transition commits.
+    state: current && current === settled && blocker.state === 'blocked' ? 'unblocked' as const : blocker.state,
+    cancel() {
+      if (blocker.state === 'blocked' && current?.decision === 'pending') {
+        current.decision = 'cancel'
+        setSettled(current)
+        blocker.reset()
+      }
+    },
+    // Mark proceed before the exit starts; Dialog can resolve final focus before
+    // running its after-close action. Run the draft effects and navigation after exit.
+    proceed(beforeLeave: () => void) {
+      if (blocker.state !== 'blocked' || current?.decision !== 'pending') return
+      current.decision = 'proceed'
+      return () => {
+        setSettled(current)
+        beforeLeave()
+        blocker.proceed()
+      }
+    },
+    finalFocus(opener: HTMLElement | null) {
+      return current?.decision === 'proceed' ? false : opener ?? false
+    },
+  }
 }
 
 export function useDraftUnload(dirty: boolean, flush: () => void) {
@@ -127,8 +168,8 @@ export function useDraftUnload(dirty: boolean, flush: () => void) {
 
 export function useDraftScope() {
   const [slots] = useState(() => new Set<ActiveDraft>())
-  const blocker = useDraftBlocker(() => [...slots].some(slot => slot.dirty()))
-  return { slots, blocker,
+  const navigation = useDraftNavigation(() => [...slots].some(slot => slot.dirty()))
+  return { slots, navigation,
     flush: () => slots.forEach(slot => slot.flush()),
     clear: () => slots.forEach(slot => slot.clear()),
   }

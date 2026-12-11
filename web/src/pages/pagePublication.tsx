@@ -71,12 +71,12 @@ export function Publication({ command, onClose, onSaved }: {
   const { query, online } = usePages(!!replace)
   const server = replace && query.data?.find(page => page.id === replace.id)
   const write = usePageWrite()
-  const { draft, dirty, stale, blocker, edit, flush, clear } = usePublicationDraft(
+  const { draft, dirty, stale, navigation, edit, flush, clear } = usePublicationDraft(
     replace ? `replace:${replace.id}` : seed ? `${seed.kind}:${seed.source.id}` : 'new',
     replace ? server?.updated_at ?? replace.updated_at : 'new',
     { kind: seed?.kind ?? 'upload', source: seed?.source.id ?? '', name: seed?.source.name ?? '', title: '', step: 1 }, write.isPending)
   const [closeForHistory, setCloseForHistory] = useState(false)
-  const cleanHistory = blocker.state === 'blocked' && !dirty && !write.isPending
+  const cleanHistory = navigation.state === 'blocked' && !dirty && !write.isPending
   useEffect(() => { if (cleanHistory) setCloseForHistory(true) }, [cleanHistory])
   const [file, setFile] = useState<File>()
   // The draft keeps a chosen artifact while its field is edited; it is not ready to continue until the field names it.
@@ -96,7 +96,6 @@ export function Publication({ command, onClose, onSaved }: {
   const step = draft.kind === 'upload' && !file ? 1 : draft.step
   const stage = useRef<HTMLHeadingElement>(null)
   const titleField = useRef<HTMLInputElement>(null)
-  const leaving = useRef(false)
   const lastStep = useRef(step)
   // The title step starts in its one field (Enter publishes with the default); back to the source starts at its heading.
   // Discard and apply saved draft remove their own button: the replaced draft starts at its source field.
@@ -166,7 +165,7 @@ export function Publication({ command, onClose, onSaved }: {
   }
 
   return <>
-    <Dialog open={!closeForHistory} title={label} onOpenChange={() => { if (cleanHistory) blocker.reset(); flush(); onClose() }} busy={write.isPending} className={publicationDialog}
+    <Dialog open={!closeForHistory} title={label} onOpenChange={() => { if (cleanHistory) navigation.cancel(); flush(); onClose() }} busy={write.isPending} className={publicationDialog}
       closeLabel={dirty ? 'close and keep draft' : 'cancel'} description={replace && <>replace the files for <strong>{replace.title}</strong>. the published link stays the same.
         a page.json title in the new files renames the page. the current version stays in history, which keeps the newest 20 versions.</>}>
       {(cancel, complete) => <form onSubmit={event => submit(event, page => complete(async () => {
@@ -223,11 +222,11 @@ export function Publication({ command, onClose, onSaved }: {
         </div>
       </form>}
     </Dialog>
-    {blocker.state === 'blocked' && !cleanHistory && <Dialog open title={write.isPending ? 'publication in progress' : 'leave this draft?'} initialFocus="cancel"
-      closeLabel="keep editing" onOpenChange={() => { if (!leaving.current) blocker.reset?.() }} description={write.isPending ? 'wait for the current request to finish.' : 'keep the draft in this tab, or discard it before leaving.'}>
+    {navigation.state === 'blocked' && !cleanHistory && <Dialog open title={write.isPending ? 'publication in progress' : 'leave this draft?'} initialFocus="cancel"
+      closeLabel="keep editing" onOpenChange={navigation.cancel} finalFocus={navigation.finalFocus} description={write.isPending ? 'wait for the current request to finish.' : 'keep the draft in this tab, or discard it before leaving.'}>
       {(cancel, complete) => <div className="actions">{cancel}{!write.isPending && <>
-        <button type="button" className="button danger" onClick={() => { leaving.current = true; complete(() => { clear(); onClose(); blocker.proceed?.() }) }}>discard and leave</button>
-        <button type="button" className="button primary" onClick={() => { leaving.current = true; complete(() => { flush(); onClose(); blocker.proceed?.() }) }}>leave and keep draft</button>
+        <button type="button" className="button danger" onClick={() => complete(navigation.proceed(() => { clear(); onClose() }))}>discard and leave</button>
+        <button type="button" className="button primary" onClick={() => complete(navigation.proceed(() => { flush(); onClose() }))}>leave and keep draft</button>
       </>}</div>}
     </Dialog>}
   </>
