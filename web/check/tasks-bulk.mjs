@@ -349,7 +349,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         // A fine pointer shows the bar only with a selection; touch keeps `select`.
         assert.equal(await page.getByRole('group', { name: 'selection', exact: true }).isVisible(), touch, 'idle bar only on touch')
         const height = (await row(1).locator('..').boundingBox()).height
-        if (!touch) assert.equal(height, 36)
+        if (!touch) assert.equal(height, 40)
         if (touch) {
           // Idle, the touch `select` floats over the list: the list keeps the full height, and no `0 selected` shows.
           const { room, inside } = await page.evaluate(() => {
@@ -471,19 +471,33 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             await row(200).click()
             await page.getByRole('button', { name: 'back to tickets' }).waitFor()
             await settle()
-            // The open row and the multi-selection show together: grey plus an accent edge on the open row, accent tint on the others.
-            const look = (n) => row(n).locator('..').evaluate(node => ({ classes: node.className, background: getComputedStyle(node).backgroundColor, edge: getComputedStyle(node).boxShadow }))
+            // The chevron marks the open row; the done glyph and stronger tint mark multi-selection.
+            const chevron = 'M6 3.5 10.5 8 6 12.5', done = 'M3 8.5 6.5 12 13 4.5'
+            const look = async (n) => ({
+              ...await row(n).locator('..').evaluate(node => ({
+                current: node.getAttribute('data-current'), picked: node.getAttribute('data-picked'),
+                background: getComputedStyle(node).backgroundColor,
+              })),
+              markers: await row(n).locator(':scope > span[aria-hidden="true"] > svg:visible > path').evaluateAll(paths =>
+                paths.map(path => path.getAttribute('d')).sort()),
+            })
             const open = await look(200), other = await look(199)
-            assert.match(open.classes, /selected/)
-            assert.match(open.classes, /picked/)
-            assert.notEqual(open.edge, 'none', 'the open row has its own marker')
-            assert.match(other.classes, /picked/)
+            assert.equal(open.current, 'true')
+            assert.equal(open.picked, 'true')
+            assert.deepEqual(open.markers, [done, chevron], 'the open and picked row shows both glyphs')
+            assert.equal(other.current, null)
+            assert.equal(other.picked, 'true')
+            assert.deepEqual(other.markers, [done], 'a picked-only row shows only the done glyph')
             assert.notEqual(other.background, 'rgba(0, 0, 0, 0)', 'a picked row is tinted')
+            assert.equal(open.background, other.background, 'the open row keeps the picked tint while selected')
             await page.keyboard.press('Escape')
             await selected(0)
             const plain = await look(200)
-            assert.doesNotMatch(plain.classes, /picked/)
+            assert.equal(plain.current, 'true')
+            assert.equal(plain.picked, null)
+            assert.deepEqual(plain.markers, [chevron], 'the open row keeps only the chevron after Escape')
             assert.notEqual(plain.background, 'rgba(0, 0, 0, 0)', 'the open row stays marked without a selection')
+            assert.notEqual(plain.background, other.background, 'picked and current-only backgrounds are distinct')
             assert.equal(new URL(page.url()).searchParams.get('id'), 'UX-200')
             await page.keyboard.press('Escape')
             await page.getByRole('button', { name: 'back to tickets' }).waitFor({ state: 'hidden' })
