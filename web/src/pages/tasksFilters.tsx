@@ -184,7 +184,7 @@ export function TaskViewSwitcher({ filters }: { filters: Filters }) {
       </ViewMenu.Trigger>
       <ViewMenu.Portal>
         <DismissLayer of={ViewMenu.Backdrop} />
-        <ViewMenu.Positioner className="choice-positioner" align="start" sideOffset={4}>
+        <ViewMenu.Positioner className="choice-positioner tasks-view-positioner" align="start" sideOffset={4}>
           <ViewMenu.Popup className="choice-popup choice-menu tasks-view-menu" aria-label="ticket views"
             // Back to the trigger, unless a dialog took focus while the menu closed (the palette, opened over it with ⌘K).
             finalFocus={() => !focusInModal() && trigger.current}>
@@ -200,7 +200,7 @@ export function TaskViewSwitcher({ filters }: { filters: Filters }) {
                 <span className="choice-value">{view.name}</span><span className="choice-caret" aria-hidden="true">›</span>
               </ViewMenu.SubmenuTrigger>
               <ViewMenu.Portal>
-                <ViewMenu.Positioner className="choice-positioner" align="start" sideOffset={4}>
+                <ViewMenu.Positioner className="choice-positioner tasks-view-positioner" align="start" sideOffset={4}>
                   <ViewMenu.Popup className="choice-popup choice-menu tasks-view-menu" aria-label={view.name}>
                     <div className="tasks-view-full-name">{view.name}</div>
                     <ViewMenu.Item className="choice-option choice-menu-item" onClick={() => void navigate(view.url)}>open view</ViewMenu.Item>

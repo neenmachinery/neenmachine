@@ -1257,8 +1257,6 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
   .tasks-feed { flex: 1 1 0; justify-content: flex-end; }
   .tasks-views a { padding-inline: 4px; }
   /* The view name never shrinks (its `view:` prefix is read, not shown); search takes the rest of the line, or a line of its own. */
-  .tasks-view-trigger { position: relative; flex: none; }
-  .tasks-view-prefix { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .tasks .filter-bar .search-field { flex: 1 1 7rem; order: 0; }
   .tasks-project-filter, .tasks-ticket-choices { flex: 1 1 100%; }
   .tasks-project-filter :is(.choice-trigger, .choice-input-group) { width: 100%; }
@@ -1527,17 +1525,68 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
   :is(.pages, .publication) .input, .publication .choice-input { font-size: 16px; }
 }
 
-/* The raw Tasks view menu and submenu share the dismiss layer with migrated popups. */
-.choice-positioner:has(> .tasks-view-menu):not(:where([data-primitive])) { z-index: var(--layer-popup); outline: 0; }
-.tasks-view-menu { width: min(15rem, calc(100vw - 16px)); }
-.tasks-view-menu [role="menuitem"] { touch-action: manipulation; }
-.tasks-view-separator { margin: 4px; border: 0; border-top: 1px solid var(--line-soft); }
-.tasks-view-full-name { padding: 6px 8px; color: var(--muted); overflow-wrap: anywhere; }
+/* Direct Base UI choice owner: Tasks saved views, including the portaled submenu.
+   Delete together when Tasks migrates. DismissLayer still owns the backdrop: equal
+   layer, backdrop first, then the root positioner and the later submenu portal. */
+.tasks-view-trigger:not(:where([data-primitive])) {
+  position: relative; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  box-sizing: border-box; min-width: var(--target-pointer); min-height: var(--target-pointer);
+  padding: 6px 9px; border: 0; border-radius: var(--radius-control); color: inherit;
+  background: transparent; font: 13px/20px var(--font-mono); cursor: default; touch-action: manipulation;
+}
+.tasks-view-positioner.choice-positioner:not(:where([data-primitive])) { z-index: var(--layer-popup); outline: 0; }
+.tasks-view-menu:not(:where([data-primitive])) {
+  box-sizing: border-box; width: min(15rem, calc(100vw - 16px));
+  max-height: min(22.5rem, var(--available-height)); overflow: auto; overscroll-behavior: contain;
+  padding: 4px; border: 0; border-radius: var(--radius-control); outline: 0;
+  color: var(--fg); box-shadow: var(--shadow-pop);
+  background: linear-gradient(var(--bg), var(--bg)) bottom / 100% 16px no-repeat local,
+    linear-gradient(transparent, color-mix(in srgb, var(--fg) 14%, transparent)) bottom / 100% 16px no-repeat scroll, var(--bg);
+}
+:where(.tasks-view-menu:not([data-primitive])) > .choice-menu-item:not(:where([data-primitive])) {
+  box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; gap: 7px;
+  min-width: var(--target-pointer); min-height: var(--target-pointer); padding: 6px 8px;
+  cursor: default; user-select: none; touch-action: manipulation;
+}
+:is(.tasks-view-trigger, :where(.tasks-view-menu:not([data-primitive])) > .choice-menu-item):not(:where([data-primitive])):focus-visible {
+  outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset);
+}
+:where(.tasks-view-menu:not([data-primitive])) > .choice-menu-item:not(:where([data-primitive], [data-disabled])):is([data-highlighted], [data-popup-open]) {
+  background: var(--bg-selected);
+}
+:is(.tasks-view-trigger, :where(.tasks-view-menu:not([data-primitive])) > .choice-menu-item):not(:where([data-primitive], [data-disabled])):active { text-decoration: underline; }
+:is(.tasks-view-trigger, :where(.tasks-view-menu:not([data-primitive])) > .choice-menu-item):not(:where([data-primitive]))[data-disabled] {
+  color: var(--muted); cursor: not-allowed;
+}
+:where(:is(.tasks-view-trigger, .tasks-view-menu):not([data-primitive])) .choice-caret:not(:where([data-primitive])) {
+  display: flex; flex: none; color: var(--muted); fill: currentColor;
+}
+:where(.tasks-view-trigger:not([data-primitive])) .choice-trigger-label:not(:where([data-primitive])) { color: var(--muted); }
+:where(.tasks-view-menu:not([data-primitive])) .choice-value:not(:where([data-primitive])) {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+:where(.tasks-view-menu:not([data-primitive])) > .tasks-view-separator:not(:where([data-primitive])) { margin: 4px; border: 0; border-top: 1px solid var(--line-soft); }
+:where(.tasks-view-menu:not([data-primitive])) > :is(.tasks-view-full-name, .choice-empty):not(:where([data-primitive])) {
+  padding: 6px 8px; color: var(--muted); overflow-wrap: anywhere;
+}
+@media (max-width: 700px) {
+  /* The view name does not shrink. The accessible `view:` prefix is visually hidden. */
+  .tasks-view-trigger:not(:where([data-primitive])) { flex: none; }
+  :where(.tasks-view-trigger:not([data-primitive])) .tasks-view-prefix:not(:where([data-primitive])) {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+}
+@media (max-width: 700px), (any-pointer: coarse) {
+  :is(.tasks-view-trigger, :where(.tasks-view-menu:not([data-primitive])) > .choice-menu-item):not(:where([data-primitive])) {
+    min-width: var(--target); min-height: var(--target);
+  }
+}
+
 .tasks-view-name { display: grid; gap: 4px; margin-top: 10px; }
 .tasks-view-name .input { width: 100%; min-width: 0; }
 :is(.tasks-view-dialog .button, .tasks-view-name .input) { min-width: var(--target-pointer); min-height: var(--target-pointer); }
 @media (max-width: 700px), (any-pointer: coarse) {
-  :is(.tasks-view-trigger, .tasks-view-menu [role="menuitem"], .tasks-view-dialog .button, .tasks-view-name .input) {
+  :is(.tasks-view-dialog .button, .tasks-view-name .input) {
     min-width: var(--target); min-height: var(--target);
   }
   .tasks-view-name .input { font-size: 16px; }
