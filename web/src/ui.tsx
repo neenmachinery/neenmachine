@@ -18,7 +18,7 @@ const disabled = 'disabled:cursor-default aria-disabled:cursor-default forced-co
 export const buttonStyle = classes(flat, focus, press, disabled,
   'inline-flex items-center justify-center gap-[6px] px-[10px] py-0 font-mono text-[13px]/[20px] font-medium text-fg no-underline select-none cursor-pointer',
   'disabled:opacity-55 aria-disabled:opacity-55 aria-pressed:underline aria-selected:underline [&.ghost]:text-muted [&.danger]:text-danger data-[failed]:text-danger [&.primary:not(.agent-compose_>_*)]:bg-primary [&.primary:not(.agent-compose_>_*)]:text-on-primary [.agent-compose_>&]:text-muted [.agent-compose_>&]:bg-transparent [.agent-compose_>&]:disabled:opacity-55 [.agent-account-remove&]:enabled:not-aria-disabled:text-danger [&.filter-clear]:px-[6px] [&.filter-clear]:font-normal [&_.glyph]:-ml-[2px]',
-  '[.poll-status_>&]:px-0 [.poll-status_>&]:h-auto [.poll-status_>&]:[font:inherit] [.poll-status_>&:not([data-failed])]:text-inherit [.site-menu_>&]:text-[length:inherit] [.tasks-ticket-choices_>&]:text-muted [.tasks-ticket-choices_>&]:font-normal [.agent-compose_>&]:px-0')
+  '[.poll-status_>&]:px-0 [.poll-status_>&]:h-auto [.poll-status_>&]:[font:inherit] [.poll-status_>&:not([data-failed])]:text-inherit [.site-menu_>&]:text-[length:inherit] [.tasks-ticket-choices_>&]:text-muted [.tasks-ticket-choices_>&]:min-h-(--tasks-target) [.tasks-ticket-choices_>&]:font-normal [.agent-compose_>&]:px-0')
 export const iconButtonStyle = classes(flat, focus, press, disabled, target,
   'inline-grid [@media(min-width:701px)]:[.sidebar_&.menu-button]:hidden size-target-pointer pointer-coarse:size-target-coarse place-items-center p-0 text-muted cursor-pointer disabled:opacity-35 aria-disabled:opacity-35 data-[failed]:text-danger pointer-coarse:[&.search-button]:w-auto pointer-coarse:[&.search-button]:px-[10px]')
 const inputStyle = classes(flat, focus, target,
@@ -253,7 +253,7 @@ export function SearchField({ value, onChange, label, placeholder, onEscape }: {
   return (
     <div className="search-field">
       <Glyph name="search" />
-      <input ref={input} className={classes('input', inputStyle, 'w-full pl-7 text-ellipsis [&::-webkit-search-cancel-button]:hidden [:is(.activity,.artifact-search)_&]:min-w-0 pointer-fine:placeholder-shown:pr-[30px] [.search-field:has(.search-clear)_&]:pr-7')} data-primitive="" type="search" aria-label={label} placeholder={placeholder} title={`${label} (${search.keys[0]})`} aria-keyshortcuts={ariaKeys(search)}
+      <input ref={input} className={classes('input', inputStyle, 'w-full pl-7 text-ellipsis [:is(.tasks_.filter-bar,.tasks-filters)_&]:min-h-(--tasks-target) [&::-webkit-search-cancel-button]:hidden [:is(.activity,.artifact-search)_&]:min-w-0 pointer-fine:placeholder-shown:pr-[30px] [.search-field:has(.search-clear)_&]:pr-7')} data-primitive="" type="search" aria-label={label} placeholder={placeholder} title={`${label} (${search.keys[0]})`} aria-keyshortcuts={ariaKeys(search)}
         autoComplete="off" spellCheck={false} value={value} onChange={(event) => onChange(event.target.value)} onKeyDown={(event) => {
           if (searchFieldKey(event.key, event.currentTarget, value ? () => onChange('') : null, onEscape)) event.preventDefault()
         }} />
