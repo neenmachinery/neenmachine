@@ -177,7 +177,9 @@ async function success(page, now, options) {
   }
   await layout(page, 'refresh', options)
   const refresh = control(page, 'refresh')
-  // Enter the control by keyboard from the preceding tab stop (WebKit requires Option+Tab).
+  // The pointer refresh can leave focus on the button without making its focus ring visible.
+  // Leave it first, then reach it by keyboard (Option+Tab includes links in WebKit).
+  if (await refresh.evaluate((node) => node === document.activeElement)) await page.keyboard.press('Shift+Tab')
   for (let i = 0; i < 32 && !(await refresh.evaluate((node) => node === document.activeElement)); i++) {
     await page.keyboard.press(page.context().browser().browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab')
   }

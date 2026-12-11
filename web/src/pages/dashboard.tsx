@@ -46,7 +46,7 @@ function JobFacts({ job }: { job: Job }) {
   return (
     <section>
       <h3 className="mt-6 mb-0 mx-0 text-[13px]">{job.name}</h3>
-      <dl className={`${factsStyle} [grid-template-columns:5.5rem_minmax(0,1fr)] [margin-block:.5rem_1rem]`}>
+      <dl className={`${factsStyle} [&&]:grid-cols-[5.5rem_minmax(0,1fr)] [&&]:mt-2 [&&]:mb-4`}>
         <div><dt>cron</dt><dd><code>{job.cron}</code></dd></div>
         <div><dt>last run</dt><dd>{job.last_run_at ? <><Time iso={job.last_run_at} /><span className={failed(job) ? 'text-danger' : 'muted'}> · {job.status}</span></>
           : job.status === 'unreadable' ? 'history unreadable' : 'not run yet'}</dd></div>
@@ -62,7 +62,7 @@ function ServicePanel({ service, revision }: { service: Service | undefined; rev
   return (
     <div>
       <h2>{name}</h2>
-      <dl className={`${factsStyle} [grid-template-columns:5.5rem_minmax(0,1fr)] [margin-block:1rem]`}>
+      <dl className={`${factsStyle} [&&]:grid-cols-[5.5rem_minmax(0,1fr)] [&&]:my-4`}>
         <div><dt>health</dt><dd>{health.state === 'down' ? <strong className="text-danger">down{health.detail && <>: {health.detail}</>}</strong>
           : <>{health.state}{health.latency_ms !== null && <span className="muted">, answered in {health.latency_ms} ms</span>}</>}</dd></div>
         <div><dt>route</dt><dd><code>{route}</code></dd></div>
