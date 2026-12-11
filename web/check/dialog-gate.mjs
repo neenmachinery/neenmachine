@@ -438,7 +438,7 @@ assert.ok(Number.isSafeInteger(repeat) && repeat > 0)
 // NM-236: keep standalone board/history and palette traversal/pointer probes
 // runnable, but separate from the migrated-route Escape contract. The palette
 // still runs its real Escape + exact-opener row in the default table.
-const standalone = routes.filter(spec => spec.style === 'palette' || spec.style === boardHistoryStyle)
+const standalone = routes.filter(spec => spec.style === 'palette' || spec.style === boardHistoryStyle || spec.video)
 const legacy = process.env.DIALOG_GATE_SCOPE === 'standalone'
 const cases = (legacy ? standalone : [...routes.filter(spec => spec.style !== boardHistoryStyle), ...escapeRoutes]).filter(spec => (!selected || spec.name === selected) && (!path || spec.path === path))
 assert.ok(cases.length, `no dialog row matched ${selected}`)
@@ -450,7 +450,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
   console.log(`${engine} ${browser.version()}`)
   try {
     for (const [width, height] of [[1440, 1000], [390, 844]]) for (const spec of cases) for (let run = 1; run <= repeat; run++) {
-      const escapeOnly = escapeRoutes.includes(spec) || (!legacy && spec.name === palette)
+      const escapeOnly = escapeRoutes.includes(spec) || (!legacy && (spec.name === palette || spec.video))
       if (escapeRoutes.includes(spec) && width !== (spec.phone ? 390 : 1440)) continue
       const label = `${engine} ${width} ${spec.path} :: ${spec.name}${repeat > 1 ? ` [${run}/${repeat}]` : ''}`
       const touch = width === 390

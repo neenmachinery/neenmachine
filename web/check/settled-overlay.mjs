@@ -11,5 +11,4 @@ export async function settledExit(page, node, keptMounted = false) {
   await page.waitForFunction(({ node, keptMounted }) => !node.isConnected || keptMounted &&
     node.hasAttribute('data-closed') && !node.hasAttribute('data-ending-style') &&
     node.getAnimations().every(animation => animation.playState !== 'running'), { node, keptMounted })
-  await paint(page)
 }
