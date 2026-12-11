@@ -47,9 +47,9 @@ const few = options.slice(0, 3)
 function Layers() {
   const [value, setValue] = useState(few[0].value)
   const [dialog, setDialog] = useState(params.has('dialog'))
-  return <div className="app">
-    <aside className="sidebar"><div className="sidebar-top"><a href="#home" onClick={(event) => { event.preventDefault(); press('top bar')() }}>neenmachine</a></div></aside>
-    <div className="content"><main>
+  return <div className="grid h-dvh grid-cols-[clamp(var(--sidebar-min),var(--sidebar-width),360px)_minmax(0,1fr)] [@media(max-width:700px)]:grid-cols-[minmax(0,1fr)] [@media(max-width:700px)]:grid-rows-[auto_minmax(0,1fr)]">
+    <aside className="relative flex min-h-0 flex-col gap-[8px] bg-canvas [@media(width>700px)]:[padding:10px_10px_12px] [@media(width>700px)]:[border-right:1px_solid_var(--line-soft)] [@media(max-width:700px)]:z-(--layer-top-bar) [@media(max-width:700px)]:[border-bottom:1px_solid_var(--line-soft)] [@media(max-width:700px)]:[padding:calc(4px+env(safe-area-inset-top))_8px_4px_10px]"><div className="flex h-[32px] items-center justify-between pointer-coarse:h-(--target) [@media(max-width:700px)]:h-(--target)"><a href="#home" onClick={(event) => { event.preventDefault(); press('top bar')() }}>neenmachine</a></div></aside>
+    <div className="min-h-0 min-w-0 overflow-auto scroll-pt-[calc(var(--header-height)+8px)]"><main className="box-border max-w-[60rem] px-[32px] pt-[24px] pb-[64px] [@media(max-width:700px)]:px-[16px] [@media(max-width:700px)]:pt-[16px] [@media(max-width:700px)]:pb-[48px]">
       <header className="page-header"><h1 data-loaded="true">layers</h1>
         <Menu label="page menu" trigger={<button type="button">page menu</button>}><button type="button" onClick={press('menu item')}>menu action</button></Menu>
         <button data-ui="button" type="button" onClick={press('header')}>publish page</button></header>

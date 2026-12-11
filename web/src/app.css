@@ -10,6 +10,7 @@
 @source "./ui.tsx";
 @source "./choices.tsx";
 @source "./Dialog.tsx";
+@source "./AppShell.tsx";
 @source "../check/choices-harness.tsx";
 
 @font-face {

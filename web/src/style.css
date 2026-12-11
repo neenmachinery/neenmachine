@@ -27,48 +27,12 @@ h1, h2, h3, h4, h5, h6 { font-family: var(--font-mono); font-weight: 400; }
   > bdi::before { content: '…' / ''; position: absolute; left: var(--cut); pointer-events: none; }
 }
 
-/* App shell: the sidebar and the page area each fill the window height; the page area scrolls. */
-.app { display: grid; grid-template-columns: clamp(var(--sidebar-min), var(--sidebar-width), 360px) minmax(0, 1fr); height: 100dvh; }
-.sidebar {
-  position: relative; display: flex; flex-direction: column; gap: 8px; min-height: 0; padding: 10px 10px 12px;
-  border-right: 1px solid var(--line-soft); background: var(--bg);
-}
-.sidebar-top { display: flex; align-items: center; justify-content: space-between; height: 32px; }
-/* The icon buttons keep their size; a narrow sidebar cuts the name instead. */
-.sidebar-top .icon-button { flex: none; }
-.brand .nav-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.brand { font-family: var(--font-mono); font-size: 13px; line-height: 20px; display: flex; align-items: center; gap: 8px; font-weight: 500; text-decoration: none; letter-spacing: -.01em; }
-.brand-mark {
-  display: grid; place-items: center; width: 20px; height: 20px; border-radius: var(--radius-control);
-  background: var(--fg); color: var(--bg); font-size: 12px; font-weight: 500; line-height: 1;
-}
-:is(.sidebar, .site-menu) nav { display: grid; gap: 1px; }
-:is(.sidebar, .site-menu) nav a {
-  display: flex; align-items: center; gap: 10px; border-radius: var(--radius-control);
-  color: var(--muted); font: 500 13px/20px var(--font-mono); text-decoration: none;
-}
-:is(.sidebar, .site-menu) nav a:not(:where([data-primitive]))[aria-current] { background: var(--bg-selected); color: var(--fg); }
-:is(.sidebar, .site-menu) nav a:not(:where([data-primitive]))[aria-current] .icon { color: var(--fg); }
-@media (hover: hover) { :is(.sidebar, .site-menu) nav a:not(:where([data-primitive])):hover:not([aria-current]) { background: var(--bg-hover); color: var(--fg); } }
-.site-menu nav { margin-bottom: 8px; }
-/* The close button reads as one more row of the sheet, at the nav links' size. */
-.revision { font: 12px/18px var(--font-mono); font-variant-numeric: tabular-nums; margin-top: auto; padding: 0 8px; color: var(--muted); }
-.revision code { font-size: 1em; }
-.content { min-width: 0; min-height: 0; overflow: auto; }
-/* Anchor targets (footnotes, backrefs, file jumps) land below every sticky layer of their scroll container: each
-   container's scroll-padding-top is the sum of its sticky layers plus 8px, from the heights below. No anchor target
-   sets its own scroll-margin (list rows set one for key scrolling, from --group-label-height). The page area: the
-   page header. The panel: its bar (sticky only in the phone sheet) and the PR tabs when it has them. */
-.content { scroll-padding-top: calc(var(--header-height) + 8px); }
 .detail-panel {
   --sticky-bar: 0px; --sticky-tabs: 0px;
   scroll-padding-top: calc(var(--sticky-bar) + var(--sticky-tabs) + 8px);
 }
 .detail-panel:has(.pr-tabs) { --sticky-tabs: var(--pr-tabs-height); }
 @media (max-width: 700px) { .detail-panel { --sticky-bar: calc(var(--target) + 24px); } }
-/* Pages not yet laid out for the shell get a padded, left-aligned column. */
-.content > main { box-sizing: border-box; max-width: 60rem; padding: 24px 32px 64px; }
-
 /* Page header: one slim bar with the title left and actions right. Above the list and its panel (z 2 to 4),
    so the header's menus open over an open panel. On a phone the top bar and the sheet cover it. */
 .page-header {
@@ -120,12 +84,9 @@ h2 { margin: 2rem 0 .75rem; font-size: 16px; line-height: 21px; }
   /* 44px controls keep 8px of air in the header; sidebar rows are 44px like every other touch control. */
   :root { --header-height: 60px; --control: var(--target); }
   .icon-button:not(:where([data-primitive])) { width: var(--target); height: var(--target); }
-  /* Two 44px buttons and the name share the default sidebar: the buttons reach into its right padding. */
-  .sidebar-top { height: var(--target); margin-right: -8px; }
-  .sidebar-top .brand { gap: 6px; }
 }
 
-/* These raw shell/route callers still use data-ui for target assertions. */
+/* These raw route callers still use data-ui for target assertions. */
 :is([data-ui="button"], [data-ui="icon-button"], [data-ui="menu-item"]):not(:where([data-primitive])) {
   box-sizing: border-box; min-width: var(--target-pointer); min-height: var(--target-pointer);
   border-radius: var(--radius-control); scroll-margin: var(--focus-space); touch-action: manipulation;
@@ -144,13 +105,12 @@ h2 { margin: 2rem 0 .75rem; font-size: 16px; line-height: 21px; }
   }
   :is([data-ui="button"], [data-ui="icon-button"]):not(:where([data-primitive])) { height: var(--target-coarse); }
   [data-ui="icon-button"]:not(:where([data-primitive])) { width: var(--target-coarse); }
-  .search-button .touch-label { display: inline; margin-left: 6px; }
 }
 
-/* Press, focus and disabled states, one set for every control (buttons, icon buttons, tabs, chips, crumbs, nav and
+/* Press, focus and disabled states, one set for every control (buttons, icon buttons, tabs, chips, crumbs and
    menu rows). Hover tints only where there is a pointer that hovers. A press shows at once in the selected tint, with
    no motion, so a tap, a click and a key press look the same. Focus is the accent ring. Disabled is faded and inert. */
-.button:not(:where([data-primitive])):active:not(:disabled, [aria-disabled='true']), .icon-button:not(:where([data-primitive])):active:not(:disabled), :is(.crumbs a, :is(.sidebar, .site-menu) nav a:not(:where([data-primitive])), .file-list a, :is(button, a).menu-row:not(:where([data-primitive])):not(:disabled)):active {
+.button:not(:where([data-primitive])):active:not(:disabled, [aria-disabled='true']), .icon-button:not(:where([data-primitive])):active:not(:disabled), :is(.crumbs a, .file-list a, :is(button, a).menu-row:not(:where([data-primitive])):not(:disabled)):active {
   background: var(--bg-selected); color: var(--fg); transition-duration: 0s;
 }
 .button:not(:where([data-primitive])):active:not(:disabled, [aria-disabled='true']):not(.ghost, .primary) { border-color: var(--line-strong); }
@@ -308,13 +268,6 @@ dd { margin: 0; }
 }
 
 @media (max-width: 700px) {
-  /* The sidebar becomes a top bar; its menu button opens the nav in a sheet (SiteMenu). */
-  .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  .sidebar { position: relative; z-index: var(--layer-top-bar); padding: calc(4px + env(safe-area-inset-top)) 8px 4px 10px; border-right: 0; border-bottom: 1px solid var(--line-soft); }
-  .sidebar-top { height: var(--target); margin-right: 0; }
-  .sidebar nav { display: none; }
-  .revision { display: none; }
-  .content > main { padding: 16px 16px 48px; }
   :root { --gutter: 16px; }
   /* Phone: only failed sources stay in the header. */
   .poll-status span:not(:has(.failed)) { display: none; }
@@ -616,8 +569,7 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
   .artifacts-browser :is(.artifact-upload, .artifact-select, .panel-bar .button, .list-column .row > :is(a, button)) { min-height: 44px; }
   .artifacts-browser .panel-bar { height: auto; min-height: 52px; }
   .artifacts-browser[data-detail] > :not(.artifact-workspace),
-  .artifacts-browser[data-detail] .list-column,
-  .app:has(.artifacts-browser[data-detail]) > .sidebar { visibility: hidden; }
+  .artifacts-browser[data-detail] .list-column { visibility: hidden; }
   .artifacts-browser[data-detail] .artifact-page-edge { display: none; }
 }
 .drop-target {
@@ -778,13 +730,6 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
   :root { --hl-keyword: #ff7b72; --hl-string: #a5d6ff; --hl-literal: #79c0ff; --hl-title: #d2a8ff; --hl-attr: #79c0ff; }
 }
 
-/* Slice 6a, shell interactions: the resizable and collapsible sidebar, the resizable preview panel and the
-   shortcuts popover. Widths come from ResizeHandle as root variables (--sidebar-width, --panel-width). */
-.sidebar-foot { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: auto; }
-.sidebar-foot .agent-footer-trigger { display: inline-flex; align-items: center; gap: 8px; width: 100%; text-align: start; }
-.agent-footer-trigger > .key-hint { margin-inline-start: auto; }
-.sidebar-foot .revision { margin-top: 0; }
-
 /* A thin line shows on hover, focus and drag; the hit area is 8px wide, centered on the column edge. */
 .resize-handle { position: absolute; top: 0; right: -4px; bottom: 0; z-index: 6; width: 8px; cursor: col-resize; touch-action: none; }
 .resize-handle::after {
@@ -793,7 +738,7 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
 @media (hover: hover) { .resize-handle:hover::after { opacity: 1; transition-delay: .15s; } }
 .resize-handle:focus-visible { outline: none; }
 .resize-handle:focus-visible::after, .resize-handle:active::after { opacity: 1; transition-delay: 0s; }
-:root.resizing { cursor: col-resize; user-select: none; }
+@media (max-width: 700px) { .resize-handle { display: none; } }
 /* The panel's handle is a grid item over the whole row, pushed left by the panel width (--panel-w). */
 .list-detail > .resize-handle {
   position: relative; inset: auto; grid-area: 1 / 1 / 2 / -1; justify-self: end; align-self: stretch; z-index: 4;
@@ -804,30 +749,13 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
   .list-detail.open > .list-column { grid-area: 1 / 1; }
   .list-detail.open > .detail-panel { grid-area: 1 / 2; }
 }
-/* Collapsed: an icon rail; the labels stay for screen readers. */
-.touch-label { display: none; }
-@media (max-width: 700px) and (pointer: coarse) { .sidebar .touch-label { display: inline; } }
-@media (min-width: 701px) {
-  .app.collapsed { grid-template-columns: 56px minmax(0, 1fr); }
-  .collapsed .sidebar { padding-inline: 8px; }
-  @media (pointer: coarse) { .app.collapsed { grid-template-columns: calc(var(--target) + 17px) minmax(0, 1fr); } }
-  .collapsed .sidebar-top { flex-direction: column; gap: 8px; height: auto; margin-right: 0; }
-  .collapsed .sidebar nav a { justify-content: center; }
-  .collapsed .sidebar-foot .icon-button { margin-inline: auto; }
-  /* Every rail label (brand and links) stays only for screen readers; the nav links name themselves in a Tooltip. */
-  .collapsed .sidebar .nav-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-}
-@media (max-width: 700px) {
-  .resize-handle, .collapse-button, .sidebar-foot { display: none; }
-}
-
 .dialog {
   box-sizing: border-box; inset: 0; margin: auto; width: min(560px, calc(100% - 32px)); height: fit-content;
   max-height: calc(100dvh - 32px); overflow: auto; overscroll-behavior: contain; padding: 16px;
   font-size: 13px; overflow-wrap: anywhere;
 }
 .dialog-title { margin: 0 0 12px; font-size: 15px; }
-:is(.palette, .viewer, .site-menu) > .dialog-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+:is(.palette, .viewer) > .dialog-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .dialog p { margin-block: 0 10px; }
 .dialog .palette-foot { margin: 0; }
 .dialog-actions { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
@@ -1035,8 +963,7 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
   .relay-detail-status { display: block; flex: none; margin: 0; padding: 6px var(--gutter); color: var(--muted); }
   .relay-chats .panel-bar { position: static; height: auto; min-height: var(--relay-target); }
   .relay .list-detail.open > .list-column,
-  .relay:has(.list-detail.open) > :not(.list-detail, .relay-chats),
-  .app:has(.relay .list-detail.open) > .sidebar { visibility: hidden; }
+  .relay:has(.list-detail.open) > :not(.list-detail, .relay-chats) { visibility: hidden; }
 }
 .token-notice { flex: none; padding: 12px var(--gutter); border-block: 1px solid var(--line-soft); background: var(--bg); }
 .token-notice h2 { margin: 0 0 4px; }
@@ -1054,8 +981,6 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
 .shortcuts dd { color: var(--fg); }
 
 /* Command palette: inline results and the key hint. */
-.sidebar-top .brand { margin-right: auto; }
-.collapsed .sidebar-top .brand { justify-content: center; margin-right: 0; }
 /* Removing the keyboard palette releases focus in the same dismissal, not after a fade. */
 .dialog.palette { padding: 0; }
 .palette-footer { display: flex; justify-content: space-between; align-items: center; gap: 6px; border-top: 1px solid var(--line-soft); padding: 6px 12px; }
@@ -1846,8 +1771,6 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
   .agent .detail-panel { border: 0; }
 }
 @media (max-width: 700px) {
-  .app:has(> .content > main.agent-selected) { grid-template-rows: minmax(0, 1fr); }
-  .app:has(> .content > main.agent-selected) > .sidebar { display: none; }
   .content > main.agent-selected { padding-block-end: env(safe-area-inset-bottom); }
   .agent .list-detail.open { display: flex; flex-direction: column; align-items: stretch; }
   .agent .list-detail.open > .list-column { display: none; }
@@ -1866,10 +1789,6 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
   .agent .row { min-height: var(--target); }
 }
 
-/* The dock takes a grid column on a wide pointer layout; only the touch/narrow sheet is modal. */
-.app.with-agent-dock { --agent-dock-w: clamp(22rem, var(--agent-dock-width, 26rem), 36rem);
-  grid-template-columns: clamp(var(--sidebar-min), var(--sidebar-width), 360px) minmax(0, 1fr) var(--agent-dock-w); }
-.app.collapsed.with-agent-dock { grid-template-columns: 56px minmax(0, 1fr) var(--agent-dock-w); }
 .agent-dock { position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0;
   background: var(--bg); }
 .agent-dock-frame { display: flex; flex: 1; min-height: 0; overflow: clip; contain: paint; }
@@ -1939,11 +1858,8 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
   background: var(--bg); border: 1px solid var(--line-control); border-radius: var(--radius-control); }
 .agent-jump .glyph { rotate: 180deg; }
 /* A phone preview covers the shell bar. Keep the entry point on its own back bar. */
-.agent-preview-trigger.icon-button { display: none; }
 @media (max-width: 700px) {
-  .app:has(.panel-bar .agent-preview-trigger) .agent-shell-trigger { visibility: hidden; }
   .panel-bar:has(.agent-preview-trigger) { display: flex; align-items: center; justify-content: space-between; }
-  .agent-preview-trigger.icon-button { display: inline-grid; }
 }
 
 .agent .page-header { height: auto; min-height: var(--header-height); padding-block: 6px; }
