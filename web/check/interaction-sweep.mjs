@@ -473,7 +473,7 @@ async function exerciseProject(page, matrix, errors) {
 }
 
 // NM-24/R6 (f07): the docs project popup must not send Tab focus to the page body.
-async function replayPopupTab(browser) {
+async function replayPopupTab(browser, linkTab) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
   try {
     const page = await context.newPage()
@@ -483,7 +483,7 @@ async function replayPopupTab(browser) {
     await page.getByRole('combobox', { name, exact: true }).or(page.getByRole('button', { name, exact: true })).click()
     const popup = page.getByRole('listbox')
     await popup.waitFor({ timeout: 5000 })
-    await page.keyboard.press('Tab')
+    await page.keyboard.press(linkTab)
     await popup.waitFor({ state: 'hidden', timeout: 5000 })
     const focus = await page.evaluate(() => document.activeElement?.textContent?.trim() === 'browse projects'
       && document.activeElement?.getAttribute('href') === '/tasks?view=projects')
@@ -665,7 +665,7 @@ for (const [browserName, browserType] of browsers) {
   const browser = await browserType.launch()
   try {
     await replayEmptySearchRetry(browser)
-    await replayPopupTab(browser)
+    await replayPopupTab(browser, browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
     await replayPaletteOverPopup(browser)
     await replaySameValue(browser)
     for (const matrix of matrices.slice(0, 2)) await replayDismissPress(browser, browserName, matrix)

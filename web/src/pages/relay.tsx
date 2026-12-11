@@ -5,7 +5,7 @@ import { useUnknownResult } from '../formWrite'
 import { ListDetail, ListMore, ListRows } from '../ListDetail'
 import { SkeletonBody } from '../Skeleton'
 import { Time } from '../Time'
-import { Button, focusLanding, PageHeader, StateMessage } from '../ui'
+import { Button, focusLanding, PageHeader, StateMessage, factsStyle } from '../ui'
 import { CopyButton, shellQuote } from './artifactCommands'
 import { slugPattern, type Collection, type Join, type Machine, type Token } from './relayApi'
 import type { Bubble, Conversation } from './relayConversations'
@@ -20,7 +20,7 @@ const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-d
 const ChatTime = ({ iso }: { iso: string }) => <time dateTime={iso} title={new Date(iso).toLocaleString()}>{clock.format(new Date(iso))}</time>
 
 function Facts({ rows }: { rows: [string, ReactNode][] }) {
-  return <dl className="facts">{rows.filter(([, value]) => value !== null).map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
+  return <dl className={`${factsStyle} [.chat-bubble_&]:gap-x-[10px] [.chat-bubble_&]:gap-y-[4px] [.chat-bubble_&]:m-[6px_0_0] [.chat-bubble_&]:text-[12px]`}>{rows.filter(([, value]) => value !== null).map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
 }
 
 function JoinPanel({ join }: { join?: Join }) {

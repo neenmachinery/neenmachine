@@ -4,7 +4,7 @@ import { Link } from 'react-router'
 import { ListDetail } from '../ListDetail'
 import { Ago, date, Time } from '../Time'
 import { size } from '../size'
-import { Button, PageHeader, PageState } from '../ui'
+import { Button, PageHeader, PageState, factsStyle } from '../ui'
 import { dashboardQuery, type Disk, type Job, type Service, type Storage } from './dashboardQuery'
 
 const failed = (job: Job) => job.last_run_at !== null && job.status !== 'ok'
@@ -46,7 +46,7 @@ function JobFacts({ job }: { job: Job }) {
   return (
     <section className="job">
       <h3>{job.name}</h3>
-      <dl className="facts">
+      <dl className={`${factsStyle} [.page-body>&]:m-0 [.service-detail_&]:grid-cols-[5.5rem_minmax(0,1fr)] [.service-detail_&]:my-[1rem] [.service-detail_.job_&]:mt-[.5rem]`}>
         <div><dt>cron</dt><dd><code>{job.cron}</code></dd></div>
         <div><dt>last run</dt><dd>{job.last_run_at ? <><Time iso={job.last_run_at} /><span className={failed(job) ? 'failed' : 'muted'}> · {job.status}</span></>
           : job.status === 'unreadable' ? 'history unreadable' : 'not run yet'}</dd></div>
@@ -62,7 +62,7 @@ function ServicePanel({ service, revision }: { service: Service | undefined; rev
   return (
     <div className="service-detail">
       <h2>{name}</h2>
-      <dl className="facts">
+      <dl className={`${factsStyle} [.page-body>&]:m-0 [.service-detail_&]:grid-cols-[5.5rem_minmax(0,1fr)] [.service-detail_&]:my-[1rem] [.service-detail_.job_&]:mt-[.5rem]`}>
         <div><dt>health</dt><dd>{health.state === 'down' ? <strong className="failed">down{health.detail && <>: {health.detail}</>}</strong>
           : <>{health.state}{health.latency_ms !== null && <span className="muted">, answered in {health.latency_ms} ms</span>}</>}</dd></div>
         <div><dt>route</dt><dd><code>{route}</code></dd></div>

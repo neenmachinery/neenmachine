@@ -219,6 +219,6 @@ export function ArtifactView({ artifact, onTrashed, children }: {
         }} />{cancel}</>}
     </Dialog>}
     <Curl copy={download}>{download}</Curl>
-    <div className="preview"><Preview artifact={artifact} /></div>
+    <div className="preview mt-[20px]"><Preview artifact={artifact} /></div>
   </>
 }

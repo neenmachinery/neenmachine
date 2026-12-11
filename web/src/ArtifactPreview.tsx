@@ -11,12 +11,16 @@ import { type Artifact, folderUrl, isTsv, kindLabel, selectIn } from './pages/ar
 import { size } from './size'
 import { textWorker, useTextWorker } from './textWorker'
 import { Time } from './Time'
-import { Glyph } from './ui'
+import { Glyph, metaStyle } from './ui'
 
 // One file of the artifacts service, shown read-only: its facts and its preview. The artifacts pages
 // add their actions around these; the activity panel shows an uploaded file with ArtifactSummary.
 
 const textCap = 1_000_000
+
+const previewCode = 'max-h-[70vh] overflow-auto px-[12px] py-[10px] border border-line-soft rounded-control font-mono text-[12px]/[18px] wrap-anywhere'
+const previewPre = `${previewCode} m-0 whitespace-pre-wrap [tab-size:4]`
+const previewCell = 'px-[10px] py-[4px] border-b border-b-line-soft text-left align-top whitespace-pre-wrap'
 
 // A file's panel header: the same on the artifacts list and in the activity panel.
 export function ArtifactHead({ artifact }: { artifact: Artifact }) {
@@ -30,7 +34,7 @@ export function ArtifactHead({ artifact }: { artifact: Artifact }) {
 
 export function ArtifactMeta({ artifact }: { artifact: Artifact }) {
   return (
-    <p className="meta">
+    <p className={`${metaStyle} m-0 text-[.9em] [.event-detail_&]:mt-[.35rem] [.event-detail_&]:text-[12px]`}>
       <span>{artifact.mime}</span>
       <span>{size(artifact.size)}</span>
       <Time iso={artifact.created_at} />
@@ -45,7 +49,7 @@ export function Where({ artifact }: { artifact: Artifact }) {
   const query = useQuery({ ...listingQuery(useQueryClient(), folder ?? '', '', false, 0, 1), enabled: !!folder && !given })
   const path = given ?? (folder ? query.data?.path : [])
   return (
-    <p className="meta where-links">
+    <p className={`${metaStyle} where-links mb-0 mx-0 mt-[2px] pointer-coarse:mt-0 text-[.9em] [.event-detail_&]:mt-[.35rem] [.event-detail_&]:text-[12px]`}>
       <span title={path && ['artifacts', ...path.map(({ name }) => name)].join(' / ')}>in <Link to="/artifacts">artifacts</Link>{path?.map(({ id, name }) => <Fragment key={id}> / <Link to={folderUrl(id)}><bdi>{name}</bdi></Link></Fragment>)}</span>
     </p>
   )
@@ -69,7 +73,7 @@ export function ArtifactSummary({ id, head }: { id: string; head: ReactNode }) {
         <a className="button primary" href={artifact.download_url} download={artifact.name}>download</a>
         <Link className="button" to={selectIn(artifact.folder_id, artifact.id)}>open in artifacts</Link>
       </div>
-      <div className="preview">
+      <div className="preview mt-[20px]">
         <Preview artifact={artifact} alone />
       </div>
     </>
@@ -91,7 +95,7 @@ export function Preview({ artifact, alone }: { artifact: Artifact; alone?: boole
   switch (kind) {
     // SVG too: an <img> never runs its scripts.
     case 'image': return <ImagePreview artifact={artifact} alone={alone} onError={onError} />
-    case 'audio': return <audio src={src} controls preload="metadata" onError={onError} />
+    case 'audio': return <audio className="w-full" src={src} controls preload="metadata" onError={onError} />
     case 'video': return <VideoPreview artifact={artifact} onError={onError} />
     case 'pdf': return <Pdf artifact={artifact} />
     case 'text': case 'markdown': case 'json': case 'csv': return <TextPreview artifact={artifact} />
@@ -108,8 +112,8 @@ function InteractivePagePreview({ name, src, source }: { name: string; src: stri
   const [slow, setSlow] = useState(false)
   return (
     <>
-      <div className="html-preview-controls">
-        {source && <div className="html-preview-modes" role="group" aria-label="preview mode">
+      <div className="html-preview-controls flex flex-wrap gap-x-[12px] gap-y-[6px] items-center justify-between mb-[8px]">
+        {source && <div className="html-preview-modes flex flex-wrap gap-[4px]" role="group" aria-label="preview mode">
           <button type="button" className="button ghost toggle" aria-pressed={!showSource} onClick={() => setShowSource(false)}>interactive</button>
           <button type="button" className="button ghost toggle" aria-pressed={showSource} onClick={() => setShowSource(true)}>source</button>
         </div>}
@@ -140,9 +144,9 @@ export function HtmlFrame({ title, src, onSlow, frameRef, onLoad, children }: {
   }, [state, onSlow])
 
   return (
-    <div className="html-preview-frame">
+    <div className="html-preview-frame relative grid h-[clamp(15rem,55dvh,44rem)] border border-line-soft rounded-control [.page-reader_&]:h-auto [.page-reader_&]:border-0">
       {/* `*`: WebKit does not match the default 'src' allowlist to the sandboxed frame's opaque origin. */}
-      <iframe ref={frameRef} src={src} title={title} sandbox="allow-scripts" allow="fullscreen *" onLoad={() => { setState('loaded'); onLoad?.() }} />
+      <iframe className="block w-full h-full border-0 [.preview_&]:max-w-full [.preview_&]:rounded-control [.preview_&]:focus-visible:outline-2 [.preview_&]:focus-visible:outline-focus [.preview_&]:focus-visible:-outline-offset-2" ref={frameRef} src={src} title={title} sandbox="allow-scripts" allow="fullscreen *" onLoad={() => { setState('loaded'); onLoad?.() }} />
       {children}
     </div>
   )
@@ -152,7 +156,7 @@ export function HtmlFrame({ title, src, onSlow, frameRef, onLoad, children }: {
 // line, and a status region that is always there, so screen readers announce the text when it fills.
 export function FrameLoading({ slow }: { slow: boolean }) {
   return <>
-    {slow && <span className="progress-line frame-loading" aria-hidden="true" />}
+    {slow && <span className="progress-line frame-loading [.html-preview-frame>&]:-top-px [.html-preview-frame>&]:-right-px [.html-preview-frame>&]:-left-px [.html-preview-frame>&]:rounded-control" aria-hidden="true" />}
     <span className="sr-only" role="status">{slow ? 'still loading' : ''}</span>
   </>
 }
@@ -160,7 +164,7 @@ export function FrameLoading({ slow }: { slow: boolean }) {
 function Pdf({ artifact }: { artifact: Artifact }) {
   return (
     <>
-      <iframe src={artifact.raw_url} title={`${artifact.name} preview`} />
+      <iframe className="block w-full h-[70vh] max-w-full border-0 rounded-control outline outline-line-soft -outline-offset-1" src={artifact.raw_url} title={`${artifact.name} preview`} />
       {/* The raw response is CSP-sandboxed; Firefox refuses to show a sandboxed pdf in a frame. */}
       <p className="muted">preview blank or blocked? <a href={artifact.raw_url} target="_blank" rel="noopener">open the pdf in a new tab</a>.</p>
     </>
@@ -223,12 +227,12 @@ function TextPreview({ artifact }: { artifact: Artifact }) {
       const value: unknown = JSON.parse(text)
       text = JSON.stringify(value, null, 2)
       language = 'json'
-      if (text.length > jsonTreeFrom) return <><div className="json-tree" tabIndex={0} role="region" aria-label={`${artifact.name} preview`}><JsonValue value={value} depth={0} /></div>{notes}</>
+      if (text.length > jsonTreeFrom) return <><div className={`json-tree ${previewCode}`} tabIndex={0} role="region" aria-label={`${artifact.name} preview`}><JsonValue value={value} depth={0} /></div>{notes}</>
     } catch {}
   }
   return (
     <>
-      <pre tabIndex={0} aria-label={`${artifact.name} preview`}><Code text={text} language={language} /></pre>
+      <pre className={previewPre} tabIndex={0} aria-label={`${artifact.name} preview`}><Code text={text} language={language} /></pre>
       {notes}
     </>
   )
@@ -240,16 +244,16 @@ function TablePreview({ name, text, delimiter, notes }: { name: string; text: st
   if (table === undefined) return <p className="muted" role="status" aria-busy="true">loading preview…</p>
   if (table === null || table.rows.length === 0) return <>
     {table === null && <p className="muted">cannot show this table right now; showing it as text.</p>}
-    <pre tabIndex={0} aria-label={`${name} preview`}><code>{text}</code></pre>
+    <pre className={previewPre} tabIndex={0} aria-label={`${name} preview`}><code>{text}</code></pre>
     {notes}
   </>
   const [head, ...body] = table.rows
   return (
     <>
-      <div className="table-scroll" tabIndex={0} role="region" aria-label={`${name} preview`}>
-        <table>
-          <thead><tr>{head.map((cell, i) => <th key={i} scope="col">{cell}</th>)}</tr></thead>
-          <tbody>{body.map((row, r) => <tr key={r}>{row.map((cell, i) => <td key={i}>{cell}</td>)}</tr>)}</tbody>
+      <div className="table-scroll max-h-[70vh] overflow-auto border border-line-soft rounded-control" tabIndex={0} role="region" aria-label={`${name} preview`}>
+        <table className="border-collapse text-[12px]">
+          <thead><tr>{head.map((cell, i) => <th className={`${previewCell} sticky top-0 bg-canvas font-medium`} key={i} scope="col">{cell}</th>)}</tr></thead>
+          <tbody>{body.map((row, r) => <tr key={r}>{row.map((cell, i) => <td className={previewCell} key={i}>{cell}</td>)}</tr>)}</tbody>
         </table>
       </div>
       {table.cut && <p className="muted">showing the first {table.cells.toLocaleString('en')} cells ({body.length} rows, {head.length} columns). download the file to see all of it.</p>}
@@ -261,10 +265,10 @@ function TablePreview({ name, text, delimiter, notes }: { name: string; text: st
 function MarkdownPreview({ name, text, notes }: { name: string; text: string; notes: ReactNode }) {
   const [source, setSource] = useState(false)
   return <>
-    <p className="preview-mode">
+    <p className="preview-mode m-[0_0_.75rem] text-[13px]">
       <button type="button" className="text-action" aria-pressed={source} onClick={() => setSource(!source)}>{source ? 'show rendered' : 'show source'}</button>
     </p>
-    {source ? <pre tabIndex={0} aria-label={`${name} source`}><Code text={text} language="markdown" /></pre> : <Markdown text={text} />}
+    {source ? <pre className={previewPre} tabIndex={0} aria-label={`${name} source`}><Code text={text} language="markdown" /></pre> : <Markdown text={text} />}
     {notes}
   </>
 }
@@ -276,15 +280,15 @@ const openEntryCap = 100
 // One JSON value. Objects and arrays below the second level fold, closed, and render their entries only
 // when opened, so a large file stays fast. Each container shows at most `entryCap` entries (`openEntryCap` at depth 1).
 function JsonValue({ value, depth }: { value: unknown; depth: number }): ReactNode {
-  if (value === null || typeof value !== 'object') return <span className={`json-${value === null ? 'null' : typeof value}`}>{JSON.stringify(value)}</span>
+  if (value === null || typeof value !== 'object') return <span className={`json-${value === null ? 'null' : typeof value} ${typeof value === 'string' ? 'text-(--hl-string)' : 'text-(--hl-literal)'}`}>{JSON.stringify(value)}</span>
   const array = Array.isArray(value)
   const entries = array ? value.map((item, i) => [i, item] as const) : Object.entries(value)
   const [open, close] = array ? ['[', ']'] : ['{', '}']
   if (entries.length === 0) return `${open}${close}`
   const cap = depth === 1 ? openEntryCap : entryCap
-  const body = () => <div className="json-body">
+  const body = () => <div className="json-body pl-[1.25rem]">
     {entries.slice(0, cap).map(([key, item]) => <div key={key}>
-      {!array && <><span className="json-key">{JSON.stringify(key)}</span>: </>}<JsonValue value={item} depth={depth + 1} />
+      {!array && <><span className="json-key text-(--hl-attr)">{JSON.stringify(key)}</span>: </>}<JsonValue value={item} depth={depth + 1} />
     </div>)}
     {entries.length > cap && <div className="muted">… {entries.length - cap} more</div>}
   </div>
@@ -294,5 +298,5 @@ function JsonValue({ value, depth }: { value: unknown; depth: number }): ReactNo
 
 function Fold({ summary, children }: { summary: string; children: () => ReactNode }) {
   const [open, setOpen] = useState(false)
-  return <details onToggle={(event) => setOpen(event.currentTarget.open)}><summary>{summary}</summary>{open && children()}</details>
+  return <details className="inline" onToggle={(event) => setOpen(event.currentTarget.open)}><summary className="inline cursor-pointer text-muted before:content-['▸_'] [:open>&]:text-fg [:open>&]:before:content-['▾_']">{summary}</summary>{open && children()}</details>
 }

@@ -151,7 +151,7 @@ export function Component() {
       {/* Keyed on the shown version: a preview is a new frame, never a new entry in the frame's history that back walks. */}
       {preview === undefined ? <PageFrame key={`${page.id} ${page.updated_at} ${reloads}`} page={page} onSlow={setSlow} here={here} />
         : shown ? <HtmlFrame key={`${page.id} version ${preview} ${reloads}`} title={`${page.title}, version ${preview}`} src={versionViewUrl(page.id, preview)} onSlow={setSlow} />
-        : <div className="html-preview-frame" />}
+        : <div className="html-preview-frame relative grid rounded-control" />}
     </div>
     {dialog?.action === 'history' && <PageHistory page={page} onClose={close} onPreview={version =>
       void setUrlParams({ version: String(version) })} onRestored={() => { if (asked !== undefined) toCurrent() }} />}

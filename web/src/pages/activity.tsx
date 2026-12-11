@@ -2,14 +2,14 @@ import { useAgentContextRef } from '../AgentContextRef'
 import { type KeyboardEvent as KeyEvent, type ReactNode, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react'
 import { type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, Link, useLoaderData } from 'react-router'
 import { ListDetail, ListMore } from '../ListDetail'
-import { languageOf } from '../Code'
+import { highlightStyle, languageOf } from '../Code'
 import { Markdown } from '../Markdown'
 import type { DiffLine } from '../highlight'
 import { textWorker, usePrefetchTextWorker, useTextWorker } from '../textWorker'
 import type { MarkdownProps } from '../Markdown'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
-import { type ChoiceOption, CutStart, Glyph as FileGlyph, PageHeader, Popover, SearchField, Select } from '../ui'
+import { type ChoiceOption, CutStart, Glyph as FileGlyph, PageHeader, Popover, SearchField, Select, metaStyle, factsStyle } from '../ui'
 import { kindOfName } from './artifactsApi'
 import { isArcRef, isComment, priorities as ticketPriorities, statuses, type Comment, type Status, type Ticket } from './tasksApi'
 import { statusName } from './tasksFilters'
@@ -419,7 +419,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     {parent || artifact ? <p>{title}</p> : <h2>{title ?? 'activity event'}</h2>}
     {gitDetail && event?.title !== gitDetail.context.title && <p>{event?.title}</p>}
     {!event && reply !== 'loading' && <p className="muted">this event is not in the loaded list.</p>}
-    {event && <p className="meta">
+    {event && <p className={`${metaStyle} mt-[.35rem] mb-0 mx-0 text-[12px]`}>
       <span>{event.source}</span>
       {event.actor && <span>{event.actor}</span>}
       {event.scope && <span>{event.scope}</span>}
@@ -427,7 +427,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     </p>}
     {!parent && openTicket}
     {!fileId && openArtifact}
-    {gitDetail && <p className="meta"><span>current {gitName}</span><span>{gitDetail.state}</span><span>{gitDetail.author ?? 'unknown author'}</span></p>}
+    {gitDetail && <p className={`${metaStyle} mt-[.35rem] mb-0 mx-0 text-[12px]`}><span>current {gitName}</span><span>{gitDetail.state}</span><span>{gitDetail.author ?? 'unknown author'}</span></p>}
     {!ticketEvent && event && href && <p><a className={`button${gitObject ? ' activity-ticket-link' : ''}`} href={gitObject ? href.split('#')[0] : href} target="_blank" rel="noreferrer noopener">
       {gitObject ? `open ${gitName} on GitHub` : event.source === 'neenmachine' ? 'open' : `open on ${event.source}`}<span aria-hidden="true"> ↗</span>
     </a></p>}
@@ -460,7 +460,7 @@ function TicketParent({ detail: { ticket, change, comments, comments_truncated }
   return <div className="activity-ticket">
     <TicketIdentity ticket={ticket} project={<span>{ticket.project.name}</span>} />
     <h2>{ticket.title}</h2>
-    <p className="meta"><span>current ticket</span><span className="tasks-tag">{statusName(ticket.status)}</span>
+    <p className={`${metaStyle} mt-[.35rem] mb-0 mx-0 text-[12px]`}><span>current ticket</span><span className="tasks-tag">{statusName(ticket.status)}</span>
       {ticket.arc && <span className="tasks-tag">{ticket.arc.title}</span>}
     </p>
     {link}
@@ -521,7 +521,7 @@ function ContextDescription({ children, truncated, shortened }: { children: Reac
 
 function Facts({ rows }: { rows: [string, ReactNode][] }) {
   const shown = rows.filter(([, value]) => value !== null && value !== undefined && value !== false && value !== '')
-  return shown.length > 0 && <dl className="facts">{shown.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
+  return shown.length > 0 && <dl className={factsStyle}>{shown.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
 }
 
 // Provider dates are text; show them in local time when they parse.
@@ -555,7 +555,7 @@ function Diff({ filename, patch, language }: { filename: Text; patch: string; la
     measure()
     return () => observer.disconnect()
   }, [patch])
-  return <pre ref={box} className="diff" tabIndex={scrollable ? 0 : -1}
+  return <pre ref={box} className="diff mt-[.4rem] mb-0 mx-0 py-[.6rem] px-0 overflow-x-auto border border-line-soft rounded-control font-mono text-[12px]/[18px] whitespace-pre [tab-size:4] [&>code]:inline-block [&>code]:min-w-full [&>code]:text-[1em] [&>code>span]:block [&>code>span]:px-[.8rem]" tabIndex={scrollable ? 0 : -1}
     role={scrollable ? 'region' : undefined} aria-label={scrollable ? `${filename ?? 'unnamed file'} diff` : undefined}
     onKeyDown={event => {
       if (!scrollable || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
@@ -564,8 +564,8 @@ function Diff({ filename, patch, language }: { filename: Text; patch: string; la
       event.preventDefault()
       event.currentTarget.scrollLeft += event.key === 'ArrowLeft' ? -40 : 40
     }}>
-    <code>{lines ? lines.map(({ kind, text, html }, n) => <span key={n} className={kind}>
-      {html ? <>{text[0]}<span className="hljs" dangerouslySetInnerHTML={{ __html: html }} /></> : text || ' '}
+    <code>{lines ? lines.map(({ kind, text, html }, n) => <span key={n} className={`${kind}${kind === 'add' ? ' bg-[color-mix(in_srgb,var(--green)_12%,transparent)]' : kind === 'del' ? ' bg-[color-mix(in_srgb,var(--red)_12%,transparent)]' : kind === 'hunk' ? ' text-muted' : ''}`}>
+      {html ? <>{text[0]}<span className={highlightStyle} dangerouslySetInnerHTML={{ __html: html }} /></> : text || ' '}
     </span>) : <span>{patch}</span>}</code>
   </pre>
 }
@@ -634,9 +634,9 @@ function PrDetail({ detail, markdown }: { detail: Extract<Detail, { type: 'githu
             section?.focus({ preventScroll: true })
           }}><CutStart className="file-name">{file.filename ?? 'unnamed file'}</CutStart><Counts file={file} /></a>
         </li>)}</ul>}
-        {detail.files.map((file, n) => <section key={n} id={`${id}-file-${n}`} tabIndex={-1} className="diff-file">
-          <p className="meta">
-            <code className="filename">{file.previous_filename && <>{file.previous_filename} → </>}{file.filename ?? 'unnamed file'}</code>
+        {detail.files.map((file, n) => <section key={n} id={`${id}-file-${n}`} tabIndex={-1} className="diff-file mt-[1.25rem] focus:outline-none">
+          <p className={`${metaStyle} mt-[.35rem] mb-0 mx-0 text-[12px]`}>
+            <code className="filename text-fg wrap-anywhere">{file.previous_filename && <>{file.previous_filename} → </>}{file.filename ?? 'unnamed file'}</code>
             {file.status && <span>{file.status}</span>}
             <Counts file={file} />
           </p>
@@ -695,7 +695,7 @@ function GitHubContext({ detail, markdown }: { detail: GitHubParent; markdown: C
       {(conversation === null || problem(detail, 'conversation')) && <p className="muted">{conversation ? 'nearby conversation' : 'conversation'} unavailable. {problem(detail, 'conversation')}</p>}
       {conversation?.items.length === 0 && <p className="muted">{reviewEvent ? 'no reviews to show.' : 'no comments yet.'}</p>}
       {conversation?.items.map(item => <article key={item.id} className={item.event ? 'comment activity-change' : 'comment'}>
-        <p className="meta">
+        <p className={`${metaStyle} mt-[.35rem] mb-0 mx-0 text-[12px]`}>
           {item.event && <strong>{reviewEvent ? 'event review' : 'event comment'}</strong>}
           <span>{item.author ?? 'unknown author'}</span>{item.created_at && <Time iso={item.created_at} />}
           {item.state && <span className={`review-state ${item.state}`}>{item.state.replaceAll('_', ' ')}</span>}
@@ -737,7 +737,7 @@ function DetailView({ detail, markdown }: { detail: Detail; markdown: Context })
       <BodyText text={detail.description} truncated={detail.description_truncated} empty="no description." markdown={markdown} />
       {detail.comments.length > 0 && <h3>latest comments</h3>}
       {detail.comments.map((comment, n) => <section key={n} className="comment">
-        <p className="meta"><span>{comment.author ?? 'someone'}</span>{when(comment.created_at)}</p>
+        <p className={`${metaStyle} mt-[.35rem] mb-0 mx-0 text-[12px]`}><span>{comment.author ?? 'someone'}</span>{when(comment.created_at)}</p>
         <BodyText text={comment.body} truncated={comment.body_truncated} empty="no text." markdown={markdown} />
       </section>)}
     </>

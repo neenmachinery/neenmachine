@@ -297,3 +297,7 @@ export function StateMessage({ role, message, action }: { role?: 'alert'; messag
     </div>
   )
 }
+
+// Shared layout for read-only metadata. Callers own their context-specific adjustments.
+export const metaStyle = 'meta flex flex-wrap gap-x-[1.5ch] text-muted'
+export const factsStyle = 'facts grid grid-cols-[max-content_minmax(0,1fr)] gap-x-[1.5rem] gap-y-[.3rem] my-[1.25rem] text-[13px] [&_dt]:font-mono [&_dt]:text-[13px]/[18px] [&_div]:contents [&_dd]:wrap-break-word'
