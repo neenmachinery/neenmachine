@@ -47,7 +47,7 @@ function auditEntryLayer(file, rules, order) {
   assert.deepEqual(rules.filter(node => node.name === 'source').map(node => node.params),
     ['"./ui.tsx"', '"./choices.tsx"', '"./Dialog.tsx"', '"./AppShell.tsx"',
       '"./Markdown.tsx"', '"./Code.tsx"', '"./ArtifactPreview.tsx"', '"./ImageViewer.tsx"', '"./notice.tsx"',
-      '"./pages/activity.tsx"', '"./pages/artifact.tsx"', '"./pages/artifactsTrash.tsx"', '"./pages/dashboard.tsx"', '"./pages/pageReader.tsx"', '"./pages/relay.tsx"', '"./pages/tasksPanels.tsx"', '"./pages/ticketContext.tsx"',
+      '"./pages/activity.tsx"', '"./pages/artifact.tsx"', '"./pages/artifactsTrash.tsx"', '"./pages/dashboard.tsx"', '"./pages/machineHealth.tsx"', '"./pages/pageReader.tsx"', '"./pages/relay.tsx"', '"./pages/tasksPanels.tsx"', '"./pages/ticketContext.tsx"',
       '"../check/choices-harness.tsx"'])
   assert.equal(rules[0].name, 'layer')
   assert.equal(rules[0].params, order)

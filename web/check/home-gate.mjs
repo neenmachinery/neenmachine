@@ -177,7 +177,9 @@ async function success(page, now, options) {
   }
   await layout(page, 'refresh', options)
   const refresh = control(page, 'refresh')
-  // Enter the control by keyboard from the preceding tab stop (WebKit requires Option+Tab).
+  // The pointer refresh can leave focus on the button without making its focus ring visible.
+  // Leave it first, then reach it by keyboard (Option+Tab includes links in WebKit).
+  if (await refresh.evaluate((node) => node === document.activeElement)) await page.keyboard.press('Shift+Tab')
   for (let i = 0; i < 32 && !(await refresh.evaluate((node) => node === document.activeElement)); i++) {
     await page.keyboard.press(page.context().browser().browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab')
   }
@@ -261,7 +263,7 @@ async function layout(page, name, { colorScheme, reducedMotion }) {
     const themed = css.color === getComputedStyle(document.querySelector('.home-summary')).color
     return {
       themed: themed && css.display.includes('flex') &&
-        css.borderTopColor === 'rgba(0, 0, 0, 0)' && css.borderTopStyle === 'solid' &&
+        parseFloat(css.borderTopWidth) === 0 && css.backgroundColor === 'rgba(0, 0, 0, 0)' &&
         node.dataset.ui === 'button',
       background: getComputedStyle(root).backgroundColor,
       reduced: css.transitionDuration === '0s',
@@ -269,7 +271,7 @@ async function layout(page, name, { colorScheme, reducedMotion }) {
         .every((element) => element.scrollWidth <= element.clientWidth + 1),
     }
   })
-  const background = colorScheme === 'dark' ? 'rgb(25, 26, 29)' : 'rgb(255, 255, 255)'
+  const background = colorScheme === 'dark' ? 'rgb(17, 17, 17)' : 'rgb(250, 250, 250)'
   assert.ok(result.themed && result.background === background, `${name} must use the themed ghost control`)
   assert.ok(result.fits, 'Home must not overflow horizontally')
   if (reducedMotion === 'reduce') assert.ok(result.reduced, 'reduced motion must remove the control transition')

@@ -85,7 +85,7 @@ async function matrix(page, api, width, engine, theme) {
   assert.match(await desktop.locator('polyline').getAttribute('points'), /^(?:\S+ ){89}\S+$/)
   await desktop.getByText('healthy', { exact: true }).waitFor()
   await desktop.getByText('battery unavailable', { exact: true }).waitFor()
-  assert.deepEqual(await desktop.locator('.health-paths:first-of-type li span').allTextContents(), ['5.7 GB', '2.3 GB'])
+  assert.deepEqual(await desktop.getByRole('list').first().locator('li > span').allTextContents(), ['5.7 GB', '2.3 GB'])
   await low.getByText('low disk', { exact: true }).waitFor()
   await low.getByText('path names hidden on this machine', { exact: true }).waitFor()
   assert.equal(await low.locator('code').count(), 0)
@@ -96,9 +96,9 @@ async function matrix(page, api, width, engine, theme) {
   await stale.getByText(/last known/).waitFor()
   assert.equal(await stale.getByText(/^last received/).locator('time').getAttribute('datetime'), api.machines.at(-1).last_report_at)
   assert.equal(await retired.count(), 0, 'retired is hidden by default')
-  const columns = await page.locator('.health-grid').evaluate((node) => getComputedStyle(node).gridTemplateColumns.split(' ').length)
+  const columns = await card(page, 'desktop').locator('..').evaluate((node) => getComputedStyle(node).gridTemplateColumns.split(' ').length)
   assert.equal(phone ? columns === 1 : columns > 1, true, 'phone stacks cards; desktop keeps a grid')
-  await measure(page, minimum, '.health [data-ui]')
+  await measure(page, minimum, 'main [data-ui]')
   if (shots && engine === 'chromium' && (width === 1440 || width === 390)) {
     await page.screenshot({ path: join(shots, `after-${width}-${theme}.png`) })
     if (phone && theme === 'light') await critical.screenshot({ path: join(shots, 'after-390-critical.png') })
@@ -205,8 +205,8 @@ async function behaviorCases(page, api, engine) {
         const report = api.machines.find(({ name }) => name === `fixture ${suffix}`)
         await machine.getByText(/last known/).waitFor()
         assert.equal(await machine.getByText(/^last received/).locator('time').getAttribute('datetime'), report.last_report_at)
-        assert.equal(await machine.locator('.health-state').textContent(), badge, 'last-known card must show the authoritative badge')
-        assert.equal(await machine.locator('.health-state').getAttribute('data-state'), badge, 'badge styling must match the authoritative state')
+        assert.equal(await machine.locator('[data-state]').textContent(), badge, 'last-known card must show the authoritative badge')
+        assert.equal(await machine.locator('[data-state]').getAttribute('data-state'), badge, 'badge styling must match the authoritative state')
       } else {
         await button(page, 'show retired').click()
         api.failRead = !!recover

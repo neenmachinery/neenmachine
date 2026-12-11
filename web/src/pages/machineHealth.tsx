@@ -14,7 +14,7 @@ const unavailable = new Set(['disk unavailable', 'sync result unavailable', 'bat
 function Trend({ history }: { history: Machine['history'] }) {
   const id = useId()
   const now = history.at(-1)
-  if (!now) return <p className="health-meta">no disk history in the last 90 days</p>
+  if (!now) return <p className="m-0 text-[12px] text-muted">no disk history in the last 90 days</p>
   const low = Math.min(...history.map((point) => point.disk_free_bytes))
   const high = Math.max(...history.map((point) => point.disk_free_bytes))
   const end = Date.parse(now.observed_at)
@@ -23,20 +23,20 @@ function Trend({ history }: { history: Machine['history'] }) {
     2 + 236 * (1 - Math.min(90, (end - Date.parse(point.observed_at)) / day) / 90),
     high === low ? 22 : 38 - 34 * (point.disk_free_bytes - low) / (high - low),
   ])
-  return <figure className="health-trend">
-    <svg viewBox="0 0 240 42" preserveAspectRatio="none" role="img" aria-labelledby={id}>
-      <path d="M2 40H238" className="health-trend-base" />
-      {points.length > 1 && <polyline points={points.map((point) => point.join(',')).join(' ')} />}
-      <circle cx={points.at(-1)![0]} cy={points.at(-1)![1]} r="2" />
+  return <figure className="mt-[7px] mx-0 mb-0">
+    <svg className="mb-[4px] block h-[42px] w-full text-focus" viewBox="0 0 240 42" preserveAspectRatio="none" role="img" aria-labelledby={id}>
+      <path d="M2 40H238" className="fill-none stroke-line-strong" />
+      {points.length > 1 && <polyline className="fill-none stroke-current stroke-[1.5] [vector-effect:non-scaling-stroke]" points={points.map((point) => point.join(',')).join(' ')} />}
+      <circle className="fill-current" cx={points.at(-1)![0]} cy={points.at(-1)![1]} r="2" />
     </svg>
-    <figcaption id={id} className="health-meta">90-day history · lowest {size(low)} · latest {size(now.disk_free_bytes)}</figcaption>
+    <figcaption id={id} className="m-0 text-[12px] text-muted">90-day history · lowest {size(low)} · latest {size(now.disk_free_bytes)}</figcaption>
   </figure>
 }
 
 function Largest({ label, paths }: { label: string; paths: NamedPath[] }) {
-  return paths.length > 0 && <div className="health-paths">
-    <h4>{label}</h4>
-    <ul>{paths.slice(0, 5).map(({ path, bytes }) => <li key={path}><code>{path}</code><span>{size(bytes)}</span></li>)}</ul>
+  return paths.length > 0 && <div className="[&+div]:mt-[6px]">
+    <h4 className="mx-0 mt-0 mb-[5px] text-[12px] text-muted">{label}</h4>
+    <ul className="m-0 list-none p-0">{paths.slice(0, 5).map(({ path, bytes }) => <li key={path} className="flex justify-between gap-[8px] py-[2px]"><code>{path}</code><span className="shrink-0">{size(bytes)}</span></li>)}</ul>
   </div>
 }
 
@@ -55,52 +55,52 @@ function MachineCard({ machine, locked, onRetire, onRestore }: {
   const reasons = warnings.filter((reason) => reason !== 'stale' && !unavailable.has(reason))
   const { disk, sync, scratch, worktrees, system, battery } = latest ?? {}
 
-  return <article className="health-machine" aria-labelledby={id}>
+  return <article className="min-w-0 border border-line-strong rounded-panel p-[14px] wrap-anywhere tabular-nums" aria-labelledby={id}>
     <header>
-      <div className="health-machine-title"><h2 id={id}>{machine.name}</h2><span className="health-state" data-state={state}>{state}</span></div>
-      <p className="health-meta">reported <Ago iso={machine.last_report_at} />{lastKnown && <> · last known</>}</p>
-      {lastKnown && <p className="health-meta">last received <Time iso={machine.last_report_at} /></p>}
-      {latest && latest.observed_at !== machine.last_report_at && <p className="health-meta">measured <Ago iso={latest.observed_at} /></p>}
-      {reasons.length > 0 && <p className="health-reasons">{reasons.join(' · ')}</p>}
+      <div className="mb-[3px] flex items-baseline justify-between gap-[8px]"><h2 className="m-0 text-[16px]" id={id}>{machine.name}</h2><span className="shrink-0 rounded-control border border-line-strong bg-canvas px-[6px] py-[2px] font-mono text-[12px]/[18px] font-medium data-[state=healthy]:text-added data-[state=critical]:text-deleted data-[state=warning]:bg-[color-mix(in_srgb,var(--yellow)_14%,var(--bg))]" data-state={state}>{state}</span></div>
+      <p className="m-0 text-[12px] text-muted">reported <Ago iso={machine.last_report_at} />{lastKnown && <> · last known</>}</p>
+      {lastKnown && <p className="m-0 text-[12px] text-muted">last received <Time iso={machine.last_report_at} /></p>}
+      {latest && latest.observed_at !== machine.last_report_at && <p className="m-0 text-[12px] text-muted">measured <Ago iso={latest.observed_at} /></p>}
+      {reasons.length > 0 && <p className="my-[6px] mx-0 font-medium text-deleted">{reasons.join(' · ')}</p>}
     </header>
-    <section>
-      <h3>disk</h3>
-      {disk ? <p className="health-disk"><strong>{size(disk.free_bytes)}</strong><span>free of {size(disk.total_bytes)} · {percentage.format(disk.free_bytes / disk.total_bytes)} free</span></p>
-        : <p className="health-meta">disk unavailable</p>}
+    <section className="mt-[12px] border-t border-line-soft pt-[10px]">
+      <h3 className="mx-0 mt-0 mb-[5px] text-[12px]">disk</h3>
+      {disk ? <p className="m-0 flex flex-wrap items-baseline gap-x-[8px] text-muted"><strong className="text-[24px] tracking-[-.02em] text-fg">{size(disk.free_bytes)}</strong><span>free of {size(disk.total_bytes)} · {percentage.format(disk.free_bytes / disk.total_bytes)} free</span></p>
+        : <p className="m-0 text-[12px] text-muted">disk unavailable</p>}
       <Trend history={history} />
     </section>
-    <section>
-      <h3>cleanup</h3>
-      <dl className="health-facts">
+    <section className="mt-[12px] border-t border-line-soft pt-[10px]">
+      <h3 className="mx-0 mt-0 mb-[5px] text-[12px]">cleanup</h3>
+      <dl className="m-0 grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-[8px] gap-y-[3px] [&>dd]:text-right">
         <dt>scratch</dt><dd>{scratch ? size(scratch.bytes) : 'unavailable'}</dd>
         <dt>worktrees</dt><dd>{worktrees ? `${size(worktrees.bytes)} · ${count(worktrees.count, 'worktree')}` : 'unavailable'}</dd>
       </dl>
       {sync ? <>
-        <p className="health-run"><strong>last full sync: {sync.ok ? 'succeeded' : 'failed'}</strong>{' · '}<Ago iso={sync.finished_at} />
+        <p className="mt-[8px] mx-0 mb-[4px]"><strong>last full sync: {sync.ok ? 'succeeded' : 'failed'}</strong>{' · '}<Ago iso={sync.finished_at} />
           {sync.failed_count > 0 && <> · {count(sync.failed_count, 'failure')}</>}</p>
-        <dl className="health-facts">
+        <dl className="m-0 grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-[8px] gap-y-[3px] [&>dd]:text-right">
           <dt>uploaded</dt><dd>{size(sync.uploaded_bytes)}</dd>
           <dt>scratch freed</dt><dd>{size(sync.freed_bytes)}</dd>
           <dt>worktrees removed</dt><dd>{sync.worktrees_removed} · {size(sync.worktrees_freed_bytes)} freed</dd>
         </dl>
-      </> : <p className="health-meta">sync result unavailable</p>}
-      {latest?.path_detail === 'aggregate' ? <p className="health-meta health-private">path names hidden on this machine</p>
-        : !!(scratch?.largest.length || worktrees?.largest.length) && <div className="health-largest">
-          <h3>largest paths</h3>
+      </> : <p className="m-0 text-[12px] text-muted">sync result unavailable</p>}
+      {latest?.path_detail === 'aggregate' ? <p className="mt-[8px] mx-0 mb-0 text-[12px] text-muted">path names hidden on this machine</p>
+        : !!(scratch?.largest.length || worktrees?.largest.length) && <div className="mt-[8px] mx-0 mb-0">
+          <h3 className="mx-0 mt-0 mb-[5px] text-[12px]">largest paths</h3>
           <Largest label="scratch" paths={scratch?.largest ?? []} />
           <Largest label="worktrees" paths={worktrees?.largest ?? []} />
         </div>}
     </section>
-    <section className="health-system">
-      <h3>system</h3>
-      <dl className="health-facts">
+    <section className="mt-[12px] border-t border-line-soft pt-[10px] text-[12px]">
+      <h3 className="mx-0 mt-0 mb-[5px] text-[12px]">system</h3>
+      <dl className="m-0 grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-[8px] gap-y-[3px] [&>dd]:text-right">
         <dt>os</dt><dd>{system ? `${system.os} ${system.os_version}` : 'unavailable'}</dd>
         <dt>uptime</dt><dd>{system ? uptime(system.uptime_seconds) : 'unavailable'}</dd>
         {battery && <><dt>battery</dt><dd>{battery.maximum_capacity_percent}% capacity · {count(battery.cycle_count, 'cycle')} · {battery.condition.replaceAll('_', ' ')}</dd></>}
       </dl>
-      {!battery && <p className="health-meta">battery unavailable</p>}
+      {!battery && <p className="mt-[3px] mx-0 mb-0 text-[12px] text-muted">battery unavailable</p>}
     </section>
-    <footer><Button className="ghost" busy={locked || machine.state === 'checking'} onClick={(event) => {
+    <footer className="mt-[12px] flex justify-end border-t border-line-soft pt-[4px]"><Button className="ghost" busy={locked || machine.state === 'checking'} onClick={(event) => {
       if (retired) { event.currentTarget.focus({ preventScroll: true }); onRestore() }
       else openDialog(event, () => onRetire(event.currentTarget))
     }}>{retired ? 'restore' : 'retire machine'}</Button></footer>
@@ -113,7 +113,7 @@ function RefreshAge({ at }: { at: number }) {
     const timer = setInterval(() => tick((n) => n + 1), 60_000)
     return () => clearInterval(timer)
   }, [at])
-  return <span className="health-meta">last refreshed <Ago iso={new Date(at).toISOString()} /></span>
+  return <span className="m-0 text-[12px] text-muted">last refreshed <Ago iso={new Date(at).toISOString()} /></span>
 }
 
 export function Component() {
@@ -136,22 +136,22 @@ export function Component() {
     checking ? 'checking report' : incomplete ? 'no warnings · some data unavailable' : 'all clear'}`
   const visible = showRetired ? machines : active
 
-  return <main className="page health">
+  return <main className="max-w-none p-0">
     <title>{`${title} · neenmachine`}</title>
     <PageHeader title={title}>
       <Button ref={refresh} busy={snapshot.isFetching || !!pending} onClick={reload}>{snapshot.isFetching ? 'refreshing…' : 'refresh'}</Button>
     </PageHeader>
-    <div className="health-body">
-      <div className="health-overview">
-        <div><p className="health-answer" role="status">{summary}</p><RefreshAge at={snapshot.dataUpdatedAt} /></div>
+    <div className="px-gutter pt-[16px] pb-[48px] [&>.page-state]:px-0">
+      <div className="mb-[16px] flex flex-wrap items-center justify-between gap-x-[16px] gap-y-[8px]">
+        <div><p className="mx-0 mt-0 mb-[2px] text-[16px] font-medium" role="status">{summary}</p><RefreshAge at={snapshot.dataUpdatedAt} /></div>
         <Button aria-pressed={showRetired} onClick={() => setShowRetired(!showRetired)}>show retired</Button>
       </div>
-      {snapshot.isError && <p role="alert" className="health-reasons">refresh failed. showing the last loaded reports. try refresh again.</p>}
-      {snapshot.isPaused && <p role="status" className="health-meta">waiting for a connection to refresh.</p>}
-      {notice && <p role="alert" className="health-reasons">{notice}</p>}
+      {snapshot.isError && <p role="alert" className="my-[6px] mx-0 font-medium text-deleted">refresh failed. showing the last loaded reports. try refresh again.</p>}
+      {snapshot.isPaused && <p role="status" className="m-0 text-[12px] text-muted">waiting for a connection to refresh.</p>}
+      {notice && <p role="alert" className="my-[6px] mx-0 font-medium text-deleted">{notice}</p>}
       {!visible.length ? <StateMessage message={retired.length ? 'no active machines. use show retired to view or restore a retired machine.' : <>no reports yet. update the <code>nm-sync</code> client on a machine, then run <code>nm-sync run</code>. reports appear after its first full run.</>}
           action={!retired.length && <a className="button" data-ui="button" href="/sync/cli" download="nm-sync">download nm-sync</a>} />
-        : <div className="health-grid">{visible.map((machine) => <MachineCard key={machine.id} machine={machine} locked={!!pending}
+        : <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,20rem),1fr))] items-start gap-[12px]">{visible.map((machine) => <MachineCard key={machine.id} machine={machine} locked={!!pending}
           onRetire={(button) => { opener.current = button; setConfirm(machine) }} onRestore={() => change({ id: machine.id, retired: false })} />)}</div>}
     </div>
     <Dialog open={!!confirm} onOpenChange={(open) => { if (!open) setConfirm(undefined) }} title="retire machine?" initialFocus="cancel"
