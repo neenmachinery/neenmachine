@@ -150,7 +150,7 @@ const probes = `
   <div class="markdown"><h3>checks</h3><h4>setup</h4><h5>status</h5><h6>report</h6>
     <p>Run <code>status</code> before reopening the workspace.</p><ul><li>check the backup first</li></ul>
     <table><tr><th>revision</th></tr></table></div>
-  <p class="chat-text">No action needed.</p><p class="agent-user-text">Check service health.</p>
+  <p class="agent-user-text">Check service health.</p>
   <div class="agent-assistant"><div class="markdown"><p>The agent is ready.</p><div class="agent-markdown-plain">All checks passed.</div></div></div>
   <p class="page-note-text">The proof skips a step.</p><p class="lede">Review the active services.</p>
   <label for="visual-input">search</label><input class="input" id="visual-input" value="service">
@@ -168,15 +168,17 @@ function luminance(rgb) {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
+async function assertTypography(locator, expected) {
+  const roles = await locator.evaluateAll(els => els.map(el => {
+    const s = getComputedStyle(el)
+    return [s.fontFamily.split(',')[0].replaceAll('"', '').replaceAll("'", ''), s.fontSize, s.lineHeight]
+  }))
+  assert(roles.length, `missing ${locator}`)
+  for (const role of roles) assert.deepEqual(role, expected, `${locator}`)
+}
+
 async function check(page, colorScheme, phone) {
-  const addProbe = async (selector, expected) => {
-    const roles = await page.locator(selector).evaluateAll(els => els.map(el => {
-      const s = getComputedStyle(el)
-      return [s.fontFamily.split(',')[0].replaceAll('"', '').replaceAll("'", ''), s.fontSize, s.lineHeight, s.fontWeight, s.fontVariantNumeric]
-    }))
-    assert(roles.length, `missing ${selector}`)
-    for (const role of roles) assert.deepEqual(role.slice(0, expected.length), expected, selector)
-  }
+  const addProbe = (selector, expected) => assertTypography(page.locator(selector), expected)
   const styles = await page.evaluate(({ names }) => {
     const root = getComputedStyle(document.documentElement)
     // Vite may serialize #111111 as #111 when it minifies the stylesheet.
@@ -209,7 +211,7 @@ async function check(page, colorScheme, phone) {
     assert(contrast >= 4.5, `${colorScheme} --${token} on --${state}: ${contrast.toFixed(2)}:1`)
   }
   assert.equal(new Set(Object.values(styles.grounds).map(String)).size, 4, 'row states have distinct grounds')
-  for (const selector of ['.markdown p', '.markdown li', '.chat-text', '.agent-user-text', '.agent-assistant > .markdown', '.agent-markdown-plain', '.page-note-text', '.lede'])
+  for (const selector of ['.markdown p', '.markdown li', '.agent-user-text', '.agent-assistant > .markdown', '.agent-markdown-plain', '.page-note-text', '.lede'])
     await addProbe(`#visual ${selector}`, ['IBM Plex Sans', '15px', '24px'])
   await addProbe('#visual :is(.input, .choice-input)', ['IBM Plex Sans', phone ? '16px' : '15px', '24px'])
   for (const [selector, size, leading] of [['#visual > h1', 20, 26], ['#visual > h2', 16, 21], ['#visual .page-header h1', 14, 18],
@@ -264,7 +266,16 @@ const visualProject = { id: '2'.repeat(32), key: 'UX', name: 'proof project', de
 const visualFolder = { id: 'proof-folder', name: 'proof folder', parent_id: null, created_at: now }
 const visualFile = { id: 'proof-file', name: 'proof.txt', kind: 'text', mime: 'text/plain', size: 3, sha256: '0'.repeat(64),
   created_at: now, folder_id: null, raw_url: '/artifacts/api/files/proof-file/raw', download_url: '/artifacts/api/files/proof-file/raw?download=1' }
+const relayMessage = { id: '3'.repeat(32), from: 'office/project/sender', to: 'studio/project/receiver',
+  from_session_id: '4'.repeat(32), to_session_id: '5'.repeat(32), kind: 'note', title: 'Relay typography proof',
+  body: 'No action needed.', in_reply_to: null, created_at: now, expires_at: '2099-01-01T00:00:00Z',
+  delivery_state: 'pending import', acknowledged_at: null }
+const emptyRelayPage = { items: [], next_cursor: null }
 const visualReplies = {
+  '/relay/api/admin/messages': { ...emptyRelayPage, items: [relayMessage] },
+  '/relay/api/admin/joins': emptyRelayPage,
+  '/relay/api/admin/machines': emptyRelayPage,
+  '/relay/api/admin/enrollment-tokens': emptyRelayPage,
   '/api/services': home,
   '/tasks/api/views': { items: [viewFixture], total: 1, limit: 100, offset: 0 },
   '/tasks/api/projects': { items: [visualProject], total: 1, limit: 50, offset: 0 },
@@ -800,6 +811,11 @@ for (const engine of process.env.SWEEP_BROWSER === 'chromium' ? [chromium] : [ch
           console.log(`${engine.name()} ${colorScheme} ${phone ? 390 : 1440}: saved-view contract passed`)
           continue
         }
+        await page.goto(`${base}/relay`)
+        await page.getByRole('link', { name: /Relay typography proof/ }).click()
+        const relayBody = page.getByRole('region', { name: 'message history' }).getByText(relayMessage.body, { exact: true })
+        await relayBody.waitFor()
+        await assertTypography(relayBody, ['IBM Plex Sans', '15px', '24px'])
         // Load route-owned styles through Vite's route chunks rather than copying CSS into the probes.
         const lazySheets = []
         for (const [path, sheet] of [['/board/fixture', 'board']]) {
