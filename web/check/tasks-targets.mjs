@@ -138,9 +138,10 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       const rowUrl = `${base}/tasks?id=UX-1`
       await page.waitForURL(rowUrl)
       const panel = page.locator('.detail-panel')
-      assert.equal(await row.getAttribute('aria-current'), 'true', `${mode}: open ticket is current`)
+      const currentRow = row.and(page.locator('[aria-current=true]'))
+      await currentRow.waitFor()
       // Phone detail covers the list. Prove the row keeps its geometry; edge hit-testing applies only when exposed.
-      await measure(row, { covered: width <= 700, checkWidth: true })
+      await measure(currentRow, { covered: width <= 700, checkWidth: true })
       const status = panel.getByRole('combobox', { name: 'status todo', exact: true })
       await status.press('Enter')
       const menu = page.getByRole('listbox')
