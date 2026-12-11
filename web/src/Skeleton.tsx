@@ -32,7 +32,6 @@ export function SkeletonBody({ shape, search = '', status = 'loading…' }: { sh
   return <>
     {status && <span className="sr-only" role="status">{status}</span>}
     <div className="skeleton-body [&_i]:block [&_i]:h-2 [&_i]:min-w-0 [&_i]:bg-line-soft" data-shape={body.shape} data-layout={body.layout} aria-hidden="true">
-      {shape === 'tasks' && <div className="filter-bar skeleton-filters flex shrink-0 flex-wrap items-center gap-1.5 px-gutter py-2 [&>i]:h-control [&>i]:w-[min(12ch,20vw)] [&>i]:bg-line-soft"><i /><i /><i /><i /></div>}
       {shape === 'home' && <div className="skeleton-summary m-0 flex min-h-row items-center px-gutter py-3 [&>i]:w-[14ch]"><i /></div>}
       <div className={`skeleton-layout grid grid-cols-[minmax(0,1fr)] ${body.detail ? 'with-detail [@media(min-width:701px)]:grid-cols-[minmax(0,1fr)_min(46%,44rem)] [@media(min-width:701px)]:[.skeleton-body[data-shape=chat]_&]:grid-cols-[min(36%,24rem)_minmax(0,1fr)]' : ''} [.skeleton-body[data-layout=columns]_&]:grid-cols-[216px_minmax(0,1fr)]`}>
         <div className="skeleton-list [@media(max-width:700px)]:[.with-detail>&]:hidden [.skeleton-body[data-layout=columns]_&]:bg-canvas [.skeleton-body[data-layout=columns]_&]:p-1">
@@ -62,7 +61,7 @@ export function SkeletonPage({ name, shape, search, actions, pending, status = `
     <title>{`${name} · neenmachine`}</title>
     <RouteActions title={name}>
       {actions ?? <>
-        {shape === 'tasks' && <div className="tasks-views skeleton-actions [&>i]:flex-[1_1_9ch]" aria-hidden="true"><i /><i /><i /></div>}
+        {shape === 'tasks' && <div className="skeleton-actions" aria-hidden="true"><i /><i /></div>}
         {shape === 'finder' && <div className="artifact-search skeleton-actions" aria-hidden="true"><i /></div>}
         <div className="skeleton-actions" aria-hidden="true"><i /></div>
       </>}

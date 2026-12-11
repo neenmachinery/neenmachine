@@ -1,3 +1,4 @@
+import { FilterDisclosure } from '../FilterDisclosure'
 import { type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Link, replace, type LoaderFunctionArgs, useLocation, useNavigate } from 'react-router'
@@ -5,7 +6,7 @@ import { openDialog } from '../Dialog'
 import { store, stored } from '../storage'
 import { Ago } from '../Time'
 import { type ParamChanges, setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
-import { Button, focusLanding, Glyph, holdsFocus, ignoreHotkey, RouteActions, SearchField, Segmented, Select } from '../ui'
+import { Button, focusLanding, Glyph, holdsFocus, ignoreHotkey, RouteActions, Select } from '../ui'
 import { continueShelf, type FilterChoice, pageFilters, type SeriesEntry, seriesShelf } from './pageFilters'
 import { Publication } from './pagePublication'
 import { nearHit } from './pageSnippet'
@@ -21,8 +22,6 @@ export function loader({ request }: LoaderFunctionArgs) {
   return id ? replace(pageLink(id)) : null
 }
 
-type View = 'cards' | 'list'
-const viewKey = 'nm:pages:view'
 const navKeys = ['j', 'k', 'ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight']
 
 // The video's length, or "8 min read" for a text page.
@@ -39,7 +38,6 @@ const tileGrid = "m-0 grid list-none gap-y-[8px] grid-cols-[repeat(auto-fill,min
 const cardLayout = "flex flex-col gap-[2px] rounded-float text-inherit no-underline focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-4 hover:[&_.page-cover]:border-line-strong hover:[&_.page-card-title]:underline hover:[&_.page-card-title]:decoration-line-strong hover:[&_.page-card-title]:underline-offset-[.2em] [@container_page-cards_(width<calc(33rem+20px))]:grid [@container_page-cards_(width<calc(33rem+20px))]:grid-cols-[8.5rem_minmax(0,1fr)] [@container_page-cards_(width<calc(33rem+20px))]:auto-rows-min [@container_page-cards_(width<calc(33rem+20px))]:gap-x-[12px] [@container_page-cards_(width<calc(33rem+20px))]:[&>:not(.page-cover,.page-stack)]:col-start-2 [@container_page-cards_(width<calc(33rem+20px))]:[&_:is(.page-cover,.page-stack)]:[grid-row:1/span_4] [@container_page-cards_(width<calc(33rem+20px))]:[&_.page-cover]:m-0"
 const cardCover = "page-cover relative mb-[8px] block aspect-video overflow-hidden rounded-panel border border-line-soft bg-canvas"
 const cardPadding = "px-(--spacing-gutter) pt-[8px] pb-[40px]"
-const rowList = "rows pt-[4px] [&+.pages-text]:mt-[16px] [&_.row-title]:flex-[0_1_auto] [@media(max-width:700px)]:[&_.row-title]:whitespace-normal [@media(max-width:700px)]:[&_.row-title]:wrap-anywhere"
 const metaLine = "flex flex-wrap gap-x-[13px] overflow-hidden font-mono text-[12px]/[18px] whitespace-nowrap text-muted [&>*+*]:relative [&>:not(.page-done)+*]:before:absolute [&>:not(.page-done)+*]:before:start-[-9px] [&>:not(.page-done)+*]:before:content-['·']"
 
 function Snippet({ match }: { match: PageMatch }) {
@@ -70,9 +68,9 @@ function Cover({ page }: { page: PublishedPage }) {
 // `part`: the page's place among its series' live parts, when the series has at least two.
 type Part = { n: number; m: number }
 
-function Meta({ page, part, row }: { page: PublishedPage; part?: Part; row?: boolean }) {
+function Meta({ page, part }: { page: PublishedPage; part?: Part }) {
   const time = length(page)
-  return <span className={`${metaLine} ${row ? "flex-nowrap pl-[12px] [@media(max-width:700px)]:[&>:not(:last-child,.page-done,.page-part)]:hidden [@media(max-width:700px)]:[&:not(:has(.page-part))>:last-child]:before:content-none" : "mt-[2px]"}`}>{page.done_at && <span className="page-done relative -me-[8px] inline-flex items-center [&_.glyph]:size-[12px] [&_.glyph]:text-positive" title="done"><Glyph name="done" /><span className="sr-only">done</span></span>}
+  return <span className={`${metaLine} mt-[2px]`}>{page.done_at && <span className="page-done relative -me-[8px] inline-flex items-center [&_.glyph]:size-[12px] [&_.glyph]:text-positive" title="done"><Glyph name="done" /><span className="sr-only">done</span></span>}
     {part && <span className="page-part">part {part.n} of {part.m}</span>}{page.kind && <span>{page.kind}</span>}{time && <span>{time}</span>}<Ago iso={page.updated_at} /></span>
 }
 
@@ -94,7 +92,7 @@ const allSeriesKey = 'nm:pages:all-series'
 // One item per series, on the library's tracks, one row until `show n more series`: it opens the first part not done.
 // A card with a stack edge, or a tile in list view. Not in the j/k order and no data-id: back from the reader focuses
 // the part's row in the library. Expanded stays expanded in this tab, so back from a part opened from it shows it again.
-function SeriesShelf({ series, view, read }: { series: SeriesEntry[]; view: View; read: (event: MouseEvent<HTMLAnchorElement>, id: string) => void }) {
+function SeriesShelf({ series, read }: { series: SeriesEntry[]; read: (event: MouseEvent<HTMLAnchorElement>, id: string) => void }) {
   const [all, setAll] = useState(() => stored(allSeriesKey, true) === '1')
   const [tracks, setTracks] = useState(series.length)
   const list = useRef<HTMLUListElement>(null)
@@ -113,7 +111,7 @@ function SeriesShelf({ series, view, read }: { series: SeriesEntry[]; view: View
     })
     observer.observe(grid)
     return () => observer.disconnect()
-  }, [view])
+  }, [])
   const hidden = Math.max(0, series.length - tracks)
   const toggle = () => {
     setAll(!all)
@@ -123,16 +121,13 @@ function SeriesShelf({ series, view, read }: { series: SeriesEntry[]; view: View
     <div className="mb-[8px] flex items-baseline justify-between gap-[8px]"><h2 id="pages-series-title" className="m-0 text-[13px]">series</h2>
       {!!hidden && <Button ref={more} className="ghost pages-series-more -mt-[12px] -mr-[11px] -mb-[2px]" aria-expanded={all} aria-controls="pages-series-list" onClick={toggle}>
         {all ? 'show fewer' : `show ${hidden} more series`}</Button>}</div>
-    <ul ref={list} id="pages-series-list" className={view === 'cards' ? `${cardGrid} p-0` : tileGrid}>{(all ? series : series.slice(0, tracks)).map(entry => {
+    <ul ref={list} id="pages-series-list" className={`${cardGrid} p-0`}>{(all ? series : series.slice(0, tracks)).map(entry => {
       const link = { to: pageLink(entry.next.id), onClick: (event: MouseEvent<HTMLAnchorElement>) => read(event, entry.next.id),
         'aria-label': `${entry.title}, series, ${entry.parts.length} parts, ${entry.done} done, opens part ${entry.parts.indexOf(entry.next) + 1}` }
-      const meta = <span className={`${metaLine} ${view === 'cards' ? 'mt-[2px]' : ''}`}>{entry.done === entry.parts.length && <span className="page-done relative -me-[8px] inline-flex items-center [&_.glyph]:size-[12px] [&_.glyph]:text-positive" title="all done"><Glyph name="done" /></span>}
+      const meta = <span className={`${metaLine} mt-[2px]`}>{entry.done === entry.parts.length && <span className="page-done relative -me-[8px] inline-flex items-center [&_.glyph]:size-[12px] [&_.glyph]:text-positive" title="all done"><Glyph name="done" /></span>}
         <span>{entry.parts.length} parts</span><span>{entry.done} done</span></span>
-      return <li key={entry.slug}>{view === 'cards'
-        ? <Link {...link} className={cardLayout}><span className="page-stack relative isolate mt-[8px] block before:absolute before:-z-1 before:-top-[8px] before:inset-x-[14px] before:h-[16px] before:border before:border-line-strong before:rounded-panel before:bg-canvas before:content-[''] dark:before:border-[rgb(255_255_255_/_0.3)] after:absolute after:-z-1 after:-top-[4px] after:inset-x-[7px] after:h-[16px] after:border after:border-line-strong after:rounded-panel after:bg-canvas after:content-[''] dark:after:border-[rgb(255_255_255_/_0.3)]"><Cover key={entry.parts[0].cover_url} page={entry.parts[0]} /></span>
-          <span className="page-card-title line-clamp-2 wrap-anywhere font-mono leading-[1.35]" title={entry.title}>{entry.title}</span>{meta}</Link>
-        : <Link {...link} className="flex min-h-(--spacing-target-pointer) items-center gap-[10px] px-[12px] py-[8px] text-inherit no-underline [&>.glyph]:flex-none [&>.glyph]:text-muted focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-2 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover pointer-coarse:min-h-(--spacing-target-coarse)"><Glyph name="series" />
-          <span className="flex min-w-0 flex-col gap-[2px]"><span className="line-clamp-2 wrap-anywhere font-mono font-medium leading-[1.35]" title={entry.title}>{entry.title}</span>{meta}</span></Link>}</li>
+      return <li key={entry.slug}><Link {...link} className={cardLayout}><span className="page-stack relative isolate mt-[8px] block before:absolute before:-z-1 before:-top-[8px] before:inset-x-[14px] before:h-[16px] before:border before:border-line-strong before:rounded-panel before:bg-canvas before:content-[''] dark:before:border-[rgb(255_255_255_/_0.3)] after:absolute after:-z-1 after:-top-[4px] after:inset-x-[7px] after:h-[16px] after:border after:border-line-strong after:rounded-panel after:bg-canvas after:content-[''] dark:after:border-[rgb(255_255_255_/_0.3)]"><Cover key={entry.parts[0].cover_url} page={entry.parts[0]} /></span>
+          <span className="page-card-title line-clamp-2 wrap-anywhere font-mono leading-[1.35]" title={entry.title}>{entry.title}</span>{meta}</Link></li>
     })}</ul>
   </section>
 }
@@ -168,7 +163,7 @@ function TextHits({ text, hits, others, results, retryLanding }: { text: TextSea
   if (text.state === 'answer' && !hits.length && !others) return null
   return <section ref={section} tabIndex={-1} className="pages-text" aria-labelledby={hits.length ? 'pages-text-title' : undefined}
     aria-label={hits.length ? undefined : 'in page text'} aria-busy={text.state === 'waiting' || undefined}>
-    {!!hits.length && <><h2 id="pages-text-title" className="m-0 px-(--spacing-gutter) pt-[4px] text-[13px] [&:has(+.rows)]:pb-[8px]">in page text</h2>{results(hits)}</>}
+    {!!hits.length && <><h2 id="pages-text-title" className="m-0 px-(--spacing-gutter) pt-[4px] text-[13px]">in page text</h2>{results(hits)}</>}
     {text.state === 'long' && <p className="m-0 px-(--spacing-gutter) pt-[8px] pb-[16px] text-[13px] text-muted [&_p]:m-0 [&_p]:mb-[8px]" role="status">page text search takes up to {maxTextQuery} characters; this search has {text.length}.</p>}
     {text.state === 'offline' && <p className="m-0 px-(--spacing-gutter) pt-[8px] pb-[16px] text-[13px] text-muted [&_p]:m-0 [&_p]:mb-[8px]" role="status">text search needs a connection.</p>}
     {text.state === 'failed' && <div className="m-0 px-(--spacing-gutter) pt-[8px] pb-[16px] text-[13px] text-muted [&_p]:m-0 [&_p]:mb-[8px]" role="alert"><p>could not search page text.</p>
@@ -183,7 +178,6 @@ export function Component() {
   const focus = libraryFocus(location.state as LibraryState | null)
   const [search, setSearch] = useUrlSearch({ drop: [] })
   const params = useUrlParams()
-  const [view, setView] = useState<View>(() => stored(viewKey) === 'list' ? 'list' : 'cards')
   const [publishing, setPublishing] = useState(false)
   const list = useRef<HTMLDivElement>(null)
   const { query, online } = usePages()
@@ -205,17 +199,14 @@ export function Component() {
   const shelved = !!shelf.length || (!narrowed && !!series.length)
   const parts = new Map<string, Part>(series.flatMap(({ parts }) => parts.map((page, at) => [page.id, { n: at + 1, m: parts.length }] as const)))
   const filter = (changes: ParamChanges) => void setUrlParams(changes)
-  const showView = (next: View) => {
-    setView(next)
-    store(viewKey, next)
-  }
+  const filterArea = useRef<HTMLDivElement>(null)
   const showAll = () => {
     filter({ q: '', kind: '', tag: '', status: '' })
-    // The button goes away with the empty state; the search box is where the next query starts.
-    list.current?.querySelector<HTMLInputElement>('input[type="search"]')?.focus()
+    // The button goes away with the empty state; return to the filter trigger.
+    filterArea.current?.querySelector('button')?.focus()
   }
 
-  const publishButton = <Button disabled={!online} aria-haspopup="dialog" onClick={event => openDialog(event, () => setPublishing(true))}>
+  const publishButton = <Button className="primary" disabled={!online} aria-haspopup="dialog" onClick={event => openDialog(event, () => setPublishing(true))}>
     <Glyph name="upload" />{!publishing && keptPublication(location.pathname) ? 'resume draft' : 'publish page'}</Button>
   const retry = <Button disabled={!online} busy={query.isFetching} onClick={() => void query.refetch()}>retry pages</Button>
 
@@ -248,24 +239,18 @@ export function Component() {
   }, [])
 
   // j/k and the arrows move between pages (enter opens the focused one); down from the search box enters the list.
-  // In the card grid, left and right move by one card, up and down by one grid row. Keys on the other toolbar
-  // controls (view switch, filters) and their open menus belong to those controls.
+  // In the card grid, left and right move by one card, up and down by one grid row.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!navKeys.includes(event.key)) return
-      const target = event.target as HTMLElement
-      const fromSearch = target instanceof HTMLInputElement && target.type === 'search' && !!list.current?.contains(target)
-      if (fromSearch ? event.key !== 'ArrowDown' || event.metaKey || event.ctrlKey || event.altKey
-        : ignoreHotkey(event) || !!target.closest?.('.pages-toolbar')) return
+      if (!navKeys.includes(event.key) || ignoreHotkey(event) || holdsFocus() || (event.target as HTMLElement).closest('.route-actions')) return
       const rows = [...list.current?.querySelectorAll<HTMLElement>('a[data-id]') ?? []]
       if (!rows.length) return
-      const grid = !!list.current?.querySelector(':scope > .page-cards, :scope > .pages-text > .page-cards')
-      const step = ({ j: 1, k: -1, ArrowDown: 1, ArrowUp: -1, ...(grid && { ArrowRight: 1, ArrowLeft: -1 }) } as Record<string, number>)[event.key]
+      const step = ({ j: 1, k: -1, ArrowDown: 1, ArrowUp: -1, ArrowRight: 1, ArrowLeft: -1 } as Record<string, number>)[event.key]
       if (!step) return
       event.preventDefault()
       const at = rows.indexOf(document.activeElement as HTMLElement)
       if (at < 0) rows[0].focus()
-      else if (grid && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) nextRow(rows, rows[at], step as 1 | -1).focus()
+      else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') nextRow(rows, rows[at], step as 1 | -1).focus()
       else rows[Math.min(Math.max(at + step, 0), rows.length - 1)].focus()
     }
     window.addEventListener('keydown', onKeyDown)
@@ -293,9 +278,8 @@ export function Component() {
     return hiddenBySearch || hiddenByFilters ? 'filters cleared to show it.' : undefined
   }
   const open = (page: PublishedPage) => ({ to: pageLink(page.id), 'data-id': page.id, onClick: (event: MouseEvent<HTMLAnchorElement>) => read(event, page.id) })
-  // The library's pages as cards or rows; a text hit shows its snippet in place of the subtitle.
-  const results = (shown: Shown) => view === 'cards'
-    ? <ul className={`${cardGrid} ${cardPadding}`}>{shown.map(({ page, match }) => <li key={page.id}>
+  // The library's pages as cards; a text hit shows its snippet in place of the subtitle.
+  const results = (shown: Shown) => <ul className={`${cardGrid} ${cardPadding}`}>{shown.map(({ page, match }) => <li key={page.id}>
       <Link {...open(page)} className={cardLayout}>
         <Cover key={page.cover_url} page={page} />
         <span className="page-card-title line-clamp-2 wrap-anywhere font-mono leading-[1.35]" title={page.title}>{page.title}</span>
@@ -305,31 +289,20 @@ export function Component() {
           {page.tags.length > 3 && <span className="max-w-full truncate text-[12px]/[20px] text-muted">+{page.tags.length - 3}</span>}</span>}
       </Link>
     </li>)}</ul>
-    : <ul className={rowList}>{shown.map(({ page, match }) => <li key={page.id} className="row">
-      <Link {...open(page)} className={`min-h-(--spacing-row) pointer-coarse:min-h-(--spacing-target-coarse) ${match ? 'py-[6px]' : ''}`}><Glyph name={page.kind ?? 'page'} />{match
-        ? <span className="flex min-w-0 flex-1 flex-col"><span className="row-title truncate" title={page.title}>{page.title}</span><Snippet match={match} /></span>
-        : <><span className="row-title truncate" title={page.title}>{page.title}</span>{page.subtitle && <span className="min-w-0 flex-[1_1_0] truncate text-[13px] text-muted [@media(max-width:700px)]:hidden">{page.subtitle}</span>}</>}</Link>
-      <Meta row page={page} part={parts.get(page.id)} />
-    </li>)}</ul>
   return <main className="pages flex h-full max-w-none flex-col p-0 [@media(max-width:700px)]:[&_.input]:text-[16px] pointer-coarse:[&_.input]:text-[16px]">
     <title>pages · neenmachine</title>
-    <RouteActions title="pages">{(!query.data || query.data.length > 0) && publishButton}</RouteActions>
+    <RouteActions title="pages">
+      <p className="m-0 text-[12px] text-muted tabular-nums" role="status">{text.state === 'waiting' ? 'searching…' : narrowed && !!found && `${found} ${found === 1 ? 'page' : 'pages'}`}</p>
+      {(!!library.length || query.isPending) && <div ref={filterArea}><FilterDisclosure label="filter pages" activeCount={[kind, tag, status].filter(Boolean).length}
+        search={{ label: 'search pages', placeholder: 'search pages…', value: search, onChange: setSearch }}>
+        {kinds.length > 0 && <LibraryFilter label="kind" value={kind} all="all kinds" choices={kinds} glyphs onChange={value => filter({ kind: value })} />}
+        {tagMenu.length > 0 && <LibraryFilter label="tags" value={tag} all="all tags" choices={tagMenu} onChange={value => filter({ tag: value })} />}
+        {statusMenu.length > 0 && <LibraryFilter label="status" value={status} all="all statuses" choices={statusMenu} onChange={value => filter({ status: value })} />}
+      </FilterDisclosure></div>}
+      {(!query.data || query.data.length > 0) && publishButton}
+    </RouteActions>
     <div ref={list} className="min-h-0 flex-1 overflow-auto">
-      <div className="@container/pages-toolbar px-(--spacing-gutter) pt-[12px] pb-[8px] empty:hidden [&>*+*]:mt-[8px]">
-        {(!!library.length || query.isPending) && <div className="flex items-center gap-[8px] [&_.segmented]:ml-auto [&_.search-field]:min-w-0 [&_.search-field]:max-w-[16rem] [&_.search-field]:flex-1 [@container_pages-toolbar_(width>=calc(49.5rem+40px))]:grid [@container_pages-toolbar_(width>=calc(49.5rem+40px))]:grid-cols-[repeat(auto-fill,minmax(16.5rem,1fr))] [@container_pages-toolbar_(width>=calc(49.5rem+40px))]:gap-x-[20px] [@container_pages-toolbar_(width>=calc(49.5rem+40px))]:[&_.search-field]:w-full [@container_pages-toolbar_(width>=calc(49.5rem+40px))]:[&_.search-field]:max-w-none [@container_pages-toolbar_(width>=calc(49.5rem+40px))]:[&_.segmented]:[grid-column:-2/-1]">
-          <SearchField label="search pages" placeholder="search pages…" value={search} onChange={setSearch} />
-          {/* While a search or filter narrows the library, a quiet count beside the search; in the row, so the list does not move.
-              While the page text answer is still out, the count would be short: it says so instead. */}
-          <p className="m-0 whitespace-nowrap text-[12px] text-muted tabular-nums [@media(max-width:700px)]:absolute [@media(max-width:700px)]:size-px [@media(max-width:700px)]:overflow-hidden [@media(max-width:700px)]:[clip-path:inset(50%)]" role="status">{text.state === 'waiting' ? 'searching…' : narrowed && !!found && `${found} ${found === 1 ? 'page' : 'pages'}`}</p>
-          <Segmented label="show pages as" name="pages-view" value={view} onChange={showView}
-            options={[{ value: 'cards', label: 'cards' }, { value: 'list', label: 'list' }]} />
-        </div>}
-        {/* One fixed row, kept while loading so the shelf does not jump down. */}
-        {(query.isPending || kinds.length > 0 || tagMenu.length > 0 || statusMenu.length > 0) && <div className="grid grid-cols-[repeat(3,minmax(0,13rem))] gap-[8px] min-h-(--spacing-target-pointer) pointer-coarse:min-h-(--spacing-target-coarse) [@container_pages-toolbar_(width>=calc(49.5rem+40px))]:grid [@container_pages-toolbar_(width>=calc(49.5rem+40px))]:grid-cols-[repeat(auto-fill,minmax(16.5rem,1fr))] [@container_pages-toolbar_(width>=calc(49.5rem+40px))]:gap-x-[20px]">
-          {kinds.length > 0 && <LibraryFilter label="kind" value={kind} all="all kinds" choices={kinds} glyphs onChange={value => filter({ kind: value })} />}
-          {tagMenu.length > 0 && <LibraryFilter label="tags" value={tag} all="all tags" choices={tagMenu} onChange={value => filter({ tag: value })} />}
-          {statusMenu.length > 0 && <LibraryFilter label="status" value={status} all="all statuses" choices={statusMenu} onChange={value => filter({ status: value })} />}
-        </div>}
+      <div className="px-gutter pt-[12px] pb-[8px] empty:hidden">
         {!online && <p className="text-muted" role="status">{pagesOffline}{query.data && ' showing saved results.'}</p>}
         {query.isError && <div className="wrap-anywhere" role="alert"><p>{query.data ? 'could not refresh pages. showing saved results.' : 'could not load pages.'}</p>{retry}</div>}
       </div>
@@ -344,20 +317,18 @@ export function Component() {
                   ? <span className="text-deleted">open not saved</span> : <span>opened <Ago iso={page.last_opened_at!} /></span>}</span></span></Link>
         </li>)}</ul>
       </section>}
-      {!narrowed && !!series.length && <SeriesShelf series={series} view={view} read={read} />}
-      {shelved && !!items.length && <h2 className="m-0 px-(--spacing-gutter) pt-[4px] text-[13px] [&:has(+.rows)]:pb-[8px]">all pages</h2>}
+      {!narrowed && !!series.length && <SeriesShelf series={series} read={read} />}
+      {shelved && !!items.length && <h2 className="m-0 px-(--spacing-gutter) pt-[4px] text-[13px]">all pages</h2>}
       {!!items.length && results(items.map(page => ({ page })))}
       {text.state !== 'off' && !!library.length && <TextHits text={text} hits={hits} others={!!items.length} results={results}
-        retryLanding={() => list.current?.querySelector<HTMLInputElement>('input[type="search"]')} />}
+        retryLanding={() => filterArea.current?.querySelector('button')} />}
       {query.isPending && online && <>
         <span className="sr-only" role="status">loading pages…</span>
-        <ul className={view === 'cards' ? `page-skeleton ${cardGrid} ${cardPadding} [&_i]:block [&_i]:[--bar:linear-gradient(var(--color-line-soft),var(--color-line-soft))]` : `page-skeleton ${rowList}`} aria-hidden="true">
-          {[0, 1, 2, 3, 4, 5].map(at => <li key={at} className={view === 'cards' ? cardLayout : 'row items-center gap-[16px] px-(--spacing-gutter) min-h-(--spacing-row) pointer-coarse:min-h-(--spacing-target-coarse) [&>i]:block [&>i]:h-[10px] [&>i]:rounded-control [&>i]:bg-line-soft'}>{view === 'cards'
-            ? <><span className={cardCover} /><i className="h-[1lh] font-mono leading-[1.35] [background:var(--bar)_0_50%/70%_10px_no-repeat]" />
+        <ul className={`page-skeleton ${cardGrid} ${cardPadding} [&_i]:block [&_i]:[--bar:linear-gradient(var(--color-line-soft),var(--color-line-soft))]`} aria-hidden="true">
+          {[0, 1, 2, 3, 4, 5].map(at => <li key={at} className={cardLayout}><><span className={cardCover} /><i className="h-[1lh] font-mono leading-[1.35] [background:var(--bar)_0_50%/70%_10px_no-repeat]" />
                 <i className="h-[2lh] text-[13px]/[1.4] [background:var(--bar)_0_25%/90%_8px_no-repeat,var(--bar)_0_75%/60%_8px_no-repeat]" />
                 <i className="mt-[2px] h-[1lh] font-mono text-[12px]/[18px] [background:var(--bar)_0_50%/40%_8px_no-repeat]" />
-                <i className="mt-[6px] h-[20px] w-[48px] rounded-control bg-line-soft" /></>
-            : <><i className="w-[70%]" /><i className="w-[45%]" /></>}</li>)}
+                <i className="mt-[6px] h-[20px] w-[48px] rounded-control bg-line-soft" /></></li>)}
         </ul>
       </>}
       {!query.data?.length && query.data && <div className="empty-state px-gutter py-4 text-muted [&_p]:m-0 [&_p]:mb-2.5"><p>no published pages yet. publish from an artifact, a folder, or an HTML or ZIP file.</p>{publishButton}</div>}

@@ -55,7 +55,7 @@ const openers = [
   // At 390 the palette sheet covers its opener, so a second tap lands inside it: no backdrop to reach.
   { dialog: 'go to a page or search', path: '/', opener: button('go to a page or search'), desktop: true },
   { dialog: 'main', path: '/', opener: button('open menu'), phone: true },
-  { dialog: 'filter dialog', path: '/tasks', opener: page => page.getByRole('button', { name: /^filters/ }), phone: true },
+  { dialog: 'FilterDisclosure sheet', path: '/tasks', opener: page => page.getByRole('button', { name: /^filters/ }), phone: true },
 ]
 const hex = n => n.toString(16).padStart(32, '0')
 const who = { name: 'dialog', login: null }

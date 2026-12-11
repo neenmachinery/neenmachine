@@ -1,8 +1,8 @@
 import { Menu as ViewMenu } from '@base-ui/react/menu'
 import { type ReactNode, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { Dialog, focusInModal, openDialog } from '../Dialog'
-import { Input, Button, CheckGroup, CheckMenu, type ChoiceOption, DismissLayer, Select, useClosable, useDesktop } from '../ui'
+import { Dialog, focusInModal } from '../Dialog'
+import { Input, Button, CheckGroup, type ChoiceOption, DismissLayer, Select, useClosable } from '../ui'
 import { type ParamChanges } from '../urlParams'
 import { type ArcStatus, failure, priorities, query, type Priority, type SavedView, type Status, statuses } from './tasksApi'
 import { staleView, useSavedViews, useViewWrite, type ViewWrite } from './tasksViews'
@@ -94,65 +94,40 @@ export function LabelFilter({ value, onChange }: { value: string[]; onChange: (l
   </>
 }
 
-// A multi-choice filter: a menu of checkboxes whose button names the chosen values; in the phone filters sheet, the
-// checkboxes themselves (the menu would cover the sheet).
-export function Choices({ label, all, value, onChange }: { label: string; all: ChoiceOption[]; value: string[]; onChange: (value: string[]) => void }) {
-  if (!useDesktop()) return <CheckGroup label={label} options={all} values={value} onValuesChange={onChange} />
-  const names = all.filter((option) => value.includes(option.value)).map((option) => option.label)
-  return <CheckMenu label={`filter by ${label}`} options={all} values={value} onValuesChange={onChange}
-    trigger={<Button type="button" title={`filter by ${label}`}>
-      <span className="label">{names.length ? `${label}: ${names.join(', ')}` : `any ${label}`}</span></Button>} />
+export function ticketFilterCount(filters: Filters) {
+  return [filters.project, filters.arc, filters.status.length, filters.priority.length, filters.labels.length, filters.archived].filter(Boolean).length
 }
 
-type SetFilter = (changes: ParamChanges) => void
-// The project, status, priority, arc and label filters: inline in the filter bar, and on a phone ticket list
-// behind one `filters` button and sheet, so the list starts near the top.
-export function TicketFilters({ filters, listName, projectOptions, arcOptions, setFilter }: {
-  filters: Filters; listName: string; projectOptions: ChoiceOption[]; arcOptions: ChoiceOption[]; setFilter: SetFilter
+export function TicketFilters({ filters, projectOptions, arcOptions, setFilter }: {
+  filters: Filters; projectOptions: ChoiceOption[]; arcOptions: ChoiceOption[]; setFilter: (changes: ParamChanges) => void
 }) {
-  const desktop = useDesktop()
-  const [filtering, setFiltering] = useState(false)
-  // A sheet left open on a phone must not come back after a trip through desktop width.
-  if (desktop && filtering) setFiltering(false)
   const { view, project } = filters
   const tickets = isTicketView(view)
-  const count = [project, filters.arc, filters.status.length, filters.priority.length, filters.labels.length].filter(Boolean).length
-  const controls = <div className="tasks-filters contents [--tasks-target:var(--spacing-target-pointer)] [@media(max-width:700px),(any-pointer:coarse)]:[--tasks-target:var(--spacing-target-coarse)] [.dialog_&]:flex [.dialog_&]:flex-wrap [.dialog_&]:gap-[6px]">
-    {view !== 'projects' && (
-      <div className="min-w-0 max-w-full [&_:is(.choice-trigger,.choice-input-group)]:max-w-full [@media(max-width:700px)]:[&_:is(.choice-trigger,.choice-input-group)]:w-full [@media(max-width:700px)]:basis-full [@media(max-width:700px)]:[&_.choice-value]:whitespace-normal [@media(max-width:700px)]:[&_.choice-value]:wrap-anywhere [@media(max-width:700px)]:[&_.choice-value]:text-start"><Select label="project" value={project} onValueChange={(key) => setFilter({ project: key, arc: null, id: null, tab: null })}
-        placeholder={view === 'docs' ? 'choose a project' : 'all active projects'} options={tickets ? [{ value: '', label: 'all active projects' }, ...projectOptions] : projectOptions} /></div>
-    )}
-    {tickets && <>
-      <div className="tasks-ticket-choices contents [@media(max-width:700px)]:grid [@media(max-width:700px)]:grid-cols-[max-content_minmax(0,1fr)] [@media(max-width:700px)]:gap-x-[16px] [@media(max-width:700px)]:gap-y-[6px] [@media(max-width:700px)]:basis-full">
-        <Choices label="status" all={statusOptions} value={filters.status} onChange={(value) => setFilter({ status: value.join(',') })} />
-        <Choices label="priority" all={priorityOptions} value={filters.priority} onChange={(value) => setFilter({ priority: value.join(',') })} />
-      </div>
-      {project && <span className="contents [@media(max-width:700px)]:block [@media(max-width:700px)]:basis-full [@media(max-width:700px)]:[&_.choice-trigger]:w-full"><Select label="arc" value={filters.arc} active={!!filters.arc} fit
-        onValueChange={(arc) => setFilter({ arc, id: null, tab: null })}
-        options={[{ value: '', label: 'all arcs' }, { value: 'none', label: 'unassigned' }, ...arcOptions]} /></span>}
-      <LabelFilter key={filters.labels.join(',')} value={filters.labels} onChange={(labels) => setFilter({ label: labels })} />
-      {count > 0 && (
-        <Button type="button" className="ghost filter-clear" onClick={(event) => {
-          event.currentTarget.parentElement?.querySelector('button')?.focus()
-          setFilter({ project: null, arc: null, status: null, priority: null, label: null, id: null, tab: null })
-        }}>clear</Button>
-      )}
-    </>}
-  </div>
-  if (desktop || !tickets) return controls
+  const projectField = useRef<HTMLDivElement>(null)
   return <>
-    <Button type="button" aria-haspopup="dialog" aria-label={count ? `filters, ${count} active` : undefined}
-      onClick={(event) => openDialog(event, () => setFiltering(true))}>
-      filters{count > 0 && <span className="inline-block min-w-4 ml-[6px] px-[4px] rounded-control box-border bg-fg text-canvas text-[11px]/[16px] font-medium text-center tabular-nums" aria-hidden="true">{count}</span>}
-    </Button>
-    <Dialog open={filtering} onOpenChange={setFiltering} title={`filter ${listName}`} closeLabel="done">
-      {(done) => <>{controls}<div className="dialog-actions mt-2.5 flex items-center gap-1.5">{done}</div></>}
-    </Dialog>
+    {view !== 'projects' && <div ref={projectField} className="[&_.choice-trigger]:max-w-full [&_.choice-value]:whitespace-normal [&_.choice-value]:wrap-anywhere">
+      <Select label="project" value={project} onValueChange={(key) => setFilter({ project: key, arc: null, id: null, tab: null })}
+        placeholder={view === 'docs' ? 'choose a project' : 'all active projects'} options={tickets ? [{ value: '', label: 'all active projects' }, ...projectOptions] : projectOptions} />
+    </div>}
+    {tickets && <>
+      <div className="grid grid-cols-2 gap-2">
+        <CheckGroup label="status" options={statusOptions} values={filters.status} onValuesChange={(value) => setFilter({ status: value.join(',') })} />
+        <CheckGroup label="priority" options={priorityOptions} values={filters.priority} onValuesChange={(value) => setFilter({ priority: value.join(',') })} />
+      </div>
+      {project && <Select label="arc" value={filters.arc} active={!!filters.arc} fit
+        onValueChange={(arc) => setFilter({ arc, id: null, tab: null })}
+        options={[{ value: '', label: 'all arcs' }, { value: 'none', label: 'unassigned' }, ...arcOptions]} />}
+      <LabelFilter key={filters.labels.join(',')} value={filters.labels} onChange={(labels) => setFilter({ label: labels })} />
+      {ticketFilterCount(filters) > 0 && <div><Button type="button" className="ghost" onClick={() => {
+        projectField.current?.querySelector('button')?.focus()
+        setFilter({ project: null, arc: null, status: null, priority: null, label: null, id: null, tab: null })
+      }}>clear</Button></div>}
+    </>}
   </>
 }
 
 const finished = ['done', 'canceled'].join(',')
-const queueName = { active: 'active', history: 'history', tickets: 'all', projects: '', docs: '', trash: 'trash' }
+const queueName = { active: 'active', history: 'history', tickets: 'all', projects: 'projects', docs: 'docs', trash: 'trash' }
 const queueLabel = (filters: Filters) => filters.view === 'tickets' && filters.arc === 'none' ? 'unassigned arc'
   : filters.view === 'active' && filters.status.join(',') === finished ? 'recently done' : queueName[filters.view]
 type ViewAction = { kind: 'save'; filters: Filters } | { kind: 'rename'; view: SavedView } | { kind: 'delete'; view: SavedView }
@@ -169,6 +144,7 @@ export function TaskViewSwitcher({ filters }: { filters: Filters }) {
     ...(['active', 'history', 'tickets'] as const).map(view => ({ name: queueName[view], search: query({ view, project: filters.project }) })),
     { name: 'unassigned arc', search: query({ view: 'tickets', arc: 'none' }) },
     { name: 'recently done', search: query({ view: 'active', status: finished }) },
+    ...(['projects', 'docs'] as const).map(view => ({ name: view, search: query({ view, project: view === 'projects' ? undefined : filters.project }) })),
   ]
   return <>
     <ViewMenu.Root {...closable} onOpenChangeComplete={open => {

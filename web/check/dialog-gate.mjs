@@ -151,6 +151,7 @@ const escapeRoutes = [
   { path: reader, trigger: 'delete version 1…', setup: history, name: 'delete version 1?' },
   { path: reader, opener: page => page.getByRole('button', { name: /^notes/ }), name: 'notes', phone: true },
   { path: '/tasks', opener: page => page.getByRole('button', { name: /^filters/ }), name: 'filter tickets', phone: true },
+  { path: '/pages', opener: page => page.getByRole('button', { name: /^filters/ }), name: 'filter pages', phone: true },
   { path: '/tasks', opener: saved, item: 'save current filters', name: 'save view' },
   ...[['rename view', 'rename view'], ['delete view', 'delete saved view']].map(([item, name]) => ({
     path: '/tasks', opener: saved, item, name, submenu: 'ux saved view',

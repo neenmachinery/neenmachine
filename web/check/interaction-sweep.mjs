@@ -502,6 +502,7 @@ async function replayPopupTab(browser, linkTab) {
     const page = await context.newPage()
     await installFixture(page, fixtures.find(({ label }) => label === 'tasks'))
     await page.goto(new URL('/tasks?view=docs', base).href)
+    await page.getByRole('button', { name: /^filters/ }).click()
     const name = 'project choose a project'
     await page.getByRole('combobox', { name, exact: true }).or(page.getByRole('button', { name, exact: true })).click()
     const popup = page.getByRole('listbox')
@@ -509,9 +510,8 @@ async function replayPopupTab(browser, linkTab) {
     const node = await popup.evaluateHandle(node => node.closest('.choice-popup') ?? node)
     await page.keyboard.press(linkTab)
     await settledExit(page, node, true)
-    const focus = await page.evaluate(() => document.activeElement?.textContent?.trim() === 'browse projects'
-      && document.activeElement?.getAttribute('href') === '/tasks?view=projects')
-    assert.equal(focus, true, 'NM-24/R6: Tab must land on browse projects, the next tab stop after the project picker')
+    const focus = await page.evaluate(() => document.activeElement?.closest('[role=dialog]')?.getAttribute('aria-label') === 'filter docs')
+    assert.equal(focus, true, 'NM-24/R6: Tab must stay in the filter popover')
   } finally {
     await context.close()
   }
@@ -523,19 +523,13 @@ async function replayDismissPress(browser, browserName, matrix) {
   const named = (page, role, name) => page.getByRole(role, { name, exact: true })
   const either = (page, roles, name) => named(page, roles[0], name).or(named(page, roles[1], name))
   const cases = [
-    // On a phone the status filter is inline checkboxes in the filters sheet; there the arc list is the popup.
-    matrix.coarse
-      ? { fixture: 'tasks', what: 'tasks arc filter → project list', sheet: true, search: '?project=UX',
-        routes: async (page) => {
-          await page.route('**/tasks/api/projects/UX', (route) => route.fulfill({ json: taskProject }))
-          await page.route('**/tasks/api/projects/UX/arcs?*', (route) => route.fulfill({ json: emptyPage }))
-        },
-        opener: (page) => either(page, ['combobox', 'button'], 'arc all arcs'), popup: (page) => page.getByRole('listbox'),
-        // The arc list opens down over the label field, so the press goes to the project picker above it.
-        under: (page) => either(page, ['combobox', 'button'], 'project interaction sweep') }
-      : { fixture: 'tasks', what: 'tasks status filter → project list',
-        opener: (page) => named(page, 'button', 'any status'), popup: (page) => either(page, ['menu', 'dialog'], 'filter by status'),
-        under: (page) => either(page, ['combobox', 'button'], 'project all active projects') },
+    { fixture: 'tasks', what: 'tasks arc filter → project list', disclosure: true, search: '?project=UX',
+      routes: async (page) => {
+        await page.route('**/tasks/api/projects/UX', (route) => route.fulfill({ json: taskProject }))
+        await page.route('**/tasks/api/projects/UX/arcs?*', (route) => route.fulfill({ json: emptyPage }))
+      },
+      opener: (page) => either(page, ['combobox', 'button'], 'arc all arcs'), popup: (page) => page.getByRole('listbox'),
+      under: (page) => either(page, ['combobox', 'button'], 'project interaction sweep') },
     { fixture: 'activity', what: 'activity source filter → kind filter',
       opener: (page) => either(page, ['combobox', 'button'], 'source all sources'), popup: (page) => page.getByRole('listbox'),
       under: (page) => either(page, ['combobox', 'button'], 'kind key activity') },
@@ -554,25 +548,25 @@ async function replayDismissPress(browser, browserName, matrix) {
       await fixture.sentinel(page).waitFor({ state: 'visible' })
       // A point of the target well clear of any open popup (touch adjustment snaps a tap near an edge onto it): on a
       // phone the popup can open over part of the target.
-      const press = async (target) => {
-        const [x, y] = await target.evaluate((node) => {
+      const press = async (target, outside) => {
+        const [x, y] = await target.evaluate((node, outside) => {
           const box = node.getBoundingClientRect()
-          const popups = [...document.querySelectorAll('.choice-popup')].map((popup) => popup.getBoundingClientRect())
+          const popups = outside ? [outside.getBoundingClientRect()] : []
           const clear = (px, py) => popups.every((rect) => px < rect.left - 24 || px > rect.right + 24 || py < rect.top - 24 || py > rect.bottom + 24)
           for (const fy of [.5, .25, .75]) for (const fx of [.5, .75, .9, .25, .1]) {
             const [px, py] = [box.left + box.width * fx, box.top + box.height * fy]
             if (clear(px, py)) return [px, py]
           }
           throw new Error('the open popup covers the whole target')
-        })
+        }, outside)
         if (matrix.coarse) await page.touchscreen.tap(x, y)
         else await page.mouse.click(x, y)
       }
       // Presses land where a person would press: after the sheet and the popup have finished moving in.
       const settle = (target) => target.first().evaluate((node) => Promise.all(node.getAnimations({ subtree: true }).map((animation) => animation.finished)))
-      if (spec.sheet) {
+      if (spec.disclosure) {
         await press(page.getByRole('button', { name: /^filters/ }))
-        await settle(page.locator('.dialog[data-open]'))
+        await settle(page.getByRole('dialog', { name: 'filter tickets' }))
       }
       const under = spec.under(page)
       await under.waitFor()
@@ -580,10 +574,10 @@ async function replayDismissPress(browser, browserName, matrix) {
       const popups = page.getByRole('listbox').or(page.getByRole('menu'))
       const shown = await popups.count()
       await press(spec.opener(page))
-      await spec.popup(page).waitFor()
+      await spec.popup(page).waitFor({ timeout: 4000 }).catch(() => assert.fail(`${label}: popup did not open`))
       await settle(spec.popup(page))
       const node = await spec.popup(page).first().evaluateHandle(node => node.closest('.choice-popup') ?? node)
-      await press(under)
+      await press(under, node)
       await settledExit(page, node, true)
       assert.equal(await popups.count(), shown, `${label}: the closing press opened the control under it`)
       assert.equal(page.url(), url, `${label}: the closing press followed a link under it`)
@@ -639,8 +633,7 @@ async function replayPaletteOverPopup(browser) {
     [fixture('activity'), '/activity', (page) => page.getByRole('combobox', { name: /^source / })],
     [fixture('activity'), '/activity', (page) => page.getByRole('combobox', { name: /^kind / })],
     [fixture('tasks'), '/tasks', (page) => page.locator('[data-task-view-trigger]')],
-    [fixture('tasks'), '/tasks', (page) => button(page, 'any status')],
-    [fixture('tasks'), '/tasks', (page) => page.getByRole('combobox', { name: /^project / })],
+    [fixture('tasks'), '/tasks', (page) => button(page, 'filters')],
   ]
   try {
     for (const [fixture, path, opener] of cases) {
@@ -680,8 +673,33 @@ async function replayEmptySearchRetry(browser) {
     const empty = page.getByText('no pages match “missing”.', { exact: true })
     assert.equal(await empty.waitFor({ timeout: 4000 }).then(() => true, () => false), true,
       'empty retry must show the library’s no-match state instead of a route error')
-    await focused(page.getByRole('searchbox', { name: 'search pages' }))
+    await focused(button(page, 'filters'))
   } finally { await page.close() }
+}
+
+async function exerciseFilters(page, name) {
+  const band = page.locator('main .route-actions')
+  const trigger = band.getByRole('button', { name: /^filters/ })
+  assert.equal(await trigger.count(), 1)
+  assert.equal(await band.locator('.primary:visible').count(), 1)
+  assert.equal(await band.getByRole('radio').count(), 0)
+  if (name === 'pages') {
+    assert.ok(await page.locator('.page-cards a[data-id]').count())
+    assert.equal(await page.locator('a[data-id]:not(.page-cards a)').count(), 0)
+  }
+  const noun = name === 'tasks' ? 'tickets' : 'pages'
+  await page.keyboard.press('/')
+  const overlay = page.getByRole('dialog', { name: `filter ${noun}` })
+  const search = overlay.getByRole('searchbox', { name: `search ${noun}`, exact: true })
+  await focused(search)
+  const layer = await overlay.elementHandle()
+  await search.fill('test')
+  await page.keyboard.press('Escape')
+  assert.equal(await search.inputValue(), '')
+  await focused(search)
+  await page.keyboard.press('Escape')
+  await settledExit(page, layer, true)
+  await focused(trigger)
 }
 
 for (const [browserName, browserType] of browsers) {
@@ -700,12 +718,14 @@ for (const [browserName, browserType] of browsers) {
       page.on('console', (message) => message.type() === 'error' && errors.push(`console: ${message.text()}`))
       page.on('pageerror', (error) => errors.push(`page: ${error.message}`))
       await installFixture(page, fixture)
+      if (fixture.label === 'pages') await page.addInitScript(() => localStorage.setItem('nm:pages:view', 'list'))
       await page.goto(new URL(fixture.path, base).href)
       const coarse = await page.evaluate(() => matchMedia('(pointer: coarse)').matches)
       assert.equal(coarse, matrix.coarse, `${browserName} ${matrix.name}: pointer fixture mismatch`)
       const label = `${browserName} ${matrix.name} ${colorScheme} ${fixture.label}`
       matrixCases++
       await exercise(page, fixture, matrix, label, browserName === 'webkit' ? 'Alt+Tab' : 'Tab', browserName !== 'webkit' || !matrix.coarse)
+      if (['tasks', 'pages'].includes(fixture.label)) await exerciseFilters(page, fixture.label)
       if (fixture.label === 'pages') await exercisePublication(page, matrix)
       if (fixture.label === 'artifacts') await exerciseArtifacts(page)
       if (fixture.label === 'artifact detail') await exerciseViewer(page, matrix)

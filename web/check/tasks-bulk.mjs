@@ -199,7 +199,8 @@ async function focusPaths(engine, type) {
         before = await firstRow()
       }
       assert.ok(Math.abs(before.top) > 2, `${engine}: the wheel leaves the first row part hidden (${before.key} at ${before.top})`)
-      await page.getByRole('link', { name: 'projects', exact: true }).click()
+      await page.locator('[data-task-view-trigger]').click()
+      await page.getByRole('menuitem', { name: 'projects', exact: true }).click()
       await page.locator('.tasks-tickets').waitFor({ state: 'detached' })
       await page.goBack()
       await page.locator('.tasks-tickets .rows [data-id]').first().waitFor()
