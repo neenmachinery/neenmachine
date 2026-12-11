@@ -237,6 +237,7 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
   }
   await inspect(page, `${label} loaded`, matrix.minimum, tabKey)
   await assertScrollContainment(page, label, realWheel)
+  const alreadyLocked = await page.evaluate(scrollLockIs, true)
 
   await button(page, 'go to a page or search').focus()
   await pressPaletteShortcut(page, await paletteShortcut(page))
@@ -263,9 +264,10 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
     await focused(button(page, 'open menu'))
   } else {
     await page.getByRole('button', { name: 'keyboard shortcuts' }).click()
-    await page.getByRole('dialog', { name: 'keyboard shortcuts' }).waitFor()
+    const shortcuts = await modal(page, 'keyboard shortcuts').elementHandle()
     await inspect(page, `${label} shortcuts menu`, matrix.minimum, tabKey)
     await page.keyboard.press('Escape')
+    await settledExit(page, shortcuts, true)
 
     // The minimum sidebar, once per browser and theme: a saved width below it (the old 180px minimum) clamps up on load, and every label still fits.
     if (fixture.label === 'home') {
@@ -283,9 +285,9 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
       await page.evaluate(() => localStorage.removeItem('nm.sidebar-width'))
       minimumSidebar.push({ width: sidebar.width, ms: performance.now() - started })
     }
-
-
   }
+  // Base UI can release the shell overlay's scroll lock after the popup exits.
+  await waitForScrollLock(page, alreadyLocked)
 }
 
 async function assertNav(nav, path) {
@@ -334,6 +336,9 @@ async function closeWithEscape(page, dialog) {
   await settledExit(page, popup)
 }
 
+const scrollLockIs = (locked) => [document.documentElement, document.body].some((el) => getComputedStyle(el).overflowY === 'hidden') === locked
+const waitForScrollLock = (page, locked) => page.waitForFunction(scrollLockIs, locked, { timeout: 5000 })
+
 // `open` presses the opener; a menu item opens the dialog through its menu and returns focus to the menu button (the opener).
 async function checkDismiss(page, dialog, opener, initial, matrix, outside = false, open = (target) => matrix.coarse ? target.tap() : target.click()) {
   await opener.waitFor()
@@ -343,7 +348,7 @@ async function checkDismiss(page, dialog, opener, initial, matrix, outside = fal
     document.body.append(spacer)
     return spacer
   })
-  const alreadyLocked = await page.evaluate(() => [document.documentElement, document.body].some((el) => getComputedStyle(el).overflowY === 'hidden'))
+  const alreadyLocked = await page.evaluate(scrollLockIs, true)
   await open(opener)
   await focused(initial)
   await dialog.evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)))
@@ -359,9 +364,10 @@ async function checkDismiss(page, dialog, opener, initial, matrix, outside = fal
     else assert.equal(Math.round(box.y + box.height / 2), height / 2)
     assert.ok(box.width <= 560 || await dialog.evaluate((node) => node.classList.contains('viewer')))
   }
-  await page.waitForFunction(() => [document.documentElement, document.body].some((el) => getComputedStyle(el).overflowY === 'hidden'), undefined, { timeout: 5000 })
+  await waitForScrollLock(page, true)
   await closeWithEscape(page, dialog)
   await focused(opener)
+  await waitForScrollLock(page, alreadyLocked)
   if (outside) {
     await open(opener)
     await focused(initial)
@@ -372,8 +378,8 @@ async function checkDismiss(page, dialog, opener, initial, matrix, outside = fal
     else await page.mouse.click(4, 4)
     await settledExit(page, popup)
     await focused(opener)
+    await waitForScrollLock(page, alreadyLocked)
   }
-  await page.waitForFunction((wasLocked) => [document.documentElement, document.body].some((el) => getComputedStyle(el).overflowY === 'hidden') === wasLocked, alreadyLocked, { timeout: 5000 })
   await scrollShim.evaluate((node) => node.remove())
   await scrollShim.dispose()
 }
