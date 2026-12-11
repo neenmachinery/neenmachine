@@ -68,7 +68,7 @@ function TrashRow({ batch, result, restore, openProject }: {
         {(result?.kind === 'blocked' || result?.kind === 'error') && <span>{result.message}</span>}
         {result?.kind === 'blocked' && projectError && <p>{projectError}</p>}
       </div>
-      {path ? <Link ref={node => { next.current = node }} data-primitive="" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer`} to={path} aria-label={`open restored ${name}`}>open restored {batch.root_type}</Link>
+      {path ? <Link ref={node => { next.current = node }} data-primitive="" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer [@media(max-width:700px),(any-pointer:coarse)]:min-h-target-coarse`} to={path} aria-label={`open restored ${name}`}>open restored {batch.root_type}</Link>
         : result?.kind !== 'missing' && <Button ref={keepFocus} type="button" aria-disabled={busy || undefined}
           aria-label={`${busy ? 'restoring' : result?.kind === 'restored' ? 'find restored' : 'restore'} ${name}`}
           onClick={event => { event.currentTarget.focus(); if (!busy) restore() }}>
@@ -129,7 +129,7 @@ export function TasksTrash({ filters }: { filters: Filters }) {
     </section>)}
   </section>)
 
-  return <main ref={main} className="tasks tasks-trash">
+  return <main ref={main} className="tasks tasks-trash [@media(max-width:700px)]:[&_:is(button,input)]:min-h-target-coarse">
     <title>trash · tasks · neenmachine</title>
     <PageHeader title="task Trash">
       <nav className="tasks-views" aria-label="views"><TaskViewSwitcher filters={filters} /></nav>
