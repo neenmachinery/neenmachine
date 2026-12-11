@@ -3,7 +3,7 @@ import { Link, type LoaderFunctionArgs, useLoaderData, useNavigate } from 'react
 import { ListMore, ListRows } from '../ListDetail'
 import { actsOnOnePress } from '../onePress'
 import { Ago } from '../Time'
-import { buttonStyle, Button, Glyph, IconButton, Input, ListRow, PageHeader } from '../ui'
+import { buttonStyle, Button, Glyph, IconButton, Input, ListRow, RouteActions } from '../ui'
 import { createBoard, listBoards, type BoardSummary } from './boardApi'
 import { boardTrashPath, moveBoardToTrash, PAGE_SIZE, usePages, useRowFocus } from './boardTrash'
 
@@ -59,9 +59,9 @@ export function Component() {
   return (
     <main className="page max-w-none p-0">
       <title>board · neenmachine</title>
-      <PageHeader title="board">
+      <RouteActions title="board">
         <Link data-primitive="" data-ui="button" className={`${buttonStyle} button ghost min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={boardTrashPath}><Glyph name="trash" />trash</Link>
-      </PageHeader>
+      </RouteActions>
       <div className="box-border w-full max-w-[44rem] px-gutter pt-[24px] pb-[64px] [@media(width<=480px)]:pt-[16px]">
         <form className="grid gap-[6px] border-b [border-bottom-style:solid] border-line-soft pb-[24px]" onSubmit={submit} aria-describedby={createError ? 'board-create-error' : undefined}>
           <label htmlFor="board-title">create a board</label>

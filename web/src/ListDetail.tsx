@@ -1,4 +1,4 @@
-import { PreviewDockTrigger } from './AgentDock'
+import { PreviewDockSlot } from './AgentDock'
 import { createContext, type FocusEvent, memo, type MouseEvent, type ReactNode, type RefObject, useEffect, useId, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useNavigationType } from 'react-router'
 import { intentPrefetch, useIntent } from './intentPrefetch'
@@ -121,13 +121,13 @@ const sameFields = (a: object, b: object) => {
 // redraws two rows, not the list. `title` and `meta` must therefore render from the item alone: they
 // are new functions on every page render and are not compared. Rows are plain links (the list follows clicks),
 // because a router link redraws on every URL change.
-const rowTarget = 'flex min-w-0 min-h-row items-center gap-[10px] pl-gutter pr-3 text-fg font-medium no-underline [scroll-margin:var(--group-label-height)_0_calc(var(--spacing-row)*1.5)] after:absolute after:inset-0 focus-visible:outline-none [&>.glyph:last-child:not(:first-child)]:ml-auto'
+const rowTarget = 'flex min-w-0 min-h-row items-center gap-[10px] pl-gutter pr-3 text-fg font-sans text-[15px] no-underline [scroll-margin:var(--group-label-height)_0_calc(var(--spacing-row)*1.5)] after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:focus-indicator focus-visible:after:-outline-offset-(--focus-ring-width) [&>.glyph:last-child:not(:first-child)]:ml-auto'
 const Row = memo(function Row({ item, href, selected, current, picked, tabbable, title, meta, prefetchItem }: RowProps<{ id: string }>) {
   const observe = useMemo(() => prefetchItem && intentPrefetch(() => prefetchItem(item.id)), [prefetchItem, item.id])
   const intent = useIntent(observe)
   return (
     // `current` marks the open row (as in single lists); `picked` marks a multi-selected row. Both can show at once.
-    <li className={`row relative grid grid-flow-col grid-cols-[minmax(13rem,1fr)] items-center min-h-row border-b border-line-soft text-[13px] [.selected&]:bg-selected [.picked&]:bg-picked [.picked.selected&]:shadow-[inset_0_0_0_1px_var(--color-fg)] [@media(hover:hover)]:[&:not(.selected,.picked):hover]:bg-hover [&:has(>:is(a,.list-select-row):focus-visible)]:outline-2 [&:has(>:is(a,.list-select-row):focus-visible)]:outline-fg -outline-offset-2 [&>:not(a,.list-select-row)]:pointer-events-none [&>:last-child:not(a,.list-select-row)]:pr-gutter [@container(max-width:300px)]:[&>:nth-last-child(2):has(+.cell.time):not(a)]:pr-gutter${current ? ' selected' : ''}${picked ? ' picked' : ''}`}>
+    <li className={`row relative grid grid-flow-col grid-cols-[minmax(13rem,1fr)] items-center min-h-row border-b border-line-soft text-[13px] [.selected&]:bg-selected [.picked&]:bg-picked [.picked.selected&]:shadow-[inset_0_0_0_1px_var(--color-fg)] [@media(hover:hover)]:[&:not(.selected,.picked):hover]:bg-hover [&>:not(a,.list-select-row)]:pointer-events-none [&>:last-child:not(a,.list-select-row)]:pr-gutter [@container(max-width:300px)]:[&>:nth-last-child(2):has(+.cell.time):not(a)]:pr-gutter${current ? ' selected' : ''}${picked ? ' picked' : ''}`}>
       {href === undefined
         ? <button {...intent} type="button" className={`list-select-row border-0 bg-transparent text-start [font:inherit] cursor-pointer touch-manipulation [@media(max-width:700px),(pointer:coarse)]:min-h-target-coarse ${rowTarget}`} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-pressed={selected}>{title(item)}</button>
         : <a {...intent} className={rowTarget} href={href} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-current={current || undefined} aria-description={selected && !current ? 'selected' : undefined}>{title(item)}</a>}
@@ -165,7 +165,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
 } & ListSelection & (
   // The item is undefined when `?id=` is not in the loaded rows (a later page, or deleted).
   { panel: (id: string, item: T | undefined) => ReactNode; renderDetail?: never } |
-  // Replace the default panel presentation: the back bar, resize handle, and its agentTrigger.
+  // Replace the default panel presentation: the back bar, resize handle, and its dock slot.
   // Callers that need the agent action must supply it. ListDetail still owns panel navigation.
   { panel?: never; renderDetail: (id: string, dismiss: () => void) => ReactNode }
 )) {
@@ -182,7 +182,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   const { key } = useLocation()
   const navigation = useNavigationType()
   const selected = params.get('id')
-  const agentTrigger = useContext(PreviewDockTrigger)
+  const dockSlot = useContext(PreviewDockSlot)
   // Fast or repeated keys arrive before the URL change renders: move from the last chosen row.
   const chosen = useRef(selected)
   chosen.current = selected
@@ -390,11 +390,11 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
       )}
       {selected && (
         <section ref={side} className="detail-panel box-border overflow-auto overscroll-contain border-l border-line-soft bg-canvas [--sticky-bar:0px] [--sticky-tabs:0px] scroll-pt-[calc(var(--sticky-bar)+var(--sticky-tabs)+8px)] focus:outline-none [&_h2]:m-0 [&_h2]:mb-[.35rem] [&_h2]:text-[18px] [&_h2]:tracking-[-.01em] [@media(min-width:701px)]:h-full [@media(min-width:701px)_and_(max-width:1100px)]:z-[3] [@media(min-width:701px)_and_(max-width:1100px)]:w-(--panel-w) [@media(min-width:701px)_and_(max-width:1100px)]:justify-self-end [@media(min-width:701px)_and_(max-width:1100px)]:border-l-0 [@media(min-width:701px)_and_(max-width:1100px)]:shadow-pop [@media(min-width:1101px)]:[grid-area:1/2] [@media(max-width:700px)]:fixed [@media(max-width:700px)]:inset-0 [@media(max-width:700px)]:z-(--layer-sheet) [@media(max-width:700px)]:border-l-0 [@media(max-width:700px)]:[--sticky-bar:calc(var(--spacing-target-coarse)+24px)] [@media(max-width:700px)]:pt-[env(safe-area-inset-top)] [@media(max-width:700px)]:pb-[env(safe-area-inset-bottom)] [@media(max-width:700px)]:[:root:has(&)_body]:overflow-hidden" aria-label="preview" tabIndex={-1} onFocus={nameByTitle}>
-          {!renderDetail && <div className="panel-bar relative top-0 z-[1] flex h-10 items-center justify-end px-3 [@media(max-width:700px)]:sticky [@media(max-width:700px)]:box-border [@media(max-width:700px)]:h-(--sticky-bar) [@media(max-width:700px)]:bg-canvas [@media(max-width:700px)]:px-4 [@media(max-width:700px)]:pt-2">
+          {!renderDetail && <div className="panel-bar relative top-0 z-[1] flex h-10 items-center justify-end has-[.agent-shell-trigger]:justify-between px-3 [@media(max-width:700px)]:sticky [@media(max-width:700px)]:box-border [@media(max-width:700px)]:h-(--sticky-bar) [@media(max-width:700px)]:bg-canvas [@media(max-width:700px)]:px-4 [@media(max-width:700px)]:pt-2">
             {backLabel ? <Button className="ghost" onClick={dismissPanel}><span aria-hidden="true">←</span> {backLabel}</Button>
               : <IconButton className="focus-visible:-outline-offset-2" aria-label="close preview" title="close (esc)"
                 onClick={dismissPanel}><Icon name="close" /></IconButton>}
-            {agentTrigger}
+            {dockSlot && <div ref={dockSlot} />}
           </div>}
           <div className="panel-body px-7 pb-10 [@media(max-width:700px)]:px-4 [@media(max-width:700px)]:pb-8 [@media(min-width:701px)]:[&>.event-kind:first-child]:min-h-7 [@media(min-width:701px)]:[&>.event-kind:first-child]:-mt-[34px] [@media(min-width:701px)]:[&>.event-kind:first-child]:pr-9">{renderDetail ? renderDetail(selected, dismissPanel) : panel(selected, items.find(({ id }) => id === selected))}</div>
         </section>

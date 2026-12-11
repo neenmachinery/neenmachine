@@ -227,9 +227,17 @@ async function assertScrollContainment(page, label, realWheel) {
 
 async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
   await fixture.sentinel(page).waitFor({ state: 'visible' })
-  if (!matrix.coarse) await assertSidebarFits(page, label)
+  if (!matrix.coarse) {
+    assert.equal((await page.locator('.sidebar').boundingBox()).width, 192, `${label}: default rail width`)
+    await assertSidebarFits(page, label)
+    await assertNav(page.locator('#site-nav'), fixture.path)
+  } else {
+    assert.equal(await page.locator('.sidebar-top').count(), 1)
+    assert.equal((await page.locator('.sidebar-top').boundingBox()).height, 44)
+  }
   await inspect(page, `${label} loaded`, matrix.minimum, tabKey)
   await assertScrollContainment(page, label, realWheel)
+  const alreadyLocked = await page.evaluate(scrollLockIs, true)
 
   await button(page, 'go to a page or search').focus()
   await pressPaletteShortcut(page, await paletteShortcut(page))
@@ -247,16 +255,19 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
     await page.getByRole('navigation', { name: 'main' }).getByRole('link', { name: 'tasks' }).waitFor()
     // Base UI moves focus into the sheet a frame after it opens; a Tab before that starts from the opener behind it.
     await focused(menu.getByRole('link', { name: 'home' }))
+    await assertNav(menu.getByRole('navigation'), fixture.path)
     // Measure the sheet at rest: mid-slide its scaled rows read under 44px and focus can still be outside it.
     await page.locator('.dialog[data-open]:not([data-starting-style])').evaluate((node) => Promise.all(node.getAnimations({ subtree: true }).map((animation) => animation.finished)))
     await inspect(page, `${label} navigation menu`, matrix.minimum, tabKey)
     // The scroll lock lasts until the sheet's exit ends; later dismiss checks compare against the unlocked page.
     await closeWithEscape(page, menu)
+    await focused(button(page, 'open menu'))
   } else {
     await page.getByRole('button', { name: 'keyboard shortcuts' }).click()
-    await page.getByRole('dialog', { name: 'keyboard shortcuts' }).waitFor()
+    const shortcuts = await modal(page, 'keyboard shortcuts').elementHandle()
     await inspect(page, `${label} shortcuts menu`, matrix.minimum, tabKey)
     await page.keyboard.press('Escape')
+    await settledExit(page, shortcuts, true)
 
     // The minimum sidebar, once per browser and theme: a saved width below it (the old 180px minimum) clamps up on load, and every label still fits.
     if (fixture.label === 'home') {
@@ -274,21 +285,24 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
       await page.evaluate(() => localStorage.removeItem('nm.sidebar-width'))
       minimumSidebar.push({ width: sidebar.width, ms: performance.now() - started })
     }
-
-    await page.evaluate(() => localStorage.setItem('nm.sidebar-collapsed', '1'))
-    await page.reload()
-    await fixture.sentinel(page).waitFor({ state: 'visible' })
-    assert.equal(await page.evaluate(() => localStorage.getItem('nm.sidebar-collapsed')), '1', `${label}: collapsed state was not persisted`)
-    await page.getByRole('button', { name: 'expand sidebar' }).and(page.locator('[aria-expanded=false]')).waitFor()
-    await inspect(page, `${label} persisted collapsed shell`, matrix.minimum, tabKey)
   }
+  // Base UI can release the shell overlay's scroll lock after the popup exits.
+  await waitForScrollLock(page, alreadyLocked)
 }
 
-// Every expanded sidebar label (the brand and each nav link) shows in full: no ellipsis, no cut.
+async function assertNav(nav, path) {
+  const routes = ['/', '/activity', '/artifacts', '/board', '/health', '/pages', '/relay', '/tasks']
+  const current = path === '/' ? '/' : routes.slice(1).find(route => path === route || path.startsWith(`${route}/`))
+  assert.deepEqual(await nav.locator('a').evaluateAll(links => links.map(link => [link.getAttribute('href'), link.querySelector('svg') === null,
+    link.getAttribute('aria-current'), link.querySelector('[aria-hidden=true]').textContent])),
+  routes.map(route => [route, true, route === current ? 'page' : null, route === current ? '[-]' : '[ ]']))
+}
+
+// Every sidebar label (the brand and each nav link) shows in full: no ellipsis, no cut.
 // The brand label shrinks to fit its text, so its own box has no margin to measure; the brand's slack is the free
 // space between the brand link and the next visible control in its row, and it must not be negative (no overlap).
 async function assertSidebarFits(page, label) {
-  const labels = await page.locator('.sidebar .nav-label').evaluateAll((nodes) => nodes.map((node) => ({
+  const labels = await page.locator('.sidebar .brand, #site-nav a').evaluateAll((nodes) => nodes.map((node) => ({
     name: node.closest('.brand') ? 'neenmachine brand' : node.textContent, width: node.clientWidth, fullWidth: node.scrollWidth,
   })))
   const clipped = labels.filter(({ width, fullWidth }) => width + .01 < fullWidth).map(({ name, width, fullWidth }) => `${name} shows ${width} of ${fullWidth}px`)
@@ -322,6 +336,9 @@ async function closeWithEscape(page, dialog) {
   await settledExit(page, popup)
 }
 
+const scrollLockIs = (locked) => [document.documentElement, document.body].some((el) => getComputedStyle(el).overflowY === 'hidden') === locked
+const waitForScrollLock = (page, locked) => page.waitForFunction(scrollLockIs, locked, { timeout: 5000 })
+
 // `open` presses the opener; a menu item opens the dialog through its menu and returns focus to the menu button (the opener).
 async function checkDismiss(page, dialog, opener, initial, matrix, outside = false, open = (target) => matrix.coarse ? target.tap() : target.click()) {
   await opener.waitFor()
@@ -331,7 +348,7 @@ async function checkDismiss(page, dialog, opener, initial, matrix, outside = fal
     document.body.append(spacer)
     return spacer
   })
-  const alreadyLocked = await page.evaluate(() => [document.documentElement, document.body].some((el) => getComputedStyle(el).overflowY === 'hidden'))
+  const alreadyLocked = await page.evaluate(scrollLockIs, true)
   await open(opener)
   await focused(initial)
   await dialog.evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)))
@@ -347,9 +364,10 @@ async function checkDismiss(page, dialog, opener, initial, matrix, outside = fal
     else assert.equal(Math.round(box.y + box.height / 2), height / 2)
     assert.ok(box.width <= 560 || await dialog.evaluate((node) => node.classList.contains('viewer')))
   }
-  await page.waitForFunction(() => [document.documentElement, document.body].some((el) => getComputedStyle(el).overflowY === 'hidden'), undefined, { timeout: 5000 })
+  await waitForScrollLock(page, true)
   await closeWithEscape(page, dialog)
   await focused(opener)
+  await waitForScrollLock(page, alreadyLocked)
   if (outside) {
     await open(opener)
     await focused(initial)
@@ -360,8 +378,8 @@ async function checkDismiss(page, dialog, opener, initial, matrix, outside = fal
     else await page.mouse.click(4, 4)
     await settledExit(page, popup)
     await focused(opener)
+    await waitForScrollLock(page, alreadyLocked)
   }
-  await page.waitForFunction((wasLocked) => [document.documentElement, document.body].some((el) => getComputedStyle(el).overflowY === 'hidden') === wasLocked, alreadyLocked, { timeout: 5000 })
   await scrollShim.evaluate((node) => node.remove())
   await scrollShim.dispose()
 }

@@ -1,5 +1,5 @@
 import { type ReactNode, useLayoutEffect, useRef } from 'react'
-import { focusLanding, PageHeader, useFinderColumns } from './ui'
+import { focusLanding, RouteActions, useFinderColumns } from './ui'
 
 export type Shape = 'home' | 'list-detail' | 'finder' | 'chat' | 'tasks' | 'trash'
 
@@ -58,15 +58,15 @@ export function SkeletonPage({ name, shape, search, actions, pending, status = `
     if (!pending || !held || skeleton.contains(held) || (held !== document.body && !skeleton.parentElement!.contains(held))) return
     focusLanding(skeleton.querySelector('h1')!)
   }, [pending])
-  return <main ref={main} className={`skeleton-page [.content>&]:min-h-full [.content>&]:max-w-none [.content>&]:p-0 [&_.page-header]:shrink-0 [&_.skeleton-actions]:flex [&_.skeleton-actions]:items-center [&_.skeleton-actions]:gap-2 [&_.skeleton-actions_i]:block [&_.skeleton-actions_i]:h-control [&_.skeleton-actions_i]:w-[min(12ch,20vw)] [&_.skeleton-actions_i]:bg-line-soft${pending ? ' route-pending' : ''}${shape === 'tasks' ? ' tasks [.content>&]:flex [.content>&]:h-full [.content>&]:max-w-none [.content>&]:flex-col [.content>&]:p-0' : shape === 'finder' ? ' artifacts @container/artifacts [.content>&]:flex [.content>&]:h-full [.content>&]:flex-col [&_.page-header_h1]:flex [&_.page-header_h1]:min-w-0 [&_.page-header_h1]:flex-[1_1_18rem] [&_.page-header_h1]:items-center [&_.page-header_h1]:gap-1 [&_.page-actions]:shrink-0 [&_.artifact-search_i]:w-[min(28ch,45vw)] [@container_artifacts_(max-width:1247px)]:pointer-fine:[&_.page-header]:h-auto [@container_artifacts_(max-width:1247px)]:pointer-fine:[&_.page-header]:flex-wrap [@container_artifacts_(max-width:1247px)]:pointer-fine:[&_.page-header]:py-1.5 [@container_artifacts_(max-width:1247px)]:pointer-fine:[&_.page-actions]:contents [@container_artifacts_(max-width:1247px)]:pointer-fine:[&_.artifact-search]:order-1 [@container_artifacts_(max-width:1247px)]:pointer-fine:[&_.artifact-search]:flex-[1_1_100%] [@container_artifacts_(max-width:1119px)]:pointer-coarse:[&_.page-header]:h-auto [@container_artifacts_(max-width:1119px)]:pointer-coarse:[&_.page-header]:flex-wrap [@container_artifacts_(max-width:1119px)]:pointer-coarse:[&_.page-header]:py-1.5 [@container_artifacts_(max-width:1119px)]:pointer-coarse:[&_.page-actions]:contents [@container_artifacts_(max-width:1119px)]:pointer-coarse:[&_.artifact-search]:order-1 [@container_artifacts_(max-width:1119px)]:pointer-coarse:[&_.artifact-search]:flex-[1_1_100%]' : ''}`}>
+  return <main ref={main} className={`skeleton-page [.content>&]:min-h-full [.content>&]:max-w-none [.content>&]:p-0 [&_.skeleton-actions]:flex [&_.skeleton-actions]:items-center [&_.skeleton-actions]:gap-2 [&_.skeleton-actions_i]:block [&_.skeleton-actions_i]:h-control [&_.skeleton-actions_i]:w-[min(12ch,20vw)] [&_.skeleton-actions_i]:bg-line-soft${pending ? ' route-pending' : ''}${shape === 'tasks' ? ' tasks [.content>&]:flex [.content>&]:h-full [.content>&]:max-w-none [.content>&]:flex-col [.content>&]:p-0' : shape === 'finder' ? ' artifacts @container/artifacts [.content>&]:flex [.content>&]:h-full [.content>&]:flex-col [&_.page-actions]:shrink-0 [&_.artifact-search_i]:w-[min(28ch,45vw)] [@container_artifacts_(max-width:1247px)]:pointer-fine:[&_.route-actions]:h-auto [@container_artifacts_(max-width:1247px)]:pointer-fine:[&_.route-actions]:flex-wrap [@container_artifacts_(max-width:1247px)]:pointer-fine:[&_.route-actions]:py-1.5 [@container_artifacts_(max-width:1247px)]:pointer-fine:[&_.page-actions]:contents [@container_artifacts_(max-width:1247px)]:pointer-fine:[&_.artifact-search]:order-1 [@container_artifacts_(max-width:1247px)]:pointer-fine:[&_.artifact-search]:flex-[1_1_100%] [@container_artifacts_(max-width:1119px)]:pointer-coarse:[&_.route-actions]:h-auto [@container_artifacts_(max-width:1119px)]:pointer-coarse:[&_.route-actions]:flex-wrap [@container_artifacts_(max-width:1119px)]:pointer-coarse:[&_.route-actions]:py-1.5 [@container_artifacts_(max-width:1119px)]:pointer-coarse:[&_.page-actions]:contents [@container_artifacts_(max-width:1119px)]:pointer-coarse:[&_.artifact-search]:order-1 [@container_artifacts_(max-width:1119px)]:pointer-coarse:[&_.artifact-search]:flex-[1_1_100%]' : ''}`}>
     <title>{`${name} · neenmachine`}</title>
-    <PageHeader title={name} focusable={pending}>
+    <RouteActions title={name}>
       {actions ?? <>
         {shape === 'tasks' && <div className="tasks-views skeleton-actions [&>i]:flex-[1_1_9ch]" aria-hidden="true"><i /><i /><i /></div>}
         {shape === 'finder' && <div className="artifact-search skeleton-actions" aria-hidden="true"><i /></div>}
         <div className="skeleton-actions" aria-hidden="true"><i /></div>
       </>}
-    </PageHeader>
+    </RouteActions>
     {shape === 'chat' && <div className="filter-bar skeleton-filters flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line-soft px-gutter py-2 [&>i]:h-control [&>i]:w-[min(12ch,20vw)] [&>i]:bg-line-soft" aria-hidden="true"><i /><i /><i /></div>}
     {error}
     <SkeletonBody shape={shape} search={search} status={status} />

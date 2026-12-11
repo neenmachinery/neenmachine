@@ -1,16 +1,17 @@
 import { AgentContextOwner } from './AgentContextRef'
-import { AgentDock, PreviewDockTrigger, useAgentPanel } from './AgentDock'
+import { AgentDock, PreviewDockSlot, useAgentPanel } from './AgentDock'
 import { agentNavigationState, AgentSession } from './pages/AgentSession'
 import { useQuery } from '@tanstack/react-query'
 import { Dialog, openDialog } from './Dialog'
+import { createPortal } from 'react-dom'
 import { Fragment, type MouseEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useLocation, useMatch, useNavigate, useNavigation, useNavigationType } from 'react-router'
+import { matchPath, NavLink, useLocation, useMatch, useNavigate, useNavigation, useNavigationType } from 'react-router'
 import { type intentPrefetch, useIntent } from './intentPrefetch'
 import { useUrlParams } from './urlParams'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Notices } from './notice'
 import { store, stored } from './storage'
-import { Button, closePopups, Combobox, composing, type ChoiceOption, expandedTrigger, focusLanding, Glyph, handledKey, holdsFocus, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, popupsOpen, Popover, Tooltip, underModal, useDesktop, useFinderColumns } from './ui'
+import { closePopups, Combobox, composing, type ChoiceOption, expandedTrigger, focusLanding, Glyph, handledKey, holdsFocus, Icon, IconButton, focusStyle, ignoreHotkey, LinkButton, popupsOpen, Popover, Tooltip, underModal, useDesktop, useFinderColumns } from './ui'
 
 // Where focus lands on a page: the first focusable element in the part the page marks `data-landing` once it is
 // ready (the board's canvas editor), else its heading, made focusable; null while the page has neither. Never a
@@ -80,7 +81,7 @@ export function ResizeHandle({ name, label, edge, min, max, column }: {
   }
 
   return (
-    <div className={`absolute inset-y-0 ${edge === 'left' ? '-left-[4px]' : '-right-[4px]'} z-[6] w-[8px] cursor-col-resize touch-none focus-visible:outline-none after:absolute after:inset-y-0 after:inset-x-[3px] after:rounded-control after:bg-fg after:opacity-0 after:transition-[opacity] after:duration-[120ms] after:[transition-timing-function:ease] [@media(hover:hover)]:hover:after:opacity-100 [@media(hover:hover)]:hover:after:delay-[150ms] focus-visible:after:opacity-100 focus-visible:after:delay-0 active:after:opacity-100 active:after:delay-0 [@media(max-width:700px)]:hidden ${name === 'panel' ? 'resize-handle [.list-detail>&]:relative [.list-detail>&]:inset-auto [.list-detail>&]:[grid-area:1/1/2/-1] [.list-detail>&]:justify-self-end [.list-detail>&]:self-stretch [.list-detail>&]:z-[4] [.list-detail>&]:mr-[calc(var(--panel-w)-4px)]' : ''}`} role="separator" aria-orientation="vertical" aria-label={label} tabIndex={0}
+    <div className={`absolute inset-y-0 ${edge === 'left' ? '-left-[4px]' : '-right-[4px]'} z-[6] w-[8px] cursor-col-resize touch-none focus-visible:focus-indicator after:absolute after:inset-y-0 after:inset-x-[3px] after:rounded-control after:bg-fg after:opacity-0 after:transition-[opacity] after:duration-[120ms] after:[transition-timing-function:ease] [@media(hover:hover)]:hover:after:opacity-100 [@media(hover:hover)]:hover:after:delay-[150ms] active:after:opacity-100 active:after:delay-0 [@media(max-width:700px)]:hidden ${name === 'panel' ? 'resize-handle [.list-detail>&]:relative [.list-detail>&]:inset-auto [.list-detail>&]:[grid-area:1/1/2/-1] [.list-detail>&]:justify-self-end [.list-detail>&]:self-stretch [.list-detail>&]:z-[4] [.list-detail>&]:mr-[calc(var(--panel-w)-4px)]' : ''}`} role="separator" aria-orientation="vertical" aria-label={label} tabIndex={0}
       aria-valuenow={width ? clamp(width) : fallback} aria-valuemin={min} aria-valuemax={Math.round(max()) || undefined}
       title="drag to resize, double-click to reset"
       onPointerDown={(event) => {
@@ -107,42 +108,32 @@ export function ResizeHandle({ name, label, edge, min, max, column }: {
   )
 }
 
-const collapsedKey = 'nm.sidebar-collapsed'
+type NavPage = { path: string; name: string; observe?: ReturnType<typeof intentPrefetch> }
 
-// The frame around every page: a sidebar with the nav, and the page beside it. On a desktop the sidebar
-// can be resized from its right edge and collapsed to an icon rail (button or `[`).
-// At phone width the sidebar is a top bar whose menu button opens the nav.
-type NavPage = { path: string; name: string; icon: IconName; observe?: ReturnType<typeof intentPrefetch> }
-
-// The collapsed rail hides the label visually, so the tooltip names the link; expanded, the label is visible.
-function NavItem({ path, name, icon, observe, rail, onClick }: NavPage & { rail: boolean; onClick?: (event: MouseEvent<HTMLAnchorElement>) => void }) {
-  return <Tooltip content={name} placement="right" disabled={!rail}>
-    <ListRow {...useIntent(observe)} to={path} state={agentNavigationState(path)} end={path === '/'} viewTransition onClick={onClick}
-      className={`flex items-center gap-[10px] font-mono text-[13px]/[20px] font-medium text-muted no-underline ${rail ? '[&]:px-0 justify-center' : ''}`}>
-      <Icon name={icon} /><span className={rail ? 'nav-label absolute size-px overflow-hidden [clip-path:inset(50%)] whitespace-nowrap' : 'nav-label'}>{name}</span>
-    </ListRow>
-  </Tooltip>
+function NavItem({ path, name, observe, onClick }: NavPage & { onClick?: (event: MouseEvent<HTMLAnchorElement>) => void }) {
+  return <NavLink {...useIntent(observe)} to={path} data-primitive="" data-ui="list-row" end={path === '/'} viewTransition onClick={onClick}
+    className={`${focusStyle} flex min-h-target-pointer min-w-target-pointer items-center gap-2 px-2 font-mono text-[13px]/[20px] text-muted no-underline aria-[current=page]:text-fg [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`}>
+    {({ isActive }) => <><span aria-hidden="true" className="shrink-0 whitespace-pre">{isActive ? '[-]' : '[ ]'}</span>{name}</>}
+  </NavLink>
 }
 
 export function AppShell({ pages, revision, children }: { pages: NavPage[]; revision?: string; children: ReactNode }) {
   const [open, setOpen] = useState(false)
   const [palette, setPalette] = useState(false)
-  const [collapsed, setCollapsed] = useState(() => stored(collapsedKey) === '1')
-  // The sidebar's minimum width has one owner, `--sidebar-min` in app.css, which also clamps the grid column.
   const [sidebarMin] = useState(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sidebar-min')))
-  // The rail exists only on a desktop; at phone width the menu shows the labels, so no tooltips.
   const desktop = useDesktop()
+  const nav = pages.filter(({ path }) => path !== '/agent')
   const sidebar = useRef<HTMLElement>(null)
   const { pathname, key } = useLocation()
   const onAgentPage = pathname === '/agent'
+  const routeName = pages.find(({ path }) => matchPath({ path, end: path === '/' }, pathname))?.name ?? 'not found'
   const [dock, setDock] = useState(false)
   const dockPanel = useAgentPanel()
   const dockVisible = dock && !onAgentPage
   const dockTrigger = useRef<HTMLButtonElement>(null)
-  const previewDockTrigger = useRef<HTMLButtonElement>(null)
+  const [previewDockSlot, setPreviewDockSlot] = useState<HTMLDivElement | null>(null)
   const dockOpener = useRef<HTMLElement>(null)
-  const visibleDockTrigger = () => previewDockTrigger.current?.getClientRects().length ? previewDockTrigger.current : dockTrigger.current
-  const returnDockFocus = () => dockOpener.current?.isConnected ? dockOpener.current : visibleDockTrigger()
+  const returnDockFocus = () => dockOpener.current?.isConnected && dockOpener.current.getClientRects().length ? dockOpener.current : dockTrigger.current
   const toggleDock = () => {
     if (dockVisible) {
       const target = returnDockFocus()
@@ -150,7 +141,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     }
     else {
       const opener = document.activeElement
-      dockOpener.current = opener instanceof HTMLElement && opener !== document.body ? opener : visibleDockTrigger()
+      dockOpener.current = opener instanceof HTMLElement && opener !== document.body ? opener : dockTrigger.current
       closePopups()
     }
     setDock(!dockVisible)
@@ -179,6 +170,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     const target = opener instanceof HTMLElement && opener.isConnected && opener !== document.body ? opener : pageLanding(content.current!)
     queueMicrotask(() => { if (target) focusLanding(target) })
   }
+  const searchTrigger = useRef<HTMLButtonElement>(null)
   const brandIntent = useIntent(pages[0].observe)
   // The first load and each route change land focus on the page. Back/Forward to a page that restored its own focus
   // (a list's selected row) keeps it. A later landing (the heading a query-backed page mounts, then the board's canvas)
@@ -234,20 +226,6 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
-  const toggle = () => {
-    store(collapsedKey, collapsed ? '0' : '1')
-    setCollapsed(!collapsed)
-  }
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!shortcuts.everywhere.sidebar.keys.includes(event.key) || ignoreHotkey(event)) return
-      event.preventDefault()
-      toggle()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  })
-
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!paletteKey(event)) return
@@ -271,79 +249,62 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     return () => window.removeEventListener('keydown', onKeyDown)
   })
 
-  const agentTrigger = (preview: boolean) => {
-    if (onAgentPage) return null
-    const expanded = !preview && desktop && !collapsed
-    const Trigger = expanded ? Button : IconButton
-    return <Tooltip content="agent dock" shortcut={<Caps shortcut={shortcuts.everywhere.agent} />} disabled={expanded}>
-      <Trigger ref={preview ? previewDockTrigger : dockTrigger}
-        className={preview
-          ? 'agent-preview-trigger [@media(max-width:700px)]:[.panel-bar:has(>&)]:flex [@media(max-width:700px)]:[.panel-bar:has(>&)]:items-center [@media(max-width:700px)]:[.panel-bar:has(>&)]:justify-between'
-          : `agent-shell-trigger [@media(max-width:700px)]:flex-none [@media(max-width:700px)]:[.app:has(.panel-bar_.agent-preview-trigger)_&]:invisible ${expanded ? 'w-full text-start' : '[@media(min-width:701px)]:mx-auto'}`}
-        aria-label="agent dock" aria-expanded={dockVisible} aria-haspopup={dockPanel ? undefined : 'dialog'}
-        aria-keyshortcuts={ariaKeys(shortcuts.everywhere.agent)} onClick={(event) => openDialog(event, toggleDock)}>
-        <Icon name="agent" />
-        {expanded && <><span>Agent</span><span className="key-hint pointer-coarse:hidden ms-auto"><Caps shortcut={shortcuts.everywhere.agent} /></span></>}
-      </Trigger>
-    </Tooltip>
-  }
+  const agentTrigger = !onAgentPage && <Tooltip content="agent dock" shortcut={<Caps shortcut={shortcuts.everywhere.agent} />}>
+    <IconButton ref={dockTrigger} className="agent-shell-trigger flex-none [@media(max-width:700px)]:size-target-coarse"
+      aria-label="agent dock" aria-expanded={dockVisible} aria-haspopup={dockPanel ? undefined : 'dialog'}
+      aria-keyshortcuts={ariaKeys(shortcuts.everywhere.agent)} onClick={(event) => openDialog(event, toggleDock)}>
+      <Icon name="agent" />
+    </IconButton>
+  </Tooltip>
 
   return (<AgentContextOwner><AgentSession dockOpen={dockVisible} onPage={onAgentPage}>
-    <div className={`app grid h-dvh
+    <div className={`app grid h-dvh [--shell-sidebar:clamp(var(--sidebar-min),var(--sidebar-width),360px)]
       ${dockVisible && dockPanel
-        ? `grid-cols-[var(--shell-sidebar)_minmax(0,1fr)_clamp(22rem,var(--agent-dock-width,26rem),36rem)] ${collapsed ? '[--shell-sidebar:56px]' : '[--shell-sidebar:clamp(var(--sidebar-min),var(--sidebar-width),360px)]'}`
-        : `grid-cols-[var(--shell-sidebar)_minmax(0,1fr)] [--shell-sidebar:clamp(var(--sidebar-min),var(--sidebar-width),360px)] ${collapsed ? '[@media(min-width:701px)]:[--shell-sidebar:56px] [@media(min-width:701px)]:pointer-coarse:[--shell-sidebar:calc(var(--spacing-target-coarse)+17px)]' : ''}`}
+        ? 'grid-cols-[var(--shell-sidebar)_minmax(0,1fr)_clamp(22rem,var(--agent-dock-width,26rem),36rem)]'
+        : 'grid-cols-[var(--shell-sidebar)_minmax(0,1fr)]'}
       [@media(max-width:700px)]:grid-cols-[minmax(0,1fr)]
       [@media(max-width:700px)]:[&:not(:has(>_.content_>_main.page-reader,>_.content_>_main.agent-selected))]:grid-rows-[auto_minmax(0,1fr)]
       [@media(max-width:700px)]:has-[>_.content_>_main:is(.page-reader,.agent-selected)]:grid-rows-[minmax(0,1fr)]`} onMouseOver={fullTextTip}>
-      <aside ref={sidebar} className={`sidebar relative min-h-0 flex-col gap-[8px] bg-canvas
+      <aside ref={sidebar} className="sidebar relative min-h-0 flex-col gap-[8px] bg-canvas
         [@media(width>700px)]:flex [@media(width>700px)]:[border-right:1px_solid_var(--color-line-soft)]
         [@media(max-width:700px)]:[.app:not(:has(>_.content_>_main:is(.page-reader,.agent-selected)))>&]:flex
         [@media(max-width:700px)]:[.app:has(>_.content_>_main:is(.page-reader,.agent-selected))>&]:hidden
         [@media(max-width:700px)]:[.app:has(.artifacts-browser[data-detail],.relay_.list-detail.open)>&]:invisible
-        [@media(max-width:700px)]:z-(--layer-top-bar) [@media(max-width:700px)]:[border-bottom:1px_solid_var(--color-line-soft)]
-        [@media(max-width:700px)]:[padding:calc(4px+env(safe-area-inset-top))_8px_4px_10px]
-        ${collapsed && desktop ? '[@media(width>700px)]:[padding:10px_8px_12px]' : '[@media(width>700px)]:[padding:10px_10px_12px]'}`}>
-        <div className={`sidebar-top flex h-[32px] items-center justify-between pointer-coarse:h-(--spacing-target-coarse)
-          [@media(min-width:701px)]:pointer-coarse:-mr-[8px] [@media(max-width:700px)]:h-(--spacing-target-coarse) [&>.icon-button]:flex-none
-          ${collapsed ? '[@media(min-width:701px)]:[&]:h-auto [@media(min-width:701px)]:flex-col [@media(min-width:701px)]:gap-[8px] [@media(min-width:701px)]:[&]:mr-0' : ''}`}>
-          <LinkButton {...brandIntent} to="/" className={`brand flex items-center gap-[8px] font-mono text-[13px]/[20px] font-medium tracking-[-.01em] no-underline pointer-coarse:gap-[6px] ${collapsed ? 'justify-center p-[6px]' : 'mr-auto'}`} viewTransition>
-            <span className="grid size-[20px] place-items-center rounded-control bg-fg font-medium text-[12px]/[1] text-canvas" aria-hidden="true">n</span><span className={`nav-label truncate ${collapsed ? '[@media(min-width:701px)]:absolute [@media(min-width:701px)]:size-px [@media(min-width:701px)]:[clip-path:inset(50%)]' : ''}`}>neenmachine</span>
+        [@media(max-width:700px)]:z-(--layer-top-bar) [@media(max-width:700px)]:[box-shadow:0_1px_var(--color-line-soft)]
+        [@media(max-width:700px)]:[padding:env(safe-area-inset-top)_8px_0] [@media(width>700px)]:[padding:10px_10px_12px]">
+        <div className="sidebar-top flex min-h-target-pointer items-center [@media(max-width:700px)]:h-(--shell-header-height)">
+          <LinkButton {...brandIntent} to="/" aria-label="neenmachine" end aria-current={false} className="brand flex shrink-0 items-center justify-center font-mono text-[13px]/[20px] no-underline [@media(max-width:700px)]:size-target-coarse" viewTransition>
+            <span aria-hidden="true" className="[@media(max-width:700px)]:hidden">neenmachine</span>
+            <span aria-hidden="true" className="text-[16px] [@media(width>700px)]:hidden">n</span>
           </LinkButton>
+          <span className="mr-auto min-w-0 truncate px-1 font-mono text-[13px]/[20px] [@media(width>700px)]:hidden">{routeName}</span>
           <Tooltip content="search" shortcut={<Caps shortcut={shortcuts.everywhere.palette} />}>
-            <IconButton className="pointer-coarse:[&]:w-auto pointer-coarse:px-[10px]" aria-haspopup="dialog" aria-expanded={palette} aria-label="go to a page or search"
+            <IconButton ref={searchTrigger} className="ml-auto shrink-0 [@media(max-width:700px)]:size-target-coarse" aria-haspopup="dialog" aria-expanded={palette} aria-label="go to a page or search"
               aria-keyshortcuts={ariaKeys(shortcuts.everywhere.palette)}
               onClick={(event) => openDialog(event, openPalette)}>
-              <Icon name="search" /><span className="hidden pointer-coarse:ml-[6px] pointer-coarse:inline">search</span>
+              <Icon name="search" />
             </IconButton>
           </Tooltip>
-          {!desktop && agentTrigger(false)}
-          <IconButton className="menu-button [@media(min-width:701px)]:hidden" aria-haspopup="dialog" aria-expanded={open} aria-label="open menu"
+          {!desktop && (previewDockSlot ? createPortal(agentTrigger, previewDockSlot) : agentTrigger)}
+          <IconButton className="menu-button size-target-coarse shrink-0 [@media(min-width:701px)]:hidden" aria-haspopup="dialog" aria-expanded={open} aria-label="open menu"
             onClick={(event) => openDialog(event, () => setOpen(true))}>
             <Icon name="menu" />
           </IconButton>
-          <Tooltip content={`${collapsed ? 'expand' : 'collapse'} sidebar`} shortcut={<Caps shortcut={shortcuts.everywhere.sidebar} />}>
-            <IconButton aria-expanded={!collapsed} aria-controls="site-nav"
-              aria-label={collapsed ? 'expand sidebar' : 'collapse sidebar'} aria-keyshortcuts={ariaKeys(shortcuts.everywhere.sidebar)} onClick={toggle}>
-              <Icon name="sidebar" />
-            </IconButton>
-          </Tooltip>
         </div>
-        <nav id="site-nav" className="grid gap-px [@media(max-width:700px)]:hidden" aria-label="main">
-          {pages.map((page) => <NavItem key={page.path} {...page} rail={collapsed && desktop} />)}
+        <nav id="site-nav" className="grid gap-px overflow-y-auto p-(--focus-space) [@media(max-width:700px)]:hidden" aria-label="main">
+          {nav.map((page) => <NavItem key={page.path} {...page} />)}
         </nav>
-        <div className={`relative mt-auto flex flex-wrap items-center gap-[8px] [@media(max-width:700px)]:hidden ${collapsed ? '[&>.icon-button]:mx-auto' : ''}`}>
-          {/* `?` first: the home-only revision after it must not move it. */}
+        <div className="relative mt-auto flex flex-wrap items-center gap-[8px] [@media(max-width:700px)]:hidden">
           <Shortcuts />
-          {desktop && agentTrigger(false)}
-          {revision && !collapsed && <small className="revision px-[8px] font-mono text-[12px]/[18px] text-muted tabular-nums [&>code]:text-[length:1em]" title="deployed git revision">deployed <code>{revision}</code></small>}
+          {desktop && agentTrigger}
+          {revision && <small className="revision w-full px-[8px] font-mono text-[12px]/[18px] text-muted tabular-nums [&>code]:text-[length:1em]" title="deployed git revision">deployed <code>{revision}</code></small>}
         </div>
-        {!collapsed && <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={sidebarMin} max={() => 360} column={() => sidebar.current} />}
+        <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={sidebarMin} max={() => 360} column={() => sidebar.current} />
       </aside>
-      <div className="content has-[>.skeleton-page.route-pending]:[&>:not(.route-pending)]:hidden! min-h-0 min-w-0 [&:not(:has(.board-editor,.board-loading))]:overflow-auto scroll-pt-[calc(var(--header-height)+8px)]" ref={content}><PreviewDockTrigger.Provider value={agentTrigger(true)}>{children}</PreviewDockTrigger.Provider></div>
+      <div className="content has-[>.skeleton-page.route-pending]:[&>:not(.route-pending)]:hidden! min-h-0 min-w-0 [&:not(:has(.board-editor,.board-loading))]:overflow-auto scroll-pt-2" ref={content}><PreviewDockSlot.Provider value={desktop || onAgentPage ? null : setPreviewDockSlot}>{children}</PreviewDockSlot.Provider></div>
       {dockVisible && <AgentDock panel={dockPanel} close={() => setDock(false)} returnFocus={returnDockFocus} />}
       <Palette open={palette} pages={pages} onOpenChange={setPalette} returnFocus={paletteReturn} />
-      <SiteMenu open={open && !desktop} pages={pages} onOpenChange={setOpen} />
+      <SiteMenu open={open && !desktop} pages={nav} onOpenChange={setOpen} returnFocus={opener => opener?.getClientRects().length ? opener : searchTrigger.current ?? false} />
     </div>
     {/* Outside the grid: Sonner's section is in flow and would add a row. */}
     {/* Bottom right, clear of the sidebar's `?` button. */}
@@ -418,11 +379,11 @@ type Named = { id: string; title: string }
 // The palette's rows for the typed text: a typed ticket key first, then the app pages whose name or path holds it,
 // the boards and published pages whose title holds it, then, for any text, a search of pages, activity, artifacts
 // and, always last, tasks. Tickets are never searched here; the last row hands the text to /tasks. The value is the URL to open.
-export function paletteOptions(pages: { path: string; name: string; icon: IconName }[], text: string, { published = [], boards = [] }: { published?: Named[]; boards?: Named[] } = {}): ChoiceOption[] {
+export function paletteOptions(pages: NavPage[], text: string, { published = [], boards = [] }: { published?: Named[]; boards?: Named[] } = {}): ChoiceOption[] {
   const q = text.trim()
   const needle = q.toLowerCase()
   const found: ChoiceOption[] = pages.filter(({ path, name }) => `${name} ${path}`.toLowerCase().includes(needle))
-    .map(({ path, name, icon }) => ({ value: path, label: name, icon: <Icon name={icon} />, hint: path }))
+    .map(({ path, name }) => ({ value: path, label: name, hint: path }))
   if (!q) return found
   const key = ticketKey(q)
   const titled = (items: Named[], limit: number) => items.filter(({ title }) => title.toLowerCase().includes(needle)).slice(0, limit)
@@ -442,12 +403,12 @@ export function paletteOptions(pages: { path: string; name: string; icon: IconNa
 // The phone nav: a modal sheet, so the page behind is dimmed and out of reach, and escape or close returns focus to
 // the menu button. A link closes the sheet first and then navigates (as the palette does), so the new page's heading
 // takes focus, not the menu button.
-function SiteMenu({ open, pages, onOpenChange }: { open: boolean; pages: NavPage[]; onOpenChange: (open: boolean) => void }) {
+function SiteMenu({ open, pages, onOpenChange, returnFocus }: { open: boolean; pages: NavPage[]; onOpenChange: (open: boolean) => void; returnFocus: (opener: HTMLElement | null) => HTMLElement | false }) {
   const navigate = useNavigate()
-  return <Dialog open={open} onOpenChange={onOpenChange} title="main" className="site-menu [&>.dialog-title]:absolute [&>.dialog-title]:size-px [&>.dialog-title]:overflow-hidden [&>.dialog-title]:[clip-path:inset(50%)] [&>.dialog-close]:text-[length:inherit]" closeLabel="close menu">
+  return <Dialog open={open} onOpenChange={onOpenChange} finalFocus={returnFocus} title="main" className="site-menu [&>.dialog-title]:absolute [&>.dialog-title]:size-px [&>.dialog-title]:overflow-hidden [&>.dialog-title]:[clip-path:inset(50%)] [&>.dialog-close]:text-[length:inherit]" closeLabel="close menu">
     {(cancel, complete) => <>
       <nav className="mb-[8px] grid gap-px" aria-label="main">
-        {pages.map((page) => <NavItem key={page.path} {...page} rail={false} onClick={(event) => {
+        {pages.map((page) => <NavItem key={page.path} {...page} onClick={(event) => {
           if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
           event.preventDefault()
           complete(() => navigate(page.path, { state: agentNavigationState(page.path), viewTransition: true }))
@@ -459,7 +420,7 @@ function SiteMenu({ open, pages, onOpenChange }: { open: boolean; pages: NavPage
 }
 
 // The dialog owns dismissal; the inline combobox owns the result list and keyboard selection.
-function Palette({ open, pages, onOpenChange, returnFocus }: { open: boolean; pages: { path: string; name: string; icon: IconName }[]; onOpenChange: (open: boolean) => void; returnFocus: () => void }) {
+function Palette({ open, pages, onOpenChange, returnFocus }: { open: boolean; pages: NavPage[]; onOpenChange: (open: boolean) => void; returnFocus: () => void }) {
   const navigate = useNavigate()
   // A pick that leaves this page hands focus to the navigation (the pending skeleton or the new page's heading), not
   // the opener. A pick on this page (a search) changes only the query, so its opener keeps focus.
@@ -479,7 +440,7 @@ function Palette({ open, pages, onOpenChange, returnFocus }: { open: boolean; pa
   </Dialog>
 }
 
-function PaletteSearch({ pages, pick, cancel }: { pages: { path: string; name: string; icon: IconName }[]; pick: (value: string) => void; cancel: React.ReactNode }) {
+function PaletteSearch({ pages, pick, cancel }: { pages: NavPage[]; pick: (value: string) => void; cancel: React.ReactNode }) {
   const [text, setText] = useState('')
   // The pages library's own query (same key), loaded on the first typed text; its module loads only then.
   const published = useQuery({

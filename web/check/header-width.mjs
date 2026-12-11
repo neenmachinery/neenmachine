@@ -63,7 +63,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           const current = page.locator('.crumbs').getByRole('link', { name: path[depth - 1].name, exact: true })
           await current.waitFor()
           const data = await current.evaluate(el => {
-            const header = el.closest('.page-header'), crumbs = el.closest('.crumbs')
+            const header = el.closest('.content-header'), crumbs = el.closest('.crumbs')
             const visible = a => a.getClientRects().length && getComputedStyle(a).visibility === 'visible'
             return {
               current: [el.clientWidth, el.scrollWidth],
@@ -81,12 +81,12 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             assert.deepEqual(data.controls, [], 'visible header controls must be hit-testable')
           })
           if (shots && engine === 'chromium' && depth === 5 && [1024, 1280].includes(width)) {
-            await page.locator('.page-header').screenshot({ path: join(shots, `nm-ux-r9-header-${width}.png`) })
+            await page.locator('.content-header').screenshot({ path: join(shots, `nm-ux-r9-header-${width}.png`) })
           }
         }
         if (![390, 900].includes(width)) continue
         await page.goto(`${base}/activity?id=1`)
-        const where = page.locator('.where-links')
+        const where = page.locator('.event-detail p').filter({ has: page.getByRole('link', { name: path.at(-1).name, exact: true }) })
         await where.getByRole('link', { name: path.at(-1).name }).waitFor()
         const data = await where.evaluate(el => {
           const links = [...el.querySelectorAll('a')], start = links[0].getClientRects()[0], end = links.at(-1).getClientRects()[0]

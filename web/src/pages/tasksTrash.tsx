@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
-import { Input, Button, PageHeader, buttonStyle } from '../ui'
+import { Input, Button, ContentHeader, buttonStyle } from '../ui'
 import { useUrlSearch } from '../urlParams'
 import { failure, type TrashEntry } from './tasksApi'
 import { type Filters, plural, TaskViewSwitcher } from './tasksFilters'
@@ -131,10 +131,10 @@ export function TasksTrash({ filters }: { filters: Filters }) {
 
   return <main ref={main} className="tasks tasks-trash [@media(max-width:700px)]:[&_:is(button,input)]:min-h-target-coarse">
     <title>trash · tasks · neenmachine</title>
-    <PageHeader title="task Trash">
+    <ContentHeader title="task Trash">
       <nav className="tasks-views" aria-label="views"><TaskViewSwitcher filters={filters} /></nav>
       <Button type="button" className="ghost" onClick={() => void (location.state?.fromTaskSwitcher ? navigate(-1) : navigate('/tasks', { replace: true }))}>close Trash</Button>
-    </PageHeader>
+    </ContentHeader>
     <div className="tasks-trash-body min-h-0 overflow-auto p-[16px]">
       <div className="flex flex-wrap gap-[8px] max-w-[40rem] [&_.input]:flex-[1_1_14rem] [&_.input]:w-full" role="search" aria-label="Trash">
         <Input ref={input} type="search" aria-label="search Trash" placeholder="key, title, or project"

@@ -285,7 +285,7 @@ async function cell(context, origin, escaped, state, phone) {
     await uploaded.and(page.locator(':focus')).waitFor()
   } else {
     state.step = 'back to root on desktop'
-    await target(shell.locator('.page-header'), 'link', 'artifacts').click()
+    await target(shell.locator('.content-header'), 'link', 'artifacts').click()
     await waitForArtifactFolder(page, 'artifacts', rootPath)
   }
   state.step = 'search and clear'

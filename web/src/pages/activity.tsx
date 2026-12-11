@@ -9,7 +9,7 @@ import { textWorker, usePrefetchTextWorker, useTextWorker } from '../textWorker'
 import type { MarkdownProps } from '../Markdown'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
-import { Button, buttonStyle, type ChoiceOption, CutStart, Glyph as FileGlyph, PageHeader, Popover, SearchField, Select, metaStyle, factsStyle } from '../ui'
+import { Button, buttonStyle, type ChoiceOption, CutStart, Glyph as FileGlyph, RouteActions, Popover, SearchField, Select, metaStyle, factsStyle } from '../ui'
 import { kindOfName } from './artifactsApi'
 import { isArcRef, isComment, priorities as ticketPriorities, statuses, type Comment, type Status, type Ticket } from './tasksApi'
 import { statusName } from './tasksFilters'
@@ -886,11 +886,11 @@ export function Component() {
     [@media(max-width:700px)]:[&_.row>a]:box-border [@media(max-width:700px)]:[&_.row>a]:py-[6px]
     [&_.detail-panel:has([role=tablist])]:[--sticky-tabs:var(--pr-tabs-height)]">
     <title>activity · neenmachine</title>
-    <PageHeader title="activity">
+    <RouteActions title="activity">
       <div className="flex flex-wrap justify-end gap-x-[16px] gap-y-[4px] text-[12px] text-muted" role="group" aria-label="source status">
         {sources.map(source => <PollStatus key={source.name} source={source} />)}
       </div>
-    </PageHeader>
+    </RouteActions>
     <div ref={filterBar} className="relative flex flex-nowrap items-center gap-[6px] border-b border-line-soft px-gutter py-[8px]
       [&>.search-field]:ml-auto [&>.search-field]:min-w-0 [&_.choice-trigger-label]:sr-only [&_.choice-value]:flex-1 [&_.choice-value]:text-start
       [@media(max-width:700px)]:grid [@media(max-width:700px)]:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] [@media(max-width:700px)]:items-stretch

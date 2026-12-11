@@ -282,10 +282,12 @@ async function pressWrite(browser, engine, viewport, row) {
     const done = await focus()
     if (done === 'BODY') failures.push(`${label} done: focus on BODY`)
     // A keyed write must show where focus lands; a pointer press shows no ring.
-    // A list row draws the ring of its focused link (`.row:has(> a:focus-visible)`).
+    // The focused list link draws its ring on the same pseudo-element as its full-row hit area.
     else if (!row.pointer && !await page.evaluate(() => {
       const active = document.activeElement
-      return active.matches(':focus-visible') && [active, active.parentElement].some(element => getComputedStyle(element).outlineStyle !== 'none')
+      if (!active.matches(':focus-visible')) return false
+      const ring = getComputedStyle(active, active.matches('.row > a, .list-select-row') ? '::after' : null)
+      return ring.outlineStyle === 'solid' && parseFloat(ring.outlineWidth) >= 2
     })) failures.push(`${label} done: no visible focus on ${done}`)
     if (row.landing) {
       const text = await page.evaluate(() => document.activeElement.textContent.trim())

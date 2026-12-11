@@ -12,11 +12,11 @@ test('folder navigation rejects the previous context and requires its own enable
     const page = await browser.newPage()
     page.setDefaultTimeout(200)
     const render = (name, href, upload) => page.setContent(`
-      <main class="artifacts-browser"><header class="page-header">
+      <main class="artifacts-browser"><header class="content-header">
         <h1><span class="crumbs"><a href="${href}" aria-current="page">${name}</a></span></h1>
         <button ${upload ? '' : 'disabled'}>upload</button>
       </header></main>
-      <header class="page-header"><button>upload</button></header>`)
+      <header class="content-header"><button>upload</button></header>`)
     const destination = () => waitForArtifactFolder(page, 'test folder', childPath)
     await render('artifacts', '/artifacts', true)
     await assert.rejects(destination, errors.TimeoutError, 'root Upload must not satisfy child navigation')

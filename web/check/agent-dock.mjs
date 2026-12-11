@@ -182,15 +182,14 @@ async function checkPageNew(page, touch, stem) {
   } finally { page.off('request', record) }
 }
 
-async function checkDraftRoundTrip(page, touch, stem) {
+async function checkDraftRoundTrip(page, stem) {
   const tasks = `${base}/tasks?id=${ticket.key}`
   await page.goto(tasks)
   const dock = page.locator('.agent-dock, .agent-sheet')
   const field = dock.getByRole('textbox', { name: 'message', exact: true })
   const composer = page.locator('main.agent').getByRole('textbox', { name: 'message', exact: true })
-  const trigger = page.locator(touch ? '.agent-preview-trigger' : '.agent-shell-trigger')
-  const openPage = touch ? dock.getByRole('link', { name: 'open agent page' }) :
-    page.getByRole('navigation', { name: 'main' }).getByRole('link', { name: 'agent', exact: true })
+  const trigger = page.locator('.agent-shell-trigger')
+  const openPage = dock.getByRole('link', { name: 'open agent page' })
   const switcher = dock.getByRole('button', { name: /^switch conversation:/ })
   const existing = page.getByRole('menuitem', { name: row.title, exact: true })
   await trigger.click()
@@ -209,7 +208,7 @@ async function checkDraftRoundTrip(page, touch, stem) {
     await composer.fill(revised)
     await page.goBack()
     await page.waitForURL(tasks)
-    if (touch) await trigger.click()
+    await trigger.click()
     await dock.getByRole('button', { name: `switch conversation: ${row.title}`, exact: true }).waitFor()
     assert.equal(await field.inputValue(), revised, `${stem} cycle ${cycle}: /agent draft back in dock`)
   }
@@ -377,7 +376,7 @@ async function fullPageChrome(page, main, touch, stem) {
   const opening = await bar.boundingBox()
   const transcript = await chat.boundingBox()
   assert.equal(await bar.count(), 1)
-  assert.equal(await main.locator('.panel-bar, .page-header').count(), 0)
+  assert.equal(await main.locator('.panel-bar, .content-header').count(), 0)
   assert.ok(transcript.y <= 52 && opening.height <= 52, `${stem}: ${transcript.y}px before transcript; one ${opening.height}px bar`)
   assert.equal(await page.title(), `${row.title} · agent · neenmachine`)
   assert.equal(await back.isVisible(), touch)
@@ -771,8 +770,7 @@ async function checkFeedback(page, stem) {
     mock.freshStarts = 0
 
     await page.goto(`${base}/activity?id=1`)
-    const touch = page.viewportSize().width === 390
-    await page.locator(touch ? '.agent-preview-trigger' : '.agent-shell-trigger').click()
+    await page.locator('.agent-shell-trigger').click()
     const dock = page.locator('.agent-dock, .agent-sheet')
     await ready()
     const persisted = message('persisted-unknown', 'user', 'Delivery recorded before disconnect', {
@@ -818,20 +816,16 @@ try {
           const page = await context.newPage()
           page.setDefaultTimeout(6000)
           await page.goto(`${base}/activity?id=1`)
-          const trigger = page.locator(touch ? '.agent-preview-trigger' : '.agent-shell-trigger')
+          const trigger = page.locator('.agent-shell-trigger')
           await trigger.waitFor()
+          assert.equal(await trigger.count(), 1, 'one compact dock trigger')
           page.on('pageerror', error => console.error(error))
           const dock = touch ? page.getByRole('dialog', { name: 'agent', exact: true }) : page.getByRole('complementary', { name: 'agent dock' })
           const switcher = dock.getByRole('button', { name: /^switch conversation:/ })
           if (touch) await trigger.tap()
           else {
-            assert.match(await trigger.innerText(), /^Agent\s*\]$/)
-            const toggle = page.getByRole('button', { name: 'collapse sidebar', exact: true })
-            await toggle.click()
-            assert.equal(await trigger.innerText(), '')
             await trigger.hover()
             await page.getByRole('tooltip').filter({ hasText: 'agent dock' }).waitFor()
-            await page.getByRole('button', { name: 'expand sidebar', exact: true }).click()
             const dockButton = switcher
             const opener = page.getByRole('combobox', { name: 'source all sources', exact: true })
             await trigger.click()
@@ -925,14 +919,12 @@ try {
           }
           await composer.fill('unsent draft to share')
           const historyLength = await page.evaluate(() => history.length)
-          if (touch) await dock.getByRole('link', { name: 'open agent page' }).click()
-          else {
-            const nav = page.getByRole('navigation', { name: 'main' }).getByRole('link', { name: 'agent', exact: true })
-            assert.equal(await nav.getAttribute('href'), '/agent')
-            await nav.click()
-          }
+          assert.equal(await page.locator('#site-nav a[href="/agent"]').count(), 0)
+          const openPage = dock.getByRole('link', { name: 'open agent page' })
+          assert.equal(await openPage.getAttribute('href'), '/agent?id=example')
+          await openPage.click()
           await page.locator('main.agent').getByText('Service restart · canonical', { exact: true }).waitFor()
-            .catch(error => assert.fail(`${touch ? 'dock link' : 'plain /agent from sidebar'} keeps the dock conversation visible: ${error.message}`))
+            .catch(error => assert.fail(`dock link keeps the dock conversation visible: ${error.message}`))
           await page.waitForURL(`${base}/agent?id=example`)
           const main = page.locator('main.agent')
           await fullPageChrome(page, main, touch, stem)
@@ -942,11 +934,9 @@ try {
           assert.equal(mock.feeds.size, 1, 'the original event stream is still open')
           const priorKey = await page.evaluate(() => window.history.state.key)
           const reentryLength = await page.evaluate(() => history.length)
-          if (touch) {
-            await page.keyboard.press(await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k'))
-            await page.getByRole('combobox', { name: 'page or search text' }).fill('agent')
-            await page.getByRole('option', { name: /^agent\b/ }).click()
-          } else await page.getByRole('navigation', { name: 'main' }).getByRole('link', { name: 'agent', exact: true }).click()
+          await page.keyboard.press(await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k'))
+          await page.getByRole('combobox', { name: 'page or search text' }).fill('agent')
+          await page.getByRole('option', { name: /^agent\b/ }).click()
           await page.waitForFunction(key => window.history.state.key !== key, priorKey)
           await page.waitForURL(`${base}/agent?id=example`).catch(() => assert.fail('plain /agent re-entry keeps the selected thread'))
           await page.locator('main.agent').getByText('Service restart · canonical', { exact: true }).waitFor()
@@ -1136,7 +1126,7 @@ try {
           if (!touch) await resizeDock(page, dock, trigger)
           await checkPageNew(page, touch, stem)
           await checkStartStage(page, touch, stem)
-          if ((width === 1440 && scheme === 'light') || (touch && scheme === 'dark')) await checkDraftRoundTrip(page, touch, stem)
+          if ((width === 1440 && scheme === 'light') || (touch && scheme === 'dark')) await checkDraftRoundTrip(page, stem)
           if (width === 1440 && scheme === 'light') await checkPendingNew(page, stem)
           await checkFeedback(page, stem)
           console.log(`pass ${engine.name()} ${width} ${scheme}`)
