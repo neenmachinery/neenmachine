@@ -278,7 +278,7 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
     await page.reload()
     await fixture.sentinel(page).waitFor({ state: 'visible' })
     assert.equal(await page.evaluate(() => localStorage.getItem('nm.sidebar-collapsed')), '1', `${label}: collapsed state was not persisted`)
-    await page.locator('.app.collapsed').waitFor()
+    await page.getByRole('button', { name: 'expand sidebar' }).and(page.locator('[aria-expanded=false]')).waitFor()
     await inspect(page, `${label} persisted collapsed shell`, matrix.minimum, tabKey)
   }
 }

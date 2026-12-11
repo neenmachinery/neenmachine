@@ -16,7 +16,6 @@ const rawContract = [
   ['menu-row', /\.menu-row(?![\w-])/, checkRawMenuRow],
   ['icon-button', /\.icon-button(?![\w-])/, checkRawIcon],
   ['[aria-pressed]', /\[(?:aria-pressed|aria-selected)=/, checkRawPressed],
-  ['nav a', /nav a/, checkRawNav],
   ['data-ui', /\[data-ui=/, checkRawDataUI],
 ]
 const rawOwners = Object.fromEntries(rawContract.map(([family]) => [family, new Set()]))
@@ -46,7 +45,7 @@ function auditAtRules(css, file, first, topImports) {
 
 function auditEntryLayer(file, rules, order) {
   assert.deepEqual(rules.filter(node => node.name === 'source').map(node => node.params),
-    ['"./ui.tsx"', '"./choices.tsx"', '"./Dialog.tsx"', '"../check/choices-harness.tsx"'])
+    ['"./ui.tsx"', '"./choices.tsx"', '"./Dialog.tsx"', '"./AppShell.tsx"', '"../check/choices-harness.tsx"'])
   assert.equal(rules[0].name, 'layer')
   assert.equal(rules[0].params, order)
   assert.equal(rules[0].nodes, undefined)
@@ -108,7 +107,13 @@ function auditStylesheets() {
     auditAtRules(css, file, rules[0], topImports)
     if (file === 'app.css') auditEntryLayer(file, rules, order)
     else auditLegacyLayer(file, rules, topImports)
-    if (file === 'style.css') css.walkRules(recordRawOwners)
+    if (file === 'style.css') css.walkRules(rule => {
+      assert.doesNotMatch(rule.selector, /\.(?:app|sidebar(?:-top|-foot)?|brand(?:-mark)?|nav-label|site-menu|revision|collapsed|collapse-button|touch-label|search-button|menu-button|agent-(?:shell|footer)-trigger|with-agent-dock|resizing)(?![\w-])/,
+        `restored a legacy shell owner: ${rule.selector}`)
+      assert(!rule.selectors.some(selector => selector === '.content' || selector === '.content > main'),
+        `restored a legacy layout owner: ${rule.selector}`)
+      recordRawOwners(rule)
+    })
     css.walkDecls(node => {
       if (!node.important) return
       assert(existingImportant.delete(`${file}:${node.parent.selector}:${node.prop}:${node.value}`), `${file}: new or changed ${node}`)
@@ -427,18 +432,27 @@ async function checkRawPressed(page, phone) {
   return rawStyles(toggle, { backgroundColor: 'var(--bg-selected)' })
 }
 
-async function checkRawNav(page) {
-  // Both real shell NavItem branches render ListRow. Use the same public HTML/style
-  // specimen approach as the token probes to exercise the retained raw arm as well.
-  await page.evaluate(() => {
-    const fixture = document.createElement('div')
-    fixture.id = 'raw-nav-probe'
-    fixture.className = 'site-menu'
-    fixture.innerHTML = '<nav><a href="/tasks" aria-current="page">raw nav</a></nav>'
-    document.body.append(fixture)
-  })
-  try { return await rawStyles(page.locator('#raw-nav-probe a'), { backgroundColor: 'var(--bg-selected)' }) }
-  finally { await page.locator('#raw-nav-probe').evaluate(node => node.remove()) }
+async function checkShellNav(page, phone) {
+  await page.goto(base)
+  await page.getByText('ux-shell-service', { exact: true }).waitFor()
+  const menu = page.getByRole('dialog', { name: 'main' })
+  if (phone) {
+    await btn(page, 'open menu').tap()
+    await menu.waitFor()
+    await menu.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)))
+  }
+  const nav = phone ? menu.getByRole('navigation') : page.locator('#site-nav')
+  const current = nav.locator('a[aria-current=page]')
+  assert.equal(await current.count(), 1)
+  assert.equal(await current.getAttribute('href'), '/')
+  await rawStyles(current, { color: 'var(--fg)', textDecorationLine: 'underline', borderWidth: '0px' })
+  await rawTarget(current, phone ? 44 : 40)
+  const ownership = await assertNoRawOverlap(page)
+  if (phone) {
+    await page.keyboard.press('Escape')
+    await menu.waitFor({ state: 'hidden' })
+  }
+  return ownership
 }
 
 async function checkRawDataUI(page, phone) {
@@ -464,6 +478,7 @@ async function checkRawOwnership(page, phone) {
   await page.goto(`${base}/tasks?status=todo`)
   const results = {}
   for (const [family, , probe] of rawContract) results[family] = { probe: await probe(page, phone), ownership: await assertNoRawOverlap(page) }
+  results['shell nav'] = await checkShellNav(page, phone)
   return results
 }
 
