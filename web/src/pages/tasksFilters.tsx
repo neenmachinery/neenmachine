@@ -2,7 +2,7 @@ import { Menu as ViewMenu } from '@base-ui/react/menu'
 import { type ReactNode, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { Dialog, focusInModal, openDialog } from '../Dialog'
-import { Button, CheckGroup, CheckMenu, type ChoiceOption, DismissLayer, Select, useClosable, useDesktop } from '../ui'
+import { Input, Button, CheckGroup, CheckMenu, type ChoiceOption, DismissLayer, Select, useClosable, useDesktop } from '../ui'
 import { type ParamChanges } from '../urlParams'
 import { type ArcStatus, failure, priorities, query, type Priority, type SavedView, type Status, statuses } from './tasksApi'
 import { staleView, useSavedViews, useViewWrite, type ViewWrite } from './tasksViews'
@@ -79,7 +79,7 @@ export function LabelFilter({ value, onChange }: { value: string[]; onChange: (l
   const text = value.join(', ')
   const [invalid, setInvalid] = useState(!validLabels(value))
   return <>
-    <input className="input tasks-label-filter" type="search" aria-label="label" placeholder="label" defaultValue={text}
+    <Input className="w-[128px] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:flex-[1_1_6rem]" type="search" aria-label="label" placeholder="label" defaultValue={text}
       aria-invalid={invalid || undefined} aria-describedby={invalid ? 'tasks-label-error' : undefined}
       autoComplete="off" spellCheck={false} onChange={(event) => { if (validLabels(parseLabels(event.currentTarget.value))) setInvalid(false) }}
       onBlur={(event) => {
@@ -88,7 +88,7 @@ export function LabelFilter({ value, onChange }: { value: string[]; onChange: (l
         else if (labels.join(', ') !== text) onChange(labels)
       }}
       onKeyDown={(event) => event.key === 'Enter' && event.currentTarget.blur()} />
-    {invalid && <p className="alert tasks-label-error" id="tasks-label-error" role="alert">
+    {invalid && <p className="alert order-1 basis-full m-0" id="tasks-label-error" role="alert">
       labels must start with a letter or number and use only lowercase letters, numbers, _ or - (32 max each). separate up to 20 labels with commas.
     </p>}
   </>
@@ -100,8 +100,8 @@ export function Choices({ label, all, value, onChange }: { label: string; all: C
   if (!useDesktop()) return <CheckGroup label={label} options={all} values={value} onValuesChange={onChange} />
   const names = all.filter((option) => value.includes(option.value)).map((option) => option.label)
   return <CheckMenu label={`filter by ${label}`} options={all} values={value} onValuesChange={onChange}
-    trigger={<button type="button" className="button" title={`filter by ${label}`}>
-      <span className="label">{names.length ? `${label}: ${names.join(', ')}` : `any ${label}`}</span></button>} />
+    trigger={<Button type="button" title={`filter by ${label}`}>
+      <span className="label">{names.length ? `${label}: ${names.join(', ')}` : `any ${label}`}</span></Button>} />
 }
 
 type SetFilter = (changes: ParamChanges) => void
@@ -117,34 +117,34 @@ export function TicketFilters({ filters, listName, projectOptions, arcOptions, s
   const { view, project } = filters
   const tickets = isTicketView(view)
   const count = [project, filters.arc, filters.status.length, filters.priority.length, filters.labels.length].filter(Boolean).length
-  const controls = <div className="tasks-filters">
+  const controls = <div className="tasks-filters contents [--tasks-target:var(--target-pointer)] [@media(max-width:700px),(any-pointer:coarse)]:[--tasks-target:var(--target)] [.dialog_&]:flex [.dialog_&]:flex-wrap [.dialog_&]:gap-[6px]">
     {view !== 'projects' && (
-      <div className="tasks-project-filter"><Select label="project" value={project} onValueChange={(key) => setFilter({ project: key, arc: null, id: null, tab: null })}
+      <div className="min-w-0 max-w-full [&_:is(.choice-trigger,.choice-input-group)]:max-w-full [@media(max-width:700px)]:[&_:is(.choice-trigger,.choice-input-group)]:w-full [@media(max-width:700px)]:basis-full [@media(max-width:700px)]:[&_.choice-value]:whitespace-normal [@media(max-width:700px)]:[&_.choice-value]:wrap-anywhere [@media(max-width:700px)]:[&_.choice-value]:text-start"><Select label="project" value={project} onValueChange={(key) => setFilter({ project: key, arc: null, id: null, tab: null })}
         placeholder={view === 'docs' ? 'choose a project' : 'all active projects'} options={tickets ? [{ value: '', label: 'all active projects' }, ...projectOptions] : projectOptions} /></div>
     )}
     {tickets && <>
-      <div className="tasks-ticket-choices">
+      <div className="tasks-ticket-choices contents [@media(max-width:700px)]:grid [@media(max-width:700px)]:grid-cols-[max-content_minmax(0,1fr)] [@media(max-width:700px)]:gap-x-[16px] [@media(max-width:700px)]:gap-y-[6px] [@media(max-width:700px)]:basis-full">
         <Choices label="status" all={statusOptions} value={filters.status} onChange={(value) => setFilter({ status: value.join(',') })} />
         <Choices label="priority" all={priorityOptions} value={filters.priority} onChange={(value) => setFilter({ priority: value.join(',') })} />
       </div>
-      {project && <span className="tasks-arc-filter"><Select label="arc" value={filters.arc} active={!!filters.arc} fit
+      {project && <span className="contents [@media(max-width:700px)]:block [@media(max-width:700px)]:basis-full [@media(max-width:700px)]:[&_.choice-trigger]:w-full"><Select label="arc" value={filters.arc} active={!!filters.arc} fit
         onValueChange={(arc) => setFilter({ arc, id: null, tab: null })}
         options={[{ value: '', label: 'all arcs' }, { value: 'none', label: 'unassigned' }, ...arcOptions]} /></span>}
       <LabelFilter key={filters.labels.join(',')} value={filters.labels} onChange={(labels) => setFilter({ label: labels })} />
       {count > 0 && (
-        <button type="button" className="button ghost filter-clear" onClick={(event) => {
+        <Button type="button" className="ghost filter-clear" onClick={(event) => {
           event.currentTarget.parentElement?.querySelector('button')?.focus()
           setFilter({ project: null, arc: null, status: null, priority: null, label: null, id: null, tab: null })
-        }}>clear</button>
+        }}>clear</Button>
       )}
     </>}
   </div>
   if (desktop || !tickets) return controls
   return <>
-    <button type="button" className="button" aria-haspopup="dialog" aria-label={count ? `filters, ${count} active` : undefined}
+    <Button type="button" aria-haspopup="dialog" aria-label={count ? `filters, ${count} active` : undefined}
       onClick={(event) => openDialog(event, () => setFiltering(true))}>
-      filters{count > 0 && <span className="tasks-filter-count" aria-hidden="true">{count}</span>}
-    </button>
+      filters{count > 0 && <span className="inline-block min-w-4 ml-[6px] px-[4px] rounded-control box-border bg-primary text-on-primary text-[11px]/[16px] font-medium text-center tabular-nums" aria-hidden="true">{count}</span>}
+    </Button>
     <Dialog open={filtering} onOpenChange={setFiltering} title={`filter ${listName}`} closeLabel="done">
       {(done) => <>{controls}<div className="dialog-actions">{done}</div></>}
     </Dialog>
@@ -178,41 +178,41 @@ export function TaskViewSwitcher({ filters }: { filters: Filters }) {
         nextAction.current = null
       }
     }}>
-      <ViewMenu.Trigger ref={trigger} className="choice-trigger tasks-view-trigger" data-task-view-trigger="">
-        <span>{label ? <><span className="choice-trigger-label tasks-view-prefix">view:</span> {label}</> : <span className="choice-trigger-label">ticket views</span>}</span>
-        <svg className="choice-caret" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m5 6 3 3 3-3" /></svg>
+      <ViewMenu.Trigger data-primitive="" ref={trigger} className="choice-trigger relative flex items-center justify-between gap-[6px] box-border min-h-target-pointer min-w-target-pointer [@media(max-width:700px),(any-pointer:coarse)]:min-h-(--target) [@media(max-width:700px),(any-pointer:coarse)]:min-w-(--target) px-[9px] py-[6px] border-0 rounded-control text-inherit bg-transparent font-mono text-[13px]/[20px] cursor-default touch-manipulation focus-visible:[outline:var(--focus-ring-width)_solid_var(--accent)] focus-visible:outline-offset-(--focus-ring-offset) data-disabled:text-muted data-disabled:cursor-not-allowed not-data-disabled:active:underline [@media(max-width:700px)]:flex-none" data-task-view-trigger="">
+        <span>{label ? <><span data-primitive="" className="choice-trigger-label text-muted [@media(max-width:700px)]:sr-only">view:</span> {label}</> : <span data-primitive="" className="choice-trigger-label text-muted">ticket views</span>}</span>
+        <svg data-primitive="" className="choice-caret flex shrink-0 text-muted fill-current" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m5 6 3 3 3-3" /></svg>
       </ViewMenu.Trigger>
       <ViewMenu.Portal>
         <DismissLayer of={ViewMenu.Backdrop} />
-        <ViewMenu.Positioner className="choice-positioner tasks-view-positioner" align="start" sideOffset={4}>
-          <ViewMenu.Popup className="choice-popup choice-menu tasks-view-menu" aria-label="ticket views"
+        <ViewMenu.Positioner data-primitive="" className="choice-positioner z-(--layer-popup) outline-none" align="start" sideOffset={4}>
+          <ViewMenu.Popup data-primitive="" className="choice-popup choice-menu box-border w-[min(15rem,calc(100vw-16px))] max-h-[min(22.5rem,var(--available-height))] overflow-auto overscroll-contain p-[4px] border-0 rounded-control outline-none text-fg [box-shadow:var(--shadow-pop)] [background:linear-gradient(var(--bg),var(--bg))_bottom/100%_16px_no-repeat_local,linear-gradient(transparent,color-mix(in_srgb,var(--fg)_14%,transparent))_bottom/100%_16px_no-repeat_scroll,var(--bg)]" aria-label="ticket views"
             // Back to the trigger, unless a dialog took focus while the menu closed (the palette, opened over it with ⌘K).
             finalFocus={() => !focusInModal() && trigger.current}>
-            {queues.map(({ name, search }) => <ViewMenu.Item key={name} className="choice-option choice-menu-item"
+            {queues.map(({ name, search }) => <ViewMenu.Item data-primitive="" key={name} className="choice-option choice-menu-item box-border flex items-center justify-between gap-[7px] min-h-target-pointer min-w-target-pointer [@media(max-width:700px),(any-pointer:coarse)]:min-h-(--target) [@media(max-width:700px),(any-pointer:coarse)]:min-w-(--target) px-[8px] py-[6px] cursor-default select-none touch-manipulation focus-visible:[outline:var(--focus-ring-width)_solid_var(--accent)] focus-visible:outline-offset-(--focus-ring-offset) not-data-disabled:data-highlighted:bg-selected not-data-disabled:data-popup-open:bg-selected not-data-disabled:active:underline data-disabled:text-muted data-disabled:cursor-not-allowed"
               onClick={() => void navigate(`/tasks?${search}`)}>{name}</ViewMenu.Item>)}
-            <ViewMenu.Item className="choice-option choice-menu-item" disabled={filters.view === 'trash'}
+            <ViewMenu.Item data-primitive="" className="choice-option choice-menu-item box-border flex items-center justify-between gap-[7px] min-h-target-pointer min-w-target-pointer [@media(max-width:700px),(any-pointer:coarse)]:min-h-(--target) [@media(max-width:700px),(any-pointer:coarse)]:min-w-(--target) px-[8px] py-[6px] cursor-default select-none touch-manipulation focus-visible:[outline:var(--focus-ring-width)_solid_var(--accent)] focus-visible:outline-offset-(--focus-ring-offset) not-data-disabled:data-highlighted:bg-selected not-data-disabled:data-popup-open:bg-selected not-data-disabled:active:underline data-disabled:text-muted data-disabled:cursor-not-allowed" disabled={filters.view === 'trash'}
               onClick={() => void navigate(taskTrashPath, { state: { fromTaskSwitcher: true } })}>trash</ViewMenu.Item>
-            <ViewMenu.Separator className="tasks-view-separator" />
-            {isTicketView(filters.view) && <ViewMenu.Item className="choice-option choice-menu-item"
+            <ViewMenu.Separator data-primitive="" className="m-[4px] border-0 border-t border-line-soft" />
+            {isTicketView(filters.view) && <ViewMenu.Item data-primitive="" className="choice-option choice-menu-item box-border flex items-center justify-between gap-[7px] min-h-target-pointer min-w-target-pointer [@media(max-width:700px),(any-pointer:coarse)]:min-h-(--target) [@media(max-width:700px),(any-pointer:coarse)]:min-w-(--target) px-[8px] py-[6px] cursor-default select-none touch-manipulation focus-visible:[outline:var(--focus-ring-width)_solid_var(--accent)] focus-visible:outline-offset-(--focus-ring-offset) not-data-disabled:data-highlighted:bg-selected not-data-disabled:data-popup-open:bg-selected not-data-disabled:active:underline data-disabled:text-muted data-disabled:cursor-not-allowed"
               onClick={() => { nextAction.current = { kind: 'save', filters } }}>save current filters</ViewMenu.Item>}
             {data?.map(view => <ViewMenu.SubmenuRoot key={view.id}>
-              <ViewMenu.SubmenuTrigger className="choice-option choice-menu-item" openOnHover={false}>
-                <span className="choice-value">{view.name}</span><span className="choice-caret" aria-hidden="true">›</span>
+              <ViewMenu.SubmenuTrigger data-primitive="" className="choice-option choice-menu-item box-border flex items-center justify-between gap-[7px] min-h-target-pointer min-w-target-pointer [@media(max-width:700px),(any-pointer:coarse)]:min-h-(--target) [@media(max-width:700px),(any-pointer:coarse)]:min-w-(--target) px-[8px] py-[6px] cursor-default select-none touch-manipulation focus-visible:[outline:var(--focus-ring-width)_solid_var(--accent)] focus-visible:outline-offset-(--focus-ring-offset) not-data-disabled:data-highlighted:bg-selected not-data-disabled:data-popup-open:bg-selected not-data-disabled:active:underline data-disabled:text-muted data-disabled:cursor-not-allowed" openOnHover={false}>
+                <span data-primitive="" className="choice-value min-w-0 truncate">{view.name}</span><span data-primitive="" className="choice-caret flex shrink-0 text-muted fill-current" aria-hidden="true">›</span>
               </ViewMenu.SubmenuTrigger>
               <ViewMenu.Portal>
-                <ViewMenu.Positioner className="choice-positioner tasks-view-positioner" align="start" sideOffset={4}>
-                  <ViewMenu.Popup className="choice-popup choice-menu tasks-view-menu" aria-label={view.name}>
-                    <div className="tasks-view-full-name">{view.name}</div>
-                    <ViewMenu.Item className="choice-option choice-menu-item" onClick={() => void navigate(view.url)}>open view</ViewMenu.Item>
-                    <ViewMenu.Item className="choice-option choice-menu-item" onClick={() => { nextAction.current = { kind: 'rename', view } }}>rename view</ViewMenu.Item>
-                    <ViewMenu.Item className="choice-option choice-menu-item" onClick={() => { nextAction.current = { kind: 'delete', view } }}>delete view</ViewMenu.Item>
+                <ViewMenu.Positioner data-primitive="" className="choice-positioner z-(--layer-popup) outline-none" align="start" sideOffset={4}>
+                  <ViewMenu.Popup data-primitive="" className="choice-popup choice-menu box-border w-[min(15rem,calc(100vw-16px))] max-h-[min(22.5rem,var(--available-height))] overflow-auto overscroll-contain p-[4px] border-0 rounded-control outline-none text-fg [box-shadow:var(--shadow-pop)] [background:linear-gradient(var(--bg),var(--bg))_bottom/100%_16px_no-repeat_local,linear-gradient(transparent,color-mix(in_srgb,var(--fg)_14%,transparent))_bottom/100%_16px_no-repeat_scroll,var(--bg)]" aria-label={view.name}>
+                    <div data-primitive="" className="tasks-view-full-name px-[8px] py-[6px] text-muted wrap-anywhere">{view.name}</div>
+                    <ViewMenu.Item data-primitive="" className="choice-option choice-menu-item box-border flex items-center justify-between gap-[7px] min-h-target-pointer min-w-target-pointer [@media(max-width:700px),(any-pointer:coarse)]:min-h-(--target) [@media(max-width:700px),(any-pointer:coarse)]:min-w-(--target) px-[8px] py-[6px] cursor-default select-none touch-manipulation focus-visible:[outline:var(--focus-ring-width)_solid_var(--accent)] focus-visible:outline-offset-(--focus-ring-offset) not-data-disabled:data-highlighted:bg-selected not-data-disabled:data-popup-open:bg-selected not-data-disabled:active:underline data-disabled:text-muted data-disabled:cursor-not-allowed" onClick={() => void navigate(view.url)}>open view</ViewMenu.Item>
+                    <ViewMenu.Item data-primitive="" className="choice-option choice-menu-item box-border flex items-center justify-between gap-[7px] min-h-target-pointer min-w-target-pointer [@media(max-width:700px),(any-pointer:coarse)]:min-h-(--target) [@media(max-width:700px),(any-pointer:coarse)]:min-w-(--target) px-[8px] py-[6px] cursor-default select-none touch-manipulation focus-visible:[outline:var(--focus-ring-width)_solid_var(--accent)] focus-visible:outline-offset-(--focus-ring-offset) not-data-disabled:data-highlighted:bg-selected not-data-disabled:data-popup-open:bg-selected not-data-disabled:active:underline data-disabled:text-muted data-disabled:cursor-not-allowed" onClick={() => { nextAction.current = { kind: 'rename', view } }}>rename view</ViewMenu.Item>
+                    <ViewMenu.Item data-primitive="" className="choice-option choice-menu-item box-border flex items-center justify-between gap-[7px] min-h-target-pointer min-w-target-pointer [@media(max-width:700px),(any-pointer:coarse)]:min-h-(--target) [@media(max-width:700px),(any-pointer:coarse)]:min-w-(--target) px-[8px] py-[6px] cursor-default select-none touch-manipulation focus-visible:[outline:var(--focus-ring-width)_solid_var(--accent)] focus-visible:outline-offset-(--focus-ring-offset) not-data-disabled:data-highlighted:bg-selected not-data-disabled:data-popup-open:bg-selected not-data-disabled:active:underline data-disabled:text-muted data-disabled:cursor-not-allowed" onClick={() => { nextAction.current = { kind: 'delete', view } }}>delete view</ViewMenu.Item>
                   </ViewMenu.Popup>
                 </ViewMenu.Positioner>
               </ViewMenu.Portal>
             </ViewMenu.SubmenuRoot>)}
-            {isError ? <ViewMenu.Item className="choice-option choice-menu-item" closeOnClick={false} onClick={() => void refetch()}>
+            {isError ? <ViewMenu.Item data-primitive="" className="choice-option choice-menu-item box-border flex items-center justify-between gap-[7px] min-h-target-pointer min-w-target-pointer [@media(max-width:700px),(any-pointer:coarse)]:min-h-(--target) [@media(max-width:700px),(any-pointer:coarse)]:min-w-(--target) px-[8px] py-[6px] cursor-default select-none touch-manipulation focus-visible:[outline:var(--focus-ring-width)_solid_var(--accent)] focus-visible:outline-offset-(--focus-ring-offset) not-data-disabled:data-highlighted:bg-selected not-data-disabled:data-popup-open:bg-selected not-data-disabled:active:underline data-disabled:text-muted data-disabled:cursor-not-allowed" closeOnClick={false} onClick={() => void refetch()}>
               retry loading saved views
-            </ViewMenu.Item> : isPending || data?.length === 0 ? <div className="choice-empty" role="status">
+            </ViewMenu.Item> : isPending || data?.length === 0 ? <div className="px-[8px] py-[6px] text-muted wrap-anywhere" role="status">
               {isPending ? 'loading saved views…' : 'no saved views'}
             </div> : null}
           </ViewMenu.Popup>
@@ -232,14 +232,14 @@ function ViewDialog({ action, close }: { action: ViewAction; close: () => void }
   const canSubmit = !current && (deleting || !!name.trim())
   const title = { save: 'save view', rename: 'rename view', delete: 'delete saved view' }[action.kind]
   return <Dialog open onOpenChange={close} title={title} intent={deleting ? 'danger' : 'default'} busy={write.isPending}
-    className="tasks-view-dialog" description={deleting ? <p>permanently delete “{action.view.name}”? this removes only the saved view. tickets are unchanged.</p>
+    className="[&_.button]:min-w-target-pointer [&_.button]:min-h-target-pointer [@media(max-width:700px),(any-pointer:coarse)]:[&_.button]:min-w-(--target) [@media(max-width:700px),(any-pointer:coarse)]:[&_.button]:min-h-(--target)" description={deleting ? <p>permanently delete “{action.view.name}”? this removes only the saved view. tickets are unchanged.</p>
       : action.kind === 'save' ? 'save the current ticket filters.' : undefined}>
     {(cancel, complete) => <form onSubmit={event => {
       event.preventDefault()
       if (canSubmit) write.mutate(payload, { onSuccess: () => complete() })
     }}>
-      {!deleting && <label className="tasks-view-name">name
-        <input className="input" value={name} required readOnly={write.isPending} autoComplete="off"
+      {!deleting && <label className="grid gap-[4px] mt-[10px] [&_.input]:w-full">name
+        <Input value={name} required readOnly={write.isPending} autoComplete="off"
           aria-invalid={write.error && !current ? true : undefined} aria-describedby={write.error ? 'tasks-view-error' : undefined}
           onChange={event => { setName(event.target.value); if (write.error && !current) write.reset() }} />
       </label>}

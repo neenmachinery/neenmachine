@@ -46,7 +46,7 @@ h1 { margin: 0 0 .35rem; font-size: 20px; line-height: 26px; letter-spacing: -.0
 h2 { margin: 2rem 0 .75rem; font-size: 16px; line-height: 21px; }
 
 /* Raw route controls only. Public primitive states live in their TSX modules. */
-.button:not(:where([data-primitive])), .input:not(:where([data-primitive])), .select {
+.button:not(:where([data-primitive])), .input:not(:where([data-primitive])) {
   box-sizing: border-box; height: var(--control); border: 1px solid var(--line-control); border-radius: var(--radius-control);
   background: var(--bg); color: var(--fg); font: 13px/20px var(--font-mono);
 }
@@ -66,12 +66,7 @@ h2 { margin: 2rem 0 .75rem; font-size: 16px; line-height: 21px; }
 .button:not(:where([data-primitive])):is(:disabled, [aria-disabled='true']) { opacity: .55; cursor: default; }
 .input:not(:where([data-primitive])) { padding: 0 8px; }
 .input:not(:where([data-primitive]))::placeholder { color: var(--muted); }
-.select {
-  appearance: none; padding: 0 26px 0 8px; cursor: pointer;
-  background: var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'%3E%3Cpath d='M2 3.5 5 6.5 8 3.5' fill='none' stroke='%23888' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 8px center;
-}
-.select option { background: var(--bg); color: var(--fg); }
-:is(.input:not(:where([data-primitive])), .select):focus-visible { border-color: var(--accent); outline: 1px solid var(--accent); outline-offset: 0; }
+.input:not(:where([data-primitive])):focus-visible { border-color: var(--accent); outline: 1px solid var(--accent); outline-offset: 0; }
 .icon-button:not(:where([data-primitive])) {
   display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--radius-control);
   background: none; color: var(--muted); cursor: pointer; touch-action: manipulation;
@@ -428,13 +423,13 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
    line, a gap. A write error goes directly before the footer and takes that row: on a one-line error the buttons stay where they were, so a retry
    presses the button, not the error (NM-188). */
 .dialog { --error-gap: 6px; --error-row: calc(18px + 2 * var(--error-gap)); }
-.dialog[data-error-row] > :is(.actions, .tasks-actions):has(.primary, .danger), .dialog[data-error-row] > form > .actions:has(.primary, .danger) {
+.dialog[data-error-row] > .actions:has(.primary, .danger), .dialog[data-error-row] > form > .actions:has(.primary, .danger) {
   margin-top: 0; padding-top: var(--error-row);
 }
-.dialog > .form-error:has(+ :is(.actions, .tasks-actions)), .dialog > form > .form-error:has(+ .actions) {
+.dialog > .form-error:has(+ .actions), .dialog > form > .form-error:has(+ .actions) {
   box-sizing: border-box; min-height: var(--error-row); margin: 0; padding-block: var(--error-gap); line-height: 18px;
 }
-.dialog .form-error + :is(.actions, .tasks-actions) { --error-row: 0px; }
+.dialog .form-error + .actions { --error-row: 0px; }
 @media (max-width: 700px) {
   .dialog { inset: auto 0 0; width: 100%; max-height: calc(100dvh - max(12px, env(safe-area-inset-top)));
     padding: 16px max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
@@ -472,11 +467,6 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
 /* Notice actions (undo, retry, show) meet the target size. */
 :root { --notice-action: var(--target-pointer); }
 @media (any-pointer: coarse) { :root { --notice-action: var(--target-coarse); } }
-/* The tasks list and panel always keep room to scroll their last row and action clear of an undo notice, so nothing
-   moves when one opens or closes: one notice (action, 8px padding and border), the 16px offset, and 8px for the stack. */
-.tasks :is(.list-column, .detail-panel) {
-  box-sizing: border-box; padding-bottom: calc(var(--notice-action) + 18px + 24px + env(safe-area-inset-bottom));
-}
 
 /* Relay administration */
 .content > main.relay { display: flex; flex-direction: column; max-width: none; height: 100%; padding: 0; }
@@ -571,351 +561,6 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
 @media (max-width: 700px) {
   .dialog.palette { inset: 0 0 auto; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
     border-radius: var(--radius-control); transform-origin: center top; }
-}
-
-
-/* ==== tasks page (/tasks): every rule here is scoped to the tasks page or a .tasks- class ==== */
-/* The page fills the area like activity: header and filters stay put, the list and the panel scroll on their own. */
-.content > main.tasks { display: flex; flex-direction: column; max-width: none; height: 100%; padding: 0; }
-.tasks .list-detail { flex: 1; min-height: 0; }
-.tasks .list-column { height: 100%; overflow: auto; }
-.tasks .page-header .page-actions > .button.primary { min-height: var(--target-pointer); }
-@media (any-pointer: coarse) {
-  .tasks .page-header .page-actions > .button.primary { min-height: var(--target-coarse); }
-}
-.tasks-views { display: flex; gap: 2px; }
-.tasks-views .button { min-width: var(--tasks-target); }
-:is(.tasks-views, .tasks .filter-bar, .tasks-filters) { --tasks-target: var(--target-pointer); }
-.tasks-views .button,
-:is(.tasks .filter-bar, .tasks-filters) > :is(.button, .input):not(:where([data-primitive])),
-.tasks-ticket-choices > .button:not(:where([data-primitive])) { min-height: var(--tasks-target); }
-/* Inline in the filter bar; a wrapping group of its own in the phone filter sheet. */
-.tasks-filters { display: contents; }
-.dialog .tasks-filters { display: flex; flex-wrap: wrap; gap: 6px; }
-.tasks-filter-count {
-  display: inline-block; min-width: 16px; margin-left: 6px; padding: 0 4px; border-radius: var(--radius-control); box-sizing: border-box;
-  background: var(--accent); color: var(--on-accent); font-size: 11px; font-weight: 500; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums;
-}
-.tasks-tickets { display: contents; }
-.tasks-feed { display: inline-flex; align-items: center; gap: 4px; min-width: 0; font-size: 12px; }
-.tasks-feed > .button { flex: none; }
-.tasks-feed-text { overflow: hidden; min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
-.tasks-views a[aria-current] { background: var(--bg-selected); color: var(--fg); }
-.tasks-label-filter { width: 8rem; }
-.tasks-label-error { order: 1; flex-basis: 100%; margin: 0; }
-.tasks-arc-filter, .tasks-ticket-choices { display: contents; }
-.tasks-project-filter { min-width: 0; max-width: 100%; }
-.tasks-project-filter :is(.choice-trigger, .choice-input-group) { max-width: 100%; }
-.tasks-key { font-family: var(--font-mono); font-size: 12px; line-height: 18px; flex: none; color: var(--muted); font-weight: 400; }
-.tasks-tag {
-  display: inline-block; padding: 0 6px; border: 1px solid var(--line-control); border-radius: var(--radius-control);
-  color: var(--muted); font-size: 11px; font-weight: 500; line-height: 18px; text-decoration: none; white-space: nowrap;
-}
-.cell.tasks-tag { flex: none; margin-right: 8px; }
-/* A detail tag (arc title, label) wraps inside the panel instead of running past its edge. */
-.tasks-controls .tasks-tag { max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; white-space: normal; }
-@media (hover: hover) and (pointer: fine) { a.tasks-tag:hover { background: var(--bg-hover); border-color: var(--line-strong); color: var(--fg); } }
-.tasks-tickets .row {
-  /* 701-860px: status is hidden; priority fits "no priority" at 12px, as on wider lists. */
-  grid-template-columns: minmax(0, 3fr) repeat(2, minmax(0, 1fr)) 5rem minmax(0, 1fr) 10.5rem;
-  box-sizing: border-box;
-  column-gap: 8px;
-  min-height: 36px;
-}
-.tasks-tickets .row > :is(a, .list-select-row) { min-height: 35px; padding-right: 0; }
-.tasks-tickets .row .tasks-key { width: 6.5rem; font-variant-numeric: tabular-nums; }
-.tasks-ticket-scope, .tasks-ticket-state { display: contents; }
-.tasks-ticket-dot, .tasks-ticket-status { display: none; }
-.tasks-tickets .cell { text-align: start; }
-.cell.tasks-labels { display: flex; gap: 4px; }
-.cell.tasks-priority.urgent { color: var(--fg); font-weight: 500; }
-.cell.tasks-count { width: 4.5rem; }
-.tasks .cell.time { width: 5.5rem; }
-.tasks-tickets .cell.time { width: auto; text-align: end; font-variant-numeric: tabular-nums; }
-@container (max-width: 360px) {
-  /* Keep project identity and open count ahead of last update on narrow lists. */
-  .tasks .row:has(> .tasks-count) { grid-template-columns: minmax(0, 1fr); }
-  .tasks .tasks-count { width: auto; padding-right: var(--gutter); }
-  .tasks .tasks-count + .cell.time { display: none; }
-}
-/* A narrow list shows two lines per ticket: key and title, then project, arc, status and priority. */
-@container (max-width: 700px) {
-  .tasks-tickets .row { grid: auto auto / minmax(0, 1fr) auto; gap: 2px 8px; padding: 0 var(--gutter) 6px; min-height: var(--target); }
-  .tasks-tickets .row > :is(a, .list-select-row) { grid-column: 1 / -1; min-height: 0; padding: 0; }
-  .tasks-tickets .row .tasks-key { width: auto; }
-  .tasks-ticket-scope, .tasks-ticket-state { display: flex; align-items: center; gap: 4px; min-width: 0; }
-  .tasks-ticket-dot, .tasks-ticket-status { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; }
-  .tasks-ticket-state { gap: 8px; }
-  .tasks-tickets .cell:is(.tasks-labels, .time) { display: none; }
-}
-/* On a desktop the open panel narrows the list: it keeps one line per ticket (title, priority, age) in fixed
-   tracks, so rows keep their height and the columns line up. Narrower lists drop the age, then the priority. */
-@media (min-width: 701px) {
-  @container (max-width: 700px) {
-    .tasks-tickets .list-detail.open .row { grid: auto / minmax(0, 1fr) 5rem 13rem; gap: 0 8px; padding: 0; min-height: 36px; }
-    .tasks-tickets .list-detail.open .row > :is(a, .list-select-row) { grid-column: auto; min-height: 35px; padding: 0 0 0 var(--gutter); }
-    .tasks-tickets .list-detail.open .row .tasks-key { width: 6.5rem; }
-    .tasks-tickets .list-detail.open :is(.tasks-ticket-scope, .tasks-ticket-dot, .tasks-ticket-status) { display: none; }
-    .tasks-tickets .list-detail.open .tasks-ticket-state { display: contents; }
-    .tasks-tickets .list-detail.open .cell.time { display: block; }
-  }
-  @container (max-width: 520px) {
-    .tasks-tickets .list-detail.open .row { grid-template-columns: minmax(0, 1fr) 5rem; padding-right: var(--gutter); }
-    .tasks-tickets .list-detail.open .cell.time { display: none; }
-  }
-  /* A strip beside the overlaid panel (a window under 1100px) keeps only the key and title. */
-  @container (max-width: 300px) {
-    .tasks-tickets .list-detail.open .row { grid-template-columns: minmax(0, 1fr); }
-    .tasks-tickets .list-detail.open .tasks-priority { display: none; }
-    .tasks-tickets .list-detail.open .row .tasks-key { width: auto; }
-  }
-}
-@media (max-width: 700px), (any-pointer: coarse) {
-  :is(.tasks-views, .tasks .filter-bar, .tasks-filters) { --tasks-target: var(--target); }
-  .tasks-tickets .row > :is(a, .list-select-row) { min-height: var(--target); }
-}
-
-.tasks-panel .event-kind { flex-wrap: wrap; }
-.tasks-panel .event-kind a { color: inherit; }
-.tasks-panel h3 { margin: 1.75rem 0 .5rem; font-size: 13px; }
-.tasks-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 1.75rem; border-bottom: 1px solid var(--line-soft); }
-.tasks-section-heading h3 { margin: 0; }
-.tasks-nested-list { margin: 0; padding: 0; list-style: none; }
-.tasks-nested-list li + li { border-top: 1px solid var(--line-soft); }
-.tasks-nested-list a {
-  display: flex; align-items: center; min-width: 0; min-height: 36px; gap: 8px; padding: 4px 2px; color: inherit; text-decoration: none;
-}
-@media (hover: hover) { .tasks-nested-list a:hover { background: var(--bg-hover); } }
-.tasks-nested-list a:focus-visible { outline-offset: -2px; }
-.tasks-nested-list .row-title { min-width: 0; overflow-wrap: anywhere; }
-.tasks-arc-row .row-title { flex: 1; }
-.tasks-arc-meta { display: flex; flex: none; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
-.tasks-progress { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.tasks-progress-track { display: block; width: 56px; height: 4px; overflow: hidden; border-radius: var(--radius-control); background: var(--bg); }
-.tasks-progress-track > span { display: block; height: 100%; background: var(--muted); }
-.tasks-ticket-groups h4 { margin: 1rem 0 .25rem; color: var(--muted); font-size: 12px; }
-.tasks-view-all { display: inline-block; margin-top: 12px; }
-.tasks-back { margin: -4px 0 12px; }
-.tasks-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 12px 0 0; }
-.tasks-empty { margin: 1.25rem 0 0; }
-.tasks-overview-error p { margin: 0 0 8px; }
-.tasks-audit { font: 12px/18px var(--font-mono); font-variant-numeric: tabular-nums; margin-top: 1rem; }
-.tasks-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 16px 0 0; }
-/* The item commands (edit, archive, move to trash) and the project trash confirmation look like the panel's other
-   controls; a 40px box around each takes the pointer, and wrapped rows keep their boxes apart. Coarse pointers get 44px. */
-.tasks-commands { row-gap: max(6px, calc(var(--target-pointer) - var(--control))); }
-.tasks-commands .button { position: relative; }
-.tasks-commands .button::after { content: ''; position: absolute; inset: min(0px, calc((var(--control) - var(--target-pointer)) / 2 - 1px)) 0; }
-@media (any-pointer: coarse) { .tasks-commands .button { min-height: var(--target-coarse); } }
-.tasks-links { margin: 1rem 0 0; padding-left: 1.25rem; overflow-wrap: anywhere; }
-.tasks-links li + li { margin-top: .2rem; }
-.tasks-hint { margin: 0; font-size: 12px; }
-.tasks-form { gap: 16px; margin-top: 4px; }
-:is(.tasks-form, .tasks-comment-form, .tasks-draft-leave, .tasks-conflict) :is(.button, .input, .select),
-.tasks .panel-bar .button { min-width: var(--target); min-height: var(--target); }
-.tasks .panel-bar { justify-content: start; }
-.tasks-draft-fields { display: grid; gap: 16px; min-width: 0; border: 0; padding: 0; margin: 0; }
-.tasks-form h2 { margin: 0; }
-.tasks-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.tasks-toggle { display: flex; gap: 2px; }
-.tasks-toggle .button { height: var(--target); padding: 0 6px; font-size: 12px; }
-@media (pointer: coarse) {
-  .tasks-toggle .button { height: var(--target); padding: 0 12px; font-size: 15px; }
-  .tasks-nested-list a { min-height: var(--target); }
-  /* The summary's 44px links and plain counts share one centre line. */
-  .tasks-project-summary { align-items: center; }
-  .tasks-project-summary a, .tasks-overview-all {
-    display: inline-flex; box-sizing: border-box; min-width: var(--target); min-height: var(--target); align-items: center; justify-content: center;
-  }
-  /* The header line grows to the link's 44px target so no neighbour covers it. */
-  .tasks-panel .event-kind a { display: inline-flex; min-width: var(--target); min-height: var(--target); align-items: center; }
-  .tasks-panel .event-kind a:focus-visible { outline-offset: -2px; }
-  /* Tag targets match the 44px pickers on their row; the visible chip is 20px tall per text line. */
-  .tasks-controls .tasks-tag { position: relative; padding-block: calc((var(--target) - 20px) / 2); border-color: transparent; }
-  .tasks-controls .tasks-tag::before {
-    position: absolute; inset: calc((var(--target) - 20px) / 2 - 1px) 0; border: 1px solid var(--line-control); border-radius: var(--radius-control); content: ''; pointer-events: none;
-  }
-}
-.tasks-preview { min-height: 8rem; padding: 0 12px; border: 1px solid var(--line-control); border-radius: var(--radius-control); }
-.tasks-conflict { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-control); background: var(--bg); font-size: 13px; }
-.tasks-conflict p { margin: 0 0 8px; }
-.tasks-conflict p:last-child { margin: 0; }
-.tasks-current { margin-top: 8px; }
-.tasks-current summary { cursor: pointer; color: var(--muted); }
-.tasks-current h3 { margin: .75rem 0 .25rem; }
-.tasks-comments { margin-top: 2rem; }
-.tasks-comment-form { display: grid; gap: 8px; margin-top: 1rem; }
-@media (max-width: 700px) {
-  /* One header line: title, feed, projects, docs and `new`; the filter bar under it holds the view, `filters` and search. */
-  .tasks .page-header { flex-wrap: nowrap; height: auto; padding-block: 6px; gap: 6px; }
-  .tasks .page-actions { display: contents; }
-  /* The feed status takes the free space and truncates, so it never wraps the header. */
-  .tasks .page-header h1 { flex: none; }
-  .tasks-feed { flex: 1 1 0; justify-content: flex-end; }
-  .tasks-views a { padding-inline: 4px; }
-  /* The view name never shrinks (its `view:` prefix is read, not shown); search takes the rest of the line, or a line of its own. */
-  .tasks .filter-bar .search-field { flex: 1 1 7rem; order: 0; }
-  .tasks-project-filter, .tasks-ticket-choices { flex: 1 1 100%; }
-  .tasks-project-filter :is(.choice-trigger, .choice-input-group) { width: 100%; }
-  .tasks-project-filter .choice-value { white-space: normal; overflow-wrap: anywhere; text-align: start; }
-  /* Status takes its longest value's width ("in progress" on one line at 320); priority gets the rest. */
-  .tasks-ticket-choices { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; }
-  .tasks-label-filter { flex: 1 1 6rem; width: auto; }
-  .tasks-arc-filter { display: block; flex: 1 1 100%; }
-  .tasks-arc-filter .choice-trigger { width: 100%; }
-  /* A title that needs the row's width keeps it: the meta wraps under it, kept whole and at the end. */
-  .tasks-arc-row { flex-wrap: wrap; row-gap: 2px; }
-  .tasks-arc-row .row-title { flex: 1 1 auto; max-width: calc(100% - 24px); }
-  .tasks-arc-meta { margin-inline-start: auto; }
-  .tasks-arc-row .row-title {
-    display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal;
-  }
-  .tasks-row { grid-template-columns: minmax(0, 1fr); }
-}
-
-
-
-/* Direct Base UI choice owner: Tasks saved views, including the portaled submenu.
-   Delete together when Tasks migrates. DismissLayer still owns the backdrop: equal
-   layer, backdrop first, then the root positioner and the later submenu portal. */
-.tasks-view-trigger:not(:where([data-primitive])) {
-  position: relative; display: flex; align-items: center; justify-content: space-between; gap: 6px;
-  box-sizing: border-box; min-width: var(--target-pointer); min-height: var(--target-pointer);
-  padding: 6px 9px; border: 0; border-radius: var(--radius-control); color: inherit;
-  background: transparent; font: 13px/20px var(--font-mono); cursor: default; touch-action: manipulation;
-}
-.tasks-view-positioner.choice-positioner:not(:where([data-primitive])) { z-index: var(--layer-popup); outline: 0; }
-.tasks-view-menu:not(:where([data-primitive])) {
-  box-sizing: border-box; width: min(15rem, calc(100vw - 16px));
-  max-height: min(22.5rem, var(--available-height)); overflow: auto; overscroll-behavior: contain;
-  padding: 4px; border: 0; border-radius: var(--radius-control); outline: 0;
-  color: var(--fg); box-shadow: var(--shadow-pop);
-  background: linear-gradient(var(--bg), var(--bg)) bottom / 100% 16px no-repeat local,
-    linear-gradient(transparent, color-mix(in srgb, var(--fg) 14%, transparent)) bottom / 100% 16px no-repeat scroll, var(--bg);
-}
-:where(.tasks-view-menu:not([data-primitive])) > .choice-menu-item:not(:where([data-primitive])) {
-  box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; gap: 7px;
-  min-width: var(--target-pointer); min-height: var(--target-pointer); padding: 6px 8px;
-  cursor: default; user-select: none; touch-action: manipulation;
-}
-:is(.tasks-view-trigger, :where(.tasks-view-menu:not([data-primitive])) > .choice-menu-item):not(:where([data-primitive])):focus-visible {
-  outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset);
-}
-:where(.tasks-view-menu:not([data-primitive])) > .choice-menu-item:not(:where([data-primitive], [data-disabled])):is([data-highlighted], [data-popup-open]) {
-  background: var(--bg-selected);
-}
-:is(.tasks-view-trigger, :where(.tasks-view-menu:not([data-primitive])) > .choice-menu-item):not(:where([data-primitive], [data-disabled])):active { text-decoration: underline; }
-:is(.tasks-view-trigger, :where(.tasks-view-menu:not([data-primitive])) > .choice-menu-item):not(:where([data-primitive]))[data-disabled] {
-  color: var(--muted); cursor: not-allowed;
-}
-:where(:is(.tasks-view-trigger, .tasks-view-menu):not([data-primitive])) .choice-caret:not(:where([data-primitive])) {
-  display: flex; flex: none; color: var(--muted); fill: currentColor;
-}
-:where(.tasks-view-trigger:not([data-primitive])) .choice-trigger-label:not(:where([data-primitive])) { color: var(--muted); }
-:where(.tasks-view-menu:not([data-primitive])) .choice-value:not(:where([data-primitive])) {
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-:where(.tasks-view-menu:not([data-primitive])) > .tasks-view-separator:not(:where([data-primitive])) { margin: 4px; border: 0; border-top: 1px solid var(--line-soft); }
-:where(.tasks-view-menu:not([data-primitive])) > :is(.tasks-view-full-name, .choice-empty):not(:where([data-primitive])) {
-  padding: 6px 8px; color: var(--muted); overflow-wrap: anywhere;
-}
-@media (max-width: 700px) {
-  /* The view name does not shrink. The accessible `view:` prefix is visually hidden. */
-  .tasks-view-trigger:not(:where([data-primitive])) { flex: none; }
-  :where(.tasks-view-trigger:not([data-primitive])) .tasks-view-prefix:not(:where([data-primitive])) {
-    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
-  }
-}
-@media (max-width: 700px), (any-pointer: coarse) {
-  :is(.tasks-view-trigger, :where(.tasks-view-menu:not([data-primitive])) > .choice-menu-item):not(:where([data-primitive])) {
-    min-width: var(--target); min-height: var(--target);
-  }
-}
-
-.tasks-view-name { display: grid; gap: 4px; margin-top: 10px; }
-.tasks-view-name .input { width: 100%; min-width: 0; }
-:is(.tasks-view-dialog .button, .tasks-view-name .input) { min-width: var(--target-pointer); min-height: var(--target-pointer); }
-@media (max-width: 700px), (any-pointer: coarse) {
-  :is(.tasks-view-dialog .button, .tasks-view-name .input) {
-    min-width: var(--target); min-height: var(--target);
-  }
-  .tasks-view-name .input { font-size: 16px; }
-}
-
-.tasks-trash { --trash-target: var(--target-pointer); }
-.tasks-trash :is(.button, .input) { min-height: var(--trash-target); min-width: var(--trash-target); }
-.tasks-trash-body { min-height: 0; overflow: auto; padding: 16px; }
-.tasks-trash-search { display: flex; flex-wrap: wrap; gap: 8px; max-width: 40rem; }
-.tasks-trash-search .input { flex: 1 1 14rem; width: 100%; }
-.tasks-trash-results { max-width: 64rem; overflow-wrap: anywhere; }
-.tasks-trash-results h2 { font-size: 1rem; margin: 22px 0 8px; }
-.tasks-trash-results h3 { font-size: .875rem; margin: 12px 0 4px; }
-.tasks-trash-results ul { list-style: none; margin: 0; padding: 0; }
-.tasks-trash-row {
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 13rem); gap: 8px 16px;
-  padding: 10px 2px; border-top: 1px solid var(--line-soft);
-}
-.tasks-trash-row h4, .tasks-trash-row p { margin: 0 0 4px; }
-.tasks-trash-actions { display: grid; justify-items: start; align-content: start; gap: 6px; }
-.tasks-trash-actions [role="status"]:empty { display: none; }
-.tasks-trash-actions .button { white-space: normal; text-align: left; }
-.tasks-trash-actions [aria-disabled="true"] { opacity: .65; cursor: wait; }
-@media (max-width: 700px), (any-pointer: coarse) {
-  .tasks-trash { --trash-target: var(--target); }
-  .tasks-trash .input { font-size: 16px; }
-}
-@media (max-width: 550px) {
-  .tasks-trash-row { grid-template-columns: minmax(0, 1fr); }
-}
-
-/* The bulk controls take their own row, so they never cover a ticket or the scroll end. */
-.tasks-tickets .list-detail { grid-template-rows: minmax(0, 1fr) auto; }
-.tasks-tickets .list-bulk { position: static; grid-area: 2 / 1; border-top: 1px solid var(--line-soft); }
-.tasks-tickets .list-bulk .button { min-width: var(--target-pointer); }
-/* Idle (nothing picked, not selecting), the bar is only the touch `select` toggle. It floats over the list end, where
-   it stays when select mode adds the bar, so the list keeps its full height; the list's bottom room for a notice keeps
-   the last row clear of it. */
-.tasks-tickets .list-detail > .list-column { grid-area: 1 / 1; }
-.tasks-tickets .list-bulk[data-idle] { grid-area: 1 / 1; align-self: end; justify-self: start; z-index: 2; border-color: transparent; background: none; pointer-events: none; }
-.tasks-tickets .list-bulk[data-idle] .button { pointer-events: auto; }
-/* A focused or deep-linked row scrolls to land above the floating `select` (bar padding + target + gap). */
-@media (max-width: 700px), (pointer: coarse) {
-  .tasks-tickets .list-detail:has(> .list-bulk[data-idle]) > .list-column { scroll-padding-bottom: calc(var(--target) + 14px); }
-}
-/* An empty count stays in the accessibility tree, so the live region exists before its first `1 selected`. */
-.list-bulk [role=status]:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-/* Select mode is for touch and narrow screens; a desktop pointer selects with modifier clicks and x. */
-@media (min-width: 701px) and (pointer: fine) { .list-bulk[data-idle], .list-bulk .list-select-mode { display: none; } }
-/* A phone has one `edit` action, so the select-mode bar stays one row. */
-.tasks-bulk-edit { display: none; }
-@media (max-width: 700px) {
-  .list-bulk .tasks-bulk-field { display: none; }
-  .list-bulk .tasks-bulk-edit { display: inline-flex; }
-}
-.tasks-bulk-message { flex-basis: 100%; min-width: 0; margin: 0; overflow-wrap: anywhere; }
-.tasks-bulk-message [role=alert] { color: var(--red); font-weight: 500; }
-.tasks-bulk-message .button { margin-inline-start: 6px; }
-.tasks-bulk-dialog { display: grid; gap: 10px; }
-.tasks-bulk-dialog label { display: grid; gap: 4px; }
-.tasks-tickets .tasks-ticket-status { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
-@container (min-width: 861px) {
-  /* Status and priority tracks fit their longest values ("in progress", "no priority") at 12px. */
-  .tasks-tickets .row { grid-template-columns: minmax(0, 3fr) repeat(2, minmax(0, 1fr)) 6.5rem 5rem minmax(0, 1fr) minmax(4rem, 10.5rem); }
-}
-/* A narrower desktop list (about a 1100px window, or the panel open) keeps the titles' width: the group heading names the status. */
-@container (min-width: 701px) and (max-width: 860px) {
-  .tasks-tickets .tasks-ticket-status { display: none; }
-}
-@media (min-width: 1101px) {
-  .tasks-tickets .detail-panel { grid-row: 1 / 3; }
-}
-@media (max-width: 1100px) {
-  .tasks-tickets .list-detail.open > .detail-panel { grid-row: 1 / 3; }
-}
-@media (max-width: 700px), (pointer: coarse) {
-  .tasks-tickets .list-bulk .button, .tasks-bulk-dialog :is(.button, .choice-trigger) { min-width: var(--target); min-height: var(--target); }
-  /* A tap shows the row's own state (picked or not), not a lingering tap highlight. */
-  .tasks-tickets .list-column { -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
 }
 
 

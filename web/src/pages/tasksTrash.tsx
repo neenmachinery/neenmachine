@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
-import { PageHeader } from '../ui'
+import { Input, Button, PageHeader, buttonStyle } from '../ui'
 import { useUrlSearch } from '../urlParams'
 import { failure, type TrashEntry } from './tasksApi'
 import { type Filters, plural, TaskViewSwitcher } from './tasksFilters'
@@ -50,7 +50,7 @@ function TrashRow({ batch, result, restore, openProject }: {
   const name = batch.key ? `${batch.key} · ${batch.title}` : batch.title
   const busy = result?.kind === 'busy'
   const path = result?.kind === 'restored' ? result.path : undefined
-  return <li className="tasks-trash-row" data-batch={batch.id}>
+  return <li className="grid grid-cols-[minmax(0,1fr)_minmax(0,13rem)] gap-x-[16px] gap-y-[8px] px-[2px] py-[10px] border-t border-line-soft [&_:is(h4,p)]:m-0 [&_:is(h4,p)]:mb-[4px] [@media(max-width:550px)]:grid-cols-1" data-batch={batch.id}>
     <div>
       <h4 tabIndex={-1} data-trash-batch-heading="">{name}</h4>
       <p className="muted">{batch.root_type} · {batch.project.name} ({batch.project.key})</p>
@@ -61,23 +61,23 @@ function TrashRow({ batch, result, restore, openProject }: {
         {batch.deleted_by && <> · by {batch.deleted_by.name}</>}
       </p>
     </div>
-    <div className="tasks-trash-actions">
+    <div className="grid justify-items-start content-start gap-[6px] [&_[role=status]:empty]:hidden [&_.button]:whitespace-normal [&_.button]:text-left [&_[aria-disabled=true]]:opacity-65 [&_[aria-disabled=true]]:cursor-wait">
       <div role="status">
         {result?.kind === 'missing' && <span ref={next} tabIndex={-1}>this batch is no longer in Trash.</span>}
         {result?.kind === 'restored' && <span>restored{result.message && ` · ${result.message}`}</span>}
         {(result?.kind === 'blocked' || result?.kind === 'error') && <span>{result.message}</span>}
         {result?.kind === 'blocked' && projectError && <p>{projectError}</p>}
       </div>
-      {path ? <Link ref={node => { next.current = node }} className="button" to={path} aria-label={`open restored ${name}`}>open restored {batch.root_type}</Link>
-        : result?.kind !== 'missing' && <button ref={keepFocus} type="button" className="button" aria-disabled={busy || undefined}
+      {path ? <Link ref={node => { next.current = node }} data-primitive="" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer`} to={path} aria-label={`open restored ${name}`}>open restored {batch.root_type}</Link>
+        : result?.kind !== 'missing' && <Button ref={keepFocus} type="button" aria-disabled={busy || undefined}
           aria-label={`${busy ? 'restoring' : result?.kind === 'restored' ? 'find restored' : 'restore'} ${name}`}
           onClick={event => { event.currentTarget.focus(); if (!busy) restore() }}>
           {busy ? 'restoring…' : result?.kind === 'restored' ? 'find restored item' : 'restore'}
-        </button>}
-      {result?.kind === 'blocked' && <button type="button" className="button" aria-disabled={opening || undefined}
+        </Button>}
+      {result?.kind === 'blocked' && <Button type="button" aria-disabled={opening || undefined}
         onClick={event => { event.currentTarget.focus(); if (!opening) void open() }}>
         {opening ? 'opening project batch…' : 'open project batch'}
-      </button>}
+      </Button>}
     </div>
   </li>
 }
@@ -117,7 +117,7 @@ export function TasksTrash({ filters }: { filters: Filters }) {
   const clear = () => { input.current?.focus(); setSearch('') }
   let content: ReactNode
   if (list.isPending) content = <p role="status">loading Trash…</p>
-  else if (list.isError) content = <div><p role="alert">{failure(list.error)}</p><button className="button" type="button" onClick={() => { input.current?.focus(); void list.refetch() }}>try again</button></div>
+  else if (list.isError) content = <div><p role="alert">{failure(list.error)}</p><Button type="button" onClick={() => { input.current?.focus(); void list.refetch() }}>try again</Button></div>
   else if (!list.data.length) content = <p role="status">Trash is empty.</p>
   else if (!matches.length) content = <p role="status">no matches in Trash.</p>
   else content = [...projects].map(([id, rows]) => <section key={id} aria-labelledby={`trash-${id}`}>
@@ -133,17 +133,17 @@ export function TasksTrash({ filters }: { filters: Filters }) {
     <title>trash · tasks · neenmachine</title>
     <PageHeader title="task Trash">
       <nav className="tasks-views" aria-label="views"><TaskViewSwitcher filters={filters} /></nav>
-      <button type="button" className="button ghost" onClick={() => void (location.state?.fromTaskSwitcher ? navigate(-1) : navigate('/tasks', { replace: true }))}>close Trash</button>
+      <Button type="button" className="ghost" onClick={() => void (location.state?.fromTaskSwitcher ? navigate(-1) : navigate('/tasks', { replace: true }))}>close Trash</Button>
     </PageHeader>
-    <div className="tasks-trash-body">
-      <div className="tasks-trash-search" role="search" aria-label="Trash">
-        <input ref={input} type="search" className="input" aria-label="search Trash" placeholder="key, title, or project"
+    <div className="tasks-trash-body min-h-0 overflow-auto p-[16px]">
+      <div className="flex flex-wrap gap-[8px] max-w-[40rem] [&_.input]:flex-[1_1_14rem] [&_.input]:w-full" role="search" aria-label="Trash">
+        <Input ref={input} type="search" aria-label="search Trash" placeholder="key, title, or project"
           value={search} onChange={event => setSearch(event.target.value)} onKeyDown={event => {
             if (event.key === 'Escape' && search) { event.preventDefault(); clear() }
           }} />
-        {search && <button type="button" className="button ghost" onClick={clear}>clear search</button>}
+        {search && <Button type="button" className="ghost" onClick={clear}>clear search</Button>}
       </div>
-      <div className="tasks-trash-results">{content}</div>
+      <div className="max-w-5xl wrap-anywhere [&_h2]:text-base [&_h2]:mt-[22px] [&_h2]:mb-[8px] [&_h3]:text-sm [&_h3]:mt-[12px] [&_h3]:mb-[4px] [&_ul]:list-none [&_ul]:m-0 [&_ul]:p-0">{content}</div>
     </div>
   </main>
 }

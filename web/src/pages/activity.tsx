@@ -461,8 +461,8 @@ function TicketParent({ detail: { ticket, change, comments, comments_truncated }
   return <div className="mt-6 wrap-anywhere">
     <TicketIdentity ticket={ticket} project={<span>{ticket.project.name}</span>} />
     <h2>{ticket.title}</h2>
-    <p className={`${metaStyle} mt-[.35rem] mb-0 mx-0 text-[12px]`}><span>current ticket</span><span className="tasks-tag">{statusName(ticket.status)}</span>
-      {ticket.arc && <span className="tasks-tag">{ticket.arc.title}</span>}
+    <p className={`${metaStyle} mt-[.35rem] mb-0 mx-0 text-[12px]`}><span>current ticket</span><span className="inline-block px-[6px] text-muted text-[11px]/[18px] font-medium no-underline whitespace-nowrap">{statusName(ticket.status)}</span>
+      {ticket.arc && <span className="inline-block px-[6px] text-muted text-[11px]/[18px] font-medium no-underline whitespace-nowrap">{ticket.arc.title}</span>}
     </p>
     {link}
     {change.type !== 'comment' && <section className="mt-6 border border-line-strong bg-selected p-3 [&>:last-child]:mb-0">

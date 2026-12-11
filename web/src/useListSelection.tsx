@@ -126,12 +126,11 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
     left > 0 && `${left.toLocaleString('en-US')} left this list`
   ].filter(Boolean).join(', ')
   const bar = mode && ids && (order.length > 0 || !mode.openOnClick) && (
-    // An idle bar of an open-on-click list is only the touch `select` toggle: style.css floats it over the list end
-    // (the list keeps its height) and hides it on fine pointers.
-    <div className="list-bulk" role="group" aria-label="selection" data-idle={mode.openOnClick && !selecting && !ids.size && !left ? '' : undefined}>
+    // The idle bar only offers touch selection; fine-pointer desktop users select with modifiers.
+    <div className="list-bulk [@media(min-width:701px)_and_(pointer:fine)]:data-idle:hidden" role="group" aria-label="selection" data-idle={mode.openOnClick && !selecting && !ids.size && !left ? '' : undefined}>
       {/* Leaving select mode drops the selection, as Escape does, so no hidden selection remains. */}
-      {mode.openOnClick && <Button className="list-select-mode" aria-pressed={selecting} onClick={() => { if (selecting) clear(); else setSelecting(true) }}>select</Button>}
-      <span role="status">{counts}</span>
+      {mode.openOnClick && <Button className="list-select-mode [@media(min-width:701px)_and_(pointer:fine)]:hidden!" aria-pressed={selecting} onClick={() => { if (selecting) clear(); else setSelecting(true) }}>select</Button>}
+      <span className="empty:sr-only" role="status">{counts}</span>
       {ids.size > 0 && <Button onClick={clear}>clear</Button>}
       {canSelectMatching && <Button onClick={() => {
         matching.select()

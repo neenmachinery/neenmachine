@@ -10,9 +10,7 @@ import { chromium, webkit } from 'playwright'
 // Each source family has an executable public-DOM probe (see checkRawOwnership).
 const rawContract = [
   ['button', /\.button(?![\w-])/, checkRawButtons],
-  ['raw choice', /\.tasks-view-(?:trigger|positioner|menu)(?![\w-])/, checkSavedView],
   ['input', /\.input(?![\w-])/, checkRawInput],
-  ['select', /\.select(?![\w-])/, checkNativeSelect],
   ['menu-row', /\.menu-row(?![\w-])/, checkRawMenuRow],
   ['icon-button', /\.icon-button(?![\w-])/, checkRawIcon],
   ['[aria-pressed]', /\[(?:aria-pressed|aria-selected)=/, checkRawPressed],
@@ -45,9 +43,9 @@ function auditAtRules(css, file, first, topImports) {
 
 function auditEntryLayer(file, rules, order) {
   assert.deepEqual(rules.filter(node => node.name === 'source').map(node => node.params),
-    ['"./ui.tsx"', '"./choices.tsx"', '"./Dialog.tsx"', '"./AppShell.tsx"',
+    ['"./ui.tsx"', '"./choices.tsx"', '"./Dialog.tsx"', '"./AppShell.tsx"', '"./Skeleton.tsx"',
       '"./Markdown.tsx"', '"./Code.tsx"', '"./ArtifactPreview.tsx"', '"./ImageViewer.tsx"', '"./notice.tsx"',
-      '"./pages/activity.tsx"', '"./pages/artifact.tsx"', '"./pages/artifacts.tsx"', '"./pages/artifactsColumns.tsx"', '"./pages/artifactsTrash.tsx"', '"./pages/dashboard.tsx"', '"./pages/machineHealth.tsx"', '"./pages/pageHistory.tsx"', '"./pages/pageNotes.tsx"', '"./pages/pagePreview.tsx"', '"./pages/pagePublication.tsx"', '"./pages/pageReader.tsx"', '"./pages/pages.tsx"', '"./pages/publicationSource.tsx"', '"./pages/relay.tsx"', '"./pages/tasksPanels.tsx"', '"./pages/ticketContext.tsx"',
+      '"./pages/activity.tsx"', '"./pages/artifact.tsx"', '"./pages/artifacts.tsx"', '"./pages/artifactsColumns.tsx"', '"./pages/artifactsTrash.tsx"', '"./pages/dashboard.tsx"', '"./pages/machineHealth.tsx"', '"./pages/pageHistory.tsx"', '"./pages/pageNotes.tsx"', '"./pages/pagePreview.tsx"', '"./pages/pagePublication.tsx"', '"./pages/pageReader.tsx"', '"./pages/pages.tsx"', '"./pages/publicationSource.tsx"', '"./pages/relay.tsx"', '"./pages/tasks.tsx"', '"./pages/tasksFilters.tsx"', '"./pages/tasksForms.tsx"', '"./pages/tasksLists.tsx"', '"./pages/tasksPanels.tsx"', '"./pages/tasksTrash.tsx"', '"./useListSelection.tsx"', '"./pages/ticketContext.tsx"',
       '"../check/choices-harness.tsx"'])
   assert.equal(rules[0].name, 'layer')
   assert.equal(rules[0].params, order)
@@ -161,7 +159,7 @@ const probes = `
   <div class="agent-compose"><textarea class="input">check the backup</textarea></div>
   <div class="page-notes-compose"><textarea class="input">add a note</textarea></div>
   <input class="board-title-input input" value="ux board">
-  <button class="button primary" data-ui="button">create</button><span class="tasks-key">UX-1</span><time>${now}</time>
+  <button class="button primary" data-ui="button">create</button><span class="font-mono text-[12px]/[18px] text-muted" id="visual-key">UX-1</span><time>${now}</time>
   <i class="status-dot"></i><i class="agent-spinner"></i><span class="board-connection live">live</span>
   <button class="viewer-nav">next</button>
   <div class="board-canvas"><div class="excalidraw"><div class="App-menu_top"><div class="App-toolbar">toolbar</div></div></div></div>`
@@ -216,9 +214,9 @@ async function check(page, colorScheme, phone) {
     await addProbe(`#visual ${selector}`, ['IBM Plex Sans', '15px', '24px'])
   await addProbe('#visual :is(.input, .choice-input)', ['IBM Plex Sans', phone ? '16px' : '15px', '24px'])
   for (const [selector, size, leading] of [['#visual > h1', 20, 26], ['#visual > h2', 16, 21], ['#visual .page-header h1', 14, 18],
-    ['.sidebar nav a', 13, 20], ['#visual .button', 13, 20], ['#visual label, #visual th', 12, 18], ['#visual code', 13, 18], ['.revision, #visual .tasks-key, #visual time', 12, 18]])
+    ['.sidebar nav a', 13, 20], ['#visual .button', 13, 20], ['#visual label, #visual th', 12, 18], ['#visual code', 13, 18], ['.revision, #visual-key, #visual time', 12, 18]])
     await addProbe(selector, ['JetBrains Mono', `${size}px`, `${leading}px`])
-  const numerals = await page.locator('.revision, #visual :is(time, code, .tasks-key)').evaluateAll(els => els.map(el => getComputedStyle(el).fontVariantNumeric))
+  const numerals = await page.locator('.revision, #visual :is(time, code, #visual-key)').evaluateAll(els => els.map(el => getComputedStyle(el).fontVariantNumeric))
   assert(numerals.every(value => value === 'tabular-nums'), 'tabular numerals in keys and metadata')
   for (const heading of await page.locator('#visual :is(h1,h2,h3,h4,h5,h6)').all()) {
     const [family, weight] = await heading.evaluate(el => { const s = getComputedStyle(el); return [s.fontFamily, s.fontWeight] })
@@ -295,7 +293,7 @@ function installVisualFixtures(page, external, writes) {
 }
 
 const savedOnly = process.argv.includes('--saved-view-only')
-async function compareRawStyles(locator, label, expected, failures) {
+async function compareStyles(locator, label, expected, failures) {
   const differences = await locator.evaluate((node, expected) => {
     const style = getComputedStyle(node)
     const swatch = document.createElement('span')
@@ -322,12 +320,12 @@ async function savedStacking(item) {
 }
 
 async function savedMenuStyles(menu, item, label, minimum, failures) {
-  await compareRawStyles(menu, label, { backgroundColor: 'var(--bg)', boxShadow: 'var(--shadow-pop)',
+  await compareStyles(menu, label, { backgroundColor: 'var(--bg)', boxShadow: 'var(--shadow-pop)',
     overflowY: 'auto', overscrollBehaviorY: 'contain', paddingTop: '4px' }, failures)
-  await compareRawStyles(item, `${label} item`, { display: 'flex', paddingLeft: '8px',
+  await compareStyles(item, `${label} item`, { display: 'flex', paddingLeft: '8px',
     minHeight: minimum, minWidth: minimum, touchAction: 'manipulation' }, failures)
   const stack = await savedStacking(item)
-  if (stack.migrated || !stack.hit || stack.positioner === 'auto' || stack.positioner !== stack.backdrop)
+  if (!stack.migrated || !stack.hit || stack.positioner === 'auto' || stack.positioner !== stack.backdrop)
     failures.push(`${label} stacking: ${JSON.stringify(stack)}`)
   return stack
 }
@@ -339,7 +337,7 @@ async function checkSavedView(page, phone) {
   await trigger.waitFor()
   await page.keyboard.press('Tab')
   await trigger.focus()
-  await compareRawStyles(trigger, 'saved-view trigger', { display: 'flex', backgroundColor: 'rgba(0, 0, 0, 0)',
+  await compareStyles(trigger, 'saved-view trigger', { display: 'flex', backgroundColor: 'rgba(0, 0, 0, 0)',
     minHeight: minimum, minWidth: minimum, paddingLeft: '9px', outlineStyle: 'solid', outlineWidth: '2px',
     outlineColor: 'var(--accent)' }, failures)
   await page.keyboard.press('ArrowDown')
@@ -353,9 +351,10 @@ async function checkSavedView(page, phone) {
   const open = sub.getByRole('menuitem', { name: 'open view' })
   await open.and(page.locator('[data-highlighted]:focus-visible')).waitFor()
   const nested = await savedMenuStyles(sub, open, 'saved-view submenu', minimum, failures)
+  await assertNoRawOverlap(page)
   for (const [label, row] of [['submenu item', open], ['submenu trigger', subTrigger]])
-    await compareRawStyles(row, label, { backgroundColor: 'var(--bg-selected)' }, failures)
-  await compareRawStyles(open, 'submenu keyboard focus', { outlineWidth: '2px', outlineStyle: 'solid', outlineColor: 'var(--accent)' }, failures)
+    await compareStyles(row, label, { backgroundColor: 'var(--bg-selected)' }, failures)
+  await compareStyles(open, 'submenu keyboard focus', { outlineWidth: '2px', outlineStyle: 'solid', outlineColor: 'var(--accent)' }, failures)
   await page.keyboard.press('Escape')
   await sub.waitFor({ state: 'detached' })
   assert(await menu.and(page.locator('[data-open]')).isVisible(), 'one Escape keeps the top saved-view menu open')
@@ -399,31 +398,20 @@ async function rawStyles(locator, expected) {
   await locator.waitFor()
   assert.equal(await locator.getAttribute('data-primitive'), null)
   const failures = []
-  await compareRawStyles(locator, String(locator), expected, failures)
+  await compareStyles(locator, String(locator), expected, failures)
   assert.deepEqual(failures, [])
   return expected
 }
 
 async function checkRawButtons(page, phone) {
-  return phone
-    ? [await rawTarget(page.getByRole('button', { name: /^filters/ }), 44)]
-    : await Promise.all(['status: todo', 'any priority'].map(name => rawTarget(btn(page, name), 40)))
+  await page.goto(`${base}/artifacts`)
+  return rawTarget(btn(page, 'organize'), phone ? 44 : 28)
 }
 
 async function checkRawInput(page, phone) {
-  await page.goto(`${base}/tasks`)
-  await press(btn(page, 'new ticket'), phone)
-  const input = page.locator('#ticket-title')
-  const style = await rawStyles(input, { fontSize: phone ? '16px' : '15px', paddingLeft: '8px', backgroundColor: 'var(--bg)' })
-  return style
-}
-
-async function checkNativeSelect(page) {
-  const el = page.locator('#ticket-status')
-  await page.keyboard.press('Tab')
-  await el.blur()
-  await el.focus()
-  return rawStyles(el, { appearance: 'none', paddingRight: '26px', backgroundColor: 'var(--bg)', outlineWidth: '1px' })
+  await page.goto(`${base}/artifacts`)
+  await press(btn(page, 'new folder'), phone)
+  return rawStyles(page.locator('#new-folder-name'), { fontSize: phone ? '16px' : '15px', paddingLeft: '8px', backgroundColor: 'var(--bg)' })
 }
 
 async function checkRawMenuRow(page, phone) {
@@ -444,8 +432,8 @@ async function checkRawIcon(page, phone) {
 }
 
 async function checkRawPressed(page, phone) {
-  await page.goto(`${base}/tasks?view=projects`)
-  const toggle = btn(page, 'include archived')
+  await page.goto(`${base}/artifacts`)
+  const toggle = page.locator('.artifact-select')
   await press(toggle, phone)
   await toggle.and(page.locator('[aria-pressed=true]')).waitFor()
   await page.mouse.move(0, 0)
@@ -467,7 +455,7 @@ async function checkShellNav(page, phone) {
   assert.equal(await current.getAttribute('href'), '/')
   assert.equal(await current.getAttribute('data-primitive'), '')
   const failures = []
-  await compareRawStyles(current, 'current shell link', { color: 'var(--fg)', textDecorationLine: 'underline', borderWidth: '0px' }, failures)
+  await compareStyles(current, 'current shell link', { color: 'var(--fg)', textDecorationLine: 'underline', borderWidth: '0px' }, failures)
   assert.deepEqual(failures, [])
   const target = await current.evaluate(node => {
     const { x, y, width, height } = node.getBoundingClientRect()
@@ -807,15 +795,15 @@ for (const engine of process.env.SWEEP_BROWSER === 'chromium' ? [chromium] : [ch
           const { origin, pathname } = new URL(res.url())
           if (recordFonts && res.ok() && origin === base && res.request().resourceType() === 'font' && pathname.endsWith('.woff2')) fonts.add(pathname)
         })
+        await page.goto(`${base}/tasks?status=todo`)
+        await checkSavedView(page, phone)
         if (savedOnly) {
-          await page.goto(`${base}/tasks?status=todo`)
-          await checkSavedView(page, phone)
           console.log(`${engine.name()} ${colorScheme} ${phone ? 390 : 1440}: saved-view contract passed`)
           continue
         }
         // Load route-owned styles through Vite's route chunks rather than copying CSS into the probes.
         const lazySheets = []
-        for (const [path, sheet] of [['/board/fixture', 'board'], ['/pages', 'pageReader']]) {
+        for (const [path, sheet] of [['/board/fixture', 'board']]) {
           const pending = page.waitForResponse(res => res.ok() && new URL(res.url()).pathname.match(`^/assets/${sheet}-[^/]+\\.css$`))
           const [, response] = await Promise.all([page.goto(base + path), pending])
           lazySheets.push(response.url())
