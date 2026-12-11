@@ -101,11 +101,11 @@ const probes = `
   <p class="agent-user-text">Check service health.</p>
   <div class="agent-assistant"><div class="markdown"><p>The agent is ready.</p><div class="agent-markdown-plain">All checks passed.</div></div></div>
   <p class="page-note-text">The proof skips a step.</p><p class="lede font-sans text-[15px]/[24px]">Review the active services.</p>
-  <label for="visual-input">search</label><input class="input font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]" id="visual-input" value="service">
-  <textarea class="input font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">follow-up checklist</textarea>
-  <div class="agent-compose"><textarea class="input font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">check the backup</textarea></div>
-  <div class="page-notes-compose"><textarea class="input font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">add a note</textarea></div>
-  <input class="board-title-input input font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]" value="ux board">
+  <label for="visual-input">search</label><input class="input rounded-control font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]" id="visual-input" value="service">
+  <textarea class="input rounded-control font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">follow-up checklist</textarea>
+  <div class="agent-compose"><textarea class="input rounded-control font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">check the backup</textarea></div>
+  <div class="page-notes-compose"><textarea class="input rounded-control font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">add a note</textarea></div>
+  <input class="board-title-input input rounded-control font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]" value="ux board">
   <span id="visual-primary"></span><span class="font-mono text-[12px]/[18px] text-muted" id="visual-key">UX-1</span><time>${now}</time>
   <i class="agent-spinner rounded-[50%]"></i><span class="board-connection before:mr-[5px] before:mb-px before:inline-block before:size-[6px] before:rounded-[50%] before:bg-positive">live</span>
   <button class="viewer-nav">next</button>
