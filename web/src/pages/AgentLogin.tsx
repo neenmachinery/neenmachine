@@ -118,25 +118,25 @@ export function AgentLogin({ login, canPaste, providers, enabled }: {
   login: ReturnType<typeof useAgentLogin>; canPaste: boolean; providers: Provider[]; enabled: boolean
 }) {
   const { attempt, pending, error, busy, start, callback, cancel } = login
-  return <section className="agent-settings-section">
-    <h3>sign in</h3>
-    {!canPaste && <p className="agent-status">open sign-in in a browser on the agent host, or run <code>bin/nm agent-login &lt;provider&gt;</code> there.</p>}
-    {canPaste && !pending && <p className="agent-status">open sign-in, then paste the URL your browser shows.</p>}
+  return <section className="border-t border-line-soft py-[12px] [&_p]:my-[6px]">
+    <h3 className="mx-0 mt-0 mb-[6px] text-[13px]">sign in</h3>
+    {!canPaste && <p className="text-[12px]/normal text-muted">open sign-in in a browser on the agent host, or run <code>bin/nm agent-login &lt;provider&gt;</code> there.</p>}
+    {canPaste && !pending && <p className="text-[12px]/normal text-muted">open sign-in, then paste the URL your browser shows.</p>}
     {pending ? <>
       <p role="status">{attempt?.submitted ? `finishing ${pending} sign-in…` : `waiting for ${pending} sign-in…`}</p>
-      {canPaste && !attempt?.submitted && <form className="agent-login-form" autoComplete="off" onSubmit={callback}>
-        <label>after sign-in, paste the full URL from your browser’s address bar, even if the page did not load.
-          <Input aria-label="sign-in callback URL" type="password" inputMode="url" autoComplete="off" spellCheck={false} maxLength={4096} required readOnly={busy} />
+      {canPaste && !attempt?.submitted && <form className="my-[8px] grid justify-items-start gap-[6px]" autoComplete="off" onSubmit={callback}>
+        <label className="w-full">after sign-in, paste the full URL from your browser’s address bar, even if the page did not load.
+          <Input className="mt-[4px] w-full" aria-label="sign-in callback URL" type="password" inputMode="url" autoComplete="off" spellCheck={false} maxLength={4096} required readOnly={busy} />
         </label>
         <Button type="submit" busy={busy} failed={!!error}>submit URL</Button>
       </form>}
       <Button disabled={busy} onClick={cancel}>cancel sign-in</Button>
-    </> : <div className="agent-actions">
+    </> : <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]">
       {providers.map((provider) => <Button key={provider} disabled={!enabled || busy} onClick={() => start(provider)}>sign in to {provider}</Button>)}
     </div>}
     {attempt?.state === 'succeeded' && <p role="status">signed in to {attempt.provider}.</p>}
     {attempt?.state === 'cancelled' && <p role="status">sign-in cancelled.</p>}
-    {attempt?.state === 'failed' && !error && <p role="alert" className="agent-error">sign-in failed. start again or use the host command.</p>}
-    {error && <p className="agent-error" role="alert">{error}</p>}
+    {attempt?.state === 'failed' && !error && <p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--fg)_70%,var(--red))]">sign-in failed. start again or use the host command.</p>}
+    {error && <p className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--fg)_70%,var(--red))]" role="alert">{error}</p>}
   </section>
 }

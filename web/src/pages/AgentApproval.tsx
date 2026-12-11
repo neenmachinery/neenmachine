@@ -13,16 +13,16 @@ export function ApprovalCard({ approval, approvals }: { approval: Approval; appr
   const title = useId()
   const { id, action, target, changes, body, reversible, undo, state } = approval
   const busy = approvals.busy.has(id)
-  return <article className="agent-approval" aria-labelledby={title}>
-    <div className="agent-approval-heading"><strong id={title}>{action}</strong><span role="status">{labels[state]}</span></div>
-    <p className="agent-exact">{target.label}</p>
-    {changes?.map(({ field, before, after }, index) => <dl className="agent-change" key={index}>
-      <dt>{field}</dt><dd><span>before</span> {before === null ? <i>no prior value</i> : before === '' ? <i>empty value</i> : before}</dd>
-      <dd><span>after</span> {after === '' ? <i>empty value</i> : after}</dd>
+  return <article className="box-border min-w-0 wrap-anywhere rounded-panel border border-(--line-control) bg-canvas px-[12px] py-[10px] [aside_&]:min-w-[min(100%,20rem)] [aside_&]:flex-[0_1_34rem] [@media(max-width:700px)]:[aside_&]:flex-none [li_&]:mt-[8px] [li_&]:border-0 [li_&]:border-t [li_&]:bg-transparent [li_&]:px-0 [li_&]:pt-[8px] [li_&]:pb-0" aria-labelledby={title}>
+    <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]"><strong id={title}>{action}</strong><span className="text-[12px]/normal text-muted" role="status">{labels[state]}</span></div>
+    <p className="mx-0 mt-[3px] mb-0 whitespace-pre-wrap wrap-anywhere">{target.label}</p>
+    {changes?.map(({ field, before, after }, index) => <dl className="my-[8px] rounded-control border border-line-soft px-[8px] py-[6px]" key={index}>
+      <dt className="font-medium">{field}</dt><dd className="mx-0 mt-px mb-0 whitespace-pre-wrap"><span className="text-[12px]/normal text-muted">before</span> {before === null ? <i>no prior value</i> : before === '' ? <i>empty value</i> : before}</dd>
+      <dd className="mx-0 mt-px mb-0 whitespace-pre-wrap"><span className="text-[12px]/normal text-muted">after</span> {after === '' ? <i>empty value</i> : after}</dd>
     </dl>)}
-    {body !== null && <div className="agent-approval-body"><span>message body</span><p className="agent-exact">{body === '' ? <i>empty value</i> : body}</p></div>}
-    <p className="agent-undo">{reversible ? 'reversible.' : 'cannot be undone.'}{undo && <> {undo}</>}</p>
-    {state === 'pending' && <div className="agent-actions">
+    {body !== null && <div className="my-[8px] rounded-control border border-line-soft px-[8px] py-[6px]"><span className="text-[12px]/normal text-muted">message body</span><p className="mx-0 mt-[3px] mb-0 whitespace-pre-wrap wrap-anywhere">{body === '' ? <i>empty value</i> : body}</p></div>}
+    <p className="my-[6px] whitespace-pre-wrap text-[12px]/normal text-muted">{reversible ? 'reversible.' : 'cannot be undone.'}{undo && <> {undo}</>}</p>
+    {state === 'pending' && <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]">
       <Button className="primary" busy={busy} onClick={() => void approvals.decide(approval, 'approve')}>approve once</Button>
       <Button busy={busy} onClick={() => void approvals.decide(approval, 'deny')}>deny</Button>
     </div>}

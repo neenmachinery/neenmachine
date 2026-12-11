@@ -51,24 +51,41 @@ export function Component() {
     || approvals.pending.some((approval) => approval.conversation_id === row.id) })) : []
 
   const title = id && (thread.conversation?.id === id ? thread.conversation.title : rows.find((row) => row.id === id)?.title)
-  return <main className={`agent${id || composing ? ' agent-selected' : ''}${composing ? ' agent-draft' : ''}`}>
+  return <main className={`agent flex h-full max-w-none flex-col p-0 ${composing ? 'agent-draft' : ''} ${id || composing ? 'agent-selected [@media(max-width:700px)]:pb-[env(safe-area-inset-bottom)]' : ''}`}>
     <title>{`${title ? `${title} · ` : ''}agent · neenmachine`}</title>
-    <div className="agent-workspace" ref={workspace}>
+    <div className={`relative grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-hidden
+      [--agent-rail-w:clamp(220px,var(--agent-rail-width,264px),340px)] [@media(min-width:701px)]:grid-cols-[var(--agent-rail-w)_minmax(0,1fr)]
+      [&>.list-detail]:min-h-0 [&>.list-detail]:min-w-0 [&>.list-detail]:grid-rows-[minmax(0,1fr)]
+      [&_.list-column]:box-border [&_.list-column]:h-full [&_.list-column]:min-w-0 [&_.list-column]:overflow-auto [&_.list-column]:bg-canvas
+      [&_.detail-panel]:flex [&_.detail-panel]:h-full [&_.detail-panel]:min-h-0 [&_.detail-panel]:min-w-0 [&_.detail-panel]:flex-1 [&_.detail-panel]:flex-col [&_.detail-panel]:overflow-hidden [&_.detail-panel]:border-0
+      [&_.panel-body]:flex [&_.panel-body]:min-h-0 [&_.panel-body]:min-w-0 [&_.panel-body]:flex-1 [&_.panel-body]:flex-col [&_.panel-body]:p-0
+      [&_.row_time]:flex-none [&_.row_time]:text-[11px] [&_.row_time]:font-normal [&_.row_time]:text-muted [&_.row_time]:whitespace-nowrap [&_.row_time]:tabular-nums
+      [&_.group-label]:bg-canvas [&_.row]:block [&_.row>a]:min-h-target-pointer [&_.row>a]:justify-between [&_.row>a]:px-[12px] [&_.row>a]:pt-[8px] [&_.row>a]:pb-[2px] [&_.row>a]:font-medium
+      pointer-coarse:[&_.row>a]:min-h-target-coarse
+      [@media(min-width:701px)]:[&>.resize-handle]:[inset-inline:calc(var(--agent-rail-w)_-_4px)_auto]
+      [@media(min-width:701px)]:[&>.list-detail.open]:col-span-full [@media(min-width:701px)]:[&>.list-detail.open]:grid-cols-[var(--agent-rail-w)_minmax(0,1fr)]
+      [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:static [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:[grid-area:1/2]
+      [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:w-auto [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:shadow-none
+      [@media(min-width:701px)]:[&_.list-column]:border-e [@media(min-width:701px)]:[&_.list-column]:border-line-soft
+      [@media(max-width:700px)]:[&>.list-detail.open]:flex [@media(max-width:700px)]:[&>.list-detail.open]:flex-col [@media(max-width:700px)]:[&>.list-detail.open]:items-stretch
+      [@media(max-width:700px)]:[&_.list-detail.open>.list-column]:hidden [@media(max-width:700px)]:[&_.detail-panel]:relative
+      [@media(max-width:700px)]:[&_.detail-panel]:inset-auto [@media(max-width:700px)]:[&_.detail-panel]:w-full [@media(max-width:700px)]:[&_.detail-panel]:z-auto
+      ${composing ? '[@media(max-width:700px)]:[&>.list-detail]:hidden' : '[@media(max-width:700px)]:[&>section]:hidden'}`} ref={workspace}>
       <ListDetail items={rows} title={(row) => <><span className="row-title">{row.title}</span><Ago iso={row.updated_at} /></>}
         group={dateGroup} href={() => null} backLabel="conversations"
-        meta={(row) => <div className="agent-row-meta">
-          <span className="agent-preview">{row.match ? row.match.snippet.map(({ text, hit }, i) => hit ? <mark key={i}>{plainPreview(text)}</mark> : plainPreview(text)) : plainPreview(row.preview) || 'no messages yet'}</span>
-          {(row.needsApproval || row.running) && <span className="agent-row-facts">
-            {row.needsApproval && <span className="agent-needs">needs approval</span>}
+        meta={(row) => <div className="agent-row-meta grid gap-[3px] px-[12px] pb-[8px] text-muted">
+          <span className="agent-preview truncate text-[12px]/normal">{row.match ? row.match.snippet.map(({ text, hit }, i) => hit ? <mark className="bg-picked text-fg" key={i}>{plainPreview(text)}</mark> : plainPreview(text)) : plainPreview(row.preview) || 'no messages yet'}</span>
+          {(row.needsApproval || row.running) && <span className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px] text-[12px]/normal text-muted">
+            {row.needsApproval && <span className="font-medium text-fg">needs approval</span>}
             {row.running && <span>running</span>}
           </span>}
         </div>} renderDetail={(_, dismiss) => <AgentThread key={threadId} fullPage onBack={dismiss} />} toolbar={<>
-          <header className="agent-rail-bar"><h1>agent</h1>
+          <header className="agent-rail-bar flex min-h-[47px] items-center gap-[8px] border-b border-line-soft px-[12px]"><h1 className="m-0 me-auto text-[15px]">agent</h1>
             <Button aria-label="new conversation" disabled={newPending} onClick={startConversation}>new</Button>
             {!id && <AgentAccounts />}
           </header>
-          <div className="agent-list-tools">
-            <div className="agent-actions" role="group" aria-label="conversation status">
+          <div className="grid gap-[8px] border-b border-line-soft px-[12px] py-[8px] [&_.search-field]:min-w-0">
+            <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]" role="group" aria-label="conversation status">
               {['active', 'archived'].map((label) => <Button key={label} className="ghost" aria-pressed={(label === 'archived') === archived}
                 onClick={() => void setUrlParams({ archived: label === 'archived' ? 'true' : null })}>{label}</Button>)}
             </div>
@@ -83,11 +100,11 @@ export function Component() {
         column={() => workspace.current?.querySelector('.list-column') ?? null} />
       {!id && !archived && <AgentThread key={threadId} fullPage onBack={composing ? () => void setUrlParams({ tab: null }) : undefined} />}
     </div>
-    {!!(approvals.pending.length || approvals.readError || approvals.error) && <aside className="agent-tray" aria-labelledby="agent-tray-title">
-      <div className="agent-tray-heading"><h2 id="agent-tray-title">needs approval <span>{approvals.pending.length || ''}</span></h2></div>
-      {approvals.error && <p role="alert" className="agent-error">{approvals.error}</p>}
-      {approvals.readError && <div className="agent-actions"><p role="alert" className="agent-error">{approvals.readError}</p><Button onClick={approvals.refresh}>retry</Button></div>}
-      {approvals.pending.length > 0 && <div className="agent-tray-cards" role="region" aria-label="pending approval requests" tabIndex={0}>
+    {!!(approvals.pending.length || approvals.readError || approvals.error) && <aside className="flex-none border-t border-line-strong bg-canvas px-gutter py-[8px]" aria-labelledby="agent-tray-title">
+      <div><h2 id="agent-tray-title" className="mx-0 mt-0 mb-[6px] text-[13px]">needs approval <span className="ms-[4px] text-muted">{approvals.pending.length || ''}</span></h2></div>
+      {approvals.error && <p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--fg)_70%,var(--red))]">{approvals.error}</p>}
+      {approvals.readError && <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]"><p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--fg)_70%,var(--red))]">{approvals.readError}</p><Button onClick={approvals.refresh}>retry</Button></div>}
+      {approvals.pending.length > 0 && <div className="flex max-h-[30dvh] items-start gap-[8px] overflow-auto overscroll-contain [@media(max-width:700px)]:flex-col [@media(max-width:700px)]:items-stretch" role="region" aria-label="pending approval requests" tabIndex={0}>
         {approvals.pending.map((approval) => <ApprovalCard key={approval.id} approval={approval} approvals={approvals} />)}
       </div>}
     </aside>}

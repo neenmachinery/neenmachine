@@ -42,7 +42,8 @@ function auditAtRules(css, file, first, topImports) {
 
 function auditEntryLayer(file, rules, order) {
   assert.deepEqual(rules.filter(node => node.name === 'source').map(node => node.params),
-    ['"./ui.tsx"', '"./choices.tsx"', '"./Dialog.tsx"', '"./AppShell.tsx"', '"./Skeleton.tsx"',
+    ['"./ui.tsx"', '"./choices.tsx"', '"./Dialog.tsx"', '"./AppShell.tsx"',
+      '"./AgentDock.tsx"', '"./pages/agent.tsx"', '"./pages/AgentAccounts.tsx"', '"./pages/AgentApproval.tsx"', '"./pages/AgentComposer.tsx"', '"./pages/AgentHeader.tsx"', '"./pages/AgentLogin.tsx"', '"./pages/AgentThread.tsx"', '"./pages/AgentTranscript.tsx"', '"./Skeleton.tsx"',
       '"./Markdown.tsx"', '"./Code.tsx"', '"./ArtifactPreview.tsx"', '"./ImageViewer.tsx"', '"./notice.tsx"',
       '"./pages/activity.tsx"', '"./pages/artifact.tsx"', '"./pages/artifacts.tsx"', '"./pages/artifactsColumns.tsx"', '"./pages/artifactsTrash.tsx"', '"./pages/dashboard.tsx"', '"./pages/machineHealth.tsx"', '"./pages/pageHistory.tsx"', '"./pages/pageNotes.tsx"', '"./pages/pagePreview.tsx"', '"./pages/pagePublication.tsx"', '"./pages/pageReader.tsx"', '"./pages/pages.tsx"', '"./pages/publicationSource.tsx"', '"./pages/relay.tsx"', '"./pages/tasks.tsx"', '"./pages/tasksFilters.tsx"', '"./pages/tasksForms.tsx"', '"./pages/tasksLists.tsx"', '"./pages/tasksPanels.tsx"', '"./pages/tasksTrash.tsx"', '"./useListSelection.tsx"', '"./pages/ticketContext.tsx"',
       '"../check/choices-harness.tsx"'])
@@ -155,7 +156,7 @@ const probes = `
   <p class="page-note-text">The proof skips a step.</p><p class="lede">Review the active services.</p>
   <label for="visual-input">search</label><input class="input" id="visual-input" value="service">
   <textarea class="input">follow-up checklist</textarea>
-  <div class="agent-compose"><textarea class="input">check the backup</textarea></div>
+  <div class="agent-compose"><textarea class="input font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">check the backup</textarea></div>
   <div class="page-notes-compose"><textarea class="input">add a note</textarea></div>
   <input class="board-title-input input" value="ux board">
   <button class="button primary" data-ui="button">create</button><span class="font-mono text-[12px]/[18px] text-muted" id="visual-key">UX-1</span><time>${now}</time>
