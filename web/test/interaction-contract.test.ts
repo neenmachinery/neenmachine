@@ -27,7 +27,7 @@ test.each([
 test('keeps legacy option row geometry page-owned', async () => {
   const css = await readFile(new URL('../src/style.css', import.meta.url), 'utf8')
   expect(css).toContain('min-height: var(--menu-row, 28px);\n  padding: 4px 8px;')
-  expect(css).toContain('.menu-row { --menu-row: var(--target); }')
+  expect(css).toContain('.menu-row:not(:where([data-primitive])) { --menu-row: var(--target); }')
   expect(interactionGeometryViolations('.option { min-height: 28px; padding: 4px 8px }')).toEqual([])
 })
 
@@ -47,8 +47,7 @@ test.each([
   expect(interactionGeometryViolations(declaration(value))).toHaveLength(1)
 })
 
-test('allows primitive ownership and non-clipping overflow', async () => {
-  const css = await readFile(new URL('../src/primitives.css', import.meta.url), 'utf8')
-  expect(interactionGeometryViolations(css, 'src/primitives.css')).toEqual([])
+test('allows raw-only geometry and non-clipping overflow', () => {
+  expect(interactionGeometryViolations('[data-ui=button]:not(:where([data-primitive])) { height: 40px }')).toEqual([])
   expect(interactionGeometryViolations('.palette-input { overflow: visible; overflow-wrap: anywhere; color: black }')).toEqual([])
 })

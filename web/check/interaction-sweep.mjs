@@ -164,9 +164,7 @@ async function inspect(page, label, minimum, tabKey) {
       }
       if (!id || !(node instanceof HTMLElement)) return null
       const rect = node.getBoundingClientRect()
-      // A Select trigger draws its box, and its ring, on ::before (hidden on touch, where the trigger is the box).
-      const drawn = node.matches('.choice-trigger') && getComputedStyle(node, '::before').display !== 'none'
-      const style = getComputedStyle(node, drawn ? '::before' : null)
+      const style = getComputedStyle(node)
       const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)
       const name = node.getAttribute('aria-label') || node.textContent?.trim().replace(/\s+/g, ' ').slice(0, 60) || node.getAttribute('data-ui')
       const failures = []
