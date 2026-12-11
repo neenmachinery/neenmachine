@@ -12,7 +12,7 @@ import { usePrefetchTextWorker } from '../textWorker'
 import { size } from '../size'
 import { notice } from '../notice'
 import { shortcuts } from '../shortcuts'
-import { buttonStyle, IconButton, Input, Button, CutStart, focusList, Glyph, Icon, ignoreHotkey, Menu, PageHeader, PageState, Popover, SearchField, Segmented, useFinderColumns } from '../ui'
+import { buttonStyle, IconButton, Input, Button, CutStart, focusList, Glyph, Icon, ignoreHotkey, Menu, ContentHeader, PageState, Popover, SearchField, Segmented, useFinderColumns } from '../ui'
 import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { ArtifactHead, Where } from '../ArtifactPreview'
 import { ArtifactView, FolderPicker, useMoveFile } from './artifact'
@@ -20,21 +20,21 @@ import { Columns, type FolderCommand, type Row, fileRow, folderRow } from './art
 import { type Artifact, type Crumb, type Folder, type Listing, api, folderUrl, kindLabel, selectIn, trashUrl } from './artifactsApi'
 import { Trash } from './artifactsTrash'
 
-// The route sets geometry on the existing PageHeader and ListDetail seams. The
+// The route sets geometry on the existing ContentHeader and ListDetail seams. The
 // title and actions keep their row when the search moves to a second line.
 export const artifactShell = [
   'artifacts [.content>&]:flex [.content>&]:flex-col [.content>&]:max-w-none [.content>&]:h-full',
   '[.content>&]:p-0 [container:artifacts/inline-size] [&_.list-detail]:flex-1 [&_.list-detail]:min-h-0 [&_.list-column]:h-full',
-  '[&_.list-column]:overflow-auto [&_.event-kind_.glyph]:text-muted [&_.form-error:not(:empty)]:mt-[8px] [&>.page-header]:flex-none [&>.page-header_:is(.page-title,h1)]:flex',
-  '[&>.page-header_:is(.page-title,h1)]:flex-[1_1_18rem] [&>.page-header_:is(.page-title,h1)]:items-center [&>.page-header_:is(.page-title,h1)]:gap-[4px] [&>.page-header_:is(.page-title,h1)]:min-w-0 [&>.page-header_.page-title>h1]:flex-[0_1_auto]',
-  '[&>.page-header>.page-actions]:flex-none [&>.page-header>.page-actions>.button]:whitespace-nowrap pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.page-header]:flex-wrap pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.page-header]:h-auto pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.page-header]:py-[6px]',
-  'pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.page-header]:gap-x-[8px] pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.page-header]:gap-y-[6px] pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.page-header>.page-actions]:contents pointer-fine:[@container_artifacts_(max-width:1247px)]:[&:not(.artifacts-browser)>.page-header>:is(.page-title,h1)]:flex-[1_1_0] pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.page-header]:flex-wrap',
-  'pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.page-header]:h-auto pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.page-header]:py-[6px] pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.page-header]:gap-x-[8px] pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.page-header]:gap-y-[6px] pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.page-header>.page-actions]:contents',
-  'pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&:not(.artifacts-browser)>.page-header>:is(.page-title,h1)]:flex-[1_1_0]',
-  'pointer-fine:min-[701px]:[@container_artifacts_(max-width:1247px)]:[&.artifacts-browser>.page-header>:is(.page-title,h1)]:flex-[1_1_0]',
-  'pointer-coarse:min-[701px]:[@container_artifacts_(max-width:1119px)]:[&.artifacts-browser>.page-header>:is(.page-title,h1)]:flex-[1_1_0]',
+  '[&_.list-column]:overflow-auto [&_.event-kind_.glyph]:text-muted [&_.form-error:not(:empty)]:mt-[8px] [&>.content-header]:flex-none [&>.content-header_:is(.page-title,h1)]:flex',
+  '[&>.content-header_:is(.page-title,h1)]:flex-[1_1_18rem] [&>.content-header_:is(.page-title,h1)]:items-center [&>.content-header_:is(.page-title,h1)]:gap-[4px] [&>.content-header_:is(.page-title,h1)]:min-w-0 [&>.content-header_.page-title>h1]:flex-[0_1_auto]',
+  '[&>.content-header>.page-actions]:flex-none [&>.content-header>.page-actions>.button]:whitespace-nowrap pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.content-header]:flex-wrap pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.content-header]:h-auto pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.content-header]:py-[6px]',
+  'pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.content-header]:gap-x-[8px] pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.content-header]:gap-y-[6px] pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.content-header>.page-actions]:contents pointer-fine:[@container_artifacts_(max-width:1247px)]:[&:not(.artifacts-browser)>.content-header>:is(.page-title,h1)]:flex-[1_1_0] pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.content-header]:flex-wrap',
+  'pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.content-header]:h-auto pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.content-header]:py-[6px] pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.content-header]:gap-x-[8px] pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.content-header]:gap-y-[6px] pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.content-header>.page-actions]:contents',
+  'pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&:not(.artifacts-browser)>.content-header>:is(.page-title,h1)]:flex-[1_1_0]',
+  'pointer-fine:min-[701px]:[@container_artifacts_(max-width:1247px)]:[&.artifacts-browser>.content-header>:is(.page-title,h1)]:flex-[1_1_0]',
+  'pointer-coarse:min-[701px]:[@container_artifacts_(max-width:1119px)]:[&.artifacts-browser>.content-header>:is(.page-title,h1)]:flex-[1_1_0]',
 ].join(' ')
-export const artifactBrowser = 'artifacts-browser [--browser-w:clamp(360px,33cqi,440px)] [@media(max-width:700px)]:[&>.page-header>:is(.page-title,h1)]:flex-[1_1_100%] [@media(max-width:700px)]:[&_:is(.panel-bar_.button,.list-column_.row>:is(a,button))]:min-h-[44px] [@media(max-width:700px)]:[&_.panel-bar]:h-auto [@media(max-width:700px)]:[&_.panel-bar]:min-h-[52px]'
+export const artifactBrowser = 'artifacts-browser [--browser-w:clamp(360px,33cqi,440px)] [@media(max-width:700px)]:[&>.content-header>:is(.page-title,h1)]:flex-[1_1_100%] [@media(max-width:700px)]:[&_:is(.panel-bar_.button,.list-column_.row>:is(a,button))]:min-h-[44px] [@media(max-width:700px)]:[&_.panel-bar]:h-auto [@media(max-width:700px)]:[&_.panel-bar]:min-h-[52px]'
 export const artifactWorkspace = [
   'artifact-workspace flex flex-1 min-h-0 [&>.list-detail]:grid-rows-[minmax(0,1fr)]',
   'min-[701px]:[&>.list-detail:not(.open):not(:only-child)]:flex-[0_0_var(--browser-w)] min-[701px]:[&>.list-detail.open]:grid-cols-[var(--browser-w)_minmax(0,1fr)] min-[701px]:[&>.list-detail.open>.list-column]:[grid-area:1/1] min-[701px]:[&>.list-detail.open>.list-column]:p-0 min-[701px]:[&>.list-detail.open>.detail-panel]:[grid-area:1/2]',
@@ -105,7 +105,7 @@ export function Crumbs({ path, current }: { path: Crumb[]; current?: ReactNode }
     observer.observe(above)
     return () => observer.disconnect()
   }, [path, current])
-  return <span className="crumbs group/crumbs relative flex flex-1 [&_:is(a,[aria-current])]:px-[6px] [&_:is(a,[aria-current])]:py-[2px] [&_:is(a,[aria-current])]:rounded-control [&_:is(a,[aria-current])]:text-muted [&_:is(a,[aria-current])]:no-underline [&_[aria-current]]:text-fg [&_a]:hover:bg-hover [&_a]:hover:text-fg [&_a]:focus-visible:-outline-offset-2 pointer-coarse:[&_:is(a,[aria-current])]:leading-[calc(var(--spacing-target-coarse)-4px)] pointer-coarse:[&_.dots>a]:box-border pointer-coarse:[&_.dots>a]:min-w-[var(--spacing-target-coarse)] pointer-coarse:[&_.dots>a]:-mx-[9px] pointer-coarse:[&_.dots>a]:text-center pointer-coarse:[&_.up.dots>a]:ms-0 items-center gap-[2px] -ml-[6px] min-w-0 overflow-hidden whitespace-nowrap [.page-title_&]:flex-[0_1_auto] [@media(max-width:700px)]:gap-[4px]" ref={crumbs}>
+  return <span className="crumbs group/crumbs relative flex flex-1 font-mono text-[13px]/[18px] [&_:is(a,[aria-current])]:px-[6px] [&_:is(a,[aria-current])]:py-[2px] [&_:is(a,[aria-current])]:rounded-control [&_:is(a,[aria-current])]:text-muted [&_:is(a,[aria-current])]:no-underline [&_[aria-current]]:text-fg [&_a]:hover:bg-hover [&_a]:hover:text-fg [&_a]:focus-visible:-outline-offset-2 pointer-coarse:[&_:is(a,[aria-current])]:leading-[calc(var(--spacing-target-coarse)-4px)] pointer-coarse:[&_.dots>a]:box-border pointer-coarse:[&_.dots>a]:min-w-[var(--spacing-target-coarse)] pointer-coarse:[&_.dots>a]:-mx-[9px] pointer-coarse:[&_.dots>a]:text-center pointer-coarse:[&_.up.dots>a]:ms-0 items-center gap-[2px] -ml-[6px] min-w-0 overflow-hidden whitespace-nowrap [.page-title_&]:flex-[0_1_auto] [@media(max-width:700px)]:gap-[4px]" ref={crumbs}>
     <span className="crumb-parents flex flex-none w-max items-center [gap:inherit] group-data-folded/crumbs:absolute group-data-folded/crumbs:start-0 group-data-folded/crumbs:invisible" ref={group}>
       <Link to="/artifacts" aria-current={!path.length && !current ? 'page' : undefined}>artifacts</Link>
       {hidden.length > 0 && <span className="crumb flex items-center gap-[2px] [&>.glyph]:shrink-0 [&>.glyph]:size-[12px] [&>.glyph]:text-muted dots">
@@ -324,7 +324,7 @@ function Browser() {
   return (
     <main className={`${artifactShell} ${artifactBrowser} [@media(max-width:700px)]:data-detail:[&>:not(.artifact-workspace)]:invisible [@media(max-width:700px)]:data-detail:[&_.list-column]:invisible`} data-detail={!!selected || undefined}>
       <title>{`${current ? current.name : 'artifacts'} · neenmachine`}</title>
-      <PageHeader beside={!current && <Link data-primitive="" data-ui="button" className={`${buttonStyle} button ghost artifact-trash flex-none [@media(max-width:700px)]:w-[var(--spacing-control)] [@media(max-width:700px)]:p-0 [@media(max-width:700px)]:[&>.label]:hidden min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={trashUrl} aria-label="trash" title="trash"><Glyph name="trash" /><span className="label">trash</span></Link>} title={<>
+      <ContentHeader beside={!current && <Link data-primitive="" data-ui="button" className={`${buttonStyle} button ghost artifact-trash flex-none [@media(max-width:700px)]:w-[var(--spacing-control)] [@media(max-width:700px)]:p-0 [@media(max-width:700px)]:[&>.label]:hidden min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={trashUrl} aria-label="trash" title="trash"><Glyph name="trash" /><span className="label">trash</span></Link>} title={<>
         {current && <Link data-primitive="" data-ui="button" className={`${buttonStyle} button artifact-parent hidden [@media(max-width:700px)]:inline-flex [@media(max-width:700px)]:min-h-[44px] min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={folderUrl(path.at(-2)?.id)} state={{ artifactRow: `folder-${current.id}` }} aria-label={`back to ${path.at(-2)?.name ?? 'artifacts'}`}>← back</Link>}
         <Crumbs path={path} />
         {current && (
@@ -376,7 +376,7 @@ function Browser() {
           void upload([...(event.target.files ?? [])])
           event.target.value = ''
         }} />
-      </PageHeader>
+      </ContentHeader>
       {!online && <p className={artifactStatus} role="status">offline · changes are unavailable.</p>}
       {limits.isError && online && <p className={artifactStatus} role="status">upload unavailable. <Button onClick={() => void limits.refetch()}>retry upload setup</Button></p>}
 

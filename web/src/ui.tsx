@@ -8,20 +8,20 @@ export { CheckGroup, CheckMenu, Checkbox, closePopups, Combobox, DismissLayer, M
 
 const classes = (...names: (string | undefined)[]) => names.filter(Boolean).join(' ')
 
-const focus = 'outline-none outline-offset-(--focus-ring-offset) focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] forced-colors:focus-visible:[outline-color:Highlight]'
+export const focusStyle = 'outline-none focus-visible:focus-indicator'
 const target = 'min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse'
 const flat = 'box-border rounded-control border-0 bg-transparent touch-manipulation scroll-m-(--focus-space)'
 const press = '[@media(hover:hover)_and_(pointer:fine)]:enabled:not-aria-disabled:hover:underline enabled:not-aria-disabled:active:underline data-[popup-open]:underline aria-expanded:underline'
 const disabled = 'disabled:cursor-default aria-disabled:cursor-default forced-colors:disabled:text-[GrayText] forced-colors:aria-disabled:text-[GrayText] forced-colors:disabled:opacity-100 forced-colors:aria-disabled:opacity-100'
 
 // Base Dialog.Close uses these same native control treatments without changing its Base UI render path.
-export const buttonStyle = classes(flat, focus, press, disabled,
+export const buttonStyle = classes(flat, focusStyle, press, disabled,
   'inline-flex items-center justify-center gap-[6px] px-[10px] py-0 font-mono text-[13px]/[20px] font-medium text-fg no-underline select-none cursor-pointer',
   'disabled:opacity-55 aria-disabled:opacity-55 aria-pressed:underline aria-selected:underline [&.ghost]:text-muted [&.danger]:text-danger data-[failed]:text-danger [&.primary:not(.agent-compose_>_*)]:bg-fg [&.primary:not(.agent-compose_>_*)]:text-canvas [.agent-compose_>&]:text-muted [.agent-compose_>&]:bg-transparent [.agent-compose_>&]:disabled:opacity-55 [.agent-account-remove&]:enabled:not-aria-disabled:text-danger [&.filter-clear]:px-[6px] [&.filter-clear]:font-normal [&_.glyph]:-ml-[2px]',
   '[.poll-status_>&]:px-0 [.poll-status_>&]:h-auto [.poll-status_>&]:[font:inherit] [.poll-status_>&:not([data-failed])]:text-inherit [.tasks-ticket-choices_>&]:text-muted [:is(.tasks-views,.tasks_.filter-bar,.tasks-filters)_>&]:min-h-(--tasks-target) [.tasks-ticket-choices_>&]:min-h-(--tasks-target) [.tasks-ticket-choices_>&]:font-normal [.agent-compose_>&]:px-0')
-export const iconButtonStyle = classes(flat, focus, press, disabled, target,
+export const iconButtonStyle = classes(flat, focusStyle, press, disabled, target,
   'inline-grid size-target-pointer pointer-coarse:size-target-coarse place-items-center p-0 text-muted cursor-pointer disabled:opacity-35 aria-disabled:opacity-35 data-[failed]:text-danger')
-const inputStyle = classes(flat, focus, target,
+const inputStyle = classes(flat, focusStyle, target,
   'h-target-pointer pointer-coarse:h-target-coarse [:is(.tasks_.filter-bar,.tasks-filters)_>&]:min-h-(--tasks-target) px-[10px] py-0 font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] text-fg placeholder:text-muted')
 
 // `busy`: the button is working (loading, refreshing, retrying). It stays focusable and ignores presses, because a
@@ -40,15 +40,15 @@ export const IconButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTM
 })
 
 export function LinkButton({ className, ...props }: Omit<NavLinkProps, 'className'> & { className?: string }) {
-  return <NavLink {...props} className={classes('link-button', flat, focus, target, 'px-[6px]', className)} data-primitive="" data-ui="link-button" />
+  return <NavLink {...props} className={classes('link-button', flat, focusStyle, target, 'px-[6px]', className)} data-primitive="" data-ui="link-button" />
 }
 
 export function ListRow({ className, ...props }: Omit<NavLinkProps, 'className'> & { className?: string }) {
-  return <NavLink {...props} className={classes('list-row', flat, focus, target, 'px-2 [.boards-list_&]:min-w-0 aria-[current=page]:text-fg aria-[current=page]:underline [@media(hover:hover)_and_(pointer:fine)]:hover:underline active:underline', className)} data-primitive="" data-ui="list-row" />
+  return <NavLink {...props} className={classes('list-row', flat, focusStyle, target, 'px-2 [.boards-list_&]:min-w-0 aria-[current=page]:text-fg aria-[current=page]:underline [@media(hover:hover)_and_(pointer:fine)]:hover:underline active:underline', className)} data-primitive="" data-ui="list-row" />
 }
 
 export function Breadcrumb({ className, ...props }: LinkProps) {
-  return <Link {...props} className={classes('breadcrumb', flat, focus, target, 'px-[6px] active:underline', className)} data-primitive="" data-ui="breadcrumb" />
+  return <Link {...props} className={classes('breadcrumb', flat, focusStyle, target, 'px-[6px] active:underline', className)} data-primitive="" data-ui="breadcrumb" />
 }
 
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function Input({ className, ...props }, ref) {
@@ -59,23 +59,16 @@ const search = shortcuts.everywhere.search
 
 // 16px line icons, drawn with currentColor so they follow the nav text color.
 const paths = {
-  home: 'M2.5 7.25 8 2.75l5.5 4.5v6.25h-3.75V10h-3.5v3.5H2.5Z',
-  activity: 'M1.75 8.25h2.75l2-5 3 9.5 2-4.5h2.75',
-  artifacts: 'M1.75 4.25v8.5h12.5v-7H8l-1.5-1.5Z',
   board: 'M2.25 2.75h11.5v8.5H2.25ZM5.5 11.25l-1 2.5M10.5 11.25l1 2.5M4.75 8.5l2-2.5 2 1.5 2.5-3',
-  health: 'M2 3.25h12v8.5H2ZM6 14h4M8 11.75V14M4 7.5h2l1-2 2 4 1-2h2',
-  pages: 'M8 14.25a6.25 6.25 0 1 0 0-12.5 6.25 6.25 0 0 0 0 12.5ZM1.75 8h12.5M8 1.75c-2.25 2.5-2.25 10 0 12.5M8 1.75c2.25 2.5 2.25 10 0 12.5',
-  relay: 'M2.5 5.5h10.5M10.5 3l2.5 2.5-2.5 2.5M13.5 10.5H3M5.5 8 3 10.5 5.5 13',
   agent: 'M2.25 3.25h11.5v7.5H7.5L4.5 13.25v-2.5H2.25ZM5.5 7h.01M8 7h.01M10.5 7h.01',
   tasks: 'M2.5 4.25l1.25 1.25 2.25-2.5M2.5 10.75 3.75 12 6 9.5M8.5 4.25h5M8.5 10.75h5',
   page: 'M3.5 1.75h6l3 3v9.5h-9Z',
   menu: 'M2.5 4.5h11M2.5 8h11M2.5 11.5h11',
   close: 'M4 4l8 8M12 4l-8 8',
-  sidebar: 'M2.25 2.75h11.5v10.5H2.25ZM6.25 2.75v10.5',
   search: 'M7 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10ZM10.75 10.75l3 3',
   edit: 'M10.5 2.75l2.75 2.75-7.75 7.75H2.75V10.5Z',
 }
-export type IconName = keyof typeof paths
+type IconName = keyof typeof paths
 
 export function Icon({ name }: { name: IconName }) {
   return (
@@ -85,16 +78,24 @@ export function Icon({ name }: { name: IconName }) {
   )
 }
 
-// The page's slim top bar: the title on the left, the page's actions on the right.
-// `beside` sits after the heading on its line but outside it, so a control there is not part of the heading's name.
-export function PageHeader({ title, beside, focusable, children }: { title: ReactNode; beside?: ReactNode; focusable?: boolean; children?: ReactNode }) {
-  const heading = <h1 className="m-0 text-[14px]/[18px] tracking-normal" tabIndex={focusable ? -1 : undefined}>{title}</h1>
-  return (
-    <header className="page-header sticky top-0 z-(--layer-header) box-border flex h-(--header-height) items-center justify-between gap-4 border-b border-line-soft bg-canvas px-gutter">
-      {beside ? <div className="page-title">{heading}{beside}</div> : heading}
-      {children && <div className="page-actions flex min-w-0 items-center gap-2">{children}</div>}
-    </header>
-  )
+const headingRegion = 'box-border flex shrink-0 items-center gap-4 px-gutter py-1'
+const pageActions = 'page-actions flex min-w-0 items-center gap-2'
+
+// The shell names the route. Keep a heading for screen readers and route landing, not another title band.
+export function RouteActions({ title, children }: { title: string; children?: ReactNode }) {
+  return <>
+    <h1 className="sr-only" tabIndex={-1}>{title}</h1>
+    {children && <header className={`route-actions ${headingRegion} justify-end`}><div className={pageActions}>{children}</div></header>}
+  </>
+}
+
+// Content titles and breadcrumbs still belong in the page. A neighboring action is not part of the heading name.
+export function ContentHeader({ title, beside, children }: { title: ReactNode; beside?: ReactNode; children?: ReactNode }) {
+  const heading = <h1 className="m-0 text-[20px]/[26px]">{title}</h1>
+  return <header className={`content-header ${headingRegion} justify-between`}>
+    {beside ? <div className="page-title">{heading}{beside}</div> : heading}
+    {children && <div className={pageActions}>{children}</div>}
+  </header>
 }
 
 // A small set of native radios drawn as one joined control: one tab stop, arrow keys switch.
@@ -282,7 +283,7 @@ export function PageState({ title, header = title, page = '', role, message, act
   return (
     <main className={`page ${page} [.content>&]:max-w-none [.content>&]:p-0`}>
       <title>{`${title} · neenmachine`}</title>
-      <PageHeader title={header} />
+      <ContentHeader title={header} />
       <StateMessage role={role} message={message} action={action} />
     </main>
   )

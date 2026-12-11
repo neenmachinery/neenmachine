@@ -3,7 +3,7 @@ import { feedRunning, refreshTickets, useTaskChanges } from './tasksQuery'
 import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { data, Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigation, useNavigationType, useRevalidator } from 'react-router'
 import { notice } from '../notice'
-import { Button, type ChoiceOption, PageHeader, buttonStyle, SearchField, useDesktop } from '../ui'
+import { Button, type ChoiceOption, RouteActions, buttonStyle, SearchField, useDesktop } from '../ui'
 import { selectRow, setUrlParams, type ParamChanges, useUrlParams, useUrlSearch } from '../urlParams'
 import { ApiError, type Arc, type Doc, get, type ChangePage, isArc, isChangePage, isDoc, isPage, isProject, type Page, type Project, projectPath, query, type TrashEntry } from './tasksApi'
 import { type View, TaskViewSwitcher, TicketFilters, pageSize, NEW, isTicketView, statusName, readFilters, ticketListPath, plural } from './tasksFilters'
@@ -192,9 +192,9 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
 
   return (
     <SessionDraftScope value={drafts.slots}>
-    <main ref={main} className="tasks [.content>&]:flex [.content>&]:h-full [.content>&]:max-w-none [.content>&]:flex-col [.content>&]:p-0 [&_.list-detail]:min-h-0 [@container(max-width:360px)]:[&_.row:has(>.tasks-count)]:grid-cols-[minmax(0,1fr)] [&_.list-detail]:flex-1 [&_.list-column]:h-full [&_.list-column]:overflow-auto [&_:is(.list-column,.detail-panel)]:box-border [&_:is(.list-column,.detail-panel)]:pb-[calc(var(--spacing-notice-action)+42px+env(safe-area-inset-bottom))] [&_.panel-bar]:justify-start [&_.panel-bar_.button]:min-h-(--spacing-target-coarse) [&_.panel-bar_.button]:min-w-(--spacing-target-coarse) [@media(max-width:700px)]:[&_.page-header]:flex-nowrap [@media(max-width:700px)]:[&_.page-header]:h-auto [@media(max-width:700px)]:[&_.page-header]:py-[6px] [@media(max-width:700px)]:[&_.page-header]:gap-[6px] [@media(max-width:700px)]:[&_.page-actions]:contents [@media(max-width:700px)]:[&_.page-header_h1]:shrink-0" aria-busy={pending || undefined} onClickCapture={rememberPanelOpener}>
+    <main ref={main} className="tasks [.content>&]:flex [.content>&]:h-full [.content>&]:max-w-none [.content>&]:flex-col [.content>&]:p-0 [&_.list-detail]:min-h-0 [@container(max-width:360px)]:[&_.row:has(>.tasks-count)]:grid-cols-[minmax(0,1fr)] [&_.list-detail]:flex-1 [&_.list-column]:h-full [&_.list-column]:overflow-auto [&_:is(.list-column,.detail-panel)]:box-border [&_:is(.list-column,.detail-panel)]:pb-[calc(var(--spacing-notice-action)+42px+env(safe-area-inset-bottom))] [&_.panel-bar]:justify-start [&_.panel-bar_.button]:min-h-(--spacing-target-coarse) [&_.panel-bar_.button]:min-w-(--spacing-target-coarse) [@media(max-width:700px)]:[&_.route-actions]:flex-nowrap [@media(max-width:700px)]:[&_.route-actions]:h-auto [@media(max-width:700px)]:[&_.route-actions]:py-[6px] [@media(max-width:700px)]:[&_.route-actions]:gap-[6px] [@media(max-width:700px)]:[&_.page-actions]:contents" aria-busy={pending || undefined} onClickCapture={rememberPanelOpener}>
       <title>{`${view}${current ? ` · ${current.key}` : ''} · tasks · neenmachine`}</title>
-      <PageHeader title="tasks">
+      <RouteActions title="tasks">
         <span className="inline-flex min-w-0 items-center gap-[4px] text-xs [&>.button]:flex-none [@media(max-width:700px)]:flex-1 [@media(max-width:700px)]:justify-end" role="status">
           {changes.paused && <span className="min-w-0 truncate text-muted">updates paused</span>}
           {changes.paused === 'failed' && <Button ref={keepFocus} type="button" className="ghost" onClick={() => void changes.retry()}>retry</Button>}
@@ -208,7 +208,7 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
           <Button ref={createOpener} type="button" className="primary" onClick={() => void setUrlParams(selectRow(params, NEW), { push: true })}
             aria-label={`new ${noun}`}>{desktop ? `new ${noun}` : 'new'}</Button>
         )}
-      </PageHeader>
+      </RouteActions>
 
       <div className="filter-bar relative flex flex-wrap items-center gap-1.5 px-gutter py-2 border-b border-line-soft [--tasks-target:var(--spacing-target-pointer)] [@media(max-width:700px),(any-pointer:coarse)]:[--tasks-target:var(--spacing-target-coarse)] [@media(max-width:700px)]:[&_.search-field]:flex-[1_1_7rem] [@media(max-width:700px)]:[&_.search-field]:order-0" role="search" aria-label={listName}>
         {!desktop && <TaskViewSwitcher filters={filters} />}

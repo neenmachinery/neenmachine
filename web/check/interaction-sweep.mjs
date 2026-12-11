@@ -227,7 +227,14 @@ async function assertScrollContainment(page, label, realWheel) {
 
 async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
   await fixture.sentinel(page).waitFor({ state: 'visible' })
-  if (!matrix.coarse) await assertSidebarFits(page, label)
+  if (!matrix.coarse) {
+    assert.equal((await page.locator('.sidebar').boundingBox()).width, 192, `${label}: default rail width`)
+    await assertSidebarFits(page, label)
+    await assertNav(page.locator('#site-nav'), fixture.path)
+  } else {
+    assert.equal(await page.locator('.sidebar-top').count(), 1)
+    assert.equal((await page.locator('.sidebar-top').boundingBox()).height, 44)
+  }
   await inspect(page, `${label} loaded`, matrix.minimum, tabKey)
   await assertScrollContainment(page, label, realWheel)
 
@@ -247,11 +254,13 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
     await page.getByRole('navigation', { name: 'main' }).getByRole('link', { name: 'tasks' }).waitFor()
     // Base UI moves focus into the sheet a frame after it opens; a Tab before that starts from the opener behind it.
     await focused(menu.getByRole('link', { name: 'home' }))
+    await assertNav(menu.getByRole('navigation'), fixture.path)
     // Measure the sheet at rest: mid-slide its scaled rows read under 44px and focus can still be outside it.
     await page.locator('.dialog[data-open]:not([data-starting-style])').evaluate((node) => Promise.all(node.getAnimations({ subtree: true }).map((animation) => animation.finished)))
     await inspect(page, `${label} navigation menu`, matrix.minimum, tabKey)
     // The scroll lock lasts until the sheet's exit ends; later dismiss checks compare against the unlocked page.
     await closeWithEscape(page, menu)
+    await focused(button(page, 'open menu'))
   } else {
     await page.getByRole('button', { name: 'keyboard shortcuts' }).click()
     await page.getByRole('dialog', { name: 'keyboard shortcuts' }).waitFor()
@@ -275,20 +284,23 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
       minimumSidebar.push({ width: sidebar.width, ms: performance.now() - started })
     }
 
-    await page.evaluate(() => localStorage.setItem('nm.sidebar-collapsed', '1'))
-    await page.reload()
-    await fixture.sentinel(page).waitFor({ state: 'visible' })
-    assert.equal(await page.evaluate(() => localStorage.getItem('nm.sidebar-collapsed')), '1', `${label}: collapsed state was not persisted`)
-    await page.getByRole('button', { name: 'expand sidebar' }).and(page.locator('[aria-expanded=false]')).waitFor()
-    await inspect(page, `${label} persisted collapsed shell`, matrix.minimum, tabKey)
+
   }
 }
 
-// Every expanded sidebar label (the brand and each nav link) shows in full: no ellipsis, no cut.
+async function assertNav(nav, path) {
+  const routes = ['/', '/activity', '/artifacts', '/board', '/health', '/pages', '/relay', '/tasks']
+  const current = path === '/' ? '/' : routes.slice(1).find(route => path === route || path.startsWith(`${route}/`))
+  assert.deepEqual(await nav.locator('a').evaluateAll(links => links.map(link => [link.getAttribute('href'), link.querySelector('svg') === null,
+    link.getAttribute('aria-current'), link.querySelector('[aria-hidden=true]').textContent])),
+  routes.map(route => [route, true, route === current ? 'page' : null, route === current ? '[-]' : '[ ]']))
+}
+
+// Every sidebar label (the brand and each nav link) shows in full: no ellipsis, no cut.
 // The brand label shrinks to fit its text, so its own box has no margin to measure; the brand's slack is the free
 // space between the brand link and the next visible control in its row, and it must not be negative (no overlap).
 async function assertSidebarFits(page, label) {
-  const labels = await page.locator('.sidebar .nav-label').evaluateAll((nodes) => nodes.map((node) => ({
+  const labels = await page.locator('.sidebar .brand, #site-nav a').evaluateAll((nodes) => nodes.map((node) => ({
     name: node.closest('.brand') ? 'neenmachine brand' : node.textContent, width: node.clientWidth, fullWidth: node.scrollWidth,
   })))
   const clipped = labels.filter(({ width, fullWidth }) => width + .01 < fullWidth).map(({ name, width, fullWidth }) => `${name} shows ${width} of ${fullWidth}px`)

@@ -5,7 +5,7 @@ import { openDialog } from '../Dialog'
 import { store, stored } from '../storage'
 import { Ago } from '../Time'
 import { type ParamChanges, setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
-import { Button, focusLanding, Glyph, holdsFocus, ignoreHotkey, PageHeader, SearchField, Segmented, Select } from '../ui'
+import { Button, focusLanding, Glyph, holdsFocus, ignoreHotkey, RouteActions, SearchField, Segmented, Select } from '../ui'
 import { continueShelf, type FilterChoice, pageFilters, type SeriesEntry, seriesShelf } from './pageFilters'
 import { Publication } from './pagePublication'
 import { nearHit } from './pageSnippet'
@@ -311,9 +311,9 @@ export function Component() {
         : <><span className="row-title truncate" title={page.title}>{page.title}</span>{page.subtitle && <span className="min-w-0 flex-[1_1_0] truncate text-[13px] text-muted [@media(max-width:700px)]:hidden">{page.subtitle}</span>}</>}</Link>
       <Meta row page={page} part={parts.get(page.id)} />
     </li>)}</ul>
-  return <main className="pages flex h-full max-w-none flex-col p-0 [&_.page-header]:flex-none [@media(max-width:700px)]:[&_.input]:text-[16px] pointer-coarse:[&_.input]:text-[16px]">
+  return <main className="pages flex h-full max-w-none flex-col p-0 [@media(max-width:700px)]:[&_.input]:text-[16px] pointer-coarse:[&_.input]:text-[16px]">
     <title>pages · neenmachine</title>
-    <PageHeader title="pages" focusable>{(!query.data || query.data.length > 0) && publishButton}</PageHeader>
+    <RouteActions title="pages">{(!query.data || query.data.length > 0) && publishButton}</RouteActions>
     <div ref={list} className="min-h-0 flex-1 overflow-auto">
       <div className="@container/pages-toolbar px-(--spacing-gutter) pt-[12px] pb-[8px] empty:hidden [&>*+*]:mt-[8px]">
         {(!!library.length || query.isPending) && <div className="flex items-center gap-[8px] [&_.segmented]:ml-auto [&_.search-field]:min-w-0 [&_.search-field]:max-w-[16rem] [&_.search-field]:flex-1 [@container_pages-toolbar_(width>=calc(49.5rem+40px))]:grid [@container_pages-toolbar_(width>=calc(49.5rem+40px))]:grid-cols-[repeat(auto-fill,minmax(16.5rem,1fr))] [@container_pages-toolbar_(width>=calc(49.5rem+40px))]:gap-x-[20px] [@container_pages-toolbar_(width>=calc(49.5rem+40px))]:[&_.search-field]:w-full [@container_pages-toolbar_(width>=calc(49.5rem+40px))]:[&_.search-field]:max-w-none [@container_pages-toolbar_(width>=calc(49.5rem+40px))]:[&_.segmented]:[grid-column:-2/-1]">

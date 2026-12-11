@@ -156,7 +156,7 @@ async function success(page, now, options) {
     document.addEventListener('click', () => {
       const start = performance.now()
       const frame = () => {
-        const checking = document.querySelector('.home .page-header button')
+        const checking = document.querySelector('.home .route-actions button')
         if (checking?.textContent === 'checking…' && checking.getClientRects().length && window.homeCovered()) {
           window.homeCheckingMs = performance.now() - start
         } else if (performance.now() - start < 100) requestAnimationFrame(frame)

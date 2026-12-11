@@ -4,7 +4,7 @@ import { Link } from 'react-router'
 import { ListDetail } from '../ListDetail'
 import { Ago, date, Time } from '../Time'
 import { size } from '../size'
-import { buttonStyle, Button, PageHeader, PageState, factsStyle } from '../ui'
+import { buttonStyle, Button, RouteActions, PageState, factsStyle } from '../ui'
 import { dashboardQuery, type Disk, type Job, type Service, type Storage } from './dashboardQuery'
 
 const failed = (job: Job) => job.last_run_at !== null && job.status !== 'ok'
@@ -99,10 +99,10 @@ export function Component() {
   return (
     <main className="home flex h-full max-w-none flex-col p-0 [&>.list-detail]:min-h-0 [&>.list-detail]:flex-1 [&>.list-detail>.list-column]:h-full [&>.list-detail>.list-column]:overflow-auto">
       <title>home · neenmachine</title>
-      <PageHeader title="home">
+      <RouteActions title="home">
         <span className="whitespace-nowrap text-[12px] text-muted">checked <Ago iso={checked_at} /></span>
         {refresh}
-      </PageHeader>
+      </RouteActions>
       {/* The page's answer first: how many services are down, then free space. */}
       <p className="list-note m-0 px-gutter py-3 text-muted home-summary border-b border-line-soft py-[8px] text-[12px]">
         {down ? <><strong className="font-medium text-danger">{down} down</strong>, {services.length - down} up</> : `all ${services.length} up`}

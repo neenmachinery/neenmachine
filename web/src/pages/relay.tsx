@@ -5,7 +5,7 @@ import { useUnknownResult } from '../formWrite'
 import { ListDetail, ListMore, ListRows } from '../ListDetail'
 import { SkeletonBody } from '../Skeleton'
 import { Time } from '../Time'
-import { Input, Button, focusLanding, PageHeader, StateMessage, factsStyle } from '../ui'
+import { Input, Button, focusLanding, RouteActions, StateMessage, factsStyle } from '../ui'
 import { CopyButton, shellQuote } from './artifactCommands'
 import { slugPattern, type Collection, type Join, type Machine, type Token } from './relayApi'
 import type { Bubble, Conversation } from './relayConversations'
@@ -128,7 +128,7 @@ function Conversations({ relay }: { relay: Relay }) {
     [&_time]:whitespace-nowrap [&_time]:text-[12px] [&_time]:text-muted [&_time]:tabular-nums
     [&_.resize-handle]:hidden [&_.detail-panel]:flex [&_.detail-panel]:flex-col [&_.detail-panel]:overflow-hidden
     [&_.panel-bar]:flex-none [&_.panel-bar]:px-gutter [&_.panel-bar]:py-0
-    [@media(min-width:701px)]:[&_.panel-bar]:justify-start [@media(max-width:700px)]:[&_.panel-bar:not(:has(.agent-preview-trigger))]:justify-start
+    [@media(min-width:701px)]:[&_.panel-bar]:justify-start [@media(max-width:700px)]:[&_.panel-bar:not(:has(.agent-shell-trigger))]:justify-start
     [&_.panel-body]:flex [&_.panel-body]:min-h-0 [&_.panel-body]:flex-1 [&_.panel-body]:flex-col [&_.panel-body]:p-0
     [@media(min-width:701px)]:[&_.list-detail.open]:grid-cols-[minmax(0,min(36%,24rem))_minmax(0,1fr)]
     [@media(min-width:701px)]:[&_.list-detail.open>.list-column]:[grid-area:1/1] [@media(min-width:701px)]:[&_.list-detail.open>.list-column]:p-0
@@ -284,8 +284,8 @@ export function Component() {
     [&_:is(.button,.row>a,.chat-bubble_summary)]:min-h-(--relay-target) [&_:is(.button,.row>a,.chat-bubble_summary)]:min-w-(--relay-target)
     [@media(max-width:700px)]:[&_.list-detail.open>.list-column]:invisible [@media(max-width:700px)]:[&:has(.list-detail.open)>:not(.list-detail,.relay-chats)]:invisible`}>
     <title>relay · neenmachine</title>
-    <PageHeader title="relay">{relay.data !== null && <Button ref={addMachine}  className="primary" disabled={!relay.canWrite}
-      aria-haspopup="dialog" onClick={event => openDialog(event, () => open('enroll'))}>add machine</Button>}</PageHeader>
+    <RouteActions title="relay">{relay.data !== null && <Button ref={addMachine}  className="primary" disabled={!relay.canWrite}
+      aria-haspopup="dialog" onClick={event => openDialog(event, () => open('enroll'))}>add machine</Button>}</RouteActions>
     {relay.data === null ? <StateMessage role="alert" message="not authorized. open relay through the tailnet address with the relay admin’s login." action={retry} /> : <>
       <nav className="mx-gutter mt-0 mb-[8px] flex gap-[2px] self-start rounded-panel border border-solid border-(--color-line-control) p-[2px] [&_.button]:px-[8px]" aria-label="relay views">
         {views.map(name => <Button key={name}  className="ghost" aria-pressed={name === view} onClick={() => {

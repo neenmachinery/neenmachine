@@ -8,7 +8,7 @@ import { iconButtonStyle, Button, composing, focusLanding, Glyph, holdsFocus, Ic
 import { useAgentSession } from './pages/AgentSession'
 import { AgentThread } from './pages/AgentThread'
 
-export const PreviewDockTrigger = createContext<ReactNode>(null)
+export const PreviewDockSlot = createContext<((node: HTMLDivElement | null) => void) | null>(null)
 
 const panelQuery = () => window.matchMedia('(min-width: 1101px) and (pointer: fine)')
 function subscribe(change: () => void) {

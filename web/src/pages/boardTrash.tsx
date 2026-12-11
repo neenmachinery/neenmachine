@@ -5,7 +5,7 @@ import { ListMore, ListRows } from '../ListDetail'
 import { focusLost, notice } from '../notice'
 import { actsOnOnePress, isSecondPress } from '../onePress'
 import { Ago } from '../Time'
-import { buttonStyle, Button, PageHeader } from '../ui'
+import { buttonStyle, Button, ContentHeader } from '../ui'
 import { BoardFailure, type BoardSummary, listTrash, purgeBoard, restoreBoard, type TrashedBoard, trashBoard } from './boardApi'
 
 export const PAGE_SIZE = 50
@@ -170,9 +170,9 @@ export function Component() {
   return (
     <main className="page max-w-none p-0">
       <title>trash · board · neenmachine</title>
-      <PageHeader title="board trash">
+      <ContentHeader title="board trash">
         <Link ref={close} data-primitive="" data-ui="button" className={`${buttonStyle} button ghost min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to="/board">close trash</Link>
-      </PageHeader>
+      </ContentHeader>
       <div className="box-border w-full max-w-[44rem] px-gutter pt-[24px] pb-[64px] [@media(width<=480px)]:pt-[16px]">
         <section className="[&>.list-note]:mt-[12px] [&>.list-note]:p-0" aria-labelledby="trash-heading">
           <h2 className="mx-[8px] mt-[24px] mb-[8px] text-[13px]/[18px]" id="trash-heading">in trash</h2>

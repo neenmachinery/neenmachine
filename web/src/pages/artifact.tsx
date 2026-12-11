@@ -7,7 +7,7 @@ import { Link, useNavigate, useParams } from 'react-router'
 import { ArtifactMeta, Preview } from '../ArtifactPreview'
 import { Dialog } from '../Dialog'
 import { notice } from '../notice'
-import { buttonStyle, IconButton, Button, Glyph, ignoreHotkey, listStep, Menu, PageHeader, PageState } from '../ui'
+import { buttonStyle, IconButton, Button, Glyph, ignoreHotkey, listStep, Menu, ContentHeader, PageState } from '../ui'
 import { Crumbs, Curl, artifactShell } from './artifacts'
 import { failure, shellQuote } from './artifactCommands'
 import { Publication, canPublish } from './pagePublication'
@@ -71,7 +71,7 @@ export function Component() {
   return (
     <main className={artifactShell}>
       <title>{`${artifact.name} · neenmachine`}</title>
-      <PageHeader title={<Crumbs path={path} current={artifact.name} />} />
+      <ContentHeader title={<Crumbs path={path} current={artifact.name} />} />
       <article className="artifact-page max-w-[60rem] px-[28px] pt-[24px] pb-[48px] [@media(max-width:700px)]:p-[16px]">
         <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-[12px]/[18px] font-medium text-muted"><Glyph name={artifact.kind} />{kindLabel(artifact)}</p>
         <h2 data-landing tabIndex={-1} className="artifact-name wrap-anywhere m-[0_0_.35rem] text-[18px] tracking-[-.01em] focus:outline-none">{artifact.name}</h2>

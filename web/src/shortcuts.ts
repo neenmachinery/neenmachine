@@ -9,7 +9,6 @@ export const shortcuts = {
     palette: { keys: ['k'], mod: true, what: 'go to a page or search' },
     search: { keys: ['/'], what: 'search this page' },
     agent: { keys: [']'], what: 'open or close the agent dock' },
-    sidebar: { keys: ['['], what: 'collapse or expand the sidebar' },
     help: { keys: ['?'], what: 'show these shortcuts' },
   },
   'finder columns': {

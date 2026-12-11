@@ -82,10 +82,10 @@
 @layer base {
   :root {
     color-scheme: light dark;
-    --sidebar-width: 240px;
-    /* The narrowest sidebar that shows the whole brand with a few px to spare; ResizeHandle reads it as its minimum. */
-    --sidebar-min: 238px;
-    --header-height: 48px;
+    --sidebar-width: 192px;
+    --sidebar-min: 192px;
+    --shell-header-height: var(--spacing-target-coarse);
+    --focus-ring-color: var(--color-fg);
     --focus-ring-width: 2px;
     --focus-ring-offset: 1px;
     --focus-space: calc(var(--focus-ring-width) + var(--focus-ring-offset));
@@ -131,22 +131,24 @@
     }
   }
 
+  @media (forced-colors: active) { :root { --focus-ring-color: Highlight; } }
+
   body { margin: 0; overscroll-behavior: none; }
   @media (max-width: 700px) { :root { --spacing-gutter: 16px; } }
-  @media (pointer: coarse) { :root { --header-height: 60px; --spacing-control: var(--spacing-target-coarse); --spacing-row: var(--spacing-target-coarse); } }
+  @media (pointer: coarse) { :root { --spacing-control: var(--spacing-target-coarse); --spacing-row: var(--spacing-target-coarse); } }
   :root { --spacing-notice-action: var(--spacing-target-pointer); }
   @media (any-pointer: coarse) { :root { --spacing-notice-action: var(--spacing-target-coarse); } }
   ::selection { background: color-mix(in srgb, var(--color-fg) 24%, transparent); }
-  :focus-visible:not([data-ui], [data-primitive]) { outline: 2px solid var(--color-fg); outline-offset: 1px; border-radius: var(--radius-control); }
+  :focus-visible:not([data-ui], [data-primitive]) { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: var(--focus-ring-offset); }
   a { color: inherit; text-underline-offset: .2em; }
   p, li { text-wrap: pretty; }
   code, kbd { font: 13px/18px var(--font-mono); font-variant-numeric: tabular-nums; }
   label, legend, th { font: 12px/18px var(--font-mono); }
   time { font: 12px/18px var(--font-mono); font-variant-numeric: tabular-nums; }
-  h1, h2, h3, h4, h5, h6 { font-family: var(--font-mono); font-weight: 400; }
+  h1, h2, h3, h4, h5, h6 { font-family: var(--font-sans); font-weight: 400; }
   h1, h2 { text-wrap: balance; }
   h1 { margin: 0 0 .35rem; font-size: 20px; line-height: 26px; letter-spacing: -.01em; }
-  h2 { margin: 2rem 0 .75rem; font-size: 16px; line-height: 21px; }
+  h2 { margin: 2rem 0 .75rem; font-size: 18px; line-height: 24px; }
   /* Fact lists: muted labels; `.facts` lays them out. */
   dt { color: var(--color-muted); }
   dd { margin: 0; }
@@ -164,4 +166,9 @@
   @media (prefers-color-scheme: dark) {
     :root { --hl-keyword: #ff7b72; --hl-string: #a5d6ff; --hl-literal: #79c0ff; --hl-title: #d2a8ff; --hl-attr: #79c0ff; }
   }
+}
+
+@utility focus-indicator {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
 }

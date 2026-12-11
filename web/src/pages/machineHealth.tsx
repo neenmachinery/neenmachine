@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Dialog, openDialog } from '../Dialog'
 import { size } from '../size'
 import { Ago, Time } from '../Time'
-import { buttonStyle, Button, focusLanding, PageHeader, PageState, StateMessage } from '../ui'
+import { buttonStyle, Button, focusLanding, RouteActions, PageState, StateMessage } from '../ui'
 import { type Machine, type NamedPath, useMachineHealth } from './machineHealthQuery'
 
 const title = 'machine health'
@@ -137,9 +137,9 @@ export function Component() {
 
   return <main className="max-w-none p-0">
     <title>{`${title} · neenmachine`}</title>
-    <PageHeader title={title}>
+    <RouteActions title={title}>
       <Button ref={refresh} busy={snapshot.isFetching || !!pending} onClick={reload}>{snapshot.isFetching ? 'refreshing…' : 'refresh'}</Button>
-    </PageHeader>
+    </RouteActions>
     <div className="px-gutter pt-[16px] pb-[48px] [&>.page-state]:px-0">
       <div className="mb-[16px] flex flex-wrap items-center justify-between gap-x-[16px] gap-y-[8px]">
         <div><p className="mx-0 mt-0 mb-[2px] text-[16px] font-medium" role="status">{summary}</p><RefreshAge at={snapshot.dataUpdatedAt} /></div>

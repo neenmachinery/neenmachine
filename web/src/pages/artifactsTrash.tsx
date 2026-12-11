@@ -8,7 +8,7 @@ import { notice } from '../notice'
 import { SkeletonBody } from '../Skeleton'
 import { size } from '../size'
 import { Time } from '../Time'
-import { buttonStyle, Button, CutStart, Glyph, PageHeader, SearchField, factsStyle } from '../ui'
+import { buttonStyle, Button, CutStart, Glyph, ContentHeader, SearchField, factsStyle } from '../ui'
 import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { Crumbs, When, artifactBrowser, artifactKind, artifactSearch, artifactShell, artifactStatus, artifactWorkspace } from './artifacts'
 import { ArtifactRefusal, failure } from './artifactCommands'
@@ -62,11 +62,11 @@ export function Trash() {
   return (
     <main className={`${artifactShell} ${artifactBrowser} artifact-trash-view`}>
       <title>trash · artifacts · neenmachine</title>
-      <PageHeader title={<Crumbs path={[]} current="trash" />}>
+      <ContentHeader title={<Crumbs path={[]} current="trash" />}>
         <div ref={searchBox} className={artifactSearch} role="search">
           <SearchField value={box} onChange={setBox} label="search trash by name" placeholder="search trash" />
         </div>
-      </PageHeader>
+      </ContentHeader>
       {!online && <p className={artifactStatus} role="status">offline · changes are unavailable.</p>}
       {query.isPending ? <SkeletonBody shape="trash" status="loading trash…" />
         : query.isError && !query.data ? <div className="empty-state px-gutter py-4 text-muted [&_p]:m-0 [&_p]:mb-2.5" role="alert">

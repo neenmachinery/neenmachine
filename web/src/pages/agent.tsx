@@ -80,7 +80,7 @@ export function Component() {
             {row.running && <span>running</span>}
           </span>}
         </div>} renderDetail={(_, dismiss) => <AgentThread key={threadId} fullPage onBack={dismiss} />} toolbar={<>
-          <header className="agent-rail-bar flex min-h-[47px] items-center gap-[8px] border-b border-line-soft px-[12px]"><h1 className="m-0 me-auto text-[15px]">agent</h1>
+          <header className="agent-rail-bar flex min-h-[47px] items-center gap-[8px] border-b border-line-soft px-[12px]"><h1 className="m-0 me-auto text-[18px] [@media(max-width:700px)]:sr-only">agent</h1>
             <Button aria-label="new conversation" disabled={newPending} onClick={startConversation}>new</Button>
             {!id && <AgentAccounts />}
           </header>

@@ -24,7 +24,7 @@ function auditEntryLayer(file, rules, order) {
   assert.equal(rules[0].nodes, undefined)
   for (const node of rules.slice(1)) {
     assert(node.type === 'atrule' && (['import', 'font-face', 'theme', 'source'].includes(node.name) ||
-      node.name === 'layer' && node.params === 'base'), `${file}: unexpected ${node}`)
+      node.name === 'layer' && node.params === 'base' || node.name === 'utility' && node.params === 'focus-indicator'), `${file}: unexpected ${node}`)
   }
 }
 
@@ -93,7 +93,7 @@ const palette = {
   dark: '#111111 #f5f5f5 #c6c6c6 #72e2a5 #72e2a5 #ffb0aa #ffb0aa #f7d774 #ffba78 #c5caff #dabaff',
 }
 const probes = `
-  <h1>overview</h1><h2>services</h2><header class="page-header"><h1 class="m-0 text-[14px]/[18px] tracking-normal">tickets</h1></header>
+  <h1>overview</h1><h2>services</h2><header class="content-header"><h1 class="m-0 text-[20px]/[26px]">tickets</h1></header>
   <div class="markdown"><h3>checks</h3><h4>setup</h4><h5>status</h5><h6>report</h6>
     <p>Run <code>status</code> before reopening the workspace.</p><ul><li>check the backup first</li></ul>
     <table><tr><th>revision</th></tr></table></div>
@@ -161,14 +161,15 @@ async function check(page, colorScheme, phone) {
   for (const selector of ['.markdown p', '.markdown li', '.agent-user-text', '.agent-assistant > .markdown', '.agent-markdown-plain', '.page-note-text', '.lede'])
     await addProbe(`#visual ${selector}`, ['IBM Plex Sans', '15px', '24px'])
   await addProbe('#visual :is(.input, .choice-input)', ['IBM Plex Sans', phone ? '16px' : '15px', '24px'])
-  for (const [selector, size, leading] of [['#visual > h1', 20, 26], ['#visual > h2', 16, 21], ['#visual .page-header h1', 14, 18],
-    ['.sidebar nav a', 13, 20], ['#visual .button', 13, 20], ['#visual label, #visual th', 12, 18], ['#visual code', 13, 18], ['.revision, #visual-key, #visual time', 12, 18]])
+  for (const [selector, size, leading] of [['#visual > h1', 20, 26], ['#visual > h2', 18, 24], ['#visual .content-header h1', 20, 26]])
+    await addProbe(selector, ['IBM Plex Sans', `${size}px`, `${leading}px`])
+  for (const [selector, size, leading] of [['.sidebar nav a', 13, 20], ['#visual .button', 13, 20], ['#visual label, #visual th', 12, 18], ['#visual code', 13, 18], ['.revision, #visual-key, #visual time', 12, 18]])
     await addProbe(selector, ['JetBrains Mono', `${size}px`, `${leading}px`])
   const numerals = await page.locator('.revision, #visual :is(time, code, #visual-key)').evaluateAll(els => els.map(el => getComputedStyle(el).fontVariantNumeric))
   assert(numerals.every(value => value === 'tabular-nums'), 'tabular numerals in keys and metadata')
   for (const heading of await page.locator('#visual :is(h1,h2,h3,h4,h5,h6)').all()) {
     const [family, weight] = await heading.evaluate(el => { const s = getComputedStyle(el); return [s.fontFamily, s.fontWeight] })
-    assert.match(family, /JetBrains Mono/)
+    assert.match(family, /IBM Plex Sans/)
     assert.equal(weight, '400')
   }
   const button = page.locator('#visual .primary')
@@ -391,9 +392,10 @@ async function checkShellNav(page, phone) {
   const current = nav.locator('a[aria-current=page]')
   assert.equal(await current.count(), 1)
   assert.equal(await current.getAttribute('href'), '/')
+  assert.equal(await current.locator('[aria-hidden=true]').textContent(), '[-]')
   assert.equal(await current.getAttribute('data-primitive'), '')
   const failures = []
-  await compareStyles(current, 'current shell link', { color: 'var(--color-fg)', textDecorationLine: 'underline', borderWidth: '0px' }, failures)
+  await compareStyles(current, 'current shell link', { color: 'var(--color-fg)', textDecorationLine: 'none', borderWidth: '0px' }, failures)
   assert.deepEqual(failures, [])
   const target = await current.evaluate(node => {
     const { x, y, width, height } = node.getBoundingClientRect()

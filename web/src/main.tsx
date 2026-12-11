@@ -10,22 +10,21 @@ import { lazyRoute } from './intentPrefetch'
 import { attachRouter } from './urlParams'
 import { type Shape, SkeletonPage } from './Skeleton'
 import { shortcuts } from './shortcuts'
-import { buttonStyle, type IconName, PageState, watchInputKind } from './ui'
+import { buttonStyle, PageState, watchInputKind } from './ui'
 
-// `icon` is optional so a page that `bin/nm new` appends compiles; it shows the generic page icon until one is picked.
-type Page = { path: string; name: string; icon?: IconName; lazy: () => Promise<object>; shape?: Shape }
+type Page = { path: string; name: string; lazy: () => Promise<object>; shape?: Shape }
 
 // Each page module exports `Component` and an optional `loader`. `bin/nm new` appends here.
-const home: Page = { path: '/', name: 'home', icon: 'home', shape: 'home', lazy: () => import('./pages/dashboard') }
+const home: Page = { path: '/', name: 'home', shape: 'home', lazy: () => import('./pages/dashboard') }
 const pages: Page[] = [
-  { path: '/activity', name: 'activity', icon: 'activity', lazy: () => import('./pages/activity') },
-  { path: '/agent', name: 'agent', icon: 'agent', shape: 'chat', lazy: () => import('./pages/agent') },
-  { path: '/artifacts', name: 'artifacts', icon: 'artifacts', shape: 'finder', lazy: () => import('./pages/artifacts') },
-  { path: '/board', name: 'board', icon: 'board', lazy: () => import('./pages/boards') },
-  { path: '/health', name: 'machine health', icon: 'health', lazy: () => import('./pages/machineHealth') },
-  { path: '/pages', name: 'pages', icon: 'pages', lazy: () => import('./pages/pages') },
-  { path: '/relay', name: 'relay', icon: 'relay', shape: 'chat', lazy: () => import('./pages/relay') },
-  { path: '/tasks', name: 'tasks', icon: 'tasks', shape: 'tasks', lazy: () => import('./pages/tasks') },
+  { path: '/activity', name: 'activity', lazy: () => import('./pages/activity') },
+  { path: '/agent', name: 'agent', shape: 'chat', lazy: () => import('./pages/agent') },
+  { path: '/artifacts', name: 'artifacts', shape: 'finder', lazy: () => import('./pages/artifacts') },
+  { path: '/board', name: 'board', lazy: () => import('./pages/boards') },
+  { path: '/health', name: 'machine health', lazy: () => import('./pages/machineHealth') },
+  { path: '/pages', name: 'pages', lazy: () => import('./pages/pages') },
+  { path: '/relay', name: 'relay', shape: 'chat', lazy: () => import('./pages/relay') },
+  { path: '/tasks', name: 'tasks', shape: 'tasks', lazy: () => import('./pages/tasks') },
 ]
 
 // Detail routes: pages that are not in the nav.
@@ -36,11 +35,11 @@ const details: Page[] = [
   { path: '/pages/:id', name: 'pages', lazy: () => import('./pages/pageReader') },
 ]
 
-const nav = [home, ...pages].map(register)
-const routes = [...nav, ...details.map(register)]
+const destinations = [home, ...pages].map(register)
+const routes = [...destinations, ...details.map(register)]
 
-function register({ path, name, icon = 'page', shape = 'list-detail', lazy }: Page) {
-  return { path, name, icon, shape, ...lazyRoute(lazy) }
+function register({ path, name, shape = 'list-detail', lazy }: Page) {
+  return { path, name, shape, ...lazyRoute(lazy) }
 }
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { refetchOnWindowFocus: true } } })
@@ -130,7 +129,7 @@ function Layout() {
   }, [late])
   // Share Home's snapshot without keeping its request alive on other routes.
   const { data } = useQuery({ ...dashboardQuery, subscribed: home, select: (snapshot) => snapshot.revision })
-  return <AppShell pages={nav} revision={home ? data : undefined}>
+  return <AppShell pages={destinations} revision={home ? data : undefined}>
     <Outlet />
     {late && next && target && <SkeletonPage pending name={target.name} shape={target.shape} search={next.search} />}
   </AppShell>
