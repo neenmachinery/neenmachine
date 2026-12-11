@@ -1,6 +1,7 @@
 // Run against Vite: node check/tasks-targets.mjs http://127.0.0.1:<port>
 import assert from 'node:assert/strict'
 import { chromium, webkit } from 'playwright'
+import { assertTaskRowState, currentTaskRow, taskRowMinimum } from './task-row-contract.mjs'
 
 const base = process.argv[2]
 const stamp = '2026-01-01T00:00:00Z'
@@ -77,7 +78,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await page.goto(`${base}/tasks`)
       const row = page.getByRole('link', { name: /UX-1 ticket 1/ })
       await row.waitFor({ timeout: 5000 })
-      const minimum = hasTouch || width <= 700 ? 44 : 40
+      await assertTaskRowState(row)
+      const minimum = taskRowMinimum(hasTouch || width <= 700)
       assert.ok(await page.evaluate(pointer => matchMedia(`(pointer: ${pointer})`).matches, hasTouch ? 'coarse' : 'fine'), `${mode}: expected primary pointer`)
       // At phone width the ticket filters sit in the filters sheet (status and priority as checkboxes): measure its
       // button, then the sheet's controls.
@@ -138,8 +140,9 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       const rowUrl = `${base}/tasks?id=UX-1`
       await page.waitForURL(rowUrl)
       const panel = page.locator('.detail-panel')
-      const currentRow = row.and(page.locator('[aria-current=true]'))
+      const currentRow = currentTaskRow(page, row)
       await currentRow.waitFor()
+      await assertTaskRowState(currentRow, { current: true })
       // Phone detail covers the list. Prove the row keeps its geometry; edge hit-testing applies only when exposed.
       await measure(currentRow, { covered: width <= 700, checkWidth: true })
       const status = panel.getByRole('combobox', { name: 'status todo', exact: true })

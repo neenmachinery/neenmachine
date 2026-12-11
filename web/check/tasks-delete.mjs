@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { chromium, webkit } from 'playwright'
+import { taskRowMinimum } from './task-row-contract.mjs'
 
 const [base, service, evidence] = process.argv.slice(2)
 for (const origin of [base, service]) assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/)
@@ -82,7 +83,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           await route.fulfill({ status: response.status, ...(json !== null && { json }) })
         }
         const f = await fixture()
-        const minimum = touch || width <= 700 ? 44 : 40
+        const minimum = taskRowMinimum(touch || width <= 700)
         const measured = []
         // A reader acts on a settled page: the reads it started finish first.
         const press = async locator => { await idle('a press'); step = `press ${await locator.textContent()} at ${page.url()}`; return touch ? locator.tap() : (await locator.focus(), locator.press('Enter')) }
@@ -99,7 +100,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           })
           assert.ok(rect.w >= minimum && rect.h >= minimum, `${mode} ${await locator.textContent()}: ${JSON.stringify(rect)}`)
           // Panel commands look like the panel's other controls: 28px on a desktop, 44px on touch.
-          if (rect.command) assert.equal(rect.visible, minimum === 40 ? 28 : 44, `${mode} ${await locator.textContent()}: visible height`)
+          if (rect.command) assert.equal(rect.visible, touch || width <= 700 ? 44 : 28, `${mode} ${await locator.textContent()}: visible height`)
           measured.push(rect.h)
         }
         const focusedAt = async (selector, label) => {
@@ -108,11 +109,11 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           })
         }
         const rowIds = () => page.locator('main .list-column .rows [data-id]').evaluateAll(rows => rows.map(row => row.dataset.id))
-        // Dense desktop ticket rows (the list at full width, no panel) are exactly 36 px.
+        // At full width with no panel, ticket rows match the fine-pointer row height.
         const rows = async () => {
           if (width !== 1440 || !await page.locator('main .tasks-tickets').count()) return
           const heights = await page.locator('main .tasks-tickets .rows li.row').evaluateAll(rows => rows.map(row => row.getBoundingClientRect().height))
-          assert.ok(heights.length && heights.every(h => h === 36), `${mode}: desktop rows ${heights}`)
+          assert.ok(heights.length && heights.every(h => h === taskRowMinimum(false)), `${mode}: desktop rows ${heights}`)
         }
         const trashButton = page.getByRole('button', { name: 'move to trash', exact: true })
         // The notice is announced (inside the live region) and its undo is reachable from the keyboard (alt+N, then Tab;
