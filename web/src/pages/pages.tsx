@@ -90,7 +90,7 @@ function LibraryFilter({ label, value, all, choices, glyphs = false, onChange }:
 const allSeriesKey = 'nm:pages:all-series'
 
 // One item per series, on the library's tracks, one row until `show n more series`: it opens the first part not done.
-// A card with a stack edge, or a tile in list view. Not in the j/k order and no data-id: back from the reader focuses
+// A card with a stack edge. Not in the j/k order and no data-id: back from the reader focuses
 // the part's row in the library. Expanded stays expanded in this tab, so back from a part opened from it shows it again.
 function SeriesShelf({ series, read }: { series: SeriesEntry[]; read: (event: MouseEvent<HTMLAnchorElement>, id: string) => void }) {
   const [all, setAll] = useState(() => stored(allSeriesKey, true) === '1')

@@ -573,10 +573,13 @@ async function replayDismissPress(browser, browserName, matrix) {
       const url = page.url()
       const popups = page.getByRole('listbox').or(page.getByRole('menu'))
       const shown = await popups.count()
-      await press(spec.opener(page))
+      const opener = spec.opener(page)
+      if (matrix.coarse) await opener.tap()
+      else await opener.click()
       await spec.popup(page).waitFor({ timeout: 4000 }).catch(() => assert.fail(`${label}: popup did not open`))
       await settle(spec.popup(page))
       const node = await spec.popup(page).first().evaluateHandle(node => node.closest('.choice-popup') ?? node)
+      await under.scrollIntoViewIfNeeded()
       await press(under, node)
       await settledExit(page, node, true)
       assert.equal(await popups.count(), shown, `${label}: the closing press opened the control under it`)
@@ -684,8 +687,8 @@ async function exerciseFilters(page, name) {
   assert.equal(await band.locator('.primary:visible').count(), 1)
   assert.equal(await band.getByRole('radio').count(), 0)
   if (name === 'pages') {
-    assert.ok(await page.locator('.page-cards a[data-id]').count())
-    assert.equal(await page.locator('a[data-id]:not(.page-cards a)').count(), 0)
+    assert.ok(await page.locator('a[data-id]:has(.page-card-title)').count())
+    assert.equal(await page.locator('a[data-id]:not(:has(.page-card-title))').count(), 0)
   }
   const noun = name === 'tasks' ? 'tickets' : 'pages'
   await page.keyboard.press('/')
