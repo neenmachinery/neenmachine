@@ -306,11 +306,19 @@ try {
         const folderClick = async (latency, after) => {
           const entries = await open('artifacts')
           const start = await length()
+          const row = p.locator('.list-column a[data-id], .finder [role="option"]').filter({ hasText: folder.name }).first()
+          await row.scrollIntoViewIfNeeded()
           delay = latency
           await boxes.artifacts(p).click()
+          const center = await row.evaluate((element) => {
+            const { left, top, width, height } = element.getBoundingClientRect()
+            return { x: left + width / 2, y: top + height / 2 }
+          })
           await p.keyboard.type('ticket')
           await wait(after)
-          await p.locator('.list-column a[data-id], .finder [role="option"]').filter({ hasText: folder.name }).first().click()
+          // Avoid locator.click's stability frames shifting the timed press; require a hit on the intended folder.
+          assert.ok(await row.evaluate((element, { x, y }) => element.contains(document.elementFromPoint(x, y)), center), 'the folder row still owns the click point')
+          await p.mouse.click(center.x, center.y)
           await wait(latency + 1000)
           const problems = []
           if (here() !== `/artifacts?folder=${folder.id}`) problems.push(`opened ${here()}`)
