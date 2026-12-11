@@ -15,6 +15,7 @@ export function FilterDisclosure({ label, activeCount, search, resultTarget, chi
 }) {
   const sheet = useSyncExternalStore(watchSheet, () => sheetQuery().matches)
   const [phoneOpen, setPhoneOpen] = useState(false)
+  const returnTo = useRef<HTMLElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const id = useId()
   const shortcut = shortcuts.everywhere.search
@@ -36,7 +37,10 @@ export function FilterDisclosure({ label, activeCount, search, resultTarget, chi
   const button = <Button ref={trigger} aria-label={activeCount ? `filters, ${activeCount} active` : 'filters'}
     aria-keyshortcuts={search ? ariaKeys(shortcut) : undefined}
     className="ghost shrink-0 [@media(max-width:700px)]:min-h-target-coarse" {...(sheet && { 'aria-haspopup': 'dialog', 'aria-expanded': phoneOpen,
-      onClick: (event: React.MouseEvent<HTMLButtonElement>) => openDialog(event, () => setPhoneOpen(true)) })}>
+      onClick: (event: React.MouseEvent<HTMLButtonElement>) => openDialog(event, () => {
+        returnTo.current = null
+        setPhoneOpen(true)
+      }) })}>
     filters{activeCount > 0 && ` · ${activeCount}`}
   </Button>
   // ArrowDown still takes search to its first result, but only after the overlay releases focus.
@@ -55,7 +59,7 @@ export function FilterDisclosure({ label, activeCount, search, resultTarget, chi
     {content(target => close(() => target.isConnected ? target : null))}<div className="mt-2"><Button className="ghost" onClick={() => close()}>done</Button></div>
   </>}</Popover>
   return <>{button}<Dialog open={phoneOpen} onOpenChange={setPhoneOpen} title={label} closeLabel="done"
-    initialFocus={search ? () => document.getElementById(id) : undefined} finalFocus={() => trigger.current ?? false}>
-    {(done, close) => <>{content(target => close(() => target.focus()))}<div className="mt-2">{done}</div></>}
+    initialFocus={search ? () => document.getElementById(id) : undefined} finalFocus={() => returnTo.current?.isConnected ? returnTo.current : trigger.current ?? false}>
+    {(done, close) => <>{content(target => { returnTo.current = target; close() })}<div className="mt-2">{done}</div></>}
   </Dialog></>
 }

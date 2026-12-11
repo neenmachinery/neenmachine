@@ -565,7 +565,7 @@ async function replayDismissPress(browser, browserName, matrix) {
       // Presses land where a person would press: after the sheet and the popup have finished moving in.
       const settle = (target) => target.first().evaluate((node) => Promise.all(node.getAnimations({ subtree: true }).map((animation) => animation.finished)))
       if (spec.disclosure) {
-        await press(page.getByRole('button', { name: /^filters/ }))
+        await page.getByRole('button', { name: /^filters/ }).press('Enter')
         await settle(page.getByRole('dialog', { name: 'filter tickets' }))
       }
       const under = spec.under(page)
