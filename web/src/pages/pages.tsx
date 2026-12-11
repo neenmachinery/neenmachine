@@ -294,6 +294,7 @@ export function Component() {
     <RouteActions title="pages">
       <p className="m-0 text-[12px] text-muted tabular-nums" role="status">{text.state === 'waiting' ? 'searching…' : narrowed && !!found && `${found} ${found === 1 ? 'page' : 'pages'}`}</p>
       {(!!library.length || query.isPending) && <div ref={filterArea}><FilterDisclosure label="filter pages" activeCount={[kind, tag, status].filter(Boolean).length}
+        resultTarget={() => list.current?.querySelector<HTMLElement>('a[data-id]')}
         search={{ label: 'search pages', placeholder: 'search pages…', value: search, onChange: setSearch }}>
         {kinds.length > 0 && <LibraryFilter label="kind" value={kind} all="all kinds" choices={kinds} glyphs onChange={value => filter({ kind: value })} />}
         {tagMenu.length > 0 && <LibraryFilter label="tags" value={tag} all="all tags" choices={tagMenu} onChange={value => filter({ tag: value })} />}

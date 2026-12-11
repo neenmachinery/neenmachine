@@ -703,6 +703,12 @@ async function exerciseFilters(page, name) {
   await page.keyboard.press('Escape')
   await settledExit(page, layer, true)
   await focused(trigger)
+  await page.keyboard.press('/')
+  await focused(search)
+  const reopened = await overlay.elementHandle()
+  await page.keyboard.press('ArrowDown')
+  await settledExit(page, reopened, true)
+  await focused(name === 'pages' ? page.locator('a[data-id]').first() : page.locator('.list-column [tabindex="0"]'))
 }
 
 for (const [browserName, browserType] of browsers) {
@@ -721,7 +727,7 @@ for (const [browserName, browserType] of browsers) {
       page.on('console', (message) => message.type() === 'error' && errors.push(`console: ${message.text()}`))
       page.on('pageerror', (error) => errors.push(`page: ${error.message}`))
       await installFixture(page, fixture)
-      if (fixture.label === 'pages') await page.addInitScript(() => localStorage.setItem('nm:pages:view', 'list'))
+      if (fixture.label === 'pages') await page.addInitScript(() => { if (window === window.top) localStorage.setItem('nm:pages:view', 'list') })
       await page.goto(new URL(fixture.path, base).href)
       const coarse = await page.evaluate(() => matchMedia('(pointer: coarse)').matches)
       assert.equal(coarse, matrix.coarse, `${browserName} ${matrix.name}: pointer fixture mismatch`)

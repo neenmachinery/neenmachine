@@ -200,6 +200,7 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
           {tickets && changes.updates > 0 && <Button ref={keepFocus} type="button" onClick={showUpdates}>{plural(changes.updates, 'update')}</Button>}
         </span>
         <FilterDisclosure label={`filter ${listName}`} activeCount={ticketFilterCount(shown)}
+          resultTarget={() => main.current?.querySelector<HTMLElement>('.list-column [tabindex="0"]')}
           search={view !== 'docs' || project ? { label: `search ${listName}`, placeholder: `search ${listName}`, value: search, onChange: setSearch } : undefined}>
           <TicketFilters filters={shown} projectOptions={projectOptions} arcOptions={arcOptions} setFilter={setFilter} />
           {view === 'projects' && <Button type="button" className="ghost" aria-pressed={shown.archived} onClick={() => setFilter({ archived: shown.archived ? null : 'all' })}>include archived</Button>}
