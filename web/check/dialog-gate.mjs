@@ -18,8 +18,9 @@ async function verifyRevision() {
   const { revision: actual } = await revision.json()
   assert.ok(actual === expected || mode === 'live' && actual === expected.slice(0, 7), `expected ${expected}, served ${actual}`)
   console.log(`${mode} ${base.origin} revision ${actual}`)
+  return actual
 }
-await verifyRevision()
+const actual = await verifyRevision()
 
 const now = '2026-12-03T12:00:00Z'
 const id = 'a'.repeat(32)

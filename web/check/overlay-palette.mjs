@@ -218,7 +218,7 @@ async function checkDock(page, { rule, path, opener, overlay }) {
 }
 
 async function checkOpenOverlay(page, rule, overlay, trigger, composer) {
-  const layer = await overlay.elementHandle()
+  const layer = await overlay.evaluateHandle(node => node.closest('.choice-popup') ?? node)
   await settledOpen(page, layer)
   const palette = page.locator('.dialog.palette')
   const paletteInput = page.getByRole('combobox', { name: 'page or search text' })
