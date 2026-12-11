@@ -190,8 +190,8 @@ function makeComponents({ itemUrl, agent }: Context): Components {
     img: ({ src, alt, title, width, height, node }) => agent ? (alt || 'image') : <Image src={typeof src === 'string' ? src : undefined} alt={alt} title={title} width={width} height={height} node={node} itemUrl={itemUrl} />,
     table: agent ? ({ children }) => <div className={`agent-table mb-[.75rem] overflow-x-auto ${scrollEdges}`} tabIndex={0} role="region" aria-label="table"><table className="m-0 w-full border-collapse text-[13.5px]/[1.45]">{children}</table></div>
       : (props) => <table {...domProps(props)} className={`block w-max max-w-full m-[0_0_.75rem] overflow-x-auto border-collapse text-[.92em] ${scrollEdges}`} />,
-    th: (props) => <th {...domProps(props)} className={`px-[.7rem] py-[.3rem] align-top font-medium text-left [.preview_&]:sticky [.preview_&]:top-0 [.preview_&]:whitespace-pre-wrap ${agent ? '' : 'bg-canvas'}`} />,
-    td: (props) => <td {...domProps(props)} className="px-[.7rem] py-[.3rem] align-top [.preview_&]:text-left [.preview_&]:whitespace-pre-wrap" />,
+    th: (props) => <th {...domProps(props)} className={`px-[.7rem] py-[.3rem] align-top font-medium text-left border-line-soft [.preview_&]:sticky [.preview_&]:top-0 [.preview_&]:whitespace-pre-wrap ${agent ? 'border-b bg-transparent' : 'border bg-canvas'}`} />,
+    td: (props) => <td {...domProps(props)} className={`px-[.7rem] py-[.3rem] align-top border-line-soft [.preview_&]:text-left [.preview_&]:whitespace-pre-wrap ${agent ? 'border-b' : 'border'}`} />,
     hr: (props) => <hr {...domProps(props)} className="m-[0_0_.75rem] h-0 border-0 border-t border-t-line-strong" />,
     details: (props) => <details {...domProps(props)} className="m-[0_0_.75rem] px-[.7rem] py-[.4rem] border border-line-soft rounded-control open:[&>summary]:mb-[.5rem]" />,
     summary: (props) => <summary {...domProps(props)} className="cursor-pointer font-medium" />,
