@@ -176,7 +176,7 @@ async function focusPaths(engine, type) {
       await page.locator('.tasks-tickets .rows [data-id]').first().waitFor()
       await page.locator('.tasks-tickets .list-column').evaluate(node => { node.scrollTop = 1400 })
       await settle()
-      await page.locator('.detail-panel').getByRole('button', { name: 'status todo', exact: true }).click()
+      await page.locator('.detail-panel').getByRole('combobox', { name: 'status todo', exact: true }).click()
       await page.getByRole('listbox', { name: 'status', exact: true }).getByRole('option', { name: 'in progress' }).click()
       await page.waitForFunction(() => document.querySelector('.tasks-tickets .rows [data-id]')?.dataset.id === 'UX-40')
       await settle()

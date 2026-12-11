@@ -1,6 +1,7 @@
 // Run against Vite: node check/tasks-targets.mjs http://127.0.0.1:<port>
 import assert from 'node:assert/strict'
 import { chromium, webkit } from 'playwright'
+import { settledOpen } from './settled-overlay.mjs'
 import { assertTaskRowState, currentTaskRow, taskRowMinimum } from './task-row-contract.mjs'
 
 const base = process.argv[2]
@@ -107,11 +108,14 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       for (const target of targets) await measure(target, { checkWidth: target === row || target === targets.at(-1) })
       {
         await trigger.click()
-        const done = page.getByRole('dialog', { name: 'filter tickets' }).getByRole('button', { name: 'done', exact: true })
-        await done.waitFor()
-        // Measure the settled sheet, not its opening scale.
-        await page.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running'))
-        for (const target of [...filters, done]) await measure(target)
+        const disclosure = page.getByRole('dialog', { name: 'filter tickets' })
+        const done = disclosure.getByRole('button', { name: 'done', exact: true })
+        await settledOpen(page, await disclosure.elementHandle())
+        // At desktop height the popover can scroll; measure each control in its visible position.
+        for (const target of [...filters, done]) {
+          await target.evaluate(node => node.scrollIntoView({ block: 'nearest' }))
+          await measure(target)
+        }
         await done.click()
         await done.waitFor({ state: 'hidden' })
       }

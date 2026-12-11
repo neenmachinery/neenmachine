@@ -1,6 +1,7 @@
 // Source-only: node check/visual-tokens.mjs --source-only
 // Manual check against a built preview: node check/visual-tokens.mjs http://127.0.0.1:4173
 import assert from 'node:assert/strict'
+import { settledOpen } from './settled-overlay.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -282,6 +283,8 @@ async function savedMenuStyles(menu, item, label, minimum, failures) {
     overflowY: 'auto', overscrollBehaviorY: 'contain', paddingTop: '4px' }, failures)
   await compareStyles(item, `${label} item`, { display: 'flex', paddingLeft: '8px',
     minHeight: minimum, minWidth: minimum, touchAction: 'manipulation' }, failures)
+  await settledOpen(menu.page(), await menu.elementHandle())
+  await item.scrollIntoViewIfNeeded()
   const stack = await savedStacking(item)
   if (!stack.migrated || !stack.hit || stack.positioner === 'auto' || stack.positioner !== stack.backdrop)
     failures.push(`${label} stacking: ${JSON.stringify(stack)}`)
