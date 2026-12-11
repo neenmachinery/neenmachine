@@ -1,5 +1,18 @@
 import { useEffect, useRef } from 'react'
-import { toast } from 'sonner'
+import { toast, Toaster } from 'sonner'
+
+const noticeAction = 'button ghost flex-none min-h-target-pointer [@media(any-pointer:coarse)]:min-h-target-coarse'
+
+export function Notices() {
+  // Sonner injects unlayered CSS; its container's stacking and font still use its style prop.
+  return <Toaster style={{ zIndex: 'var(--layer-notice)', fontFamily: 'inherit' }} position="bottom-right" visibleToasts={2} gap={8} offset={16}
+    mobileOffset={{ left: 8, right: 8, bottom: 'calc(8px + env(safe-area-inset-bottom))' }}
+    className="notices" containerAriaLabel="notifications" hotkey={['altKey', 'KeyN']}
+    toastOptions={{ unstyled: true, classNames: {
+      toast: 'notice flex items-center gap-[8px] w-(--width) max-w-[calc(100vw-16px)] px-[10px] py-[8px] bg-canvas text-fg border border-[color:var(--line-control)] rounded-control [box-shadow:var(--shadow-pop)] text-[13px] data-[visible=false]:invisible data-[visible=false]:pointer-events-none',
+      content: 'flex-1 min-w-0 wrap-anywhere', icon: 'flex-none flex [&_svg]:size-[16px]', actionButton: noticeAction,
+    } }} />
+}
 
 type Id = { id?: string }
 
@@ -75,7 +88,7 @@ function Undo({ id, message, undo, duration }: { id: string; message: string; un
       clearTimeout(timer)
     }
   }, [id, duration])
-  return <><span data-content>{message}</span><button ref={button} type="button" className="button ghost" onClick={() => {
+  return <><span className="flex-1 min-w-0 wrap-anywhere" data-content>{message}</span><button ref={button} type="button" className={noticeAction} onClick={() => {
     if (used.current) return
     used.current = true
     if (focusLost()) focusBack()

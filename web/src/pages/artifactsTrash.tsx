@@ -8,7 +8,7 @@ import { notice } from '../notice'
 import { SkeletonBody } from '../Skeleton'
 import { size } from '../size'
 import { Time } from '../Time'
-import { Button, CutStart, Glyph, PageHeader, SearchField } from '../ui'
+import { Button, CutStart, Glyph, PageHeader, SearchField, factsStyle } from '../ui'
 import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { Crumbs, When } from './artifacts'
 import { ArtifactRefusal, failure } from './artifactCommands'
@@ -131,7 +131,7 @@ function TrashPanel({ row: { entry, restored }, online, held, parent, onRestore,
   return <>
     <p className="event-kind"><Glyph name={entry.root_type === 'folder' ? 'folder' : entry.kind ?? 'file'} />{type(entry)}</p>
     <h2 className="artifact-name">{restored?.name ?? entry.name}</h2>
-    <dl className="facts">
+    <dl className={factsStyle}>
       <div><dt>was in</dt><dd>{where(entry)}</dd></div>
       <div><dt>deleted</dt><dd><Time iso={entry.deleted_at} /></dd></div>
       {entry.root_type === 'folder' && <div><dt>contents</dt><dd>{contents(entry)}</dd></div>}

@@ -9,7 +9,7 @@ import { setUrlParams, useUrlParams } from '../urlParams'
 import { Markdown } from '../Markdown'
 import { Ago, Time } from '../Time'
 import { notice } from '../notice'
-import { Button, focusLanding, Glyph, Select } from '../ui'
+import { Button, focusLanding, Glyph, Select, metaStyle } from '../ui'
 import { ApiError, type Arc, arcPath, type Author, type Comment, type Doc, docPath, failure, get, isArc, isComment, isCommentAdded, isDoc, isPage, isProject, isTicket, type Page, type Priority, type Project, projectPath, query, request, type Status, statuses, type Ticket, ticketPath, type TrashEntry } from './tasksApi'
 import { focusIn, moveToTrash, offerUndo } from './tasksTrashQuery'
 import { pageSize, NEW, statusName, arcValue, StatusGlyph, ArcStatusGlyph, statusOptions, priorityOptions, plural } from './tasksFilters'
@@ -74,7 +74,7 @@ function Actions({ children }: { children: ReactNode }) {
 
 function Audit({ value }: { value: { created_at: string; updated_at: string; created_by: Author; updated_by: Author } }) {
   return (
-    <p className="meta tasks-audit">
+    <p className={`${metaStyle} tasks-audit mt-[1rem] mb-0 mx-0 text-[12px]/[18px]`}>
       <span>created by {by(value.created_by)} <Time iso={value.created_at} /></span>
       {value.updated_at !== value.created_at && <span>updated by {by(value.updated_by)} <Ago iso={value.updated_at} /></span>}
     </p>
@@ -141,7 +141,7 @@ export function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { proje
           onSubmit={patch} onCancel={() => { writes.reset(); setMode('view') }} />
       </> : <>
         <h2>{project.name}</h2>
-        <p className="meta tasks-project-summary">
+        <p className={`${metaStyle} m-0 text-[.9em] tasks-project-summary`}>
           <Link to={tickets}>{plural(project.ticket_count, 'ticket')}</Link>
           <span>{project.open_ticket_count} open</span>
           <span>{plural(project.arc_count, 'arc')}</span>
@@ -263,7 +263,7 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: 
         onSubmit={patch} onCancel={() => { writes.reset(); setMode('view') }} />
     </> : <>
       <h2>{arc.title}</h2>
-      <p className="meta"><span>{statusName(arc.status)}</span><span>{arc.progress.done} of {arc.progress.total} done</span></p>
+      <p className={`${metaStyle} m-0 text-[.9em]`}><span>{statusName(arc.status)}</span><span>{arc.progress.done} of {arc.progress.total} done</span></p>
       {arc.description ? <Markdown text={arc.description} /> : <p className="muted tasks-empty">no description.</p>}
       <Audit value={arc} />
       <div className="tasks-section-heading"><h3>tickets</h3><Link className="button primary" to={ticketUrl(NEW)}>new ticket</Link></div>
@@ -344,7 +344,7 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
       {mode === 'edit' ? <>
         {writes.conflict && <Conflict what="ticket" editing reloaded={writes.conflict === 'reloaded'} onReload={reloadCurrent}>
           <details className="tasks-current"><summary>show the current ticket</summary><h3>{ticket.title}</h3>
-            <p className="meta">{statusName(ticket.status)} · {ticket.priority} priority{ticket.arc && ` · ${ticket.arc.title}`}{ticket.labels.length > 0 && ` · ${ticket.labels.join(', ')}`}</p>
+            <p className={`${metaStyle} m-0 text-[.9em]`}>{statusName(ticket.status)} · {ticket.priority} priority{ticket.arc && ` · ${ticket.arc.title}`}{ticket.labels.length > 0 && ` · ${ticket.labels.join(', ')}`}</p>
             {ticket.body && <Markdown text={ticket.body} />}</details>
         </Conflict>}
         <TicketForm ticket={ticket} arcs={Array.isArray(arcs) ? arcs : []} arcError={Array.isArray(arcs) ? '' : arcs.error} busy={ticketChange.isPending} gone={deleted} error={writes.error} formRef={writes.form}
@@ -428,7 +428,7 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
         : comments.map((comment) => <TicketComment key={comment.id} comment={comment} />)}
       {(Array.isArray(comments) ? unconfirmed(draft.outbox, comments) : draft.outbox).map((comment) => (
         <article key={comment.id} className="comment sending">
-          <p className="meta" role="status">sending…</p>
+          <p className={`${metaStyle} m-0 text-[.9em]`} role="status">sending…</p>
           <Markdown text={comment.body} />
         </article>
       ))}

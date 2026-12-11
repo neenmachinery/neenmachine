@@ -8,7 +8,7 @@ import { useLocation, useMatch, useNavigate, useNavigation, useNavigationType } 
 import { type intentPrefetch, useIntent } from './intentPrefetch'
 import { useUrlParams } from './urlParams'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
-import { Toaster } from 'sonner'
+import { Notices } from './notice'
 import { store, stored } from './storage'
 import { Button, closePopups, Combobox, composing, type ChoiceOption, expandedTrigger, focusLanding, Glyph, handledKey, holdsFocus, Icon, IconButton, type IconName, ignoreHotkey, LinkButton, ListRow, popupsOpen, Popover, Tooltip, underModal, useDesktop, useFinderColumns } from './ui'
 
@@ -350,11 +350,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     </div>
     {/* Outside the grid: Sonner's section is in flow and would add a row. */}
     {/* Bottom right, clear of the sidebar's `?` button. */}
-    {/* Sonner injects unlayered CSS; set these existing overrides through its style prop. */}
-    <Toaster style={{ zIndex: 'var(--layer-notice)', fontFamily: 'inherit' }} position="bottom-right" visibleToasts={2} gap={8} offset={16}
-      mobileOffset={{ left: 8, right: 8, bottom: 'calc(8px + env(safe-area-inset-bottom))' }}
-      className="notices" containerAriaLabel="notifications" hotkey={['altKey', 'KeyN']}
-      toastOptions={{ unstyled: true, classNames: { toast: 'notice', actionButton: 'button ghost' } }} />
+    <Notices />
   </AgentSession></AgentContextOwner>)
 }
 

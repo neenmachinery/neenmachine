@@ -3,6 +3,7 @@ import { type ComponentType, type JSX, type ReactNode, type Ref, useEffect, useL
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
 import type { MermaidConfig } from 'mermaid'
 import { Link } from 'react-router'
+import { highlightStyle } from './Code'
 import { Button } from './ui'
 import type { Hast } from './markdownParse'
 import { textWorker, useAgentMarkdown, useTextWorker } from './textWorker'
@@ -19,13 +20,29 @@ export function Markdown({ text, repo, event, itemUrl, agent, streaming = false 
   const transcriptTree = useAgentMarkdown(agent ? text : undefined, streaming)
   const tree = agent ? transcriptTree : documentTree
   const content = useMemo(() => tree && renderTree(tree, { itemUrl, agent }), [tree, itemUrl, agent])
-  if (agent) return <div className="markdown">{tree?.children?.length ? content : <p className="agent-markdown-plain">{text}</p>}</div>
+  if (agent) return <div className={`${proseStyle} ${inlineCode} [&_:not(pre)>code]:border [&_:not(pre)>code]:border-line-soft [&_:not(pre)>code]:bg-canvas [&_:not(pre)>code]:px-[.35em] [&_:not(pre)>code]:text-[.86em] font-sans text-[15px]/[24px] wrap-anywhere [&>:first-child]:mt-0! [&>:last-child]:mb-0! [&_p]:text-pretty`}>{tree?.children?.length ? content : <p className="agent-markdown-plain whitespace-pre-wrap">{text}</p>}</div>
   // One wrapper in every state, so the body never remounts (an opened <details> stays open).
-  return <div className="markdown" aria-busy={tree === undefined}>
-    {tree === undefined && <p className="muted markdown-loading">loading…</p>}
-    {tree === null ? <><p className="muted">cannot render this text right now; showing it as text.</p><pre className="markdown-plain">{text}</pre></> : content}
+  return <div className={`${proseStyle} ${inlineCode} mt-[1.25rem] [.comment_&]:mt-[.4rem] [.tasks-preview_&]:mt-[.75rem] [.preview_&]:mt-0 [&_:not(pre)>code]:bg-line-soft [&_:not(pre)>code]:px-[.3em]`} aria-busy={tree === undefined}>
+    {tree === undefined && <p className="muted markdown-loading m-0! transition-[visibility] transition-discrete duration-0 delay-300 starting:invisible">loading…</p>}
+    {tree === null ? <><p className="muted">cannot render this text right now; showing it as text.</p><pre className={`markdown-plain ${blockStyle} m-[0_0_.75rem] whitespace-pre-wrap [.preview_&]:whitespace-pre [.preview_&]:wrap-normal`}>{text}</pre></> : content}
   </div>
 }
+
+// The local layers move with the content; the stationary layers show the remaining scroll range.
+const scrollEdges = `[--edge-shadow:rgb(0_0_0_/_0.25)] dark:[--edge-shadow:rgb(255_255_255_/_0.16)]
+  [background:linear-gradient(to_right,var(--bg)_30%,transparent)_left/2rem_100%_no-repeat_local,linear-gradient(to_left,var(--bg)_30%,transparent)_right/2rem_100%_no-repeat_local,radial-gradient(farthest-side_at_0_50%,var(--edge-shadow),transparent)_left/1rem_100%_no-repeat_scroll,radial-gradient(farthest-side_at_100%_50%,var(--edge-shadow),transparent)_right/1rem_100%_no-repeat_scroll]`
+
+const proseStyle = `markdown relative wrap-break-word
+  [&_:is(p,ul,ol,blockquote)]:m-[0_0_.75rem] [&_p]:whitespace-pre-line
+  [&_:is(p,li)]:font-sans [&_:is(p,li)]:text-[15px]/[24px]
+  [&_blockquote]:border-l-2 [&_blockquote]:border-l-line-strong [&_blockquote]:pl-[1rem] [&_blockquote]:text-muted
+  [&_:is(ul,ol)]:pl-[1.5rem] [&_li>_:is(ul,ol)]:m-[.15rem_0_0] [&_li+li]:mt-[.15rem]
+  [&_.contains-task-list]:list-none [&_.contains-task-list]:pl-[.25rem]
+  [&_.task-list-item_input]:m-[0_.4rem_0_0] [&_.task-list-item_input]:align-[-.1em]
+  [&_section.footnotes]:m-[0_0_.75rem] [&_section.footnotes]:border-t [&_section.footnotes]:border-t-line-soft
+  [&_section.footnotes]:pt-[.5rem] [&_section.footnotes]:text-[.9em] [&_section.footnotes]:text-muted`
+
+const inlineCode = '[&_:not(pre)>code]:rounded-control [&_:not(pre)>code]:py-[.05em]'
 
 type Context = { itemUrl?: string; agent?: boolean }
 
@@ -43,9 +60,9 @@ type Components = { [Key in keyof JSX.IntrinsicElements]?: ComponentType<JSX.Int
 function Image({ src, alt, title, width, height, node, itemUrl }: { src?: string; alt?: string; title?: string; width?: string | number; height?: string | number; node?: Hast; itemUrl?: string }) {
   const [failed, setFailed] = useState(false)
   useEffect(() => setFailed(false), [src])
-  if (src && !failed) return <img src={src} alt={alt ?? ''} title={title} width={width} height={height} loading="lazy" onError={() => setFailed(true)} />
+  if (src && !failed) return <img className="max-w-full h-auto rounded-control align-middle" src={src} alt={alt ?? ''} title={title} width={width} height={height} loading="lazy" onError={() => setFailed(true)} />
   const href = node?.host === 'linear' && itemUrl ? itemUrl : node?.link
-  return <span className="image-fallback">
+  return <span className="image-fallback text-muted">
     {alt || 'image'}{href && <> · <a href={href} target="_blank" rel="noreferrer noopener">{node?.host ? `open on ${node.host}` : 'open image'}</a></>}
   </span>
 }
@@ -109,7 +126,7 @@ function Mermaid({ code, auto }: { code: string; auto: boolean }) {
     return () => { live = false }
   }, [code, draw])
   // A wide diagram scrolls in its box, focusable like a code block so arrow keys scroll it.
-  if (svg) return <div ref={box} className="mermaid" tabIndex={0}>
+  if (svg) return <div ref={box} className={`mermaid m-[0_0_.75rem] overflow-x-auto ${scrollEdges} [&_svg]:block [&_svg]:max-w-full [&_svg]:h-auto [&_svg]:mx-auto`} tabIndex={0}>
     <div role="img" aria-label="mermaid diagram" dangerouslySetInnerHTML={{ __html: svg }} />
   </div>
   return <>
@@ -121,8 +138,10 @@ function Mermaid({ code, auto }: { code: string; auto: boolean }) {
 
 // A code block scrolls on its own: focusable (a click in it focuses it, as Tab does), so arrow keys scroll it
 // natively and the list leaves them to it (ListDetail's listSkips).
-function CodeBlock({ children, ref }: { children: ReactNode; ref?: Ref<HTMLPreElement> }) {
-  return <pre ref={ref} tabIndex={0} aria-label="code block">{children}</pre>
+const blockStyle = 'overflow-x-auto rounded-control border border-line-soft px-[.8rem] py-[.6rem] font-mono text-[12px]/[18px] [tab-size:4] [.preview_&]:max-h-[70vh] [.preview_&]:overflow-auto [.preview_&]:px-[12px] [.preview_&]:py-[10px]'
+
+function CodeBlock({ children, ref, agent }: { children: ReactNode; ref?: Ref<HTMLPreElement>; agent?: boolean }) {
+  return <pre className={`${blockStyle} whitespace-pre [&_code]:text-[1em] [.preview_&]:wrap-normal ${agent ? 'm-0 border-0! bg-transparent text-[12.5px]/[1.55]!' : 'm-[0_0_.75rem]'}`} ref={ref} tabIndex={0} aria-label="code block">{children}</pre>
 }
 
 export function MarkdownCopy({ source, label }: { source: string; label: string }) {
@@ -140,34 +159,53 @@ export function MarkdownCopy({ source, label }: { source: string; label: string 
     }
     timer.current = setTimeout(() => setStatus(''), 2500)
   }
-  return <span className="agent-copy">
-    <Button className="ghost" aria-label={label} onClick={() => void copy()}>Copy</Button>
-    <span className="agent-copy-status" role="status">{status}</span>
+  return <span className="agent-copy inline-flex items-center text-[12px] text-muted">
+    <Button className="ghost min-w-target-pointer" aria-label={label} onClick={() => void copy()}>Copy</Button>
+    <span className="agent-copy-status wrap-anywhere" role="status">{status}</span>
   </span>
+}
+
+// The runtime sends the HAST node to all mapped components; do not forward it to DOM.
+function domProps<T extends { node?: Hast }>({ node, ...props }: T) {
+  void node
+  return props
 }
 
 function makeComponents({ itemUrl, agent }: Context): Components {
   return {
     // Headings sit under the page's own h1 and the panel's h2.
-    h1: 'h3', h2: 'h4', h3: 'h5', h4: 'h6', h5: 'h6',
+    h1: (props) => <h3 {...domProps(props)} className={`${props.className ?? ''} ${agent ? 'm-[18px_0_6px] text-[17px]/[1.35] tracking-[-.015em] text-balance' : 'm-[1.25rem_0_.4rem] text-[1.15em]'}`} />,
+    h2: (props) => <h4 {...domProps(props)} className={`${props.className ?? ''} ${agent ? 'm-[18px_0_6px] text-[14.5px]/[1.4] text-balance' : 'm-[1.25rem_0_.4rem] text-[1.05em]'}`} />,
+    h3: (props) => <h5 {...domProps(props)} className={`${props.className ?? ''} m-[1.25rem_0_.4rem] text-[1em]`} />,
+    h4: (props) => <h6 {...domProps(props)} className={`${props.className ?? ''} m-[1.25rem_0_.4rem] text-[1em]`} />,
+    h5: (props) => <h6 {...domProps(props)} className={`${props.className ?? ''} m-[1.25rem_0_.4rem] text-[1em]`} />,
+    h6: (props) => <h6 {...domProps(props)} className={`${props.className ?? ''} m-[1.25rem_0_.4rem] text-[1em]`} />,
     // The worker resolved every href, or removed it.
     a({ href, children, ...rest }) {
-      const props = { ...rest, node: undefined } // The hast node is not an attribute.
+      const props = { ...rest, node: undefined, ...(agent && { className: `${rest.className ?? ''} text-inherit underline decoration-muted underline-offset-[.18em]` }) } // The hast node is not an attribute.
       if (!href) return <>{children}</>
       if (agent && href[0] === '/') return <Link to={href} {...props}>{children}</Link>
       return href[0] === '#' ? <a href={href} {...props}>{children}</a> : <a href={href} target="_blank" rel="noreferrer noopener" {...props}>{children}</a>
     },
     img: ({ src, alt, title, width, height, node }) => agent ? (alt || 'image') : <Image src={typeof src === 'string' ? src : undefined} alt={alt} title={title} width={width} height={height} node={node} itemUrl={itemUrl} />,
-    table: agent ? ({ children }) => <div className="agent-table" tabIndex={0} role="region" aria-label="table"><table>{children}</table></div> : 'table',
+    table: agent ? ({ children }) => <div className={`agent-table mb-[.75rem] overflow-x-auto ${scrollEdges}`} tabIndex={0} role="region" aria-label="table"><table className="m-0 w-full border-collapse text-[13.5px]/[1.45]">{children}</table></div>
+      : (props) => <table {...domProps(props)} className={`block w-max max-w-full m-[0_0_.75rem] overflow-x-auto border-collapse text-[.92em] ${scrollEdges}`} />,
+    th: (props) => <th {...domProps(props)} className={`px-[.7rem] py-[.3rem] align-top font-medium text-left border-line-soft [.preview_&]:sticky [.preview_&]:top-0 [.preview_&]:whitespace-pre-wrap ${agent ? 'border-b bg-transparent' : 'border bg-canvas'}`} />,
+    td: (props) => <td {...domProps(props)} className={`px-[.7rem] py-[.3rem] align-top border-line-soft [.preview_&]:text-left [.preview_&]:whitespace-pre-wrap ${agent ? 'border-b' : 'border'}`} />,
+    hr: (props) => <hr {...domProps(props)} className="m-[0_0_.75rem] h-0 border-0 border-t border-t-line-strong" />,
+    details: (props) => <details {...domProps(props)} className="m-[0_0_.75rem] px-[.7rem] py-[.4rem] border border-line-soft rounded-control open:[&>summary]:mb-[.5rem]" />,
+    summary: (props) => <summary {...domProps(props)} className="cursor-pointer font-medium" />,
+    kbd: (props) => <kbd {...domProps(props)} className="px-[.35em] py-[.05em] border border-b-2 border-line-strong rounded-control text-[.85em]" />,
+    del: (props) => <del {...domProps(props)} className="text-muted" />,
     pre({ node, children }) {
       const code = (node as Hast | undefined)?.children?.[0]
       if (code?.source === undefined) return <CodeBlock>{children}</CodeBlock>
       if (!agent && code.mermaid) return <Mermaid code={code.source} auto={code.mermaid === 'draw'} />
-      const block = <CodeBlock>{code.html ? <code className="hljs" dangerouslySetInnerHTML={{ __html: code.html }} /> : <code>{code.source}</code>}</CodeBlock>
+      const block = <CodeBlock agent={agent}>{code.html ? <code className={highlightStyle} dangerouslySetInnerHTML={{ __html: code.html }} /> : <code>{code.source}</code>}</CodeBlock>
       if (!agent) return block
       const language = (code.properties?.className as string[] | undefined)?.find(name => name.startsWith('language-'))?.slice(9)
-      return <div className="agent-code">
-        <div className="agent-code-bar"><span>{language || 'code'}</span><MarkdownCopy source={code.source} label="Copy code" /></div>
+      return <div className="agent-code mb-[.75rem] border border-line-soft rounded-float bg-canvas">
+        <div className="agent-code-bar flex items-center justify-between gap-[8px] pl-[10px] pr-[4px] border-b border-b-line-soft text-muted text-[12px] wrap-anywhere"><span>{language || 'code'}</span><MarkdownCopy source={code.source} label="Copy code" /></div>
         {block}
       </div>
     },

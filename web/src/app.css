@@ -11,6 +11,19 @@
 @source "./choices.tsx";
 @source "./Dialog.tsx";
 @source "./AppShell.tsx";
+@source "./Markdown.tsx";
+@source "./Code.tsx";
+@source "./ArtifactPreview.tsx";
+@source "./ImageViewer.tsx";
+@source "./notice.tsx";
+@source "./pages/activity.tsx";
+@source "./pages/artifact.tsx";
+@source "./pages/artifactsTrash.tsx";
+@source "./pages/dashboard.tsx";
+@source "./pages/pageReader.tsx";
+@source "./pages/relay.tsx";
+@source "./pages/tasksPanels.tsx";
+@source "./pages/ticketContext.tsx";
 @source "../check/choices-harness.tsx";
 
 @font-face {

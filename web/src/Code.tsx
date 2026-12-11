@@ -18,8 +18,19 @@ export function languageOf(name: string | null | undefined) {
   return base === 'dockerfile' ? 'dockerfile' : /\.(\w+)$/.exec(base)?.[1]
 }
 
+// The worker produces highlight.js spans. Keep their palette scoped to the rendered code.
+export const highlightStyle = `hljs [&_:is(.hljs-attr,.hljs-attribute,.hljs-property)]:text-(--hl-attr)
+  [&_:is(.hljs-string,.hljs-regexp,.hljs-addition)]:text-(--hl-string)
+  [&_:is(.hljs-number,.hljs-literal,.hljs-symbol,.hljs-bullet)]:text-(--hl-literal)
+  [&_:is(.hljs-keyword,.hljs-selector-tag,.hljs-built_in,.hljs-deletion)]:text-(--hl-keyword)
+  [&_.hljs-meta_.hljs-keyword]:text-(--hl-keyword)
+  [&_:is(.hljs-title,.hljs-section,.hljs-type,.hljs-selector-class,.hljs-selector-id,.hljs-name,.hljs-tag)]:text-(--hl-title)
+  [&_:is(.hljs-comment,.hljs-quote,.hljs-meta)]:text-muted
+  [&_:is(.hljs-variable,.hljs-template-variable,.hljs-params,.hljs-subst)]:text-fg
+  [&_.hljs-emphasis]:italic [&_.hljs-strong]:font-semibold`
+
 // One block of code, highlighted when the language is known and the text is not too large.
 export function Code({ text, language }: { text: string; language?: string }) {
   const html = useHighlight(text, language)
-  return html ? <code className="hljs" dangerouslySetInnerHTML={{ __html: html }} /> : <code>{text}</code>
+  return html ? <code className={highlightStyle} dangerouslySetInnerHTML={{ __html: html }} /> : <code>{text}</code>
 }

@@ -32,13 +32,20 @@ function Svg({ name }: { name: keyof typeof icons }) {
   )
 }
 
+const previewMedia = 'block max-w-full max-h-[70vh] rounded-control outline outline-line-soft -outline-offset-1'
+const viewerButton = `viewer-button inline-grid place-items-center min-w-[32px] h-[32px] px-[6px] py-0 border-0 rounded-control bg-transparent text-[#c8cad0] [font:inherit] tabular-nums cursor-pointer touch-manipulation
+  pointer-coarse:min-w-(--target) pointer-coarse:h-(--target) disabled:opacity-35 disabled:cursor-default
+  [&:not(:disabled)]:hover:bg-[rgb(255_255_255_/_0.08)] [&:not(:disabled)]:hover:text-white [&:not(:disabled)]:active:bg-[rgb(255_255_255_/_0.16)] [&:not(:disabled)]:active:text-white`
+const viewerNav = `viewer-nav absolute top-1/2 grid place-items-center size-[40px] -mt-[20px] border-0 rounded-control bg-[rgb(28_28_32_/_0.82)] text-[#e4e5e9] cursor-pointer
+  hover:bg-[rgb(48_48_54_/_0.92)] active:bg-[rgb(255_255_255_/_0.16)] active:text-white disabled:opacity-0 disabled:pointer-events-none pointer-coarse:hidden`
+
 // The image preview in the panel, full page and phone sheet: a click opens it in the viewer.
 export function ImagePreview({ artifact, alone, onError }: { artifact: Artifact; alone?: boolean; onError: () => void }) {
   const [open, setOpen] = useState(false)
   return (
     <>
-      <button type="button" className="preview-open" aria-label={`view ${artifact.name} larger`} title="view larger" aria-haspopup="dialog" onClick={(event) => openDialog(event, () => setOpen(true))}>
-        <img src={artifact.raw_url} alt={artifact.name} onError={onError} />
+      <button type="button" className="preview-open block max-w-full p-0 border-0 rounded-control bg-transparent cursor-zoom-in" aria-label={`view ${artifact.name} larger`} title="view larger" aria-haspopup="dialog" onClick={(event) => openDialog(event, () => setOpen(true))}>
+        <img className={previewMedia} src={artifact.raw_url} alt={artifact.name} onError={onError} />
       </button>
       {open && <Viewer artifact={artifact} alone={alone} onClose={() => setOpen(false)} />}
     </>
@@ -51,8 +58,8 @@ export function VideoPreview({ artifact, onError }: { artifact: Artifact; onErro
   const video = useRef<HTMLVideoElement>(null)
   return (
     <>
-      <video ref={video} src={artifact.raw_url} controls preload="metadata" playsInline onError={onError} />
-      <button type="button" className="button ghost preview-larger" aria-haspopup="dialog" onClick={(event) => openDialog(event, () => {
+      <video className={previewMedia} ref={video} src={artifact.raw_url} controls preload="metadata" playsInline onError={onError} />
+      <button type="button" className="button ghost preview-larger mt-[8px]" aria-haspopup="dialog" onClick={(event) => openDialog(event, () => {
         video.current?.pause()
         setStart(video.current?.currentTime ?? 0)
       })}><Svg name="expand" />open larger</button>
@@ -250,39 +257,39 @@ function Viewer({ artifact, alone = false, start = 0, onClose }: { artifact: Art
   const actual = state === 'loaded' && image?.naturalWidth ? view.scale * image.offsetWidth / image.naturalWidth : null
   const many = images.length > 1
 
-  return <Dialog open onOpenChange={onClose} title={current.name} className="viewer" closeLabel="close viewer" initialFocus="cancel">
-    {(cancel) => <div className="viewer-content" onKeyDown={onKeyDown}>
-      <div className="viewer-bar">
-        <span className="viewer-name" title={current.name}>{current.name}</span>
-        {many && <span className="viewer-count">{index + 1} of {images.length}{more ? '+' : ''}</span>}
-        <span className="viewer-tools">
-          {state === 'loading' && isImage && <span className="viewer-status" role="status">loading…</span>}
+  return <Dialog open onOpenChange={onClose} title={current.name} className="viewer inset-[12px] [@media(max-width:700px)]:inset-0 w-auto h-auto max-h-none m-0 p-0 bg-[#0e0e10] text-[#e4e5e9] overflow-hidden [&_:focus-visible:not([data-primitive])]:[outline:2px_solid_#7c86e6] [&_:focus-visible:not([data-primitive])]:-outline-offset-2" closeLabel="close viewer" initialFocus="cancel">
+    {(cancel) => <div className="viewer-content grid grid-rows-[auto_1fr] h-full [@media(max-width:700px)]:box-border [@media(max-width:700px)]:p-[env(safe-area-inset-top)_env(safe-area-inset-right)_env(safe-area-inset-bottom)_env(safe-area-inset-left)]" onKeyDown={onKeyDown}>
+      <div className="viewer-bar flex items-center gap-[12px] min-w-0 h-[48px] pl-[16px] pr-[8px] text-[13px]">
+        <span className="viewer-name truncate min-w-0 font-medium" title={current.name}>{current.name}</span>
+        {many && <span className="viewer-count flex-none text-[#9b9ea6] tabular-nums">{index + 1} of {images.length}{more ? '+' : ''}</span>}
+        <span className="viewer-tools flex flex-none items-center gap-[2px] ml-auto">
+          {state === 'loading' && isImage && <span className="viewer-status flex-none text-[#9b9ea6] tabular-nums" role="status">loading…</span>}
           {isImage && (
             // Phones pinch to zoom: the zoom buttons hide there, so the name has room.
-            <span className="viewer-zoom-tools">
-              <button type="button" className="viewer-button" aria-label="zoom out" title="zoom out (-)" disabled={view.scale <= 1} onClick={() => zoom((scale) => scale / 1.5)}><Svg name="minus" /></button>
-              <button type="button" className="viewer-button viewer-zoom" aria-label="fit to screen" title="fit to screen (0)" onClick={() => setView(fit)}>
+            <span className="viewer-zoom-tools contents [@media(pointer:coarse)_and_(max-width:700px)]:hidden">
+              <button type="button" className={viewerButton} aria-label="zoom out" title="zoom out (-)" disabled={view.scale <= 1} onClick={() => zoom((scale) => scale / 1.5)}><Svg name="minus" /></button>
+              <button type="button" className={`${viewerButton} viewer-zoom min-w-[52px]! pointer-coarse:min-w-(--target)!`} aria-label="fit to screen" title="fit to screen (0)" onClick={() => setView(fit)}>
                 {actual === null ? 'fit' : `${Math.round(actual * 100)}%`}
               </button>
-              <button type="button" className="viewer-button" aria-label="zoom in" title="zoom in (+)" disabled={view.scale >= most()} onClick={() => zoom((scale) => scale * 1.5)}><Svg name="plus" /></button>
+              <button type="button" className={viewerButton} aria-label="zoom in" title="zoom in (+)" disabled={view.scale >= most()} onClick={() => zoom((scale) => scale * 1.5)}><Svg name="plus" /></button>
             </span>
           )}
-          <a className="viewer-button" href={current.download_url} download={current.name} aria-label="download" title="download"><Svg name="download" /></a>
+          <a className={viewerButton} href={current.download_url} download={current.name} aria-label="download" title="download"><Svg name="download" /></a>
           {cancel}
         </span>
       </div>
-      <div ref={setStage} className={isImage ? 'viewer-stage image' : 'viewer-stage'}
+      <div ref={setStage} className={`viewer-stage relative flex items-center justify-center overflow-hidden min-h-0 py-[8px] px-[16px] ${many ? '[@media(not_(pointer:coarse))]:px-[64px]' : ''} ${isImage ? 'image touch-none select-none' : ''}`}
         {...(isImage ? { onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp } : {})}>
-        {!isImage ? <video src={`${artifact.raw_url}#t=${start}`} controls autoPlay playsInline />
-          : state === 'error' ? <p className="viewer-error" role="alert">cannot load this image. download it to open it.</p>
+        {!isImage ? <video className="size-full object-contain" src={`${artifact.raw_url}#t=${start}`} controls autoPlay playsInline />
+          : state === 'error' ? <p className="viewer-error text-[#c8cad0]" role="alert">cannot load this image. download it to open it.</p>
           : <img key={current.id} ref={media} src={current.raw_url} alt={current.name} draggable={false}
-            className={view.scale > 1 ? 'zoomed' : undefined}
+            className={`max-w-full max-h-full transition-transform duration-[160ms] [transition-timing-function:ease] motion-reduce:transition-none [[data-dragging]>&]:cursor-grabbing [[data-dragging]>&]:transition-none ${view.scale > 1 ? 'zoomed cursor-grab' : 'cursor-zoom-in'}`}
             style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}
             onLoad={() => setState('loaded')} onError={() => setState('error')} />}
         {many && (
           <>
-            <button type="button" className="viewer-nav previous" aria-label="previous image" title="previous (←)" disabled={index === 0} onClick={() => go(-1)}><Svg name="previous" /></button>
-            <button type="button" className="viewer-nav next" aria-label="next image" title="next (→)" disabled={index === images.length - 1 && !more} onClick={() => go(1)}><Svg name="next" /></button>
+            <button type="button" className={`${viewerNav} previous left-[12px]`} aria-label="previous image" title="previous (←)" disabled={index === 0} onClick={() => go(-1)}><Svg name="previous" /></button>
+            <button type="button" className={`${viewerNav} next right-[12px]`} aria-label="next image" title="next (→)" disabled={index === images.length - 1 && !more} onClick={() => go(1)}><Svg name="next" /></button>
           </>
         )}
       </div>
