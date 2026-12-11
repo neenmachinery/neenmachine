@@ -36,7 +36,7 @@ const sentence = (text: string) => /[.!?]$/.test(text) ? text : `${text}.`
 const publicationDialog = `publication wrap-anywhere [&_.choice-trigger]:mb-[10px] [&_:is(p,details)]:m-0 [&_:is(p,details)]:mb-[10px]
       [&_.input]:box-border [&_.input]:w-full [&_.input]:min-w-0 [&_.choice-fieldset-items]:mb-[8px]
       [&_.choice-fieldset_legend]:absolute [&_.choice-fieldset_legend]:size-px [&_.choice-fieldset_legend]:overflow-hidden [&_.choice-fieldset_legend]:[clip-path:inset(50%)] [&_.choice-fieldset_legend]:whitespace-nowrap
-      [&_.form-error]:mt-[8px] [&_.form-error]:mb-[12px] [&_.form-error>:last-child]:mb-0 [&_:is(.button:not(.dialog-close),.input,summary)]:min-h-(--target) [&_.dialog-close]:min-h-target-pointer pointer-coarse:[&_.dialog-close]:min-h-target-coarse [@media(max-width:700px)]:[&_.dialog-close]:min-h-target-coarse [&_:is(.button:not(.dialog-close),.input,summary)]:min-w-(--target)
+      [&_.form-error]:mt-[8px] [&_.form-error]:mb-[12px] [&_.form-error>:last-child]:mb-0 [&_:is(.button:not([data-primitive]),.input,summary)]:min-h-(--target) [&_:is(.button:not([data-primitive]),.input,summary)]:min-w-(--target)
       [@media(min-width:701px)]:mt-[min(12vh,96px)] [@media(max-width:700px)]:[&_form>.actions>.button]:flex-[1_1_auto] [@media(max-width:700px)]:[&_form>.actions>.button]:whitespace-nowrap [@media(max-width:700px)]:[&_form>.actions>.button.primary]:basis-full
       [@media(max-width:700px)]:[&_:is(.input,.choice-input)]:text-[16px] pointer-coarse:[&_:is(.input,.choice-input)]:text-[16px]`
 
