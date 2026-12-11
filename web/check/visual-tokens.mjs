@@ -7,8 +7,23 @@ import { join } from 'node:path'
 import postcss from 'postcss'
 import { chromium, webkit } from 'playwright'
 
-const rawFamilies = ['button', 'icon-button', 'input', 'select', 'menu-row', 'nav a', 'data-ui', 'choice-positioner']
+// Raw route styles and the public DOM parts that replace them. Keep the inventory
+// in the same check that probes computed target geometry and popup hit testing.
+const rawContract = {
+  button: ['Button and Dialog.Close', 'surface, feedback, disabled state, Tasks height'],
+  'icon-button': ['IconButton and Dialog.Close', 'surface, focus offset, coarse size'],
+  input: ['Input and SearchField', 'field surface, focus, type, Tasks height'],
+  select: ['Select trigger and popup', 'native select surface and focus only'],
+  'menu-row': ['Menu and CheckMenu items', 'row surface, hover, coarse height'],
+  'nav a': ['LinkButton and ListRow', 'active and pressed navigation feedback'],
+  'data-ui': ['Button, IconButton and Menu item', 'raw hit size and focus ring'],
+  'choice-positioner': ['Select, Menu, Combobox, Popover and Tooltip positioners', 'raw saved-view menu and submenu stacking'],
+  '[aria-pressed]': ['Button', 'raw bulk-selection fill'],
+}
+const rawFamilies = Object.keys(rawContract)
 const rawOwners = Object.fromEntries(rawFamilies.map(family => [family, new Set()]))
+const ownershipTable = () => rawFamilies.map(family => ({ family, publicDOM: rawContract[family][0],
+  rawOwns: rawContract[family][1], selectors: [...rawOwners[family]] }))
 
 function auditStylesheets() {
   const web = new URL('../', import.meta.url)
@@ -77,7 +92,7 @@ function auditStylesheets() {
       for (const selector of rule.selectors) {
         if (!selector.includes(':not(:where([data-primitive]))') && !selector.includes(':where(:not([data-primitive]))') && selector !== '.select' && !selector.startsWith('.select ') && !selector.startsWith(':is(.input:not(:where([data-primitive])), .select)')) continue
         for (const family of rawFamilies) {
-          const pattern = family === 'data-ui' ? /\[data-ui=/ : family === 'nav a' ? /nav a/ : new RegExp(`\\.${family}(?![\\w-])`)
+          const pattern = family === 'data-ui' ? /\[data-ui=/ : family === 'nav a' ? /nav a/ : family === '[aria-pressed]' ? /^\.list-bulk \[aria-pressed=/ : new RegExp(`\\.${family}(?![\\w-])`)
           if (pattern.test(selector)) rawOwners[family].add(selector.replace(/::[\w-]+$/, ''))
         }
       }
@@ -91,7 +106,8 @@ function auditStylesheets() {
   assert.equal(git('diff', '--name-only', 'origin/main...HEAD', '--', 'kit/v1'), '', 'published kit changed in this branch')
   assert.equal(git('status', '--short', '--', 'kit/v1'), '', 'published kit changed in the worktree')
   for (const [family, selectors] of Object.entries(rawOwners)) assert(selectors.size, `missing raw owner inventory: ${family}`)
-  console.log('tailwind coexistence source audit: pass', Object.fromEntries(Object.entries(rawOwners).map(([family, selectors]) => [family, selectors.size])))
+  console.table(ownershipTable().map(({ selectors, ...row }) => ({ ...row, selectors: selectors.length })))
+  console.log('tailwind coexistence source audit: pass')
 }
 
 auditStylesheets()
@@ -106,6 +122,8 @@ const home = { checked_at: now, error: null, revision: 'ux-shell-revision',
   storage: { data: { total: 1000, free: 500 }, artifacts: { total: 1000, free: 500 }, shared: true },
   services: [{ name: 'ux-shell-service', route: '/ux-shell', health: { state: 'up', latency_ms: 2, detail: null }, schedule: [] }] }
 const names = ['bg', 'fg', 'muted', 'green', 'added', 'red', 'deleted', 'yellow', 'orange', 'indigo', 'purple']
+const viewFixture = { id: '1'.repeat(32), name: 'proof saved view', url: '/tasks?status=todo', version: 1 }
+const rawRouteProof = []
 const palette = {
   light: '#fafafa #181818 #535353 #11653f #11653f #a51d14 #a51d14 #6d5200 #8a3d00 #4f46a5 #6838aa',
   dark: '#111111 #f5f5f5 #c6c6c6 #72e2a5 #72e2a5 #ffb0aa #ffb0aa #f7d774 #ffba78 #c5caff #dabaff',
@@ -236,6 +254,9 @@ for (const engine of [chromium, webkit]) {
           const url = new URL(route.request().url())
           if (url.origin !== base) { external.add(url.href); return route.abort() }
           if (url.pathname === '/api/services') return route.fulfill({ json: home })
+          if (url.pathname === '/tasks/api/views') return route.fulfill({ json: { items: [viewFixture], total: 1, limit: 100, offset: 0 } })
+          if (url.pathname === '/tasks/api/projects') return route.fulfill({ json: { items: [], total: 0, limit: 50, offset: 0 } })
+          if (url.pathname.startsWith('/tasks/api/')) return route.fulfill({ json: { items: [], next_cursor: null, has_more: false } })
           if (url.pathname.includes('/api/')) return route.fulfill({ status: 404, json: {} })
           return route.continue()
         })
@@ -271,11 +292,42 @@ for (const engine of [chromium, webkit]) {
           ['/assets/IBMPlexSans-Medium', '/assets/IBMPlexSans-Regular', '/assets/JetBrainsMono-Medium', '/assets/JetBrainsMono-Regular'], 'four hashed local font responses')
         for (const url of lazySheets) await page.addStyleTag({ url })
         const minimum = await check(page, colorScheme, phone)
+        rawRouteProof.push({ engine: engine.name(), colorScheme, phone, ...await checkRawTasks(page, phone) })
         assert.deepEqual([...external], [], 'no external font or CDN requests')
         console.log(`${engine.name()} ${colorScheme} ${phone ? 390 : 1440}: pass, minimum contrast ${minimum}:1; ${fontResponses.join(', ')}`)
       } finally { await page.close() }
     }
   } finally { await browser.close() }
+}
+
+async function checkRawTasks(page, phone) {
+  await page.goto(`${base}/tasks?status=todo`)
+  const target = async (locator, minimum) => {
+    const measured = await locator.evaluate(node => {
+      const { left, top, bottom, width, height } = node.getBoundingClientRect()
+      return { width, height, hit: [top + 1, bottom - 1].every(y =>
+        node.contains(document.elementFromPoint(left + width / 2, y))), migrated: node.hasAttribute('data-primitive') }
+    }, undefined, { timeout: 5000 })
+    assert(!measured.migrated && measured.width > 0 && measured.height >= minimum && measured.hit, JSON.stringify(measured))
+    return measured
+  }
+  const geometry = phone
+    ? [await target(page.getByRole('button', { name: /^filters/ }), 44)]
+    : [await target(page.getByRole('button', { name: 'status: todo', exact: true }), 40),
+      await target(page.getByRole('button', { name: 'any priority', exact: true }), 40)]
+  await page.locator('[data-task-view-trigger]').click({ timeout: 5000 })
+  const item = page.getByRole('menuitem', { name: 'save current filters', exact: true })
+  const stacking = await item.evaluate(node => {
+    const positioner = node.closest('.choice-positioner')
+    const backdrop = document.querySelector('.choice-backdrop[data-open]')
+    const { x, y, width, height } = node.getBoundingClientRect()
+    return { positioner: getComputedStyle(positioner).zIndex, backdrop: getComputedStyle(backdrop).zIndex,
+      hit: node.contains(document.elementFromPoint(x + width / 2, y + height / 2)), migrated: positioner.hasAttribute('data-primitive') }
+  }, undefined, { timeout: 5000 })
+  assert(!stacking.migrated && stacking.hit && stacking.positioner !== 'auto' && stacking.positioner === stacking.backdrop, JSON.stringify(stacking))
+  await item.click({ timeout: 5000 })
+  await page.getByRole('dialog', { name: 'save view' }).waitFor({ timeout: 5000 })
+  return { geometry, stacking }
 }
 
 // BEGIN computed control contract (also used by the scratch route capture).
@@ -586,7 +638,7 @@ if (process.argv[3]) {
       }
     } finally { await browser.close() }
   }
-  writeFileSync(join(out, 'result.json'), JSON.stringify({ results, errors }, null, 2))
+  writeFileSync(join(out, 'result.json'), JSON.stringify({ ownership: ownershipTable(), rawRouteProof, results, errors }, null, 2))
   assert.deepEqual(errors, [])
   assert.equal(results.length, Object.keys(rows).length * 8 + 4)
   console.log(`${results.length} state rows passed (${results.reduce((n, row) => n + row.specimens.length, 0)} computed specimens)`)
