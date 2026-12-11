@@ -76,6 +76,9 @@ const routes = [
   { path: `/board/${id}`, trigger: 'history', name: 'board history', style: boardHistoryStyle, initial: ['button', 'close'] },
 ]
 
+// Compare dialog kinds, not the utility classes that paint them.
+const dialogKinds = ['dialog', ...new Set(routes.flatMap(spec => spec.style?.split(' ') ?? []))]
+
 const readKeyups = (page) => page.evaluate(() => window.tabSamples.splice(0))
 
 async function pressAndSample(page, key, nativeMedia) {
@@ -164,7 +167,7 @@ async function exercise(page, spec, touch, label, keys) {
     if (spec.item) await activate(page.getByRole('menuitem', { name: spec.item, exact: true }))
     await focused(initial)
     assert.equal(await dialog.getAttribute('aria-modal'), 'true')
-    assert.equal(await dialog.evaluate((node) => [...node.classList].sort().join(' ')), ['dialog', ...(spec.style?.split(' ') ?? [])].sort().join(' '))
+    assert.equal(await dialog.evaluate((node, kinds) => kinds.filter(kind => node.classList.contains(kind)).sort().join(' '), dialogKinds), ['dialog', ...(spec.style?.split(' ') ?? [])].sort().join(' '))
     assert.equal(await page.locator(openLayers).count(), 1)
     return dialog.elementHandle()
   }
