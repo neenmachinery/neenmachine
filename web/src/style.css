@@ -259,7 +259,6 @@ dd { margin: 0; }
 .form { display: grid; gap: 20px; }
 .field { display: grid; gap: 6px; min-width: 0; }
 .field-label { font-family: var(--font-mono); font-size: 12px; line-height: 18px; display: flex; justify-content: space-between; gap: 16px; color: var(--muted); font-weight: 500; }
-.field .select { width: 100%; }
 textarea.input { height: auto; padding: 8px; resize: vertical; }
 .field-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
 .count { color: var(--muted); font-weight: 400; }

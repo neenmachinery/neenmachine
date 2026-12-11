@@ -27,8 +27,7 @@ function recordRawOwners(rule) {
 }
 
 function isRawOwner(selector) {
-  return selector.includes(':not(:where([data-primitive]') || selector.includes(':where(:not([data-primitive]))') ||
-    selector === '.select' || selector.startsWith('.select ') || selector.startsWith(':is(.input:not(:where([data-primitive])), .select)')
+  return selector.includes(':not(:where([data-primitive]') || selector.includes(':where(:not([data-primitive]))')
 }
 
 const ownershipTable = () => rawContract.map(([family]) => ({ family, selectors: [...rawOwners[family]] }))
