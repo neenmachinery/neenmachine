@@ -269,9 +269,14 @@ const visualReplies = {
   '/artifacts/api/files/proof-file': visualFile,
 }
 
-function installVisualFixtures(page, external) {
+function installVisualFixtures(page, external, writes) {
   return page.route('**/*', async function fulfillVisualFixture(route) {
     const { origin, pathname, search, href } = new URL(route.request().url())
+    const method = route.request().method()
+    if (method !== 'GET' && method !== 'HEAD') {
+      writes.push(`${method} ${pathname}`)
+      return route.abort()
+    }
     if (origin !== base) { external.add(href); return route.abort() }
     if (pathname === visualFile.raw_url) return route.fulfill({ body: 'raw', contentType: 'text/plain' })
     const response = visualReplies[pathname + search] ?? visualReplies[pathname]
@@ -337,7 +342,7 @@ async function checkSavedView(page, phone) {
   const top = await savedMenuStyles(menu, save, 'saved-view menu', minimum, failures)
   await subTrigger.focus()
   await page.keyboard.press('ArrowRight')
-  const sub = page.getByRole('menu', { name: viewFixture.name, exact: true })
+  const sub = page.getByRole('menu', { name: viewFixture.name, exact: true, includeHidden: true })
   const open = sub.getByRole('menuitem', { name: 'open view' })
   await open.and(page.locator('[data-highlighted]:focus-visible')).waitFor()
   const nested = await savedMenuStyles(sub, open, 'saved-view submenu', minimum, failures)
@@ -345,9 +350,22 @@ async function checkSavedView(page, phone) {
     await compareRawStyles(row, label, { backgroundColor: 'var(--bg-selected)' }, failures)
   await compareRawStyles(open, 'submenu keyboard focus', { outlineWidth: '2px', outlineStyle: 'solid', outlineColor: 'var(--accent)' }, failures)
   await page.keyboard.press('Escape')
-  await sub.waitFor({ state: 'hidden' })
+  await sub.waitFor({ state: 'detached' })
+  assert(await menu.and(page.locator('[data-open]')).isVisible(), 'one Escape keeps the top saved-view menu open')
+  assert.equal(await subTrigger.and(page.locator(':focus')).count(), 1,
+    'one Escape returns focus to the saved-view submenu opener')
   await page.keyboard.press('Escape')
   await trigger.and(page.locator(':focus')).waitFor()
+  await page.keyboard.press('ArrowDown')
+  await save.focus()
+  await page.keyboard.press('Enter')
+  const dialog = page.getByRole('dialog', { name: 'save view', exact: true, includeHidden: true })
+  await dialog.getByRole('textbox', { name: 'name' }).and(page.locator(':focus')).waitFor()
+  assert(!(await menu.isVisible()), 'saved-view menu closes before dialog Escape')
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'detached' })
+  assert.equal(await trigger.and(page.locator(':focus')).count(), 1,
+    'one Escape closes the save-view dialog and returns focus to the saved-view opener')
   await (phone ? trigger.tap() : trigger.click())
   await (phone ? subTrigger.tap() : subTrigger.click())
   await open.waitFor()
@@ -355,7 +373,7 @@ async function checkSavedView(page, phone) {
   await page.keyboard.press('Escape')
   await sub.waitFor({ state: 'hidden' })
   await (phone ? save.tap() : save.click())
-  await page.getByRole('dialog', { name: 'save view' }).waitFor()
+  await dialog.waitFor()
   assert.deepEqual(failures, [], 'saved-view public DOM contract')
   return { top, nested, pointer }
 }
@@ -752,13 +770,14 @@ for (const engine of process.env.SWEEP_BROWSER === 'chromium' ? [chromium] : [ch
   const browser = await engine.launch()
   try {
     for (const colorScheme of Object.keys(palette)) for (const phone of [false, true]) {
-      const page = await browser.newPage({ colorScheme, hasTouch: phone, isMobile: phone, reducedMotion: 'reduce', serviceWorkers: 'block',
+      const page = await browser.newPage({ colorScheme, hasTouch: phone, isMobile: phone, reducedMotion: savedOnly ? 'no-preference' : 'reduce', serviceWorkers: 'block',
         viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 } })
+      const writes = []
       try {
         page.setDefaultTimeout(5000)
         const external = new Set(), fonts = new Set()
         let recordFonts = false
-        await installVisualFixtures(page, external)
+        await installVisualFixtures(page, external, writes)
         page.on('response', res => {
           const { origin, pathname } = new URL(res.url())
           if (recordFonts && res.ok() && origin === base && res.request().resourceType() === 'font' && pathname.endsWith('.woff2')) fonts.add(pathname)
@@ -800,7 +819,10 @@ for (const engine of process.env.SWEEP_BROWSER === 'chromium' ? [chromium] : [ch
         rawRouteProof.push({ engine: engine.name(), colorScheme, phone, families: await checkRawOwnership(page, phone) })
         assert.deepEqual([...external], [], 'no external font or CDN requests')
         console.log(`${engine.name()} ${colorScheme} ${phone ? 390 : 1440}: pass, minimum contrast ${minimum}:1; ${fontResponses.join(', ')}`)
-      } finally { await page.close() }
+      } finally {
+        await page.close()
+        assert.deepEqual(writes, [], 'public-route visual checks must not write')
+      }
     }
   } finally { await browser.close() }
 }
