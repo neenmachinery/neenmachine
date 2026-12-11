@@ -97,18 +97,19 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         ...await page.getByRole('group', { name: 'selection', exact: true }).getByRole('button').all(),
       ]
       targets.push(row, page.getByRole('link', { name: /UX-2 ticket 2/ }))
-      const measure = async target => {
-        const { name, height, hit } = await target.evaluate(node => {
+      const measure = async (target, { covered = false, checkWidth = false } = {}) => {
+        const { name, width, height, hit } = await target.evaluate(node => {
           const { left, width, top, bottom, height } = node.getBoundingClientRect()
           return {
-            name: node.getAttribute('aria-label') || node.textContent.trim(), height,
+            name: node.getAttribute('aria-label') || node.textContent.trim(), width, height,
             hit: [top + 1, bottom - 1].every(y => node.contains(document.elementFromPoint(left + width / 2, y))),
           }
         }, undefined, { timeout: 5000 })
         if (height < minimum) failures.push(`${mode}: ${name} hit height ${height}px; expected at least ${minimum}px`)
-        else if (!hit) failures.push(`${mode}: ${name} is not hittable at both edges`)
+        if (checkWidth && width < minimum) failures.push(`${mode}: ${name} hit width ${width}px; expected at least ${minimum}px`)
+        if (!covered && !hit) failures.push(`${mode}: ${name} is not hittable at both edges`)
       }
-      for (const target of targets) await measure(target)
+      for (const target of targets) await measure(target, { checkWidth: target === row || target === targets.at(-1) })
       if (sheet) {
         await sheet.click()
         const done = page.getByRole('dialog', { name: 'filter tickets' }).getByRole('button', { name: 'done', exact: true })
@@ -137,6 +138,9 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       const rowUrl = `${base}/tasks?id=UX-1`
       await page.waitForURL(rowUrl)
       const panel = page.locator('.detail-panel')
+      assert.equal(await row.getAttribute('aria-current'), 'true', `${mode}: open ticket is current`)
+      // Phone detail covers the list. Prove the row keeps its geometry; edge hit-testing applies only when exposed.
+      await measure(row, { covered: width <= 700, checkWidth: true })
       const status = panel.getByRole('combobox', { name: 'status todo', exact: true })
       await status.press('Enter')
       const menu = page.getByRole('listbox')

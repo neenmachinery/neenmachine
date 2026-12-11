@@ -80,11 +80,11 @@ export function Component() {
             {row.running && <span>running</span>}
           </span>}
         </div>} renderDetail={(_, dismiss) => <AgentThread key={threadId} fullPage onBack={dismiss} />} toolbar={<>
-          <header className="agent-rail-bar flex min-h-[47px] items-center gap-[8px] border-b border-line-soft px-[12px]"><h1 className="m-0 me-auto text-[18px] [@media(max-width:700px)]:sr-only">agent</h1>
+          <header className="agent-rail-bar flex min-h-[47px] items-center gap-[8px] px-[12px]"><h1 className="m-0 me-auto text-[18px] [@media(max-width:700px)]:sr-only">agent</h1>
             <Button aria-label="new conversation" disabled={newPending} onClick={startConversation}>new</Button>
             {!id && <AgentAccounts />}
           </header>
-          <div className="grid gap-[8px] border-b border-line-soft px-[12px] py-[8px] [&_.search-field]:min-w-0">
+          <div className="grid gap-[8px] px-[12px] py-[8px] [&_.search-field]:min-w-0">
             <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]" role="group" aria-label="conversation status">
               {['active', 'archived'].map((label) => <Button key={label} className="ghost" aria-pressed={(label === 'archived') === archived}
                 onClick={() => void setUrlParams({ archived: label === 'archived' ? 'true' : null })}>{label}</Button>)}

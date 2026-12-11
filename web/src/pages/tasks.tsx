@@ -210,7 +210,7 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
         )}
       </RouteActions>
 
-      <div className="filter-bar relative flex flex-wrap items-center gap-1.5 px-gutter py-2 border-b border-line-soft [--tasks-target:var(--spacing-target-pointer)] [@media(max-width:700px),(any-pointer:coarse)]:[--tasks-target:var(--spacing-target-coarse)] [@media(max-width:700px)]:[&_.search-field]:flex-[1_1_7rem] [@media(max-width:700px)]:[&_.search-field]:order-0" role="search" aria-label={listName}>
+      <div className="filter-bar relative flex flex-wrap items-center gap-1.5 px-gutter py-2 [--tasks-target:var(--spacing-target-pointer)] [@media(max-width:700px),(any-pointer:coarse)]:[--tasks-target:var(--spacing-target-coarse)] [@media(max-width:700px)]:[&_.search-field]:flex-[1_1_7rem] [@media(max-width:700px)]:[&_.search-field]:order-0" role="search" aria-label={listName}>
         {!desktop && <TaskViewSwitcher filters={filters} />}
         <TicketFilters filters={shown} listName={listName} projectOptions={projectOptions} arcOptions={arcOptions} setFilter={setFilter} />
         {view === 'projects' && (

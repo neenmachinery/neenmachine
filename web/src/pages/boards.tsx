@@ -76,12 +76,12 @@ export function Component() {
         <section className="[&>.list-note]:mt-[12px] [&>.list-note]:p-0" aria-labelledby="boards-heading">
           <h2 className="mx-[8px] mt-[24px] mb-[8px] text-[13px]/[18px]" id="boards-heading">your boards</h2>
           {pages.total === 0 ? (
-            <p className="m-0 border-y [border-block-style:solid] border-line-soft px-[8px] py-[16px] text-muted">create a board to sketch with an agent</p>
+            <p className="m-0 px-[8px] py-[16px] text-muted">create a board to sketch with an agent</p>
           ) : (
-            <ul ref={list} className="m-0 list-none border-t [border-top-style:solid] border-line-soft p-0">
+            <ul ref={list} className="m-0 list-none p-0">
               {pages.items.map((board) => (
-                <li key={board.id} data-board={board.id} className="group/board flex items-center gap-[4px] border-b [border-bottom-style:solid] border-line-soft">
-                  <ListRow className="flex min-w-0 flex-1 items-center justify-between gap-[16px] text-fg no-underline [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover [@media(width<=480px)]:flex-col [@media(width<=480px)]:items-start [@media(width<=480px)]:gap-[2px]" to={`/board/${encodeURIComponent(board.id)}`}>
+                <li key={board.id} data-board={board.id} className="group/board flex items-center gap-[4px]">
+                  <ListRow className="flex min-w-0 flex-1 items-center justify-between gap-[16px] text-fg no-underline [@media(width<=480px)]:flex-col [@media(width<=480px)]:items-start [@media(width<=480px)]:gap-[2px]" to={`/board/${encodeURIComponent(board.id)}`}>
                     <span className="min-w-0 truncate [@media(width<=480px)]:w-full [@media(width<=480px)]:whitespace-normal [@media(width<=480px)]:wrap-anywhere">{board.title}</span>
                     <span className="flex flex-none gap-[12px] whitespace-nowrap font-mono text-[12px]/[18px] text-muted [@media(width<=480px)]:w-full [@media(width<=480px)]:gap-[8px] [@media(width<=480px)]:justify-between"><span>revision {board.revision}</span><Ago iso={board.updated_at} /></span>
                   </ListRow>

@@ -3,7 +3,7 @@ import { createContext, type FocusEvent, memo, type MouseEvent, type ReactNode, 
 import { useLocation, useNavigate, useNavigationType } from 'react-router'
 import { intentPrefetch, useIntent } from './intentPrefetch'
 import { ResizeHandle } from './AppShell'
-import { Button, IconButton, handledKey, Icon, ignoreHotkey } from './ui'
+import { Button, IconButton, handledKey, Glyph, Icon, ignoreHotkey } from './ui'
 import { useListSelection, type ListSelection } from './useListSelection'
 import { selectRow, setUrlParams, useUrlHref, useUrlParams } from './urlParams'
 
@@ -121,16 +121,17 @@ const sameFields = (a: object, b: object) => {
 // redraws two rows, not the list. `title` and `meta` must therefore render from the item alone: they
 // are new functions on every page render and are not compared. Rows are plain links (the list follows clicks),
 // because a router link redraws on every URL change.
-const rowTarget = 'flex min-w-0 min-h-row items-center gap-[10px] pl-gutter pr-3 text-fg font-sans text-[15px] no-underline [scroll-margin:var(--group-label-height)_0_calc(var(--spacing-row)*1.5)] after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:focus-indicator focus-visible:after:-outline-offset-(--focus-ring-width) [&>.glyph:last-child:not(:first-child)]:ml-auto'
+const rowTarget = 'flex min-h-row min-w-row items-center gap-[10px] pl-gutter pr-3 text-fg font-sans text-[15px] no-underline [scroll-margin:var(--group-label-height)_0_calc(var(--spacing-row)*1.5)] after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:focus-indicator focus-visible:after:-outline-offset-(--focus-ring-width) [&>.glyph:last-child:not(:first-child)]:ml-auto'
 const Row = memo(function Row({ item, href, selected, current, picked, tabbable, title, meta, prefetchItem }: RowProps<{ id: string }>) {
   const observe = useMemo(() => prefetchItem && intentPrefetch(() => prefetchItem(item.id)), [prefetchItem, item.id])
   const intent = useIntent(observe)
+  const marker = (current || picked) && <span className="pointer-events-none absolute start-0 top-[calc(var(--spacing-row)/2)] flex w-gutter -translate-y-1/2 justify-center [&>svg]:size-2" aria-hidden="true">{picked && <Glyph name="done" />}{current && <Glyph name="chevron" />}</span>
   return (
     // `current` marks the open row (as in single lists); `picked` marks a multi-selected row. Both can show at once.
-    <li className={`row relative grid grid-flow-col grid-cols-[minmax(13rem,1fr)] items-center min-h-row border-b border-line-soft text-[13px] [.selected&]:bg-selected [.picked&]:bg-picked [.picked.selected&]:shadow-[inset_0_0_0_1px_var(--color-fg)] [@media(hover:hover)]:[&:not(.selected,.picked):hover]:bg-hover [&>:not(a,.list-select-row)]:pointer-events-none [&>:last-child:not(a,.list-select-row)]:pr-gutter [@container(max-width:300px)]:[&>:nth-last-child(2):has(+.cell.time):not(a)]:pr-gutter${current ? ' selected' : ''}${picked ? ' picked' : ''}`}>
+    <li className="row relative grid grid-flow-col grid-cols-[minmax(13rem,1fr)] items-center min-h-row text-[13px] [&>:not(a,.list-select-row)]:pointer-events-none [&>:last-child:not(a,.list-select-row)]:pr-gutter [@container(max-width:300px)]:[&>:nth-last-child(2):has(+.cell.time):not(a)]:pr-gutter" data-current={current || undefined} data-picked={picked || undefined}>
       {href === undefined
-        ? <button {...intent} type="button" className={`list-select-row border-0 bg-transparent text-start [font:inherit] cursor-pointer touch-manipulation [@media(max-width:700px),(pointer:coarse)]:min-h-target-coarse ${rowTarget}`} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-pressed={selected}>{title(item)}</button>
-        : <a {...intent} className={rowTarget} href={href} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-current={current || undefined} aria-description={selected && !current ? 'selected' : undefined}>{title(item)}</a>}
+        ? <button {...intent} type="button" className={`list-select-row border-0 bg-transparent text-start [font:inherit] cursor-pointer touch-manipulation ${rowTarget}`} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-pressed={selected}>{marker}{title(item)}</button>
+        : <a {...intent} className={rowTarget} href={href} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-current={current || undefined} aria-description={picked ? 'selected' : undefined}>{marker}{title(item)}</a>}
       {meta(item)}
     </li>
   )
@@ -368,8 +369,8 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
         {toolbar}
         {!multiple?.openOnClick && bulk.bar}
         {groups.map(([name, rows], index) => (
-          <section key={index}>
-            {group && <h2 className="group-label sticky top-0 z-[2] m-0 box-border flex h-(--group-label-height) items-center gap-2 border-b border-line-soft bg-canvas px-gutter font-mono text-[12px]/[18px] font-medium">{name}</h2>}
+          <section key={index} className={group && index > 0 ? 'mt-2' : undefined}>
+            {group && <h2 className="group-label sticky top-0 z-[2] m-0 box-border flex h-(--group-label-height) items-center gap-2 bg-canvas px-gutter font-mono text-[12px]/[18px] font-medium">{name}</h2>}
             {/* While busy the rows take no pointer events, so a press lands here: keep focus where it was. */}
             <ul className="rows m-0 list-none p-0" onMouseDown={busy ? (event) => event.preventDefault() : undefined}>
               {rows.map((item) => (

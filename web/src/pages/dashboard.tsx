@@ -104,7 +104,7 @@ export function Component() {
         {refresh}
       </RouteActions>
       {/* The page's answer first: how many services are down, then free space. */}
-      <p className="list-note m-0 px-gutter py-3 text-muted home-summary border-b border-line-soft py-[8px] text-[12px]">
+      <p className="list-note m-0 px-gutter text-muted home-summary py-[8px] text-[12px]">
         {down ? <><strong className="font-medium text-danger">{down} down</strong>, {services.length - down} up</> : `all ${services.length} up`}
         {' · '}{storageText(storage)}
       </p>

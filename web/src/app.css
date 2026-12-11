@@ -74,7 +74,7 @@
   --spacing-target-pointer: 40px;
   --spacing-target-coarse: 44px;
   --spacing-control: 28px;
-  --spacing-row: 36px;
+  --spacing-row: var(--spacing-target-pointer);
   --spacing-gutter: 20px;
   --ease-out: cubic-bezier(.23, 1, .32, 1);
 }
@@ -135,9 +135,15 @@
 
   body { margin: 0; overscroll-behavior: none; }
   @media (max-width: 700px) { :root { --spacing-gutter: 16px; } }
-  @media (pointer: coarse) { :root { --spacing-control: var(--spacing-target-coarse); --spacing-row: var(--spacing-target-coarse); } }
+  @media (pointer: coarse) { :root { --spacing-control: var(--spacing-target-coarse); } }
+  @media (max-width: 700px), (any-pointer: coarse) { :root { --spacing-row: var(--spacing-target-coarse); } }
   :root { --spacing-notice-action: var(--spacing-target-pointer); }
   @media (any-pointer: coarse) { :root { --spacing-notice-action: var(--spacing-target-coarse); } }
+  :is(.row[data-current], .row[data-picked], .list-row[aria-current="page"]) { background-color: var(--color-selected); }
+  .row[data-picked] { background-color: var(--color-picked); }
+  @media (hover: hover) and (pointer: fine) {
+    :is(.row:not([data-current], [data-picked]), .list-row:not([aria-current])):hover { background-color: var(--color-hover); }
+  }
   ::selection { background: color-mix(in srgb, var(--color-fg) 24%, transparent); }
   :focus-visible:not([data-ui], [data-primitive]) { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: var(--focus-ring-offset); }
   a { color: inherit; text-underline-offset: .2em; }
