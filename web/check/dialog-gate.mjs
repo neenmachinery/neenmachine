@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { healthFixture } from './machine-health-fixture.mjs'
 import { chromium, webkit } from 'playwright'
 
 // Mirrors doublePress in src/onePress.ts, which node cannot import.
@@ -33,9 +34,33 @@ const project = { id, key: 'UX', name: 'dialog gate', description: '', archived:
   created_by: { name: 'gate', login: null }, updated_by: { name: 'gate', login: null } }
 const services = { checked_at: now, error: null, revision: actual, services: [],
   storage: { data: { total: 1000, free: 500 }, artifacts: { total: 1000, free: 500 }, shared: true } }
+const machine = { id: 'b'.repeat(32), slug: 'laptop', created_at: now, revoked_at: null }
+const token = { id: 'c'.repeat(32), created_at: now, expires_at: '2099-01-01T00:00:00Z' }
+const cursorPage = { items: [], next_cursor: null, has_more: false }
+const file = { ...image, id: 'ux-html', name: 'ux.html', mime: 'text/html', kind: 'html', preview_url: '/ux-fixture-page.html', raw_url: '/ux-fixture-page.html' }
+const trash = { id: 'd'.repeat(32), root_type: 'file', root_id: file.id, name: file.name, kind: file.kind, deleted_at: now, path: [], folders: 0, files: 1, size: 12 }
+const ticket = { id: 'e'.repeat(32), key: 'UX-1', number: 1, title: 'dialog ticket', status: 'todo', priority: 'none', labels: [], comment_count: 0,
+  version: 1, created_at: now, updated_at: now, project: { id, key: 'UX', name: project.name }, arc: null }
+const uploadEvent = kind => ({ id: kind === 'image' ? 1 : 2, source: 'neenmachine', kind: 'artifact_uploaded', title: `uploaded ux ${kind}`, url: null, occurred_at: now })
 const fixtures = {
+  '/agent/api/status': { engine: 'ready', host_context: false },
+  '/agent/api/accounts': { revision: 1, accounts: [], providers: [], resident_conversation_id: null },
+  '/agent/api/approvals': { approvals: [] },
+  '/agent/api/conversations': { conversations: [] },
   '/api/services': services,
-  '/artifacts/api/files': listing,
+  '/api/machines': { machines: healthFixture() },
+  '/activity/api/events': { events: ['image', 'video'].map(uploadEvent), next: null },
+  '/activity/api/events/1/detail': { event: uploadEvent('image'), error: null, detail: { type: 'neenmachine', artifact_id: image.id } },
+  '/activity/api/events/2/detail': { event: uploadEvent('video'), error: null, detail: { type: 'neenmachine', artifact_id: video.id } },
+  '/activity/api/sources': { sources: [{ name: 'github', status: 'failed', last_polled_at: now, last_success_at: null, error: 'fixture failure' }, ...['linear', 'neenmachine'].map(name => ({ name, status: 'ok', last_polled_at: now }))], kinds: { github: [], linear: [], neenmachine: ['artifact_uploaded'] } },
+  '/relay/api/admin/messages': cursorPage,
+  '/relay/api/admin/joins': cursorPage,
+  '/relay/api/admin/machines': { ...cursorPage, items: [machine] },
+  '/relay/api/admin/enrollment-tokens': { ...cursorPage, items: [token] },
+  '/artifacts/api/files': { ...listing, items: [image, file, video], total: 3 },
+  '/artifacts/api/files/ux-html': file,
+  '/artifacts/api/trash': { items: [trash], total: 1 },
+  '/artifacts/api/pages/ux-page/versions': [2, 1].map(version => ({ version, current: version === 2, note: null, published_by: null, restored_from: null, created_at: now, size: 128, file_count: 1, title: 'ux route page' })),
   '/artifacts/api/files?folder=ux-folder': { ...listing, path: [folder] },
   '/artifacts/api/files/ux-image': image,
   '/artifacts/api/files/ux-video': video,
@@ -46,7 +71,11 @@ const fixtures = {
   '/tasks/api/projects': { ...emptyPage, items: [project], total: 1 },
   '/tasks/api/projects/UX': project,
   '/tasks/api/projects/UX/arcs': emptyPage,
-  '/tasks/api/tickets': { items: [], next_cursor: null, has_more: false },
+  '/tasks/api/projects/UX/docs': emptyPage,
+  '/tasks/api/tickets': { ...cursorPage, items: [ticket] },
+  '/tasks/api/tickets/UX-1': ticket,
+  '/tasks/api/changes': { ...cursorPage, next_cursor: 0, reset_required: false },
+  '/tasks/api/views': { ...emptyPage, items: [{ id, name: 'ux saved view', url: '/tasks?status=todo', version: 1, created_at: now, updated_at: now, created_by: project.created_by, updated_by: project.updated_by }], total: 1 },
   [`/board/api/boards/${id}/presence`]: { presence_id: 'gate', cursor: 0, presence: { presence_id: 'gate', actor: { kind: 'human', name: 'gate', login: null }, connected: false, status: 'editing', focus: [], target: null } },
   [`/board/api/boards/${id}/presence/gate`]: {},
   [`/board/api/boards/${id}/scene`]: { id, title: 'dialog gate board', revision: 0, cursor: 0, updated_at: now, elements: [], tombstones: [], presence: [] },
@@ -75,6 +104,107 @@ const routes = [
   { path: '/tasks?view=projects&id=UX', trigger: 'move to trash', name: 'move project UX to trash?', initial: ['button', 'cancel'] },
   { path: `/board/${id}`, trigger: 'history', name: 'board history', style: boardHistoryStyle, initial: ['button', 'close'] },
 ]
+
+// The traversal rows above also use the one-Escape contract. These rows add the
+// remaining real dialogs without repeating the palette, Tab, or outside-press matrix.
+const pageActions = 'page actions'
+const reader = '/pages/ux-page'
+const relay = '/relay?view=machines'
+const saved = page => page.locator('[data-task-view-trigger]')
+const pressItem = (page, name) => page.getByRole('menuitem', { name, exact: true }).press('Enter')
+const history = async (page, activate) => {
+  await activate(button(page, pageActions))
+  await pressItem(page, 'history…')
+}
+const pagesLink = page => page.locator('#site-nav').getByRole('link', { name: 'pages', exact: true })
+const selectTicket = page => page.getByRole('link', { name: /^UX-1/ }).click({ modifiers: ['Shift'] })
+const escapeRoutes = [
+  { path: '/tasks', trigger: 'agent dock', name: 'agent', phone: true },
+  { path: '/activity?id=1', trigger: 'view ux image.png larger', name: image.name },
+  { path: '/activity?id=2', trigger: 'open larger', name: video.name },
+  { path: '/health', trigger: 'retire machine', opener: page => button(page.getByRole('article', { name: 'fixture desktop' }), 'retire machine'), name: 'retire machine?' },
+  { path: '/activity', trigger: 'github poll failed', opener: page => page.getByTitle('github poll failed'), name: 'github poll failed', keyboard: true },
+  { path: '/activity', trigger: 'keyboard shortcuts', name: 'keyboard shortcuts', keyboard: true },
+  { path: '/activity', trigger: 'open menu', name: 'main', phone: true },
+  { path: '/artifacts', trigger: 'new folder', name: 'new folder' },
+  { path: '/artifacts', trigger: 'upload with curl', name: 'upload with curl', keyboard: true },
+  { path: '/artifacts', trigger: 'move selected', keyboard: true, name: 'move 2 selected', setup: async page => {
+    await button(page, 'organize').click()
+    await page.getByRole('button', { name: /ux image\.png/ }).click()
+    await page.getByRole('button', { name: /ux\.html/ }).click()
+  } },
+  { path: '/artifacts/ux-image', trigger: 'file actions', item: 'move to folder', name: 'move ux image.png' },
+  { path: '/artifacts/ux-html', trigger: 'file actions', item: 'publish page', name: 'publish page' },
+  { path: '/artifacts?id=ux-image', trigger: 'file actions', item: 'move to folder', name: 'move ux image.png' },
+  { path: '/artifacts?id=ux-html', trigger: 'file actions', item: 'publish page', name: 'publish page' },
+  { path: '/artifacts?id=ux-image', trigger: 'view ux image.png larger', name: image.name },
+  { path: '/artifacts?id=ux-video', trigger: 'open larger', name: video.name },
+  { path: `/artifacts?view=trash&id=${trash.id}`, trigger: 'delete permanently', name: 'delete ux.html permanently?' },
+  { path: reader, trigger: pageActions, item: 'history…', name: 'history of ux route page' },
+  { path: reader, trigger: 'delete version 1…', setup: history, name: 'delete version 1?' },
+  { path: reader, opener: page => page.getByRole('button', { name: /^notes/ }), name: 'notes', phone: true },
+  { path: '/tasks', opener: page => page.getByRole('button', { name: /^filters/ }), name: 'filter tickets', phone: true },
+  { path: '/tasks', opener: saved, item: 'save current filters', name: 'save view' },
+  ...[['rename view', 'rename view'], ['delete view', 'delete saved view']].map(([item, name]) => ({
+    path: '/tasks', opener: saved, item, name, submenu: 'ux saved view',
+  })),
+  ...['priority', 'status', 'arc', 'labels', 'edit'].map(action => ({
+    path: '/tasks', trigger: action, keyboard: true, phone: action === 'edit', setup: selectTicket, name: action === 'edit' ? 'edit 1 ticket' : `edit ${action} for 1 ticket`,
+  })),
+  ...[['/tasks', 'new ticket', '#ticket-title'],
+    ['/tasks?view=projects', 'new project', '#project-name'],
+    ['/tasks?view=docs&project=UX', 'new doc', '#doc-title']].map(([path, create, field]) => ({
+    path, opener: pagesLink, name: 'leave this draft?', open: page => pagesLink(page).press('Enter'),
+    async setup(page) {
+      await button(page, create).click()
+      await page.locator(field).fill('scratch draft')
+    },
+  })),
+  { path: '/', opener: page => page.getByRole('textbox', { name: 'title (optional)' }), name: 'leave this draft?', open: page => page.goBack(), setup: async page => {
+    await pagesLink(page).click()
+    await button(page, 'publish page').click()
+    const publish = page.getByRole('dialog', { name: 'publish page', exact: true })
+    await publish.locator('input[type=file]').setInputFiles({ name: 'ux.html', mimeType: 'text/html', buffer: Buffer.from('<p>scratch draft</p>') })
+    await button(publish, 'continue').click()
+    await publish.getByRole('textbox', { name: 'title (optional)' }).fill('scratch draft')
+  } },
+  { path: relay, trigger: 'add machine', name: 'add machine' },
+  { path: `${relay}&id=m-${machine.id}`, trigger: 'revoke machine…', name: 'revoke laptop?' },
+  { path: `${relay}&id=t-${token.id}`, trigger: 'revoke token…', name: 'revoke enrollment token?' },
+]
+
+// #362: an exiting overlay can be hidden from the accessibility tree while
+// still mounted. Wait for actual detachment, then check focus; never sample
+// open state or focus a fixed number of milliseconds after Escape.
+async function assertDetached(page, popup, opener) {
+  await page.waitForFunction(node => !node.isConnected, popup)
+  const focus = await opener.evaluate(node => {
+    const active = document.activeElement
+    return active === node ? null : `${active?.tagName}#${active?.id} ${active?.getAttribute('aria-label') ?? ''}`
+  })
+  assert.equal(focus, null, 'settled exit must focus the exact opener')
+}
+
+async function exerciseEscape(page, spec, touch) {
+  const activate = locator => spec.keyboard ? locator.press('Enter') : touch ? locator.tap() : locator.click()
+  await page.goto(new URL(spec.path, base).href)
+  await spec.setup?.(page, activate)
+  const trigger = spec.opener?.(page) ?? button(page, spec.trigger)
+  const opener = await trigger.elementHandle()
+  if (spec.open) await spec.open(page)
+  else await activate(trigger)
+  if (spec.submenu) await page.getByRole('menuitem', { name: spec.submenu, exact: true }).press('ArrowRight')
+  if (spec.item) await pressItem(page, spec.item)
+  const dialog = page.getByRole('dialog', { name: spec.name, exact: true })
+  await dialog.waitFor()
+  const popup = await dialog.elementHandle()
+  await page.waitForFunction(node => node.isConnected && !node.hasAttribute('data-starting-style') &&
+    node.getAnimations().every(animation => animation.playState !== 'running'), popup)
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  assert.ok(await popup.evaluate(node => node.contains(document.activeElement)), 'settled open must focus inside the dialog')
+  await page.keyboard.press('Escape')
+  await assertDetached(page, popup, opener)
+}
 
 // Compare dialog kinds, not the utility classes that paint them.
 const dialogKinds = ['dialog', ...new Set(routes.flatMap(spec => spec.style?.split(' ') ?? []))]
@@ -171,8 +301,8 @@ async function exercise(page, spec, touch, label, keys) {
     assert.equal(await page.locator(openLayers).count(), 1)
     return dialog.elementHandle()
   }
-  const closed = async (popup) => {
-    await page.waitForFunction(node => !node.isConnected, popup)
+  const closed = async (popup, trigger) => {
+    await assertDetached(page, popup, trigger)
     assert.equal(await page.locator(openLayers).count(), 0)
     await focused(opener)
     assert.equal(await opener.evaluate(node => !!node.closest('[aria-hidden="true"]')), false)
@@ -180,6 +310,7 @@ async function exercise(page, spec, touch, label, keys) {
     await popup.dispose()
   }
 
+  const trigger = await opener.elementHandle()
   const popup = await open()
   if (spec.video) await page.waitForFunction(node => node.querySelector('video[controls]')?.readyState >= 1, popup)
   const count = await cycle(page, popup, label, keys, spec.video)
@@ -227,21 +358,23 @@ async function exercise(page, spec, touch, label, keys) {
     assert.equal(await cycle(page, popup, `${label} zero controls`, keys), 0)
   }
   await page.keyboard.press('Escape')
-  await closed(popup)
+  await closed(popup, trigger)
 
+  const outsideTrigger = await opener.elementHandle()
   const outside = await open()
   await dialog.and(page.locator(':not([data-starting-style])')).waitFor()
   await outside.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)))
-  const pointOutside = await outside.evaluate(node => !node.contains(document.elementFromPoint(4, 4)))
+  const outsideY = touch && spec.style === 'palette' ? page.viewportSize().height - 4 : 4
+  const pointOutside = await outside.evaluate((node, y) => !node.contains(document.elementFromPoint(4, y)), outsideY)
   assert.equal(pointOutside, !(touch && spec.style === 'viewer'), `${label}: pointer hit contract`)
   // An outside press inside the Dialog's double-press window after it opens does not close it.
   await page.waitForTimeout(doublePress + 100)
-  await (touch ? page.touchscreen.tap(4, 4) : page.mouse.click(4, 4))
+  await (touch ? page.touchscreen.tap(4, outsideY) : page.mouse.click(4, outsideY))
   if (!pointOutside) {
     assert.ok(await outside.evaluate(node => node.hasAttribute('data-open') && node.contains(document.activeElement)), 'full-screen viewer blocks a corner press')
     await page.keyboard.press('Escape')
   }
-  await closed(outside)
+  await closed(outside, outsideTrigger)
   return count
 }
 
@@ -255,13 +388,19 @@ function serveVideo(route) {
     headers: { 'content-range': `bytes ${start}-${end}/${videoBytes.length}` } })
 }
 
+const selected = process.env.DIALOG_GATE_ROW
+const cases = [...routes, ...escapeRoutes].filter(spec => !selected || spec.name === selected)
+assert.ok(cases.length, `no dialog row matched ${selected}`)
+console.log(`${cases.length} dialog rows`)
 let failures = 0
 for (const [engine, type] of Object.entries({ chromium, webkit })) {
   const browser = await type.launch()
   console.log(`${engine} ${browser.version()}`)
   try {
-    for (const [width, height] of [[1440, 1000], [390, 844]]) for (const spec of routes) {
-      const label = `${engine} ${width} ${spec.name}`
+    for (const [width, height] of [[1440, 1000], [390, 844]]) for (const spec of cases) {
+      const escapeOnly = escapeRoutes.includes(spec)
+      if (escapeOnly && width !== (spec.phone ? 390 : 1440)) continue
+      const label = `${engine} ${width} ${spec.path} :: ${spec.name}`
       const touch = width === 390
       const page = await browser.newPage({ viewport: { width, height }, hasTouch: touch, isMobile: touch, serviceWorkers: 'block' })
       page.setDefaultTimeout(4000)
@@ -280,8 +419,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         window.fetch = (url, options) => {
           if (!String(url).startsWith(`/board/api/boards/${board}/watch?`)) return fetchRequest(url, options)
           return Promise.resolve(new Response(new ReadableStream({ start(controller) {
-            controller.enqueue(new TextEncoder().encode('event: snapshot\ndata: {"cursor":0,"presence":[]}\n\n'))
-            options.signal.addEventListener('abort', () => controller.close(), { once: true })
+            controller.enqueue(new TextEncoder().encode('event: snapshot\ndata: {"cursor":0,"title":"dialog gate board","presence":[]}\n\n'))
+            options.signal.addEventListener('abort', () => controller.error(options.signal.reason), { once: true })
           } }), { headers: { 'Content-Type': 'text/event-stream' } }))
         }
       }, id)
@@ -310,9 +449,9 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       })
       try {
         const keys = engine === 'webkit' ? ['Tab', 'Shift+Tab', 'Alt+Tab', 'Alt+Shift+Tab'] : ['Tab', 'Shift+Tab']
-        const count = await exercise(page, spec, touch, label, keys)
+        const count = escapeOnly ? await exerciseEscape(page, spec, touch) : await exercise(page, spec, touch, label, keys)
         assert.deepEqual(errors, [], `${label}: console/network errors`)
-        console.log(`PASS ${label} (${count} tabbable${spec.style === boardHistoryStyle ? ' + one/zero' : ''}; ${known.size} known console errors; no unexpected console/network errors)`)
+        console.log(escapeOnly ? `PASS ${label} (settled Escape)` : `PASS ${label} (${count} tabbable${spec.style === boardHistoryStyle ? ' + one/zero' : ''}; ${known.size} known console errors; no unexpected console/network errors)`)
       } catch (error) {
         failures++
         console.error(`FAIL ${label}: ${error.stack}\n${JSON.stringify(errors)}`)
