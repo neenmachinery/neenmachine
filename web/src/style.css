@@ -281,48 +281,27 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
   .keys { display: none; }
 }
 
-/* ==== artifacts page (/artifacts and /artifacts/:id) ==== */
-/* The page fills the area like activity: header and upload strip stay, the list and the panel scroll. */
-.content > main.artifacts { display: flex; flex-direction: column; max-width: none; height: 100%; padding: 0; }
-.artifacts .list-detail { flex: 1; min-height: 0; }
-.artifacts .list-column { height: 100%; overflow: auto; }
-/* Reserve the action targets and the current folder before search. Wide controls use a second line for
-   search until there's room for a long folder name beside them. Touch uses icon actions across that range,
-   so it can bring search back alongside the title earlier. */
-.artifacts { container: artifacts / inline-size; }
-.artifacts .page-header { flex: none; }
-.artifacts .page-header :is(.page-title, h1) { display: flex; flex: 1 1 18rem; align-items: center; gap: 4px; min-width: 0; }
-/* At the top level the heading holds only the breadcrumb, so Trash sits right beside it. */
-.artifacts .page-header .page-title > h1 { flex: 0 1 auto; }
-.artifacts .page-actions { flex: none; }
-.artifacts .page-header .page-actions > .button { white-space: nowrap; }
-.artifact-search { display: flex; flex: 0 1 auto; align-items: center; gap: 4px; min-width: 0; }
-.artifact-search .search-field { flex: 0 1 15rem; min-width: 8rem; }
-@container artifacts (max-width: 999px) {
-  .artifacts .page-actions :not(.artifact-upload) > .label { display: none; }
-  .artifacts .page-actions .button:not(.artifact-upload):has(> .label) { width: var(--control); padding: 0; }
-}
-/* The two-line header: breadcrumb and actions on the first line, the search on its own line. */
+/* The pending Finder skeleton uses the same shell and header geometry. */
+.content > main.skeleton-page.artifacts { display: flex; flex-direction: column; max-width: none; height: 100%; padding: 0; }
+.skeleton-page.artifacts { container: artifacts / inline-size; }
+.skeleton-page.artifacts .page-header { flex: none; }
+.skeleton-page.artifacts .page-header h1 { display: flex; flex: 1 1 18rem; align-items: center; gap: 4px; min-width: 0; }
+.skeleton-page.artifacts .page-actions { flex: none; }
+.skeleton-page.artifacts .artifact-search { display: flex; flex: 0 1 auto; align-items: center; gap: 4px; min-width: 0; }
 @container artifacts (max-width: 1247px) {
   @media (pointer: fine) {
-    .artifacts .page-header { flex-wrap: wrap; height: auto; padding-block: 6px; gap: 6px 8px; }
-    .artifacts .page-actions { display: contents; }
-    .artifacts .page-header > :is(.page-title, h1) { flex: 1 1 0; }
-    .artifact-search { order: 1; flex: 1 1 100%; }
-    .artifact-search .search-field { flex: 1; min-width: 0; }
+    .skeleton-page.artifacts .page-header { flex-wrap: wrap; height: auto; padding-block: 6px; gap: 6px 8px; }
+    .skeleton-page.artifacts .page-actions { display: contents; }
+    .skeleton-page.artifacts .page-header > h1 { flex: 1 1 0; }
+    .skeleton-page.artifacts .artifact-search { order: 1; flex: 1 1 100%; }
   }
 }
-@media (pointer: coarse) {
-  @container artifacts (max-width: 1247px) {
-    .artifacts .page-actions :not(.artifact-upload) > .label { display: none; }
-    .artifacts .page-actions .button:not(.artifact-upload):has(> .label) { width: var(--control); padding: 0; }
-  }
-  @container artifacts (max-width: 1119px) {
-    .artifacts .page-header { flex-wrap: wrap; height: auto; padding-block: 6px; gap: 6px 8px; }
-    .artifacts .page-actions { display: contents; }
-    .artifacts .page-header > :is(.page-title, h1) { flex: 1 1 0; }
-    .artifact-search { order: 1; flex: 1 1 100%; }
-    .artifact-search .search-field { flex: 1; min-width: 0; }
+@container artifacts (max-width: 1119px) {
+  @media (pointer: coarse) {
+    .skeleton-page.artifacts .page-header { flex-wrap: wrap; height: auto; padding-block: 6px; gap: 6px 8px; }
+    .skeleton-page.artifacts .page-actions { display: contents; }
+    .skeleton-page.artifacts .page-header > h1 { flex: 1 1 0; }
+    .skeleton-page.artifacts .artifact-search { order: 1; flex: 1 1 100%; }
   }
 }
 
@@ -358,13 +337,6 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
 .button:not(:where([data-primitive])).danger { color: var(--red); }
 .button:not(:where([data-primitive])) .glyph { margin-left: -2px; color: inherit; }
 
-.menu-form { display: grid; gap: 6px; }
-.menu-form label { color: var(--muted); font-size: 12px; }
-.curl-help pre {
-  margin: 0; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: var(--radius-control); background: var(--bg);
-  white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all;
-}
-.curl-help var { color: var(--muted); }
 .form-error { margin: 0; color: var(--red); font-size: 12px; }
 .form-error:empty { display: none; }
 
@@ -382,110 +354,14 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
   .menu-row:not(:where([data-primitive])) { --menu-row: var(--target); }
 }
 
-/* Folder picker for "move to": one level at a time, the way up at the top. */
-.picker { display: grid; gap: 6px; }
-.picker-head { display: flex; align-items: center; gap: 6px; min-height: 28px; margin: 0 !important; padding-bottom: 6px; border-bottom: 1px solid var(--line-soft); color: var(--muted); }
-.picker-head > .glyph { margin-inline: 6px; }
-.picker-note { padding: 6px 2px; }
-.picker-list { max-height: 15rem; margin: 0; padding: 0; overflow: auto; list-style: none; }
-.picker-list button .glyph:last-child { width: 12px; color: var(--muted); }
-/* The move error keeps its one line even when empty: on an error the move button stays where it was (NM-188). */
-.picker[data-error-row] > .form-error { display: block; min-height: 18px; margin: 0; line-height: 18px; }
-
-/* Rows: folder and file icons, then right-aligned kind, size and time columns. */
 .file-glyph { color: var(--muted); }
 .file-glyph.folder { color: var(--fg); }
-.cell.kind { width: 4.5rem; }
-.cell.size { width: 5.5rem; }
-.cell.where { width: 12rem; padding-right: 12px; }
-.artifacts .cell.time { width: 5.5rem; }
-
-/* Artifacts own the layout, not a second list primitive. */
-.artifacts-browser { --browser-w: clamp(360px, 33cqi, 440px); }
-.artifact-workspace { display: flex; flex: 1; min-height: 0; }
-.artifact-workspace .list-detail { grid-template-rows: minmax(0, 1fr); }
-.artifact-page-edge { height: 1px; }
-.artifact-parent { display: none; }
-.artifact-status { margin: 0; padding: 8px var(--gutter); border-bottom: 1px solid var(--line-soft); }
-.artifact-overview { flex: 1; min-width: 0; overflow: auto; padding: 24px var(--gutter); border-left: 1px solid var(--line-soft); }
-.artifact-overview h2 { margin: 0; overflow-wrap: anywhere; }
-.artifact-overview ul { list-style: none; margin: 0; padding: 0; }
-.artifact-overview li { padding-block: 4px; overflow-wrap: anywhere; }
-/* Trash: beside the top-level breadcrumb; one full-width list; the original folder always shows under the name. */
-.artifacts .page-header .artifact-trash { flex: none; }
-@media (max-width: 700px) {
-  .artifacts .page-header .artifact-trash { width: var(--control); padding: 0; }
-  .artifacts .page-header .artifact-trash > .label { display: none; }
-  /* The breadcrumb, folder actions and Trash keep their own line, so no action covers them. */
-  .artifacts-browser .page-header > :is(.page-title, h1) { flex: 1 1 100%; }
-}
-@media (max-width: 359px) {
-  .artifacts-browser .artifact-upload { width: var(--control); padding: 0; }
-  .artifacts-browser .artifact-upload > .label { display: none; }
-}
-.artifacts .page-title .crumbs { flex: 0 1 auto; }
-.artifact-trash-view .row-where { display: block; }
-.artifact-trash-view .row-note { overflow: hidden; color: var(--muted); font-size: 12px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
-.artifact-trash-view .row > a { padding-block: 4px; }
-.uploads { flex: none; max-height: 30%; overflow: auto; display: grid; gap: 4px; margin: 0; padding: 4px var(--gutter); border-bottom: 1px solid var(--line-soft); list-style: none; }
-.uploads li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 13px; }
-.upload-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.artifacts progress { flex: 0 1 8rem; min-width: 0; height: 4px; accent-color: var(--accent); }
-@media (min-width: 701px) {
-  .artifact-workspace > .list-detail:not(.open) { flex: 0 0 var(--browser-w); }
-  /* Without the overview beside it (Trash, organize), the list takes the whole width. */
-  .artifact-workspace > .list-detail:not(.open):only-child { flex: 1; }
-  .artifact-workspace > .list-detail.open { grid-template-columns: var(--browser-w) minmax(0, 1fr); }
-  .artifact-workspace > .list-detail.open > .list-column { grid-area: 1 / 1; padding: 0; }
-  .artifact-workspace > .list-detail.open > .detail-panel { grid-area: 1 / 2; width: 100%; height: 100%; overflow: auto; box-shadow: none; border-left: 1px solid var(--line-soft); }
-  .artifact-workspace .resize-handle { display: none; }
-}
-@media (max-width: 700px) {
-  .artifact-overview { display: none; }
-  .artifacts-browser .artifact-parent { display: inline-flex; min-height: 44px; }
-  .artifacts-browser :is(.artifact-upload, .artifact-select, .panel-bar .button, .list-column .row > :is(a, button)) { min-height: 44px; }
-  .artifacts-browser .panel-bar { height: auto; min-height: 52px; }
-  .artifacts-browser[data-detail] > :not(.artifact-workspace),
-  .artifacts-browser[data-detail] .list-column { visibility: hidden; }
-  .artifacts-browser[data-detail] .artifact-page-edge { display: none; }
-}
-.drop-target {
-  position: fixed; inset: 12px; z-index: 20; display: grid; place-items: center; pointer-events: none;
-  border: 1px dashed var(--accent); border-radius: var(--radius-control); background: color-mix(in srgb, var(--bg) 88%, transparent); color: var(--fg); font-size: 15px;
-}
-
-/* The panel and the full page of one file or folder. */
-.artifact-page { padding: 24px 28px 48px; max-width: 60rem; }
 .artifact-name { overflow-wrap: anywhere; }
-.artifacts .event-kind .glyph { color: var(--muted); }
 .artifact-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 16px 0 0; }
-.folder-actions { margin-top: 12px; }
-.confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.confirm > span:first-child { margin-right: 4px; font-size: 13px; }
-.artifacts .hint { margin: 12px 0 0; font-size: 12px; }
-.artifacts .form-error:not(:empty) { margin-top: 8px; }
-.curl { margin-top: 12px; color: var(--muted); font-size: 12px; }
-.curl summary { width: fit-content; cursor: pointer; }
-@media (pointer: coarse) { .curl summary { padding-block: calc((var(--target) - 1lh) / 2); } }
-.curl pre {
-  margin: 6px 0 0; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: var(--radius-control); background: var(--bg); color: var(--fg);
-  white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all;
-}
-.curl var { color: var(--muted); }
-
 @media (max-width: 700px) {
-  /* The artifacts header has its own rules (its owner block). */
-  .cell.kind, .cell.where { display: none; }
-  .cell.size { width: 4.5rem; }
-  /* A folder's empty size cell would leave a gap before the date: its name takes the room. */
-  .cell.size:empty { display: none; }
-  .artifact-page { padding: 16px; }
   .artifact-actions > .button,
-  .artifact-actions > .confirm > .button,
-  .artifact-actions + .folder-actions > .actions > .button { min-height: var(--target); }
   .html-preview-controls .button { min-height: var(--target); }
 }
-.artifact-page h2 { margin: 0 0 .35rem; font-size: 18px; letter-spacing: -.01em; }
 
 /* Activity ux round 1 (shared list and shell parts): titles keep room as the list narrows, the panel
    overlays the list up to 1100px, a neutral search clear button, and the
@@ -496,8 +372,6 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
 .list-column:focus { outline: none; }
 .row { grid-template-columns: minmax(13rem, 1fr); }
 /* Low-value cells go first as any list narrows (the panel opens, a small window), so titles keep their room. */
-@container (max-width: 680px) { .cell.where { display: none; } }
-@container (max-width: 600px) { .cell.kind { display: none; } }
 /* Without the time, the cell before it ends the row and keeps the row's end padding. */
 @container (max-width: 300px) { .cell.time { display: none; } .row > :nth-last-child(2):has(+ .cell.time):not(a) { padding-right: var(--gutter); } }
 @media (min-width: 701px) and (max-width: 1100px) {
@@ -582,10 +456,7 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
 @keyframes progress-line-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .progress-line::after { width: 100%; animation: progress-line-in .15s .15s both; } }
 
-/* Search everywhere: the folder path is cut at its start, so the nearest folder shows. */
-.cell.where { text-align: right; }
 .row-text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
-.row-where { display: none; color: var(--muted); font-size: 12px; font-weight: 400; }
 /* Detail paths wrap; the shared start cut is reserved for single-line list columns. */
 .where-links { display: flex; margin-top: 2px; }
 .where-links > span { min-width: 0; overflow-wrap: anywhere; }
@@ -595,19 +466,8 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
   /* Give the inline links the full line height as a hit area. */
   .where-links a { padding-block: 15px; }
 }
-/* When the list is too narrow for the "where" column (the panel is open, a phone), the folder goes under the name. */
-@container (max-width: 680px) {
-  .row-where { display: block; }
-  .row:has(.row-where) > a { padding-block: 4px; }
-}
-
-/* Outside a menu, curl commands keep one line and scroll. */
-.curl pre { white-space: pre; overflow-x: auto; overflow-wrap: normal; }
-:is(.curl, .curl-help) .button.copy { margin-top: 4px; }
 .button.copy { height: 24px; padding: 0 6px; font-size: 12px; }
 @media (pointer: coarse) { .button.copy { height: var(--target); padding: 0 12px; font-size: 15px; } }
-.artifacts .name-limit { margin: 0; font-size: 12px; flex-basis: 100%; }
-.artifact-page .artifact-name:focus { outline: none; }
 
 /* Notice actions (undo, retry, show) meet the target size. */
 :root { --notice-action: var(--target-pointer); }
@@ -617,8 +477,6 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
 .tasks :is(.list-column, .detail-panel) {
   box-sizing: border-box; padding-bottom: calc(var(--notice-action) + 18px + 24px + env(safe-area-inset-bottom));
 }
-/* Inset, so the scrolling list does not clip the ring. */
-.picker-list button:focus-visible { outline-offset: -2px; }
 
 /* Relay administration */
 .content > main.relay { display: flex; flex-direction: column; max-width: none; height: 100%; padding: 0; }
@@ -915,42 +773,6 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
   .tasks-row { grid-template-columns: minmax(0, 1fr); }
 }
 
-/* Artifacts column view */
-.artifacts .finder { display: flex; flex: 1; flex-direction: column; min-height: 0; border-top: 1px solid var(--line-soft); }
-/* --finder-least is the narrowest the side pane and the open folder's column get. */
-.finder-main { --finder-least: 320px; display: flex; flex: 1; min-height: 0; }
-.finder-strip { max-width: calc(100% - var(--finder-least)); display: flex; min-width: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: thin; }
-.finder-col { display: flex; flex-direction: column; flex: none; width: var(--finder-open-w, var(--browser-w)); min-width: 0; border-right: 1px solid var(--line-soft); }
-.finder-col:has(+ .finder-col) { width: 216px; background: var(--bg); }
-.finder-rows { flex: 1; min-height: 0; padding: 4px; overflow-y: auto; }
-.finder-rows:focus-visible { outline-offset: -2px; }
-.finder-row {
-  display: flex; align-items: center; gap: 8px; height: var(--control); padding: 0 8px; border-radius: var(--radius-control);
-  font-size: 13px; cursor: default; user-select: none;
-}
-.finder-row .glyph { flex: none; color: var(--muted); }
-.finder-row > * { pointer-events: none; }
-@media (hover: hover) { .finder-row:hover { background: var(--bg-hover); } }
-.finder-row[aria-selected=true] { background: var(--bg-selected); }
-/* The row a keyboard user is on without a selection (a closed preview's file) takes the ring from its column. */
-.finder-rows:focus-visible:has(> .finder-row.focused) { outline: none; }
-.finder-rows:focus-visible > .finder-row.focused { outline: 2px solid var(--accent); outline-offset: -2px; }
-.finder-rows:focus .finder-row[aria-selected=true] { font-weight: 500; }
-.finder-row.drop { background: color-mix(in srgb, var(--accent) 24%, transparent); }
-.finder-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.finder-size { font: 12px/18px var(--font-mono); flex: none; color: var(--muted); }
-.finder-note { margin: 0; padding: 8px 12px; color: var(--muted); font-size: 12px; }
-.finder-preview { flex: 1; min-width: 0; border-left: 0; overflow: auto; }
-.finder-preview .panel-body { padding-top: 20px; }
-.finder-preview .panel-body > .event-kind:first-child { margin-top: 0; padding-right: 0; }
-.finder-path {
-  display: flex; align-items: center; gap: 2px; min-height: var(--control); padding: 0 12px; overflow-x: auto;
-  border-top: 1px solid var(--line-soft); background: var(--bg); font-size: 12px; white-space: nowrap;
-}
-.finder-crumb { display: inline-flex; align-items: center; color: var(--muted); }
-.finder-crumb .glyph { width: 12px; height: 12px; }
-.finder-crumb a { padding: 3px 6px; border-radius: var(--radius-control); color: inherit; }
-.finder-crumb a[aria-current] { color: var(--fg); }
 
 
 /* Publications */
