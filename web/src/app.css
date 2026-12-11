@@ -18,6 +18,8 @@
 @source "./notice.tsx";
 @source "./pages/activity.tsx";
 @source "./pages/artifact.tsx";
+@source "./pages/artifacts.tsx";
+@source "./pages/artifactsColumns.tsx";
 @source "./pages/artifactsTrash.tsx";
 @source "./pages/dashboard.tsx";
 @source "./pages/machineHealth.tsx";

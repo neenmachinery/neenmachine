@@ -47,7 +47,7 @@ function auditEntryLayer(file, rules, order) {
   assert.deepEqual(rules.filter(node => node.name === 'source').map(node => node.params),
     ['"./ui.tsx"', '"./choices.tsx"', '"./Dialog.tsx"', '"./AppShell.tsx"',
       '"./Markdown.tsx"', '"./Code.tsx"', '"./ArtifactPreview.tsx"', '"./ImageViewer.tsx"', '"./notice.tsx"',
-      '"./pages/activity.tsx"', '"./pages/artifact.tsx"', '"./pages/artifactsTrash.tsx"', '"./pages/dashboard.tsx"', '"./pages/machineHealth.tsx"', '"./pages/pageReader.tsx"', '"./pages/relay.tsx"', '"./pages/tasksPanels.tsx"', '"./pages/ticketContext.tsx"',
+      '"./pages/activity.tsx"', '"./pages/artifact.tsx"', '"./pages/artifacts.tsx"', '"./pages/artifactsColumns.tsx"', '"./pages/artifactsTrash.tsx"', '"./pages/dashboard.tsx"', '"./pages/machineHealth.tsx"', '"./pages/pageReader.tsx"', '"./pages/relay.tsx"', '"./pages/tasksPanels.tsx"', '"./pages/ticketContext.tsx"',
       '"../check/choices-harness.tsx"'])
   assert.equal(rules[0].name, 'layer')
   assert.equal(rules[0].params, order)
@@ -85,7 +85,6 @@ function auditStylesheets() {
   }
   const order = 'theme, base, vendor, legacy, components, vendor-overrides, utilities'
   const existingImportant = new Set([
-    'style.css:.picker-head:margin:0',
     'skeleton.css:.content:has(> .skeleton-page.route-pending) > :not(.route-pending):display:none',
     `pages/board.css:.board-canvas .excalidraw label[title^="Embeddable"],
 .board-canvas .excalidraw label[title^="Laser"],
