@@ -463,8 +463,16 @@ async function checkShellNav(page, phone) {
   const current = nav.locator('a[aria-current=page]')
   assert.equal(await current.count(), 1)
   assert.equal(await current.getAttribute('href'), '/')
-  await rawStyles(current, { color: 'var(--fg)', textDecorationLine: 'underline', borderWidth: '0px' })
-  await rawTarget(current, phone ? 44 : 40)
+  assert.equal(await current.getAttribute('data-primitive'), '')
+  const failures = []
+  await compareRawStyles(current, 'current shell link', { color: 'var(--fg)', textDecorationLine: 'underline', borderWidth: '0px' }, failures)
+  assert.deepEqual(failures, [])
+  const target = await current.evaluate(node => {
+    const { x, y, width, height } = node.getBoundingClientRect()
+    return { width, height, hit: [y + 1, y + height - 1].every(top =>
+      node.contains(document.elementFromPoint(x + width / 2, top))) }
+  })
+  assert(target.width > 0 && target.height >= (phone ? 44 : 40) && target.hit, JSON.stringify(target))
   const ownership = await assertNoRawOverlap(page)
   if (phone) {
     await page.keyboard.press('Escape')

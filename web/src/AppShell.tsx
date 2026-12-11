@@ -81,7 +81,7 @@ export function ResizeHandle({ name, label, edge, min, max, column }: {
 
   return (
     <div className={name === 'sidebar'
-      ? 'absolute inset-y-0 -right-1 z-[6] w-2 cursor-col-resize touch-none focus-visible:outline-none after:absolute after:inset-y-0 after:inset-x-[3px] after:rounded-control after:bg-focus after:opacity-0 after:transition-[opacity] after:duration-[120ms] after:[transition-timing-function:ease] [@media(hover:hover)]:hover:after:opacity-100 [@media(hover:hover)]:hover:after:delay-[150ms] focus-visible:after:opacity-100 focus-visible:after:delay-0 active:after:opacity-100 active:after:delay-0 [@media(max-width:700px)]:hidden'
+      ? 'absolute inset-y-0 -right-[4px] z-[6] w-[8px] cursor-col-resize touch-none focus-visible:outline-none after:absolute after:inset-y-0 after:inset-x-[3px] after:rounded-control after:bg-focus after:opacity-0 after:transition-[opacity] after:duration-[120ms] after:[transition-timing-function:ease] [@media(hover:hover)]:hover:after:opacity-100 [@media(hover:hover)]:hover:after:delay-[150ms] focus-visible:after:opacity-100 focus-visible:after:delay-0 active:after:opacity-100 active:after:delay-0 [@media(max-width:700px)]:hidden'
       : 'resize-handle'} role="separator" aria-orientation="vertical" aria-label={label} tabIndex={0}
       aria-valuenow={width ? clamp(width) : fallback} aria-valuemin={min} aria-valuemax={Math.round(max()) || undefined}
       title="drag to resize, double-click to reset"
@@ -280,8 +280,8 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     return <Tooltip content="agent dock" shortcut={<Caps shortcut={shortcuts.everywhere.agent} />} disabled={expanded}>
       <Trigger ref={preview ? previewDockTrigger : dockTrigger}
         className={preview
-          ? 'agent-preview-trigger [@media(width>700px)]:hidden'
-          : `agent-shell-trigger [@media(max-width:700px)]:flex-none [@media(max-width:700px)]:[.app:has(.panel-bar_.agent-preview-trigger)_&]:invisible ${expanded ? 'inline-flex w-full items-center gap-2 text-start' : '[@media(min-width:701px)]:mx-auto'}`}
+          ? 'agent-preview-trigger'
+          : `agent-shell-trigger [@media(max-width:700px)]:flex-none [@media(max-width:700px)]:[.app:has(.panel-bar_.agent-preview-trigger)_&]:invisible ${expanded ? 'w-full text-start' : '[@media(min-width:701px)]:mx-auto'}`}
         aria-label="agent dock" aria-expanded={dockVisible} aria-haspopup={dockPanel ? undefined : 'dialog'}
         aria-keyshortcuts={ariaKeys(shortcuts.everywhere.agent)} onClick={(event) => openDialog(event, toggleDock)}>
         <Icon name="agent" />
@@ -299,19 +299,19 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
       [@media(max-width:700px)]:[&:not(:has(>_.content_>_main.page-reader,>_.content_>_main.agent-selected))]:grid-rows-[auto_minmax(0,1fr)]
       [@media(max-width:700px)]:has-[>_.content_>_main.agent-selected]:grid-rows-[minmax(0,1fr)]`} onMouseOver={fullTextTip}>
       {/* Reader visibility stays in pageReader.css; do not override it from the utilities layer. */}
-      <aside ref={sidebar} className={`sidebar relative min-h-0 flex-col gap-2 bg-canvas px-[10px] pt-[10px] pb-3
-        [@media(width>700px)]:flex [@media(width>700px)]:border-r [@media(width>700px)]:border-solid border-line-soft
+      <aside ref={sidebar} className={`sidebar relative min-h-0 flex-col gap-[8px] bg-canvas
+        [@media(width>700px)]:flex [@media(width>700px)]:[border-right:1px_solid_var(--line-soft)]
         [@media(max-width:700px)]:[.app:not(:has(>_.content_>_main:is(.page-reader,.agent-selected)))>&]:flex
         [@media(max-width:700px)]:[.app:has(>_.content_>_main.agent-selected)>&]:hidden
         [@media(max-width:700px)]:[.app:has(.artifacts-browser[data-detail],.relay_.list-detail.open)>&]:invisible
-        [@media(max-width:700px)]:z-(--layer-top-bar) [@media(max-width:700px)]:border-b [@media(max-width:700px)]:border-solid
-        [@media(max-width:700px)]:pr-2 [@media(max-width:700px)]:pb-1 [@media(max-width:700px)]:pt-[calc(4px+env(safe-area-inset-top))]
-        ${collapsed ? '[@media(min-width:701px)]:px-2' : ''}`}>
-        <div className={`sidebar-top flex h-8 items-center justify-between pointer-coarse:h-(--target)
-          [@media(min-width:701px)]:pointer-coarse:-mr-2 [@media(max-width:700px)]:h-(--target) [&>.icon-button]:flex-none
-          ${collapsed ? '[@media(min-width:701px)]:[&]:h-auto [@media(min-width:701px)]:flex-col [@media(min-width:701px)]:gap-2 [@media(min-width:701px)]:[&]:mr-0' : ''}`}>
-          <LinkButton {...brandIntent} to="/" className={`brand flex items-center gap-2 font-mono text-[13px]/[20px] font-medium tracking-[-.01em] no-underline pointer-coarse:gap-[6px] ${collapsed ? 'justify-center p-[6px]' : 'mr-auto'}`} viewTransition>
-            <span className="grid size-5 place-items-center rounded-control bg-primary font-medium text-[12px]/[1] text-on-primary" aria-hidden="true">n</span><span className={`nav-label truncate ${collapsed ? '[@media(min-width:701px)]:absolute [@media(min-width:701px)]:size-px [@media(min-width:701px)]:[clip-path:inset(50%)]' : ''}`}>neenmachine</span>
+        [@media(max-width:700px)]:z-(--layer-top-bar) [@media(max-width:700px)]:[border-bottom:1px_solid_var(--line-soft)]
+        [@media(max-width:700px)]:[padding:calc(4px+env(safe-area-inset-top))_8px_4px_10px]
+        ${collapsed && desktop ? '[@media(width>700px)]:[padding:10px_8px_12px]' : '[@media(width>700px)]:[padding:10px_10px_12px]'}`}>
+        <div className={`sidebar-top flex h-[32px] items-center justify-between pointer-coarse:h-(--target)
+          [@media(min-width:701px)]:pointer-coarse:-mr-[8px] [@media(max-width:700px)]:h-(--target) [&>.icon-button]:flex-none
+          ${collapsed ? '[@media(min-width:701px)]:[&]:h-auto [@media(min-width:701px)]:flex-col [@media(min-width:701px)]:gap-[8px] [@media(min-width:701px)]:[&]:mr-0' : ''}`}>
+          <LinkButton {...brandIntent} to="/" className={`brand flex items-center gap-[8px] font-mono text-[13px]/[20px] font-medium tracking-[-.01em] no-underline pointer-coarse:gap-[6px] ${collapsed ? 'justify-center p-[6px]' : 'mr-auto'}`} viewTransition>
+            <span className="grid size-[20px] place-items-center rounded-control bg-primary font-medium text-[12px]/[1] text-on-primary" aria-hidden="true">n</span><span className={`nav-label truncate ${collapsed ? '[@media(min-width:701px)]:absolute [@media(min-width:701px)]:size-px [@media(min-width:701px)]:[clip-path:inset(50%)]' : ''}`}>neenmachine</span>
           </LinkButton>
           <Tooltip content="search" shortcut={<Caps shortcut={shortcuts.everywhere.palette} />}>
             <IconButton className="pointer-coarse:[&]:w-auto pointer-coarse:px-[10px]" aria-haspopup="dialog" aria-expanded={palette} aria-label="go to a page or search"
@@ -326,7 +326,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
             <Icon name="menu" />
           </IconButton>
           <Tooltip content={`${collapsed ? 'expand' : 'collapse'} sidebar`} shortcut={<Caps shortcut={shortcuts.everywhere.sidebar} />}>
-            <IconButton className="[@media(max-width:700px)]:hidden" aria-expanded={!collapsed} aria-controls="site-nav"
+            <IconButton aria-expanded={!collapsed} aria-controls="site-nav"
               aria-label={collapsed ? 'expand sidebar' : 'collapse sidebar'} aria-keyshortcuts={ariaKeys(shortcuts.everywhere.sidebar)} onClick={toggle}>
               <Icon name="sidebar" />
             </IconButton>
@@ -335,11 +335,11 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
         <nav id="site-nav" className="grid gap-px [@media(max-width:700px)]:hidden" aria-label="main">
           {pages.map((page) => <NavItem key={page.path} {...page} rail={collapsed && desktop} />)}
         </nav>
-        <div className={`relative mt-auto flex flex-wrap items-center gap-2 [@media(max-width:700px)]:hidden ${collapsed ? '[&>.icon-button]:mx-auto' : ''}`}>
+        <div className={`relative mt-auto flex flex-wrap items-center gap-[8px] [@media(max-width:700px)]:hidden ${collapsed ? '[&>.icon-button]:mx-auto' : ''}`}>
           {/* `?` first: the home-only revision after it must not move it. */}
           <Shortcuts />
           {desktop && agentTrigger(false)}
-          {revision && !collapsed && <small className="revision px-2 font-mono text-[12px]/[18px] text-muted tabular-nums [&>code]:text-[length:1em]" title="deployed git revision">deployed <code>{revision}</code></small>}
+          {revision && !collapsed && <small className="revision px-[8px] font-mono text-[12px]/[18px] text-muted tabular-nums [&>code]:text-[length:1em]" title="deployed git revision">deployed <code>{revision}</code></small>}
         </div>
         {!collapsed && <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={sidebarMin} max={() => 360} column={() => sidebar.current} />}
       </aside>
@@ -453,7 +453,7 @@ function SiteMenu({ open, pages, onOpenChange }: { open: boolean; pages: NavPage
   const navigate = useNavigate()
   return <Dialog open={open} onOpenChange={onOpenChange} title="main" className="site-menu [&>.dialog-title]:absolute [&>.dialog-title]:size-px [&>.dialog-title]:overflow-hidden [&>.dialog-title]:[clip-path:inset(50%)] [&>.dialog-close]:text-[length:inherit]" closeLabel="close menu">
     {(cancel, complete) => <>
-      <nav className="mb-2 grid gap-px" aria-label="main">
+      <nav className="mb-[8px] grid gap-px" aria-label="main">
         {pages.map((page) => <NavItem key={page.path} {...page} rail={false} onClick={(event) => {
           if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
           event.preventDefault()
