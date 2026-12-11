@@ -177,7 +177,7 @@ async function focusPaths(engine, type) {
       await page.locator('.tasks-tickets .list-column').evaluate(node => { node.scrollTop = 1400 })
       await settle()
       await page.locator('.detail-panel').getByRole('combobox', { name: 'status todo', exact: true }).click()
-      await page.getByRole('listbox', { name: 'status', exact: true }).getByRole('option', { name: 'in progress' }).click()
+      await page.getByRole('listbox').getByRole('option', { name: 'in progress', exact: true }).click()
       await page.waitForFunction(() => document.querySelector('.tasks-tickets .rows [data-id]')?.dataset.id === 'UX-40')
       await settle()
       await page.keyboard.press('Escape')
@@ -185,21 +185,12 @@ async function focusPaths(engine, type) {
     }],
     // Another view replaces the list; Back shows it again at the row that was first on screen, where it was.
     ['Back from another view', 0, async () => {
-      // From the top, so the wheel lands at the same place whatever the rows before left.
-      await page.locator('.tasks-tickets .list-column').evaluate(node => { node.scrollTop = 0 })
+      // Use a fixed offset so WebKit's wheel inertia cannot change the entry after we sample it.
+      await page.locator('.tasks-tickets .list-column').evaluate(node => { node.scrollTop = 717 })
       await scrolledStill()
-      await page.mouse.move(700, 450)
-      for (const step of [400, 317]) await page.mouse.wheel(0, step)
-      await scrolledStill()
-      before = await firstRow()
-      // Rows line up with the column top at some offsets: move a little more, so the first row is cut.
-      if (Math.abs(before.top) <= 2) {
-        await page.mouse.wheel(0, 15)
-        await scrolledStill()
-        before = await firstRow()
-      }
-      assert.ok(Math.abs(before.top) > 2, `${engine}: the wheel leaves the first row part hidden (${before.key} at ${before.top})`)
       await page.locator('[data-task-view-trigger]').click()
+      before = await firstRow()
+      assert.ok(Math.abs(before.top) > 2, `${engine}: the first row is part hidden (${before.key} at ${before.top})`)
       await page.getByRole('menuitem', { name: 'projects', exact: true }).click()
       await page.locator('.tasks-tickets').waitFor({ state: 'detached' })
       await page.goBack()

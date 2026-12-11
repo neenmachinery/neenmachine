@@ -274,13 +274,17 @@ try {
         }
         // R: type `ticket`, click row 2 `after` ms later.
         const rowClick = async (place, latency, after, row) => {
-          const entries = await open(place)
+          await open(place)
           const start = await length()
           delay = latency
           await (await box(place)).click()
           await p.keyboard.type('ticket')
           await wait(after)
           if (place in filterNames) await done(place)
+          // Closing the disclosure can carry us past the debounce. Capture the actual entry at the click.
+          await p.evaluate(() => window.addEventListener('click', () => {
+            window.rowOrigin = location.pathname + location.search
+          }, { once: true, capture: true }))
           await row().click()
           await wait(latency + 1000)
           const url = new URL(base + here())
@@ -302,7 +306,11 @@ try {
           const value = await (await box(place)).inputValue().catch(() => 'no box')
           if (place === 'pages') {
             if (left.pathname !== '/pages' || value !== 'ticket') problems.push(`Back showed ${here()} with box "${value}"`)
-          } else if (here() !== entries.at(-1) || value !== '') problems.push(`Back showed ${here()} with box "${value}", not ${entries.at(-1)}`)
+          } else {
+            const origin = await p.evaluate(() => window.rowOrigin)
+            const q = new URL(base + origin).searchParams.get('q') ?? ''
+            if (here() !== origin || value !== q) problems.push(`Back showed ${here()} with box "${value}", not ${origin} with "${q}"`)
+          }
           return problems.join('; ') || 'ok'
         }
         // F: type `ticket` at the top level, click the folder `after` ms later.

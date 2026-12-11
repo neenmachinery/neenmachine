@@ -106,7 +106,7 @@ const probes = `
   <div class="agent-compose"><textarea class="input font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">check the backup</textarea></div>
   <div class="page-notes-compose"><textarea class="input font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">add a note</textarea></div>
   <input class="board-title-input input font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]" value="ux board">
-  <button class="button primary bg-fg text-canvas font-mono text-[13px]/[20px] focus-visible:outline-2 focus-visible:outline-fg border-0 rounded-control" data-ui="button" data-primitive>create</button><span class="font-mono text-[12px]/[18px] text-muted" id="visual-key">UX-1</span><time>${now}</time>
+  <span id="visual-primary"></span><span class="font-mono text-[12px]/[18px] text-muted" id="visual-key">UX-1</span><time>${now}</time>
   <i class="agent-spinner rounded-[50%]"></i><span class="board-connection before:mr-[5px] before:mb-px before:inline-block before:size-[6px] before:rounded-[50%] before:bg-positive">live</span>
   <button class="viewer-nav">next</button>
   <div class="board-canvas"><div class="excalidraw"><div class="App-menu_top"><div class="App-toolbar">toolbar</div></div></div></div>`
@@ -716,6 +716,7 @@ for (const engine of process.env.SWEEP_BROWSER === 'chromium' ? [chromium] : [ch
           if (recordFonts && res.ok() && origin === base && res.request().resourceType() === 'font' && pathname.endsWith('.woff2')) fonts.add(pathname)
         })
         await page.goto(`${base}/tasks?status=todo`)
+        const primary = await page.getByRole('button', { name: 'new ticket', exact: true }).evaluate(node => node.outerHTML)
         await checkSavedView(page, phone)
         if (savedOnly) {
           console.log(`${engine.name()} ${colorScheme} ${phone ? 390 : 1440}: saved-view contract passed`)
@@ -737,11 +738,12 @@ for (const engine of process.env.SWEEP_BROWSER === 'chromium' ? [chromium] : [ch
         recordFonts = true
         await page.goto(base)
         await page.getByText('ux-shell-service', { exact: true }).waitFor()
-        await page.evaluate(html => {
+        await page.evaluate(({ html, primary }) => {
           const fixture = document.createElement('section')
           fixture.id = 'visual'; fixture.innerHTML = html
+          fixture.querySelector('#visual-primary').outerHTML = primary
           document.body.prepend(fixture)
-        }, probes)
+        }, { html: probes, primary })
         const loaded = await page.evaluate(async () => {
           const faces = ['400 15px "IBM Plex Sans"', '500 15px "IBM Plex Sans"', '400 15px "JetBrains Mono"', '500 15px "JetBrains Mono"']
           const matches = await Promise.all(faces.map(face => document.fonts.load(face, 'Neenmachine 123')))

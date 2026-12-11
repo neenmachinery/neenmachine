@@ -64,7 +64,9 @@ const focused = () => {
   if (el.matches('.excalidraw')) return 'page canvas'
   const where = el.closest('.dialog') ? 'dialog' : el.closest('.skeleton-page.route-pending') ? 'skeleton' : el.closest('.content') ? 'page' : 'shell'
   const ring = el.matches(':focus-visible') && el.tagName !== 'H1' && el.closest('.content') ? ' ring' : ''
-  return `${where} ${el.tagName.toLowerCase()} "${(el.getAttribute('aria-label') ?? el.textContent).trim()}"${ring}`
+  const label = el.cloneNode(true)
+  label.querySelectorAll('[aria-hidden="true"]').forEach(node => node.remove())
+  return `${where} ${el.tagName.toLowerCase()} "${(el.getAttribute('aria-label') ?? label.textContent).trim()}"${ring}`
 }
 
 const results = []
@@ -459,11 +461,22 @@ try {
             }],
             // A key or press that leaves focus on the body does not stop the landing.
             ['/pages/<id>', 'key on the body during a slow list load', /^page button "back to pages" ring$/, async () => {
-              slow = true
-              await page.goto(`${base}/pages/${published.id}`)
-              await page.getByText('loading page…').waitFor()
-              await page.evaluate(() => document.activeElement?.blur())
-              await page.keyboard.press('Shift')
+              const loaded = Promise.withResolvers()
+              let timer
+              await page.route('**/artifacts/api/pages', async route => {
+                timer = setTimeout(loaded.resolve, 8000)
+                await loaded.promise
+                clearTimeout(timer)
+                await route.fulfill({ json: [published] })
+              })
+              try {
+                await page.goto(`${base}/pages/${published.id}`, { waitUntil: 'domcontentloaded' })
+                await page.getByText('loading page…').waitFor()
+                await page.evaluate(() => document.activeElement?.blur())
+                await page.keyboard.press('Shift')
+              } finally {
+                loaded.resolve()
+              }
               await page.getByRole('heading', { name: 'focus page' }).waitFor({ timeout: 15000 })
               return ringed(/^page button "back to pages"/, 800)
             }],
