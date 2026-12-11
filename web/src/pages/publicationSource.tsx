@@ -35,13 +35,13 @@ export function PublicationFile({ file, previous, onFile, disabled }: {
       const input = event.currentTarget
       void choose(input.files).finally(() => { input.value = '' })
     }} />
-    <button type="button" className="button publication-drop" disabled={disabled} onClick={() => input.current?.click()}
+    <button type="button" className="button mb-[8px] w-full [&]:min-h-[64px] border border-dashed border-line-strong" disabled={disabled} onClick={() => input.current?.click()}
       onDragOver={event => event.preventDefault()} onDrop={event => {
         event.preventDefault()
         if (!disabled) void choose(event.dataTransfer.files)
       }}><Glyph name="upload" />{file ? 'choose a different file' : 'choose an HTML or ZIP file'}</button>
     {error && <p className="form-error" role="alert">{error}</p>}
-    {file ? <p className="publication-file" role="status"><Glyph name={/\.zip$/i.test(file.name) ? 'other' : 'html'} /><strong>{file.name}</strong><span className="muted">selected</span></p>
+    {file ? <p className="publication-file flex flex-wrap items-center gap-[8px] [&>strong]:min-w-0" role="status"><Glyph name={/\.zip$/i.test(file.name) ? 'other' : 'html'} /><strong>{file.name}</strong><span className="muted">selected</span></p>
       : previous ? <p role="status">reselect {previous}. the draft saved its name, not the file.</p> : !error && <p className="muted">or drop one file on the choose button.</p>}
   </>
 }
@@ -104,7 +104,7 @@ function ArtifactSearch({ source, onSource }: { source?: Crumb; onSource: (sourc
     send({ type: 'retry' })
     void query.refetch()
   }
-  return <div className="publication-picker" onBlur={event => {
+  return <div className="publication-picker m-0 mb-[10px] [&_.actions:not(:empty)]:mb-[8px] [&_.choice-field]:mb-[10px] [&_.choice-field]:w-full" onBlur={event => {
     if (!event.currentTarget.contains(event.relatedTarget)) send({ type: 'blur' })
   }} onKeyDownCapture={event => {
     // The model decides what Enter and Escape do (`key`); an IME's keys are its own.
@@ -122,7 +122,7 @@ function ArtifactSearch({ source, onSource }: { source?: Crumb; onSource: (sourc
     if ((event.nativeEvent as InputEvent).isComposing) send({ type: 'type', text: (event.target as HTMLInputElement).value })
   }}>
     {/* Results are paged (50 at a time), so a plain list stays light and keeps its place when show more adds rows. */}
-    <Combobox label="artifact file" placeholder="search HTML and ZIP files…" popupClassName="publication-files" options={options} value={field.selected?.id ?? ''}
+    <Combobox label="artifact file" placeholder="search HTML and ZIP files…" popupClassName="publication-files [&_.choice-copy]:flex-col [&_.choice-copy]:items-stretch [&_.choice-copy]:gap-0 [&_.choice-hint]:[direction:rtl] [&_.choice-hint]:text-left" options={options} value={field.selected?.id ?? ''}
       virtualizeAfter={Infinity} enterKeyHint="search" empty={view.status} query={field.text} onQueryChange={(text, details) => {
         // Only typing edits the text; Base UI's own writes (on pick, close, Escape) are events of the model.
         if (details.reason === 'input-change') send({ type: 'type', text })
@@ -172,10 +172,10 @@ function FolderBrowser({ source, onSource }: { source?: Crumb; onSource: (source
   const deep = path.length > 3
   const here = folder ? data?.path.at(-1) : undefined
   const chosen = !!here && source?.id === here.id
-  return <div className="publication-picker">
+  return <div className="publication-picker m-0 mb-[10px] [&_.actions:not(:empty)]:mb-[8px] [&_.choice-field]:mb-[10px] [&_.choice-field]:w-full">
     {/* The open folder, when it is the chosen one, is named by its use button. */}
-    {source && source.id !== folder && <p className="publication-file" role="status"><strong>{source.name}</strong><span className="muted">selected</span></p>}
-    <nav className="crumbs publication-path" aria-label="folder">
+    {source && source.id !== folder && <p className="publication-file flex flex-wrap items-center gap-[8px] [&>strong]:min-w-0" role="status"><strong>{source.name}</strong><span className="muted">selected</span></p>}
+    <nav className="crumbs m-0 -ml-[6px] mb-[8px] [&_.crumb:last-child]:min-w-0 [&_:is(button,[aria-current])]:min-w-0 [&_:is(button,[aria-current])]:overflow-hidden [&_:is(button,[aria-current])]:text-ellipsis [&_button]:max-w-[10rem] [&_button]:rounded-control [&_button]:border-0 [&_button]:bg-transparent [&_button]:px-[6px] [&_button]:py-[2px] [&_button]:text-muted [&_button]:[font:inherit] [&_button]:cursor-pointer hover:[&_button:hover]:bg-hover hover:[&_button:hover]:text-fg pointer-coarse:[&_button]:min-h-(--target) pointer-coarse:[&_.dots>button]:box-border pointer-coarse:[&_.dots>button]:min-w-(--target) pointer-coarse:[&_.dots>button]:me-[-9px]" aria-label="folder">
       {deep && <span className="crumb dots"><button type="button" aria-label="artifacts" title={path.map(crumb => crumb.name).join(' › ')} onClick={() => setFolder('')}>…</button></span>}
       {(deep ? path.slice(-2) : path).map((crumb, at) => <span key={crumb.id} className="crumb">
         {(at > 0 || deep) && <Glyph name="chevron" />}

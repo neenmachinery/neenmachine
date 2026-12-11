@@ -203,8 +203,10 @@ async function round(browser, width, colorScheme, gap, label) {
     assert.deepEqual(reopened, before, 'reopening must keep both action buttons in place')
     assert.deepEqual((await timeLabels()).slice(1), ['1 h ago', '1 h ago', '2 min ago'])
     assert.deepEqual(writes, [...expectedWrites(true), ...expectedWrites(false)], 'one reopen write per note')
-    await page.waitForFunction(count => document.querySelectorAll('.page-note:not(.resolved)').length === count, order.length)
-    assert.equal(await toggles.count(), order.length)
+    const visibleToggles = toggles.filter({ visible: true })
+    await visibleToggles.nth(order.length - 1).waitFor()
+    await surface.locator('.page-note[aria-busy="true"]').first().waitFor({ state: 'detached' })
+    assert.equal(await visibleToggles.count(), order.length, 'every reopened row must visibly offer resolve')
     assert.ok(notes.every(note => note.status === 'open'))
     assert.equal(await details.count(), 0, 'reopening removes the resolution details')
     let scrollBefore = null, scrollAfter = null

@@ -297,12 +297,11 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
         : `grid-cols-[var(--shell-sidebar)_minmax(0,1fr)] [--shell-sidebar:clamp(var(--sidebar-min),var(--sidebar-width),360px)] ${collapsed ? '[@media(min-width:701px)]:[--shell-sidebar:56px] [@media(min-width:701px)]:pointer-coarse:[--shell-sidebar:calc(var(--target)+17px)]' : ''}`}
       [@media(max-width:700px)]:grid-cols-[minmax(0,1fr)]
       [@media(max-width:700px)]:[&:not(:has(>_.content_>_main.page-reader,>_.content_>_main.agent-selected))]:grid-rows-[auto_minmax(0,1fr)]
-      [@media(max-width:700px)]:has-[>_.content_>_main.agent-selected]:grid-rows-[minmax(0,1fr)]`} onMouseOver={fullTextTip}>
-      {/* Reader visibility stays in pageReader.css; do not override it from the utilities layer. */}
+      [@media(max-width:700px)]:has-[>_.content_>_main:is(.page-reader,.agent-selected)]:grid-rows-[minmax(0,1fr)]`} onMouseOver={fullTextTip}>
       <aside ref={sidebar} className={`sidebar relative min-h-0 flex-col gap-[8px] bg-canvas
         [@media(width>700px)]:flex [@media(width>700px)]:[border-right:1px_solid_var(--line-soft)]
         [@media(max-width:700px)]:[.app:not(:has(>_.content_>_main:is(.page-reader,.agent-selected)))>&]:flex
-        [@media(max-width:700px)]:[.app:has(>_.content_>_main.agent-selected)>&]:hidden
+        [@media(max-width:700px)]:[.app:has(>_.content_>_main:is(.page-reader,.agent-selected))>&]:hidden
         [@media(max-width:700px)]:[.app:has(.artifacts-browser[data-detail],.relay_.list-detail.open)>&]:invisible
         [@media(max-width:700px)]:z-(--layer-top-bar) [@media(max-width:700px)]:[border-bottom:1px_solid_var(--line-soft)]
         [@media(max-width:700px)]:[padding:calc(4px+env(safe-area-inset-top))_8px_4px_10px]

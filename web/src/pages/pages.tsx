@@ -13,7 +13,6 @@ import { keptPublication } from './publicationDraft'
 import { clock, pageLink, type PageMatch, type PublishedPage } from './pagesApi'
 import { libraryFocus, maxTextQuery, pagesOffline, readerState, usePages, useTextSearch, useUnsavedOpens, type LibraryState, type TextSearch } from './pagesQuery'
 // The reader's styles come with the library, so a tap before the idle prefetch finishes does not wait on them.
-import './pageReader.css'
 
 // Old links opened a page in a side panel with `?id=`; the reader at /pages/:id is the only way to open one now.
 // The old entry is replaced, so back from the reader does not land on it and redirect again.
@@ -34,8 +33,17 @@ function length({ duration_sec: seconds, reading_time_min: minutes }: PublishedP
 
 // Why a page matched in its text: the server's plain text parts as text nodes, the matched words marked, and the
 // caption's time for a caption hit (the page opens at its start; it does not seek).
+// Library and shelf cards share tracks; a single track puts the cover beside the text.
+const cardGrid = "@container/page-cards m-0 grid list-none gap-y-[28px] grid-cols-[repeat(auto-fill,minmax(16.5rem,1fr))] gap-x-[20px] [@media(max-width:700px)]:gap-y-[20px]"
+const tileGrid = "m-0 grid list-none gap-y-[8px] grid-cols-[repeat(auto-fill,minmax(16.5rem,1fr))] gap-x-[20px] p-0 [&>li]:grid"
+const cardLayout = "flex flex-col gap-[2px] rounded-float text-inherit no-underline focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-4 hover:[&_.page-cover]:border-line-strong hover:[&_.page-card-title]:underline hover:[&_.page-card-title]:decoration-line-strong hover:[&_.page-card-title]:underline-offset-[.2em] [@container_page-cards_(width<calc(33rem+20px))]:grid [@container_page-cards_(width<calc(33rem+20px))]:grid-cols-[8.5rem_minmax(0,1fr)] [@container_page-cards_(width<calc(33rem+20px))]:auto-rows-min [@container_page-cards_(width<calc(33rem+20px))]:gap-x-[12px] [@container_page-cards_(width<calc(33rem+20px))]:[&>:not(.page-cover,.page-stack)]:col-start-2 [@container_page-cards_(width<calc(33rem+20px))]:[&_:is(.page-cover,.page-stack)]:[grid-row:1/span_4] [@container_page-cards_(width<calc(33rem+20px))]:[&_.page-cover]:m-0"
+const cardCover = "page-cover relative mb-[8px] block aspect-video overflow-hidden rounded-panel border border-line-soft bg-canvas"
+const cardPadding = "px-(--gutter) pt-[8px] pb-[40px]"
+const rowList = "rows pt-[4px] border-t border-line-soft [&+.pages-text]:mt-[16px] [&_.row-title]:flex-[0_1_auto] [@media(max-width:700px)]:[&_.row-title]:whitespace-normal [@media(max-width:700px)]:[&_.row-title]:wrap-anywhere"
+const metaLine = "flex flex-wrap gap-x-[13px] overflow-hidden font-mono text-[12px]/[18px] whitespace-nowrap text-muted [&>*+*]:relative [&>:not(.page-done)+*]:before:absolute [&>:not(.page-done)+*]:before:start-[-9px] [&>:not(.page-done)+*]:before:content-['·']"
+
 function Snippet({ match }: { match: PageMatch }) {
-  return <span className="page-snippet">{match.at !== null && <><span className="page-snippet-at">caption {clock(match.at)}</span>{' '}</>}
+  return <span className="line-clamp-2 wrap-anywhere whitespace-normal text-[13px]/[1.4] font-normal text-muted [&_mark]:rounded-control [&_mark]:bg-[color-mix(in_srgb,var(--accent)_18%,transparent)] [&_mark]:text-fg">{match.at !== null && <><span className="me-[4px] text-muted tabular-nums">caption {clock(match.at)}</span>{' '}</>}
     {nearHit(match.snippet, emWidth, lead).map((part, at) => part.hit ? <mark key={at}>{part.text}</mark> : part.text)}</span>
 }
 
@@ -54,17 +62,17 @@ const lead = 16
 function Cover({ page }: { page: PublishedPage }) {
   const [failed, setFailed] = useState(false)
   // The title is the link's name, so the cover adds nothing for a screen reader. A tone per kind tells fallbacks apart.
-  return <span className="page-cover" data-kind={page.kind ?? 'page'}>{page.cover_url && !failed
-    ? <img src={page.cover_url} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} />
-    : <span className="page-cover-fallback"><Glyph name={page.kind ?? 'page'} /></span>}</span>
+  return <span className={`${cardCover} data-[kind=video]:[--kind-tone:#c2410c] data-[kind=lesson]:[--kind-tone:#15803d] data-[kind=explainer]:[--kind-tone:#1d4ed8] data-[kind=interactive]:[--kind-tone:#7e22ce] data-[kind=report]:[--kind-tone:#0f766e] dark:data-[kind=video]:[--kind-tone:#fb923c] dark:data-[kind=lesson]:[--kind-tone:#4ade80] dark:data-[kind=explainer]:[--kind-tone:#60a5fa] dark:data-[kind=interactive]:[--kind-tone:#c084fc] dark:data-[kind=report]:[--kind-tone:#2dd4bf] [&:not([data-kind=page]):has(>.page-cover-fallback)]:bg-[color-mix(in_srgb,var(--kind-tone)_9%,var(--bg))]`} data-kind={page.kind ?? 'page'}>{page.cover_url && !failed
+    ? <img className="block size-full object-cover" src={page.cover_url} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} />
+    : <span className="page-cover-fallback grid h-full place-content-center text-[color:var(--kind-tone,var(--muted))] [&_.glyph]:size-[28px]"><Glyph name={page.kind ?? 'page'} /></span>}</span>
 }
 
 // `part`: the page's place among its series' live parts, when the series has at least two.
 type Part = { n: number; m: number }
 
-function Meta({ page, part }: { page: PublishedPage; part?: Part }) {
+function Meta({ page, part, row }: { page: PublishedPage; part?: Part; row?: boolean }) {
   const time = length(page)
-  return <span className="page-meta">{page.done_at && <span className="page-done" title="done"><Glyph name="done" /><span className="sr-only">done</span></span>}
+  return <span className={`${metaLine} ${row ? "flex-nowrap pl-[12px] [@media(max-width:700px)]:[&>:not(:last-child,.page-done,.page-part)]:hidden [@media(max-width:700px)]:[&:not(:has(.page-part))>:last-child]:before:content-none" : "mt-[2px]"}`}>{page.done_at && <span className="page-done relative -me-[8px] inline-flex items-center [&_.glyph]:size-[12px] [&_.glyph]:text-positive" title="done"><Glyph name="done" /><span className="sr-only">done</span></span>}
     {part && <span className="page-part">part {part.n} of {part.m}</span>}{page.kind && <span>{page.kind}</span>}{time && <span>{time}</span>}<Ago iso={page.updated_at} /></span>
 }
 
@@ -72,7 +80,7 @@ function Meta({ page, part }: { page: PublishedPage; part?: Part }) {
 function LibraryFilter({ label, value, all, choices, glyphs = false, onChange }: {
   label: string; value: string; all: string; choices: FilterChoice[]; glyphs?: boolean; onChange: (value: string) => void
 }) {
-  return <span className="pages-filter-select">
+  return <span className="[&_.choice-trigger]:w-full [&_.choice-trigger-label]:absolute [&_.choice-trigger-label]:size-px [&_.choice-trigger-label]:overflow-hidden [&_.choice-trigger-label]:[clip-path:inset(50%)] [&_.choice-trigger-label]:whitespace-nowrap [&_.choice-value]:flex-1 [&_.choice-value]:text-start">
     <Select label={label} value={value} onValueChange={onChange} fit active={!!value} options={choices.map(choice => ({ value: choice.value, label: choice.value || all,
       // No count on `all …`: pages with no kind or several tags keep the counts from adding up to it.
       hint: choice.value ? String(choice.count) : undefined, disabled: choice.disabled,
@@ -111,20 +119,20 @@ function SeriesShelf({ series, view, read }: { series: SeriesEntry[]; view: View
     setAll(!all)
     store(allSeriesKey, all ? null : '1', true)
   }
-  return <section className="pages-series" aria-labelledby="pages-series-title">
-    <div className="pages-shelf-head"><h2 id="pages-series-title">series</h2>
-      {!!hidden && <Button ref={more} className="ghost pages-series-more" aria-expanded={all} aria-controls="pages-series-list" onClick={toggle}>
+  return <section className="pages-series px-(--gutter) pt-[4px] pb-[16px]" aria-labelledby="pages-series-title">
+    <div className="mb-[8px] flex items-baseline justify-between gap-[8px]"><h2 id="pages-series-title" className="m-0 text-[13px]">series</h2>
+      {!!hidden && <Button ref={more} className="ghost pages-series-more -mt-[12px] -mr-[11px] -mb-[2px]" aria-expanded={all} aria-controls="pages-series-list" onClick={toggle}>
         {all ? 'show fewer' : `show ${hidden} more series`}</Button>}</div>
-    <ul ref={list} id="pages-series-list" className={view === 'cards' ? 'page-cards' : 'page-tiles'}>{(all ? series : series.slice(0, tracks)).map(entry => {
+    <ul ref={list} id="pages-series-list" className={view === 'cards' ? `${cardGrid} p-0` : tileGrid}>{(all ? series : series.slice(0, tracks)).map(entry => {
       const link = { to: pageLink(entry.next.id), onClick: (event: MouseEvent<HTMLAnchorElement>) => read(event, entry.next.id),
         'aria-label': `${entry.title}, series, ${entry.parts.length} parts, ${entry.done} done, opens part ${entry.parts.indexOf(entry.next) + 1}` }
-      const meta = <span className="page-meta">{entry.done === entry.parts.length && <span className="page-done" title="all done"><Glyph name="done" /></span>}
+      const meta = <span className={`${metaLine} ${view === 'cards' ? 'mt-[2px]' : ''}`}>{entry.done === entry.parts.length && <span className="page-done relative -me-[8px] inline-flex items-center [&_.glyph]:size-[12px] [&_.glyph]:text-positive" title="all done"><Glyph name="done" /></span>}
         <span>{entry.parts.length} parts</span><span>{entry.done} done</span></span>
       return <li key={entry.slug}>{view === 'cards'
-        ? <Link {...link} className="page-card"><span className="page-stack"><Cover key={entry.parts[0].cover_url} page={entry.parts[0]} /></span>
-          <span className="page-card-title" title={entry.title}>{entry.title}</span>{meta}</Link>
-        : <Link {...link} className="page-tile"><Glyph name="series" />
-          <span className="page-tile-text"><span className="page-tile-name" title={entry.title}>{entry.title}</span>{meta}</span></Link>}</li>
+        ? <Link {...link} className={cardLayout}><span className="page-stack relative isolate mt-[8px] block before:absolute before:-z-1 before:-top-[8px] before:inset-x-[14px] before:h-[16px] before:border before:border-line-strong before:rounded-panel before:bg-canvas before:content-[''] dark:before:border-[rgb(255_255_255_/_0.3)] after:absolute after:-z-1 after:-top-[4px] after:inset-x-[7px] after:h-[16px] after:border after:border-line-strong after:rounded-panel after:bg-canvas after:content-[''] dark:after:border-[rgb(255_255_255_/_0.3)]"><Cover key={entry.parts[0].cover_url} page={entry.parts[0]} /></span>
+          <span className="page-card-title line-clamp-2 wrap-anywhere font-mono leading-[1.35]" title={entry.title}>{entry.title}</span>{meta}</Link>
+        : <Link {...link} className="flex min-h-(--target-pointer) items-center gap-[10px] rounded-panel border border-line-soft px-[12px] py-[8px] text-inherit no-underline [&>.glyph]:flex-none [&>.glyph]:text-muted focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-2 hover:border-line-strong hover:bg-hover pointer-coarse:min-h-(--target-coarse)"><Glyph name="series" />
+          <span className="flex min-w-0 flex-col gap-[2px]"><span className="line-clamp-2 wrap-anywhere font-mono font-medium leading-[1.35]" title={entry.title}>{entry.title}</span>{meta}</span></Link>}</li>
     })}</ul>
   </section>
 }
@@ -160,12 +168,12 @@ function TextHits({ text, hits, others, results, retryLanding }: { text: TextSea
   if (text.state === 'answer' && !hits.length && !others) return null
   return <section ref={section} tabIndex={-1} className="pages-text" aria-labelledby={hits.length ? 'pages-text-title' : undefined}
     aria-label={hits.length ? undefined : 'in page text'} aria-busy={text.state === 'waiting' || undefined}>
-    {!!hits.length && <><h2 id="pages-text-title" className="pages-all-title">in page text</h2>{results(hits)}</>}
-    {text.state === 'long' && <p className="pages-text-note" role="status">page text search takes up to {maxTextQuery} characters; this search has {text.length}.</p>}
-    {text.state === 'offline' && <p className="pages-text-note" role="status">text search needs a connection.</p>}
-    {text.state === 'failed' && <div className="pages-text-note" role="alert"><p>could not search page text.</p>
+    {!!hits.length && <><h2 id="pages-text-title" className="m-0 px-(--gutter) pt-[4px] text-[13px] [&:has(+.rows)]:pb-[8px]">in page text</h2>{results(hits)}</>}
+    {text.state === 'long' && <p className="m-0 px-(--gutter) pt-[8px] pb-[16px] text-[13px] text-muted [&_p]:m-0 [&_p]:mb-[8px]" role="status">page text search takes up to {maxTextQuery} characters; this search has {text.length}.</p>}
+    {text.state === 'offline' && <p className="m-0 px-(--gutter) pt-[8px] pb-[16px] text-[13px] text-muted [&_p]:m-0 [&_p]:mb-[8px]" role="status">text search needs a connection.</p>}
+    {text.state === 'failed' && <div className="m-0 px-(--gutter) pt-[8px] pb-[16px] text-[13px] text-muted [&_p]:m-0 [&_p]:mb-[8px]" role="alert"><p>could not search page text.</p>
       <Button busy={text.retrying} onClick={() => { retried.current = true; void text.retry() }}>retry text search</Button></div>}
-    {text.state === 'answer' && !hits.length && others && <p className="pages-text-note">no other matches in page text.</p>}
+    {text.state === 'answer' && !hits.length && others && <p className="m-0 px-(--gutter) pt-[8px] pb-[16px] text-[13px] text-muted [&_p]:m-0 [&_p]:mb-[8px]">no other matches in page text.</p>}
   </section>
 }
 
@@ -287,66 +295,69 @@ export function Component() {
   const open = (page: PublishedPage) => ({ to: pageLink(page.id), 'data-id': page.id, onClick: (event: MouseEvent<HTMLAnchorElement>) => read(event, page.id) })
   // The library's pages as cards or rows; a text hit shows its snippet in place of the subtitle.
   const results = (shown: Shown) => view === 'cards'
-    ? <ul className="page-cards">{shown.map(({ page, match }) => <li key={page.id}>
-      <Link {...open(page)} className="page-card">
+    ? <ul className={`${cardGrid} ${cardPadding}`}>{shown.map(({ page, match }) => <li key={page.id}>
+      <Link {...open(page)} className={cardLayout}>
         <Cover key={page.cover_url} page={page} />
-        <span className="page-card-title" title={page.title}>{page.title}</span>
-        {match ? <Snippet match={match} /> : page.subtitle && <span className="page-card-subtitle">{page.subtitle}</span>}
+        <span className="page-card-title line-clamp-2 wrap-anywhere font-mono leading-[1.35]" title={page.title}>{page.title}</span>
+        {match ? <Snippet match={match} /> : page.subtitle && <span className="line-clamp-2 wrap-anywhere text-[13px]/[1.4] text-muted">{page.subtitle}</span>}
         <Meta page={page} part={parts.get(page.id)} />
-        {!!page.tags.length && <span className="page-tags">{page.tags.slice(0, 3).map(value => <span key={value} className="page-tag" title={value}>{value}</span>)}
-          {page.tags.length > 3 && <span className="page-tag-more">+{page.tags.length - 3}</span>}</span>}
+        {!!page.tags.length && <span className="mt-[6px] flex flex-wrap gap-x-[8px]">{page.tags.slice(0, 3).map(value => <span key={value} className="max-w-full truncate text-[12px]/[20px] text-muted before:content-['#']" title={value}>{value}</span>)}
+          {page.tags.length > 3 && <span className="max-w-full truncate text-[12px]/[20px] text-muted">+{page.tags.length - 3}</span>}</span>}
       </Link>
     </li>)}</ul>
-    : <ul className="rows page-rows">{shown.map(({ page, match }) => <li key={page.id} className="row">
-      <Link {...open(page)}><Glyph name={page.kind ?? 'page'} />{match
+    : <ul className={rowList}>{shown.map(({ page, match }) => <li key={page.id} className="row">
+      <Link {...open(page)} className={`min-h-(--row-height) pointer-coarse:min-h-(--target-coarse) ${match ? 'py-[6px]' : ''}`}><Glyph name={page.kind ?? 'page'} />{match
         ? <span className="row-text"><span className="row-title" title={page.title}>{page.title}</span><Snippet match={match} /></span>
-        : <><span className="row-title" title={page.title}>{page.title}</span>{page.subtitle && <span className="page-row-subtitle">{page.subtitle}</span>}</>}</Link>
-      <Meta page={page} part={parts.get(page.id)} />
+        : <><span className="row-title" title={page.title}>{page.title}</span>{page.subtitle && <span className="min-w-0 flex-[1_1_0] truncate text-[13px] text-muted [@media(max-width:700px)]:hidden">{page.subtitle}</span>}</>}</Link>
+      <Meta row page={page} part={parts.get(page.id)} />
     </li>)}</ul>
-  return <main className="pages">
+  return <main className="pages flex h-full max-w-none flex-col p-0 [&_.page-header]:flex-none [@media(max-width:700px)]:[&_.input]:text-[16px] pointer-coarse:[&_.input]:text-[16px]">
     <title>pages · neenmachine</title>
     <PageHeader title="pages" focusable>{(!query.data || query.data.length > 0) && publishButton}</PageHeader>
-    <div ref={list} className="pages-list">
-      <div className="pages-toolbar">
-        {(!!library.length || query.isPending) && <div className="pages-toolbar-row">
+    <div ref={list} className="min-h-0 flex-1 overflow-auto">
+      <div className="@container/pages-toolbar px-(--gutter) pt-[12px] pb-[8px] empty:hidden [&>*+*]:mt-[8px]">
+        {(!!library.length || query.isPending) && <div className="flex items-center gap-[8px] [&_.segmented]:ml-auto [&_.search-field]:min-w-0 [&_.search-field]:max-w-[16rem] [&_.search-field]:flex-1 [@container_pages-toolbar_(width>=calc(49.5rem+40px))]:grid [@container_pages-toolbar_(width>=calc(49.5rem+40px))]:grid-cols-[repeat(auto-fill,minmax(16.5rem,1fr))] [@container_pages-toolbar_(width>=calc(49.5rem+40px))]:gap-x-[20px] [@container_pages-toolbar_(width>=calc(49.5rem+40px))]:[&_.search-field]:w-full [@container_pages-toolbar_(width>=calc(49.5rem+40px))]:[&_.search-field]:max-w-none [@container_pages-toolbar_(width>=calc(49.5rem+40px))]:[&_.segmented]:[grid-column:-2/-1]">
           <SearchField label="search pages" placeholder="search pages…" value={search} onChange={setSearch} />
           {/* While a search or filter narrows the library, a quiet count beside the search; in the row, so the list does not move.
               While the page text answer is still out, the count would be short: it says so instead. */}
-          <p className="pages-count" role="status">{text.state === 'waiting' ? 'searching…' : narrowed && !!found && `${found} ${found === 1 ? 'page' : 'pages'}`}</p>
+          <p className="m-0 whitespace-nowrap text-[12px] text-muted tabular-nums [@media(max-width:700px)]:absolute [@media(max-width:700px)]:size-px [@media(max-width:700px)]:overflow-hidden [@media(max-width:700px)]:[clip-path:inset(50%)]" role="status">{text.state === 'waiting' ? 'searching…' : narrowed && !!found && `${found} ${found === 1 ? 'page' : 'pages'}`}</p>
           <Segmented label="show pages as" name="pages-view" value={view} onChange={showView}
             options={[{ value: 'cards', label: 'cards' }, { value: 'list', label: 'list' }]} />
         </div>}
         {/* One fixed row, kept while loading so the shelf does not jump down. */}
-        {(query.isPending || kinds.length > 0 || tagMenu.length > 0 || statusMenu.length > 0) && <div className="pages-filter-row">
+        {(query.isPending || kinds.length > 0 || tagMenu.length > 0 || statusMenu.length > 0) && <div className="grid grid-cols-[repeat(3,minmax(0,13rem))] gap-[8px] min-h-(--target-pointer) pointer-coarse:min-h-(--target-coarse) [@container_pages-toolbar_(width>=calc(49.5rem+40px))]:grid [@container_pages-toolbar_(width>=calc(49.5rem+40px))]:grid-cols-[repeat(auto-fill,minmax(16.5rem,1fr))] [@container_pages-toolbar_(width>=calc(49.5rem+40px))]:gap-x-[20px]">
           {kinds.length > 0 && <LibraryFilter label="kind" value={kind} all="all kinds" choices={kinds} glyphs onChange={value => filter({ kind: value })} />}
           {tagMenu.length > 0 && <LibraryFilter label="tags" value={tag} all="all tags" choices={tagMenu} onChange={value => filter({ tag: value })} />}
           {statusMenu.length > 0 && <LibraryFilter label="status" value={status} all="all statuses" choices={statusMenu} onChange={value => filter({ status: value })} />}
         </div>}
         {!online && <p className="muted" role="status">{pagesOffline}{query.data && ' showing saved results.'}</p>}
-        {query.isError && <div className="pages-feedback" role="alert"><p>{query.data ? 'could not refresh pages. showing saved results.' : 'could not load pages.'}</p>{retry}</div>}
+        {query.isError && <div className="wrap-anywhere" role="alert"><p>{query.data ? 'could not refresh pages. showing saved results.' : 'could not load pages.'}</p>{retry}</div>}
       </div>
       {/* Not in the j/k order and no data-id: back from the reader focuses the page's row in the list below. */}
-      {!!shelf.length && <section className="pages-continue" aria-labelledby="pages-continue-title">
-        <h2 id="pages-continue-title">continue</h2>
-        <ul className="page-tiles">{shelf.map(page => <li key={page.id}>
-          <Link className="page-tile" to={pageLink(page.id)} onClick={event => read(event, page.id)}><Glyph name={page.kind ?? 'page'} />
-            <span className="page-tile-text"><span className="page-tile-name" title={page.title}>{page.title}</span>
-              <span className="page-meta">{parts.has(page.id) && <span className="page-part">part {parts.get(page.id)!.n} of {parts.get(page.id)!.m}</span>}
+      {!!shelf.length && <section className="@container px-(--gutter) pt-[4px] pb-[16px]" aria-labelledby="pages-continue-title">
+        <h2 id="pages-continue-title" className="m-0 mb-[8px] text-[13px]">continue</h2>
+        <ul className={`${tileGrid} [@container_(width<calc(49.5rem+40px))]:has-[>:nth-child(3)]:grid-cols-[minmax(0,1fr)]`}>{shelf.map(page => <li key={page.id}>
+          <Link className="flex min-h-(--target-pointer) items-center gap-[10px] rounded-panel border border-line-soft px-[12px] py-[8px] text-inherit no-underline [&>.glyph]:flex-none [&>.glyph]:text-muted focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-2 hover:border-line-strong hover:bg-hover pointer-coarse:min-h-(--target-coarse)" to={pageLink(page.id)} onClick={event => read(event, page.id)}><Glyph name={page.kind ?? 'page'} />
+            <span className="flex min-w-0 flex-col gap-[2px]"><span className="line-clamp-2 wrap-anywhere font-mono font-medium leading-[1.35]" title={page.title}>{page.title}</span>
+              <span className={metaLine}>{parts.has(page.id) && <span className="page-part">part {parts.get(page.id)!.n} of {parts.get(page.id)!.m}</span>}
                 {page.kind && <span>{page.kind}</span>}{unsaved.has(page.id)
-                  ? <span className="page-unsaved">open not saved</span> : <span>opened <Ago iso={page.last_opened_at!} /></span>}</span></span></Link>
+                  ? <span className="text-deleted">open not saved</span> : <span>opened <Ago iso={page.last_opened_at!} /></span>}</span></span></Link>
         </li>)}</ul>
       </section>}
       {!narrowed && !!series.length && <SeriesShelf series={series} view={view} read={read} />}
-      {shelved && !!items.length && <h2 className="pages-all-title">all pages</h2>}
+      {shelved && !!items.length && <h2 className="m-0 px-(--gutter) pt-[4px] text-[13px] [&:has(+.rows)]:pb-[8px]">all pages</h2>}
       {!!items.length && results(items.map(page => ({ page })))}
       {text.state !== 'off' && !!library.length && <TextHits text={text} hits={hits} others={!!items.length} results={results}
         retryLanding={() => list.current?.querySelector<HTMLInputElement>('input[type="search"]')} />}
       {query.isPending && online && <>
         <span className="sr-only" role="status">loading pages…</span>
-        <ul className={`page-skeleton ${view === 'cards' ? 'page-cards' : 'rows page-rows'}`} aria-hidden="true">
-          {[0, 1, 2, 3, 4, 5].map(at => <li key={at} className={view === 'cards' ? 'page-card' : 'row'}>{view === 'cards'
-            ? <><span className="page-cover" /><i className="page-card-title" /><i className="page-card-subtitle" /><i className="page-meta" /><i className="page-tags" /></>
-            : <><i /><i /></>}</li>)}
+        <ul className={view === 'cards' ? `page-skeleton ${cardGrid} ${cardPadding} [&_i]:block [&_i]:[--bar:linear-gradient(var(--line-soft),var(--line-soft))]` : `page-skeleton ${rowList}`} aria-hidden="true">
+          {[0, 1, 2, 3, 4, 5].map(at => <li key={at} className={view === 'cards' ? cardLayout : 'row items-center gap-[16px] px-(--gutter) min-h-(--row-height) pointer-coarse:min-h-(--target-coarse) [&>i]:block [&>i]:h-[10px] [&>i]:rounded-control [&>i]:bg-line-soft'}>{view === 'cards'
+            ? <><span className={cardCover} /><i className="h-[1lh] font-mono leading-[1.35] [background:var(--bar)_0_50%/70%_10px_no-repeat]" />
+                <i className="h-[2lh] text-[13px]/[1.4] [background:var(--bar)_0_25%/90%_8px_no-repeat,var(--bar)_0_75%/60%_8px_no-repeat]" />
+                <i className="mt-[2px] h-[1lh] font-mono text-[12px]/[18px] [background:var(--bar)_0_50%/40%_8px_no-repeat]" />
+                <i className="mt-[6px] h-[20px] w-[48px] rounded-control bg-line-soft" /></>
+            : <><i className="w-[70%]" /><i className="w-[45%]" /></>}</li>)}
         </ul>
       </>}
       {!query.data?.length && query.data && <div className="empty-state"><p>no published pages yet. publish from an artifact, a folder, or an HTML or ZIP file.</p>{publishButton}</div>}

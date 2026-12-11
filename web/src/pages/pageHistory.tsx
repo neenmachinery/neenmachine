@@ -66,25 +66,25 @@ export function PageHistory({ page, onClose, onPreview, onRestored }: {
   const [deleting, setDeleting] = useState<{ version: number; opener: HTMLElement }>()
   const closeButton = useRef<HTMLElement>(null)
   const failure = error && restoreFailure(error, true)
-  return <Dialog open title={`history of ${page.title}`} closeLabel="close" className="page-history" busy={pending} onOpenChange={onClose} initialFocus="title"
+  return <Dialog open title={`history of ${page.title}`} closeLabel="close"  busy={pending} onOpenChange={onClose} initialFocus="title"
     description="the newest 20 versions are kept. older ones are deleted on the next replace or restore.">
     {(close, complete) => <>
       {failure && <p className="form-error" role="alert">{failure}</p>}
       {versions.isPending ? <p role="status">loading versions…</p>
         : versions.isError ? <p role="alert">could not load the versions. <Button tabIndex={0} busy={versions.isFetching} onClick={() => void versions.refetch()}>retry</Button></p>
-        : <ol className="page-history-list">{versions.data.map(row => { const busy = restoring === row.version && restoreBusy; return <li key={row.version}>
+        : <ol className="my-[12px] list-none p-0 [&_p]:m-0 [&_p]:mb-[2px]">{versions.data.map(row => { const busy = restoring === row.version && restoreBusy; return <li key={row.version} className="border-t border-line-soft py-[10px] last:border-b">
           <Version row={row} title={page.title} />
-          {!row.current && <div className="actions">
+          {!row.current && <div className="actions mt-[8px]">
             <Button tabIndex={0} onClick={() => complete(() => onPreview(row.version))}>preview</Button>
-            {/* Both labels take the same cell, so `restoring…` takes the place of `restore` without moving the row. */}
-            <Button ref={actsOnOnePress} tabIndex={0} className="page-history-restore" busy={busy} failed={!!failure && restoring === row.version} disabled={!online || (restoreBusy && restoring !== row.version)}
+            {/* Keep both label widths reserved while the active label changes. */}
+            <Button ref={actsOnOnePress} tabIndex={0} className="[&>span[hidden]]:inline [&>span[hidden]]:invisible" busy={busy} failed={!!failure && restoring === row.version} disabled={!online || (restoreBusy && restoring !== row.version)}
               onClick={() => restore(page, row.version, () => { setRestored(true); complete(onRestored) })}>
               <span hidden={busy}>restore</span><span hidden={!busy}>restoring…</span></Button>
             <Button tabIndex={0} className="ghost danger" disabled={!online || restoreBusy} aria-label={`delete version ${row.version}…`}
               onClick={event => setDeleting({ version: row.version, opener: event.currentTarget })}>delete…</Button>
           </div>}
         </li> })}</ol>}
-      <div className="actions page-history-close" ref={node => { closeButton.current = node?.querySelector('button') ?? null }}>{close}</div>
+      <div className="actions justify-end" ref={node => { closeButton.current = node?.querySelector('button') ?? null }}>{close}</div>
       {deleting && <DeleteVersion page={page} version={deleting.version} onClose={() => setDeleting(undefined)}
         finalFocus={deleted => deleted ? closeButton.current ?? false : deleting.opener} />}
     </>}
@@ -96,11 +96,11 @@ function Version({ row, title }: { row: PageVersion; title: string }) {
   const parts = [row.published_by && <>by {row.published_by}</>, <Ago iso={row.created_at} />, size(row.size),
     `${row.file_count}\u00a0${row.file_count === 1 ? 'file' : 'files'}`, row.restored_from !== null && `restored from version ${row.restored_from}`].filter(Boolean)
   return <>
-    <p className="page-history-head"><strong>version {row.version}</strong>{row.current && <span className="page-history-current">current</span>}</p>
+    <p className="flex items-center gap-[8px]"><strong>version {row.version}</strong>{row.current && <span className="rounded-control border border-line-strong px-[6px] font-mono text-[11px]/[18px] text-muted">current</span>}</p>
     {/* A restore takes the version's title with it: say so when it is not the page's title now. */}
-    {row.title !== title && <p className="page-history-title">titled “{row.title}”</p>}
-    <p className={row.note ? 'page-history-note' : 'page-history-note muted'}>{row.note ?? 'no note'}</p>
-    <p className="page-history-meta">{parts.map((part, at) => <Fragment key={at}>{part}{at < parts.length - 1 && <>&nbsp;· </>}</Fragment>)}</p>
+    {row.title !== title && <p className="wrap-anywhere">titled “{row.title}”</p>}
+    <p className={row.note ? undefined : 'muted'}>{row.note ?? 'no note'}</p>
+    <p className="font-mono text-[12px]/[18px] text-muted tabular-nums">{parts.map((part, at) => <Fragment key={at}>{part}{at < parts.length - 1 && <>&nbsp;· </>}</Fragment>)}</p>
   </>
 }
 

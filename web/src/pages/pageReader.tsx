@@ -17,7 +17,6 @@ import { Publication, RevokePublication } from './pagePublication'
 import { PreviewStrip, usePreview } from './pagePreview'
 import { type NoteAnchor, pageLink, type PublishedPage, versionViewUrl } from './pagesApi'
 import { pagesOffline, recordStep, usePageNotes, usePages, usePageState, type LibraryState, type ReaderState } from './pagesQuery'
-import './pageReader.css'
 
 // Where back goes: the library entry the reader was opened from (with its search), else the library, focusing this page's row.
 type Back = { to: string; state: LibraryState }
@@ -131,23 +130,23 @@ export function Component() {
   const parts = page.series ? seriesParts(query.data ?? [], page.series.slug) : []
   const at = parts.findIndex(part => part.id === page.id)
   const series = parts.length >= 2 && at >= 0 ? { parts, at, title: seriesTitle(parts) } : undefined
-  return <main className="page-reader">
+  return <main className="page-reader relative flex h-full max-w-none flex-col p-0 [@media(max-width:700px)]:pb-[env(safe-area-inset-bottom)]">
     <title>{`${page.title} · neenmachine`}</title>
     <ReaderBar title={page.title} onBack={goBack} backRef={backButton} cue={<FrameLoading slow={slow} />}
-      label={series && <span className="page-reader-label" title={series.title}>part {series.at + 1} of {series.parts.length} · {series.title}</span>}>
+      label={series && <span className="truncate font-mono text-[11px]/[18px] text-muted tabular-nums" title={series.title}>part {series.at + 1} of {series.parts.length} · {series.title}</span>}>
       {series && <SeriesNav {...series} reader={reader} navRef={steps} onStep={(step, to) => { stepped.current = { step, to }; recordStep(reader, to) }} />}
-      <a className="button page-reader-open" href={page.url} target="_blank" rel="noopener noreferrer" aria-label="open live page"><span>open<span className="page-reader-wide"> live page</span></span></a>
+      <a className="button flex-none whitespace-nowrap [@media(max-width:700px)]:text-[14px] [@media(max-width:700px)]:px-[8px] [@media(max-width:700px)]:py-0 [@media(max-width:700px)]:border-transparent [@media(max-width:700px)]:[background:none] [@media(max-width:700px)]:text-muted" href={page.url} target="_blank" rel="noopener noreferrer" aria-label="open live page"><span>open<span className="[@media(max-width:700px)]:hidden"> live page</span></span></a>
       <NotesButton id={page.id} open={notesOpen} beside={beside} buttonRef={notesButton} onToggle={() => setNotesOpen(!notesOpen)} />
       <PageActions page={page} online={online} series={series} more={more} open={open} onReload={() => setReloads(reloads => reloads + 1)} />
     </ReaderBar>
     {preview !== undefined && <PreviewStrip page={page} preview={preview} shown={shown} failed={failed} online={online} onLeave={leavePreview} />}
     {/* The frame keeps its parent and place whether the notes show or not: moving an iframe reloads its page. The notes
         come first in the DOM (Tab: bar, notes, frame) and show on the right. */}
-    <div ref={setBody} className={notesOpen && beside ? 'page-reader-body with-notes' : 'page-reader-body'}>
+    <div ref={setBody} className={`grid min-h-0 flex-1 [&>.html-preview-frame]:row-start-1 [&>.html-preview-frame]:col-start-1 [&>.html-preview-frame]:min-h-0 [&>.html-preview-frame]:flex-1 ${notesOpen && beside ? 'grid-cols-[minmax(0,1fr)_340px]' : 'grid-cols-[minmax(0,1fr)]'}`}>
       {notesOpen && <PageNotes key={page.id} page={page} beside={beside} viewing={preview} here={() => here.current?.() ?? { section: null, media: null }}
         opener={notesButton} onClose={() => setNotesOpen(false)} />}
       {/* Shift+tab from the frame lands here and goes on to the back control; tab from the bar shows it as a way out. */}
-      <button type="button" tabIndex={0} className="button page-reader-skip" onClick={goBack} onFocus={event => { if (!event.relatedTarget) backButton.current?.focus() }}>close page</button>
+      <button type="button" tabIndex={0} className="button flex-none whitespace-nowrap absolute not-focus:size-px not-focus:p-0 not-focus:overflow-hidden not-focus:[clip-path:inset(50%)] not-focus:border-0 focus:z-(--layer-header) focus:top-[6px] focus:left-1/2 focus:-translate-x-1/2 focus:bg-canvas pointer-coarse:focus:top-0 [@media(max-width:700px)]:focus:top-[env(safe-area-inset-top)] [@media(max-width:700px)]:text-[14px]" onClick={goBack} onFocus={event => { if (!event.relatedTarget) backButton.current?.focus() }}>close page</button>
       {/* Keyed on the shown version: a preview is a new frame, never a new entry in the frame's history that back walks. */}
       {preview === undefined ? <PageFrame key={`${page.id} ${page.updated_at} ${reloads}`} page={page} onSlow={setSlow} here={here} />
         : shown ? <HtmlFrame key={`${page.id} version ${preview} ${reloads}`} title={`${page.title}, version ${preview}`} src={versionViewUrl(page.id, preview)} onSlow={setSlow} />
@@ -170,10 +169,10 @@ function PageActions({ page, online, series, more, open, onReload }: {
 }) {
   const pageState = usePageState()
   return <Menu label="page actions" trigger={<button ref={more} type="button" className="icon-button" aria-label="page actions" title="page actions"><Glyph name="more" /></button>}
-    note={<span className="page-reader-note"><strong>{page.title}</strong>
+    note={<span className="grid max-w-[16rem] gap-[2px] [&>strong]:text-fg [&>strong]:font-medium [&_time]:whitespace-nowrap"><strong>{page.title}</strong>
       {/* The bar cuts the series' name on a phone, and touch has no tooltip: the menu shows it whole. */}
       {series && <span>part {series.at + 1} of {series.parts.length} · {series.title}</span>}
-      <span className="page-reader-link" title={page.url}>{page.url}</span>
+      <span className="truncate select-all" title={page.url}>{page.url}</span>
       <span>updated&nbsp;<Time iso={page.updated_at} /></span>
       {/* A line may break before a separator, never after it. */}
       <span>version&nbsp;{page.version} ·&nbsp;{page.file_count}&nbsp;{page.file_count === 1 ? 'file' : 'files'} ·&nbsp;{size(page.size)}</span>
@@ -198,10 +197,10 @@ function NotesButton({ id, open, beside, buttonRef, onToggle }: {
 }) {
   const notes = usePageNotes(id)
   const count = notes.data?.filter(note => note.status === 'open').length ?? 0
-  return <button ref={buttonRef} type="button" className="button page-reader-notes" aria-expanded={open} aria-controls={open && beside ? 'page-notes' : undefined}
+  return <button ref={buttonRef} type="button" className="button page-reader-notes flex-none whitespace-nowrap [@media(max-width:700px)]:text-[14px] [@media(max-width:700px)]:px-[8px] [@media(max-width:700px)]:py-0 [@media(max-width:700px)]:border-transparent [@media(max-width:700px)]:[background:none] [@media(max-width:700px)]:text-muted" aria-expanded={open} aria-controls={open && beside ? 'page-notes' : undefined}
     aria-label={count ? `notes, ${count} open` : 'notes'} title="notes (n)" aria-keyshortcuts={ariaKeys(shortcuts.pages.notes)}
     onClick={event => { event.currentTarget.focus({ preventScroll: true }); onToggle() }}>
-    notes{count > 0 && <span className="page-reader-count">{count}</span>}</button>
+    notes{count > 0 && <span className="ml-[6px] text-muted tabular-nums">{count}</span>}</button>
 }
 
 // The notes show beside the page while the page keeps at least `frameMin` px next to their `notesWidth` px column
@@ -234,9 +233,9 @@ function SeriesNav({ parts, at, title, reader, navRef, onStep }: {
       // A modified click opens a new tab and leaves this reader where it is.
       onClick={event => { if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) onStep(name, part.id) }}
       aria-label={`${name} part: ${part.title}`} title={`${name} part: ${part.title}`}><Glyph name="chevron" /></Link>
-    : <span className="icon-button" role="link" aria-disabled="true" tabIndex={-1} data-step={name} aria-label={name === 'next' ? 'last part' : 'first part'}
+    : <span className="icon-button cursor-default hover:[background:none] hover:text-muted [&_.glyph]:opacity-[.35]" role="link" aria-disabled="true" tabIndex={-1} data-step={name} aria-label={name === 'next' ? 'last part' : 'first part'}
       title={name === 'next' ? 'last part' : 'first part'}><Glyph name="chevron" /></span>
-  return <nav ref={navRef} className="page-reader-series" aria-label={`series: ${title}`}>
+  return <nav ref={navRef} className="flex flex-none items-center [&>:first-child_.glyph]:[scale:-1_1]" aria-label={`series: ${title}`}>
     {step(parts[at - 1], 'previous')}{step(parts[at + 1], 'next')}
   </nav>
 }
@@ -255,10 +254,10 @@ function PageFrame({ page, onSlow, here }: { page: PublishedPage; onSlow: (slow:
 function ReaderBar({ title, label, onBack, backRef, loading, cue, children }: {
   title: string; label?: ReactNode; onBack: () => void; backRef?: Ref<HTMLButtonElement>; loading?: boolean; cue?: ReactNode; children?: ReactNode
 }) {
-  return <header className="page-reader-bar">
-    <button ref={backRef} type="button" tabIndex={0} data-landing className="button ghost page-reader-back" aria-label="back to pages" title="back to pages (esc)" onClick={onBack}><span aria-hidden="true">←</span>pages</button>
-    <div className="page-reader-heading">
-      {loading ? <p className="page-reader-title muted" role="status">{title}</p> : <h1 className="page-reader-title" title={title}>{title}</h1>}{label}</div>
+  return <header className="page-reader-bar relative box-border flex h-[40px] flex-none items-center gap-[4px] border-b border-line-soft bg-canvas px-[8px] [&>.frame-loading]:inset-x-0 [&>.frame-loading]:-bottom-px [&_.icon-button]:flex-none pointer-coarse:h-[44px] pointer-coarse:p-0 [@media(max-width:700px)]:h-[calc(44px+env(safe-area-inset-top))] [@media(max-width:700px)]:[padding:env(safe-area-inset-top)_env(safe-area-inset-right)_0_env(safe-area-inset-left)]">
+    <button ref={backRef} type="button" tabIndex={0} data-landing className="button ghost flex-none whitespace-nowrap [@media(max-width:700px)]:text-[14px]" aria-label="back to pages" title="back to pages (esc)" onClick={onBack}><span aria-hidden="true">←</span>pages</button>
+    <div className="mx-[4px] flex min-w-0 flex-1 flex-col">
+      {loading ? <p className="muted m-0 truncate font-mono text-[14px]/[18px]" role="status">{title}</p> : <h1 className="m-0 truncate font-mono text-[14px]/[18px]" title={title}>{title}</h1>}{label}</div>
     {children}
     {cue}
   </header>
@@ -266,7 +265,7 @@ function ReaderBar({ title, label, onBack, backRef, loading, cue, children }: {
 
 // The list is still loading, or this page is not in it.
 function Missing({ pending, online, error, back, onBack, retry }: { pending: boolean; online: boolean; error: boolean; back: Back; onBack: () => void; retry: ReactNode }) {
-  if (pending) return <main className="page-reader" aria-busy="true"><title>pages · neenmachine</title><ReaderBar title="loading page…" onBack={onBack} loading /></main>
+  if (pending) return <main className="page-reader relative flex h-full max-w-none flex-col p-0 [@media(max-width:700px)]:pb-[env(safe-area-inset-bottom)]" aria-busy="true"><title>pages · neenmachine</title><ReaderBar title="loading page…" onBack={onBack} loading /></main>
   const message = !online ? `${pagesOffline} this page is not in the saved results.`
     : error ? 'could not load this page.' : 'the link is wrong, or the page is no longer published.'
   return <PageState title={error || !online ? 'page unavailable' : 'page not found'} page="pages" role={error ? 'alert' : undefined} message={message}

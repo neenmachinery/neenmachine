@@ -37,11 +37,11 @@ export function PreviewStrip({ page, preview, shown, failed, online, onLeave }: 
 }) {
   const { restore, pending, error } = useRestore()
   const failure = error && restoreFailure(error)
-  return <div className="page-reader-preview" role="region" aria-label="version preview">
-    <p role="status"><strong>viewing version {preview}</strong>
+  return <div className="box-border flex min-h-[40px] flex-none flex-wrap items-center gap-x-[6px] gap-y-[4px] border-b border-line-soft bg-canvas px-[8px] py-[4px] [@media(max-width:700px)]:pl-[max(8px,env(safe-area-inset-left))] [@media(max-width:700px)]:pr-[max(8px,env(safe-area-inset-right))]" role="region" aria-label="version preview">
+    <p role="status" className="m-0 min-w-[12rem] flex-1 truncate font-mono text-[13px]/[18px] text-muted [&_strong]:font-medium [&_strong]:text-fg [@media(max-width:700px)]:basis-full"><strong>viewing version {preview}</strong>
       {shown && <>{shown.title !== page.title && <> · titled “{shown.title}”</>} · <Ago iso={shown.created_at} />{shown.note && <> · <span title={shown.note}>{shown.note}</span></>}</>}
       {failed && <> · could not load this version.</>}</p>
-    {failure && <p className="form-error" role="alert">{failure}</p>}
+    {failure && <p className="form-error m-0 min-w-[12rem] flex-1 basis-full overflow-hidden font-mono text-[13px]/[18px]" role="alert">{failure}</p>}
     <Button ref={actsOnOnePress} tabIndex={0} compact className="primary" busy={pending} failed={!!failure} disabled={!online || !shown}
       onClick={() => restore(page, preview, onLeave)}>restore this version</Button>
     <Button tabIndex={0} compact className="ghost" onClick={onLeave}>back to current</Button>
