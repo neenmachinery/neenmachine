@@ -60,7 +60,7 @@ export function Component() {
     <main className="page max-w-none p-0">
       <title>board · neenmachine</title>
       <PageHeader title="board">
-        <Link className="button ghost" to={boardTrashPath}><Glyph name="trash" />trash</Link>
+        <Link className="button ghost min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse" to={boardTrashPath}><Glyph name="trash" />trash</Link>
       </PageHeader>
       <div className="box-border w-full max-w-[44rem] px-gutter pt-[24px] pb-[64px] [@media(width<=480px)]:pt-[16px]">
         <form className="grid gap-[6px] border-b [border-bottom-style:solid] border-line-soft pb-[24px]" onSubmit={submit} aria-describedby={createError ? 'board-create-error' : undefined}>

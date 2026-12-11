@@ -171,7 +171,7 @@ export function Component() {
     <main className="page max-w-none p-0">
       <title>trash · board · neenmachine</title>
       <PageHeader title="board trash">
-        <Link ref={close} className="button ghost" to="/board">close trash</Link>
+        <Link ref={close} className="button ghost min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse" to="/board">close trash</Link>
       </PageHeader>
       <div className="box-border w-full max-w-[44rem] px-gutter pt-[24px] pb-[64px] [@media(width<=480px)]:pt-[16px]">
         <section className="[&>.list-note]:mt-[12px] [&>.list-note]:p-0" aria-labelledby="trash-heading">
