@@ -228,7 +228,7 @@ async function cell(context, origin, escaped, state, phone) {
   await folder.click()
   await waitForArtifactFolder(page, child.name, childPath)
   const upload = target(shell, 'button', 'upload')
-  // Under 360px the upload button keeps only its icon and accessible name (style.css, .artifacts-browser .artifact-upload).
+  // Under 360px the upload button keeps only its icon and accessible name (the Artifact upload control).
   const narrow = page.viewportSize().width < 360
   assert.ok((await upload.boundingBox()).width >= (phone ? 44 : 40), 'upload meets the pointer target')
   assert.equal(await upload.getByText('upload', { exact: true }).isVisible(), !narrow, 'upload label shows from 360px')

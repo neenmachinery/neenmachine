@@ -57,7 +57,7 @@ export function AgentThread({ fullPage = false, onBack, dockBar }: { fullPage?: 
       {audit && id ? <AgentAudit id={id} version={thread.auditVersion} /> :
         !stage && <AgentTranscript key={id} thread={thread} draft={draft} approvals={approvals} cardFor={cardFor} />}
     </>}
-    {!fullPage && approvals.error && <p className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--fg)_70%,var(--red))] px-gutter py-[8px]" role="status">{approvals.error}</p>}
+    {!fullPage && approvals.error && <p className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))] px-gutter py-[8px]" role="status">{approvals.error}</p>}
     {showComposer ? <AgentComposer key={id} composerRef={dockBar?.composer} id={id} draft={draft} thread={thread} ready={ready} canWrite={canWrite}
       context={context} removeContext={page.removeContext}
       stage={stage} prompts={prompts} /> : <div className="px-gutter py-[8px] empty:hidden"><AgentFeedback /></div>}

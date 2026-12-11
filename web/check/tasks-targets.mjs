@@ -96,8 +96,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         ...sheet ? [sheet] : filters,
         ...await page.getByRole('group', { name: 'selection', exact: true }).getByRole('button').all(),
       ]
-      if (minimum === 44) targets.push(row, page.getByRole('link', { name: /UX-2 ticket 2/ }))
-      else assert.equal(await row.evaluate(node => node.closest('li').getBoundingClientRect().height), 36, `${mode}: dense ticket row`)
+      targets.push(row, page.getByRole('link', { name: /UX-2 ticket 2/ }))
       const measure = async target => {
         const { name, height, hit } = await target.evaluate(node => {
           const { left, width, top, bottom, height } = node.getBoundingClientRect()

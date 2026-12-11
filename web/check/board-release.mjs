@@ -896,7 +896,7 @@ async function capture(browser, origin, engine, board, viewport, theme) {
     const state = () => page.evaluate(() => ({
       viewport: { width: innerWidth, height: innerHeight }, scale: devicePixelRatio,
       theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
-      shell: getComputedStyle(document.documentElement).getPropertyValue('--bg').trim(),
+      shell: getComputedStyle(document.documentElement).getPropertyValue('--color-canvas').trim(),
       zoom: document.querySelector('.board-zoom').textContent,
       peers: document.querySelectorAll('.board-peers, .excalidraw .collaborator').length,
       canvas: document.querySelector('.board-canvas canvas.static').toDataURL(),

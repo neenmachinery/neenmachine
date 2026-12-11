@@ -46,12 +46,12 @@ function useResource<T>(path: string, valid: (body: any) => boolean, item?: T) {
 // `seen`: the panel showed the item, so it went to Trash (a write or the change feed found it gone); a link that never
 // loaded can also be a typo or a purged item.
 function Loading<T>({ value, what, q, seen }: { value: Loaded<T>; what: ReactNode; q: string; seen: boolean }) {
-  if (value === undefined) return <p className="muted" role="status">loading…</p>
+  if (value === undefined) return <p className="text-muted" role="status">loading…</p>
   // In a .tasks-panel like every loaded panel: the kind line stays under the panel bar's back button.
-  if (value === 'gone') return <div className="tasks-panel [&_.event-kind]:flex-wrap [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-[13px] pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--target) pointer-coarse:[&_.event-kind_a]:min-h-(--target) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]">{seen
-    ? <><p className="event-kind">in trash</p><p className="muted">{what} was moved to trash. <RestoreFromTrash q={q} />.</p></>
-    : <><p className="event-kind">not found</p><p className="muted"><InTrashOrWrongLink what={what} q={q} />.</p></>}</div>
-  return <p className="alert" role="alert">{(value as { error: string }).error}</p>
+  if (value === 'gone') return <div className="tasks-panel [&_.event-kind]:flex-wrap [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-[13px] pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:min-h-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]">{seen
+    ? <><p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-[12px]/[18px] font-medium text-muted">in trash</p><p className="text-muted">{what} was moved to trash. <RestoreFromTrash q={q} />.</p></>
+    : <><p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-[12px]/[18px] font-medium text-muted">not found</p><p className="text-muted"><InTrashOrWrongLink what={what} q={q} />.</p></>}</div>
+  return <p className="font-medium" role="alert">{(value as { error: string }).error}</p>
 }
 const ready = <T,>(value: Loaded<T>): value is T => value !== undefined && value !== 'gone' && !(typeof value === 'object' && value && 'error' in value)
 
@@ -59,7 +59,7 @@ const ready = <T,>(value: Loaded<T>): value is T => value !== undefined && value
 // The draft stays in its form; "reload current" takes the current version as the new base.
 function Conflict({ what, editing, reloaded = false, onReload, children }: { what: string; editing: boolean; reloaded?: boolean; onReload: () => void; children?: ReactNode }) {
   return (
-    <div className="tasks-conflict my-[12px] mx-0 px-[12px] py-[10px] border border-line-strong rounded-control bg-canvas text-[13px] [&>p]:m-0 [&>p:not(:last-child)]:mb-[8px] [&_:is(.button,.input,select)]:min-h-(--target) [&_:is(.button,.input,select)]:min-w-(--target)" role="alert">
+    <div className="tasks-conflict my-[12px] mx-0 px-[12px] py-[10px] border border-line-strong rounded-control bg-canvas text-[13px] [&>p]:m-0 [&>p:not(:last-child)]:mb-[8px] [&_:is(.button,.input,select)]:min-h-(--spacing-target-coarse) [&_:is(.button,.input,select)]:min-w-(--spacing-target-coarse)" role="alert">
       {reloaded ? <p>loaded the current {what}. review it before saving your draft.</p>
         : <p>this {what} changed since you opened it. {editing ? 'your draft is kept.' : 'reload it, then try again.'}</p>}
       {!reloaded && <Button compact type="button" onClick={onReload}>reload current</Button>}
@@ -69,7 +69,7 @@ function Conflict({ what, editing, reloaded = false, onReload, children }: { wha
 }
 
 function Actions({ children }: { children: ReactNode }) {
-  return <p className="actions flex flex-wrap items-center gap-[6px] mt-[16px] mb-0 mx-0 tasks-commands gap-y-[max(6px,calc(var(--target-pointer)-var(--control)))] [&_.button]:relative [&_.button]:after:absolute [&_.button]:after:inset-x-0 [&_.button]:after:inset-y-[min(0px,calc((var(--control)-var(--target-pointer))/2-1px))] [@media(any-pointer:coarse)]:[&_.button]:min-h-target-coarse">{children}</p>
+  return <p className="actions flex flex-wrap items-center gap-1.5 gap-[6px] mt-[16px] mb-0 mx-0 tasks-commands gap-y-[max(6px,calc(var(--spacing-target-pointer)-var(--spacing-control)))] [&_.button]:relative [&_.button]:after:absolute [&_.button]:after:inset-x-0 [&_.button]:after:inset-y-[min(0px,calc((var(--spacing-control)-var(--spacing-target-pointer))/2-1px))] [@media(any-pointer:coarse)]:[&_.button]:min-h-target-coarse">{children}</p>
 }
 
 function Audit({ value }: { value: { created_at: string; updated_at: string; created_by: Author; updated_by: Author } }) {
@@ -133,21 +133,21 @@ export function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { proje
   const tickets = `/tasks?view=tickets&project=${encodeURIComponent(project.key)}`
 
   return (
-    <div className="tasks-panel [&_.event-kind]:flex-wrap [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-[13px] pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--target) pointer-coarse:[&_.event-kind_a]:min-h-(--target) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]">
-      <p className="event-kind">project <span className="font-mono text-[12px]/[18px] shrink-0 text-muted font-normal">{project.key}</span>{project.archived && <span className="inline-block px-[6px] text-muted text-[11px]/[18px] font-medium no-underline whitespace-nowrap">archived</span>}</p>
+    <div className="tasks-panel [&_.event-kind]:flex-wrap [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-[13px] pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:min-h-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]">
+      <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-[12px]/[18px] font-medium text-muted">project <span className="font-mono text-[12px]/[18px] shrink-0 text-muted font-normal">{project.key}</span>{project.archived && <span className="inline-block px-[6px] text-muted text-[11px]/[18px] font-medium no-underline whitespace-nowrap">archived</span>}</p>
       {mode === 'edit' ? <>
         {writes.conflict && <Conflict what="project" editing reloaded={writes.conflict === 'reloaded'} onReload={() => void reload().then((fresh) => fresh && writes.setConflict('reloaded'))} />}
         <ProjectForm project={project} busy={writes.busy} error={writes.error} formRef={writes.form}
           onSubmit={patch} onCancel={() => { writes.reset(); setMode('view') }} />
       </> : <>
         <h2>{project.name}</h2>
-        <p className={`${metaStyle} m-0 text-[.9em] pointer-coarse:items-center pointer-coarse:[&>a]:inline-flex pointer-coarse:[&>a]:box-border pointer-coarse:[&>a]:min-w-(--target) pointer-coarse:[&>a]:min-h-(--target) pointer-coarse:[&>a]:items-center pointer-coarse:[&>a]:justify-center`}>
+        <p className={`${metaStyle} m-0 text-[.9em] pointer-coarse:items-center pointer-coarse:[&>a]:inline-flex pointer-coarse:[&>a]:box-border pointer-coarse:[&>a]:min-w-(--spacing-target-coarse) pointer-coarse:[&>a]:min-h-(--spacing-target-coarse) pointer-coarse:[&>a]:items-center pointer-coarse:[&>a]:justify-center`}>
           <Link to={tickets}>{plural(project.ticket_count, 'ticket')}</Link>
           <span>{project.open_ticket_count} open</span>
           <span>{plural(project.arc_count, 'arc')}</span>
           <Link to={`/tasks?view=docs&project=${encodeURIComponent(project.key)}`}>{plural(project.doc_count, 'doc')}</Link>
         </p>
-        {project.description ? <Markdown text={project.description} /> : <p className="muted mt-[1.25rem] mb-0 mx-0">no description.</p>}
+        {project.description ? <Markdown text={project.description} /> : <p className="text-muted mt-[1.25rem] mb-0 mx-0">no description.</p>}
         <ProjectOverview project={project} reload={arcsRead} focus={focusAfterLoad} />
         <Audit value={project} />
         <Actions>
@@ -157,7 +157,7 @@ export function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { proje
           <Button compact type="button" className="danger" aria-haspopup="dialog" onClick={(event) => openDialog(event, () => setMode('delete'))}>move to trash</Button>
         </Actions>
         {writes.conflict && <Conflict what="project" editing={false} onReload={() => void reload().then(() => { writes.reset(); landOnEdit() })} />}
-        <p className="form-error" role="alert">{writes.error}</p>
+        <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{writes.error}</p>
       </>}
       {mode === 'delete' && <DeleteProject project={project} onClose={() => setMode('view')} onDeleted={onDeleted}
         onChanged={(fresh) => { setProject(fresh); onChanged() }} />}
@@ -190,8 +190,8 @@ function ProjectOverview({ project, reload, focus }: { project: Project; reload:
     }
   }, [content])
   const nested = (arc: string) => `/tasks?view=projects&id=${encodeURIComponent(project.key)}&arc=${encodeURIComponent(arc)}`
-  if (!content) return <p className="muted mt-[1.25rem] mb-0 mx-0" role="status">loading arcs and unassigned tickets…</p>
-  if ('error' in content) return <div className="alert mt-[1.25rem] mb-0 mx-0 [&>p]:mt-0 [&>p]:mb-[8px]" role="alert" aria-busy={retrying}>
+  if (!content) return <p className="text-muted mt-[1.25rem] mb-0 mx-0" role="status">loading arcs and unassigned tickets…</p>
+  if ('error' in content) return <div className="font-medium mt-[1.25rem] mb-0 mx-0 [&>p]:mt-0 [&>p]:mb-[8px]" role="alert" aria-busy={retrying}>
     <p>{content.error}</p>
     <Button busy={retrying} onClick={() => { focusAfterRetry.current = true; setRetrying(true); setAttempt((value) => value + 1) }}>
       {retrying ? 'retrying…' : 'retry'}
@@ -199,19 +199,19 @@ function ProjectOverview({ project, reload, focus }: { project: Project; reload:
   </div>
   return <>
     <div className="tasks-section-heading mt-[1.75rem] flex items-center justify-between gap-[12px] border-b border-line-soft [&>h3]:my-0!"><h3 ref={heading} tabIndex={-1}>arcs</h3><Link data-primitive="" className={`${buttonStyle} button h-control`} data-panel-opener="new-arc" to={nested(NEW)}>new arc</Link></div>
-    {content.arcs.items.length ? <ul className="tasks-nested-list m-0 list-none p-0 [&>li+li]:border-t [&>li+li]:border-line-soft [&_a]:flex [&_a]:items-center [&_a]:min-w-0 [&_a]:min-h-[36px] [&_a]:gap-[8px] [&_a]:px-[2px] [&_a]:py-[4px] [&_a]:text-inherit [&_a]:no-underline [&_a]:hover:bg-hover [&_a]:focus-visible:outline-offset-[-2px] [&_.row-title]:min-w-0 [&_.row-title]:wrap-anywhere pointer-coarse:[&_a]:min-h-(--target)">
+    {content.arcs.items.length ? <ul className="tasks-nested-list m-0 list-none p-0 [&>li+li]:border-t [&>li+li]:border-line-soft [&_a]:flex [&_a]:items-center [&_a]:min-w-0 [&_a]:min-h-[36px] [&_a]:gap-[8px] [&_a]:px-[2px] [&_a]:py-[4px] [&_a]:text-inherit [&_a]:no-underline [&_a]:hover:bg-hover [&_a]:focus-visible:outline-offset-[-2px] [&_.row-title]:min-w-0 [&_.row-title]:wrap-anywhere pointer-coarse:[&_a]:min-h-(--spacing-target-coarse)">
       {content.arcs.items.map((arc) => <li key={arc.id}><Link className="[&_.row-title]:flex-1 [@media(max-width:700px)]:flex-wrap [@media(max-width:700px)]:gap-y-[2px] [@media(max-width:700px)]:[&_.row-title]:flex-auto [@media(max-width:700px)]:[&_.row-title]:max-w-[calc(100%-24px)] [@media(max-width:700px)]:[&_.row-title]:line-clamp-2 [@media(max-width:700px)]:[&_.row-title]:whitespace-normal" data-panel-opener={`arc-${arc.id}`} to={nested(arc.id)}>
-        <ArcStatusGlyph status={arc.status} /><span className="row-title">{arc.title}</span><span className="flex shrink-0 items-center gap-[8px] text-muted text-xs [@media(max-width:700px)]:ms-auto">{statusName(arc.status)} · <Progress arc={arc} /></span>
+        <ArcStatusGlyph status={arc.status} /><span className="row-title truncate">{arc.title}</span><span className="flex shrink-0 items-center gap-[8px] text-muted text-xs [@media(max-width:700px)]:ms-auto">{statusName(arc.status)} · <Progress arc={arc} /></span>
       </Link></li>)}
-    </ul> : <p className="muted mt-[1.25rem] mb-0 mx-0">no arcs yet.</p>}
-    {content.arcs.total > content.arcs.items.length && <p className="muted m-0 text-xs">showing {content.arcs.items.length} of {content.arcs.total} arcs.</p>}
-    <div className="tasks-section-heading mt-[1.75rem] flex items-center justify-between gap-[12px] border-b border-line-soft [&>h3]:my-0!"><h3>unassigned tickets</h3><Link className="pointer-coarse:inline-flex pointer-coarse:box-border pointer-coarse:min-w-(--target) pointer-coarse:min-h-(--target) pointer-coarse:items-center pointer-coarse:justify-center" to={`/tasks?view=tickets&project=${encodeURIComponent(project.key)}&arc=none`}>view all</Link></div>
-    {unassigned?.items.length ? <ul className="tasks-nested-list m-0 list-none p-0 [&>li+li]:border-t [&>li+li]:border-line-soft [&_a]:flex [&_a]:items-center [&_a]:min-w-0 [&_a]:min-h-[36px] [&_a]:gap-[8px] [&_a]:px-[2px] [&_a]:py-[4px] [&_a]:text-inherit [&_a]:no-underline [&_a]:hover:bg-hover [&_a]:focus-visible:outline-offset-[-2px] [&_.row-title]:min-w-0 [&_.row-title]:wrap-anywhere pointer-coarse:[&_a]:min-h-(--target)">
+    </ul> : <p className="text-muted mt-[1.25rem] mb-0 mx-0">no arcs yet.</p>}
+    {content.arcs.total > content.arcs.items.length && <p className="text-muted m-0 text-xs">showing {content.arcs.items.length} of {content.arcs.total} arcs.</p>}
+    <div className="tasks-section-heading mt-[1.75rem] flex items-center justify-between gap-[12px] border-b border-line-soft [&>h3]:my-0!"><h3>unassigned tickets</h3><Link className="pointer-coarse:inline-flex pointer-coarse:box-border pointer-coarse:min-w-(--spacing-target-coarse) pointer-coarse:min-h-(--spacing-target-coarse) pointer-coarse:items-center pointer-coarse:justify-center" to={`/tasks?view=tickets&project=${encodeURIComponent(project.key)}&arc=none`}>view all</Link></div>
+    {unassigned?.items.length ? <ul className="tasks-nested-list m-0 list-none p-0 [&>li+li]:border-t [&>li+li]:border-line-soft [&_a]:flex [&_a]:items-center [&_a]:min-w-0 [&_a]:min-h-[36px] [&_a]:gap-[8px] [&_a]:px-[2px] [&_a]:py-[4px] [&_a]:text-inherit [&_a]:no-underline [&_a]:hover:bg-hover [&_a]:focus-visible:outline-offset-[-2px] [&_.row-title]:min-w-0 [&_.row-title]:wrap-anywhere pointer-coarse:[&_a]:min-h-(--spacing-target-coarse)">
       {unassigned.items.map((ticket) => <li key={ticket.id}><Link to={`/tasks?view=tickets&project=${encodeURIComponent(project.key)}&arc=none&id=${encodeURIComponent(ticket.key)}`}>
-        <StatusGlyph status={ticket.status} /><span className="font-mono text-[12px]/[18px] shrink-0 text-muted font-normal">{ticket.key}</span><span className="row-title">{ticket.title}</span>
+        <StatusGlyph status={ticket.status} /><span className="font-mono text-[12px]/[18px] shrink-0 text-muted font-normal">{ticket.key}</span><span className="row-title truncate">{ticket.title}</span>
       </Link></li>)}
-    </ul> : tickets.isError ? <p className="alert" role="alert">{failure(tickets.error)} <Button compact onClick={() => void tickets.refetch()}>retry</Button></p>
-      : <p className="muted mt-[1.25rem] mb-0 mx-0">{tickets.isPending ? 'loading tickets…' : 'no unassigned tickets.'}</p>}
+    </ul> : tickets.isError ? <p className="font-medium" role="alert">{failure(tickets.error)} <Button compact onClick={() => void tickets.refetch()}>retry</Button></p>
+      : <p className="text-muted mt-[1.25rem] mb-0 mx-0">{tickets.isPending ? 'loading tickets…' : 'no unassigned tickets.'}</p>}
   </>
 }
 
@@ -228,13 +228,13 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: 
   const writes = useWrites('arc', () => setArc('gone'), project.key)
   const ticketUrl = (id?: string) => `/tasks?${query({ view: 'tickets', project: project.key, arc: arcId, id })}`
   useEffect(() => { if (ready(arc) && arc.project.key !== project.key) onMismatch() }, [arc, project.key])
-  if (arcId === NEW) return <div className="tasks-panel [&_.event-kind]:flex-wrap [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-[13px] pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--target) pointer-coarse:[&_.event-kind_a]:min-h-(--target) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]"><Button compact type="button" className="ghost -mt-[4px] mb-[12px] mx-0" onClick={onBack}>back to project</Button>
+  if (arcId === NEW) return <div className="tasks-panel [&_.event-kind]:flex-wrap [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-[13px] pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:min-h-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]"><Button compact type="button" className="ghost -mt-[4px] mb-[12px] mx-0" onClick={onBack}>back to project</Button>
     <ArcForm project={project} onSaved={(saved) => {
       notice.success(`created arc ${saved.title}.`)
       void setUrlParams({ arc: saved.id })
       onChanged()
     }} /></div>
-  if (!ready(arc)) return <div className="tasks-panel [&_.event-kind]:flex-wrap [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-[13px] pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--target) pointer-coarse:[&_.event-kind_a]:min-h-(--target) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]"><Button compact type="button" className="ghost -mt-[4px] mb-[12px] mx-0" onClick={onBack}>back to project</Button>
+  if (!ready(arc)) return <div className="tasks-panel [&_.event-kind]:flex-wrap [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-[13px] pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:min-h-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]"><Button compact type="button" className="ghost -mt-[4px] mb-[12px] mx-0" onClick={onBack}>back to project</Button>
     <Loading value={arc} what="this arc" q={project.key} seen={seen} /></div>
 
   const patch = (fields: object, clear?: () => void) => writes.run(async () => {
@@ -254,9 +254,9 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: 
   const grouped = statuses.map((status) => [status, loaded ? loaded.items.filter((ticket) => ticket.status === status) : []] as const)
   // The page is in queue order, so only the last loaded group can be partial.
   const partial = loaded?.has_more ? loaded.items.at(-1)?.status : undefined
-  return <div className="tasks-panel [&_.event-kind]:flex-wrap [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-[13px] pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--target) pointer-coarse:[&_.event-kind_a]:min-h-(--target) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]">
+  return <div className="tasks-panel [&_.event-kind]:flex-wrap [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-[13px] pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:min-h-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]">
     <Button compact type="button" className="ghost -mt-[4px] mb-[12px] mx-0" onClick={onBack}>back to project</Button>
-    <p className="event-kind"><ArcStatusGlyph status={arc.status} /> arc <span className="font-mono text-[12px]/[18px] shrink-0 text-muted font-normal">{project.key}</span></p>
+    <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-[12px]/[18px] font-medium text-muted"><ArcStatusGlyph status={arc.status} /> arc <span className="font-mono text-[12px]/[18px] shrink-0 text-muted font-normal">{project.key}</span></p>
     {mode === 'edit' ? <>
       {writes.conflict && <Conflict what="arc" editing reloaded={writes.conflict === 'reloaded'} onReload={reloadCurrent} />}
       <ArcForm arc={arc} project={project} busy={writes.busy} error={writes.error} formRef={writes.form}
@@ -264,23 +264,23 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: 
     </> : <>
       <h2>{arc.title}</h2>
       <p className={`${metaStyle} m-0 text-[.9em]`}><span>{statusName(arc.status)}</span><span>{arc.progress.done} of {arc.progress.total} done</span></p>
-      {arc.description ? <Markdown text={arc.description} /> : <p className="muted mt-[1.25rem] mb-0 mx-0">no description.</p>}
+      {arc.description ? <Markdown text={arc.description} /> : <p className="text-muted mt-[1.25rem] mb-0 mx-0">no description.</p>}
       <Audit value={arc} />
       <div className="tasks-section-heading mt-[1.75rem] flex items-center justify-between gap-[12px] border-b border-line-soft [&>h3]:my-0!"><h3>tickets</h3><Link data-primitive="" className={`${buttonStyle} button primary h-control`} to={ticketUrl(NEW)}>new ticket</Link></div>
-      {!tickets ? <p className="muted mt-[1.25rem] mb-0 mx-0" role="status">loading tickets…</p>
-        : 'error' in tickets ? <p className="alert mt-[1.25rem] mb-0 mx-0" role="alert">{tickets.error}</p>
+      {!tickets ? <p className="text-muted mt-[1.25rem] mb-0 mx-0" role="status">loading tickets…</p>
+        : 'error' in tickets ? <p className="font-medium mt-[1.25rem] mb-0 mx-0" role="alert">{tickets.error}</p>
           : tickets.items.length ? <div className="[&_h4]:mt-[16px] [&_h4]:mb-[4px] [&_h4]:text-muted [&_h4]:text-xs">{grouped.map(([status, rows]) => rows.length > 0 && <section key={status}>
-            <h4>{statusName(status)} <span className="count">{rows.length}{status === partial && '+'}</span></h4>
-            <ul className="tasks-nested-list m-0 list-none p-0 [&>li+li]:border-t [&>li+li]:border-line-soft [&_a]:flex [&_a]:items-center [&_a]:min-w-0 [&_a]:min-h-[36px] [&_a]:gap-[8px] [&_a]:px-[2px] [&_a]:py-[4px] [&_a]:text-inherit [&_a]:no-underline [&_a]:hover:bg-hover [&_a]:focus-visible:outline-offset-[-2px] [&_.row-title]:min-w-0 [&_.row-title]:wrap-anywhere pointer-coarse:[&_a]:min-h-(--target)">{rows.map((ticket) => <li key={ticket.id}><Link to={ticketUrl(ticket.key)}>
-              <StatusGlyph status={ticket.status} /><span className="font-mono text-[12px]/[18px] shrink-0 text-muted font-normal">{ticket.key}</span><span className="row-title">{ticket.title}</span>
+            <h4>{statusName(status)} <span className="text-muted font-normal">{rows.length}{status === partial && '+'}</span></h4>
+            <ul className="tasks-nested-list m-0 list-none p-0 [&>li+li]:border-t [&>li+li]:border-line-soft [&_a]:flex [&_a]:items-center [&_a]:min-w-0 [&_a]:min-h-[36px] [&_a]:gap-[8px] [&_a]:px-[2px] [&_a]:py-[4px] [&_a]:text-inherit [&_a]:no-underline [&_a]:hover:bg-hover [&_a]:focus-visible:outline-offset-[-2px] [&_.row-title]:min-w-0 [&_.row-title]:wrap-anywhere pointer-coarse:[&_a]:min-h-(--spacing-target-coarse)">{rows.map((ticket) => <li key={ticket.id}><Link to={ticketUrl(ticket.key)}>
+              <StatusGlyph status={ticket.status} /><span className="font-mono text-[12px]/[18px] shrink-0 text-muted font-normal">{ticket.key}</span><span className="row-title truncate">{ticket.title}</span>
             </Link></li>)}</ul>
-          </section>)}</div> : <p className="muted mt-[1.25rem] mb-0 mx-0">no tickets in this arc.</p>}
+          </section>)}</div> : <p className="text-muted mt-[1.25rem] mb-0 mx-0">no tickets in this arc.</p>}
       {tickets && !('error' in tickets) && tickets.has_more && <Link className="inline-block mt-[12px]" to={ticketUrl()}>view all tickets</Link>}
       <Actions><Button compact ref={editButton} type="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</Button>
         <Button compact className="danger" busy={writes.busy}
           onClick={() => void writes.run(async () => onTrashed(await moveToTrash(`${arcPath(arc.id)}?version=${arc.version}`)), 'move the arc to trash')}>{writes.busy ? 'moving to trash…' : 'move to trash'}</Button></Actions>
       {writes.conflict && <Conflict what="arc" editing={false} onReload={reloadCurrent} />}
-      <p className="form-error" role="alert">{writes.error}</p>
+      <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{writes.error}</p>
     </>}
   </div>
 }
@@ -339,7 +339,7 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
   })
 
   return (
-    <div className="tasks-panel [&_.event-kind]:flex-wrap [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-[13px] pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--target) pointer-coarse:[&_.event-kind_a]:min-h-(--target) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]">
+    <div className="tasks-panel [&_.event-kind]:flex-wrap [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-[13px] pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:min-h-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]">
       <TicketIdentity ticket={ticket} project={<Link to={`/tasks?view=tickets&project=${encodeURIComponent(ticket.project.key)}`}>{ticket.project.name}</Link>} />
       {mode === 'edit' ? <>
         {writes.conflict && <Conflict what="ticket" editing reloaded={writes.conflict === 'reloaded'} onReload={reloadCurrent}>
@@ -350,8 +350,8 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
         <TicketForm ticket={ticket} arcs={Array.isArray(arcs) ? arcs : []} arcError={Array.isArray(arcs) ? '' : arcs.error} busy={ticketChange.isPending} gone={deleted} error={writes.error} formRef={writes.form}
           onSubmit={patch} onCancel={() => { writes.reset(); setMode('view') }} />
         {/* After the form actions: a notice must not move or cover the field being typed in. */}
-        {deleted ? <div className="tasks-conflict my-[12px] mx-0 px-[12px] py-[10px] border border-line-strong rounded-control bg-canvas text-[13px] [&>p]:m-0 [&>p:not(:last-child)]:mb-[8px] [&_:is(.button,.input,select)]:min-h-(--target) [&_:is(.button,.input,select)]:min-w-(--target)" role="status"><p>{ticket.key} was moved to trash elsewhere, so it cannot be saved. your draft stays in the form: <RestoreFromTrash q={ticket.key} /> to save it, or copy it into a new ticket.</p></div>
-          : !writes.conflict && serverVersion > ticket.version && <div className="tasks-conflict my-[12px] mx-0 px-[12px] py-[10px] border border-line-strong rounded-control bg-canvas text-[13px] [&>p]:m-0 [&>p:not(:last-child)]:mb-[8px] [&_:is(.button,.input,select)]:min-h-(--target) [&_:is(.button,.input,select)]:min-w-(--target)" role="status">
+        {deleted ? <div className="tasks-conflict my-[12px] mx-0 px-[12px] py-[10px] border border-line-strong rounded-control bg-canvas text-[13px] [&>p]:m-0 [&>p:not(:last-child)]:mb-[8px] [&_:is(.button,.input,select)]:min-h-(--spacing-target-coarse) [&_:is(.button,.input,select)]:min-w-(--spacing-target-coarse)" role="status"><p>{ticket.key} was moved to trash elsewhere, so it cannot be saved. your draft stays in the form: <RestoreFromTrash q={ticket.key} /> to save it, or copy it into a new ticket.</p></div>
+          : !writes.conflict && serverVersion > ticket.version && <div className="tasks-conflict my-[12px] mx-0 px-[12px] py-[10px] border border-line-strong rounded-control bg-canvas text-[13px] [&>p]:m-0 [&>p:not(:last-child)]:mb-[8px] [&_:is(.button,.input,select)]:min-h-(--spacing-target-coarse) [&_:is(.button,.input,select)]:min-w-(--spacing-target-coarse)" role="status">
             <p>newer server version available. your draft is kept; reload the server version to review the difference.</p>
             <Button compact type="button" onClick={reloadCurrent}>reload current</Button>
           </div>}
@@ -360,11 +360,11 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
         <div className="tasks-controls flex flex-wrap items-center gap-[6px] mt-[12px] mb-0 mx-0">
           <Select label="status" value={ticket.status} options={statusOptions} fit onValueChange={(status) => void patch({ status: status as Status })} />
           <Select label="priority" value={ticket.priority} options={priorityOptions} fit onValueChange={(priority) => void patch({ priority: priority as Priority })} />
-          {ticket.arc && <Link className="inline-block px-[6px] text-muted text-[11px]/[18px] font-medium no-underline whitespace-nowrap max-w-full box-border wrap-anywhere whitespace-normal! pointer-coarse:py-[calc((var(--target)-18px)/2)] hover:bg-hover hover:text-fg" to={`/tasks?view=projects&id=${encodeURIComponent(ticket.project.key)}&arc=${ticket.arc.id}`}>{ticket.arc.title}</Link>}
+          {ticket.arc && <Link className="inline-block px-[6px] text-muted text-[11px]/[18px] font-medium no-underline whitespace-nowrap max-w-full box-border wrap-anywhere whitespace-normal! pointer-coarse:py-[calc((var(--spacing-target-coarse)-18px)/2)] hover:bg-hover hover:text-fg" to={`/tasks?view=projects&id=${encodeURIComponent(ticket.project.key)}&arc=${ticket.arc.id}`}>{ticket.arc.title}</Link>}
           {ticket.labels.map((label) => <Link key={label} className="inline-block px-[6px] text-muted text-[11px]/[18px] font-medium no-underline whitespace-nowrap" to={`/tasks?view=tickets&label=${encodeURIComponent(label)}`}>{label}</Link>)}
         </div>
         {writes.conflict && <Conflict what="ticket" editing={false} onReload={reloadCurrent} />}
-        <p className="form-error" role="alert">{writes.error}</p>
+        <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{writes.error}</p>
         <TicketDescription body={ticket.body} />
         {ticket.links.length > 0 && (
           <ul className="mt-[16px] mb-0 mx-0 pl-[20px] wrap-anywhere [&>li+li]:mt-[.2rem]">
@@ -423,8 +423,8 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
   return (
     <section className="tasks-comments mt-[2rem]" aria-label="comments">
       <h3>comments</h3>
-      {comments === undefined ? <p className="muted" role="status">loading…</p>
-        : 'error' in comments ? <p className="alert" role="alert">{comments.error}</p>
+      {comments === undefined ? <p className="text-muted" role="status">loading…</p>
+        : 'error' in comments ? <p className="font-medium" role="alert">{comments.error}</p>
         : comments.map((comment) => <TicketComment key={comment.id} comment={comment} />)}
       {(Array.isArray(comments) ? unconfirmed(draft.outbox, comments) : draft.outbox).map((comment) => (
         <article key={comment.id} className="comment sending">
@@ -432,11 +432,11 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
           <Markdown text={comment.body} />
         </article>
       ))}
-      <form className="grid gap-[8px] mt-[16px] [&_:is(.button,.input,select)]:min-h-(--target) [&_:is(.button,.input,select)]:min-w-(--target)" onSubmit={(event) => void add(event)} onKeyDown={submitKey}>
+      <form className="grid gap-[8px] mt-[16px] [&_:is(.button,.input,select)]:min-h-(--spacing-target-coarse) [&_:is(.button,.input,select)]:min-w-(--spacing-target-coarse)" onSubmit={(event) => void add(event)} onKeyDown={submitKey}>
         <label className="sr-only" htmlFor={`comment-${ticket.id}`}>comment</label>
-        <textarea ref={textarea} id={`comment-${ticket.id}`} data-primitive="" className="input box-border min-h-(--target) min-w-(--target) rounded-control border border-line-control bg-canvas p-[8px] font-sans text-[15px]/[24px] text-fg placeholder:text-muted [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] focus-visible:[outline:var(--focus-ring-width)_solid_var(--accent)] focus-visible:outline-offset-(--focus-ring-offset)" rows={3} required placeholder="add a comment (markdown)" value={draft.body} onChange={(event) => draft.change(event.target.value)} />
-        <p className="form-error" role="alert">{draft.error}</p>
-        <div className="form-actions"><Button compact type="submit" disabled={!draft.body.trim()}>comment</Button>
+        <textarea ref={textarea} id={`comment-${ticket.id}`} data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-sans text-[15px]/[24px] text-fg placeholder:text-muted [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" rows={3} required placeholder="add a comment (markdown)" value={draft.body} onChange={(event) => draft.change(event.target.value)} />
+        <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{draft.error}</p>
+        <div className="flex items-center gap-3"><Button compact type="submit" disabled={!draft.body.trim()}>comment</Button>
           {draft.body && <Button compact type="button" className="ghost" onClick={() => draft.change('')}>discard draft</Button>}</div>
       </form>
     </section>
@@ -461,8 +461,8 @@ export function DocPanel({ docId, item, onChanged, onDeleted }: { docId: string;
   })
 
   return (
-    <div className="tasks-panel [&_.event-kind]:flex-wrap [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-[13px] pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--target) pointer-coarse:[&_.event-kind_a]:min-h-(--target) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]">
-      <p className="event-kind"><Glyph name="text" />doc in <Link to={`/tasks?view=docs&project=${encodeURIComponent(doc.project.key)}`}>{doc.project.name}</Link></p>
+    <div className="tasks-panel [&_.event-kind]:flex-wrap [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-[13px] pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:min-h-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]">
+      <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-[12px]/[18px] font-medium text-muted"><Glyph name="text" />doc in <Link to={`/tasks?view=docs&project=${encodeURIComponent(doc.project.key)}`}>{doc.project.name}</Link></p>
       {mode === 'edit' ? <>
         {writes.conflict && <Conflict what="doc" editing reloaded={writes.conflict === 'reloaded'} onReload={reloadCurrent}>
           <details className="mt-[8px] [&>summary]:cursor-pointer [&>summary]:text-muted [&>h3]:mt-[12px]! [&>h3]:mb-[4px]!"><summary>show the current doc</summary><h3>{doc.title}</h3>{doc.body && <Markdown text={doc.body} />}</details>
@@ -479,9 +479,9 @@ export function DocPanel({ docId, item, onChanged, onDeleted }: { docId: string;
       </> : <>
         <h2>{doc.title}</h2>
         <Audit value={doc} />
-        {doc.body ? <Markdown text={doc.body} /> : <p className="muted mt-[1.25rem] mb-0 mx-0">this doc is empty.</p>}
+        {doc.body ? <Markdown text={doc.body} /> : <p className="text-muted mt-[1.25rem] mb-0 mx-0">this doc is empty.</p>}
         {writes.conflict && <Conflict what="doc" editing={false} onReload={reloadCurrent} />}
-        <p className="form-error" role="alert">{writes.error}</p>
+        <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{writes.error}</p>
         <Actions>
           <Button compact ref={editButton} type="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</Button>
           <Button compact className="danger" busy={writes.busy}

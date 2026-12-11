@@ -11,7 +11,7 @@ import { type Artifact, folderUrl, isTsv, kindLabel, selectIn } from './pages/ar
 import { size } from './size'
 import { textWorker, useTextWorker } from './textWorker'
 import { Time } from './Time'
-import { Glyph, metaStyle } from './ui'
+import { buttonStyle, Button, Glyph, metaStyle } from './ui'
 
 // One file of the artifacts service, shown read-only: its facts and its preview. The artifacts pages
 // add their actions around these; the activity panel shows an uploaded file with ArtifactSummary.
@@ -26,8 +26,8 @@ const previewCell = 'px-[10px] py-[4px] border-b border-b-line-soft text-left al
 export function ArtifactHead({ artifact }: { artifact: Artifact }) {
   return (
     <>
-      <p className="event-kind"><Glyph name={artifact.kind} />{kindLabel(artifact)}</p>
-      <h2 className="artifact-name">{artifact.name}</h2>
+      <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-[12px]/[18px] font-medium text-muted"><Glyph name={artifact.kind} />{kindLabel(artifact)}</p>
+      <h2 className="wrap-anywhere">{artifact.name}</h2>
     </>
   )
 }
@@ -49,7 +49,7 @@ export function Where({ artifact }: { artifact: Artifact }) {
   const query = useQuery({ ...listingQuery(useQueryClient(), folder ?? '', '', false, 0, 1), enabled: !!folder && !given })
   const path = given ?? (folder ? query.data?.path : [])
   return (
-    <p className={`${metaStyle} where-links mb-0 mx-0 mt-[2px] pointer-coarse:mt-0 text-[.9em] [.event-detail_&]:mt-[.35rem] [.event-detail_&]:text-[12px]`}>
+    <p className={`${metaStyle} flex [&>span]:min-w-0 [&>span]:wrap-anywhere pointer-coarse:min-h-target-coarse pointer-coarse:items-center pointer-coarse:[&>span]:leading-(--spacing-target-coarse) pointer-coarse:[&_a]:py-[15px] mb-0 mx-0 mt-[2px] pointer-coarse:mt-0 text-[.9em] [.event-detail_&]:mt-[.35rem] [.event-detail_&]:text-[12px]`}>
       <span title={path && ['artifacts', ...path.map(({ name }) => name)].join(' / ')}>in <Link to="/artifacts">artifacts</Link>{path?.map(({ id, name }) => <Fragment key={id}> / <Link to={folderUrl(id)}><bdi>{name}</bdi></Link></Fragment>)}</span>
     </p>
   )
@@ -61,17 +61,17 @@ export function Where({ artifact }: { artifact: Artifact }) {
 export function ArtifactSummary({ id, head }: { id: string; head: ReactNode }) {
   const query = useQuery(artifactQuery(useQueryClient(), id))
   const artifact = query.data === null ? 'missing' : query.data ?? (query.isError ? { error: failure(query.error) } : undefined)
-  if (!artifact) return <>{head}<p className="muted" role="status">loading preview…</p></>
-  if (artifact === 'missing') return <>{head}<p className="muted">this file was deleted.</p></>
-  if ('error' in artifact) return <>{head}<p className="alert" role="alert">{artifact.error}</p></>
+  if (!artifact) return <>{head}<p className="text-muted" role="status">loading preview…</p></>
+  if (artifact === 'missing') return <>{head}<p className="text-muted">this file was deleted.</p></>
+  if ('error' in artifact) return <>{head}<p className="font-medium" role="alert">{artifact.error}</p></>
   return (
     <>
       <ArtifactHead artifact={artifact} />
       <Where artifact={artifact} />
       <ArtifactMeta artifact={artifact} />
-      <div className="artifact-actions">
-        <a className="button primary" href={artifact.download_url} download={artifact.name}>download</a>
-        <Link className="button" to={selectIn(artifact.folder_id, artifact.id)}>open in artifacts</Link>
+      <div className="mt-4 flex flex-wrap items-center gap-1.5">
+        <a data-primitive="" data-ui="button" className={`${buttonStyle} button primary min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} href={artifact.download_url} download={artifact.name}>download</a>
+        <Link data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={selectIn(artifact.folder_id, artifact.id)}>open in artifacts</Link>
       </div>
       <div className="preview mt-[20px]">
         <Preview artifact={artifact} alone />
@@ -85,12 +85,12 @@ export function Preview({ artifact, alone }: { artifact: Artifact; alone?: boole
   const { kind, raw_url: src } = artifact
   const [failed, setFailed] = useState(false)
   if (kind === 'html') return <HtmlPreview key={artifact.id} artifact={artifact} />
-  if (artifact.size === 0) return <p className="muted">empty file.</p>
+  if (artifact.size === 0) return <p className="text-muted">empty file.</p>
   // Only Safari decodes HEIC: elsewhere this is expected, not an error.
   if (failed && kind === 'image' && (/\.hei[cf]$/i.test(artifact.name) || /^image\/hei[cf]$/i.test(artifact.mime))) {
-    return <p className="muted">this browser cannot show HEIC images. download it to view.</p>
+    return <p className="text-muted">this browser cannot show HEIC images. download it to view.</p>
   }
-  if (failed) return <p className="alert" role="alert">cannot load the preview. download the file to open it.</p>
+  if (failed) return <p className="font-medium" role="alert">cannot load the preview. download the file to open it.</p>
   const onError = () => setFailed(true)
   switch (kind) {
     // SVG too: an <img> never runs its scripts.
@@ -99,7 +99,7 @@ export function Preview({ artifact, alone }: { artifact: Artifact; alone?: boole
     case 'video': return <VideoPreview artifact={artifact} onError={onError} />
     case 'pdf': return <Pdf artifact={artifact} />
     case 'text': case 'markdown': case 'json': case 'csv': return <TextPreview artifact={artifact} />
-    default: return <p className="muted">no preview for this type. download it to open.</p>
+    default: return <p className="text-muted">no preview for this type. download it to open.</p>
   }
 }
 
@@ -114,10 +114,10 @@ function InteractivePagePreview({ name, src, source }: { name: string; src: stri
     <>
       <div className="html-preview-controls flex flex-wrap gap-x-[12px] gap-y-[6px] items-center justify-between mb-[8px]">
         {source && <div className="html-preview-modes flex flex-wrap gap-[4px]" role="group" aria-label="preview mode">
-          <button type="button" className="button ghost toggle" aria-pressed={!showSource} onClick={() => setShowSource(false)}>interactive</button>
-          <button type="button" className="button ghost toggle" aria-pressed={showSource} onClick={() => setShowSource(true)}>source</button>
+          <Button className="ghost" aria-pressed={!showSource} onClick={() => setShowSource(false)}>interactive</Button>
+          <Button className="ghost" aria-pressed={showSource} onClick={() => setShowSource(true)}>source</Button>
         </div>}
-        <a className="button" href={src} target="_blank" rel="noopener noreferrer">open live page</a>
+        <a data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} href={src} target="_blank" rel="noopener noreferrer">open live page</a>
       </div>
       {showSource ? source : <HtmlFrame key={src} title={`${name} interactive preview`} src={src} onSlow={setSlow}><FrameLoading slow={slow} /></HtmlFrame>}
     </>
@@ -146,7 +146,7 @@ export function HtmlFrame({ title, src, onSlow, frameRef, onLoad, children }: {
   return (
     <div className="html-preview-frame relative grid h-[clamp(15rem,55dvh,44rem)] border border-line-soft rounded-control [.page-reader_&]:h-auto [.page-reader_&]:border-0">
       {/* `*`: WebKit does not match the default 'src' allowlist to the sandboxed frame's opaque origin. */}
-      <iframe className="block w-full h-full border-0 [.preview_&]:max-w-full [.preview_&]:rounded-control [.preview_&]:focus-visible:outline-2 [.preview_&]:focus-visible:outline-focus [.preview_&]:focus-visible:-outline-offset-2" ref={frameRef} src={src} title={title} sandbox="allow-scripts" allow="fullscreen *" onLoad={() => { setState('loaded'); onLoad?.() }} />
+      <iframe className="block w-full h-full border-0 [.preview_&]:max-w-full [.preview_&]:rounded-control [.preview_&]:focus-visible:outline-2 [.preview_&]:focus-visible:outline-fg [.preview_&]:focus-visible:-outline-offset-2" ref={frameRef} src={src} title={title} sandbox="allow-scripts" allow="fullscreen *" onLoad={() => { setState('loaded'); onLoad?.() }} />
       {children}
     </div>
   )
@@ -156,7 +156,7 @@ export function HtmlFrame({ title, src, onSlow, frameRef, onLoad, children }: {
 // line, and a status region that is always there, so screen readers announce the text when it fills.
 export function FrameLoading({ slow }: { slow: boolean }) {
   return <>
-    {slow && <span className="progress-line frame-loading [.html-preview-frame>&]:-top-px [.html-preview-frame>&]:-right-px [.html-preview-frame>&]:-left-px [.html-preview-frame>&]:rounded-control" aria-hidden="true" />}
+    {slow && <span className="progress-line pointer-events-none absolute h-0.5 overflow-hidden after:absolute after:inset-y-0 after:left-0 after:w-[30%] after:bg-fg after:[animation:progress-line_1s_ease-in-out_infinite,progress-line-in_.15s_.15s_both] motion-reduce:after:w-full motion-reduce:after:[animation:progress-line-in_.15s_.15s_both] frame-loading [.html-preview-frame>&]:-top-px [.html-preview-frame>&]:-right-px [.html-preview-frame>&]:-left-px [.html-preview-frame>&]:rounded-control" aria-hidden="true" />}
     <span className="sr-only" role="status">{slow ? 'still loading' : ''}</span>
   </>
 }
@@ -166,7 +166,7 @@ function Pdf({ artifact }: { artifact: Artifact }) {
     <>
       <iframe className="block w-full h-[70vh] max-w-full border-0 rounded-control outline outline-line-soft -outline-offset-1" src={artifact.raw_url} title={`${artifact.name} preview`} />
       {/* The raw response is CSP-sandboxed; Firefox refuses to show a sandboxed pdf in a frame. */}
-      <p className="muted">preview blank or blocked? <a href={artifact.raw_url} target="_blank" rel="noopener">open the pdf in a new tab</a>.</p>
+      <p className="text-muted">preview blank or blocked? <a href={artifact.raw_url} target="_blank" rel="noopener">open the pdf in a new tab</a>.</p>
     </>
   )
 }
@@ -210,11 +210,11 @@ function TextPreview({ artifact }: { artifact: Artifact }) {
     return () => controller.abort()
   }, [artifact.raw_url, artifact.size])
 
-  if (!loaded) return <p className="muted" role="status">loading preview…</p>
-  if ('error' in loaded) return <p className="alert" role="alert">{loaded.error}</p>
+  if (!loaded) return <p className="text-muted" role="status">loading preview…</p>
+  if ('error' in loaded) return <p className="font-medium" role="alert">{loaded.error}</p>
   const notes = <>
-    {loaded.latin1 && <p className="muted">this file is not UTF-8; it is shown as Windows-1252 (Latin-1).</p>}
-    {loaded.truncated && <p className="muted">showing the first {size(textCap)} of {size(artifact.size)}. download the file to see all of it.</p>}
+    {loaded.latin1 && <p className="text-muted">this file is not UTF-8; it is shown as Windows-1252 (Latin-1).</p>}
+    {loaded.truncated && <p className="text-muted">showing the first {size(textCap)} of {size(artifact.size)}. download the file to see all of it.</p>}
   </>
 
   if (artifact.kind === 'csv' || isTsv(artifact)) return <TablePreview name={artifact.name} text={loaded.text} delimiter={isTsv(artifact) ? '\t' : ','} notes={notes} />
@@ -241,9 +241,9 @@ function TextPreview({ artifact }: { artifact: Artifact }) {
 // The worker parses the file and cuts the table (see previewTable); past its deadline the file shows as text.
 function TablePreview({ name, text, delimiter, notes }: { name: string; text: string; delimiter: string; notes: ReactNode }) {
   const table = useTextWorker<Table>((done) => textWorker.table(text, delimiter, done), text, delimiter)
-  if (table === undefined) return <p className="muted" role="status" aria-busy="true">loading preview…</p>
+  if (table === undefined) return <p className="text-muted" role="status" aria-busy="true">loading preview…</p>
   if (table === null || table.rows.length === 0) return <>
-    {table === null && <p className="muted">cannot show this table right now; showing it as text.</p>}
+    {table === null && <p className="text-muted">cannot show this table right now; showing it as text.</p>}
     <pre className={previewPre} tabIndex={0} aria-label={`${name} preview`}><code>{text}</code></pre>
     {notes}
   </>
@@ -256,7 +256,7 @@ function TablePreview({ name, text, delimiter, notes }: { name: string; text: st
           <tbody>{body.map((row, r) => <tr key={r}>{row.map((cell, i) => <td className={previewCell} key={i}>{cell}</td>)}</tr>)}</tbody>
         </table>
       </div>
-      {table.cut && <p className="muted">showing the first {table.cells.toLocaleString('en')} cells ({body.length} rows, {head.length} columns). download the file to see all of it.</p>}
+      {table.cut && <p className="text-muted">showing the first {table.cells.toLocaleString('en')} cells ({body.length} rows, {head.length} columns). download the file to see all of it.</p>}
       {notes}
     </>
   )
@@ -266,7 +266,7 @@ function MarkdownPreview({ name, text, notes }: { name: string; text: string; no
   const [source, setSource] = useState(false)
   return <>
     <p className="preview-mode m-[0_0_.75rem] text-[13px]">
-      <button type="button" className="text-action" aria-pressed={source} onClick={() => setSource(!source)}>{source ? 'show rendered' : 'show source'}</button>
+      <button type="button" className="min-h-target-coarse -mx-[.35rem] -my-3 border-0 bg-transparent px-[.35rem] py-3 text-muted [font:inherit] underline decoration-line-strong underline-offset-[.2em] cursor-pointer touch-manipulation hover:enabled:text-fg hover:enabled:decoration-current active:enabled:text-fg disabled:no-underline disabled:cursor-progress" aria-pressed={source} onClick={() => setSource(!source)}>{source ? 'show rendered' : 'show source'}</button>
     </p>
     {source ? <pre className={previewPre} tabIndex={0} aria-label={`${name} source`}><Code text={text} language="markdown" /></pre> : <Markdown text={text} />}
     {notes}
@@ -290,7 +290,7 @@ function JsonValue({ value, depth }: { value: unknown; depth: number }): ReactNo
     {entries.slice(0, cap).map(([key, item]) => <div key={key}>
       {!array && <><span className="json-key text-(--hl-attr)">{JSON.stringify(key)}</span>: </>}<JsonValue value={item} depth={depth + 1} />
     </div>)}
-    {entries.length > cap && <div className="muted">… {entries.length - cap} more</div>}
+    {entries.length > cap && <div className="text-muted">… {entries.length - cap} more</div>}
   </div>
   if (depth < 2) return <>{open}{body()}{close}</>
   return <Fold summary={`${open} ${entries.length} ${array ? (entries.length === 1 ? 'item' : 'items') : (entries.length === 1 ? 'key' : 'keys')} ${close}`}>{body}</Fold>

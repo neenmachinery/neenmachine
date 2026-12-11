@@ -8,7 +8,7 @@ import { notice } from '../notice'
 import { SkeletonBody } from '../Skeleton'
 import { size } from '../size'
 import { Time } from '../Time'
-import { Button, CutStart, Glyph, PageHeader, SearchField, factsStyle } from '../ui'
+import { buttonStyle, Button, CutStart, Glyph, PageHeader, SearchField, factsStyle } from '../ui'
 import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { Crumbs, When, artifactBrowser, artifactKind, artifactSearch, artifactShell, artifactStatus, artifactWorkspace } from './artifacts'
 import { ArtifactRefusal, failure } from './artifactCommands'
@@ -69,16 +69,16 @@ export function Trash() {
       </PageHeader>
       {!online && <p className={artifactStatus} role="status">offline · changes are unavailable.</p>}
       {query.isPending ? <SkeletonBody shape="trash" status="loading trash…" />
-        : query.isError && !query.data ? <div className="empty-state" role="alert">
+        : query.isError && !query.data ? <div className="empty-state px-gutter py-4 text-muted [&_p]:m-0 [&_p]:mb-2.5" role="alert">
           <p>{query.error instanceof TypeError || (query.error instanceof ArtifactRefusal && query.error.status >= 500)
             ? 'cannot load trash. the artifacts service did not answer.' : failure(query.error)}</p>
-          <button type="button" className="button" onClick={() => void query.refetch()}>retry</button>
+          <Button onClick={() => void query.refetch()}>retry</Button>
         </div>
         : <div className={`${artifactWorkspace} [&_.row>a]:py-[4px]`}>
           <ListDetail items={rows} backLabel="back to trash" selectionMode="single"
             group={(row) => (row.restored ? 'restored' : 'in trash')}
             title={(row) => <><Glyph name={row.entry.root_type === 'folder' ? 'folder' : row.entry.kind ?? 'file'} />
-              <span className="row-text"><span className="row-title">{row.restored?.name ?? row.entry.name}</span>
+              <span className="flex min-w-0 flex-1 flex-col"><span className="row-title truncate">{row.restored?.name ?? row.entry.name}</span>
                 {row.restored ? <span className="row-note truncate text-muted text-[12px] font-normal">restored to {placeOf(row.restored)}{row.restored.renamed_from ? ` as ${row.restored.name}` : ''}</span>
                   : <CutStart className="row-where block text-muted text-[12px] font-normal">{where(row.entry)}</CutStart>}</span></>}
             meta={(row) => <>
@@ -92,14 +92,14 @@ export function Trash() {
                 onRestore={() => restore(row.entry)} onPurge={() => setPurging(row.entry)} />
               : <Gone />}
           >
-            {!rows.length && <div className="empty-state">
-              {search ? <><p>no matches</p><button type="button" className="button" onClick={() => {
+            {!rows.length && <div className="empty-state px-gutter py-4 text-muted [&_p]:m-0 [&_p]:mb-2.5">
+              {search ? <><p>no matches</p><Button onClick={() => {
                 setBox('')
                 searchBox.current?.querySelector('input')?.focus()
-              }}>show all</button></>
-                : <><p>trash is empty</p><p className="muted">deleted files and folders stay here until you restore them or delete them permanently.</p></>}
+              }}>show all</Button></>
+                : <><p>trash is empty</p><p className="text-muted">deleted files and folders stay here until you restore them or delete them permanently.</p></>}
             </div>}
-            {query.data && query.data.total > query.data.items.length && <p className="list-note" role="status">
+            {query.data && query.data.total > query.data.items.length && <p className="list-note m-0 px-gutter py-3" role="status">
               showing the newest {trashLimit} of {query.data.total.toLocaleString('en-US')}. search to find older items.</p>}
           </ListDetail>
         </div>}
@@ -116,7 +116,7 @@ export function Trash() {
 function Gone() {
   const note = useRef<HTMLParagraphElement>(null)
   useEffect(() => { if (document.activeElement === document.body) note.current?.focus() }, [])
-  return <p ref={note} className="muted" tabIndex={-1}>this item is no longer in trash.</p>
+  return <p ref={note} className="text-muted" tabIndex={-1}>this item is no longer in trash.</p>
 }
 
 function TrashPanel({ row: { entry, restored }, online, held, parent, onRestore, onPurge }: {
@@ -129,7 +129,7 @@ function TrashPanel({ row: { entry, restored }, online, held, parent, onRestore,
     if (restored && (!document.activeElement || document.activeElement === document.body)) shown.current?.focus()
   }, [restored])
   return <>
-    <p className="event-kind"><Glyph name={entry.root_type === 'folder' ? 'folder' : entry.kind ?? 'file'} />{type(entry)}</p>
+    <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-[12px]/[18px] font-medium text-muted"><Glyph name={entry.root_type === 'folder' ? 'folder' : entry.kind ?? 'file'} />{type(entry)}</p>
     <h2 className="artifact-name wrap-anywhere">{restored?.name ?? entry.name}</h2>
     <dl className={factsStyle}>
       <div><dt>was in</dt><dd>{where(entry)}</dd></div>
@@ -137,20 +137,20 @@ function TrashPanel({ row: { entry, restored }, online, held, parent, onRestore,
       {entry.root_type === 'folder' && <div><dt>contents</dt><dd>{contents(entry)}</dd></div>}
       {entry.root_type === 'file' && <div><dt>size</dt><dd>{size(entry.size)}</dd></div>}
     </dl>
-    {restored ? <div className="artifact-actions flex flex-wrap items-center gap-[6px] m-0 mt-[16px] [@media(max-width:700px)]:[&>.button]:min-h-[var(--target)]" role="status">
+    {restored ? <div className="artifact-actions flex flex-wrap items-center gap-[6px] m-0 mt-[16px] [@media(max-width:700px)]:[&>.button]:min-h-[var(--spacing-target-coarse)]" role="status">
       <p>{restoredText(restored, entry.path)}</p>
-      <Link ref={shown} className="button" to={restoredUrl(restored)}>show in {placeOf(restored)}</Link>
+      <Link ref={shown} data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={restoredUrl(restored)}>show in {placeOf(restored)}</Link>
     </div> : <>
-      {parent && <p className="muted">{parent.name} is also in trash. restore it first to put this back where it was.</p>}
-      {!!held.length && <p className="muted">
+      {parent && <p className="text-muted">{parent.name} is also in trash. restore it first to put this back where it was.</p>}
+      {!!held.length && <p className="text-muted">
         {held.length === 1 ? `${held[0].name} was` : `${held.length} items were`} deleted from it earlier and {held.length === 1 ? 'is' : 'are'} still in trash.
         restore or delete {held.length === 1 ? 'it' : 'them'} first to delete this permanently.</p>}
-      <div className="artifact-actions flex flex-wrap items-center gap-[6px] m-0 mt-[16px] [@media(max-width:700px)]:[&>.button]:min-h-[var(--target)]">
+      <div className="artifact-actions flex flex-wrap items-center gap-[6px] m-0 mt-[16px] [@media(max-width:700px)]:[&>.button]:min-h-[var(--spacing-target-coarse)]">
         <Button compact className="primary" busy={busy} disabled={!online} onClick={() => {
           setBusy(true)
           onRestore().catch(() => setBusy(false))
         }}>{busy ? 'restoring…' : 'restore'}</Button>
-        <button type="button" className="button danger" aria-haspopup="dialog" disabled={!online || busy || !!held.length} onClick={(event) => openDialog(event, onPurge)}>delete permanently</button>
+        <Button className="danger" aria-haspopup="dialog" disabled={!online || busy || !!held.length} onClick={(event) => openDialog(event, onPurge)}>delete permanently</Button>
       </div>
     </>}
   </>
@@ -164,8 +164,8 @@ function PurgeDialog({ entry, onClose, onPurged }: { entry: TrashEntry; onClose:
   return <Dialog open title={`delete ${entry.name} permanently?`} intent="danger" busy={busy} onOpenChange={onClose}
     description={`${entry.root_type === 'folder' ? `${contents(entry)}. ` : ''}this cannot be undone.${entry.root_type === 'folder' || entry.kind === 'html' ? ' published pages keep their own copy.' : ''}`}>
     {(cancel, complete) => <>
-      {error && <p className="form-error" role="alert">{error}</p>}
-      <div className="actions dialog-actions">{cancel}
+      {error && <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{error}</p>}
+      <div className="actions flex flex-wrap items-center gap-1.5 dialog-actions mt-2.5">{cancel}
         <Button className="danger" busy={busy} disabled={!online} onClick={async () => {
           setBusy(true)
           setError('')

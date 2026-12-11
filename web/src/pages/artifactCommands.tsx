@@ -1,3 +1,4 @@
+import { Button } from '../ui'
 import { notice } from '../notice'
 import { api } from './artifactsApi'
 
@@ -55,6 +56,6 @@ export async function copyText(text: string, failed = 'cannot copy here. select 
   }
 }
 
-export function CopyButton({ text, label = 'copy', className = 'button ghost copy' }: { text: string; label?: string; className?: string }) {
-  return <button type="button" className={className} onClick={() => void copyText(text)}>{label}</button>
+export function CopyButton({ text, label = 'copy', className = 'ghost copy px-1.5 text-[12px] pointer-coarse:px-3 pointer-coarse:text-[15px]' }: { text: string; label?: string; className?: string }) {
+  return <Button className={className} onClick={() => void copyText(text)}>{label}</Button>
 }

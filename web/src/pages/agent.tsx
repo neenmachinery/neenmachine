@@ -62,7 +62,7 @@ export function Component() {
       [&_.row_time]:flex-none [&_.row_time]:text-[11px] [&_.row_time]:font-normal [&_.row_time]:text-muted [&_.row_time]:whitespace-nowrap [&_.row_time]:tabular-nums
       [&_.group-label]:bg-canvas [&_.row]:block [&_.row>a]:min-h-target-pointer [&_.row>a]:justify-between [&_.row>a]:px-[12px] [&_.row>a]:pt-[8px] [&_.row>a]:pb-[2px] [&_.row>a]:font-medium
       pointer-coarse:[&_.row>a]:min-h-target-coarse
-      [@media(min-width:701px)]:[&>.resize-handle]:[inset-inline:calc(var(--agent-rail-w)_-_4px)_auto]
+      [@media(min-width:701px)]:[&>[role=separator]]:[inset-inline:calc(var(--agent-rail-w)_-_4px)_auto]
       [@media(min-width:701px)]:[&>.list-detail.open]:col-span-full [@media(min-width:701px)]:[&>.list-detail.open]:grid-cols-[var(--agent-rail-w)_minmax(0,1fr)]
       [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:static [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:[grid-area:1/2]
       [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:w-auto [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:shadow-none
@@ -71,7 +71,7 @@ export function Component() {
       [@media(max-width:700px)]:[&_.list-detail.open>.list-column]:hidden [@media(max-width:700px)]:[&_.detail-panel]:relative
       [@media(max-width:700px)]:[&_.detail-panel]:inset-auto [@media(max-width:700px)]:[&_.detail-panel]:w-full [@media(max-width:700px)]:[&_.detail-panel]:z-auto
       ${composing ? '[@media(max-width:700px)]:[&>.list-detail]:hidden' : '[@media(max-width:700px)]:[&>section]:hidden'}`} ref={workspace}>
-      <ListDetail items={rows} title={(row) => <><span className="row-title">{row.title}</span><Ago iso={row.updated_at} /></>}
+      <ListDetail items={rows} title={(row) => <><span className="row-title truncate">{row.title}</span><Ago iso={row.updated_at} /></>}
         group={dateGroup} href={() => null} backLabel="conversations"
         meta={(row) => <div className="agent-row-meta grid gap-[3px] px-[12px] pb-[8px] text-muted">
           <span className="agent-preview truncate text-[12px]/normal">{row.match ? row.match.snippet.map(({ text, hit }, i) => hit ? <mark className="bg-picked text-fg" key={i}>{plainPreview(text)}</mark> : plainPreview(text)) : plainPreview(row.preview) || 'no messages yet'}</span>
@@ -102,8 +102,8 @@ export function Component() {
     </div>
     {!!(approvals.pending.length || approvals.readError || approvals.error) && <aside className="flex-none border-t border-line-strong bg-canvas px-gutter py-[8px]" aria-labelledby="agent-tray-title">
       <div><h2 id="agent-tray-title" className="mx-0 mt-0 mb-[6px] text-[13px]">needs approval <span className="ms-[4px] text-muted">{approvals.pending.length || ''}</span></h2></div>
-      {approvals.error && <p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--fg)_70%,var(--red))]">{approvals.error}</p>}
-      {approvals.readError && <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]"><p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--fg)_70%,var(--red))]">{approvals.readError}</p><Button onClick={approvals.refresh}>retry</Button></div>}
+      {approvals.error && <p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">{approvals.error}</p>}
+      {approvals.readError && <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]"><p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">{approvals.readError}</p><Button onClick={approvals.refresh}>retry</Button></div>}
       {approvals.pending.length > 0 && <div className="flex max-h-[30dvh] items-start gap-[8px] overflow-auto overscroll-contain [@media(max-width:700px)]:flex-col [@media(max-width:700px)]:items-stretch" role="region" aria-label="pending approval requests" tabIndex={0}>
         {approvals.pending.map((approval) => <ApprovalCard key={approval.id} approval={approval} approvals={approvals} />)}
       </div>}

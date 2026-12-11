@@ -1,3 +1,4 @@
+import { Button } from './ui'
 import { type PointerEvent as ReactPointerEvent, type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { Dialog, openDialog } from './Dialog'
 import { type Artifact, list } from './pages/artifactsApi'
@@ -34,7 +35,7 @@ function Svg({ name }: { name: keyof typeof icons }) {
 
 const previewMedia = 'block max-w-full max-h-[70vh] rounded-control outline outline-line-soft -outline-offset-1'
 const viewerButton = `viewer-button inline-grid place-items-center min-w-[32px] h-[32px] px-[6px] py-0 border-0 rounded-control bg-transparent text-[#c8cad0] [font:inherit] tabular-nums cursor-pointer touch-manipulation
-  pointer-coarse:min-w-(--target) pointer-coarse:h-(--target) disabled:opacity-35 disabled:cursor-default
+  pointer-coarse:min-w-(--spacing-target-coarse) pointer-coarse:h-(--spacing-target-coarse) disabled:opacity-35 disabled:cursor-default
   [&:not(:disabled)]:hover:bg-[rgb(255_255_255_/_0.08)] [&:not(:disabled)]:hover:text-white [&:not(:disabled)]:active:bg-[rgb(255_255_255_/_0.16)] [&:not(:disabled)]:active:text-white`
 const viewerNav = `viewer-nav absolute top-1/2 grid place-items-center size-[40px] -mt-[20px] border-0 rounded-control bg-[rgb(28_28_32_/_0.82)] text-[#e4e5e9] cursor-pointer
   hover:bg-[rgb(48_48_54_/_0.92)] active:bg-[rgb(255_255_255_/_0.16)] active:text-white disabled:opacity-0 disabled:pointer-events-none pointer-coarse:hidden`
@@ -59,10 +60,10 @@ export function VideoPreview({ artifact, onError }: { artifact: Artifact; onErro
   return (
     <>
       <video className={previewMedia} ref={video} src={artifact.raw_url} controls preload="metadata" playsInline onError={onError} />
-      <button type="button" className="button ghost preview-larger mt-[8px]" aria-haspopup="dialog" onClick={(event) => openDialog(event, () => {
+      <Button className="ghost preview-larger mt-[8px]" aria-haspopup="dialog" onClick={(event) => openDialog(event, () => {
         video.current?.pause()
         setStart(video.current?.currentTime ?? 0)
-      })}><Svg name="expand" />open larger</button>
+      })}><Svg name="expand" />open larger</Button>
       {start !== null && <Viewer artifact={artifact} start={start} onClose={() => setStart(null)} />}
     </>
   )
@@ -268,7 +269,7 @@ function Viewer({ artifact, alone = false, start = 0, onClose }: { artifact: Art
             // Phones pinch to zoom: the zoom buttons hide there, so the name has room.
             <span className="viewer-zoom-tools contents [@media(pointer:coarse)_and_(max-width:700px)]:hidden">
               <button type="button" className={viewerButton} aria-label="zoom out" title="zoom out (-)" disabled={view.scale <= 1} onClick={() => zoom((scale) => scale / 1.5)}><Svg name="minus" /></button>
-              <button type="button" className={`${viewerButton} viewer-zoom min-w-[52px]! pointer-coarse:min-w-(--target)!`} aria-label="fit to screen" title="fit to screen (0)" onClick={() => setView(fit)}>
+              <button type="button" className={`${viewerButton} viewer-zoom min-w-[52px]! pointer-coarse:min-w-(--spacing-target-coarse)!`} aria-label="fit to screen" title="fit to screen (0)" onClick={() => setView(fit)}>
                 {actual === null ? 'fit' : `${Math.round(actual * 100)}%`}
               </button>
               <button type="button" className={viewerButton} aria-label="zoom in" title="zoom in (+)" disabled={view.scale >= most()} onClick={() => zoom((scale) => scale * 1.5)}><Svg name="plus" /></button>

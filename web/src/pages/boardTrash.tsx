@@ -5,7 +5,7 @@ import { ListMore, ListRows } from '../ListDetail'
 import { focusLost, notice } from '../notice'
 import { actsOnOnePress, isSecondPress } from '../onePress'
 import { Ago } from '../Time'
-import { Button, PageHeader } from '../ui'
+import { buttonStyle, Button, PageHeader } from '../ui'
 import { BoardFailure, type BoardSummary, listTrash, purgeBoard, restoreBoard, type TrashedBoard, trashBoard } from './boardApi'
 
 export const PAGE_SIZE = 50
@@ -171,7 +171,7 @@ export function Component() {
     <main className="page max-w-none p-0">
       <title>trash · board · neenmachine</title>
       <PageHeader title="board trash">
-        <Link ref={close} className="button ghost min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse" to="/board">close trash</Link>
+        <Link ref={close} data-primitive="" data-ui="button" className={`${buttonStyle} button ghost min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to="/board">close trash</Link>
       </PageHeader>
       <div className="box-border w-full max-w-[44rem] px-gutter pt-[24px] pb-[64px] [@media(width<=480px)]:pt-[16px]">
         <section className="[&>.list-note]:mt-[12px] [&>.list-note]:p-0" aria-labelledby="trash-heading">
@@ -219,8 +219,8 @@ function PurgeDialog({ board, onClose, onPurged }: { board: TrashedBoard; onClos
   return <Dialog open title={`delete ${board.title} permanently?`} intent="danger" busy={busy} onOpenChange={onClose}
     description="the board and its history are deleted. this cannot be undone.">
     {(cancel, complete) => <>
-      {error && <p className="form-error" role="alert">{error}</p>}
-      <div className="actions dialog-actions">{cancel}
+      {error && <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{error}</p>}
+      <div className="actions flex flex-wrap items-center gap-1.5 dialog-actions mt-2.5">{cancel}
         <Button className="danger" busy={busy} onClick={async () => {
           setBusy(true)
           setError('')

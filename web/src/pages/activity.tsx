@@ -9,7 +9,7 @@ import { textWorker, usePrefetchTextWorker, useTextWorker } from '../textWorker'
 import type { MarkdownProps } from '../Markdown'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
-import { type ChoiceOption, CutStart, Glyph as FileGlyph, PageHeader, Popover, SearchField, Select, metaStyle, factsStyle } from '../ui'
+import { Button, buttonStyle, type ChoiceOption, CutStart, Glyph as FileGlyph, PageHeader, Popover, SearchField, Select, metaStyle, factsStyle } from '../ui'
 import { kindOfName } from './artifactsApi'
 import { isArcRef, isComment, priorities as ticketPriorities, statuses, type Comment, type Status, type Ticket } from './tasksApi'
 import { statusName } from './tasksFilters'
@@ -73,8 +73,8 @@ const shapes: Record<Shape, ReactNode> = {
   merge: <g {...stroke}><circle cx="4.5" cy="4" r="1.5" /><circle cx="4.5" cy="12" r="1.5" /><circle cx="11.5" cy="9" r="1.5" /><path d="M4.5 5.5v5M4.5 5.5C4.5 8 6.5 9 10 9" /></g>,
   circle: <circle cx="8" cy="8" r="5.5" {...stroke} />,
   half: <><circle cx="8" cy="8" r="5.5" {...stroke} /><path d="M8 4.5a3.5 3.5 0 0 1 0 7Z" fill="currentColor" /></>,
-  done: <><circle cx="8" cy="8" r="6.25" fill="currentColor" /><path d="M5.5 8.25 7.25 10l3.25-3.5" {...stroke} stroke="var(--bg)" /></>,
-  failed: <><circle cx="8" cy="8" r="6.25" fill="currentColor" /><path d="M6 6l4 4M10 6l-4 4" {...stroke} stroke="var(--bg)" /></>,
+  done: <><circle cx="8" cy="8" r="6.25" fill="currentColor" /><path d="M5.5 8.25 7.25 10l3.25-3.5" {...stroke} stroke="var(--color-canvas)" /></>,
+  failed: <><circle cx="8" cy="8" r="6.25" fill="currentColor" /><path d="M6 6l4 4M10 6l-4 4" {...stroke} stroke="var(--color-canvas)" /></>,
   comment: <path d="M2.75 3.25h10.5v7H7.5l-3 2.5v-2.5H2.75Z" {...stroke} />,
   person: <g {...stroke}><circle cx="8" cy="5.5" r="2.5" /><path d="M3 13.5c.5-2.5 2.5-3.75 5-3.75s4.5 1.25 5 3.75" /></g>,
   commit: <g {...stroke}><circle cx="8" cy="8" r="2.5" /><path d="M1.5 8h4M10.5 8h4" /></g>,
@@ -224,8 +224,8 @@ export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate 
 function PollStatus({ source }: { source: Source }) {
   const { name, status, last_polled_at, last_success_at, error } = source
   const dot = <StatusDot source={source} />
-  if (status === 'failed') return <Popover label={`${name} poll failed`} trigger={<button type="button" className="button border-transparent hover:border-transparent active:border-transparent" title={`${name} poll failed`}>
-    <span className="inline-flex items-center gap-[6px] whitespace-nowrap">{dot}{name}<span className="inline-flex items-center gap-[6px] whitespace-nowrap">· <strong className="text-danger">failed</strong></span></span></button>}>
+  if (status === 'failed') return <Popover label={`${name} poll failed`} trigger={<Button className="border-transparent hover:border-transparent active:border-transparent" title={`${name} poll failed`}>
+    <span className="inline-flex items-center gap-[6px] whitespace-nowrap">{dot}{name}<span className="inline-flex items-center gap-[6px] whitespace-nowrap">· <strong className="text-danger">failed</strong></span></span></Button>}>
     {() => <p>{error ?? 'unknown error'}. last success: {last_success_at ? date.format(new Date(last_success_at)) : 'never'}.</p>}
   </Popover>
   return <span className="inline-flex items-center gap-[6px] whitespace-nowrap [@media(max-width:700px)]:hidden" title={last_polled_at ? `polled ${date.format(new Date(last_polled_at))}` : undefined}>
@@ -394,7 +394,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
   const artifact = event?.kind === 'artifact_uploaded'
   const ticketEvent = event?.source === 'neenmachine' && ticketKinds.has(event.kind)
   const parent = typeof reply === 'object' && reply.detail?.type === 'neenmachine_ticket' ? reply.detail : null
-  const openTicket = ticketEvent && ticketHref(event?.url) ? <p><Link className="button pointer-coarse:min-h-target-coarse" to={event.url}>open ticket</Link></p> : null
+  const openTicket = ticketEvent && ticketHref(event?.url) ? <p><Link data-primitive="" data-ui="button" className={`${buttonStyle} button pointer-coarse:min-h-target-coarse min-h-target-pointer min-w-target-pointer pointer-coarse:min-w-target-coarse`} to={event.url}>open ticket</Link></p> : null
   // Fetch the preview code while the detail loads.
   useEffect(() => void (artifact && loadPreview().catch(() => {})), [artifact])
   // An uploaded file opens in artifacts from its preview instead.
@@ -403,7 +403,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
   const gitObject = event?.source === 'github' && href ? /^https:\/\/github\.com\/[^/]+\/[^/]+\/(pull|issues)\/[1-9]\d*(?:#.*)?$/.exec(href)?.[1] : null
   const gitName = gitObject === 'pull' ? 'pull request' : 'issue'
   const title = gitDetail ? `#${gitDetail.context.number} ${gitDetail.context.title}` : event?.title
-  const retry = <button type="button" className="text-action" aria-disabled={retrying || undefined} onClick={() => {
+  const retry = <button type="button" className="min-h-target-coarse -mx-[.35rem] -my-3 border-0 bg-transparent px-[.35rem] py-3 text-muted [font:inherit] underline decoration-line-strong underline-offset-[.2em] cursor-pointer touch-manipulation hover:enabled:text-fg hover:enabled:decoration-current active:enabled:text-fg disabled:no-underline disabled:cursor-progress" aria-disabled={retrying || undefined} onClick={() => {
     if (retrying) return
     if (ticketEvent) setRetrying(true)
     else setReply('loading')
@@ -413,13 +413,13 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
   const fileId = artifact && typeof reply === 'object' && !reply.error && reply.status !== 404 && reply.detail?.type === 'neenmachine' && reply.detail.artifact_id
   // The shared summary supplies the destination once it knows the file's current folder.
   const openArtifact = artifact && typeof event.url === 'string' && /^\/artifacts\/[0-9a-f]{32}$/.test(event.url)
-    ? <p><Link className="button" to={event.url}>open in artifacts</Link></p> : null
+    ? <p><Link data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={event.url}>open in artifacts</Link></p> : null
   return <article className="event-detail [&_.button:not([role=tab])]:mt-2
     [&_.artifact-actions_.button:not(.primary)]:border-transparent [&_.artifact-actions_.button:not(.primary)]:hover:border-transparent [&_.artifact-actions_.button:not(.primary)]:active:border-transparent" aria-busy={reply === 'loading' || retrying}>
     {kindLine}
     {parent || artifact ? <p>{title}</p> : <h2>{title ?? 'activity event'}</h2>}
     {gitDetail && event?.title !== gitDetail.context.title && <p>{event?.title}</p>}
-    {!event && reply !== 'loading' && <p className="muted">this event is not in the loaded list.</p>}
+    {!event && reply !== 'loading' && <p className="text-muted">this event is not in the loaded list.</p>}
     {event && <p className={`${metaStyle} mt-[.35rem] mb-0 mx-0 text-[12px]`}>
       <span>{event.source}</span>
       {event.actor && <span>{event.actor}</span>}
@@ -432,28 +432,28 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     {!ticketEvent && event && href && <p><a className={`button${gitObject ? ' pointer-coarse:min-h-target-coarse' : ''}`} href={gitObject ? href.split('#')[0] : href} target="_blank" rel="noreferrer noopener">
       {gitObject ? `open ${gitName} on GitHub` : event.source === 'neenmachine' ? 'open' : `open on ${event.source}`}<span aria-hidden="true"> ↗</span>
     </a></p>}
-    {reply === 'loading' ? <p className="muted" role="status">{ticketEvent ? 'loading ticket context…' : 'loading details…'}</p>
+    {reply === 'loading' ? <p className="text-muted" role="status">{ticketEvent ? 'loading ticket context…' : 'loading details…'}</p>
       : ticketEvent && (reply === 'failed' || reply.error) ?
         (typeof reply === 'object' && reply.status === 404 && reply.event
-          ? <div><h3 className="mx-0 mt-7 mb-2 text-[1rem]">ticket unavailable</h3><p className="muted">it may be deleted, in trash, or no longer visible.</p></div>
+          ? <div><h3 className="mx-0 mt-7 mb-2 text-[1rem]">ticket unavailable</h3><p className="text-muted">it may be deleted, in trash, or no longer visible.</p></div>
           : typeof reply === 'object' && reply.status === 404
-            ? <p className="muted">activity event not found.</p>
+            ? <p className="text-muted">activity event not found.</p>
             : <p role="alert">could not load the ticket context. {retry}</p>)
       : reply === 'failed' ? <p role="alert">details are unavailable. {retry}</p>
       // A missing event (404) has no event to retry; provider errors (403, 502, 503) can pass on a later try.
       // 403: the repo is outside NM_GITHUB_REPOS. Not a failure; the original page is one click away.
-      : reply.status === 404 && artifact ? <p className="muted">activity event not found.</p>
-      : reply.status === 404 && gitObject ? <div><h3 className="mx-0 mt-7 mb-2 text-[1rem]">{gitName} unavailable</h3><p className="muted">it may have been deleted or is no longer visible.</p></div>
-      : reply.status === 403 && reply.error === 'GitHub denied access to this object' ? <p className="muted">GitHub denied access to this {gitName}.</p>
-      : reply.status === 403 ? <p className="muted">details are not enabled for {event?.scope ?? 'this repository'}.</p>
+      : reply.status === 404 && artifact ? <p className="text-muted">activity event not found.</p>
+      : reply.status === 404 && gitObject ? <div><h3 className="mx-0 mt-7 mb-2 text-[1rem]">{gitName} unavailable</h3><p className="text-muted">it may have been deleted or is no longer visible.</p></div>
+      : reply.status === 403 && reply.error === 'GitHub denied access to this object' ? <p className="text-muted">GitHub denied access to this {gitName}.</p>
+      : reply.status === 403 ? <p className="text-muted">details are not enabled for {event?.scope ?? 'this repository'}.</p>
       : reply.error ? <p role="alert">details are unavailable: {reply.error.toLowerCase()}.{reply.event && <> {retry}</>}</p>
       : fileId ? <Uploaded id={fileId} fallbackLink={openArtifact} />
-      : artifact ? <p className="muted">no artifact preview is available for this event.</p>
+      : artifact ? <p className="text-muted">no artifact preview is available for this event.</p>
       : parent ? <TicketParent detail={parent} link={openTicket} />
       : reply.detail ? <DetailView detail={reply.detail} markdown={{
         repo: event?.source === 'github' ? event.scope ?? undefined : undefined, event: id, itemUrl: href ?? undefined,
       }} />
-      : <p className="muted">no details for this event.</p>}
+      : <p className="text-muted">no details for this event.</p>}
   </article>
 }
 
@@ -479,12 +479,12 @@ function TicketParent({ detail: { ticket, change, comments, comments_truncated }
     </section>
     <section className="mt-6">
       <h3 className="mx-0 mt-7 mb-2 text-[1rem]">recent comments</h3>
-      {comments.length === 0 && <p className="muted">no comments yet.</p>}
+      {comments.length === 0 && <p className="text-muted">no comments yet.</p>}
       {comments.map(comment => <TicketComment key={comment.id} comment={comment} className={comment.event ? 'border border-line-strong bg-selected p-3 [&>:last-child]:mb-0' : undefined}
         label={comment.event ? 'event comment' : undefined}>
-        {comment.body_truncated && <p className="muted">comment is shortened. open ticket to read it in full.</p>}
+        {comment.body_truncated && <p className="text-muted">comment is shortened. open ticket to read it in full.</p>}
       </TicketComment>)}
-      {comments_truncated && <p className="muted">showing {comments.length} comments. open ticket for the full conversation.</p>}
+      {comments_truncated && <p className="text-muted">showing {comments.length} comments. open ticket for the full conversation.</p>}
     </section>
   </div>
 }
@@ -510,8 +510,8 @@ function ContextDescription({ children, truncated, shortened }: { children: Reac
         tabIndex={!expanded && overflows ? 0 : undefined} aria-label={!expanded && overflows ? 'description preview' : undefined}>
         <div>{children}</div>
       </div>
-      {truncated ? <p className="muted">{shortened}</p>
-        : (overflows || expanded) && <button type="button" className="text-action pointer-coarse:min-h-target-coarse" aria-expanded={expanded} aria-controls={descriptionId}
+      {truncated ? <p className="text-muted">{shortened}</p>
+        : (overflows || expanded) && <button type="button" className="min-h-target-coarse -mx-[.35rem] -my-3 border-0 bg-transparent px-[.35rem] py-3 text-muted [font:inherit] underline decoration-line-strong underline-offset-[.2em] cursor-pointer touch-manipulation hover:enabled:text-fg hover:enabled:decoration-current active:enabled:text-fg disabled:no-underline disabled:cursor-progress pointer-coarse:min-h-target-coarse" aria-expanded={expanded} aria-controls={descriptionId}
           onClick={(event) => {
             const button = event.currentTarget
             setExpanded(!expanded)
@@ -534,8 +534,8 @@ type Context = Omit<MarkdownProps, 'text'>
 
 function BodyText({ text, truncated, empty, markdown }: { text: Text; truncated: boolean; empty: string; markdown: Context }) {
   return <>
-    {text ? <Markdown text={text} {...markdown} /> : <p className="muted">{empty}</p>}
-    {truncated && <p className="muted">the text is cut here; the rest is on the original page.</p>}
+    {text ? <Markdown text={text} {...markdown} /> : <p className="text-muted">{empty}</p>}
+    {truncated && <p className="text-muted">the text is cut here; the rest is on the original page.</p>}
   </>
 }
 
@@ -611,11 +611,11 @@ function PrDetail({ detail, markdown }: { detail: Extract<Detail, { type: 'githu
   const files = detail.files?.length ?? 0
   return <>
     <div role="tablist" className="sticky top-(--sticky-bar) z-1 mt-2 mb-0 -mx-[28px] box-border flex h-(--pr-tabs-height) gap-[4px] border-b border-line-soft bg-canvas px-[28px] py-[6px] [@media(max-width:700px)]:-mx-[16px] [@media(max-width:700px)]:px-[16px]" aria-label="pull request" onKeyDown={onKeyDown}>
-      {prTabs.map(name => <button key={name} ref={button => { buttons.current[name] = button }} type="button" role="tab"
-        id={`${id}-${name}`} className="button ghost toggle" aria-selected={name === tab} aria-controls={name === tab ? `${id}-panel` : undefined}
+      {prTabs.map(name => <Button key={name} ref={button => { buttons.current[name] = button }}  role="tab"
+        id={`${id}-${name}`} className="ghost" compact aria-selected={name === tab} aria-controls={name === tab ? `${id}-panel` : undefined}
         tabIndex={name === tab ? 0 : -1} onClick={() => name !== tab && show(name, false)}>
-        {name === 'files' ? <>files <span className="muted">{detail.files_truncated ? `${files}+` : detail.files === null ? null : files}</span></> : name}
-      </button>)}
+        {name === 'files' ? <>files <span className="text-muted">{detail.files_truncated ? `${files}+` : detail.files === null ? null : files}</span></> : name}
+      </Button>)}
     </div>
     <div role="tabpanel" tabIndex={0} id={`${id}-panel`} aria-labelledby={`${id}-${tab}`}>
       {tab === 'description' ? <>
@@ -625,10 +625,10 @@ function PrDetail({ detail, markdown }: { detail: Extract<Detail, { type: 'githu
           ['closed', !detail.merged_at && when(detail.closed_at)], ['labels', detail.labels.join(', ')],
         ]} />
         <GitHubContext detail={detail} markdown={markdown} />
-      </> : detail.files === null ? <p className="muted">files are unavailable. {problem(detail, 'files')}</p> : <>
-        {files === 0 && <p className="muted">no changed files.</p>}
+      </> : detail.files === null ? <p className="text-muted">files are unavailable. {problem(detail, 'files')}</p> : <>
+        {files === 0 && <p className="text-muted">no changed files.</p>}
         {files > 3 && <ul className="mt-4 mx-0 mb-0 list-none rounded-control border border-line-soft p-0 text-[12px]" aria-label="changed files">{detail.files.map((file, n) => <li key={n} className="not-first:border-t not-first:border-line-soft">
-          <a className="flex min-h-[28px] items-center gap-[12px] px-[10px] no-underline focus-visible:outline-offset-[-2px] hover:bg-hover active:bg-selected active:text-fg active:duration-0 pointer-coarse:min-h-(--target)" href={`#${id}-file-${n}`} onClick={event => {
+          <a className="flex min-h-[28px] items-center gap-[12px] px-[10px] no-underline focus-visible:outline-offset-[-2px] hover:bg-hover active:bg-selected active:text-fg active:duration-0 pointer-coarse:min-h-(--spacing-target-coarse)" href={`#${id}-file-${n}`} onClick={event => {
             event.preventDefault()
             const section = document.getElementById(`${id}-file-${n}`)
             section?.scrollIntoView({ block: 'start' })
@@ -644,8 +644,8 @@ function PrDetail({ detail, markdown }: { detail: Extract<Detail, { type: 'githu
             {file.status && <span>{file.status}</span>}
             <Counts file={file} />
           </p>
-          {file.patch ? <Diff filename={file.filename} patch={file.patch} language={languageOf(file.filename)} /> : <p className="muted">{noPatch(file)}</p>}
-          {file.patch_truncated && <p className="muted">diff cut at 300 lines.</p>}
+          {file.patch ? <Diff filename={file.filename} patch={file.patch} language={languageOf(file.filename)} /> : <p className="text-muted">{noPatch(file)}</p>}
+          {file.patch_truncated && <p className="text-muted">diff cut at 300 lines.</p>}
         </section>)}
         {(detail.files_truncated || detail.files.some(file => file.patch_truncated || !file.patch)) && <p>
           {detail.files_truncated && 'showing the first 20 files. '}open the pull request to see the full diff.
@@ -659,7 +659,7 @@ function Uploaded({ id, fallbackLink }: { id: string; fallbackLink: ReactNode })
   const [module, setModule] = useState(preview)
   useEffect(() => void (module === undefined && loadPreview().then(setModule, () => setModule(null))), [module])
   if (module === null) return <>{fallbackLink}<p role="alert">cannot load the preview. reload the page.</p></>
-  return module ? <module.ArtifactSummary id={id} head={fallbackLink} /> : <>{fallbackLink}<p className="muted" role="status">loading preview…</p></>
+  return module ? <module.ArtifactSummary id={id} head={fallbackLink} /> : <>{fallbackLink}<p className="text-muted" role="status">loading preview…</p></>
 }
 
 function problem(detail: GitHubParent, section: keyof GitHubParent['problems']) {
@@ -695,9 +695,9 @@ function GitHubContext({ detail, markdown }: { detail: GitHubParent; markdown: C
     </section>}
     <section className="mt-6">
       <h3 className="mx-0 mt-7 mb-2 text-[1rem]">{reviewEvent ? 'conversation around this review' : around ? 'conversation around this comment' : 'recent comments'}</h3>
-      {problem(detail, 'event') && <p className="muted">the event {reviewEvent ? 'review' : 'comment'} is unavailable. {problem(detail, 'event')}</p>}
-      {(conversation === null || problem(detail, 'conversation')) && <p className="muted">{conversation ? 'nearby conversation' : 'conversation'} unavailable. {problem(detail, 'conversation')}</p>}
-      {conversation?.items.length === 0 && <p className="muted">{reviewEvent ? 'no reviews to show.' : 'no comments yet.'}</p>}
+      {problem(detail, 'event') && <p className="text-muted">the event {reviewEvent ? 'review' : 'comment'} is unavailable. {problem(detail, 'event')}</p>}
+      {(conversation === null || problem(detail, 'conversation')) && <p className="text-muted">{conversation ? 'nearby conversation' : 'conversation'} unavailable. {problem(detail, 'conversation')}</p>}
+      {conversation?.items.length === 0 && <p className="text-muted">{reviewEvent ? 'no reviews to show.' : 'no comments yet.'}</p>}
       {conversation?.items.map(item => <article key={item.id} className={item.event ? 'mt-4 border border-line-strong bg-selected p-3 [&>:last-child]:mb-0' : 'mt-4 border-t border-line-soft pt-3'}>
         <p className={`${metaStyle} mt-[.35rem] mb-0 mx-0 text-[12px]`}>
           {item.event && <strong>{reviewEvent ? 'event review' : 'event comment'}</strong>}
@@ -708,7 +708,7 @@ function GitHubContext({ detail, markdown }: { detail: GitHubParent; markdown: C
           <BodyText text={item.body} truncated={false} empty="no text." markdown={item.event ? markdown : parentMarkdown} />
         </ContextDescription>
       </article>)}
-      {conversation && (conversation.truncated_before || conversation.truncated_after) && <p className="muted">this is a partial conversation. open on GitHub for the full thread.</p>}
+      {conversation && (conversation.truncated_before || conversation.truncated_after) && <p className="text-muted">this is a partial conversation. open on GitHub for the full thread.</p>}
     </section>
   </div>
 }
@@ -718,14 +718,14 @@ function DetailView({ detail, markdown }: { detail: Detail; markdown: Context })
     case 'github_pr': return <PrDetail detail={detail} markdown={markdown} />
     case 'github_parent': return <GitHubContext detail={detail} markdown={markdown} />
     case 'github_push': return <>
-      {detail.commits.length === 0 && <p className="muted">no commits returned.</p>}
+      {detail.commits.length === 0 && <p className="text-muted">no commits returned.</p>}
       <ul className="mt-5 mx-0 mb-0 list-none p-0">{detail.commits.map((commit, n) => <li key={n} className="border-t border-line-soft py-[.3rem] wrap-anywhere">
         {commit.sha && markdown.repo ? <a href={`https://github.com/${markdown.repo}/commit/${commit.sha}`} {...external}><code>{commit.sha.slice(0, 7)}</code></a>
           : <code>{commit.sha?.slice(0, 7) ?? '???????'}</code>} {commit.message?.slice(0, 200).split('\n')[0] ?? ''}
-        {commit.message_truncated && <span className="muted"> (message cut)</span>}
-        {commit.author && <span className="muted"> · {commit.author}</span>}
+        {commit.message_truncated && <span className="text-muted"> (message cut)</span>}
+        {commit.author && <span className="text-muted"> · {commit.author}</span>}
       </li>)}</ul>
-      {detail.commits_truncated && <p className="muted">some commits are not shown. open on GitHub for the full range.</p>}
+      {detail.commits_truncated && <p className="text-muted">some commits are not shown. open on GitHub for the full range.</p>}
     </>
     case 'github_create': return <Facts rows={[['ref', detail.ref && <code>{detail.ref}</code>]]} />
     case 'github_release': return <>
@@ -810,12 +810,12 @@ function Timeline({ query, initial, tick, onClear }: { query: string; initial?: 
     dispatch({ type: 'load', before })
   }, [selected, page, pending, failed])
   const footer = <>
-    {!page && pending && !failed && <p className="list-note muted" role="status">loading activity…</p>}
+    {!page && pending && !failed && <p className="list-note m-0 px-gutter py-3 text-muted" role="status">loading activity…</p>}
     <ListMore label="show older" loading={page ? 'loading older activity…' : 'loading activity…'} onLoad={loadMore} more={moreState(page, !!pending, failed)} />
   </>
   return <>
-    {page && page.events.length === 0 ? <p className="list-note muted" role="status">
-      {onClear ? <>no activity matches.{' '}<button type="button" className="text-action" onClick={onClear}>clear filters</button></>
+    {page && page.events.length === 0 ? <p className="list-note m-0 px-gutter py-3 text-muted" role="status">
+      {onClear ? <>no activity matches.{' '}<button type="button" className="min-h-target-coarse -mx-[.35rem] -my-3 border-0 bg-transparent px-[.35rem] py-3 text-muted [font:inherit] underline decoration-line-strong underline-offset-[.2em] cursor-pointer touch-manipulation hover:enabled:text-fg hover:enabled:decoration-current active:enabled:text-fg disabled:no-underline disabled:cursor-progress" onClick={onClear}>clear filters</button></>
         : query ? 'no activity matches. try a different search or filter.' : 'no activity yet. events appear here after a source polls.'}
     </p> : <ListDetail
       // A new query's rows start at the top; the last query's rows stay, dimmed, until they arrive. The list is there
@@ -824,12 +824,12 @@ function Timeline({ query, initial, tick, onClear }: { query: string; initial?: 
       items={items}
       group={event => dayLabel(event.occurred_at)}
       // The glyph is decoration; screen readers hear the kind word instead.
-      title={event => <><Glyph source={event.source} kind={event.kind} title={event.title} /><span className="sr-only">{label(event.kind)}: </span><span className="row-title [@media(max-width:700px)]:line-clamp-2 [@media(max-width:700px)]:leading-[1.35] [@media(max-width:700px)]:whitespace-normal [@media(max-width:700px)]:wrap-anywhere">
+      title={event => <><Glyph source={event.source} kind={event.kind} title={event.title} /><span className="sr-only">{label(event.kind)}: </span><span className="row-title truncate [@media(max-width:700px)]:line-clamp-2 [@media(max-width:700px)]:leading-[1.35] [@media(max-width:700px)]:whitespace-normal [@media(max-width:700px)]:wrap-anywhere">
         {displayTitle(event)}
       </span></>}
       meta={event => <>
-        <span className="cell w-auto max-w-52 pr-[16px] [@media(max-width:700px)]:hidden [@container(max-width:560px)]:hidden">{event.scope ?? event.source}</span>
-        <time className="cell time" dateTime={event.occurred_at}>{clock.format(new Date(event.occurred_at))}</time>
+        <span className="cell truncate text-end text-[12px] text-muted w-auto max-w-52 pr-[16px] [@media(max-width:700px)]:hidden [@container(max-width:560px)]:hidden">{event.scope ?? event.source}</span>
+        <time className="cell truncate text-end text-[12px] text-muted time [@container(max-width:300px)]:hidden w-[4.75rem]" dateTime={event.occurred_at}>{clock.format(new Date(event.occurred_at))}</time>
       </>}
       href={event => itemHref(event.url)}
       panel={(id, event) => <EventPanel key={id} id={id} item={event && { ...event, id: Number(id) }} />}
@@ -901,11 +901,11 @@ export function Component() {
         setFilter({ source: next, kind: nextKind === keyActivity ? null : nextKind })
       }} />
       <Select label="kind" value={kind} options={kindOptions} active={kind !== keyActivity} onValueChange={next => setFilter({ kind: next === keyActivity ? null : next })} />
-      {(source || kind !== keyActivity) && <button type="button" className="button ghost h-auto min-w-control min-h-control px-[6px] py-0 font-normal wrap-anywhere" onClick={e => {
+      {(source || kind !== keyActivity) && <Button className="ghost h-auto min-w-control min-h-control px-[6px] py-0 font-normal wrap-anywhere" compact onClick={e => {
         // The button goes away: focus moves to the first filter, not the page.
         e.currentTarget.parentElement?.querySelector('button')?.focus()
         setFilter({ source: null, kind: null })
-      }}>clear</button>}
+      }}>clear</Button>}
       <SearchField value={search} onChange={setSearch} label="search titles" placeholder="search titles" />
     </div>
     <Timeline query={filter} tick={tick} initial={filter === initialQuery ? initial : undefined}

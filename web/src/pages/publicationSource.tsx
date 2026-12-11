@@ -1,6 +1,6 @@
 import { type InfiniteData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { type ChoiceOption, Combobox, Glyph } from '../ui'
+import { Button, type ChoiceOption, Combobox, Glyph } from '../ui'
 import { type Crumb, type Listing, list, pageSize } from './artifactsApi'
 import { failure } from './artifactCommands'
 import { type FieldEvent, kept, key, type Results, shown, start, step } from './artifactSearch'
@@ -35,14 +35,14 @@ export function PublicationFile({ file, previous, onFile, disabled }: {
       const input = event.currentTarget
       void choose(input.files).finally(() => { input.value = '' })
     }} />
-    <button type="button" className="button mb-[8px] w-full [&]:min-h-[64px] border border-dashed border-line-strong" disabled={disabled} onClick={() => input.current?.click()}
+    <Button className="mb-[8px] w-full [&]:min-h-[64px] border border-dashed border-line-strong" disabled={disabled} onClick={() => input.current?.click()}
       onDragOver={event => event.preventDefault()} onDrop={event => {
         event.preventDefault()
         if (!disabled) void choose(event.dataTransfer.files)
-      }}><Glyph name="upload" />{file ? 'choose a different file' : 'choose an HTML or ZIP file'}</button>
-    {error && <p className="form-error" role="alert">{error}</p>}
-    {file ? <p className="publication-file flex flex-wrap items-center gap-[8px] [&>strong]:min-w-0" role="status"><Glyph name={/\.zip$/i.test(file.name) ? 'other' : 'html'} /><strong>{file.name}</strong><span className="muted">selected</span></p>
-      : previous ? <p role="status">reselect {previous}. the draft saved its name, not the file.</p> : !error && <p className="muted">or drop one file on the choose button.</p>}
+      }}><Glyph name="upload" />{file ? 'choose a different file' : 'choose an HTML or ZIP file'}</Button>
+    {error && <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{error}</p>}
+    {file ? <p className="publication-file flex flex-wrap items-center gap-[8px] [&>strong]:min-w-0" role="status"><Glyph name={/\.zip$/i.test(file.name) ? 'other' : 'html'} /><strong>{file.name}</strong><span className="text-muted">selected</span></p>
+      : previous ? <p role="status">reselect {previous}. the draft saved its name, not the file.</p> : !error && <p className="text-muted">or drop one file on the choose button.</p>}
   </>
 }
 
@@ -141,12 +141,12 @@ function ArtifactSearch({ source, onSource }: { source?: Crumb; onSource: (sourc
       }}
       onClear={field.selected && (() => send({ type: 'clear' }))} />
     {/* An open list shows the failure and its retry as a row, so it never covers them here. */}
-    {failed ? !field.open && <><p role="alert" className="form-error">{field.error}</p><button type="button" className="button" onMouseDown={event => event.preventDefault()} onClick={event => {
+    {failed ? !field.open && <><p role="alert" className="form-error m-0 text-[12px] text-danger empty:hidden">{field.error}</p><Button onMouseDown={event => event.preventDefault()} onClick={event => {
       // The field keeps focus and its query (a press does not blur it; a keyboard retry returns to it).
       event.currentTarget.parentElement?.querySelector('input')?.focus()
       again()
-    }}>retry files</button></>
-      : <p className="muted" role="status">{view.status}</p>}
+    }}>retry files</Button></>
+      : <p className="text-muted" role="status">{view.status}</p>}
   </div>
 }
 
@@ -174,8 +174,8 @@ function FolderBrowser({ source, onSource }: { source?: Crumb; onSource: (source
   const chosen = !!here && source?.id === here.id
   return <div className="publication-picker m-0 mb-[10px] [&_.actions:not(:empty)]:mb-[8px] [&_.choice-field]:mb-[10px] [&_.choice-field]:w-full">
     {/* The open folder, when it is the chosen one, is named by its use button. */}
-    {source && source.id !== folder && <p className="publication-file flex flex-wrap items-center gap-[8px] [&>strong]:min-w-0" role="status"><strong>{source.name}</strong><span className="muted">selected</span></p>}
-    <nav className="crumbs m-0 -ml-[6px] mb-[8px] [&_.crumb:last-child]:min-w-0 [&_:is(button,[aria-current])]:min-w-0 [&_:is(button,[aria-current])]:overflow-hidden [&_:is(button,[aria-current])]:text-ellipsis [&_button]:max-w-[10rem] [&_button]:rounded-control [&_button]:border-0 [&_button]:bg-transparent [&_button]:px-[6px] [&_button]:py-[2px] [&_button]:text-muted [&_button]:[font:inherit] [&_button]:cursor-pointer hover:[&_button:hover]:bg-hover hover:[&_button:hover]:text-fg pointer-coarse:[&_button]:min-h-(--target) pointer-coarse:[&_.dots>button]:box-border pointer-coarse:[&_.dots>button]:min-w-(--target) pointer-coarse:[&_.dots>button]:me-[-9px]" aria-label="folder">
+    {source && source.id !== folder && <p className="publication-file flex flex-wrap items-center gap-[8px] [&>strong]:min-w-0" role="status"><strong>{source.name}</strong><span className="text-muted">selected</span></p>}
+    <nav className="crumbs m-0 -ml-[6px] mb-[8px] [&_.crumb:last-child]:min-w-0 [&_:is(button,[aria-current])]:min-w-0 [&_:is(button,[aria-current])]:overflow-hidden [&_:is(button,[aria-current])]:text-ellipsis [&_button]:max-w-[10rem] [&_button]:rounded-control [&_button]:border-0 [&_button]:bg-transparent [&_button]:px-[6px] [&_button]:py-[2px] [&_button]:text-muted [&_button]:[font:inherit] [&_button]:cursor-pointer hover:[&_button:hover]:bg-hover hover:[&_button:hover]:text-fg pointer-coarse:[&_button]:min-h-(--spacing-target-coarse) pointer-coarse:[&_.dots>button]:box-border pointer-coarse:[&_.dots>button]:min-w-(--spacing-target-coarse) pointer-coarse:[&_.dots>button]:me-[-9px]" aria-label="folder">
       {deep && <span className="crumb dots"><button type="button" aria-label="artifacts" title={path.map(crumb => crumb.name).join(' › ')} onClick={() => setFolder('')}>…</button></span>}
       {(deep ? path.slice(-2) : path).map((crumb, at) => <span key={crumb.id} className="crumb">
         {(at > 0 || deep) && <Glyph name="chevron" />}
@@ -183,13 +183,13 @@ function FolderBrowser({ source, onSource }: { source?: Crumb; onSource: (source
           : <button type="button" onClick={() => setFolder(crumb.id)}><bdi>{crumb.name}</bdi></button>}
       </span>)}
     </nav>
-    {query.isError ? <><p role="alert" className="form-error">{failure(query.error)}</p><button type="button" className="button" onClick={() => void query.refetch()}>retry sources</button></>
+    {query.isError ? <><p role="alert" className="form-error m-0 text-[12px] text-danger empty:hidden">{failure(query.error)}</p><Button onClick={() => void query.refetch()}>retry sources</Button></>
       : query.isPending ? <p role="status">{query.isPaused ? 'offline. reconnect to browse sources.' : 'loading sources…'}</p>
       : data === null && <p role="status">this folder no longer exists.</p>}
-    {here && <div className="actions">
-      <button type="button" className="button toggle" aria-pressed={chosen} onClick={() => onSource(here)}>{chosen ? 'using this folder' : 'use this folder'}</button>
+    {here && <div className="actions flex flex-wrap items-center gap-1.5">
+      <Button aria-pressed={chosen} onClick={() => onSource(here)}>{chosen ? 'using this folder' : 'use this folder'}</Button>
     </div>}
     {!!folders.length && <Combobox label="browse folders" value="" options={folders} onValueChange={setFolder} />}
-    {data && !folder && !folders.length && <p className="muted">no folders yet.</p>}
+    {data && !folder && !folders.length && <p className="text-muted">no folders yet.</p>}
   </div>
 }

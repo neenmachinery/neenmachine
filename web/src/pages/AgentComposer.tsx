@@ -39,7 +39,7 @@ export function AgentFeedback({ edit }: { edit?: () => void }) {
     banner = { title: 'The last action could not be completed', detail: 'Check the conversation before trying again.', tone: 'danger' }
   } else return null
   return <div className={`agent-banner ${banner.tone} flex flex-wrap items-center justify-between gap-x-[12px] gap-y-[6px] rounded-control border px-[12px] py-[8px] text-fg [&_p]:mx-0 [&_p]:mt-[2px] [&_p]:mb-0
-    ${banner.tone === 'danger' ? 'border-[color:color-mix(in_srgb,var(--red)_45%,var(--line-control))] bg-[color-mix(in_srgb,var(--red)_12%,var(--bg))]' : 'border-[color:color-mix(in_srgb,var(--yellow)_45%,var(--line-control))] bg-[color-mix(in_srgb,var(--yellow)_12%,var(--bg))]'}`}>
+    ${banner.tone === 'danger' ? 'border-[color:color-mix(in_srgb,var(--color-danger)_45%,var(--color-line-control))] bg-[color-mix(in_srgb,var(--color-danger)_12%,var(--color-canvas))]' : 'border-[color:color-mix(in_srgb,var(--color-warning)_45%,var(--color-line-control))] bg-[color-mix(in_srgb,var(--color-warning)_12%,var(--color-canvas))]'}`}>
     <div role="status"><strong>{banner.title}</strong>{banner.detail && <p>{banner.detail}</p>}</div>
     {banner.actions && <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]">{banner.actions}</div>}
   </div>
@@ -85,13 +85,13 @@ export function AgentComposer({ id, draft, ready, canWrite, thread, context, rem
         <p className="m-0 text-muted">Search your workspace, make sense of updates, or plan what to do next.</p>
       </div>}
       <AgentFeedback edit={() => composer.current?.focus()} />
-      <div className="agent-compose-card grid grid-cols-[minmax(0,1fr)] gap-[6px] rounded-float border border-(--line-control) bg-canvas p-[8px] focus-within:border-focus">
+      <div className="agent-compose-card grid grid-cols-[minmax(0,1fr)] gap-[6px] rounded-float border border-(--color-line-control) bg-canvas p-[8px] focus-within:border-fg">
         {context && <div className="agent-context-chip box-border flex min-w-0 max-w-full items-center justify-self-start rounded-control border border-line-soft bg-canvas pl-[8px] text-[12px]/normal text-muted"><span className="min-w-0 truncate" title={context.label}>{context.label}</span>
           <IconButton className="flex-none" aria-label="remove page context" disabled={draft.sending} onClick={removeContext}><Icon name="close" /></IconButton>
         </div>}
         <label className="sr-only" htmlFor={field}>message</label>
         <div className="agent-compose grid grid-cols-[minmax(0,1fr)_auto] items-end gap-[8px] [&>.button]:w-target-pointer [&>.button]:px-0 pointer-coarse:[&>.button]:w-target-coarse [&>.button_.glyph]:text-inherit">
-          <textarea id={field} className="input field-sizing-content w-full min-h-target-pointer max-h-[200px] resize-none overflow-auto border-0 bg-transparent p-[8px] font-sans text-[15px]/[24px] focus-visible:outline-none pointer-coarse:min-h-target-coarse pointer-coarse:text-[16px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]" ref={composer} rows={1} maxLength={8000}
+          <textarea id={field} data-primitive="" className="input box-border field-sizing-content w-full min-h-target-pointer max-h-[200px] resize-none overflow-auto border-0 bg-transparent p-[8px] font-sans text-[15px]/[24px] focus-visible:outline-none pointer-coarse:min-h-target-coarse pointer-coarse:text-[16px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px] rounded-control" ref={composer} rows={1} maxLength={8000}
             placeholder="write a message" disabled={!ready} readOnly={draft.sending} value={draft.text} onChange={(event) => draft.edit(event.target.value)}
             onKeyDown={(event) => {
               if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || composing(event)

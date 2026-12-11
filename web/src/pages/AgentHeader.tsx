@@ -68,7 +68,7 @@ export function ConversationHeading({ row, locked, saved, audit, setAudit, statu
       <Button type="submit" className="primary" busy={busy} failed={!!error} disabled={!title.trim() || title.trim() === row.title}>save</Button>
       <Button busy={busy} onClick={closeRename}>cancel</Button>
     </form>}
-    {error && <p className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--fg)_70%,var(--red))] col-span-full px-gutter py-[8px]" role="alert">{error}</p>}
+    {error && <p className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))] col-span-full px-gutter py-[8px]" role="alert">{error}</p>}
   </>
 }
 

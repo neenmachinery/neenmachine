@@ -7,7 +7,7 @@ import { Link, useNavigate, useParams } from 'react-router'
 import { ArtifactMeta, Preview } from '../ArtifactPreview'
 import { Dialog } from '../Dialog'
 import { notice } from '../notice'
-import { Button, Glyph, ignoreHotkey, listStep, Menu, PageHeader, PageState } from '../ui'
+import { buttonStyle, IconButton, Button, Glyph, ignoreHotkey, listStep, Menu, PageHeader, PageState } from '../ui'
 import { Crumbs, Curl, artifactShell } from './artifacts'
 import { failure, shellQuote } from './artifactCommands'
 import { Publication, canPublish } from './pagePublication'
@@ -65,7 +65,7 @@ export function Component() {
   if (query.isPending) return <SkeletonPage name="artifacts" shape="list-detail" />
   if (!artifact) {
     return <PageState title="not found" page={artifactShell} header={<Crumbs path={[]} current="not found" />}
-      message="this file does not exist. it was deleted, or the link is wrong." action={<Link className="button" to="/artifacts">back to artifacts</Link>} />
+      message="this file does not exist. it was deleted, or the link is wrong." action={<Link data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to="/artifacts">back to artifacts</Link>} />
   }
 
   return (
@@ -73,7 +73,7 @@ export function Component() {
       <title>{`${artifact.name} · neenmachine`}</title>
       <PageHeader title={<Crumbs path={path} current={artifact.name} />} />
       <article className="artifact-page max-w-[60rem] px-[28px] pt-[24px] pb-[48px] [@media(max-width:700px)]:p-[16px]">
-        <p className="event-kind"><Glyph name={artifact.kind} />{kindLabel(artifact)}</p>
+        <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-[12px]/[18px] font-medium text-muted"><Glyph name={artifact.kind} />{kindLabel(artifact)}</p>
         <h2 data-landing tabIndex={-1} className="artifact-name wrap-anywhere m-[0_0_.35rem] text-[18px] tracking-[-.01em] focus:outline-none">{artifact.name}</h2>
         <ArtifactView key={artifact.id} artifact={artifact}
           onTrashed={() => {
@@ -151,13 +151,13 @@ export function FolderPicker({ start, run, unavailable, errorRow = true }: {
   return (
     <div ref={picker} className="picker grid gap-[6px] data-[error-row]:[&>.form-error]:block data-[error-row]:[&>.form-error]:min-h-[18px] data-[error-row]:[&>.form-error]:m-0 data-[error-row]:[&>.form-error]:leading-[18px]" data-error-row={errorRow ? '' : undefined}>
       <p className="picker-head flex items-center gap-[6px] min-h-[28px] m-0 pb-[6px] border-b border-line-soft text-muted [&>.glyph]:mx-[6px]">
-        {at ? <button type="button" className="icon-button" aria-label="up one folder" title="up one folder" disabled={busy}
-          onClick={() => setAt(path.at(-2)?.id ?? '')}><Glyph name="up" /></button> : <Glyph name="folder" />}
+        {at ? <IconButton aria-label="up one folder" title="up one folder" disabled={busy}
+          onClick={() => setAt(path.at(-2)?.id ?? '')}><Glyph name="up" /></IconButton> : <Glyph name="folder" />}
         <span className="menu-label">{at ? path.map(({ name }) => name).join(' / ') || '…' : 'artifacts'}</span>
       </p>
-      {!listing ? <p className="muted picker-note py-[6px] px-[2px]" role="status">loading…</p>
-        : 'error' in listing ? <p className="form-error" role="alert">{listing.error}</p>
-        : listing.folders.length === 0 ? <p className="muted picker-note py-[6px] px-[2px]">no folders inside.</p>
+      {!listing ? <p className="text-muted picker-note py-[6px] px-[2px]" role="status">loading…</p>
+        : 'error' in listing ? <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{listing.error}</p>
+        : listing.folders.length === 0 ? <p className="text-muted picker-note py-[6px] px-[2px]">no folders inside.</p>
         : <ul className="picker-list max-h-[15rem] m-0 p-0 overflow-auto list-none" onKeyDown={(event) => {
           // ↓ ↑ Home End move between the folders, as in a menu.
           const buttons = [...event.currentTarget.querySelectorAll('button')]
@@ -166,10 +166,10 @@ export function FolderPicker({ start, run, unavailable, errorRow = true }: {
           event.preventDefault()
           buttons[next].focus()
         }}>{listing.folders.map((folder) => <li key={folder.id}>
-          <button type="button" className="menu-row focus-visible:-outline-offset-2 [&_.glyph:last-child]:w-3 [&_.glyph:last-child]:text-muted" disabled={busy} onClick={() => setAt(folder.id)}><Glyph name="folder" /><span className="menu-label">{folder.name}</span><Glyph name="chevron" /></button>
+          <Button className="w-full wrap-anywhere text-start [&]:justify-start [&]:px-2 [&_.menu-label]:min-w-0 [&_.menu-label]:flex-1 focus-visible:-outline-offset-2 [&_.glyph:last-child]:w-3 [&_.glyph:last-child]:text-muted" disabled={busy} onClick={() => setAt(folder.id)}><Glyph name="folder" /><span className="menu-label">{folder.name}</span><Glyph name="chevron" /></Button>
         </li>)}</ul>}
-      <p className="form-error" role="alert">{error}</p>
-      {here && loaded && !busy && !error ? <p className="muted picker-note py-[6px] px-[2px]">already in {name}</p> : (
+      <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{error}</p>
+      {here && loaded && !busy && !error ? <p className="text-muted picker-note py-[6px] px-[2px]">already in {name}</p> : (
         <Button className="primary" busy={busy} disabled={!loaded || !online} onClick={() => void move()}>
           {busy ? 'moving…' : `move to ${name}`}
         </Button>
@@ -200,9 +200,9 @@ export function ArtifactView({ artifact, onTrashed, children }: {
 
   return <>
     <ArtifactMeta artifact={artifact} />
-    {!online && <p className="muted" role="status">offline · changes are unavailable.</p>}
-    <div className="artifact-actions flex flex-wrap items-center gap-[6px] m-0 mt-[16px] [@media(max-width:700px)]:[&>.button]:min-h-[var(--target)]">
-      <Menu label="file actions" trigger={<button type="button" className="button" title="file actions"><Glyph name="more" /><span className="label">file actions</span></button>}>
+    {!online && <p className="text-muted" role="status">offline · changes are unavailable.</p>}
+    <div className="artifact-actions flex flex-wrap items-center gap-[6px] m-0 mt-[16px] [@media(max-width:700px)]:[&>.button]:min-h-[var(--spacing-target-coarse)]">
+      <Menu label="file actions" trigger={<Button title="file actions"><Glyph name="more" /><span className="label">file actions</span></Button>}>
         <a href={artifact.download_url} download={artifact.name}>download</a>
         {canPublish(artifact) && <button type="button" disabled={!online} onClick={() => setCommand('publish')}>publish page</button>}
         <button type="button" disabled={!online} onClick={() => setCommand('move')}>move to folder</button>

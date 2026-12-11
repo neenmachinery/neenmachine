@@ -69,12 +69,12 @@ export function PageHistory({ page, onClose, onPreview, onRestored }: {
   return <Dialog open title={`history of ${page.title}`} closeLabel="close"  busy={pending} onOpenChange={onClose} initialFocus="title"
     description="the newest 20 versions are kept. older ones are deleted on the next replace or restore.">
     {(close, complete) => <>
-      {failure && <p className="form-error" role="alert">{failure}</p>}
+      {failure && <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{failure}</p>}
       {versions.isPending ? <p role="status">loading versions…</p>
         : versions.isError ? <p role="alert">could not load the versions. <Button tabIndex={0} busy={versions.isFetching} onClick={() => void versions.refetch()}>retry</Button></p>
         : <ol className="my-[12px] list-none p-0 [&_p]:m-0 [&_p]:mb-[2px]">{versions.data.map(row => { const busy = restoring === row.version && restoreBusy; return <li key={row.version} className="border-t border-line-soft py-[10px] last:border-b">
           <Version row={row} title={page.title} />
-          {!row.current && <div className="actions mt-[8px]">
+          {!row.current && <div className="actions flex flex-wrap items-center gap-1.5 mt-[8px]">
             <Button tabIndex={0} onClick={() => complete(() => onPreview(row.version))}>preview</Button>
             {/* Keep both label widths reserved while the active label changes. */}
             <Button ref={actsOnOnePress} tabIndex={0} className="[&>span[hidden]]:inline [&>span[hidden]]:invisible" busy={busy} failed={!!failure && restoring === row.version} disabled={!online || (restoreBusy && restoring !== row.version)}
@@ -84,7 +84,7 @@ export function PageHistory({ page, onClose, onPreview, onRestored }: {
               onClick={event => setDeleting({ version: row.version, opener: event.currentTarget })}>delete…</Button>
           </div>}
         </li> })}</ol>}
-      <div className="actions justify-end" ref={node => { closeButton.current = node?.querySelector('button') ?? null }}>{close}</div>
+      <div className="actions flex flex-wrap items-center gap-1.5 justify-end" ref={node => { closeButton.current = node?.querySelector('button') ?? null }}>{close}</div>
       {deleting && <DeleteVersion page={page} version={deleting.version} onClose={() => setDeleting(undefined)}
         finalFocus={deleted => deleted ? closeButton.current ?? false : deleting.opener} />}
     </>}
@@ -131,8 +131,8 @@ function DeleteVersion({ page, version, onClose, finalFocus }: {
         onError: error => { if (isGone(error) && !deleted.current) done(complete, `version ${version} was already deleted.`) },
       })
     }}>
-      {remove.error && !gone && <p className="form-error" role="alert">{sentence(remove.error.message)}</p>}
-      <div className="actions">{cancel}<Button tabIndex={0} type="submit" className="danger" busy={remove.isPending} failed={remove.isError} disabled={!online}>
+      {remove.error && !gone && <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{sentence(remove.error.message)}</p>}
+      <div className="actions flex flex-wrap items-center gap-1.5">{cancel}<Button tabIndex={0} type="submit" className="danger" busy={remove.isPending} failed={remove.isError} disabled={!online}>
         {remove.isPending ? 'deleting…' : 'delete version'}</Button></div>
     </form>}
   </Dialog>

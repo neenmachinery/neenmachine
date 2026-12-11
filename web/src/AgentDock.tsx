@@ -4,7 +4,7 @@ import { ResizeHandle } from './AppShell'
 import { Dialog, focusInModal } from './Dialog'
 import { date } from './Time'
 import { defaultConversationTitle, plainPreview } from './pages/agentApi'
-import { Button, composing, focusLanding, Glyph, holdsFocus, Icon, IconButton, Menu } from './ui'
+import { iconButtonStyle, Button, composing, focusLanding, Glyph, holdsFocus, Icon, IconButton, Menu } from './ui'
 import { useAgentSession } from './pages/AgentSession'
 import { AgentThread } from './pages/AgentThread'
 
@@ -44,7 +44,7 @@ export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close
         <Glyph name="plus" />New
       </button>
     </Menu>,
-    controls: <Link className="icon-button inline-flex min-h-target-pointer min-w-target-pointer items-center justify-center pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse" data-ui="icon-button" aria-label="open agent page" title="open agent page" to={full} onClick={close}><Glyph name="open-page" /></Link>,
+    controls: <Link data-primitive="" className={`${iconButtonStyle} icon-button inline-flex min-h-target-pointer min-w-target-pointer items-center justify-center pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} data-ui="icon-button" aria-label="open agent page" title="open agent page" to={full} onClick={close}><Glyph name="open-page" /></Link>,
     close: closeControl,
   }} />
   if (panel) {
@@ -54,7 +54,7 @@ export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close
       if (opener) focusLanding(opener)
     }
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
-    return <aside ref={panelRef} id="agent-dock" className="agent-dock relative flex min-h-0 min-w-0 flex-col bg-canvas [&>.resize-handle]:[inset-inline:-4px_auto]" aria-label="agent dock" onKeyDown={(event) => {
+    return <aside ref={panelRef} id="agent-dock" className="agent-dock relative flex min-h-0 min-w-0 flex-col bg-canvas" aria-label="agent dock" onKeyDown={(event) => {
       if (event.key !== 'Escape' || event.defaultPrevented || composing(event) || holdsFocus()) return
       // React events from a portalled popup can bubble here even though focus is outside the panel.
       if (!event.currentTarget.contains(event.target as Node)) return

@@ -1,57 +1,10 @@
-@layer theme, base, vendor, legacy, components, vendor-overrides, utilities;
+@layer theme, base, vendor, vendor-overrides, utilities;
 
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 
-@import "./skeleton.css";
-@import "./style.css";
-
-/* Only migrated seams and their public-state fixture, not unmigrated routes or the published kit. */
-@source "./ui.tsx";
-@source "./choices.tsx";
-@source "./Dialog.tsx";
-@source "./AppShell.tsx";
-@source "./AgentDock.tsx";
-@source "./pages/agent.tsx";
-@source "./pages/AgentAccounts.tsx";
-@source "./pages/AgentApproval.tsx";
-@source "./pages/AgentComposer.tsx";
-@source "./pages/AgentHeader.tsx";
-@source "./pages/AgentLogin.tsx";
-@source "./pages/AgentThread.tsx";
-@source "./pages/AgentTranscript.tsx";
-@source "./Skeleton.tsx";
-@source "./Markdown.tsx";
-@source "./Code.tsx";
-@source "./ArtifactPreview.tsx";
-@source "./ImageViewer.tsx";
-@source "./notice.tsx";
-@source "./pages/activity.tsx";
-@source "./pages/artifact.tsx";
-@source "./pages/artifacts.tsx";
-@source "./pages/artifactsColumns.tsx";
-@source "./pages/artifactsTrash.tsx";
-@source "./pages/board.tsx";
-@source "./pages/boards.tsx";
-@source "./pages/boardTrash.tsx";
-@source "./pages/dashboard.tsx";
-@source "./pages/machineHealth.tsx";
-@source "./pages/pageHistory.tsx";
-@source "./pages/pageNotes.tsx";
-@source "./pages/pagePreview.tsx";
-@source "./pages/pagePublication.tsx";
-@source "./pages/pageReader.tsx";
-@source "./pages/pages.tsx";
-@source "./pages/publicationSource.tsx";
-@source "./pages/relay.tsx";
-@source "./pages/tasks.tsx";
-@source "./pages/tasksFilters.tsx";
-@source "./pages/tasksForms.tsx";
-@source "./pages/tasksLists.tsx";
-@source "./pages/tasksPanels.tsx";
-@source "./pages/tasksTrash.tsx";
-@source "./useListSelection.tsx";
-@source "./pages/ticketContext.tsx";
+/* App markup and the public choices fixture; exclude the published kit. */
+@source "./**/*.{ts,tsx}";
 @source "../check/choices-harness.tsx";
 
 @font-face {
@@ -86,7 +39,6 @@
   font-display: swap;
 }
 
-/* Keep tokens already in Tailwind namespaces available to legacy CSS too. */
 @theme static {
   --color-*: initial;
   --font-*: initial;
@@ -98,81 +50,48 @@
   --radius-panel: 0;
   --radius-float: 0;
   --shadow-pop: 0 4px 16px rgb(0 0 0 / .12), 0 0 0 1px rgb(0 0 0 / .06);
+  --color-fg: #181818;
+  --color-muted: #535353;
+  --color-canvas: #fafafa;
+  --color-hover: color-mix(in srgb, var(--color-fg) 3.5%, transparent);
+  --color-selected: color-mix(in srgb, var(--color-fg) 6.5%, transparent);
+  /* A multi-selected row: a stronger tint, distinct from the open row. */
+  --color-picked: color-mix(in srgb, var(--color-fg) 15%, transparent);
+  --color-line-soft: rgb(0 0 0 / .075);
+  --color-line-strong: rgb(0 0 0 / .16);
+  /* Form field and button edges. */
+  --color-line-control: rgb(0 0 0 / .14);
+  /* Menus, sheets and the palette: a raised surface over a dimmed page (the scrim) where the layer is modal. */
+  --color-scrim: rgb(0 0 0 / .18);
+  --color-positive: #11653f;
+  --color-purple: #6838aa;
+  --color-danger: #a51d14;
+  --color-warning: #6d5200;
+  --color-orange: #8a3d00;
+  --color-indigo: #4f46a5;
+  --color-added: #11653f;
+  --color-deleted: #a51d14;
+  --spacing-target-pointer: 40px;
+  --spacing-target-coarse: 44px;
+  --spacing-control: 28px;
+  --spacing-row: 36px;
+  --spacing-gutter: 20px;
   --ease-out: cubic-bezier(.23, 1, .32, 1);
-}
-
-@theme inline {
-  --color-fg: var(--fg);
-  --color-muted: var(--muted);
-  --color-canvas: var(--bg);
-  --color-hover: var(--bg-hover);
-  --color-selected: var(--bg-selected);
-  --color-picked: var(--bg-picked);
-  --color-line-soft: var(--line-soft);
-  --color-line-strong: var(--line-strong);
-  --color-focus: var(--accent);
-  --color-on-primary: var(--on-accent);
-  --color-primary: var(--fg);
-  --color-scrim: var(--scrim);
-  --color-positive: var(--green);
-  --color-added: var(--added);
-  --color-danger: var(--red);
-  --color-deleted: var(--deleted);
-  --color-warning: var(--yellow);
-  --color-orange: var(--orange);
-  --color-indigo: var(--indigo);
-  --color-purple: var(--purple);
-  --spacing-target-pointer: var(--target-pointer);
-  --spacing-target-coarse: var(--target-coarse);
-  --spacing-control: var(--control);
-  --spacing-row: var(--row-height);
-  --spacing-gutter: var(--gutter);
 }
 
 @layer base {
   :root {
     color-scheme: light dark;
-    --fg: #181818;
-    --muted: #535353;
-    --bg: #fafafa;
-    --bg-hover: color-mix(in srgb, var(--fg) 3.5%, transparent);
-    --bg-selected: color-mix(in srgb, var(--fg) 6.5%, transparent);
-    /* A multi-selected row: a stronger tint, distinct from the open row. */
-    --bg-picked: color-mix(in srgb, var(--fg) 15%, transparent);
-    --line-soft: rgb(0 0 0 / .075);
-    --line-strong: rgb(0 0 0 / .16);
-    /* Form field and button edges. */
-    --line-control: rgb(0 0 0 / .14);
-    /* High-contrast action and focus in either scheme. */
-    --accent: var(--fg);
-    --on-accent: var(--bg);
-    /* Menus, sheets and the palette: a raised surface over a dimmed page (the scrim) where the layer is modal. */
-    --scrim: rgb(0 0 0 / .18);
-    --green: #11653f;
-    --purple: #6838aa;
-    --red: #a51d14;
-    --yellow: #6d5200;
-    --orange: #8a3d00;
-    --indigo: #4f46a5;
-    --added: #11653f;
-    --deleted: #a51d14;
     --sidebar-width: 240px;
     /* The narrowest sidebar that shows the whole brand with a few px to spare; ResizeHandle reads it as its minimum. */
     --sidebar-min: 238px;
     --header-height: 48px;
-    --target-pointer: 40px;
-    --target-coarse: 44px;
     --focus-ring-width: 2px;
     --focus-ring-offset: 1px;
     --focus-space: calc(var(--focus-ring-width) + var(--focus-ring-offset));
-    /* Legacy page controls remain 28px until their explicit migration slice. */
-    --control: 28px;
     /* The PR tabs: one tab row, 6px above and below, a 1px rule. */
-    --pr-tabs-height: calc(var(--control) + 13px);
+    --pr-tabs-height: calc(var(--spacing-control) + 13px);
     --group-label-height: 32px;
-    --row-height: 36px;
-    --gutter: 20px;
-    --target: 44px;
     /* App layers, bottom to top. A popup (menu, select list, tooltip) and an open Select's or Menu's dismiss layer sit above every
        layer their trigger can live in; notices sit above everything. */
     --layer-header: 5;
@@ -182,35 +101,67 @@
     --layer-popup: 30;
     --layer-notice: 40;
     font: 15px/24px var(--font-sans);
-    color: var(--fg);
-    background: var(--bg);
+    color: var(--color-fg);
+    background: var(--color-canvas);
     -webkit-font-smoothing: antialiased;
     font-variant-numeric: tabular-nums;
   }
 
   @media (prefers-color-scheme: dark) {
     :root {
-      --fg: #f5f5f5;
-      --muted: #c6c6c6;
-      --bg: #111111;
-      --bg-hover: color-mix(in srgb, var(--fg) 3.5%, transparent);
-      --bg-selected: color-mix(in srgb, var(--fg) 7%, transparent);
-      --bg-picked: color-mix(in srgb, var(--fg) 28%, transparent);
-      --line-soft: rgb(255 255 255 / .07);
-      --line-strong: rgb(255 255 255 / .16);
-      --line-control: rgb(255 255 255 / .12);
+      --color-fg: #f5f5f5;
+      --color-muted: #c6c6c6;
+      --color-canvas: #111111;
+      --color-hover: color-mix(in srgb, var(--color-fg) 3.5%, transparent);
+      --color-selected: color-mix(in srgb, var(--color-fg) 7%, transparent);
+      --color-picked: color-mix(in srgb, var(--color-fg) 28%, transparent);
+      --color-line-soft: rgb(255 255 255 / .07);
+      --color-line-strong: rgb(255 255 255 / .16);
+      --color-line-control: rgb(255 255 255 / .12);
       --shadow-pop: 0 4px 16px rgb(0 0 0 / .5), 0 0 0 1px rgb(255 255 255 / .1);
-      --scrim: rgb(0 0 0 / .45);
-      --green: #72e2a5;
-      --purple: #dabaff;
-      --red: #ffb0aa;
-      --yellow: #f7d774;
-      --orange: #ffba78;
-      --indigo: #c5caff;
-      --added: #72e2a5;
-      --deleted: #ffb0aa;
+      --color-scrim: rgb(0 0 0 / .45);
+      --color-positive: #72e2a5;
+      --color-purple: #dabaff;
+      --color-danger: #ffb0aa;
+      --color-warning: #f7d774;
+      --color-orange: #ffba78;
+      --color-indigo: #c5caff;
+      --color-added: #72e2a5;
+      --color-deleted: #ffb0aa;
     }
   }
 
   body { margin: 0; overscroll-behavior: none; }
+  @media (max-width: 700px) { :root { --spacing-gutter: 16px; } }
+  @media (pointer: coarse) { :root { --header-height: 60px; --spacing-control: var(--spacing-target-coarse); --spacing-row: var(--spacing-target-coarse); } }
+  :root { --spacing-notice-action: var(--spacing-target-pointer); }
+  @media (any-pointer: coarse) { :root { --spacing-notice-action: var(--spacing-target-coarse); } }
+  ::selection { background: color-mix(in srgb, var(--color-fg) 24%, transparent); }
+  :focus-visible:not([data-ui], [data-primitive]) { outline: 2px solid var(--color-fg); outline-offset: 1px; border-radius: var(--radius-control); }
+  a { color: inherit; text-underline-offset: .2em; }
+  p, li { text-wrap: pretty; }
+  code, kbd { font: 13px/18px var(--font-mono); font-variant-numeric: tabular-nums; }
+  label, legend, th { font: 12px/18px var(--font-mono); }
+  time { font: 12px/18px var(--font-mono); font-variant-numeric: tabular-nums; }
+  h1, h2, h3, h4, h5, h6 { font-family: var(--font-mono); font-weight: 400; }
+  h1, h2 { text-wrap: balance; }
+  h1 { margin: 0 0 .35rem; font-size: 20px; line-height: 26px; letter-spacing: -.01em; }
+  h2 { margin: 2rem 0 .75rem; font-size: 16px; line-height: 21px; }
+  /* Fact lists: muted labels; `.facts` lays them out. */
+  dt { color: var(--color-muted); }
+  dd { margin: 0; }
+
+  /* Pages crossfade (the browser default view transition); reduced motion swaps them instantly. */
+  @media (prefers-reduced-motion: reduce) {
+    ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none; }
+  }
+
+  /* Something on its way: a thin moving line, laid on an edge by its owner (which places it), so it takes no room. */
+  @keyframes progress-line { from { translate: -100% 0; } to { translate: 340% 0; } }
+  @keyframes progress-line-in { from { opacity: 0; } }
+
+  :root { --hl-keyword: #cf222e; --hl-string: #0a3069; --hl-literal: #0550ae; --hl-title: #8250df; --hl-attr: #0550ae; }
+  @media (prefers-color-scheme: dark) {
+    :root { --hl-keyword: #ff7b72; --hl-string: #a5d6ff; --hl-literal: #79c0ff; --hl-title: #d2a8ff; --hl-attr: #79c0ff; }
+  }
 }

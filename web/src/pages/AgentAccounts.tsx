@@ -19,7 +19,7 @@ const count = (n: number) => n.toLocaleString()
 
 function Meter({ percent }: { percent: number }) {
   return <span className="agent-meter block h-[6px] w-full overflow-hidden rounded-control bg-line-strong data-[level=amber]:[&>span]:bg-orange data-[level=red]:[&>span]:bg-danger [.agent-limit_&]:col-span-full [.agent-usage-pill_&]:h-[4px] [.agent-usage-pill_&]:w-[28px]" aria-hidden="true" data-level={percent >= 95 ? 'red' : percent >= 80 ? 'amber' : undefined}>
-    <span className="block h-full rounded-[inherit] bg-focus" style={{ width: `${Math.max(0, Math.min(100, percent))}%` }} />
+    <span className="block h-full rounded-[inherit] bg-fg" style={{ width: `${Math.max(0, Math.min(100, percent))}%` }} />
   </span>
 }
 
@@ -48,7 +48,7 @@ function EngineFacts({ details, engine }: { details?: Partial<EngineDetails>; en
         <Limit label="Burst rate" used={rate?.used} max={rate?.limit} suffix=" this minute" />
       </dl>
       {daily && <p className="text-[12px]/normal text-muted">Daily reset · <time dateTime={daily.reset_at}>{utc.format(new Date(daily.reset_at))}</time></p>}
-      {daily?.blocked && <p className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--fg)_70%,var(--red))]">daily ceiling reached. send again after the reset.</p>}
+      {daily?.blocked && <p className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">daily ceiling reached. send again after the reset.</p>}
     </section>
     <details className="border-t border-line-soft py-[12px] [&_p]:my-[6px] [&_dt]:text-muted">
       <summary className="flex min-h-target-pointer cursor-pointer list-none items-center gap-[6px] font-medium pointer-coarse:min-h-target-coarse [&::-webkit-details-marker]:hidden [&>.glyph]:size-[13px] [&>.glyph]:flex-none [details[open]>&>.glyph]:rotate-90 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph]:transition-transform motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph]:duration-150 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph]:ease-out"><Glyph name="chevron" /> Engine diagnostics <span className="text-[12px]/normal text-muted font-normal">· {engine ?? 'checking'}</span></summary>
@@ -146,11 +146,11 @@ export function AgentAccounts({ menu, dock }: { dock?: boolean; menu?: { opener:
         <div className="absolute end-[max(4px,env(safe-area-inset-right))] top-[4px]">{close}</div>
         <section className="border-t border-line-soft py-[12px] [&_p]:my-[6px]">
           <div className="flex items-baseline justify-between gap-[8px]"><h3 className="mx-0 mt-0 mb-[6px] text-[13px]" ref={accountsHeading} tabIndex={-1}>accounts</h3><Button disabled={locked || !accounts?.accounts.length || !!confirmation} busy={busy && !confirmation} onClick={() => void change('usage/refresh')}>refresh usage</Button></div>
-          {accountsError ? <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]"><p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--fg)_70%,var(--red))]">could not read accounts.</p><Button onClick={checkAccounts}>retry list</Button></div>
+          {accountsError ? <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]"><p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">could not read accounts.</p><Button onClick={checkAccounts}>retry list</Button></div>
             : !accounts ? <p role="status">loading accounts…</p> : !accounts.accounts.length ? <p>no accounts. sign in below.</p>
             : !current && <p className="text-[12px]/normal text-muted">current account is shown after this conversation becomes resident.</p>}
           {locked && <p className="text-[12px]/normal text-muted">select an active, idle conversation to switch, remove, or refresh accounts.</p>}
-          {exhausted && !notice && <p className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--fg)_70%,var(--red))]">{accountExhausted}</p>}
+          {exhausted && !notice && <p className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">{accountExhausted}</p>}
           {accounts?.accounts.map((account) => {
             const provider = accountProvider[account.id.split(':', 1)[0]] ?? ''
             const providerId = accounts.providers.find((item) => item.id === provider)?.id
@@ -178,11 +178,11 @@ export function AgentAccounts({ menu, dock }: { dock?: boolean; menu?: { opener:
                 <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]"><Button ref={safe} onClick={back} disabled={busy}>back</Button>
                   <Button type="submit" className={confirmation.action === 'logout' ? 'danger' : 'primary'} disabled={locked || conversation?.id !== confirmation.conversationId} busy={busy} failed={!!fault}>
                     {confirmation.action === 'switch' ? 'confirm switch' : 'confirm removal'}</Button></div>
-                {fault && <p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--fg)_70%,var(--red))]">{fault}</p>}
+                {fault && <p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">{fault}</p>}
               </form>}
             </div>
           })}
-          {!confirmation && fault && <p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--fg)_70%,var(--red))]">{fault}</p>}
+          {!confirmation && fault && <p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">{fault}</p>}
           {notice && <p role="status">{notice}</p>}
         </section>
         <AgentLogin login={login} canPaste={details?.login_callback === true} providers={accounts?.providers.map((item) => item.id) ?? []} enabled={engine === 'ready' && !confirmation} />

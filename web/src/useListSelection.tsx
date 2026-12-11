@@ -127,7 +127,7 @@ export function useListSelection(mode: Multiple | null, order: readonly string[]
   ].filter(Boolean).join(', ')
   const bar = mode && ids && (order.length > 0 || !mode.openOnClick) && (
     // The idle bar only offers touch selection; fine-pointer desktop users select with modifiers.
-    <div className="list-bulk [@media(min-width:701px)_and_(pointer:fine)]:data-idle:hidden" role="group" aria-label="selection" data-idle={mode.openOnClick && !selecting && !ids.size && !left ? '' : undefined}>
+    <div className="list-bulk sticky top-0 z-[3] flex flex-wrap items-center gap-1.5 border-b border-line-soft bg-canvas px-gutter py-1.5 tabular-nums [@media(max-width:700px)]:[--spacing-target-pointer:var(--spacing-target-coarse)] [@media(min-width:701px)_and_(pointer:fine)]:data-idle:hidden" role="group" aria-label="selection" data-idle={mode.openOnClick && !selecting && !ids.size && !left ? '' : undefined}>
       {/* Leaving select mode drops the selection, as Escape does, so no hidden selection remains. */}
       {mode.openOnClick && <Button className="list-select-mode [@media(min-width:701px)_and_(pointer:fine)]:hidden!" aria-pressed={selecting} onClick={() => { if (selecting) clear(); else setSelecting(true) }}>select</Button>}
       <span className="empty:sr-only" role="status">{counts}</span>

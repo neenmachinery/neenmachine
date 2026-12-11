@@ -5,7 +5,7 @@ import { Dialog } from '../Dialog'
 import { holdFocusForWrite, useFocusWhen, useUnknownResult } from '../formWrite'
 import { Time } from '../Time'
 import { notice } from '../notice'
-import { Button, focusLanding, RadioGroup } from '../ui'
+import { Input, Button, focusLanding, RadioGroup } from '../ui'
 import { ArtifactRefusal } from './artifactCommands'
 import { api, type Crumb } from './artifactsApi'
 import { pageLink, type PageSource, type PublishedPage, type SourceKind } from './pagesApi'
@@ -36,7 +36,7 @@ const sentence = (text: string) => /[.!?]$/.test(text) ? text : `${text}.`
 const publicationDialog = `publication wrap-anywhere [&_.choice-trigger]:mb-[10px] [&_:is(p,details)]:m-0 [&_:is(p,details)]:mb-[10px]
       [&_.input]:box-border [&_.input]:w-full [&_.input]:min-w-0 [&_.choice-fieldset-items]:mb-[8px]
       [&_.choice-fieldset_legend]:absolute [&_.choice-fieldset_legend]:size-px [&_.choice-fieldset_legend]:overflow-hidden [&_.choice-fieldset_legend]:[clip-path:inset(50%)] [&_.choice-fieldset_legend]:whitespace-nowrap
-      [&_.form-error]:mt-[8px] [&_.form-error]:mb-[12px] [&_.form-error>:last-child]:mb-0 [&_:is(.button:not([data-primitive]),.input,summary)]:min-h-(--target) [&_:is(.button:not([data-primitive]),.input,summary)]:min-w-(--target)
+      [&_.form-error]:mt-[8px] [&_.form-error]:mb-[12px] [&_.form-error>:last-child]:mb-0 [&_:is(.button:not([data-primitive]),.input,summary)]:min-h-(--spacing-target-coarse) [&_:is(.button:not([data-primitive]),.input,summary)]:min-w-(--spacing-target-coarse)
       [@media(min-width:701px)]:mt-[min(12vh,96px)] [@media(max-width:700px)]:[&_form>.actions>.button]:flex-[1_1_auto] [@media(max-width:700px)]:[&_form>.actions>.button]:whitespace-nowrap [@media(max-width:700px)]:[&_form>.actions>.button.primary]:basis-full
       [@media(max-width:700px)]:[&_:is(.input,.choice-input)]:text-[16px] pointer-coarse:[&_:is(.input,.choice-input)]:text-[16px]`
 
@@ -55,8 +55,8 @@ export function RevokePublication({ page, onClose, onRevoked }: {
       write.mutate({ revoke: page }, { onSuccess: () => complete(onRevoked) })
     }}>
       {!online && <p role="status">{pagesOffline}</p>}
-      {write.error && <p ref={errorRef} tabIndex={-1} className="form-error" role="alert">{write.error.message}</p>}
-      <div className="actions">{cancel}<Button type="submit" className="danger" busy={write.isPending} failed={write.isError}
+      {write.error && <p ref={errorRef} tabIndex={-1} className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{write.error.message}</p>}
+      <div className="actions flex flex-wrap items-center gap-1.5">{cancel}<Button type="submit" className="danger" busy={write.isPending} failed={write.isError}
         disabled={!online || blocked}>{write.isPending ? 'revoking…' : 'revoke page'}</Button></div>
     </form>}
   </Dialog>
@@ -174,11 +174,11 @@ export function Publication({ command, onClose, onSaved }: {
         notice.success(`${replace ? 'page replaced. the published link is unchanged.' : 'page published.'}${note ? ` ${note}` : ''}`)
       }))}>
         {!online && <p role="status">{pagesOffline}</p>}
-        {missing && <p ref={missingRef} id={`${id}-missing`} aria-labelledby={`${id}-missing`} tabIndex={-1} className="form-error" role="alert">this page is no longer published. the replacement draft was not saved to the server.</p>}
+        {missing && <p ref={missingRef} id={`${id}-missing`} aria-labelledby={`${id}-missing`} tabIndex={-1} className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">this page is no longer published. the replacement draft was not saved to the server.</p>}
         {stale ? <div>
           <p>draft saved <Time iso={new Date(draft.savedAt).toISOString()} />. its server version differs from the current page.</p>
           <p>draft source: <strong>{draft.name}</strong>. current published page: <strong>{server?.title ?? replace?.title}</strong>.</p>
-          <button type="button" className="button" onClick={() => replaceDraft(() => edit({}), true)}>apply saved draft</button>
+          <Button onClick={() => replaceDraft(() => edit({}), true)}>apply saved draft</Button>
         </div> : <fieldset disabled={write.isPending} className="mt-[16px] mb-[12px] min-w-0 border-0 p-0 [&_h3]:m-0 [&_h3]:mb-[8px] [&_h3]:text-[length:1rem] [&>label]:grid [&>label]:gap-[4px]">
           <h3 ref={stage} tabIndex={-1}>{step === 1 ? 'choose the source' : 'name the page'}</h3>
           {step === 1 && <RadioGroup label="source kind" value={draft.kind} options={sourceKinds} onValueChange={value => {
@@ -192,28 +192,28 @@ export function Publication({ command, onClose, onSaved }: {
             edit({ step: 1, name: next?.name ?? '' })
           }} /> : <PublicationSource key={generation} kind={draft.kind} source={draft.source ? { id: draft.source, name: draft.name } : undefined}
             onSource={(chosen, ready = true) => { write.reset(); setSourceNamed(ready); edit({ source: chosen?.id ?? '', name: chosen?.name ?? '' }) }} />)}
-          {step === 1 && sourceError && <p ref={sourceErrorRef} tabIndex={-1} className="form-error" role="alert">{sentence(write.error?.message ?? '')} choose a different {draft.kind === 'folder' ? 'folder' : 'file'}.</p>}
+          {step === 1 && sourceError && <p ref={sourceErrorRef} tabIndex={-1} className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{sentence(write.error?.message ?? '')} choose a different {draft.kind === 'folder' ? 'folder' : 'file'}.</p>}
           {step === 2 && <>
-            <p className="publication-file flex flex-wrap items-center gap-[8px] [&>strong]:min-w-0"><span className="muted">from</span><strong>{draft.name}</strong></p>
-            <label><span>title <span className="muted">(optional)</span></span><input ref={titleField} className="input" name="title" autoComplete="off" enterKeyHint="go" value={draft.title}
+            <p className="publication-file flex flex-wrap items-center gap-[8px] [&>strong]:min-w-0"><span className="text-muted">from</span><strong>{draft.name}</strong></p>
+            <label><span>title <span className="text-muted">(optional)</span></span><Input ref={titleField}  name="title" autoComplete="off" enterKeyHint="go" value={draft.title}
               placeholder={html ? ownTitle ?? derivedTitle : 'the page’s own title'} aria-describedby="publication-title-hint" onChange={event => edit({ title: event.currentTarget.value })} /></label>
             {/* The hint names the default title in full; a long one is cut in the field. */}
-            <p id="publication-title-hint" className="muted">{html ? <>leave empty to use <span className="wrap-anywhere">“{ownTitle ?? derivedTitle}”</span>.</>
+            <p id="publication-title-hint" className="text-muted">{html ? <>leave empty to use <span className="wrap-anywhere">“{ownTitle ?? derivedTitle}”</span>.</>
               : <>leave empty to use the title in page.json or index.html, or <span className="wrap-anywhere">“{derivedTitle}”</span> if neither has one.</>}</p>
           </>}
         </fieldset>}
         {step === 1 && !stale && <PublishLimits />}
         {/* The write error sits in the dialog's error row, just above the buttons, so they do not move. */}
-        {errorRow && <div ref={errorRowRef} tabIndex={-1} className="form-error" role="alert" aria-labelledby={`${id}-error ${id}-server`}>
+        {errorRow && <div ref={errorRowRef} tabIndex={-1} className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert" aria-labelledby={`${id}-error ${id}-server`}>
           <p id={`${id}-error`}>{sentence(unknown ? 'status unknown. check published pages before retrying.' : conflict ? `server conflict: ${write.error?.message}` : write.error?.message ?? '')} your draft is kept.</p>
           {uncertainServer ? <Button ref={refreshRef} compact busy={query.isFetching} onClick={() => void query.refetch()}>retry page refresh</Button> : (conflict || unknown) && <p id={`${id}-server`}>{server ? <>current published page: {server.title}, updated <Time iso={server.updated_at} />.</>
             : 'the publication list shows server content, not this draft.'}</p>}
-          {unknown && <button ref={checkRef} type="button" className="button" onClick={() => { write.reset(); edit({ awaitingResult: false }) }}>i checked published pages</button>}
+          {unknown && <Button ref={checkRef}   onClick={() => { write.reset(); edit({ awaitingResult: false }) }}>i checked published pages</Button>}
         </div>}
-        <div className="actions">
+        <div className="actions flex flex-wrap items-center gap-1.5">
           {cancel}
-          {step === 2 && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => edit({ step: 1 })}>back</button>}
-          {dirty && !stale && <button type="button" className="button ghost" disabled={write.isPending} onClick={() => replaceDraft(() => clear(true), true)}>discard draft</button>}
+          {step === 2 && !stale && <Button className="ghost" disabled={write.isPending} onClick={() => edit({ step: 1 })}>back</Button>}
+          {dirty && !stale && <Button className="ghost" disabled={write.isPending} onClick={() => replaceDraft(() => clear(true), true)}>discard draft</Button>}
           {/* A refused source stays refused: choose another before trying again. */}
           {!stale && <Button type="submit" className="primary" busy={write.isPending} failed={write.isError} data-advances={step === 1 && !replace ? '' : undefined}
             disabled={!online || stale || missing || unknown || uncertainServer || !sourceReady || (step === 1 && sourceError)}>
@@ -224,9 +224,9 @@ export function Publication({ command, onClose, onSaved }: {
     </Dialog>
     {navigation.state === 'blocked' && !cleanHistory && <Dialog open title={write.isPending ? 'publication in progress' : 'leave this draft?'} initialFocus="cancel"
       closeLabel="keep editing" onOpenChange={navigation.cancel} finalFocus={navigation.finalFocus} description={write.isPending ? 'wait for the current request to finish.' : 'keep the draft in this tab, or discard it before leaving.'}>
-      {(cancel, complete) => <div className="actions">{cancel}{!write.isPending && <>
-        <button type="button" className="button danger" onClick={() => complete(navigation.proceed(() => { clear(); onClose() }))}>discard and leave</button>
-        <button type="button" className="button primary" onClick={() => complete(navigation.proceed(() => { flush(); onClose() }))}>leave and keep draft</button>
+      {(cancel, complete) => <div className="actions flex flex-wrap items-center gap-1.5">{cancel}{!write.isPending && <>
+        <Button className="danger" onClick={() => complete(navigation.proceed(() => { clear(); onClose() }))}>discard and leave</Button>
+        <Button className="primary" onClick={() => complete(navigation.proceed(() => { flush(); onClose() }))}>leave and keep draft</Button>
       </>}</div>}
     </Dialog>}
   </>
