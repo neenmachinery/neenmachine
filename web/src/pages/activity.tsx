@@ -58,14 +58,14 @@ const label = (kind: string) => kindLabels.get(kind) ?? kind.replaceAll('_', ' '
 // Small status glyphs, colored the way GitHub and Linear color the same states.
 type Shape = 'pr' | 'merge' | 'circle' | 'half' | 'done' | 'failed' | 'comment' | 'person' | 'commit' | 'tag' | 'up' | 'down' | 'file' | 'dot'
 const glyphs: Record<string, [Shape, string]> = {
-  pr_opened: ['pr', 'green'], pr_reopened: ['pr', 'green'], pr_merged: ['merge', 'purple'], pr_closed: ['pr', 'red'],
-  review: ['comment', 'grey'], comment: ['comment', 'grey'], issue_opened: ['circle', 'green'], issue_created: ['circle', 'grey'],
-  issue_assigned: ['person', 'grey'], issue_state: ['half', 'yellow'], issue_closed: ['done', 'purple'],
-  push: ['commit', 'grey'], create: ['commit', 'grey'], release: ['tag', 'grey'], deploy: ['up', 'green'],
-  run_failed: ['failed', 'red'], service_down: ['down', 'red'], service_up: ['up', 'green'], disk_low: ['down', 'orange'],
-  artifact_uploaded: ['file', 'grey'],
-  ticket_created: ['circle', 'green'], ticket_status_changed: ['half', 'yellow'],
-  ticket_commented: ['comment', 'grey'], project_deleted: ['failed', 'red'],
+  pr_opened: ['pr', 'text-positive'], pr_reopened: ['pr', 'text-positive'], pr_merged: ['merge', 'text-purple'], pr_closed: ['pr', 'text-danger'],
+  review: ['comment', 'text-muted'], comment: ['comment', 'text-muted'], issue_opened: ['circle', 'text-positive'], issue_created: ['circle', 'text-muted'],
+  issue_assigned: ['person', 'text-muted'], issue_state: ['half', 'text-warning'], issue_closed: ['done', 'text-purple'],
+  push: ['commit', 'text-muted'], create: ['commit', 'text-muted'], release: ['tag', 'text-muted'], deploy: ['up', 'text-positive'],
+  run_failed: ['failed', 'text-danger'], service_down: ['down', 'text-danger'], service_up: ['up', 'text-positive'], disk_low: ['down', 'text-orange'],
+  artifact_uploaded: ['file', 'text-muted'],
+  ticket_created: ['circle', 'text-positive'], ticket_status_changed: ['half', 'text-warning'],
+  ticket_commented: ['comment', 'text-muted'], project_deleted: ['failed', 'text-danger'],
 }
 const stroke = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' } as const
 const shapes: Record<Shape, ReactNode> = {
@@ -88,8 +88,8 @@ const shapes: Record<Shape, ReactNode> = {
 function Glyph({ source, kind, title }: { source: SourceName; kind: string; title?: string }) {
   // An uploaded file shows its type, with the artifacts list's glyphs.
   if (kind === 'artifact_uploaded' && title) return <FileGlyph name={kindOfName(displayTitle({ kind, title }))} />
-  const [shape, tone] = source === 'linear' && kind === 'issue_closed' ? ['done', 'indigo'] as const : glyphs[kind] ?? ['dot', 'grey']
-  return <svg className={`glyph ${tone}`} viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">{shapes[shape]}</svg>
+  const [shape, tone] = source === 'linear' && kind === 'issue_closed' ? ['done', 'text-indigo'] as const : glyphs[kind] ?? ['dot', 'text-muted']
+  return <svg className={`shrink-0 ${tone}`} viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">{shapes[shape]}</svg>
 }
 
 function timestamp(value: unknown): value is string {
@@ -224,17 +224,17 @@ export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate 
 function PollStatus({ source }: { source: Source }) {
   const { name, status, last_polled_at, last_success_at, error } = source
   const dot = <StatusDot source={source} />
-  if (status === 'failed') return <Popover label={`${name} poll failed`} trigger={<button type="button" className="button" title={`${name} poll failed`}>
-    <span className="label">{dot}{name}<span>· <strong className="failed">failed</strong></span></span></button>}>
+  if (status === 'failed') return <Popover label={`${name} poll failed`} trigger={<button type="button" className="button border-transparent hover:border-transparent active:border-transparent" title={`${name} poll failed`}>
+    <span className="inline-flex items-center gap-[6px] whitespace-nowrap">{dot}{name}<span className="inline-flex items-center gap-[6px] whitespace-nowrap">· <strong className="text-danger">failed</strong></span></span></button>}>
     {() => <p>{error ?? 'unknown error'}. last success: {last_success_at ? date.format(new Date(last_success_at)) : 'never'}.</p>}
   </Popover>
-  return <span title={last_polled_at ? `polled ${date.format(new Date(last_polled_at))}` : undefined}>
-    {dot}{name}<span className="poll-when">· {pollText(source)}</span>
+  return <span className="inline-flex items-center gap-[6px] whitespace-nowrap [@media(max-width:700px)]:hidden" title={last_polled_at ? `polled ${date.format(new Date(last_polled_at))}` : undefined}>
+    {dot}{name}<span className="inline-flex items-center gap-[6px] whitespace-nowrap [@media(min-width:701px)_and_(max-width:1100px)]:hidden">· {pollText(source)}</span>
   </span>
 }
-const StatusDot = ({ source }: { source: Source }) => <i className={`status-dot ${source.status}`} aria-hidden="true" />
+const StatusDot = ({ source }: { source: Source }) => <i className={`size-[6px] rounded-full ${source.status === 'ok' ? 'bg-positive' : source.status === 'failed' ? 'bg-danger' : 'bg-muted'}`} aria-hidden="true" />
 function pollText({ status, last_polled_at }: Source): ReactNode {
-  if (status === 'failed') return <strong className="failed">failed</strong>
+  if (status === 'failed') return <strong className="text-danger">failed</strong>
   if (status === 'not_configured') return 'not configured'
   return last_polled_at ? <>polled <Ago iso={last_polled_at} /></> : 'not polled yet'
 }
@@ -394,7 +394,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
   const artifact = event?.kind === 'artifact_uploaded'
   const ticketEvent = event?.source === 'neenmachine' && ticketKinds.has(event.kind)
   const parent = typeof reply === 'object' && reply.detail?.type === 'neenmachine_ticket' ? reply.detail : null
-  const openTicket = ticketEvent && ticketHref(event?.url) ? <p><Link className="button activity-ticket-link" to={event.url}>open ticket</Link></p> : null
+  const openTicket = ticketEvent && ticketHref(event?.url) ? <p><Link className="button pointer-coarse:min-h-target-coarse" to={event.url}>open ticket</Link></p> : null
   // Fetch the preview code while the detail loads.
   useEffect(() => void (artifact && loadPreview().catch(() => {})), [artifact])
   // An uploaded file opens in artifacts from its preview instead.
@@ -409,12 +409,13 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     else setReply('loading')
     setAttempt(attempt + 1)
   }}>retry</button>
-  const kindLine = event && <p className="event-kind"><Glyph source={event.source} kind={event.kind} />{label(event.kind)}</p>
+  const kindLine = event && <p className="mx-0 mt-0 mb-[8px] flex items-center gap-[8px] font-mono text-[12px]/[18px] font-medium text-muted min-[701px]:min-h-[28px] min-[701px]:mt-[-34px] min-[701px]:pr-[36px]"><Glyph source={event.source} kind={event.kind} />{label(event.kind)}</p>
   const fileId = artifact && typeof reply === 'object' && !reply.error && reply.status !== 404 && reply.detail?.type === 'neenmachine' && reply.detail.artifact_id
   // The shared summary supplies the destination once it knows the file's current folder.
   const openArtifact = artifact && typeof event.url === 'string' && /^\/artifacts\/[0-9a-f]{32}$/.test(event.url)
     ? <p><Link className="button" to={event.url}>open in artifacts</Link></p> : null
-  return <article className="event-detail" aria-busy={reply === 'loading' || retrying}>
+  return <article className="event-detail [&_.button:not([role=tab])]:mt-2
+    [&_.artifact-actions_.button:not(.primary)]:border-transparent [&_.artifact-actions_.button:not(.primary)]:hover:border-transparent [&_.artifact-actions_.button:not(.primary)]:active:border-transparent" aria-busy={reply === 'loading' || retrying}>
     {kindLine}
     {parent || artifact ? <p>{title}</p> : <h2>{title ?? 'activity event'}</h2>}
     {gitDetail && event?.title !== gitDetail.context.title && <p>{event?.title}</p>}
@@ -428,13 +429,13 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     {!parent && openTicket}
     {!fileId && openArtifact}
     {gitDetail && <p className={`${metaStyle} mt-[.35rem] mb-0 mx-0 text-[12px]`}><span>current {gitName}</span><span>{gitDetail.state}</span><span>{gitDetail.author ?? 'unknown author'}</span></p>}
-    {!ticketEvent && event && href && <p><a className={`button${gitObject ? ' activity-ticket-link' : ''}`} href={gitObject ? href.split('#')[0] : href} target="_blank" rel="noreferrer noopener">
+    {!ticketEvent && event && href && <p><a className={`button${gitObject ? ' pointer-coarse:min-h-target-coarse' : ''}`} href={gitObject ? href.split('#')[0] : href} target="_blank" rel="noreferrer noopener">
       {gitObject ? `open ${gitName} on GitHub` : event.source === 'neenmachine' ? 'open' : `open on ${event.source}`}<span aria-hidden="true"> ↗</span>
     </a></p>}
     {reply === 'loading' ? <p className="muted" role="status">{ticketEvent ? 'loading ticket context…' : 'loading details…'}</p>
       : ticketEvent && (reply === 'failed' || reply.error) ?
         (typeof reply === 'object' && reply.status === 404 && reply.event
-          ? <div><h3>ticket unavailable</h3><p className="muted">it may be deleted, in trash, or no longer visible.</p></div>
+          ? <div><h3 className="mx-0 mt-7 mb-2 text-[1rem]">ticket unavailable</h3><p className="muted">it may be deleted, in trash, or no longer visible.</p></div>
           : typeof reply === 'object' && reply.status === 404
             ? <p className="muted">activity event not found.</p>
             : <p role="alert">could not load the ticket context. {retry}</p>)
@@ -442,7 +443,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
       // A missing event (404) has no event to retry; provider errors (403, 502, 503) can pass on a later try.
       // 403: the repo is outside NM_GITHUB_REPOS. Not a failure; the original page is one click away.
       : reply.status === 404 && artifact ? <p className="muted">activity event not found.</p>
-      : reply.status === 404 && gitObject ? <div><h3>{gitName} unavailable</h3><p className="muted">it may have been deleted or is no longer visible.</p></div>
+      : reply.status === 404 && gitObject ? <div><h3 className="mx-0 mt-7 mb-2 text-[1rem]">{gitName} unavailable</h3><p className="muted">it may have been deleted or is no longer visible.</p></div>
       : reply.status === 403 && reply.error === 'GitHub denied access to this object' ? <p className="muted">GitHub denied access to this {gitName}.</p>
       : reply.status === 403 ? <p className="muted">details are not enabled for {event?.scope ?? 'this repository'}.</p>
       : reply.error ? <p role="alert">details are unavailable: {reply.error.toLowerCase()}.{reply.event && <> {retry}</>}</p>
@@ -457,29 +458,29 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
 }
 
 function TicketParent({ detail: { ticket, change, comments, comments_truncated }, link }: { detail: TicketContext; link: ReactNode }) {
-  return <div className="activity-ticket">
+  return <div className="mt-6 wrap-anywhere">
     <TicketIdentity ticket={ticket} project={<span>{ticket.project.name}</span>} />
     <h2>{ticket.title}</h2>
     <p className={`${metaStyle} mt-[.35rem] mb-0 mx-0 text-[12px]`}><span>current ticket</span><span className="tasks-tag">{statusName(ticket.status)}</span>
       {ticket.arc && <span className="tasks-tag">{ticket.arc.title}</span>}
     </p>
     {link}
-    {change.type !== 'comment' && <section className="activity-change">
-      <h3>event change</h3>
+    {change.type !== 'comment' && <section className="mt-6 border border-line-strong bg-selected p-3 [&>:last-child]:mb-0">
+      <h3 className="mx-0 mt-7 mb-2 text-[1rem]">event change</h3>
       <p>{change.type === 'other' ? change.label : change.before
         ? <>{statusName(change.before)} <span aria-label="to">→</span> {statusName(change.after)}</>
         : <>status changed to {statusName(change.after)}</>}</p>
     </section>}
-    <section>
-      <h3>description</h3>
+    <section className="mt-6">
+      <h3 className="mx-0 mt-7 mb-2 text-[1rem]">description</h3>
       <ContextDescription truncated={ticket.body_truncated} shortened="description is shortened. open ticket for the full description.">
         <TicketDescription body={ticket.body} />
       </ContextDescription>
     </section>
-    <section>
-      <h3>recent comments</h3>
+    <section className="mt-6">
+      <h3 className="mx-0 mt-7 mb-2 text-[1rem]">recent comments</h3>
       {comments.length === 0 && <p className="muted">no comments yet.</p>}
-      {comments.map(comment => <TicketComment key={comment.id} comment={comment} className={comment.event ? 'activity-change' : undefined}
+      {comments.map(comment => <TicketComment key={comment.id} comment={comment} className={comment.event ? 'border border-line-strong bg-selected p-3 [&>:last-child]:mb-0' : undefined}
         label={comment.event ? 'event comment' : undefined}>
         {comment.body_truncated && <p className="muted">comment is shortened. open ticket to read it in full.</p>}
       </TicketComment>)}
@@ -505,12 +506,12 @@ function ContextDescription({ children, truncated, shortened }: { children: Reac
   }, [expanded, truncated])
 
   return <>
-      <div id={descriptionId} ref={description} className="activity-ticket-description" data-collapsed={!expanded && !truncated}
+      <div id={descriptionId} ref={description} className="data-[collapsed=true]:max-h-72 data-[collapsed=true]:overflow-auto" data-collapsed={!expanded && !truncated}
         tabIndex={!expanded && overflows ? 0 : undefined} aria-label={!expanded && overflows ? 'description preview' : undefined}>
         <div>{children}</div>
       </div>
       {truncated ? <p className="muted">{shortened}</p>
-        : (overflows || expanded) && <button type="button" className="text-action" aria-expanded={expanded} aria-controls={descriptionId}
+        : (overflows || expanded) && <button type="button" className="text-action pointer-coarse:min-h-target-coarse" aria-expanded={expanded} aria-controls={descriptionId}
           onClick={(event) => {
             const button = event.currentTarget
             setExpanded(!expanded)
@@ -581,7 +582,7 @@ function noPatch({ filename, status, additions, deletions }: PrFile) {
 }
 
 function Counts({ file }: { file: PrFile }) {
-  return <span className="counts"><span className="added">+{file.additions ?? '?'}</span> <span className="deleted">−{file.deletions ?? '?'}</span></span>
+  return <span className="whitespace-nowrap"><span className="text-added">+{file.additions ?? '?'}</span> <span className="text-deleted">−{file.deletions ?? '?'}</span></span>
 }
 
 const priorities = ['none', 'urgent', 'high', 'medium', 'low']
@@ -609,7 +610,7 @@ function PrDetail({ detail, markdown }: { detail: Extract<Detail, { type: 'githu
   }
   const files = detail.files?.length ?? 0
   return <>
-    <div role="tablist" className="pr-tabs" aria-label="pull request" onKeyDown={onKeyDown}>
+    <div role="tablist" className="sticky top-(--sticky-bar) z-1 mt-2 mb-0 -mx-[28px] box-border flex h-(--pr-tabs-height) gap-[4px] border-b border-line-soft bg-canvas px-[28px] py-[6px] [@media(max-width:700px)]:-mx-[16px] [@media(max-width:700px)]:px-[16px]" aria-label="pull request" onKeyDown={onKeyDown}>
       {prTabs.map(name => <button key={name} ref={button => { buttons.current[name] = button }} type="button" role="tab"
         id={`${id}-${name}`} className="button ghost toggle" aria-selected={name === tab} aria-controls={name === tab ? `${id}-panel` : undefined}
         tabIndex={name === tab ? 0 : -1} onClick={() => name !== tab && show(name, false)}>
@@ -626,13 +627,16 @@ function PrDetail({ detail, markdown }: { detail: Extract<Detail, { type: 'githu
         <GitHubContext detail={detail} markdown={markdown} />
       </> : detail.files === null ? <p className="muted">files are unavailable. {problem(detail, 'files')}</p> : <>
         {files === 0 && <p className="muted">no changed files.</p>}
-        {files > 3 && <ul className="file-list" aria-label="changed files">{detail.files.map((file, n) => <li key={n}>
-          <a href={`#${id}-file-${n}`} onClick={event => {
+        {files > 3 && <ul className="mt-4 mx-0 mb-0 list-none rounded-control border border-line-soft p-0 text-[12px]" aria-label="changed files">{detail.files.map((file, n) => <li key={n} className="not-first:border-t not-first:border-line-soft">
+          <a className="flex min-h-[28px] items-center gap-[12px] px-[10px] no-underline focus-visible:outline-offset-[-2px] hover:bg-hover active:bg-selected active:text-fg active:duration-0 pointer-coarse:min-h-(--target)" href={`#${id}-file-${n}`} onClick={event => {
             event.preventDefault()
             const section = document.getElementById(`${id}-file-${n}`)
             section?.scrollIntoView({ block: 'start' })
             section?.focus({ preventScroll: true })
-          }}><CutStart className="file-name">{file.filename ?? 'unnamed file'}</CutStart><Counts file={file} /></a>
+          }}><CutStart className="min-w-0 flex-1 @container overflow-hidden text-clip whitespace-nowrap text-left font-mono text-[12px]/[18px]
+            [&>bdi]:[--cut:min(100%_-_100cqw,(100%_-_100cqw)_*_1000)] [&>bdi]:relative [&>bdi]:inline-block
+            [&>bdi>span]:inline-block [&>bdi>span]:[mask-image:linear-gradient(to_right,transparent_calc(var(--cut)_+_1em),#000_calc(var(--cut)_+_1.75em))]
+            [&>bdi]:before:content-['…'/''] [&>bdi]:before:pointer-events-none [&>bdi]:before:absolute [&>bdi]:before:left-(--cut)">{file.filename ?? 'unnamed file'}</CutStart><Counts file={file} /></a>
         </li>)}</ul>}
         {detail.files.map((file, n) => <section key={n} id={`${id}-file-${n}`} tabIndex={-1} className="diff-file mt-[1.25rem] focus:outline-none">
           <p className={`${metaStyle} mt-[.35rem] mb-0 mx-0 text-[12px]`}>
@@ -668,15 +672,15 @@ function GitHubContext({ detail, markdown }: { detail: GitHubParent; markdown: C
   const reviewEvent = markdown.itemUrl?.includes('#pullrequestreview-')
   const around = markdown.itemUrl?.includes('#')
   const parentMarkdown = { ...markdown, itemUrl: context.url }
-  return <div className="activity-ticket">
-    <section>
-      <h3>description</h3>
+  return <div className="mt-6 wrap-anywhere">
+    <section className="mt-6">
+      <h3 className="mx-0 mt-7 mb-2 text-[1rem]">description</h3>
       <ContextDescription truncated={detail.body_truncated} shortened="description is shortened. open on GitHub to read the rest.">
         <BodyText text={detail.body} truncated={false} empty="no description." markdown={parentMarkdown} />
       </ContextDescription>
     </section>
-    {context.type === 'pr' && <section>
-      <h3>checks and reviews</h3>
+    {context.type === 'pr' && <section className="mt-6">
+      <h3 className="mx-0 mt-7 mb-2 text-[1rem]">checks and reviews</h3>
       <Facts rows={[
         ['checks', checks ? checks.total === 0 ? 'no check runs.' : <>
           {checks.passed} passed · {checks.pending} pending · {checks.failed} failed{checks.other > 0 && ` · ${checks.other} neutral or skipped`}
@@ -689,16 +693,16 @@ function GitHubContext({ detail, markdown }: { detail: GitHubParent; markdown: C
         </> : <>reviews unavailable. {problem(detail, 'reviews')}</>],
       ]} />
     </section>}
-    <section>
-      <h3>{reviewEvent ? 'conversation around this review' : around ? 'conversation around this comment' : 'recent comments'}</h3>
+    <section className="mt-6">
+      <h3 className="mx-0 mt-7 mb-2 text-[1rem]">{reviewEvent ? 'conversation around this review' : around ? 'conversation around this comment' : 'recent comments'}</h3>
       {problem(detail, 'event') && <p className="muted">the event {reviewEvent ? 'review' : 'comment'} is unavailable. {problem(detail, 'event')}</p>}
       {(conversation === null || problem(detail, 'conversation')) && <p className="muted">{conversation ? 'nearby conversation' : 'conversation'} unavailable. {problem(detail, 'conversation')}</p>}
       {conversation?.items.length === 0 && <p className="muted">{reviewEvent ? 'no reviews to show.' : 'no comments yet.'}</p>}
-      {conversation?.items.map(item => <article key={item.id} className={item.event ? 'comment activity-change' : 'comment'}>
+      {conversation?.items.map(item => <article key={item.id} className={item.event ? 'mt-4 border border-line-strong bg-selected p-3 [&>:last-child]:mb-0' : 'mt-4 border-t border-line-soft pt-3'}>
         <p className={`${metaStyle} mt-[.35rem] mb-0 mx-0 text-[12px]`}>
           {item.event && <strong>{reviewEvent ? 'event review' : 'event comment'}</strong>}
           <span>{item.author ?? 'unknown author'}</span>{item.created_at && <Time iso={item.created_at} />}
-          {item.state && <span className={`review-state ${item.state}`}>{item.state.replaceAll('_', ' ')}</span>}
+          {item.state && <span className={`inline-block rounded-control border border-current px-2 py-[.1rem] text-[12px] font-medium ${item.state === 'approved' ? 'text-positive' : item.state === 'changes_requested' ? 'text-danger' : item.state === 'commented' || item.state === 'dismissed' ? 'text-muted' : ''}`}>{item.state.replaceAll('_', ' ')}</span>}
         </p>
         <ContextDescription truncated={item.body_truncated} shortened="this message is shortened. open on GitHub to read the rest.">
           <BodyText text={item.body} truncated={false} empty="no text." markdown={item.event ? markdown : parentMarkdown} />
@@ -715,7 +719,7 @@ function DetailView({ detail, markdown }: { detail: Detail; markdown: Context })
     case 'github_parent': return <GitHubContext detail={detail} markdown={markdown} />
     case 'github_push': return <>
       {detail.commits.length === 0 && <p className="muted">no commits returned.</p>}
-      <ul className="commits">{detail.commits.map((commit, n) => <li key={n}>
+      <ul className="mt-5 mx-0 mb-0 list-none p-0">{detail.commits.map((commit, n) => <li key={n} className="border-t border-line-soft py-[.3rem] wrap-anywhere">
         {commit.sha && markdown.repo ? <a href={`https://github.com/${markdown.repo}/commit/${commit.sha}`} {...external}><code>{commit.sha.slice(0, 7)}</code></a>
           : <code>{commit.sha?.slice(0, 7) ?? '???????'}</code>} {commit.message?.slice(0, 200).split('\n')[0] ?? ''}
         {commit.message_truncated && <span className="muted"> (message cut)</span>}
@@ -735,8 +739,8 @@ function DetailView({ detail, markdown }: { detail: Detail; markdown: Context })
         ['project', detail.project], ['cycle', detail.cycle ?? (detail.cycle_number !== null && `cycle ${detail.cycle_number}`)],
       ]} />
       <BodyText text={detail.description} truncated={detail.description_truncated} empty="no description." markdown={markdown} />
-      {detail.comments.length > 0 && <h3>latest comments</h3>}
-      {detail.comments.map((comment, n) => <section key={n} className="comment">
+      {detail.comments.length > 0 && <h3 className="mx-0 mt-7 mb-2 text-[1rem]">latest comments</h3>}
+      {detail.comments.map((comment, n) => <section key={n} className="mt-4 border-t border-line-soft pt-3">
         <p className={`${metaStyle} mt-[.35rem] mb-0 mx-0 text-[12px]`}><span>{comment.author ?? 'someone'}</span>{when(comment.created_at)}</p>
         <BodyText text={comment.body} truncated={comment.body_truncated} empty="no text." markdown={markdown} />
       </section>)}
@@ -820,11 +824,11 @@ function Timeline({ query, initial, tick, onClear }: { query: string; initial?: 
       items={items}
       group={event => dayLabel(event.occurred_at)}
       // The glyph is decoration; screen readers hear the kind word instead.
-      title={event => <><Glyph source={event.source} kind={event.kind} title={event.title} /><span className="sr-only">{label(event.kind)}: </span><span className="row-title">
+      title={event => <><Glyph source={event.source} kind={event.kind} title={event.title} /><span className="sr-only">{label(event.kind)}: </span><span className="row-title [@media(max-width:700px)]:line-clamp-2 [@media(max-width:700px)]:leading-[1.35] [@media(max-width:700px)]:whitespace-normal [@media(max-width:700px)]:wrap-anywhere">
         {displayTitle(event)}
       </span></>}
       meta={event => <>
-        <span className="cell scope">{event.scope ?? event.source}</span>
+        <span className="cell w-auto max-w-52 pr-[16px] [@media(max-width:700px)]:hidden [@container(max-width:560px)]:hidden">{event.scope ?? event.source}</span>
         <time className="cell time" dateTime={event.occurred_at}>{clock.format(new Date(event.occurred_at))}</time>
       </>}
       href={event => itemHref(event.url)}
@@ -877,20 +881,27 @@ export function Component() {
     ...sources.filter(({ name }) => !source || name === source).flatMap(({ name, status }) =>
       kinds[name].filter(value => status !== 'not_configured' || kind === `${name}:${value}`).map(value => ({ value: `${name}:${value}`, label: label(value), group: source ? undefined : name, icon: <Glyph source={name} kind={value} /> })))]
 
-  return <main className="activity">
+  return <main className="activity flex h-full max-w-none flex-col p-0 [&>.list-detail]:min-h-0 [&>.list-detail]:flex-1
+    [&>.list-detail>.list-column]:h-full [&>.list-detail>.list-column]:overflow-auto
+    [@media(max-width:700px)]:[&_.row>a]:box-border [@media(max-width:700px)]:[&_.row>a]:py-[6px]
+    [&_.detail-panel:has([role=tablist])]:[--sticky-tabs:var(--pr-tabs-height)]">
     <title>activity · neenmachine</title>
     <PageHeader title="activity">
-      <div className="poll-status" role="group" aria-label="source status">
+      <div className="flex flex-wrap justify-end gap-x-[16px] gap-y-[4px] text-[12px] text-muted" role="group" aria-label="source status">
         {sources.map(source => <PollStatus key={source.name} source={source} />)}
       </div>
     </PageHeader>
-    <div ref={filterBar} className="filter-bar" role="search" aria-label="activity">
+    <div ref={filterBar} className="relative flex flex-nowrap items-center gap-[6px] border-b border-line-soft px-gutter py-[8px]
+      [&>.search-field]:ml-auto [&>.search-field]:min-w-0 [&_.choice-trigger-label]:sr-only [&_.choice-value]:flex-1 [&_.choice-value]:text-start
+      [@media(max-width:700px)]:grid [@media(max-width:700px)]:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] [@media(max-width:700px)]:items-stretch
+      [@media(max-width:700px)]:has-[>.button]:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_fit-content(25%)]
+      [@media(max-width:700px)]:[&>.search-field]:order-first [@media(max-width:700px)]:[&>.search-field]:col-span-full [@media(max-width:700px)]:[&>.search-field]:ml-0" role="search" aria-label="activity">
       <Select label="source" value={source} options={sourceOptions} active={!!source} fit onValueChange={next => {
         const nextKind = !next && kind === operational ? keyActivity : kindUnder(next, kind)
         setFilter({ source: next, kind: nextKind === keyActivity ? null : nextKind })
       }} />
       <Select label="kind" value={kind} options={kindOptions} active={kind !== keyActivity} onValueChange={next => setFilter({ kind: next === keyActivity ? null : next })} />
-      {(source || kind !== keyActivity) && <button type="button" className="button ghost filter-clear" onClick={e => {
+      {(source || kind !== keyActivity) && <button type="button" className="button ghost h-auto min-w-control min-h-control px-[6px] py-0 font-normal wrap-anywhere" onClick={e => {
         // The button goes away: focus moves to the first filter, not the page.
         e.currentTarget.parentElement?.querySelector('button')?.focus()
         setFilter({ source: null, kind: null })

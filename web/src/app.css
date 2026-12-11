@@ -20,6 +20,7 @@
 @source "./pages/artifact.tsx";
 @source "./pages/artifactsTrash.tsx";
 @source "./pages/dashboard.tsx";
+@source "./pages/machineHealth.tsx";
 @source "./pages/pageReader.tsx";
 @source "./pages/relay.tsx";
 @source "./pages/tasksPanels.tsx";
