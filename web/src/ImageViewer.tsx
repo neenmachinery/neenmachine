@@ -257,7 +257,7 @@ function Viewer({ artifact, alone = false, start = 0, onClose }: { artifact: Art
   const actual = state === 'loaded' && image?.naturalWidth ? view.scale * image.offsetWidth / image.naturalWidth : null
   const many = images.length > 1
 
-  return <Dialog open onOpenChange={onClose} title={current.name} className="viewer inset-[12px] [@media(max-width:700px)]:inset-0 w-auto h-auto max-h-none m-0 p-0 bg-[#0e0e10] text-[#e4e5e9] overflow-hidden [&_:focus-visible]:outline-2! [&_:focus-visible]:outline-[#7c86e6]! [&_:focus-visible]:-outline-offset-2!" closeLabel="close viewer" initialFocus="cancel">
+  return <Dialog open onOpenChange={onClose} title={current.name} className="viewer inset-[12px] [@media(max-width:700px)]:inset-0 w-auto h-auto max-h-none m-0 p-0 bg-[#0e0e10] text-[#e4e5e9] overflow-hidden [&_:focus-visible:not([data-primitive])]:[outline:2px_solid_#7c86e6] [&_:focus-visible:not([data-primitive])]:-outline-offset-2" closeLabel="close viewer" initialFocus="cancel">
     {(cancel) => <div className="viewer-content grid grid-rows-[auto_1fr] h-full [@media(max-width:700px)]:box-border [@media(max-width:700px)]:p-[env(safe-area-inset-top)_env(safe-area-inset-right)_env(safe-area-inset-bottom)_env(safe-area-inset-left)]" onKeyDown={onKeyDown}>
       <div className="viewer-bar flex items-center gap-[12px] min-w-0 h-[48px] pl-[16px] pr-[8px] text-[13px]">
         <span className="viewer-name truncate min-w-0 font-medium" title={current.name}>{current.name}</span>

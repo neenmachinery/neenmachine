@@ -19,7 +19,7 @@ export function TicketComment({ comment, className = '', label, children }: {
   comment: Comment; className?: string; label?: string; children?: ReactNode
 }) {
   return <article className={className ? `comment ${className}` : 'comment'}>
-    <p className={`${metaStyle} m-0 [.tasks-comments_.comment_&]:gap-x-[1ch] text-[.9em]`}>{label && <span>{label}</span>}<strong>{by(comment.author)}</strong><Ago iso={comment.created_at} /></p>
+    <p className={`${metaStyle} m-0 [.tasks-comments_.comment_&]:gap-x-[1ch] text-[.9em] [.event-detail_&]:mt-[.35rem] [.event-detail_&]:text-[12px]`}>{label && <span>{label}</span>}<strong>{by(comment.author)}</strong><Ago iso={comment.created_at} /></p>
     <Markdown text={comment.body} />
     {children}
   </article>

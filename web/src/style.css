@@ -672,11 +672,6 @@ textarea.input { height: auto; padding: 8px; resize: vertical; }
 @media (max-width: 700px), (pointer: coarse) {
   .dialog :is(.button, .input) { min-height: var(--target); min-width: var(--target); }
 }
-@media (prefers-reduced-motion: reduce) {
-  .viewer-stage img { transition: none; }
-}
-
-
 /* ==== artifacts ux round 2 (/artifacts, /artifacts/:id, toasts) ==== */
 
 /* Something on its way: a thin moving line, laid on an edge by its owner (which places it), so it takes no room. */
