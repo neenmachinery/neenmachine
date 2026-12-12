@@ -81,6 +81,16 @@ async function matrix(page, api, width, engine, theme) {
   await page.goto(`${base}/health`)
   await page.getByRole('heading', { name: 'machine health', exact: true }).waitFor()
   await page.getByText('6 machines · 4 warnings', { exact: true }).waitFor()
+  await critical.getByText('free space until at least 25 GB and 10% are available; the next full nm-sync run refreshes this report.', { exact: true }).waitFor()
+  for (const telemetry of [desktop.locator('figcaption'), desktop.getByText('cleanup', { exact: true }), desktop.getByText('system', { exact: true })]) {
+    assert.equal(await telemetry.count(), 1)
+    assert.equal(await telemetry.isVisible(), false)
+  }
+  for (const machine of [desktop, low, critical, card(page, 'failed sync'), card(page, 'missing data')]) {
+    const summary = machine.locator('details > summary')
+    await summary.evaluate((node) => node.focus({ preventScroll: true }))
+    await page.keyboard.press('Enter')
+  }
   await desktop.getByRole('img', { name: /^90-day history · lowest .* · latest 142 GB$/ }).waitFor()
   assert.match(await desktop.locator('polyline').getAttribute('points'), /^(?:\S+ ){89}\S+$/)
   await desktop.getByText('healthy', { exact: true }).waitFor()
