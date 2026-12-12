@@ -163,7 +163,7 @@ function Composer({ page, viewing, here, field, caret, autoFocus, online, add }:
     setAnchor(here())
     setKeep({ section: true, media: true })
   }
-  const chip = (part: 'section' | 'media', label: string) => <button type="button" className="h-[22px] max-w-full truncate rounded-control border border-(--color-line-control) px-[6px] bg-transparent text-muted [font:inherit] cursor-pointer touch-manipulation aria-pressed:border-line-strong aria-pressed:bg-selected aria-pressed:text-fg aria-[pressed=false]:line-through focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-1" aria-pressed={keep[part]}
+  const chip = (part: 'section' | 'media', label: string) => <button type="button" className="h-[22px] max-w-full truncate rounded-control border-0 px-[6px] bg-hover text-muted [font:inherit] cursor-pointer touch-manipulation aria-pressed:bg-selected aria-pressed:text-fg aria-[pressed=false]:line-through focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-1" aria-pressed={keep[part]}
     title={keep[part] ? 'press to leave this out of the note' : 'press to add this to the note'}
     onClick={() => setKeep(keep => ({ ...keep, [part]: !keep[part] }))}>{label}</button>
   return <form className="page-notes-compose grid gap-[6px]" onSubmit={event => { event.preventDefault(); save() }}>
@@ -185,7 +185,7 @@ function Composer({ page, viewing, here, field, caret, autoFocus, online, add }:
     {draft.error && <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{draft.error}</p>}
     {!online && <p className="text-muted" role="status">{notesOffline}</p>}
     <div className="flex items-center justify-between gap-[8px]">
-      <span id="page-note-help" className={`font-mono text-[12px]/[18px] tabular-nums ${over ? 'form-error' : 'muted'}`}>
+      <span id="page-note-help" className={`font-mono text-[12px]/[18px] tabular-nums ${over ? 'form-error text-danger' : 'text-muted'}`}>
         {count >= warnFrom ? `${count.toLocaleString()} / ${maxNote.toLocaleString()}${over ? ': too long to save' : ''}` : hint()}</span>
       <Button ref={actsOnOnePress} type="submit" className="primary" disabled={unsendable}>save</Button>
     </div>

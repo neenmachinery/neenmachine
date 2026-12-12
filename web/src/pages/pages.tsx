@@ -78,7 +78,7 @@ function Meta({ page, part }: { page: PublishedPage; part?: Part }) {
 function LibraryFilter({ label, value, all, choices, glyphs = false, onChange }: {
   label: string; value: string; all: string; choices: FilterChoice[]; glyphs?: boolean; onChange: (value: string) => void
 }) {
-  return <span className="[&_.choice-trigger-label]:absolute [&_.choice-trigger-label]:size-px [&_.choice-trigger-label]:overflow-hidden [&_.choice-trigger-label]:[clip-path:inset(50%)] [&_.choice-trigger-label]:whitespace-nowrap [&_.choice-value]:text-start">
+  return <span className="[&_.choice-trigger]:w-full [&_.choice-trigger-label]:absolute [&_.choice-trigger-label]:size-px [&_.choice-trigger-label]:overflow-hidden [&_.choice-trigger-label]:[clip-path:inset(50%)] [&_.choice-trigger-label]:whitespace-nowrap [&_.choice-value]:flex-1 [&_.choice-value]:text-start">
     <Select label={label} value={value} onValueChange={onChange} fit active={!!value} options={choices.map(choice => ({ value: choice.value, label: choice.value || all,
       // No count on `all …`: pages with no kind or several tags keep the counts from adding up to it.
       hint: choice.value ? String(choice.count) : undefined, disabled: choice.disabled,
@@ -292,7 +292,7 @@ export function Component() {
   return <main className="pages flex h-full max-w-none flex-col p-0 [@media(max-width:700px)]:[&_.input]:text-[16px] pointer-coarse:[&_.input]:text-[16px]">
     <title>pages · neenmachine</title>
     <RouteActions title="pages">
-      <p className="m-0 text-[12px] text-muted tabular-nums" role="status">{text.state === 'waiting' ? 'searching…' : narrowed && !!found && `${found} ${found === 1 ? 'page' : 'pages'}`}</p>
+      <p className="m-0 font-mono text-[12px]/[18px] text-muted tabular-nums" role="status">{text.state === 'waiting' ? 'searching…' : narrowed && !!found && `${found} ${found === 1 ? 'page' : 'pages'}`}</p>
       {(!!library.length || query.isPending) && <div ref={filterArea}><FilterDisclosure label="filter pages" activeCount={[kind, tag, status].filter(Boolean).length}
         resultTarget={() => list.current?.querySelector<HTMLElement>('a[data-id]')}
         search={{ label: 'search pages', placeholder: 'search pages…', value: search, onChange: setSearch }}>

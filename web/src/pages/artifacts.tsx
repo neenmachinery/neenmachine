@@ -75,7 +75,7 @@ export function When({ iso }: { iso: string }) {
   const at = new Date(iso)
   const now = new Date()
   const text = at.toDateString() === now.toDateString() ? clock.format(at) : at.getFullYear() === now.getFullYear() ? day.format(at) : dayYear.format(at)
-  return <time className="cell truncate text-end text-[12px] text-muted time [@container(max-width:300px)]:hidden w-[5.5rem]" dateTime={iso} title={new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short' }).format(at)}>{text}</time>
+  return <time className="cell truncate text-end text-[12px] text-muted time [@container(max-width:300px)]:hidden w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:pl-2" dateTime={iso} title={new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short' }).format(at)}>{text}</time>
 }
 
 // Keep the current label's room first. Fold parents as a group when their full labels won't fit.
@@ -398,7 +398,7 @@ function Browser() {
             <Panel key={selected} id={selected} item={items.find(({ id }) => id === selected)}
               onTrashed={() => removed(selected)} onGone={() => void refreshListings(client)} />
           )} />
-      ) : <div className={`${artifactWorkspace} [@container(max-width:680px)]:[&_.row:has(.row-where)>a]:py-[4px]`}>
+      ) : <div className={`${artifactWorkspace} [@media(max-width:700px)]:[&_.row>a]:py-[6px] [@container(max-width:680px)]:[&_.row:has(.row-where)>a]:py-[4px]`}>
         <ListDetail
           items={rows} backLabel="back to files"
           {...(selecting ? { selectionMode: 'multiple' as const, selectedIds: new Set(selection.keys()), onSelectedIdsChange: (ids: ReadonlySet<string>) => {
@@ -408,17 +408,17 @@ function Browser() {
           prefetchItem={prefetchItem}
           group={(row) => (row.folder ? 'folders' : data.q ? (data.everywhere ? 'matches everywhere' : 'matches') : 'files')}
           title={(row) => row.folder
-            ? <><Glyph name="folder" /><span className="row-title truncate">{row.folder.name}</span><Glyph name="chevron" /></>
-            : <><Glyph name={row.file.kind} /><span className="flex min-w-0 flex-1 flex-col"><span className="row-title truncate">{row.file.name}</span>
+            ? <><Glyph name="folder" /><span className="row-title truncate [@media(max-width:700px)]:line-clamp-2 [@media(max-width:700px)]:leading-[1.35] [@media(max-width:700px)]:whitespace-normal [@media(max-width:700px)]:wrap-anywhere">{row.folder.name}</span><Glyph name="chevron" /></>
+            : <><Glyph name={row.file.kind} /><span className="flex min-w-0 flex-1 flex-col"><span className="row-title truncate [@media(max-width:700px)]:line-clamp-2 [@media(max-width:700px)]:leading-[1.35] [@media(max-width:700px)]:whitespace-normal [@media(max-width:700px)]:wrap-anywhere">{row.file.name}</span>
               {/* Where a narrow list has no room for the "where" column, the folder goes under the name. */}
               {data.everywhere && <CutStart className="row-where hidden text-muted text-[12px] font-normal [@container(max-width:680px)]:block">{where(row.file)}</CutStart>}</span></>}
           meta={(row) => row.folder ? <>
-            <span className={artifactKind}>folder</span><span className="cell truncate text-end font-mono text-[12px]/[18px] text-muted size w-[5.5rem] [@media(max-width:700px)]:w-[4.5rem] [@media(max-width:700px)]:empty:hidden" /><When iso={row.folder.created_at} />
+            <span className={artifactKind}>folder</span><span className="cell truncate text-end font-mono text-[12px]/[18px] text-muted size w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:empty:hidden" /><When iso={row.folder.created_at} />
           </> : <>
             {/* Cut from the start, so the nearest folder stays in view. */}
             {data.everywhere && <CutStart className="cell truncate text-end font-mono text-[12px]/[18px] text-muted where w-[12rem] pr-[12px] text-right [@media(max-width:700px)]:hidden [@container(max-width:680px)]:hidden" title={where(row.file)}>{where(row.file)}</CutStart>}
             <span className={artifactKind}>{kindLabel(row.file)}</span>
-            <span className="cell truncate text-end font-mono text-[12px]/[18px] text-muted size w-[5.5rem] [@media(max-width:700px)]:w-[4.5rem] [@media(max-width:700px)]:empty:hidden">{size(row.file.size)}</span>
+            <span className="cell truncate text-end font-mono text-[12px]/[18px] text-muted size w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:pl-2 [@media(max-width:700px)]:empty:hidden">{size(row.file.size)}</span>
             <When iso={row.file.created_at} />
           </>}
           href={(row) => (row.folder ? folderUrl(row.folder.id) : `/artifacts/${row.file.id}`)}
