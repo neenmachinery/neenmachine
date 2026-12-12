@@ -126,10 +126,12 @@ try {
         const length = () => p.evaluate(() => history.length)
         const back = () => p.evaluate(() => history.back())
         const forward = () => p.evaluate(() => history.forward())
-        const nav = async (name) => {
+        const nav = async (name, keyboard = false) => {
           if (!touch) return p.locator('#site-nav').getByRole('link', { name, exact: true }).click()
           await p.getByRole('button', { name: 'open menu' }).click()
-          await p.getByRole('dialog').getByRole('link', { name, exact: true }).click()
+          const link = p.getByRole('dialog').getByRole('link', { name, exact: true })
+          if (keyboard) await link.press('Enter')
+          else await link.click()
         }
         // Builds history in the app: home, then board, then the control page. Returns the entries' URLs.
         const open = async (place) => {
@@ -164,10 +166,12 @@ try {
           return scope
         }
         const tasksFilters = () => filters('tasks')
-        const done = async (place) => {
+        const done = async (place, keyboard = false) => {
           const scope = p.getByRole('dialog', { name: filterNames[place] })
           if (!await scope.isVisible()) return
-          await scope.getByRole('button', { name: 'done', exact: true }).click()
+          const button = scope.getByRole('button', { name: 'done', exact: true })
+          if (keyboard) await button.press('Enter')
+          else await button.click()
           await scope.waitFor({ state: 'hidden' })
         }
         const box = async (place) => {
@@ -258,8 +262,10 @@ try {
           const start = await length()
           delay = 220
           await act()
-          if (place in filterNames) await done(place)
-          await nav('board')
+          // Reach the normal sidebar action without adding locator stability waits for both overlays.
+          const disclosed = place in filterNames
+          if (disclosed) await done(place, true)
+          await nav('board', disclosed)
           await wait(220 + 800)
           const landed = here()
           await back()
@@ -315,13 +321,20 @@ try {
           if (place === 'pages') {
             if (!url.pathname.startsWith('/pages/')) problems.push(`the reader did not open: ${here()}`)
           } else {
+            // The phone detail covers the toolbar; the public search shortcut works above it.
+            if (place === 'tasks' && touch) {
+              await p.keyboard.press('/')
+              await boxes.tasks(p).waitFor()
+            }
             const value = await (await box(place)).inputValue().catch(() => 'no box')
             if (url.searchParams.get('q') !== 'ticket') problems.push(`q=${url.searchParams.get('q')}`)
-            if (!url.searchParams.get('id')) problems.push('no id')
+            const id = url.searchParams.get('id')
+            if (place === 'tasks' ? id !== tickets[1].key : !id) problems.push(`unexpected id: ${id}`)
             if (!await p.locator('.detail-panel').count()) problems.push('no panel')
             if (value !== 'ticket') problems.push(`box "${value}"`)
           }
           if (added !== 1) problems.push(`${added} entries added, not 1`)
+          if (place === 'tasks') await done(place, true)
           await back()
           await wait(latency + 800)
           const left = new URL(base + here())
