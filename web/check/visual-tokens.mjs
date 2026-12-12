@@ -165,7 +165,7 @@ async function check(page, colorScheme, phone) {
   for (const [selector, size, leading] of [['#visual > h1', 20, 26], ['#visual > h2', 18, 24], ['#visual .content-header h1', 20, 26]])
     await addProbe(selector, ['IBM Plex Sans', `${size}px`, `${leading}px`])
   for (const [selector, size, leading] of [['.sidebar nav a', 13, 20], ['#visual .button', 13, 20], ['#visual label, #visual th', 12, 18], ['#visual code', 13, 18], ['.revision, #visual-key, #visual time', 12, 18]])
-    await addProbe(selector, ['JetBrains Mono', `${size}px`, `${leading}px`])
+    await addProbe(selector, ['Ioskeley Mono', `${size}px`, `${leading}px`])
   const numerals = await page.locator('.revision, #visual :is(time, code, #visual-key)').evaluateAll(els => els.map(el => getComputedStyle(el).fontVariantNumeric))
   assert(numerals.every(value => value === 'tabular-nums'), 'tabular numerals in keys and metadata')
   for (const heading of await page.locator('#visual :is(h1,h2,h3,h4,h5,h6)').all()) {
@@ -517,7 +517,7 @@ async function marker(locator, expected) {
     }))
   assert.equal(result.length, 1)
   assert.equal(result[0][0], expected)
-  assert.match(result[0][1], /JetBrains Mono/)
+  assert.match(result[0][1], /Ioskeley Mono/)
   assert.deepEqual(result[0].slice(2), ['0px', 'none'])
   return result[0]
 }
@@ -745,7 +745,7 @@ for (const engine of process.env.SWEEP_BROWSER === 'chromium' ? [chromium] : [ch
           document.body.prepend(fixture)
         }, { html: probes, primary })
         const loaded = await page.evaluate(async () => {
-          const faces = ['400 15px "IBM Plex Sans"', '500 15px "IBM Plex Sans"', '400 15px "JetBrains Mono"', '500 15px "JetBrains Mono"']
+          const faces = ['400 15px "IBM Plex Sans"', '500 15px "IBM Plex Sans"', '400 15px "Ioskeley Mono"', '500 15px "Ioskeley Mono"']
           const matches = await Promise.all(faces.map(face => document.fonts.load(face, 'Neenmachine 123')))
           await document.fonts.ready
           return matches.map(([face]) => face?.status === 'loaded')
@@ -753,7 +753,7 @@ for (const engine of process.env.SWEEP_BROWSER === 'chromium' ? [chromium] : [ch
         assert.deepEqual(loaded, [true, true, true, true])
         const fontResponses = [...fonts].sort()
         assert.deepEqual(fontResponses.map(path => path.replace(/-[\w-]{8}\.woff2$/, '')),
-          ['/assets/IBMPlexSans-Medium', '/assets/IBMPlexSans-Regular', '/assets/JetBrainsMono-Medium', '/assets/JetBrainsMono-Regular'], 'four hashed local font responses')
+          ['/assets/IBMPlexSans-Medium', '/assets/IBMPlexSans-Regular', '/assets/IoskeleyMono-Medium', '/assets/IoskeleyMono-Regular'], 'four hashed local font responses')
         for (const url of lazySheets) await page.addStyleTag({ url })
         const minimum = await check(page, colorScheme, phone)
         organizeProof.push({ engine: engine.name(), colorScheme, phone, organize: await checkOrganize(page, phone), shell: await checkShellNav(page, phone) })
