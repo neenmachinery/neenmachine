@@ -10,7 +10,7 @@ import { size } from '../size'
 import { Time } from '../Time'
 import { buttonStyle, Button, CutStart, Glyph, ContentHeader, SearchField, factsStyle } from '../ui'
 import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
-import { Crumbs, When, artifactBrowser, artifactKind, artifactSearch, artifactShell, artifactStatus, artifactWorkspace } from './artifacts'
+import { Crumbs, When, artifactBrowser, artifactKind, artifactShell, artifactStatus, artifactWorkspace } from './artifacts'
 import { ArtifactRefusal, failure } from './artifactCommands'
 import { type Crumb, type Restored, type TrashEntry, kindLabel, restoredUrl } from './artifactsApi'
 import { artifactWrite, goneFromTrash, refreshArtifacts, restoreFromTrash, restoredText, trashLimit, trashQuery, useArtifactsOnline } from './artifactsQuery'
@@ -63,7 +63,7 @@ export function Trash() {
     <main className={`${artifactShell} ${artifactBrowser} artifact-trash-view`}>
       <title>trash · artifacts · neenmachine</title>
       <ContentHeader title={<Crumbs path={[]} current="trash" />}>
-        <div ref={searchBox} className={artifactSearch} role="search">
+        <div ref={searchBox} className="flex min-w-0 flex-1 [&>.search-field]:w-full [&_input]:min-w-0" role="search">
           <SearchField value={box} onChange={setBox} label="search trash by name" placeholder="search trash" />
         </div>
       </ContentHeader>
