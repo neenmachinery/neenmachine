@@ -272,20 +272,42 @@ try {
           if (added !== 1) problems.push(`${added} entries added, not 1`)
           return problems.join('; ') || 'ok'
         }
+        // Measure before typing so locator actionability frames do not shift the timed click past the debounce.
+        const typeThenClick = async (box, row, after) => {
+          await row.scrollIntoViewIfNeeded()
+          await box.click()
+          const target = await row.elementHandle()
+          try {
+            const center = await target.evaluate((element) => {
+              const { left, top, width, height } = element.getBoundingClientRect()
+              return { x: left + width / 2, y: top + height / 2 }
+            })
+            await p.keyboard.type('ticket')
+            await wait(after)
+            assert.ok(await target.evaluate((element, { x, y }) => element.contains(document.elementFromPoint(x, y)), center), 'the intended row owns the click point')
+            await p.mouse.click(center.x, center.y)
+          } finally { await target.dispose() }
+        }
         // R: type `ticket`, click row 2 `after` ms later.
         const rowClick = async (place, latency, after, row) => {
-          await open(place)
+          const entries = await open(place)
           const start = await length()
           delay = latency
-          await (await box(place)).click()
-          await p.keyboard.type('ticket')
-          await wait(after)
-          if (place in filterNames) await done(place)
-          // Closing the disclosure can carry us past the debounce. Capture the actual entry at the click.
-          await p.evaluate(() => window.addEventListener('click', () => {
-            window.rowOrigin = location.pathname + location.search
-          }, { once: true, capture: true }))
-          await row().click()
+          let origin = entries.at(-1)
+          if (place in filterNames) {
+            await (await box(place)).click()
+            await p.keyboard.type('ticket')
+            await wait(after)
+            await done(place)
+            // Closing the disclosure can carry us past the debounce. Capture the actual entry at the click.
+            await p.evaluate(() => window.addEventListener('click', () => {
+              window.rowOrigin = location.pathname + location.search
+            }, { once: true, capture: true }))
+            await row().click()
+            origin = await p.evaluate(() => window.rowOrigin)
+          } else {
+            await typeThenClick(boxes[place](p), row(), after)
+          }
           await wait(latency + 1000)
           const url = new URL(base + here())
           const added = await length() - start
@@ -307,7 +329,6 @@ try {
           if (place === 'pages') {
             if (left.pathname !== '/pages' || value !== 'ticket') problems.push(`Back showed ${here()} with box "${value}"`)
           } else {
-            const origin = await p.evaluate(() => window.rowOrigin)
             const q = new URL(base + origin).searchParams.get('q') ?? ''
             if (here() !== origin || value !== q) problems.push(`Back showed ${here()} with box "${value}", not ${origin} with "${q}"`)
           }
@@ -317,11 +338,9 @@ try {
         const folderClick = async (latency, after) => {
           const entries = await open('artifacts')
           const start = await length()
+          const row = p.locator('.list-column a[data-id], .finder [role="option"]').filter({ hasText: folder.name }).first()
           delay = latency
-          await boxes.artifacts(p).click()
-          await p.keyboard.type('ticket')
-          await wait(after)
-          await p.locator('.list-column a[data-id], .finder [role="option"]').filter({ hasText: folder.name }).first().click()
+          await typeThenClick(boxes.artifacts(p), row, after)
           await wait(latency + 1000)
           const problems = []
           if (here() !== `/artifacts?folder=${folder.id}`) problems.push(`opened ${here()}`)
