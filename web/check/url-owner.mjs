@@ -6,8 +6,8 @@
 // - L: a sidebar link clicked while a write is pending lands on the link; Back returns to the page, not overwritten.
 // - R: a row clicked 80 or 200 ms after typing (0 or +220 ms latency) keeps both the search and the opened row,
 //   in one new entry; Back shows the list as it was. Pages opens its reader, and Back keeps the search.
-// - F: an artifacts folder clicked 80 or 200 ms after typing (0 or +220 ms latency) opens the folder to browse it, without
-//   the search (which would switch its scope to that folder), in one new entry; Back shows the top level with an empty box.
+// - F: opening an artifact folder does not carry the top-level query. On desktop test a pending query; on the phone,
+//   where the modal covers the folder until dismissal, clear the disclosed search and then open the folder.
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { chromium, webkit } from 'playwright'
@@ -86,7 +86,7 @@ const boxes = {
   tasks: (p) => p.getByRole('searchbox', { name: 'search tickets' }),
   'tasks trash': (p) => p.getByRole('searchbox', { name: 'search Trash' }),
   activity: (p) => p.getByRole('searchbox', { name: 'search titles' }),
-  artifacts: (p) => p.locator('.artifact-search input[type="search"]'),
+  artifacts: (p) => p.getByRole('dialog', { name: 'filter artifacts' }).getByRole('searchbox'),
   'artifacts trash': (p) => p.locator('main input[type="search"]').first(),
   pages: (p) => p.getByRole('searchbox', { name: 'search pages' }),
 }
@@ -160,7 +160,7 @@ try {
           entries.push(here())
           return entries
         }
-        const filterNames = { tasks: 'filter tickets', pages: 'filter pages' }
+        const filterNames = { tasks: 'filter tickets', pages: 'filter pages', artifacts: 'filter artifacts' }
         const filters = async (place) => {
           const scope = p.getByRole('dialog', { name: filterNames[place] })
           if (!await scope.isVisible()) await p.getByRole('button', { name: /^filters/ }).click()
@@ -207,7 +207,7 @@ try {
             await p.getByRole('tab', { name: 'files' }).waitFor()
             await wait(300)
           }, () => p.getByRole('tab', { name: 'files' }).click()],
-          'artifacts everywhere': ['artifacts', () => p.getByRole('radio', { name: 'everywhere' }).click({ force: true })],
+          'artifacts everywhere': ['artifacts', async () => (await filters('artifacts')).getByRole('radio', { name: 'everywhere' }).click()],
           'pages kind': ['pages', async () => pick(await filters('pages'), /^kind/, /lesson/)],
           'pages tags': ['pages', async () => pick(await filters('pages'), /^tags/, /math/)],
           'pages status': ['pages', async () => pick(await filters('pages'), /^status/, /done/)],
@@ -282,7 +282,7 @@ try {
           return problems.join('; ') || 'ok'
         }
         // Measure before typing so locator actionability frames do not shift the timed click past the debounce.
-        const typeThenClick = async (box, row, after) => {
+        const typeThenClick = async (box, row, after, dismiss) => {
           await row.scrollIntoViewIfNeeded()
           await box.click()
           const target = await row.elementHandle()
@@ -292,7 +292,12 @@ try {
               return { x: left + width / 2, y: top + height / 2 }
             })
             await p.keyboard.type('ticket')
-            await wait(after)
+            const deadline = performance.now() + after
+            if (dismiss) {
+              await wait(Math.max(0, after - 50))
+              await dismiss()
+            }
+            await wait(Math.max(0, deadline - performance.now()))
             assert.ok(await target.evaluate((element, { x, y }) => element.contains(document.elementFromPoint(x, y)), center), 'the intended row owns the click point')
             await p.mouse.click(center.x, center.y)
           } finally { await target.dispose() }
@@ -329,12 +334,13 @@ try {
               await p.keyboard.press('/')
               await boxes.tasks(p).waitFor()
             }
-            const value = await (await box(place)).inputValue().catch(() => 'no box')
+            // The phone artifact preview hides the toolbar. Verify its search value after Back.
+            const value = place === 'artifacts' && touch ? null : await (await box(place)).inputValue()
             if (url.searchParams.get('q') !== 'ticket') problems.push(`q=${url.searchParams.get('q')}`)
             const id = url.searchParams.get('id')
             if (place === 'tasks' ? id !== tickets[1].key : !id) problems.push(`unexpected id: ${id}`)
             if (!await p.locator('.detail-panel').count()) problems.push('no panel')
-            if (value !== 'ticket') problems.push(`box "${value}"`)
+            if (value !== null && value !== 'ticket') problems.push(`box "${value}"`)
           }
           if (added !== 1) problems.push(`${added} entries added, not 1`)
           if (place === 'tasks') await done(place, true)
@@ -356,11 +362,20 @@ try {
           const start = await length()
           const row = p.locator('.list-column a[data-id], .finder [role="option"]').filter({ hasText: folder.name }).first()
           delay = latency
-          await typeThenClick(boxes.artifacts(p), row, after)
+          await p.emulateMedia({ reducedMotion: 'reduce' })
+          const search = await box('artifacts')
+          if (touch) {
+            await search.fill('ticket')
+            await p.waitForURL(url => url.searchParams.get('q') === 'ticket')
+            await search.press('Escape')
+            await p.waitForURL(url => !url.searchParams.has('q'))
+            await done('artifacts')
+            await row.click()
+          } else await typeThenClick(search, row, after, () => done('artifacts', true))
           await wait(latency + 1000)
           const problems = []
           if (here() !== `/artifacts?folder=${folder.id}`) problems.push(`opened ${here()}`)
-          const value = await boxes.artifacts(p).inputValue().catch(() => 'no box')
+          const value = await (await box('artifacts')).inputValue().catch(() => 'no box')
           if (value !== '') problems.push(`box "${value}"`)
           if (!await p.getByText(inside.name).count()) problems.push(`the folder's file is not shown`)
           if (await p.getByText('no matches').count()) problems.push('shows no matches')
@@ -368,7 +383,7 @@ try {
           if (added !== 1) problems.push(`${added} entries added, not 1`)
           await back()
           await wait(latency + 800)
-          const box2 = await boxes.artifacts(p).inputValue().catch(() => 'no box')
+          const box2 = await (await box('artifacts')).inputValue().catch(() => 'no box')
           if (here() !== entries.at(-1) || box2 !== '') problems.push(`Back showed ${here()} with box "${box2}", not ${entries.at(-1)}`)
           return problems.join('; ') || 'ok'
         }
@@ -397,8 +412,9 @@ try {
           const name = place === 'artifacts' && !touch ? 'artifacts Finder columns' : place
           rows.push([`R ${name} +${latency} click ${after}ms`, () => rowClick(place, latency, after, rowOf[place])])
         }
-        for (const latency of [0, 220]) for (const after of [80, 200]) {
-          rows.push([`F artifacts ${touch ? 'list' : 'Finder columns'} folder +${latency} click ${after}ms`, () => folderClick(latency, after)])
+        if (touch) rows.push(['F artifacts list folder after clearing search +220', () => folderClick(220)])
+        else for (const latency of [0, 220]) for (const after of [80, 200]) {
+          rows.push([`F artifacts Finder columns folder +${latency} click ${after}ms`, () => folderClick(latency, after)])
         }
 
         for (const [name, run] of rows) {

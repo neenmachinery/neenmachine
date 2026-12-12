@@ -2,6 +2,7 @@ import { SkeletonDetail } from '../Skeleton'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { artifactQuery, artifactWrite, moveToTrash, refreshListings, uploadLimits, useArtifactBrowser, useArtifactChange, useArtifactsOnline } from './artifactsQuery'
 import { Dialog } from '../Dialog'
+import { FilterDisclosure } from '../FilterDisclosure'
 import { Publication } from './pagePublication'
 import { CopyButton, failure, shellQuote } from './artifactCommands'
 import { type ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
@@ -12,7 +13,7 @@ import { usePrefetchTextWorker } from '../textWorker'
 import { size } from '../size'
 import { notice } from '../notice'
 import { shortcuts } from '../shortcuts'
-import { buttonStyle, IconButton, Input, Button, CutStart, focusList, Glyph, Icon, ignoreHotkey, Menu, ContentHeader, PageState, Popover, SearchField, Segmented, useFinderColumns } from '../ui'
+import { buttonStyle, IconButton, Input, Button, CutStart, focusList, Glyph, Icon, ignoreHotkey, Menu, ContentHeader, PageState, Popover, useFinderColumns } from '../ui'
 import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { ArtifactHead, Where } from '../ArtifactPreview'
 import { ArtifactView, FolderPicker, useMoveFile } from './artifact'
@@ -20,16 +21,15 @@ import { Columns, type FolderCommand, type Row, fileRow, folderRow } from './art
 import { type Artifact, type Crumb, type Folder, type Listing, api, folderUrl, kindLabel, selectIn, trashUrl } from './artifactsApi'
 import { Trash } from './artifactsTrash'
 
-// The route sets geometry on the existing ContentHeader and ListDetail seams. The
-// title and actions keep their row when the search moves to a second line.
+// The route sets geometry on the existing ContentHeader and ListDetail seams.
 export const artifactShell = [
   'artifacts [.content>&]:flex [.content>&]:flex-col [.content>&]:max-w-none [.content>&]:h-full',
   '[.content>&]:p-0 [container:artifacts/inline-size] [&_.list-detail]:flex-1 [&_.list-detail]:min-h-0 [&_.list-column]:h-full',
   '[&_.list-column]:overflow-auto [&_.event-kind_.glyph]:text-muted [&_.form-error:not(:empty)]:mt-[8px] [&>.content-header]:flex-none [&>.content-header_:is(.page-title,h1)]:flex',
   '[&>.content-header_:is(.page-title,h1)]:flex-[1_1_18rem] [&>.content-header_:is(.page-title,h1)]:items-center [&>.content-header_:is(.page-title,h1)]:gap-[4px] [&>.content-header_:is(.page-title,h1)]:min-w-0 [&>.content-header_.page-title>h1]:flex-[0_1_auto]',
   '[&>.content-header>.page-actions]:flex-none [&>.content-header>.page-actions>.button]:whitespace-nowrap pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.content-header]:flex-wrap pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.content-header]:h-auto pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.content-header]:py-[6px]',
-  'pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.content-header]:gap-x-[8px] pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.content-header]:gap-y-[6px] pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.content-header>.page-actions]:contents pointer-fine:[@container_artifacts_(max-width:1247px)]:[&:not(.artifacts-browser)>.content-header>:is(.page-title,h1)]:flex-[1_1_0] pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.content-header]:flex-wrap',
-  'pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.content-header]:h-auto pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.content-header]:py-[6px] pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.content-header]:gap-x-[8px] pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.content-header]:gap-y-[6px] pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.content-header>.page-actions]:contents',
+  'pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.content-header]:gap-x-1 pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.content-header]:gap-y-[6px] pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.content-header>.page-actions]:contents pointer-fine:[@container_artifacts_(max-width:1247px)]:[&:not(.artifacts-browser)>.content-header>:is(.page-title,h1)]:flex-[1_1_0] pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.content-header]:flex-wrap',
+  'pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.content-header]:h-auto pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.content-header]:py-[6px] pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.content-header]:gap-x-1 pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.content-header]:gap-y-[6px] pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.content-header>.page-actions]:contents',
   'pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&:not(.artifacts-browser)>.content-header>:is(.page-title,h1)]:flex-[1_1_0]',
   'pointer-fine:min-[701px]:[@container_artifacts_(max-width:1247px)]:[&.artifacts-browser>.content-header>:is(.page-title,h1)]:flex-[1_1_0]',
   'pointer-coarse:min-[701px]:[@container_artifacts_(max-width:1119px)]:[&.artifacts-browser>.content-header>:is(.page-title,h1)]:flex-[1_1_0]',
@@ -40,13 +40,6 @@ export const artifactWorkspace = [
   'min-[701px]:[&>.list-detail:not(.open):not(:only-child)]:flex-[0_0_var(--browser-w)] min-[701px]:[&>.list-detail.open]:grid-cols-[var(--browser-w)_minmax(0,1fr)] min-[701px]:[&>.list-detail.open>.list-column]:[grid-area:1/1] min-[701px]:[&>.list-detail.open>.list-column]:p-0 min-[701px]:[&>.list-detail.open>.detail-panel]:[grid-area:1/2]',
   'min-[701px]:[&>.list-detail.open>.detail-panel]:w-full min-[701px]:[&>.list-detail.open>.detail-panel]:h-full min-[701px]:[&>.list-detail.open>.detail-panel]:overflow-auto min-[701px]:[&>.list-detail.open>.detail-panel]:shadow-none min-[701px]:[&>.list-detail.open>.detail-panel]:border-l',
   'min-[701px]:[&>.list-detail.open>.detail-panel]:border-line-soft min-[701px]:[&_.resize-handle]:hidden',
-].join(' ')
-export const artifactSearch = [
-  'artifact-search flex flex-[0_1_auto] items-center gap-[4px]',
-  'min-w-0 [&>.search-field]:flex-[0_1_15rem] [&>.search-field]:min-w-[8rem] pointer-fine:[@container_artifacts_(max-width:1247px)]:order-1 pointer-fine:[@container_artifacts_(max-width:1247px)]:flex-[1_1_100%]',
-  'pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.search-field]:flex-1 pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.search-field]:min-w-0 pointer-coarse:[@container_artifacts_(max-width:1119px)]:order-1 pointer-coarse:[@container_artifacts_(max-width:1119px)]:flex-[1_1_100%] pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.search-field]:flex-1',
-  'pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.search-field]:min-w-0',
-  '[@media(max-width:700px)]:flex-wrap [@media(max-width:700px)]:gap-y-1 [@media(max-width:700px)]:[&>.search-field]:flex-[1_1_100%] [@media(max-width:700px)]:[&>.segmented]:-ml-2',
 ].join(' ')
 export const artifactStatus = 'artifact-status m-0 px-[var(--spacing-gutter)] py-[8px]'
 export const artifactKind = 'cell kind font-mono text-[12px]/[18px] text-muted w-[4.5rem] [@media(max-width:700px)]:hidden [@container(max-width:600px)]:hidden'
@@ -106,7 +99,7 @@ export function Crumbs({ path, current }: { path: Crumb[]; current?: ReactNode }
     observer.observe(above)
     return () => observer.disconnect()
   }, [path, current])
-  return <span className="crumbs group/crumbs relative flex flex-1 font-mono text-[13px]/[18px] [&_:is(a,[aria-current])]:px-[6px] [&_:is(a,[aria-current])]:py-[2px] [&_:is(a,[aria-current])]:rounded-control [&_:is(a,[aria-current])]:text-muted [&_:is(a,[aria-current])]:no-underline [&_[aria-current]]:text-fg [&_a]:hover:bg-hover [&_a]:hover:text-fg [&_a]:focus-visible:-outline-offset-2 pointer-coarse:[&_:is(a,[aria-current])]:leading-[calc(var(--spacing-target-coarse)-4px)] pointer-coarse:[&_.dots>a]:box-border pointer-coarse:[&_.dots>a]:min-w-[var(--spacing-target-coarse)] pointer-coarse:[&_.dots>a]:-mx-[9px] pointer-coarse:[&_.dots>a]:text-center pointer-coarse:[&_.up.dots>a]:ms-0 items-center gap-[2px] -ml-[6px] min-w-0 overflow-hidden whitespace-nowrap [.page-title_&]:flex-[0_1_auto] [@media(max-width:700px)]:gap-[4px]" ref={crumbs}>
+  return <span className="crumbs group/crumbs relative flex flex-1 font-mono text-[13px]/[18px] [&_:is(a,[aria-current])]:px-[6px] [&_:is(a,[aria-current])]:py-[2px] [&_:is(a,[aria-current])]:rounded-control [&_:is(a,[aria-current])]:text-muted [&_:is(a,[aria-current])]:no-underline [&_[aria-current]]:text-fg [&_a]:hover:bg-hover [&_a]:hover:text-fg [&_a]:focus-visible:-outline-offset-2 pointer-coarse:[&_:is(a,[aria-current])]:leading-[calc(var(--spacing-target-coarse)-4px)] [&_.dots>a]:box-border [&_.dots>a]:grid [&_.dots>a]:place-items-center [&_.dots>a]:min-w-(--spacing-row) [&_.dots>a]:min-h-(--spacing-row) [&_.dots>a]:leading-[18px] items-center gap-[2px] -ml-[6px] min-w-0 overflow-hidden whitespace-nowrap [.page-title_&]:flex-[0_1_auto] [@media(max-width:700px)]:gap-[4px]" ref={crumbs}>
     <span className="crumb-parents flex flex-none w-max items-center [gap:inherit] group-data-folded/crumbs:absolute group-data-folded/crumbs:start-0 group-data-folded/crumbs:invisible" ref={group}>
       <Link to="/artifacts" aria-current={!path.length && !current ? 'page' : undefined}>artifacts</Link>
       {hidden.length > 0 && <span className="crumb flex items-center gap-[2px] [&>.glyph]:shrink-0 [&>.glyph]:size-[12px] [&>.glyph]:text-muted dots">
@@ -147,15 +140,14 @@ function Browser() {
   const folder = params.get('folder') ?? ''
   const q = params.get('q') ?? ''
   // The top level holds few files, so a search there looks everywhere unless the user picked the top level.
-  const everywhere = (params.get('everywhere') ?? (folder ? '0' : '1')) === '1'
+  const defaultEverywhere = !folder
+  const everywhere = (params.get('everywhere') ?? (defaultEverywhere ? '1' : '0')) === '1'
   const browser = useArtifactBrowser(folder, q, everywhere)
   const { listing, items, online } = browser
   const data = { folder, q, everywhere: !!q && everywhere, listing }
   const total = listing?.total ?? 0
   // The selected row may not be in the new results (folders are left out of a search).
   const [query, setQuery] = useUrlSearch({ drop: ['id'] })
-  // The search scope, also without a search: clearing the box keeps it for the next one.
-  const searchBox = useRef<HTMLDivElement>(null)
   usePrefetchTextWorker()
   const [selecting, selectMode] = useState(false)
   const [selection, setSelection] = useState<Map<string, Row>>(new Map())
@@ -173,15 +165,10 @@ function Browser() {
   if (listing && finder) shownColumns.current = { listing, items }
   const columns = listing ? { listing, items } : shown && shownColumns.current
   const showColumns = finder && !selecting && !!columns
-  // While organizing, the search field's first Escape clears the selection (query and focus stay); the next one clears
-  // the query and gives the keys to the list, not the page.
+  // While organizing, Escape in search clears the selection before it clears the query.
   const organizeEscape = () => {
-    if (!selecting) return false
-    if (selection.size) setSelection(new Map())
-    else {
-      setQuery('')
-      focusList()
-    }
+    if (!selecting || !selection.size) return false
+    setSelection(new Map())
     return true
   }
   const [publishFolder, setPublishFolder] = useState<Crumb>()
@@ -292,8 +279,6 @@ function Browser() {
 
   // The selected row may not be in the new results; without a search, the folder's list does not change.
   const setEverywhere = (on: boolean) => void setUrlParams({ everywhere: on ? '1' : '0', ...(params.has('q') && { id: null }) })
-  // The empty result's buttons go away with it: focus goes to the search box.
-  const focusSearch = () => searchBox.current?.querySelector('input')?.focus()
 
   const folderCount = rows.length - items.length
   const uploadUrl = `${window.location.origin}${api}/files${data.folder ? `?folder=${encodeURIComponent(folder)}` : ''}`
@@ -313,8 +298,8 @@ function Browser() {
     <h2 className="m-0 text-[18px]/[24px] wrap-anywhere">{current?.name ?? 'artifacts'}</h2>
     <p className="mt-2 mb-0 font-mono text-[12px]/[18px]">{count(folderCount, 'folder', 'folders')} · {q ? count(total, 'match', 'matches') : count(total, 'file', 'files')}</p>
     {!q && <p className="mt-1 mb-0 font-mono text-[12px]/[18px] text-muted">{size(items.reduce((bytes, file) => bytes + file.size, 0))} in {items.length === total ? 'this folder' : 'loaded files'}</p>}
-    {!q && items.length > 0 && <><h3 className="mt-7 mb-2 font-mono text-[12px]/[18px] text-muted">recent uploads</h3><ul className="m-0 p-0 list-none">{items.slice(0, 3).map((file) => <li key={file.id} className="py-1.5 wrap-anywhere">
-      <Link to={selectIn(folder, file.id)}>{file.name}</Link></li>)}</ul></>}
+    {!q && items.length > 0 && <><h3 className="mt-7 mb-2 font-mono text-[12px]/[18px] text-muted">recent uploads</h3><ul className="m-0 p-0 list-none">{items.slice(0, 3).map((file) => <li key={file.id} className="wrap-anywhere">
+      <Link className="flex box-border min-h-(--spacing-row) items-center py-1.5 hover:bg-hover focus-visible:-outline-offset-2" to={selectIn(folder, file.id)}>{file.name}</Link></li>)}</ul></>}
     {/* The keys that work in the view on screen: Finder columns rename with enter, as in macOS Finder; the list opens
         with it. A touch screen has no keys to name. */}
     {!matchMedia('(hover: none)').matches && hints(ringed).length > 0 && <p className="mt-6 mb-0 font-mono text-[12px]/[18px] text-muted">open a folder or file with one click. use {new Intl.ListFormat('en').format(hints(ringed))}.</p>}
@@ -336,16 +321,18 @@ function Browser() {
           </Menu>
         )}
       </>}>
-        <div ref={searchBox} className={artifactSearch} role="search">
-          {/* The scope control says where; the folder name would not fit the box on a phone. */}
-          <SearchField value={query} onChange={setQuery} label={everywhere ? 'search all file names' : current ? 'search file names in this folder' : 'search top-level file names'}
-            placeholder={everywhere ? 'search everywhere' : 'search files'}
-            onEscape={() => organizeEscape()} />
-          <Segmented label="search in" name="artifact-scope" value={everywhere ? 'all' : 'here'} onChange={(scope) => setEverywhere(scope === 'all')} options={[
-            { value: 'here', label: current ? 'this folder' : 'top level', title: current ? 'search only this folder' : 'search only files not in a folder' },
-            { value: 'all', label: 'everywhere', title: 'search every folder' },
-          ]} />
-        </div>
+        <FilterDisclosure label="filter artifacts" activeCount={Number(!!query) + Number(everywhere !== defaultEverywhere)}
+          search={{ value: query, onChange: setQuery, label: everywhere ? 'search all file names' : current ? 'search file names in this folder' : 'search top-level file names',
+            placeholder: everywhere ? 'search everywhere' : 'search files', onEscape: organizeEscape }}
+          resultTarget={() => document.querySelector<HTMLElement>('.list-column [tabindex="0"], .finder-rows[data-current]:has([role="option"])')}>
+          <fieldset className="m-0 flex flex-wrap border-0 p-0">
+            <legend className="sr-only">search in</legend>
+            {[false, true].map(all => <label key={String(all)} className="relative flex min-h-(--spacing-row) cursor-pointer items-center px-2 font-mono text-[13px] text-muted has-checked:text-fg has-checked:underline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-fg -outline-offset-2 forced-colors:has-[:focus-visible]:outline-[Highlight]">
+              <input className="absolute inset-0 m-0 size-full cursor-inherit opacity-0" type="radio" name="artifact-scope" checked={everywhere === all} onChange={() => setEverywhere(all)} />
+              {all ? 'everywhere' : current ? 'this folder' : 'top level'}
+            </label>)}
+          </fieldset>
+        </FilterDisclosure>
         <Popover label="upload with curl" trigger={<IconButton aria-label="upload with curl" title="upload with curl"><Glyph name="terminal" /></IconButton>}>
           {() => <div className="curl-help [&>.button.copy]:mt-1 [&:not([open])>.button.copy]:hidden">
             <p>upload into {current ? <strong>{current.name}</strong> : 'artifacts'} from another machine:</p>
@@ -365,7 +352,7 @@ function Browser() {
             if (showColumns) void setUrlParams({ id: `folder-${folder.id}` })
           }} />}
         </Popover>
-        <Button className="artifact-select [@media(max-width:700px)]:min-h-[44px] aria-pressed:bg-selected" aria-pressed={selecting} disabled={!listing && !selecting} onClick={() => {
+        <Button className="ghost [@media(max-width:700px)]:min-h-target-coarse" aria-pressed={selecting} disabled={!listing && !selecting} onClick={() => {
           if (selecting) setSelection(new Map())
           else if (selected) void setUrlParams({ id: null })
           selectMode(!selecting)
@@ -432,7 +419,7 @@ function Browser() {
         >
           {!rows.length && !!listing && !hasUploads && <div className="empty-state px-gutter py-4 text-muted [&_p]:m-0 [&_p]:mb-2.5">
             <p>{q ? 'no matches' : current ? 'this folder is empty' : 'no artifacts yet'}</p>
-            {q ? <Button onClick={() => { void setUrlParams({ q: null, id: null }); focusSearch() }}>show all</Button>
+            {q ? <Button onClick={() => { void setUrlParams({ q: null, id: null }); focusList() }}>show all</Button>
               : <Button disabled={!canUpload} onClick={() => picker.current?.click()}>upload files</Button>}
           </div>}
           {moreRows}

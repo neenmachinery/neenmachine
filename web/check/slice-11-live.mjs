@@ -289,8 +289,12 @@ async function cell(context, origin, escaped, state, phone) {
     await waitForArtifactFolder(page, 'artifacts', rootPath)
   }
   state.step = 'search and clear'
-  const search = target(shell, 'searchbox', phone ? 'search file names in this folder' : 'search all file names')
+  await shell.getByRole('button', { name: /^filters/ }).click()
+  const filter = page.getByRole('dialog', { name: 'filter artifacts' })
+  const search = target(filter, 'searchbox', phone ? 'search file names in this folder' : 'search all file names')
   await search.fill('no-matching-artifact')
+  await filter.getByRole('button', { name: 'done', exact: true }).click()
+  await filter.waitFor({ state: 'hidden' })
   await shell.getByText('no matches', { exact: true }).waitFor()
   await target(shell, 'button', 'show all').click()
   const restored = phone ? uploaded : row(0)
