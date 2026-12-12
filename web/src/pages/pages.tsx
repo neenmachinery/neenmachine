@@ -7,7 +7,7 @@ import { store, stored } from '../storage'
 import { Ago } from '../Time'
 import { type ParamChanges, setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { Button, focusLanding, Glyph, holdsFocus, ignoreHotkey, RouteActions, Select } from '../ui'
-import { continueShelf, type FilterChoice, pageFilters, type SeriesEntry, seriesShelf } from './pageFilters'
+import { continueShelf, type FilterChoice, pageFilters, pageStatus, type SeriesEntry, seriesShelf } from './pageFilters'
 import { Publication } from './pagePublication'
 import { nearHit } from './pageSnippet'
 import { keptPublication } from './publicationDraft'
@@ -30,16 +30,21 @@ function length({ duration_sec: seconds, reading_time_min: minutes }: PublishedP
   return minutes === null ? null : `${minutes} min read`
 }
 
-// Why a page matched in its text: the server's plain text parts as text nodes, the matched words marked, and the
-// caption's time for a caption hit (the page opens at its start; it does not seek).
-// Library and shelf cards share tracks; a single track puts the cover beside the text.
-const cardGrid = "@container/page-cards page-cards m-0 grid list-none gap-y-7 grid-cols-[repeat(auto-fill,minmax(16.5rem,1fr))] gap-x-5 [@media(max-width:700px)]:gap-y-5"
+// Keep phone scan order in the DOM; wider cards move the cover first and metadata after the excerpt.
+const cardGrid = "page-cards m-0 grid list-none gap-y-7 grid-cols-[repeat(auto-fill,minmax(min(100%,16.5rem),1fr))] gap-x-5 [@media(max-width:700px)]:gap-y-5"
 const tileGrid = "m-0 grid list-none gap-y-1.5 grid-cols-[repeat(auto-fill,minmax(16.5rem,1fr))] gap-x-5 p-0 [&>li]:grid"
-const cardLayout = "flex flex-col gap-[3px] rounded-float text-inherit no-underline focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-4 hover:[&_.page-cover]:bg-[color-mix(in_srgb,var(--color-fg)_8%,var(--color-canvas))] hover:[&_.page-card-title]:underline hover:[&_.page-card-title]:decoration-line-strong hover:[&_.page-card-title]:underline-offset-[.2em] [@container_page-cards_(width<calc(33rem+20px))]:grid [@container_page-cards_(width<calc(33rem+20px))]:grid-cols-[8.5rem_minmax(0,1fr)] [@container_page-cards_(width<calc(33rem+20px))]:auto-rows-min [@container_page-cards_(width<calc(33rem+20px))]:gap-x-[12px] [@container_page-cards_(width<calc(33rem+20px))]:[&>:not(.page-cover,.page-stack)]:col-start-2 [@container_page-cards_(width<calc(33rem+20px))]:[&_:is(.page-cover,.page-stack)]:[grid-row:1/span_4] [@container_page-cards_(width<calc(33rem+20px))]:[&_.page-cover]:m-0"
-const cardCover = "page-cover relative mb-[8px] block aspect-video overflow-hidden rounded-panel bg-[color-mix(in_srgb,var(--color-fg)_4%,var(--color-canvas))]"
+const cardLayout = "flex flex-col gap-[3px] rounded-float text-inherit no-underline focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-4 hover:[&_.page-cover]:bg-[color-mix(in_srgb,var(--color-fg)_8%,var(--color-canvas))] hover:[&_.page-card-title]:underline hover:[&_.page-card-title]:decoration-line-strong hover:[&_.page-card-title]:underline-offset-[.2em] [@media(width>700px)]:[&>:is(.page-cover,.page-stack)]:order-first [@media(max-width:700px)]:[&>.page-cover]:mt-1"
+const cardCover = "page-cover relative mb-[8px] block aspect-video w-full overflow-hidden rounded-panel bg-[color-mix(in_srgb,var(--color-fg)_4%,var(--color-canvas))] [@media(max-width:700px)]:aspect-[4/1] [@media(max-width:700px)]:max-h-24"
+const cardTail = "[@media(width>700px)]:order-last"
 const cardPadding = "px-(--spacing-gutter) pt-[8px] pb-[48px]"
-const metaLine = "flex flex-wrap gap-x-[13px] overflow-hidden font-mono text-[12px]/[18px] whitespace-nowrap text-muted [&>*+*]:relative [&>:not(.page-done)+*]:before:absolute [&>:not(.page-done)+*]:before:start-[-9px] [&>:not(.page-done)+*]:before:content-['·']"
+const metaLine = "flex flex-wrap gap-x-[13px] overflow-hidden font-mono text-[12px]/[18px] whitespace-nowrap text-muted [&>*+*]:relative [&>*+*]:before:absolute [&>*+*]:before:start-[-9px] [&>*+*]:before:content-['·']"
+const cardMeta = `${metaLine} mt-[3px] [@media(width>700px)]:[&>:nth-child(2)]:before:content-none`
+const cardStatus = "text-fg [@media(width>700px)]:sr-only"
+const doneStatus = "[@media(width>700px)]:-me-[8px] [@media(width>700px)]:inline-flex [@media(width>700px)]:items-center"
+const doneIcon = "[&_.glyph]:size-[12px] [&_.glyph]:text-positive [@media(max-width:700px)]:hidden"
 
+// Why a page matched: plain text with the matched words marked and, for captions, the hit time.
+// The page still opens at its start.
 function Snippet({ match }: { match: PageMatch }) {
   return <span className="line-clamp-2 wrap-anywhere whitespace-normal text-[13px]/[1.4] font-normal text-muted [&_mark]:rounded-control [&_mark]:bg-[color-mix(in_srgb,var(--color-fg)_18%,transparent)] [&_mark]:text-fg">{match.at !== null && <><span className="me-[4px] text-muted tabular-nums">caption {clock(match.at)}</span>{' '}</>}
     {nearHit(match.snippet, emWidth, lead).map((part, at) => part.hit ? <mark key={at}>{part.text}</mark> : part.text)}</span>
@@ -54,7 +59,7 @@ function emWidth(text: string) {
   }
   return ruler.measureText(text).width / 100
 }
-// About one line of the narrowest snippet (a phone card's text column, ~17em), so the first mark starts by line 2.
+// About one line of a narrow card snippet, so the first mark starts by line 2.
 const lead = 16
 
 function Cover({ page }: { page: PublishedPage }) {
@@ -70,7 +75,9 @@ type Part = { n: number; m: number }
 
 function Meta({ page, part }: { page: PublishedPage; part?: Part }) {
   const time = length(page)
-  return <span className={`${metaLine} mt-[3px]`}>{page.done_at && <span className="page-done relative -me-[8px] inline-flex items-center [&_.glyph]:size-[12px] [&_.glyph]:text-positive" title="done"><Glyph name="done" /><span className="sr-only">done</span></span>}
+  return <span id={`page-meta-${page.id}`} className={`${cardMeta} ${cardTail}`}>
+    <span className={page.done_at ? doneStatus : "[@media(width>700px)]:sr-only"}><span className={cardStatus}>{pageStatus(page)}</span>
+      {page.done_at && <span className={doneIcon} title="done" aria-hidden="true"><Glyph name="done" /></span>}</span>
     {part && <span className="page-part">part {part.n} of {part.m}</span>}{page.kind && <span>{page.kind}</span>}{time && <span>{time}</span>}<Ago iso={page.updated_at} /></span>
 }
 
@@ -122,12 +129,18 @@ function SeriesShelf({ series, read }: { series: SeriesEntry[]; read: (event: Mo
       {!!hidden && <Button ref={more} className="ghost pages-series-more -mt-[12px] -mr-[11px] -mb-[2px]" aria-expanded={all} aria-controls="pages-series-list" onClick={toggle}>
         {all ? 'show fewer' : `show ${hidden} more series`}</Button>}</div>
     <ul ref={list} id="pages-series-list" className={`${cardGrid} p-0`}>{(all ? series : series.slice(0, tracks)).map(entry => {
-      const link = { to: pageLink(entry.next.id), onClick: (event: MouseEvent<HTMLAnchorElement>) => read(event, entry.next.id),
-        'aria-label': `${entry.title}, series, ${entry.parts.length} parts, ${entry.done} done, opens part ${entry.parts.indexOf(entry.next) + 1}` }
-      const meta = <span className={`${metaLine} mt-[3px]`}>{entry.done === entry.parts.length && <span className="page-done relative -me-[8px] inline-flex items-center [&_.glyph]:size-[12px] [&_.glyph]:text-positive" title="all done"><Glyph name="done" /></span>}
-        <span>{entry.parts.length} parts</span><span>{entry.done} done</span></span>
-      return <li key={entry.slug}><Link {...link} className={cardLayout}><span className="page-stack relative isolate mt-[8px] block before:absolute before:-top-[8px] before:inset-x-[14px] before:h-[3px] before:rounded-panel before:bg-[color-mix(in_srgb,var(--color-fg)_6%,var(--color-canvas))] before:content-[''] after:absolute after:-top-[4px] after:inset-x-[7px] after:h-[3px] after:rounded-panel after:bg-[color-mix(in_srgb,var(--color-fg)_9%,var(--color-canvas))] after:content-['']"><Cover key={entry.parts[0].cover_url} page={entry.parts[0]} /></span>
-        <span className="page-card-title line-clamp-2 wrap-anywhere font-sans text-[15px]/[21px] font-normal text-fg" title={entry.title}>{entry.title}</span>{meta}</Link></li>
+      const allDone = entry.done === entry.parts.length
+      const state = allDone ? 'done' : entry.parts.some(page => pageStatus(page) !== 'unread') ? 'reading' : 'unread'
+      return <li key={entry.slug}><Link to={pageLink(entry.next.id)} onClick={event => read(event, entry.next.id)} className={cardLayout}
+        aria-label={entry.title} aria-describedby={`series-meta-${entry.slug}`}>
+        <span className="page-card-title line-clamp-2 wrap-anywhere font-sans text-[15px]/[21px] font-normal text-fg" title={entry.title}>{entry.title}</span>
+        <span id={`series-meta-${entry.slug}`} className={cardMeta}>
+          <span className={allDone ? doneStatus : "[@media(width>700px)]:sr-only"}><span className={cardStatus}>{state}</span>
+            {allDone && <span className={doneIcon} title="all done" aria-hidden="true"><Glyph name="done" /></span>}</span>
+          <span>{entry.parts.length} parts</span>
+          <span>{entry.done} done<span className="sr-only">, opens part {entry.parts.indexOf(entry.next) + 1} of the series</span></span></span>
+        <span className="page-stack relative isolate mt-[8px] block before:absolute before:-top-[8px] before:inset-x-[14px] before:h-[3px] before:rounded-panel before:bg-[color-mix(in_srgb,var(--color-fg)_6%,var(--color-canvas))] before:content-[''] after:absolute after:-top-[4px] after:inset-x-[7px] after:h-[3px] after:rounded-panel after:bg-[color-mix(in_srgb,var(--color-fg)_9%,var(--color-canvas))] after:content-['']"><Cover key={entry.parts[0].cover_url} page={entry.parts[0]} /></span>
+      </Link></li>
     })}</ul>
   </section>
 }
@@ -280,12 +293,12 @@ export function Component() {
   const open = (page: PublishedPage) => ({ to: pageLink(page.id), 'data-id': page.id, onClick: (event: MouseEvent<HTMLAnchorElement>) => read(event, page.id) })
   // The library's pages as cards; a text hit shows its snippet in place of the subtitle.
   const results = (shown: Shown) => <ul className={`${cardGrid} ${cardPadding}`}>{shown.map(({ page, match }) => <li key={page.id}>
-    <Link {...open(page)} className={cardLayout}>
-      <Cover key={page.cover_url} page={page} />
+    <Link {...open(page)} className={cardLayout} aria-label={page.title} aria-describedby={`page-meta-${page.id}`}>
       <span className="page-card-title line-clamp-2 wrap-anywhere font-sans text-[15px]/[21px] font-normal text-fg" title={page.title}>{page.title}</span>
-      {match ? <Snippet match={match} /> : page.subtitle && <span className="line-clamp-2 wrap-anywhere text-[13px]/[20px] text-muted">{page.subtitle}</span>}
       <Meta page={page} part={parts.get(page.id)} />
-      {!!page.tags.length && <span className="mt-1.5 flex flex-wrap gap-x-2 font-mono">{page.tags.slice(0, 3).map(value => <span key={value} className="max-w-full truncate text-[12px]/[18px] text-muted before:content-['#']" title={value}>{value}</span>)}
+      <Cover key={page.cover_url} page={page} />
+      {match ? <Snippet match={match} /> : page.subtitle && <span className="line-clamp-2 wrap-anywhere text-[13px]/[20px] text-muted">{page.subtitle}</span>}
+      {!!page.tags.length && <span className={`${cardTail} mt-1.5 flex flex-wrap gap-x-2 font-mono`}>{page.tags.slice(0, 3).map(value => <span key={value} className="max-w-full truncate text-[12px]/[18px] text-muted before:content-['#']" title={value}>{value}</span>)}
         {page.tags.length > 3 && <span className="max-w-full truncate text-[12px]/[18px] text-muted">+{page.tags.length - 3}</span>}</span>}
     </Link>
   </li>)}</ul>
@@ -327,10 +340,11 @@ export function Component() {
         <span className="sr-only" role="status">loading pages…</span>
         <ul className={`page-skeleton ${cardGrid} ${cardPadding} [&_i]:block [&_i]:[--bar:linear-gradient(var(--color-line-soft),var(--color-line-soft))]`} aria-hidden="true">
           {[0, 1, 2, 3, 4, 5].map(at => <li key={at} className={cardLayout}>
-            <span className={cardCover} /><i className="h-[1lh] font-sans text-[15px]/[21px] [background:var(--bar)_0_50%/70%_10px_no-repeat]" />
+            <i className="h-[1lh] font-sans text-[15px]/[21px] [background:var(--bar)_0_50%/70%_10px_no-repeat]" />
+            <i className={`${cardTail} mt-[3px] h-[1lh] font-mono text-[12px]/[18px] [background:var(--bar)_0_50%/40%_8px_no-repeat]`} />
+            <span className={cardCover} />
             <i className="h-[2lh] text-[13px]/[20px] [background:var(--bar)_0_25%/90%_8px_no-repeat,var(--bar)_0_75%/60%_8px_no-repeat]" />
-            <i className="mt-[3px] h-[1lh] font-mono text-[12px]/[18px] [background:var(--bar)_0_50%/40%_8px_no-repeat]" />
-            <i className="mt-1.5 h-[18px] w-[48px] rounded-control bg-line-soft" />
+            <i className={`${cardTail} mt-1.5 h-[18px] w-[48px] rounded-control bg-line-soft`} />
           </li>)}
         </ul>
       </>}
