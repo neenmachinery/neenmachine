@@ -129,7 +129,7 @@ export function TasksTrash({ filters }: { filters: Filters }) {
     </section>)}
   </section>)
 
-  return <main ref={main} className="tasks tasks-trash mx-auto box-border flex h-full w-full max-w-[1040px] flex-col px-12 pt-[76px] max-[900px]:px-5 max-[700px]:pt-[30px] [@media(max-width:700px)]:[&_:is(button,input)]:min-h-target-coarse">
+  return <main ref={main} className="tasks tasks-trash mx-auto box-border flex h-full w-full max-w-[1040px] flex-col px-[48px] pt-[76px] max-[900px]:px-[20px] max-[700px]:pt-[30px] [@media(max-width:700px)]:[&_:is(button,input)]:min-h-target-coarse">
     <title>trash · tasks · neenmachine</title>
     <PageHeader title="Tasks" description="Browse and triage tickets." action={<Button type="button" className="primary" onClick={() => void (location.state?.fromTaskSwitcher ? navigate(-1) : navigate('/tasks', { replace: true }))}>close Trash</Button>} />
     <div className="tasks-trash-body mt-[43px] min-h-0 overflow-auto pb-8 max-[700px]:mt-[25px]">

@@ -199,12 +199,12 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
   )
   return (
     <SessionDraftScope value={drafts.slots}>
-    <main ref={main} className="tasks mx-auto box-border flex h-full w-full max-w-[1040px] flex-col px-12 pt-[76px] max-[900px]:px-5 max-[700px]:pt-[30px] [&_.list-detail]:min-h-0 [&_.list-detail]:flex-1 [&_.list-column]:h-full [&_.list-column]:overflow-auto [&_:is(.list-column,.detail-panel)]:box-border [&_:is(.list-column,.detail-panel)]:pb-[calc(var(--spacing-notice-action)+42px+env(safe-area-inset-bottom))] [&_.panel-bar]:justify-start [&_.panel-bar_.button]:min-h-(--spacing-target-coarse) [&_.panel-bar_.button]:min-w-(--spacing-target-coarse)
-      [&_.list-column]:[--group-label-height:50px] [&_.rows>.row]:min-h-[47px] [&_.rows>.row]:grid-cols-[minmax(0,1fr)] [&_.rows>.row:nth-child(odd):not([data-current],[data-picked])]:bg-stripe [@media(hover:hover)_and_(pointer:fine)]:[&_.rows>.row:not([data-current],[data-picked]):hover]:bg-hover [&_.rows>.row>[data-id]]:min-h-[47px] [&_.rows>.row>[data-id]]:min-w-0 [&_.rows>.row>[data-id]]:px-4" aria-busy={pending || undefined} onClickCapture={rememberPanelOpener}>
+    <main ref={main} className="tasks mx-auto box-border flex h-full w-full max-w-[1040px] flex-col px-[48px] pt-[76px] max-[900px]:px-[20px] max-[700px]:pt-[30px] [&_.list-detail]:min-h-0 [&_.list-detail]:flex-1 [&_.list-column]:h-full [&_.list-column]:overflow-auto [&_:is(.list-column,.detail-panel)]:box-border [&_:is(.list-column,.detail-panel)]:pb-[calc(var(--spacing-notice-action)+42px+env(safe-area-inset-bottom))] [&_.panel-bar]:justify-start [&_.panel-bar_.button]:min-h-(--spacing-target-coarse) [&_.panel-bar_.button]:min-w-(--spacing-target-coarse)
+      [&_.list-column]:[--group-label-height:50px] [&_.rows>.row]:min-h-[47px] [&_.rows>.row]:grid-cols-[minmax(0,1fr)] [&_.rows>.row:nth-child(odd):not([data-current],[data-picked])]:bg-stripe [@media(hover:hover)_and_(pointer:fine)]:[&_.rows>.row:not([data-current],[data-picked]):hover]:bg-hover [&_.rows>.row>[data-id]]:min-h-[47px] [&_.rows>.row>[data-id]]:min-w-0 [&_.rows>.row>[data-id]]:px-[16px]" aria-busy={pending || undefined} onClickCapture={rememberPanelOpener}>
       <title>{`${view}${current ? ` · ${current.key}` : ''} · tasks · neenmachine`}</title>
       <PageHeader title="Tasks" description="Browse and triage tickets." action={(view !== 'docs' || (current && !missing)) && (
-          <Button ref={createOpener} type="button" className="primary shrink-0 max-[700px]:min-h-target-coarse" onClick={() => void setUrlParams(selectRow(params, NEW), { push: true })}
-            aria-label={`new ${noun}`}><Glyph name="plus" /><span className="capitalize">New {noun}</span></Button>
+          <Button ref={createOpener} type="button" className="primary shrink-0 px-[14px] max-[700px]:min-h-target-coarse max-[700px]:px-[10px]" onClick={() => void setUrlParams(selectRow(params, NEW), { push: true })}
+            aria-label={`new ${noun}`}><Glyph name="plus" />New {noun}</Button>
         )} />
       <div className="flex min-h-[43px] shrink-0 items-center justify-end">
         <span className="inline-flex min-w-0 items-center gap-[4px] text-xs [&>.button]:flex-none [@media(max-width:700px)]:flex-1 [@media(max-width:700px)]:justify-end" role="status">

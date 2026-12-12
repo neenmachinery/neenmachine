@@ -85,7 +85,7 @@ export function storageText({ data, artifacts, shared }: Storage) {
 
 const serviceGlyph: Record<string, string> = { activity: 'audio', agent: 'terminal', artifacts: 'folder', board: 'table', dashboard: 'terminal', relay: 'open-page', tasks: 'done' }
 
-const groupHeading = 'm-0 flex h-12 items-center bg-toolbar px-4 font-mono text-sm font-semibold'
+const groupHeading = 'm-0 flex h-[48px] items-center bg-toolbar px-[16px] font-mono text-sm font-semibold'
 
 function Volume({ label, disk }: { label: string; disk: Disk }) {
   return <div className="mx-4 mt-6">
@@ -99,7 +99,7 @@ function Volume({ label, disk }: { label: string; disk: Disk }) {
 
 export function Component() {
   const { data, error, isFetching, isPaused, refetch } = useQuery({ ...dashboardQuery, refetchInterval: 30_000 })
-  const refresh = <Button className="primary [@media(max-width:700px)]:min-h-target-coarse" onClick={() => void refetch({ cancelRefetch: false })} busy={isFetching} disabled={isPaused}>
+  const refresh = <Button className="primary px-[14px] [@media(max-width:700px)]:min-h-target-coarse" onClick={() => void refetch({ cancelRefetch: false })} busy={isFetching} disabled={isPaused}>
     <svg className="shrink-0" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" aria-hidden="true"><path d="M14 7a6 6 0 1 0-.6 4M14 2v5H9" /></svg>
     {isPaused ? 'Offline' : isFetching ? 'Checking…' : error ? 'Retry' : 'Refresh'}
   </Button>
@@ -111,13 +111,13 @@ export function Component() {
   </span> : 'Check service health and storage.'
 
   return (
-    <main className="home mx-auto box-border flex h-full w-full max-w-[1040px] flex-col px-12 pt-[76px] pb-8 max-[900px]:px-5 max-[700px]:pt-[30px]">
+    <main className="home mx-auto box-border flex h-full w-full max-w-[1040px] flex-col px-[48px] pt-[76px] pb-8 max-[900px]:px-[20px] max-[700px]:pt-[30px]">
       <title>home · neenmachine</title>
       <PageHeader title="Home" description={summary} action={refresh} />
       {isPaused ? <p className="list-note my-2 text-muted" role="status">{data ? 'offline. showing the last check.' : 'offline. waiting for the connection.'}</p>
         : error && <p className="list-note my-2 text-danger" role="alert">{error.message}{data && ' showing the last check.'}</p>}
-      <div className="mt-[43px] grid min-h-0 grid-cols-[minmax(0,1fr)_226px] items-start gap-7 max-[900px]:grid-cols-1 max-[700px]:mt-[25px] [&>.list-detail.open]:col-span-full [&>.list-detail]:max-h-full [&>.list-detail>.list-column]:max-h-full [&>.list-detail>.list-column]:overflow-auto
-        [&_.rows>.row]:min-h-[54px] [&_.rows>.row:nth-child(odd):not([data-current])]:bg-stripe [@media(hover:hover)_and_(pointer:fine)]:[&_.rows>.row:not([data-current]):hover]:bg-hover [&_.rows>.row]:grid-cols-[minmax(0,1fr)_minmax(5rem,6rem)] [&_.rows>.row:has(.run-issues)]:grid-cols-[minmax(0,1fr)_auto_minmax(3rem,6rem)] [&_.rows>.row>a[data-id]]:min-h-[54px] [&_.rows>.row>a[data-id]]:min-w-0 [&_.rows>.row>a[data-id]]:px-4">
+      <div className="mt-[43px] grid min-h-0 grid-cols-[minmax(0,1fr)_226px] items-start gap-[28px] max-[900px]:grid-cols-1 max-[700px]:mt-[25px] [&>.list-detail.open]:col-span-full [&>.list-detail]:max-h-full [&>.list-detail>.list-column]:max-h-full [&>.list-detail>.list-column]:overflow-auto
+        [&_.rows>.row]:min-h-[54px] [&_.rows>.row:nth-child(odd):not([data-current])]:bg-stripe [@media(hover:hover)_and_(pointer:fine)]:[&_.rows>.row:not([data-current]):hover]:bg-hover [&_.rows>.row]:grid-cols-[minmax(0,1fr)_minmax(5rem,6rem)] [&_.rows>.row:has(.run-issues)]:grid-cols-[minmax(0,1fr)_auto_minmax(3rem,6rem)] [&_.rows>.row>a[data-id]]:min-h-[54px] [&_.rows>.row>a[data-id]]:min-w-0 [&_.rows>.row>a[data-id]]:px-[16px]">
         {data ? <ListDetail
           items={services.map((service) => ({ ...service, id: service.name }))}
           renderGroupHeader={() => <h2 className={groupHeading}>Services</h2>}

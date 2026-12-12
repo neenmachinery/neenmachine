@@ -45,7 +45,7 @@ function Cell({ iso }: { iso: string }) {
 }
 
 function GroupBar({ name, count, controls }: { name: string; count: number; controls?: ReactNode }) {
-  return <div data-task-group="" className="sticky top-0 z-[2] flex min-h-[48px] flex-wrap items-center justify-between gap-x-2 bg-toolbar px-4 font-mono max-[700px]:min-h-[50px] max-[700px]:px-[11px]">
+  return <div data-task-group="" className="sticky top-0 z-[2] flex min-h-[50px] flex-wrap items-center justify-between gap-x-2 bg-toolbar px-[16px] font-mono max-[700px]:px-[11px]">
     <h2 className="m-0 flex min-h-9 items-center gap-2 font-mono text-sm font-semibold capitalize">
       <Glyph name="series" />{name}<span className="text-[11px] font-normal text-muted normal-case">{count} shown</span>
     </h2>
@@ -62,7 +62,7 @@ export function Projects({ data, path, q, filterControl, backFocus, onCreated, o
   return (
     <ListDetail items={rows} backLabel="back to projects" backFocus={backFocus}
       renderGroupHeader={(_, rows) => <GroupBar name="Projects" count={rows.length} controls={filterControl} />}
-      title={({ project }) => <><span className="tasks-key font-mono text-[12px]/[18px] shrink-0 text-muted font-normal">{project.key}</span><span className="row-title min-w-0 py-2 font-sans text-base/[1.35] whitespace-normal wrap-anywhere">{project.name}</span></>}
+      title={({ project }) => <><span className="tasks-key font-mono text-[12px]/[18px] shrink-0 text-muted font-normal">{project.key}</span><span className="row-title min-w-0 py-2 font-sans text-[16px]/[1.35] whitespace-normal wrap-anywhere">{project.name}</span></>}
       meta={({ project }) => <>
         {project.archived && <span className="cell truncate text-end text-[12px] text-muted inline-block px-[6px] text-[11px]/[18px] font-medium no-underline whitespace-nowrap shrink-0 mr-[8px]">archived</span>}
         <span className="cell truncate text-end text-[12px] text-muted tasks-count w-[4.5rem] [@container(max-width:360px)]:w-auto [@container(max-width:360px)]:pr-(--spacing-gutter) [@container(max-width:360px)]:[&+.time]:hidden">{project.open_ticket_count} open</span>
@@ -95,20 +95,20 @@ export function Tickets({ path, filters, projects, arcs, anchor, filterControl, 
   const filtered = filters.arc || filters.status.length || filters.priority.length || filters.labels.some(validLabel) || filters.q
   // Keep each ticket one hit target; the title moves below key and priority on narrow lists.
   return (<div ref={box} className={`tasks-tickets contents [&_.list-detail]:grid-rows-[minmax(0,1fr)_auto] [&_.list-column]:[grid-area:1/1] [&_.list-bulk]:static [&_.list-bulk]:[grid-area:2/1] [&_.list-bulk_.button]:min-w-target-pointer [&_.list-bulk[data-idle]]:[grid-area:1/1] [&_.list-bulk[data-idle]]:self-end [&_.list-bulk[data-idle]]:justify-self-stretch [&_.list-bulk[data-idle]]:z-[2] [&_.list-bulk[data-idle]]:bg-canvas [&_.list-bulk[data-idle]]:border-t [&_.list-bulk[data-idle]]:border-line-soft [&_.list-bulk[data-idle]_.list-select-mode]:-ml-[10px] [@media(max-width:700px),(pointer:coarse)]:[&_.list-detail:has(>.list-bulk[data-idle])>.list-column]:scroll-pb-[calc(var(--spacing-target-coarse)+16px)] [@media(max-width:700px),(pointer:coarse)]:[&_.list-column]:[-webkit-touch-callout:none] [@media(max-width:700px),(pointer:coarse)]:[&_.list-column]:[-webkit-tap-highlight-color:transparent] [@media(min-width:1101px)]:[&_.detail-panel]:[grid-row:1/3] [@media(max-width:1100px)]:[&_.list-detail.open>.detail-panel]:[grid-row:1/3]
-    [&_.row]:grid-cols-1 [&_.row>[data-id]]:grid [&_.row>[data-id]]:grid-cols-[6.5rem_minmax(0,1fr)_5.875rem] [&_.row>[data-id]]:gap-x-4 [&_.row>[data-id]]:py-[12.5px]
+    [&_.row]:grid-cols-1 [&_.row>[data-id]]:box-border [&_.row>[data-id]]:grid [&_.row>[data-id]]:grid-cols-[104px_minmax(0,1fr)_94px] [&_.row>[data-id]]:gap-x-[16px] [&_.row>[data-id]]:py-[12.5px]
     [@container(max-width:600px)]:[&_.row>[data-id]]:grid-cols-[auto_1fr] [@container(max-width:600px)]:[&_.row>[data-id]]:gap-y-1 [@container(max-width:600px)]:[&_.row>[data-id]]:px-[11px] [@container(max-width:600px)]:[&_.row>[data-id]>span[aria-hidden=true]:first-child]:w-[11px]`}>
     <ListDetail items={rows} backLabel="back to tickets" backFocus={backFocus} group={({ ticket }) => statusName(ticket.queueStatus)}
       renderGroupHeader={(name, rows, first) => <>
         <GroupBar name={name || (filters.view === 'history' ? 'History' : filters.view === 'active' ? 'Active' : 'Tickets')} count={rows.length} controls={first && filterControl} />
-        {first && rows.length > 0 && <div aria-hidden="true" className="grid h-[41px] grid-cols-[6.5rem_minmax(0,1fr)_5.875rem] items-center gap-x-4 px-4 font-mono text-xs text-muted [@container(max-width:600px)]:hidden">
+        {first && rows.length > 0 && <div aria-hidden="true" className="grid h-[41px] grid-cols-[104px_minmax(0,1fr)_94px] items-center gap-x-[16px] px-[16px] font-mono text-xs text-muted [@container(max-width:600px)]:hidden">
           <span>Key</span><span>Title</span><span>Priority</span>
         </div>}
       </>}
       selectionMode="multiple" openOnClick bulkActions={(keys) => <TicketBulk keys={keys} rows={paging.items} />}
       title={({ ticket }) => <>
-        <span className="tasks-key font-mono text-xs text-muted tabular-nums">{ticket.key}</span>
-        <span className="row-title min-w-0 font-sans text-base/[1.35] whitespace-normal wrap-anywhere [@container(max-width:600px)]:col-span-full [@container(max-width:600px)]:row-start-2">{ticket.title}{ticket.status !== ticket.queueStatus && <span className="ml-2 font-mono text-xs text-muted">{statusName(ticket.status)}</span>}</span>
-        <span className={`inline-flex items-center gap-1.5 font-mono text-xs capitalize ${ticket.priority === 'high' || ticket.priority === 'urgent' ? 'font-semibold text-fg' : 'text-muted'}`}>
+        <span className="tasks-key font-mono text-[12px] text-muted tabular-nums">{ticket.key}</span>
+        <span className="row-title min-w-0 font-sans text-[16px]/[1.35] whitespace-normal wrap-anywhere [@container(max-width:600px)]:col-span-full [@container(max-width:600px)]:row-start-2">{ticket.title}{ticket.status !== ticket.queueStatus && <span className="ml-2 font-mono text-xs text-muted">{statusName(ticket.status)}</span>}</span>
+        <span className={`inline-flex items-center gap-1.5 font-mono text-[12px] capitalize ${ticket.priority === 'high' || ticket.priority === 'urgent' ? 'font-semibold text-fg' : 'text-muted'}`}>
           <span aria-hidden="true">{({ urgent: '↑', high: '⌃', medium: '=', low: '⌄', none: '–' })[ticket.priority]}</span>
           <span className="tasks-priority">{ticket.priority === 'none' ? 'no priority' : ticket.priority}</span>
         </span>
@@ -229,7 +229,7 @@ export function Docs({ data, path, filters, project, missing, filterControl, bac
   return (
     <ListDetail items={paging.items} backLabel="back to docs" backFocus={backFocus}
       renderGroupHeader={(_, rows) => <GroupBar name="Docs" count={rows.length} controls={filterControl} />}
-      title={(doc) => <><Glyph name="text" /><span className="row-title min-w-0 py-2 font-sans text-base/[1.35] whitespace-normal wrap-anywhere">{doc.title}</span></>}
+      title={(doc) => <><Glyph name="text" /><span className="row-title min-w-0 py-2 font-sans text-[16px]/[1.35] whitespace-normal wrap-anywhere">{doc.title}</span></>}
       meta={(doc) => <Cell iso={doc.updated_at} />}
       href={() => null}
       panel={(id, row) => id === NEW
