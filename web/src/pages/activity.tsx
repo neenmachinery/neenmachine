@@ -418,9 +418,9 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     [&_.artifact-actions_.button:not(.primary)]:border-transparent [&_.artifact-actions_.button:not(.primary)]:hover:border-transparent [&_.artifact-actions_.button:not(.primary)]:active:border-transparent" aria-busy={reply === 'loading' || retrying}>
     {kindLine}
     {parent || artifact ? <p>{title}</p> : <h2>{title ?? 'activity event'}</h2>}
-    {gitDetail && event?.title !== gitDetail.context.title && <p>{event?.title}</p>}
+    {gitDetail && event?.title !== title && event?.title !== gitDetail.context.title && <p className="mt-1 mb-0 text-muted">{event?.title}</p>}
     {!event && reply !== 'loading' && <p className="text-muted">this event is not in the loaded list.</p>}
-    {event && <p className={`${metaStyle} mt-[.35rem] mb-0 mx-0 text-[12px]`}>
+    {event && <p className={`${metaStyle} mt-1.5 mb-0 mx-0 font-mono text-[12px]/[18px]`}>
       <span>{event.source}</span>
       {event.actor && <span>{event.actor}</span>}
       {event.scope && <span>{event.scope}</span>}
@@ -428,8 +428,8 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     </p>}
     {!parent && openTicket}
     {!fileId && openArtifact}
-    {gitDetail && <p className={`${metaStyle} mt-[.35rem] mb-0 mx-0 text-[12px]`}><span>current {gitName}</span><span>{gitDetail.state}</span><span>{gitDetail.author ?? 'unknown author'}</span></p>}
-    {!ticketEvent && event && href && <p><a className={`button${gitObject ? ' pointer-coarse:min-h-target-coarse' : ''}`} href={gitObject ? href.split('#')[0] : href} target="_blank" rel="noreferrer noopener">
+    {gitDetail && <p className={`${metaStyle} mt-1 mb-0 mx-0 font-mono text-[12px]/[18px]`}><span>current {gitName}</span><span>{gitDetail.state}</span><span>{gitDetail.author ?? 'unknown author'}</span></p>}
+    {!ticketEvent && event && href && <p className="mt-3 mb-0"><a className={`inline-flex min-h-target-pointer items-center font-mono text-[13px]/[20px] text-fg underline decoration-line-strong underline-offset-[.2em] hover:decoration-current${gitObject ? ' pointer-coarse:min-h-target-coarse' : ''}`} href={gitObject ? href.split('#')[0] : href} target="_blank" rel="noreferrer noopener">
       {gitObject ? `open ${gitName} on GitHub` : event.source === 'neenmachine' ? 'open' : `open on ${event.source}`}<span aria-hidden="true"> ↗</span>
     </a></p>}
     {reply === 'loading' ? <p className="text-muted" role="status">{ticketEvent ? 'loading ticket context…' : 'loading details…'}</p>
@@ -465,8 +465,8 @@ function TicketParent({ detail: { ticket, change, comments, comments_truncated }
       {ticket.arc && <span className="inline-block px-[6px] text-muted text-[11px]/[18px] font-medium no-underline whitespace-nowrap">{ticket.arc.title}</span>}
     </p>
     {link}
-    {change.type !== 'comment' && <section className="mt-6 border border-line-strong bg-selected p-3 [&>:last-child]:mb-0">
-      <h3 className="mx-0 mt-7 mb-2 text-[1rem]">event change</h3>
+    {change.type !== 'comment' && <section className="mt-6 bg-selected px-4 py-3 [&>:last-child]:mb-0">
+      <h3 className="mx-0 mt-0 mb-1.5 font-mono text-[12px]/[18px] text-muted">event change</h3>
       <p>{change.type === 'other' ? change.label : change.before
         ? <>{statusName(change.before)} <span aria-label="to">→</span> {statusName(change.after)}</>
         : <>status changed to {statusName(change.after)}</>}</p>
@@ -480,7 +480,7 @@ function TicketParent({ detail: { ticket, change, comments, comments_truncated }
     <section className="mt-6">
       <h3 className="mx-0 mt-7 mb-2 text-[1rem]">recent comments</h3>
       {comments.length === 0 && <p className="text-muted">no comments yet.</p>}
-      {comments.map(comment => <TicketComment key={comment.id} comment={comment} className={comment.event ? 'border border-line-strong bg-selected p-3 [&>:last-child]:mb-0' : undefined}
+      {comments.map(comment => <TicketComment key={comment.id} comment={comment} className={comment.event ? 'bg-selected px-4 py-3 [&>:last-child]:mb-0' : undefined}
         label={comment.event ? 'event comment' : undefined}>
         {comment.body_truncated && <p className="text-muted">comment is shortened. open ticket to read it in full.</p>}
       </TicketComment>)}
@@ -556,7 +556,7 @@ function Diff({ filename, patch, language }: { filename: Text; patch: string; la
     measure()
     return () => observer.disconnect()
   }, [patch])
-  return <pre ref={box} className="diff mt-[.4rem] mb-0 mx-0 py-[.6rem] px-0 overflow-x-auto border border-line-soft rounded-control font-mono text-[12px]/[18px] whitespace-pre [tab-size:4] [&>code]:inline-block [&>code]:min-w-full [&>code]:text-[1em] [&>code>span]:block [&>code>span]:px-[.8rem]" tabIndex={scrollable ? 0 : -1}
+  return <pre ref={box} className="diff mt-[.4rem] mb-0 mx-0 py-[.6rem] px-0 overflow-x-auto bg-hover rounded-control font-mono text-[12px]/[18px] whitespace-pre [tab-size:4] [&>code]:inline-block [&>code]:min-w-full [&>code]:text-[1em] [&>code>span]:block [&>code>span]:px-[.8rem]" tabIndex={scrollable ? 0 : -1}
     role={scrollable ? 'region' : undefined} aria-label={scrollable ? `${filename ?? 'unnamed file'} diff` : undefined}
     onKeyDown={event => {
       if (!scrollable || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
@@ -565,7 +565,7 @@ function Diff({ filename, patch, language }: { filename: Text; patch: string; la
       event.preventDefault()
       event.currentTarget.scrollLeft += event.key === 'ArrowLeft' ? -40 : 40
     }}>
-    <code>{lines ? lines.map(({ kind, text, html }, n) => <span key={n} className={`${kind}${kind === 'add' ? ' bg-[color-mix(in_srgb,var(--green)_12%,transparent)]' : kind === 'del' ? ' bg-[color-mix(in_srgb,var(--red)_12%,transparent)]' : kind === 'hunk' ? ' text-muted' : ''}`}>
+    <code>{lines ? lines.map(({ kind, text, html }, n) => <span key={n} className={`${kind}${kind === 'add' ? ' bg-[color-mix(in_srgb,var(--color-added)_14%,transparent)]' : kind === 'del' ? ' bg-[color-mix(in_srgb,var(--color-deleted)_14%,transparent)]' : kind === 'hunk' ? ' text-muted' : ''}`}>
       {html ? <>{text[0]}<span className={highlightStyle} dangerouslySetInnerHTML={{ __html: html }} /></> : text || ' '}
     </span>) : <span>{patch}</span>}</code>
   </pre>
@@ -828,7 +828,7 @@ function Timeline({ query, initial, tick, onClear }: { query: string; initial?: 
         {displayTitle(event)}
       </span></>}
       meta={event => <>
-        <span className="cell truncate text-end text-[12px] text-muted w-auto max-w-52 pr-[16px] [@media(max-width:700px)]:hidden [@container(max-width:560px)]:hidden">{event.scope ?? event.source}</span>
+        <span className="cell truncate text-end font-mono text-[12px]/[18px] text-muted w-auto max-w-52 pr-[16px] [@media(max-width:700px)]:hidden [@container(max-width:560px)]:hidden">{event.scope ?? event.source}</span>
         <time className="cell truncate text-end text-[12px] text-muted time [@container(max-width:300px)]:hidden w-[4.75rem]" dateTime={event.occurred_at}>{clock.format(new Date(event.occurred_at))}</time>
       </>}
       href={event => itemHref(event.url)}
@@ -883,15 +883,16 @@ export function Component() {
 
   return <main className="activity flex h-full max-w-none flex-col p-0 [&>.list-detail]:min-h-0 [&>.list-detail]:flex-1
     [&>.list-detail>.list-column]:h-full [&>.list-detail>.list-column]:overflow-auto
+    [@media(max-width:700px)]:[&>.route-actions:not(:has(button))]:hidden
     [@media(max-width:700px)]:[&_.row>a]:box-border [@media(max-width:700px)]:[&_.row>a]:py-[6px]
     [&_.detail-panel:has([role=tablist])]:[--sticky-tabs:var(--pr-tabs-height)]">
     <title>activity · neenmachine</title>
     <RouteActions title="activity">
-      <div className="flex flex-wrap justify-end gap-x-[16px] gap-y-[4px] text-[12px] text-muted" role="group" aria-label="source status">
+      <div className="flex flex-wrap justify-end gap-x-[16px] gap-y-[4px] font-mono text-[12px]/[18px] text-muted" role="group" aria-label="source status">
         {sources.map(source => <PollStatus key={source.name} source={source} />)}
       </div>
     </RouteActions>
-    <div ref={filterBar} className="relative flex flex-nowrap items-center gap-[6px] px-gutter py-[8px]
+    <div ref={filterBar} className="relative flex flex-nowrap items-center gap-[6px] px-gutter [@media(min-width:701px)]:pl-[calc(var(--spacing-gutter)-9px)] py-[8px]
       [&>.search-field]:ml-auto [&>.search-field]:min-w-0 [&_.choice-trigger-label]:sr-only [&_.choice-value]:flex-1 [&_.choice-value]:text-start
       [@media(max-width:700px)]:grid [@media(max-width:700px)]:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] [@media(max-width:700px)]:items-stretch
       [@media(max-width:700px)]:has-[>.button]:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_fit-content(25%)]

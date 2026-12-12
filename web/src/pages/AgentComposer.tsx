@@ -85,8 +85,8 @@ export function AgentComposer({ id, draft, ready, canWrite, thread, context, rem
         <p className="m-0 text-muted">Search your workspace, make sense of updates, or plan what to do next.</p>
       </div>}
       <AgentFeedback edit={() => composer.current?.focus()} />
-      <div className="agent-compose-card grid grid-cols-[minmax(0,1fr)] gap-[6px] rounded-float border border-(--color-line-control) bg-canvas p-[8px] focus-within:border-fg">
-        {context && <div className="agent-context-chip box-border flex min-w-0 max-w-full items-center justify-self-start rounded-control border border-line-soft bg-canvas pl-[8px] text-[12px]/normal text-muted"><span className="min-w-0 truncate" title={context.label}>{context.label}</span>
+      <div className="agent-compose-card grid grid-cols-[minmax(0,1fr)] gap-1.5 rounded-float border border-line-soft bg-hover px-2.5 py-2.5 focus-within:border-line-strong">
+        {context && <div className="agent-context-chip box-border flex min-w-0 max-w-full items-center justify-self-start rounded-control pl-2 font-mono text-[12px]/[18px] text-muted"><span className="min-w-0 truncate" title={context.label}>{context.label}</span>
           <IconButton className="flex-none" aria-label="remove page context" disabled={draft.sending} onClick={removeContext}><Icon name="close" /></IconButton>
         </div>}
         <label className="sr-only" htmlFor={field}>message</label>
@@ -106,7 +106,7 @@ export function AgentComposer({ id, draft, ready, canWrite, thread, context, rem
               <Glyph name="up" />
             </Button>}
         </div>
-        <p className="agent-compose-hint m-0 hidden pointer-fine:block text-[12px]/normal text-muted">enter to send, shift+enter for a new line</p>
+        <p className="agent-compose-hint m-0 hidden px-2 pointer-fine:block font-mono text-[11px]/[16px] text-muted">enter to send, shift+enter for a new line</p>
       </div>
       {prompts && (stage || (!draft.text.trim() && !running && !draft.sending && !draft.failure)) &&
         <div className={`agent-prompts flex flex-wrap gap-x-[8px] gap-y-[4px] ${stage ? 'justify-center' : ''}`} role="group" aria-label="suggested prompts">

@@ -96,10 +96,10 @@ function Version({ row, title }: { row: PageVersion; title: string }) {
   const parts = [row.published_by && <>by {row.published_by}</>, <Ago iso={row.created_at} />, size(row.size),
     `${row.file_count}\u00a0${row.file_count === 1 ? 'file' : 'files'}`, row.restored_from !== null && `restored from version ${row.restored_from}`].filter(Boolean)
   return <>
-    <p className="flex items-center gap-[8px]"><strong>version {row.version}</strong>{row.current && <span className="rounded-control border border-line-strong px-[6px] font-mono text-[11px]/[18px] text-muted">current</span>}</p>
+    <p className="flex items-center gap-[8px]"><strong>version {row.version}</strong>{row.current && <span className="rounded-control bg-selected px-1.5 font-mono text-[11px]/[18px] text-fg">current</span>}</p>
     {/* A restore takes the version's title with it: say so when it is not the page's title now. */}
     {row.title !== title && <p className="wrap-anywhere">titled “{row.title}”</p>}
-    <p className={row.note ? undefined : 'muted'}>{row.note ?? 'no note'}</p>
+    <p className={row.note ? undefined : 'text-muted'}>{row.note ?? 'no note'}</p>
     <p className="font-mono text-[12px]/[18px] text-muted tabular-nums">{parts.map((part, at) => <Fragment key={at}>{part}{at < parts.length - 1 && <>&nbsp;· </>}</Fragment>)}</p>
   </>
 }

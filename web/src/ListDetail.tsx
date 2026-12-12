@@ -370,7 +370,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
         {!multiple?.openOnClick && bulk.bar}
         {groups.map(([name, rows], index) => (
           <section key={index} className={group && index > 0 ? 'mt-2' : undefined}>
-            {group && <h2 className="group-label sticky top-0 z-[2] m-0 box-border flex h-(--group-label-height) items-center gap-2 bg-canvas px-gutter font-mono text-[12px]/[18px] font-medium">{name}</h2>}
+            {group && <h2 className="group-label sticky top-0 z-[2] m-0 box-border flex h-(--group-label-height) items-center gap-2 bg-canvas px-gutter font-mono text-[12px]/[18px] font-normal text-muted">{name}</h2>}
             {/* While busy the rows take no pointer events, so a press lands here: keep focus where it was. */}
             <ul className="rows m-0 list-none p-0" onMouseDown={busy ? (event) => event.preventDefault() : undefined}>
               {rows.map((item) => (
@@ -391,7 +391,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
       )}
       {selected && (
         <section ref={side} className="detail-panel box-border overflow-auto overscroll-contain border-l border-line-soft bg-canvas [--sticky-bar:0px] [--sticky-tabs:0px] scroll-pt-[calc(var(--sticky-bar)+var(--sticky-tabs)+8px)] focus:outline-none [&_h2]:m-0 [&_h2]:mb-[.35rem] [&_h2]:text-[18px] [&_h2]:tracking-[-.01em] [@media(min-width:701px)]:h-full [@media(min-width:701px)_and_(max-width:1100px)]:z-[3] [@media(min-width:701px)_and_(max-width:1100px)]:w-(--panel-w) [@media(min-width:701px)_and_(max-width:1100px)]:justify-self-end [@media(min-width:701px)_and_(max-width:1100px)]:border-l-0 [@media(min-width:701px)_and_(max-width:1100px)]:shadow-pop [@media(min-width:1101px)]:[grid-area:1/2] [@media(max-width:700px)]:fixed [@media(max-width:700px)]:inset-0 [@media(max-width:700px)]:z-(--layer-sheet) [@media(max-width:700px)]:border-l-0 [@media(max-width:700px)]:[--sticky-bar:calc(var(--spacing-target-coarse)+24px)] [@media(max-width:700px)]:pt-[env(safe-area-inset-top)] [@media(max-width:700px)]:pb-[env(safe-area-inset-bottom)] [@media(max-width:700px)]:[:root:has(&)_body]:overflow-hidden" aria-label="preview" tabIndex={-1} onFocus={nameByTitle}>
-          {!renderDetail && <div className="panel-bar relative top-0 z-[1] flex h-10 items-center justify-end has-[.agent-shell-trigger]:justify-between px-3 [@media(max-width:700px)]:sticky [@media(max-width:700px)]:box-border [@media(max-width:700px)]:h-(--sticky-bar) [@media(max-width:700px)]:bg-canvas [@media(max-width:700px)]:px-4 [@media(max-width:700px)]:pt-2">
+          {!renderDetail && <div className={`panel-bar relative top-0 z-[1] flex h-10 items-center ${backLabel ? 'justify-start px-[18px] [@media(max-width:700px)]:px-[6px]' : 'justify-end px-4 [@media(max-width:700px)]:px-1'} has-[.agent-shell-trigger]:justify-between [@media(max-width:700px)]:sticky [@media(max-width:700px)]:box-border [@media(max-width:700px)]:h-(--sticky-bar) [@media(max-width:700px)]:bg-canvas [@media(max-width:700px)]:pt-2`}>
             {backLabel ? <Button className="ghost" onClick={dismissPanel}><span aria-hidden="true">←</span> {backLabel}</Button>
               : <IconButton className="focus-visible:-outline-offset-2" aria-label="close preview" title="close (esc)"
                 onClick={dismissPanel}><Icon name="close" /></IconButton>}

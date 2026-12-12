@@ -18,7 +18,7 @@ const disabled = 'disabled:cursor-default aria-disabled:cursor-default forced-co
 // Base Dialog.Close uses these same native control treatments without changing its Base UI render path.
 export const buttonStyle = classes(transparent, focusStyle, press, disabled,
   'inline-flex items-center justify-center gap-[6px] px-[10px] py-0 font-mono text-[13px]/[20px] font-medium text-fg no-underline select-none cursor-pointer',
-  'disabled:opacity-55 aria-disabled:opacity-55 aria-pressed:underline aria-selected:underline [&.ghost]:text-muted [&.danger]:text-danger data-[failed]:text-danger [&.primary:not(.agent-compose_>_*)]:bg-fg [&.primary:not(.agent-compose_>_*)]:text-canvas [.agent-compose_>&]:text-muted [.agent-compose_>&]:bg-transparent [.agent-compose_>&]:disabled:opacity-55 [.agent-account-remove&]:enabled:not-aria-disabled:text-danger [&.filter-clear]:px-[6px] [&.filter-clear]:font-normal [&_.glyph]:-ml-[2px]',
+  'disabled:opacity-55 aria-disabled:opacity-55 aria-pressed:underline aria-selected:underline [&.ghost]:text-muted [&.ghost]:aria-pressed:text-fg [&.ghost]:aria-selected:text-fg [&.danger]:text-danger data-[failed]:text-danger [&.primary:not(.agent-compose_>_*)]:bg-fg [&.primary:not(.agent-compose_>_*)]:text-canvas [&.primary_.glyph]:text-current [.agent-compose_>&]:text-muted [.agent-compose_>&]:bg-transparent [.agent-compose_>&]:disabled:opacity-55 [.agent-account-remove&]:enabled:not-aria-disabled:text-danger [&.filter-clear]:px-[6px] [&.filter-clear]:font-normal [&_.glyph]:-ml-[2px]',
   '[.poll-status_>&]:px-0 [.poll-status_>&]:h-auto [.poll-status_>&]:[font:inherit] [.poll-status_>&:not([data-failed])]:text-inherit [.agent-compose_>&]:px-0')
 export const iconButtonStyle = classes(transparent, focusStyle, press, disabled, target,
   'inline-grid size-target-pointer pointer-coarse:size-target-coarse place-items-center p-0 text-muted cursor-pointer disabled:opacity-35 aria-disabled:opacity-35 data-[failed]:text-danger')
@@ -79,7 +79,7 @@ export function Icon({ name }: { name: IconName }) {
   )
 }
 
-const headingRegion = 'box-border flex shrink-0 items-center gap-4 px-gutter py-1'
+const headingRegion = 'box-border flex shrink-0 items-center gap-4 px-gutter py-[10px] [@media(max-width:700px)]:py-2'
 const pageActions = 'page-actions flex min-w-0 items-center gap-2'
 
 // The shell names the route. Keep a heading for screen readers and route landing, not another title band.
@@ -253,7 +253,7 @@ export function SearchField({ id, value, onChange, label, placeholder, onEscape 
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
   return (
-    <div className="search-field relative flex w-64 max-w-full items-center [@media(max-width:700px)]:w-auto [&>.glyph]:pointer-events-none [&>.glyph]:absolute [&>.glyph]:left-2 [&>.glyph]:size-3.5 [&>.glyph]:text-muted [&_kbd]:pointer-events-none [&_kbd]:absolute [&_kbd]:right-1.5 focus-within:[&_kbd]:hidden has-[input:not(:placeholder-shown)]:[&_kbd]:hidden pointer-coarse:[&_kbd]:hidden">
+    <div className="search-field relative flex w-64 max-w-full items-center [@media(max-width:700px)]:w-auto [&>.glyph]:pointer-events-none [&>.glyph]:absolute [&>.glyph]:left-2 [&>.glyph]:size-3.5 [&>.glyph]:text-muted [&_kbd]:pointer-events-none [&_kbd]:absolute [&_kbd]:right-1.5 [&_kbd]:text-muted focus-within:[&_kbd]:hidden has-[input:not(:placeholder-shown)]:[&_kbd]:hidden pointer-coarse:[&_kbd]:hidden">
       <Glyph name="search" />
       <input id={id} ref={input} className={classes('input', inputStyle, 'w-full pl-7 text-ellipsis [&::-webkit-search-cancel-button]:hidden [:is(.activity,.artifact-search)_&]:min-w-0 pointer-fine:placeholder-shown:pr-[30px] [.search-field:has(.search-clear)_&]:pr-7')} data-primitive="" type="search" aria-label={label} placeholder={placeholder} title={`${label} (${search.keys[0]})`} aria-keyshortcuts={ariaKeys(search)}
         autoComplete="off" spellCheck={false} value={value} onChange={(event) => onChange(event.target.value)} onKeyDown={(event) => {
@@ -304,7 +304,7 @@ export function PageState({ title, header = title, page = '', role, message, act
 // The state's message and its way out, also under a page's own header and tabs (relay).
 export function StateMessage({ role, message, action }: { role?: 'alert'; message: ReactNode; action?: ReactNode }) {
   return (
-    <div className="page-body page-state box-border max-w-[44rem] px-gutter pt-6 pb-16 [&>p]:m-0 [&>p]:mb-4">
+    <div className="page-body page-state box-border max-w-[44rem] px-gutter pt-7 pb-16 [&>p]:m-0 [&>p]:mb-4">
       <p role={role}>{message}</p>
       {action}
     </div>

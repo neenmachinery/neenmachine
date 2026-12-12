@@ -37,12 +37,12 @@ function JoinPanel({ join }: { join?: Join }) {
 
 const MessageBubble = memo(function MessageBubble({ bubble }: { bubble: Bubble }) {
   const { message: m, sender, side } = bubble
-  return <li className={`chat-bubble box-border max-w-[min(88%,68ch)] min-w-[min(100%,12rem)] border border-solid border-line-soft rounded-control px-[12px] py-[10px] wrap-anywhere text-wrap ${side === 'right' ? 'self-end bg-selected' : 'self-start bg-canvas'}`} data-message={m.id}>
-          <div className="flex flex-wrap items-baseline justify-between gap-x-[12px] gap-y-[2px] font-mono text-[12px]/[18px]"><strong>{sender}</strong><ChatTime iso={m.created_at} /></div>
-          <p className="m-[4px_0_0] whitespace-pre-wrap font-mono text-[13px]/[20px] font-medium">{m.title}</p>
-          {m.body && <p className="m-[4px_0_0] whitespace-pre-wrap text-wrap font-sans text-[15px]/[24px]">{m.body}</p>}
-          <details className="group">
-            <summary className="w-fit list-none content-center cursor-pointer text-[12px] text-muted [&::-webkit-details-marker]:hidden before:me-[6px] before:inline-block before:content-['›'] group-open:before:rotate-90">details</summary>
+  return <li className={`chat-bubble box-border max-w-[min(88%,68ch)] min-w-[min(100%,12rem)] border-0 rounded-control px-4 py-3 wrap-anywhere text-wrap ${side === 'right' ? 'self-end bg-selected' : 'self-start bg-hover'}`} data-message={m.id}>
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 font-mono text-[12px]/[18px]"><strong className="font-normal text-muted">{sender}</strong><ChatTime iso={m.created_at} /></div>
+          <p className="mt-1.5 mb-0 whitespace-pre-wrap font-mono text-[13px]/[20px] font-medium text-fg">{m.title}</p>
+          {m.body && <p className="mt-1.5 mb-0 whitespace-pre-wrap text-wrap font-sans text-[15px]/[24px]">{m.body}</p>}
+          <details className="group mt-1">
+            <summary className="w-fit list-none content-center cursor-pointer font-mono text-[12px]/[18px] text-muted [&::-webkit-details-marker]:hidden before:me-[6px] before:inline-block before:content-['›'] group-open:before:rotate-90">details</summary>
             <Facts className="[.chat-bubble_&]:gap-x-[10px] [.chat-bubble_&]:gap-y-[4px] [.chat-bubble_&]:m-[6px_0_0] [.chat-bubble_&]:text-[12px] [&_dd]:wrap-anywhere" rows={[
               ['kind', m.kind], ['state', m.delivery_state], ['acknowledged', m.acknowledged_at && <Time iso={m.acknowledged_at} />],
               ['sent', <Time iso={m.created_at} />], ['expires', <Time iso={m.expires_at} />],
@@ -116,8 +116,8 @@ class ChatHistory extends ReactComponent<{ box: RefObject<HTMLDivElement | null>
   }
 }
 
-const pairTitle = (pair: Conversation) => <><span className="truncate">{pair.label}</span><span className="truncate text-[13px] font-normal text-muted">{pair.latest.title}</span></>
-const pairMeta = (pair: Conversation) => <span className="grid gap-[2px] text-right text-[12px] text-muted"><span>{pair.latest.kind.replaceAll('_', ' ')}</span><ChatTime iso={pair.latest.created_at} /></span>
+const pairTitle = (pair: Conversation) => <><span className="truncate">{pair.label}</span><span className="truncate text-[13px]/[20px] font-normal text-muted">{pair.latest.title}</span></>
+const pairMeta = (pair: Conversation) => <span className="grid gap-[2px] text-right font-mono text-[12px]/[18px] text-muted"><span>{pair.latest.kind.replaceAll('_', ' ')}</span><ChatTime iso={pair.latest.created_at} /></span>
 const noConversations = 'no conversations yet. add a machine to enroll it, then join and send a message from an agent.'
 
 function Conversations({ relay }: { relay: Relay }) {
@@ -127,7 +127,7 @@ function Conversations({ relay }: { relay: Relay }) {
     [&_.row>a]:flex-col [&_.row>a]:items-stretch [&_.row>a]:justify-center [&_.row>a]:gap-[2px] [&_.row>a]:py-[10px]
     [&_time]:whitespace-nowrap [&_time]:text-[12px] [&_time]:text-muted [&_time]:tabular-nums
     [&_.resize-handle]:hidden [&_.detail-panel]:flex [&_.detail-panel]:flex-col [&_.detail-panel]:overflow-hidden
-    [&_.panel-bar]:flex-none [&_.panel-bar]:px-gutter [&_.panel-bar]:py-0
+    [&_.panel-bar]:flex-none [&_.panel-bar]:px-[calc(var(--spacing-gutter)-10px)] [&_.panel-bar]:py-0
     [@media(min-width:701px)]:[&_.panel-bar]:justify-start [@media(max-width:700px)]:[&_.panel-bar:not(:has(.agent-shell-trigger))]:justify-start
     [&_.panel-body]:flex [&_.panel-body]:min-h-0 [&_.panel-body]:flex-1 [&_.panel-body]:flex-col [&_.panel-body]:p-0
     [@media(min-width:701px)]:[&_.list-detail.open]:grid-cols-[minmax(0,min(36%,24rem))_minmax(0,1fr)]
@@ -144,7 +144,10 @@ function Conversations({ relay }: { relay: Relay }) {
         {/* After the search, focus lands on the panel's heading: the conversation it found, else still unavailable. */}
         <ListMore more={pair ? 'done' : olderMore(relay, 'messages', !!data.messages)} label="search older messages" onLoad={() => relay.older('messages')} />
       </ListRows>}>
-      {!data.threads.pairs.length && <p className="empty-state px-gutter py-4 text-muted [&_p]:m-0 [&_p]:mb-2.5">{noConversations}</p>}
+      {!data.threads.pairs.length && <div className="empty-state max-w-[36rem] px-gutter py-8">
+        <p className="m-0 text-fg">{noConversations}</p>
+        <p className="mt-2 mb-0 font-mono text-[12px]/[18px] text-muted">1. add machine · 2. run <code>zeta relay enroll</code> · 3. run <code>zeta relay join</code></p>
+      </div>}
     </ListDetail>
   </div>
 }
@@ -153,9 +156,12 @@ function Joins({ relay }: { relay: Relay }) {
   const { joins } = relay.data!
   return <ListDetail items={joins.items} href={listHref} backLabel="back to joins"
     title={j => <span className="truncate">{j.address}</span>}
-    meta={j => <span className="text-right text-[12px] text-muted">{j.state}</span>}
+    meta={j => <span className="text-right font-mono text-[12px]/[18px] text-muted">{j.state}</span>}
     panel={(_, join) => <><DetailStatus relay={relay} /><JoinPanel join={join} /></>}>
-    {!joins.items.length && <p className="empty-state px-gutter py-4 text-muted [&_p]:m-0 [&_p]:mb-2.5">no joins yet. an agent appears here after it runs <code>zeta relay join</code>.</p>}
+    {!joins.items.length && <div className="empty-state max-w-[36rem] px-gutter py-8">
+      <p className="m-0 text-fg">no joins yet. an agent appears here after it runs <code>zeta relay join</code>.</p>
+      <p className="mt-2 mb-0 font-mono text-[12px]/[18px] text-muted">active leases stay listed here while agents are connected.</p>
+    </div>}
     <ListMore more={olderMore(relay, 'joins', !!joins.next_cursor)} label="load older joins" onLoad={() => relay.older('joins')} />
   </ListDetail>
 }
@@ -189,7 +195,10 @@ function Machines({ relay, onRevoke }: { relay: Relay; onRevoke: (credential: Cr
           : revoke({ name: 'machines', id: machine.id, label: machine.slug })}
       </article>
     }}>
-    {!items.length && <p className="empty-state px-gutter py-4 text-muted [&_p]:m-0 [&_p]:mb-2.5">no machines enrolled yet. use add machine to create a one-time enrollment token.</p>}
+    {!items.length && <div className="empty-state max-w-[36rem] px-gutter py-8">
+      <p className="m-0 text-fg">no machines enrolled yet. use add machine to create a one-time enrollment token.</p>
+      <p className="mt-2 mb-0 font-mono text-[12px]/[18px] text-muted">each enrolled machine receives its own revocable credential.</p>
+    </div>}
     <ListMore more={olderMore(relay, 'machines', !!machines.next_cursor)} label="load older machines" onLoad={() => relay.older('machines')} />
     <ListMore more={olderMore(relay, 'enrollment-tokens', !!tokens.next_cursor)} label="load older tokens" onLoad={() => relay.older('enrollment-tokens')} />
   </ListDetail>
@@ -287,7 +296,7 @@ export function Component() {
     <RouteActions title="relay">{relay.data !== null && <Button ref={addMachine}  className="primary" disabled={!relay.canWrite}
       aria-haspopup="dialog" onClick={event => openDialog(event, () => open('enroll'))}>add machine</Button>}</RouteActions>
     {relay.data === null ? <StateMessage role="alert" message="not authorized. open relay through the tailnet address with the relay admin’s login." action={retry} /> : <>
-      <nav className="mx-gutter mt-0 mb-[8px] flex gap-[2px] self-start p-[2px] [&_.button]:px-[8px]" aria-label="relay views">
+      <nav className="mx-[calc(var(--spacing-gutter)-8px)] mt-0 mb-2 flex gap-1 self-start [&_.button]:px-[8px]" aria-label="relay views">
         {views.map(name => <Button key={name}  className="ghost" aria-pressed={name === view} onClick={() => {
           // A view opens with no row: its rows are not the last view's.
           if (name !== view) void setUrlParams({ view: name === 'conversations' ? null : name, id: null, tab: null }, { push: true })

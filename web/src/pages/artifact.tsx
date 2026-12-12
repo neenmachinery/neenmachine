@@ -201,7 +201,7 @@ export function ArtifactView({ artifact, onTrashed, children }: {
   return <>
     <ArtifactMeta artifact={artifact} />
     {!online && <p className="text-muted" role="status">offline · changes are unavailable.</p>}
-    <div className="artifact-actions flex flex-wrap items-center gap-[6px] m-0 mt-[16px] [@media(max-width:700px)]:[&>.button]:min-h-[var(--spacing-target-coarse)]">
+    <div className="artifact-actions -ml-[10px] mt-4 mb-0 mr-0 flex flex-wrap items-center gap-[6px] [@media(max-width:700px)]:[&>.button]:min-h-[var(--spacing-target-coarse)]">
       <Menu label="file actions" trigger={<Button title="file actions"><Glyph name="more" /><span className="label">file actions</span></Button>}>
         <a href={artifact.download_url} download={artifact.name}>download</a>
         {canPublish(artifact) && <button type="button" disabled={!online} onClick={() => setCommand('publish')}>publish page</button>}

@@ -36,7 +36,7 @@ export function FilterDisclosure({ label, activeCount, search, resultTarget, chi
 
   const button = <Button ref={trigger} aria-label={activeCount ? `filters, ${activeCount} active` : 'filters'}
     aria-keyshortcuts={search ? ariaKeys(shortcut) : undefined}
-    className="ghost shrink-0 [@media(max-width:700px)]:min-h-target-coarse" {...(sheet && { 'aria-haspopup': 'dialog', 'aria-expanded': phoneOpen,
+    className={`${activeCount > 0 ? 'text-fg' : 'ghost'} shrink-0 [@media(max-width:700px)]:min-h-target-coarse`} {...(sheet && { 'aria-haspopup': 'dialog', 'aria-expanded': phoneOpen,
       onClick: (event: React.MouseEvent<HTMLButtonElement>) => openDialog(event, () => {
         returnTo.current = null
         setPhoneOpen(true)

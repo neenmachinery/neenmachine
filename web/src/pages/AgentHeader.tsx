@@ -52,9 +52,9 @@ export function ConversationHeading({ row, locked, saved, audit, setAudit, statu
     <span className="text-[12px]/normal text-muted flex-none truncate [.agent-dock-bar_&]:max-w-[4.25rem] [@media(max-width:700px)]:min-w-0 [@media(max-width:700px)]:max-w-[35%] [.agent-dock-bar_&]:[@media(max-width:700px)]:max-w-[4.25rem]" title={status || undefined} role="status">{status}</span></>
   const moreControl = <AgentAccounts dock={dock} menu={{ opener: more, render: actions }} />
   return <>
-    {dock ? <div className="row-start-1 flex items-center">{state}{moreControl}</div> : <div className="flex min-h-[47px] items-center gap-[8px] px-[12px] [&>:is(.button,.icon-button)]:flex-none [@media(max-width:700px)]:pt-[env(safe-area-inset-top)] [@media(max-width:700px)]:ps-[max(4px,env(safe-area-inset-left))] [@media(max-width:700px)]:pe-[max(4px,env(safe-area-inset-right))]">
+    {dock ? <div className="row-start-1 flex items-center">{state}{moreControl}</div> : <div className="flex min-h-[47px] items-center gap-2 px-gutter [&>:is(.button,.icon-button)]:flex-none [@media(max-width:700px)]:pt-[env(safe-area-inset-top)] [@media(max-width:700px)]:ps-[max(4px,env(safe-area-inset-left))] [@media(max-width:700px)]:pe-[max(4px,env(safe-area-inset-right))]">
       {onBack && <ThreadBack onBack={onBack} />}
-      <h2 className="m-0 min-w-0 flex-1 truncate text-[15px]" title={row.title}>{row.title}</h2>
+      <h2 className="m-0 min-w-0 flex-1 truncate text-[16px]/[22px]" title={row.title}>{row.title}</h2>
       {state}
       {moreControl}
     </div>}

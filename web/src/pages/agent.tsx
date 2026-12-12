@@ -56,11 +56,11 @@ export function Component() {
     <div className={`relative grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-hidden
       [--agent-rail-w:clamp(220px,var(--agent-rail-width,264px),340px)] [@media(min-width:701px)]:grid-cols-[var(--agent-rail-w)_minmax(0,1fr)]
       [&>.list-detail]:min-h-0 [&>.list-detail]:min-w-0 [&>.list-detail]:grid-rows-[minmax(0,1fr)]
-      [&_.list-column]:box-border [&_.list-column]:h-full [&_.list-column]:min-w-0 [&_.list-column]:overflow-auto [&_.list-column]:bg-canvas
+      [&_.list-column]:[--spacing-gutter:16px] [&_.list-column]:box-border [&_.list-column]:h-full [&_.list-column]:min-w-0 [&_.list-column]:overflow-auto [&_.list-column]:bg-canvas
       [&_.detail-panel]:flex [&_.detail-panel]:h-full [&_.detail-panel]:min-h-0 [&_.detail-panel]:min-w-0 [&_.detail-panel]:flex-1 [&_.detail-panel]:flex-col [&_.detail-panel]:overflow-hidden [&_.detail-panel]:border-0
       [&_.panel-body]:flex [&_.panel-body]:min-h-0 [&_.panel-body]:min-w-0 [&_.panel-body]:flex-1 [&_.panel-body]:flex-col [&_.panel-body]:p-0
       [&_.row_time]:flex-none [&_.row_time]:text-[11px] [&_.row_time]:font-normal [&_.row_time]:text-muted [&_.row_time]:whitespace-nowrap [&_.row_time]:tabular-nums
-      [&_.group-label]:bg-canvas [&_.row]:block [&_.row>a]:min-h-target-pointer [&_.row>a]:justify-between [&_.row>a]:px-[12px] [&_.row>a]:pt-[8px] [&_.row>a]:pb-[2px] [&_.row>a]:font-medium
+      [&_.group-label]:bg-canvas [&_.row]:block [&_.row>a]:min-h-target-pointer [&_.row>a]:justify-between [&_.row>a]:px-gutter [&_.row>a]:pt-[8px] [&_.row>a]:pb-[2px] [&_.row>a]:font-normal
       pointer-coarse:[&_.row>a]:min-h-target-coarse
       [@media(min-width:701px)]:[&>[role=separator]]:[inset-inline:calc(var(--agent-rail-w)_-_4px)_auto]
       [@media(min-width:701px)]:[&>.list-detail.open]:col-span-full [@media(min-width:701px)]:[&>.list-detail.open]:grid-cols-[var(--agent-rail-w)_minmax(0,1fr)]
@@ -73,19 +73,19 @@ export function Component() {
       ${composing ? '[@media(max-width:700px)]:[&>.list-detail]:hidden' : '[@media(max-width:700px)]:[&>section]:hidden'}`} ref={workspace}>
       <ListDetail items={rows} title={(row) => <><span className="row-title truncate">{row.title}</span><Ago iso={row.updated_at} /></>}
         group={dateGroup} href={() => null} backLabel="conversations"
-        meta={(row) => <div className="agent-row-meta grid gap-[3px] px-[12px] pb-[8px] text-muted">
-          <span className="agent-preview truncate text-[12px]/normal">{row.match ? row.match.snippet.map(({ text, hit }, i) => hit ? <mark className="bg-picked text-fg" key={i}>{plainPreview(text)}</mark> : plainPreview(text)) : plainPreview(row.preview) || 'no messages yet'}</span>
-          {(row.needsApproval || row.running) && <span className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px] text-[12px]/normal text-muted">
+        meta={(row) => <div className="agent-row-meta grid gap-[3px] px-gutter pb-[9px] text-muted">
+          <span className="agent-preview truncate text-[12px]/[18px]">{row.match ? row.match.snippet.map(({ text, hit }, i) => hit ? <mark className="bg-picked text-fg" key={i}>{plainPreview(text)}</mark> : plainPreview(text)) : plainPreview(row.preview) || 'no messages yet'}</span>
+          {(row.needsApproval || row.running) && <span className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px] font-mono text-[12px]/[18px] text-muted">
             {row.needsApproval && <span className="font-medium text-fg">needs approval</span>}
             {row.running && <span>running</span>}
           </span>}
         </div>} renderDetail={(_, dismiss) => <AgentThread key={threadId} fullPage onBack={dismiss} />} toolbar={<>
-          <header className="agent-rail-bar flex min-h-[47px] items-center gap-[8px] px-[12px]"><h1 className="m-0 me-auto text-[18px] [@media(max-width:700px)]:sr-only">agent</h1>
-            <Button aria-label="new conversation" disabled={newPending} onClick={startConversation}>new</Button>
+          <header className="agent-rail-bar flex min-h-[47px] items-center gap-[8px] px-gutter [@media(max-width:700px)]:justify-between"><h1 className="m-0 me-auto text-[18px]/[24px] [@media(max-width:700px)]:sr-only">agent</h1>
+            <Button className="[@media(max-width:700px)]:-ml-[10px] [@media(min-width:701px)]:-mr-[10px]" aria-label="new conversation" disabled={newPending} onClick={startConversation}>new</Button>
             {!id && <AgentAccounts />}
           </header>
-          <div className="grid gap-[8px] px-[12px] py-[8px] [&_.search-field]:min-w-0">
-            <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]" role="group" aria-label="conversation status">
+          <div className="grid gap-1.5 px-gutter py-1.5 [&_.search-field]:-mx-2 [&_.search-field]:w-auto [&_.search-field]:min-w-0">
+            <div className="-ml-[10px] flex flex-wrap items-baseline gap-x-2 gap-y-1" role="group" aria-label="conversation status">
               {['active', 'archived'].map((label) => <Button key={label} className="ghost" aria-pressed={(label === 'archived') === archived}
                 onClick={() => void setUrlParams({ archived: label === 'archived' ? 'true' : null })}>{label}</Button>)}
             </div>
