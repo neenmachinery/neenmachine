@@ -36,9 +36,9 @@ const popupStyle = 'choice-popup box-border min-w-[min(var(--anchor-width,12rem)
 // The local cover hides the scroll cue once the last option is in view.
 const scrollCue = '[background:linear-gradient(var(--color-canvas),var(--color-canvas))_bottom/100%_16px_no-repeat_local,linear-gradient(transparent,color-mix(in_srgb,var(--color-fg)_14%,transparent))_bottom/100%_16px_no-repeat_scroll,var(--color-canvas)]'
 const listStyle = `choice-list max-h-[min(22.5rem,var(--available-height))] overflow-y-auto overscroll-contain p-1 [.choice-popup>&]:box-border [.choice-popup>&]:max-h-[min(calc(7.5*var(--spacing-target-pointer)+8px),var(--available-height))] pointer-coarse:[.choice-popup>&]:max-h-[min(calc(7.5*var(--spacing-target-coarse)+8px),var(--available-height))] ${scrollCue} [.palette_&]:max-h-[min(22rem,50dvh)] pointer-coarse:[.palette_&]:max-h-[min(26rem,60dvh)]`
-const boxStyle = `choice-box ${flat} ${focus} ${disabled} ${hover} grid size-target-pointer pointer-coarse:size-target-coarse [.tasks-filters_&]:size-(--tasks-target) shrink-0 place-items-center p-0 text-fg`
+const boxStyle = `choice-box ${flat} ${focus} ${disabled} ${hover} grid size-target-pointer pointer-coarse:size-target-coarse shrink-0 place-items-center p-0 text-fg`
 const markerStyle = 'inline-block w-[3ch] shrink-0 whitespace-pre font-mono text-[13px]/[20px] font-medium forced-colors:forced-color-adjust-none forced-colors:text-[CanvasText] forced-colors:[[data-disabled]>&]:text-[GrayText]'
-const labelStyle = `choice-check-label ${target} flex items-center gap-2 cursor-default touch-manipulation [&>span:not(.choice-box)]:flex [&>span:not(.choice-box)]:items-center [&>span:not(.choice-box)]:gap-[7px] [.tasks-filters_&]:min-h-(--tasks-target)`
+const labelStyle = `choice-check-label ${target} flex items-center gap-2 cursor-default touch-manipulation [&>span:not(.choice-box)]:flex [&>span:not(.choice-box)]:items-center [&>span:not(.choice-box)]:gap-[7px]`
 const fieldsetStyle = 'choice-fieldset m-0 min-w-0 border-0 p-0 [&_legend]:mb-1 [&_legend]:font-medium'
 const inputButtonStyle = `${flat} ${focus} ${hover} ${disabled} absolute grid size-target-pointer pointer-coarse:size-target-coarse place-items-center p-0 text-muted`
 
@@ -102,7 +102,7 @@ export function Select({ label, value, options, onValueChange, placeholder, disa
   const selected = options.find((option) => option.value === value)
   return (
     <BaseSelect.Root {...closable} items={options} value={selected?.value ?? null} onValueChange={(next) => next !== null && next !== selected?.value && onValueChange(next)} disabled={disabled}>
-      <BaseSelect.Trigger data-primitive="" className={`choice-trigger ${flat} ${focus} ${target} ${disabled} ${hover} relative inline-flex items-center justify-between gap-[6px] px-[9px] py-[6px] pointer-coarse:py-0 font-mono text-[13px]/[20px] text-inherit cursor-default data-[active]:text-fg data-[active]:font-medium data-[popup-open]:underline [.activity_&]:min-w-0 [:is(.tasks_.filter-bar,.tasks-filters)_&]:min-h-(--tasks-target)`} data-ui="choice-trigger" data-active={active || undefined} aria-labelledby={`${id}-label ${id}-value`}>
+      <BaseSelect.Trigger data-primitive="" className={`choice-trigger ${flat} ${focus} ${target} ${disabled} ${hover} relative inline-flex items-center justify-between gap-[6px] px-[9px] py-[6px] pointer-coarse:py-0 font-mono text-[13px]/[20px] text-inherit cursor-default data-[active]:text-fg data-[active]:font-medium data-[popup-open]:underline [.activity_&]:min-w-0`} data-ui="choice-trigger" data-active={active || undefined} aria-labelledby={`${id}-label ${id}-value`}>
         <span id={`${id}-label`} className="choice-trigger-label text-muted">{label}</span><BaseSelect.Value id={`${id}-value`} className="choice-value min-w-0 truncate">{selected ? selected.group ? `${selected.group} ${selected.label}` : selected.label : placeholder ?? 'choose…'}</BaseSelect.Value>
         <BaseSelect.Icon className="choice-caret flex shrink-0 text-muted">{caret}</BaseSelect.Icon>
       </BaseSelect.Trigger>

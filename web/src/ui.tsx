@@ -19,11 +19,11 @@ const disabled = 'disabled:cursor-default aria-disabled:cursor-default forced-co
 export const buttonStyle = classes(transparent, focusStyle, press, disabled,
   'inline-flex items-center justify-center gap-[6px] px-[10px] py-0 font-mono text-[13px]/[20px] font-medium text-fg no-underline select-none cursor-pointer',
   'disabled:opacity-55 aria-disabled:opacity-55 aria-pressed:underline aria-selected:underline [&.ghost]:text-muted [&.ghost]:aria-pressed:text-fg [&.ghost]:aria-selected:text-fg [&.danger]:text-danger data-[failed]:text-danger [&.primary:not(.agent-compose_>_*)]:bg-fg [&.primary:not(.agent-compose_>_*)]:text-canvas [.agent-compose_>&]:text-muted [.agent-compose_>&]:bg-transparent [.agent-compose_>&]:disabled:opacity-55 [.agent-account-remove&]:enabled:not-aria-disabled:text-danger [&.filter-clear]:px-[6px] [&.filter-clear]:font-normal [&_.glyph]:-ml-[2px]',
-  '[.poll-status_>&]:px-0 [.poll-status_>&]:h-auto [.poll-status_>&]:[font:inherit] [.poll-status_>&:not([data-failed])]:text-inherit [.tasks-ticket-choices_>&]:text-muted [:is(.tasks-views,.tasks_.filter-bar,.tasks-filters)_>&]:min-h-(--tasks-target) [.tasks-ticket-choices_>&]:min-h-(--tasks-target) [.tasks-ticket-choices_>&]:font-normal [.agent-compose_>&]:px-0')
+  '[.poll-status_>&]:px-0 [.poll-status_>&]:h-auto [.poll-status_>&]:[font:inherit] [.poll-status_>&:not([data-failed])]:text-inherit [.agent-compose_>&]:px-0')
 export const iconButtonStyle = classes(transparent, focusStyle, press, disabled, target,
   'inline-grid size-target-pointer pointer-coarse:size-target-coarse place-items-center p-0 text-muted cursor-pointer disabled:opacity-35 aria-disabled:opacity-35 data-[failed]:text-danger')
 const inputStyle = classes(transparent, focusStyle, target,
-  'h-target-pointer pointer-coarse:h-target-coarse [:is(.tasks_.filter-bar,.tasks-filters)_>&]:min-h-(--tasks-target) px-[10px] py-0 font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] text-fg placeholder:text-muted')
+  'h-target-pointer pointer-coarse:h-target-coarse px-[10px] py-0 font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] text-fg placeholder:text-muted')
 
 // `busy`: the button is working (loading, refreshing, retrying). It stays focusable and ignores presses, because a
 // `disabled` button drops keyboard focus to the page. Use `disabled` only for an action that is not available.
@@ -241,7 +241,7 @@ function searchFieldKey(key: string, field: HTMLInputElement, clear: (() => void
 // The page's search box, with a search glyph and a `/` hint. `/` focuses it from outside text fields; ↓ and Escape
 // are `searchFieldKey`'s.
 // `onEscape` takes an Escape first (true when it did), and the field keeps its query and focus.
-export function SearchField({ value, onChange, label, placeholder, onEscape }: { value: string; onChange: (value: string) => void; label: string; placeholder: string; onEscape?: () => boolean }) {
+export function SearchField({ id, value, onChange, label, placeholder, onEscape }: { id?: string; value: string; onChange: (value: string) => void; label: string; placeholder: string; onEscape?: () => boolean }) {
   const input = useRef<HTMLInputElement>(null)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -253,10 +253,21 @@ export function SearchField({ value, onChange, label, placeholder, onEscape }: {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
   return (
-    <div className="search-field relative flex w-64 max-w-full items-center [.filter-bar_&]:ml-auto [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:[:where(.filter-bar)_&]:order-first [@media(max-width:700px)]:[.filter-bar_&]:ml-0 [@media(max-width:700px)]:[:where(.filter-bar)_&]:flex-[1_1_100%] [&>.glyph]:pointer-events-none [&>.glyph]:absolute [&>.glyph]:left-2 [&>.glyph]:size-3.5 [&>.glyph]:text-muted [&_kbd]:pointer-events-none [&_kbd]:absolute [&_kbd]:right-1.5 [&_kbd]:text-muted focus-within:[&_kbd]:hidden has-[input:not(:placeholder-shown)]:[&_kbd]:hidden pointer-coarse:[&_kbd]:hidden">
+    <div className="search-field relative flex w-64 max-w-full items-center [@media(max-width:700px)]:w-auto [&>.glyph]:pointer-events-none [&>.glyph]:absolute [&>.glyph]:left-2 [&>.glyph]:size-3.5 [&>.glyph]:text-muted [&_kbd]:pointer-events-none [&_kbd]:absolute [&_kbd]:right-1.5 [&_kbd]:text-muted focus-within:[&_kbd]:hidden has-[input:not(:placeholder-shown)]:[&_kbd]:hidden pointer-coarse:[&_kbd]:hidden">
       <Glyph name="search" />
-      <input ref={input} className={classes('input', inputStyle, 'w-full pl-7 text-ellipsis [:is(.tasks_.filter-bar,.tasks-filters)_&]:min-h-(--tasks-target) [&::-webkit-search-cancel-button]:hidden [:is(.activity,.artifact-search)_&]:min-w-0 pointer-fine:placeholder-shown:pr-[30px] [.search-field:has(.search-clear)_&]:pr-7')} data-primitive="" type="search" aria-label={label} placeholder={placeholder} title={`${label} (${search.keys[0]})`} aria-keyshortcuts={ariaKeys(search)}
+      <input id={id} ref={input} className={classes('input', inputStyle, 'w-full pl-7 text-ellipsis [&::-webkit-search-cancel-button]:hidden [:is(.activity,.artifact-search)_&]:min-w-0 pointer-fine:placeholder-shown:pr-[30px] [.search-field:has(.search-clear)_&]:pr-7')} data-primitive="" type="search" aria-label={label} placeholder={placeholder} title={`${label} (${search.keys[0]})`} aria-keyshortcuts={ariaKeys(search)}
         autoComplete="off" spellCheck={false} value={value} onChange={(event) => onChange(event.target.value)} onKeyDown={(event) => {
+          // An overlay keeps list focus inside it; an empty search lets the overlay handle Escape.
+          if (event.currentTarget.closest('[role="dialog"]')) {
+            if (event.key !== 'Escape' || composing(event)) return
+            if (!event.repeat && !onEscape?.()) {
+              if (!value) return
+              onChange('')
+            }
+            event.preventDefault()
+            event.stopPropagation()
+            return
+          }
           if (searchFieldKey(event.key, event.currentTarget, value ? () => onChange('') : null, onEscape)) event.preventDefault()
         }} />
       {/* The field's one clear control (the native one is hidden): a press keeps focus in the input. */}

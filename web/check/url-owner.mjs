@@ -126,10 +126,14 @@ try {
         const length = () => p.evaluate(() => history.length)
         const back = () => p.evaluate(() => history.back())
         const forward = () => p.evaluate(() => history.forward())
-        const nav = async (name) => {
+        const nav = async (name, keyboard = false) => {
           if (!touch) return p.locator('#site-nav').getByRole('link', { name, exact: true }).click()
-          await p.getByRole('button', { name: 'open menu' }).click()
-          await p.getByRole('dialog').getByRole('link', { name, exact: true }).click()
+          const menu = p.getByRole('button', { name: 'open menu' })
+          if (keyboard) await menu.press('Enter')
+          else await menu.click()
+          const link = p.getByRole('dialog').getByRole('link', { name, exact: true })
+          if (keyboard) await link.press('Enter')
+          else await link.click()
         }
         // Builds history in the app: home, then board, then the control page. Returns the entries' URLs.
         const open = async (place) => {
@@ -156,11 +160,25 @@ try {
           entries.push(here())
           return entries
         }
-        // The phone shows the ticket filters in a sheet.
-        const tasksFilters = async () => {
-          if (!touch) return p
-          await p.getByRole('button', { name: /^filters/ }).click()
-          return p.getByRole('dialog', { name: 'filter tickets' })
+        const filterNames = { tasks: 'filter tickets', pages: 'filter pages' }
+        const filters = async (place) => {
+          const scope = p.getByRole('dialog', { name: filterNames[place] })
+          if (!await scope.isVisible()) await p.getByRole('button', { name: /^filters/ }).click()
+          await scope.waitFor()
+          return scope
+        }
+        const tasksFilters = () => filters('tasks')
+        const done = async (place, keyboard = false) => {
+          const scope = p.getByRole('dialog', { name: filterNames[place] })
+          if (!await scope.isVisible()) return
+          const button = scope.getByRole('button', { name: 'done', exact: true })
+          if (keyboard) await button.press('Enter')
+          else await button.click()
+          await scope.waitFor({ state: 'hidden' })
+        }
+        const box = async (place) => {
+          if (place in filterNames) await filters(place)
+          return boxes[place](p)
         }
         const pick = async (scope, combobox, option) => {
           await scope.getByRole('combobox', { name: combobox }).click()
@@ -172,25 +190,15 @@ try {
             await pick(await tasksFilters(), /^project/, /focus/)
             await p.waitForURL((url) => url.searchParams.get('project') === 'ZETA')
             await wait(300)
-            if (touch) await p.getByRole('button', { name: 'done', exact: true }).click()
+            await done('tasks')
           }, async () => pick(await tasksFilters(), /^arc/, /release/)],
-          'tasks status': ['tasks', async () => {
-            const scope = await tasksFilters()
-            if (touch) return scope.getByRole('checkbox').first().click()
-            await p.getByTitle('filter by status').click()
-            await p.getByRole('menuitemcheckbox').first().click()
-          }],
-          'tasks priority': ['tasks', async () => {
-            const scope = await tasksFilters()
-            if (touch) return scope.getByRole('group', { name: /priority/ }).getByRole('checkbox').first().click()
-            await p.getByTitle('filter by priority').click()
-            await p.getByRole('menuitemcheckbox').first().click()
-          }],
+          'tasks status': ['tasks', async () => (await tasksFilters()).getByRole('group', { name: 'status' }).getByRole('checkbox').first().click()],
+          'tasks priority': ['tasks', async () => (await tasksFilters()).getByRole('group', { name: 'priority' }).getByRole('checkbox').first().click()],
           'tasks clear': ['tasks', async () => {
             await pick(await tasksFilters(), /^project/, /focus/)
             await p.waitForURL((url) => url.searchParams.get('project') === 'ZETA')
             await wait(300)
-            if (touch) await p.getByRole('button', { name: 'done', exact: true }).click()
+            await done('tasks')
           }, async () => (await tasksFilters()).getByRole('button', { name: 'clear', exact: true }).click()],
           'activity source': ['activity', async () => pick(p, /^source/, 'github')],
           'activity kind': ['activity', async () => pick(p, /^kind/, /artifact/)],
@@ -200,9 +208,9 @@ try {
             await wait(300)
           }, () => p.getByRole('tab', { name: 'files' }).click()],
           'artifacts everywhere': ['artifacts', () => p.getByRole('radio', { name: 'everywhere' }).click({ force: true })],
-          'pages kind': ['pages', () => pick(p, /^kind/, /lesson/)],
-          'pages tags': ['pages', () => pick(p, /^tags/, /math/)],
-          'pages status': ['pages', () => pick(p, /^status/, /done/)],
+          'pages kind': ['pages', async () => pick(await filters('pages'), /^kind/, /lesson/)],
+          'pages tags': ['pages', async () => pick(await filters('pages'), /^tags/, /math/)],
+          'pages status': ['pages', async () => pick(await filters('pages'), /^status/, /done/)],
           'relay view': ['relay', () => p.getByRole('button', { name: 'joins', exact: true }).click()],
         }
         // B: act, then Back while the write is pending. `act` resolves once the user's last input is in.
@@ -242,7 +250,7 @@ try {
           return problems.join('; ') || 'ok'
         }
         const typeBox = (place) => async () => {
-          await boxes[place](p).click()
+          await (await box(place)).click()
           await p.keyboard.type('zq9')
         }
         const typeLabel = async () => {
@@ -254,10 +262,13 @@ try {
         const leavePending = async (place, act) => {
           const entries = await open(place)
           const start = await length()
+          // Motion has its own overlay gate. Here the sidebar must be reachable while the write is pending.
+          const disclosed = place in filterNames
+          if (disclosed) await p.emulateMedia({ reducedMotion: 'reduce' })
           delay = 220
           await act()
-          if (touch && place === 'tasks') await p.keyboard.press('Escape')
-          await nav('board')
+          if (disclosed) await done(place, true)
+          await nav('board', disclosed)
           await wait(220 + 800)
           const landed = here()
           await back()
@@ -291,7 +302,21 @@ try {
           const entries = await open(place)
           const start = await length()
           delay = latency
-          await typeThenClick(boxes[place](p), row(), after)
+          let origin = entries.at(-1)
+          if (place in filterNames) {
+            await (await box(place)).click()
+            await p.keyboard.type('ticket')
+            await wait(after)
+            await done(place)
+            // Closing the disclosure can carry us past the debounce. Capture the actual entry at the click.
+            await p.evaluate(() => window.addEventListener('click', () => {
+              window.rowOrigin = location.pathname + location.search
+            }, { once: true, capture: true }))
+            await row().click()
+            origin = await p.evaluate(() => window.rowOrigin)
+          } else {
+            await typeThenClick(boxes[place](p), row(), after)
+          }
           await wait(latency + 1000)
           const url = new URL(base + here())
           const added = await length() - start
@@ -299,20 +324,30 @@ try {
           if (place === 'pages') {
             if (!url.pathname.startsWith('/pages/')) problems.push(`the reader did not open: ${here()}`)
           } else {
-            const box = await boxes[place](p).inputValue().catch(() => 'no box')
+            // The phone detail covers the toolbar; the public search shortcut works above it.
+            if (place === 'tasks' && touch) {
+              await p.keyboard.press('/')
+              await boxes.tasks(p).waitFor()
+            }
+            const value = await (await box(place)).inputValue().catch(() => 'no box')
             if (url.searchParams.get('q') !== 'ticket') problems.push(`q=${url.searchParams.get('q')}`)
-            if (!url.searchParams.get('id')) problems.push('no id')
+            const id = url.searchParams.get('id')
+            if (place === 'tasks' ? id !== tickets[1].key : !id) problems.push(`unexpected id: ${id}`)
             if (!await p.locator('.detail-panel').count()) problems.push('no panel')
-            if (box !== 'ticket') problems.push(`box "${box}"`)
+            if (value !== 'ticket') problems.push(`box "${value}"`)
           }
           if (added !== 1) problems.push(`${added} entries added, not 1`)
+          if (place === 'tasks') await done(place, true)
           await back()
           await wait(latency + 800)
           const left = new URL(base + here())
-          const box = await boxes[place](p).inputValue().catch(() => 'no box')
+          const value = await (await box(place)).inputValue().catch(() => 'no box')
           if (place === 'pages') {
-            if (left.pathname !== '/pages' || box !== 'ticket') problems.push(`Back showed ${here()} with box "${box}"`)
-          } else if (here() !== entries.at(-1) || box !== '') problems.push(`Back showed ${here()} with box "${box}", not ${entries.at(-1)}`)
+            if (left.pathname !== '/pages' || value !== 'ticket') problems.push(`Back showed ${here()} with box "${value}"`)
+          } else {
+            const q = new URL(base + origin).searchParams.get('q') ?? ''
+            if (here() !== origin || value !== q) problems.push(`Back showed ${here()} with box "${value}", not ${origin} with "${q}"`)
+          }
           return problems.join('; ') || 'ok'
         }
         // F: type `ticket` at the top level, click the folder `after` ms later.
@@ -325,8 +360,8 @@ try {
           await wait(latency + 1000)
           const problems = []
           if (here() !== `/artifacts?folder=${folder.id}`) problems.push(`opened ${here()}`)
-          const box = await boxes.artifacts(p).inputValue().catch(() => 'no box')
-          if (box !== '') problems.push(`box "${box}"`)
+          const value = await boxes.artifacts(p).inputValue().catch(() => 'no box')
+          if (value !== '') problems.push(`box "${value}"`)
           if (!await p.getByText(inside.name).count()) problems.push(`the folder's file is not shown`)
           if (await p.getByText('no matches').count()) problems.push('shows no matches')
           const added = await length() - start

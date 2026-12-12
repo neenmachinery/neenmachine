@@ -1,3 +1,4 @@
+import { FilterDisclosure } from '../FilterDisclosure'
 import { type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Link, replace, type LoaderFunctionArgs, useLocation, useNavigate } from 'react-router'
@@ -5,7 +6,7 @@ import { openDialog } from '../Dialog'
 import { store, stored } from '../storage'
 import { Ago } from '../Time'
 import { type ParamChanges, setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
-import { Button, focusLanding, Glyph, holdsFocus, ignoreHotkey, RouteActions, SearchField, Select } from '../ui'
+import { Button, focusLanding, Glyph, holdsFocus, ignoreHotkey, RouteActions, Select } from '../ui'
 import { continueShelf, type FilterChoice, pageFilters, type SeriesEntry, seriesShelf } from './pageFilters'
 import { Publication } from './pagePublication'
 import { nearHit } from './pageSnippet'
@@ -89,7 +90,8 @@ function LibraryFilter({ label, value, all, choices, glyphs = false, onChange }:
 const allSeriesKey = 'nm:pages:all-series'
 
 // One item per series, on the library's tracks, one row until `show n more series`: it opens the first part not done.
-// Not in the j/k order and no data-id: back from the reader focuses the part's card in the library.
+// A card with a stack edge. Not in the j/k order and no data-id: back from the reader focuses
+// the part's card in the library. Expanded stays expanded in this tab, so back from a part opened from it shows it again.
 function SeriesShelf({ series, read }: { series: SeriesEntry[]; read: (event: MouseEvent<HTMLAnchorElement>, id: string) => void }) {
   const [all, setAll] = useState(() => stored(allSeriesKey, true) === '1')
   const [tracks, setTracks] = useState(series.length)
@@ -197,10 +199,11 @@ export function Component() {
   const shelved = !!shelf.length || (!narrowed && !!series.length)
   const parts = new Map<string, Part>(series.flatMap(({ parts }) => parts.map((page, at) => [page.id, { n: at + 1, m: parts.length }] as const)))
   const filter = (changes: ParamChanges) => void setUrlParams(changes)
+  const filterArea = useRef<HTMLDivElement>(null)
   const showAll = () => {
     filter({ q: '', kind: '', tag: '', status: '' })
-    // The button goes away with the empty state; the search box is where the next query starts.
-    list.current?.querySelector<HTMLInputElement>('input[type="search"]')?.focus()
+    // The button goes away with the empty state; return to the filter trigger.
+    filterArea.current?.querySelector('button')?.focus()
   }
 
   const publishButton = <Button className="primary" disabled={!online} aria-haspopup="dialog" onClick={event => openDialog(event, () => setPublishing(true))}>
@@ -236,24 +239,18 @@ export function Component() {
   }, [])
 
   // j/k and the arrows move between pages (enter opens the focused one); down from the search box enters the list.
-  // In the card grid, left and right move by one card, up and down by one grid row. Keys on the other toolbar
-  // controls (view switch, filters) and their open menus belong to those controls.
+  // In the card grid, left and right move by one card, up and down by one grid row.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!navKeys.includes(event.key)) return
-      const target = event.target as HTMLElement
-      const fromSearch = target instanceof HTMLInputElement && target.type === 'search' && !!list.current?.contains(target)
-      if (fromSearch ? event.key !== 'ArrowDown' || event.metaKey || event.ctrlKey || event.altKey
-        : ignoreHotkey(event) || !!target.closest?.('.pages-toolbar')) return
+      if (!navKeys.includes(event.key) || ignoreHotkey(event) || holdsFocus() || (event.target as HTMLElement).closest('.route-actions')) return
       const rows = [...list.current?.querySelectorAll<HTMLElement>('a[data-id]') ?? []]
       if (!rows.length) return
-      const grid = !!list.current?.querySelector(':scope > .page-cards, :scope > .pages-text > .page-cards')
-      const step = ({ j: 1, k: -1, ArrowDown: 1, ArrowUp: -1, ...(grid && { ArrowRight: 1, ArrowLeft: -1 }) } as Record<string, number>)[event.key]
+      const step = ({ j: 1, k: -1, ArrowDown: 1, ArrowUp: -1, ArrowRight: 1, ArrowLeft: -1 } as Record<string, number>)[event.key]
       if (!step) return
       event.preventDefault()
       const at = rows.indexOf(document.activeElement as HTMLElement)
       if (at < 0) rows[0].focus()
-      else if (grid && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) nextRow(rows, rows[at], step as 1 | -1).focus()
+      else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') nextRow(rows, rows[at], step as 1 | -1).focus()
       else rows[Math.min(Math.max(at + step, 0), rows.length - 1)].focus()
     }
     window.addEventListener('keydown', onKeyDown)
@@ -294,20 +291,19 @@ export function Component() {
   </li>)}</ul>
   return <main className="pages flex h-full max-w-none flex-col p-0 [@media(max-width:700px)]:[&_.input]:text-[16px] pointer-coarse:[&_.input]:text-[16px]">
     <title>pages · neenmachine</title>
-    <RouteActions title="pages">{(!query.data || query.data.length > 0) && publishButton}</RouteActions>
+    <RouteActions title="pages">
+      <p className="m-0 text-[12px] text-muted tabular-nums" role="status">{text.state === 'waiting' ? 'searching…' : narrowed && !!found && `${found} ${found === 1 ? 'page' : 'pages'}`}</p>
+      {(!!library.length || query.isPending) && <div ref={filterArea}><FilterDisclosure label="filter pages" activeCount={[kind, tag, status].filter(Boolean).length}
+        resultTarget={() => list.current?.querySelector<HTMLElement>('a[data-id]')}
+        search={{ label: 'search pages', placeholder: 'search pages…', value: search, onChange: setSearch }}>
+        {kinds.length > 0 && <LibraryFilter label="kind" value={kind} all="all kinds" choices={kinds} glyphs onChange={value => filter({ kind: value })} />}
+        {tagMenu.length > 0 && <LibraryFilter label="tags" value={tag} all="all tags" choices={tagMenu} onChange={value => filter({ tag: value })} />}
+        {statusMenu.length > 0 && <LibraryFilter label="status" value={status} all="all statuses" choices={statusMenu} onChange={value => filter({ status: value })} />}
+      </FilterDisclosure></div>}
+      {(!query.data || query.data.length > 0) && publishButton}
+    </RouteActions>
     <div ref={list} className="min-h-0 flex-1 overflow-auto">
-      <div className="pages-toolbar px-(--spacing-gutter) pt-1 pb-3 empty:hidden">
-        {(!!library.length || query.isPending) && <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 [@media(max-width:700px)]:[&>.search-field]:w-full [@media(max-width:700px)]:[&>.search-field]:flex-[1_1_100%]">
-          <SearchField label="search pages" placeholder="search pages…" value={search} onChange={setSearch} />
-          {(query.isPending || kinds.length > 0 || tagMenu.length > 0 || statusMenu.length > 0) && <div className="flex flex-wrap items-center gap-x-1 gap-y-1 min-h-(--spacing-target-pointer) pointer-coarse:min-h-(--spacing-target-coarse) [@media(max-width:700px)]:-ml-2">
-            {kinds.length > 0 && <LibraryFilter label="kind" value={kind} all="all kinds" choices={kinds} glyphs onChange={value => filter({ kind: value })} />}
-            {tagMenu.length > 0 && <LibraryFilter label="tags" value={tag} all="all tags" choices={tagMenu} onChange={value => filter({ tag: value })} />}
-            {statusMenu.length > 0 && <LibraryFilter label="status" value={status} all="all statuses" choices={statusMenu} onChange={value => filter({ status: value })} />}
-          </div>}
-          {/* While a search or filter narrows the library, a quiet count beside the search; in the row, so the list does not move.
-              While the page text answer is still out, the count would be short: it says so instead. */}
-          <p className="m-0 ml-auto whitespace-nowrap font-mono text-[12px]/[18px] text-muted tabular-nums [@media(max-width:700px)]:absolute [@media(max-width:700px)]:size-px [@media(max-width:700px)]:overflow-hidden [@media(max-width:700px)]:[clip-path:inset(50%)]" role="status">{text.state === 'waiting' ? 'searching…' : narrowed && !!found && `${found} ${found === 1 ? 'page' : 'pages'}`}</p>
-        </div>}
+      <div className="px-gutter pt-2 pb-2 empty:hidden">
         {!online && <p className="mt-2 mb-0 text-muted" role="status">{pagesOffline}{query.data && ' showing saved results.'}</p>}
         {query.isError && <div className="mt-2 wrap-anywhere" role="alert"><p>{query.data ? 'could not refresh pages. showing saved results.' : 'could not load pages.'}</p>{retry}</div>}
       </div>
@@ -326,7 +322,7 @@ export function Component() {
       {shelved && !!items.length && <h2 className="m-0 px-(--spacing-gutter) pt-2 font-mono text-[12px]/[18px] text-muted">all pages</h2>}
       {!!items.length && results(items.map(page => ({ page })))}
       {text.state !== 'off' && !!library.length && <TextHits text={text} hits={hits} others={!!items.length} results={results}
-        retryLanding={() => list.current?.querySelector<HTMLInputElement>('input[type="search"]')} />}
+        retryLanding={() => filterArea.current?.querySelector('button')} />}
       {query.isPending && online && <>
         <span className="sr-only" role="status">loading pages…</span>
         <ul className={`page-skeleton ${cardGrid} ${cardPadding} [&_i]:block [&_i]:[--bar:linear-gradient(var(--color-line-soft),var(--color-line-soft))]`} aria-hidden="true">

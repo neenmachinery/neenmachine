@@ -55,7 +55,7 @@ const openers = [
   // At 390 the palette sheet covers its opener, so a second tap lands inside it: no backdrop to reach.
   { dialog: 'go to a page or search', path: '/', opener: button('go to a page or search'), desktop: true },
   { dialog: 'main', path: '/', opener: button('open menu'), phone: true },
-  { dialog: 'filter dialog', path: '/tasks', opener: page => page.getByRole('button', { name: /^filters/ }), phone: true },
+  { dialog: 'filter tickets', path: '/tasks', opener: page => page.getByRole('button', { name: /^filters/ }), phone: true },
 ]
 const hex = n => n.toString(16).padStart(32, '0')
 const who = { name: 'dialog', login: null }
@@ -238,7 +238,7 @@ function read({ data = fixtures, after }, url, written) {
 }
 
 function dialogOf(page, row) {
-  return row.dialog === 'filter dialog' ? page.locator('.dialog[data-open]') : page.getByRole('dialog', { name: row.dialog, exact: true })
+  return page.getByRole('dialog', { name: row.dialog, exact: true })
 }
 
 async function opened(page, row) {

@@ -1,6 +1,7 @@
 // Run against Vite: node check/tasks-targets.mjs http://127.0.0.1:<port>
 import assert from 'node:assert/strict'
 import { chromium, webkit } from 'playwright'
+import { settledOpen } from './settled-overlay.mjs'
 import { assertTaskRowState, currentTaskRow, taskRowMinimum } from './task-row-contract.mjs'
 
 const base = process.argv[2]
@@ -81,21 +82,14 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await assertTaskRowState(row)
       const minimum = taskRowMinimum(hasTouch || width <= 700)
       assert.ok(await page.evaluate(pointer => matchMedia(`(pointer: ${pointer})`).matches, hasTouch ? 'coarse' : 'fine'), `${mode}: expected primary pointer`)
-      // At phone width the ticket filters sit in the filters sheet (status and priority as checkboxes): measure its
-      // button, then the sheet's controls.
-      const sheet = width <= 700 ? page.getByRole('button', { name: 'filters', exact: true }) : null
+      const trigger = page.getByRole('button', { name: 'filters', exact: true })
       const filters = [
         page.getByRole('combobox', { name: 'project all active projects', exact: true }),
-        ...['status', 'priority'].map(name => sheet
-          ? page.getByRole('group', { name, exact: true }).getByRole('checkbox').first()
-          : page.getByRole('button', { name: `any ${name}`, exact: true })),
+        ...['status', 'priority'].map(name => page.getByRole('group', { name, exact: true }).getByRole('checkbox').first()),
         page.getByRole('searchbox', { name: 'label', exact: true }),
-      ]
-      const targets = [
-        ...await page.getByRole('navigation', { name: 'views' }).getByRole('link').all(),
-        page.getByRole('button', { name: 'view: active', exact: true }),
         page.getByRole('searchbox', { name: 'search tickets', exact: true }),
-        ...sheet ? [sheet] : filters,
+      ]
+      const targets = [trigger, page.locator('[data-task-view-trigger]'),
         ...await page.getByRole('group', { name: 'selection', exact: true }).getByRole('button').all(),
       ]
       targets.push(row, page.getByRole('link', { name: /UX-2 ticket 2/ }))
@@ -112,20 +106,24 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         if (!covered && !hit) failures.push(`${mode}: ${name} is not hittable at both edges`)
       }
       for (const target of targets) await measure(target, { checkWidth: target === row || target === targets.at(-1) })
-      if (sheet) {
-        await sheet.click()
-        const done = page.getByRole('dialog', { name: 'filter tickets' }).getByRole('button', { name: 'done', exact: true })
-        await done.waitFor()
-        // Measure the settled sheet, not its opening scale.
-        await page.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running'))
-        for (const target of [...filters, done]) await measure(target)
+      {
+        await trigger.click()
+        const disclosure = page.getByRole('dialog', { name: 'filter tickets' })
+        const done = disclosure.getByRole('button', { name: 'done', exact: true })
+        await settledOpen(page, await disclosure.elementHandle())
+        // At desktop height the popover can scroll; measure each control in its visible position.
+        for (const target of [...filters, done]) {
+          await target.evaluate(node => node.scrollIntoView({ block: 'nearest' }))
+          await measure(target)
+        }
         await done.click()
         await done.waitFor({ state: 'hidden' })
       }
       assert.equal(await page.evaluate(() => Math.max(document.body.scrollWidth, document.documentElement.scrollWidth)), width, `${mode}: no horizontal overflow`)
       if (width === 320) {
         await settle('projects view')
-        await page.getByRole('link', { name: 'projects', exact: true }).click()
+        await page.locator('[data-task-view-trigger]').click()
+        await page.getByRole('menuitem', { name: 'projects', exact: true }).click()
         await page.getByRole('link', { name: `${ref.key} ${ref.name}`, exact: true }).waitFor({ timeout: 5000 })
         await page.getByText('50000 open', { exact: true }).waitFor({ timeout: 5000 })
         const { scrollWidth, clientWidth } = await page.locator('.tasks .list-column').evaluate(list => ({
@@ -363,14 +361,16 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await sheet.getByRole('button', { name: 'done', exact: true }).tap()
       await sheet.waitFor({ state: 'hidden' })
       const read = page.waitForRequest(request => new URL(request.url()).pathname.startsWith('/tasks/api/'))
-      await page.getByRole('navigation', { name: 'views' }).getByRole('link', { name: 'projects', exact: true }).tap()
+      await page.locator('[data-task-view-trigger]').tap()
+      await page.getByRole('menuitem', { name: 'projects', exact: true }).tap()
       await read
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-      const shown = await page.locator('.filter-bar').getByRole('button', { name: /^filters/ }).count()
+      const shown = await page.getByRole('button', { name: /^filters/ }).count()
       assert.equal(shown, 1, `${mode}: expected the filters button to stay until the projects view commits, got ${shown}`)
       release()
       await page.waitForURL(/view=projects/)
-      await page.locator('.filter-bar').getByRole('button', { name: /^filters/ }).waitFor({ state: 'detached' })
+      await page.getByRole('button', { name: 'filters', exact: true }).waitFor()
+      await page.locator('[data-task-view-trigger]').getByText('projects', { exact: false }).waitFor()
       console.log(`${mode}: filters stay until the view commits`)
     })
   } finally {
