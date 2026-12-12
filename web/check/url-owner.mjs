@@ -128,7 +128,9 @@ try {
         const forward = () => p.evaluate(() => history.forward())
         const nav = async (name, keyboard = false) => {
           if (!touch) return p.locator('#site-nav').getByRole('link', { name, exact: true }).click()
-          await p.getByRole('button', { name: 'open menu' }).click()
+          const menu = p.getByRole('button', { name: 'open menu' })
+          if (keyboard) await menu.press('Enter')
+          else await menu.click()
           const link = p.getByRole('dialog').getByRole('link', { name, exact: true })
           if (keyboard) await link.press('Enter')
           else await link.click()
@@ -260,10 +262,11 @@ try {
         const leavePending = async (place, act) => {
           const entries = await open(place)
           const start = await length()
+          // Motion has its own overlay gate. Here the sidebar must be reachable while the write is pending.
+          const disclosed = place in filterNames
+          if (disclosed) await p.emulateMedia({ reducedMotion: 'reduce' })
           delay = 220
           await act()
-          // Reach the normal sidebar action without adding locator stability waits for both overlays.
-          const disclosed = place in filterNames
           if (disclosed) await done(place, true)
           await nav('board', disclosed)
           await wait(220 + 800)
