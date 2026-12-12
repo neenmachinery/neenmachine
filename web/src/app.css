@@ -23,17 +23,19 @@
   font-display: swap;
 }
 
+/* IoskeleyMono v2.2.0, IoskeleyMono-Web-Full.zip
+   SHA-256: 7edd8e64b062bc41c52e64a2bf7ad8d1b54ab259da306a0b6554273cbb4e43e4 */
 @font-face {
-  font-family: 'JetBrains Mono';
-  src: url('./assets/fonts/JetBrainsMono-Regular.woff2') format('woff2');
+  font-family: 'Ioskeley Mono';
+  src: url('./assets/fonts/IoskeleyMono-Regular.woff2') format('woff2');
   font-style: normal;
   font-weight: 400;
   font-display: swap;
 }
 
 @font-face {
-  font-family: 'JetBrains Mono';
-  src: url('./assets/fonts/JetBrainsMono-Medium.woff2') format('woff2');
+  font-family: 'Ioskeley Mono';
+  src: url('./assets/fonts/IoskeleyMono-Medium.woff2') format('woff2');
   font-style: normal;
   font-weight: 500;
   font-display: swap;
@@ -45,7 +47,7 @@
   --radius-*: initial;
   --shadow-*: initial;
   --font-sans: 'IBM Plex Sans', sans-serif;
-  --font-mono: 'JetBrains Mono', monospace;
+  --font-mono: 'Ioskeley Mono', monospace;
   --radius-control: 0;
   --radius-panel: 0;
   --radius-float: 0;
