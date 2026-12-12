@@ -715,9 +715,42 @@ async function exerciseFilters(page, name) {
   await waitForScrollLock(page, alreadyLocked)
 }
 
+// Narrow windows can have a fine pointer; touch emulation alone hides sizing regressions.
+async function assertMobileTopBar(browser, browserName, pointer) {
+  const coarse = pointer === 'coarse'
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'dark',
+    hasTouch: coarse, isMobile: coarse, serviceWorkers: 'block' })
+  const label = `${browserName} 390x844 ${pointer}-pointer Home`
+  try {
+    const page = await context.newPage()
+    const home = fixtures.find(({ label }) => label === 'home')
+    await installFixture(page, home)
+    await page.goto(new URL(home.path, base).href)
+    await home.sentinel(page).waitFor({ state: 'visible' })
+    assert.ok(await page.evaluate((type) => matchMedia(`(pointer: ${type})`).matches, pointer), `${label}: pointer fixture mismatch`)
+    const bar = page.locator('.sidebar-top')
+    assert.equal((await bar.boundingBox())?.height, 60, `${label}: .sidebar-top must be exactly 60px high`)
+    const targets = []
+    for (const name of ['go to a page or search', 'agent dock', 'open menu']) {
+      const box = await button(bar, name).boundingBox()
+      assert.ok(box, `${label}: ${name} must be visible`)
+      assert.deepEqual([box.width, box.height], [44, 44], `${label}: ${name} must be exactly 44x44px`)
+      for (const other of targets) {
+        const overlaps = box.x < other.x + other.width && other.x < box.x + box.width &&
+          box.y < other.y + other.height && other.y < box.y + box.height
+        assert.ok(!overlaps, `${label}: ${name} overlaps ${other.name}`)
+      }
+      targets.push({ name, ...box })
+    }
+  } finally {
+    await context.close()
+  }
+}
+
 for (const [browserName, browserType] of browsers) {
   const browser = await browserType.launch()
   try {
+    for (const pointer of ['fine', 'coarse']) await assertMobileTopBar(browser, browserName, pointer)
     await replayEmptySearchRetry(browser)
     await replayPopupTab(browser, browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
     await replayPaletteOverPopup(browser)
