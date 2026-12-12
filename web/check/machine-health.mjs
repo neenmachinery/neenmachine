@@ -90,6 +90,7 @@ async function matrix(page, api, width, engine, theme) {
     const summary = machine.locator('details > summary')
     await summary.evaluate((node) => node.focus({ preventScroll: true }))
     await page.keyboard.press('Enter')
+    await machine.locator('details[open]').waitFor()
   }
   await desktop.getByRole('img', { name: /^90-day history · lowest .* · latest 142 GB$/ }).waitFor()
   assert.match(await desktop.locator('polyline').getAttribute('points'), /^(?:\S+ ){89}\S+$/)
@@ -108,7 +109,7 @@ async function matrix(page, api, width, engine, theme) {
   assert.equal(await retired.count(), 0, 'retired is hidden by default')
   const columns = await card(page, 'desktop').locator('..').evaluate((node) => getComputedStyle(node).gridTemplateColumns.split(' ').length)
   assert.equal(phone ? columns === 1 : columns > 1, true, 'phone stacks cards; desktop keeps a grid')
-  await measure(page, minimum, 'main [data-ui]')
+  await measure(page, minimum, 'main [data-ui], main details > summary')
   if (shots && engine === 'chromium' && (width === 1440 || width === 390)) {
     await page.screenshot({ path: join(shots, `after-${width}-${theme}.png`) })
     if (phone && theme === 'light') await critical.screenshot({ path: join(shots, 'after-390-critical.png') })
