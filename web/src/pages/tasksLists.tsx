@@ -103,7 +103,7 @@ export function Tickets({ path, filters, projects, arcs, anchor, backFocus, onCr
             {ticket.project.name}{ticket.arc && ` · ${ticket.arc.title}`} · <span className="tasks-priority">{priority}</span>{labels && ` · ${labels}`}
           </span>
           <span className="tasks-ticket-status col-start-2 row-start-1 inline-flex items-center gap-[5px] whitespace-nowrap font-mono text-[12px]/[18px] text-muted [@container(max-width:700px)]:col-start-1 [@container(max-width:700px)]:row-start-3 [@container(max-width:700px)]:mt-[3px]"><StatusGlyph status={ticket.status} />{statusName(ticket.status)}</span>
-          <span className="col-start-3 row-start-1 truncate text-end text-[12px] text-muted tabular-nums [@container(max-width:700px)]:col-start-2 [@container(max-width:700px)]:row-start-3 [@container(max-width:700px)]:mt-[3px]"><Ago iso={ticket.updated_at} /></span>
+          <span className="col-start-3 row-start-1 truncate text-end text-[12px]/[18px] text-muted tabular-nums [@container(max-width:700px)]:col-start-2 [@container(max-width:700px)]:row-start-3 [@container(max-width:700px)]:mt-[3px]"><Ago iso={ticket.updated_at} /></span>
         </>
       }}
       href={() => null}
