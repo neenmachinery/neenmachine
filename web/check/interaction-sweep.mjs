@@ -691,6 +691,7 @@ async function exerciseFilters(page, name) {
     assert.equal(await page.locator('a[data-id]:not(:has(.page-card-title))').count(), 0)
   }
   const noun = name === 'tasks' ? 'tickets' : 'pages'
+  const alreadyLocked = await page.evaluate(scrollLockIs, true)
   await page.keyboard.press('/')
   const overlay = page.getByRole('dialog', { name: `filter ${noun}` })
   const search = overlay.getByRole('searchbox', { name: `search ${noun}`, exact: true })
@@ -703,12 +704,15 @@ async function exerciseFilters(page, name) {
   await page.keyboard.press('Escape')
   await settledExit(page, layer, true)
   await focused(trigger)
+  // Base UI can release the filter's scroll lock after exit and focus restoration.
+  await waitForScrollLock(page, alreadyLocked)
   await page.keyboard.press('/')
   await focused(search)
   const reopened = await overlay.elementHandle()
   await page.keyboard.press('ArrowDown')
   await settledExit(page, reopened, true)
   await focused(name === 'pages' ? page.locator('a[data-id]').first() : page.locator('.list-column [tabindex="0"]'))
+  await waitForScrollLock(page, alreadyLocked)
 }
 
 for (const [browserName, browserType] of browsers) {
