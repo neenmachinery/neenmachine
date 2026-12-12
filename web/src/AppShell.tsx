@@ -113,6 +113,7 @@ type NavPage = { path: string; name: string; observe?: ReturnType<typeof intentP
 const navPaths: Record<string, string> = {
   '/': 'm3 10 9-7 9 7v10H3zM9 20v-6h6v6',
   '/activity': 'M3 12h4l3-7 4 14 3-7h4',
+  '/agent': 'M6 6h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zM12 3v3m-4 6h1m6 0h1m-7 4h6',
   '/artifacts': 'm12 3 9 5v8l-9 5-9-5V8zm0 9v9m9-13-9 4-9-4',
   '/board': 'M3 4h18v16H3zM9 4v16m6-16v16',
   '/health': 'M4 18V6h16v12zM8 22h8m-4-4v4M7 14l3-4 3 4 4-5',
@@ -139,7 +140,6 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   const [palette, setPalette] = useState(false)
   const [sidebarMin] = useState(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sidebar-min')))
   const desktop = useDesktop()
-  const nav = pages.filter(({ path }) => path !== '/agent')
   const sidebar = useRef<HTMLElement>(null)
   const { pathname, key } = useLocation()
   const onAgentPage = pathname === '/agent'
@@ -306,7 +306,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
           </IconButton>
         </div>
         <nav id="site-nav" className="-mx-(--focus-space) mt-[26px] grid overflow-y-auto p-(--focus-space) [@media(max-width:700px)]:hidden" aria-label="main">
-          {nav.map((page) => <NavItem key={page.path} {...page} />)}
+          {pages.map((page) => <NavItem key={page.path} {...page} />)}
         </nav>
         <div className="relative mt-auto flex flex-wrap items-center gap-[8px] [@media(max-width:700px)]:hidden">
           <Shortcuts />
@@ -318,7 +318,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
       <div className="content has-[>.skeleton-page.route-pending]:[&>:not(.route-pending)]:hidden! min-h-0 min-w-0 [&:not(:has(.board-editor,.board-loading))]:overflow-auto scroll-pt-2 scroll-pb-(--focus-space)" ref={content}><PreviewDockSlot.Provider value={desktop || onAgentPage ? null : setPreviewDockSlot}>{children}</PreviewDockSlot.Provider></div>
       {dockVisible && <AgentDock panel={dockPanel} close={() => setDock(false)} returnFocus={returnDockFocus} />}
       <Palette open={palette} pages={pages} onOpenChange={setPalette} returnFocus={paletteReturn} />
-      <SiteMenu open={open && !desktop} pages={nav} onOpenChange={setOpen} returnFocus={opener => opener?.getClientRects().length ? opener : searchTrigger.current ?? false} />
+      <SiteMenu open={open && !desktop} pages={pages} onOpenChange={setOpen} returnFocus={opener => opener?.getClientRects().length ? opener : searchTrigger.current ?? false} />
     </div>
     {/* Outside the grid: Sonner's section is in flow and would add a row. */}
     {/* Bottom right, clear of the sidebar's `?` button. */}
