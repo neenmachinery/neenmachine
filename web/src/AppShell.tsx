@@ -301,7 +301,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
         </div>
         <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={sidebarMin} max={() => 360} column={() => sidebar.current} />
       </aside>
-      <div className="content has-[>.skeleton-page.route-pending]:[&>:not(.route-pending)]:hidden! min-h-0 min-w-0 [&:not(:has(.board-editor,.board-loading))]:overflow-auto scroll-pt-2" ref={content}><PreviewDockSlot.Provider value={desktop || onAgentPage ? null : setPreviewDockSlot}>{children}</PreviewDockSlot.Provider></div>
+      <div className="content has-[>.skeleton-page.route-pending]:[&>:not(.route-pending)]:hidden! min-h-0 min-w-0 [&:not(:has(.board-editor,.board-loading))]:overflow-auto scroll-pt-2 scroll-pb-(--focus-space)" ref={content}><PreviewDockSlot.Provider value={desktop || onAgentPage ? null : setPreviewDockSlot}>{children}</PreviewDockSlot.Provider></div>
       {dockVisible && <AgentDock panel={dockPanel} close={() => setDock(false)} returnFocus={returnDockFocus} />}
       <Palette open={palette} pages={pages} onOpenChange={setPalette} returnFocus={paletteReturn} />
       <SiteMenu open={open && !desktop} pages={nav} onOpenChange={setOpen} returnFocus={opener => opener?.getClientRects().length ? opener : searchTrigger.current ?? false} />
