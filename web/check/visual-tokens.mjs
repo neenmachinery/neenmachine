@@ -1,6 +1,7 @@
 // Source-only: node check/visual-tokens.mjs --source-only
 // Manual check against a built preview: node check/visual-tokens.mjs http://127.0.0.1:4173
 import assert from 'node:assert/strict'
+import { settledOpen } from './settled-overlay.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -100,12 +101,12 @@ const probes = `
   <p class="agent-user-text">Check service health.</p>
   <div class="agent-assistant"><div class="markdown"><p>The agent is ready.</p><div class="agent-markdown-plain">All checks passed.</div></div></div>
   <p class="page-note-text">The proof skips a step.</p><p class="lede font-sans text-[15px]/[24px]">Review the active services.</p>
-  <label for="visual-input">search</label><input class="input font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]" id="visual-input" value="service">
-  <textarea class="input font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">follow-up checklist</textarea>
-  <div class="agent-compose"><textarea class="input font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">check the backup</textarea></div>
-  <div class="page-notes-compose"><textarea class="input font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">add a note</textarea></div>
-  <input class="board-title-input input font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]" value="ux board">
-  <button class="button primary bg-fg text-canvas font-mono text-[13px]/[20px] focus-visible:outline-2 focus-visible:outline-fg border-0 rounded-control" data-ui="button" data-primitive>create</button><span class="font-mono text-[12px]/[18px] text-muted" id="visual-key">UX-1</span><time>${now}</time>
+  <label for="visual-input">search</label><input class="input rounded-control font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]" id="visual-input" value="service">
+  <textarea class="input rounded-control font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">follow-up checklist</textarea>
+  <div class="agent-compose"><textarea class="input rounded-control font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">check the backup</textarea></div>
+  <div class="page-notes-compose"><textarea class="input rounded-control font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">add a note</textarea></div>
+  <input class="board-title-input input rounded-control font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]" value="ux board">
+  <span id="visual-primary"></span><span class="font-mono text-[12px]/[18px] text-muted" id="visual-key">UX-1</span><time>${now}</time>
   <i class="agent-spinner rounded-[50%]"></i><span class="board-connection before:mr-[5px] before:mb-px before:inline-block before:size-[6px] before:rounded-[50%] before:bg-positive">live</span>
   <button class="viewer-nav">next</button>
   <div class="board-canvas"><div class="excalidraw"><div class="App-menu_top"><div class="App-toolbar">toolbar</div></div></div></div>`
@@ -282,6 +283,8 @@ async function savedMenuStyles(menu, item, label, minimum, failures) {
     overflowY: 'auto', overscrollBehaviorY: 'contain', paddingTop: '4px' }, failures)
   await compareStyles(item, `${label} item`, { display: 'flex', paddingLeft: '8px',
     minHeight: minimum, minWidth: minimum, touchAction: 'manipulation' }, failures)
+  await settledOpen(menu.page(), await menu.elementHandle())
+  await item.scrollIntoViewIfNeeded()
   const stack = await savedStacking(item)
   if (!stack.migrated || !stack.hit || stack.positioner === 'auto' || stack.positioner !== stack.backdrop)
     failures.push(`${label} stacking: ${JSON.stringify(stack)}`)
@@ -713,6 +716,7 @@ for (const engine of process.env.SWEEP_BROWSER === 'chromium' ? [chromium] : [ch
           if (recordFonts && res.ok() && origin === base && res.request().resourceType() === 'font' && pathname.endsWith('.woff2')) fonts.add(pathname)
         })
         await page.goto(`${base}/tasks?status=todo`)
+        const primary = await page.getByRole('button', { name: 'new ticket', exact: true }).evaluate(node => node.outerHTML)
         await checkSavedView(page, phone)
         if (savedOnly) {
           console.log(`${engine.name()} ${colorScheme} ${phone ? 390 : 1440}: saved-view contract passed`)
@@ -734,11 +738,12 @@ for (const engine of process.env.SWEEP_BROWSER === 'chromium' ? [chromium] : [ch
         recordFonts = true
         await page.goto(base)
         await page.getByText('ux-shell-service', { exact: true }).waitFor()
-        await page.evaluate(html => {
+        await page.evaluate(({ html, primary }) => {
           const fixture = document.createElement('section')
           fixture.id = 'visual'; fixture.innerHTML = html
+          fixture.querySelector('#visual-primary').outerHTML = primary
           document.body.prepend(fixture)
-        }, probes)
+        }, { html: probes, primary })
         const loaded = await page.evaluate(async () => {
           const faces = ['400 15px "IBM Plex Sans"', '500 15px "IBM Plex Sans"', '400 15px "JetBrains Mono"', '500 15px "JetBrains Mono"']
           const matches = await Promise.all(faces.map(face => document.fonts.load(face, 'Neenmachine 123')))

@@ -136,9 +136,10 @@ const editTicket = async (page) => {
   await page.waitForTimeout(300)
 }
 // The write is the refresh only: the page list's earlier loads pass.
-let refreshing = false
+// Arm only this page, so the next row cannot hold its initial reader load as a retry.
+
+const refreshing = new WeakSet()
 const refresh = { name: 'pages replace refresh', path: '/pages/ux-page', open: async (page) => {
-  refreshing = false
   await menu('page actions', 'replace…')(page)
   await page.locator('input[type=file]').setInputFiles({ name: 'ux.html', mimeType: 'text/html', buffer: Buffer.from('<title>ux</title>') })
   // Later routes win over the row's own: the replace conflicts, then the page list's refresh fails.
@@ -148,8 +149,8 @@ const refresh = { name: 'pages replace refresh', path: '/pages/ux-page', open: a
   await press('replace page')(page)
   await page.getByRole('button', { name: 'retry page refresh', exact: true }).waitFor()
   for (const [url, handler] of routes) await page.unroute(url, handler)
-  refreshing = true
-}, button: 'retry page refresh', write: 'GET /artifacts/api/pages', match: () => refreshing, reply: [published] }
+  refreshing.add(page)
+}, button: 'retry page refresh', write: 'GET /artifacts/api/pages', match: (_url, page) => refreshing.has(page), reply: [published] }
 const revoke = { name: 'pages revoke', path: '/pages/ux-page', open: menu('page actions', 'revoke…'), button: 'revoke page', write: 'DELETE /artifacts/api/pages/ux-page', reply: null }
 let reloadArmed = false
 const writes = [
@@ -243,7 +244,7 @@ async function pressWrite(browser, engine, viewport, row) {
   await page.route('**/api/**', async route => {
     const request = route.request()
     const url = new URL(request.url())
-    if (request.method() === method && url.pathname === path && (row.match?.(url) ?? true)) {
+    if (request.method() === method && url.pathname === path && (row.match?.(url, page) ?? true)) {
       if (!failed) {
         failed = true
         return route.fulfill({ status: 503, json: { detail: 'unavailable' } })

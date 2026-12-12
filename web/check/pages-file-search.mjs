@@ -13,6 +13,7 @@ import { chromium, webkit } from 'playwright'
 
 // Mirrors doublePress in src/onePress.ts, which node cannot import.
 const doublePress = 500
+const settle = 1000
 
 const [base] = process.argv.slice(2)
 assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/)
@@ -325,11 +326,14 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       assert.deepEqual(publishes, ['a2'], `double tap ${gap} ms apart on continue does not publish`)
       assert.equal(await dialog.locator('.publication-file strong').textContent(), 'notes.html', `double tap ${gap} ms apart on continue reaches the title step`)
     }
-    // Two taps well outside the window are two presses: continue, then publish page.
+    // At the advancing button's spot, the second press must wait for the title step to settle.
     await dialog.getByRole('button', { name: 'back', exact: true }).tap()
     await twice(tap, 600)(dialog.locator('button[type=submit]'))
+    assert.deepEqual(publishes, ['a2'], 'a second tap at 600 ms does not publish')
+    await page.waitForTimeout(settle - 600)
+    await dialog.locator('button[type=submit]').tap()
     await page.waitForURL('**/pages/p3')
-    assert.deepEqual(publishes, ['a2', 'a2'], 'two taps 600 ms apart continue and then publish')
+    assert.deepEqual(publishes, ['a2', 'a2'], 'a tap after the title step settles publishes once')
     // A fresh page: navigating /pages/p3 away mid-fetch makes WebKit log the aborted fetch as a pageerror.
     await page.close()
     page = await open({ viewport: { width: 390, height: 800 }, hasTouch: true })

@@ -82,14 +82,14 @@ const overlays = [
   { kind: 'Menu', rule: 'palette', path: '/tasks', opener: (page) => page.locator('[data-task-view-trigger]'), overlay: (page) => page.getByRole('menu', { name: 'ticket views' }) },
   { kind: 'Select', rule: 'palette', path: '/activity', opener: (page) => page.getByRole('combobox', { name: 'source all sources', exact: true }), overlay: (page) => page.locator('.choice-popup [role=listbox]'), desktop: true },
   { kind: 'Combobox (Select over 100 options)', rule: 'palette', path: '/activity', opener: (page) => page.getByRole('combobox', { name: 'kind', exact: true }), overlay: (page) => page.locator('.choice-popup [role=listbox]'), desktop: true },
-  { kind: 'CheckMenu', rule: 'palette', path: '/tasks', opener: button('any status'), overlay: (page) => page.getByRole('menu', { name: 'filter by status' }), desktop: true },
+  { kind: 'FilterDisclosure popover', rule: 'palette', path: '/tasks', opener: (page) => page.getByRole('button', { name: /^filters/ }), overlay: (page) => page.getByRole('dialog', { name: 'filter tickets' }), desktop: true },
   { kind: 'Popover (failed source)', rule: 'palette', path: '/activity', opener: (page) => page.getByTitle('github poll failed'), overlay: (page) => page.getByRole('dialog', { name: 'github poll failed' }) },
   { kind: 'Popover (new folder)', rule: 'palette', path: '/artifacts', opener: button('new folder'), overlay: (page) => page.getByRole('dialog', { name: 'new folder' }) },
   { kind: 'Popover (upload with curl)', rule: 'palette', path: '/artifacts', opener: button('upload with curl'), overlay: (page) => page.getByRole('dialog', { name: 'upload with curl' }) },
   { kind: 'Popover (? shortcuts)', rule: 'palette', path: '/activity', opener: button('keyboard shortcuts'), overlay: (page) => page.getByRole('dialog', { name: 'keyboard shortcuts' }), desktop: true },
   { kind: 'Dialog (publish page)', rule: 'modal', path: '/pages', opener: button('publish page'), overlay: (page) => page.getByRole('dialog', { name: 'publish page' }) },
   { kind: 'Dialog (agent accounts)', rule: 'modal', path: '/agent', opener: button('accounts and limits'), overlay: (page) => page.getByRole('dialog', { name: 'accounts and limits' }) },
-  { kind: 'sheet (phone filters)', rule: 'modal', path: '/tasks', opener: (page) => page.getByRole('button', { name: /^filters/ }), overlay: (page) => page.locator('.dialog[data-open]'), phone: true },
+  { kind: 'FilterDisclosure sheet', rule: 'modal', path: '/tasks', opener: (page) => page.getByRole('button', { name: /^filters/ }), overlay: (page) => page.getByRole('dialog', { name: 'filter tickets' }), phone: true },
   { kind: 'sheet (page notes)', rule: 'modal', path: '/pages/overlay', opener: (page) => page.getByRole('button', { name: /^notes/ }), overlay: (page) => page.getByRole('dialog', { name: 'notes' }), phone: true },
   { kind: 'sheet (agent dock)', rule: 'modal', path: '/tasks', opener: button('agent dock'), overlay: (page) => page.getByRole('dialog', { name: 'agent', exact: true }), phone: true,
     check: checkDock },
@@ -242,6 +242,11 @@ async function checkOpenOverlay(page, rule, overlay, trigger, composer) {
     const leaked = await page.evaluate(() => [...document.querySelectorAll('input, textarea')]
       .filter((field) => field.value.includes('zq') && !field.closest('.dialog[data-open]')).length)
     if (leaked) problems.push('typed text reached the page')
+  }
+  // A filter search owns the first Escape with a query. Move to Done to test the modal's Escape separately.
+  if (rule === 'modal' && await overlay.getByRole('searchbox', { name: 'search tickets' }).count()) {
+    if (await overlay.getByRole('searchbox', { name: 'search tickets' }).inputValue() !== 'zq') problems.push('typed text did not stay in the search')
+    await overlay.getByRole('button', { name: 'done', exact: true }).focus()
   }
   const failure = await escapeOverlay(page, overlay, trigger)
   if (failure) problems.push(failure)

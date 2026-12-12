@@ -28,6 +28,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       return json ? route.fulfill({ json }) : route.abort()
     })
     await page.goto(`${base}/tasks?view=docs`)
+    await page.getByRole('button', { name: /^filters/ }).click()
     const unselected = page.getByRole('combobox', { name: 'project choose a project', exact: true })
     await unselected.waitFor({ timeout: 5000 })
     await unselected.click()
@@ -36,6 +37,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     await page.getByRole('combobox', { name: 'project neenmachine', exact: true }).waitFor()
 
     await page.goto(`${base}/tasks`)
+    await page.getByRole('button', { name: /^filters/ }).click()
     assert.equal(await page.getByRole('combobox', { name: /^arc / }).count(), 0)
     await page.getByRole('combobox', { name: 'project all active projects', exact: true }).click()
     await page.getByRole('option', { name: /neenmachine/ }).click()

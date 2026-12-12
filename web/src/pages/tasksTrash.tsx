@@ -132,7 +132,7 @@ export function TasksTrash({ filters }: { filters: Filters }) {
   return <main ref={main} className="tasks tasks-trash [@media(max-width:700px)]:[&_:is(button,input)]:min-h-target-coarse">
     <title>trash · tasks · neenmachine</title>
     <ContentHeader title="task Trash">
-      <nav className="tasks-views" aria-label="views"><TaskViewSwitcher filters={filters} /></nav>
+      <nav aria-label="views"><TaskViewSwitcher filters={filters} /></nav>
       <Button type="button" className="ghost" onClick={() => void (location.state?.fromTaskSwitcher ? navigate(-1) : navigate('/tasks', { replace: true }))}>close Trash</Button>
     </ContentHeader>
     <div className="tasks-trash-body min-h-0 overflow-auto p-[16px]">

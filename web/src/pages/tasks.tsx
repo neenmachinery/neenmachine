@@ -1,12 +1,13 @@
+import { FilterDisclosure } from '../FilterDisclosure'
 import { useQueryClient } from '@tanstack/react-query'
 import { feedRunning, refreshTickets, useTaskChanges } from './tasksQuery'
 import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
-import { data, Link, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigation, useNavigationType, useRevalidator } from 'react-router'
+import { data, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigation, useNavigationType, useRevalidator } from 'react-router'
 import { notice } from '../notice'
-import { Button, type ChoiceOption, RouteActions, buttonStyle, SearchField, useDesktop } from '../ui'
+import { Button, type ChoiceOption, RouteActions } from '../ui'
 import { selectRow, setUrlParams, type ParamChanges, useUrlParams, useUrlSearch } from '../urlParams'
 import { ApiError, type Arc, type Doc, get, type ChangePage, isArc, isChangePage, isDoc, isPage, isProject, type Page, type Project, projectPath, query, type TrashEntry } from './tasksApi'
-import { type View, TaskViewSwitcher, TicketFilters, pageSize, NEW, isTicketView, statusName, readFilters, ticketListPath, plural } from './tasksFilters'
+import { TaskViewSwitcher, TicketFilters, ticketFilterCount, pageSize, NEW, isTicketView, statusName, readFilters, ticketListPath, plural } from './tasksFilters'
 import { hasTaskDraft, TaskDraftGuard } from './tasksForms'
 import { SessionDraftScope, useDraftScope } from '../sessionDraft'
 import { Projects, Tickets, Docs } from './tasksLists'
@@ -87,7 +88,6 @@ export function Component() {
 
 function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loader>>, { trash: false }> }) {
   const drafts = useDraftScope()
-  const desktop = useDesktop()
   const { filters } = data
   const params = useUrlParams()
   const navigation = useNavigation()
@@ -126,7 +126,7 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
   useLayoutEffect(() => {
     if (!dropped.current) return
     dropped.current = false
-    ;(ticketList() ?? main.current?.querySelector<HTMLElement>('.tasks-views a[aria-current], [data-task-view-trigger]'))?.focus({ preventScroll: true })
+    ;(ticketList() ?? main.current?.querySelector<HTMLElement>('[data-task-view-trigger]'))?.focus({ preventScroll: true })
   })
   const showUpdates = () => {
     const list = ticketList()
@@ -181,7 +181,6 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
   // Active projects, and the chosen one when it is archived (a direct link).
   const pickable = current?.archived ? [...active, current] : active
   const projectOptions = pickable.map(({ key, name, archived }) => ({ value: key, label: archived ? `${name} (archived)` : name, hint: key }))
-  const viewUrl = (name: View) => `/tasks?${query({ view: name, project: name === 'projects' ? undefined : project })}`
   const arcOptions: ChoiceOption[] = (data.arcs ?? []).map(({ id, title, status }) => ({ value: id, label: title, hint: statusName(status) }))
   const noun = { projects: 'project', tickets: 'ticket', docs: 'doc' }[listName]
   const pending = navigation.state === 'loading' && navigation.location.pathname === '/tasks'
@@ -200,26 +199,18 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
           {changes.paused === 'failed' && <Button ref={keepFocus} type="button" className="ghost" onClick={() => void changes.retry()}>retry</Button>}
           {tickets && changes.updates > 0 && <Button ref={keepFocus} type="button" onClick={showUpdates}>{plural(changes.updates, 'update')}</Button>}
         </span>
-        <nav className="tasks-views flex gap-[2px] [--tasks-target:var(--spacing-target-pointer)] [@media(max-width:700px),(any-pointer:coarse)]:[--tasks-target:var(--spacing-target-coarse)]" aria-label="views">
-          {desktop && <TaskViewSwitcher filters={filters} />}
-          {(['projects', 'docs'] as const).map(name => <Link key={name} data-primitive="" className={`${buttonStyle} button ghost min-h-(--tasks-target) min-w-(--tasks-target) aria-current:bg-selected aria-current:text-fg [@media(max-width:700px)]:px-[4px]`} to={viewUrl(name)} aria-current={name === view ? 'page' : undefined}>{name}</Link>)}
-        </nav>
+        <FilterDisclosure label={`filter ${listName}`} activeCount={ticketFilterCount(shown)}
+          resultTarget={() => main.current?.querySelector<HTMLElement>('.list-column [tabindex="0"]')}
+          search={view !== 'docs' || project ? { label: `search ${listName}`, placeholder: `search ${listName}`, value: search, onChange: setSearch } : undefined}>
+          <TicketFilters filters={shown} projectOptions={projectOptions} arcOptions={arcOptions} setFilter={setFilter} />
+          {view === 'projects' && <Button type="button" className="ghost" aria-pressed={shown.archived} onClick={() => setFilter({ archived: shown.archived ? null : 'all' })}>include archived</Button>}
+        </FilterDisclosure>
+        <nav aria-label="views"><TaskViewSwitcher filters={filters} /></nav>
         {(view !== 'docs' || (current && !missing)) && (
-          <Button ref={createOpener} type="button" className="primary" onClick={() => void setUrlParams(selectRow(params, NEW), { push: true })}
-            aria-label={`new ${noun}`}>{desktop ? `new ${noun}` : 'new'}</Button>
+          <Button ref={createOpener} type="button" className="primary shrink-0" onClick={() => void setUrlParams(selectRow(params, NEW), { push: true })}
+            aria-label={`new ${noun}`}><span className="[@media(max-width:700px)]:hidden">new {noun}</span><span className="[@media(min-width:701px)]:hidden">new</span></Button>
         )}
       </RouteActions>
-
-      <div className="filter-bar relative flex flex-wrap items-center gap-1.5 px-gutter py-2 [--tasks-target:var(--spacing-target-pointer)] [@media(max-width:700px),(any-pointer:coarse)]:[--tasks-target:var(--spacing-target-coarse)] [@media(max-width:700px)]:[&_.search-field]:flex-[1_1_7rem] [@media(max-width:700px)]:[&_.search-field]:order-0" role="search" aria-label={listName}>
-        {!desktop && <TaskViewSwitcher filters={filters} />}
-        <TicketFilters filters={shown} listName={listName} projectOptions={projectOptions} arcOptions={arcOptions} setFilter={setFilter} />
-        {view === 'projects' && (
-          <Button type="button" className="ghost" aria-pressed={filters.archived} onClick={() => setFilter({ archived: filters.archived ? null : 'all' })}>include archived</Button>
-        )}
-        {(view !== 'docs' || project) && (
-          <SearchField label={`search ${listName}`} placeholder={`search ${listName}`} value={search} onChange={setSearch} />
-        )}
-      </div>
 
       {view === 'projects' && <Projects backFocus={createOpener} data={data.list as Page<Project>} path={data.path} q={filters.q}
         onCreated={(project) => created(project.key, `created project ${project.key}.`)} onDeleted={deleted} onChanged={() => void revalidate()} />}
