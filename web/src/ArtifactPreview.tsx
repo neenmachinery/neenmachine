@@ -34,7 +34,7 @@ export function ArtifactHead({ artifact }: { artifact: Artifact }) {
 
 export function ArtifactMeta({ artifact }: { artifact: Artifact }) {
   return (
-    <p className={`${metaStyle} m-0 text-[.9em] [.event-detail_&]:mt-[.35rem] [.event-detail_&]:text-[12px]`}>
+    <p className={`${metaStyle} m-0 font-mono text-[12px]/[18px] [.event-detail_&]:mt-[.35rem]`}>
       <span>{artifact.mime}</span>
       <span>{size(artifact.size)}</span>
       <Time iso={artifact.created_at} />

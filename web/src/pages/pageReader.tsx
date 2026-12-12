@@ -133,7 +133,7 @@ export function Component() {
   return <main className="page-reader relative flex h-full max-w-none flex-col p-0 [@media(max-width:700px)]:pb-[env(safe-area-inset-bottom)]">
     <title>{`${page.title} · neenmachine`}</title>
     <ReaderBar title={page.title} onBack={goBack} backRef={backButton} cue={<FrameLoading slow={slow} />}
-      label={series && <span className="truncate font-mono text-[11px]/[18px] text-muted tabular-nums" title={series.title}>part {series.at + 1} of {series.parts.length} · {series.title}</span>}>
+      label={series && <span className="truncate font-mono text-[11px]/[16px] text-muted tabular-nums" title={series.title}>part {series.at + 1} of {series.parts.length} · {series.title}</span>}>
       {series && <SeriesNav {...series} reader={reader} navRef={steps} onStep={(step, to) => { stepped.current = { step, to }; recordStep(reader, to) }} />}
       <a data-primitive="" data-ui="button" className={`${buttonStyle} button flex-none whitespace-nowrap [@media(max-width:700px)]:text-[14px] [@media(max-width:700px)]:px-[8px] [@media(max-width:700px)]:py-0 [@media(max-width:700px)]:border-transparent [@media(max-width:700px)]:[background:none] [@media(max-width:700px)]:text-muted min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} href={page.url} target="_blank" rel="noopener noreferrer" aria-label="open live page"><span>open<span className="[@media(max-width:700px)]:hidden"> live page</span></span></a>
       <NotesButton id={page.id} open={notesOpen} beside={beside} buttonRef={notesButton} onToggle={() => setNotesOpen(!notesOpen)} />
@@ -254,10 +254,10 @@ function PageFrame({ page, onSlow, here }: { page: PublishedPage; onSlow: (slow:
 function ReaderBar({ title, label, onBack, backRef, loading, cue, children }: {
   title: string; label?: ReactNode; onBack: () => void; backRef?: Ref<HTMLButtonElement>; loading?: boolean; cue?: ReactNode; children?: ReactNode
 }) {
-  return <header className="page-reader-bar relative box-border flex h-[40px] flex-none items-center gap-[4px] border-b border-line-soft bg-canvas px-[8px] [&>.frame-loading]:inset-x-0 [&>.frame-loading]:-bottom-px [&_.icon-button]:flex-none pointer-coarse:h-[44px] pointer-coarse:p-0 [@media(max-width:700px)]:h-[calc(44px+env(safe-area-inset-top))] [@media(max-width:700px)]:[padding:env(safe-area-inset-top)_env(safe-area-inset-right)_0_env(safe-area-inset-left)]">
+  return <header className="page-reader-bar relative box-border flex h-[48px] flex-none items-center gap-[4px] border-b border-line-soft bg-canvas px-[10px] [&>.frame-loading]:inset-x-0 [&>.frame-loading]:-bottom-px [&_.icon-button]:flex-none pointer-coarse:h-[48px] pointer-coarse:px-1 [@media(max-width:700px)]:h-[calc(48px+env(safe-area-inset-top))] [@media(max-width:700px)]:[padding:env(safe-area-inset-top)_env(safe-area-inset-right)_0_env(safe-area-inset-left)]">
     <Button ref={backRef}  tabIndex={0} data-landing className="ghost flex-none whitespace-nowrap [@media(max-width:700px)]:text-[14px]" aria-label="back to pages" title="back to pages (esc)" onClick={onBack}><span aria-hidden="true">←</span>pages</Button>
-    <div className="mx-[4px] flex min-w-0 flex-1 flex-col">
-      {loading ? <p className="text-muted m-0 truncate font-mono text-[14px]/[18px]" role="status">{title}</p> : <h1 className="m-0 truncate font-mono text-[14px]/[18px]" title={title}>{title}</h1>}{label}</div>
+    <div className="mx-1.5 flex min-w-0 flex-1 flex-col justify-center">
+      {loading ? <p className="text-muted m-0 truncate font-sans text-[15px]/[20px]" role="status">{title}</p> : <h1 className="m-0 truncate font-sans text-[15px]/[20px]" title={title}>{title}</h1>}{label}</div>
     {children}
     {cue}
   </header>

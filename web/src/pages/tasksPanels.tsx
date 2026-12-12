@@ -69,14 +69,14 @@ function Conflict({ what, editing, reloaded = false, onReload, children }: { wha
 }
 
 function Actions({ children }: { children: ReactNode }) {
-  return <p className="actions flex flex-wrap items-center gap-1.5 gap-[6px] mt-[16px] mb-0 mx-0 tasks-commands gap-y-[max(6px,calc(var(--spacing-target-pointer)-var(--spacing-control)))] [&_.button]:relative [&_.button]:after:absolute [&_.button]:after:inset-x-0 [&_.button]:after:inset-y-[min(0px,calc((var(--spacing-control)-var(--spacing-target-pointer))/2-1px))] [@media(any-pointer:coarse)]:[&_.button]:min-h-target-coarse">{children}</p>
+  return <p className="actions flex flex-wrap items-center gap-1.5 gap-[6px] -ml-[10px] mt-[16px] mb-0 mr-0 tasks-commands gap-y-[max(6px,calc(var(--spacing-target-pointer)-var(--spacing-control)))] [&_.button]:relative [&_.button]:after:absolute [&_.button]:after:inset-x-0 [&_.button]:after:inset-y-[min(0px,calc((var(--spacing-control)-var(--spacing-target-pointer))/2-1px))] [@media(any-pointer:coarse)]:[&_.button]:min-h-target-coarse">{children}</p>
 }
 
 function Audit({ value }: { value: { created_at: string; updated_at: string; created_by: Author; updated_by: Author } }) {
   return (
-    <p className={`${metaStyle} mt-[1rem] mb-0 mx-0 text-[12px]/[18px]`}>
-      <span>created by {by(value.created_by)} <Time iso={value.created_at} /></span>
-      {value.updated_at !== value.created_at && <span>updated by {by(value.updated_by)} <Ago iso={value.updated_at} /></span>}
+    <p className={`${metaStyle} mt-4 mb-0 mx-0 font-mono text-[12px]/[18px]`}>
+      <span>created by {by(value.created_by)} · <Time iso={value.created_at} /></span>
+      {value.updated_at !== value.created_at && <span>updated by {by(value.updated_by)} · <Ago iso={value.updated_at} /></span>}
     </p>
   )
 }
@@ -357,12 +357,16 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
           </div>}
       </> : <>
         <h2>{ticket.title}</h2>
-        <div className="tasks-controls flex flex-wrap items-center gap-[6px] mt-[12px] mb-0 mx-0">
+        <div className="tasks-controls -ml-[8px] mt-3 mb-0 mr-0 flex flex-wrap items-center gap-2">
           <Select label="status" value={ticket.status} options={statusOptions} fit onValueChange={(status) => void patch({ status: status as Status })} />
           <Select label="priority" value={ticket.priority} options={priorityOptions} fit onValueChange={(priority) => void patch({ priority: priority as Priority })} />
-          {ticket.arc && <Link className="inline-block px-[6px] text-muted text-[11px]/[18px] font-medium no-underline whitespace-nowrap max-w-full box-border wrap-anywhere whitespace-normal! pointer-coarse:py-[calc((var(--spacing-target-coarse)-18px)/2)] hover:bg-hover hover:text-fg" to={`/tasks?view=projects&id=${encodeURIComponent(ticket.project.key)}&arc=${ticket.arc.id}`}>{ticket.arc.title}</Link>}
-          {ticket.labels.map((label) => <Link key={label} className="inline-block px-[6px] text-muted text-[11px]/[18px] font-medium no-underline whitespace-nowrap" to={`/tasks?view=tickets&label=${encodeURIComponent(label)}`}>{label}</Link>)}
         </div>
+        {(ticket.arc || ticket.labels.length > 0) && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[12px]/[18px] text-muted">
+            {ticket.arc && <Link className="max-w-full box-border text-muted no-underline wrap-anywhere pointer-coarse:py-[calc((var(--spacing-target-coarse)-18px)/2)] hover:text-fg hover:underline" to={`/tasks?view=projects&id=${encodeURIComponent(ticket.project.key)}&arc=${ticket.arc.id}`}>{ticket.arc.title}</Link>}
+            {ticket.labels.map((label) => <Link key={label} className="text-muted no-underline whitespace-nowrap pointer-coarse:py-[calc((var(--spacing-target-coarse)-18px)/2)] hover:text-fg hover:underline" to={`/tasks?view=tickets&label=${encodeURIComponent(label)}`}>#{label}</Link>)}
+          </div>
+        )}
         {writes.conflict && <Conflict what="ticket" editing={false} onReload={reloadCurrent} />}
         <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{writes.error}</p>
         <TicketDescription body={ticket.body} />

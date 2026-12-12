@@ -46,9 +46,10 @@ export const artifactSearch = [
   'min-w-0 [&>.search-field]:flex-[0_1_15rem] [&>.search-field]:min-w-[8rem] pointer-fine:[@container_artifacts_(max-width:1247px)]:order-1 pointer-fine:[@container_artifacts_(max-width:1247px)]:flex-[1_1_100%]',
   'pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.search-field]:flex-1 pointer-fine:[@container_artifacts_(max-width:1247px)]:[&>.search-field]:min-w-0 pointer-coarse:[@container_artifacts_(max-width:1119px)]:order-1 pointer-coarse:[@container_artifacts_(max-width:1119px)]:flex-[1_1_100%] pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.search-field]:flex-1',
   'pointer-coarse:[@container_artifacts_(max-width:1119px)]:[&>.search-field]:min-w-0',
+  '[@media(max-width:700px)]:flex-wrap [@media(max-width:700px)]:gap-y-1 [@media(max-width:700px)]:[&>.search-field]:flex-[1_1_100%] [@media(max-width:700px)]:[&>.segmented]:-ml-2',
 ].join(' ')
 export const artifactStatus = 'artifact-status m-0 px-[var(--spacing-gutter)] py-[8px]'
-export const artifactKind = 'cell kind w-[4.5rem] [@media(max-width:700px)]:hidden [@container(max-width:600px)]:hidden'
+export const artifactKind = 'cell kind font-mono text-[12px]/[18px] text-muted w-[4.5rem] [@media(max-width:700px)]:hidden [@container(max-width:600px)]:hidden'
 
 // Quiet, collapsed curl help for sending files from another machine. `copy` is the command as plain text.
 export function Curl({ copy, children }: { copy: string; children: ReactNode }) {
@@ -308,15 +309,15 @@ function Browser() {
   const hints = (ringed: boolean) => showColumns
     ? [...folderCount + items.length ? ['↑ and ↓ to browse'] : [], ...current ? ['← for the parent column'] : [], ...ringed ? ['space for a full preview'] : []]
     : ['↑ and ↓ to browse', 'enter to open']
-  const overview = (ringed = false) => <aside className="artifact-overview flex-1 min-w-0 overflow-auto px-[var(--spacing-gutter)] py-[24px] border-l border-line-soft [@media(max-width:700px)]:hidden" aria-label="folder overview">
-    <h2 className="m-0 wrap-anywhere">{current?.name ?? 'artifacts'}</h2>
-    <p>{count(folderCount, 'folder', 'folders')} · {q ? count(total, 'match', 'matches') : count(total, 'file', 'files')}</p>
-    {!q && <p className="text-muted">{size(items.reduce((bytes, file) => bytes + file.size, 0))} in {items.length === total ? 'this folder' : 'loaded files'}</p>}
-    {!q && items.length > 0 && <><h3>recent uploads</h3><ul className="m-0 p-0 list-none">{items.slice(0, 3).map((file) => <li key={file.id} className="py-[4px] wrap-anywhere">
+  const overview = (ringed = false) => <aside className="artifact-overview flex-1 min-w-0 overflow-auto px-7 py-6 border-l border-line-soft [.finder-main>&]:border-l-0 [@media(max-width:700px)]:hidden" aria-label="folder overview">
+    <h2 className="m-0 text-[18px]/[24px] wrap-anywhere">{current?.name ?? 'artifacts'}</h2>
+    <p className="mt-2 mb-0 font-mono text-[12px]/[18px]">{count(folderCount, 'folder', 'folders')} · {q ? count(total, 'match', 'matches') : count(total, 'file', 'files')}</p>
+    {!q && <p className="mt-1 mb-0 font-mono text-[12px]/[18px] text-muted">{size(items.reduce((bytes, file) => bytes + file.size, 0))} in {items.length === total ? 'this folder' : 'loaded files'}</p>}
+    {!q && items.length > 0 && <><h3 className="mt-7 mb-2 font-mono text-[12px]/[18px] text-muted">recent uploads</h3><ul className="m-0 p-0 list-none">{items.slice(0, 3).map((file) => <li key={file.id} className="py-1.5 wrap-anywhere">
       <Link to={selectIn(folder, file.id)}>{file.name}</Link></li>)}</ul></>}
     {/* The keys that work in the view on screen: Finder columns rename with enter, as in macOS Finder; the list opens
         with it. A touch screen has no keys to name. */}
-    {!matchMedia('(hover: none)').matches && hints(ringed).length > 0 && <p className="text-muted">open a folder or file with one click. use {new Intl.ListFormat('en').format(hints(ringed))}.</p>}
+    {!matchMedia('(hover: none)').matches && hints(ringed).length > 0 && <p className="mt-6 mb-0 font-mono text-[12px]/[18px] text-muted">open a folder or file with one click. use {new Intl.ListFormat('en').format(hints(ringed))}.</p>}
   </aside>
   if (listing === null) return <PageState title="folder not found" page={artifactShell} header={<Crumbs path={[]} current="not found" />}
     message="this folder does not exist. it was deleted, or the link is wrong." action={<Link data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to="/artifacts">back to artifacts</Link>} />
@@ -383,7 +384,7 @@ function Browser() {
       {hasUploads && <ul className="uploads flex-none max-h-[30%] overflow-auto grid gap-[4px] m-0 py-[4px] px-[var(--spacing-gutter)] list-none" aria-label="uploads to this folder">
         {uploads.filter((upload) => upload.folder === folder).map(({ id, file, state, progress, message }) => <li key={id} className="flex flex-wrap items-center gap-x-[8px] gap-y-[4px] text-[13px]">
           <span className="upload-name min-w-0 flex-1 truncate">{file.name}</span>
-          {(state === 'queued' || state === 'sending') && <progress className="flex-[0_1_8rem] min-w-0 h-[4px] accent-focus" max={1} value={state === 'queued' ? 0 : progress} aria-label={`${file.name} upload`} />}
+          {(state === 'queued' || state === 'sending') && <progress className="flex-[0_1_8rem] min-w-0 h-[4px] accent-fg" max={1} value={state === 'queued' ? 0 : progress} aria-label={`${file.name} upload`} />}
           <span role="status">{message ?? (state === 'queued' ? 'queued' : progress === undefined ? 'uploading…' : `${Math.floor(progress * 100)}%`)}</span>
           {state === 'refused' && <Button disabled={!online} onClick={() => owner.retry(id)}>retry</Button>}
           <Button className="ghost" onClick={() => owner.cancel(id)}>{state === 'queued' ? 'cancel' : state === 'sending' ? 'stop transfer' : 'dismiss'}</Button>
@@ -412,12 +413,12 @@ function Browser() {
               {/* Where a narrow list has no room for the "where" column, the folder goes under the name. */}
               {data.everywhere && <CutStart className="row-where hidden text-muted text-[12px] font-normal [@container(max-width:680px)]:block">{where(row.file)}</CutStart>}</span></>}
           meta={(row) => row.folder ? <>
-            <span className={artifactKind}>folder</span><span className="cell truncate text-end text-[12px] text-muted size w-[5.5rem] [@media(max-width:700px)]:w-[4.5rem] [@media(max-width:700px)]:empty:hidden" /><When iso={row.folder.created_at} />
+            <span className={artifactKind}>folder</span><span className="cell truncate text-end font-mono text-[12px]/[18px] text-muted size w-[5.5rem] [@media(max-width:700px)]:w-[4.5rem] [@media(max-width:700px)]:empty:hidden" /><When iso={row.folder.created_at} />
           </> : <>
             {/* Cut from the start, so the nearest folder stays in view. */}
-            {data.everywhere && <CutStart className="cell truncate text-end text-[12px] text-muted where w-[12rem] pr-[12px] text-right [@media(max-width:700px)]:hidden [@container(max-width:680px)]:hidden" title={where(row.file)}>{where(row.file)}</CutStart>}
+            {data.everywhere && <CutStart className="cell truncate text-end font-mono text-[12px]/[18px] text-muted where w-[12rem] pr-[12px] text-right [@media(max-width:700px)]:hidden [@container(max-width:680px)]:hidden" title={where(row.file)}>{where(row.file)}</CutStart>}
             <span className={artifactKind}>{kindLabel(row.file)}</span>
-            <span className="cell truncate text-end text-[12px] text-muted size w-[5.5rem] [@media(max-width:700px)]:w-[4.5rem] [@media(max-width:700px)]:empty:hidden">{size(row.file.size)}</span>
+            <span className="cell truncate text-end font-mono text-[12px]/[18px] text-muted size w-[5.5rem] [@media(max-width:700px)]:w-[4.5rem] [@media(max-width:700px)]:empty:hidden">{size(row.file.size)}</span>
             <When iso={row.file.created_at} />
           </>}
           href={(row) => (row.folder ? folderUrl(row.folder.id) : `/artifacts/${row.file.id}`)}
