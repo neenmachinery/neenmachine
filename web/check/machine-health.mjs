@@ -81,6 +81,17 @@ async function matrix(page, api, width, engine, theme) {
   await page.goto(`${base}/health`)
   await page.getByRole('heading', { name: 'machine health', exact: true }).waitFor()
   await page.getByText('6 machines · 4 warnings', { exact: true }).waitFor()
+  await critical.getByText('free space until at least 25 GB and 10% are available; the next full nm-sync run refreshes this report.', { exact: true }).waitFor()
+  for (const telemetry of [desktop.locator('figcaption'), desktop.getByText('cleanup', { exact: true }), desktop.getByText('system', { exact: true })]) {
+    assert.equal(await telemetry.count(), 1)
+    assert.equal(await telemetry.isVisible(), false)
+  }
+  for (const machine of [desktop, low, critical, card(page, 'failed sync'), card(page, 'missing data')]) {
+    const summary = machine.locator('details > summary')
+    await summary.evaluate((node) => node.focus({ preventScroll: true }))
+    await page.keyboard.press('Enter')
+    await machine.locator('details[open]').waitFor()
+  }
   await desktop.getByRole('img', { name: /^90-day history · lowest .* · latest 142 GB$/ }).waitFor()
   assert.match(await desktop.locator('polyline').getAttribute('points'), /^(?:\S+ ){89}\S+$/)
   await desktop.getByText('healthy', { exact: true }).waitFor()
@@ -98,7 +109,7 @@ async function matrix(page, api, width, engine, theme) {
   assert.equal(await retired.count(), 0, 'retired is hidden by default')
   const columns = await card(page, 'desktop').locator('..').evaluate((node) => getComputedStyle(node).gridTemplateColumns.split(' ').length)
   assert.equal(phone ? columns === 1 : columns > 1, true, 'phone stacks cards; desktop keeps a grid')
-  await measure(page, minimum, 'main [data-ui]')
+  await measure(page, minimum, 'main [data-ui], main details > summary')
   if (shots && engine === 'chromium' && (width === 1440 || width === 390)) {
     await page.screenshot({ path: join(shots, `after-${width}-${theme}.png`) })
     if (phone && theme === 'light') await critical.screenshot({ path: join(shots, 'after-390-critical.png') })

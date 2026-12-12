@@ -65,8 +65,10 @@ export function Component() {
       <div className="box-border w-full max-w-[44rem] px-gutter pt-4 pb-16 [@media(width<=480px)]:pt-3">
         <form className="grid gap-1.5 border-b border-line-soft pb-6" onSubmit={submit} aria-describedby={createError ? 'board-create-error' : undefined}>
           <label className="text-muted" htmlFor="board-title">create a board</label>
+          <p id="board-title-help" className="m-0 text-muted">name it to open a shared canvas for sketching with an agent.</p>
           <div className="flex min-w-0 items-center gap-3 [@media(width<=480px)]:flex-col [@media(width<=480px)]:items-stretch">
             <Input className="min-w-0 flex-1 pl-0 pr-2" ref={titleInput} id="board-title" name="title" placeholder="board title…" autoComplete="off" maxLength={200} required value={title}
+              aria-describedby={createError ? 'board-title-help board-create-error' : 'board-title-help'}
               aria-invalid={createError ? true : undefined} onChange={(event) => setTitle(event.target.value)} />
             <Button className="primary flex-none" type="submit" busy={creating}>{creating ? 'creating…' : 'create board'}</Button>
           </div>
@@ -76,7 +78,7 @@ export function Component() {
         <section className="[&>.list-note]:mt-3 [&>.list-note]:p-0" aria-labelledby="boards-heading">
           <h2 className="mx-0 mt-7 mb-2 font-mono text-[12px]/[18px] text-muted" id="boards-heading">your boards</h2>
           {pages.total === 0 ? (
-            <p className="m-0 py-4 text-muted">create a board to sketch with an agent.</p>
+            <p className="m-0 py-4 text-muted">no boards yet.</p>
           ) : (
             <ul ref={list} className="-mx-2 m-0 list-none p-0">
               {pages.items.map((board) => (

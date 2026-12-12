@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Dialog, openDialog } from '../Dialog'
 import { size } from '../size'
 import { Ago, Time } from '../Time'
-import { buttonStyle, Button, focusLanding, RouteActions, PageState, StateMessage } from '../ui'
+import { buttonStyle, Button, focusLanding, Glyph, RouteActions, PageState, StateMessage } from '../ui'
 import { type Machine, type NamedPath, useMachineHealth } from './machineHealthQuery'
 
 const title = 'machine health'
@@ -24,7 +24,7 @@ function Trend({ history }: { history: Machine['history'] }) {
     2 + 236 * (1 - Math.min(90, (end - Date.parse(point.observed_at)) / day) / 90),
     high === low ? 22 : 38 - 34 * (point.disk_free_bytes - low) / (high - low),
   ])
-  return <figure className="mt-2.5 mx-0 mb-0">
+  return <figure className="m-0">
     <svg className="mb-1.5 block h-[42px] w-full text-fg" viewBox="0 0 240 42" preserveAspectRatio="none" role="img" aria-labelledby={id}>
       <path d="M2 40H238" className="fill-none stroke-line-strong" />
       {points.length > 1 && <polyline className="fill-none stroke-current stroke-[1.5] [vector-effect:non-scaling-stroke]" points={points.map((point) => point.join(',')).join(' ')} />}
@@ -63,44 +63,51 @@ function MachineCard({ machine, locked, onRetire, onRestore }: {
       {lastKnown && <p className="m-0 font-mono text-[12px]/[18px] text-muted">last received <Time iso={machine.last_report_at} /></p>}
       {latest && latest.observed_at !== machine.last_report_at && <p className="m-0 font-mono text-[12px]/[18px] text-muted">measured <Ago iso={latest.observed_at} /></p>}
       {reasons.length > 0 && <p className={`mt-2.5 mx-0 mb-0 font-mono text-[12px]/[18px] ${state === 'critical' ? 'text-deleted' : 'text-warning'}`}>{reasons.join(' · ')}</p>}
+      {state === 'critical' && <p className="mt-1.5 mx-0 mb-0">free space until at least 25 GB and 10% are available; the next full <code>nm-sync</code> run refreshes this report.</p>}
     </header>
     <section className="mt-4 border-t border-line-soft pt-3.5">
       <h3 className="mx-0 mt-0 mb-2 font-mono text-[12px]/[18px] text-muted">disk</h3>
       {disk ? <p className="m-0 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 text-muted"><strong className="font-mono text-[26px]/[32px] font-normal tracking-[-.02em] text-fg">{size(disk.free_bytes)}</strong><span className="font-mono text-[12px]/[18px]">free of {size(disk.total_bytes)} · {percentage.format(disk.free_bytes / disk.total_bytes)} free</span></p>
         : <p className="m-0 font-mono text-[12px]/[18px] text-muted">disk unavailable</p>}
+    </section>
+    <details className="group mt-2">
+      <summary className="flex min-h-row cursor-pointer list-none items-center gap-2 font-mono text-[12px]/[18px] text-muted [&::-webkit-details-marker]:hidden">
+        <span className="shrink-0 group-open:rotate-90"><Glyph name="chevron" /></span>
+        history, cleanup, and system details
+      </summary>
       <Trend history={history} />
-    </section>
-    <section className="mt-4 border-t border-line-soft pt-3.5">
-      <h3 className="mx-0 mt-0 mb-2 font-mono text-[12px]/[18px] text-muted">cleanup</h3>
-      <dl className="m-0 grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-3 gap-y-1.5 font-mono text-[12px]/[18px] [&>dd]:text-right">
-        <dt>scratch</dt><dd>{scratch ? size(scratch.bytes) : 'unavailable'}</dd>
-        <dt>worktrees</dt><dd>{worktrees ? `${size(worktrees.bytes)} · ${count(worktrees.count, 'worktree')}` : 'unavailable'}</dd>
-      </dl>
-      {sync ? <>
-        <p className="mt-3 mx-0 mb-1.5 font-mono text-[12px]/[18px] text-muted"><strong className={`font-normal ${sync.ok ? 'text-fg' : 'text-deleted'}`}>last full sync: {sync.ok ? 'succeeded' : 'failed'}</strong>{' · '}<Ago iso={sync.finished_at} />
-          {sync.failed_count > 0 && <> · {count(sync.failed_count, 'failure')}</>}</p>
+      <section className="mt-4">
+        <h3 className="mx-0 mt-0 mb-2 font-mono text-[12px]/[18px] text-muted">cleanup</h3>
         <dl className="m-0 grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-3 gap-y-1.5 font-mono text-[12px]/[18px] [&>dd]:text-right">
-          <dt>uploaded</dt><dd>{size(sync.uploaded_bytes)}</dd>
-          <dt>scratch freed</dt><dd>{size(sync.freed_bytes)}</dd>
-          <dt>worktrees removed</dt><dd>{sync.worktrees_removed} · {size(sync.worktrees_freed_bytes)} freed</dd>
+          <dt>scratch</dt><dd>{scratch ? size(scratch.bytes) : 'unavailable'}</dd>
+          <dt>worktrees</dt><dd>{worktrees ? `${size(worktrees.bytes)} · ${count(worktrees.count, 'worktree')}` : 'unavailable'}</dd>
         </dl>
-      </> : <p className="mt-2.5 mx-0 mb-0 font-mono text-[12px]/[18px] text-muted">sync result unavailable</p>}
-      {latest?.path_detail === 'aggregate' ? <p className="mt-3 mx-0 mb-0 font-mono text-[12px]/[18px] text-muted">path names hidden on this machine</p>
-        : !!(scratch?.largest.length || worktrees?.largest.length) && <div className="mt-3.5 mx-0 mb-0">
-          <h3 className="mx-0 mt-0 mb-2 font-mono text-[12px]/[18px] text-muted">largest paths</h3>
-          <Largest label="scratch" paths={scratch?.largest ?? []} />
-          <Largest label="worktrees" paths={worktrees?.largest ?? []} />
-        </div>}
-    </section>
-    <section className="mt-4 border-t border-line-soft pt-3.5">
-      <h3 className="mx-0 mt-0 mb-2 font-mono text-[12px]/[18px] text-muted">system</h3>
-      <dl className="m-0 grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-3 gap-y-1.5 font-mono text-[12px]/[18px] [&>dd]:text-right">
-        <dt>os</dt><dd>{system ? `${system.os} ${system.os_version}` : 'unavailable'}</dd>
-        <dt>uptime</dt><dd>{system ? uptime(system.uptime_seconds) : 'unavailable'}</dd>
-        {battery && <><dt>battery</dt><dd>{battery.maximum_capacity_percent}% capacity · {count(battery.cycle_count, 'cycle')} · {battery.condition.replaceAll('_', ' ')}</dd></>}
-      </dl>
-      {!battery && <p className="mt-1.5 mx-0 mb-0 font-mono text-[12px]/[18px] text-muted">battery unavailable</p>}
-    </section>
+        {sync ? <>
+          <p className="mt-3 mx-0 mb-1.5 font-mono text-[12px]/[18px] text-muted"><strong className={`font-normal ${sync.ok ? 'text-fg' : 'text-deleted'}`}>last full sync: {sync.ok ? 'succeeded' : 'failed'}</strong>{' · '}<Ago iso={sync.finished_at} />
+            {sync.failed_count > 0 && <> · {count(sync.failed_count, 'failure')}</>}</p>
+          <dl className="m-0 grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-3 gap-y-1.5 font-mono text-[12px]/[18px] [&>dd]:text-right">
+            <dt>uploaded</dt><dd>{size(sync.uploaded_bytes)}</dd>
+            <dt>scratch freed</dt><dd>{size(sync.freed_bytes)}</dd>
+            <dt>worktrees removed</dt><dd>{sync.worktrees_removed} · {size(sync.worktrees_freed_bytes)} freed</dd>
+          </dl>
+        </> : <p className="mt-2.5 mx-0 mb-0 font-mono text-[12px]/[18px] text-muted">sync result unavailable</p>}
+        {latest?.path_detail === 'aggregate' ? <p className="mt-3 mx-0 mb-0 font-mono text-[12px]/[18px] text-muted">path names hidden on this machine</p>
+          : !!(scratch?.largest.length || worktrees?.largest.length) && <div className="mt-3.5 mx-0 mb-0">
+            <h3 className="mx-0 mt-0 mb-2 font-mono text-[12px]/[18px] text-muted">largest paths</h3>
+            <Largest label="scratch" paths={scratch?.largest ?? []} />
+            <Largest label="worktrees" paths={worktrees?.largest ?? []} />
+          </div>}
+      </section>
+      <section className="mt-4">
+        <h3 className="mx-0 mt-0 mb-2 font-mono text-[12px]/[18px] text-muted">system</h3>
+        <dl className="m-0 grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-3 gap-y-1.5 font-mono text-[12px]/[18px] [&>dd]:text-right">
+          <dt>os</dt><dd>{system ? `${system.os} ${system.os_version}` : 'unavailable'}</dd>
+          <dt>uptime</dt><dd>{system ? uptime(system.uptime_seconds) : 'unavailable'}</dd>
+          {battery && <><dt>battery</dt><dd>{battery.maximum_capacity_percent}% capacity · {count(battery.cycle_count, 'cycle')} · {battery.condition.replaceAll('_', ' ')}</dd></>}
+        </dl>
+        {!battery && <p className="mt-1.5 mx-0 mb-0 font-mono text-[12px]/[18px] text-muted">battery unavailable</p>}
+      </section>
+    </details>
     <footer className="mt-4 flex justify-end border-t border-line-soft pt-2"><Button className="ghost -mr-[10px]" busy={locked || machine.state === 'checking'} onClick={(event) => {
       if (retired) { event.currentTarget.focus({ preventScroll: true }); onRestore() }
       else openDialog(event, onRetire)
