@@ -333,7 +333,7 @@ function Browser() {
             </label>)}
           </fieldset>
         </FilterDisclosure>
-        <Popover label="upload with curl" trigger={<IconButton aria-label="upload with curl" title="upload with curl"><Glyph name="terminal" /></IconButton>}>
+        <Popover label="upload with curl" trigger={<IconButton className="[@media(max-width:700px)]:min-h-target-coarse [@media(max-width:700px)]:min-w-target-coarse" aria-label="upload with curl" title="upload with curl"><Glyph name="terminal" /></IconButton>}>
           {() => <div className="curl-help [&>.button.copy]:mt-1 [&:not([open])>.button.copy]:hidden">
             <p>upload into {current ? <strong>{current.name}</strong> : 'artifacts'} from another machine:</p>
             <pre className="m-0 px-[10px] py-[8px] border border-line-soft rounded-control bg-canvas select-all [&_var]:text-muted whitespace-pre-wrap wrap-anywhere"><code>curl -F file=@<var>path</var> {shellQuote(uploadUrl)}</code></pre>

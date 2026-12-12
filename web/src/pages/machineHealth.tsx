@@ -108,7 +108,7 @@ function MachineCard({ machine, locked, onRetire, onRestore }: {
         {!battery && <p className="mt-1.5 mx-0 mb-0 font-mono text-[12px]/[18px] text-muted">battery unavailable</p>}
       </section>
     </details>
-    <footer className="mt-4 flex justify-end border-t border-line-soft pt-2"><Button className="ghost -mr-[10px]" busy={locked || machine.state === 'checking'} onClick={(event) => {
+    <footer className="mt-4 flex justify-end border-t border-line-soft pt-2"><Button className={`ghost -mr-[10px]${retired ? '' : ' [@media(max-width:700px)]:min-h-target-coarse'}`} busy={locked || machine.state === 'checking'} onClick={(event) => {
       if (retired) { event.currentTarget.focus({ preventScroll: true }); onRestore() }
       else openDialog(event, onRetire)
     }}>{retired ? 'restore' : 'retire machine'}</Button></footer>
