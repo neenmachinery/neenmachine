@@ -291,7 +291,7 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
 }
 
 async function assertNav(nav, path) {
-  const routes = ['/', '/activity', '/artifacts', '/board', '/health', '/pages', '/relay', '/tasks']
+  const routes = ['/', '/activity', '/agent', '/artifacts', '/board', '/health', '/pages', '/relay', '/tasks']
   const current = path === '/' ? '/' : routes.slice(1).find(route => path === route || path.startsWith(`${route}/`))
   assert.deepEqual(await nav.locator('a').evaluateAll(links => links.map(link => [link.getAttribute('href'), link.querySelectorAll('svg[aria-hidden=true] path[d]').length,
     link.getAttribute('aria-current')])),
