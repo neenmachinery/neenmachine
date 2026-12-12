@@ -41,7 +41,7 @@ function More({ left, more, loadMore }: { left: number | null; more: string; loa
 }
 
 function Cell({ iso }: { iso: string }) {
-  return <span className="cell truncate text-end text-[12px] text-muted time [@container(max-width:300px)]:hidden w-[5.5rem]"><Ago iso={iso} /></span>
+  return <span className="cell truncate text-end text-[12px] text-muted time [@container(max-width:300px)]:hidden w-[5.5rem] [@media(min-width:701px)]:[@container(max-width:700px)]:[.list-detail.open_&]:block [@media(min-width:701px)]:[@container(max-width:520px)]:[.list-detail.open_&]:hidden"><Ago iso={iso} /></span>
 }
 
 type ListActions<T> = { backFocus: RefObject<HTMLButtonElement | null>; onCreated: (item: T) => void; onDeleted: (entry: TrashEntry) => void; onChanged: () => void }
