@@ -112,7 +112,7 @@ type NavPage = { path: string; name: string; observe?: ReturnType<typeof intentP
 
 function NavItem({ path, name, observe, onClick }: NavPage & { onClick?: (event: MouseEvent<HTMLAnchorElement>) => void }) {
   return <NavLink {...useIntent(observe)} to={path} data-primitive="" data-ui="list-row" end={path === '/'} viewTransition onClick={onClick}
-    className={`${focusStyle} flex min-h-target-pointer min-w-target-pointer items-center gap-2 px-2 font-mono text-[13px]/[20px] text-muted no-underline aria-[current=page]:text-fg [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`}>
+    className={`${focusStyle} flex min-h-target-pointer min-w-target-pointer items-center gap-2 px-[5px] font-mono text-[13px]/[20px] text-muted no-underline aria-[current=page]:text-fg [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`}>
     {({ isActive }) => <><span aria-hidden="true" className="shrink-0 whitespace-pre">{isActive ? '[-]' : '[ ]'}</span>{name}</>}
   </NavLink>
 }
@@ -273,7 +273,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
         [@media(max-width:700px)]:z-(--layer-top-bar) [@media(max-width:700px)]:[box-shadow:0_1px_var(--color-line-soft)]
         [@media(max-width:700px)]:[padding:env(safe-area-inset-top)_8px_0] [@media(width>700px)]:[padding:10px_10px_12px]">
         <div className="sidebar-top flex min-h-target-pointer items-center [@media(max-width:700px)]:h-(--shell-header-height)">
-          <LinkButton {...brandIntent} to="/" aria-label="neenmachine" end aria-current={false} className="brand flex shrink-0 items-center justify-center font-mono text-[13px]/[20px] no-underline [@media(max-width:700px)]:size-target-coarse" viewTransition>
+          <LinkButton {...brandIntent} to="/" aria-label="neenmachine" end aria-current={false} className="brand flex shrink-0 items-center justify-center font-mono text-[13px]/[20px] no-underline [@media(width>700px)]:px-2 [@media(max-width:700px)]:size-target-coarse" viewTransition>
             <span aria-hidden="true" className="[@media(max-width:700px)]:hidden">neenmachine</span>
             <span aria-hidden="true" className="text-[16px] [@media(width>700px)]:hidden">n</span>
           </LinkButton>
