@@ -342,7 +342,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         // A fine pointer shows the bar only with a selection; touch keeps `select`.
         assert.equal(await page.getByRole('group', { name: 'selection', exact: true }).isVisible(), touch, 'idle bar only on touch')
         const height = (await row(1).locator('..').boundingBox()).height
-        if (!touch) assert.equal(height, taskRowMinimum(false))
+        if (!touch) assert.equal(height, 49, "direction A single-line desktop row")
         if (touch) {
           // Idle, the touch `select` floats over the list: the list keeps the full height, and no `0 selected` shows.
           const { room, inside } = await page.evaluate(() => {
