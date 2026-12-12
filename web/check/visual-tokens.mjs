@@ -90,8 +90,8 @@ const viewFixture = { id: '1'.repeat(32), name: 'proof saved view', url: '/tasks
   created_at: now, updated_at: now, created_by: { name: 'proof', login: null }, updated_by: { name: 'proof', login: null } }
 const organizeProof = []
 const palette = {
-  light: '#fafafa #181818 #535353 #11653f #11653f #a51d14 #a51d14 #6d5200 #8a3d00 #4f46a5 #6838aa',
-  dark: '#111111 #f5f5f5 #c6c6c6 #72e2a5 #72e2a5 #ffb0aa #ffb0aa #f7d774 #ffba78 #c5caff #dabaff',
+  light: '#e8e8e8 #0f0f0f #555555 #11653f #11653f #a51d14 #a51d14 #6d5200 #8a3d00 #4f46a5 #6838aa',
+  dark: '#171717 #f0f0f0 #aaaaaa #72e2a5 #72e2a5 #ffb0aa #ffb0aa #f7d774 #ffba78 #c5caff #dabaff',
 }
 const probes = `
   <h1>overview</h1><h2>services</h2><header class="content-header"><h1 class="m-0 text-[20px]/[26px]">tickets</h1></header>
@@ -129,7 +129,7 @@ async function check(page, colorScheme, phone) {
   const addProbe = (selector, expected) => assertTypography(page.locator(selector), expected)
   const styles = await page.evaluate(({ names }) => {
     const root = getComputedStyle(document.documentElement)
-    // Vite may serialize #111111 as #111 when it minifies the stylesheet.
+    // Vite may serialize #aaaaaa as #aaa when it minifies the stylesheet.
     const tokens = Object.fromEntries(names.map(key => [key, root.getPropertyValue(`--color-${key}`).trim().replace(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/, '#$1$1$2$2$3$3')]))
     const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1
     const ctx = canvas.getContext('2d', { willReadFrequently: true })
@@ -395,10 +395,10 @@ async function checkShellNav(page, phone) {
   const current = nav.locator('a[aria-current=page]')
   assert.equal(await current.count(), 1)
   assert.equal(await current.getAttribute('href'), '/')
-  assert.equal(await current.locator('[aria-hidden=true]').textContent(), '[-]')
+  assert.equal(await current.locator('svg[aria-hidden=true] path[d]').count(), 1)
   assert.equal(await current.getAttribute('data-primitive'), '')
   const failures = []
-  await compareStyles(current, 'current shell link', { color: 'var(--color-fg)', textDecorationLine: 'none', borderWidth: '0px' }, failures)
+  await compareStyles(current, 'current shell link', { backgroundColor: 'var(--color-selected)', color: 'var(--color-fg)', textDecorationLine: 'none', borderWidth: '0px' }, failures)
   assert.deepEqual(failures, [])
   const target = await current.evaluate(node => {
     const { x, y, width, height } = node.getBoundingClientRect()

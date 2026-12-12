@@ -228,12 +228,12 @@ async function assertScrollContainment(page, label, realWheel) {
 async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
   await fixture.sentinel(page).waitFor({ state: 'visible' })
   if (!matrix.coarse) {
-    assert.equal((await page.locator('.sidebar').boundingBox()).width, 192, `${label}: default rail width`)
+    assert.equal((await page.locator('.sidebar').boundingBox()).width, 220, `${label}: default rail width`)
     await assertSidebarFits(page, label)
     await assertNav(page.locator('#site-nav'), fixture.path)
   } else {
     assert.equal(await page.locator('.sidebar-top').count(), 1)
-    assert.equal((await page.locator('.sidebar-top').boundingBox()).height, 44)
+    assert.equal((await page.locator('.sidebar-top').boundingBox()).height, 60)
   }
   await inspect(page, `${label} loaded`, matrix.minimum, tabKey)
   await assertScrollContainment(page, label, realWheel)
@@ -293,9 +293,9 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
 async function assertNav(nav, path) {
   const routes = ['/', '/activity', '/artifacts', '/board', '/health', '/pages', '/relay', '/tasks']
   const current = path === '/' ? '/' : routes.slice(1).find(route => path === route || path.startsWith(`${route}/`))
-  assert.deepEqual(await nav.locator('a').evaluateAll(links => links.map(link => [link.getAttribute('href'), link.querySelector('svg') === null,
-    link.getAttribute('aria-current'), link.querySelector('[aria-hidden=true]').textContent])),
-  routes.map(route => [route, true, route === current ? 'page' : null, route === current ? '[-]' : '[ ]']))
+  assert.deepEqual(await nav.locator('a').evaluateAll(links => links.map(link => [link.getAttribute('href'), link.querySelectorAll('svg[aria-hidden=true] path[d]').length,
+    link.getAttribute('aria-current')])),
+  routes.map(route => [route, 1, route === current ? 'page' : null]))
 }
 
 // Every sidebar label (the brand and each nav link) shows in full: no ellipsis, no cut.
