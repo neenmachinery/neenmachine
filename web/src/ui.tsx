@@ -64,7 +64,6 @@ const paths = {
   agent: 'M2.25 3.25h11.5v7.5H7.5L4.5 13.25v-2.5H2.25ZM5.5 7h.01M8 7h.01M10.5 7h.01',
   tasks: 'M2.5 4.25l1.25 1.25 2.25-2.5M2.5 10.75 3.75 12 6 9.5M8.5 4.25h5M8.5 10.75h5',
   page: 'M3.5 1.75h6l3 3v9.5h-9Z',
-  menu: 'M2.5 4.5h11M2.5 8h11M2.5 11.5h11',
   close: 'M4 4l8 8M12 4l-8 8',
   search: 'M7 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10ZM10.75 10.75l3 3',
   edit: 'M10.5 2.75l2.75 2.75-7.75 7.75H2.75V10.5Z',
@@ -82,7 +81,16 @@ export function Icon({ name }: { name: IconName }) {
 const headingRegion = 'box-border flex shrink-0 items-center gap-4 px-gutter py-[10px] [@media(max-width:700px)]:py-2'
 const pageActions = 'page-actions flex min-w-0 items-center gap-2'
 
-// The shell names the route. Keep a heading for screen readers and route landing, not another title band.
+// Place inside the route's main; the route supplies its primary control and owns its behavior.
+export function PageHeader({ title, description, action }: { title: string; description: ReactNode; action?: ReactNode }) {
+  return <header className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-5 gap-y-3 font-mono [@media(max-width:700px)]:gap-x-3">
+    <h1 tabIndex={-1} className="col-start-1 m-0 font-mono text-[54px]/[1.02] font-normal tracking-[-.04em] wrap-anywhere [@media(max-width:700px)]:text-[41px]">{title}</h1>
+    {action && <div className="col-start-2 row-start-1 justify-self-end">{action}</div>}
+    <p className="col-span-full m-0 text-[14px]/[21px] text-muted">{description}</p>
+  </header>
+}
+
+// Existing route layout: keep a heading for screen readers and route landing.
 export function RouteActions({ title, children }: { title: string; children?: ReactNode }) {
   return <>
     <h1 className="sr-only" tabIndex={-1}>{title}</h1>

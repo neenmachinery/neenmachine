@@ -906,7 +906,7 @@ async function capture(browser, origin, engine, board, viewport, theme) {
     assert.deepEqual(before.viewport, viewport, file)
     assert.equal(before.scale, 1, file)
     assert.equal(before.theme, theme, file)
-    assert.equal(before.shell.replace(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/, '#$1$1$2$2$3$3'), theme === 'dark' ? '#111111' : '#fafafa', file)
+    assert.equal(before.shell.replace(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/, '#$1$1$2$2$3$3'), theme === 'dark' ? '#171717' : '#e8e8e8', file)
     assert.equal(before.peers, 0, file)
     const png = await page.screenshot({ path: join(evidence, file), animations: 'disabled', caret: 'hide' })
     await chmod(join(evidence, file), 0o600)

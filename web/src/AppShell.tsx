@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Dialog, openDialog } from './Dialog'
 import { createPortal } from 'react-dom'
 import { Fragment, type MouseEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { matchPath, NavLink, useLocation, useMatch, useNavigate, useNavigation, useNavigationType } from 'react-router'
+import { NavLink, useLocation, useMatch, useNavigate, useNavigation, useNavigationType } from 'react-router'
 import { type intentPrefetch, useIntent } from './intentPrefetch'
 import { useUrlParams } from './urlParams'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
@@ -110,10 +110,28 @@ export function ResizeHandle({ name, label, edge, min, max, column }: {
 
 type NavPage = { path: string; name: string; observe?: ReturnType<typeof intentPrefetch> }
 
+const navPaths: Record<string, string> = {
+  '/': 'm3 10 9-7 9 7v10H3zM9 20v-6h6v6',
+  '/activity': 'M3 12h4l3-7 4 14 3-7h4',
+  '/agent': 'M6 6h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zM12 3v3m-4 6h1m6 0h1m-7 4h6',
+  '/artifacts': 'm12 3 9 5v8l-9 5-9-5V8zm0 9v9m9-13-9 4-9-4',
+  '/board': 'M3 4h18v16H3zM9 4v16m6-16v16',
+  '/health': 'M4 18V6h16v12zM8 22h8m-4-4v4M7 14l3-4 3 4 4-5',
+  '/pages': 'M6 3h9l4 4v14H6zm8 0v5h5M9 12h7m-7 4h7',
+  '/relay': 'm3 7 18-3-6 17-4-8-8-6zm8 6 10-9',
+  '/tasks': 'M8 5h13M8 12h13M8 19h13M3 5h1m-1 7h1m-1 7h1',
+}
+
+function ShellIcon({ path }: { path: string }) {
+  return <svg className="size-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d={path} />
+  </svg>
+}
+
 function NavItem({ path, name, observe, onClick }: NavPage & { onClick?: (event: MouseEvent<HTMLAnchorElement>) => void }) {
   return <NavLink {...useIntent(observe)} to={path} data-primitive="" data-ui="list-row" end={path === '/'} viewTransition onClick={onClick}
-    className={`${focusStyle} flex min-h-target-pointer min-w-target-pointer items-center gap-2 px-[5px] font-mono text-[13px]/[20px] text-muted no-underline aria-[current=page]:text-fg [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`}>
-    {({ isActive }) => <><span aria-hidden="true" className="shrink-0 whitespace-pre">{isActive ? '[-]' : '[ ]'}</span>{name}</>}
+    className={`${focusStyle} flex min-h-[42px] min-w-target-pointer touch-manipulation items-center gap-[11px] px-3 font-mono text-[13px]/[20px] text-muted no-underline aria-[current=page]:bg-selected aria-[current=page]:font-medium aria-[current=page]:text-fg forced-colors:aria-[current=page]:underline [@media(hover:hover)_and_(pointer:fine)]:hover:not-aria-[current=page]:bg-hover [@media(max-width:700px)]:min-h-target-coarse pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`}>
+    <ShellIcon path={navPaths[path]} />{name}
   </NavLink>
 }
 
@@ -122,11 +140,9 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   const [palette, setPalette] = useState(false)
   const [sidebarMin] = useState(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sidebar-min')))
   const desktop = useDesktop()
-  const nav = pages.filter(({ path }) => path !== '/agent')
   const sidebar = useRef<HTMLElement>(null)
   const { pathname, key } = useLocation()
   const onAgentPage = pathname === '/agent'
-  const routeName = pages.find(({ path }) => matchPath({ path, end: path === '/' }, pathname))?.name ?? 'not found'
   const [dock, setDock] = useState(false)
   const dockPanel = useAgentPanel()
   const dockVisible = dock && !onAgentPage
@@ -265,19 +281,17 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
       [@media(max-width:700px)]:grid-cols-[minmax(0,1fr)]
       [@media(max-width:700px)]:[&:not(:has(>_.content_>_main.page-reader,>_.content_>_main.agent-selected))]:grid-rows-[auto_minmax(0,1fr)]
       [@media(max-width:700px)]:has-[>_.content_>_main:is(.page-reader,.agent-selected)]:grid-rows-[minmax(0,1fr)]`} onMouseOver={fullTextTip}>
-      <aside ref={sidebar} className="sidebar relative min-h-0 flex-col gap-[8px] bg-canvas
-        [@media(width>700px)]:flex [@media(width>700px)]:[border-right:1px_solid_var(--color-line-soft)]
+      <aside ref={sidebar} className="sidebar relative min-h-0 flex-col bg-rail
+        [@media(width>700px)]:flex [@media(width>700px)]:px-[18px] [@media(width>700px)]:py-[25px]
         [@media(max-width:700px)]:[.app:not(:has(>_.content_>_main:is(.page-reader,.agent-selected)))>&]:flex
         [@media(max-width:700px)]:[.app:has(>_.content_>_main:is(.page-reader,.agent-selected))>&]:hidden
         [@media(max-width:700px)]:[.app:has(.artifacts-browser[data-detail],.relay_.list-detail.open)>&]:invisible
-        [@media(max-width:700px)]:z-(--layer-top-bar) [@media(max-width:700px)]:[box-shadow:0_1px_var(--color-line-soft)]
-        [@media(max-width:700px)]:[padding:env(safe-area-inset-top)_8px_0] [@media(width>700px)]:[padding:10px_10px_12px]">
-        <div className="sidebar-top flex min-h-target-pointer items-center [@media(max-width:700px)]:h-(--shell-header-height)">
-          <LinkButton {...brandIntent} to="/" aria-label="neenmachine" end aria-current={false} className="brand flex shrink-0 items-center justify-center font-mono text-[13px]/[20px] no-underline [@media(width>700px)]:px-2 [@media(max-width:700px)]:size-target-coarse" viewTransition>
-            <span aria-hidden="true" className="[@media(max-width:700px)]:hidden">neenmachine</span>
-            <span aria-hidden="true" className="text-[16px] [@media(width>700px)]:hidden">n</span>
+        [@media(max-width:700px)]:z-(--layer-top-bar) [@media(max-width:700px)]:pt-[env(safe-area-inset-top)]">
+        <div className="sidebar-top flex min-h-target-pointer shrink-0 items-center [@media(width>700px)]:mr-[-8px] [@media(width>700px)]:pl-2 [@media(max-width:700px)]:h-[60px] [@media(max-width:700px)]:pr-[max(10px,env(safe-area-inset-right))] [@media(max-width:700px)]:pl-[max(20px,env(safe-area-inset-left))]">
+          <LinkButton {...brandIntent} to="/" aria-label="neenmachine" end aria-current={false} className="brand flex shrink-0 items-center gap-[11px] px-0! font-mono text-[15px]/[20px] font-medium tracking-[-.035em] no-underline [@media(max-width:700px)]:min-h-target-coarse" viewTransition>
+            <span className="grid size-[30px] shrink-0 place-items-center bg-fg text-canvas"><ShellIcon path="M5 17V7l7 7V7m7 0v10" /></span>
+            neenmachine
           </LinkButton>
-          <span className="mr-auto min-w-0 truncate px-1 font-mono text-[13px]/[20px] [@media(width>700px)]:hidden">{routeName}</span>
           <Tooltip content="search" shortcut={<Caps shortcut={shortcuts.everywhere.palette} />}>
             <IconButton ref={searchTrigger} className="ml-auto shrink-0 [@media(max-width:700px)]:size-target-coarse" aria-haspopup="dialog" aria-expanded={palette} aria-label="go to a page or search"
               aria-keyshortcuts={ariaKeys(shortcuts.everywhere.palette)}
@@ -286,25 +300,25 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
             </IconButton>
           </Tooltip>
           {!desktop && (previewDockSlot ? createPortal(agentTrigger, previewDockSlot) : agentTrigger)}
-          <IconButton className="menu-button size-target-coarse shrink-0 [@media(min-width:701px)]:hidden" aria-haspopup="dialog" aria-expanded={open} aria-label="open menu"
+          <IconButton className="menu-button size-target-coarse shrink-0 text-fg! [@media(min-width:701px)]:hidden" aria-haspopup="dialog" aria-expanded={open} aria-label="open menu"
             onClick={(event) => openDialog(event, () => setOpen(true))}>
-            <Icon name="menu" />
+            <ShellIcon path="M4 6h16M4 12h16M4 18h16" />
           </IconButton>
         </div>
-        <nav id="site-nav" className="grid gap-px overflow-y-auto p-(--focus-space) [@media(max-width:700px)]:hidden" aria-label="main">
-          {nav.map((page) => <NavItem key={page.path} {...page} />)}
+        <nav id="site-nav" className="-mx-(--focus-space) mt-[26px] grid overflow-y-auto p-(--focus-space) [@media(max-width:700px)]:hidden" aria-label="main">
+          {pages.map((page) => <NavItem key={page.path} {...page} />)}
         </nav>
         <div className="relative mt-auto flex flex-wrap items-center gap-[8px] [@media(max-width:700px)]:hidden">
           <Shortcuts />
           {desktop && agentTrigger}
-          {revision && <small className="revision w-full px-[8px] font-mono text-[12px]/[18px] text-muted tabular-nums [&>code]:text-[length:1em]" title="deployed git revision">deployed <code>{revision}</code></small>}
+          {revision && <small className="revision w-full px-3 wrap-anywhere font-mono text-[12px]/[18px] text-muted tabular-nums [&>code]:text-[length:1em]" title="deployed git revision">deployed <code>{revision}</code></small>}
         </div>
         <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={sidebarMin} max={() => 360} column={() => sidebar.current} />
       </aside>
       <div className="content has-[>.skeleton-page.route-pending]:[&>:not(.route-pending)]:hidden! min-h-0 min-w-0 [&:not(:has(.board-editor,.board-loading))]:overflow-auto scroll-pt-2 scroll-pb-(--focus-space)" ref={content}><PreviewDockSlot.Provider value={desktop || onAgentPage ? null : setPreviewDockSlot}>{children}</PreviewDockSlot.Provider></div>
       {dockVisible && <AgentDock panel={dockPanel} close={() => setDock(false)} returnFocus={returnDockFocus} />}
       <Palette open={palette} pages={pages} onOpenChange={setPalette} returnFocus={paletteReturn} />
-      <SiteMenu open={open && !desktop} pages={nav} onOpenChange={setOpen} returnFocus={opener => opener?.getClientRects().length ? opener : searchTrigger.current ?? false} />
+      <SiteMenu open={open && !desktop} pages={pages} onOpenChange={setOpen} returnFocus={opener => opener?.getClientRects().length ? opener : searchTrigger.current ?? false} />
     </div>
     {/* Outside the grid: Sonner's section is in flow and would add a row. */}
     {/* Bottom right, clear of the sidebar's `?` button. */}

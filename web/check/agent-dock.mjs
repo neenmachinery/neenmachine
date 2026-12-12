@@ -919,7 +919,6 @@ try {
           }
           await composer.fill('unsent draft to share')
           const historyLength = await page.evaluate(() => history.length)
-          assert.equal(await page.locator('#site-nav a[href="/agent"]').count(), 0)
           const openPage = dock.getByRole('link', { name: 'open agent page' })
           assert.equal(await openPage.getAttribute('href'), '/agent?id=example')
           await openPage.click()

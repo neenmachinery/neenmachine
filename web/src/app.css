@@ -52,15 +52,18 @@
   --radius-panel: 0;
   --radius-float: 0;
   --shadow-pop: 0 4px 16px rgb(0 0 0 / .12), 0 0 0 1px rgb(0 0 0 / .06);
-  --color-fg: #181818;
-  --color-muted: #535353;
-  --color-canvas: #fafafa;
+  --color-fg: #0f0f0f;
+  --color-muted: #555;
+  --color-canvas: #e8e8e8;
+  --color-rail: #eee;
+  --color-toolbar: #d7d7d7;
+  --color-stripe: #dfdfdf;
   --color-hover: color-mix(in srgb, var(--color-fg) 3.5%, transparent);
-  --color-selected: color-mix(in srgb, var(--color-fg) 6.5%, transparent);
+  --color-selected: #d4d4d4;
   /* A multi-selected row: a stronger tint, distinct from the open row. */
-  --color-picked: color-mix(in srgb, var(--color-fg) 15%, transparent);
+  --color-picked: #cfcfcf;
   --color-line-soft: rgb(0 0 0 / .075);
-  --color-line-strong: rgb(0 0 0 / .16);
+  --color-line-strong: #c9c9c9;
   /* Form field and button edges. */
   --color-line-control: rgb(0 0 0 / .14);
   /* Menus, sheets and the palette: a raised surface over a dimmed page (the scrim) where the layer is modal. */
@@ -84,9 +87,8 @@
 @layer base {
   :root {
     color-scheme: light dark;
-    --sidebar-width: 192px;
-    --sidebar-min: 192px;
-    --shell-header-height: var(--spacing-target-coarse);
+    --sidebar-width: 220px;
+    --sidebar-min: 220px;
     --focus-ring-color: var(--color-fg);
     --focus-ring-width: 2px;
     --focus-ring-offset: 1px;
@@ -111,14 +113,17 @@
 
   @media (prefers-color-scheme: dark) {
     :root {
-      --color-fg: #f5f5f5;
-      --color-muted: #c6c6c6;
-      --color-canvas: #111111;
+      --color-fg: #f0f0f0;
+      --color-muted: #aaa;
+      --color-canvas: #171717;
+      --color-rail: #111;
+      --color-toolbar: #282828;
+      --color-stripe: #202020;
       --color-hover: color-mix(in srgb, var(--color-fg) 3.5%, transparent);
-      --color-selected: color-mix(in srgb, var(--color-fg) 7%, transparent);
-      --color-picked: color-mix(in srgb, var(--color-fg) 28%, transparent);
+      --color-selected: #2b2b2b;
+      --color-picked: #3d3d3d;
       --color-line-soft: rgb(255 255 255 / .07);
-      --color-line-strong: rgb(255 255 255 / .16);
+      --color-line-strong: #363636;
       --color-line-control: rgb(255 255 255 / .12);
       --shadow-pop: 0 4px 16px rgb(0 0 0 / .5), 0 0 0 1px rgb(255 255 255 / .1);
       --color-scrim: rgb(0 0 0 / .45);
