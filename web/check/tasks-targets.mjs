@@ -200,7 +200,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       }
       console.log(`${mode}: menu and bulk selection each own one Escape; then Escape closes the panel and restores row`)
 
-      const createMinimum = hasTouch ? 44 : 40
+      const createMinimum = hasTouch || width <= 700 ? 44 : 40
       for (const [view, name] of [['active', 'new ticket'], ['history', 'new ticket'], ['tickets', 'new ticket'], ['projects', 'new project'], ['docs&project=UX', 'new doc']]) {
         await settle(`${view} view`)
         await page.goto(`${base}/tasks?view=${view}`)

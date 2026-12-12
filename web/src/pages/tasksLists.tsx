@@ -108,12 +108,13 @@ export function Tickets({ path, filters, projects, arcs, anchor, filterControl, 
       title={({ ticket }) => <>
         <span className="tasks-key font-mono text-[12px] text-muted tabular-nums">{ticket.key}</span>
         <span className="row-title min-w-0 font-sans text-[16px]/[1.35] whitespace-normal wrap-anywhere [@container(max-width:600px)]:col-span-full [@container(max-width:600px)]:row-start-2">{ticket.title}{ticket.status !== ticket.queueStatus && <span className="ml-2 font-mono text-xs text-muted">{statusName(ticket.status)}</span>}</span>
-        <span className={`inline-flex items-center gap-1.5 font-mono text-[12px] capitalize ${ticket.priority === 'high' || ticket.priority === 'urgent' ? 'font-semibold text-fg' : 'text-muted'}`}>
-          <span aria-hidden="true">{({ urgent: '↑', high: '⌃', medium: '=', low: '⌄', none: '–' })[ticket.priority]}</span>
+        <span aria-hidden="true" className={`inline-flex items-center gap-1.5 font-mono text-[12px] capitalize ${ticket.priority === 'high' || ticket.priority === 'urgent' ? 'font-semibold text-fg' : 'text-muted'}`}>
+          <span>{({ urgent: '↑', high: '⌃', medium: '=', low: '⌄', none: '–' })[ticket.priority]}</span>
           <span className="tasks-priority">{ticket.priority === 'none' ? 'no priority' : ticket.priority}</span>
         </span>
       </>}
-      meta={() => null}
+      // Priority is visually inside the grid hit target, but remains row metadata, not part of the link name.
+      meta={({ ticket }) => <span className="sr-only">{ticket.priority === 'none' ? 'no priority' : `${ticket.priority} priority`}</span>}
       href={() => null}
       panel={(id) => id === NEW
         ? <TicketForm key={JSON.stringify([filters.project, filters.arc])} projects={projects} project={filters.project} arcs={arcs} arc={filters.arc} onSaved={onCreated} />
