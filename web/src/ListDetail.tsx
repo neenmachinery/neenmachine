@@ -369,7 +369,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
         {toolbar}
         {!multiple?.openOnClick && bulk.bar}
         {groups.map(([name, rows], index) => (
-          <section key={index} className={group && index > 0 ? 'mt-3' : undefined}>
+          <section key={index} className={group && index > 0 ? 'mt-2' : undefined}>
             {group && <h2 className="group-label sticky top-0 z-[2] m-0 box-border flex h-(--group-label-height) items-center gap-2 bg-canvas px-gutter font-mono text-[12px]/[18px] font-normal text-muted">{name}</h2>}
             {/* While busy the rows take no pointer events, so a press lands here: keep focus where it was. */}
             <ul className="rows m-0 list-none p-0" onMouseDown={busy ? (event) => event.preventDefault() : undefined}>
