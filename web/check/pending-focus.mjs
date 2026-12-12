@@ -175,11 +175,11 @@ try {
               await pressPalette()
               return await closePalette('outside') ?? settle(/^page a "open \/tasks"( ring)?$/)
             }],
-            ['/tasks', 'palette escape, no opener', /^page h1 "tasks"$/, async () => {
+            ['/tasks', 'palette escape, no opener', /^page h1 "Tasks"$/, async () => {
               await load('/tasks', page.getByText('focus ticket 1'))
               await page.evaluate(() => document.activeElement?.blur())
               await pressPalette()
-              return await closePalette('escape') ?? settle(/^page h1 "tasks"$/)
+              return await closePalette('escape') ?? settle(/^page h1 "Tasks"$/)
             }],
             ['/tasks', 'palette escape over an open menu', /^page button "view: active"( ring)?$/, async () => {
               await load('/tasks', page.getByText('focus ticket 1'))
@@ -255,7 +255,7 @@ try {
               await page.waitForURL('**/activity')
               return settle(/^page h1 "activity"$/)
             }],
-            ['/?id=tasks -> /tasks', 'route commit, slow, focus in the page', /^skeleton h1 "tasks" -> page h1 "tasks"$/, async () => {
+            ['/?id=tasks -> /tasks', 'route commit, slow, focus in the page', /^skeleton h1 "tasks" -> page h1 "Tasks"$/, async () => {
               await load('/?id=tasks')
               slow = true
               await page.getByRole('link', { name: 'open /tasks' }).focus()
@@ -264,7 +264,7 @@ try {
               const during = await focus()
               if (shots) await page.screenshot({ path: `${shots}/${engine.name()}-${width}-slow-commit-pending.png` })
               await skeleton.waitFor({ state: 'detached' })
-              return `${during} -> ${await settle(/^page h1 "tasks"$/)}`
+              return `${during} -> ${await settle(/^page h1 "Tasks"$/)}`
             }],
             ['/?id=tasks -> /activity', 'route commit, slow, retarget', /^skeleton h1 "activity" -> page h1 "activity"$/, async () => {
               await load('/?id=tasks')
@@ -306,17 +306,17 @@ try {
                 const top = await page.evaluate(() => document.querySelector('.list-column').scrollTop)
                 return `${saved > 0 && top === saved ? 'scroll kept' : `scroll ${saved} -> ${top}`}, ${row}`
               }]),
-            ['/activity <- /tasks', 'Back, no row to restore', /^page h1 "tasks" -> page h1 "activity" -> page h1 "tasks"$/, async () => {
+            ['/activity <- /tasks', 'Back, no row to restore', /^page h1 "Tasks" -> page h1 "activity" -> page h1 "Tasks"$/, async () => {
               await load('/activity')
               await page.locator('#site-nav a[href="/tasks"]').evaluate((link) => link.click())
               await page.waitForURL('**/tasks')
-              const push = await settle(/^page h1 "tasks"$/)
+              const push = await settle(/^page h1 "Tasks"$/)
               slow = true
               await page.goBack()
               const back = await settle(/^page h1 "activity"$/)
               slow = false
               await page.goForward()
-              return `${push} -> ${back} -> ${await settle(/^page h1 "tasks"$/)}`
+              return `${push} -> ${back} -> ${await settle(/^page h1 "Tasks"$/)}`
             }],
             ['/activity?id=1 <- /tasks', 'Back restores the selected row', /^page a ".*focus-1\.txt.*"$/, async () => {
             await load('/activity')

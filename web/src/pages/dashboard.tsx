@@ -1,10 +1,9 @@
-import { SkeletonPage } from '../Skeleton'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { ListDetail } from '../ListDetail'
 import { Ago, date, Time } from '../Time'
 import { size } from '../size'
-import { buttonStyle, Button, RouteActions, PageState, factsStyle } from '../ui'
+import { buttonStyle, Button, PageHeader, Glyph, factsStyle } from '../ui'
 import { dashboardQuery, type Disk, type Job, type Service, type Storage } from './dashboardQuery'
 
 const failed = (job: Job) => job.last_run_at !== null && job.status !== 'ok'
@@ -18,18 +17,18 @@ function Until({ iso }: { iso: string }) {
 }
 
 function StatusGlyph({ state }: { state: string }) {
-  const [tone, shape] = state === 'up' ? ['text-positive', <circle cx="8" cy="8" r="4" fill="currentColor" />]
+  const [tone, shape] = state === 'up' ? ['text-muted', <circle cx="8" cy="8" r="3" fill="currentColor" />]
     : state === 'down' ? ['text-danger', <><circle cx="8" cy="8" r="6.25" fill="currentColor" /><path d="M6 6l4 4M10 6l-4 4" stroke="var(--color-canvas)" strokeWidth="1.5" strokeLinecap="round" /></>]
     : ['text-muted', <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="2.5 2" />]
-  return <svg className={`shrink-0 ${tone}`} viewBox="0 0 16 16" width="16" height="16" role="img" aria-label={state}>{shape}</svg>
+  return <svg className={`shrink-0 ${tone}`} viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">{shape}</svg>
 }
 
 // The row's last-run cell: a failed job wins; otherwise the most recent run of any job.
 function LastRun({ schedule }: { schedule: Job[] }) {
-  const cell = 'cell truncate text-left font-mono text-[12px]/[18px] text-muted tabular-nums w-44 pr-[16px] [@media(max-width:700px)]:w-auto'
-  if (schedule.length === 0) return <span className={cell}>no schedule</span>
+  const cell = 'cell min-w-0 text-left font-mono text-[12px]/[18px] text-muted tabular-nums'
+  if (schedule.length === 0) return null
   const bad = schedule.find(failed)
-  if (bad) return <span className={cell}><Link className="run-issues relative inline-block pointer-events-auto align-middle box-border min-h-0 min-w-(--spacing-target-coarse) max-w-[min(100%,45vw)] px-[3px] py-0 m-0 border-0 bg-transparent [font:inherit] leading-(--spacing-row) overflow-hidden text-ellipsis text-danger underline decoration-current underline-offset-[.2em] cursor-pointer touch-manipulation focus-visible:outline-offset-[-2px]" to="/activity?kind=operational"
+  if (bad) return <span className={cell}><Link className="run-issues relative inline-block pointer-events-auto align-middle box-border min-h-target-pointer min-w-target-pointer [@media(max-width:700px),(any-pointer:coarse)]:min-h-target-coarse max-w-[min(100%,20vw)] px-[3px] py-0 m-0 border-0 bg-transparent [font:inherit] leading-[18px] content-center overflow-hidden text-ellipsis text-danger underline decoration-current underline-offset-[.2em] cursor-pointer touch-manipulation focus-visible:outline-offset-[-2px]" to="/activity?kind=operational"
     aria-label={`${bad.name} ${bad.status} — view operational issues`}>{bad.name} {bad.status}</Link></span>
   const runs = schedule.flatMap(({ last_run_at }) => (last_run_at ? [last_run_at] : []))
     .sort((a, b) => Date.parse(a) - Date.parse(b))
@@ -40,7 +39,7 @@ function LastRun({ schedule }: { schedule: Job[] }) {
 function NextRun({ schedule }: { schedule: Job[] }) {
   const next = schedule.flatMap(({ next_run_at }) => (next_run_at ? [next_run_at] : []))
     .sort((a, b) => Date.parse(a) - Date.parse(b))[0]
-  return <span className="cell truncate text-left font-mono text-[12px]/[18px] text-muted tabular-nums w-28 pr-[16px] [@media(max-width:700px)]:hidden [@container(max-width:600px)]:hidden">{next && <>next <Until iso={next} /></>}</span>
+  return next && <span className="text-muted [@container(max-width:600px)]:hidden">next <Until iso={next} /></span>
 }
 
 function JobFacts({ job }: { job: Job }) {
@@ -70,7 +69,7 @@ function ServicePanel({ service, revision }: { service: Service | undefined; rev
         {name === 'dashboard' && revision && <div><dt>deployed</dt><dd><code>{revision}</code></dd></div>}
       </dl>
       {schedule.length ? schedule.map((job) => <JobFacts key={job.name} job={job} />) : <p className="text-muted">no scheduled jobs.</p>}
-      <Link data-primitive="" data-ui="button" className={`${buttonStyle} button -ml-[10px] mt-5 min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={route} viewTransition>open {route}</Link>
+      <Link data-primitive="" data-ui="button" className={`${buttonStyle} button -ml-[10px] mt-5 min-h-target-pointer min-w-target-pointer [@media(max-width:700px),(any-pointer:coarse)]:min-h-target-coarse [@media(max-width:700px),(any-pointer:coarse)]:min-w-target-coarse`} to={route} viewTransition>open {route}</Link>
     </div>
   )
 }
@@ -84,45 +83,74 @@ export function storageText({ data, artifacts, shared }: Storage) {
   return `data ${free(data)} · artifacts ${free(artifacts)}`
 }
 
+const serviceGlyph: Record<string, string> = { activity: 'audio', agent: 'terminal', artifacts: 'folder', board: 'table', dashboard: 'terminal', relay: 'open-page', tasks: 'done' }
+
+const groupHeading = 'm-0 flex h-12 items-center bg-toolbar px-4 font-mono text-sm font-semibold'
+
+function Volume({ label, disk }: { label: string; disk: Disk }) {
+  return <div className="mx-4 mt-6">
+    <dt className="text-sm font-semibold text-fg">{label}</dt>
+    <dd className="mt-1.5 text-[13px] text-muted">{disk ? <>
+      {size(disk.free)} free / {size(disk.total)}
+      <div aria-hidden="true" className="mt-1 h-1 bg-line-strong"><div className="h-full bg-muted" style={{ width: `${disk.total > 0 ? Math.max(0, Math.min(100, (1 - disk.free / disk.total) * 100)) : 0}%` }} /></div>
+    </> : 'unknown'}</dd>
+  </div>
+}
+
 export function Component() {
   const { data, error, isFetching, isPaused, refetch } = useQuery({ ...dashboardQuery, refetchInterval: 30_000 })
-  const refresh = <Button className="ghost" onClick={() => void refetch({ cancelRefetch: false })} busy={isFetching} disabled={isPaused}>
-    {isPaused ? 'offline' : isFetching ? 'checking…' : error ? 'retry' : 'refresh'}
+  const refresh = <Button className="primary [@media(max-width:700px)]:min-h-target-coarse" onClick={() => void refetch({ cancelRefetch: false })} busy={isFetching} disabled={isPaused}>
+    <svg className="shrink-0" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" aria-hidden="true"><path d="M14 7a6 6 0 1 0-.6 4M14 2v5H9" /></svg>
+    {isPaused ? 'Offline' : isFetching ? 'Checking…' : error ? 'Retry' : 'Refresh'}
   </Button>
-  if (!data && (isPaused || !error)) return <SkeletonPage name="home" shape="home" actions={refresh}
-    status={isPaused ? 'offline. waiting for the connection.' : 'loading home…'}
-    error={isPaused && <p className="list-note m-0 px-gutter py-3" aria-hidden="true">offline. waiting for the connection.</p>} />
-  if (!data) return <PageState title="home" role="alert" message={error?.message} action={refresh} />
-
-  const { checked_at, services, storage, revision } = data
+  const services = data?.services ?? []
   const down = services.filter(({ health }) => health.state === 'down').length
+  const up = services.filter(({ health }) => health.state === 'up').length
+  const summary = data ? <span className="home-summary">
+    {down > 0 && <><strong className="font-medium text-danger">{down} down</strong> · </>}{up} of {services.length} services up
+  </span> : 'Check service health and storage.'
 
   return (
-    <main className="home flex h-full max-w-none flex-col p-0 [&>.list-detail]:min-h-0 [&>.list-detail]:flex-1 [&>.list-detail>.list-column]:h-full [&>.list-detail>.list-column]:overflow-auto">
+    <main className="home mx-auto box-border flex h-full w-full max-w-[1040px] flex-col px-12 pt-[76px] pb-8 max-[900px]:px-5 max-[700px]:pt-[30px]">
       <title>home · neenmachine</title>
-      <RouteActions title="home">
-        <span className="whitespace-nowrap font-mono text-[12px]/[18px] text-muted">checked <Ago iso={checked_at} /></span>
-        {refresh}
-      </RouteActions>
-      {/* The page's answer first: how many services are down, then free space. */}
-      <p className="list-note home-summary m-0 px-gutter pt-1 pb-2.5 font-mono text-[12px]/[18px] text-muted">
-        {down ? <><strong className="font-medium text-danger">{down} down</strong>, {services.length - down} up</> : `all ${services.length} up`}
-        {' · '}{storageText(storage)}
-      </p>
-      {isPaused ? <p className="list-note m-0 px-gutter py-3" role="status">offline. showing the last check.</p>
-        : error && <p className="list-note m-0 px-gutter py-3" role="alert">{error.message} showing the last check.</p>}
-      {services.length === 0 ? <p className="list-note m-0 px-gutter py-3 text-muted">no services yet. add one under <code>services/&lt;name&gt;/service.toml</code>.</p>
-        : <ListDetail
+      <PageHeader title="Home" description={summary} action={refresh} />
+      {isPaused ? <p className="list-note my-2 text-muted" role="status">{data ? 'offline. showing the last check.' : 'offline. waiting for the connection.'}</p>
+        : error && <p className="list-note my-2 text-danger" role="alert">{error.message}{data && ' showing the last check.'}</p>}
+      <div className="mt-[43px] grid min-h-0 grid-cols-[minmax(0,1fr)_226px] items-start gap-7 max-[900px]:grid-cols-1 max-[700px]:mt-[25px] [&>.list-detail.open]:col-span-full [&>.list-detail]:max-h-full [&>.list-detail>.list-column]:max-h-full [&>.list-detail>.list-column]:overflow-auto
+        [&_.rows>.row]:min-h-[54px] [&_.rows>.row:nth-child(odd):not([data-current])]:bg-stripe [@media(hover:hover)_and_(pointer:fine)]:[&_.rows>.row:not([data-current]):hover]:bg-hover [&_.rows>.row]:grid-cols-[minmax(0,1fr)_minmax(5rem,6rem)] [&_.rows>.row:has(.run-issues)]:grid-cols-[minmax(0,1fr)_auto_minmax(3rem,6rem)] [&_.rows>.row>a[data-id]]:min-h-[54px] [&_.rows>.row>a[data-id]]:min-w-0 [&_.rows>.row>a[data-id]]:px-4">
+        {data ? <ListDetail
           items={services.map((service) => ({ ...service, id: service.name }))}
-          title={({ name, route, health }) => <><StatusGlyph state={health.state} /><span className="row-title truncate">{name}</span><span className="truncate font-mono text-[12px]/[18px] font-normal text-muted [@media(max-width:700px)]:hidden">{route}</span></>}
+          renderGroupHeader={() => <h2 className={groupHeading}>Services</h2>}
+          title={({ name, route, schedule }) => <span className="grid w-full min-w-0 grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] items-center gap-x-3 gap-y-1 font-mono text-sm [@container(max-width:300px)]:grid-cols-1">
+            <span className="row-title inline-flex min-w-0 items-center gap-3 font-semibold wrap-anywhere"><Glyph name={serviceGlyph[name] ?? 'terminal'} />{name}</span>
+            <span className="text-xs text-muted wrap-anywhere">{route}</span>
+            {schedule.length > 0 && !schedule.some(failed) && <span className="col-span-full pl-7 text-xs"><LastRun schedule={schedule} /> <NextRun schedule={schedule} /></span>}
+          </span>}
           meta={({ schedule, health }) => <>
-            <LastRun schedule={schedule} />
-            <NextRun schedule={schedule} />
-            <span className={`cell truncate text-end font-mono text-[12px]/[18px] w-12 ${health.state === 'down' ? 'text-danger' : 'text-muted'}`}>{health.state}</span>
+            {schedule.some(failed) && <span className="flex flex-wrap items-center gap-x-2 font-mono text-xs"><LastRun schedule={schedule} /><NextRun schedule={schedule} /></span>}
+            <span className={`flex items-center gap-1 font-mono text-xs wrap-anywhere ${health.state === 'down' ? 'text-danger' : 'text-muted'}`}><StatusGlyph state={health.state} /><span className="capitalize">{health.state}</span></span>
           </>}
           href={({ route }) => route}
-          panel={(_, service) => <ServicePanel service={service} revision={revision} />}
- />}
+          panel={(_, service) => <ServicePanel service={service} revision={data.revision} />}>
+          {!services.length && <p className="list-note m-0 px-4 py-3 text-muted">no services yet. add one under <code>services/&lt;name&gt;/service.toml</code>.</p>}
+        </ListDetail> : <section>
+          <h2 className={groupHeading}>Services</h2>
+          {!error && <p className="sr-only" role="status">loading home…</p>}
+          {!error && <div className="[&>div:nth-child(odd)]:bg-stripe [&>div]:flex [&>div]:h-[54px] [&>div]:items-center [&>div]:px-4" aria-hidden="true">
+            {Array.from({ length: 7 }, (_, i) => <div key={i}><span className="h-2 w-24 bg-line-strong" /></div>)}
+          </div>}
+        </section>}
+        <section className="font-mono">
+          <h2 className={groupHeading}>Storage</h2>
+          {data && <>
+            {data.storage.data || data.storage.artifacts ? <dl className="m-0">
+              <Volume label={data.storage.shared ? 'Shared volume' : 'Data'} disk={data.storage.data} />
+              {!data.storage.shared && <Volume label="Artifacts" disk={data.storage.artifacts} />}
+            </dl> : <p className="mx-4 mt-6 text-sm text-muted">{storageText(data.storage)}</p>}
+            <p className="mx-4 my-6 text-xs text-muted">Snapshot: <Time iso={data.checked_at} /></p>
+          </>}
+        </section>
+      </div>
     </main>
   )
 }

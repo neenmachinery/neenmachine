@@ -80,7 +80,7 @@ async function run() {
 }
 
 const matchesRevision = (revision) => revision === expected || (!local && revision === expected.slice(0, 7))
-const control = (page, name) => page.locator('.home').getByRole('button', { name, exact: true })
+const control = (page, name) => page.locator('.home').getByRole('button', { name: name[0].toUpperCase() + name.slice(1), exact: true })
 const rows = (page) => page.locator('.home .rows .row-title')
 const summary = (page) => page.locator('.home-summary')
 const status = (page, role = 'alert') => page.locator('.home').getByRole(role).filter({ hasText: 'showing the last check.' })
@@ -116,7 +116,7 @@ async function loaded(browser, options, serviceWorkers, check) {
     const now = Date.now()
     await page.clock.setFixedTime(now)
     await page.goto(target.origin)
-    await page.getByRole('heading', { name: 'home', exact: true }).waitFor()
+    await page.getByRole('heading', { name: 'Home', exact: true }).waitFor()
     await control(page, 'refresh').waitFor()
     const snapshot = await page.evaluate(() => window.homeSnapshot)
     assert.ok(matchesRevision(snapshot.revision) && !snapshot.error && snapshot.services?.length, 'browser snapshot revision or data is invalid')
@@ -124,8 +124,9 @@ async function loaded(browser, options, serviceWorkers, check) {
     assert.ok(await rows(page).first().isVisible() && await summary(page).isVisible(), 'Home rows and summary must be visible')
     assert.deepEqual((await rows(page).allTextContents()).sort(), names, 'Home rows must match the snapshot')
     const down = snapshot.services.filter(({ health }) => health.state === 'down').length
-    const health = down ? `${down} down, ${names.length - down} up` : `all ${names.length} up`
-    assert.ok((await summary(page).innerText()).startsWith(`${health} · `), 'Home summary must match the snapshot')
+    const up = snapshot.services.filter(({ health }) => health.state === 'up').length
+    const health = `${down ? `${down} down · ` : ''}${up} of ${names.length} services up`
+    assert.equal(await summary(page).innerText(), health, 'Home summary must match the snapshot')
     await page.evaluate(() => {
       const visible = (node) => node?.getClientRects().length && getComputedStyle(node).visibility === 'visible'
       const rowCount = document.querySelectorAll('.home .rows .row-title').length
@@ -156,8 +157,8 @@ async function success(page, now, options) {
     document.addEventListener('click', () => {
       const start = performance.now()
       const frame = () => {
-        const checking = document.querySelector('.home .route-actions button')
-        if (checking?.textContent === 'checking…' && checking.getClientRects().length && window.homeCovered()) {
+        const checking = document.querySelector('.home > header button')
+        if (checking?.textContent.trim() === 'Checking…' && checking.getClientRects().length && window.homeCovered()) {
           window.homeCheckingMs = performance.now() - start
         } else if (performance.now() - start < 100) requestAnimationFrame(frame)
         else window.homeCheckingMs = Infinity
@@ -260,10 +261,9 @@ async function layout(page, name, { colorScheme, reducedMotion }) {
   const result = await control(page, name).evaluate((node) => {
     const css = getComputedStyle(node)
     const root = document.documentElement
-    const themed = css.color === getComputedStyle(document.querySelector('.home-summary')).color
     return {
-      themed: themed && css.display.includes('flex') &&
-        parseFloat(css.borderTopWidth) === 0 && css.backgroundColor === 'rgba(0, 0, 0, 0)' &&
+      themed: css.display.includes('flex') && parseFloat(css.borderTopWidth) === 0 &&
+        css.backgroundColor === getComputedStyle(root).color && css.color === getComputedStyle(root).backgroundColor &&
         node.dataset.ui === 'button',
       background: getComputedStyle(root).backgroundColor,
       reduced: css.transitionDuration === '0s',
@@ -271,8 +271,8 @@ async function layout(page, name, { colorScheme, reducedMotion }) {
         .every((element) => element.scrollWidth <= element.clientWidth + 1),
     }
   })
-  const background = colorScheme === 'dark' ? 'rgb(17, 17, 17)' : 'rgb(250, 250, 250)'
-  assert.ok(result.themed && result.background === background, `${name} must use the themed ghost control`)
+  const background = colorScheme === 'dark' ? 'rgb(23, 23, 23)' : 'rgb(232, 232, 232)'
+  assert.ok(result.themed && result.background === background, `${name} must use the themed primary control`)
   assert.ok(result.fits, 'Home must not overflow horizontally')
   if (reducedMotion === 'reduce') assert.ok(result.reduced, 'reduced motion must remove the control transition')
 }

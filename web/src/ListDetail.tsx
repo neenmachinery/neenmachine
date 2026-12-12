@@ -147,7 +147,7 @@ const Row = memo(function Row({ item, href, selected, current, picked, tabbable,
 // The list is one tab stop (the selected row, else the last focused one, else the first), so tab goes from the list to the panel.
 // With `group`, consecutive rows with the same group name sit under one sticky heading.
 // `children` follow the rows in the list column (load more, errors). `busy` dims the rows while newer ones load; they cannot be chosen until then.
-export function ListDetail<T extends { id: string }>({ items: input, title, meta, panel, renderDetail, href, link, group, backLabel, backFocus, toolbar, children, prefetchItem, busy, ...selection }: {
+export function ListDetail<T extends { id: string }>({ items: input, title, meta, panel, renderDetail, href, link, group, renderGroupHeader, backLabel, backFocus, toolbar, children, prefetchItem, busy, ...selection }: {
   items: T[]
   title: (item: T) => ReactNode
   meta: (item: T) => ReactNode
@@ -156,6 +156,8 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   // Where a click on the row goes instead of selecting it (a folder opens). Keys still select it.
   link?: (item: T) => string | null
   group?: (item: T) => string
+  // A custom header also receives the first (empty) group when there are no rows.
+  renderGroupHeader?: (name: string, rows: readonly T[], first: boolean) => ReactNode
   // Warm metadata through the page’s existing detail owner; never load a renderer here.
   prefetchItem?: PrefetchItem
   backLabel?: string
@@ -368,9 +370,9 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
         onKeyDown={multiple ? (event) => bulk.keyDown(event, openRow, multiple.openOnClick && chosen.current ? followRow : undefined) : undefined} onScroll={(event) => { top.current = event.currentTarget.scrollTop }}>
         {toolbar}
         {!multiple?.openOnClick && bulk.bar}
-        {groups.map(([name, rows], index) => (
+        {(renderGroupHeader && !groups.length ? [['', []] as [string, T[]]] : groups).map(([name, rows], index) => (
           <section key={index} className={group && index > 0 ? 'mt-2' : undefined}>
-            {group && <h2 className="group-label sticky top-0 z-[2] m-0 box-border flex h-(--group-label-height) items-center gap-2 bg-canvas px-gutter font-mono text-[12px]/[18px] font-normal text-muted">{name}</h2>}
+            {renderGroupHeader ? renderGroupHeader(name, rows, index === 0) : group && <h2 className="group-label sticky top-0 z-[2] m-0 box-border flex h-(--group-label-height) items-center gap-2 bg-canvas px-gutter font-mono text-[12px]/[18px] font-normal text-muted">{name}</h2>}
             {/* While busy the rows take no pointer events, so a press lands here: keep focus where it was. */}
             <ul className="rows m-0 list-none p-0" onMouseDown={busy ? (event) => event.preventDefault() : undefined}>
               {rows.map((item) => (
