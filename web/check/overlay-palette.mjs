@@ -2,6 +2,7 @@
 // One table of ⌘K over each open overlay, in Chromium and WebKit, desktop and phone where the overlay exists. Then the
 // dismiss layer's tap: a press on it, and the click that follows (WebKit's touch adjustment can send that click to the
 // nearest option), closes the list and never picks an option; a press on it with no click does not eat the next click.
+// FilterDisclosure also checks two separate Escape presses from search: clear, then dismiss with visible opener focus.
 // Then a held Escape (keydown, repeats, keyup) on a nested layer closes only the top one, with focus on its opener; the
 // next press closes the layer below (NM-207). With no layer open at the start, a held Escape acts once: on a new-ticket
 // draft it opens "leave this draft?" once and never closes it, and in the phone artifact viewer it takes one step back (NM-211).
@@ -82,14 +83,14 @@ const overlays = [
   { kind: 'Menu', rule: 'palette', path: '/tasks', opener: (page) => page.locator('[data-task-view-trigger]'), overlay: (page) => page.getByRole('menu', { name: 'ticket views' }) },
   { kind: 'Select', rule: 'palette', path: '/activity', opener: (page) => page.getByRole('combobox', { name: 'source all sources', exact: true }), overlay: (page) => page.locator('.choice-popup [role=listbox]'), desktop: true },
   { kind: 'Combobox (Select over 100 options)', rule: 'palette', path: '/activity', opener: (page) => page.getByRole('combobox', { name: 'kind', exact: true }), overlay: (page) => page.locator('.choice-popup [role=listbox]'), desktop: true },
-  { kind: 'FilterDisclosure popover', rule: 'palette', path: '/tasks', opener: (page) => page.getByRole('button', { name: /^filters/ }), overlay: (page) => page.getByRole('dialog', { name: 'filter tickets' }), desktop: true },
+  { kind: 'FilterDisclosure popover', rule: 'palette', path: '/tasks', opener: (page) => page.getByRole('button', { name: /^filters/ }), overlay: (page) => page.getByRole('dialog', { name: 'filter tickets' }), desktop: true, check: checkFilter },
   { kind: 'Popover (failed source)', rule: 'palette', path: '/activity', opener: (page) => page.getByTitle('github poll failed'), overlay: (page) => page.getByRole('dialog', { name: 'github poll failed' }) },
   { kind: 'Popover (new folder)', rule: 'palette', path: '/artifacts', opener: button('new folder'), overlay: (page) => page.getByRole('dialog', { name: 'new folder' }) },
   { kind: 'Popover (upload with curl)', rule: 'palette', path: '/artifacts', opener: button('upload with curl'), overlay: (page) => page.getByRole('dialog', { name: 'upload with curl' }) },
   { kind: 'Popover (? shortcuts)', rule: 'palette', path: '/activity', opener: button('keyboard shortcuts'), overlay: (page) => page.getByRole('dialog', { name: 'keyboard shortcuts' }), desktop: true },
   { kind: 'Dialog (publish page)', rule: 'modal', path: '/pages', opener: button('publish page'), overlay: (page) => page.getByRole('dialog', { name: 'publish page' }) },
   { kind: 'Dialog (agent accounts)', rule: 'modal', path: '/agent', opener: button('accounts and limits'), overlay: (page) => page.getByRole('dialog', { name: 'accounts and limits' }) },
-  { kind: 'FilterDisclosure sheet', rule: 'modal', path: '/tasks', opener: (page) => page.getByRole('button', { name: /^filters/ }), overlay: (page) => page.getByRole('dialog', { name: 'filter tickets' }), phone: true },
+  { kind: 'FilterDisclosure sheet', rule: 'modal', path: '/tasks', opener: (page) => page.getByRole('button', { name: /^filters/ }), overlay: (page) => page.getByRole('dialog', { name: 'filter tickets' }), phone: true, check: checkFilter },
   { kind: 'sheet (page notes)', rule: 'modal', path: '/pages/overlay', opener: (page) => page.getByRole('button', { name: /^notes/ }), overlay: (page) => page.getByRole('dialog', { name: 'notes' }), phone: true },
   { kind: 'sheet (agent dock)', rule: 'modal', path: '/tasks', opener: button('agent dock'), overlay: (page) => page.getByRole('dialog', { name: 'agent', exact: true }), phone: true,
     check: checkDock },
@@ -180,6 +181,56 @@ async function check(page, { rule, path, opener, overlay }) {
   const trigger = opener(page)
   await trigger.click()
   return checkOpenOverlay(page, rule, overlay(page), trigger)
+}
+
+async function checkFilter(page, { rule, path, opener, overlay }) {
+  await page.goto(base + path)
+  const trigger = opener(page)
+  await trigger.click()
+  const disclosure = overlay(page)
+  const popup = await disclosure.elementHandle()
+  await settledOpen(page, popup)
+  const search = await disclosure.getByRole('searchbox', { name: 'search tickets', exact: true }).elementHandle()
+  const query = 'overlay'
+  await search.fill(query)
+  // The controlled search writes q after a debounce. Wait for that commit, then check the value and focus at keydown.
+  await page.waitForURL(url => url.searchParams.get('q') === query)
+  await paint(page)
+  const keys = await search.evaluateHandle(input => {
+    const events = []
+    const record = event => {
+      if (event.key !== 'Escape') return
+      events.push(event.type === 'keydown'
+        ? [event.type, event.repeat, event.target === input && document.activeElement === input ? input.value : null]
+        : [event.type, event.repeat])
+    }
+    window.addEventListener('keydown', record, { capture: true })
+    window.addEventListener('keyup', record, { capture: true })
+    return events
+  })
+  await page.keyboard.press('Escape')
+  await paint(page)
+  assert.deepEqual(await keys.jsonValue(), [['keydown', false, query], ['keyup', false]],
+    'Escape 1 is one non-repeat press from the focused, non-empty filter search')
+  assert.equal(await search.inputValue(), '', 'Escape 1 clears the filter search')
+  assert.ok(await popup.evaluate(node => node.isConnected && node.hasAttribute('data-open')) && await disclosure.isVisible(),
+    'Escape 1 keeps FilterDisclosure open')
+  assert.ok(await search.evaluate(node => node === document.activeElement), 'Escape 1 keeps focus in the filter search')
+  await page.waitForURL(url => !url.searchParams.has('q'))
+  await paint(page)
+
+  await page.keyboard.press('Escape')
+  await settledExit(page, popup)
+  await paint(page)
+  assert.deepEqual(await keys.jsonValue(), [['keydown', false, query], ['keyup', false], ['keydown', false, ''], ['keyup', false]],
+    'Escape 2 is one non-repeat press from the focused, empty filter search')
+  assert.ok(!await disclosure.isVisible(), 'Escape 2 closes FilterDisclosure')
+  assert.ok(await trigger.isVisible() && await trigger.evaluate(node => node.matches(':focus-visible')),
+    'Escape 2 restores visible focus to the filters trigger')
+
+  // Reopen for the existing palette/modal checks, including Escape from Done on the sheet.
+  await trigger.click()
+  return checkOpenOverlay(page, rule, disclosure, trigger)
 }
 
 async function checkDock(page, { rule, path, opener, overlay }) {

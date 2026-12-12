@@ -80,7 +80,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     await curl.waitFor({ state: 'hidden' })
     console.log(`ok ${engine}: / and ? inside the curl popover leave the page alone`)
 
-    const search = page.getByRole('searchbox', { name: 'search all file names' })
+    const filters = page.getByRole('button', { name: /^filters/ })
     const clickHelp = () => helpButton.click()
     // A press while the popover is open lands on its dismiss layer: it only closes the popover.
     const pressAt = async (target) => {
@@ -95,7 +95,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       ['click → trigger toggle', clickHelp, () => pressAt(helpButton), helpButton],
       ['hotkey → Escape', hotkey, () => page.keyboard.press('Escape'), helpButton],
       ['click → hotkey', clickHelp, hotkey, helpButton],
-      ['hotkey → outside', hotkey, () => pressAt(search), helpButton],
+      ['hotkey → outside', hotkey, () => pressAt(filters), helpButton],
     ]) {
       await open()
       await dialog.waitFor()
@@ -180,8 +180,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       ['ArrowLeft', column, '?folder=nested'],
       // NM-212: Escape closes the preview as it closes a list's panel, and focus goes back to the file's column.
       ['Escape', preview, '?folder=nested', column],
-      // NM-216: Escape in the empty search field gives the keys to the file's column, and the next one closes the preview.
-      ['Escape Escape', searchField, '?folder=nested', column],
+      // Search is disclosed: Escape restores the trigger without also closing the preview.
+      ['Escape', searchField, '?folder=nested&id=sample', filters],
       // NM-216: after a typed query (which clears the selection) and Escape, ↓ in the field gives the keys to the
       // Finder's column, and the next ↓ selects its first row.
       ['type Escape ArrowDown ArrowDown', searchField, '?folder=nested&id=sample', column],
@@ -192,7 +192,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await column.getByRole('option', { name: /sample.txt/, selected: true }).waitFor()
       const entries = await page.evaluate(() => history.length)
       if (focus === searchField && key.startsWith('type')) {
-        await searchField.click()
+        await page.keyboard.press('/')
+        await searchField.and(page.locator(':focus')).waitFor()
         await page.keyboard.type('sample')
         await page.waitForURL(url => url.searchParams.get('q') === 'sample')
         await page.keyboard.press('Escape')
@@ -202,11 +203,10 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         assert.equal(await column.evaluate(node => node === document.activeElement || document.activeElement.tagName), true, `${engine} ArrowDown after Escape in the search field: focus on the file's column`)
         await page.keyboard.press('ArrowDown')
       } else if (focus === searchField) {
-        await searchField.click()
+        await page.keyboard.press('/')
+        await searchField.and(page.locator(':focus')).waitFor()
         await page.keyboard.press('Escape')
-        await column.and(page.locator(':focus')).waitFor({ timeout: 2000 }).catch(() => {})
-        assert.equal(await column.evaluate(node => node === document.activeElement || document.activeElement.tagName), true, `${engine} Escape in the empty search field: focus on the file's column`)
-        await page.keyboard.press('Escape')
+        await searchField.waitFor({ state: 'hidden' })
       } else await focus.press(key)
       await page.waitForURL(url => url.search === expected, { timeout: 3000 }).catch(error => {
         if (error.name !== 'TimeoutError') throw error
@@ -214,7 +214,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       const label = `${engine} ${key} from ${focus === column ? 'active column' : focus === searchField ? 'empty search field' : 'preview'}`
       assert.equal(new URL(page.url()).search, expected, label)
       // The URL changes a frame before the router redraws the page, so focus may land just after it.
-      if (lands) await lands.and(page.locator(':focus')).waitFor({ timeout: 2000 }).catch(() => assert.fail(`${label}: focus on the file's column`))
+      if (lands) await lands.and(page.locator(':focus')).waitFor({ timeout: 2000 }).catch(() => assert.fail(`${label}: focus did not return to the expected target`))
       if (replaces) assert.equal(await page.evaluate(() => history.length), entries, `${label}: history length`)
       console.log(`ok ${label}: ${expected}`)
     }
