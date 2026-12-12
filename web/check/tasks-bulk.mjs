@@ -1,7 +1,7 @@
 // Against built worktree assets: node check/tasks-bulk.mjs http://127.0.0.1:<preview-port>
 import assert from 'node:assert/strict'
 import { chromium, webkit } from 'playwright'
-import { assertTaskRowState, taskRowMinimum } from './task-row-contract.mjs'
+import { assertTaskRowState } from './task-row-contract.mjs'
 
 const base = process.argv[2]
 assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/)
@@ -421,7 +421,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         // The rows change at apply, while the dialog is still closing.
         const atApply = await page.waitForFunction(() => {
           const link = [...document.querySelectorAll('.tasks-tickets a[data-id]')].find(node => node.textContent.startsWith('UX-200'))
-          return link?.parentElement.querySelector('.tasks-priority')?.textContent === 'urgent' && { dialog: !!document.querySelector('.tasks-bulk-dialog') }
+          return link?.parentElement.querySelector('.tasks-priority')?.textContent === 'Urgent' && { dialog: !!document.querySelector('.tasks-bulk-dialog') }
         }).then(handle => handle.jsonValue())
         const optimistic = Math.round(performance.now() - start)
         await page.getByRole('status').getByText('applying changes to 200 tickets.', { exact: true }).waitFor()
@@ -434,7 +434,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         held.release()
         held = null
         await page.waitForFunction(() => document.querySelector('.list-bulk button[aria-disabled="false"]'))
-        assert.equal(await labelOf(200), 'urgent')
+        assert.equal(await labelOf(200), 'Urgent')
         assert.equal(await page.getByText('applying changes to 200 tickets.', { exact: true }).count(), 1)
         await page.waitForTimeout(300)
         const trail = await page.evaluate(() => window.trail)
@@ -444,16 +444,16 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           tickets[199].version++
           held = delay()
           await choosePriority('low')
-          await row(200).locator('..').getByText('low', { exact: true }).waitFor()
+          await row(200).locator('..').getByText('Low', { exact: true }).waitFor()
           held.release()
           held = null
           await page.getByRole('alert').getByText('UX-200 conflict; no ticket was changed.').waitFor()
-          assert.equal(await labelOf(200), 'urgent')
+          assert.equal(await labelOf(200), 'Urgent')
           await selected(200)
           await button('reload and reapply').click()
           await page.waitForFunction(() => !document.querySelector('.tasks-bulk-message [role=alert]') &&
             document.querySelector('.list-bulk button[aria-disabled="false"]'))
-          assert.equal(await labelOf(200), 'low')
+          assert.equal(await labelOf(200), 'Low')
           assert.equal(batches[2].find(({ key }) => key === 'UX-200').version, 3)
           if (touch) {
             // A phone in select mode toggles on tap; Escape (a hardware keyboard) leaves the mode with the selection.
