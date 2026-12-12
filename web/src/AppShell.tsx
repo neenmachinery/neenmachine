@@ -266,7 +266,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   })
 
   const agentTrigger = !onAgentPage && <Tooltip content="agent dock" shortcut={<Caps shortcut={shortcuts.everywhere.agent} />}>
-    <IconButton ref={dockTrigger} className="agent-shell-trigger flex-none [@media(max-width:700px)]:size-target-coarse"
+    <IconButton ref={dockTrigger} className="agent-shell-trigger flex-none [@media(max-width:700px)]:size-target-coarse!"
       aria-label="agent dock" aria-expanded={dockVisible} aria-haspopup={dockPanel ? undefined : 'dialog'}
       aria-keyshortcuts={ariaKeys(shortcuts.everywhere.agent)} onClick={(event) => openDialog(event, toggleDock)}>
       <Icon name="agent" />
@@ -293,14 +293,14 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
             neenmachine
           </LinkButton>
           <Tooltip content="search" shortcut={<Caps shortcut={shortcuts.everywhere.palette} />}>
-            <IconButton ref={searchTrigger} className="ml-auto shrink-0 [@media(max-width:700px)]:size-target-coarse" aria-haspopup="dialog" aria-expanded={palette} aria-label="go to a page or search"
+            <IconButton ref={searchTrigger} className="ml-auto shrink-0 [@media(max-width:700px)]:size-target-coarse!" aria-haspopup="dialog" aria-expanded={palette} aria-label="go to a page or search"
               aria-keyshortcuts={ariaKeys(shortcuts.everywhere.palette)}
               onClick={(event) => openDialog(event, openPalette)}>
               <Icon name="search" />
             </IconButton>
           </Tooltip>
           {!desktop && (previewDockSlot ? createPortal(agentTrigger, previewDockSlot) : agentTrigger)}
-          <IconButton className="menu-button size-target-coarse shrink-0 text-fg! [@media(min-width:701px)]:hidden" aria-haspopup="dialog" aria-expanded={open} aria-label="open menu"
+          <IconButton className="menu-button [@media(max-width:700px)]:size-target-coarse! shrink-0 text-fg! [@media(min-width:701px)]:hidden" aria-haspopup="dialog" aria-expanded={open} aria-label="open menu"
             onClick={(event) => openDialog(event, () => setOpen(true))}>
             <ShellIcon path="M4 6h16M4 12h16M4 18h16" />
           </IconButton>
