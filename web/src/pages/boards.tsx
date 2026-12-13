@@ -3,7 +3,7 @@ import { Link, type LoaderFunctionArgs, useLoaderData, useNavigate } from 'react
 import { ListMore, ListRows } from '../ListDetail'
 import { actsOnOnePress } from '../onePress'
 import { Ago } from '../Time'
-import { buttonStyle, Button, Glyph, IconButton, Input, ListRow, PageHeader } from '../ui'
+import { buttonStyle, Button, Glyph, IconButton, NameField, ListRow, PageHeader } from '../ui'
 import { createBoard, listBoards, type BoardSummary } from './boardApi'
 import { boardTrashPath, moveBoardToTrash, PAGE_SIZE, usePages, useRowFocus } from './boardTrash'
 
@@ -19,7 +19,7 @@ export function Component() {
   // The board whose last move to trash failed.
   const [trashFailed, setTrashFailed] = useState<string>()
   const createErrorRef = useRef<HTMLParagraphElement>(null)
-  const titleInput = useRef<HTMLInputElement>(null)
+  const titleInput = useRef<HTMLTextAreaElement>(null)
   const list = useRef<HTMLUListElement>(null)
   const focus = useRowFocus(list, pages.items, () => titleInput.current)
 
@@ -57,14 +57,14 @@ export function Component() {
   }
 
   return (
-    <main className="mx-auto box-border flex w-full max-w-[1040px] flex-col px-[48px] pt-[76px] max-[900px]:px-5 max-[700px]:pt-[30px] pb-16">
+    <main className="mx-auto box-border flex w-full max-w-data flex-col px-[48px] pt-[76px] max-[900px]:px-5 max-[700px]:pt-[30px] pb-16">
       <title>board · neenmachine</title>
       <PageHeader title="Board" description="Create and open shared boards." action={
         <Button className="primary max-[700px]:min-h-target-coarse max-[700px]:px-2.5 max-[700px]:text-[12px]" form="board-create" type="submit" busy={creating}>{creating ? 'creating…' : 'create board'}</Button>
       } />
       <form id="board-create" className="mt-[43px] max-[700px]:mt-[25px] mb-5 grid max-w-[36rem] gap-1.5" onSubmit={submit} aria-describedby={createError ? 'board-create-error' : undefined}>
         <label className="font-mono text-[13px] text-fg" htmlFor="board-title">create a board</label>
-        <Input className="w-full bg-stripe px-3 max-[700px]:min-h-target-coarse max-[700px]:text-[16px]" ref={titleInput} id="board-title" name="title" placeholder="board title…" autoComplete="off" maxLength={200} required value={title}
+        <NameField className="w-full bg-stripe px-3 max-[700px]:min-h-target-coarse max-[700px]:text-[16px]" ref={titleInput} id="board-title" name="title" placeholder="board title…" autoComplete="off" maxLength={200} required value={title}
           aria-describedby={createError ? 'board-title-help board-create-error' : 'board-title-help'}
           aria-invalid={createError ? true : undefined} onChange={(event) => setTitle(event.target.value)} />
         <p id="board-title-help" className="m-0 text-muted">name it to open a shared canvas for sketching with an agent.</p>

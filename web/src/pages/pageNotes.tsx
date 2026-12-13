@@ -163,7 +163,7 @@ function Composer({ page, viewing, here, field, caret, autoFocus, online, add }:
     setAnchor(here())
     setKeep({ section: true, media: true })
   }
-  const chip = (part: 'section' | 'media', label: string) => <button type="button" className="h-[22px] max-w-full truncate rounded-control border-0 px-[6px] bg-hover text-muted [font:inherit] cursor-pointer touch-manipulation aria-pressed:bg-selected aria-pressed:text-fg aria-[pressed=false]:line-through focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-1" aria-pressed={keep[part]}
+  const chip = (part: 'section' | 'media', label: string) => <button type="button" className="h-[22px] max-w-full wrap-anywhere rounded-control border-0 px-[6px] bg-hover text-muted [font:inherit] cursor-pointer touch-manipulation aria-pressed:bg-selected aria-pressed:text-fg aria-[pressed=false]:line-through focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-1" aria-pressed={keep[part]}
     title={keep[part] ? 'press to leave this out of the note' : 'press to add this to the note'}
     onClick={() => setKeep(keep => ({ ...keep, [part]: !keep[part] }))}>{label}</button>
   return <form className="page-notes-compose grid gap-[6px]" onSubmit={event => { event.preventDefault(); save() }}>
@@ -210,10 +210,10 @@ function Note({ note, online, pending, failure, write, onLeave }: {
   const anchor = anchorLine(note)
   return <li ref={row} className={`page-note grid grid-cols-[minmax(0,1fr)] gap-[3px] border-t border-line-soft py-[10px] last:border-b [&_.button:focus-visible]:-outline-offset-2 ${note.pending ? 'opacity-60' : ''} ${resolved ? '[&_.page-note-text]:text-muted' : ''}`}
     aria-busy={note.pending || pending || undefined}>
-    <p className="page-note-meta flex gap-[.35em] text-muted font-mono text-[12px]/[18px] [block-size:1.5em] tabular-nums whitespace-nowrap [&>:not(.page-note-author,.page-note-anchor)]:flex-none">
-      {!note.pending && note.author && <span className="page-note-author flex-[0_1_auto] min-w-0 overflow-hidden text-ellipsis" title={note.author}>{note.author}</span>}
+    <p className="page-note-meta flex flex-wrap gap-x-[.35em] text-muted font-mono text-[12px]/[18px] min-h-[1.5em] tabular-nums wrap-anywhere [&>:not(.page-note-author,.page-note-anchor)]:flex-none">
+      {!note.pending && note.author && <span className="page-note-author flex-[0_1_auto] min-w-0 wrap-anywhere" title={note.author}>{note.author}</span>}
       {!note.pending && <span>{note.author ? '· ' : ''}#{note.id}</span>}
-      <span className="page-note-anchor shrink-[10000] min-w-0 overflow-hidden text-ellipsis" title={anchor}>{note.pending ? '' : '· '}{anchor}</span>
+      <span className="page-note-anchor min-w-0 wrap-anywhere" title={anchor}>{note.pending ? '' : '· '}{anchor}</span>
       {note.pending ? <span>· saving…</span> : <>
         <span>· <Ago iso={note.created_at} /></span>
         <span className="page-note-status aria-hidden:invisible" aria-hidden={!resolved || undefined}>· resolved</span>
@@ -291,7 +291,7 @@ function NoteActions({ note, online, pending, failed, write }: { note: ShownNote
       onClick={() => setAsk(true)}>delete…</Button>
     {resolved && (version || resolver) && <span className="flex gap-[.3em] min-w-0 ms-auto text-muted font-mono text-[12px]/[18px] whitespace-nowrap" title={[version, resolver].filter(Boolean).join(' ')}>
       {version && <span className="flex-none">{version}</span>}
-      {resolver && <span className="overflow-hidden text-ellipsis">{version && ' '}{resolver}</span>}
+      {resolver && <span className="wrap-anywhere">{version && ' '}{resolver}</span>}
     </span>}
   </div>
 }

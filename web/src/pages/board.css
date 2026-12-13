@@ -6,7 +6,7 @@
 
   /* Keep drawing tools at the bottom, away from the header, zoom and minimap. */
   .board-canvas .excalidraw .shapes-section {
-    position: absolute; top: calc(100% - max(76px, calc(64px + env(safe-area-inset-bottom)))); left: 50%;
+    position: fixed; top: auto; bottom: max(76px, calc(64px + env(safe-area-inset-bottom))); left: calc((100% + var(--sidebar-width, 0px)) / 2);
     transform: translateX(-50%);
   }
   .board-canvas .excalidraw .App-menu_top .App-toolbar { border: 1px solid var(--color-line-control); border-radius: var(--radius-control); box-shadow: none; }
@@ -28,14 +28,17 @@
     .board-canvas .excalidraw label.ToolIcon,
     .board-canvas .excalidraw .App-bottom-bar button { min-width: 44px; min-height: 44px; }
   }
+  /* Zen mode slides these controls outside the desktop editor. Remove the hidden tab stops. */
+  .board-canvas .excalidraw .undo-redo-buttons.layer-ui__wrapper__footer-left--transition-bottom { display: none; }
+
   @media (max-width: 700px) {
     .board-canvas .excalidraw .App-toolbar-container:has(.App-toolbar--mobile) {
       position: fixed; z-index: 6; top: auto; right: auto; bottom: calc(76px + env(safe-area-inset-bottom)); left: 50%;
       transform: translateX(-50%);
     }
-    /* Nine 44px tools need a scroll strip on a phone; no gaps so Eraser peeks at 390px. */
-    .board-canvas .excalidraw .App-toolbar--mobile { max-width: calc(100vw - 16px); overflow-x: auto; }
-    .board-canvas .excalidraw .App-toolbar--mobile .Stack_horizontal { gap: 0; }
+    /* Keep every 44px tool reachable, on a second row when necessary. */
+    .board-canvas .excalidraw .App-toolbar--mobile { width: max-content; max-width: calc(100vw - 16px); }
+    .board-canvas .excalidraw .App-toolbar--mobile .Stack_horizontal { flex-wrap: wrap; justify-content: center; gap: 0; }
     .board-canvas .excalidraw .App-bottom-bar > .Island:not(:has(.panelColumn)) { width: fit-content; min-width: 0; }
   }
 }

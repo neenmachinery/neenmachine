@@ -26,9 +26,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
     const boxes = await diffs.evaluateAll(nodes => nodes.map(node => [node.clientWidth, node.scrollWidth]))
     const shown = files.filter(file => file.patch)
     assert.equal(boxes.length, shown.length)
-    const expected = shown.flatMap((file, i) => file.patch.trim() && boxes[i][1] > boxes[i][0]
-      ? [`${file.filename ?? 'unnamed file'} diff`] : [])
-    assert.ok(expected.length, 'the fixture must include a rendered overflowing patch')
+    assert.ok(shown.some(file => file.patch.split('\n').some(line => line.length > 120)), 'the fixture must include a long diff line')
+    const expected = shown.map(file => `${file.filename ?? 'unnamed file'} diff`)
     const reached = []
     await panel.focus()
     for (let i = 0; i < files.length * 2 + 2 && reached.length < expected.length; i++) {
@@ -37,20 +36,20 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       if (name !== undefined) reached.push(name)
     }
     try {
-      assert.deepEqual(reached, expected, `${engine}: Tab must reach each overflowing diff with its exact filename as its name`)
-      for (const name of expected) {
+      assert.deepEqual(reached, expected, `${engine}: Tab must reach each diff with its exact filename as its name`)
+      for (const [index, name] of expected.entries()) {
         const region = panel.getByRole('region', { name, exact: true })
         await region.focus()
+        assert.equal(boxes[index][0], boxes[index][1], `${engine}: ${name} wraps without clipping`)
         const selected = page.url()
-        const start = await region.evaluate(node => node.scrollLeft)
-        await page.keyboard.press('ArrowRight')
-        const right = await region.evaluate(node => node.scrollLeft)
-        assert.ok(right > start, `${engine}: ArrowRight reveals hidden columns in ${name}`)
-        await page.keyboard.press('ArrowLeft')
-        assert.ok(await region.evaluate(node => node.scrollLeft) < right, `${engine}: ArrowLeft scrolls back in ${name}`)
-        assert.equal(page.url(), selected)
+        for (const key of ['ArrowRight', 'ArrowLeft']) {
+          await page.keyboard.press(key)
+          assert.equal(await region.evaluate(node => node.scrollLeft), 0, `${engine}: ${key} cannot move ${name} horizontally`)
+          assert.equal(page.url(), selected)
+          assert.ok(await region.evaluate(node => node === document.activeElement))
+        }
       }
-      console.log(`${engine}: ${expected.length} named overflowing diffs reached by Tab and scrolled`, boxes)
+      console.log(`${engine}: ${expected.length} named wrapped diffs reached by Tab`, boxes)
     } catch (error) {
       failures.push(error)
       console.error(`${error}\nrendered client/scroll widths: ${JSON.stringify(boxes)}`)

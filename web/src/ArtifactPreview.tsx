@@ -20,7 +20,7 @@ const textCap = 1_000_000
 
 const previewCode = 'max-h-[70vh] overflow-auto px-[12px] py-[10px] border border-line-soft rounded-control font-mono text-[12px]/[18px] wrap-anywhere'
 const previewPre = `${previewCode} m-0 whitespace-pre-wrap [tab-size:4]`
-const previewCell = 'px-[10px] py-[4px] border-b border-b-line-soft text-left align-top whitespace-pre-wrap'
+const previewCell = 'wrap-anywhere px-[10px] py-[4px] border-b border-b-line-soft text-left align-top whitespace-pre-wrap'
 
 // A file's panel header: the same on the artifacts list and in the activity panel.
 export function ArtifactHead({ artifact }: { artifact: Artifact }) {
@@ -250,8 +250,8 @@ function TablePreview({ name, text, delimiter, notes }: { name: string; text: st
   const [head, ...body] = table.rows
   return (
     <>
-      <div className="table-scroll max-h-[70vh] overflow-auto border border-line-soft rounded-control" tabIndex={0} role="region" aria-label={`${name} preview`}>
-        <table className="border-collapse text-[12px]">
+      <div className="max-h-[70vh] overflow-y-auto border border-line-soft rounded-control" tabIndex={0} role="region" aria-label={`${name} preview`}>
+        <table className="w-full table-fixed border-collapse text-[12px]">
           <thead><tr>{head.map((cell, i) => <th className={`${previewCell} sticky top-0 bg-canvas font-medium`} key={i} scope="col">{cell}</th>)}</tr></thead>
           <tbody>{body.map((row, r) => <tr key={r}>{row.map((cell, i) => <td className={previewCell} key={i}>{cell}</td>)}</tr>)}</tbody>
         </table>

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { assertRouteWidths } from './route-width-fixtures.mjs'
+
 import { settledExit } from './settled-overlay.mjs'
 import { chromium, webkit } from 'playwright'
 import { healthFixture } from './machine-health-fixture.mjs'
@@ -752,6 +754,9 @@ async function assertMobileTopBar(browser, browserName, pointer) {
 for (const [browserName, browserType] of browsers) {
   const browser = await browserType.launch()
   try {
+    await assertRouteWidths(browser, browserName, base)
+    if (process.env.SWEEP_WIDTH_ONLY === '1') continue
+
     for (const pointer of ['fine', 'coarse']) await assertMobileTopBar(browser, browserName, pointer)
     await replayEmptySearchRetry(browser)
     await replayPopupTab(browser, browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
@@ -804,6 +809,7 @@ for (const [browserName, browserType] of browsers) {
   }
 }
 
+if (process.env.SWEEP_WIDTH_ONLY !== '1') {
 const smallestWidth = Math.min(...inventory.map(({ width }) => width))
 const smallestHeight = Math.min(...inventory.map(({ height }) => height))
 const tightestBrand = brands.reduce((least, brand) => brand.slack < least.slack ? brand : least)
@@ -812,3 +818,4 @@ console.log(`targets: ${smallestWidth.toFixed(2)}px minimum width, ${smallestHei
 console.log(`expanded desktop brand: ${tightestBrand.slack.toFixed(2)}px slack before the next control, ${tightestBrand.text}px neenmachine label (${tightestBrand.label})`)
 console.log(`minimum sidebar: ${minimumSidebar.length} cases at ${minimumSidebar[0].width}px, ${Math.round(minimumSidebar.reduce((sum, { ms }) => sum + ms, 0))}ms added`)
 console.log(`scroll containment: ${containment.length}/${matrixCases} routes kept the document at the viewport height`)
+}

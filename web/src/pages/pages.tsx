@@ -298,11 +298,11 @@ export function Component() {
       <Meta page={page} part={parts.get(page.id)} />
       {!narrowed && <Cover key={page.cover_url} page={page} />}
       {match ? <Snippet match={match} /> : page.subtitle && <span className="line-clamp-2 wrap-anywhere text-[13px]/[20px] text-muted">{page.subtitle}</span>}
-      {!!page.tags.length && <span className={`${cardTail} mt-1.5 flex flex-wrap gap-x-2 font-mono`}>{page.tags.slice(0, 3).map(value => <span key={value} className="max-w-full truncate text-[12px]/[18px] text-muted before:content-['#']" title={value}>{value}</span>)}
-        {page.tags.length > 3 && <span className="max-w-full truncate text-[12px]/[18px] text-muted">+{page.tags.length - 3}</span>}</span>}
+      {!!page.tags.length && <span className={`${cardTail} mt-1.5 flex flex-wrap gap-x-2 font-mono`}>{page.tags.slice(0, 3).map(value => <span key={value} className="max-w-full wrap-anywhere text-[12px]/[18px] text-muted before:content-['#']" title={value}>{value}</span>)}
+        {page.tags.length > 3 && <span className="max-w-full wrap-anywhere text-[12px]/[18px] text-muted">+{page.tags.length - 3}</span>}</span>}
     </Link>
   </li>)}</ul>
-  return <main className="pages mx-auto box-border flex h-full w-full max-w-[1040px] flex-col px-[48px] pt-[76px] max-[900px]:px-5 max-[700px]:pt-[30px] max-[700px]:[&_button]:min-h-target-coarse max-[700px]:[&_button]:min-w-target-coarse [@media(max-width:700px)]:[&_.input]:text-[16px] pointer-coarse:[&_.input]:text-[16px]">
+  return <main className="pages mx-auto box-border flex h-full w-full max-w-data flex-col px-[48px] pt-[76px] max-[900px]:px-5 max-[700px]:pt-[30px] max-[700px]:[&_button]:min-h-target-coarse max-[700px]:[&_button]:min-w-target-coarse [@media(max-width:700px)]:[&_.input]:text-[16px] pointer-coarse:[&_.input]:text-[16px]">
     <title>pages · neenmachine</title>
     <PageHeader title="Pages" description="Browse published pages." action={publishButton} />
     <div className="mt-[43px] max-[700px]:mt-[25px] flex min-h-[50px] shrink-0 items-center justify-between gap-2 bg-toolbar px-4">

@@ -6,7 +6,7 @@ import { Link, useLocation } from 'react-router'
 import { draftKey, hasSessionDraft, readSessionDraft, useDraftScope, useDraftUnload, useSessionDraft } from '../sessionDraft'
 import { Time } from '../Time'
 import { Markdown } from '../Markdown'
-import { Input, Button, buttonStyle } from '../ui'
+import { NameField, Input, Button, buttonStyle } from '../ui'
 import { ApiError, type Arc, arcStatuses, type ArcStatus, type Doc, failure, formatLinks, get, invalidField, isArc, isDoc, isPage, isProject, isTicket, type Page, parseLabels, parseLinks, priorities, type Priority, type Project, projectPath, request, type Status, statuses, type Ticket, type TrashEntry } from './tasksApi'
 import { moveToTrash } from './tasksTrashQuery'
 import { pageSize, NEW, statusName, plural, taskTrashPath } from './tasksFilters'
@@ -169,7 +169,7 @@ export function ArcForm({ arc, project, busy, error, formRef, onSubmit, onCancel
     {!arc && <h2>new arc in {project.key}</h2>}
     <DraftReview draft={draft} /><fieldset className="grid gap-[16px] min-w-0 border-0 p-0 m-0" disabled={pending || !!draft.stale}>
     <div className="grid min-w-0 gap-1.5"><label className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted" htmlFor="arc-title">title</label>
-      <Input id="arc-title" name="title" required maxLength={200} value={draft.values.title} onChange={draft.input} autoFocus autoComplete="off" /></div>
+      <NameField id="arc-title" name="title" required maxLength={200} value={draft.values.title} onChange={draft.input} autoFocus autoComplete="off" /></div>
     <div className="grid min-w-0 gap-1.5"><label className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted" htmlFor="arc-status">status</label>
       <select id="arc-status" className="box-border h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) appearance-none rounded-control border border-line-control bg-canvas bg-no-repeat bg-position-[right_8px_center] [background-image:url(data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='10'%20height='10'%20viewBox='0%200%2010%2010'%3E%3Cpath%20d='M2%203.5%205%206.5%208%203.5'%20fill='none'%20stroke='%23888'%20stroke-width='1.4'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E)] pl-[8px] pr-[26px] cursor-pointer font-mono text-[13px]/[20px] text-fg [&>option]:bg-canvas [&>option]:text-fg focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="status" value={draft.values.status} onChange={draft.input} autoComplete="off">
         {arcStatuses.map((status) => <option key={status} value={status}>{statusName(status)}</option>)}
@@ -262,7 +262,7 @@ export function ProjectForm({ project, busy, error, formRef, onSubmit, onCancel,
       )}
       <div className="grid min-w-0 gap-1.5">
         <label className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted" htmlFor="project-name">name</label>
-        <Input id="project-name" name="name" required maxLength={200} value={draft.values.name} onChange={draft.input} autoFocus={!!project} autoComplete="off" />
+        <NameField id="project-name" name="name" required maxLength={200} value={draft.values.name} onChange={draft.input} autoFocus={!!project} autoComplete="off" />
       </div>
       <div className="grid min-w-0 gap-1.5">
         <label className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted" htmlFor="project-description">description <span className="text-muted font-normal">markdown</span></label>
@@ -364,7 +364,7 @@ export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, 
       </div>
       <div className="grid min-w-0 gap-1.5">
         <label className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted" htmlFor="ticket-title">title</label>
-        <Input id="ticket-title" name="title" required maxLength={200} value={draft.values.title} onChange={draft.input} autoFocus autoComplete="off" />
+        <NameField id="ticket-title" name="title" required maxLength={200} value={draft.values.title} onChange={draft.input} autoFocus autoComplete="off" />
       </div>
       <div className="grid grid-cols-3 gap-4 [@media(max-width:700px)]:grid-cols-1 grid-cols-2">
         <div className="grid min-w-0 gap-1.5">
@@ -435,7 +435,7 @@ export function DocForm({ doc, project, busy, error, formRef, onSubmit, onCancel
       <DraftReview draft={draft} /><fieldset className="grid gap-[16px] min-w-0 border-0 p-0 m-0" disabled={pending || !!draft.stale}>
       <div className="grid min-w-0 gap-1.5">
         <label className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted" htmlFor="doc-title">title</label>
-        <Input id="doc-title" name="title" required maxLength={200} value={draft.values.title} onChange={draft.input} autoFocus autoComplete="off" />
+        <NameField id="doc-title" name="title" required maxLength={200} value={draft.values.title} onChange={draft.input} autoFocus autoComplete="off" />
       </div>
       <div className="grid min-w-0 gap-1.5">
         <div className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted">

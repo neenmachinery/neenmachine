@@ -41,7 +41,7 @@ function More({ left, more, loadMore }: { left: number | null; more: string; loa
 }
 
 function Cell({ iso }: { iso: string }) {
-  return <span className="cell truncate text-end text-[12px] text-muted time [@container(max-width:300px)]:hidden w-[5.5rem] [@media(min-width:701px)]:[@container(max-width:700px)]:[.list-detail.open_&]:block [@media(min-width:701px)]:[@container(max-width:520px)]:[.list-detail.open_&]:hidden"><Ago iso={iso} /></span>
+  return <span className="cell wrap-anywhere text-end text-[12px] text-muted time [@container(max-width:300px)]:hidden w-[5.5rem] [@media(min-width:701px)]:[@container(max-width:700px)]:[.list-detail.open_&]:block [@media(min-width:701px)]:[@container(max-width:520px)]:[.list-detail.open_&]:hidden"><Ago iso={iso} /></span>
 }
 
 function GroupBar({ name, count, controls }: { name: string; count: number; controls?: ReactNode }) {
@@ -64,8 +64,8 @@ export function Projects({ data, path, q, filterControl, backFocus, onCreated, o
       renderGroupHeader={(_, rows) => <GroupBar name="Projects" count={rows.length} controls={filterControl} />}
       title={({ project }) => <><span className="tasks-key font-mono text-[12px]/[18px] shrink-0 text-muted font-normal">{project.key}</span><span className="row-title min-w-0 py-2 font-sans text-[16px]/[1.35] whitespace-normal wrap-anywhere">{project.name}</span></>}
       meta={({ project }) => <>
-        {project.archived && <span className="cell truncate text-end text-[12px] text-muted inline-block px-[6px] text-[11px]/[18px] font-medium no-underline whitespace-nowrap shrink-0 mr-[8px]">archived</span>}
-        <span className="cell truncate text-end text-[12px] text-muted tasks-count w-[4.5rem] [@container(max-width:360px)]:w-auto [@container(max-width:360px)]:pr-(--spacing-gutter) [@container(max-width:360px)]:[&+.time]:hidden">{project.open_ticket_count} open</span>
+        {project.archived && <span className="cell wrap-anywhere text-end text-[12px] text-muted inline-block px-[6px] text-[11px]/[18px] font-medium no-underline whitespace-nowrap shrink-0 mr-[8px]">archived</span>}
+        <span className="cell wrap-anywhere text-end text-[12px] text-muted tasks-count w-[4.5rem] [@container(max-width:360px)]:w-auto [@container(max-width:360px)]:pr-(--spacing-gutter) [@container(max-width:360px)]:[&+.time]:hidden">{project.open_ticket_count} open</span>
         <Cell iso={project.updated_at} />
       </>}
       href={({ project }) => `/tasks?view=tickets&project=${encodeURIComponent(project.key)}`}

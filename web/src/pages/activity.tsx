@@ -9,7 +9,7 @@ import { textWorker, usePrefetchTextWorker, useTextWorker } from '../textWorker'
 import type { MarkdownProps } from '../Markdown'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
-import { Button, buttonStyle, type ChoiceOption, CutStart, Glyph as FileGlyph, PageHeader, Popover, SearchField, Select, metaStyle, factsStyle } from '../ui'
+import { Button, buttonStyle, type ChoiceOption, Glyph as FileGlyph, PageHeader, Popover, SearchField, Select, metaStyle, factsStyle } from '../ui'
 import { kindOfName } from './artifactsApi'
 import { isArcRef, isComment, priorities as ticketPriorities, statuses, type Comment, type Status, type Ticket } from './tasksApi'
 import { statusName } from './tasksFilters'
@@ -414,7 +414,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
   // The shared summary supplies the destination once it knows the file's current folder.
   const openArtifact = artifact && typeof event.url === 'string' && /^\/artifacts\/[0-9a-f]{32}$/.test(event.url)
     ? <p><Link data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={event.url}>open in artifacts</Link></p> : null
-  return <article className="event-detail [&_.button:not([role=tab])]:mt-2
+  return <article className="event-detail wrap-anywhere [&_.button:not([role=tab])]:mt-2
     [&_.artifact-actions_.button:not(.primary)]:border-transparent [&_.artifact-actions_.button:not(.primary)]:hover:border-transparent [&_.artifact-actions_.button:not(.primary)]:active:border-transparent" aria-busy={reply === 'loading' || retrying}>
     {kindLine}
     {parent || artifact ? <p>{title}</p> : <h2>{title ?? 'activity event'}</h2>}
@@ -543,28 +543,8 @@ function BodyText({ text, truncated, empty, markdown }: { text: Text; truncated:
 // cannot, the patch shows as plain text.
 function Diff({ filename, patch, language }: { filename: Text; patch: string; language?: string }) {
   const lines = useTextWorker<DiffLine[]>((done) => textWorker.diff(patch, language, done), patch, language)
-  const box = useRef<HTMLPreElement>(null)
-  const [scrollable, setScrollable] = useState(false)
-  useEffect(() => {
-    const pre = box.current!
-    const readable = patch.trim() !== ''
-    const measure = () => setScrollable(readable && pre.scrollWidth > pre.clientWidth)
-    // The panel can resize, and the worker can change the width of its contents.
-    const observer = new ResizeObserver(measure)
-    observer.observe(pre)
-    observer.observe(pre.firstElementChild!)
-    measure()
-    return () => observer.disconnect()
-  }, [patch])
-  return <pre ref={box} className="diff mt-[.4rem] mb-0 mx-0 py-[.6rem] px-0 overflow-x-auto bg-hover rounded-control font-mono text-[12px]/[18px] whitespace-pre [tab-size:4] [&>code]:inline-block [&>code]:min-w-full [&>code]:text-[1em] [&>code>span]:block [&>code>span]:px-[.8rem]" tabIndex={scrollable ? 0 : -1}
-    role={scrollable ? 'region' : undefined} aria-label={scrollable ? `${filename ?? 'unnamed file'} diff` : undefined}
-    onKeyDown={event => {
-      if (!scrollable || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
-      // WebKit doesn't reliably scroll a focused pre with horizontal arrow keys.
-      event.preventDefault()
-      event.currentTarget.scrollLeft += event.key === 'ArrowLeft' ? -40 : 40
-    }}>
+  return <pre className="diff mt-[.4rem] mb-0 mx-0 py-[.6rem] px-0 bg-hover rounded-control font-mono text-[12px]/[18px] whitespace-pre-wrap wrap-anywhere [tab-size:4] [&>code]:block [&>code]:text-[1em] [&>code>span]:block [&>code>span]:px-[.8rem]" tabIndex={0}
+    role="region" aria-label={`${filename ?? 'unnamed file'} diff`}>
     <code>{lines ? lines.map(({ kind, text, html }, n) => <span key={n} className={`${kind}${kind === 'add' ? ' bg-[color-mix(in_srgb,var(--color-added)_14%,transparent)]' : kind === 'del' ? ' bg-[color-mix(in_srgb,var(--color-deleted)_14%,transparent)]' : kind === 'hunk' ? ' text-muted' : ''}`}>
       {html ? <>{text[0]}<span className={highlightStyle} dangerouslySetInnerHTML={{ __html: html }} /></> : text || ' '}
     </span>) : <span>{patch}</span>}</code>
@@ -610,7 +590,7 @@ function PrDetail({ detail, markdown }: { detail: Extract<Detail, { type: 'githu
   }
   const files = detail.files?.length ?? 0
   return <>
-    <div role="tablist" className="sticky top-(--sticky-bar) z-1 mt-2 mb-0 -mx-[28px] box-border flex h-(--pr-tabs-height) gap-[4px] border-b border-line-soft bg-canvas px-[28px] py-[6px] [@media(max-width:700px)]:-mx-[16px] [@media(max-width:700px)]:px-[16px]" aria-label="pull request" onKeyDown={onKeyDown}>
+    <div role="tablist" className="sticky top-(--sticky-bar) z-1 mt-2 mb-0 box-border flex h-(--pr-tabs-height) gap-[4px] border-b border-line-soft bg-canvas py-[6px]" aria-label="pull request" onKeyDown={onKeyDown}>
       {prTabs.map(name => <Button key={name} ref={button => { buttons.current[name] = button }}  role="tab"
         id={`${id}-${name}`} className="ghost" compact aria-selected={name === tab} aria-controls={name === tab ? `${id}-panel` : undefined}
         tabIndex={name === tab ? 0 : -1} onClick={() => name !== tab && show(name, false)}>
@@ -633,10 +613,7 @@ function PrDetail({ detail, markdown }: { detail: Extract<Detail, { type: 'githu
             const section = document.getElementById(`${id}-file-${n}`)
             section?.scrollIntoView({ block: 'start' })
             section?.focus({ preventScroll: true })
-          }}><CutStart className="min-w-0 flex-1 @container overflow-hidden text-clip whitespace-nowrap text-left font-mono text-[12px]/[18px]
-            [&>bdi]:[--cut:min(100%_-_100cqw,(100%_-_100cqw)_*_1000)] [&>bdi]:relative [&>bdi]:inline-block
-            [&>bdi>span]:inline-block [&>bdi>span]:[mask-image:linear-gradient(to_right,transparent_calc(var(--cut)_+_1em),#000_calc(var(--cut)_+_1.75em))]
-            [&>bdi]:before:content-['…'/''] [&>bdi]:before:pointer-events-none [&>bdi]:before:absolute [&>bdi]:before:left-(--cut)">{file.filename ?? 'unnamed file'}</CutStart><Counts file={file} /></a>
+          }}><span className="min-w-0 flex-1 wrap-anywhere text-left font-mono text-[12px]/[18px]">{file.filename ?? 'unnamed file'}</span><Counts file={file} /></a>
         </li>)}</ul>}
         {detail.files.map((file, n) => <section key={n} id={`${id}-file-${n}`} tabIndex={-1} className="diff-file mt-[1.25rem] focus:outline-none">
           <p className={`${metaStyle} mt-[.35rem] mb-0 mx-0 text-[12px]`}>
@@ -829,8 +806,8 @@ function Timeline({ query, initial, tick, onClear }: { query: string; initial?: 
         {displayTitle(event)}
       </span></>}
       meta={event => <>
-        <span className="cell truncate text-end font-mono text-[12px]/[18px] text-muted w-auto max-w-52 pr-[16px] [@media(max-width:700px)]:hidden [@container(max-width:560px)]:hidden">{event.scope ?? event.source}</span>
-        <time className="cell truncate text-end text-[12px] text-muted time [@container(max-width:300px)]:hidden w-[4.75rem]" dateTime={event.occurred_at}>{clock.format(new Date(event.occurred_at))}</time>
+        <span className="cell wrap-anywhere text-end font-mono text-[12px]/[18px] text-muted w-auto max-w-52 pr-[16px] [@media(max-width:700px)]:hidden [@container(max-width:560px)]:hidden">{event.scope ?? event.source}</span>
+        <time className="cell wrap-anywhere text-end text-[12px] text-muted time [@container(max-width:300px)]:hidden w-[4.75rem]" dateTime={event.occurred_at}>{clock.format(new Date(event.occurred_at))}</time>
       </>}
       href={event => itemHref(event.url)}
       panel={(id, event) => <EventPanel key={id} id={id} item={event && { ...event, id: Number(id) }} />}
@@ -882,7 +859,7 @@ export function Component() {
     ...sources.filter(({ name }) => !source || name === source).flatMap(({ name, status }) =>
       kinds[name].filter(value => status !== 'not_configured' || kind === `${name}:${value}`).map(value => ({ value: `${name}:${value}`, label: label(value), group: source ? undefined : name, icon: <Glyph source={name} kind={value} /> })))]
 
-  return <main className="activity mx-auto box-border flex h-full w-full max-w-[1040px] flex-col px-[48px] pt-[76px] max-[900px]:px-5 max-[700px]:pt-[30px] [&>.list-detail]:min-h-0 [&>.list-detail]:flex-1
+  return <main className="activity mx-auto box-border flex h-full w-full max-w-data flex-col px-[48px] pt-[76px] max-[900px]:px-5 max-[700px]:pt-[30px] [&>.list-detail]:min-h-0 [&>.list-detail]:flex-1
     [&>.list-detail>.list-column]:h-full [&>.list-detail>.list-column]:overflow-auto
     [&_.list-column]:[--group-label-height:44px] [&_.rows>.row]:min-h-[47px] [&_.rows>.row]:grid-cols-[minmax(0,1fr)] [&_.rows>.row:nth-child(odd):not([data-current],[data-picked])]:bg-stripe [@media(hover:hover)_and_(pointer:fine)]:[&_.rows>.row:not([data-current],[data-picked]):hover]:bg-hover [&_.rows>.row>[data-id]]:min-h-[47px] [&_.rows>.row>[data-id]]:min-w-0 [&_.rows>.row>[data-id]]:py-2
     [&_.detail-panel:has([role=tablist])]:[--sticky-tabs:var(--pr-tabs-height)]">

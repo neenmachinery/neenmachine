@@ -63,7 +63,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           const current = page.locator('.crumbs').getByRole('link', { name: path[depth - 1].name, exact: true })
           await current.waitFor()
           const data = await current.evaluate(el => {
-            const header = el.closest('.content-header'), crumbs = el.closest('.crumbs')
+            const header = el.closest('.artifact-toolbar'), crumbs = el.closest('.crumbs')
             const visible = a => a.getClientRects().length && getComputedStyle(a).visibility === 'visible'
             return {
               current: [el.clientWidth, el.scrollWidth],
@@ -81,7 +81,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             assert.deepEqual(data.controls, [], 'visible header controls must be hit-testable')
           })
           if (shots && engine === 'chromium' && depth === 5 && [1024, 1280].includes(width)) {
-            await page.locator('.content-header').screenshot({ path: join(shots, `nm-ux-r9-header-${width}.png`) })
+            await page.locator('.artifact-toolbar').screenshot({ path: join(shots, `nm-ux-r9-header-${width}.png`) })
           }
         }
         if (![390, 900].includes(width)) continue

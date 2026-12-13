@@ -42,6 +42,8 @@
 }
 
 @theme static {
+  --container-data: 100rem;
+  --container-reading: 75ch;
   --color-*: initial;
   --font-*: initial;
   --radius-*: initial;
@@ -104,7 +106,7 @@
     --layer-dialog: 24;
     --layer-popup: 30;
     --layer-notice: 40;
-    font: 15px/24px var(--font-sans);
+    font: 100%/24px var(--font-sans);
     color: var(--color-fg);
     background: var(--color-canvas);
     -webkit-font-smoothing: antialiased;
@@ -140,7 +142,7 @@
 
   @media (forced-colors: active) { :root { --focus-ring-color: Highlight; } }
 
-  body { margin: 0; overscroll-behavior: none; }
+  body { font-size: 15px; margin: 0; overscroll-behavior: none; }
   @media (max-width: 700px) { :root { --spacing-gutter: 16px; } }
   @media (pointer: coarse) { :root { --spacing-control: var(--spacing-target-coarse); } }
   @media (max-width: 700px), (any-pointer: coarse) { :root { --spacing-row: var(--spacing-target-coarse); } }

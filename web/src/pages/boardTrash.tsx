@@ -173,7 +173,7 @@ export function Component() {
       <ContentHeader title="board trash">
         <Link ref={close} data-primitive="" data-ui="button" className={`${buttonStyle} button ghost min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to="/board">close trash</Link>
       </ContentHeader>
-      <div className="box-border w-full max-w-[44rem] px-gutter pt-[24px] pb-[64px] [@media(width<=480px)]:pt-[16px]">
+      <div className="box-border w-full max-w-data mx-auto px-gutter pt-[24px] pb-[64px] [@media(width<=480px)]:pt-[16px]">
         <section className="[&>.list-note]:mt-[12px] [&>.list-note]:p-0" aria-labelledby="trash-heading">
           <h2 className="mx-[8px] mt-[24px] mb-[8px] text-[13px]/[18px]" id="trash-heading">in trash</h2>
           {pages.total === 0 ? (
@@ -184,7 +184,7 @@ export function Component() {
               {pages.items.map((board) => (
                 <li key={board.id} data-board={board.id} className="flex flex-wrap items-center gap-x-[16px] gap-y-[6px] py-[6px] pl-[8px]">
                   <span className="grid min-w-0 flex-1 gap-[2px] [@media(width<=480px)]:basis-full">
-                    <span className="min-w-0 truncate [@media(width<=480px)]:w-full [@media(width<=480px)]:whitespace-normal [@media(width<=480px)]:wrap-anywhere">{board.title}</span>
+                    <span className="min-w-0 wrap-anywhere [@media(width<=480px)]:w-full [@media(width<=480px)]:whitespace-normal [@media(width<=480px)]:wrap-anywhere">{board.title}</span>
                     <span className="flex flex-none gap-[12px] whitespace-nowrap font-mono text-[12px]/[18px] text-muted [@media(width<=480px)]:w-full [@media(width<=480px)]:gap-[8px] flex-wrap gap-y-0"><span>deleted <Ago iso={board.deleted_at} /></span><span>{purges(board.purge_at)}</span></span>
                   </span>
                   <span className="board-trash-actions ml-auto flex flex-none gap-[4px]">

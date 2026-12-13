@@ -5,7 +5,7 @@ import { Dialog } from '../Dialog'
 import { FilterDisclosure } from '../FilterDisclosure'
 import { Publication } from './pagePublication'
 import { CopyButton, failure, shellQuote } from './artifactCommands'
-import { type ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Link, matchPath, useLocation, useNavigate } from 'react-router'
 import { useArtifactUploads } from './artifactUploads'
 import { ListDetail, phone } from '../ListDetail'
@@ -13,7 +13,7 @@ import { usePrefetchTextWorker } from '../textWorker'
 import { size } from '../size'
 import { notice } from '../notice'
 import { shortcuts } from '../shortcuts'
-import { buttonStyle, IconButton, Input, Button, CutStart, focusList, Glyph, Icon, ignoreHotkey, Menu, PageHeader, PageState, Popover, useFinderColumns } from '../ui'
+import { buttonStyle, IconButton, NameField, Button, focusList, Glyph, Icon, ignoreHotkey, Menu, PageHeader, PageState, Popover, useFinderColumns } from '../ui'
 import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { ArtifactHead, Where } from '../ArtifactPreview'
 import { ArtifactView, FolderPicker, useMoveFile } from './artifact'
@@ -23,7 +23,7 @@ import { Trash } from './artifactsTrash'
 
 // The route sets geometry on the existing ContentHeader and ListDetail seams.
 export const artifactShell = [
-  'artifacts [.content>&]:flex [.content>&]:flex-col [.content>&]:max-w-none [.content>&]:h-full',
+  'artifacts [.content>&]:flex [.content>&]:flex-col [.content>&]:max-w-data [.content>&]:mx-auto [.content>&]:h-full',
   '[.content>&]:p-0 [container:artifacts/inline-size] [&_.list-detail]:flex-1 [&_.list-detail]:min-h-0 [&_.list-column]:h-full',
   '[&_.list-column]:overflow-auto [&_.event-kind_.glyph]:text-muted [&_.form-error:not(:empty)]:mt-[8px] [&>.content-header]:flex-none [&>.content-header_:is(.page-title,h1)]:flex',
   '[&>.content-header_:is(.page-title,h1)]:flex-[1_1_18rem] [&>.content-header_:is(.page-title,h1)]:items-center [&>.content-header_:is(.page-title,h1)]:gap-[4px] [&>.content-header_:is(.page-title,h1)]:min-w-0 [&>.content-header_.page-title>h1]:flex-[0_1_auto]',
@@ -49,7 +49,7 @@ export function Curl({ copy, children }: { copy: string; children: ReactNode }) 
   return (
     <details className="curl mt-[12px] text-muted text-[12px] [&>.button.copy]:mt-1 [&:not([open])>.button.copy]:hidden">
       <summary className="w-fit cursor-pointer pointer-coarse:py-[calc((var(--spacing-target-coarse)-1lh)/2)]">use curl</summary>
-      <pre className="m-0 mt-[6px] px-[10px] py-[8px] border border-line-soft rounded-control bg-canvas select-all [&_var]:text-muted text-fg whitespace-pre overflow-x-auto"><code>{children}</code></pre>
+      <pre className="m-0 mt-[6px] px-[10px] py-[8px] border border-line-soft rounded-control bg-canvas select-all [&_var]:text-muted text-fg whitespace-pre-wrap wrap-anywhere"><code>{children}</code></pre>
       <CopyButton text={copy} />
     </details>
   )
@@ -68,58 +68,20 @@ export function When({ iso }: { iso: string }) {
   const at = new Date(iso)
   const now = new Date()
   const text = at.toDateString() === now.toDateString() ? clock.format(at) : at.getFullYear() === now.getFullYear() ? day.format(at) : dayYear.format(at)
-  return <time className="cell truncate text-end text-[12px] text-muted time [@container(max-width:300px)]:hidden w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:pl-2" dateTime={iso} title={new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short' }).format(at)}>{text}</time>
+  return <time className="cell wrap-anywhere text-end text-[12px] text-muted time [@container(max-width:300px)]:hidden w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:pl-2" dateTime={iso} title={new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short' }).format(at)}>{text}</time>
 }
 
 // Keep the current label's room first. Fold parents as a group when their full labels won't fit.
 export function Crumbs({ path, current }: { path: Crumb[]; current?: ReactNode }) {
-  const parents = current ? path : path.slice(0, -1)
-  const hidden = path.length + (current ? 1 : 0) > 3 ? parents.slice(0, -1) : []
-  const last = !current && path.at(-1)
-  const up = parents.at(-1)
-  const names = (crumbs: Crumb[]) => crumbs.map(({ name }) => name).join(' / ')
-  const crumbs = useRef<HTMLSpanElement>(null)
-  const group = useRef<HTMLSpanElement>(null)
-  const leaf = useRef<HTMLSpanElement>(null)
-  useLayoutEffect(() => {
-    const row = crumbs.current!, above = group.current!, item = leaf.current
-    if (!item) { row.removeAttribute('data-folded'); return }
-    const label = item.querySelector<HTMLElement>('[aria-current]')!
-    const fit = () => {
-      const width = label.getBoundingClientRect().width
-      const gap = parseFloat(getComputedStyle(row).columnGap)
-      // The group stays measurable when folded; scrollWidth recovers the part of the leaf hidden by its ellipsis.
-      const full = above.getBoundingClientRect().width + gap + item.getBoundingClientRect().width +
-        Math.max(0, label.scrollWidth - label.clientWidth)
-      row.toggleAttribute('data-folded', full > row.clientWidth || width === 0)
-    }
-    fit()
-    const observer = new ResizeObserver(fit)
-    observer.observe(row)
-    observer.observe(above)
-    return () => observer.disconnect()
-  }, [path, current])
-  return <span className="crumbs group/crumbs relative flex flex-1 font-mono text-[13px]/[18px] [&_:is(a,[aria-current])]:px-[6px] [&_:is(a,[aria-current])]:py-[2px] [&_:is(a,[aria-current])]:rounded-control [&_:is(a,[aria-current])]:text-muted [&_:is(a,[aria-current])]:no-underline [&_[aria-current]]:text-fg [&_a]:hover:bg-hover [&_a]:hover:text-fg [&_a]:focus-visible:-outline-offset-2 pointer-coarse:[&_:is(a,[aria-current])]:leading-[calc(var(--spacing-target-coarse)-4px)] [&_.dots>a]:box-border [&_.dots>a]:grid [&_.dots>a]:place-items-center [&_.dots>a]:min-w-(--spacing-row) [&_.dots>a]:min-h-(--spacing-row) [&_.dots>a]:leading-[18px] items-center gap-[2px] -ml-[6px] min-w-0 overflow-hidden whitespace-nowrap [.page-title_&]:flex-[0_1_auto] [@media(max-width:700px)]:gap-[4px]" ref={crumbs}>
-    <span className="crumb-parents flex flex-none w-max items-center [gap:inherit] group-data-folded/crumbs:absolute group-data-folded/crumbs:start-0 group-data-folded/crumbs:invisible" ref={group}>
-      <Link to="/artifacts" aria-current={!path.length && !current ? 'page' : undefined}>artifacts</Link>
-      {hidden.length > 0 && <span className="crumb flex items-center gap-[2px] [&>.glyph]:shrink-0 [&>.glyph]:size-[12px] [&>.glyph]:text-muted dots">
-        <Glyph name="chevron" />
-        <Link to={folderUrl(hidden.at(-1)!.id)} title={names(hidden)} aria-label={names(hidden)}>…</Link>
-      </span>}
-      {parents.slice(hidden.length).map(crumb => <span key={crumb.id} className="crumb flex items-center gap-[2px] [&>.glyph]:shrink-0 [&>.glyph]:size-[12px] [&>.glyph]:text-muted">
-        <Glyph name="chevron" />
-        <Link to={folderUrl(crumb.id)}><bdi>{crumb.name}</bdi></Link>
-      </span>)}
-    </span>
-    {(last || current) && <>
-      <span className="crumb up dots hidden items-center gap-[2px] group-data-folded/crumbs:flex group-data-folded/crumbs:flex-none"><Link to={folderUrl(up?.id)} title={['artifacts', ...parents.map(({ name }) => name)].join(' / ')}
-        aria-label={`up to ${up?.name ?? 'artifacts'}`}>…</Link></span>
-      <span className="crumb flex items-center gap-[2px] [&>.glyph]:shrink-0 [&>.glyph]:size-[12px] [&>.glyph]:text-muted current min-w-0 [&>[aria-current]]:min-w-0 [&>[aria-current]]:truncate" ref={leaf}>
-        <Glyph name="chevron" />
-        {last ? <Link to={folderUrl(last.id)} title={last.name} aria-current="page">{last.name}</Link>
-          : <span aria-current="page" title={typeof current === 'string' ? current : undefined}>{current}</span>}
-      </span>
-    </>}
+  return <span className="crumbs -ml-[6px] flex min-w-0 max-w-full flex-1 flex-wrap items-center gap-[2px] font-mono text-[13px]/[18px] wrap-anywhere [.page-title_&]:flex-[0_1_auto] [&_:is(a,[aria-current])]:px-[6px] [&_:is(a,[aria-current])]:py-[2px] [&_a]:inline-flex [&_a]:items-center [&_a]:min-h-target-pointer pointer-coarse:[&_a]:min-h-target-coarse [&_a]:text-muted [&_a]:no-underline [&_a]:hover:bg-hover [&_a]:hover:text-fg [&_a]:focus-visible:-outline-offset-2 [&_[aria-current]]:text-fg">
+    <Link to="/artifacts" aria-current={!path.length && !current ? 'page' : undefined}>artifacts</Link>
+    {path.map((crumb, i) => <span key={crumb.id} className="crumb flex min-w-0 max-w-full items-center gap-[2px] [&>.glyph]:size-[12px] [&>.glyph]:shrink-0 [&>.glyph]:text-muted">
+      <Glyph name="chevron" />
+      <Link className="min-w-0" to={folderUrl(crumb.id)} aria-current={!current && i === path.length - 1 ? 'page' : undefined}><bdi>{crumb.name}</bdi></Link>
+    </span>)}
+    {current && <span className="crumb current flex min-w-0 max-w-full items-center gap-[2px] [&>.glyph]:size-[12px] [&>.glyph]:shrink-0 [&>.glyph]:text-muted">
+      <Glyph name="chevron" /><span className="min-w-0" aria-current="page">{current}</span>
+    </span>}
   </span>
 }
 
@@ -308,14 +270,14 @@ function Browser() {
     message="this folder does not exist. it was deleted, or the link is wrong." action={<Link data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to="/artifacts">back to artifacts</Link>} />
 
   return (
-    <main className={`artifacts mx-auto box-border flex h-full w-full max-w-[1040px] flex-col px-[48px] pt-[76px] max-[1172px]:px-5 max-[700px]:pt-[30px] [container:artifacts/inline-size] [&_.list-detail]:flex-1 [&_.list-detail]:min-h-0 [&_.list-column]:h-full [&_.list-column]:overflow-auto [&_.event-kind_.glyph]:text-muted [&_.form-error:not(:empty)]:mt-2 ${artifactBrowser} [@media(max-width:700px)]:data-detail:[&>:not(.artifact-workspace)]:invisible [@media(max-width:700px)]:data-detail:[&_.list-column]:invisible`} data-detail={!!selected || undefined}>
+    <main className={`artifacts mx-auto box-border flex h-full w-full max-w-data flex-col px-[48px] pt-[76px] max-[1172px]:px-5 max-[700px]:pt-[30px] [container:artifacts/inline-size] [&_.list-detail]:flex-1 [&_.list-detail]:min-h-0 [&_.list-column]:h-full [&_.list-column]:overflow-auto [&_.event-kind_.glyph]:text-muted [&_.form-error:not(:empty)]:mt-2 ${artifactBrowser} [@media(max-width:700px)]:data-detail:[&>:not(.artifact-workspace)]:invisible [@media(max-width:700px)]:data-detail:[&_.list-column]:invisible`} data-detail={!!selected || undefined}>
       <title>{`${current ? current.name : 'artifacts'} · neenmachine`}</title>
       <PageHeader title="Artifacts" description="Browse files and folders." action={
         <Button className="primary artifact-upload max-[700px]:min-h-target-coarse max-[700px]:px-2.5 max-[700px]:text-[12px] [@media(max-width:359px)]:w-[var(--spacing-control)] [@media(max-width:359px)]:p-0 [@media(max-width:359px)]:[&>.label]:hidden" disabled={!canUpload} aria-label="upload" title="upload" onClick={() => picker.current?.click()}>
           <Glyph name="upload" /><span className="label">upload</span>
         </Button>
       } />
-      <nav aria-label="artifact controls" className="artifact-toolbar mt-[43px] max-[700px]:mt-[25px] mb-2 flex min-h-[50px] shrink-0 flex-wrap items-center gap-x-1 gap-y-1 bg-toolbar px-3 py-1 max-[700px]:[&_:is(button,input)]:min-h-target-coarse max-[700px]:[&_button]:min-w-target-coarse [&_.crumbs_a]:inline-flex [&_.crumbs_a]:min-h-target-pointer [&_.crumbs_a]:items-center max-[700px]:[&_.crumbs_a]:min-h-target-coarse [&_.crumbs_.dots>a]:min-w-target-pointer pointer-coarse:[&_.crumbs_.dots>a]:min-w-target-coarse max-[700px]:[&_.crumbs_.dots>a]:min-w-target-coarse">
+      <nav aria-label="artifact controls" className="artifact-toolbar mt-[43px] max-[700px]:mt-[25px] mb-2 flex min-h-[50px] shrink-0 flex-wrap items-center gap-x-1 gap-y-1 bg-toolbar px-3 py-1 max-[700px]:[&_:is(button,input)]:min-h-target-coarse max-[700px]:[&_button]:min-w-target-coarse [&_.crumbs_a]:inline-flex [&_.crumbs_a]:min-h-target-pointer [&_.crumbs_a]:items-center max-[700px]:[&_.crumbs_a]:min-h-target-coarse">
         <div className="flex min-w-0 flex-[1_1_14rem] items-center gap-2 max-[700px]:basis-full">
           {current && <Link data-primitive="" data-ui="button" className={`${buttonStyle} button artifact-parent hidden [@media(max-width:700px)]:inline-flex [@media(max-width:700px)]:min-h-[44px] min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={folderUrl(path.at(-2)?.id)} state={{ artifactRow: `folder-${current.id}` }} aria-label={`back to ${path.at(-2)?.name ?? 'artifacts'}`}>← back</Link>}
           <Crumbs path={path} />
@@ -374,7 +336,7 @@ function Browser() {
 
       {hasUploads && <ul className="uploads flex-none max-h-[30%] overflow-auto grid gap-[4px] m-0 py-[4px] px-[var(--spacing-gutter)] list-none" aria-label="uploads to this folder">
         {uploads.filter((upload) => upload.folder === folder).map(({ id, file, state, progress, message }) => <li key={id} className="flex flex-wrap items-center gap-x-[8px] gap-y-[4px] text-[13px]">
-          <span className="upload-name min-w-0 flex-1 truncate">{file.name}</span>
+          <span className="upload-name min-w-0 flex-1 wrap-anywhere">{file.name}</span>
           {(state === 'queued' || state === 'sending') && <progress className="flex-[0_1_8rem] min-w-0 h-[4px] accent-fg" max={1} value={state === 'queued' ? 0 : progress} aria-label={`${file.name} upload`} />}
           <span role="status">{message ?? (state === 'queued' ? 'queued' : progress === undefined ? 'uploading…' : `${Math.floor(progress * 100)}%`)}</span>
           {state === 'refused' && <Button disabled={!online} onClick={() => owner.retry(id)}>retry</Button>}
@@ -403,14 +365,14 @@ function Browser() {
             ? <><Glyph name="folder" /><span className="row-title min-w-0 wrap-anywhere font-sans text-[16px]/[1.35]">{row.folder.name}</span><Glyph name="chevron" /></>
             : <><Glyph name={row.file.kind} /><span className="flex min-w-0 flex-1 flex-col"><span className="row-title min-w-0 wrap-anywhere font-sans text-[16px]/[1.35]">{row.file.name}</span>
               {/* Where a narrow list has no room for the "where" column, the folder goes under the name. */}
-              {data.everywhere && <CutStart className="row-where hidden text-muted text-[12px] font-normal [@container(max-width:680px)]:block">{where(row.file)}</CutStart>}</span></>}
+              {data.everywhere && <span className="row-where wrap-anywhere hidden text-muted text-[12px] font-normal [@container(max-width:680px)]:block">{where(row.file)}</span>}</span></>}
           meta={(row) => row.folder ? <>
-            <span className={`${artifactKind} invisible`} /><span className="cell truncate text-end font-mono text-[12px]/[18px] text-muted size w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:empty:hidden" /><When iso={row.folder.created_at} />
+            <span className={`${artifactKind} invisible`} /><span className="cell wrap-anywhere text-end font-mono text-[12px]/[18px] text-muted size w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:empty:hidden" /><When iso={row.folder.created_at} />
           </> : <>
             {/* Cut from the start, so the nearest folder stays in view. */}
-            {data.everywhere && <CutStart className="cell truncate text-end font-mono text-[12px]/[18px] text-muted where w-[12rem] pr-[12px] text-right [@media(max-width:700px)]:hidden [@container(max-width:680px)]:hidden" title={where(row.file)}>{where(row.file)}</CutStart>}
+            {data.everywhere && <span className="cell wrap-anywhere text-end font-mono text-[12px]/[18px] text-muted where w-[12rem] pr-[12px] text-right [@media(max-width:700px)]:hidden [@container(max-width:680px)]:hidden" title={where(row.file)}>{where(row.file)}</span>}
             <span className={artifactKind}>{kindLabel(row.file)}</span>
-            <span className="cell truncate text-end font-mono text-[12px]/[18px] text-muted size w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:pl-2 [@media(max-width:700px)]:empty:hidden">{size(row.file.size)}</span>
+            <span className="cell wrap-anywhere text-end font-mono text-[12px]/[18px] text-muted size w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:pl-2 [@media(max-width:700px)]:empty:hidden">{size(row.file.size)}</span>
             <When iso={row.file.created_at} />
           </>}
           href={(row) => (row.folder ? folderUrl(row.folder.id) : `/artifacts/${row.file.id}`)}
@@ -489,7 +451,7 @@ function NameInput({ id, defaultValue, invalid, describedBy, label, readOnly }: 
   const [length, setLength] = useState(defaultValue?.length ?? 0)
   return (
     <>
-      <Input id={id}  name="name" aria-label={label} defaultValue={defaultValue} required maxLength={nameLimit} readOnly={readOnly}
+      <NameField id={id}  name="name" aria-label={label} defaultValue={defaultValue} required maxLength={nameLimit} readOnly={readOnly}
         autoComplete="off" spellCheck={false} aria-invalid={invalid || undefined} aria-describedby={describedBy}
         onFocus={(event) => defaultValue && event.target.select()} onInput={(event) => setLength(event.currentTarget.value.length)} />
       {length >= nameLimit && <p className="text-muted name-limit [.artifacts_&]:m-0 [.artifacts_&]:text-[12px] [.artifacts_&]:basis-full" role="status">{nameLimit} characters is the limit.</p>}
