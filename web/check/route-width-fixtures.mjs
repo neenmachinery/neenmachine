@@ -73,7 +73,7 @@ const formats = [
 const artifacts = formats.map(([kind, extension, mime, body], index) => {
   const id = uid(6 + index)
   const raw_url = `/artifacts/api/files/${id}/raw`
-  return { id, kind, mime, name: `snapshot-${digest.slice(0, 96)}.${extension}`, size: body.length, sha256: digest.slice(0, 64), created_at: now, folder_id: folders.at(-1).id, folder_path: folders, raw_url, download_url: `${raw_url}?download=1` }
+  return { id, kind, mime, name: `snapshot-${digest.slice(0, kind === 'image' ? 180 : 96)}.${extension}`, size: body.length, sha256: digest.slice(0, 64), created_at: now, folder_id: folders.at(-1).id, folder_path: folders, raw_url, download_url: `${raw_url}?download=1` }
 })
 const artifactResponses = {
   '/artifacts/api/limits': { max_bytes: 2_000_000 },
