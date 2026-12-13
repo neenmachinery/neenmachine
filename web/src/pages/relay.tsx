@@ -5,7 +5,7 @@ import { useUnknownResult } from '../formWrite'
 import { ListDetail, ListMore, ListRows } from '../ListDetail'
 import { SkeletonBody } from '../Skeleton'
 import { Time } from '../Time'
-import { Input, Button, focusLanding, RouteActions, StateMessage, factsStyle } from '../ui'
+import { Input, Button, focusLanding, PageHeader, StateMessage, factsStyle } from '../ui'
 import { CopyButton, shellQuote } from './artifactCommands'
 import { slugPattern, type Collection, type Join, type Machine, type Token } from './relayApi'
 import type { Bubble, Conversation } from './relayConversations'
@@ -13,6 +13,7 @@ import { relayUnavailable, useRelay } from './relayQuery'
 import { setUrlParams, useUrlParams } from '../urlParams'
 
 const views = ['conversations', 'joins', 'machines'] as const
+const groupHeading = (name: string, rows: readonly unknown[]) => <h2 className="group-label sticky top-0 z-[2] m-0 flex min-h-11 items-center gap-2 bg-toolbar px-gutter font-mono text-sm font-semibold capitalize">{name} <span className="text-xs font-normal text-muted">{rows.length} shown</span></h2>
 type Relay = ReturnType<typeof useRelay>
 type Credential = { name: 'machines' | 'enrollment-tokens'; id: string; label: string }
 const listHref = () => null
@@ -37,9 +38,9 @@ function JoinPanel({ join }: { join?: Join }) {
 
 const MessageBubble = memo(function MessageBubble({ bubble }: { bubble: Bubble }) {
   const { message: m, sender, side } = bubble
-  return <li className={`chat-bubble box-border max-w-[min(88%,68ch)] min-w-[min(100%,12rem)] border-0 rounded-control px-4 py-3 wrap-anywhere text-wrap ${side === 'right' ? 'self-end bg-selected' : 'self-start bg-hover'}`} data-message={m.id}>
+  return <li className={`chat-bubble box-border max-w-[min(88%,68ch)] min-w-[min(100%,12rem)] px-4 py-3 wrap-anywhere text-wrap ${side === 'right' ? 'self-end bg-selected' : 'self-start bg-stripe'}`} data-message={m.id}>
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 font-mono text-[12px]/[18px]"><strong className="font-normal text-muted">{sender}</strong><ChatTime iso={m.created_at} /></div>
-          <p className="mt-1.5 mb-0 whitespace-pre-wrap font-mono text-[13px]/[20px] font-medium text-fg">{m.title}</p>
+          <p className="mt-1.5 mb-0 whitespace-pre-wrap font-sans text-[16px]/[22px] font-normal text-fg">{m.title}</p>
           {m.body && <p className="mt-1.5 mb-0 whitespace-pre-wrap text-wrap font-sans text-[15px]/[24px]">{m.body}</p>}
           <details className="group mt-1">
             <summary className="w-fit list-none content-center cursor-pointer font-mono text-[12px]/[18px] text-muted [&::-webkit-details-marker]:hidden before:me-[6px] before:inline-block before:content-['›'] group-open:before:rotate-90">details</summary>
@@ -79,7 +80,7 @@ function Thread({ pair, relay }: { pair: Conversation; relay: Relay }) {
   }, [canLoad, relay.data?.messages, relay.older])
 
   return <>
-    <h2 className="chat-heading m-0 flex-none wrap-anywhere [border-bottom:1px_solid_var(--color-line-soft)] px-gutter pt-[8px] pb-[12px]" tabIndex={-1}>{pair.label}</h2><DetailStatus relay={relay} />
+    <h2 className="chat-heading m-0 flex-none wrap-anywhere bg-toolbar px-gutter py-3 font-mono text-[20px]/[26px] font-normal" tabIndex={-1}>{pair.label}</h2><DetailStatus relay={relay} />
     <ChatHistory box={scroll} latest={pair.latest.id}>
       <div ref={top} className="min-h-px flex-none"><ListRows value={() => scroll.current ? [scroll.current] : []}>
         {/* Older messages load as the start scrolls into view; only a failed load shows, as a retry. */}
@@ -116,7 +117,7 @@ class ChatHistory extends ReactComponent<{ box: RefObject<HTMLDivElement | null>
   }
 }
 
-const pairTitle = (pair: Conversation) => <><span className="wrap-anywhere">{pair.label}</span><span className="wrap-anywhere text-[13px]/[20px] font-normal text-muted">{pair.latest.title}</span></>
+const pairTitle = (pair: Conversation) => <><span className="min-w-0 wrap-anywhere font-sans text-[16px]/[22px]">{pair.label}</span><span className="wrap-anywhere text-[13px]/[20px] font-normal text-muted">{pair.latest.title}</span></>
 const pairMeta = (pair: Conversation) => <span className="grid gap-[2px] text-right font-mono text-[12px]/[18px] text-muted"><span>{pair.latest.kind.replaceAll('_', ' ')}</span><ChatTime iso={pair.latest.created_at} /></span>
 const noConversations = 'no conversations yet. add a machine to enroll it, then join and send a message from an agent.'
 
@@ -135,7 +136,7 @@ function Conversations({ relay }: { relay: Relay }) {
     [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:[grid-area:1/2] [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:w-full
     [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:shadow-none [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:[border-left:1px_solid_var(--color-line-soft)]
     [@media(max-width:700px)]:[&_.panel-bar]:static [@media(max-width:700px)]:[&_.panel-bar]:h-auto [@media(max-width:700px)]:[&_.panel-bar]:min-h-target-coarse`}>
-    <ListDetail items={data.threads.pairs} href={listHref} backLabel="back to conversations" title={pairTitle} meta={pairMeta}
+    <ListDetail items={data.threads.pairs} group={() => "Conversations"} renderGroupHeader={groupHeading} href={listHref} backLabel="back to conversations" title={pairTitle} meta={pairMeta}
       panel={(_, pair) => <ListRows value={() => document.querySelectorAll<HTMLElement>('.relay-chats :is(.chat-heading, .chat-missing h2)')}>
         {pair ? <Thread key={pair.id} pair={pair} relay={relay} /> : <div className="chat-missing wrap-anywhere px-gutter pt-[8px] pb-[12px]">
           <h2 tabIndex={-1}>conversation unavailable</h2><DetailStatus relay={relay} />
@@ -154,8 +155,8 @@ function Conversations({ relay }: { relay: Relay }) {
 
 function Joins({ relay }: { relay: Relay }) {
   const { joins } = relay.data!
-  return <ListDetail items={joins.items} href={listHref} backLabel="back to joins"
-    title={j => <span className="wrap-anywhere">{j.address}</span>}
+  return <ListDetail items={joins.items} group={() => "Joins"} renderGroupHeader={groupHeading} href={listHref} backLabel="back to joins"
+    title={j => <span className="min-w-0 wrap-anywhere font-sans text-[16px]/[22px]">{j.address}</span>}
     meta={j => <span className="text-right font-mono text-[12px]/[18px] text-muted">{j.state}</span>}
     panel={(_, join) => <><DetailStatus relay={relay} /><JoinPanel join={join} /></>}>
     {!joins.items.length && <div className="empty-state max-w-[36rem] px-gutter py-8">
@@ -177,8 +178,8 @@ function Machines({ relay, onRevoke }: { relay: Relay; onRevoke: (credential: Cr
   }, [machines.items, tokens.items])
   const revoke = (credential: Credential) => <Button className="danger" disabled={!relay.canWrite} aria-haspopup="dialog"
     onClick={event => openDialog(event, () => onRevoke(credential))}>revoke {credential.name === 'machines' ? 'machine' : 'token'}…</Button>
-  return <ListDetail<MachineRow> items={items} href={listHref} backLabel="back to machines" group={row => row.group}
-    title={row => <span className="wrap-anywhere">{'machine' in row ? row.machine.slug : 'enrollment token'}</span>}
+  return <ListDetail<MachineRow> items={items} href={listHref} backLabel="back to machines" group={row => row.group} renderGroupHeader={groupHeading}
+    title={row => <span className="min-w-0 wrap-anywhere font-sans text-[16px]/[22px]">{'machine' in row ? row.machine.slug : 'enrollment token'}</span>}
     meta={row => <span className="text-right text-[12px] text-muted">{'machine' in row ? row.machine.revoked_at ? 'revoked' : 'active' : <>expires <ChatTime iso={row.token.expires_at} /></>}</span>}
     panel={(_, row) => {
       if (!row) return <><h2 tabIndex={-1}>access record unavailable</h2><p>the record is not loaded, or the token was used, revoked, or expired.</p></>
@@ -265,10 +266,10 @@ function TokenResult({ relay, done }: { relay: Relay; done: () => void }) {
   const { token, slug } = relay.shown!
   useEffect(() => { heading.current?.focus() }, [])
   const command = `zeta relay enroll --server ${shellQuote(location.origin)} --machine ${slug} --token ${token.token}`
-  return <section className="flex-none [border-block:1px_solid_var(--color-line-soft)] bg-canvas px-gutter py-[12px]" aria-labelledby="token-title">
+  return <section className="flex-none bg-stripe px-gutter py-[12px]" aria-labelledby="token-title">
     <h2 className="m-[0_0_4px]" id="token-title" ref={heading} tabIndex={-1}>enroll {slug}</h2>
     <p className="m-[0_0_8px]">shown once. expires at <Time iso={token.expires_at} />.</p>
-    <code className="relay-token mb-[8px] block select-all wrap-anywhere rounded-control border border-solid border-(--color-line-control) bg-canvas px-[10px] py-[8px]">{token.token}</code>
+    <code className="relay-token mb-[8px] block select-all wrap-anywhere bg-toolbar px-[10px] py-[8px]">{token.token}</code>
     <div className="actions flex flex-wrap items-center gap-1.5"><CopyButton text={token.token} label="copy token" className="primary" />
       <CopyButton text={command} label="copy enrollment command" /><Button className="ghost" onClick={done}>done</Button></div>
   </section>
@@ -286,18 +287,21 @@ export function Component() {
   const currentDialog = dialog?.scope === location.key && relay.data !== null ? dialog.action : undefined
   const retry = <Button disabled={!relay.online} busy={relay.fetching} onClick={relay.retry}>refresh relay</Button>
   const viewContent = relay.data ? view === 'conversations' ? <Conversations relay={relay} /> : view === 'joins' ? <Joins relay={relay} /> : <Machines relay={relay} onRevoke={open} /> : null
-  return <main className={`relay flex h-full w-full max-w-data mx-auto flex-col p-0 [--relay-target:var(--spacing-target-pointer)] [@media(max-width:700px)]:[--relay-target:var(--spacing-target-coarse)] pointer-coarse:[--relay-target:var(--spacing-target-coarse)]
+  return <main className={`relay flex h-full w-full max-w-data mx-auto box-border flex-col px-12 pt-[76px] max-[900px]:px-5 max-[700px]:pt-[30px] [--relay-target:var(--spacing-target-pointer)] [@media(max-width:700px)]:[--relay-target:var(--spacing-target-coarse)] pointer-coarse:[--relay-target:var(--spacing-target-coarse)]
     [&_.list-detail]:min-h-0 [&_.list-detail]:flex-1
     [&_.list-column]:h-full [&_.list-column]:overflow-auto
-    [&_.row]:grid-cols-[minmax(0,1fr)_auto]
+    [&_.rows>.row]:grid-cols-[minmax(0,1fr)_auto] [&_.rows>.row]:min-h-[47px]
+    [&_.rows>.row:nth-child(odd):not([data-current],[data-picked])]:bg-stripe [@media(hover:hover)_and_(pointer:fine)]:[&_.rows>.row:not([data-current]):hover]:bg-hover
+    [&_.list-select-row]:py-2 [&_.panel-bar]:bg-toolbar
+    [&_.event-detail]:wrap-anywhere [&_.event-detail_h2]:font-mono [&_.event-detail_h2]:font-normal
     [&_:is(.button,.row>a,.chat-bubble_summary)]:min-h-(--relay-target) [&_:is(.button,.row>a,.chat-bubble_summary)]:min-w-(--relay-target)
     [@media(max-width:700px)]:[&_.list-detail.open>.list-column]:invisible [@media(max-width:700px)]:[&:has(.list-detail.open)>:not(.list-detail,.relay-chats)]:invisible`}>
     <title>relay · neenmachine</title>
-    <RouteActions title="relay">{relay.data !== null && <Button ref={addMachine}  className="primary" disabled={!relay.canWrite}
-      aria-haspopup="dialog" onClick={event => openDialog(event, () => open('enroll'))}>add machine</Button>}</RouteActions>
+    <PageHeader title="Relay" description="Review conversations, joins, and machine access." action={relay.data !== null && <Button ref={addMachine} className="primary" disabled={!relay.canWrite}
+      aria-haspopup="dialog" onClick={event => openDialog(event, () => open('enroll'))}>add machine</Button>} />
     {relay.data === null ? <StateMessage role="alert" message="not authorized. open relay through the tailnet address with the relay admin’s login." action={retry} /> : <>
-      <nav className="mx-[calc(var(--spacing-gutter)-8px)] mt-0 mb-2 flex gap-1 self-start [&_.button]:px-[8px]" aria-label="relay views">
-        {views.map(name => <Button key={name}  className="ghost" aria-pressed={name === view} onClick={() => {
+      <nav className="mt-[43px] mb-2 flex min-h-[50px] shrink-0 flex-wrap items-center gap-1 bg-toolbar px-3 py-1 max-[700px]:mt-[25px] [&_.button]:px-2" aria-label="relay views">
+        {views.map(name => <Button key={name} className="ghost aria-pressed:bg-selected" aria-pressed={name === view} onClick={() => {
           // A view opens with no row: its rows are not the last view's.
           if (name !== view) void setUrlParams({ view: name === 'conversations' ? null : name, id: null, tab: null }, { push: true })
         }}>{name}</Button>)}

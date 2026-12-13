@@ -21,7 +21,7 @@ export function AgentAudit({ id, version }: { id: string; version: number }) {
   }, [id, version, retry])
   return <div className="min-h-0 flex-1 overflow-auto" role="region" aria-label="conversation audit" tabIndex={0}>
     {error && <StateMessage role="alert" message="cannot load audit." action={<Button onClick={() => setRetry((n) => n + 1)}>retry audit</Button>} />}
-    {events?.length ? <ol className="m-0 list-none p-0">{events.map((row) => <li className="border-b border-line-soft px-gutter py-[12px]" key={row.id}>
+    {events?.length ? <ol className="m-0 list-none p-0">{events.map((row) => <li className="min-h-[47px] px-gutter py-3 odd:bg-stripe" key={row.id}>
       <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px] justify-between [&>time]:font-mono [&>time]:text-[12px]/[18px] [&>time]:tabular-nums [&>time]:text-muted"><strong>{row.type}</strong><AgentTime at={row.at} /></div>
       <p className="mx-0 mt-[3px] mb-0 whitespace-pre-wrap wrap-anywhere">{[row.tool, row.summary, row.decision, row.result].filter(Boolean).join(' · ')}</p>
       {(row.approval_id || row.delivery_id) && <p className="mx-0 mt-[3px] mb-0 whitespace-pre-wrap wrap-anywhere font-mono text-[12px]/[18px] tabular-nums text-muted">
@@ -185,10 +185,10 @@ export function AgentTranscript({ thread, draft, approvals, cardFor }: {
         return <li className="agent-user grid min-w-0 max-w-[min(82%,38rem)] justify-items-end gap-[4px] self-end wrap-anywhere" key={message.id}>
           <span className="sr-only">You</span>
           {message.context && <span className="m-0 inline-block rounded-control bg-hover px-2 py-0.5 font-mono text-[12px]/[18px] text-muted">{message.context.label}</span>}
-          {message.text && <p className="agent-user-text m-0 whitespace-pre-wrap rounded-panel bg-selected px-4 py-2.5 font-sans text-[15px]/[24px]">{message.text}</p>}
+          {message.text && <p className="agent-user-text m-0 whitespace-pre-wrap bg-selected px-4 py-2.5 font-sans text-[16px]/[24px]">{message.text}</p>}
         </li>
       })}
       {thinking && <li className="-mt-[14px] min-w-0 font-mono text-[13px]/[20px] text-muted [&>div]:flex [&>div]:min-h-[30px] [&>div]:items-center [&>div]:gap-[6px]"><div role="status"><span className="agent-spinner size-[13px] flex-none rounded-[50%] border border-(--color-line-control) border-t-fg motion-safe:animate-spin motion-safe:[animation-duration:750ms] motion-reduce:border-fg" aria-hidden="true" />Thinking…</div></li>}
     </ol> : !conversation && !thread.connectionIssue && <div className="m-auto px-gutter text-center"><StateMessage message="loading conversation…" /></div>}
-  </div>{showJump && <IconButton className="absolute start-1/2 bottom-[8px] z-1 -translate-x-1/2 rounded-control border border-(--color-line-control) bg-canvas [&>.glyph]:rotate-180" aria-label="Jump to bottom" title="Jump to bottom" onClick={jumpToBottom}><Glyph name="up" /></IconButton>}</div>
+  </div>{showJump && <IconButton className="absolute start-1/2 bottom-[8px] z-1 -translate-x-1/2 bg-toolbar [&>.glyph]:rotate-180" aria-label="Jump to bottom" title="Jump to bottom" onClick={jumpToBottom}><Glyph name="up" /></IconButton>}</div>
 }

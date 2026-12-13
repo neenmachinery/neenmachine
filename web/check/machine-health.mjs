@@ -79,7 +79,7 @@ async function matrix(page, api, width, engine, theme) {
   const retire = button(desktop, 'retire machine')
   const dialog = page.getByRole('dialog', { name: 'retire machine?' })
   await page.goto(`${base}/health`)
-  await page.getByRole('heading', { name: 'machine health', exact: true }).waitFor()
+  await page.getByRole('heading', { name: 'Machine health', exact: true }).waitFor()
   await page.getByText('6 machines · 4 warnings', { exact: true }).waitFor()
   await critical.getByText('free space until at least 25 GB and 10% are available; the next full nm-sync run refreshes this report.', { exact: true }).waitFor()
   for (const telemetry of [desktop.locator('figcaption'), desktop.getByText('cleanup', { exact: true }), desktop.getByText('system', { exact: true })]) {
@@ -249,7 +249,7 @@ async function behaviorCases(page, api, engine) {
             } finally { finishRead() }
           } else {
             await nav.getByRole('link', { name: 'home', exact: true }).click()
-            await page.getByRole('heading', { name: 'machine health', exact: true }).waitFor({ state: 'detached' })
+            await page.getByRole('heading', { name: 'Machine health', exact: true }).waitFor({ state: 'detached' })
             const release = api.holdRead()
             try {
               await nav.getByRole('link', { name: 'machine health', exact: true }).click()

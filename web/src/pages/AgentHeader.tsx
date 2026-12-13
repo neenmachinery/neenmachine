@@ -54,7 +54,7 @@ export function ConversationHeading({ row, locked, saved, audit, setAudit, statu
   return <>
     {dock ? <div className="row-start-1 flex items-center">{state}{moreControl}</div> : <div className="flex min-h-[47px] items-center gap-2 px-gutter [&>:is(.button,.icon-button)]:flex-none [@media(max-width:700px)]:pt-[env(safe-area-inset-top)] [@media(max-width:700px)]:ps-[max(4px,env(safe-area-inset-left))] [@media(max-width:700px)]:pe-[max(4px,env(safe-area-inset-right))]">
       {onBack && <ThreadBack onBack={onBack} />}
-      <h2 className="m-0 min-w-0 flex-1 wrap-anywhere text-[16px]/[22px]" title={row.title}>{row.title}</h2>
+      <h2 className="m-0 min-w-0 flex-1 wrap-anywhere font-sans text-[16px]/[22px] font-normal" title={row.title}>{row.title}</h2>
       {state}
       {moreControl}
     </div>}

@@ -150,7 +150,7 @@ export function Component() {
       {/* Keyed on the shown version: a preview is a new frame, never a new entry in the frame's history that back walks. */}
       {preview === undefined ? <PageFrame key={`${page.id} ${page.updated_at} ${reloads}`} page={page} onSlow={setSlow} here={here} />
         : shown ? <HtmlFrame key={`${page.id} version ${preview} ${reloads}`} title={`${page.title}, version ${preview}`} src={versionViewUrl(page.id, preview)} onSlow={setSlow} />
-        : <div className="html-preview-frame relative grid rounded-control" />}
+        : <div className="html-preview-frame relative grid" />}
     </div>
     {dialog?.action === 'history' && <PageHistory page={page} onClose={close} onPreview={version =>
       void setUrlParams({ version: String(version) })} onRestored={() => { if (asked !== undefined) toCurrent() }} />}
@@ -254,10 +254,10 @@ function PageFrame({ page, onSlow, here }: { page: PublishedPage; onSlow: (slow:
 function ReaderBar({ title, label, onBack, backRef, loading, cue, children }: {
   title: string; label?: ReactNode; onBack: () => void; backRef?: Ref<HTMLButtonElement>; loading?: boolean; cue?: ReactNode; children?: ReactNode
 }) {
-  return <header className="page-reader-bar relative box-border flex min-h-[48px] flex-none items-center gap-[4px] border-b border-line-soft bg-canvas px-[10px] [&>.frame-loading]:inset-x-0 [&>.frame-loading]:-bottom-px [&_.icon-button]:flex-none pointer-coarse:min-h-[48px] pointer-coarse:px-1 [@media(max-width:700px)]:min-h-[calc(48px+env(safe-area-inset-top))] [@media(max-width:700px)]:[padding:env(safe-area-inset-top)_env(safe-area-inset-right)_0_env(safe-area-inset-left)]">
+  return <header className="page-reader-bar relative box-border flex min-h-[52px] min-w-0 flex-none flex-wrap items-center gap-1 bg-toolbar px-3 py-1 [&>.frame-loading]:inset-x-0 [&>.frame-loading]:-bottom-px [&_.icon-button]:flex-none max-[700px]:pt-[max(4px,env(safe-area-inset-top))] max-[700px]:ps-[max(12px,env(safe-area-inset-left))] max-[700px]:pe-[max(12px,env(safe-area-inset-right))] max-[700px]:[&_button]:min-h-target-coarse max-[700px]:[&_button]:min-w-target-coarse">
     <Button ref={backRef}  tabIndex={0} data-landing className="ghost flex-none whitespace-nowrap [@media(max-width:700px)]:text-[14px]" aria-label="back to pages" title="back to pages (esc)" onClick={onBack}><span aria-hidden="true">←</span>pages</Button>
-    <div className="mx-1.5 flex min-w-0 flex-1 flex-col justify-center">
-      {loading ? <p className="text-muted m-0 wrap-anywhere font-sans text-[15px]/[20px]" role="status">{title}</p> : <h1 className="m-0 wrap-anywhere font-sans text-[15px]/[20px]" title={title}>{title}</h1>}{label}</div>
+    <div className="mx-1.5 flex min-w-0 flex-1 flex-col justify-center max-[700px]:order-first max-[700px]:basis-full">
+      {loading ? <p className="text-muted m-0 wrap-anywhere font-sans text-[16px]/[22px] font-normal" role="status">{title}</p> : <h1 className="m-0 wrap-anywhere font-sans text-[16px]/[22px] font-normal" title={title}>{title}</h1>}{label}</div>
     {children}
     {cue}
   </header>
