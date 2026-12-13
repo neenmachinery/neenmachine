@@ -13,7 +13,7 @@ import { usePrefetchTextWorker } from '../textWorker'
 import { size } from '../size'
 import { notice } from '../notice'
 import { shortcuts } from '../shortcuts'
-import { buttonStyle, IconButton, Input, Button, CutStart, focusList, Glyph, Icon, ignoreHotkey, Menu, ContentHeader, PageState, Popover, useFinderColumns } from '../ui'
+import { buttonStyle, IconButton, Input, Button, CutStart, focusList, Glyph, Icon, ignoreHotkey, Menu, PageHeader, PageState, Popover, useFinderColumns } from '../ui'
 import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { ArtifactHead, Where } from '../ArtifactPreview'
 import { ArtifactView, FolderPicker, useMoveFile } from './artifact'
@@ -298,8 +298,8 @@ function Browser() {
     <h2 className="m-0 text-[18px]/[24px] wrap-anywhere">{current?.name ?? 'artifacts'}</h2>
     <p className="mt-2 mb-0 font-mono text-[12px]/[18px]">{count(folderCount, 'folder', 'folders')} · {q ? count(total, 'match', 'matches') : count(total, 'file', 'files')}</p>
     {!q && <p className="mt-1 mb-0 font-mono text-[12px]/[18px] text-muted">{size(items.reduce((bytes, file) => bytes + file.size, 0))} in {items.length === total ? 'this folder' : 'loaded files'}</p>}
-    {!q && items.length > 0 && <><h3 className="mt-7 mb-2 font-mono text-[12px]/[18px] text-muted">recent uploads</h3><ul className="m-0 p-0 list-none">{items.slice(0, 3).map((file) => <li key={file.id} className="wrap-anywhere">
-      <Link className="flex box-border min-h-(--spacing-row) items-center py-1.5 hover:bg-hover focus-visible:-outline-offset-2" to={selectIn(folder, file.id)}>{file.name}</Link></li>)}</ul></>}
+    {!q && items.length > 0 && <><h3 className="mt-7 mb-2 font-mono text-[12px]/[18px] text-muted">recent uploads</h3><ul className="m-0 p-0 list-none">{items.slice(0, 3).map((file) => <li key={file.id} className="wrap-anywhere odd:bg-stripe">
+      <Link className="flex box-border min-h-target-pointer items-center px-3 py-1.5 font-sans text-[16px]/[1.35] text-fg no-underline hover:bg-hover pointer-coarse:min-h-target-coarse focus-visible:-outline-offset-2" to={selectIn(folder, file.id)}>{file.name}</Link></li>)}</ul></>}
     {/* The keys that work in the view on screen: Finder columns rename with enter, as in macOS Finder; the list opens
         with it. A touch screen has no keys to name. */}
     {!matchMedia('(hover: none)').matches && hints(ringed).length > 0 && <p className="mt-6 mb-0 font-mono text-[12px]/[18px] text-muted">open a folder or file with one click. use {new Intl.ListFormat('en').format(hints(ringed))}.</p>}
@@ -308,19 +308,25 @@ function Browser() {
     message="this folder does not exist. it was deleted, or the link is wrong." action={<Link data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to="/artifacts">back to artifacts</Link>} />
 
   return (
-    <main className={`${artifactShell} ${artifactBrowser} [@media(max-width:700px)]:data-detail:[&>:not(.artifact-workspace)]:invisible [@media(max-width:700px)]:data-detail:[&_.list-column]:invisible`} data-detail={!!selected || undefined}>
+    <main className={`artifacts mx-auto box-border flex h-full w-full max-w-[1040px] flex-col px-[48px] pt-[76px] max-[1172px]:px-5 max-[700px]:pt-[30px] [container:artifacts/inline-size] [&_.list-detail]:flex-1 [&_.list-detail]:min-h-0 [&_.list-column]:h-full [&_.list-column]:overflow-auto [&_.event-kind_.glyph]:text-muted [&_.form-error:not(:empty)]:mt-2 ${artifactBrowser} [@media(max-width:700px)]:data-detail:[&>:not(.artifact-workspace)]:invisible [@media(max-width:700px)]:data-detail:[&_.list-column]:invisible`} data-detail={!!selected || undefined}>
       <title>{`${current ? current.name : 'artifacts'} · neenmachine`}</title>
-      <ContentHeader beside={!current && <Link data-primitive="" data-ui="button" className={`${buttonStyle} button ghost artifact-trash flex-none [@media(max-width:700px)]:w-[var(--spacing-control)] [@media(max-width:700px)]:p-0 [@media(max-width:700px)]:[&>.label]:hidden min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={trashUrl} aria-label="trash" title="trash"><Glyph name="trash" /><span className="label">trash</span></Link>} title={<>
-        {current && <Link data-primitive="" data-ui="button" className={`${buttonStyle} button artifact-parent hidden [@media(max-width:700px)]:inline-flex [@media(max-width:700px)]:min-h-[44px] min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={folderUrl(path.at(-2)?.id)} state={{ artifactRow: `folder-${current.id}` }} aria-label={`back to ${path.at(-2)?.name ?? 'artifacts'}`}>← back</Link>}
-        <Crumbs path={path} />
-        {current && (
-          // The key resets the menu when the folder changes: it must not stay open, mid-confirm, on the parent.
-          <Menu key={current.id} label={`${current.name} folder actions`} trigger={<IconButton aria-label={`${current.name} folder actions`} title={`${current.name} folder actions`}><Glyph name="more" /></IconButton>}>
-            <button type="button" disabled={!online} onClick={() => setPublishFolder(current)}>publish folder</button>
-            {folderButtons((mode) => onFolderCommand({ folder: current, mode }), !online)}
-          </Menu>
-        )}
-      </>}>
+      <PageHeader title="Artifacts" description="Browse files and folders." action={
+        <Button className="primary artifact-upload max-[700px]:min-h-target-coarse max-[700px]:px-2.5 max-[700px]:text-[12px] [@media(max-width:359px)]:w-[var(--spacing-control)] [@media(max-width:359px)]:p-0 [@media(max-width:359px)]:[&>.label]:hidden" disabled={!canUpload} aria-label="upload" title="upload" onClick={() => picker.current?.click()}>
+          <Glyph name="upload" /><span className="label">upload</span>
+        </Button>
+      } />
+      <nav aria-label="artifact controls" className="artifact-toolbar mt-[43px] max-[700px]:mt-[25px] mb-2 flex min-h-[50px] shrink-0 flex-wrap items-center gap-x-1 gap-y-1 bg-toolbar px-3 py-1 max-[700px]:[&_:is(button,input)]:min-h-target-coarse max-[700px]:[&_button]:min-w-target-coarse [&_.crumbs_a]:inline-flex [&_.crumbs_a]:min-h-target-pointer [&_.crumbs_a]:items-center max-[700px]:[&_.crumbs_a]:min-h-target-coarse [&_.crumbs_.dots>a]:min-w-target-pointer pointer-coarse:[&_.crumbs_.dots>a]:min-w-target-coarse max-[700px]:[&_.crumbs_.dots>a]:min-w-target-coarse">
+        <div className="flex min-w-0 flex-[1_1_14rem] items-center gap-2 max-[700px]:basis-full">
+          {current && <Link data-primitive="" data-ui="button" className={`${buttonStyle} button artifact-parent hidden [@media(max-width:700px)]:inline-flex [@media(max-width:700px)]:min-h-[44px] min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={folderUrl(path.at(-2)?.id)} state={{ artifactRow: `folder-${current.id}` }} aria-label={`back to ${path.at(-2)?.name ?? 'artifacts'}`}>← back</Link>}
+          <Crumbs path={path} />
+          {current && (
+            // The key resets the menu when the folder changes: it must not stay open, mid-confirm, on the parent.
+            <Menu key={current.id} label={`${current.name} folder actions`} trigger={<IconButton aria-label={`${current.name} folder actions`} title={`${current.name} folder actions`}><Glyph name="more" /></IconButton>}>
+              <button type="button" disabled={!online} onClick={() => setPublishFolder(current)}>publish folder</button>
+              {folderButtons((mode) => onFolderCommand({ folder: current, mode }), !online)}
+            </Menu>
+          )}
+        </div>
         <FilterDisclosure label="filter artifacts" activeCount={Number(!!query) + Number(everywhere !== defaultEverywhere)}
           search={{ value: query, onChange: setQuery, label: everywhere ? 'search all file names' : current ? 'search file names in this folder' : 'search top-level file names',
             placeholder: everywhere ? 'search everywhere' : 'search files', onEscape: organizeEscape }}
@@ -334,7 +340,7 @@ function Browser() {
           </fieldset>
         </FilterDisclosure>
         <Popover label="upload with curl" trigger={<IconButton className="[@media(max-width:700px)]:min-h-target-coarse [@media(max-width:700px)]:min-w-target-coarse" aria-label="upload with curl" title="upload with curl"><Glyph name="terminal" /></IconButton>}>
-          {() => <div className="curl-help [&>.button.copy]:mt-1 [&:not([open])>.button.copy]:hidden">
+          {() => <div className="curl-help [&>.button.copy]:mt-1">
             <p>upload into {current ? <strong>{current.name}</strong> : 'artifacts'} from another machine:</p>
             <pre className="m-0 px-[10px] py-[8px] border border-line-soft rounded-control bg-canvas select-all [&_var]:text-muted whitespace-pre-wrap wrap-anywhere"><code>curl -F file=@<var>path</var> {shellQuote(uploadUrl)}</code></pre>
             <CopyButton text={`curl -F file=@path ${shellQuote(uploadUrl)}`} />
@@ -357,14 +363,12 @@ function Browser() {
           else if (selected) void setUrlParams({ id: null })
           selectMode(!selecting)
         }}>{selecting ? 'done' : 'organize'}</Button>
-        <Button className="primary artifact-upload [@media(max-width:700px)]:min-h-[44px] [@media(max-width:359px)]:w-[var(--spacing-control)] [@media(max-width:359px)]:p-0 [@media(max-width:359px)]:[&>.label]:hidden" disabled={!canUpload} aria-label="upload" title="upload" onClick={() => picker.current?.click()}>
-          <Glyph name="upload" /><span className="label">upload</span>
-        </Button>
         <input ref={picker} type="file" multiple hidden onChange={(event) => {
           void upload([...(event.target.files ?? [])])
           event.target.value = ''
         }} />
-      </ContentHeader>
+        {!current && <Link data-primitive="" data-ui="button" className={`${buttonStyle} button ghost artifact-trash ml-auto flex-none [@media(max-width:700px)]:w-11 [@media(max-width:700px)]:p-0 [@media(max-width:700px)]:[&>.label]:hidden min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse`} to={trashUrl} aria-label="trash" title="trash"><Glyph name="trash" /><span className="label">trash</span></Link>}
+      </nav>
       {!online && <p className={artifactStatus} role="status">offline · changes are unavailable.</p>}
       {limits.isError && online && <p className={artifactStatus} role="status">upload unavailable. <Button onClick={() => void limits.refetch()}>retry upload setup</Button></p>}
 
@@ -385,7 +389,7 @@ function Browser() {
             <Panel key={selected} id={selected} item={items.find(({ id }) => id === selected)}
               onTrashed={() => removed(selected)} onGone={() => void refreshListings(client)} />
           )} />
-      ) : <div className={`${artifactWorkspace} [@media(max-width:700px)]:[&_.row>a]:py-[6px] [@container(max-width:680px)]:[&_.row:has(.row-where)>a]:py-[4px]`}>
+      ) : <div className={`${artifactWorkspace} [&_.list-column]:[--group-label-height:44px] [&_.rows>.row]:grid-cols-[minmax(0,1fr)] [&_.rows>.row:nth-child(odd):not([data-current],[data-picked])]:bg-stripe [@media(hover:hover)_and_(pointer:fine)]:[&_.rows>.row:not([data-current],[data-picked]):hover]:bg-hover [&_.rows>.row>[data-id]]:min-h-[47px] [&_.rows>.row>[data-id]]:min-w-0 [&_.rows>.row>[data-id]]:py-2 max-[700px]:[&_.rows>.row]:grid-flow-row max-[700px]:[&_.rows>.row]:grid-cols-[minmax(0,1fr)_auto] max-[700px]:[&_.rows>.row>[data-id]]:col-span-full max-[700px]:[&_.rows>.row>.cell.size]:pl-gutter max-[700px]:[&_.rows>.row>.cell.size]:text-start max-[700px]:[&_.rows>.row>.cell.time]:col-start-2 max-[700px]:[&_.rows>.row>.cell.time]:pb-2 max-[700px]:[&_.rows>.row>.cell.size]:pb-2`}>
         <ListDetail
           items={rows} backLabel="back to files"
           {...(selecting ? { selectionMode: 'multiple' as const, selectedIds: new Set(selection.keys()), onSelectedIdsChange: (ids: ReadonlySet<string>) => {
@@ -394,13 +398,14 @@ function Browser() {
           }, bulkActions: () => <Button disabled={!online} onClick={() => setBatch([...selection.values()])}>move selected</Button> } : { selectionMode: 'single' as const })}
           prefetchItem={prefetchItem}
           group={(row) => (row.folder ? 'folders' : data.q ? (data.everywhere ? 'matches everywhere' : 'matches') : 'files')}
+          renderGroupHeader={(name, rows) => <h2 className="group-label sticky top-0 z-[2] m-0 flex h-(--group-label-height) items-center gap-2 bg-toolbar px-4 font-mono text-[14px]/[20px] font-semibold capitalize">{name} <span className="text-[12px] font-normal text-muted tabular-nums">{rows.length}</span></h2>}
           title={(row) => row.folder
-            ? <><Glyph name="folder" /><span className="row-title truncate [@media(max-width:700px)]:line-clamp-2 [@media(max-width:700px)]:leading-[1.35] [@media(max-width:700px)]:whitespace-normal [@media(max-width:700px)]:wrap-anywhere">{row.folder.name}</span><Glyph name="chevron" /></>
-            : <><Glyph name={row.file.kind} /><span className="flex min-w-0 flex-1 flex-col"><span className="row-title truncate [@media(max-width:700px)]:line-clamp-2 [@media(max-width:700px)]:leading-[1.35] [@media(max-width:700px)]:whitespace-normal [@media(max-width:700px)]:wrap-anywhere">{row.file.name}</span>
+            ? <><Glyph name="folder" /><span className="row-title min-w-0 wrap-anywhere font-sans text-[16px]/[1.35]">{row.folder.name}</span><Glyph name="chevron" /></>
+            : <><Glyph name={row.file.kind} /><span className="flex min-w-0 flex-1 flex-col"><span className="row-title min-w-0 wrap-anywhere font-sans text-[16px]/[1.35]">{row.file.name}</span>
               {/* Where a narrow list has no room for the "where" column, the folder goes under the name. */}
               {data.everywhere && <CutStart className="row-where hidden text-muted text-[12px] font-normal [@container(max-width:680px)]:block">{where(row.file)}</CutStart>}</span></>}
           meta={(row) => row.folder ? <>
-            <span className={artifactKind}>folder</span><span className="cell truncate text-end font-mono text-[12px]/[18px] text-muted size w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:empty:hidden" /><When iso={row.folder.created_at} />
+            <span className={`${artifactKind} invisible`} /><span className="cell truncate text-end font-mono text-[12px]/[18px] text-muted size w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:empty:hidden" /><When iso={row.folder.created_at} />
           </> : <>
             {/* Cut from the start, so the nearest folder stays in view. */}
             {data.everywhere && <CutStart className="cell truncate text-end font-mono text-[12px]/[18px] text-muted where w-[12rem] pr-[12px] text-right [@media(max-width:700px)]:hidden [@container(max-width:680px)]:hidden" title={where(row.file)}>{where(row.file)}</CutStart>}

@@ -9,7 +9,7 @@ import { textWorker, usePrefetchTextWorker, useTextWorker } from '../textWorker'
 import type { MarkdownProps } from '../Markdown'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
-import { Button, buttonStyle, type ChoiceOption, CutStart, Glyph as FileGlyph, RouteActions, Popover, SearchField, Select, metaStyle, factsStyle } from '../ui'
+import { Button, buttonStyle, type ChoiceOption, CutStart, Glyph as FileGlyph, PageHeader, Popover, SearchField, Select, metaStyle, factsStyle } from '../ui'
 import { kindOfName } from './artifactsApi'
 import { isArcRef, isComment, priorities as ticketPriorities, statuses, type Comment, type Status, type Ticket } from './tasksApi'
 import { statusName } from './tasksFilters'
@@ -224,7 +224,7 @@ export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate 
 function PollStatus({ source }: { source: Source }) {
   const { name, status, last_polled_at, last_success_at, error } = source
   const dot = <StatusDot source={source} />
-  if (status === 'failed') return <Popover label={`${name} poll failed`} trigger={<Button className="border-transparent hover:border-transparent active:border-transparent" title={`${name} poll failed`}>
+  if (status === 'failed') return <Popover label={`${name} poll failed`} trigger={<Button className="max-[700px]:px-0" title={`${name} poll failed`}>
     <span className="inline-flex items-center gap-[6px] whitespace-nowrap">{dot}{name}<span className="inline-flex items-center gap-[6px] whitespace-nowrap">· <strong className="text-danger">failed</strong></span></span></Button>}>
     {() => <p>{error ?? 'unknown error'}. last success: {last_success_at ? date.format(new Date(last_success_at)) : 'never'}.</p>}
   </Popover>
@@ -823,8 +823,9 @@ function Timeline({ query, initial, tick, onClear }: { query: string; initial?: 
       key={shown?.query ?? state.query} busy={!!shown && shown.query !== state.query}
       items={items}
       group={event => dayLabel(event.occurred_at)}
+      renderGroupHeader={(name, rows) => <h2 className="group-label sticky top-0 z-[2] m-0 flex h-(--group-label-height) items-center gap-2 bg-toolbar px-4 font-mono text-[14px]/[20px] font-semibold">{name} <span className="font-normal text-[12px] text-muted tabular-nums">{rows.length}</span></h2>}
       // The glyph is decoration; screen readers hear the kind word instead.
-      title={event => <><Glyph source={event.source} kind={event.kind} title={event.title} /><span className="sr-only">{label(event.kind)}: </span><span className="row-title truncate [@media(max-width:700px)]:line-clamp-2 [@media(max-width:700px)]:leading-[1.35] [@media(max-width:700px)]:whitespace-normal [@media(max-width:700px)]:wrap-anywhere">
+      title={event => <><Glyph source={event.source} kind={event.kind} title={event.title} /><span className="sr-only">{label(event.kind)}: </span><span className="row-title min-w-0 wrap-anywhere font-sans text-[16px]/[1.35]">
         {displayTitle(event)}
       </span></>}
       meta={event => <>
@@ -881,18 +882,17 @@ export function Component() {
     ...sources.filter(({ name }) => !source || name === source).flatMap(({ name, status }) =>
       kinds[name].filter(value => status !== 'not_configured' || kind === `${name}:${value}`).map(value => ({ value: `${name}:${value}`, label: label(value), group: source ? undefined : name, icon: <Glyph source={name} kind={value} /> })))]
 
-  return <main className="activity flex h-full max-w-none flex-col p-0 [&>.list-detail]:min-h-0 [&>.list-detail]:flex-1
+  return <main className="activity mx-auto box-border flex h-full w-full max-w-[1040px] flex-col px-[48px] pt-[76px] max-[900px]:px-5 max-[700px]:pt-[30px] [&>.list-detail]:min-h-0 [&>.list-detail]:flex-1
     [&>.list-detail>.list-column]:h-full [&>.list-detail>.list-column]:overflow-auto
-    [@media(max-width:700px)]:[&>.route-actions:not(:has(button))]:hidden
-    [@media(max-width:700px)]:[&_.row>a]:box-border [@media(max-width:700px)]:[&_.row>a]:py-[6px]
+    [&_.list-column]:[--group-label-height:44px] [&_.rows>.row]:min-h-[47px] [&_.rows>.row]:grid-cols-[minmax(0,1fr)] [&_.rows>.row:nth-child(odd):not([data-current],[data-picked])]:bg-stripe [@media(hover:hover)_and_(pointer:fine)]:[&_.rows>.row:not([data-current],[data-picked]):hover]:bg-hover [&_.rows>.row>[data-id]]:min-h-[47px] [&_.rows>.row>[data-id]]:min-w-0 [&_.rows>.row>[data-id]]:py-2
     [&_.detail-panel:has([role=tablist])]:[--sticky-tabs:var(--pr-tabs-height)]">
     <title>activity · neenmachine</title>
-    <RouteActions title="activity">
-      <div className="flex flex-wrap justify-end gap-x-[16px] gap-y-[4px] font-mono text-[12px]/[18px] text-muted" role="group" aria-label="source status">
+    <PageHeader title="Activity" description="Events from connected sources." action={
+      <div className="flex max-w-[24rem] flex-wrap justify-end gap-x-4 gap-y-1 font-mono text-[12px]/[18px] text-muted max-[700px]:max-w-[8.5rem] max-[700px]:[&_button]:min-h-target-coarse" role="group" aria-label="source status">
         {sources.map(source => <PollStatus key={source.name} source={source} />)}
       </div>
-    </RouteActions>
-    <div ref={filterBar} className="relative flex flex-nowrap items-center gap-[6px] px-gutter [@media(min-width:701px)]:pl-[calc(var(--spacing-gutter)-9px)] py-[8px]
+    } />
+    <div ref={filterBar} className="relative mt-[43px] max-[700px]:mt-[25px] mb-2 flex shrink-0 flex-nowrap items-center gap-1.5 bg-toolbar px-3 py-1 max-[700px]:[&_:is(button,input)]:min-h-target-coarse max-[700px]:[&_button]:min-w-target-coarse max-[700px]:[&_input]:text-[16px]
       [&>.search-field]:ml-auto [&>.search-field]:min-w-0 [&_.choice-trigger-label]:sr-only [&_.choice-value]:flex-1 [&_.choice-value]:text-start
       [@media(max-width:700px)]:grid [@media(max-width:700px)]:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] [@media(max-width:700px)]:items-stretch
       [@media(max-width:700px)]:has-[>.button]:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_fit-content(25%)]
