@@ -535,7 +535,8 @@ async function replayDismissPress(browser, browserName, matrix) {
       under: (page) => either(page, ['combobox', 'button'], 'kind key activity') },
     { fixture: 'artifacts', what: 'artifacts new folder → file row',
       opener: (page) => named(page, 'button', 'new folder'), popup: (page) => named(page, 'dialog', 'new folder'),
-      under: (page) => page.locator('.finder-rows, .list-column').getByText(artifact.name, { exact: true }) },
+      under: (page) => page.locator('.finder-rows, .list-column').locator('a, [role=option]')
+        .filter({ has: page.getByText(artifact.name, { exact: true }) }) },
   ]
   try {
     for (const spec of cases) {
@@ -681,8 +682,8 @@ async function replayEmptySearchRetry(browser) {
 }
 
 async function exerciseFilters(page, name) {
-  const header = page.locator(name === 'tasks' ? 'main > header' : 'main .route-actions')
-  const band = name === 'tasks' ? page.locator('main [data-task-group]').first() : header
+  const header = page.locator('main > header')
+  const band = name === 'tasks' ? page.locator('main [data-task-group]').first() : page.locator('main')
   const trigger = band.getByRole('button', { name: /^filters/ })
   assert.equal(await trigger.count(), 1)
   assert.equal(await header.locator('.primary:visible').count(), 1)
