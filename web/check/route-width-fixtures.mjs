@@ -135,7 +135,7 @@ async function openTrashBatch(page) {
   assert.ok(date.trim(), 'the selected batch renders its deletion date')
   assert.equal(await batch.innerText().then(text => text.replace(/\s+/g, ' ').trim()), [
     `${projectBatch.key} · ${projectBatch.title}`, `project · ${trashProject.name} (${trashProject.key})`,
-    '2 arcs · 13 tickets · 4 docs', `deleted ${date} by ${projectBatch.deleted_by.name}`, 'restore',
+    '2 arcs · 13 tickets · 4 docs', `deleted ${date} · by ${projectBatch.deleted_by.name}`, 'restore',
   ].join(' '))
   await heading.press('Tab')
   await batch.getByRole('button', { name: `restore ${projectBatch.key} · ${projectBatch.title}`, exact: true }).and(page.locator(':focus-visible')).waitFor()
@@ -350,6 +350,21 @@ async function inspect(page, fixture, viewport, engine) {
   return findings
 }
 
+export async function stubBoardWatch(page) {
+  // Route fulfillment closes its body immediately; the real watch must stay attached while the scene loads.
+  await page.addInitScript(({ path, snapshot }) => {
+    const fetch = window.fetch.bind(window)
+    window.fetch = (input, options) => {
+      if (typeof input !== 'string' || new URL(input, location.origin).pathname !== path) return fetch(input, options)
+      const body = new ReadableStream({ start(controller) {
+        controller.enqueue(new TextEncoder().encode(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`))
+        options.signal.addEventListener('abort', () => { try { controller.close() } catch {} }, { once: true })
+      } })
+      return Promise.resolve(new Response(body, { headers: { 'content-type': 'text/event-stream' } }))
+    }
+  }, { path: `${boardApi}/watch`, snapshot: { cursor: 0, title: board.title, presence: [] } })
+}
+
 // Use the sweep's existing browser, serially. Each state gets a fresh navigation history and storage.
 export async function assertRouteWidths(browser, engine, base) {
   const failures = []
@@ -397,20 +412,7 @@ export async function assertRouteWidths(browser, engine, base) {
       })
       page = await context.newPage()
       page.setDefaultTimeout(3500)
-      if (fixture.boardPresence) {
-        // Route fulfillment closes its body immediately; the real watch must stay attached while the scene loads.
-        await page.addInitScript(({ path, snapshot }) => {
-          const fetch = window.fetch.bind(window)
-          window.fetch = (input, options) => {
-            if (typeof input !== 'string' || new URL(input, location.origin).pathname !== path) return fetch(input, options)
-            const body = new ReadableStream({ start(controller) {
-              controller.enqueue(new TextEncoder().encode(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`))
-              options.signal.addEventListener('abort', () => { try { controller.close() } catch {} }, { once: true })
-            } })
-            return Promise.resolve(new Response(body, { headers: { 'content-type': 'text/event-stream' } }))
-          }
-        }, { path: `${boardApi}/watch`, snapshot: { cursor: 0, title: board.title, presence: [] } })
-      }
+      if (fixture.boardPresence) await stubBoardWatch(page)
       await page.goto(new URL(fixture.path, base).href, { waitUntil: 'domcontentloaded', timeout: 10000 })
       await page.locator(fixture.sentinel).first().waitFor({ timeout: 3500 })
       await fixture.setup?.(page)

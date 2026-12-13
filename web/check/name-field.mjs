@@ -1,7 +1,7 @@
 // Run against loopback Vite preview. Only the nominated write for each case is fulfilled locally.
 import assert from 'node:assert/strict'
 import { chromium, webkit } from 'playwright'
-import { agent, artifactResponses, board, boardApi, boardPath, boards, editor, folders, home, presence, tasks } from './route-width-fixtures.mjs'
+import { agent, artifactResponses, board, boardApi, boardPath, boards, editor, folders, home, presence, stubBoardWatch, tasks } from './route-width-fixtures.mjs'
 
 const base = process.argv[2]
 assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/)
@@ -60,6 +60,7 @@ for (const engine of [chromium, webkit]) {
           if (url.pathname.includes('/api/')) return route.fulfill({ status: 404, json: { detail: 'no fixture response' } })
           return route.continue()
         })
+        if (spec.inline) await stubBoardWatch(page)
         await page.goto(base + spec.path)
         const field = page.locator(`textarea${spec.field}`)
         const opener = spec.opener?.(page)
@@ -93,7 +94,7 @@ for (const engine of [chromium, webkit]) {
         })
         assert.equal(await submitCount(), 0, `${spec.path}: IME Enter must not submit`)
         assert.deepEqual(writes, [])
-        const response = page.waitForResponse(res => new URL(res.url()).pathname === spec.api && res.request().method() === spec.method)
+        const response = page.waitForResponse(res => new URL(res.url()).pathname === spec.api && res.request().method() === spec.method, { timeout: 5000 })
         await field.press(spec.path.startsWith('/tasks') ? 'Control+Enter' : 'Enter')
         assert.ok((await response).ok())
         await field.waitFor({ state: 'hidden' })
