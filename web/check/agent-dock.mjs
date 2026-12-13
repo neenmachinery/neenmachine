@@ -389,7 +389,7 @@ async function fullPageChrome(page, main, touch, stem) {
   if (touch) {
     const composer = await main.locator('.agent-form').boundingBox()
     assert.ok(composer.y + composer.height - transcript.y >= 660, 'at least 660px for reading and composing')
-    assert.ok(await bar.locator('h2').evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis'))
+    assert.ok(await heading.evaluate(el => el.clientHeight > parseFloat(getComputedStyle(el).lineHeight)), 'long phone title wraps onto multiple lines')
   } else assert.equal((await rail.boundingBox()).width, 264)
   await page.screenshot({ path: resolve(shots, `${stem}-agent-page.png`), animations: 'disabled' })
   console.log(`${stem}: transcript starts ${transcript.y}px down; thread bar ${opening.height}px`)
