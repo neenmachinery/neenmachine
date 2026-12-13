@@ -681,10 +681,11 @@ async function replayEmptySearchRetry(browser) {
 }
 
 async function exerciseFilters(page, name) {
-  const band = page.locator('main .route-actions')
+  const header = page.locator(name === 'tasks' ? 'main > header' : 'main .route-actions')
+  const band = name === 'tasks' ? page.locator('main [data-task-group]').first() : header
   const trigger = band.getByRole('button', { name: /^filters/ })
   assert.equal(await trigger.count(), 1)
-  assert.equal(await band.locator('.primary:visible').count(), 1)
+  assert.equal(await header.locator('.primary:visible').count(), 1)
   assert.equal(await band.getByRole('radio').count(), 0)
   if (name === 'pages') {
     assert.ok(await page.locator('a[data-id]:has(.page-card-title)').count())

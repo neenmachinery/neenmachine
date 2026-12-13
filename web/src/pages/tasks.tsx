@@ -4,7 +4,7 @@ import { feedRunning, refreshTickets, useTaskChanges } from './tasksQuery'
 import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { data, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigation, useNavigationType, useRevalidator } from 'react-router'
 import { notice } from '../notice'
-import { Button, type ChoiceOption, RouteActions } from '../ui'
+import { Button, type ChoiceOption, PageHeader, Glyph } from '../ui'
 import { selectRow, setUrlParams, type ParamChanges, useUrlParams, useUrlSearch } from '../urlParams'
 import { ApiError, type Arc, type Doc, get, type ChangePage, isArc, isChangePage, isDoc, isPage, isProject, type Page, type Project, projectPath, query, type TrashEntry } from './tasksApi'
 import { TaskViewSwitcher, TicketFilters, ticketFilterCount, pageSize, NEW, isTicketView, statusName, readFilters, ticketListPath, plural } from './tasksFilters'
@@ -189,34 +189,37 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
   const next = pending ? readFilters(new URLSearchParams(navigation.location.search)) : filters
   const shown = next.view === view ? next : filters
 
+  const filterControl = (
+    <FilterDisclosure label={`filter ${listName}`} activeCount={ticketFilterCount(shown)}
+      resultTarget={() => main.current?.querySelector<HTMLElement>('.list-column [tabindex="0"]')}
+      search={view !== 'docs' || project ? { label: `search ${listName}`, placeholder: `search ${listName}`, value: search, onChange: setSearch } : undefined}>
+      <TicketFilters filters={shown} projectOptions={projectOptions} arcOptions={arcOptions} setFilter={setFilter} />
+      {view === 'projects' && <Button type="button" className="ghost" aria-pressed={shown.archived} onClick={() => setFilter({ archived: shown.archived ? null : 'all' })}>include archived</Button>}
+    </FilterDisclosure>
+  )
   return (
     <SessionDraftScope value={drafts.slots}>
-    <main ref={main} className="tasks [.content>&]:flex [.content>&]:h-full [.content>&]:max-w-none [.content>&]:flex-col [.content>&]:p-0 [&_.list-detail]:min-h-0 [@container(max-width:360px)]:[&_.row:has(>.tasks-count)]:grid-cols-[minmax(0,1fr)] [&_.list-detail]:flex-1 [&_.list-column]:h-full [&_.list-column]:overflow-auto [&_:is(.list-column,.detail-panel)]:box-border [&_:is(.list-column,.detail-panel)]:pb-[calc(var(--spacing-notice-action)+42px+env(safe-area-inset-bottom))] [&_.panel-bar]:justify-start [&_.panel-bar_.button]:min-h-(--spacing-target-coarse) [&_.panel-bar_.button]:min-w-(--spacing-target-coarse) [@media(max-width:700px)]:[&_.route-actions]:flex-nowrap [@media(max-width:700px)]:[&_.route-actions]:h-auto [@media(max-width:700px)]:[&_.route-actions]:py-[6px] [@media(max-width:700px)]:[&_.route-actions]:gap-[6px] [@media(max-width:700px)]:[&_.page-actions]:contents" aria-busy={pending || undefined} onClickCapture={rememberPanelOpener}>
+    <main ref={main} className="tasks mx-auto box-border flex h-full w-full max-w-[1040px] flex-col px-[48px] pt-[76px] max-[900px]:[--tasks-gutter:20px] max-[900px]:px-(--tasks-gutter) max-[700px]:pt-[30px] [@media(max-width:700px)]:[&_.list-bulk:not([data-idle])]:-mx-(--tasks-gutter) [&_.list-detail]:min-h-0 [&_.list-detail]:flex-1 [&_.list-column]:h-full [&_.list-column]:overflow-auto [&_:is(.list-column,.detail-panel)]:box-border [&_:is(.list-column,.detail-panel)]:pb-[calc(var(--spacing-notice-action)+42px+env(safe-area-inset-bottom))] [&_.panel-bar]:justify-start [&_.panel-bar_.button]:min-h-(--spacing-target-coarse) [&_.panel-bar_.button]:min-w-(--spacing-target-coarse)
+      [&_.list-column]:[--group-label-height:50px] [&_.rows>.row]:min-h-[47px] [&_.rows>.row]:grid-cols-[minmax(0,1fr)] [&_.rows>.row:nth-child(odd):not([data-current],[data-picked])]:bg-stripe [@media(hover:hover)_and_(pointer:fine)]:[&_.rows>.row:not([data-current],[data-picked]):hover]:bg-hover [&_.rows>.row>[data-id]]:min-h-[47px] [&_.rows>.row>[data-id]]:min-w-0 [&_.rows>.row>[data-id]]:px-[16px]" aria-busy={pending || undefined} onClickCapture={rememberPanelOpener}>
       <title>{`${view}${current ? ` · ${current.key}` : ''} · tasks · neenmachine`}</title>
-      <RouteActions title="tasks">
+      <PageHeader title="Tasks" description="Browse and triage tickets." action={(view !== 'docs' || (current && !missing)) && (
+          <Button ref={createOpener} type="button" className="primary shrink-0 px-[14px] max-[700px]:min-h-target-coarse max-[700px]:px-[10px]" onClick={() => void setUrlParams(selectRow(params, NEW), { push: true })}
+            aria-label={`new ${noun}`}><Glyph name="plus" />New {noun}</Button>
+        )} />
+      <div className="flex min-h-[43px] shrink-0 items-center justify-end">
         <span className="inline-flex min-w-0 items-center gap-[4px] text-xs [&>.button]:flex-none [@media(max-width:700px)]:flex-1 [@media(max-width:700px)]:justify-end" role="status">
           {changes.paused && <span className="min-w-0 truncate text-muted">updates paused</span>}
           {changes.paused === 'failed' && <Button ref={keepFocus} type="button" className="ghost" onClick={() => void changes.retry()}>retry</Button>}
           {tickets && changes.updates > 0 && <Button ref={keepFocus} type="button" onClick={showUpdates}>{plural(changes.updates, 'update')}</Button>}
         </span>
-        <FilterDisclosure label={`filter ${listName}`} activeCount={ticketFilterCount(shown)}
-          resultTarget={() => main.current?.querySelector<HTMLElement>('.list-column [tabindex="0"]')}
-          search={view !== 'docs' || project ? { label: `search ${listName}`, placeholder: `search ${listName}`, value: search, onChange: setSearch } : undefined}>
-          <TicketFilters filters={shown} projectOptions={projectOptions} arcOptions={arcOptions} setFilter={setFilter} />
-          {view === 'projects' && <Button type="button" className="ghost" aria-pressed={shown.archived} onClick={() => setFilter({ archived: shown.archived ? null : 'all' })}>include archived</Button>}
-        </FilterDisclosure>
         <nav aria-label="views"><TaskViewSwitcher filters={filters} /></nav>
-        {(view !== 'docs' || (current && !missing)) && (
-          <Button ref={createOpener} type="button" className="primary shrink-0" onClick={() => void setUrlParams(selectRow(params, NEW), { push: true })}
-            aria-label={`new ${noun}`}><span className="[@media(max-width:700px)]:hidden">new {noun}</span><span className="[@media(min-width:701px)]:hidden">new</span></Button>
-        )}
-      </RouteActions>
+      </div>
 
-      {view === 'projects' && <Projects backFocus={createOpener} data={data.list as Page<Project>} path={data.path} q={filters.q}
+      {view === 'projects' && <Projects filterControl={filterControl} backFocus={createOpener} data={data.list as Page<Project>} path={data.path} q={filters.q}
         onCreated={(project) => created(project.key, `created project ${project.key}.`)} onDeleted={deleted} onChanged={() => void revalidate()} />}
-      {tickets && <Tickets backFocus={createOpener} path={data.path} filters={filters} projects={active} arcs={data.arcs} anchor={anchor}
+      {tickets && <Tickets filterControl={filterControl} backFocus={createOpener} path={data.path} filters={filters} projects={active} arcs={data.arcs} anchor={anchor}
         onCreated={(ticket) => created(ticket.key, `created ${ticket.key}.`)} onDeleted={deleted} onChanged={() => void revalidate()} />}
-      {view === 'docs' && <Docs backFocus={createOpener} data={data.list as Page<Doc> | null} path={data.path} filters={filters} project={current} missing={!!missing}
+      {view === 'docs' && <Docs filterControl={filterControl} backFocus={createOpener} data={data.list as Page<Doc> | null} path={data.path} filters={filters} project={current} missing={!!missing}
         onCreated={(doc) => created(doc.id, `created ${doc.title}.`)} onDeleted={deleted} onChanged={() => void revalidate()} />}
     </main>
     <TaskDraftGuard {...drafts} />

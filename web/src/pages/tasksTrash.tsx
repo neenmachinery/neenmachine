@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
-import { Input, Button, ContentHeader, buttonStyle } from '../ui'
+import { Input, Button, PageHeader, buttonStyle } from '../ui'
 import { useUrlSearch } from '../urlParams'
 import { failure, type TrashEntry } from './tasksApi'
 import { type Filters, plural, TaskViewSwitcher } from './tasksFilters'
@@ -50,9 +50,9 @@ function TrashRow({ batch, result, restore, openProject }: {
   const name = batch.key ? `${batch.key} · ${batch.title}` : batch.title
   const busy = result?.kind === 'busy'
   const path = result?.kind === 'restored' ? result.path : undefined
-  return <li className="grid grid-cols-[minmax(0,1fr)_minmax(0,13rem)] gap-x-[16px] gap-y-[8px] px-[2px] py-[10px] [&_:is(h4,p)]:m-0 [&_:is(h4,p)]:mb-[4px] [@media(max-width:550px)]:grid-cols-1" data-batch={batch.id}>
+  return <li className="grid grid-cols-[minmax(0,1fr)_minmax(0,13rem)] gap-x-[16px] min-h-[47px] gap-y-[8px] px-4 py-[10px] odd:bg-stripe [&_:is(h4,p)]:m-0 [&_:is(h4,p)]:mb-[4px] [@media(max-width:550px)]:grid-cols-1" data-batch={batch.id}>
     <div>
-      <h4 tabIndex={-1} data-trash-batch-heading="">{name}</h4>
+      <h4 className="font-sans text-base/[1.35] wrap-anywhere" tabIndex={-1} data-trash-batch-heading="">{name}</h4>
       <p className="text-muted">{batch.root_type} · {batch.project.name} ({batch.project.key})</p>
       {batch.root_type === 'project' && <p className="text-muted">
         {plural(batch.counts.arcs, 'arc')} · {plural(batch.counts.tickets, 'ticket')} · {plural(batch.counts.docs, 'doc')}
@@ -121,29 +121,27 @@ export function TasksTrash({ filters }: { filters: Filters }) {
   else if (!list.data.length) content = <p role="status">Trash is empty.</p>
   else if (!matches.length) content = <p role="status">no matches in Trash.</p>
   else content = [...projects].map(([id, rows]) => <section key={id} aria-labelledby={`trash-${id}`}>
-    <h2 id={`trash-${id}`}>{rows[0].project.name} <span className="text-muted">{rows[0].project.key}</span></h2>
+    <h2 className="m-0 mt-6 bg-toolbar px-4 py-3 font-mono text-sm font-semibold" id={`trash-${id}`}>{rows[0].project.name} <span className="text-muted">{rows[0].project.key}</span></h2>
     {[...groupBy(rows, row => row.root_type)].map(([type, batches]) => <section key={type} aria-labelledby={`trash-${id}-${type}`}>
-      <h3 id={`trash-${id}-${type}`}>{plural(batches.length, type)}</h3>
+      <h3 className="m-0 px-4 py-2 font-mono text-xs text-muted" id={`trash-${id}-${type}`}>{plural(batches.length, type)}</h3>
       <ul>{batches.map(batch => <TrashRow key={batch.id} batch={batch} result={results[batch.id]}
         restore={() => void restore(batch)} openProject={() => openProject(batch)} />)}</ul>
     </section>)}
   </section>)
 
-  return <main ref={main} className="tasks tasks-trash [@media(max-width:700px)]:[&_:is(button,input)]:min-h-target-coarse">
+  return <main ref={main} className="tasks tasks-trash mx-auto box-border flex h-full w-full max-w-[1040px] flex-col px-[48px] pt-[76px] max-[900px]:px-[20px] max-[700px]:pt-[30px] [@media(max-width:700px)]:[&_:is(button,input)]:min-h-target-coarse">
     <title>trash · tasks · neenmachine</title>
-    <ContentHeader title="task Trash">
-      <nav aria-label="views"><TaskViewSwitcher filters={filters} /></nav>
-      <Button type="button" className="ghost" onClick={() => void (location.state?.fromTaskSwitcher ? navigate(-1) : navigate('/tasks', { replace: true }))}>close Trash</Button>
-    </ContentHeader>
-    <div className="tasks-trash-body min-h-0 overflow-auto p-[16px]">
-      <div className="flex flex-wrap gap-[8px] max-w-[40rem] [&_.input]:flex-[1_1_14rem] [&_.input]:w-full" role="search" aria-label="Trash">
+    <PageHeader title="Tasks" description="Browse and triage tickets." action={<Button type="button" className="primary" onClick={() => void (location.state?.fromTaskSwitcher ? navigate(-1) : navigate('/tasks', { replace: true }))}>close Trash</Button>} />
+    <div className="tasks-trash-body mt-[43px] min-h-0 overflow-auto pb-8 max-[700px]:mt-[25px]">
+      <div className="flex min-h-12 items-center justify-between bg-toolbar px-4 font-mono"><h2 className="m-0 font-mono text-sm font-semibold">Trash</h2><nav aria-label="views"><TaskViewSwitcher filters={filters} /></nav></div>
+      <div className="mt-3 flex flex-wrap gap-[8px] max-w-[40rem] [&_.input]:flex-[1_1_14rem] [&_.input]:w-full" role="search" aria-label="Trash">
         <Input ref={input} type="search" aria-label="search Trash" placeholder="key, title, or project"
           value={search} onChange={event => setSearch(event.target.value)} onKeyDown={event => {
             if (event.key === 'Escape' && search) { event.preventDefault(); clear() }
           }} />
         {search && <Button type="button" className="ghost" onClick={clear}>clear search</Button>}
       </div>
-      <div className="max-w-5xl wrap-anywhere [&_h2]:text-base [&_h2]:mt-[22px] [&_h2]:mb-[8px] [&_h3]:text-sm [&_h3]:mt-[12px] [&_h3]:mb-[4px] [&_ul]:list-none [&_ul]:m-0 [&_ul]:p-0">{content}</div>
+      <div className="max-w-5xl wrap-anywhere [&_ul]:list-none [&_ul]:m-0 [&_ul]:p-0">{content}</div>
     </div>
   </main>
 }

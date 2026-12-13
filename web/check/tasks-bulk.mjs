@@ -1,7 +1,7 @@
 // Against built worktree assets: node check/tasks-bulk.mjs http://127.0.0.1:<preview-port>
 import assert from 'node:assert/strict'
 import { chromium, webkit } from 'playwright'
-import { assertTaskRowState, taskRowMinimum } from './task-row-contract.mjs'
+import { assertTaskRowState } from './task-row-contract.mjs'
 
 const base = process.argv[2]
 assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/)
@@ -302,7 +302,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         : page.getByRole('group', { name: 'selection', exact: true }).waitFor({ state: 'hidden' }))
         : page.getByRole('status').getByText(`${n.toLocaleString('en-US')} selected`, { exact: true }).waitFor()
       const button = (name) => page.getByRole('button', { name, exact: true })
-      const labelOf = async (n) => row(n).locator('..').locator('.tasks-priority').innerText()
+      const labelOf = async (n) => row(n).locator('..').locator('.tasks-priority').textContent()
       async function choosePriority(priority = 'urgent') {
         const dialog = page.getByRole('dialog')
         // A phone has one `edit` action; the dialog asks for the field.
@@ -342,7 +342,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         // A fine pointer shows the bar only with a selection; touch keeps `select`.
         assert.equal(await page.getByRole('group', { name: 'selection', exact: true }).isVisible(), touch, 'idle bar only on touch')
         const height = (await row(1).locator('..').boundingBox()).height
-        if (!touch) assert.equal(height, taskRowMinimum(false))
+        if (!touch) assert.equal(height, 49, "direction A single-line desktop row")
         if (touch) {
           // Idle, the touch `select` floats over the list: the list keeps the full height, and no `0 selected` shows.
           const { room, inside } = await page.evaluate(() => {
@@ -407,8 +407,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         // Every distinct priority UX-200 shows from here to the settled read: one visible transition, no flash back.
         await page.evaluate(() => {
           const read = () => {
-            const link = [...document.querySelectorAll('.tasks-tickets a[data-id]')].find(node => node.textContent.startsWith('UX-200'))
-            const value = link?.parentElement.querySelector('.tasks-priority')?.textContent
+            const link = document.querySelector('.tasks-tickets [data-id="UX-200"]')
+            const value = link?.querySelector('.tasks-priority')?.textContent
             if (value !== undefined && window.trail.at(-1) !== value) window.trail.push(value)
           }
           window.trail = []
@@ -420,8 +420,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await choosePriority()
         // The rows change at apply, while the dialog is still closing.
         const atApply = await page.waitForFunction(() => {
-          const link = [...document.querySelectorAll('.tasks-tickets a[data-id]')].find(node => node.textContent.startsWith('UX-200'))
-          return link?.parentElement.querySelector('.tasks-priority')?.textContent === 'urgent' && { dialog: !!document.querySelector('.tasks-bulk-dialog') }
+          const link = document.querySelector('.tasks-tickets [data-id="UX-200"]')
+          return link?.querySelector('.tasks-priority')?.textContent === 'urgent' && { dialog: !!document.querySelector('.tasks-bulk-dialog') }
         }).then(handle => handle.jsonValue())
         const optimistic = Math.round(performance.now() - start)
         await page.getByRole('status').getByText('applying changes to 200 tickets.', { exact: true }).waitFor()
