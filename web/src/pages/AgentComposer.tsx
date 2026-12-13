@@ -86,7 +86,7 @@ export function AgentComposer({ id, draft, ready, canWrite, thread, context, rem
       </div>}
       <AgentFeedback edit={() => composer.current?.focus()} />
       <div className="agent-compose-card grid grid-cols-[minmax(0,1fr)] gap-1.5 rounded-float border border-line-soft bg-hover px-2.5 py-2.5 focus-within:border-line-strong">
-        {context && <div className="agent-context-chip box-border flex min-w-0 max-w-full items-center justify-self-start rounded-control pl-2 font-mono text-[12px]/[18px] text-muted"><span className="min-w-0 truncate" title={context.label}>{context.label}</span>
+        {context && <div className="agent-context-chip box-border flex min-w-0 max-w-full items-center justify-self-start rounded-control pl-2 font-mono text-[12px]/[18px] text-muted"><span className="min-w-0 wrap-anywhere" title={context.label}>{context.label}</span>
           <IconButton className="flex-none" aria-label="remove page context" disabled={draft.sending} onClick={removeContext}><Icon name="close" /></IconButton>
         </div>}
         <label className="sr-only" htmlFor={field}>message</label>

@@ -111,7 +111,7 @@ export function Component() {
   </span> : 'Check service health and storage.'
 
   return (
-    <main className="home mx-auto box-border flex h-full w-full max-w-[1040px] flex-col px-[48px] pt-[76px] pb-8 max-[900px]:px-[20px] max-[700px]:pt-[30px]">
+    <main className="home mx-auto box-border flex h-full w-full max-w-data flex-col px-[48px] pt-[76px] pb-8 max-[900px]:px-[20px] max-[700px]:pt-[30px]">
       <title>home · neenmachine</title>
       <PageHeader title="Home" description={summary} action={refresh} />
       {isPaused ? <p className="list-note my-2 text-muted" role="status">{data ? 'offline. showing the last check.' : 'offline. waiting for the connection.'}</p>

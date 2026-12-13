@@ -25,7 +25,7 @@ function Facts({ rows, className = '' }: { rows: [string, ReactNode][]; classNam
 
 function JoinPanel({ join }: { join?: Join }) {
   if (!join) return <p className="text-muted">this join is not in the loaded list.</p>
-  return <article className="event-detail">
+  return <article className="event-detail wrap-anywhere">
     <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-[12px]/[18px] font-medium text-muted">{join.state === 'active' ? 'active join' : 'stale join'}</p>
     <h2><code>{join.address}</code></h2>
     <Facts rows={[
@@ -116,7 +116,7 @@ class ChatHistory extends ReactComponent<{ box: RefObject<HTMLDivElement | null>
   }
 }
 
-const pairTitle = (pair: Conversation) => <><span className="truncate">{pair.label}</span><span className="truncate text-[13px]/[20px] font-normal text-muted">{pair.latest.title}</span></>
+const pairTitle = (pair: Conversation) => <><span className="wrap-anywhere">{pair.label}</span><span className="wrap-anywhere text-[13px]/[20px] font-normal text-muted">{pair.latest.title}</span></>
 const pairMeta = (pair: Conversation) => <span className="grid gap-[2px] text-right font-mono text-[12px]/[18px] text-muted"><span>{pair.latest.kind.replaceAll('_', ' ')}</span><ChatTime iso={pair.latest.created_at} /></span>
 const noConversations = 'no conversations yet. add a machine to enroll it, then join and send a message from an agent.'
 
@@ -155,7 +155,7 @@ function Conversations({ relay }: { relay: Relay }) {
 function Joins({ relay }: { relay: Relay }) {
   const { joins } = relay.data!
   return <ListDetail items={joins.items} href={listHref} backLabel="back to joins"
-    title={j => <span className="truncate">{j.address}</span>}
+    title={j => <span className="wrap-anywhere">{j.address}</span>}
     meta={j => <span className="text-right font-mono text-[12px]/[18px] text-muted">{j.state}</span>}
     panel={(_, join) => <><DetailStatus relay={relay} /><JoinPanel join={join} /></>}>
     {!joins.items.length && <div className="empty-state max-w-[36rem] px-gutter py-8">
@@ -178,17 +178,17 @@ function Machines({ relay, onRevoke }: { relay: Relay; onRevoke: (credential: Cr
   const revoke = (credential: Credential) => <Button className="danger" disabled={!relay.canWrite} aria-haspopup="dialog"
     onClick={event => openDialog(event, () => onRevoke(credential))}>revoke {credential.name === 'machines' ? 'machine' : 'token'}…</Button>
   return <ListDetail<MachineRow> items={items} href={listHref} backLabel="back to machines" group={row => row.group}
-    title={row => <span className="truncate">{'machine' in row ? row.machine.slug : 'enrollment token'}</span>}
+    title={row => <span className="wrap-anywhere">{'machine' in row ? row.machine.slug : 'enrollment token'}</span>}
     meta={row => <span className="text-right text-[12px] text-muted">{'machine' in row ? row.machine.revoked_at ? 'revoked' : 'active' : <>expires <ChatTime iso={row.token.expires_at} /></>}</span>}
     panel={(_, row) => {
       if (!row) return <><h2 tabIndex={-1}>access record unavailable</h2><p>the record is not loaded, or the token was used, revoked, or expired.</p></>
-      if ('token' in row) return <article className="event-detail">
+      if ('token' in row) return <article className="event-detail wrap-anywhere">
         <h2 tabIndex={-1}>pending enrollment</h2><DetailStatus relay={relay} /><Facts rows={[[ 'expires', <Time iso={row.token.expires_at} />], ['id', <code>{row.token.id}</code>]]} />
         <p className="text-muted">the token value is only shown when it is created.</p>
         {revoke({ name: 'enrollment-tokens', id: row.token.id, label: 'enrollment token' })}
       </article>
       const { machine } = row
-      return <article className="event-detail">
+      return <article className="event-detail wrap-anywhere">
         <h2 tabIndex={-1}>{machine.slug}</h2><DetailStatus relay={relay} />
         <Facts rows={[[ 'enrolled', <Time iso={machine.created_at} />], ['revoked', machine.revoked_at && <Time iso={machine.revoked_at} />], ['id', <code>{machine.id}</code>]]} />
         {machine.revoked_at ? <p>this machine is revoked. enroll it again to give it a new credential.</p>
@@ -286,7 +286,7 @@ export function Component() {
   const currentDialog = dialog?.scope === location.key && relay.data !== null ? dialog.action : undefined
   const retry = <Button disabled={!relay.online} busy={relay.fetching} onClick={relay.retry}>refresh relay</Button>
   const viewContent = relay.data ? view === 'conversations' ? <Conversations relay={relay} /> : view === 'joins' ? <Joins relay={relay} /> : <Machines relay={relay} onRevoke={open} /> : null
-  return <main className={`relay flex h-full max-w-none flex-col p-0 [--relay-target:var(--spacing-target-pointer)] [@media(max-width:700px)]:[--relay-target:var(--spacing-target-coarse)] pointer-coarse:[--relay-target:var(--spacing-target-coarse)]
+  return <main className={`relay flex h-full w-full max-w-data mx-auto flex-col p-0 [--relay-target:var(--spacing-target-pointer)] [@media(max-width:700px)]:[--relay-target:var(--spacing-target-coarse)] pointer-coarse:[--relay-target:var(--spacing-target-coarse)]
     [&_.list-detail]:min-h-0 [&_.list-detail]:flex-1
     [&_.list-column]:h-full [&_.list-column]:overflow-auto
     [&_.row]:grid-cols-[minmax(0,1fr)_auto]

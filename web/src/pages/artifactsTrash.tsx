@@ -8,7 +8,7 @@ import { notice } from '../notice'
 import { SkeletonBody } from '../Skeleton'
 import { size } from '../size'
 import { Time } from '../Time'
-import { buttonStyle, Button, CutStart, Glyph, ContentHeader, SearchField, factsStyle } from '../ui'
+import { buttonStyle, Button, Glyph, ContentHeader, SearchField, factsStyle } from '../ui'
 import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { Crumbs, When, artifactBrowser, artifactKind, artifactShell, artifactStatus, artifactWorkspace } from './artifacts'
 import { ArtifactRefusal, failure } from './artifactCommands'
@@ -78,9 +78,9 @@ export function Trash() {
           <ListDetail items={rows} backLabel="back to trash" selectionMode="single"
             group={(row) => (row.restored ? 'restored' : 'in trash')}
             title={(row) => <><Glyph name={row.entry.root_type === 'folder' ? 'folder' : row.entry.kind ?? 'file'} />
-              <span className="flex min-w-0 flex-1 flex-col"><span className="row-title truncate">{row.restored?.name ?? row.entry.name}</span>
-                {row.restored ? <span className="row-note truncate text-muted text-[12px] font-normal">restored to {placeOf(row.restored)}{row.restored.renamed_from ? ` as ${row.restored.name}` : ''}</span>
-                  : <CutStart className="row-where block text-muted text-[12px] font-normal">{where(row.entry)}</CutStart>}</span></>}
+              <span className="flex min-w-0 flex-1 flex-col"><span className="row-title wrap-anywhere">{row.restored?.name ?? row.entry.name}</span>
+                {row.restored ? <span className="row-note wrap-anywhere text-muted text-[12px] font-normal">restored to {placeOf(row.restored)}{row.restored.renamed_from ? ` as ${row.restored.name}` : ''}</span>
+                  : <span className="row-where wrap-anywhere block text-muted text-[12px] font-normal">{where(row.entry)}</span>}</span></>}
             meta={(row) => <>
               <span className={artifactKind}>{type(row.entry)}</span>
               <When iso={row.entry.deleted_at} />

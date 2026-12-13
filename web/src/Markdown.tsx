@@ -24,16 +24,12 @@ export function Markdown({ text, repo, event, itemUrl, agent, streaming = false 
   // One wrapper in every state, so the body never remounts (an opened <details> stays open).
   return <div className={`${proseStyle} ${inlineCode} mt-[1.25rem] [.comment_&]:mt-[.4rem] [.tasks-preview_&]:mt-[.75rem] [.preview_&]:mt-0 [&_:not(pre)>code]:bg-line-soft [&_:not(pre)>code]:px-[.3em]`} aria-busy={tree === undefined}>
     {tree === undefined && <p className="text-muted markdown-loading m-0! transition-[visibility] transition-discrete duration-0 delay-300 starting:invisible">loading…</p>}
-    {tree === null ? <><p className="text-muted">cannot render this text right now; showing it as text.</p><pre className={`markdown-plain ${blockStyle} m-[0_0_.75rem] whitespace-pre-wrap [.preview_&]:whitespace-pre [.preview_&]:wrap-normal`}>{text}</pre></> : content}
+    {tree === null ? <><p className="text-muted">cannot render this text right now; showing it as text.</p><pre className={`markdown-plain ${blockStyle} m-[0_0_.75rem] whitespace-pre-wrap`}>{text}</pre></> : content}
   </div>
 }
 
-// The local layers move with the content; the stationary layers show the remaining scroll range.
-const scrollEdges = `[--edge-shadow:rgb(0_0_0_/_0.25)] dark:[--edge-shadow:rgb(255_255_255_/_0.16)]
-  [background:linear-gradient(to_right,var(--color-canvas)_30%,transparent)_left/2rem_100%_no-repeat_local,linear-gradient(to_left,var(--color-canvas)_30%,transparent)_right/2rem_100%_no-repeat_local,radial-gradient(farthest-side_at_0_50%,var(--edge-shadow),transparent)_left/1rem_100%_no-repeat_scroll,radial-gradient(farthest-side_at_100%_50%,var(--edge-shadow),transparent)_right/1rem_100%_no-repeat_scroll]`
-
-const proseStyle = `markdown relative wrap-break-word
-  [&_:is(p,ul,ol,blockquote)]:m-[0_0_.75rem] [&_p]:whitespace-pre-line
+const proseStyle = `markdown relative min-w-0 wrap-anywhere
+  [&_:is(p,ul,ol,blockquote)]:max-w-reading [&_:is(p,ul,ol,blockquote)]:m-[0_0_.75rem] [&_p]:whitespace-pre-line
   [&_:is(p,li)]:font-sans [&_:is(p,li)]:text-[15px]/[24px]
   [&_blockquote]:border-l-2 [&_blockquote]:border-l-line-strong [&_blockquote]:pl-[1rem] [&_blockquote]:text-muted
   [&_:is(ul,ol)]:pl-[1.5rem] [&_li>_:is(ul,ol)]:m-[.15rem_0_0] [&_li+li]:mt-[.15rem]
@@ -80,9 +76,6 @@ let mermaidQueue: Promise<unknown> = Promise.resolve()
 // Auto-draws left on the page. A panel can hold several bodies (a Linear issue has six), so the worker's
 // two per body would add up (12 diagrams, ~23 s); a diagram gives its slot back when it leaves the page.
 let autoSlots = 2
-// Labels stay readable: a wide diagram shrinks to at most this scale of its natural size, then scrolls.
-const minScale = 0.75
-
 // A mermaid diagram as SVG. Mermaid parses and lays out on the main thread (it needs the DOM) and its cost
 // grows faster than the source, so the worker lets only the first two diagrams of a body (each at most
 // 2 000 characters) draw by themselves, and of those only the first two on the page do; the others show
@@ -95,7 +88,6 @@ function Mermaid({ code, auto }: { code: string; auto: boolean }) {
   const [asked, setAsked] = useState(false)
   // Starts as the worker said (so the first paint has no button flash); a page out of slots takes it back before paint.
   const [slot, setSlot] = useState(auto)
-  const box = useRef<HTMLDivElement>(null)
   const source = useRef<HTMLPreElement>(null)
   useLayoutEffect(() => {
     // A hidden body (the closed "show the current ticket" in a conflict) leaves the slots to the visible ones.
@@ -105,10 +97,6 @@ function Mermaid({ code, auto }: { code: string; auto: boolean }) {
     autoSlots--
     return () => { autoSlots++ }
   }, [auto])
-  useLayoutEffect(() => {
-    const drawn = box.current?.querySelector('svg')
-    if (drawn) drawn.style.minWidth = `${Math.round(drawn.viewBox.baseVal.width * minScale)}px`
-  }, [svg])
   const draw = slot || asked
   useEffect(() => {
     if (!draw) return
@@ -125,8 +113,7 @@ function Mermaid({ code, auto }: { code: string; auto: boolean }) {
     }).catch(() => live && setFailed(true))
     return () => { live = false }
   }, [code, draw])
-  // A wide diagram scrolls in its box, focusable like a code block so arrow keys scroll it.
-  if (svg) return <div ref={box} className={`mermaid m-[0_0_.75rem] overflow-x-auto ${scrollEdges} [&_svg]:block [&_svg]:max-w-full [&_svg]:h-auto [&_svg]:mx-auto`} tabIndex={0}>
+  if (svg) return <div className="mermaid m-[0_0_.75rem] [&_svg]:block [&_svg]:max-w-full! [&_svg]:h-auto [&_svg]:mx-auto" tabIndex={0}>
     <div role="img" aria-label="mermaid diagram" dangerouslySetInnerHTML={{ __html: svg }} />
   </div>
   return <>
@@ -136,12 +123,11 @@ function Mermaid({ code, auto }: { code: string; auto: boolean }) {
   </>
 }
 
-// A code block scrolls on its own: focusable (a click in it focuses it, as Tab does), so arrow keys scroll it
-// natively and the list leaves them to it (ListDetail's listSkips).
-const blockStyle = 'overflow-x-auto rounded-control border border-line-soft px-[.8rem] py-[.6rem] font-mono text-[12px]/[18px] [tab-size:4] [.preview_&]:max-h-[70vh] [.preview_&]:overflow-auto [.preview_&]:px-[12px] [.preview_&]:py-[10px]'
+// Keep code keyboard-focusable for selection and vertically bounded previews.
+const blockStyle = 'wrap-anywhere rounded-control border border-line-soft px-[.8rem] py-[.6rem] font-mono text-[12px]/[18px] [tab-size:4] [.preview_&]:max-h-[70vh] [.preview_&]:overflow-auto [.preview_&]:px-[12px] [.preview_&]:py-[10px]'
 
 function CodeBlock({ children, ref, agent }: { children: ReactNode; ref?: Ref<HTMLPreElement>; agent?: boolean }) {
-  return <pre className={`${blockStyle} whitespace-pre [&_code]:text-[1em] [.preview_&]:wrap-normal ${agent ? 'm-0 border-0! bg-transparent text-[12.5px]/[1.55]!' : 'm-[0_0_.75rem]'}`} ref={ref} tabIndex={0} aria-label="code block">{children}</pre>
+  return <pre className={`${blockStyle} whitespace-pre-wrap [&_code]:text-[1em] ${agent ? 'm-0 border-0! bg-transparent text-[12.5px]/[1.55]!' : 'm-[0_0_.75rem]'}`} ref={ref} tabIndex={0} aria-label="code block">{children}</pre>
 }
 
 export function MarkdownCopy({ source, label }: { source: string; label: string }) {
@@ -188,10 +174,9 @@ function makeComponents({ itemUrl, agent }: Context): Components {
       return href[0] === '#' ? <a href={href} {...props}>{children}</a> : <a href={href} target="_blank" rel="noreferrer noopener" {...props}>{children}</a>
     },
     img: ({ src, alt, title, width, height, node }) => agent ? (alt || 'image') : <Image src={typeof src === 'string' ? src : undefined} alt={alt} title={title} width={width} height={height} node={node} itemUrl={itemUrl} />,
-    table: agent ? ({ children }) => <div className={`agent-table mb-[.75rem] overflow-x-auto ${scrollEdges}`} tabIndex={0} role="region" aria-label="table"><table className="m-0 w-full border-collapse text-[13.5px]/[1.45]">{children}</table></div>
-      : (props) => <table {...domProps(props)} className={`block w-max max-w-full m-[0_0_.75rem] overflow-x-auto border-collapse text-[.92em] ${scrollEdges}`} />,
-    th: (props) => <th {...domProps(props)} className={`px-[.7rem] py-[.3rem] align-top font-medium text-left border-line-soft [.preview_&]:sticky [.preview_&]:top-0 [.preview_&]:whitespace-pre-wrap ${agent ? 'border-b bg-transparent' : 'border bg-canvas'}`} />,
-    td: (props) => <td {...domProps(props)} className={`px-[.7rem] py-[.3rem] align-top border-line-soft [.preview_&]:text-left [.preview_&]:whitespace-pre-wrap ${agent ? 'border-b' : 'border'}`} />,
+    table: (props) => <table {...domProps(props)} className={`w-full table-fixed m-[0_0_.75rem] border-collapse text-[.92em] ${agent ? 'text-[13.5px]/[1.45]' : ''}`} />,
+    th: (props) => <th {...domProps(props)} className={`px-1 sm:px-[.7rem] py-[.3rem] align-top wrap-anywhere font-medium text-left border-line-soft [.preview_&]:sticky [.preview_&]:top-0 [.preview_&]:whitespace-pre-wrap ${agent ? 'border-b bg-transparent' : 'border bg-canvas'}`} />,
+    td: (props) => <td {...domProps(props)} className={`px-1 sm:px-[.7rem] py-[.3rem] align-top wrap-anywhere border-line-soft [.preview_&]:text-left [.preview_&]:whitespace-pre-wrap ${agent ? 'border-b' : 'border'}`} />,
     hr: (props) => <hr {...domProps(props)} className="m-[0_0_.75rem] h-0 border-0 border-t border-t-line-strong" />,
     details: (props) => <details {...domProps(props)} className="m-[0_0_.75rem] px-[.7rem] py-[.4rem] border border-line-soft rounded-control open:[&>summary]:mb-[.5rem]" />,
     summary: (props) => <summary {...domProps(props)} className="cursor-pointer font-medium" />,

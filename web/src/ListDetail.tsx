@@ -362,7 +362,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
   }, [items])
 
   return (
-    <div ref={root} className={`list-detail grid grid-cols-[minmax(0,1fr)] items-start ${selected ? 'open [@media(min-width:1101px)]:[--panel-w:clamp(320px,var(--panel-width,min(44rem,46%)),60%)] [@media(min-width:1101px)]:grid-cols-[minmax(0,1fr)_var(--panel-w)] [@media(min-width:701px)_and_(max-width:1100px)]:[--panel-w:clamp(320px,var(--panel-width,min(36rem,85%)),85%)] [@media(min-width:701px)_and_(max-width:1100px)]:[&>*]:[grid-area:1/1]' : ''}`}>
+    <div ref={root} className={`list-detail grid grid-cols-[minmax(0,1fr)] items-start ${selected ? 'open [@media(min-width:1101px)]:[--panel-w:clamp(40rem,var(--panel-width,clamp(40rem,60%,56rem)),min(56rem,70%))] [@media(min-width:1101px)]:grid-cols-[minmax(0,1fr)_var(--panel-w)] [@media(min-width:701px)_and_(max-width:1100px)]:[--panel-w:clamp(320px,var(--panel-width,min(36rem,85%)),85%)] [@media(min-width:701px)_and_(max-width:1100px)]:[&>*]:[grid-area:1/1]' : ''}`}>
       <div ref={list} className="list-column relative @container [overflow-anchor:none] overscroll-contain focus:outline-none aria-busy:[&_.rows]:opacity-55 aria-busy:[&_.row]:pointer-events-none [@media(min-width:701px)_and_(max-width:1100px)]:[.open>&]:box-border [@media(min-width:701px)_and_(max-width:1100px)]:[.open>&]:pr-(--panel-w) [@media(min-width:1101px)]:[.open>&]:[grid-area:1/1]" tabIndex={-1} onClick={follow} aria-busy={busy || undefined}
         onFocus={locator.onFocus} onBlur={locator.onBlur}
         onPointerDown={bulk.onPointerDown} onPointerMove={bulk.onPointerMove} onPointerUp={bulk.stopPress}

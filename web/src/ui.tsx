@@ -1,5 +1,5 @@
 import { modalSelector } from './Dialog'
-import { type ButtonHTMLAttributes, forwardRef, type InputHTMLAttributes, type KeyboardEvent as KeyEvent, type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { type ButtonHTMLAttributes, forwardRef, type InputHTMLAttributes, type KeyboardEvent as KeyEvent, type ReactNode, type TextareaHTMLAttributes, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Link, NavLink, type LinkProps, type NavLinkProps } from 'react-router'
 import { ariaKeys, shortcuts } from './shortcuts'
 import { popupsOpen } from './choices'
@@ -22,8 +22,9 @@ export const buttonStyle = classes(transparent, focusStyle, press, disabled,
   '[.poll-status_>&]:px-0 [.poll-status_>&]:h-auto [.poll-status_>&]:[font:inherit] [.poll-status_>&:not([data-failed])]:text-inherit [.agent-compose_>&]:px-0')
 export const iconButtonStyle = classes(transparent, focusStyle, press, disabled, target,
   'inline-grid size-target-pointer pointer-coarse:size-target-coarse place-items-center p-0 text-muted cursor-pointer disabled:opacity-35 aria-disabled:opacity-35 data-[failed]:text-danger')
-const inputStyle = classes(transparent, focusStyle, target,
-  'h-target-pointer pointer-coarse:h-target-coarse px-[10px] py-0 font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] text-fg placeholder:text-muted')
+const fieldStyle = classes(transparent, focusStyle, target,
+  'px-[10px] font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] text-fg placeholder:text-muted')
+const inputStyle = classes(fieldStyle, 'h-target-pointer pointer-coarse:h-target-coarse py-0')
 
 // `busy`: the button is working (loading, refreshing, retrying). It stays focusable and ignores presses, because a
 // `disabled` button drops keyboard focus to the page. Use `disabled` only for an action that is not available.
@@ -54,6 +55,26 @@ export function Breadcrumb({ className, ...props }: LinkProps) {
 
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function Input({ className, ...props }, ref) {
   return <input {...props} ref={ref} className={classes('input', inputStyle, className)} data-primitive="" data-ui="input" />
+})
+
+// A single-line name in storage, with visual wrapping. Enter submits; it never inserts a newline.
+export const NameField = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(function NameField({ className, onKeyDown, onInput, ...props }, ref) {
+  return <textarea {...props} ref={ref} rows={1} enterKeyHint="done" data-primitive="" data-ui="input"
+    className={classes('input', fieldStyle, 'h-auto min-w-0 max-w-full resize-none wrap-anywhere py-2 [field-sizing:content]', className)}
+    onInput={event => {
+      const field = event.currentTarget
+      if (!event.nativeEvent.isTrusted || !(event.nativeEvent as InputEvent).isComposing) {
+        const value = field.value.replace(/[\r\n]/g, '')
+        if (value !== field.value) field.value = value
+      }
+      onInput?.(event)
+    }}
+    onKeyDown={event => {
+      onKeyDown?.(event)
+      if (event.defaultPrevented || composing(event) || event.key !== 'Enter') return
+      event.preventDefault()
+      if (!event.currentTarget.readOnly) event.currentTarget.form?.requestSubmit()
+    }} />
 })
 
 const search = shortcuts.everywhere.search
@@ -100,7 +121,7 @@ export function RouteActions({ title, children }: { title: string; children?: Re
 
 // Content titles and breadcrumbs still belong in the page. A neighboring action is not part of the heading name.
 export function ContentHeader({ title, beside, children }: { title: ReactNode; beside?: ReactNode; children?: ReactNode }) {
-  const heading = <h1 className="m-0 text-[20px]/[26px]">{title}</h1>
+  const heading = <h1 className="m-0 min-w-0 wrap-anywhere text-[20px]/[26px]">{title}</h1>
   return <header className={`content-header ${headingRegion} justify-between`}>
     {beside ? <div className="page-title">{heading}{beside}</div> : heading}
     {children && <div className={pageActions}>{children}</div>}
@@ -118,13 +139,6 @@ export function Segmented<T extends string>({ label, name, value, options, onCha
       <input data-primitive="" className="absolute inset-0 size-full m-0 opacity-0 cursor-inherit" type="radio" name={name} value={option.value} checked={value === option.value} onChange={() => onChange(option.value)} />{option.label}
     </label>)}
   </fieldset>
-}
-
-// Text cut at its start when too long, so its end (file name, nearest folder, agent) stays in view. The rtl box
-// moves the cut to the start; the ltr isolate keeps edge characters (`_`, `-`, `/`) in their real place. The inner
-// span masks the clipped glyph beneath the decorative ellipsis.
-export function CutStart({ className, title, children }: { className: string; title?: string; children: string }) {
-  return <span className={classes(className, "@container overflow-hidden text-clip whitespace-nowrap text-left")} dir="rtl" title={title}><bdi className="relative inline-block [--cut:min(100%-100cqw,(100%-100cqw)*1000)] before:pointer-events-none before:absolute before:left-(--cut) before:content-['…'/'']" dir="ltr"><span className="inline-block [mask-image:linear-gradient(to_right,transparent_calc(var(--cut)+1em),#000_calc(var(--cut)+1.75em))]">{children}</span></bdi></span>
 }
 
 // Desktop is wider than the phone layout (ListDetail's `phone` query).
@@ -312,7 +326,7 @@ export function PageState({ title, header = title, page = '', role, message, act
 // The state's message and its way out, also under a page's own header and tabs (relay).
 export function StateMessage({ role, message, action }: { role?: 'alert'; message: ReactNode; action?: ReactNode }) {
   return (
-    <div className="page-body page-state box-border max-w-[44rem] px-gutter pt-7 pb-16 [&>p]:m-0 [&>p]:mb-4">
+    <div className="page-body page-state box-border max-w-reading wrap-anywhere px-gutter pt-7 pb-16 [&>p]:m-0 [&>p]:mb-4">
       <p role={role}>{message}</p>
       {action}
     </div>

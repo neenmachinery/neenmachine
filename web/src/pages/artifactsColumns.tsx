@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { listingQuery } from './artifactsQuery'
-import { type KeyboardEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, type ReactNode, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useNavigationType } from 'react-router'
 import { Glyph, composing, listStep } from '../ui'
 import { size } from '../size'
@@ -30,12 +30,15 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
   // folder's column shows its placeholder.
   const listedFolder = listing.path.at(-1)?.id ?? ''
   const file = selected && !selected.startsWith('folder-') ? selected : null
-  const strip = useRef<HTMLDivElement>(null)
+  const workspace = useRef<HTMLDivElement>(null)
+  const [available, setAvailable] = useState(0)
   const columns = useRef<(HTMLDivElement | null)[]>([])
   const dragged = useRef<Artifact | null>(null)
   const [over, setOver] = useState<string | null>(null)
   const focus = useRef<number | null>(null)
   const last = crumbs.length - 1
+  const ancestors = Math.min(last, Math.max(0, Math.floor((available - 640) / 216)))
+  const first = last - ancestors
   // Escape closes the preview as it closes a list's panel; focus goes back to the file's column (the last one), on
   // the closed file's row, so ↓ and ↑ go on from it. Another file selected, or another folder, drops that row.
   const previewPanel = useRef<HTMLElement>(null)
@@ -49,36 +52,20 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
     return true
   })
 
-  // The strip ends at the last column and fills up to the side pane's least width. Past that it hides whole columns
-  // until the open folder's column can take the rest by narrowing to its least width; it never cuts a column.
-  function fit() {
-    const node = strip.current!
-    node.style.width = ''
-    node.style.removeProperty('--finder-open-w')
-    node.scrollLeft = node.scrollWidth
-    const cut = node.scrollWidth - node.clientWidth
-    if (cut <= 0) return
-    const open = node.lastElementChild!.clientWidth
-    const spare = open - parseFloat(getComputedStyle(node).getPropertyValue('--finder-least'))
-    let hidden = 0
-    for (const column of [...node.children].slice(0, -1) as HTMLElement[]) {
-      if (hidden + spare >= cut) break
-      hidden += column.offsetWidth
+  useLayoutEffect(() => {
+    const node = workspace.current!
+    const measure = () => {
+      setAvailable(node.clientWidth)
     }
-    if (hidden < cut) node.style.setProperty('--finder-open-w', `${open - (cut - hidden)}px`)
-    else node.style.width = `${node.clientWidth - (hidden - cut)}px`
-    node.scrollLeft = hidden
-  }
-  useEffect(() => {
-    const observer = new ResizeObserver(fit)
-    observer.observe(strip.current!.parentElement!)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(node)
     return () => observer.disconnect()
   }, [])
 
   useLayoutEffect(() => {
-    fit()
     if (focus.current !== null) {
-      columns.current[Math.min(focus.current, last)]?.focus()
+      columns.current[Math.max(first, Math.min(focus.current, last))]?.focus()
       focus.current = null
     } else if (document.activeElement === document.body && navigator.userActivation?.hasBeenActive) {
       // A file shown or a folder left (trashed from its menu): the last column holds the user's place.
@@ -86,7 +73,7 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
       columns.current[last]?.focus()
       landing = false
     }
-  }, [folder, selected, last, file])
+  }, [folder, selected, last, file, first])
 
   // Each move names the folder path it opens, so the page knows that folder while its listing loads.
   // A file opened while a search is typed keeps the search: the list shows its results with the file open.
@@ -113,7 +100,8 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
       event.preventDefault()
       if (level < last || selected) go(pathTo(level), level > 0 ? level - 1 : 0)
       // Nothing selected in the open folder's column: its folder stays selected in the parent column.
-      else if (level > 0) columns.current[level - 1]?.focus()
+      else if (level > first) columns.current[level - 1]?.focus()
+      else if (level > 0) go(pathTo(level - 1), level - 1)
     } else if (typeof next === 'number') {
       event.preventDefault()
       if (rows[next] && next !== at) open(level, rows[next], false)
@@ -142,9 +130,11 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
 
   return (
     <div className="finder flex flex-1 flex-col min-h-0">
-      <div className="finder-main [--finder-least:320px] flex flex-1 min-h-0">
-        <div ref={strip} className="finder-strip max-w-[calc(100%-var(--finder-least))] flex min-w-0 overflow-x-auto overflow-y-hidden overscroll-x-contain scrollbar-thin">
-          {crumbs.map(({ id, name }, level) => (
+      <div ref={workspace} className="finder-main flex flex-1 min-h-[12rem] min-w-0">
+        <div className="finder-strip flex min-w-0 shrink-0 [&>.finder-col:last-child]:w-[min(var(--browser-w),var(--finder-open))]" style={{ '--finder-open': `${Math.max(320, available - 320 - ancestors * 216)}px` } as React.CSSProperties}>
+          {crumbs.slice(first).map(({ id, name }, index) => {
+            const level = first + index
+            return (
             <Column key={id} folder={id} name={name} revision={listing} current={id === listedFolder ? items : undefined}
               selected={level < last ? `folder-${crumbs[level + 1].id}` : selected} last={level === last} more={level === last ? more : null}
               focused={level === last && !selected ? closed?.id ?? null : null}
@@ -176,18 +166,19 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
                   void onMove(file, row.folder!)
                 } : undefined,
               })} over={over} />
-          ))}
+            )
+          })}
         </div>
         {file ? <section ref={previewPanel} className="finder-preview detail-panel flex-1 min-w-0 border-l-0 overflow-auto" aria-label="preview"><div className="panel-body px-7 pt-5 pb-10 [&>.event-kind:first-child]:mt-0 [&>.event-kind:first-child]:pr-0">{preview}</div></section> : overview?.(!!closed && items.some(({ id }) => id === closed.id))}
       </div>
-      <nav className="finder-path flex items-center gap-[2px] min-h-[var(--spacing-control)] px-[calc(var(--spacing-gutter)-6px)] overflow-x-auto bg-toolbar font-mono text-[12px]/[18px] whitespace-nowrap" aria-label="path">
+      <nav className="finder-path flex max-h-[40dvh] shrink-0 flex-wrap items-center gap-[2px] min-h-[var(--spacing-control)] px-[calc(var(--spacing-gutter)-6px)] overflow-y-auto bg-toolbar font-mono text-[12px]/[18px] wrap-anywhere" aria-label="path">
         {crumbs.map((crumb, level) => (
-          <span key={crumb.id} className="finder-crumb inline-flex items-center text-muted [&>.glyph]:size-[12px] [&>a]:flex [&>a]:min-h-target-pointer [&>a]:items-center [&>a]:px-[6px] pointer-coarse:[&>a]:min-h-target-coarse [&>a]:text-inherit [&>a[aria-current]]:text-fg">
+          <span key={crumb.id} className="finder-crumb inline-flex min-w-0 max-w-full items-center text-muted [&>.glyph]:size-[12px] [&>.glyph]:shrink-0 [&>a]:min-w-0 [&>a]:flex [&>a]:min-h-target-pointer [&>a]:items-center [&>a]:px-[6px] pointer-coarse:[&>a]:min-h-target-coarse [&>a]:text-inherit [&>a[aria-current]]:text-fg">
             {level > 0 && <Glyph name="chevron" />}
             <Link to={folderUrl(crumb.id)} title={crumb.name} aria-current={!file && level === last ? 'page' : undefined}>{crumb.name}</Link>
           </span>
         ))}
-        {file && <span className="finder-crumb inline-flex items-center text-muted [&>.glyph]:size-[12px] [&>a]:flex [&>a]:min-h-target-pointer [&>a]:items-center [&>a]:px-[6px] pointer-coarse:[&>a]:min-h-target-coarse [&>a]:text-inherit [&>a[aria-current]]:text-fg"><Glyph name="chevron" /><Link to={selectIn(folder, file)} aria-current="page">
+        {file && <span className="finder-crumb inline-flex min-w-0 max-w-full items-center text-muted [&>.glyph]:size-[12px] [&>.glyph]:shrink-0 [&>a]:min-w-0 [&>a]:flex [&>a]:min-h-target-pointer [&>a]:items-center [&>a]:px-[6px] pointer-coarse:[&>a]:min-h-target-coarse [&>a]:text-inherit [&>a[aria-current]]:text-fg"><Glyph name="chevron" /><Link to={selectIn(folder, file)} aria-current="page">
           {items.find(({ id }) => id === file)?.name ?? 'selected file'}
         </Link></span>}
       </nav>
@@ -235,7 +226,7 @@ function Column({ folder, name, current, revision, selected, focused, last, more
     return () => void scrolls.set(`${key} ${folder}`, node.scrollTop)
   }, [key, folder])
   return (
-    <div className="finder-col flex flex-col flex-none w-[var(--finder-open-w,var(--browser-w))] min-w-0 border-r border-line-soft has-[+.finder-col]:w-[216px] has-[+.finder-col]:bg-canvas">
+    <div className="finder-col flex flex-col flex-none w-[var(--browser-w)] min-w-0 border-r border-line-soft has-[+.finder-col]:w-[216px] has-[+.finder-col]:bg-canvas">
       {(!local && error) ? <p className="finder-note m-0 px-[12px] py-[8px] text-muted text-[12px]" role="alert">cannot load this folder.</p>
         : listing == null ? <p className="finder-note m-0 px-[12px] py-[8px] text-muted text-[12px]" role="status">{listing === null ? 'folder not found.' : 'loading…'}</p>
         : !rows.length && <p className="finder-note m-0 px-[12px] py-[8px] text-muted text-[12px]">empty folder</p>}

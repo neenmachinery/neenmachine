@@ -50,7 +50,7 @@ export function AgentThread({ fullPage = false, onBack, dockBar }: { fullPage?: 
       {heading ?? <AgentAccounts />}
       {dockBar.close}
     </header> : (heading || onBack) && <header className="agent-thread-bar flex-none border-b border-line-soft">
-      {heading ?? <div className="flex min-h-[47px] items-center gap-[8px] px-[12px] [&>:is(.button,.icon-button)]:flex-none [@media(max-width:700px)]:pt-[env(safe-area-inset-top)] [@media(max-width:700px)]:ps-[max(4px,env(safe-area-inset-left))] [@media(max-width:700px)]:pe-[max(4px,env(safe-area-inset-right))]">{onBack && <ThreadBack onBack={onBack} />}<h2 className="m-0 min-w-0 flex-1 truncate text-[15px]">conversation</h2></div>}
+      {heading ?? <div className="flex min-h-[47px] items-center gap-[8px] px-[12px] [&>:is(.button,.icon-button)]:flex-none [@media(max-width:700px)]:pt-[env(safe-area-inset-top)] [@media(max-width:700px)]:ps-[max(4px,env(safe-area-inset-left))] [@media(max-width:700px)]:pe-[max(4px,env(safe-area-inset-right))]">{onBack && <ThreadBack onBack={onBack} />}<h2 className="m-0 min-w-0 flex-1 wrap-anywhere text-[15px]">conversation</h2></div>}
     </header>}
     {inboxState}
     {(id || (dockBar && draft.sending)) && <>

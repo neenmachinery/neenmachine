@@ -143,7 +143,7 @@ export function Component() {
     checking ? 'checking report' : incomplete ? 'no warnings · some data unavailable' : 'all clear'}`
   const visible = [...(showRetired ? machines : active)].sort((a, b) => stateRank[a.state] - stateRank[b.state])
 
-  return <main className="max-w-none p-0">
+  return <main className="w-full max-w-data mx-auto p-0">
     <title>{`${title} · neenmachine`}</title>
     <RouteActions title={title}>
       <Button ref={refresh} className="ghost" busy={snapshot.isFetching || !!pending} onClick={reload}>{snapshot.isFetching ? 'refreshing…' : 'refresh'}</Button>

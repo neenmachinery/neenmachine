@@ -9,7 +9,7 @@ import { boardBlockedChords, shortcuts } from '../shortcuts'
 import { classifyScene, elbowNotice, imageNotice, invalidSceneNotice, linkNotice } from '../boardScene'
 import { Dialog, openDialog } from '../Dialog'
 import { ListMore, ListRows } from '../ListDetail'
-import { Input, buttonStyle, composing, Button, Icon, PageState } from '../ui'
+import { NameField, buttonStyle, composing, Button, Icon, PageState } from '../ui'
 import { BoardFailure, renderPng, type Change } from './boardApi'
 import { BoardSession } from './boardSession'
 import { boardTrashPath, moveBoardToTrash } from './boardTrash'
@@ -55,7 +55,7 @@ function BoardTitle({ title, rename, notices }: { title: string; rename: (title:
   const [failure, setFailure] = useState<string | null>(null)
   const kept = useRef<string | null>(null)
   const trigger = useRef<HTMLButtonElement>(null)
-  const field = useRef<HTMLInputElement>(null)
+  const field = useRef<HTMLTextAreaElement>(null)
   const refocus = useRef(false)
   const editing = useRef(false)
   const closedByPress = useRef(false)
@@ -113,7 +113,7 @@ function BoardTitle({ title, rename, notices }: { title: string; rename: (title:
     else { kept.current = draft; close(false) }
   }
   const error = message && notices && createPortal(<p id="board-title-error" className="pointer-events-none absolute top-[4px] left-[12px] m-0 box-border max-w-[min(48ch,calc(100%-24px))] border border-solid border-[var(--color-line-control)] rounded-[var(--radius-control)] bg-canvas px-[8px] py-[4px] font-mono text-[12px]/[18px] text-danger [@media(width<=700px)]:top-[76px] [@media(width<=700px)]:left-[8px] [@media(width<=700px)]:max-w-[calc(100%-16px)]" role="alert">{message}</p>, notices)
-  if (draft !== null) return <><h1 className="m-0 flex min-w-0 text-[14px]/[18px]" aria-label={title}><Input ref={field} className="board-title-input w-[min(100%,40ch)] pointer-coarse:min-h-target-coarse px-[10px] focus-visible:-outline-offset-[1px] pointer-coarse:text-[16px]" aria-label="board title" autoFocus value={draft}
+  if (draft !== null) return <><h1 className="m-0 flex min-w-0 text-[14px]/[18px]" aria-label={title}><NameField ref={field} className="board-title-input w-[min(100%,40ch)] pointer-coarse:min-h-target-coarse px-[10px] focus-visible:-outline-offset-[1px] pointer-coarse:text-[16px]" aria-label="board title" autoFocus value={draft}
     aria-invalid={invalid || undefined} aria-describedby={message ? 'board-title-error' : undefined}
     onFocus={event => event.currentTarget.select()} onChange={event => setDraft(event.target.value)} onBlur={leave}
     onKeyDown={event => {
@@ -125,7 +125,7 @@ function BoardTitle({ title, rename, notices }: { title: string; rename: (title:
     }} /></h1>{error}</>
   return <><h1 className="m-0 flex min-w-0 text-[14px]/[18px]" aria-label={title}><Button ref={trigger} className="ghost flex min-w-target-pointer h-target-pointer pointer-coarse:h-[28px] min-h-0 max-w-full gap-[6px] text-left [font-weight:inherit] text-fg focus-visible:-outline-offset-[2px] [@media(hover:hover)]:hover:bg-selected [&>.icon]:hidden [&>.icon]:size-[14px] [&>.icon]:text-muted pointer-coarse:[&>.icon]:block pointer-coarse:relative pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-[9px] pointer-coarse:after:content-['']" title={title} aria-label="rename board"
     aria-describedby={message ? 'board-title-error' : undefined}
-    onClick={() => { if (closedByPress.current) return; editing.current = true; setFailure(null); setTried(kept.current !== null); setDraft(kept.current ?? title) }}><span className="min-w-0 truncate">{title}</span><Icon name="edit" /></Button></h1>{error}</>
+    onClick={() => { if (closedByPress.current) return; editing.current = true; setFailure(null); setTried(kept.current !== null); setDraft(kept.current ?? title) }}><span className="min-w-0 wrap-anywhere">{title}</span><Icon name="edit" /></Button></h1>{error}</>
 }
 
 export function Component() {
@@ -247,8 +247,8 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
     message={<>{view.title ? `${view.title} was` : 'this board was'} moved to trash, from another tab or by an agent.{view.dirty && ' your unsaved changes were not saved.'} restore it from trash to keep working.</>}
     action={<div className="actions flex flex-wrap items-center gap-1.5"><Link data-primitive="" data-ui="button" className={`${buttonStyle} button primary min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={boardTrashPath}>open trash</Link><Link data-primitive="" data-ui="button" className={`${buttonStyle} button ghost min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to="/board">all boards</Link></div>} />
   if (!view.ready) return view.transport === 'error' || view.transport === 'resync' || view.transport === 'disconnected'
-    ? <main className="grid h-full max-w-none place-content-center justify-items-start p-0"><title>board · neenmachine</title><h1>board unavailable</h1><p role="alert">{view.issue ?? 'the board could not connect'}</p><Button className="min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse" onClick={session.reconnect}>retry</Button></main>
-    : <main className="board-loading [.content:has(>&)]:overflow-hidden grid h-full max-w-none grid-rows-[52px_minmax(0,1fr)] gap-px bg-line-soft p-0" aria-label="loading board" aria-busy="true"><title>board · neenmachine</title><div className="bg-canvas bg-[linear-gradient(90deg,transparent,var(--color-hover),transparent)] bg-size-[35%_100%]" /><div className="bg-canvas" /></main>
+    ? <main className="grid h-full w-full max-w-data mx-auto place-content-center justify-items-start p-0"><title>board · neenmachine</title><h1>board unavailable</h1><p role="alert">{view.issue ?? 'the board could not connect'}</p><Button className="min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse" onClick={session.reconnect}>retry</Button></main>
+    : <main className="board-loading [.content:has(>&)]:overflow-hidden grid h-full w-full max-w-data mx-auto grid-rows-[52px_minmax(0,1fr)] gap-px bg-line-soft p-0" aria-label="loading board" aria-busy="true"><title>board · neenmachine</title><div className="bg-canvas bg-[linear-gradient(90deg,transparent,var(--color-hover),transparent)] bg-size-[35%_100%]" /><div className="bg-canvas" /></main>
   const close = () => { setPanel(null); session.showHistory(false) }
   // An open edit conflict holds unsaved edits that a save cannot send; trash waits until it is resolved.
   const conflicted = view.conflict.length > 0
@@ -262,7 +262,7 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
   }
   const scene = panel === 'history' ? sceneIndex(marks) : null
   const olderMore = view.historyNext === null ? 'done' : view.historyLoading ? 'loading' : view.historyError?.older ? view.historyError.message : 'idle'
-  return <main className="board-editor [.content:has(>&)]:overflow-hidden flex h-full max-w-none flex-col bg-canvas p-0 motion-reduce:[&_*]:duration-[0s]! motion-reduce:[&_*]:[animation-duration:0s]!" onKeyDownCapture={event => {
+  return <main className="board-editor [.content:has(>&)]:overflow-hidden flex h-full w-full max-w-data mx-auto flex-col bg-canvas p-0 motion-reduce:[&_*]:duration-[0s]! motion-reduce:[&_*]:[animation-duration:0s]!" onKeyDownCapture={event => {
     if (!blockedNotice || event.key !== 'Escape' || (event.target !== dismissButton.current &&
       (event.target !== feedbackOrigin.current || !feedbackOrigin.current?.closest('.board-canvas')))) return
     event.preventDefault()
@@ -272,7 +272,7 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
     <title>{`${view.title} · board · neenmachine`}</title>
     <header className="z-[5] flex min-h-[52px] min-w-0 flex-none items-center gap-[8px] border-b [border-bottom-style:solid] border-line-soft bg-canvas pr-[12px] pl-[8px] [@media(width<=700px)]:grid [@media(width<=700px)]:grid-cols-[auto_minmax(0,1fr)] [@media(width<=700px)]:p-[8px]">
       <Link data-primitive="" data-ui="button" className={`${buttonStyle} button ghost min-h-target-pointer min-w-target-pointer flex-none [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse`} to="/board" aria-label="back to boards"><span aria-hidden="true">←</span><span className="[@media(width<=700px)]:hidden">boards</span></Link>
-      <div className="board-title min-w-0 flex-1"><BoardTitle title={view.title} rename={session.rename} notices={notices} /><p className="m-0 mt-[2px] flex min-w-0 gap-[8px] pl-[11px] font-mono text-[12px]/[18px] tabular-nums text-muted pointer-coarse:[.board-title:has(.board-title-input)_>_&]:hidden" role="status"><span className={`board-connection ${view.transport} truncate before:mr-[5px] before:mb-px before:inline-block before:size-[6px] before:rounded-[50%] ${view.transport === 'live' ? 'before:bg-positive' : view.transport === 'disconnected' ? 'before:bg-muted' : 'before:bg-warning'}`}>{view.transport === 'resync' ? 'refresh required' : view.transport}</span><span>{view.saving ? 'saving…' : view.dirty ? 'draft unsaved' : `revision ${view.revision}`}</span></p></div>
+      <div className="board-title min-w-0 flex-1"><BoardTitle title={view.title} rename={session.rename} notices={notices} /><p className="m-0 mt-[2px] flex min-w-0 gap-[8px] pl-[11px] font-mono text-[12px]/[18px] tabular-nums text-muted pointer-coarse:[.board-title:has(.board-title-input)_>_&]:hidden" role="status"><span className={`board-connection ${view.transport} wrap-anywhere before:mr-[5px] before:mb-px before:inline-block before:size-[6px] before:rounded-[50%] ${view.transport === 'live' ? 'before:bg-positive' : view.transport === 'disconnected' ? 'before:bg-muted' : 'before:bg-warning'}`}>{view.transport === 'resync' ? 'refresh required' : view.transport}</span><span>{view.saving ? 'saving…' : view.dirty ? 'draft unsaved' : `revision ${view.revision}`}</span></p></div>
       <div className="flex items-center gap-[8px] [@media(width<=700px)]:flex-wrap [@media(width<=700px)]:col-span-full [@media(width<=700px)]:justify-start">
         {view.peers.length > 0 && <details className="board-peers relative z-[5] font-mono text-[12px]/[18px]"><summary className="flex min-h-[32px] cursor-pointer items-center px-[8px] text-muted [@media(width<=700px)]:min-h-target-coarse [@media(width<=700px)]:min-w-target-coarse pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse">{view.peers.length} here</summary><ul className="absolute right-0 m-0 min-w-[190px] list-none border border-solid border-[var(--color-line-control)] rounded-[var(--radius-control)] bg-canvas p-[8px]">{view.peers.map(peer => <li className="p-[4px] wrap-anywhere" key={peer.presence_id}>{peer.actor.name} · {peer.presence_id.slice(-4)} · {peer.connected ? peer.status : 'reconnecting'}</li>)}</ul></details>}
         <Button className="min-h-target-pointer min-w-target-pointer [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" onClick={event => openDialog(event, () => { setPanel('history'); void session.showHistory(true) })}>history</Button>

@@ -130,10 +130,10 @@ export function Component() {
   const parts = page.series ? seriesParts(query.data ?? [], page.series.slug) : []
   const at = parts.findIndex(part => part.id === page.id)
   const series = parts.length >= 2 && at >= 0 ? { parts, at, title: seriesTitle(parts) } : undefined
-  return <main className="page-reader relative flex h-full max-w-none flex-col p-0 [@media(max-width:700px)]:pb-[env(safe-area-inset-bottom)]">
+  return <main className="page-reader relative flex h-full w-full max-w-data mx-auto flex-col p-0 [@media(max-width:700px)]:pb-[env(safe-area-inset-bottom)]">
     <title>{`${page.title} · neenmachine`}</title>
     <ReaderBar title={page.title} onBack={goBack} backRef={backButton} cue={<FrameLoading slow={slow} />}
-      label={series && <span className="truncate font-mono text-[11px]/[16px] text-muted tabular-nums" title={series.title}>part {series.at + 1} of {series.parts.length} · {series.title}</span>}>
+      label={series && <span className="wrap-anywhere font-mono text-[11px]/[16px] text-muted tabular-nums" title={series.title}>part {series.at + 1} of {series.parts.length} · {series.title}</span>}>
       {series && <SeriesNav {...series} reader={reader} navRef={steps} onStep={(step, to) => { stepped.current = { step, to }; recordStep(reader, to) }} />}
       <a data-primitive="" data-ui="button" className={`${buttonStyle} button flex-none whitespace-nowrap [@media(max-width:700px)]:text-[14px] [@media(max-width:700px)]:px-[8px] [@media(max-width:700px)]:py-0 [@media(max-width:700px)]:border-transparent [@media(max-width:700px)]:[background:none] [@media(max-width:700px)]:text-muted min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} href={page.url} target="_blank" rel="noopener noreferrer" aria-label="open live page"><span>open<span className="[@media(max-width:700px)]:hidden"> live page</span></span></a>
       <NotesButton id={page.id} open={notesOpen} beside={beside} buttonRef={notesButton} onToggle={() => setNotesOpen(!notesOpen)} />
@@ -146,7 +146,7 @@ export function Component() {
       {notesOpen && <PageNotes key={page.id} page={page} beside={beside} viewing={preview} here={() => here.current?.() ?? { section: null, media: null }}
         opener={notesButton} onClose={() => setNotesOpen(false)} />}
       {/* Shift+tab from the frame lands here and goes on to the back control; tab from the bar shows it as a way out. */}
-      <Button tabIndex={0} className="flex-none whitespace-nowrap absolute not-focus:size-px not-focus:p-0 not-focus:overflow-hidden not-focus:[clip-path:inset(50%)] not-focus:border-0 focus:z-(--layer-header) focus:top-[6px] focus:left-1/2 focus:-translate-x-1/2 focus:bg-canvas pointer-coarse:focus:top-0 [@media(max-width:700px)]:focus:top-[env(safe-area-inset-top)] [@media(max-width:700px)]:text-[14px]" onClick={goBack} onFocus={event => { if (!event.relatedTarget) backButton.current?.focus() }}>close page</Button>
+      <Button tabIndex={0} className="flex-none whitespace-nowrap absolute not-focus:size-px! not-focus:min-w-0! not-focus:min-h-0! not-focus:p-0 not-focus:overflow-hidden not-focus:[clip-path:inset(50%)] not-focus:border-0 focus:z-(--layer-header) focus:top-[6px] focus:left-1/2 focus:-translate-x-1/2 focus:bg-canvas pointer-coarse:focus:top-0 [@media(max-width:700px)]:focus:top-[env(safe-area-inset-top)] [@media(max-width:700px)]:text-[14px]" onClick={goBack} onFocus={event => { if (!event.relatedTarget) backButton.current?.focus() }}>close page</Button>
       {/* Keyed on the shown version: a preview is a new frame, never a new entry in the frame's history that back walks. */}
       {preview === undefined ? <PageFrame key={`${page.id} ${page.updated_at} ${reloads}`} page={page} onSlow={setSlow} here={here} />
         : shown ? <HtmlFrame key={`${page.id} version ${preview} ${reloads}`} title={`${page.title}, version ${preview}`} src={versionViewUrl(page.id, preview)} onSlow={setSlow} />
@@ -172,7 +172,7 @@ function PageActions({ page, online, series, more, open, onReload }: {
     note={<span className="grid max-w-[16rem] gap-[2px] [&>strong]:text-fg [&>strong]:font-medium [&_time]:whitespace-nowrap"><strong>{page.title}</strong>
       {/* The bar cuts the series' name on a phone, and touch has no tooltip: the menu shows it whole. */}
       {series && <span>part {series.at + 1} of {series.parts.length} · {series.title}</span>}
-      <span className="truncate select-all" title={page.url}>{page.url}</span>
+      <span className="wrap-anywhere select-all" title={page.url}>{page.url}</span>
       <span>updated&nbsp;<Time iso={page.updated_at} /></span>
       {/* A line may break before a separator, never after it. */}
       <span>version&nbsp;{page.version} ·&nbsp;{page.file_count}&nbsp;{page.file_count === 1 ? 'file' : 'files'} ·&nbsp;{size(page.size)}</span>
@@ -254,10 +254,10 @@ function PageFrame({ page, onSlow, here }: { page: PublishedPage; onSlow: (slow:
 function ReaderBar({ title, label, onBack, backRef, loading, cue, children }: {
   title: string; label?: ReactNode; onBack: () => void; backRef?: Ref<HTMLButtonElement>; loading?: boolean; cue?: ReactNode; children?: ReactNode
 }) {
-  return <header className="page-reader-bar relative box-border flex h-[48px] flex-none items-center gap-[4px] border-b border-line-soft bg-canvas px-[10px] [&>.frame-loading]:inset-x-0 [&>.frame-loading]:-bottom-px [&_.icon-button]:flex-none pointer-coarse:h-[48px] pointer-coarse:px-1 [@media(max-width:700px)]:h-[calc(48px+env(safe-area-inset-top))] [@media(max-width:700px)]:[padding:env(safe-area-inset-top)_env(safe-area-inset-right)_0_env(safe-area-inset-left)]">
+  return <header className="page-reader-bar relative box-border flex min-h-[48px] flex-none items-center gap-[4px] border-b border-line-soft bg-canvas px-[10px] [&>.frame-loading]:inset-x-0 [&>.frame-loading]:-bottom-px [&_.icon-button]:flex-none pointer-coarse:min-h-[48px] pointer-coarse:px-1 [@media(max-width:700px)]:min-h-[calc(48px+env(safe-area-inset-top))] [@media(max-width:700px)]:[padding:env(safe-area-inset-top)_env(safe-area-inset-right)_0_env(safe-area-inset-left)]">
     <Button ref={backRef}  tabIndex={0} data-landing className="ghost flex-none whitespace-nowrap [@media(max-width:700px)]:text-[14px]" aria-label="back to pages" title="back to pages (esc)" onClick={onBack}><span aria-hidden="true">←</span>pages</Button>
     <div className="mx-1.5 flex min-w-0 flex-1 flex-col justify-center">
-      {loading ? <p className="text-muted m-0 truncate font-sans text-[15px]/[20px]" role="status">{title}</p> : <h1 className="m-0 truncate font-sans text-[15px]/[20px]" title={title}>{title}</h1>}{label}</div>
+      {loading ? <p className="text-muted m-0 wrap-anywhere font-sans text-[15px]/[20px]" role="status">{title}</p> : <h1 className="m-0 wrap-anywhere font-sans text-[15px]/[20px]" title={title}>{title}</h1>}{label}</div>
     {children}
     {cue}
   </header>
@@ -265,7 +265,7 @@ function ReaderBar({ title, label, onBack, backRef, loading, cue, children }: {
 
 // The list is still loading, or this page is not in it.
 function Missing({ pending, online, error, back, onBack, retry }: { pending: boolean; online: boolean; error: boolean; back: Back; onBack: () => void; retry: ReactNode }) {
-  if (pending) return <main className="page-reader relative flex h-full max-w-none flex-col p-0 [@media(max-width:700px)]:pb-[env(safe-area-inset-bottom)]" aria-busy="true"><title>pages · neenmachine</title><ReaderBar title="loading page…" onBack={onBack} loading /></main>
+  if (pending) return <main className="page-reader relative flex h-full w-full max-w-data mx-auto flex-col p-0 [@media(max-width:700px)]:pb-[env(safe-area-inset-bottom)]" aria-busy="true"><title>pages · neenmachine</title><ReaderBar title="loading page…" onBack={onBack} loading /></main>
   const message = !online ? `${pagesOffline} this page is not in the saved results.`
     : error ? 'could not load this page.' : 'the link is wrong, or the page is no longer published.'
   return <PageState title={error || !online ? 'page unavailable' : 'page not found'} page="pages" role={error ? 'alert' : undefined} message={message}

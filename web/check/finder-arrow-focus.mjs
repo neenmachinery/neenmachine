@@ -187,7 +187,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       return [...strip.children].map((node) => node.getBoundingClientRect()).filter((col) => col.left < view.left - 1 && col.right > view.left + 1 || col.right > view.right + 1 && col.left < view.right - 1).length
     })
     expect(cut === 0, `${engine}: ${cut} Finder column cut at the strip edge`)
-    // A narrow window: the strip grows into the side pane, which keeps its least width, before it hides a column.
+    // A narrow workspace keeps the current (trailing) folder and the side pane, not a clipped ancestor.
     await page.setViewportSize({ width: 1120, height: 900 })
     await page.waitForTimeout(200)
     const narrow = await page.locator('.finder-main').evaluate((main) => {
@@ -195,9 +195,14 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       const columns = [...strip.children].map((node) => node.getBoundingClientRect())
       return { whole: columns.filter((col) => col.left >= view.left - 1 && col.right <= view.right + 1).length,
         cut: columns.filter((col) => col.left < view.left - 1 && col.right > view.left + 1 || col.right > view.right + 1 && col.left < view.right - 1).length,
-        pane: Math.round(main.lastElementChild.getBoundingClientRect().width) }
+        pane: Math.round(main.lastElementChild.getBoundingClientRect().width),
+        names: [...strip.querySelectorAll('.finder-rows')].map(list => list.getAttribute('aria-label')) }
     })
-    expect(narrow.whole >= 2 && narrow.cut === 0 && narrow.pane >= 320, `${engine}: at 1120 px the Finder shows 2+ whole columns and a 320+ px pane (${JSON.stringify(narrow)})`)
+    // The outer shell and Finder borders can consume a couple of pixels at the column threshold.
+    const trailing = narrow.names.join(',')
+    expect(narrow.whole === narrow.names.length && narrow.cut === 0 && narrow.pane >= 318 &&
+      ['folder 00b', 'folder 00,folder 00b'].includes(trailing),
+    `${engine}: at 1120 px the Finder keeps its whole trailing columns and about 320 px for the pane (${JSON.stringify(narrow)})`)
     await page.setViewportSize({ width: 1440, height: 900 })
 
     // Space on a folder has no preview and does not scroll the column; ← from the open folder's column with nothing
