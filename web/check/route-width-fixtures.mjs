@@ -302,6 +302,16 @@ async function inspect(page, fixture, viewport, engine) {
       range.selectNodeContents(el)
       return [...range.getClientRects()]
     }
+    if (fixture.label === 'artifact-image-viewer' && viewport.width === 390) {
+      const name = document.querySelector('.viewer-name')
+      const bar = document.querySelector('.viewer-bar').getBoundingClientRect()
+      const stage = document.querySelector('.viewer-stage').getBoundingClientRect()
+      const contained = rect => rect.top >= bar.top && rect.bottom <= bar.bottom && rect.left >= bar.left && rect.right <= bar.right
+      const textLines = lines(name)
+      if (textLines.length < 2 || !contained(name.getBoundingClientRect()) || textLines.some(line => !contained(line)) || bar.bottom > stage.top) {
+        findings.push({ assertion: 'full wrapped viewer filename fits in the bar above the stage', bar: bar.toJSON(), name: name.getBoundingClientRect().toJSON(), stage: stage.toJSON() })
+      }
+    }
     if (fixture.arcRow && viewport.width === 390) {
       const title = document.querySelector('.tasks-nested-list .row-title')
       const box = title.getBoundingClientRect()

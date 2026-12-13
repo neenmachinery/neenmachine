@@ -22,8 +22,9 @@ export const buttonStyle = classes(transparent, focusStyle, press, disabled,
   '[.poll-status_>&]:px-0 [.poll-status_>&]:h-auto [.poll-status_>&]:[font:inherit] [.poll-status_>&:not([data-failed])]:text-inherit [.agent-compose_>&]:px-0')
 export const iconButtonStyle = classes(transparent, focusStyle, press, disabled, target,
   'inline-grid size-target-pointer pointer-coarse:size-target-coarse place-items-center p-0 text-muted cursor-pointer disabled:opacity-35 aria-disabled:opacity-35 data-[failed]:text-danger')
-const inputStyle = classes(transparent, focusStyle, target,
-  'h-target-pointer pointer-coarse:h-target-coarse px-[10px] py-0 font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] text-fg placeholder:text-muted')
+const fieldStyle = classes(transparent, focusStyle, target,
+  'px-[10px] font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] text-fg placeholder:text-muted')
+const inputStyle = classes(fieldStyle, 'h-target-pointer pointer-coarse:h-target-coarse py-0')
 
 // `busy`: the button is working (loading, refreshing, retrying). It stays focusable and ignores presses, because a
 // `disabled` button drops keyboard focus to the page. Use `disabled` only for an action that is not available.
@@ -59,7 +60,7 @@ export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputE
 // A single-line name in storage, with visual wrapping. Enter submits; it never inserts a newline.
 export const NameField = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(function NameField({ className, onKeyDown, onInput, ...props }, ref) {
   return <textarea {...props} ref={ref} rows={1} enterKeyHint="done" data-primitive="" data-ui="input"
-    className={classes('input', inputStyle, 'min-w-0 max-w-full resize-none wrap-anywhere py-2 [field-sizing:content]', className)}
+    className={classes('input', fieldStyle, 'h-auto min-w-0 max-w-full resize-none wrap-anywhere py-2 [field-sizing:content]', className)}
     onInput={event => {
       const field = event.currentTarget
       if (!event.nativeEvent.isTrusted || !(event.nativeEvent as InputEvent).isComposing) {

@@ -25,7 +25,7 @@ for (const engine of [chromium, webkit]) {
   const browser = await engine.launch()
   try {
     for (const spec of caseFor) {
-      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
+      const context = await browser.newContext({ viewport: spec.inline ? { width: 390, height: 844 } : { width: 1440, height: 900 }, serviceWorkers: 'block' })
       try {
         const page = await context.newPage()
         page.setDefaultTimeout(5000)
@@ -71,6 +71,18 @@ for (const engine of [chromium, webkit]) {
           else await field.focus()
         }
         await open()
+        if (spec.inline) {
+          assert.equal(await field.inputValue(), board.title)
+          await page.evaluate(() => document.fonts.ready.then(() => undefined))
+          const { minimum, height, clientHeight, scrollHeight, clientWidth, scrollWidth } = await field.evaluate(node => ({
+            minimum: parseFloat(getComputedStyle(node).minHeight), height: node.getBoundingClientRect().height,
+            clientHeight: node.clientHeight, scrollHeight: node.scrollHeight, clientWidth: node.clientWidth, scrollWidth: node.scrollWidth,
+          }))
+          assert.ok(height > minimum && height > 44, `390px board title grows above target height: ${height}px (min ${minimum}px)`)
+          assert.ok(scrollHeight <= clientHeight, `390px board title fits vertically: ${scrollHeight} <= ${clientHeight}`)
+          assert.ok(scrollWidth <= clientWidth, `390px board title fits horizontally: ${scrollWidth} <= ${clientWidth}`)
+          console.log(`${engine.name()} 390px board title: ${height}px field, content ${scrollWidth}×${scrollHeight} in ${clientWidth}×${clientHeight}`)
+        }
         await field.fill('discard this name')
         if (opener && !spec.path.startsWith('/tasks')) {
           await field.press('Escape')
