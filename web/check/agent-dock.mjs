@@ -307,7 +307,7 @@ async function checkStartStage(page, touch, stem) {
     await first.evaluate((button, isUnselected) => {
       button.click()
       button.click()
-      if (isUnselected) document.querySelector('.agent-rail-bar button').click()
+      if (isUnselected) document.querySelector('button[aria-label="new conversation"]').click()
     }, !id)
     await page.waitForURL(`${base}/agent?id=${id ?? 'started'}`)
     await main.getByRole('heading', { name: title, exact: true }).waitFor()
@@ -439,7 +439,7 @@ async function conversationHistory(page, main, touch, stem) {
   await page.waitForURL(`${base}/agent`)
   await rowLink.and(page.locator(':focus')).waitFor()
   assert.equal(await page.title(), 'agent · neenmachine')
-  assert.deepEqual(await main.locator('.group-label').allTextContents(), ['Today', 'Older'])
+  assert.deepEqual(await main.locator('.group-label').allTextContents(), ['Today 1 shown', 'Older 6 shown'])
   assert.match(await rowLink.locator('time').textContent(), /just now|min ago/)
   const preview = main.locator('.row').filter({ has: page.getByRole('link', { name: /service overview/ }) }).locator('.agent-preview')
   assert.match(await preview.textContent(), /^Service restart\s+The agent is ready — run status/)

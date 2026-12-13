@@ -81,11 +81,11 @@ export function AgentComposer({ id, draft, ready, canWrite, thread, context, rem
       send(draft.text.trim())
     }}>
       {stage && <div className="pb-[12px] text-center">
-        <h2 className="mx-0 mt-0 mb-[6px] text-[clamp(22px,3vw,30px)] tracking-[-.025em]">What can I help with?</h2>
+        <h2 className="mx-0 mt-0 mb-[6px] font-mono text-[clamp(22px,3vw,30px)] font-normal tracking-[-.025em]">What can I help with?</h2>
         <p className="m-0 text-muted">Search your workspace, make sense of updates, or plan what to do next.</p>
       </div>}
       <AgentFeedback edit={() => composer.current?.focus()} />
-      <div className="agent-compose-card grid grid-cols-[minmax(0,1fr)] gap-1.5 rounded-float border border-line-soft bg-hover px-2.5 py-2.5 focus-within:border-line-strong">
+      <div className="agent-compose-card grid grid-cols-[minmax(0,1fr)] gap-1.5 bg-toolbar px-2.5 py-2.5">
         {context && <div className="agent-context-chip box-border flex min-w-0 max-w-full items-center justify-self-start rounded-control pl-2 font-mono text-[12px]/[18px] text-muted"><span className="min-w-0 wrap-anywhere" title={context.label}>{context.label}</span>
           <IconButton className="flex-none" aria-label="remove page context" disabled={draft.sending} onClick={removeContext}><Icon name="close" /></IconButton>
         </div>}

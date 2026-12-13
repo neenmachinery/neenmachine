@@ -2,10 +2,10 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Dialog, openDialog } from '../Dialog'
 import { size } from '../size'
 import { Ago, Time } from '../Time'
-import { buttonStyle, Button, focusLanding, Glyph, RouteActions, PageState, StateMessage } from '../ui'
+import { buttonStyle, Button, focusLanding, Glyph, PageHeader, PageState, StateMessage } from '../ui'
 import { type Machine, type NamedPath, useMachineHealth } from './machineHealthQuery'
 
-const title = 'machine health'
+const title = 'Machine health'
 const day = 86_400_000
 const percentage = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 })
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`
@@ -37,7 +37,7 @@ function Trend({ history }: { history: Machine['history'] }) {
 function Largest({ label, paths }: { label: string; paths: NamedPath[] }) {
   return paths.length > 0 && <div className="[&+div]:mt-2.5">
     <h4 className="mx-0 mt-0 mb-1 font-mono text-[12px]/[18px] text-muted">{label}</h4>
-    <ul className="m-0 list-none p-0">{paths.slice(0, 5).map(({ path, bytes }) => <li key={path} className="flex items-baseline justify-between gap-3 py-[3px]"><code className="min-w-0 text-[12px]/[18px]">{path}</code><span className="shrink-0 font-mono text-[12px]/[18px] text-muted">{size(bytes)}</span></li>)}</ul>
+    <ul className="m-0 list-none p-0">{paths.slice(0, 5).map(({ path, bytes }) => <li key={path} className="flex min-h-[47px] items-center justify-between gap-3 px-3 py-2 odd:bg-canvas"><code className="min-w-0 text-[12px]/[18px]">{path}</code><span className="shrink-0 font-mono text-[12px]/[18px] text-muted">{size(bytes)}</span></li>)}</ul>
   </div>
 }
 
@@ -56,16 +56,16 @@ function MachineCard({ machine, locked, onRetire, onRestore }: {
   const reasons = warnings.filter((reason) => reason !== 'stale' && !unavailable.has(reason))
   const { disk, sync, scratch, worktrees, system, battery } = latest ?? {}
 
-  return <article className="min-w-0 bg-hover px-5 py-5 wrap-anywhere tabular-nums" aria-labelledby={id}>
-    <header>
-      <div className="mb-1 flex items-baseline justify-between gap-3"><h2 className="m-0 text-[18px]/[24px]" id={id}>{machine.name}</h2><span className="shrink-0 font-mono text-[12px]/[18px] text-muted data-[state=healthy]:text-added data-[state=critical]:text-deleted data-[state=warning]:text-warning" data-state={state}>{state}</span></div>
+  return <article className="min-w-0 wrap-anywhere tabular-nums odd:bg-stripe [&>section]:px-4" aria-labelledby={id}>
+    <header className="bg-toolbar px-4 py-3">
+      <div className="mb-1 flex items-baseline justify-between gap-3"><h2 className="m-0 min-w-0 font-sans text-[16px]/[22px] font-normal" id={id}>{machine.name}</h2><span className="shrink-0 font-mono text-[12px]/[18px] text-muted data-[state=healthy]:text-added data-[state=critical]:text-deleted data-[state=warning]:text-warning" data-state={state}>{state}</span></div>
       <p className="m-0 font-mono text-[12px]/[18px] text-muted">reported <Ago iso={machine.last_report_at} />{lastKnown && <> · last known</>}</p>
       {lastKnown && <p className="m-0 font-mono text-[12px]/[18px] text-muted">last received <Time iso={machine.last_report_at} /></p>}
       {latest && latest.observed_at !== machine.last_report_at && <p className="m-0 font-mono text-[12px]/[18px] text-muted">measured <Ago iso={latest.observed_at} /></p>}
       {reasons.length > 0 && <p className={`mt-2.5 mx-0 mb-0 font-mono text-[12px]/[18px] ${state === 'critical' ? 'text-deleted' : 'text-warning'}`}>{reasons.join(' · ')}</p>}
       {state === 'critical' && <p className="mt-1.5 mx-0 mb-0">free space until at least 25 GB and 10% are available; the next full <code>nm-sync</code> run refreshes this report.</p>}
     </header>
-    <section className="mt-4 border-t border-line-soft pt-3.5">
+    <section className="mt-4">
       <h3 className="mx-0 mt-0 mb-2 font-mono text-[12px]/[18px] text-muted">disk</h3>
       {disk ? <p className="m-0 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 text-muted"><strong className="font-mono text-[26px]/[32px] font-normal tracking-[-.02em] text-fg">{size(disk.free_bytes)}</strong><span className="font-mono text-[12px]/[18px]">free of {size(disk.total_bytes)} · {percentage.format(disk.free_bytes / disk.total_bytes)} free</span></p>
         : <p className="m-0 font-mono text-[12px]/[18px] text-muted">disk unavailable</p>}
@@ -108,7 +108,7 @@ function MachineCard({ machine, locked, onRetire, onRestore }: {
         {!battery && <p className="mt-1.5 mx-0 mb-0 font-mono text-[12px]/[18px] text-muted">battery unavailable</p>}
       </section>
     </details>
-    <footer className="mt-4 flex justify-end border-t border-line-soft pt-2"><Button className={`ghost -mr-[10px]${retired ? '' : ' [@media(max-width:700px)]:min-h-target-coarse'}`} busy={locked || machine.state === 'checking'} onClick={(event) => {
+    <footer className="mt-4 flex justify-end px-4 pb-3"><Button className={`ghost -mr-[10px]${retired ? '' : ' [@media(max-width:700px)]:min-h-target-coarse'}`} busy={locked || machine.state === 'checking'} onClick={(event) => {
       if (retired) { event.currentTarget.focus({ preventScroll: true }); onRestore() }
       else openDialog(event, onRetire)
     }}>{retired ? 'restore' : 'retire machine'}</Button></footer>
@@ -143,22 +143,22 @@ export function Component() {
     checking ? 'checking report' : incomplete ? 'no warnings · some data unavailable' : 'all clear'}`
   const visible = [...(showRetired ? machines : active)].sort((a, b) => stateRank[a.state] - stateRank[b.state])
 
-  return <main className="w-full max-w-data mx-auto p-0">
+  return <main className="mx-auto box-border w-full max-w-data px-12 pt-[76px] pb-12 max-[900px]:px-5 max-[700px]:pt-[30px] max-[700px]:[&_button]:min-h-target-coarse max-[700px]:[&_button]:min-w-target-coarse">
     <title>{`${title} · neenmachine`}</title>
-    <RouteActions title={title}>
-      <Button ref={refresh} className="ghost" busy={snapshot.isFetching || !!pending} onClick={reload}>{snapshot.isFetching ? 'refreshing…' : 'refresh'}</Button>
-    </RouteActions>
-    <div className="px-gutter pt-2 pb-12 [&>.page-state]:px-0">
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <div><p className="mx-0 mt-0 mb-0.5 text-[18px]/[24px] font-normal" role="status">{summary}</p><RefreshAge at={snapshot.dataUpdatedAt} /></div>
-        <Button className="ghost -mr-[10px]" aria-pressed={showRetired} onClick={() => setShowRetired(!showRetired)}>show retired</Button>
+    <PageHeader title={title} description="Review disk space, cleanup, and system reports." action={
+      <Button ref={refresh} className="primary" busy={snapshot.isFetching || !!pending} onClick={reload}>{snapshot.isFetching ? 'refreshing…' : 'refresh'}</Button>
+    } />
+    <div className="mt-[43px] max-[700px]:mt-[25px] [&>.page-state]:px-0">
+      <div className="mb-2 flex min-h-[50px] flex-wrap items-center justify-between gap-x-4 gap-y-1 bg-toolbar px-4 py-1">
+        <div><p className="mx-0 mt-0 mb-0.5 font-mono text-sm font-semibold" role="status">{summary}</p><RefreshAge at={snapshot.dataUpdatedAt} /></div>
+        <Button className="ghost aria-pressed:bg-selected" aria-pressed={showRetired} onClick={() => setShowRetired(!showRetired)}>show retired</Button>
       </div>
       {snapshot.isError && <p role="alert" className="my-2 mx-0 font-mono text-[12px]/[18px] text-deleted">refresh failed. showing the last loaded reports. try refresh again.</p>}
       {snapshot.isPaused && <p role="status" className="m-0 font-mono text-[12px]/[18px] text-muted">waiting for a connection to refresh.</p>}
       {notice && <p role="alert" className="my-2 mx-0 font-mono text-[12px]/[18px] text-deleted">{notice}</p>}
       {!visible.length ? <StateMessage message={retired.length ? 'no active machines. use show retired to view or restore a retired machine.' : <>no reports yet. update the <code>nm-sync</code> client on a machine, then run <code>nm-sync run</code>. reports appear after its first full run.</>}
           action={!retired.length && <a data-primitive="" className={`${buttonStyle} button -ml-[10px] min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} data-ui="button" href="/sync/cli" download="nm-sync">download nm-sync</a>} />
-        : <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,21rem),1fr))] items-start gap-6">{visible.map((machine) => <MachineCard key={machine.id} machine={machine} locked={!!pending}
+        : <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,21rem),1fr))] items-start gap-4">{visible.map((machine) => <MachineCard key={machine.id} machine={machine} locked={!!pending}
           onRetire={() => setConfirm(machine)} onRestore={() => change({ id: machine.id, retired: false })} />)}</div>}
     </div>
     <Dialog open={!!confirm} onOpenChange={(open) => { if (!open) setConfirm(undefined) }} title="retire machine?" initialFocus="cancel"
