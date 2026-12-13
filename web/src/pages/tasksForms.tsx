@@ -6,7 +6,7 @@ import { Link, useLocation } from 'react-router'
 import { draftKey, hasSessionDraft, readSessionDraft, useDraftScope, useDraftUnload, useSessionDraft } from '../sessionDraft'
 import { Time } from '../Time'
 import { Markdown } from '../Markdown'
-import { NameField, Input, Button, buttonStyle } from '../ui'
+import { NameField, Input, Button, buttonStyle, composing } from '../ui'
 import { ApiError, type Arc, arcStatuses, type ArcStatus, type Doc, failure, formatLinks, get, invalidField, isArc, isDoc, isPage, isProject, isTicket, type Page, parseLabels, parseLinks, priorities, type Priority, type Project, projectPath, request, type Status, statuses, type Ticket, type TrashEntry } from './tasksApi'
 import { moveToTrash } from './tasksTrashQuery'
 import { pageSize, NEW, statusName, plural, taskTrashPath } from './tasksFilters'
@@ -72,7 +72,7 @@ function focusInvalid(form: HTMLFormElement | null, error: unknown) {
 
 // ⌘/ctrl+enter saves a form from any field.
 export const submitKey = (event: KeyEvent<HTMLFormElement>) => {
-  if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return
+  if (event.defaultPrevented || composing(event) || event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return
   event.preventDefault()
   event.currentTarget.requestSubmit()
 }

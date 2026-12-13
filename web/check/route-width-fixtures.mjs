@@ -50,7 +50,7 @@ const uid = i => i.toString(16).repeat(32)
 const author = { name: 'release-maintainer', login: null }
 const stamp = { created_at: now, updated_at: now, created_by: author, updated_by: author, version: 1 }
 const project = { ...stamp, id: uid(1), key: 'ARC', name: 'Archive migration', description: markdown, archived: false, ticket_count: 1, open_ticket_count: 1, doc_count: 1, arc_count: 1 }
-const arc = { ...stamp, id: uid(2), project, title, description: markdown, status: 'planned', progress: { done: 0, total: 1 } }
+const arc = { ...stamp, id: uid(2), project, title: `${title} and validating restored manifests against the regional replicas before retiring the old storage queue`, description: markdown, status: 'planned', progress: { done: 0, total: 1 } }
 const doc = { ...stamp, id: uid(3), project, title, body: markdown }
 const ticket = { ...stamp, id: uid(4), number: 247, key: 'ARC-247', project, arc: null, title, body: markdown, status: 'todo', priority: 'none', labels: [], links: [], comment_count: 0 }
 const tasks = {
@@ -85,8 +85,11 @@ const artifactResponses = {
   ...Object.fromEntries(artifacts.flatMap((artifact, i) => [[`/artifacts/api/files/${artifact.id}`, artifact], [artifact.raw_url, { contentType: artifact.mime, body: formats[i][3] }]])),
 }
 const readerPath = `/width-fixture/${digest}.html`
+const section = `migration-section-${digest.slice(0, 46)}`
+const media = `migration-recording-${digest.slice(0, 44)}`
+const anchorLabels = [`section ${section}`, `${media} @ 1:12`]
 const publication = { id: uid(10), title, updated_at: now, size: 1024, file_count: 1, version: 1,
-  subtitle: 'Release documentation for the storage migration', kind: null, tags: [`archive-${digest.slice(0, 60)}`], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null, last_opened_at: now, done_at: null, progress: null, series: null }
+  subtitle: 'Release documentation for the storage migration', kind: null, tags: [`archive-${digest.slice(0, 60)}`], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null, last_opened_at: now, done_at: null, progress: { section, media: { [media]: 72 } }, series: null }
 const secondPart = { ...publication, id: uid(13), title: 'Roll back the archive migration', last_opened_at: null, series: { slug: 'archive-migration', title: `${title} ${digest.slice(0, 72)}`, position: 2 } }
 const seriesPart = { ...publication, series: { ...secondPart.series, position: 1 }, title: `${title} ${digest.slice(0, 72)}` }
 const readerNote = { id: 1, page_id: publication.id, version: 1, section: digest.slice(0, 64), media: null, at: null, body: `${title} ${url}`, author: `reviewer-${digest.slice(0, 96)}`, created_at: now, status: 'open', resolved_at: null, resolved_by: null, resolved_version: null }
@@ -110,7 +113,34 @@ const editor = {
 const pending = { id: 'approve-archive', conversation_id: row.id, call_id: 'archive-call', action: 'update archive snapshot', target: { kind: 'file', id: digest, label: file }, changes: [{ field: 'manifest', before: null, after: url }], body: line, reversible: false, undo: null, state: 'pending' }
 const approval = { ...agent, '/agent/api/approvals': { approvals: [pending] }, '/agent/api/conversations/archive': { ...agent['/agent/api/conversations/archive'], approvals: [pending] } }
 const taskTrash = { id: uid(12), root_type: 'ticket', root_id: ticket.id, key: ticket.key, title: `${title} ${digest}`, project, deleted_at: now, counts: { arcs: 0, tickets: 1, docs: 0 } }
-tasks['/tasks/api/trash'] = collection([taskTrash])
+const trashProject = { ...project, name: 'Regional archive migration and snapshot reader compatibility' }
+const projectBatch = { ...taskTrash, id: uid(14), root_type: 'project', root_id: trashProject.id,
+  key: trashProject.key, project: trashProject, title: arc.title, counts: { arcs: 2, tickets: 13, docs: 4 },
+  deleted_by: { name: 'Regional snapshot migration and disaster recovery maintainers', login: null } }
+const batchSelector = `[data-batch="${projectBatch.id}"]`
+const blockedRestore = `/tasks/api/trash/${taskTrash.id}/restore`
+const blockedMessage = 'project ARC is in trash; restore it first.'
+tasks['/tasks/api/trash'] = collection([taskTrash, projectBatch])
+
+async function openTrashBatch(page) {
+  await page.locator(`[data-batch="${taskTrash.id}"]`).getByRole('button', { name: /^restore / }).press('Enter')
+  const open = page.getByRole('button', { name: 'open project batch', exact: true })
+  await open.waitFor()
+  await open.press('Enter')
+  const batch = page.locator(batchSelector)
+  const heading = batch.locator('h4:focus-visible')
+  await heading.waitFor()
+  assert.equal(await heading.innerText(), `${projectBatch.key} · ${projectBatch.title}`)
+  const date = await batch.locator(`time[datetime="${projectBatch.deleted_at}"]`).innerText()
+  assert.ok(date.trim(), 'the selected batch renders its deletion date')
+  assert.equal(await batch.innerText().then(text => text.replace(/\s+/g, ' ').trim()), [
+    `${projectBatch.key} · ${projectBatch.title}`, `project · ${trashProject.name} (${trashProject.key})`,
+    '2 arcs · 13 tickets · 4 docs', `deleted ${date} by ${projectBatch.deleted_by.name}`, 'restore',
+  ].join(' '))
+  await heading.press('Tab')
+  await batch.getByRole('button', { name: `restore ${projectBatch.key} · ${projectBatch.title}`, exact: true }).and(page.locator(':focus-visible')).waitFor()
+  await open.and(page.locator(':visible')).waitFor()
+}
 const artifactTrash = { id: uid(12), root_id: artifacts[0].id, root_type: 'file', name: artifacts[0].name, kind: 'text', deleted_at: now, path: folders, folders: 0, files: 1, size: line.length }
 artifactResponses['/artifacts/api/trash'] = collection([artifactTrash])
 const address = `archive/project-${digest.slice(0, 32)}/worker-${digest.slice(0, 64)}`
@@ -182,7 +212,7 @@ const fixtures = [
   { label: 'pages-error', path: '/pages', responses: { ...pages, '/artifacts/api/pages': failed }, sentinel: 'main [role=alert]' },
   { label: 'reader-loading', path: `/pages/${publication.id}`, responses: pages, hold: '/artifacts/api/pages', sentinel: '.page-reader[aria-busy]' },
   { label: 'reader-error', path: '/pages/missing', responses: { ...pages, '/artifacts/api/pages': failed }, sentinel: 'main :text("could not load this page")' },
-  { label: 'reader-notes', path: `/pages/${publication.id}`, responses: pages, sentinel: '.page-reader iframe', setup: page => page.locator('.page-reader-notes').press('Enter'), settled: '.page-note', content: [readerNote.body] },
+  { label: 'reader-notes', path: `/pages/${publication.id}`, responses: pages, sentinel: '.page-reader iframe', setup: page => page.locator('.page-reader-notes').press('Enter'), settled: '.page-note', content: [readerNote.body, ...anchorLabels], targets: ['.page-notes-compose [aria-pressed]'], wrappedTargets: true },
   { label: 'pages-reader', path: `/pages/${publication.id}`, responses: pages, sentinel: '.page-reader iframe', content: [seriesPart.title] },
   ...['conversations', 'joins', 'machines'].flatMap(view => [
     { label: `relay-${view}`, path: `/relay?view=${view}`, responses: populatedRelay, sentinel: '.list-column .row' },
@@ -198,8 +228,12 @@ const fixtures = [
       { label: `tasks-${view}-detail`, path: `${path}&id=${id}`, responses: tasks, sentinel: '.detail-panel h2' },
     ]
   }),
+  { label: 'tasks-project-arcs', path: '/tasks?view=projects&id=ARC', responses: tasks, sentinel: '.tasks-nested-list .row-title', content: [arc.title], arcRow: true },
   { label: 'tasks-arc-detail', path: `/tasks?view=projects&id=ARC&arc=${arc.id}`, responses: tasks, sentinel: '.detail-panel .markdown table' },
   { label: 'tasks-trash', path: '/tasks?view=trash', responses: tasks, sentinel: '.tasks-trash-body li' },
+  // Tasks trash/detail in the matrix is the real keyboard-selected project batch, not a separate detail URL or body.
+  { label: 'tasks-trash-project-batch', path: '/tasks?view=trash', responses: tasks, sentinel: `${batchSelector} h4`, setup: openTrashBatch,
+    blockedRestore, content: [blockedMessage], targets: ['.tasks-trash-body li button'] },
   { label: 'tasks-edit', path: '/tasks?view=tickets&project=ARC&id=ARC-247', responses: tasks, sentinel: '.detail-panel .markdown table', setup: click('button', 'edit'), settled: '.detail-panel textarea' },
   { label: 'tasks-create', path: '/tasks?view=tickets&project=ARC&id=new', responses: tasks, sentinel: '#ticket-title:visible' },
   { label: 'tasks-history', path: '/tasks?view=history&project=ARC', responses: { ...tasks, '/tasks/api/tickets': { ...tasks['/tasks/api/tickets'], items: [{ ...ticket, status: 'done' }] } }, sentinel: '.list-column .row' },
@@ -263,6 +297,34 @@ async function inspect(page, fixture, viewport, engine) {
     for (const text of fixture.content ?? []) {
       if (!document.body.innerText.includes(text)) findings.push({ assertion: 'full fixture text remains rendered', text })
     }
+    const lines = el => {
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      return [...range.getClientRects()]
+    }
+    if (fixture.arcRow && viewport.width === 390) {
+      const title = document.querySelector('.tasks-nested-list .row-title')
+      const box = title.getBoundingClientRect()
+      const textLines = lines(title)
+      if (textLines.length < 3 || textLines.some(line => line.bottom > box.bottom + 1) ||
+          title.nextElementSibling.getBoundingClientRect().top < box.bottom) {
+        findings.push({ assertion: 'full arc title reflows above status and progress', ...evidence(title) })
+      }
+    }
+    for (const selector of fixture.targets ?? []) {
+      const targets = elements.filter(el => el.matches(selector))
+      if (!targets.length) findings.push({ assertion: 'fixture targets are visible', selector })
+      for (const el of targets) {
+        const box = el.getBoundingClientRect()
+        const textLines = lines(el)
+        const minimum = viewport.width === 390 ? 44 : 40
+        if (box.width < minimum || box.height < minimum || textLines.some(line =>
+          line.top < box.top - 1 || line.bottom > box.bottom + 1 || line.left < box.left - 1 || line.right > box.right + 1) ||
+          fixture.wrappedTargets && viewport.width === 390 && textLines.length < 2) {
+          findings.push({ assertion: 'full label fits its normal hit target', ...evidence(el), width: box.width, height: box.height })
+        }
+      }
+    }
     if (fixture.split) {
       const panel = document.querySelector('.detail-panel')
       const column = panel?.closest('.list-detail')?.querySelector('.list-column')
@@ -274,7 +336,7 @@ async function inspect(page, fixture, viewport, engine) {
       if (viewport.width === 390 && panel?.getBoundingClientRect().left !== 0) findings.push({ assertion: 'detail sheet covers viewport' })
     }
     return findings
-  }, { fixture: { content: fixture.content, split: fixture.split }, viewport })
+  }, { fixture: { content: fixture.content, split: fixture.split, arcRow: fixture.arcRow, targets: fixture.targets, wrappedTargets: fixture.wrappedTargets }, viewport })
   // Playwright cannot send wheel input to mobile WebKit. The DOM and scrollLeft checks above still run.
   if (engine !== 'webkit' || viewport.width !== 390) {
     const position = () => page.evaluate(() => [scrollX, ...[...document.querySelectorAll('*')].map(el => el.scrollLeft)])
@@ -315,6 +377,9 @@ export async function assertRouteWidths(browser, engine, base) {
         }
         if (url.pathname === `/artifacts/api/pages/${publication.id}` && request.method() === 'PATCH' && request.postDataJSON()?.opened === true) {
           return route.fulfill({ json: { ...seriesPart, url: new URL(readerPath, url).href } })
+        }
+        if (fixture.blockedRestore === url.pathname && request.method() === 'POST') {
+          return route.fulfill({ status: 409, json: { code: 'project_in_trash', detail: blockedMessage } })
         }
         if (request.method() !== 'GET') {
           requests.push(`unexpected mutation ${request.method()} ${url.pathname}`)
@@ -366,3 +431,5 @@ export async function assertRouteWidths(browser, engine, base) {
   assert.ok(!failures.length, `route width gate (${cases} rendered cases):\n${failures.join('\n')}`)
   console.log(`PASS ${engine} route width gate: ${cases} rendered cases`)
 }
+
+export { activity, agent, artifactResponses, board, boardApi, boardPath, boards, editor, folders, home, presence, tasks }

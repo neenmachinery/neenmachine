@@ -377,7 +377,12 @@ async function fullPageChrome(page, main, touch, stem) {
   const transcript = await chat.boundingBox()
   assert.equal(await bar.count(), 1)
   assert.equal(await main.locator('.panel-bar, .content-header').count(), 0)
-  assert.ok(transcript.y <= 52 && opening.height <= 52, `${stem}: ${transcript.y}px before transcript; one ${opening.height}px bar`)
+  const heading = bar.getByRole('heading', { name: row.title, exact: true })
+  const titleBox = await heading.boundingBox()
+  assert.equal(await heading.innerText(), row.title)
+  assert.ok(await heading.evaluate(el => el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth), `${stem}: full title fits its wrapped heading`)
+  assert.ok(titleBox.y >= opening.y && titleBox.y + titleBox.height <= opening.y + opening.height &&
+    Math.abs(transcript.y - opening.y - opening.height) <= 1, `${stem}: one bar contains the title and ends at the transcript`)
   assert.equal(await page.title(), `${row.title} · agent · neenmachine`)
   assert.equal(await back.isVisible(), touch)
   assert.equal(await page.locator('.sidebar').isVisible(), !touch)
