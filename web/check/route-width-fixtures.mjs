@@ -137,7 +137,7 @@ async function openTrashBatch(page) {
     `${projectBatch.key} · ${projectBatch.title}`, `project · ${trashProject.name} (${trashProject.key})`,
     '2 arcs · 13 tickets · 4 docs', `deleted ${date} · by ${projectBatch.deleted_by.name}`, 'restore',
   ].join(' '))
-  await heading.press('Tab')
+  await heading.press(page.context().browser().browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab')
   await batch.getByRole('button', { name: `restore ${projectBatch.key} · ${projectBatch.title}`, exact: true }).and(page.locator(':focus-visible')).waitFor()
   await open.and(page.locator(':visible')).waitFor()
 }
