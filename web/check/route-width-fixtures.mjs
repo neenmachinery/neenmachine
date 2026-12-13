@@ -346,7 +346,7 @@ async function inspect(page, fixture, viewport, engine) {
       if (viewport.width === 390 && panel?.getBoundingClientRect().left !== 0) findings.push({ assertion: 'detail sheet covers viewport' })
     }
     return findings
-  }, { fixture: { content: fixture.content, split: fixture.split, arcRow: fixture.arcRow, targets: fixture.targets, wrappedTargets: fixture.wrappedTargets }, viewport })
+  }, { fixture: { label: fixture.label, content: fixture.content, split: fixture.split, arcRow: fixture.arcRow, targets: fixture.targets, wrappedTargets: fixture.wrappedTargets }, viewport })
   // Playwright cannot send wheel input to mobile WebKit. The DOM and scrollLeft checks above still run.
   if (engine !== 'webkit' || viewport.width !== 390) {
     const position = () => page.evaluate(() => [scrollX, ...[...document.querySelectorAll('*')].map(el => el.scrollLeft)])
