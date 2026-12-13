@@ -238,10 +238,19 @@ const fixtures = [
   { label: 'tasks-create', path: '/tasks?view=tickets&project=ARC&id=new', responses: tasks, sentinel: '#ticket-title:visible' },
   { label: 'tasks-history', path: '/tasks?view=history&project=ARC', responses: { ...tasks, '/tasks/api/tickets': { ...tasks['/tasks/api/tickets'], items: [{ ...ticket, status: 'done' }] } }, sentinel: '.list-column .row' },
   { label: 'tasks-ticket-detail', path: '/tasks?view=tickets&project=ARC&id=ARC-247', responses: tasks, sentinel: '.detail-panel .markdown table', content: [...cells, line], split: 'ordinary', wideShot: true },
+  // These routes mount before their held query resolves. The router fallback is only transient.
+  { label: 'home-pending', path: '/?id=archive-maintenance', hold: '/api/services', responses: home,
+    sentinel: 'main.home [role=status]:text-is("loading home…")',
+    setup: async page => {
+      const dashboard = page.locator('main.home')
+      const checking = dashboard.getByRole('button', { name: 'Checking…', exact: true })
+      assert.ok(await checking.isVisible() && await checking.isDisabled(), 'Home keeps the busy check button visible and disabled')
+      assert.ok(await dashboard.getByRole('heading', { name: 'Storage', exact: true }).isVisible(), 'Home keeps Storage visible while services load')
+    } },
+  { label: 'finder-pending', path: '/artifacts?id=66666666666666666666666666666666', hold: '/artifacts/api/files', responses: artifactResponses,
+    sentinel: 'main.artifacts-browser:has([role=status]:text-is("loading files…"))' },
   ...[
-    ['home', '/?id=archive-maintenance', '/api/services', '.skeleton-body'],
     ['list-detail', '/activity?id=247', '/activity/api/events', '.skeleton-page'],
-    ['finder', '/artifacts?id=66666666666666666666666666666666', '/artifacts/api/files', '.skeleton-page'],
     ['chat', '/relay?id=archive', '/relay/api/admin/messages', '.skeleton-body'],
     ['tasks', '/tasks?view=tickets&id=ARC-247', '/tasks/api/tickets', '.skeleton-page'],
     ['trash', '/artifacts?view=trash&id=archive', '/artifacts/api/trash', '.skeleton-body'],
