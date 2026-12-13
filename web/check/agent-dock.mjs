@@ -444,7 +444,7 @@ async function conversationHistory(page, main, touch, stem) {
   const preview = main.locator('.row').filter({ has: page.getByRole('link', { name: /service overview/ }) }).locator('.agent-preview')
   assert.match(await preview.textContent(), /^Service restart\s+The agent is ready — run status/)
   assert.doesNotMatch(await preview.textContent(), /[#*`]/)
-  assert.ok(await preview.evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis'))
+  assert.ok(await preview.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight), 'full preview reflows inside its row')
   await page.screenshot({ path: resolve(shots, `${stem}-agent-list.png`), animations: 'disabled' })
   await page.keyboard.press('/')
   const search = main.locator('.search-field').getByRole('searchbox', { name: 'search conversations' })
