@@ -12,10 +12,10 @@ test('folder navigation rejects the previous context and requires its own enable
     const page = await browser.newPage()
     page.setDefaultTimeout(200)
     const render = (name, href, upload) => page.setContent(`
-      <main class="artifacts-browser"><header class="content-header">
-        <h1><span class="crumbs"><a href="${href}" aria-current="page">${name}</a></span></h1>
+      <main class="artifacts-browser"><header>
+        <h1>Artifacts</h1>
         <button ${upload ? '' : 'disabled'}>upload</button>
-      </header></main>
+      </header><nav class="artifact-toolbar"><span class="crumbs"><a href="${href}" aria-current="page">${name}</a></span><button>upload</button></nav></main>
       <header class="content-header"><button>upload</button></header>`)
     const destination = () => waitForArtifactFolder(page, 'test folder', childPath)
     await render('artifacts', '/artifacts', true)
