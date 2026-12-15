@@ -287,7 +287,7 @@ export function Component() {
   const currentDialog = dialog?.scope === location.key && relay.data !== null ? dialog.action : undefined
   const retry = <Button disabled={!relay.online} busy={relay.fetching} onClick={relay.retry}>refresh relay</Button>
   const viewContent = relay.data ? view === 'conversations' ? <Conversations relay={relay} /> : view === 'joins' ? <Joins relay={relay} /> : <Machines relay={relay} onRevoke={open} /> : null
-  return <main className={`relay flex h-full w-full max-w-data mx-auto box-border flex-col px-12 pt-[76px] max-[900px]:px-5 max-[700px]:pt-[30px] [--relay-target:var(--spacing-target-pointer)] [@media(max-width:700px)]:[--relay-target:var(--spacing-target-coarse)] pointer-coarse:[--relay-target:var(--spacing-target-coarse)]
+  return <main className={`relay flex h-full w-full max-w-data mx-auto box-border flex-col px-12 pt-6 max-[900px]:px-5 max-[700px]:pt-3 [--relay-target:var(--spacing-target-pointer)] [@media(max-width:700px)]:[--relay-target:var(--spacing-target-coarse)] pointer-coarse:[--relay-target:var(--spacing-target-coarse)]
     [&_.list-detail]:min-h-0 [&_.list-detail]:flex-1
     [&_.list-column]:h-full [&_.list-column]:overflow-auto
     [&_.rows>.row]:grid-cols-[minmax(0,1fr)_auto] [&_.rows>.row]:min-h-[47px]
@@ -297,10 +297,10 @@ export function Component() {
     [&_:is(.button,.row>a,.chat-bubble_summary)]:min-h-(--relay-target) [&_:is(.button,.row>a,.chat-bubble_summary)]:min-w-(--relay-target)
     [@media(max-width:700px)]:[&_.list-detail.open>.list-column]:invisible [@media(max-width:700px)]:[&:has(.list-detail.open)>:not(.list-detail,.relay-chats)]:invisible`}>
     <title>relay · neenmachine</title>
-    <PageHeader title="Relay" description="Review conversations, joins, and machine access." action={relay.data !== null && <Button ref={addMachine} className="primary" disabled={!relay.canWrite}
+    <PageHeader title="Relay" description="Review joins and messages." action={relay.data !== null && <Button ref={addMachine} className="primary" disabled={!relay.canWrite}
       aria-haspopup="dialog" onClick={event => openDialog(event, () => open('enroll'))}>add machine</Button>} />
     {relay.data === null ? <StateMessage role="alert" message="not authorized. open relay through the tailnet address with the relay admin’s login." action={retry} /> : <>
-      <nav className="mt-[43px] mb-2 flex min-h-[50px] shrink-0 flex-wrap items-center gap-1 bg-toolbar px-3 py-1 max-[700px]:mt-[25px] [&_.button]:px-2" aria-label="relay views">
+      <nav className="mt-2 mb-2 flex min-h-[50px] shrink-0 flex-wrap items-center gap-1 bg-toolbar px-3 py-1 [@media(max-width:700px)]:mt-1 [&_.button]:px-2" aria-label="relay views">
         {views.map(name => <Button key={name} className="ghost aria-pressed:bg-selected" aria-pressed={name === view} onClick={() => {
           // A view opens with no row: its rows are not the last view's.
           if (name !== view) void setUrlParams({ view: name === 'conversations' ? null : name, id: null, tab: null }, { push: true })

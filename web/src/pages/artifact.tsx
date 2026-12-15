@@ -72,7 +72,7 @@ export function Component() {
     <main className={artifactShell}>
       <title>{`${artifact.name} · neenmachine`}</title>
       <ContentHeader title={<Crumbs path={path} current={artifact.name} />} />
-      <article className="artifact-page box-border w-full min-w-0 px-[28px] pt-[24px] pb-[48px] [@media(max-width:700px)]:p-[16px]">
+      <article className="artifact-page box-border w-full min-w-0 px-[28px] pt-3 pb-[48px] [@media(max-width:700px)]:px-4 [@media(max-width:700px)]:pt-2 [@media(max-width:700px)]:pb-4">
         <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-[12px]/[18px] font-medium text-muted"><Glyph name={artifact.kind} />{kindLabel(artifact)}</p>
         <h2 data-landing tabIndex={-1} className="artifact-name wrap-anywhere m-[0_0_.35rem] text-[18px] tracking-[-.01em] focus:outline-none">{artifact.name}</h2>
         <ArtifactView key={artifact.id} artifact={artifact}

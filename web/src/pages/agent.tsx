@@ -51,10 +51,10 @@ export function Component() {
     || approvals.pending.some((approval) => approval.conversation_id === row.id) })) : []
 
   const title = id && (thread.conversation?.id === id ? thread.conversation.title : rows.find((row) => row.id === id)?.title)
-  return <main className={`agent flex h-full w-full max-w-data mx-auto box-border flex-col px-12 pt-[76px] max-[900px]:px-5 max-[700px]:pt-[30px] max-[700px]:[&_button]:min-h-target-coarse max-[700px]:[&_button]:min-w-target-coarse ${composing ? 'agent-draft' : ''} ${id || composing ? 'agent-selected max-[700px]:px-0 max-[700px]:pt-0 [@media(max-width:700px)]:pb-[env(safe-area-inset-bottom)]' : ''}`}>
+  return <main className={`agent flex h-full w-full max-w-data mx-auto box-border flex-col px-12 pt-6 max-[900px]:px-5 max-[700px]:[&_button]:min-h-target-coarse max-[700px]:[&_button]:min-w-target-coarse ${composing ? 'agent-draft' : ''} ${id || composing ? 'agent-selected max-[700px]:px-0 max-[700px]:pt-0 [@media(max-width:700px)]:pb-[env(safe-area-inset-bottom)]' : 'max-[700px]:pt-3'}`}>
     <title>{`${title ? `${title} · ` : ''}agent · neenmachine`}</title>
-    <div className={`mb-[43px] shrink-0 max-[700px]:mb-[25px] ${id || composing ? 'max-[700px]:hidden' : ''}`}>
-      <PageHeader title="Agent" description="Start a conversation or return to an earlier one." action={
+    <div className={`mb-2 shrink-0 [@media(max-width:700px)]:mb-1 ${id || composing ? 'max-[700px]:hidden' : ''}`}>
+      <PageHeader title="Agent" description="Start or resume a conversation." action={
         <Button className="primary" aria-label="new conversation" disabled={newPending} onClick={startConversation}>new</Button>
       } />
     </div>
