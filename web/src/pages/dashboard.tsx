@@ -111,12 +111,12 @@ export function Component() {
   </span> : 'Check service health and storage.'
 
   return (
-    <main className="home mx-auto box-border flex h-full w-full max-w-data flex-col px-[48px] pt-[76px] pb-8 max-[900px]:px-[20px] max-[700px]:pt-[30px]">
+    <main className="home mx-auto box-border flex h-full w-full max-w-data flex-col px-[48px] pt-6 pb-8 max-[900px]:px-[20px] max-[700px]:pt-3">
       <title>home · neenmachine</title>
       <PageHeader title="Home" description={summary} action={refresh} />
       {isPaused ? <p className="list-note my-2 text-muted" role="status">{data ? 'offline. showing the last check.' : 'offline. waiting for the connection.'}</p>
         : error && <p className="list-note my-2 text-danger" role="alert">{error.message}{data && ' showing the last check.'}</p>}
-      <div className="mt-[43px] grid min-h-0 grid-cols-[minmax(0,1fr)_226px] items-start gap-[28px] max-[900px]:grid-cols-1 max-[700px]:mt-[25px] [&>.list-detail.open]:col-span-full [&>.list-detail]:max-h-full [&>.list-detail>.list-column]:max-h-full [&>.list-detail>.list-column]:overflow-auto
+      <div className="mt-2 grid min-h-0 grid-cols-[minmax(0,1fr)_226px] items-start gap-[28px] max-[900px]:grid-cols-1 [@media(max-width:700px)]:mt-1 [&>.list-detail.open]:col-span-full [&>.list-detail]:max-h-full [&>.list-detail>.list-column]:max-h-full [&>.list-detail>.list-column]:overflow-auto
         [&_.rows>.row]:min-h-[54px] [&_.rows>.row:nth-child(odd):not([data-current])]:bg-stripe [@media(hover:hover)_and_(pointer:fine)]:[&_.rows>.row:not([data-current]):hover]:bg-hover [&_.rows>.row]:grid-cols-[minmax(0,1fr)_minmax(5rem,6rem)] [&_.rows>.row:has(.run-issues)]:grid-cols-[minmax(0,1fr)_auto_minmax(3rem,6rem)] [&_.rows>.row>a[data-id]]:min-h-[54px] [&_.rows>.row>a[data-id]]:min-w-0 [&_.rows>.row>a[data-id]]:px-[16px]">
         {data ? <ListDetail
           items={services.map((service) => ({ ...service, id: service.name }))}

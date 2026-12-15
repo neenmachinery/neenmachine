@@ -103,11 +103,14 @@ const headingRegion = 'box-border flex shrink-0 items-center gap-4 px-gutter py-
 const pageActions = 'page-actions flex min-w-0 items-center gap-2'
 
 // Place inside the route's main; the route supplies its primary control and owns its behavior.
+// The title's top inset centers its first line on the action target, even when the text wraps.
 export function PageHeader({ title, description, action }: { title: string; description: ReactNode; action?: ReactNode }) {
-  return <header className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-5 gap-y-3 font-mono [@media(max-width:700px)]:gap-x-3">
-    <h1 tabIndex={-1} className="col-start-1 m-0 font-mono text-[54px]/[1.02] font-normal tracking-[-.04em] wrap-anywhere [@media(max-width:700px)]:text-[41px]">{title}</h1>
-    {action && <div className="col-start-2 row-start-1 justify-self-end">{action}</div>}
-    <p className="col-span-full m-0 text-[14px]/[21px] text-muted">{description}</p>
+  return <header className="flex min-w-0 shrink-0 items-start justify-between gap-x-5 font-mono max-[700px]:gap-x-3">
+    <div className={classes('min-w-0', action ? 'pt-[5px] max-[700px]:pt-2.5 pointer-coarse:min-[701px]:pt-[7px]' : undefined)}>
+      <h1 tabIndex={-1} className="m-0 font-mono text-[28px]/[30px] font-normal tracking-[-.04em] wrap-anywhere max-[700px]:text-[22px]/[24px]">{title}</h1>
+      <p className="m-0 text-[14px]/[18px] text-muted wrap-anywhere">{description}</p>
+    </div>
+    {action && <div className="shrink-0">{action}</div>}
   </header>
 }
 
@@ -122,7 +125,7 @@ export function RouteActions({ title, children }: { title: string; children?: Re
 // Content titles and breadcrumbs still belong in the page. A neighboring action is not part of the heading name.
 export function ContentHeader({ title, beside, children }: { title: ReactNode; beside?: ReactNode; children?: ReactNode }) {
   const heading = <h1 className="m-0 min-w-0 wrap-anywhere text-[20px]/[26px]">{title}</h1>
-  return <header className={`content-header ${headingRegion} justify-between`}>
+  return <header className="content-header box-border flex shrink-0 items-center justify-between gap-4 px-gutter py-1.5">
     {beside ? <div className="page-title">{heading}{beside}</div> : heading}
     {children && <div className={pageActions}>{children}</div>}
   </header>

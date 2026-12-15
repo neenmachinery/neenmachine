@@ -302,10 +302,10 @@ export function Component() {
         {page.tags.length > 3 && <span className="max-w-full wrap-anywhere text-[12px]/[18px] text-muted">+{page.tags.length - 3}</span>}</span>}
     </Link>
   </li>)}</ul>
-  return <main className="pages mx-auto box-border flex h-full w-full max-w-data flex-col px-[48px] pt-[76px] max-[900px]:px-5 max-[700px]:pt-[30px] max-[700px]:[&_button]:min-h-target-coarse max-[700px]:[&_button]:min-w-target-coarse [@media(max-width:700px)]:[&_.input]:text-[16px] pointer-coarse:[&_.input]:text-[16px]">
+  return <main className="pages mx-auto box-border flex h-full w-full max-w-data flex-col px-[48px] pt-6 max-[900px]:px-5 max-[700px]:pt-3 max-[700px]:[&_button]:min-h-target-coarse max-[700px]:[&_button]:min-w-target-coarse [@media(max-width:700px)]:[&_.input]:text-[16px] pointer-coarse:[&_.input]:text-[16px]">
     <title>pages · neenmachine</title>
     <PageHeader title="Pages" description="Browse published pages." action={publishButton} />
-    <div className="mt-[43px] max-[700px]:mt-[25px] flex min-h-[50px] shrink-0 items-center justify-between gap-2 bg-toolbar px-4">
+    <div className="mt-2 [@media(max-width:700px)]:mt-1 flex min-h-[50px] shrink-0 items-center justify-between gap-2 bg-toolbar px-4">
       <p className="m-0 flex flex-wrap items-center gap-x-2 font-mono text-[14px]/[20px] font-semibold">{narrowed ? 'Results' : 'Library'} <span className="text-[12px] font-normal text-muted tabular-nums" role="status">{text.state === 'waiting' ? 'searching…' : !query.isPending && `${found} ${found === 1 ? 'page' : 'pages'}`}</span></p>
       {(!!library.length || query.isPending) && <div ref={filterArea}><FilterDisclosure label="filter pages" activeCount={[kind, tag, status].filter(Boolean).length}
         resultTarget={() => list.current?.querySelector<HTMLElement>('a[data-id]')}

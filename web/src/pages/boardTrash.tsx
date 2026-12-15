@@ -173,7 +173,7 @@ export function Component() {
       <ContentHeader title="board trash">
         <Link ref={close} data-primitive="" data-ui="button" className={`${buttonStyle} button ghost min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to="/board">close trash</Link>
       </ContentHeader>
-      <div className="box-border w-full max-w-data mx-auto px-gutter pt-[24px] pb-[64px] [@media(width<=480px)]:pt-[16px]">
+      <div className="box-border w-full max-w-data mx-auto px-gutter pt-3 pb-[64px] [@media(width<=480px)]:pt-2">
         <section className="[&>.list-note]:mt-[12px] [&>.list-note]:p-0" aria-labelledby="trash-heading">
           <h2 className="mx-[8px] mt-[24px] mb-[8px] text-[13px]/[18px]" id="trash-heading">in trash</h2>
           {pages.total === 0 ? (

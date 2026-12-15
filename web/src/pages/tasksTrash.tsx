@@ -129,10 +129,10 @@ export function TasksTrash({ filters }: { filters: Filters }) {
     </section>)}
   </section>)
 
-  return <main ref={main} className="tasks tasks-trash mx-auto box-border flex h-full w-full max-w-data flex-col px-[48px] pt-[76px] max-[900px]:px-[20px] max-[700px]:pt-[30px] [@media(max-width:700px)]:[&_:is(button,input)]:min-h-target-coarse">
+  return <main ref={main} className="tasks tasks-trash mx-auto box-border flex h-full w-full max-w-data flex-col px-[48px] pt-6 max-[900px]:px-[20px] max-[700px]:pt-3 [@media(max-width:700px)]:[&_:is(button,input)]:min-h-target-coarse">
     <title>trash · tasks · neenmachine</title>
     <PageHeader title="Tasks" description="Browse and triage tickets." action={<Button type="button" className="primary" onClick={() => void (location.state?.fromTaskSwitcher ? navigate(-1) : navigate('/tasks', { replace: true }))}>close Trash</Button>} />
-    <div className="tasks-trash-body mt-[43px] min-h-0 overflow-auto pb-8 max-[700px]:mt-[25px]">
+    <div className="tasks-trash-body mt-2 min-h-0 overflow-auto pb-8 [@media(max-width:700px)]:mt-1">
       <div className="flex min-h-12 items-center justify-between bg-toolbar px-4 font-mono"><h2 className="m-0 font-mono text-sm font-semibold">Trash</h2><nav aria-label="views"><TaskViewSwitcher filters={filters} /></nav></div>
       <div className="mt-3 flex flex-wrap gap-[8px] max-w-[40rem] [&_.input]:flex-[1_1_14rem] [&_.input]:w-full" role="search" aria-label="Trash">
         <Input ref={input} type="search" aria-label="search Trash" placeholder="key, title, or project"

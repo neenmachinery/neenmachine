@@ -143,12 +143,12 @@ export function Component() {
     checking ? 'checking report' : incomplete ? 'no warnings · some data unavailable' : 'all clear'}`
   const visible = [...(showRetired ? machines : active)].sort((a, b) => stateRank[a.state] - stateRank[b.state])
 
-  return <main className="mx-auto box-border w-full max-w-data px-12 pt-[76px] pb-12 max-[900px]:px-5 max-[700px]:pt-[30px] max-[700px]:[&_button]:min-h-target-coarse max-[700px]:[&_button]:min-w-target-coarse">
+  return <main className="mx-auto box-border w-full max-w-data px-12 pt-6 pb-12 max-[900px]:px-5 max-[700px]:pt-3 max-[700px]:[&_button]:min-h-target-coarse max-[700px]:[&_button]:min-w-target-coarse">
     <title>{`${title} · neenmachine`}</title>
-    <PageHeader title={title} description="Review disk space, cleanup, and system reports." action={
+    <PageHeader title={title} description="Review disks and reports." action={
       <Button ref={refresh} className="primary" busy={snapshot.isFetching || !!pending} onClick={reload}>{snapshot.isFetching ? 'refreshing…' : 'refresh'}</Button>
     } />
-    <div className="mt-[43px] max-[700px]:mt-[25px] [&>.page-state]:px-0">
+    <div className="mt-2 [@media(max-width:700px)]:mt-1 [&>.page-state]:px-0">
       <div className="mb-2 flex min-h-[50px] flex-wrap items-center justify-between gap-x-4 gap-y-1 bg-toolbar px-4 py-1">
         <div><p className="mx-0 mt-0 mb-0.5 font-mono text-sm font-semibold" role="status">{summary}</p><RefreshAge at={snapshot.dataUpdatedAt} /></div>
         <Button className="ghost aria-pressed:bg-selected" aria-pressed={showRetired} onClick={() => setShowRetired(!showRetired)}>show retired</Button>
