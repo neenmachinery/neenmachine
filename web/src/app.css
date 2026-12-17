@@ -7,22 +7,6 @@
 @source "./**/*.{ts,tsx}";
 @source "../check/choices-harness.tsx";
 
-@font-face {
-  font-family: 'IBM Plex Sans';
-  src: url('./assets/fonts/IBMPlexSans-Regular.woff2') format('woff2');
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: 'IBM Plex Sans';
-  src: url('./assets/fonts/IBMPlexSans-Medium.woff2') format('woff2');
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-}
-
 /* IoskeleyMono v2.2.0, IoskeleyMono-Web-Full.zip
    SHA-256: 7edd8e64b062bc41c52e64a2bf7ad8d1b54ab259da306a0b6554273cbb4e43e4 */
 @font-face {
@@ -48,7 +32,6 @@
   --font-*: initial;
   --radius-*: initial;
   --shadow-*: initial;
-  --font-sans: 'IBM Plex Sans', sans-serif;
   --font-mono: 'Ioskeley Mono', monospace;
   --radius-control: 0;
   --radius-panel: 0;
@@ -76,8 +59,29 @@
   --color-warning: #6d5200;
   --color-orange: #8a3d00;
   --color-indigo: #4f46a5;
-  --color-added: #11653f;
-  --color-deleted: #a51d14;
+  --color-added: var(--color-positive);
+  --color-deleted: var(--color-danger);
+  --color-data-accent: var(--color-positive);
+  --color-data-bad: var(--color-danger);
+  --color-data-1: var(--color-orange);
+  --color-data-2: var(--color-indigo);
+  /* Approved gruvbox on neutral surfaces. */
+  --color-code-bg: #f2f2f2;
+  --color-code-bar: #e2e2e2;
+  --color-code-line: #cfcfcf;
+  --color-code-fg: #3c3836;
+  --color-code-dim: #7c6f64;
+  --color-code-keyword: #9d0006;
+  --color-code-string: #79740e;
+  --color-code-number: #8f3f71;
+  --color-code-function: #427b58;
+  --color-code-type: #b57614;
+  --color-code-comment: #928374;
+  --color-code-operator: #af3a03;
+  --color-code-attribute: #076678;
+  --color-code-added: #79740e;
+  --color-code-deleted: #9d0006;
+  --color-code-prompt: #af3a03;
   --spacing-target-pointer: 40px;
   --spacing-target-coarse: 44px;
   --spacing-control: 28px;
@@ -106,7 +110,7 @@
     --layer-dialog: 24;
     --layer-popup: 30;
     --layer-notice: 40;
-    font: 100%/24px var(--font-sans);
+    font: 100%/24px var(--font-mono);
     color: var(--color-fg);
     background: var(--color-canvas);
     -webkit-font-smoothing: antialiased;
@@ -123,20 +127,34 @@
       --color-stripe: #202020;
       --color-hover: color-mix(in srgb, var(--color-fg) 3.5%, transparent);
       --color-selected: #2b2b2b;
-      --color-picked: #3d3d3d;
+      --color-picked: #383838;
       --color-line-soft: rgb(255 255 255 / .07);
       --color-line-strong: #363636;
       --color-line-control: rgb(255 255 255 / .12);
       --shadow-pop: 0 4px 16px rgb(0 0 0 / .5), 0 0 0 1px rgb(255 255 255 / .1);
       --color-scrim: rgb(0 0 0 / .45);
-      --color-positive: #72e2a5;
+      --color-positive: #6fc29a;
       --color-purple: #dabaff;
-      --color-danger: #ffb0aa;
+      --color-danger: #ff7b70;
       --color-warning: #f7d774;
-      --color-orange: #ffba78;
-      --color-indigo: #c5caff;
-      --color-added: #72e2a5;
-      --color-deleted: #ffb0aa;
+      --color-orange: #e8955c;
+      --color-indigo: #a5a0f0;
+      --color-code-bg: #1c1c1c;
+      --color-code-bar: #242424;
+      --color-code-line: #333333;
+      --color-code-fg: #ebdbb2;
+      --color-code-dim: #a89984;
+      --color-code-keyword: #fb4934;
+      --color-code-string: #b8bb26;
+      --color-code-number: #d3869b;
+      --color-code-function: #8ec07c;
+      --color-code-type: #fabd2f;
+      --color-code-comment: #928374;
+      --color-code-operator: #fe8019;
+      --color-code-attribute: #83a598;
+      --color-code-added: #b8bb26;
+      --color-code-deleted: #fb4934;
+      --color-code-prompt: #fe8019;
     }
   }
 
@@ -153,14 +171,15 @@
   @media (hover: hover) and (pointer: fine) {
     :is(.row:not([data-current], [data-picked]), .list-row:not([aria-current])):hover { background-color: var(--color-hover); }
   }
-  ::selection { background: color-mix(in srgb, var(--color-fg) 24%, transparent); }
+  ::selection { background: var(--color-fg); color: var(--color-canvas); }
   :focus-visible:not([data-ui], [data-primitive]) { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: var(--focus-ring-offset); }
   a { color: inherit; text-underline-offset: .2em; }
   p, li { text-wrap: pretty; }
   code, kbd { font: 13px/18px var(--font-mono); font-variant-numeric: tabular-nums; }
+  kbd { background: var(--color-stripe); border: 1px solid var(--color-line-strong); border-bottom-width: 2px; padding: .05em .35em; }
   label, legend, th { font: 12px/18px var(--font-mono); }
   time { font: 12px/18px var(--font-mono); font-variant-numeric: tabular-nums; }
-  h1, h2, h3, h4, h5, h6 { font-family: var(--font-sans); font-weight: 400; }
+  h1, h2, h3, h4, h5, h6 { font-weight: 400; }
   h1, h2 { text-wrap: balance; }
   h1 { margin: 0 0 .35rem; font-size: 20px; line-height: 26px; letter-spacing: -.01em; }
   h2 { margin: 2rem 0 .75rem; font-size: 18px; line-height: 24px; }
@@ -177,9 +196,34 @@
   @keyframes progress-line { from { translate: -100% 0; } to { translate: 340% 0; } }
   @keyframes progress-line-in { from { opacity: 0; } }
 
-  :root { --hl-keyword: #cf222e; --hl-string: #0a3069; --hl-literal: #0550ae; --hl-title: #8250df; --hl-attr: #0550ae; }
-  @media (prefers-color-scheme: dark) {
-    :root { --hl-keyword: #ff7b72; --hl-string: #a5d6ff; --hl-literal: #79c0ff; --hl-title: #d2a8ff; --hl-attr: #79c0ff; }
+  /* Shared fenced and preview code; route-specific diff and terminal treatments land separately. */
+  pre:has(> code):not(.diff), pre.markdown-plain {
+    background: var(--color-code-bg);
+    border-color: var(--color-code-line);
+    color: var(--color-code-fg);
+  }
+
+  /* Highlight.js emits these spans. Keep text contrast fixes at this use, not in the canonical palette. */
+  .hljs :is(.hljs-keyword, .hljs-literal, .hljs-selector-tag) { color: var(--color-code-keyword); }
+  .hljs :is(.hljs-number, .hljs-symbol, .hljs-bullet) { color: var(--color-code-number); }
+  .hljs :is(.hljs-meta, .hljs-attr, .hljs-property, .hljs-attribute) { color: var(--color-code-attribute); }
+  .hljs :is(.hljs-operator, .hljs-punctuation) { color: var(--color-code-operator); }
+  .hljs :is(.hljs-subst, .hljs-params, .hljs-variable, .hljs-template-variable) { color: var(--color-code-fg); }
+  .hljs .hljs-deletion { color: var(--color-code-deleted); }
+  .hljs :is(.hljs-string, .hljs-regexp, .hljs-template-string, .hljs-addition,
+    .hljs-title, .hljs-section, .hljs-built_in, .hljs-type, .hljs-comment, .hljs-doctag, .hljs-quote) {
+    color: color-mix(in srgb, var(--syntax-ink), var(--color-code-fg) var(--syntax-mix, 0%));
+  }
+  .hljs :is(.hljs-string, .hljs-regexp, .hljs-template-string) { --syntax-ink: var(--color-code-string); }
+  .hljs .hljs-addition { --syntax-ink: var(--color-code-added); }
+  .hljs :is(.hljs-title, .hljs-section) { --syntax-ink: var(--color-code-function); }
+  .hljs :is(.hljs-built_in, .hljs-type, .hljs-title.class_) { --syntax-ink: var(--color-code-type); }
+  .hljs :is(.hljs-comment, .hljs-doctag, .hljs-quote) { --syntax-ink: var(--color-code-comment); font-style: italic; }
+  @media (prefers-color-scheme: light) {
+    .hljs :is(.hljs-string, .hljs-regexp, .hljs-template-string, .hljs-addition) { --syntax-mix: 6%; }
+    .hljs :is(.hljs-title, .hljs-section) { --syntax-mix: 3%; }
+    .hljs :is(.hljs-built_in, .hljs-type, .hljs-title.class_) { --syntax-mix: 29%; }
+    .hljs :is(.hljs-comment, .hljs-doctag, .hljs-quote) { --syntax-mix: 31%; }
   }
 }
 

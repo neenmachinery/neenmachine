@@ -40,8 +40,8 @@ const MessageBubble = memo(function MessageBubble({ bubble }: { bubble: Bubble }
   const { message: m, sender, side } = bubble
   return <li className={`chat-bubble box-border max-w-[min(88%,68ch)] min-w-[min(100%,12rem)] px-4 py-3 wrap-anywhere text-wrap ${side === 'right' ? 'self-end bg-selected' : 'self-start bg-stripe'}`} data-message={m.id}>
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 font-mono text-[12px]/[18px]"><strong className="font-normal text-muted">{sender}</strong><ChatTime iso={m.created_at} /></div>
-          <p className="mt-1.5 mb-0 whitespace-pre-wrap font-sans text-[16px]/[22px] font-normal text-fg">{m.title}</p>
-          {m.body && <p className="mt-1.5 mb-0 whitespace-pre-wrap text-wrap font-sans text-[15px]/[24px]">{m.body}</p>}
+          <p className="mt-1.5 mb-0 whitespace-pre-wrap font-mono text-[16px]/[22px] font-normal text-fg">{m.title}</p>
+          {m.body && <p className="mt-1.5 mb-0 whitespace-pre-wrap text-wrap font-mono text-[15px]/[24px]">{m.body}</p>}
           <details className="group mt-1">
             <summary className="w-fit list-none content-center cursor-pointer font-mono text-[12px]/[18px] text-muted [&::-webkit-details-marker]:hidden before:me-[6px] before:inline-block before:content-['›'] group-open:before:rotate-90">details</summary>
             <Facts className="[.chat-bubble_&]:gap-x-[10px] [.chat-bubble_&]:gap-y-[4px] [.chat-bubble_&]:m-[6px_0_0] [.chat-bubble_&]:text-[12px] [&_dd]:wrap-anywhere" rows={[
@@ -117,7 +117,7 @@ class ChatHistory extends ReactComponent<{ box: RefObject<HTMLDivElement | null>
   }
 }
 
-const pairTitle = (pair: Conversation) => <><span className="min-w-0 wrap-anywhere font-sans text-[16px]/[22px]">{pair.label}</span><span className="wrap-anywhere text-[13px]/[20px] font-normal text-muted">{pair.latest.title}</span></>
+const pairTitle = (pair: Conversation) => <><span className="min-w-0 wrap-anywhere font-mono text-[16px]/[22px]">{pair.label}</span><span className="wrap-anywhere text-[13px]/[20px] font-normal text-muted">{pair.latest.title}</span></>
 const pairMeta = (pair: Conversation) => <span className="grid gap-[2px] text-right font-mono text-[12px]/[18px] text-muted"><span>{pair.latest.kind.replaceAll('_', ' ')}</span><ChatTime iso={pair.latest.created_at} /></span>
 const noConversations = 'no conversations yet. add a machine to enroll it, then join and send a message from an agent.'
 
@@ -156,7 +156,7 @@ function Conversations({ relay }: { relay: Relay }) {
 function Joins({ relay }: { relay: Relay }) {
   const { joins } = relay.data!
   return <ListDetail items={joins.items} group={() => "Joins"} renderGroupHeader={groupHeading} href={listHref} backLabel="back to joins"
-    title={j => <span className="min-w-0 wrap-anywhere font-sans text-[16px]/[22px]">{j.address}</span>}
+    title={j => <span className="min-w-0 wrap-anywhere font-mono text-[16px]/[22px]">{j.address}</span>}
     meta={j => <span className="text-right font-mono text-[12px]/[18px] text-muted">{j.state}</span>}
     panel={(_, join) => <><DetailStatus relay={relay} /><JoinPanel join={join} /></>}>
     {!joins.items.length && <div className="empty-state max-w-[36rem] px-gutter py-8">
@@ -179,7 +179,7 @@ function Machines({ relay, onRevoke }: { relay: Relay; onRevoke: (credential: Cr
   const revoke = (credential: Credential) => <Button className="danger" disabled={!relay.canWrite} aria-haspopup="dialog"
     onClick={event => openDialog(event, () => onRevoke(credential))}>revoke {credential.name === 'machines' ? 'machine' : 'token'}…</Button>
   return <ListDetail<MachineRow> items={items} href={listHref} backLabel="back to machines" group={row => row.group} renderGroupHeader={groupHeading}
-    title={row => <span className="min-w-0 wrap-anywhere font-sans text-[16px]/[22px]">{'machine' in row ? row.machine.slug : 'enrollment token'}</span>}
+    title={row => <span className="min-w-0 wrap-anywhere font-mono text-[16px]/[22px]">{'machine' in row ? row.machine.slug : 'enrollment token'}</span>}
     meta={row => <span className="text-right text-[12px] text-muted">{'machine' in row ? row.machine.revoked_at ? 'revoked' : 'active' : <>expires <ChatTime iso={row.token.expires_at} /></>}</span>}
     panel={(_, row) => {
       if (!row) return <><h2 tabIndex={-1}>access record unavailable</h2><p>the record is not loaded, or the token was used, revoked, or expired.</p></>

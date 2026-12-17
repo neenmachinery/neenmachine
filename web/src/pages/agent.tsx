@@ -76,7 +76,7 @@ export function Component() {
       [@media(max-width:700px)]:[&_.list-detail.open>.list-column]:hidden [@media(max-width:700px)]:[&_.detail-panel]:relative
       [@media(max-width:700px)]:[&_.detail-panel]:inset-auto [@media(max-width:700px)]:[&_.detail-panel]:w-full [@media(max-width:700px)]:[&_.detail-panel]:z-auto
       ${composing ? '[@media(max-width:700px)]:[&>.list-detail]:hidden' : '[@media(max-width:700px)]:[&>section]:hidden'}`} ref={workspace}>
-      <ListDetail items={rows} title={(row) => <><span className="row-title min-w-0 wrap-anywhere font-sans text-[16px]/[22px]">{row.title}</span><Ago iso={row.updated_at} /></>}
+      <ListDetail items={rows} title={(row) => <><span className="row-title min-w-0 wrap-anywhere font-mono text-[16px]/[22px]">{row.title}</span><Ago iso={row.updated_at} /></>}
         group={dateGroup} renderGroupHeader={(name, groupRows) => <h2 className="group-label sticky top-0 z-[2] m-0 flex h-(--group-label-height) items-center gap-2 bg-toolbar px-gutter font-mono text-sm font-semibold">{name} <span className="text-xs font-normal text-muted">{groupRows.length} shown</span></h2>}
         href={() => null} backLabel="conversations"
         meta={(row) => <div className="agent-row-meta grid gap-[3px] px-gutter pb-[9px] text-muted">

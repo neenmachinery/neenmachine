@@ -23,7 +23,7 @@ export const buttonStyle = classes(transparent, focusStyle, press, disabled,
 export const iconButtonStyle = classes(transparent, focusStyle, press, disabled, target,
   'inline-grid size-target-pointer pointer-coarse:size-target-coarse place-items-center p-0 text-muted cursor-pointer disabled:opacity-35 aria-disabled:opacity-35 data-[failed]:text-danger')
 const fieldStyle = classes(transparent, focusStyle, target,
-  'px-[10px] font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] text-fg placeholder:text-muted')
+  'px-[10px] font-mono text-[15px]/[24px] [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] text-fg placeholder:text-muted')
 const inputStyle = classes(fieldStyle, 'h-target-pointer pointer-coarse:h-target-coarse py-0')
 
 // `busy`: the button is working (loading, refreshing, retrying). It stays focusable and ignores presses, because a
@@ -107,7 +107,7 @@ const pageActions = 'page-actions flex min-w-0 items-center gap-2'
 export function PageHeader({ title, description, action }: { title: string; description: ReactNode; action?: ReactNode }) {
   return <header className="flex min-w-0 shrink-0 items-start justify-between gap-x-5 font-mono max-[700px]:gap-x-3">
     <div className={classes('min-w-0', action ? 'pt-[5px] max-[700px]:pt-2.5 pointer-coarse:min-[701px]:pt-[7px]' : undefined)}>
-      <h1 tabIndex={-1} className="m-0 font-mono text-[28px]/[30px] font-normal tracking-[-.04em] wrap-anywhere max-[700px]:text-[22px]/[24px]">{title}</h1>
+      <h1 tabIndex={-1} className="m-0 font-mono text-[28px]/[30px] font-normal tracking-[-.01em] wrap-anywhere max-[700px]:text-[22px]/[24px]">{title}</h1>
       <p className="m-0 text-[14px]/[18px] text-muted wrap-anywhere">{description}</p>
     </div>
     {action && <div className="shrink-0">{action}</div>}

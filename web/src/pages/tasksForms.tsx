@@ -177,7 +177,7 @@ export function ArcForm({ arc, project, busy, error, formRef, onSubmit, onCancel
     <div className="grid min-w-0 gap-1.5"><div className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted"><label htmlFor="arc-description">description <span className="text-muted font-normal">markdown</span></label>
       <span className="flex gap-[2px] [&_.button]:h-(--spacing-target-coarse) [&_.button]:px-[6px] [&_.button]:text-xs pointer-coarse:[&_.button]:px-[12px] pointer-coarse:[&_.button]:text-[15px]"><Button compact type="button" className="ghost" aria-pressed={!preview} onClick={() => setPreview(false)}>write</Button>
         <Button compact type="button" className="ghost" aria-pressed={preview} onClick={() => setPreview(true)}>preview</Button></span></div>
-      <textarea id="arc-description" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-sans text-[15px]/[24px] text-fg placeholder:text-muted [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="description" rows={10} maxLength={20_000} value={description} onChange={draft.input} hidden={preview} />
+      <textarea id="arc-description" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-mono text-[15px]/[24px] text-fg placeholder:text-muted [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="description" rows={10} maxLength={20_000} value={description} onChange={draft.input} hidden={preview} />
       {preview && (description ? <div className="tasks-preview min-h-[8rem] px-[12px] border border-line-control rounded-control"><Markdown text={description} /></div> : <p className="text-muted mt-[1.25rem] mb-0 mx-0">nothing to preview.</p>)}</div>
     </fieldset>
     <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{error ?? writes.error}</p>
@@ -266,7 +266,7 @@ export function ProjectForm({ project, busy, error, formRef, onSubmit, onCancel,
       </div>
       <div className="grid min-w-0 gap-1.5">
         <label className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted" htmlFor="project-description">description <span className="text-muted font-normal">markdown</span></label>
-        <textarea id="project-description" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-sans text-[15px]/[24px] text-fg placeholder:text-muted [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="description" rows={5} maxLength={20_000} value={draft.values.description} onChange={draft.input} />
+        <textarea id="project-description" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-mono text-[15px]/[24px] text-fg placeholder:text-muted [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="description" rows={5} maxLength={20_000} value={draft.values.description} onChange={draft.input} />
       </div>
       </fieldset>
       <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{error ?? writes.error}</p>
@@ -382,7 +382,7 @@ export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, 
       </div>
       <div className="grid min-w-0 gap-1.5">
         <label className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted" htmlFor="ticket-body">description <span className="text-muted font-normal">markdown</span></label>
-        <textarea id="ticket-body" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-sans text-[15px]/[24px] text-fg placeholder:text-muted [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="body" rows={8} value={draft.values.body} onChange={draft.input} />
+        <textarea id="ticket-body" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-mono text-[15px]/[24px] text-fg placeholder:text-muted [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="body" rows={8} value={draft.values.body} onChange={draft.input} />
       </div>
       <div className="grid min-w-0 gap-1.5">
         <label className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted" htmlFor="ticket-labels">labels</label>
@@ -391,7 +391,7 @@ export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, 
       </div>
       <div className="grid min-w-0 gap-1.5">
         <label className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted" htmlFor="ticket-links">links</label>
-        <textarea id="ticket-links" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-sans text-[15px]/[24px] text-fg placeholder:text-muted [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="links" rows={2} value={draft.values.links} onChange={draft.input} spellCheck={false} aria-describedby="ticket-links-hint" />
+        <textarea id="ticket-links" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-mono text-[15px]/[24px] text-fg placeholder:text-muted [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="links" rows={2} value={draft.values.links} onChange={draft.input} spellCheck={false} aria-describedby="ticket-links-hint" />
         <p id="ticket-links-hint" className="text-muted m-0 text-xs">one per line: an https:// URL or a /path, then an optional title.</p>
       </div>
       </fieldset>
@@ -446,7 +446,7 @@ export function DocForm({ doc, project, busy, error, formRef, onSubmit, onCancel
           </span>
         </div>
         {/* Hidden, not removed, so the draft and its undo history stay. */}
-        <textarea id="doc-body" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-sans text-[15px]/[24px] text-fg placeholder:text-muted [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="body" rows={14} value={body} onChange={draft.input} hidden={preview} />
+        <textarea id="doc-body" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-mono text-[15px]/[24px] text-fg placeholder:text-muted [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="body" rows={14} value={body} onChange={draft.input} hidden={preview} />
         {preview && (body ? <div className="tasks-preview min-h-[8rem] px-[12px] border border-line-control rounded-control"><Markdown text={body} /></div> : <p className="text-muted mt-[1.25rem] mb-0 mx-0">nothing to preview.</p>)}
       </div>
       </fieldset>

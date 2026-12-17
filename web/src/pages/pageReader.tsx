@@ -257,7 +257,7 @@ function ReaderBar({ title, label, onBack, backRef, loading, cue, children }: {
   return <header className="page-reader-bar relative box-border flex min-h-[52px] min-w-0 flex-none flex-wrap items-center gap-1 bg-toolbar px-3 py-1 [&>.frame-loading]:inset-x-0 [&>.frame-loading]:-bottom-px [&_.icon-button]:flex-none max-[700px]:pt-[max(4px,env(safe-area-inset-top))] max-[700px]:ps-[max(12px,env(safe-area-inset-left))] max-[700px]:pe-[max(12px,env(safe-area-inset-right))] max-[700px]:[&_button]:min-h-target-coarse max-[700px]:[&_button]:min-w-target-coarse">
     <Button ref={backRef}  tabIndex={0} data-landing className="ghost flex-none whitespace-nowrap [@media(max-width:700px)]:text-[14px]" aria-label="back to pages" title="back to pages (esc)" onClick={onBack}><span aria-hidden="true">←</span>pages</Button>
     <div className="mx-1.5 flex min-w-0 flex-1 flex-col justify-center max-[700px]:order-first max-[700px]:basis-full">
-      {loading ? <p className="text-muted m-0 wrap-anywhere font-sans text-[16px]/[22px] font-normal" role="status">{title}</p> : <h1 className="m-0 wrap-anywhere font-sans text-[16px]/[22px] font-normal" title={title}>{title}</h1>}{label}</div>
+      {loading ? <p className="text-muted m-0 wrap-anywhere font-mono text-[16px]/[22px] font-normal" role="status">{title}</p> : <h1 className="m-0 wrap-anywhere font-mono text-[16px]/[22px] font-normal" title={title}>{title}</h1>}{label}</div>
     {children}
     {cue}
   </header>

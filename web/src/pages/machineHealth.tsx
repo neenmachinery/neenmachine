@@ -58,7 +58,7 @@ function MachineCard({ machine, locked, onRetire, onRestore }: {
 
   return <article className="min-w-0 wrap-anywhere tabular-nums odd:bg-stripe [&>section]:px-4" aria-labelledby={id}>
     <header className="bg-toolbar px-4 py-3">
-      <div className="mb-1 flex items-baseline justify-between gap-3"><h2 className="m-0 min-w-0 font-sans text-[16px]/[22px] font-normal" id={id}>{machine.name}</h2><span className="shrink-0 font-mono text-[12px]/[18px] text-muted data-[state=healthy]:text-added data-[state=critical]:text-deleted data-[state=warning]:text-warning" data-state={state}>{state}</span></div>
+      <div className="mb-1 flex items-baseline justify-between gap-3"><h2 className="m-0 min-w-0 font-mono text-[16px]/[22px] font-normal" id={id}>{machine.name}</h2><span className="shrink-0 font-mono text-[12px]/[18px] text-muted data-[state=healthy]:text-added data-[state=critical]:text-deleted data-[state=warning]:text-warning" data-state={state}>{state}</span></div>
       <p className="m-0 font-mono text-[12px]/[18px] text-muted">reported <Ago iso={machine.last_report_at} />{lastKnown && <> · last known</>}</p>
       {lastKnown && <p className="m-0 font-mono text-[12px]/[18px] text-muted">last received <Time iso={machine.last_report_at} /></p>}
       {latest && latest.observed_at !== machine.last_report_at && <p className="m-0 font-mono text-[12px]/[18px] text-muted">measured <Ago iso={latest.observed_at} /></p>}

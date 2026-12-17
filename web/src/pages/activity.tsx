@@ -802,7 +802,7 @@ function Timeline({ query, initial, tick, onClear }: { query: string; initial?: 
       group={event => dayLabel(event.occurred_at)}
       renderGroupHeader={(name, rows) => <h2 className="group-label sticky top-0 z-[2] m-0 flex h-(--group-label-height) items-center gap-2 bg-toolbar px-4 font-mono text-[14px]/[20px] font-semibold">{name} <span className="font-normal text-[12px] text-muted tabular-nums">{rows.length}</span></h2>}
       // The glyph is decoration; screen readers hear the kind word instead.
-      title={event => <><Glyph source={event.source} kind={event.kind} title={event.title} /><span className="sr-only">{label(event.kind)}: </span><span className="row-title min-w-0 wrap-anywhere font-sans text-[16px]/[1.35]">
+      title={event => <><Glyph source={event.source} kind={event.kind} title={event.title} /><span className="sr-only">{label(event.kind)}: </span><span className="row-title min-w-0 wrap-anywhere font-mono text-[16px]/[1.35]">
         {displayTitle(event)}
       </span></>}
       meta={event => <>

@@ -125,7 +125,7 @@ function BoardTitle({ title, rename, notices }: { title: string; rename: (title:
     }} /></h1>{error}</>
   return <><h1 className="m-0 flex min-w-0 text-[14px]/[18px]" aria-label={title}><Button ref={trigger} className="ghost flex h-auto! min-w-target-pointer min-h-target-pointer max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-w-full gap-1.5 py-2 text-left text-fg focus-visible:-outline-offset-[2px] [@media(hover:hover)]:hover:bg-selected [&>.icon]:hidden [&>.icon]:size-[14px] [&>.icon]:text-muted pointer-coarse:[&>.icon]:block" title={title} aria-label="rename board"
     aria-describedby={message ? 'board-title-error' : undefined}
-    onClick={() => { if (closedByPress.current) return; editing.current = true; setFailure(null); setTried(kept.current !== null); setDraft(kept.current ?? title) }}><span className="min-w-0 wrap-anywhere font-sans text-[16px]/[22px] font-normal">{title}</span><Icon name="edit" /></Button></h1>{error}</>
+    onClick={() => { if (closedByPress.current) return; editing.current = true; setFailure(null); setTried(kept.current !== null); setDraft(kept.current ?? title) }}><span className="min-w-0 wrap-anywhere font-mono text-[16px]/[22px] font-normal">{title}</span><Icon name="edit" /></Button></h1>{error}</>
 }
 
 export function Component() {

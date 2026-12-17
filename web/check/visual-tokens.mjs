@@ -85,27 +85,38 @@ const now = new Date().toISOString()
 const home = { checked_at: now, error: null, revision: 'ux-shell-revision',
   storage: { data: { total: 1000, free: 500 }, artifacts: { total: 1000, free: 500 }, shared: true },
   services: [{ name: 'ux-shell-service', route: '/ux-shell', health: { state: 'up', latency_ms: 2, detail: null }, schedule: [] }] }
-const names = ['canvas', 'fg', 'muted', 'positive', 'added', 'danger', 'deleted', 'warning', 'orange', 'indigo', 'purple']
+const semanticNames = ['canvas', 'fg', 'muted', 'positive', 'added', 'danger', 'deleted', 'warning', 'orange', 'indigo', 'purple']
 const viewFixture = { id: '1'.repeat(32), name: 'proof saved view', url: '/tasks?status=todo', version: 1,
   created_at: now, updated_at: now, created_by: { name: 'proof', login: null }, updated_by: { name: 'proof', login: null } }
 const organizeProof = []
+const baseNames = 'rail toolbar stripe selected line-strong'.split(' ')
+const dataNames = 'data-accent data-bad data-1 data-2'.split(' ')
+const codeNames = 'bg bar line fg dim keyword string number function type comment operator attribute added deleted prompt'.split(' ').map(name => `code-${name}`)
+const names = [...semanticNames, ...baseNames, ...dataNames, ...codeNames]
 const palette = {
-  light: '#e8e8e8 #0f0f0f #555555 #11653f #11653f #a51d14 #a51d14 #6d5200 #8a3d00 #4f46a5 #6838aa',
-  dark: '#171717 #f0f0f0 #aaaaaa #72e2a5 #72e2a5 #ffb0aa #ffb0aa #f7d774 #ffba78 #c5caff #dabaff',
+  light: '#e8e8e8 #0f0f0f #555555 #11653f #11653f #a51d14 #a51d14 #6d5200 #8a3d00 #4f46a5 #6838aa'
+    + ' #eeeeee #d7d7d7 #dfdfdf #d4d4d4 #c9c9c9 #11653f #a51d14 #8a3d00 #4f46a5'
+    + ' #f2f2f2 #e2e2e2 #cfcfcf #3c3836 #7c6f64 #9d0006 #79740e #8f3f71 #427b58 #b57614 #928374 #af3a03 #076678 #79740e #9d0006 #af3a03',
+  dark: '#171717 #f0f0f0 #aaaaaa #6fc29a #6fc29a #ff7b70 #ff7b70 #f7d774 #e8955c #a5a0f0 #dabaff'
+    + ' #111111 #282828 #202020 #2b2b2b #363636 #6fc29a #ff7b70 #e8955c #a5a0f0'
+    + ' #1c1c1c #242424 #333333 #ebdbb2 #a89984 #fb4934 #b8bb26 #d3869b #8ec07c #fabd2f #928374 #fe8019 #83a598 #b8bb26 #fb4934 #fe8019',
 }
+const syntax = { keyword: 'keyword', string: 'string', number: 'number', title: 'function', type: 'type', comment: 'comment',
+  operator: 'operator', attr: 'attribute', addition: 'added', deletion: 'deleted', params: 'fg' }
 const probes = `
   <h1>overview</h1><h2>services</h2><header class="content-header"><h1 class="m-0 text-[20px]/[26px]">tickets</h1></header>
   <div class="markdown"><h3>checks</h3><h4>setup</h4><h5>status</h5><h6>report</h6>
-    <p>Run <code>status</code> before reopening the workspace.</p><ul><li>check the backup first</li></ul>
+    <p class="text-[16px]/[1.6]">Run <code>status</code> before reopening the workspace.</p><ul><li class="text-[16px]/[1.6]">check the backup first</li></ul>
     <table><tr><th>revision</th></tr></table></div>
-  <p class="agent-user-text">Check service health.</p>
-  <div class="agent-assistant"><div class="markdown"><p>The agent is ready.</p><div class="agent-markdown-plain">All checks passed.</div></div></div>
-  <p class="page-note-text">The proof skips a step.</p><p class="lede font-sans text-[15px]/[24px]">Review the active services.</p>
-  <label for="visual-input">search</label><input class="input rounded-control font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]" id="visual-input" value="service">
-  <textarea class="input rounded-control font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">follow-up checklist</textarea>
-  <div class="agent-compose"><textarea class="input rounded-control font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">check the backup</textarea></div>
-  <div class="page-notes-compose"><textarea class="input rounded-control font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">add a note</textarea></div>
-  <input class="board-title-input input rounded-control font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]" value="ux board">
+  <p class="agent-user-text text-[16px]/[24px]">Check service health.</p>
+  <div class="agent-assistant"><div class="markdown text-[16px]/[1.6]"><p>The agent is ready.</p><div class="agent-markdown-plain">All checks passed.</div></div></div>
+  <pre id="syntax"><code class="hljs">${Object.keys(syntax).map(name => `<span class="hljs-${name}">${name}</span>`).join(' ')}</code></pre>
+  <p class="page-note-text">The proof skips a step.</p><p class="lede font-mono text-[15px]/[24px]">Review the active services.</p>
+  <label for="visual-input">search</label><input class="input rounded-control font-mono text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]" id="visual-input" value="service">
+  <textarea class="input rounded-control font-mono text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">follow-up checklist</textarea>
+  <div class="agent-compose"><textarea class="input rounded-control font-mono text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">check the backup</textarea></div>
+  <div class="page-notes-compose"><textarea class="input rounded-control font-mono text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">add a note</textarea></div>
+  <input class="board-title-input input rounded-control font-mono text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]" value="ux board">
   <span id="visual-primary"></span><span class="font-mono text-[12px]/[18px] text-muted" id="visual-key">UX-1</span><time>${now}</time>
   <i class="agent-spinner rounded-[50%]"></i><span class="board-connection before:mr-[5px] before:mb-px before:inline-block before:size-[6px] before:rounded-[50%] before:bg-positive">live</span>
   <button class="viewer-nav">next</button>
@@ -127,28 +138,35 @@ async function assertTypography(locator, expected) {
 
 async function check(page, colorScheme, phone) {
   const addProbe = (selector, expected) => assertTypography(page.locator(selector), expected)
-  const styles = await page.evaluate(({ names }) => {
+  const styles = await page.evaluate(({ names, semanticNames }) => {
     const root = getComputedStyle(document.documentElement)
     // Vite may serialize #aaaaaa as #aaa when it minifies the stylesheet.
-    const tokens = Object.fromEntries(names.map(key => [key, root.getPropertyValue(`--color-${key}`).trim().replace(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/, '#$1$1$2$2$3$3')]))
+
     const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1
     const ctx = canvas.getContext('2d', { willReadFrequently: true })
     const bg = root.backgroundColor
     const swatch = document.createElement('span'); document.body.append(swatch)
     // Resolve CSS variables (including color-mix()) on an element, then composite
     // the result over the root ground, as a row would on the page.
-    const color = (name, under = bg) => {
-      swatch.style.backgroundColor = `var(--color-${name})`
+    const pixels = (css, under = bg) => {
       ctx.clearRect(0, 0, 1, 1)
       ctx.fillStyle = under; ctx.fillRect(0, 0, 1, 1)
-      ctx.fillStyle = getComputedStyle(swatch).backgroundColor; ctx.fillRect(0, 0, 1, 1)
+      ctx.fillStyle = css; ctx.fillRect(0, 0, 1, 1)
       return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3)
     }
-    const grounds = Object.fromEntries(['canvas', 'hover', 'selected', 'picked'].map(name => [name, color(name)]))
-    const text = Object.fromEntries(names.slice(1).map(name => [name, color(name)]))
+    const color = name => {
+      swatch.style.backgroundColor = `var(--color-${name})`
+      return pixels(getComputedStyle(swatch).backgroundColor)
+    }
+    const tokens = Object.fromEntries(names.map(name => [name, `#${color(name).map(channel => channel.toString(16).padStart(2, '0')).join('')}`]))
+    const grounds = Object.fromEntries(['canvas', 'hover', 'selected', 'picked', 'rail', 'toolbar', 'stripe'].map(name => [name, color(name)]))
+    const text = Object.fromEntries(semanticNames.slice(1).map(name => [name, color(name)]))
+    const block = document.querySelector('#syntax')
+    const codeGround = pixels(getComputedStyle(block).backgroundColor)
+    const codeText = Object.fromEntries([...block.querySelectorAll('code, span')].map(node => [node.className, pixels(getComputedStyle(node).color)]))
     swatch.remove()
-    return { tokens, grounds, text, fg: root.color, bg, selection: getComputedStyle(document.body, '::selection').backgroundColor }
-  }, { names })
+    return { tokens, grounds, text, codeGround, codeText, fg: root.color, bg, selection: getComputedStyle(document.body, '::selection').backgroundColor }
+  }, { names, semanticNames })
   const expected = Object.fromEntries(names.map((name, i) => [name, palette[colorScheme].split(' ')[i]]))
   assert.deepEqual(styles.tokens, expected)
   let minimum = Infinity
@@ -158,19 +176,33 @@ async function check(page, colorScheme, phone) {
     minimum = Math.min(contrast, minimum)
     assert(contrast >= 4.5, `${colorScheme} --${token} on --${state}: ${contrast.toFixed(2)}:1`)
   }
-  assert.equal(new Set(Object.values(styles.grounds).map(String)).size, 4, 'row states have distinct grounds')
-  for (const selector of ['.markdown p', '.markdown li', '.agent-user-text', '.agent-assistant > .markdown', '.agent-markdown-plain', '.page-note-text', '.lede'])
-    await addProbe(`#visual ${selector}`, ['IBM Plex Sans', '15px', '24px'])
-  await addProbe('#visual :is(.input, .choice-input)', ['IBM Plex Sans', phone ? '16px' : '15px', '24px'])
+  assert.equal(new Set(['canvas', 'hover', 'selected', 'picked'].map(name => String(styles.grounds[name]))).size, 4, 'row states have distinct grounds')
+  const hex = rgb => `#${rgb.map(channel => channel.toString(16).padStart(2, '0')).join('')}`
+  assert.equal(hex(styles.codeGround), expected['code-bg'], 'code uses the neutral surface')
+  const codeRatios = {}
+  for (const [name, rgb] of Object.entries(styles.codeText)) {
+    const token = name === 'hljs' ? 'fg' : syntax[name.slice(5)]
+    const [high, low] = [luminance(rgb), luminance(styles.codeGround)].sort((a, b) => b - a)
+    const contrast = (high + 0.05) / (low + 0.05)
+    assert(contrast >= 4.5, `${colorScheme} ${name} on code-bg: ${contrast.toFixed(2)}:1`)
+    if (colorScheme === 'dark') assert.equal(hex(rgb), expected[`code-${token}`], `${name} uses the exact dark token`)
+    codeRatios[name] = contrast.toFixed(2)
+  }
+  console.log(`${colorScheme} rendered code contrast: ${JSON.stringify(codeRatios)}`)
+  for (const selector of ['.markdown p', '.markdown li', '.agent-assistant > .markdown', '.agent-markdown-plain'])
+    await addProbe(`#visual ${selector}`, ['Ioskeley Mono', '16px', '25.6px'])
+  await addProbe('#visual .agent-user-text', ['Ioskeley Mono', '16px', '24px'])
+  await addProbe('#visual :is(.page-note-text,.lede)', ['Ioskeley Mono', '15px', '24px'])
+  await addProbe('#visual :is(.input, .choice-input)', ['Ioskeley Mono', phone ? '16px' : '15px', '24px'])
   for (const [selector, size, leading] of [['#visual > h1', 20, 26], ['#visual > h2', 18, 24], ['#visual .content-header h1', 20, 26]])
-    await addProbe(selector, ['IBM Plex Sans', `${size}px`, `${leading}px`])
+    await addProbe(selector, ['Ioskeley Mono', `${size}px`, `${leading}px`])
   for (const [selector, size, leading] of [['.sidebar nav a', 13, 20], ['#visual .button', 13, 20], ['#visual label, #visual th', 12, 18], ['#visual code', 13, 18], ['.revision, #visual-key, #visual time', 12, 18]])
     await addProbe(selector, ['Ioskeley Mono', `${size}px`, `${leading}px`])
   const numerals = await page.locator('.revision, #visual :is(time, code, #visual-key)').evaluateAll(els => els.map(el => getComputedStyle(el).fontVariantNumeric))
   assert(numerals.every(value => value === 'tabular-nums'), 'tabular numerals in keys and metadata')
   for (const heading of await page.locator('#visual :is(h1,h2,h3,h4,h5,h6)').all()) {
     const [family, weight] = await heading.evaluate(el => { const s = getComputedStyle(el); return [s.fontFamily, s.fontWeight] })
-    assert.match(family, /IBM Plex Sans/)
+    assert.match(family, /Ioskeley Mono/)
     assert.equal(weight, '400')
   }
   const button = page.locator('#visual .primary')
@@ -726,7 +758,7 @@ for (const engine of process.env.SWEEP_BROWSER === 'chromium' ? [chromium] : [ch
         await page.getByRole('link', { name: /Relay typography proof/ }).click()
         const relayBody = page.getByRole('region', { name: 'message history' }).getByText(relayMessage.body, { exact: true })
         await relayBody.waitFor()
-        await assertTypography(relayBody, ['IBM Plex Sans', '15px', '24px'])
+        await assertTypography(relayBody, ['Ioskeley Mono', '15px', '24px'])
         // Load route-owned styles through Vite's route chunks rather than copying CSS into the probes.
         const lazySheets = []
         for (const [path, sheet] of [['/board/fixture', 'board']]) {
@@ -745,15 +777,15 @@ for (const engine of process.env.SWEEP_BROWSER === 'chromium' ? [chromium] : [ch
           document.body.prepend(fixture)
         }, { html: probes, primary })
         const loaded = await page.evaluate(async () => {
-          const faces = ['400 15px "IBM Plex Sans"', '500 15px "IBM Plex Sans"', '400 15px "Ioskeley Mono"', '500 15px "Ioskeley Mono"']
+          const faces = ['400 15px "Ioskeley Mono"', '500 15px "Ioskeley Mono"']
           const matches = await Promise.all(faces.map(face => document.fonts.load(face, 'Neenmachine 123')))
           await document.fonts.ready
           return matches.map(([face]) => face?.status === 'loaded')
         })
-        assert.deepEqual(loaded, [true, true, true, true])
+        assert.deepEqual(loaded, [true, true])
         const fontResponses = [...fonts].sort()
         assert.deepEqual(fontResponses.map(path => path.replace(/-[\w-]{8}\.woff2$/, '')),
-          ['/assets/IBMPlexSans-Medium', '/assets/IBMPlexSans-Regular', '/assets/IoskeleyMono-Medium', '/assets/IoskeleyMono-Regular'], 'four hashed local font responses')
+          ['/assets/IoskeleyMono-Medium', '/assets/IoskeleyMono-Regular'], 'two hashed local font responses')
         for (const url of lazySheets) await page.addStyleTag({ url })
         const minimum = await check(page, colorScheme, phone)
         organizeProof.push({ engine: engine.name(), colorScheme, phone, organize: await checkOrganize(page, phone), shell: await checkShellNav(page, phone) })

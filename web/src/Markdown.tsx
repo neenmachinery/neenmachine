@@ -20,7 +20,7 @@ export function Markdown({ text, repo, event, itemUrl, agent, streaming = false 
   const transcriptTree = useAgentMarkdown(agent ? text : undefined, streaming)
   const tree = agent ? transcriptTree : documentTree
   const content = useMemo(() => tree && renderTree(tree, { itemUrl, agent }), [tree, itemUrl, agent])
-  if (agent) return <div className={`${proseStyle} ${inlineCode} [&_:not(pre)>code]:border [&_:not(pre)>code]:border-line-soft [&_:not(pre)>code]:bg-canvas [&_:not(pre)>code]:px-[.35em] [&_:not(pre)>code]:text-[.86em] font-sans text-[15px]/[24px] wrap-anywhere [&>:first-child]:mt-0! [&>:last-child]:mb-0! [&_p]:text-pretty`}>{tree?.children?.length ? content : <p className="agent-markdown-plain whitespace-pre-wrap">{text}</p>}</div>
+  if (agent) return <div className={`${proseStyle} ${inlineCode} [&_:not(pre)>code]:border [&_:not(pre)>code]:border-line-soft [&_:not(pre)>code]:bg-canvas [&_:not(pre)>code]:px-[.35em] [&_:not(pre)>code]:text-[.86em] font-mono text-[16px]/[1.6] wrap-anywhere [&>:first-child]:mt-0! [&>:last-child]:mb-0! [&_p]:text-pretty`}>{tree?.children?.length ? content : <p className="agent-markdown-plain whitespace-pre-wrap">{text}</p>}</div>
   // One wrapper in every state, so the body never remounts (an opened <details> stays open).
   return <div className={`${proseStyle} ${inlineCode} mt-[1.25rem] [.comment_&]:mt-[.4rem] [.tasks-preview_&]:mt-[.75rem] [.preview_&]:mt-0 [&_:not(pre)>code]:bg-line-soft [&_:not(pre)>code]:px-[.3em]`} aria-busy={tree === undefined}>
     {tree === undefined && <p className="text-muted markdown-loading m-0! transition-[visibility] transition-discrete duration-0 delay-300 starting:invisible">loading…</p>}
@@ -30,7 +30,7 @@ export function Markdown({ text, repo, event, itemUrl, agent, streaming = false 
 
 const proseStyle = `markdown relative min-w-0 wrap-anywhere
   [&_:is(p,ul,ol,blockquote)]:max-w-reading [&_:is(p,ul,ol,blockquote)]:m-[0_0_.75rem] [&_p]:whitespace-pre-line
-  [&_:is(p,li)]:font-sans [&_:is(p,li)]:text-[15px]/[24px]
+  [&_:is(p,li)]:text-[16px]/[1.6]
   [&_blockquote]:border-l-2 [&_blockquote]:border-l-line-strong [&_blockquote]:pl-[1rem] [&_blockquote]:text-muted
   [&_:is(ul,ol)]:pl-[1.5rem] [&_li>_:is(ul,ol)]:m-[.15rem_0_0] [&_li+li]:mt-[.15rem]
   [&_.contains-task-list]:list-none [&_.contains-task-list]:pl-[.25rem]
@@ -127,7 +127,7 @@ function Mermaid({ code, auto }: { code: string; auto: boolean }) {
 const blockStyle = 'wrap-anywhere rounded-control border border-line-soft px-[.8rem] py-[.6rem] font-mono text-[12px]/[18px] [tab-size:4] [.preview_&]:max-h-[70vh] [.preview_&]:overflow-auto [.preview_&]:px-[12px] [.preview_&]:py-[10px]'
 
 function CodeBlock({ children, ref, agent }: { children: ReactNode; ref?: Ref<HTMLPreElement>; agent?: boolean }) {
-  return <pre className={`${blockStyle} whitespace-pre-wrap [&_code]:text-[1em] ${agent ? 'm-0 border-0! bg-transparent text-[12.5px]/[1.55]!' : 'm-[0_0_.75rem]'}`} ref={ref} tabIndex={0} aria-label="code block">{children}</pre>
+  return <pre className={`${blockStyle} whitespace-pre-wrap [&_code]:text-[1em] ${agent ? 'm-0 border-0! text-[12.5px]/[1.55]!' : 'm-[0_0_.75rem]'}`} ref={ref} tabIndex={0} aria-label="code block">{children}</pre>
 }
 
 export function MarkdownCopy({ source, label }: { source: string; label: string }) {

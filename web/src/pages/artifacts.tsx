@@ -261,7 +261,7 @@ function Browser() {
     <p className="mt-2 mb-0 font-mono text-[12px]/[18px]">{count(folderCount, 'folder', 'folders')} · {q ? count(total, 'match', 'matches') : count(total, 'file', 'files')}</p>
     {!q && <p className="mt-1 mb-0 font-mono text-[12px]/[18px] text-muted">{size(items.reduce((bytes, file) => bytes + file.size, 0))} in {items.length === total ? 'this folder' : 'loaded files'}</p>}
     {!q && items.length > 0 && <><h3 className="mt-7 mb-2 font-mono text-[12px]/[18px] text-muted">recent uploads</h3><ul className="m-0 p-0 list-none">{items.slice(0, 3).map((file) => <li key={file.id} className="wrap-anywhere odd:bg-stripe">
-      <Link className="flex box-border min-h-target-pointer items-center px-3 py-1.5 font-sans text-[16px]/[1.35] text-fg no-underline hover:bg-hover pointer-coarse:min-h-target-coarse focus-visible:-outline-offset-2" to={selectIn(folder, file.id)}>{file.name}</Link></li>)}</ul></>}
+      <Link className="flex box-border min-h-target-pointer items-center px-3 py-1.5 font-mono text-[16px]/[1.35] text-fg no-underline hover:bg-hover pointer-coarse:min-h-target-coarse focus-visible:-outline-offset-2" to={selectIn(folder, file.id)}>{file.name}</Link></li>)}</ul></>}
     {/* The keys that work in the view on screen: Finder columns rename with enter, as in macOS Finder; the list opens
         with it. A touch screen has no keys to name. */}
     {!matchMedia('(hover: none)').matches && hints(ringed).length > 0 && <p className="mt-6 mb-0 font-mono text-[12px]/[18px] text-muted">open a folder or file with one click. use {new Intl.ListFormat('en').format(hints(ringed))}.</p>}
@@ -362,8 +362,8 @@ function Browser() {
           group={(row) => (row.folder ? 'folders' : data.q ? (data.everywhere ? 'matches everywhere' : 'matches') : 'files')}
           renderGroupHeader={(name, rows) => <h2 className="group-label sticky top-0 z-[2] m-0 flex h-(--group-label-height) items-center gap-2 bg-toolbar px-4 font-mono text-[14px]/[20px] font-semibold capitalize">{name} <span className="text-[12px] font-normal text-muted tabular-nums">{rows.length}</span></h2>}
           title={(row) => row.folder
-            ? <><Glyph name="folder" /><span className="row-title min-w-0 wrap-anywhere font-sans text-[16px]/[1.35]">{row.folder.name}</span><Glyph name="chevron" /></>
-            : <><Glyph name={row.file.kind} /><span className="flex min-w-0 flex-1 flex-col"><span className="row-title min-w-0 wrap-anywhere font-sans text-[16px]/[1.35]">{row.file.name}</span>
+            ? <><Glyph name="folder" /><span className="row-title min-w-0 wrap-anywhere font-mono text-[16px]/[1.35]">{row.folder.name}</span><Glyph name="chevron" /></>
+            : <><Glyph name={row.file.kind} /><span className="flex min-w-0 flex-1 flex-col"><span className="row-title min-w-0 wrap-anywhere font-mono text-[16px]/[1.35]">{row.file.name}</span>
               {/* Where a narrow list has no room for the "where" column, the folder goes under the name. */}
               {data.everywhere && <span className="row-where wrap-anywhere hidden text-muted text-[12px] font-normal [@container(max-width:680px)]:block">{where(row.file)}</span>}</span></>}
           meta={(row) => row.folder ? <>

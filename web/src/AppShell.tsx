@@ -171,9 +171,15 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
   const paletteOpener = useRef<Element | null>(null)
   // An open list or menu holds focus in its popup; its trigger is the real opener, and the popup closes first so the
   // palette's first click acts. Only an expanded trigger counts: a tooltip's trigger is marked open too.
+  const searchTrigger = useRef<HTMLButtonElement>(null)
   const openPalette = () => {
     const focused = document.activeElement
-    paletteOpener.current = (popupsOpen() ? document.querySelector(expandedTrigger) : null) ?? focused
+    // A settled route's passive landing heading didn't open anything; ⌘K invokes the shell's search control.
+    // Keep a pending route's landing (and the existing fallback for body focus or a removed opener).
+    const atHeading = focused?.matches('main h1[tabindex="-1"]') && content.current?.contains(focused)
+      && !content.current.querySelector(pageLoading)
+    paletteOpener.current = (popupsOpen() ? document.querySelector(expandedTrigger) : null)
+      ?? (atHeading ? searchTrigger.current : focused)
     closePopups()
     setPalette(true)
   }
@@ -186,7 +192,6 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     const target = opener instanceof HTMLElement && opener.isConnected && opener !== document.body ? opener : pageLanding(content.current!)
     queueMicrotask(() => { if (target) focusLanding(target) })
   }
-  const searchTrigger = useRef<HTMLButtonElement>(null)
   const brandIntent = useIntent(pages[0].observe)
   // The first load and each route change land focus on the page. Back/Forward to a page that restored its own focus
   // (a list's selected row) keeps it. A later landing (the heading a query-backed page mounts, then the board's canvas)
