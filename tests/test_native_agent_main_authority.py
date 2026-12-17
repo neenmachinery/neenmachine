@@ -10,8 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 from nm_core.manifest import discover
+from nm_svc_agent._main_replay import completed_turns
 from nm_svc_agent.conversations import key
-from nm_svc_agent.main_thread import MainThread
+from nm_svc_agent.main_thread import MainThread, ThreadInvariant
 from nm_svc_agent.tools import Tools
 from starlette.requests import Request
 from test_native_agent_main_runner import (
@@ -19,7 +20,9 @@ from test_native_agent_main_runner import (
     MainPeer,
     assert_runner_closed,
     cancel_here,
+    delivery_rows,
     main_end,
+    open_root,
     run_peer,
     runner_for,
     until_idle,
@@ -412,3 +415,125 @@ def test_legacy_approval_rows_stay_readable_and_rollback_opens(tmp_path, monkeyp
         assert rollback.returncode == 0, rollback.stderr
 
     run_peer(tmp_path, check, HeldPeer)
+
+
+# Durable history from before approvals were removed keeps these rows.
+def carrier_turn(turn, delivery):
+    """A web turn whose approval the controller lost, as zeta e30673e08 stores it.
+
+    Redacted from the 2026-12-17 outage history: zeta persists the approval
+    request as a synthetic assistant row repeating the pending tool_use, which
+    history projects under the approval_request row's id. The lost controller
+    aborts the approval, cancels the call, and ends the turn with disconnect.
+    """
+    call = {
+        "id": "toolu_carrier",
+        "name": "nm__nm_query",
+        "arguments": {"params": {"status": "open"}, "resource": "tickets.list"},
+        "arguments_truncated": False,
+    }
+    frame = {
+        "request_id": call["id"],
+        "tool_call": {k: call[k] for k in ("arguments", "id", "name")},
+    }
+    return [
+        *delivery_rows(turn, delivery),
+        {
+            "id": f"{turn}:call",
+            "role": "assistant",
+            "content": [
+                {"type": "thinking", "text": "redacted"},
+                {"type": "tool_use", "tool_call": call},
+            ],
+            "tool_result": None,
+        },
+        {
+            "id": f"{turn}:carrier",
+            "role": "assistant",
+            "content": [{"type": "tool_use", "tool_call": dict(call)}],
+            "tool_result": None,
+        },
+        {
+            "id": f"{turn}:carrier",
+            "role": "system",
+            "event": "approval_request",
+            **frame,
+            "delegated": False,
+        },
+        {
+            "id": f"{turn}:abort",
+            "role": "system",
+            "event": "approval_end",
+            **frame,
+            "data": {"decision": "abort", "reason": "controller_disconnected"},
+            "reason": "controller_disconnected",
+        },
+        {
+            "id": f"{turn}:result",
+            "role": "tool_result",
+            "content": [{"type": "text", "text": "tool execution canceled"}],
+            "tool_result": {
+                "content": "tool execution canceled",
+                "is_canceled": True,
+                "is_error": True,
+                "tool_call_id": call["id"],
+                "content_blocks": [],
+                "structured_content": None,
+            },
+        },
+        {
+            "id": f"end-{turn}",
+            "role": "system",
+            "event": "served_turn_end",
+            "data": {"turn_id": turn, "reason": "disconnect"},
+        },
+    ]
+
+
+class CarrierPeer(MainPeer):
+    """The first send ends like the outage turn; later sends complete."""
+
+    def apply(self, method, params):
+        size = len(self.history)
+        result = super().apply(method, params)
+        if method == "send" and len(self.sends) == 1:
+            turn = f"delivery-{params['delivery_id']}"
+            self.history[size:] = carrier_turn(turn, params["delivery_id"])
+        return result
+
+
+def test_approval_carrier_reconciles_and_next_event_dispatches(tmp_path):
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        web = await main.enqueue(inbound("web"))
+        queued = await main.enqueue(inbound("queued", stamp=1, channel="imessage"))
+        runner = runner_for(main, path)
+        await runner.run(until_idle())
+        await assert_runner_closed(peer, runner)
+        assert (await main.checkpoint())["block"] is None
+        assert peer.sends == [web.delivery_id, queued.delivery_id]
+        assert rows("SELECT id,state FROM main_thread_events ORDER BY seq") == [
+            {"id": web.id, "state": "cancelled"},
+            {"id": queued.id, "state": "completed"},
+        ]
+
+    run_peer(tmp_path, test, CarrierPeer)
+
+
+@pytest.mark.parametrize("change", ("other_row", "changed_call", "with_text"))
+def test_genuine_duplicate_tool_call_still_raises(change):
+    history = carrier_turn("turn", "delivery")
+    carrier = next(
+        r
+        for r in history
+        if r["id"] == "turn:carrier" and "role" in r and r["role"] == "assistant"
+    )
+    if change == "other_row":
+        carrier["id"] = "turn:not-an-approval"
+    elif change == "changed_call":
+        carrier["content"][0]["tool_call"]["arguments"] = {"resource": "other"}
+    else:
+        carrier["content"].append({"type": "text", "text": "reply"})
+    with pytest.raises(ThreadInvariant, match="duplicate history tool call"):
+        completed_turns("root", history, None, {}, "delivery", True)

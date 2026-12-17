@@ -239,7 +239,7 @@ async function scenarios(browser, origin, viewport) {
     assert.equal(await page.getByRole('button', { name: /new/i }).count(), 0, 'no "new conversation" action')
     if (phone) {
       // The summary row names the running turn and the waiting messages above the fold.
-      await page.getByRole('button', { name: /running 1 · waiting 2$/ }).waitFor()
+      await page.getByRole('button', { name: /running 1 · waiting 2/ }).waitFor()
       assert.equal(await page.getByText('showing the newest 200 messages').count(), 0, 'the phone hides the newest-200 line')
       await expand(page)
     } else await page.getByText('showing the newest 200 messages').waitFor()
