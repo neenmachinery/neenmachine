@@ -5,7 +5,7 @@ import { useUnknownResult } from '../formWrite'
 import { ListDetail, ListMore, ListRows } from '../ListDetail'
 import { SkeletonBody } from '../Skeleton'
 import { Time } from '../Time'
-import { Input, Button, focusLanding, PageHeader, StateMessage, factsStyle } from '../ui'
+import { Input, Button, focusLanding, PageHeader, StateMessage, Facts } from '../ui'
 import { CopyButton, shellQuote } from './artifactCommands'
 import { slugPattern, type Collection, type Join, type Machine, type Token } from './relayApi'
 import type { Bubble, Conversation } from './relayConversations'
@@ -20,9 +20,6 @@ const listHref = () => null
 const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
 const ChatTime = ({ iso }: { iso: string }) => <time dateTime={iso} title={new Date(iso).toLocaleString()}>{clock.format(new Date(iso))}</time>
 
-function Facts({ rows, className = '' }: { rows: [string, ReactNode][]; className?: string }) {
-  return <dl className={`${factsStyle} ${className}`}>{rows.filter(([, value]) => value !== null).map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
-}
 
 function JoinPanel({ join }: { join?: Join }) {
   if (!join) return <p className="text-muted">this join is not in the loaded list.</p>
@@ -44,7 +41,7 @@ const MessageBubble = memo(function MessageBubble({ bubble }: { bubble: Bubble }
           {m.body && <p className="mt-1.5 mb-0 whitespace-pre-wrap text-wrap font-mono text-[15px]/[24px]">{m.body}</p>}
           <details className="group mt-1">
             <summary className="w-fit list-none content-center cursor-pointer font-mono text-[12px]/[18px] text-muted [&::-webkit-details-marker]:hidden before:me-[6px] before:inline-block before:content-['›'] group-open:before:rotate-90">details</summary>
-            <Facts className="[.chat-bubble_&]:gap-x-[10px] [.chat-bubble_&]:gap-y-[4px] [.chat-bubble_&]:m-[6px_0_0] [.chat-bubble_&]:text-[12px] [&_dd]:wrap-anywhere" rows={[
+            <Facts className="mt-[6px]! mb-0!" rows={[
               ['kind', m.kind], ['state', m.delivery_state], ['acknowledged', m.acknowledged_at && <Time iso={m.acknowledged_at} />],
               ['sent', <Time iso={m.created_at} />], ['expires', <Time iso={m.expires_at} />],
               ['from', <code>{m.from}</code>], ['to', <code>{m.to}</code>],

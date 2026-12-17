@@ -3,7 +3,7 @@ import { Link } from 'react-router'
 import { ListDetail } from '../ListDetail'
 import { Ago, date, Time } from '../Time'
 import { size } from '../size'
-import { buttonStyle, Button, PageHeader, Glyph, factsStyle } from '../ui'
+import { buttonStyle, Button, PageHeader, Glyph, Facts } from '../ui'
 import { dashboardQuery, type Disk, type Job, type Service, type Storage } from './dashboardQuery'
 
 const failed = (job: Job) => job.last_run_at !== null && job.status !== 'ok'
@@ -46,12 +46,12 @@ function JobFacts({ job }: { job: Job }) {
   return (
     <section>
       <h3 className="mt-6 mb-0 mx-0 font-mono text-[12px]/[18px] text-muted">{job.name}</h3>
-      <dl className={`${factsStyle} [&&]:grid-cols-[5.5rem_minmax(0,1fr)] [&&]:mt-2 [&&]:mb-4`}>
-        <div><dt>cron</dt><dd><code>{job.cron}</code></dd></div>
-        <div><dt>last run</dt><dd>{job.last_run_at ? <><Time iso={job.last_run_at} /><span className={failed(job) ? 'text-danger' : 'text-muted'}> · {job.status}</span></>
-          : job.status === 'unreadable' ? 'history unreadable' : 'not run yet'}</dd></div>
-        {job.next_run_at && <div><dt>next run</dt><dd><Time iso={job.next_run_at} /></dd></div>}
-      </dl>
+      <Facts className="mt-2! mb-4!" rows={[
+        ['cron', <code>{job.cron}</code>],
+        ['last run', job.last_run_at ? <><Time iso={job.last_run_at} /><span className={failed(job) ? 'text-danger' : 'text-muted'}> · {job.status}</span></>
+          : job.status === 'unreadable' ? 'history unreadable' : 'not run yet'],
+        ['next run', job.next_run_at ? <Time iso={job.next_run_at} /> : null],
+      ]} />
     </section>
   )
 }
@@ -62,12 +62,12 @@ function ServicePanel({ service, revision }: { service: Service | undefined; rev
   return (
     <div>
       <h2>{name}</h2>
-      <dl className={`${factsStyle} [&&]:grid-cols-[5.5rem_minmax(0,1fr)] [&&]:my-4`}>
-        <div><dt>health</dt><dd>{health.state === 'down' ? <strong className="font-medium text-danger">down{health.detail && <>: {health.detail}</>}</strong>
-          : <>{health.state}{health.latency_ms !== null && <span className="text-muted">, answered in {health.latency_ms} ms</span>}</>}</dd></div>
-        <div><dt>route</dt><dd><code>{route}</code></dd></div>
-        {name === 'dashboard' && revision && <div><dt>deployed</dt><dd><code>{revision}</code></dd></div>}
-      </dl>
+      <Facts className="my-4!" rows={[
+        ['health', health.state === 'down' ? <strong className="font-medium text-danger">down{health.detail && <>: {health.detail}</>}</strong>
+          : <>{health.state}{health.latency_ms !== null && <span className="text-muted">, answered in {health.latency_ms} ms</span>}</>],
+        ['route', <code>{route}</code>],
+        ['deployed', name === 'dashboard' && revision ? <code>{revision}</code> : null],
+      ]} />
       {schedule.length ? schedule.map((job) => <JobFacts key={job.name} job={job} />) : <p className="text-muted">no scheduled jobs.</p>}
       <Link data-primitive="" data-ui="button" className={`${buttonStyle} button -ml-[10px] mt-5 min-h-target-pointer min-w-target-pointer [@media(max-width:700px),(any-pointer:coarse)]:min-h-target-coarse [@media(max-width:700px),(any-pointer:coarse)]:min-w-target-coarse`} to={route} viewTransition>open {route}</Link>
     </div>

@@ -8,7 +8,7 @@ import { notice } from '../notice'
 import { SkeletonBody } from '../Skeleton'
 import { size } from '../size'
 import { Time } from '../Time'
-import { buttonStyle, Button, Glyph, ContentHeader, SearchField, factsStyle } from '../ui'
+import { buttonStyle, Button, Glyph, ContentHeader, SearchField, Facts } from '../ui'
 import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { Crumbs, When, artifactBrowser, artifactKind, artifactShell, artifactStatus, artifactWorkspace } from './artifacts'
 import { ArtifactRefusal, failure } from './artifactCommands'
@@ -131,12 +131,12 @@ function TrashPanel({ row: { entry, restored }, online, held, parent, onRestore,
   return <>
     <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-[12px]/[18px] font-medium text-muted"><Glyph name={entry.root_type === 'folder' ? 'folder' : entry.kind ?? 'file'} />{type(entry)}</p>
     <h2 className="artifact-name wrap-anywhere">{restored?.name ?? entry.name}</h2>
-    <dl className={factsStyle}>
-      <div><dt>was in</dt><dd>{where(entry)}</dd></div>
-      <div><dt>deleted</dt><dd><Time iso={entry.deleted_at} /></dd></div>
-      {entry.root_type === 'folder' && <div><dt>contents</dt><dd>{contents(entry)}</dd></div>}
-      {entry.root_type === 'file' && <div><dt>size</dt><dd>{size(entry.size)}</dd></div>}
-    </dl>
+    <Facts rows={[
+      ['was in', where(entry)],
+      ['deleted', <Time iso={entry.deleted_at} />],
+      ['contents', entry.root_type === 'folder' ? contents(entry) : null],
+      ['size', entry.root_type === 'file' ? size(entry.size) : null],
+    ]} />
     {restored ? <div className="artifact-actions flex flex-wrap items-center gap-[6px] m-0 mt-[16px] [@media(max-width:700px)]:[&>.button]:min-h-[var(--spacing-target-coarse)]" role="status">
       <p>{restoredText(restored, entry.path)}</p>
       <Link ref={shown} data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={restoredUrl(restored)}>show in {placeOf(restored)}</Link>

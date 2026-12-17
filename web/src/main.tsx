@@ -10,7 +10,7 @@ import { lazyRoute } from './intentPrefetch'
 import { attachRouter } from './urlParams'
 import { type Shape, SkeletonPage } from './Skeleton'
 import { shortcuts } from './shortcuts'
-import { buttonStyle, PageState, watchInputKind } from './ui'
+import { buttonStyle, PageState, Note, watchInputKind } from './ui'
 
 type Page = { path: string; name: string; lazy: () => Promise<object>; shape?: Shape }
 
@@ -143,7 +143,7 @@ function Unavailable({ name, shape }: { name: string; shape: Shape }) {
     ? error.data : 'cannot reach this service. check the connection, then retry.'
   const retry = <a data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} href="">retry</a>
   if (!navigator.onLine) return <SkeletonPage name={name} shape={shape} search={search} status="" actions={retry}
-    error={<p className="list-note m-0 px-gutter py-3" role="alert">{message}</p>} />
+    error={<Note className="m-0!" role="alert">{message}</Note>} />
   return <PageState title={name} role="alert" message={message} action={retry} />
 }
 
