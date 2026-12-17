@@ -19,7 +19,11 @@ from uuid import uuid4
 
 from nm_core.db import BUSY_TIMEOUT, DatabaseBusy, connect, transaction
 
+from .approvals import GENERALIZED
 from .conversations import _Database, insert_conversation, key, message, now
+
+EVENT_LIMIT = 200
+TOKEN_LIMIT = 5_000_000
 
 Channel = Literal["web", "imessage"]
 
@@ -46,8 +50,9 @@ class ChannelEvent:
 class Receipt:
     id: str
     conversation_id: str
-    delivery_id: str
-    state: str
+    delivery_id: str | None
+    state: Literal["accepted", "refused"]
+    reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +70,7 @@ class Delivery:
     delivery_id: str
     text: str
     state: str
+    authority: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +119,26 @@ _SCHEMA = (
     )""",
     """CREATE INDEX IF NOT EXISTS main_thread_queue
         ON main_thread_events(state,sent_at,seq)""",
+    """CREATE TABLE IF NOT EXISTS main_thread_receipts (
+        id TEXT PRIMARY KEY, channel TEXT NOT NULL, external_thread TEXT NOT NULL,
+        external_message_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
+        received_at TEXT NOT NULL, event_id TEXT REFERENCES main_thread_events(id), reason TEXT,
+        CHECK ((event_id IS NULL) <> (reason IS NULL)),
+        UNIQUE(channel, external_thread, external_message_id)
+    )""",
+    """CREATE TABLE IF NOT EXISTS main_thread_daily_admission (
+        day TEXT PRIMARY KEY, accepted_events INTEGER NOT NULL CHECK (accepted_events BETWEEN 1 AND 200)
+    )""",
+    """CREATE TABLE IF NOT EXISTS main_thread_tree_usage (
+        session TEXT PRIMARY KEY, day TEXT NOT NULL, snapshot TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS main_thread_token_days (
+        session TEXT NOT NULL, day TEXT NOT NULL, baseline INTEGER NOT NULL,
+        PRIMARY KEY(session,day)
+    )""",
+    """CREATE TABLE IF NOT EXISTS main_thread_warnings (
+        id TEXT PRIMARY KEY, metric TEXT NOT NULL, day TEXT NOT NULL, percent INTEGER NOT NULL
+    )""",
     """CREATE TABLE IF NOT EXISTS main_thread_outbound (
         seq INTEGER PRIMARY KEY,
         id TEXT NOT NULL UNIQUE,
@@ -166,6 +192,7 @@ def _open():
     with closing(connect("agent")) as db, transaction(db, write=True):
         for statement in _SCHEMA:
             db.execute(statement)
+        db.execute(GENERALIZED)
         if "status_id" not in {
             column["name"]
             for column in db.execute("PRAGMA table_info(main_thread_runner)")
@@ -194,36 +221,150 @@ def _open():
         return conversation_id
 
 
-def _enqueue(event):
+def _receipt(db, route):
+    row = db.execute(
+        """SELECT r.id,r.conversation_id,e.delivery_id,
+                  CASE WHEN e.id IS NULL THEN 'refused' ELSE 'accepted' END,r.reason
+           FROM main_thread_receipts r LEFT JOIN main_thread_events e ON r.event_id=e.id
+           WHERE r.channel=? AND r.external_thread=? AND r.external_message_id=?""",
+        route,
+    ).fetchone()
+    if row:
+        return Receipt(*row)
+    # Dormant slice-2 events predate host admission timestamps. Do not
+    # invent a day or charge their retry to today's counter.
+    row = db.execute(
+        """SELECT id,conversation_id,delivery_id FROM main_thread_events
+           WHERE channel=? AND external_thread=? AND external_message_id=?""",
+        route,
+    ).fetchone()
+    if row:
+        return Receipt(*row, "accepted")
+
+
+def _warn(db, metric, day, used, limit):
+    for percent in (70, 90):
+        if used * 100 >= limit * percent:
+            db.execute(
+                "INSERT OR IGNORE INTO main_thread_warnings VALUES (?,?,?,?)",
+                (key("main", metric, day, percent), metric, day, percent),
+            )
+
+
+def _observe_tree(db, snapshot, day, *, live=False):
+    session = snapshot["root_session_id"]
+    bound = db.execute("""SELECT zeta_session FROM conversations JOIN main_thread
+        ON conversations.id=main_thread.conversation_id""").fetchone()[0]
+    if session != bound:
+        raise ThreadInvariant("tree root mismatch")
+    previous = db.execute(
+        "SELECT day,snapshot FROM main_thread_tree_usage WHERE session=?", (session,)
+    ).fetchone()
+    baseline = 0
+    if previous:
+        old_day, encoded = previous
+        old = json.loads(encoded)
+        if old["limits"] != snapshot["limits"] or old_day > day:
+            raise ThreadInvariant("tree accounting disagreement")
+        if any(snapshot["used"][m] < v for m, v in old["used"].items()):
+            # A queued warning can predate the latest authoritative status.
+            if live and all(snapshot["used"][m] <= v for m, v in old["used"].items()):
+                return
+            raise ThreadInvariant("tree accounting regressed")
+        if old_day < day:
+            baseline = old["used"]["tokens"]
+    db.execute(
+        "INSERT OR IGNORE INTO main_thread_token_days VALUES (?,?,?)",
+        (session, day, baseline),
+    )
+    baseline = db.execute(
+        "SELECT baseline FROM main_thread_token_days WHERE session=? AND day=?",
+        (session, day),
+    ).fetchone()[0]
+    db.execute(
+        "INSERT OR REPLACE INTO main_thread_tree_usage VALUES (?,?,?)",
+        (session, day, json.dumps(snapshot)),
+    )
+    used = snapshot["used"]["tokens"] - baseline
+    _warn(db, "tokens", day, used, TOKEN_LIMIT)
+    return (
+        "tree_budget_exhausted"
+        if snapshot["exhausted"]
+        else "daily_token_limit"
+        if used >= TOKEN_LIMIT
+        else None
+    )
+
+
+def _enqueue(db, event, route, bound, snapshot):
+    if receipt := _receipt(db, route):
+        return receipt
     if event.sent_at.utcoffset() is None:
         raise ValueError("Expected a timezone-aware send time.")
-    route = (event.channel, event.external_thread, event.external_message_id)
-    policy = event.presentation
-    with closing(connect("agent")) as db, transaction(db, write=True):
+    if event.channel not in ("web", "imessage") or event.authority not in (
+        "interactive",
+        "read_only",
+    ):
+        raise ValueError("Invalid event authority.")
+    current = db.execute("""SELECT zeta_session FROM conversations JOIN main_thread
+        ON conversations.id=main_thread.conversation_id""").fetchone()[0]
+    if current != bound:
+        raise ThreadInvariant("admission session changed")
+    received = now()
+    day = received[:10]
+    reason = _observe_tree(db, snapshot, day) if bound else None
+    count = None
+    if reason is None:
+        count = db.execute(
+            """INSERT INTO main_thread_daily_admission VALUES (?,1)
+               ON CONFLICT(day) DO UPDATE SET accepted_events=accepted_events+1
+               WHERE accepted_events < ? RETURNING accepted_events""",
+            (day, EVENT_LIMIT),
+        ).fetchone()
+        if count:
+            _warn(db, "events", day, count[0], EVENT_LIMIT)
+        else:
+            reason = "daily_event_limit"
+    conversation = db.execute("SELECT conversation_id FROM main_thread").fetchone()[0]
+    identity = uuid4().hex
+    delivery = str(uuid4()) if count else None
+    if count:
+        policy = event.presentation
         db.execute(
             """INSERT INTO main_thread_events
                (id,conversation_id,channel,external_thread,external_message_id,
                 sent_at,text,authority,format,verbosity,max_chunk_chars,delivery_id)
-               SELECT ?,conversation_id,?,?,?,?,?,?,?,?,?,? FROM main_thread WHERE singleton=1
-               ON CONFLICT(channel,external_thread,external_message_id) DO NOTHING""",
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
-                uuid4().hex,
+                identity,
+                conversation,
                 *route,
                 event.sent_at.astimezone(UTC).isoformat(timespec="microseconds"),
                 event.text,
-                event.authority,
+                effective_authority(event.channel, event.authority),
                 policy.format,
                 policy.verbosity,
                 policy.max_chunk_chars,
-                str(uuid4()),
+                delivery,
             ),
         )
-        row = db.execute(
-            """SELECT id, conversation_id, delivery_id, 'queued' FROM main_thread_events
-               WHERE channel=? AND external_thread=? AND external_message_id=?""",
-            route,
-        ).fetchone()
-        return Receipt(*row)
+    db.execute(
+        "INSERT INTO main_thread_receipts VALUES (?,?,?,?,?,?,?,?)",
+        (identity, *route, conversation, received, identity if count else None, reason),
+    )
+    return Receipt(
+        identity, conversation, delivery, "accepted" if count else "refused", reason
+    )
+
+
+def effective_authority(channel, *bounds):
+    return (
+        "interactive"
+        if channel == "web"
+        and bounds
+        and all(bound == "interactive" for bound in bounds)
+        else "read_only"
+    )
 
 
 def _record_outbound(db, event_id, outbound_id, payload):
@@ -298,13 +439,38 @@ class MainThread:
                     raise
                 await asyncio.sleep(min(0.02, remaining))
 
-    async def enqueue(self, event: ChannelEvent) -> Receipt:
+    async def enqueue(self, event: ChannelEvent, *, observe=None) -> Receipt:
         """First acceptance wins; replay of the same adapter key returns its receipt.
 
         Adapters supply bounded text and opaque IDs. Replies use the accepted
         channel and external thread, never an address supplied by the model.
         """
-        return await asyncio.to_thread(_enqueue, event)
+        route = (event.channel, event.external_thread, event.external_message_id)
+        if receipt := await self._db(lambda db: _receipt(db, route)):
+            return receipt
+        bound = (await self.checkpoint())["session_id"]
+        if bound and observe is None:
+            raise ThreadInvariant("bound admission requires current tree status")
+        snapshot = await observe(bound) if bound else None
+        return await self._db(
+            lambda db: _enqueue(db, event, route, bound, snapshot), write=True
+        )
+
+    async def observe_tree(self, snapshot, *, live=False):
+        return await self._db(
+            lambda db: _observe_tree(db, snapshot, now()[:10], live=live), write=True
+        )
+
+    async def warnings(self):
+        return await self._db(
+            lambda db: [
+                dict(row)
+                for row in db.execute(
+                    "SELECT * FROM main_thread_warnings WHERE day=? ORDER BY rowid",
+                    (now()[:10],),
+                )
+            ]
+        )
 
     async def next_outbound(self, channel: Channel) -> Outbound | None:
         """Read the channel's oldest unacked reply without advancing the outbox.
@@ -405,7 +571,7 @@ class MainThread:
             row = db.execute("""UPDATE main_thread_events SET state='dispatching'
                 WHERE seq=(SELECT seq FROM main_thread_events WHERE state='queued'
                            ORDER BY sent_at,seq LIMIT 1) AND state='queued'
-                RETURNING id,delivery_id,text,state""").fetchone()
+                RETURNING id,delivery_id,text,state, CASE WHEN channel='web' THEN authority ELSE 'read_only' END""").fetchone()
             return Delivery(*row) if row else None
 
         return await self._db(write, write=True)
@@ -473,7 +639,7 @@ class MainThread:
                 """INSERT INTO main_thread_causes
                 (id,event_id,session_id,kind,work_id,request,channel,external_thread,
                  authority,format,verbosity,max_chunk_chars)
-                SELECT ?,id,?,?,?,?,channel,external_thread,authority,format,verbosity,max_chunk_chars
+                SELECT ?,id,?,?,?,?,channel,external_thread,'read_only',format,verbosity,max_chunk_chars
                 FROM main_thread_events WHERE id=?""",
                 (cause, session, kind, work_id, encoded, event_id),
             ).rowcount:
@@ -521,7 +687,7 @@ class MainThread:
 
 
 def _active(db):
-    row = db.execute("""SELECT id,delivery_id,text,state FROM main_thread_events
+    row = db.execute("""SELECT id,delivery_id,text,state, CASE WHEN channel='web' THEN authority ELSE 'read_only' END FROM main_thread_events
         WHERE state IN ('dispatching','running')""").fetchone()
     return Delivery(*row) if row else None
 
@@ -571,13 +737,10 @@ def _notification_source(db, session, claims):
         sources.append(row)
     if not sources:
         return NotificationSource()
-    authority = (
-        "read_only"
-        if any(r["authority"] == "read_only" for r in sources)
-        else "interactive"
-    )
     if len({(r["channel"], r["external_thread"]) for r in sources}) != 1:
-        return NotificationSource(authority=authority)
+        return NotificationSource()
+    # Deferred work does not inherit the root's MCP write binding (Z4).
+    authority = "read_only"
     return NotificationSource(
         min(r["event_id"] for r in sources),
         authority,

@@ -13,12 +13,35 @@ from nm_svc_agent import main_thread
 from nm_svc_agent.main_thread import MainThread, Presentation
 from nm_svc_agent.zeta_client import (
     FEATURES,
+    Z1_FEATURE,
+    Z3_FEATURE,
     Client,
     MainThreadRunner,
     PublicationFailed,
+    Unavailable,
+    delivery_policy,
 )
 from test_native_agent import Peer, run_peer
-from test_native_agent_main_thread import bind_fixture, inbound, rows
+from test_native_agent_main_thread import (
+    TEST_BUDGET,
+    bind_fixture,
+    budget_snapshot,
+    inbound,
+    rows,
+)
+
+
+def runner_for(main, path, **kwargs):
+    return MainThreadRunner(main, path, tree_budget=TEST_BUDGET, **kwargs)
+
+
+def policy_row(turn, authority):
+    return {
+        "id": f"{turn}:policy",
+        "role": "system",
+        "event": "delivery_tool_policy_changed",
+        "data": delivery_policy(authority)[1],
+    }
 
 
 class MainPeer(Peer):
@@ -31,6 +54,8 @@ class MainPeer(Peer):
         self.delivered = set()
         self.registrations = {}
         self.version = "1.2"
+        self.extra_features = [Z1_FEATURE, Z3_FEATURE]
+        self.tokens = 0
         self.z2_requests = ["notification_context_register"]
         self.z2_features = ["notification_context_v1"]
         self.streams = 0
@@ -119,7 +144,11 @@ class MainPeer(Peer):
                     "default_approval_mode": "ask",
                     "persistent_approval_grants_allowed": False,
                     "capabilities": {
-                        "features": [*FEATURES, *self.z2_features],
+                        "features": [
+                            *FEATURES,
+                            *self.z2_features,
+                            *self.extra_features,
+                        ],
                         "requests": self.z2_requests,
                     },
                 }
@@ -127,8 +156,15 @@ class MainPeer(Peer):
                 assert params == {"scope": "effective"}
                 result = {"data": {"items": self.mcp_servers}}
             case "resume":
+                assert params["session_id"] == "root"
+                assert params["session_tree_budget"] == TEST_BUDGET
+                result = {
+                    "session": {"session_id": "root"},
+                    "session_tree_budget": budget_snapshot(self.tokens),
+                }
+            case "status":
                 assert params == {"session_id": "root"}
-                result = {"session": {"session_id": "root"}}
+                result = {"session_tree_budget": budget_snapshot(self.tokens)}
             case "delivery_status":
                 assert set(params) == {"delivery_id"}
                 result = {
@@ -138,7 +174,18 @@ class MainPeer(Peer):
                     else "unknown",
                 }
             case "send":
-                assert set(params) == {"session_id", "delivery_id", "text"}
+                assert set(params) == {
+                    "session_id",
+                    "delivery_id",
+                    "text",
+                    "delivery_tool_policy",
+                }
+                authority = (
+                    "interactive"
+                    if params["delivery_tool_policy"]["approval_mode"] == "ask"
+                    else "read_only"
+                )
+                assert params["delivery_tool_policy"] == delivery_policy(authority)[0]
                 delivery = params["delivery_id"]
                 assert params["session_id"] == "root" and delivery not in self.delivered
                 assert self.calls[-2] == (
@@ -161,11 +208,16 @@ class MainPeer(Peer):
                             "delivery_id": delivery,
                             "content": [],
                         },
+                        policy_row(turn, authority),
                         main_reply(turn, params["text"]),
                         main_end(turn),
                     ]
                 )
-                result = {"accepted": True, "session_id": "root"}
+                result = {
+                    "accepted": True,
+                    "session_id": "root",
+                    "delivery_tool_policy": delivery_policy(authority)[1],
+                }
             case "session_history_and_subscribe" | "session_history":
                 end = (
                     len(self.history)
@@ -317,7 +369,7 @@ def test_main_runner_blocks_without_deliveries(tmp_path, gate):
             "mcp": "mcp_unavailable",
         }.get(gate, "z2_protocol")
         for _ in range(2):
-            await MainThreadRunner(await MainThread.open(), path).run()
+            await runner_for(await MainThread.open(), path).run()
             await asyncio.wait_for(peer.closed.wait(), 5)
             checkpoint = await main.checkpoint()
             assert checkpoint["block"] == expected
@@ -416,9 +468,7 @@ def test_main_runner_reconciles_fifo_after_interruption(
         peer.history.extend(main_wake("earlier-wake"))
         first = await main.enqueue(inbound("first", channel="imessage", route="direct"))
         second = await main.enqueue(inbound("second", stamp=1))
-        await interrupt_rpc(
-            peer, MainThreadRunner(main, path), monkeypatch, method, fault
-        )
+        await interrupt_rpc(peer, runner_for(main, path), monkeypatch, method, fault)
         committed_send = method == "send" and fault in ("success-cancel", "after")
         assert peer.sends == ([first.delivery_id] if committed_send else [])
         if method in ("delivery_status", "send"):
@@ -432,7 +482,7 @@ def test_main_runner_reconciles_fifo_after_interruption(
             assert await main.active() is None
         assert not rows("SELECT id FROM main_thread_outbound")
         main = await MainThread.open()
-        runner = MainThreadRunner(main, path)
+        runner = runner_for(main, path)
         await runner.run()
         await assert_runner_closed(peer, runner)
         assert peer.sends == [first.delivery_id, second.delivery_id]
@@ -469,7 +519,7 @@ def test_main_runner_z2_registration_replays_once(tmp_path, monkeypatch, fault):
         await bind_fixture(main)
         source = await main.enqueue(inbound("source", channel="imessage"))
         await main.cancel(source.id)  # No input dispatch in this registration test.
-        runner = MainThreadRunner(main, path)
+        runner = runner_for(main, path)
         work = {"kind": "background_task", "id": "task-0123456789ab"}
         cause = await runner.register_cause(
             source.id, work=work, context={"data": "private"}, ttl_seconds=60
@@ -519,7 +569,7 @@ def test_main_runner_z2_registration_replays_once(tmp_path, monkeypatch, fault):
             assert len(peer.registrations) == (fault in ("success-cancel", "after"))
         for _ in range(2):
             main = await MainThread.open()
-            await MainThreadRunner(main, path).run()
+            await runner_for(main, path).run()
             assert (await main.checkpoint())["block"] is None
         assert rows("SELECT state FROM main_thread_causes") == [{"state": "accepted"}]
         assert len(peer.registrations) == 1
@@ -544,7 +594,7 @@ def test_main_runner_z2_routes_only_proven_causes(tmp_path, case):
     async def test(peer, path):
         main = await MainThread.open()
         await bind_fixture(main)
-        runner = MainThreadRunner(main, path)
+        runner = runner_for(main, path)
         items = []
         for i in range(2):
             event = inbound(
@@ -579,7 +629,7 @@ def test_main_runner_z2_routes_only_proven_causes(tmp_path, case):
         else:
             peer.history.extend(main_wake("completion", items, count=2))
         for _ in range(2):
-            await MainThreadRunner(await MainThread.open(), path).run()
+            await runner_for(await MainThread.open(), path).run()
         wake = rows(
             "SELECT event_id,authority,format,verbosity,max_chunk_chars FROM main_thread_wakes ORDER BY rowid"
         )
@@ -626,7 +676,7 @@ def test_main_runner_replays_after_live_terminal(tmp_path):
         queued = await main.enqueue(inbound("after wake"))
         peer.history.extend(main_wake("uncorrelated"))
         peer.hold_turn = True
-        await MainThreadRunner(main, path).run()
+        await runner_for(main, path).run()
         methods = [method for method, _ in peer.calls]
         assert (
             methods[: methods.index("send")].count("session_history_and_subscribe") == 2
@@ -659,7 +709,7 @@ def test_main_runner_socket_connect_cleanup(tmp_path, monkeypatch, fault):
                 await cancel_here()
             await asyncio.wait_for(asyncio.Event().wait(), 5)
 
-        runner = MainThreadRunner(main, path)
+        runner = runner_for(main, path)
         with monkeypatch.context() as patch:
             patch.setattr(asyncio, "open_unix_connection", connect)
             task = asyncio.create_task(runner.run())
@@ -680,7 +730,7 @@ def test_main_runner_socket_connect_cleanup(tmp_path, monkeypatch, fault):
         assert not peer.calls
         assert await main.active() is None
         await assert_runner_closed(peer, runner)
-        await MainThreadRunner(await MainThread.open(), path).run()
+        await runner_for(await MainThread.open(), path).run()
         assert peer.sends == [receipt.delivery_id]
 
     run_peer(tmp_path, test, MainPeer)
@@ -722,7 +772,7 @@ def test_main_runner_drains_100_fifo_one_active_with_exact_and_changed_duplicate
             sent.append(delivery)
 
         peer.on_send = on_send
-        runner = MainThreadRunner(main, path)
+        runner = runner_for(main, path)
         # One controller at a time, even under multiple explicit scheduler wakes.
         await asyncio.gather(*(runner.run() for _ in range(3)))
         await assert_runner_closed(peer, runner)
@@ -746,7 +796,7 @@ def test_main_runner_live_receive_replays_terminal(tmp_path, monkeypatch, case, 
         source = await main.enqueue(
             inbound("source", channel="imessage", route="direct")
         )
-        runner = MainThreadRunner(main, path)
+        runner = runner_for(main, path)
         if case == "z2":
             await main.cancel(source.id)
             work = {"kind": "child_run", "id": "root:1"}
@@ -761,6 +811,7 @@ def test_main_runner_live_receive_replays_terminal(tmp_path, monkeypatch, case, 
             peer.delivered.add(source.delivery_id)
             terminal_rows = [
                 {"id": "input", "role": "user", "delivery_id": source.delivery_id},
+                policy_row("turn", "read_only"),
                 main_reply("turn", "done"),
                 main_end("turn"),
             ]
@@ -814,7 +865,7 @@ def test_main_runner_live_receive_replays_terminal(tmp_path, monkeypatch, case, 
             peer.history.append(terminal_rows[-1])
             peer.running_turn = False
         main = await MainThread.open()
-        restarted = MainThreadRunner(main, path)
+        restarted = runner_for(main, path)
         await restarted.run()
         out = await main.next_outbound("imessage")
         assert (out.event_id, out.external_thread, out.payload) == (
@@ -845,7 +896,7 @@ def test_main_runner_terminal_commit_and_next_claim(tmp_path, monkeypatch, fault
         await bind_fixture(main)
         first = await main.enqueue(inbound("first", channel="imessage"))
         after = await main.enqueue(inbound("after", stamp=1))
-        runner = MainThreadRunner(main, path)
+        runner = runner_for(main, path)
         project = main.project
         project_turn = main_thread._project_turn
         entered, release = asyncio.Event(), Event()
@@ -905,7 +956,7 @@ def test_main_runner_terminal_commit_and_next_claim(tmp_path, monkeypatch, fault
         ]
         prior = await main.next_outbound("imessage")
         main = await MainThread.open()
-        restarted = MainThreadRunner(main, path)
+        restarted = runner_for(main, path)
         await restarted.run()
         await assert_runner_closed(peer, restarted)
         assert peer.sends == [first.delivery_id, after.delivery_id]
@@ -929,7 +980,7 @@ def test_main_runner_stage_first_does_not_forge_route(tmp_path, monkeypatch, pha
         source = await main.enqueue(
             inbound("source", channel="imessage", route="direct")
         )
-        runner = MainThreadRunner(main, path)
+        runner = runner_for(main, path)
         await runner.run()  # Establish the actual source event; ack only its own reply.
         await assert_runner_closed(peer, runner)
         assert await main.ack_outbound(
@@ -961,7 +1012,7 @@ def test_main_runner_stage_first_does_not_forge_route(tmp_path, monkeypatch, pha
         wakes = None
         for _ in range(2):
             main = await MainThread.open()
-            restarted = MainThreadRunner(main, path)
+            restarted = runner_for(main, path)
             await restarted.run()
             await assert_runner_closed(peer, restarted)
             assert (await main.checkpoint())["block"] is None
@@ -985,8 +1036,8 @@ def test_main_runner_stage_first_does_not_forge_route(tmp_path, monkeypatch, pha
             )
             assert wakes is None or snapshot == wakes
             wakes = snapshot
-        later = await main.enqueue(inbound("later"))
-        await MainThreadRunner(main, path).run()
+        later = await restarted.enqueue(inbound("later"))
+        await runner_for(main, path).run()
         assert peer.sends == [source.delivery_id, later.delivery_id]
         assert not peer.registrations
 
@@ -1010,9 +1061,10 @@ def test_main_runner_unprovable_abort_blocks_once_then_observes_terminal(
         peer.history.append(
             {"id": "input", "role": "user", "delivery_id": first.delivery_id}
         )
+        peer.history.append(policy_row("input", "interactive"))
         for stamp in ("first block", "must not replace first block"):
             monkeypatch.setattr(main_thread, "now", lambda stamp=stamp: stamp)
-            runner = MainThreadRunner(await MainThread.open(), path)
+            runner = runner_for(await MainThread.open(), path)
             await runner.run()
             await assert_runner_closed(peer, runner)
             checkpoint = await main.checkpoint()
@@ -1029,7 +1081,7 @@ def test_main_runner_unprovable_abort_blocks_once_then_observes_terminal(
         end = main_end("turn")
         end["data"]["reason"] = terminal
         peer.history.append(end)
-        runner = MainThreadRunner(await MainThread.open(), path)
+        runner = runner_for(await MainThread.open(), path)
         await runner.run()
         await assert_runner_closed(peer, runner)
         assert peer.sends == [following.delivery_id]
@@ -1051,7 +1103,7 @@ def test_main_runner_durable_block_commit(tmp_path, monkeypatch, fault):
         await bind_fixture(main)
         queued = await main.enqueue(inbound("blocked"))
         peer.z2_features = []
-        runner = MainThreadRunner(main, path)
+        runner = runner_for(main, path)
         block = main.block
         entered, release = asyncio.Event(), Event()
         loop = asyncio.get_running_loop()
@@ -1110,7 +1162,7 @@ def test_main_runner_durable_block_commit(tmp_path, monkeypatch, fault):
             with closing(connect("agent")) as db:
                 db.execute("DROP TRIGGER stop_block")
         main = await MainThread.open()
-        runner = MainThreadRunner(main, path)
+        runner = runner_for(main, path)
         expected = "original block" if committed else "retried block"
         for stamp in ("retried block", "do not replace"):
             monkeypatch.setattr(main_thread, "now", lambda stamp=stamp: stamp)
@@ -1157,7 +1209,7 @@ def test_main_runner_shutdown_does_not_orphan_controller(tmp_path, monkeypatch, 
             if fault == "success-cancel":
                 await cancel_here()
 
-        runner = MainThreadRunner(main, path)
+        runner = runner_for(main, path)
         with monkeypatch.context() as patch:
             patch.setattr(asyncio.StreamWriter, "wait_closed", wait_closed)
             task = asyncio.create_task(runner.run())
@@ -1189,7 +1241,7 @@ def test_main_runner_shutdown_does_not_orphan_controller(tmp_path, monkeypatch, 
         assert close_calls == 1  # No timer/reconnect task is installed by the runner.
         out = await main.next_outbound("web")
         main = await MainThread.open()
-        runner = MainThreadRunner(main, path)
+        runner = runner_for(main, path)
         await runner.run()
         await assert_runner_closed(peer, runner)
         assert peer.sends == [first.delivery_id]
@@ -1226,7 +1278,7 @@ def test_main_runner_only_skips_the_unsubmitted_event(tmp_path, monkeypatch, cas
                 return result
 
             monkeypatch.setattr(Client, "call", cancel_after_claim)
-        runner = MainThreadRunner(main, path)
+        runner = runner_for(main, path)
         await runner.run()
         await assert_runner_closed(peer, runner)
         assert peer.sends == [next_event.delivery_id]
@@ -1304,7 +1356,7 @@ def test_main_runner_post_commit_publication(tmp_path, monkeypatch, kind, fault)
             if inject and fault == "after":
                 raise OSError("publication acknowledgement lost")
 
-        runner = MainThreadRunner(main, path, publish=publish)
+        runner = runner_for(main, path, publish=publish)
         real_publish = runner._publish_view
 
         async def cancel_before_publish(event, data):
@@ -1352,7 +1404,7 @@ def test_main_runner_post_commit_publication(tmp_path, monkeypatch, kind, fault)
             assert not rows("SELECT id FROM messages")
 
         main = await MainThread.open()
-        restarted = MainThreadRunner(main, path, publish=publish)
+        restarted = runner_for(main, path, publish=publish)
         await restarted.run()
         await assert_runner_closed(peer, restarted)
         assert failed_id in sent
@@ -1383,3 +1435,191 @@ def test_main_runner_post_commit_publication(tmp_path, monkeypatch, kind, fault)
         assert (await main.checkpoint())["block"] is None
 
     run_peer(tmp_path, test, MainPeer)
+
+
+@pytest.mark.parametrize("fault", RPC_FAULTS)
+@pytest.mark.parametrize("method", ["resume", "status"])
+def test_budget_config_status_faults(tmp_path, monkeypatch, method, fault):
+    async def test(peer, path):
+        main = await MainThread.open()
+        receipt = await main.enqueue(inbound("budget"))
+        await bind_fixture(main)
+        peer.tokens = 4_550_000
+        runner = runner_for(main, path)
+        await interrupt_rpc(peer, runner, monkeypatch, method, fault)
+        await runner_for(main, path).run()
+        assert peer.sends == [receipt.delivery_id]
+        assert [(w["metric"], w["percent"]) for w in await main.warnings()] == [
+            ("tokens", 70),
+            ("tokens", 90),
+        ]
+        assert (await main.checkpoint())["block"] is None
+        await assert_runner_closed(peer, runner)
+
+    run_peer(tmp_path, test, MainPeer)
+
+
+def test_budget_crossing_reconnect_and_conservative_utc_baseline(tmp_path, monkeypatch):
+    async def test(peer, path):
+        day = "2026-12-20"
+        monkeypatch.setattr(main_thread, "now", lambda: f"{day}T23:59:00Z")
+        main = await MainThread.open()
+        await bind_fixture(main)
+        published = {}
+
+        async def publish(_, kind, view):
+            if kind == "usage_warning":
+                published[view["id"]] = view
+
+        runner = runner_for(main, path, publish=publish)
+        peer.tokens = 3_500_000
+        assert (await runner.enqueue(inbound("70%"))).state == "accepted"
+        peer.tokens = 4_500_000
+        assert (await runner.enqueue(inbound("90%"))).state == "accepted"
+        peer.tokens = 5_500_000  # observed after an already-running turn overshot
+        refused = await runner.enqueue(inbound("over"))
+        assert refused.reason == "daily_token_limit"
+        await runner.run()
+        assert (await main.checkpoint())["block"] == "daily_token_limit"
+        assert not peer.sends
+        await runner_for(main, path, publish=publish).run()
+        assert sorted(w["percent"] for w in published.values()) == [70, 90]
+        peer.tokens -= 1
+        await runner.run()
+        assert (await main.checkpoint())["block"] == "reconciliation_invalid"
+        day = "2026-12-21"
+        peer.tokens = 10_500_000  # includes usage in the observation gap
+        assert (await runner.enqueue(inbound("next"))).reason == "daily_token_limit"
+        assert await runner.enqueue(inbound("over")) == refused
+        assert rows("SELECT day,baseline FROM main_thread_token_days ORDER BY day") == [
+            {"day": "2026-12-20", "baseline": 0},
+            {"day": day, "baseline": 5_500_000},
+        ]
+        peer.tokens = TEST_BUDGET["token_limit"]
+        await runner.run()
+        assert (await main.checkpoint())["block"] == "tree_budget_exhausted"
+        day = "2026-12-22"
+        assert (
+            await runner.enqueue(inbound("outer"))
+        ).reason == "tree_budget_exhausted"
+        await runner_for(main, path).run()
+        assert (await main.checkpoint())["block"] == "tree_budget_exhausted"
+        assert not peer.sends
+        await assert_runner_closed(peer, runner)
+
+    run_peer(tmp_path, test, MainPeer)
+
+
+@pytest.mark.parametrize("missing", [Z1_FEATURE, Z3_FEATURE])
+def test_required_z1_z3_fail_closed(tmp_path, missing):
+    async def test(peer, path):
+        main = await MainThread.open()
+        await main.enqueue(inbound("queued"))
+        await bind_fixture(main)
+        peer.extra_features.remove(missing)
+        runner = runner_for(main, path)
+        await runner.run()
+        checkpoint = await main.checkpoint()
+        await runner.run()
+        assert await main.checkpoint() == checkpoint
+        assert checkpoint["block"] == "protocol_mismatch"
+        assert not peer.sends
+        await assert_runner_closed(peer, runner)
+
+    run_peer(tmp_path, test, MainPeer)
+
+
+@pytest.mark.parametrize("fault", RPC_FAULTS)
+@pytest.mark.parametrize("event", ["session_tree_budget_changed", "error"])
+def test_z3_live_crossing_recovers_from_authoritative_status(
+    tmp_path, monkeypatch, event, fault
+):
+    async def check(peer, path):
+        main = await MainThread.open()
+        item = await main.enqueue(inbound("waiting"))
+        await bind_fixture(main)
+        peer.history.extend(main_wake("prior work")[:-1])
+        peer.running_turn = True
+        runner = runner_for(main, path)
+        received, observing = asyncio.Event(), asyncio.Event()
+        wait = runner._wait_for_turn
+        observe = runner._observe
+
+        async def waiting(*args):
+            received.set()
+            if fault == "cancel-before":
+                await cancel_here()
+            await wait(*args)
+
+        async def collect(session, frame, *, live=False):
+            if live:
+                observing.set()
+                if fault == "suspend":
+                    await asyncio.wait_for(asyncio.Event().wait(), 3)
+                if fault == "after":
+                    raise Unavailable("lost event acknowledgement")
+            result = await observe(session, frame, live=live)
+            if live and fault == "success-cancel":
+                await cancel_here()
+            return result
+
+        monkeypatch.setattr(runner, "_wait_for_turn", waiting)
+        monkeypatch.setattr(runner, "_observe", collect)
+        task = asyncio.create_task(runner.run())
+        try:
+            await asyncio.wait_for(received.wait(), 3)
+            peer.tokens = TEST_BUDGET["token_limit"] if event == "error" else 16_000_000
+            snapshot = budget_snapshot(peer.tokens)
+            if fault not in ("before", "cancel-before"):
+                payload = {"session_tree_budget": snapshot}
+                if event == "session_tree_budget_changed":
+                    payload.update(
+                        transition="warning",
+                        metric="tokens",
+                        source_session_id="root:1",
+                        source_kind="background",
+                    )
+                frame = {
+                    "event": event,
+                    "session_id": "root",
+                    "stream_id": f"stream-{peer.streams}",
+                    "seq": 1,
+                    "data": payload,
+                }
+                if event == "error":
+                    frame["error"] = {
+                        "code": "session_tree_budget_exhausted",
+                        "message": "session tree usage budget exhausted",
+                    }
+                await peer.write(
+                    peer.writer, {"jsonrpc": "2.0", "method": "event", "params": frame}
+                )
+                await asyncio.wait_for(observing.wait(), 3)
+            elif fault == "before":
+                # Budget events are best effort; no delivery before disconnect.
+                peer.writer.close()
+            if fault == "suspend":
+                task.cancel()
+            if fault in ("before", "after"):
+                await asyncio.wait_for(task, 3)
+            else:
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(task, 3)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await assert_runner_closed(peer, runner)
+        peer.history.append(main_end("prior work"))
+        peer.running_turn = False
+        await runner_for(main, path).run()
+        assert not peer.sends
+        assert (await main.checkpoint())["block"] == (
+            "tree_budget_exhausted" if event == "error" else "daily_token_limit"
+        )
+        assert [w["percent"] for w in await main.warnings()] == [70, 90]
+        assert rows("SELECT state FROM main_thread_events WHERE id=?", (item.id,)) == [
+            {"state": "queued"}
+        ]
+        await assert_runner_closed(peer, runner)
+
+    run_peer(tmp_path, check, MainPeer)

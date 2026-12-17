@@ -8,8 +8,8 @@ from pathlib import Path
 from nm_core.agent import approval_mode
 from nm_core.manifest import LOOPBACK
 
-from .tools import MCP_PATH, NM_DESCRIBE, NM_QUERY, NM_WRITE
-from .zeta_client import Rejected, Unavailable, probe
+from .tools import MCP_PATH, NM_WRITE
+from .zeta_client import NM_BASE_TOOLS, Rejected, Unavailable, probe
 
 # The exact allowlist also excludes built-ins added by a future pin.
 DENY = [
@@ -38,9 +38,9 @@ DENY = [
 ]
 
 
-def settings(port):
-    enforce = approval_mode() == "ask"
-    offered = [f"nm__{name}" for name in (NM_QUERY, NM_WRITE, NM_DESCRIBE)]
+def settings(port, *, main_thread=False):
+    enforce = main_thread or approval_mode() == "ask"
+    offered = list(NM_BASE_TOOLS)
     ask = [f"nm__{NM_WRITE}"] if enforce else []
     allow = [name for name in offered if name not in ask]
     # At this pin the registry checks `tools` before approval, denying unlisted

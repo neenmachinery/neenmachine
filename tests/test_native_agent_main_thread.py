@@ -151,7 +151,7 @@ def test_channels_share_main_and_outbound_replay_keeps_original_owner():
         assert w == duplicate
         assert w.id != i.id and w.delivery_id != i.delivery_id
         assert w.conversation_id == i.conversation_id == main.conversation_id
-        assert w.state == i.state == "queued"
+        assert w.state == i.state == "accepted"
         stored = rows(
             "SELECT channel, text, authority, sent_at FROM main_thread_events ORDER BY channel"
         )
@@ -220,6 +220,45 @@ def test_channels_share_main_and_outbound_replay_keeps_original_owner():
 async def bind_fixture(main):
     # The exact create/recover RPC is not implemented. Seed only a pre-bound session.
     await (await Conversations.open()).bind_session(main.conversation_id, "root")
+    enqueue = main.enqueue
+
+    async def fake_status(session):
+        return budget_snapshot(session=session)
+
+    async def admit(event, *, observe=fake_status):
+        return await enqueue(event, observe=observe)
+
+    main.enqueue = admit
+
+
+TEST_BUDGET = {
+    "request_limit": 10000,
+    "token_limit": 20_000_000,
+    "provider_turn_limit": 10000,
+}
+
+
+def budget_snapshot(tokens=0, *, session="root"):
+    limits = {
+        "requests": TEST_BUDGET["request_limit"],
+        "tokens": TEST_BUDGET["token_limit"],
+        "provider_turns": TEST_BUDGET["provider_turn_limit"],
+    }
+    return {
+        "limits": limits,
+        "root_session_id": session,
+        "warning_percent": 80,
+        "used": {"requests": 0, "tokens": tokens, "provider_turns": 0},
+        "remaining": limits | {"tokens": max(0, limits["tokens"] - tokens)},
+        "state": "exhausted"
+        if tokens >= limits["tokens"]
+        else "warning"
+        if tokens * 100 >= limits["tokens"] * 80
+        else "active",
+        "exhausted": ["tokens"] if tokens >= limits["tokens"] else [],
+        "in_flight": 0,
+        "updated_at": "2026-01-01T00:00:00Z",
+    }
 
 
 def inbound(id, *, stamp=0, channel="web", route="owner"):
@@ -295,5 +334,57 @@ def test_status_identity_migration_preserves_existing_block():
         assert ready["block"] is None and ready["status_id"] != migrated["status_id"]
         await main.ready()
         assert await main.checkpoint() == ready
+
+    asyncio.run(check())
+
+
+def test_atomic_admission_receipts_and_event_warnings(monkeypatch):
+    async def check():
+        main = await MainThread.open()
+        events = [inbound(i) for i in range(201)]
+        receipts = await asyncio.gather(*(main.enqueue(event) for event in events))
+        assert sum(r.state == "accepted" for r in receipts) == 200
+        assert sum(r.reason == "daily_event_limit" for r in receipts) == 1
+        assert len(rows("SELECT * FROM main_thread_receipts")) == 201
+        assert rows("SELECT accepted_events FROM main_thread_daily_admission") == [
+            {"accepted_events": 200}
+        ]
+        assert [(w["metric"], w["percent"]) for w in await main.warnings()] == [
+            ("events", 70),
+            ("events", 90),
+        ]
+        assert not rows("SELECT * FROM daily_usage")
+        monkeypatch.setattr(
+            "nm_svc_agent.main_thread.now", lambda: "2040-01-01T00:00:00Z"
+        )
+        assert (
+            await asyncio.gather(
+                *(
+                    main.enqueue(replace(event, text="changed", authority="read_only"))
+                    for event in events
+                )
+            )
+            == receipts
+        )
+        assert rows("SELECT accepted_events FROM main_thread_daily_admission") == [
+            {"accepted_events": 200}
+        ]
+
+    asyncio.run(check())
+
+
+def test_admission_transaction_error_is_not_a_refusal():
+    async def check():
+        main = await MainThread.open()
+        item = inbound("retry")
+        with closing(connect("agent")) as db:
+            db.execute("""CREATE TRIGGER fail_receipt BEFORE INSERT ON main_thread_receipts
+                BEGIN SELECT RAISE(ABORT, 'fixture'); END""")
+            with pytest.raises(sqlite3.IntegrityError):
+                await main.enqueue(item)
+            assert not rows("SELECT * FROM main_thread_events")
+            assert not rows("SELECT * FROM main_thread_daily_admission")
+            db.execute("DROP TRIGGER fail_receipt")
+        assert (await main.enqueue(item)).state == "accepted"
 
     asyncio.run(check())

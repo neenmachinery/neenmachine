@@ -118,11 +118,22 @@ def failure(code, name=None, *, issues=(), read_after=None):
     return {"error": error}
 
 
+class WriteLease:
+    def __init__(self, session, delivery, event, lifetime=120):
+        self.scope = (session, delivery, event)
+        self.deadline = time.monotonic() + lifetime
+
+    def matches(self, scope):
+        return self.scope == scope and time.monotonic() < self.deadline
+
+
 class Tools:
     def __init__(self, manifests):
         self.manifests = manifests
         self.binding = None
         self.mutate = None
+        self.main_scope = None
+        self.write_lease = None
         self.read_slots = asyncio.Semaphore(4)
         self.relay = Relay(manifests.get("relay"))
         self.registry = Registry(manifests, self.relay)
@@ -131,6 +142,29 @@ class Tools:
         token = secrets.token_urlsafe(32)
         self.binding = (conversation, token, time.monotonic() + 900)
         return [{"server": "nm", "headers": {"Authorization": f"Bearer {token}"}}]
+
+    def begin_main(self, conversation, mutate):
+        self.main_scope = ()  # main attachment, no authorized foreground
+        self.write_lease = None
+        self.mutate = mutate
+        return self.bind(conversation)
+
+    def end_main(self):
+        self.binding = None
+        self.main_scope = None
+        self.write_lease = None
+        self.mutate = None
+
+    def permit_write(self, scope):
+        self.main_scope = scope
+        self.write_lease = WriteLease(*scope) if scope else None
+
+    def leased(self, scope):
+        return bool(
+            self.main_scope == scope
+            and self.write_lease
+            and self.write_lease.matches(scope)
+        )
 
     def valid(self, headers):
         current = self.binding
@@ -191,6 +225,8 @@ class Tools:
                 args = params.get("arguments")
                 name, values = selection(kind, args)
                 if kind == NM_WRITE:
+                    if self.main_scope is not None and not self.leased(self.main_scope):
+                        raise RegistryError("approval_required")
                     validated = self.registry.prepare_write(name, values)
                     value = (
                         await self.mutate(validated, headers)

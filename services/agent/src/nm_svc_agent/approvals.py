@@ -17,6 +17,31 @@ CREATE TABLE IF NOT EXISTS approvals (
 CREATE INDEX IF NOT EXISTS approvals_conversation ON approvals(conversation_id, state);
 """
 
+GENERALIZED = """CREATE TABLE IF NOT EXISTS approval_presenters (
+    id TEXT PRIMARY KEY REFERENCES approvals(id), presenter TEXT NOT NULL,
+    event_id TEXT NOT NULL REFERENCES main_thread_events(id),
+    authority TEXT NOT NULL CHECK (authority='interactive'), action TEXT NOT NULL
+)"""
+
+
+async def execute(registry, validated, id, settle):
+    """The dispatch commit precedes this call; lost results never permit a repeat."""
+    result = "unknown"
+    try:
+        value = await asyncio.to_thread(registry.execute_write, validated, id)
+        code = value.get("error") if isinstance(value, dict) else None
+        result = {
+            None: "done",
+            "conflict": "stale",
+            "outcome_unknown": "unknown",
+            "result_too_large": "unknown",
+            "not_enrolled": "not_enrolled",
+        }.get(code, "failed")
+        return value
+    finally:
+        await settle(result)
+
+
 AUDIT_TABLE = """
 CREATE TABLE IF NOT EXISTS audit_events (
     id TEXT PRIMARY KEY, at TEXT NOT NULL, type TEXT NOT NULL, tool TEXT NOT NULL,
@@ -153,7 +178,9 @@ class Approvals:
         self.record(db, row, kind, result=result, summary=summary, unprompted=True)
         return None, []
 
-    def proposal(self, db, view, session, request, delivery, digest, read_tool):
+    def proposal(
+        self, db, view, session, request, delivery, digest, read_tool, *, event_id=None
+    ):
         inserted = db.execute(
             """INSERT OR IGNORE INTO approvals
             (id,conversation_id,session,request,delivery,digest,tool,read_tool,state,view)
@@ -171,9 +198,45 @@ class Approvals:
             ),
         ).fetchone()
         if inserted:
+            if event_id is not None:
+                db.execute(
+                    "INSERT INTO approval_presenters VALUES (?,?,?,?,?)",
+                    (
+                        view["id"],
+                        "nm_write",
+                        event_id,
+                        "interactive",
+                        view["tool"],
+                    ),
+                )
             self.record(db, inserted, "proposal")
             return [(view["conversation_id"], "approval", view)]
         return []
+
+    def denied_proposal(self, db, conversation, session, delivery, request):
+        self.record(
+            db,
+            {
+                "id": request,
+                "tool": "nm_write",
+                "delivery": delivery,
+                "conversation_id": conversation,
+                "session": session,
+                "actor": None,
+            },
+            "proposal_denied",
+            result="not_run",
+            summary="Proposal outside active write authority",
+            unprompted=True,
+        )
+
+    @staticmethod
+    def generalized(db, conversation):
+        return db.execute(
+            """SELECT a.*,p.event_id FROM approvals a
+            JOIN approval_presenters p USING(id) WHERE conversation_id=? ORDER BY a.rowid""",
+            (conversation,),
+        ).fetchall()
 
     @staticmethod
     def intent(db, id, session, delivery, decision, actor):
@@ -210,13 +273,14 @@ class Approvals:
                 self.record(db, row, "result", result="not_run")
         return view, [view]
 
-    def claim(self, db, conversation, tool, digest):
+    def claim(self, db, conversation, tool, digest, *, scope=None):
         rows = db.execute(
             """SELECT a.* FROM approvals a JOIN conversations c ON c.id=a.conversation_id
-            WHERE c.id=? AND a.delivery=c.active_delivery AND a.tool=? AND a.digest=?
+            WHERE c.id=? AND a.tool=? AND a.digest=?
+              AND ((? IS NULL AND a.delivery=c.active_delivery) OR a.id=?)
               AND a.state='approved' AND NOT EXISTS (SELECT 1 FROM audit_events e WHERE e.id=a.id || ':result')
             LIMIT 2""",
-            (conversation, tool, digest),
+            (conversation, tool, digest, scope, scope),
         ).fetchall()
         if len(rows) != 1:
             return None, []
