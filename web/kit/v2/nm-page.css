@@ -1,22 +1,20 @@
 /* nm-page.css: the neenmachine house style, served at /_kit/v2/nm-page.css. */
 @font-face { font-family: "Ioskeley Mono"; src: url("./fonts/IoskeleyMono-Regular.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
 @font-face { font-family: "Ioskeley Mono"; src: url("./fonts/IoskeleyMono-Medium.woff2") format("woff2"); font-weight: 500 700; font-style: normal; font-display: swap; }
-@font-face { font-family: "IBM Plex Sans"; src: url("./fonts/IBMPlexSans-Regular.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
-@font-face { font-family: "IBM Plex Sans"; src: url("./fonts/IBMPlexSans-Medium.woff2") format("woff2"); font-weight: 500 700; font-style: normal; font-display: swap; }
 
 :root {
   color-scheme: light;
   --paper: #e8e8e8; --panel: #dfdfdf; --grid: #d4d4d4; --ink: #0f0f0f; --muted: #555; --line: #c9c9c9;
   --accent: #11653f; --bad: #a51d14; --p1: #8a3d00; --p2: #4f46a5; --pill: #d7d7d7;
   --nm-toolbar: #d7d7d7; --nm-stripe: #dfdfdf; --nm-selected: #d4d4d4;
-  --body-font: "IBM Plex Sans", system-ui, sans-serif;
+  --body-font: "Ioskeley Mono", ui-monospace, monospace;
   --heading-font: "Ioskeley Mono", ui-monospace, monospace;
   --structure-font: "Ioskeley Mono", ui-monospace, monospace;
   --mono: "Ioskeley Mono", ui-monospace, monospace;
   --control-radius: 0; --code-radius: 0;
   --page-width: 960px; --page-gutter: 2.5rem;
-  --serif: "Iowan Old Style", "Iowan Old Style BT", Charter, "Bitstream Charter", Georgia, serif;
-  --sans: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Segoe UI", sans-serif;
+  --serif: "Ioskeley Mono", ui-monospace, monospace;
+  --sans: "Ioskeley Mono", ui-monospace, monospace;
   /* Gruvbox hues on neutral code surfaces. */
   --c-bg: #f2f2f2; --c-bar: #e2e2e2; --c-line: #cfcfcf; --c-fg: #3c3836; --c-dim: #7c6f64;
   --c-key: #9d0006; --c-str: #79740e; --c-num: #8f3f71; --c-fn: #427b58; --c-type: #b57614;
@@ -37,7 +35,6 @@
 }
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
-/* Font defaults resolve at the point of use so scoped --serif and --sans overrides still work. */
 body {
   margin: 0; background: var(--paper); color: var(--ink);
   font: 16px/1.6 var(--body-font, var(--serif)); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;

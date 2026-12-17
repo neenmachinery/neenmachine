@@ -115,9 +115,6 @@ KIT_FILES = frozenset(
     | {
         f"{HOUSE_KIT}fonts/{name}"
         for name in (
-            "IBMPlexSans-Regular.woff2",
-            "IBMPlexSans-Medium.woff2",
-            "OFL.txt",
             "IoskeleyMono-Regular.woff2",
             "IoskeleyMono-Medium.woff2",
             "IoskeleyMono-OFL.txt",
@@ -2390,7 +2387,7 @@ STUB_PNG = base64.b64decode(
 THEME_CSS = """/* Page-owned styles, loaded after the v2 kit. See: nm-pages guide customize */
 :root {
   /* --page-width: 42rem; */
-  /* --heading-font: var(--sans); */
+  /* --heading-font: "Custom Mono", var(--mono); */
 }
 
 @media (prefers-color-scheme: dark) {
@@ -2759,13 +2756,14 @@ stylesheet. The v1 names still work in v2; existing v1 pages need no edits.
   --ink, --muted, --line             primary text, secondary text, and rules
   --accent, --bad, --p1, --p2        accent, error, and two diagram/data colors
   --pill                            button background
-  --serif, --sans, --mono            base font stacks (mono for code)
+  --serif, --sans, --mono            legacy font stacks and code font
   --page-width                      column maximum (960px)
   --page-gutter                     total horizontal inset (2.5rem)
-  --body-font                       prose (16px IBM Plex Sans)
-  --heading-font, --structure-font  headings, UI, captions (Ioskeley Mono)
+  --body-font                       prose (16px)
+  --heading-font, --structure-font  headings, UI, captions, and diagrams
   --control-radius, --code-radius    buttons and inline code (square)
 
+All six font properties default to "Ioskeley Mono", ui-monospace, monospace.
 Code uses Gruvbox hues on neutral greys. Override code tokens in both schemes:
   --c-bg, --c-bar, --c-line, --c-fg, --c-dim     surfaces, rule, text
   --c-key, --c-str, --c-num, --c-fn, --c-type    syntax colors
@@ -2773,7 +2771,7 @@ Code uses Gruvbox hues on neutral greys. Override code tokens in both schemes:
   --c-add, --c-del, --c-prompt                  diff and terminal colors
 
 Recipe: technical report. Copy this into theme.css for a complete light/dark
-palette, sans prose and headings, mono structure, and square corners.
+palette with the house mono font and square corners.
 Keep the .callout rule in theme.css so long URLs in callout prose can wrap
 on narrow screens without changing the shared kit.
 
@@ -2790,9 +2788,6 @@ on narrow screens without changing the shared kit.
     --p1: #8a4928;
     --p2: #315584;
     --pill: #e4e4e0;
-    --body-font: "IBM Plex Sans", system-ui, sans-serif;
-    --heading-font: var(--body-font);
-    --structure-font: "Ioskeley Mono", ui-monospace, monospace;
     --control-radius: 0;
     --code-radius: 0;
   }
@@ -2817,7 +2812,7 @@ and fonts, but narrow the measure and give phones more room:
 
   :root { --page-width: 600px; --page-gutter: 2rem; }
 
-IBM Plex Sans and Ioskeley Mono are bundled in v2. For other fonts, bundle
+Ioskeley Mono is the only font bundled in v2. For other fonts, bundle
 licensed WOFF2 files and their licenses and add a local @font-face rule per
 family, weight, and style. For example, with fonts/custom.woff2:
 

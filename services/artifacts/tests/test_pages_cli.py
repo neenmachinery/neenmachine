@@ -562,6 +562,21 @@ def test_kit_files_mirror_the_served_kit():
         if f.is_file() and not f.name.startswith(".")  # Caddy hides dotfiles
     }
     assert cli.KIT_FILES == served
+    assert {f.name for f in (kit / "v2/fonts").iterdir()} == {
+        "IoskeleyMono-Regular.woff2",
+        "IoskeleyMono-Medium.woff2",
+        "IoskeleyMono-OFL.txt",
+    }
+    css = (kit / "v2/nm-page.css").read_text()
+    for name in (
+        "body-font",
+        "heading-font",
+        "structure-font",
+        "serif",
+        "sans",
+        "mono",
+    ):
+        assert f'--{name}: "Ioskeley Mono", ui-monospace, monospace;' in css
 
 
 @pytest.mark.parametrize(
