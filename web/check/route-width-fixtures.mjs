@@ -420,7 +420,8 @@ export async function assertRouteWidths(browser, engine, base) {
           return route.abort()
         }
         if (url.pathname === fixture.hold) return
-        const reply = fixture.responses[url.pathname] ?? (url.pathname === '/api/services' ? home['/api/services'] : undefined)
+        const reply = fixture.responses[url.pathname] ?? (url.pathname === '/api/services' ? home['/api/services']
+          : url.pathname === '/activity/api/events' && new URL(fixture.path, base).pathname === '/' ? activity['/activity/api/events'] : undefined)
         if (typeof reply === 'function') return route.fulfill(reply(url))
         if (reply) return route.fulfill(('contentType' in reply || 'json' in reply || typeof reply.status === 'number') ? reply : { json: reply })
         if (url.pathname.includes('/api/')) {
