@@ -48,6 +48,21 @@ function uptime(seconds: number) {
   return hours >= 24 ? `${Math.floor(hours / 24)} d ${hours % 24} h` : hours ? `${hours} h` : `${Math.floor(seconds / 60)} min`
 }
 
+function DiskSummary({ disk }: { disk: NonNullable<Machine['latest']>['disk'] | undefined }) {
+  return <section className="mt-3 px-4">
+    <h3 className="mx-0 mt-0 mb-2 font-mono text-[12px]/[18px] text-muted">disk</h3>
+    {disk && disk.total_bytes > 0 ? <>
+      <StatGrid rows={[[`free of ${size(disk.total_bytes)}`, <>
+        {size(disk.free_bytes)} <span className="text-xs text-muted">· {percentage.format(disk.free_bytes / disk.total_bytes)} free</span>
+      </>]]} />
+      {/* Match the report's strict free-byte thresholds; Meter compares occupied bytes inclusively. */}
+      <div className="mt-2"><Meter label="disk used" value={disk.total_bytes - disk.free_bytes} max={disk.total_bytes}
+        warn={disk.total_bytes - Math.ceil(Math.max(25 * 2 ** 30, disk.total_bytes / 10)) + 1}
+        danger={disk.total_bytes - Math.ceil(Math.max(10 * 2 ** 30, disk.total_bytes / 20)) + 1} /></div>
+    </> : <p className="m-0 text-xs">{missing('disk unavailable')}</p>}
+  </section>
+}
+
 function MachineCard({ machine, locked, onRetire, onRestore }: {
   machine: Machine; locked: boolean; onRetire: () => void; onRestore: () => void
 }) {
@@ -56,7 +71,7 @@ function MachineCard({ machine, locked, onRetire, onRestore }: {
   const retired = state === 'retired'
   const lastKnown = retired || state === 'stale' || state === 'checking' || warnings.includes('stale')
   const reasons = warnings.filter((reason) => reason !== 'stale' && !unavailable.has(reason))
-  const { disk, sync, scratch, worktrees, system, battery } = latest ?? {}
+  const { sync, scratch, worktrees, system, battery } = latest ?? {}
 
   return <article className="min-w-0 wrap-anywhere tabular-nums bg-canvas" aria-labelledby={id}>
     <header className="bg-toolbar px-4 py-3">
@@ -69,18 +84,7 @@ function MachineCard({ machine, locked, onRetire, onRestore }: {
         {state === 'critical' && <p className="mt-1.5">free space until at least 25 GB and 10% are available; the next full <code>nm-sync</code> run refreshes this report.</p>}
       </Note>}
     </header>
-    <section className="mt-3 px-4">
-      <h3 className="mx-0 mt-0 mb-2 font-mono text-[12px]/[18px] text-muted">disk</h3>
-      {disk && disk.total_bytes > 0 ? <>
-        <StatGrid rows={[[`free of ${size(disk.total_bytes)}`, <>
-          {size(disk.free_bytes)} <span className="text-xs text-muted">· {percentage.format(disk.free_bytes / disk.total_bytes)} free</span>
-        </>]]} />
-        {/* Match the report's strict free-byte thresholds; Meter compares occupied bytes inclusively. */}
-        <div className="mt-2"><Meter label="disk used" value={disk.total_bytes - disk.free_bytes} max={disk.total_bytes}
-          warn={disk.total_bytes - Math.ceil(Math.max(25 * 2 ** 30, disk.total_bytes / 10)) + 1}
-          danger={disk.total_bytes - Math.ceil(Math.max(10 * 2 ** 30, disk.total_bytes / 20)) + 1} /></div>
-      </> : <p className="m-0 text-xs">{missing('disk unavailable')}</p>}
-    </section>
+    <DiskSummary disk={latest?.disk} />
     <details className="group mt-2 px-4">
       <summary className="flex min-h-row cursor-pointer list-none items-center gap-2 font-mono text-[12px]/[18px] text-muted [&::-webkit-details-marker]:hidden">
         <span className="shrink-0 group-open:rotate-90"><Glyph name="chevron" /></span>
