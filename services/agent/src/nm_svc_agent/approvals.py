@@ -1,8 +1,11 @@
 """Durable Zeta approval projection and one-way mutation dispatch journal."""
 
 import asyncio
+import hashlib
 import json
+import re
 from contextlib import closing
+from dataclasses import dataclass
 
 from nm_core.db import connect, transaction
 
@@ -376,3 +379,215 @@ class Approvals:
             WHERE c.id=? AND a.tool=? AND a.digest=? LIMIT 1""",
             (conversation, name, digest),
         )
+
+    def builtin_proposal(
+        self, db, view, session, request, delivery, digest, *, event_id
+    ):
+        """A built-in tool card: zeta runs the tool itself after an approve."""
+        frames = self.proposal(
+            db, view, session, request, delivery, digest, "", event_id=event_id
+        )
+        db.execute(
+            "UPDATE approval_presenters SET presenter='builtin' WHERE id=?",
+            (view["id"],),
+        )
+        return frames
+
+    def denied_tool(self, db, conversation, session, delivery, request, tool):
+        self.record(
+            db,
+            {
+                "id": request,
+                "tool": tool,
+                "delivery": delivery,
+                "conversation_id": conversation,
+                "session": session,
+                "actor": None,
+            },
+            "proposal_denied",
+            result="not_run",
+            summary="Tool call outside active approval authority",
+            unprompted=True,
+        )
+
+    def builtin_ended(self, db, id, ran, still_pending):
+        """Tool end of an approved built-in, from its history tool result.
+
+        `ran` is "done" or "failed" once the call's result is in history. An
+        approved call whose turn ended without a result has an unknown outcome.
+        """
+        row = db.execute("SELECT * FROM approvals WHERE id=?", (id,)).fetchone()
+        if (
+            row is None
+            or db.execute(
+                "SELECT 1 FROM audit_events WHERE id=?", (f"{id}:result",)
+            ).fetchone()
+        ):
+            return
+        if row["state"] == "pending" and not still_pending:
+            self.resolve(db, id, "expired")
+        elif row["state"] == "approved" and (ran or not still_pending):
+            summary = {
+                "done": "Tool finished",
+                "failed": "Tool failed",
+            }.get(ran, "Tool outcome unknown")
+            self.record(db, row, "result", result=ran or "unknown", summary=summary)
+
+
+# Built-in zeta tools a direct web delivery may ask to run, each with the
+# argument zeta matches approval rules against (zeta 6074db776a, the
+# approval_subject of each tool's registration). `run_background` is the
+# background start. Every other built-in, including `agent`, is denied.
+BUILTIN_SUBJECTS = {
+    "bash": "command",
+    "run_background": "command",
+    "write": "path",
+    "edit": "path",
+    "fetch": "url",
+}
+_BUILTIN_ARGUMENTS = {
+    "bash": {"command", "cmd", "cwd", "timeout", "max_output"},
+    "run_background": {"command", "cwd"},
+    "write": {"path", "content", "create_parents"},
+    "edit": {"path", "old_string", "new_string", "edits"},
+    "fetch": {"url", "max_bytes", "offset"},
+}
+MAX_BUILTIN_ARGUMENTS = 256 * 1024  # canonical JSON bytes
+PREVIEW_LIMIT = 2000
+REDACTED = "[redacted]"
+_SECRETS = (
+    (
+        re.compile(
+            r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?"
+            r"(?:-----END [A-Z ]*PRIVATE KEY-----|$)"
+        ),
+        REDACTED,
+    ),
+    (
+        re.compile(
+            r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}"
+            r"|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}"
+            r"|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|glpat-[A-Za-z0-9_-]{20,})"
+        ),
+        REDACTED,
+    ),
+    (re.compile(r"(?i)\b(authorization\s*:\s*)[^\s'\"]+(?:\s+[^\s'\"]+)?"), None),
+    (re.compile(r"(?i)\b((?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{8,}"), None),
+    (re.compile(r"(://)[^/\s:@]+:[^/\s@]+(@)"), None),
+    (
+        re.compile(
+            r"(?i)([?&](?:access_token|api_?key|key|token|secret|password|sig"
+            r"|signature)=)[^&\s#'\"]+"
+        ),
+        None,
+    ),
+    (
+        re.compile(
+            r"(?i)(--?(?:password|passwd|token|secret|api-key|apikey)(?:=|\s+))"
+            r"(?:\"[^\"]*\"|'[^']*'|[^\s;&|]+)"
+        ),
+        None,
+    ),
+    (
+        re.compile(
+            r"(?i)(\b[A-Za-z0-9_-]*(?:api[_-]?key|secret|token|passw(?:or)?d|pwd"
+            r"|credentials?)[A-Za-z0-9_-]*[\"']?\s*[=:]\s*)"
+            r"(?:\"[^\"]*\"|'[^']*'|[^\s;&|]+)"
+        ),
+        None,
+    ),
+)
+
+
+def redact(text):
+    """Remove obvious secrets from display text; best effort, not a guarantee."""
+    for pattern, replacement in _SECRETS:
+        text = pattern.sub(
+            replacement
+            if replacement
+            else lambda m: (
+                m.group(1) + REDACTED + (m.group(2) if m.re.groups > 1 else "")
+            ),
+            text,
+        )
+    return text
+
+
+def _canonical(name, arguments):
+    return json.dumps(
+        [name, arguments], sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode()
+
+
+def _bounded_text(text):
+    text = redact(text)
+    return text[:PREVIEW_LIMIT], len(text) > PREVIEW_LIMIT
+
+
+def builtin_view(name, arguments):
+    """Card fields for one built-in call: redacted subject of at most 2,000
+    characters. Any argument zeta does not define fails closed (ValueError)."""
+    allowed = _BUILTIN_ARGUMENTS.get(name)
+    if (
+        allowed is None
+        or not isinstance(arguments, dict)
+        or not set(arguments) <= allowed
+        or len(_canonical(name, arguments)) > MAX_BUILTIN_ARGUMENTS
+    ):
+        raise ValueError("invalid built-in call")
+    field = BUILTIN_SUBJECTS[name]
+    if name == "bash" and "cmd" in arguments:
+        if "command" in arguments:
+            raise ValueError("ambiguous command")
+        field = "cmd"
+    subject, cwd = arguments.get(field), arguments.get("cwd")
+    if not isinstance(subject, str) or not subject.strip():
+        raise ValueError("missing subject")
+    if cwd is not None and not isinstance(cwd, str):
+        raise ValueError("invalid cwd")
+    text, truncated = _bounded_text(subject)
+    view = {
+        "action": f"Run {name}",
+        "subject": {
+            "kind": BUILTIN_SUBJECTS[name],
+            "text": text,
+            "truncated": truncated,
+        },
+        "reversible": False,
+    }
+    if cwd is not None:
+        view["cwd"] = _bounded_text(cwd)[0]
+    return view
+
+
+def builtin_digest(name, arguments):
+    """Binds a card to the exact call: any changed argument changes it."""
+    return hashlib.sha256(_canonical(name, arguments)).hexdigest()
+
+
+@dataclass(frozen=True)
+class BuiltinCall:
+    name: str
+    digest: str
+    preview: dict
+    read_after: str = ""
+
+
+def builtin_call(call):
+    """A validated direct built-in call, or ValueError (deny, no card)."""
+    name, arguments = call.get("name"), call.get("arguments")
+    if call.get("arguments_truncated", False) is not False:
+        raise ValueError("arguments not exact")
+    view = builtin_view(name, arguments) | {"tool_call_id": call["id"]}
+    return BuiltinCall(name, builtin_digest(name, arguments), view)
+
+
+def builtin_results(rows):
+    """Tool call id -> "done" or "failed" for each tool result in history."""
+    results = {}
+    for row in rows:
+        result = row.get("tool_result")
+        if isinstance(result, dict) and isinstance(result.get("tool_call_id"), str):
+            failed = result.get("is_error") is not False or result.get("is_canceled")
+            results[result["tool_call_id"]] = "failed" if failed else "done"
+    return results

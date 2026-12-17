@@ -1,6 +1,7 @@
 """Faults across the dormant approval journal, not the live adapter routes."""
 
 import asyncio
+import json
 import subprocess
 import sys
 from dataclasses import replace
@@ -724,3 +725,237 @@ def test_additive_migration_and_rollback_open(tmp_path, monkeypatch):
         assert rows(additive_schema) == schema
 
     run_peer(tmp_path, check, ApprovalPeer)
+
+
+BUILTIN_CALLS = {
+    "bash": {"command": "ls -la"},
+    "run_background": {"command": "sleep 1"},
+    "write": {"path": "/tmp/x", "content": "y"},
+    "edit": {"path": "/tmp/x", "old_string": "a", "new_string": "b"},
+    "agent": {"task": "look"},
+}
+
+
+class BuiltinPeer(ApprovalPeer):
+    """Zeta asks to run a built-in; after an approve it runs and ends it."""
+
+    def __init__(self):
+        super().__init__()
+        self.call = {"id": "call", "name": "bash", "arguments": {"command": "ls"}}
+
+    def finish_turn(self):
+        if self.decisions == ["approve"]:
+            self.history += [
+                {
+                    "id": "use-call",
+                    "role": "assistant",
+                    "content": [{"type": "tool_use", "tool_call": self.call}],
+                    "tool_result": None,
+                },
+                {
+                    "id": "result-call",
+                    "role": "tool_result",
+                    "content": [],
+                    "tool_result": {
+                        "tool_call_id": "call",
+                        "content": "out",
+                        "is_error": False,
+                    },
+                },
+            ]
+        super().finish_turn()
+
+
+async def run_denied(peer, path, monkeypatch, channel="web"):
+    tools, _, _ = harness(monkeypatch)
+    main = await MainThread.open()
+    await main.enqueue(inbound("builtin", channel=channel))
+    runner = runner_for(main, path, tools=tools)
+    task = asyncio.create_task(runner.run(until_idle()))
+    try:
+        await asyncio.wait_for(peer.decision.wait(), 3)
+        await end_root(peer, runner, task)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert peer.decisions == ["deny"]
+    assert not rows("SELECT * FROM approvals")
+    assert rows("SELECT type,tool,result FROM audit_events") == [
+        {"type": "proposal_denied", "tool": peer.call["name"], "result": "not_run"}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("channel", "tool"),
+    [("imessage", tool) for tool in sorted(BUILTIN_CALLS)] + [("web", "agent")],
+)
+def test_read_only_builtin_approval_is_denied_without_card(
+    tmp_path, monkeypatch, channel, tool
+):
+    # iMessage work is read-only for every listed tool; `agent` is never a card.
+    async def check(peer, path):
+        peer.call = {"id": "call", "name": tool, "arguments": BUILTIN_CALLS[tool]}
+        await run_denied(peer, path, monkeypatch, channel)
+
+    run_peer(tmp_path, check, BuiltinPeer)
+
+
+def test_web_builtin_card_forwards_only_after_web_approve(tmp_path, monkeypatch):
+    async def check(peer, path):
+        tools, _, calls = harness(monkeypatch)
+        shown = []
+
+        async def publish(_, kind, view):
+            if kind == "approval":
+                shown.append(view)
+
+        _, event, runner, task = await start_root(peer, path, tools, publish)
+        id = key("root", event.delivery_id, "approval", "request")
+        try:
+            while not shown:
+                await asyncio.sleep(0.01)
+            assert shown[0]["tool"] == "bash"
+            assert shown[0]["subject"] == {
+                "kind": "command",
+                "text": "ls",
+                "truncated": False,
+            }
+            assert rows("SELECT presenter FROM approval_presenters") == [
+                {"presenter": "builtin"}
+            ]
+            with pytest.raises(Problem) as denied:
+                await runner.decide_web(id, "approve", None)
+            assert denied.value.status == 403
+            assert not peer.decisions
+            view = await runner.decide_web(id, "approve", ACTOR)
+            assert view["state"] == "approved"
+            assert peer.decisions == ["approve"]  # the peer asserts scope "once"
+            await end_root(peer, runner, task)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        assert not calls  # zeta runs the built-in, never the host
+        assert rows(
+            "SELECT type,tool,decision,result FROM audit_events ORDER BY rowid"
+        ) == [
+            {"type": "proposal", "tool": "bash", "decision": None, "result": None},
+            {
+                "type": "decision",
+                "tool": "bash",
+                "decision": "approved",
+                "result": None,
+            },
+            {"type": "result", "tool": "bash", "decision": None, "result": "done"},
+        ]
+
+    run_peer(tmp_path, check, BuiltinPeer)
+
+
+def test_delegated_builtin_approval_is_denied(tmp_path, monkeypatch):
+    async def check(peer, path):
+        peer.kind = "delegated"
+        await run_denied(peer, path, monkeypatch)
+
+    run_peer(tmp_path, check, BuiltinPeer)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"command": "ls", "extra": True},
+        {"command": "x" * 300_000},
+        {"command": "ls", "cmd": "rm"},
+        {"command": "ls", "cwd": ["/"]},
+        {"command": " "},
+        {},
+        [],
+        "truncated",
+    ],
+)
+def test_malformed_builtin_approval_fails_closed(tmp_path, monkeypatch, arguments):
+    async def check(peer, path):
+        if arguments == "truncated":
+            peer.call["arguments_truncated"] = True
+        else:
+            peer.call["arguments"] = arguments
+        await run_denied(peer, path, monkeypatch)
+
+    run_peer(tmp_path, check, BuiltinPeer)
+
+
+def test_builtin_preview_redacts_and_bounds():
+    from nm_svc_agent.approvals import builtin_view
+
+    secrets = [
+        "ghp_SENTINELaaaaaaaaaaaaaaaaaaaaaaa",
+        "SENTINELpw1",
+        "SENTINELbearer",
+        "SENTINELuser:SENTINELpass",
+        "SENTINELquery",
+        "SENTINELenv",
+    ]
+    command = (
+        f"echo {secrets[0]}; mysql --password={secrets[1]}; "
+        f"curl -H 'Authorization: Bearer {secrets[2]}' "
+        f"'https://{secrets[3]}@host/x?token={secrets[4]}'; "
+        f"export OPENAI_API_KEY={secrets[5]}; " + "y" * 3000
+    )
+    view = builtin_view("bash", {"command": command, "cwd": "/tmp"})
+    text = view["subject"]["text"]
+    assert "SENTINEL" not in json.dumps(view)
+    assert len(text) == 2000 and view["subject"]["truncated"] is True
+    assert text.startswith("echo [redacted]; mysql --password=[redacted];")
+    assert view["cwd"] == "/tmp"
+    assert builtin_view("write", {"path": "/a/.env", "content": "K=SENTINEL"})[
+        "subject"
+    ] == {"kind": "path", "text": "/a/.env", "truncated": False}
+
+
+def test_builtin_digest_binds_exact_arguments(tmp_path, monkeypatch):
+    from nm_svc_agent.approvals import builtin_digest
+
+    base = builtin_digest("bash", {"command": "ls", "cwd": "/a"})
+    assert base == builtin_digest("bash", {"cwd": "/a", "command": "ls"})
+    for name, arguments in [
+        ("bash", {"command": "ls ", "cwd": "/a"}),
+        ("bash", {"command": "ls", "cwd": "/b"}),
+        ("bash", {"command": "ls", "cwd": "/a", "timeout": 1}),
+        ("run_background", {"command": "ls", "cwd": "/a"}),
+    ]:
+        assert builtin_digest(name, arguments) != base
+
+    # An approve intent survives a lost forward; a reconnect that presents the
+    # same request with changed arguments is denied instead of approved.
+    async def check(peer, path):
+        tools, _, _ = harness(monkeypatch)
+        shown = asyncio.Event()
+
+        async def publish(_, kind, view):
+            if kind == "approval" and view["state"] == "pending":
+                shown.set()
+
+        main, event, runner, task = await start_root(peer, path, tools, publish)
+        id = key("root", event.delivery_id, "approval", "request")
+        try:
+            await asyncio.wait_for(shown.wait(), 3)
+            peer.fault = ("approve", "before")
+            with pytest.raises((asyncio.CancelledError, Unavailable)):
+                await asyncio.wait_for(runner.decide_web(id, "approve", ACTOR), 3)
+            await asyncio.wait_for(task, 3)
+            assert rows("SELECT intent FROM approvals") == [{"intent": "approve"}]
+            peer.call["arguments"]["command"] = "rm -rf /"
+            restarted = runner_for(main, path, tools=tools)
+            restart = asyncio.create_task(restarted.run(until_idle()))
+            try:
+                await asyncio.wait_for(peer.decision.wait(), 3)
+                await end_root(peer, restarted, restart)
+            finally:
+                restart.cancel()
+                await asyncio.gather(restart, return_exceptions=True)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        assert peer.decisions == ["deny"]
+        assert rows("SELECT state FROM approvals") != [{"state": "approved"}]
+
+    run_peer(tmp_path, check, BuiltinPeer)
