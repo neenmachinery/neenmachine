@@ -981,10 +981,10 @@ try {
           const border = await newAction.evaluate(el => {
             const style = getComputedStyle(el)
             return ['top', 'right', 'bottom', 'left'].filter(side =>
-              parseFloat(style.getPropertyValue(`border-${side}-width`)) > 0 &&
+              style.getPropertyValue(`border-${side}-width`) === '1px' &&
               !['transparent', 'rgba(0, 0, 0, 0)'].includes(style.getPropertyValue(`border-${side}-color`)))
           })
-          assert.deepEqual(border, [], 'the unfocused create action has no visible border')
+          assert.deepEqual(border, ['top', 'right', 'bottom', 'left'], 'the unfocused create action has a visible 1px border')
           const blankTime = await page.evaluate(at => new Intl.DateTimeFormat(undefined, {
             weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
           }).format(new Date(at)), blank.updated_at)
