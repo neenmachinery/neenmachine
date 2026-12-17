@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Dialog, openDialog } from '../Dialog'
 import { size } from '../size'
 import { Ago, Time } from '../Time'
-import { buttonStyle, Button, focusLanding, Glyph, PageHeader, PageState, StateMessage } from '../ui'
+import { buttonStyle, Button, focusLanding, Glyph, PageHeader, PageState, StateMessage, Facts, Meter, Note, StatGrid, StatusBadge } from '../ui'
 import { type Machine, type NamedPath, useMachineHealth } from './machineHealthQuery'
 
 const title = 'Machine health'
@@ -10,6 +10,8 @@ const day = 86_400_000
 const percentage = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 })
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`
 const unavailable = new Set(['disk unavailable', 'sync result unavailable', 'battery unavailable'])
+const stateTone = { critical: 'bad', warning: 'warn', stale: 'neutral', checking: 'neutral', healthy: 'good', retired: 'neutral' } as const
+const missing = (message = 'unavailable') => <span className="text-muted">{message}</span>
 const stateRank: Record<Machine['state'], number> = { critical: 0, warning: 1, stale: 2, checking: 3, healthy: 4, retired: 5 }
 
 function Trend({ history }: { history: Machine['history'] }) {
@@ -25,7 +27,7 @@ function Trend({ history }: { history: Machine['history'] }) {
     high === low ? 22 : 38 - 34 * (point.disk_free_bytes - low) / (high - low),
   ])
   return <figure className="m-0">
-    <svg className="mb-1.5 block h-[42px] w-full text-fg" viewBox="0 0 240 42" preserveAspectRatio="none" role="img" aria-labelledby={id}>
+    <svg className="mb-1.5 block h-[42px] w-full text-data-2" viewBox="0 0 240 42" preserveAspectRatio="none" role="img" aria-labelledby={id}>
       <path d="M2 40H238" className="fill-none stroke-line-strong" />
       {points.length > 1 && <polyline className="fill-none stroke-current stroke-[1.5] [vector-effect:non-scaling-stroke]" points={points.map((point) => point.join(',')).join(' ')} />}
       <circle className="fill-current" cx={points.at(-1)![0]} cy={points.at(-1)![1]} r="2" />
@@ -37,7 +39,7 @@ function Trend({ history }: { history: Machine['history'] }) {
 function Largest({ label, paths }: { label: string; paths: NamedPath[] }) {
   return paths.length > 0 && <div className="[&+div]:mt-2.5">
     <h4 className="mx-0 mt-0 mb-1 font-mono text-[12px]/[18px] text-muted">{label}</h4>
-    <ul className="m-0 list-none p-0">{paths.slice(0, 5).map(({ path, bytes }) => <li key={path} className="flex min-h-[47px] items-center justify-between gap-3 px-3 py-2 odd:bg-canvas"><code className="min-w-0 text-[12px]/[18px]">{path}</code><span className="shrink-0 font-mono text-[12px]/[18px] text-muted">{size(bytes)}</span></li>)}</ul>
+    <ul className="m-0 list-none p-0">{paths.slice(0, 5).map(({ path, bytes }) => <li key={path} className="flex min-h-[47px] items-center justify-between gap-3 px-3 py-2 odd:bg-stripe"><code className="min-w-0 text-[12px]/[18px]">{path}</code><span className="shrink-0 font-mono text-[12px]/[18px] text-muted">{size(bytes)}</span></li>)}</ul>
   </div>
 }
 
@@ -56,21 +58,30 @@ function MachineCard({ machine, locked, onRetire, onRestore }: {
   const reasons = warnings.filter((reason) => reason !== 'stale' && !unavailable.has(reason))
   const { disk, sync, scratch, worktrees, system, battery } = latest ?? {}
 
-  return <article className="min-w-0 wrap-anywhere tabular-nums odd:bg-stripe [&>section]:px-4" aria-labelledby={id}>
+  return <article className="min-w-0 wrap-anywhere tabular-nums bg-canvas" aria-labelledby={id}>
     <header className="bg-toolbar px-4 py-3">
-      <div className="mb-1 flex items-baseline justify-between gap-3"><h2 className="m-0 min-w-0 font-mono text-[16px]/[22px] font-normal" id={id}>{machine.name}</h2><span className="shrink-0 font-mono text-[12px]/[18px] text-muted data-[state=healthy]:text-added data-[state=critical]:text-deleted data-[state=warning]:text-warning" data-state={state}>{state}</span></div>
+      <div className="mb-1 flex items-baseline justify-between gap-3"><h2 className="m-0 min-w-0 font-mono text-[16px]/[22px] font-normal" id={id}>{machine.name}</h2><div className="shrink-0"><StatusBadge tone={stateTone[state]}>{state}</StatusBadge></div></div>
       <p className="m-0 font-mono text-[12px]/[18px] text-muted">reported <Ago iso={machine.last_report_at} />{lastKnown && <> · last known</>}</p>
       {lastKnown && <p className="m-0 font-mono text-[12px]/[18px] text-muted">last received <Time iso={machine.last_report_at} /></p>}
       {latest && latest.observed_at !== machine.last_report_at && <p className="m-0 font-mono text-[12px]/[18px] text-muted">measured <Ago iso={latest.observed_at} /></p>}
-      {reasons.length > 0 && <p className={`mt-2.5 mx-0 mb-0 font-mono text-[12px]/[18px] ${state === 'critical' ? 'text-deleted' : 'text-warning'}`}>{reasons.join(' · ')}</p>}
-      {state === 'critical' && <p className="mt-1.5 mx-0 mb-0">free space until at least 25 GB and 10% are available; the next full <code>nm-sync</code> run refreshes this report.</p>}
+      {(reasons.length > 0 || state === 'critical') && <Note className="mt-3 mb-0" tone={state === 'critical' ? 'danger' : 'warn'} label={state === 'critical' ? 'action needed' : 'report warning'}>
+        {reasons.length > 0 && <p className="m-0">{reasons.join(' · ')}</p>}
+        {state === 'critical' && <p className="mt-1.5">free space until at least 25 GB and 10% are available; the next full <code>nm-sync</code> run refreshes this report.</p>}
+      </Note>}
     </header>
-    <section className="mt-4">
+    <section className="mt-3 px-4">
       <h3 className="mx-0 mt-0 mb-2 font-mono text-[12px]/[18px] text-muted">disk</h3>
-      {disk ? <p className="m-0 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 text-muted"><strong className="font-mono text-[26px]/[32px] font-normal tracking-[-.02em] text-fg">{size(disk.free_bytes)}</strong><span className="font-mono text-[12px]/[18px]">free of {size(disk.total_bytes)} · {percentage.format(disk.free_bytes / disk.total_bytes)} free</span></p>
-        : <p className="m-0 font-mono text-[12px]/[18px] text-muted">disk unavailable</p>}
+      {disk && disk.total_bytes > 0 ? <>
+        <StatGrid rows={[[`free of ${size(disk.total_bytes)}`, <>
+          {size(disk.free_bytes)} <span className="text-xs text-muted">· {percentage.format(disk.free_bytes / disk.total_bytes)} free</span>
+        </>]]} />
+        {/* Match the report's strict free-byte thresholds; Meter compares occupied bytes inclusively. */}
+        <div className="mt-2"><Meter label="disk used" value={disk.total_bytes - disk.free_bytes} max={disk.total_bytes}
+          warn={disk.total_bytes - Math.ceil(Math.max(25 * 2 ** 30, disk.total_bytes / 10)) + 1}
+          danger={disk.total_bytes - Math.ceil(Math.max(10 * 2 ** 30, disk.total_bytes / 20)) + 1} /></div>
+      </> : <p className="m-0 text-xs">{missing('disk unavailable')}</p>}
     </section>
-    <details className="group mt-2">
+    <details className="group mt-2 px-4">
       <summary className="flex min-h-row cursor-pointer list-none items-center gap-2 font-mono text-[12px]/[18px] text-muted [&::-webkit-details-marker]:hidden">
         <span className="shrink-0 group-open:rotate-90"><Glyph name="chevron" /></span>
         history, cleanup, and system details
@@ -78,19 +89,15 @@ function MachineCard({ machine, locked, onRetire, onRestore }: {
       <Trend history={history} />
       <section className="mt-4">
         <h3 className="mx-0 mt-0 mb-2 font-mono text-[12px]/[18px] text-muted">cleanup</h3>
-        <dl className="m-0 grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-3 gap-y-1.5 font-mono text-[12px]/[18px] [&>dd]:text-right">
-          <dt>scratch</dt><dd>{scratch ? size(scratch.bytes) : 'unavailable'}</dd>
-          <dt>worktrees</dt><dd>{worktrees ? `${size(worktrees.bytes)} · ${count(worktrees.count, 'worktree')}` : 'unavailable'}</dd>
-        </dl>
-        {sync ? <>
-          <p className="mt-3 mx-0 mb-1.5 font-mono text-[12px]/[18px] text-muted"><strong className={`font-normal ${sync.ok ? 'text-fg' : 'text-deleted'}`}>last full sync: {sync.ok ? 'succeeded' : 'failed'}</strong>{' · '}<Ago iso={sync.finished_at} />
-            {sync.failed_count > 0 && <> · {count(sync.failed_count, 'failure')}</>}</p>
-          <dl className="m-0 grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-3 gap-y-1.5 font-mono text-[12px]/[18px] [&>dd]:text-right">
-            <dt>uploaded</dt><dd>{size(sync.uploaded_bytes)}</dd>
-            <dt>scratch freed</dt><dd>{size(sync.freed_bytes)}</dd>
-            <dt>worktrees removed</dt><dd>{sync.worktrees_removed} · {size(sync.worktrees_freed_bytes)} freed</dd>
-          </dl>
-        </> : <p className="mt-2.5 mx-0 mb-0 font-mono text-[12px]/[18px] text-muted">sync result unavailable</p>}
+        <Facts className="my-0!" rows={[
+          ['scratch', scratch ? size(scratch.bytes) : missing()],
+          ['worktrees', worktrees ? `${size(worktrees.bytes)} · ${count(worktrees.count, 'worktree')}` : missing()],
+          ['last full sync', sync ? <><strong className={`font-normal ${sync.ok ? 'text-fg' : 'text-danger'}`}>{sync.ok ? 'succeeded' : 'failed'}</strong>{' · '}<Ago iso={sync.finished_at} />
+            {sync.failed_count > 0 && <> · {count(sync.failed_count, 'failure')}</>}</> : missing('sync result unavailable')],
+          ['uploaded', sync ? size(sync.uploaded_bytes) : null],
+          ['scratch freed', sync ? size(sync.freed_bytes) : null],
+          ['worktrees removed', sync ? `${sync.worktrees_removed} · ${size(sync.worktrees_freed_bytes)} freed` : null],
+        ]} />
         {latest?.path_detail === 'aggregate' ? <p className="mt-3 mx-0 mb-0 font-mono text-[12px]/[18px] text-muted">path names hidden on this machine</p>
           : !!(scratch?.largest.length || worktrees?.largest.length) && <div className="mt-3.5 mx-0 mb-0">
             <h3 className="mx-0 mt-0 mb-2 font-mono text-[12px]/[18px] text-muted">largest paths</h3>
@@ -100,12 +107,11 @@ function MachineCard({ machine, locked, onRetire, onRestore }: {
       </section>
       <section className="mt-4">
         <h3 className="mx-0 mt-0 mb-2 font-mono text-[12px]/[18px] text-muted">system</h3>
-        <dl className="m-0 grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-3 gap-y-1.5 font-mono text-[12px]/[18px] [&>dd]:text-right">
-          <dt>os</dt><dd>{system ? `${system.os} ${system.os_version}` : 'unavailable'}</dd>
-          <dt>uptime</dt><dd>{system ? uptime(system.uptime_seconds) : 'unavailable'}</dd>
-          {battery && <><dt>battery</dt><dd>{battery.maximum_capacity_percent}% capacity · {count(battery.cycle_count, 'cycle')} · {battery.condition.replaceAll('_', ' ')}</dd></>}
-        </dl>
-        {!battery && <p className="mt-1.5 mx-0 mb-0 font-mono text-[12px]/[18px] text-muted">battery unavailable</p>}
+        <Facts className="my-0!" rows={[
+          ['os', system ? `${system.os} ${system.os_version}` : missing()],
+          ['uptime', system ? uptime(system.uptime_seconds) : missing()],
+          ['battery', battery ? `${battery.maximum_capacity_percent}% capacity · ${count(battery.cycle_count, 'cycle')} · ${battery.condition.replaceAll('_', ' ')}` : missing('battery unavailable')],
+        ]} />
       </section>
     </details>
     <footer className="mt-4 flex justify-end px-4 pb-3"><Button className={`ghost -mr-[10px]${retired ? '' : ' [@media(max-width:700px)]:min-h-target-coarse'}`} busy={locked || machine.state === 'checking'} onClick={(event) => {

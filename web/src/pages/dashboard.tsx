@@ -3,8 +3,8 @@ import { Link } from 'react-router'
 import { ListDetail } from '../ListDetail'
 import { Ago, date, Time } from '../Time'
 import { size } from '../size'
-import { buttonStyle, Button, PageHeader, Glyph, Facts } from '../ui'
-import { dashboardQuery, type Disk, type Job, type Service, type Storage } from './dashboardQuery'
+import { buttonStyle, Button, PageHeader, Glyph, Facts, Meter, Note, StatGrid, StatusBadge } from '../ui'
+import { dashboardQuery, type Job, type Service, type Storage } from './dashboardQuery'
 
 const failed = (job: Job) => job.last_run_at !== null && job.status !== 'ok'
 
@@ -16,11 +16,8 @@ function Until({ iso }: { iso: string }) {
   return <time dateTime={iso} title={date.format(new Date(iso))}>{text}</time>
 }
 
-function StatusGlyph({ state }: { state: string }) {
-  const [tone, shape] = state === 'up' ? ['text-muted', <circle cx="8" cy="8" r="3" fill="currentColor" />]
-    : state === 'down' ? ['text-danger', <><circle cx="8" cy="8" r="6.25" fill="currentColor" /><path d="M6 6l4 4M10 6l-4 4" stroke="var(--color-canvas)" strokeWidth="1.5" strokeLinecap="round" /></>]
-    : ['text-muted', <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="2.5 2" />]
-  return <svg className={`shrink-0 ${tone}`} viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">{shape}</svg>
+function ServiceStatus({ state }: { state: string }) {
+  return <StatusBadge tone={state === 'down' ? 'bad' : state === 'up' ? 'good' : 'neutral'}>{state}</StatusBadge>
 }
 
 // The row's last-run cell: a failed job wins; otherwise the most recent run of any job.
@@ -49,7 +46,7 @@ function JobFacts({ job }: { job: Job }) {
       <Facts className="mt-2! mb-4!" rows={[
         ['cron', <code>{job.cron}</code>],
         ['last run', job.last_run_at ? <><Time iso={job.last_run_at} /><span className={failed(job) ? 'text-danger' : 'text-muted'}> · {job.status}</span></>
-          : job.status === 'unreadable' ? 'history unreadable' : 'not run yet'],
+          : <span className="text-muted">{job.status === 'unreadable' ? 'history unreadable' : 'not run yet'}</span>],
         ['next run', job.next_run_at ? <Time iso={job.next_run_at} /> : null],
       ]} />
     </section>
@@ -63,38 +60,25 @@ function ServicePanel({ service, revision }: { service: Service | undefined; rev
     <div>
       <h2>{name}</h2>
       <Facts className="my-4!" rows={[
-        ['health', health.state === 'down' ? <strong className="font-medium text-danger">down{health.detail && <>: {health.detail}</>}</strong>
-          : <>{health.state}{health.latency_ms !== null && <span className="text-muted">, answered in {health.latency_ms} ms</span>}</>],
+        ['health', <><ServiceStatus state={health.state} />{health.state !== 'down' && health.latency_ms != null &&
+          <span className="text-muted"> · answered in {health.latency_ms} ms</span>}</>],
         ['route', <code>{route}</code>],
         ['deployed', name === 'dashboard' && revision ? <code>{revision}</code> : null],
       ]} />
+      {health.state === 'down' && health.detail && <Note tone="danger" label="service down">{health.detail}</Note>}
       {schedule.length ? schedule.map((job) => <JobFacts key={job.name} job={job} />) : <p className="text-muted">no scheduled jobs.</p>}
       <Link data-primitive="" data-ui="button" className={`${buttonStyle} button -ml-[10px] mt-5 min-h-target-pointer min-w-target-pointer [@media(max-width:700px),(any-pointer:coarse)]:min-h-target-coarse [@media(max-width:700px),(any-pointer:coarse)]:min-w-target-coarse`} to={route} viewTransition>open {route}</Link>
     </div>
   )
 }
 
-const free = (disk: Disk) => (disk ? `${size(disk.free)} free of ${size(disk.total)}` : 'unknown')
-
-// One volume reads as one value; separate devices get a label each.
-export function storageText({ data, artifacts, shared }: Storage) {
-  if (!data && !artifacts) return 'storage unknown'
-  if (shared) return `storage: ${free(data)}`
-  return `data ${free(data)} · artifacts ${free(artifacts)}`
-}
-
 const serviceGlyph: Record<string, string> = { activity: 'audio', agent: 'terminal', artifacts: 'folder', board: 'table', dashboard: 'terminal', relay: 'open-page', tasks: 'done' }
 
 const groupHeading = 'm-0 flex h-[48px] items-center bg-toolbar px-[16px] font-mono text-sm font-semibold'
 
-function Volume({ label, disk }: { label: string; disk: Disk }) {
-  return <div className="mx-4 mt-6">
-    <dt className="text-sm font-semibold text-fg">{label}</dt>
-    <dd className="mt-1.5 text-[13px] text-muted">{disk ? <>
-      {size(disk.free)} free / {size(disk.total)}
-      <div aria-hidden="true" className="mt-1 h-1 bg-line-strong"><div className="h-full bg-muted" style={{ width: `${disk.total > 0 ? Math.max(0, Math.min(100, (1 - disk.free / disk.total) * 100)) : 0}%` }} /></div>
-    </> : 'unknown'}</dd>
-  </div>
+// One volume reads as one value; separate devices get a label each.
+export function storageVolumes({ data, artifacts, shared }: Storage) {
+  return shared ? [['Shared volume', data]] as const : [['Data', data], ['Artifacts', artifacts]] as const
 }
 
 export function Component() {
@@ -128,7 +112,7 @@ export function Component() {
           </span>}
           meta={({ schedule, health }) => <>
             {schedule.some(failed) && <span className="flex flex-wrap items-center gap-x-2 font-mono text-xs"><LastRun schedule={schedule} /><NextRun schedule={schedule} /></span>}
-            <span className={`flex items-center gap-1 font-mono text-xs wrap-anywhere ${health.state === 'down' ? 'text-danger' : 'text-muted'}`}><StatusGlyph state={health.state} /><span className="capitalize">{health.state}</span></span>
+            <span><ServiceStatus state={health.state} /></span>
           </>}
           href={({ route }) => route}
           panel={(_, service) => <ServicePanel service={service} revision={data.revision} />}>
@@ -140,14 +124,16 @@ export function Component() {
             {Array.from({ length: 7 }, (_, i) => <div key={i}><span className="h-2 w-24 bg-line-strong" /></div>)}
           </div>}
         </section>}
-        <section className="font-mono">
-          <h2 className={groupHeading}>Storage</h2>
+        <section aria-labelledby="home-storage">
+          <h2 className={groupHeading} id="home-storage">Storage</h2>
           {data && <>
-            {data.storage.data || data.storage.artifacts ? <dl className="m-0">
-              <Volume label={data.storage.shared ? 'Shared volume' : 'Data'} disk={data.storage.data} />
-              {!data.storage.shared && <Volume label="Artifacts" disk={data.storage.artifacts} />}
-            </dl> : <p className="mx-4 mt-6 text-sm text-muted">{storageText(data.storage)}</p>}
-            <p className="mx-4 my-6 text-xs text-muted">Snapshot: <Time iso={data.checked_at} /></p>
+            {data.storage.data || data.storage.artifacts ? <div className="mt-3"><StatGrid rows={storageVolumes(data.storage).map(([label, disk]) => [label, disk ? <>
+              {size(disk.free)} <span className="text-xs text-muted">free</span>
+              <span className="block pb-2 text-xs text-muted">{size(disk.total)} total</span>
+              <Meter label={`${label} used`} value={disk.total - disk.free} max={disk.total} />
+            </> : <span className="text-sm text-muted">unavailable</span>])} /></div>
+              : <p className="m-0 px-4 pt-3 text-sm text-muted">storage unavailable</p>}
+            <p className="mb-0 mt-3 px-4 text-xs text-muted">Snapshot: {data.checked_at ? <Time iso={data.checked_at} /> : 'unavailable'}</p>
           </>}
         </section>
       </div>

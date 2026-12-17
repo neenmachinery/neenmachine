@@ -101,7 +101,7 @@ async function matrix(page, api, width, engine, theme) {
   await low.getByText('path names hidden on this machine', { exact: true }).waitFor()
   assert.equal(await low.locator('code').count(), 0)
   await critical.getByText('critical disk · sync failed', { exact: true }).waitFor()
-  await card(page, 'failed sync').getByText('last full sync: failed', { exact: true }).waitFor()
+  await card(page, 'failed sync').getByText('failed', { exact: true }).waitFor()
   await card(page, 'missing data').getByText('disk unavailable', { exact: true }).waitFor()
   await card(page, 'missing data').getByText('sync result unavailable', { exact: true }).waitFor()
   await stale.getByText(/last known/).waitFor()
@@ -216,8 +216,10 @@ async function behaviorCases(page, api, engine) {
         const report = api.machines.find(({ name }) => name === `fixture ${suffix}`)
         await machine.getByText(/last known/).waitFor()
         assert.equal(await machine.getByText(/^last received/).locator('time').getAttribute('datetime'), report.last_report_at)
-        assert.equal(await machine.locator('[data-state]').textContent(), badge, 'last-known card must show the authoritative badge')
-        assert.equal(await machine.locator('[data-state]').getAttribute('data-state'), badge, 'badge styling must match the authoritative state')
+        const status = machine.getByText(badge, { exact: true })
+        await status.waitFor()
+        assert.ok(await status.evaluate((node, tone) => node.classList.contains(tone), badge === 'critical' ? 'text-danger' : 'text-orange'),
+          'badge styling must match the authoritative state')
       } else {
         await button(page, 'show retired').click()
         api.failRead = !!recover
