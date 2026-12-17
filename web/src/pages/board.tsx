@@ -9,7 +9,7 @@ import { boardBlockedChords, shortcuts } from '../shortcuts'
 import { classifyScene, elbowNotice, imageNotice, invalidSceneNotice, linkNotice } from '../boardScene'
 import { Dialog, openDialog } from '../Dialog'
 import { ListMore, ListRows } from '../ListDetail'
-import { NameField, buttonStyle, composing, Button, Icon, PageState } from '../ui'
+import { NameField, buttonStyle, composing, Button, Icon, Note, PageState, StatusBadge } from '../ui'
 import { BoardFailure, renderPng, type Change } from './boardApi'
 import { BoardSession } from './boardSession'
 import { boardTrashPath, moveBoardToTrash } from './boardTrash'
@@ -49,7 +49,7 @@ const trimTitle = (name: string) => name.replace(/^\p{White_Space}+|\p{White_Spa
 // Inline rename: Enter or a press anywhere else saves, Escape cancels. The title updates at once and rolls back on
 // failure. A failed or invalid name is never lost: a press outside an invalid field closes it, and the field opens
 // with that name again. Errors show in `notices`, below the header and any recovery banner, and let presses through.
-function BoardTitle({ title, rename, notices }: { title: string; rename: (title: string) => Promise<void>; notices: HTMLElement | null }) {
+function BoardTitle({ title, rename, notices, editable }: { title: string; editable: boolean; rename: (title: string) => Promise<void>; notices: HTMLElement | null }) {
   const [draft, setDraft] = useState<string | null>(null)
   const [tried, setTried] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
@@ -97,7 +97,7 @@ function BoardTitle({ title, rename, notices }: { title: string; rename: (title:
     : `the name was not saved (${failure}). select the title to try again.`
   const close = (focusTitle: boolean) => { editing.current = false; refocus.current = focusTitle; setTried(false); setDraft(null) }
   const save = (focusTitle: boolean) => {
-    if (!editing.current || draft === null) return
+    if (!editable || !editing.current || draft === null) return
     if (!valid) { setTried(true); return }
     const next = trimTitle(draft)
     kept.current = null
@@ -109,11 +109,11 @@ function BoardTitle({ title, rename, notices }: { title: string; rename: (title:
   }
   const leave = () => {
     if (!editing.current || draft === null) return
-    if (valid) save(false)
+    if (editable && valid) save(false)
     else { kept.current = draft; close(false) }
   }
   const error = message && notices && createPortal(<p id="board-title-error" className="pointer-events-none absolute top-[4px] left-[12px] m-0 box-border max-w-[min(48ch,calc(100%-24px))] border border-solid border-[var(--color-line-control)] rounded-[var(--radius-control)] bg-canvas px-[8px] py-[4px] font-mono text-[12px]/[18px] text-danger [@media(width<=700px)]:top-[76px] [@media(width<=700px)]:left-[8px] [@media(width<=700px)]:max-w-[calc(100%-16px)]" role="alert">{message}</p>, notices)
-  if (draft !== null) return <><h1 className="m-0 flex min-w-0 text-[14px]/[18px]" aria-label={title}><NameField ref={field} className="board-title-input w-[min(100%,40ch)] min-h-target-pointer max-[700px]:min-h-target-coarse pointer-coarse:min-h-target-coarse px-[10px] focus-visible:-outline-offset-[1px] pointer-coarse:text-[16px]" aria-label="board title" autoFocus value={draft}
+  if (draft !== null) return <><h1 className="m-0 flex min-w-0 text-[14px]/[18px]" aria-label={title}><NameField ref={field} className="board-title-input w-[min(100%,40ch)] min-h-target-pointer max-[700px]:min-h-target-coarse pointer-coarse:min-h-target-coarse px-[10px] focus-visible:-outline-offset-[1px] pointer-coarse:text-[16px]" aria-label="board title" autoFocus readOnly={!editable} value={draft}
     aria-invalid={invalid || undefined} aria-describedby={message ? 'board-title-error' : undefined}
     onFocus={event => event.currentTarget.select()} onChange={event => setDraft(event.target.value)} onBlur={leave}
     onKeyDown={event => {
@@ -123,7 +123,7 @@ function BoardTitle({ title, rename, notices }: { title: string; rename: (title:
       if (event.key === 'Enter') save(true)
       else { kept.current = null; close(true) }
     }} /></h1>{error}</>
-  return <><h1 className="m-0 flex min-w-0 text-[14px]/[18px]" aria-label={title}><Button ref={trigger} className="ghost flex h-auto! min-w-target-pointer min-h-target-pointer max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-w-full gap-1.5 py-2 text-left text-fg focus-visible:-outline-offset-[2px] [@media(hover:hover)]:hover:bg-selected [&>.icon]:hidden [&>.icon]:size-[14px] [&>.icon]:text-muted pointer-coarse:[&>.icon]:block" title={title} aria-label="rename board"
+  return <><h1 className="m-0 flex min-w-0 text-[14px]/[18px]" aria-label={title}><Button ref={trigger} disabled={!editable} className="ghost flex h-auto! min-w-target-pointer min-h-target-pointer max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-w-full gap-1.5 py-2 text-left text-fg focus-visible:-outline-offset-[2px] [@media(hover:hover)]:hover:bg-selected [&>.icon]:hidden [&>.icon]:size-[14px] [&>.icon]:text-muted pointer-coarse:[&>.icon]:block" title={title} aria-label="rename board"
     aria-describedby={message ? 'board-title-error' : undefined}
     onClick={() => { if (closedByPress.current) return; editing.current = true; setFailure(null); setTried(kept.current !== null); setDraft(kept.current ?? title) }}><span className="min-w-0 wrap-anywhere font-mono text-[16px]/[22px] font-normal">{title}</span><Icon name="edit" /></Button></h1>{error}</>
 }
@@ -172,6 +172,7 @@ function Revisions({ changes }: { changes: Change[] }) {
 function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
   const [session] = useState(() => new BoardSession(id, restoreElements))
   const view = useSyncExternalStore(session.subscribe, session.getSnapshot)
+  const editable = view.transport === 'live'
   useAgentContextRef('board', view.ready && view.transport !== 'trashed' ? id : null, view.title)
   const dark = useDark()
   const [panel, setPanel] = useState<'history' | 'image' | null>(null)
@@ -201,9 +202,9 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
   const fitted = useRef(false)
   const attach = useCallback((api: ExcalidrawImperativeAPI) => { editor.current = api; session.attach({ getSceneElementsIncludingDeleted: api.getSceneElementsIncludingDeleted, replace: elements => api.updateScene({ elements, captureUpdate: CaptureUpdateAction.NEVER }) }) }, [session])
   useEffect(() => {
-    session.start()
+    session.openEditor()
     const leave = () => session.stop()
-    const enter = () => session.start()
+    const enter = session.openEditor
     window.addEventListener('pagehide', leave)
     window.addEventListener('pageshow', enter)
     void font.load().catch(() => {})
@@ -217,7 +218,7 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
     }
     setMarks(previous => previous.length === elements.length && previous.every((element, i) => element === elements[i]) ? previous : elements)
     setZoom(state.zoom.value)
-    session.changed(elements, state)
+    if (session.getSnapshot().transport === 'live') session.changed(elements, state)
   }, [session])
   useEffect(() => {
     const entries = view.peers.filter(peer => peer.connected).map((peer, i) => {
@@ -247,16 +248,16 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
     message={<>{view.title ? `${view.title} was` : 'this board was'} moved to trash, from another tab or by an agent.{view.dirty && ' your unsaved changes were not saved.'} restore it from trash to keep working.</>}
     action={<div className="actions flex flex-wrap items-center gap-1.5"><Link data-primitive="" data-ui="button" className={`${buttonStyle} button primary min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={boardTrashPath}>open trash</Link><Link data-primitive="" data-ui="button" className={`${buttonStyle} button ghost min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to="/board">all boards</Link></div>} />
   if (!view.ready) return view.transport === 'error' || view.transport === 'resync' || view.transport === 'disconnected'
-    ? <main className="grid h-full w-full max-w-data mx-auto place-content-center justify-items-start p-0"><title>board · neenmachine</title><h1>board unavailable</h1><p role="alert">{view.issue ?? 'the board could not connect'}</p><Button className="min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse" onClick={session.reconnect}>retry</Button></main>
+    ? <main className="grid h-full w-full max-w-data mx-auto place-content-center justify-items-start p-0"><title>board · neenmachine</title><h1>board unavailable</h1><p role="alert">{view.issue ?? 'the board could not connect'}</p><Button className="min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse" onClick={session.openEditor}>retry</Button></main>
     : <main className="board-loading [.content:has(>&)]:overflow-hidden grid h-full w-full max-w-data mx-auto grid-rows-[52px_minmax(0,1fr)] gap-px bg-line-soft p-0" aria-label="loading board" aria-busy="true"><title>board · neenmachine</title><div className="bg-canvas bg-[linear-gradient(90deg,transparent,var(--color-hover),transparent)] bg-size-[35%_100%]" /><div className="bg-canvas" /></main>
   const close = () => { setPanel(null); session.showHistory(false) }
   // An open edit conflict holds unsaved edits that a save cannot send; trash waits until it is resolved.
   const conflicted = view.conflict.length > 0
   const moveToTrash = async () => {
-    if (conflicted) return
+    if (conflicted || !editable) return
     setTrashing(true)
     // Unsaved edits reach the server first, so undo brings them back.
-    const saved = await session.flush()
+    const saved = await session.flush() && session.getSnapshot().transport === 'live'
     if (!saved) notice.error('your changes could not be saved, so the board was not moved to trash.')
     if (!saved || !await moveBoardToTrash({ id, title: view.title }, () => navigate('/board'), () => { reopen(); navigate(`/board/${encodeURIComponent(id)}`) })) setTrashing(false)
   }
@@ -272,12 +273,12 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
     <title>{`${view.title} · board · neenmachine`}</title>
     <header className="z-[5] flex min-h-[52px] min-w-0 flex-none items-center gap-2 bg-toolbar pr-3 pl-[8px] [@media(width<=700px)]:grid [@media(width<=700px)]:grid-cols-[auto_minmax(0,1fr)] [@media(width<=700px)]:p-[8px]">
       <Link data-primitive="" data-ui="button" className={`${buttonStyle} button ghost min-h-target-pointer min-w-target-pointer flex-none [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse`} to="/board" aria-label="back to boards"><span aria-hidden="true">←</span><span className="[@media(width<=700px)]:hidden">boards</span></Link>
-      <div className="board-title min-w-0 flex-1"><BoardTitle title={view.title} rename={session.rename} notices={notices} /><p className="m-0 mt-[2px] flex min-w-0 gap-[8px] pl-[11px] font-mono text-[12px]/[18px] tabular-nums text-muted pointer-coarse:[.board-title:has(.board-title-input)_>_&]:hidden" role="status"><span className={`board-connection ${view.transport} wrap-anywhere before:mr-[5px] before:mb-px before:inline-block before:size-[6px] before:rounded-[50%] ${view.transport === 'live' ? 'before:bg-positive' : view.transport === 'disconnected' ? 'before:bg-muted' : 'before:bg-warning'}`}>{view.transport === 'resync' ? 'refresh required' : view.transport}</span><span>{view.saving ? 'saving…' : view.dirty ? 'draft unsaved' : `revision ${view.revision}`}</span></p></div>
+      <div className="board-title min-w-0 flex-1"><BoardTitle title={view.title} rename={session.rename} notices={notices} editable={editable} /><p className="m-0 mt-[2px] flex min-w-0 gap-[8px] pl-[11px] font-mono text-[12px]/[18px] tabular-nums text-muted pointer-coarse:[.board-title:has(.board-title-input)_>_&]:hidden" role="status"><span className={`board-connection ${view.transport} wrap-anywhere before:mr-[5px] before:mb-px before:inline-block before:size-[6px] before:rounded-[50%] ${view.transport === 'live' ? 'before:bg-positive' : view.transport === 'disconnected' ? 'before:bg-muted' : 'before:bg-warning'}`}>{view.transport === 'resync' ? 'refresh required' : view.transport}</span>{!editable && <span>read only</span>}<span>{view.saving ? 'saving…' : view.dirty ? 'draft unsaved' : `revision ${view.revision}`}</span></p></div>
       <div className="flex items-center gap-[8px] [@media(width<=700px)]:flex-wrap [@media(width<=700px)]:col-span-full [@media(width<=700px)]:justify-start">
         {view.peers.length > 0 && <details className="board-peers relative z-[5] font-mono text-[12px]/[18px]"><summary className="flex min-h-target-pointer min-w-target-pointer cursor-pointer items-center px-2 text-muted [@media(width<=700px)]:min-h-target-coarse [@media(width<=700px)]:min-w-target-coarse pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse">{view.peers.length} here</summary><ul className="absolute right-0 m-0 min-w-[190px] list-none border border-solid border-[var(--color-line-control)] rounded-[var(--radius-control)] bg-canvas p-[8px]">{view.peers.map(peer => <li className="p-[4px] wrap-anywhere" key={peer.presence_id}>{peer.actor.name} · {peer.presence_id.slice(-4)} · {peer.connected ? peer.status : 'reconnecting'}</li>)}</ul></details>}
         <Button className="min-h-target-pointer min-w-target-pointer [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" onClick={event => openDialog(event, () => { setPanel('history'); void session.showHistory(true) })}>history</Button>
         <Button className="min-h-target-pointer min-w-target-pointer [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" onClick={event => openDialog(event, () => setPanel('image'))}>view board image</Button>
-        <Button className="danger [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" busy={trashing} aria-disabled={conflicted || undefined} aria-describedby={conflicted ? 'board-trash-blocked' : undefined} onClick={() => void moveToTrash()}>{trashing ? 'moving to trash…' : 'move to trash'}</Button>
+        <Button className="danger [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" busy={trashing} disabled={!editable} aria-disabled={conflicted || undefined} aria-describedby={conflicted ? 'board-trash-blocked' : undefined} onClick={() => void moveToTrash()}>{trashing ? 'moving to trash…' : 'move to trash'}</Button>
         {conflicted && <span id="board-trash-blocked" className="font-mono text-[12px]/[18px] text-muted">resolve the conflict to move to trash</span>}
       </div>
     </header>
@@ -289,7 +290,7 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
         <Button className="[@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" compact busy={view.saving} disabled={!!view.deletedConflict || view.transport !== 'live'} onClick={() => session.recover('retry')}>retry my changes</Button>
         <Button className="[@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" compact busy={view.saving} title="discard unsaved board changes" onClick={() => session.recover('reload')}>reload and discard draft</Button>
       </div>
-    </section> : (view.issue || view.transport === 'resync' || view.transport === 'disconnected') && <section className="flex flex-none items-center justify-between gap-[8px] border-b [border-bottom-style:solid] border-line-soft bg-canvas px-[12px] py-[8px] font-mono text-[12px]/[18px] [@media(width<=700px)]:flex-col [@media(width<=700px)]:items-start"><p className="m-0 wrap-anywhere" role="alert">{view.issue ?? 'live updates disconnected; draft stays here'}</p><div className="flex items-center gap-[8px] [@media(width<=700px)]:flex-wrap [@media(width<=700px)]:justify-end">{view.transport === 'resync' || view.transport === 'disconnected' ? <Button className="min-h-target-pointer min-w-target-pointer [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" onClick={session.reconnect}>reconnect</Button> : view.dirty ? <Button className="min-h-target-pointer min-w-target-pointer [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" onClick={session.retry}>retry</Button> : <Button className="min-h-target-pointer min-w-target-pointer [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" data-prevent-outside-click={blockedNotice ? true : undefined} ref={blockedNotice ? dismissButton : undefined} tabIndex={blockedNotice ? 0 : undefined} onClick={blockedNotice ? dismissBlockedNotice : session.dismiss}>dismiss</Button>}</div></section>}
+    </section> : (view.issue || view.transport === 'resync' || view.transport === 'disconnected') && <section className="flex flex-none items-center justify-between gap-[8px] border-b [border-bottom-style:solid] border-line-soft bg-canvas px-[12px] py-[8px] font-mono text-[12px]/[18px] [@media(width<=700px)]:flex-col [@media(width<=700px)]:items-start"><p className="m-0 wrap-anywhere" role="alert">{view.issue ?? 'live updates disconnected; draft stays here'}</p><div className="flex items-center gap-[8px] [@media(width<=700px)]:flex-wrap [@media(width<=700px)]:justify-end">{!editable || view.transport === 'resync' || view.transport === 'disconnected' ? <Button className="min-h-target-pointer min-w-target-pointer [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" onClick={session.reconnect}>reconnect</Button> : view.dirty ? <Button className="min-h-target-pointer min-w-target-pointer [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" onClick={session.retry}>retry</Button> : <Button className="min-h-target-pointer min-w-target-pointer [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" data-prevent-outside-click={blockedNotice ? true : undefined} ref={blockedNotice ? dismissButton : undefined} tabIndex={blockedNotice ? 0 : undefined} onClick={blockedNotice ? dismissBlockedNotice : session.dismiss}>dismiss</Button>}</div></section>}
     <div className="relative z-[6] h-0 flex-none" ref={setNotices} />
     {/* The page's landing: the shell focuses the editor in it once it mounts, so single-key tools work at once. */}
     <section className="board-canvas relative isolate min-h-0 flex-1 overflow-hidden bg-canvas" aria-label="board canvas" data-landing onPointerUpCapture={() => session.setGesture(false)} onPointerCancelCapture={() => session.setGesture(false)} onPointerLeave={() => session.point(null)} onClickCapture={event => {
@@ -306,6 +307,7 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
       }
       session.notice(issue)
     }} onKeyDownCapture={event => {
+      if (!editable) return
       if (event.target instanceof HTMLElement && event.target.closest('textarea, input:not([type="radio"]), [contenteditable="true"]')) return
       const key = event.key.toLowerCase()
       const mod = event.metaKey || event.ctrlKey
@@ -320,13 +322,15 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
         else session.retry()
       }
     }}>
-      <Excalidraw excalidrawAPI={attach} initialData={initialData} onChange={changed} onPointerUpdate={({ button, pointer }) => { session.setGesture(button === 'down'); session.point({ x: pointer.x, y: pointer.y }) }} theme={dark ? 'dark' : 'light'} zenModeEnabled UIOptions={editorOptions} validateEmbeddable={() => false}
+      <Excalidraw excalidrawAPI={attach} initialData={initialData} onChange={changed} onPointerUpdate={({ button, pointer }) => { if (editable) { session.setGesture(button === 'down'); session.point({ x: pointer.x, y: pointer.y }) } }} viewModeEnabled={!editable} theme={dark ? 'dark' : 'light'} zenModeEnabled UIOptions={editorOptions} validateEmbeddable={() => false}
         onInsertScene={(elements, source) => {
+          if (!editable) return false
           const result = classifyScene(elements, source)
           if (result.issue !== undefined) { session.notice(result.issue); return false }
           return result.elements
         }}
         onPaste={(data, event) => {
+          if (!editable) return false
           const transfer = event?.clipboardData
           const issue = transferIssue(transfer) ?? (data.spreadsheet ? spreadsheetNotice : undefined) ??
             (event?.type === 'drop' && (data.elements || data.mixedContent || transfer?.types.includes('application/vnd.excalidrawlib+json'))
@@ -334,7 +338,7 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
           if (issue) session.notice(issue)
           return !issue
         }} />
-      {view.empty && <div className="pointer-events-none absolute inset-[45%_0_auto] text-center text-[13px] text-muted">empty canvas · choose a tool to start</div>}
+      {view.empty && <div className="pointer-events-none absolute inset-[45%_0_auto] text-center text-[13px] text-muted">{editable ? 'empty canvas · choose a tool to start' : 'empty canvas'}</div>}
       <div className="board-zoom absolute bottom-[max(12px,env(safe-area-inset-bottom))] left-[14px] z-[4] flex bg-toolbar text-fg [@media(width<=700px)]:top-[8px] [@media(width<=700px)]:bottom-auto [@media(width<=700px)]:left-[8px]" aria-label="canvas zoom">
         <button className="min-h-[40px] min-w-target-pointer cursor-pointer touch-manipulation bg-transparent px-[6px] py-0 text-inherit [font:inherit] focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-fg focus-visible:-outline-offset-[2px] [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" aria-label="zoom out" onClick={() => changeZoom(Math.max(.1, zoom - .1))}>−</button>
         <button className="min-h-[40px] min-w-target-pointer cursor-pointer touch-manipulation bg-transparent px-[6px] py-0 text-inherit [font:inherit] focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-fg focus-visible:-outline-offset-[2px] [@media(width<=700px)]:min-w-target-coarse [@media(width<=700px)]:min-h-target-coarse pointer-coarse:min-w-target-coarse pointer-coarse:min-h-target-coarse" aria-label="reset zoom" onClick={() => changeZoom(1)}>{Math.round(zoom * 100)}%</button>
@@ -346,10 +350,10 @@ function BoardEditor({ id, reopen }: { id: string; reopen: () => void }) {
       {closeButton => <>
       {closeButton}
       {view.historyLoading && !view.history.length && <p role="status">loading operations…</p>}
-      {view.historyError && !view.historyError.older && <p role="alert">{view.historyError.message} <Button className="min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse" onClick={() => void session.loadHistory()}>retry</Button></p>}
-      {!view.historyLoading && !view.historyError && !view.history.length && <p>no operations yet</p>}
-      <ol ref={historyList} className="board-history m-0 list-none p-0">{view.history.map(item => <li className="min-h-[47px] px-3 py-2.5 odd:bg-stripe wrap-anywhere [scroll-margin:var(--focus-space)] [&_p:not(:has(.text-action))]:mt-[4px] [&_p:not(:has(.text-action))]:mb-[8px] [&_p]:text-muted" key={item.operation_id} tabIndex={-1}>
-        <strong>{item.summary}</strong><p>{item.actor.name} · revision {item.board_revision} · <time dateTime={item.occurred_at}>{new Date(item.occurred_at).toLocaleString()}</time></p>
+      {view.historyError && !view.historyError.older && <Note tone="danger" role="alert">{view.historyError.message} <Button className="min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse" onClick={() => void session.loadHistory()}>retry</Button></Note>}
+      {!view.historyLoading && !view.historyError && !view.history.length && <Note>no operations yet</Note>}
+      <ol ref={historyList} className="board-history my-3 ms-1 list-none border-s border-line-strong p-0">{view.history.map(item => <li className="relative min-w-0 ps-4 pb-4 last:pb-0 before:absolute before:-start-1 before:top-2 before:size-[7px] before:bg-fg wrap-anywhere [scroll-margin:var(--focus-space)] [&_p:not(:has(.text-action))]:mt-[4px] [&_p:not(:has(.text-action))]:mb-[8px] [&_p]:text-muted" key={item.operation_id} tabIndex={-1}>
+        <p className="m-0 flex flex-wrap items-center gap-2"><strong className="text-fg">{item.summary}</strong><StatusBadge>revision {item.board_revision}</StatusBadge></p><p>{item.actor.name} · <time dateTime={item.occurred_at}>{new Date(item.occurred_at).toLocaleString()}</time></p>
         {scene && item.touched_ids.length > 0 && <Touched ids={item.touched_ids} scene={scene} show={touched => showElements([touched])} />}
         {item.can_undo
           ? <Button busy={view.saving} disabled={view.dirty || view.transport !== 'live'} onClick={() => void session.undoOperation(item.operation_id)}>undo operation</Button>

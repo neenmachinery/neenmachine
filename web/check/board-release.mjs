@@ -1,6 +1,6 @@
 // Slice 4 manual browser proof; slice 6 release gate. CI integration: /tasks?view=tickets&id=NM-43.
 // From repo root: uv sync --locked; (cd web && bun install --frozen-lockfile && bun run --bun build)
-// With Caddy and Playwright Chromium + WebKit: node web/check/board-release.mjs [visual FULL_SHA EMPTY_PRIVATE_DIR]
+// With Caddy and Playwright Chromium + WebKit: node web/check/board-release.mjs [read-only | visual FULL_SHA EMPTY_PRIVATE_DIR]
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -19,8 +19,8 @@ const doublePress = 500
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const [mode, sha, evidenceArg, ...extra] = process.argv.slice(2)
-assert(mode === undefined || mode === 'visual' && /^[0-9a-f]{40}$/.test(sha) && evidenceArg && !extra.length,
-  'usage: node web/check/board-release.mjs [visual FULL_SHA EMPTY_PRIVATE_DIR]')
+assert(mode === undefined || mode === 'read-only' && !sha || mode === 'visual' && /^[0-9a-f]{40}$/.test(sha) && evidenceArg && !extra.length,
+  'usage: node web/check/board-release.mjs [read-only | visual FULL_SHA EMPTY_PRIVATE_DIR]')
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
 const evidence = evidenceArg && resolve(evidenceArg)
 if (evidence) {
@@ -99,6 +99,58 @@ async function fixture(origin, elements, title = 'release check board') {
   return { url: `${origin}/board/${id}`, id, apply, stored }
 }
 
+async function readOnlyBoard(browser, origin, denial) {
+  const board = await fixture(origin, [rect])
+  assert.equal((await board.stored()).revision, 1)
+  const page = await browser.newPage({ serviceWorkers: 'block' })
+  await page.route('**/*', route => {
+    const request = route.request()
+    if (new URL(request.url()).origin !== origin) return route.abort()
+    if (request.method() === 'GET') return route.continue()
+    if (denial === 'forbidden' && request.url().endsWith('/presence')) return route.fulfill({ status: 403, json: { detail: 'presence denied' } })
+    return route.abort()
+  })
+  try {
+    await page.goto(board.url)
+    assert.equal(await rendered(page).then(() => true, () => false), true,
+      `P-06 (${denial}): GET scene revision 1 paints a visible canvas without a successful presence write`)
+    await revision(page, 1)
+    await page.locator(denial === 'forbidden' ? '.board-connection.resync' : '.board-connection.reconnecting').waitFor({ timeout })
+    await rendered(page)
+    assert.equal(await page.getByText('read only', { exact: true }).isVisible(), true)
+    assert.equal(await page.getByRole('button', { name: 'move to trash' }).isEnabled(), false)
+  } finally {
+    await page.close()
+  }
+}
+
+async function boardLifecycle(browser, origin) {
+  const page = await browser.newPage({ serviceWorkers: 'block' })
+  page.setDefaultTimeout(timeout)
+  // These writes go only to the disposable scratch board service.
+  await page.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
+  const title = 'board release lifecycle'
+  try {
+    await page.goto(`${origin}/board`)
+    await page.getByLabel('create a board').fill(title)
+    await page.getByRole('button', { name: 'create board', exact: true }).click()
+    await page.locator('.board-connection.live').waitFor()
+    await revision(page, 0)
+    const url = page.url()
+    await page.getByRole('button', { name: 'move to trash', exact: true }).click()
+    await page.waitForURL(`${origin}/board`)
+    await page.getByRole('link', { name: 'trash', exact: true }).click()
+    await page.getByRole('button', { name: `restore ${title}`, exact: true }).click()
+    await page.getByRole('button', { name: 'open', exact: true }).click()
+    await page.waitForURL(url)
+    await page.locator('.board-connection.live').waitFor()
+    await revision(page, 0)
+    console.log('  list create → editor → trash → restore → same editor')
+  } finally {
+    await page.close()
+  }
+}
+
 async function checkBoard(browser, origin, elements, mobile, test) {
   const board = await fixture(origin, elements)
   // WebKit may bypass Playwright routing when the production worker controls the page.
@@ -124,6 +176,7 @@ async function checkBoard(browser, origin, elements, mobile, test) {
   try {
     await page.goto(board.url)
     await canvas(page).waitFor()
+    await page.locator('.board-connection.live').waitFor()
     await revision(page, elements.length ? 1 : 0)
     if (elements.length) await rendered(page)
     else await page.getByText('empty canvas · choose a tool to start', { exact: true }).waitFor()
@@ -311,6 +364,7 @@ async function targetedAdd(page, { id, stored }, action, checkPaint) {
     assert.deepEqual(latest.touched_ids, [element.id])
     assert.equal(latest.can_undo, true)
     await page.reload()
+    await page.locator('.board-connection.live').waitFor()
     await revision(page, after.revision)
     await rendered(page)
     assert.deepEqual(await stored(), after)
@@ -530,6 +584,7 @@ async function layerOrder(page, { id, stored, url }) {
     await waitForFront(page, [165, 216, 255])
     await waitForFront(peer, [165, 216, 255])
     await page.reload()
+    await page.locator('.board-connection.live').waitFor()
     await revision(page, 2)
     await waitForFront(page, [165, 216, 255])
     assert.deepEqual((await stored()).elements.map(row => row.element.id), ['overlap', 'mark'])
@@ -761,7 +816,7 @@ async function selectiveUndo(page, { id, apply, stored }) {
   await update({ ...peer, y: 160 }, 3)
   await revision(page, 6)
   await page.getByRole('button', { name: 'history', exact: true }).click()
-  const target = page.locator('.board-history > li').filter({ hasText: ' · revision 6 · ' })
+  const target = page.locator('.board-history > li').filter({ has: page.getByText('revision 6', { exact: true }) })
   await target.waitFor()
   await namedControls(page, 'board history')
   const undoPath = `**/boards/${id}/operations/*/undo`
@@ -1019,6 +1074,10 @@ for module in (db, migration, storage, scene, render, layout):
         }
         continue
       }
+      for (const denial of ['blocked', 'forbidden']) await readOnlyBoard(browser, origin, denial)
+      console.log(`${engine.name()}: P-06 (blocked and forbidden) passed`)
+      if (mode === 'read-only') continue
+      await boardLifecycle(browser, origin)
       await sceneIngress(browser, origin)
       await pasteRoutes(browser, origin)
       await checkBoard(browser, origin, [rect, { ...rect, id: 'far-mark', x: rect.x + 5 * rect.width, y: rect.y + 4 * rect.height }], false, libraryAdd)

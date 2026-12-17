@@ -215,6 +215,28 @@ export class BoardSession {
     const life = this.life = new AbortController()
     void this.connect(life.signal, forceScene || !this.base)
   }
+  // Only the Board editor preloads. A validated scene is the baseline for the normal watch resume.
+  openEditor = () => {
+    if (this.life) return
+    if (this.base) { this.start(); return }
+    const life = this.life = new AbortController()
+    this.publish({ transport: 'loading', issue: undefined })
+    void this.preloadEditor(life)
+  }
+  private async preloadEditor(life: AbortController) {
+    try {
+      const scene = await api.getScene(this.board, life.signal)
+      if (life.signal.aborted) return
+      this.loadInitialScene(snapshot(scene))
+      this.publish({ title: scene.title, revision: scene.revision, empty: !this.draft?.size, ready: true, issue: undefined })
+    } catch (e) {
+      if (!life.signal.aborted && !this.trashed(e)) this.publish({ transport: 'error', issue: message(e) })
+      return
+    } finally {
+      if (this.life === life) this.life = undefined
+    }
+    if (!life.signal.aborted) this.start()
+  }
   stop = () => {
     this.life?.abort(); this.life = undefined
     this.stream?.abort(); this.stream = undefined
@@ -224,6 +246,7 @@ export class BoardSession {
     this.gesture = false; this.busy = false
     if (this.localWrite?.waiting) { this.localWrite = undefined; this.publish({ saving: false }) }
     this.endPresence()
+    if (this.state.transport === 'live') this.publish({ transport: 'reconnecting' })
   }
   // Another tab or an agent moved the board to trash: every route now refuses it, so stop and say so.
   private trashed(e: unknown) {
@@ -318,14 +341,15 @@ export class BoardSession {
     const next = snapshot(scene)
     if (next.cursor < attachedCursor || (this.base && next.cursor < this.base.cursor)) throw new Error('scene is older than the attached watch')
     if (this.base) this.integrate(next, this.localWrite?.cursor !== undefined && next.cursor >= this.localWrite.cursor ? this.localWrite.operation : undefined)
-    else {
-      this.base = next; this.draft = next.elements
-      this.initialScene = hydrate(this.restore, next.elements, next.revisions)
-    }
+    else this.loadInitialScene(next)
     this.reading = false
     this.drain()
     this.publish({ title: scene.title, revision: this.base!.revision, empty: !this.draft?.size, ready: true })
     this.live()
+  }
+  private loadInitialScene(scene: Baseline) {
+    this.initialScene = hydrate(this.restore, scene.elements, scene.revisions)
+    this.base = scene; this.draft = scene.elements
   }
   private drain() {
     if (!this.base || this.reading || this.busy || this.gesture || this.localWrite?.waiting) return
