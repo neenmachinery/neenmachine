@@ -5,7 +5,7 @@ import { Dialog } from '../Dialog'
 import { holdFocusForWrite, useFocusWhen, useUnknownResult } from '../formWrite'
 import { Time } from '../Time'
 import { notice } from '../notice'
-import { Input, Button, focusLanding, RadioGroup } from '../ui'
+import { Input, Button, focusLanding, Note, RadioGroup, readingStyle } from '../ui'
 import { ArtifactRefusal } from './artifactCommands'
 import { api, type Crumb } from './artifactsApi'
 import { pageLink, type PageSource, type PublishedPage, type SourceKind } from './pagesApi'
@@ -21,9 +21,9 @@ type Command = { action: 'publish'; kind?: never } | { action: 'publish'; kind: 
 const sourceKinds = [{ value: 'upload', label: 'upload file' }, { value: 'artifact', label: 'artifact' }, { value: 'folder', label: 'folder' }]
 
 function PublishLimits() {
-  return <details className="text-muted [&>summary]:w-fit [&>summary]:content-center [&>summary]:cursor-pointer [&>p:first-of-type]:mt-[8px]">
+  return <details className="text-muted [&>summary]:w-fit [&>summary]:content-center [&>summary]:cursor-pointer [&_p]:text-[15px]/[1.6]">
     <summary>publishing limits</summary>
-    <p>use a standalone HTML file, or a ZIP or folder with <code>index.html</code> at its root. use relative asset paths.</p>
+    <pre className="my-2 border p-3 whitespace-pre-wrap wrap-anywhere font-mono text-[13px]/[1.6]"><code>{'page.zip / folder\n├── index.html  (required)\n└── assets/     (use relative paths)'}</code></pre>\n    <p>you can also publish a standalone HTML file.</p>
     <p>no authored <code>&lt;base&gt;</code>, direct workers (including module workers), forms, popups, persistent storage, or server router fallback.</p>
     <p>external loads are limited to scripts and styles from cdn.jsdelivr.net, unpkg.com, cdnjs.cloudflare.com, and esm.sh.</p>
   </details>
@@ -54,7 +54,7 @@ export function RevokePublication({ page, onClose, onRevoked }: {
       event.preventDefault()
       write.mutate({ revoke: page }, { onSuccess: () => complete(onRevoked) })
     }}>
-      {!online && <p role="status">{pagesOffline}</p>}
+      {!online && <Note role="status" className="my-2">{pagesOffline}</Note>}
       {write.error && <p ref={errorRef} tabIndex={-1} className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{write.error.message}</p>}
       <div className="actions flex flex-wrap items-center gap-1.5">{cancel}<Button type="submit" className="danger" busy={write.isPending} failed={write.isError}
         disabled={!online || blocked}>{write.isPending ? 'revoking…' : 'revoke page'}</Button></div>
@@ -173,7 +173,7 @@ export function Publication({ command, onClose, onSaved }: {
         const note = onSaved ? await onSaved(page) : void navigate(pageLink(page.id))
         notice.success(`${replace ? 'page replaced. the published link is unchanged.' : 'page published.'}${note ? ` ${note}` : ''}`)
       }))}>
-        {!online && <p role="status">{pagesOffline}</p>}
+        {!online && <Note role="status" className="my-2">{pagesOffline}</Note>}
         {missing && <p ref={missingRef} id={`${id}-missing`} aria-labelledby={`${id}-missing`} tabIndex={-1} className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">this page is no longer published. the replacement draft was not saved to the server.</p>}
         {stale ? <div>
           <p>draft saved <Time iso={new Date(draft.savedAt).toISOString()} />. its server version differs from the current page.</p>
@@ -194,11 +194,11 @@ export function Publication({ command, onClose, onSaved }: {
             onSource={(chosen, ready = true) => { write.reset(); setSourceNamed(ready); edit({ source: chosen?.id ?? '', name: chosen?.name ?? '' }) }} />)}
           {step === 1 && sourceError && <p ref={sourceErrorRef} tabIndex={-1} className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{sentence(write.error?.message ?? '')} choose a different {draft.kind === 'folder' ? 'folder' : 'file'}.</p>}
           {step === 2 && <>
-            <p className="publication-file flex flex-wrap items-center gap-[8px] [&>strong]:min-w-0"><span className="text-muted">from</span><strong>{draft.name}</strong></p>
+            <p className="publication-file border border-code-line bg-code-bg px-3 py-2 text-code-fg"><span className="text-muted">from </span><code>{draft.name}</code></p>
             <label><span>title <span className="text-muted">(optional)</span></span><Input ref={titleField}  name="title" autoComplete="off" enterKeyHint="go" value={draft.title}
               placeholder={html ? ownTitle ?? derivedTitle : 'the page’s own title'} aria-describedby="publication-title-hint" onChange={event => edit({ title: event.currentTarget.value })} /></label>
             {/* The hint names the default title in full; a long one is cut in the field. */}
-            <p id="publication-title-hint" className="text-muted">{html ? <>leave empty to use <span className="wrap-anywhere">“{ownTitle ?? derivedTitle}”</span>.</>
+            <p id="publication-title-hint" className={`${readingStyle} text-muted`}>{html ? <>leave empty to use <span className="wrap-anywhere">“{ownTitle ?? derivedTitle}”</span>.</>
               : <>leave empty to use the title in page.json or index.html, or <span className="wrap-anywhere">“{derivedTitle}”</span> if neither has one.</>}</p>
           </>}
         </fieldset>}

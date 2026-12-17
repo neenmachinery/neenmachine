@@ -6,7 +6,7 @@ import { notice } from '../notice'
 import { Time } from '../Time'
 import { size } from '../size'
 import { ariaKeys, shortcuts } from '../shortcuts'
-import { buttonStyle, IconButton, iconButtonStyle, Button, focusLanding, Glyph, ignoreHotkey, Menu, PageState } from '../ui'
+import { buttonStyle, IconButton, iconButtonStyle, Button, focusLanding, Glyph, ignoreHotkey, Menu, Note, PageState } from '../ui'
 import { setUrlParams } from '../urlParams'
 import { copyText } from './artifactCommands'
 import { useBridge } from './pageBridge'
@@ -127,6 +127,7 @@ export function Component() {
   // A menu item gives focus to the menu button first, so a dialog it opens returns focus there.
   const open = (action: 'history' | 'replace' | 'revoke') => () => { more.current?.focus(); setHeld(page); setDialog({ action, page }) }
   // A page's place among its series' live parts, when the series has two or more.
+  const reload = () => setReloads(count => count + 1)
   const parts = page.series ? seriesParts(query.data ?? [], page.series.slug) : []
   const at = parts.findIndex(part => part.id === page.id)
   const series = parts.length >= 2 && at >= 0 ? { parts, at, title: seriesTitle(parts) } : undefined
@@ -135,10 +136,15 @@ export function Component() {
     <ReaderBar title={page.title} onBack={goBack} backRef={backButton} cue={<FrameLoading slow={slow} />}
       label={series && <span className="wrap-anywhere font-mono text-[11px]/[16px] text-muted tabular-nums" title={series.title}>part {series.at + 1} of {series.parts.length} · {series.title}</span>}>
       {series && <SeriesNav {...series} reader={reader} navRef={steps} onStep={(step, to) => { stepped.current = { step, to }; recordStep(reader, to) }} />}
-      <a data-primitive="" data-ui="button" className={`${buttonStyle} button flex-none whitespace-nowrap [@media(max-width:700px)]:text-[14px] [@media(max-width:700px)]:px-[8px] [@media(max-width:700px)]:py-0 [@media(max-width:700px)]:[background:none] [@media(max-width:700px)]:text-muted min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} href={page.url} target="_blank" rel="noopener noreferrer" aria-label="open live page"><span>open<span className="[@media(max-width:700px)]:hidden"> live page</span></span></a>
+      {/* A sandboxed iframe can fire load for a blank or blocked document. Keep a way out even after load. */}
+      <a data-primitive="" data-ui="button" className={`${buttonStyle} button flex-none min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-[700px]:min-h-target-coarse max-[700px]:px-2`} href={page.url} target="_blank" rel="noopener noreferrer"><span className="max-[700px]:grid max-[700px]:text-start"><span className="text-muted">page blank?</span>{' '}<span>open live page</span></span></a>
       <NotesButton id={page.id} open={notesOpen} beside={beside} buttonRef={notesButton} onToggle={() => setNotesOpen(!notesOpen)} />
-      <PageActions page={page} online={online} series={series} more={more} open={open} onReload={() => setReloads(reloads => reloads + 1)} />
+      <PageActions page={page} online={online} series={series} more={more} open={open} onReload={reload} />
     </ReaderBar>
+    {slow && <Note tone="warn" className="my-0 max-w-none mx-3" label="page is taking longer to load">
+      <div className="flex flex-wrap items-center gap-2"><p className="m-0">you can retry the reader or open the live page above.</p>
+        <Button tabIndex={0} onClick={() => { if (more.current) focusLanding(more.current); reload() }}>retry reader</Button></div>
+    </Note>}
     {preview !== undefined && <PreviewStrip page={page} preview={preview} shown={shown} failed={failed} online={online} onLeave={leavePreview} />}
     {/* The frame keeps its parent and place whether the notes show or not: moving an iframe reloads its page. The notes
         come first in the DOM (Tab: bar, notes, frame) and show on the right. */}
@@ -173,9 +179,11 @@ function PageActions({ page, online, series, more, open, onReload }: {
       {/* The bar cuts the series' name on a phone, and touch has no tooltip: the menu shows it whole. */}
       {series && <span>part {series.at + 1} of {series.parts.length} · {series.title}</span>}
       <span className="wrap-anywhere select-all" title={page.url}>{page.url}</span>
-      <span>updated&nbsp;<Time iso={page.updated_at} /></span>
-      {/* A line may break before a separator, never after it. */}
-      <span>version&nbsp;{page.version} ·&nbsp;{page.file_count}&nbsp;{page.file_count === 1 ? 'file' : 'files'} ·&nbsp;{size(page.size)}</span>
+      <span className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 border-t border-line-soft pt-1 [&>span:nth-child(even)]:text-fg">
+        <span>updated</span><span><Time iso={page.updated_at} /></span>
+        <span>version</span><span>{page.version}</span>
+        <span>files</span><span>{page.file_count} · {size(page.size)}</span>
+      </span>
       {!online && <span>offline. reconnect to mark done, open history, replace, or revoke this page.</span>}</span>}>
     <button type="button" onClick={() => void copyText(page.url, 'cannot copy here. open this menu again and select the link under the actions.')}>copy link</button>
     <button type="button" onClick={onReload}>reload page</button>
@@ -254,7 +262,7 @@ function PageFrame({ page, onSlow, here }: { page: PublishedPage; onSlow: (slow:
 function ReaderBar({ title, label, onBack, backRef, loading, cue, children }: {
   title: string; label?: ReactNode; onBack: () => void; backRef?: Ref<HTMLButtonElement>; loading?: boolean; cue?: ReactNode; children?: ReactNode
 }) {
-  return <header className="page-reader-bar relative box-border flex min-h-[52px] min-w-0 flex-none flex-wrap items-center gap-1 bg-toolbar px-3 py-1 [&>.frame-loading]:inset-x-0 [&>.frame-loading]:-bottom-px [&_.icon-button]:flex-none max-[700px]:pt-[max(4px,env(safe-area-inset-top))] max-[700px]:ps-[max(12px,env(safe-area-inset-left))] max-[700px]:pe-[max(12px,env(safe-area-inset-right))] max-[700px]:[&_button]:min-h-target-coarse max-[700px]:[&_button]:min-w-target-coarse">
+  return <header className="page-reader-bar relative box-border flex min-h-[52px] min-w-0 flex-none flex-wrap items-center gap-1 border-b border-line-soft bg-toolbar px-3 py-1 [&>.frame-loading]:inset-x-0 [&>.frame-loading]:-bottom-px [&_.icon-button]:flex-none max-[700px]:pt-[max(4px,env(safe-area-inset-top))] max-[700px]:ps-[max(12px,env(safe-area-inset-left))] max-[700px]:pe-[max(12px,env(safe-area-inset-right))] max-[700px]:[&_button]:min-h-target-coarse max-[700px]:[&_button]:min-w-target-coarse">
     <Button ref={backRef}  tabIndex={0} data-landing className="ghost flex-none whitespace-nowrap [@media(max-width:700px)]:text-[14px]" aria-label="back to pages" title="back to pages (esc)" onClick={onBack}><span aria-hidden="true">←</span>pages</Button>
     <div className="mx-1.5 flex min-w-0 flex-1 flex-col justify-center max-[700px]:order-first max-[700px]:basis-full">
       {loading ? <p className="text-muted m-0 wrap-anywhere font-mono text-[16px]/[22px] font-normal" role="status">{title}</p> : <h1 className="m-0 wrap-anywhere font-mono text-[16px]/[22px] font-normal" title={title}>{title}</h1>}{label}</div>
@@ -265,9 +273,26 @@ function ReaderBar({ title, label, onBack, backRef, loading, cue, children }: {
 
 // The list is still loading, or this page is not in it.
 function Missing({ pending, online, error, back, onBack, retry }: { pending: boolean; online: boolean; error: boolean; back: Back; onBack: () => void; retry: ReactNode }) {
-  if (pending) return <main className="page-reader relative flex h-full w-full max-w-data mx-auto flex-col p-0 [@media(max-width:700px)]:pb-[env(safe-area-inset-bottom)]" aria-busy="true"><title>pages · neenmachine</title><ReaderBar title="loading page…" onBack={onBack} loading /></main>
+  if (pending) return <PendingReader key={back.state.focus} onBack={onBack} />
   const message = !online ? `${pagesOffline} this page is not in the saved results.`
     : error ? 'could not load this page.' : 'the link is wrong, or the page is no longer published.'
   return <PageState title={error || !online ? 'page unavailable' : 'page not found'} page="pages" role={error ? 'alert' : undefined} message={message}
     action={<div className="actions flex flex-wrap items-center gap-1.5">{error && retry}<Link data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={back.to}>back to pages</Link></div>} />
+}
+
+// The publication request can stall before an iframe exists. Reloading the route can start a fresh request even
+// while the initial query is in flight; the original request can still finish if the reader chooses to wait.
+function PendingReader({ onBack }: { onBack: () => void }) {
+  const [slow, setSlow] = useState(false)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSlow(true), 8_000)
+    return () => window.clearTimeout(timer)
+  }, [])
+  return <main className="page-reader relative flex h-full w-full max-w-data mx-auto flex-col p-0 [@media(max-width:700px)]:pb-[env(safe-area-inset-bottom)]" aria-busy={!slow || undefined}>
+    <title>pages · neenmachine</title>
+    <ReaderBar title="loading page…" onBack={onBack} loading cue={<FrameLoading slow={slow} />} />
+    {slow && <Note tone="warn" className="mx-3" label="page details are taking longer to load">
+      <Button tabIndex={0} onClick={() => window.location.reload()}>retry reader</Button>
+    </Note>}
+  </main>
 }
