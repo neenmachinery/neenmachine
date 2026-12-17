@@ -74,6 +74,9 @@ MAIN_FEATURES = (
     context.FEATURE,  # send_host_context: the channel envelope (D4)
     "session_history_fidelity",  # tool rows and cards from history (D6)
 )
+# Optional (ZETA-522): abort only the turn a named delivery started. Without it
+# the runner keeps the proof-based abort (D3).
+ABORT_EXPECTED = "abort_expected_delivery"
 # An admission never waits longer than this for the resident controller.
 ENQUEUE_DEADLINE = 5
 WINDOW = "session_tree_budget_window"
@@ -1613,6 +1616,7 @@ class MainThreadRunner:
         self._getter = None
         self._abort_proof = None
         self._aborts_sent = set()
+        self._conditional_abort = False
 
     async def register_cause(self, event_id, *, work, context, ttl_seconds=None):
         """Stage an immutable local registration for the next controller wake."""
@@ -1668,6 +1672,7 @@ class MainThreadRunner:
                     self._getter = None
                 self._abort_proof = None
                 self._aborts_sent.clear()
+                self._conditional_abort = False
                 self._clear_foreground()
                 if self.tools:
                     self.tools.end_main()
@@ -2015,8 +2020,11 @@ class MainThreadRunner:
 
     async def _negotiate(self, client):
         required = (*FEATURES, *MAIN_FEATURES)
-        info = await client.call("hello", protocol_version="1.2", features=required)
+        info = await client.call(
+            "hello", protocol_version="1.2", features=(*required, ABORT_EXPECTED)
+        )
         client.check_hello(info, "ask", required)
+        self._conditional_abort = ABORT_EXPECTED in info["capabilities"]["features"]
         methods = info["capabilities"].get("requests")
         if (
             not isinstance(methods, list)
@@ -2195,6 +2203,7 @@ class MainThreadRunner:
         outcome = await self._delivery_status(client, active)
         if outcome == "delivered" and active.state == "dispatching":
             await self.thread.transition(active.id, "running")
+            active = await self.thread.active()  # running: the send was acked
         if outcome == "unknown" and active.state == "running":
             raise ThreadInvariant("confirmed delivery disappeared")
         return active, outcome
@@ -2514,9 +2523,15 @@ class MainThreadRunner:
         return False
 
     async def _abort_if_proven(self, client, active):
-        """Send one foreground abort for a requested stop of the proven target.
+        """Send one foreground abort per attachment for a requested stop.
 
-        Zeta abort has no delivery condition (ZETA-522 is not bound). Residual
+        With ABORT_EXPECTED negotiated, the abort names the active delivery
+        after its send ack (state running): zeta checks ownership and cancels
+        in one step, so it never cancels another turn. A `skipped` reply means
+        the delivery's turn is not running; replay decides its terminal, and
+        nothing is retried.
+
+        Without it (the pin), only a proven target is aborted (D3). Residual
         race: the turn can end and a notification turn start between the proof
         and zeta handling `abort`; foreground scope then cancels that
         notification turn, and zeta schedules one follow-up for it. Children,
@@ -2524,14 +2539,27 @@ class MainThreadRunner:
         """
         if (
             active is None
-            or self._abort_proof != "proven"
+            or not (
+                active.state == "running"
+                if self._conditional_abort
+                else self._abort_proof == "proven"
+            )
             or active.id in self._aborts_sent
             or not await self.thread.abort_requested(active.id)
         ):
             return
         self._aborts_sent.add(active.id)
-        result = await client.call("abort", scope="foreground")
-        if type(result.get("aborted")) is not bool:
+        condition = (
+            {"expected_delivery_id": active.delivery_id}
+            if self._conditional_abort
+            else {}
+        )
+        result = await client.call("abort", scope="foreground", **condition)
+        aborted = result.get("aborted")
+        if type(aborted) is not bool or (
+            "skipped" in result
+            and (aborted or result["skipped"] not in ("no_turn", "other_turn"))
+        ):
             raise Unavailable("invalid abort reply")
 
     def _frame_queued(self, client):
