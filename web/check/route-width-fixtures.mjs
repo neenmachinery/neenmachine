@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { matchRoutes } from 'react-router'
 import { healthFixture } from './machine-health-fixture.mjs'
 
 const now = new Date().toISOString()
@@ -222,8 +223,8 @@ const fixtures = [
   { label: 'artifact-missing', path: '/artifacts/missing', responses: { '/artifacts/api/files/missing': absent }, sentinel: 'main :text("this file does not exist")' },
   { label: 'artifact-image-viewer', path: `/artifacts/${artifacts[3].id}`, responses: artifactResponses, sentinel: 'main .preview img', setup: page => page.locator('.preview-open').press('Enter'), settled: '[role=dialog] .viewer-stage' },
   { label: 'board-empty', path: '/board', responses: { '/board/api/boards': collection([]) }, sentinel: 'main :text-is("no boards yet.")', setup: page => page.locator('#board-title').fill(board.title) },
-  { label: 'board-editor', path: boardPath, responses: editor, sentinel: '.board-canvas .excalidraw', content: [board.title], wideShot: true, boardPresence: true },
-  { label: 'board-history', path: boardPath, responses: editor, sentinel: '.board-canvas .excalidraw', setup: click('button', 'history'), settled: '[role=dialog] .board-history', boardPresence: true },
+  { label: 'board-editor', path: boardPath, responses: editor, sentinel: '.board-connection.live', content: [board.title], wideShot: true, boardPresence: true },
+  { label: 'board-history', path: boardPath, responses: editor, sentinel: '.board-canvas .excalidraw', setup: click('button', 'history'), settled: '[role=dialog] .board-history li', boardPresence: true },
   { label: 'board-loading', path: boardPath, responses: editor, hold: `${boardApi}/scene`, boardPresence: true, sentinel: '.board-loading' },
   { label: 'board-error', path: boardPath, responses: { [`${boardApi}/scene`]: failed }, boardPresence: true, sentinel: 'h1:text-is("board unavailable")' },
   { label: 'board-trashed', path: boardPath, responses: { [`${boardApi}/scene`]: { status: 410, json: { code: 'board_trashed', detail: 'board is in trash' } } }, boardPresence: true, sentinel: 'main :text("restore it from trash to keep working")' },
@@ -288,6 +289,16 @@ const fixtures = [
   { label: 'route-error', path: '/artifacts/error', responses: { '/artifacts/api/files/error': failed }, sentinel: 'main [role=alert]' },
   { label: 'not-found', path: '/width-fixture-not-found', responses: {}, sentinel: 'main h1:text-is("not found")' },
 ]
+
+// Keep the proof tied to main's declarations, including named detail routes and the wildcard.
+const main = await readFile(new URL('../src/main.tsx', import.meta.url), 'utf8')
+const inventory = [...main.matchAll(/path: '(\/[^']*|\*)', (?:name|Component):/g)].map(([, path]) => ({ path }))
+const representatives = ['home-services', 'activity-list', 'agent-transcript', 'artifacts-root', 'board-index',
+  'health-machines', 'pages-library-series-continue', 'relay-conversations', 'tasks-tickets', 'artifact-text',
+  'board-trash', 'board-editor', 'pages-reader', 'not-found', 'board-history']
+const routeFor = fixture => matchRoutes(inventory, fixture.path)?.at(-1)?.route.path
+assert.deepEqual(new Set(fixtures.filter(f => representatives.includes(f.label)).map(routeFor)), new Set(inventory.map(r => r.path)),
+  'representative fixtures must cover every registered route in main.tsx')
 
 const viewports = [{ width: 1440, height: 900 }, { width: 1920, height: 1080 }, { width: 390, height: 844 }]
 
@@ -433,7 +444,7 @@ export async function assertRouteWidths(browser, engine, base) {
   let cases = 0
   const selected = fixtures.filter(fixture => !process.env.SWEEP_WIDTH_PREFIX || fixture.label.startsWith(process.env.SWEEP_WIDTH_PREFIX))
   assert.ok(selected.length, 'width fixture selection must not be empty')
-  for (const fixture of selected) for (const viewport of viewports) for (const colorScheme of directory ? ['light', 'dark'] : ['light']) {
+  for (const fixture of selected) for (const viewport of viewports) for (const colorScheme of ['light', 'dark']) {
     const label = `${engine} ${viewport.width}x${viewport.height} ${colorScheme} ${fixture.label} ${fixture.path}`
     const mobile = viewport.width === 390
     const context = await browser.newContext({ viewport, colorScheme, hasTouch: mobile, isMobile: mobile, serviceWorkers: 'block', reducedMotion: 'reduce' })
@@ -490,7 +501,7 @@ export async function assertRouteWidths(browser, engine, base) {
           console.log(`geometry ${label} ${JSON.stringify(geometry)}`)
         }
       }
-      if (directory && (viewport.width !== 1920 || fixture.wideShot)) {
+      if (directory && representatives.includes(fixture.label) && viewport.width !== 1920) {
         await page.screenshot({ path: join(directory, `${engine}-${viewport.width}-${colorScheme}-${fixture.label}.png`), animations: 'disabled', timeout: 5000 })
       }
       failures.push(...(await inspect(page, fixture, viewport, engine)).map(finding => `${label}: ${JSON.stringify(finding)}`))

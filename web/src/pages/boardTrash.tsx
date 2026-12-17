@@ -5,7 +5,7 @@ import { ListMore, ListRows } from '../ListDetail'
 import { focusLost, notice } from '../notice'
 import { actsOnOnePress, isSecondPress } from '../onePress'
 import { Ago } from '../Time'
-import { buttonStyle, Button, ContentHeader } from '../ui'
+import { buttonStyle, Button, ContentHeader, Note, StatusBadge } from '../ui'
 import { BoardFailure, type BoardSummary, listTrash, purgeBoard, restoreBoard, type TrashedBoard, trashBoard } from './boardApi'
 
 export const PAGE_SIZE = 50
@@ -177,15 +177,15 @@ export function Component() {
         <section className="[&>.list-note]:mt-[12px] [&>.list-note]:p-0" aria-labelledby="trash-heading">
           <h2 className="mx-[8px] mt-[24px] mb-[8px] text-[13px]/[18px]" id="trash-heading">in trash</h2>
           {pages.total === 0 ? (
-            <div className="m-0 px-[8px] py-[16px] text-muted"><p className="m-0 text-fg">trash is empty</p><p className="m-0">boards you move to trash stay here for 30 days.</p></div>
+            <Note><p>trash is empty</p><p>boards you move to trash stay here for 30 days.</p></Note>
           ) : (<>
-            <p className="mx-[8px] mt-0 mb-[12px] text-muted">boards in trash are deleted permanently after 30 days.</p>
+            <Note tone="warn">boards in trash are deleted permanently after 30 days.</Note>
             <ul ref={list} className="m-0 list-none p-0">
               {pages.items.map((board) => (
                 <li key={board.id} data-board={board.id} className="flex flex-wrap items-center gap-x-[16px] gap-y-[6px] py-[6px] pl-[8px]">
                   <span className="grid min-w-0 flex-1 gap-[2px] [@media(width<=480px)]:basis-full">
                     <span className="min-w-0 wrap-anywhere [@media(width<=480px)]:w-full [@media(width<=480px)]:whitespace-normal [@media(width<=480px)]:wrap-anywhere">{board.title}</span>
-                    <span className="flex flex-none gap-[12px] whitespace-nowrap font-mono text-[12px]/[18px] text-muted [@media(width<=480px)]:w-full [@media(width<=480px)]:gap-[8px] flex-wrap gap-y-0"><span>deleted <Ago iso={board.deleted_at} /></span><span>{purges(board.purge_at)}</span></span>
+                    <span className="flex flex-none gap-[12px] whitespace-nowrap font-mono text-[12px]/[18px] text-muted [@media(width<=480px)]:w-full [@media(width<=480px)]:gap-[8px] flex-wrap gap-y-0"><span>deleted <Ago iso={board.deleted_at} /></span><StatusBadge tone="warn">{purges(board.purge_at)}</StatusBadge></span>
                   </span>
                   <span className="board-trash-actions ml-auto flex flex-none gap-[4px]">
                     <Button ref={actsOnOnePress} busy={busy.has(board.id)} failed={failed === board.id} aria-label={`restore ${board.title}`} onClick={() => void restore(board)}>
@@ -219,7 +219,7 @@ function PurgeDialog({ board, onClose, onPurged }: { board: TrashedBoard; onClos
   return <Dialog open title={`delete ${board.title} permanently?`} intent="danger" busy={busy} onOpenChange={onClose}
     description="the board and its history are deleted. this cannot be undone.">
     {(cancel, complete) => <>
-      {error && <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{error}</p>}
+      {error && <Note tone="danger" role="alert">{error}</Note>}
       <div className="actions flex flex-wrap items-center gap-1.5 dialog-actions mt-2.5">{cancel}
         <Button className="danger" busy={busy} onClick={async () => {
           setBusy(true)

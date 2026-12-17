@@ -7,11 +7,11 @@ import { changedIds, closure, equal, hydrate, projectScene, validateRelationship
 type Baseline = { cursor: number; revision: number; order: string[]; elements: Elements; revisions: Map<string, number> }
 type Transport = 'loading' | 'live' | 'reconnecting' | 'disconnected' | 'resync' | 'error' | 'trashed'
 type Status = {
-  transport: Transport; title: string; revision: number; empty: boolean; ready: boolean
+  transport: Transport; title: string; revision: number; empty: boolean; ready: boolean; editable: boolean
   peers: api.Presence[]; saving: boolean; dirty: boolean; issue?: string; conflict: api.Change[]; deletedConflict?: string
   history: api.HistoryItem[]; historyLoading: boolean; historyError?: { message: string; older: boolean }; historyNext: number | null; undoFailure?: { operation: string; message: string; changes: api.Change[] }
 }
-const initial: Status = { transport: 'loading', title: '', revision: 0, empty: true, ready: false, peers: [], saving: false, dirty: false, conflict: [], history: [], historyLoading: false, historyNext: null }
+const initial: Status = { transport: 'loading', title: '', revision: 0, empty: true, ready: false, editable: false, peers: [], saving: false, dirty: false, conflict: [], history: [], historyLoading: false, historyNext: null }
 const delay = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
   const end = () => { clearTimeout(timer); signal.removeEventListener('abort', end); resolve() }
   const timer = setTimeout(end, ms)
@@ -240,6 +240,15 @@ export class BoardSession {
     if (id) void api.done(this.board, id).catch(() => {})
   }
   private async connect(signal: AbortSignal, fresh: boolean) {
+    // Open the canvas from GET before joining. Only the attached watch can enable editing.
+    if (!this.base) {
+      try { await this.refreshScene(signal) }
+      catch (e) {
+        if (!signal.aborted && !this.trashed(e)) this.publish({ transport: 'error', issue: message(e) })
+        return
+      }
+      if (signal.aborted) return
+    }
     let elapsed = 0
     let latency = 200
     let from = this.base?.cursor ?? 0
@@ -263,7 +272,7 @@ export class BoardSession {
             this.replacePeers(frame.presence)
             if (fresh) {
               this.reading = true
-              sceneRead = this.refreshScene(link.signal, frame.cursor).catch(e => { if (!link.signal.aborted && !this.trashed(e)) { this.lastError = message(e); link.abort() } })
+              sceneRead = this.refreshScene(link.signal, frame.cursor).then(() => { if (!link.signal.aborted) this.live() }).catch(e => { if (!link.signal.aborted && !this.trashed(e)) { this.lastError = message(e); link.abort() } })
             } else this.live()
             elapsed = 0; latency = 200
           } else {
@@ -311,8 +320,8 @@ export class BoardSession {
       if (elapsed >= 40000) { this.endPresence(); fresh = true; elapsed = 0 }
     }
   }
-  private live() { this.publish({ transport: 'live' }); this.schedule(); this.schedulePresence() }
-  private async refreshScene(signal: AbortSignal, attachedCursor: number) {
+  private live() { this.publish({ transport: 'live', editable: true }); this.schedule(); this.schedulePresence() }
+  private async refreshScene(signal: AbortSignal, attachedCursor = 0) {
     const scene = await api.getScene(this.board, signal)
     if (signal.aborted) return
     const next = snapshot(scene)
@@ -325,7 +334,6 @@ export class BoardSession {
     this.reading = false
     this.drain()
     this.publish({ title: scene.title, revision: this.base!.revision, empty: !this.draft?.size, ready: true })
-    this.live()
   }
   private drain() {
     if (!this.base || this.reading || this.busy || this.gesture || this.localWrite?.waiting) return
@@ -411,6 +419,7 @@ export class BoardSession {
   private renames = 0
   private savedTitle = ''
   rename = async (title: string) => {
+    if (!this.state.editable) return
     const previous = this.state.title
     if (!this.renames++) this.savedTitle = previous
     this.publish({ title })
