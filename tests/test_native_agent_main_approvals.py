@@ -1,6 +1,8 @@
 """Faults across the dormant approval journal, not the live adapter routes."""
 
 import asyncio
+import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
@@ -660,6 +662,18 @@ def test_additive_migration_and_rollback_open(tmp_path, monkeypatch):
             {"type": "decision", "result": None},
             {"type": "result", "result": "not_run"},
         ]
-        await exercise_legacy(legacy, "rollback", 2)
+        additive_schema = "SELECT name,sql FROM sqlite_master WHERE name LIKE 'main_thread%' OR name='approval_presenters' ORDER BY name"
+        schema = rows(additive_schema)
+        fixture = Path(__file__).with_name("fixtures") / "agent_pre_slice3_reader.py"
+        rollback = await asyncio.to_thread(
+            subprocess.run,
+            [sys.executable, "-I", str(fixture), legacy, main.conversation_id, id],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        assert rollback.returncode == 0, rollback.stderr
+        assert rows(additive_schema) == schema
 
     run_peer(tmp_path, check, ApprovalPeer)

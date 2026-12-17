@@ -170,9 +170,9 @@ def completed_turns(session, rows, cursor):
     turns, segment = [], []
     for row in rows:
         if row.get("event") == "served_turn_end":
-            turns.append(_read_turn(session, segment, row["data"]))
+            turns.append((_read_turn(session, segment, row["data"]), segment))
             cursor = row["id"]
-            segment.clear()
+            segment = []
         else:
             segment.append(row)
     incomplete = any(
@@ -181,4 +181,4 @@ def completed_turns(session, rows, cursor):
         or row.get("event") in ("turn_start", Z2_CLAIM)
         for row in segment
     )
-    return turns, cursor, incomplete
+    return turns, cursor, segment, incomplete

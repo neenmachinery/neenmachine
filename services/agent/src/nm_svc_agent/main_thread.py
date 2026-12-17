@@ -251,28 +251,51 @@ def _warn(db, metric, day, used, limit):
             )
 
 
-def _observe_tree(db, snapshot, day, *, live=False):
-    session = snapshot["root_session_id"]
-    bound = db.execute("""SELECT zeta_session FROM conversations JOIN main_thread
+def _bound_session(db):
+    return db.execute("""SELECT zeta_session FROM conversations JOIN main_thread
         ON conversations.id=main_thread.conversation_id""").fetchone()[0]
-    if session != bound:
-        raise ThreadInvariant("tree root mismatch")
-    previous = db.execute(
+
+
+def _tree_usage(db, session):
+    row = db.execute(
         "SELECT day,snapshot FROM main_thread_tree_usage WHERE session=?", (session,)
     ).fetchone()
-    baseline = 0
-    if previous:
-        old_day, encoded = previous
-        old = json.loads(encoded)
-        if old["limits"] != snapshot["limits"] or old_day > day:
-            raise ThreadInvariant("tree accounting disagreement")
-        if any(snapshot["used"][m] < v for m, v in old["used"].items()):
-            # A queued warning can predate the latest authoritative status.
-            if live and all(snapshot["used"][m] <= v for m, v in old["used"].items()):
-                return
+    return (row[0], json.loads(row[1])) if row else (None, None)
+
+
+def _usage_at_most(left, right):
+    return all(value <= right["used"][metric] for metric, value in left["used"].items())
+
+
+def _current_usage(day, snapshot, previous_day, previous, sampled_after):
+    if sampled_after is not None and sampled_after[0] > day:
+        raise ThreadInvariant("tree accounting disagreement")
+    if previous is None:
+        return snapshot
+    if previous["limits"] != snapshot["limits"] or previous_day > day:
+        raise ThreadInvariant("tree accounting disagreement")
+    if _usage_at_most(previous, snapshot):
+        return snapshot
+    if previous_day != day or not _usage_at_most(snapshot, previous):
+        raise ThreadInvariant("tree accounting regressed")
+    # Live frames can be queued behind a newer commit. For a polled snapshot,
+    # only accept that explanation if it did not regress from before the RPC.
+    if sampled_after is not None:
+        sampled_day, floor = sampled_after
+        if sampled_day != day or (
+            floor is not None and not _usage_at_most(floor, snapshot)
+        ):
             raise ThreadInvariant("tree accounting regressed")
-        if old_day < day:
-            baseline = old["used"]["tokens"]
+    return previous
+
+
+def _observe_tree(db, snapshot, day, sampled_after):
+    session = snapshot["root_session_id"]
+    if session != _bound_session(db):
+        raise ThreadInvariant("tree root mismatch")
+    previous_day, previous = _tree_usage(db, session)
+    current = _current_usage(day, snapshot, previous_day, previous, sampled_after)
+    baseline = previous["used"]["tokens"] if previous_day and previous_day < day else 0
     db.execute(
         "INSERT OR IGNORE INTO main_thread_token_days VALUES (?,?,?)",
         (session, day, baseline),
@@ -281,24 +304,38 @@ def _observe_tree(db, snapshot, day, *, live=False):
         "SELECT baseline FROM main_thread_token_days WHERE session=? AND day=?",
         (session, day),
     ).fetchone()[0]
-    db.execute(
-        "INSERT OR REPLACE INTO main_thread_tree_usage VALUES (?,?,?)",
-        (session, day, json.dumps(snapshot)),
-    )
-    used = snapshot["used"]["tokens"] - baseline
+    if current is snapshot:
+        db.execute(
+            "INSERT OR REPLACE INTO main_thread_tree_usage VALUES (?,?,?)",
+            (session, day, json.dumps(current)),
+        )
+    used = current["used"]["tokens"] - baseline
     _warn(db, "tokens", day, used, TOKEN_LIMIT)
-    return (
-        "tree_budget_exhausted"
-        if snapshot["exhausted"]
-        else "daily_token_limit"
-        if used >= TOKEN_LIMIT
-        else None
-    )
+    if current["exhausted"]:
+        return "tree_budget_exhausted"
+    if used >= TOKEN_LIMIT:
+        return "daily_token_limit"
+    return None
 
 
-def _enqueue(db, event, route, bound, snapshot):
-    if receipt := _receipt(db, route):
-        return receipt
+def _admission_refusal(db, day, snapshot, sampled_after):
+    if sampled_after is not None and (
+        reason := _observe_tree(db, snapshot, day, sampled_after)
+    ):
+        return reason
+    count = db.execute(
+        """INSERT INTO main_thread_daily_admission VALUES (?,1)
+           ON CONFLICT(day) DO UPDATE SET accepted_events=accepted_events+1
+           WHERE accepted_events < ? RETURNING accepted_events""",
+        (day, EVENT_LIMIT),
+    ).fetchone()
+    if not count:
+        return "daily_event_limit"
+    _warn(db, "events", day, count[0], EVENT_LIMIT)
+    return None
+
+
+def _validate_inbound(event):
     if event.sent_at.utcoffset() is None:
         raise ValueError("Expected a timezone-aware send time.")
     if event.channel not in ("web", "imessage") or event.authority not in (
@@ -306,29 +343,25 @@ def _enqueue(db, event, route, bound, snapshot):
         "read_only",
     ):
         raise ValueError("Invalid event authority.")
-    current = db.execute("""SELECT zeta_session FROM conversations JOIN main_thread
-        ON conversations.id=main_thread.conversation_id""").fetchone()[0]
-    if current != bound:
+
+
+def _enqueue(db, event, route, bound, snapshot, sampled_after):
+    if receipt := _receipt(db, route):
+        return receipt
+    _validate_inbound(event)
+    if _bound_session(db) != bound:
         raise ThreadInvariant("admission session changed")
     received = now()
-    day = received[:10]
-    reason = _observe_tree(db, snapshot, day) if bound else None
-    count = None
-    if reason is None:
-        count = db.execute(
-            """INSERT INTO main_thread_daily_admission VALUES (?,1)
-               ON CONFLICT(day) DO UPDATE SET accepted_events=accepted_events+1
-               WHERE accepted_events < ? RETURNING accepted_events""",
-            (day, EVENT_LIMIT),
-        ).fetchone()
-        if count:
-            _warn(db, "events", day, count[0], EVENT_LIMIT)
-        else:
-            reason = "daily_event_limit"
+    reason = _admission_refusal(db, received[:10], snapshot, sampled_after)
+    return _write_receipt(db, event, route, received, reason)
+
+
+def _write_receipt(db, event, route, received, reason):
+    accepted = reason is None
     conversation = db.execute("SELECT conversation_id FROM main_thread").fetchone()[0]
     identity = uuid4().hex
-    delivery = str(uuid4()) if count else None
-    if count:
+    delivery = str(uuid4()) if accepted else None
+    if accepted:
         policy = event.presentation
         db.execute(
             """INSERT INTO main_thread_events
@@ -350,10 +383,17 @@ def _enqueue(db, event, route, bound, snapshot):
         )
     db.execute(
         "INSERT INTO main_thread_receipts VALUES (?,?,?,?,?,?,?,?)",
-        (identity, *route, conversation, received, identity if count else None, reason),
+        (
+            identity,
+            *route,
+            conversation,
+            received,
+            identity if accepted else None,
+            reason,
+        ),
     )
     return Receipt(
-        identity, conversation, delivery, "accepted" if count else "refused", reason
+        identity, conversation, delivery, "accepted" if accepted else "refused", reason
     )
 
 
@@ -449,16 +489,27 @@ class MainThread:
         if receipt := await self._db(lambda db: _receipt(db, route)):
             return receipt
         bound = (await self.checkpoint())["session_id"]
-        if bound and observe is None:
-            raise ThreadInvariant("bound admission requires current tree status")
-        snapshot = await observe(bound) if bound else None
+        snapshot, sampled_after = await self._admission_sample(bound, observe)
         return await self._db(
-            lambda db: _enqueue(db, event, route, bound, snapshot), write=True
+            lambda db: _enqueue(db, event, route, bound, snapshot, sampled_after),
+            write=True,
         )
 
-    async def observe_tree(self, snapshot, *, live=False):
+    async def _admission_sample(self, bound, observe):
+        if not bound:
+            return None, None
+        if observe is None:
+            raise ThreadInvariant("bound admission requires current tree status")
+        floor = await self._tree_sample_floor(bound)
+        return await observe(bound), floor
+
+    async def _tree_sample_floor(self, session):
+        return await self._db(lambda db: (now()[:10], _tree_usage(db, session)[1]))
+
+    async def observe_tree(self, snapshot, *, sampled_after=None):
         return await self._db(
-            lambda db: _observe_tree(db, snapshot, now()[:10], live=live), write=True
+            lambda db: _observe_tree(db, snapshot, now()[:10], sampled_after),
+            write=True,
         )
 
     async def warnings(self):

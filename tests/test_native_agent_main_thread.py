@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 from nm_core.db import connect, transaction
+from nm_svc_agent import main_thread
 from nm_svc_agent.conversations import Conversations, message
 from nm_svc_agent.main_thread import (
     ChannelEvent,
@@ -334,6 +335,56 @@ def test_status_identity_migration_preserves_existing_block():
         assert ready["block"] is None and ready["status_id"] != migrated["status_id"]
         await main.ready()
         assert await main.checkpoint() == ready
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    ("tokens", "expected"),
+    [
+        (5_000_000, "daily_token_limit"),
+        (20_000_000, "tree_budget_exhausted"),
+        (200, None),
+    ],
+    ids=["daily-exhaustion", "outer-exhaustion", "mixed-regression"],
+)
+def test_overlapping_budget_samples_keep_refusal_and_validation(
+    tokens, expected, monkeypatch
+):
+    monkeypatch.setattr(main_thread, "now", lambda: "2026-12-20T12:00:00Z")
+
+    async def check():
+        main = await MainThread.open()
+        await bind_fixture(main)
+        older = inbound("older")
+        newer = inbound("newer", channel="imessage")
+        committed = []
+
+        async def new_status(_):
+            return budget_snapshot(tokens)
+
+        async def late_status(_):
+            newer_receipt = await main.enqueue(newer, observe=new_status)
+            assert newer_receipt.reason == expected
+            committed.extend(rows("SELECT * FROM main_thread_tree_usage"))
+            snapshot = budget_snapshot(100)
+            if expected is None:
+                snapshot["used"]["requests"] = 1
+                snapshot["remaining"]["requests"] -= 1
+            return snapshot
+
+        if expected is None:
+            with pytest.raises(ThreadInvariant, match="tree accounting regressed"):
+                await main.enqueue(older, observe=late_status)
+            assert rows("SELECT accepted_events FROM main_thread_daily_admission") == [
+                {"accepted_events": 1}
+            ]
+        else:
+            receipt = await main.enqueue(older, observe=late_status)
+            assert receipt.state == "refused" and receipt.reason == expected
+            assert await main.enqueue(older) == receipt
+            assert not rows("SELECT * FROM main_thread_daily_admission")
+        assert rows("SELECT * FROM main_thread_tree_usage") == committed
 
     asyncio.run(check())
 

@@ -1437,6 +1437,74 @@ def test_main_runner_post_commit_publication(tmp_path, monkeypatch, kind, fault)
     run_peer(tmp_path, test, MainPeer)
 
 
+def test_bound_runner_admits_out_of_order_status(tmp_path, monkeypatch):
+    monkeypatch.setattr(main_thread, "now", lambda: "2026-12-20T12:00:00Z")
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await bind_fixture(main)
+        peer.history.extend(main_wake("prior work")[:-1])
+        peer.running_turn = True
+        runner = runner_for(main, path)
+        attached, held = asyncio.Event(), asyncio.Event()
+        wait, write = runner._wait_for_turn, peer.write
+        delayed = None
+
+        async def wait_for_turn(*args):
+            attached.set()
+            await wait(*args)
+
+        async def delay_older_status(writer, frame):
+            nonlocal delayed
+            budget = frame.get("result", {}).get("session_tree_budget", {})
+            if budget.get("used", {}).get("tokens") == 100:
+                delayed = (writer, frame)
+                held.set()
+                return
+            await write(writer, frame)
+
+        def usage():
+            return rows("SELECT snapshot FROM main_thread_tree_usage")
+
+        monkeypatch.setattr(runner, "_wait_for_turn", wait_for_turn)
+        monkeypatch.setattr(peer, "write", delay_older_status)
+        web, text = inbound("web"), inbound("text", channel="imessage")
+        running = asyncio.create_task(runner.run())
+        older = None
+        try:
+            await asyncio.wait_for(attached.wait(), 3)
+            peer.tokens = 100
+            older = asyncio.create_task(runner.enqueue(web))
+            await asyncio.wait_for(held.wait(), 3)
+            peer.tokens = 200
+            newer = await asyncio.wait_for(runner.enqueue(text), 3)
+            committed = usage()
+            assert json.loads(committed[0]["snapshot"])["used"]["tokens"] == 200
+            await write(*delayed)
+            (first,) = await asyncio.wait_for(
+                asyncio.gather(older, return_exceptions=True), 3
+            )
+            states = [
+                getattr(result, "state", repr(result)) for result in (first, newer)
+            ]
+            assert states == ["accepted", "accepted"]
+            assert await runner.enqueue(web) == first
+            assert await runner.enqueue(text) == newer
+            assert usage() == committed
+            assert rows("SELECT accepted_events FROM main_thread_daily_admission") == [
+                {"accepted_events": 2}
+            ]
+        finally:
+            if older:
+                older.cancel()
+                await asyncio.gather(older, return_exceptions=True)
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
+        await assert_runner_closed(peer, runner)
+
+    run_peer(tmp_path, test, MainPeer)
+
+
 @pytest.mark.parametrize("fault", RPC_FAULTS)
 @pytest.mark.parametrize("method", ["resume", "status"])
 def test_budget_config_status_faults(tmp_path, monkeypatch, method, fault):
@@ -1551,14 +1619,15 @@ def test_z3_live_crossing_recovers_from_authoritative_status(
                 await cancel_here()
             await wait(*args)
 
-        async def collect(session, frame, *, live=False):
+        async def collect(session, frame, *, sampled_after=None):
+            live = sampled_after is None
             if live:
                 observing.set()
                 if fault == "suspend":
                     await asyncio.wait_for(asyncio.Event().wait(), 3)
                 if fault == "after":
                     raise Unavailable("lost event acknowledgement")
-            result = await observe(session, frame, live=live)
+            result = await observe(session, frame, sampled_after=sampled_after)
             if live and fault == "success-cancel":
                 await cancel_here()
             return result
