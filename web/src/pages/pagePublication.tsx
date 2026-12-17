@@ -194,7 +194,7 @@ export function Publication({ command, onClose, onSaved }: {
             onSource={(chosen, ready = true) => { write.reset(); setSourceNamed(ready); edit({ source: chosen?.id ?? '', name: chosen?.name ?? '' }) }} />)}
           {step === 1 && sourceError && <p ref={sourceErrorRef} tabIndex={-1} className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{sentence(write.error?.message ?? '')} choose a different {draft.kind === 'folder' ? 'folder' : 'file'}.</p>}
           {step === 2 && <>
-            <p className="publication-file border border-code-line bg-code-bg px-3 py-2 text-code-fg"><span className="text-muted">from </span><code>{draft.name}</code></p>
+            <p className="publication-file border border-code-line bg-code-bg px-3 py-2 text-code-fg"><span className="text-muted">from </span><strong><code>{draft.name}</code></strong></p>
             <label><span>title <span className="text-muted">(optional)</span></span><Input ref={titleField}  name="title" autoComplete="off" enterKeyHint="go" value={draft.title}
               placeholder={html ? ownTitle ?? derivedTitle : 'the page’s own title'} aria-describedby="publication-title-hint" onChange={event => edit({ title: event.currentTarget.value })} /></label>
             {/* The hint names the default title in full; a long one is cut in the field. */}

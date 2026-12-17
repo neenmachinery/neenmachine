@@ -47,7 +47,7 @@ export function PageNotes({ page, beside, viewing, here, opener, onClose }: {
     event.stopPropagation()
     close()
   }}>
-    <header className="flex min-h-target-pointer pointer-coarse:min-h-target-coarse flex-none items-center justify-between gap-[8px] border-b border-line-soft bg-toolbar pr-[8px] pl-[12px]"><h2 id="page-notes-title" className="m-0 text-[13px]/[18px]">notes</h2>
+    <header className="flex h-[40px] flex-none items-center justify-between gap-[8px] border-b border-line-soft bg-toolbar pr-[8px] pl-[12px]"><h2 id="page-notes-title" className="m-0 text-[13px]/[18px]">notes</h2>
       <Button className="ghost" title="close notes (esc)" onClick={close}>close</Button></header>
     <Notes {...notes} autoFocus />
   </section>
@@ -117,7 +117,7 @@ function NoteList({ shown, empty, online, state, write, onLeave }: {
   onLeave: (row: HTMLLIElement) => void
 }) {
   if (!shown.length) return <p className="text-muted">{empty}</p>
-  return <ol className="m-0 grid list-none gap-2 p-0">{shown.map(note => <Note key={note.id} note={note} online={online} {...state(note.id)}
+  return <ol className="m-0 list-none p-0">{shown.map(note => <Note key={note.id} note={note} online={online} {...state(note.id)}
     write={write} onLeave={onLeave} />)}</ol>
 }
 
@@ -208,7 +208,7 @@ function Note({ note, online, pending, failure, write, onLeave }: {
   }, [onLeave])
   const resolved = note.status === 'resolved'
   const anchor = anchorLine(note)
-  return <li ref={row} className={`page-note grid grid-cols-[minmax(0,1fr)] gap-[3px] border-s-[3px] border-muted bg-stripe ps-4 pe-2 py-[10px] [&_.button:focus-visible]:-outline-offset-2 ${note.pending ? 'opacity-60' : ''} ${resolved ? '[&_.page-note-text]:text-muted' : ''}`}
+  return <li ref={row} className={`page-note grid grid-cols-[minmax(0,1fr)] gap-[3px] border-t border-line-soft bg-stripe py-[10px] last:border-b [&_.button:focus-visible]:-outline-offset-2 ${note.pending ? 'opacity-60' : ''} ${resolved ? '[&_.page-note-text]:text-muted' : ''}`}
     aria-busy={note.pending || pending || undefined}>
     <p className="page-note-meta flex flex-wrap gap-x-[.35em] text-muted font-mono text-[12px]/[18px] min-h-[1.5em] tabular-nums wrap-anywhere [&>:not(.page-note-author,.page-note-anchor)]:flex-none">
       {!note.pending && note.author && <span className="page-note-author flex-[0_1_auto] min-w-0 wrap-anywhere" title={note.author}>{note.author}</span>}
@@ -246,7 +246,7 @@ function NoteActions({ note, online, pending, failed, write }: { note: ShownNote
     moved.current = true
     setAsking(on)
   }
-  if (asking) return <div className="actions flex flex-wrap items-center gap-1.5 mt-[4px] [&>span]:text-muted" onKeyDown={event => {
+  if (asking) return <div className="actions flex flex-wrap items-center gap-1.5 mt-[4px] [&>span]:text-muted [&>.button.ghost:first-child]:-ml-[11px]" onKeyDown={event => {
     if (event.key !== 'Escape' || composing(event)) return
     // Only the question closes, not the notes.
     event.preventDefault()
