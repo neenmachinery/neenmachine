@@ -35,6 +35,7 @@ const fixtures = [
   {
     label: 'home', path: '/', sentinel: (page) => page.getByText('ux-shell-service', { exact: true }),
     responses: {
+      '/activity/api/events': { events: [], next: null },
       '/api/services': {
         checked_at: now, error: null, revision: 'ux-shell-revision',
         storage: { data: { total: 1000, free: 500 }, artifacts: { total: 1000, free: 500 }, shared: true },
@@ -790,7 +791,7 @@ for (const [browserName, browserType] of browsers) {
     const failureContext = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', serviceWorkers: 'block' })
     const failurePage = await failureContext.newPage()
     await installFixture(failurePage, {
-      responses: { '/api/services': { checked_at: now, error: 'fixture failure', revision: 'ux-shell-revision', storage: { data: null, artifacts: null, shared: null }, services: [] } },
+      responses: { '/activity/api/events': { events: [], next: null }, '/api/services': { checked_at: now, error: 'fixture failure', revision: 'ux-shell-revision', storage: { data: null, artifacts: null, shared: null }, services: [] } },
     })
     await failurePage.goto(new URL('/', base).href)
     await failurePage.getByRole('alert').waitFor()
