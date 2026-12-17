@@ -44,7 +44,7 @@ export function AgentThread({ fullPage = false, onBack, dockBar }: { fullPage?: 
     : <StateMessage message="loading conversations…" />)
   const routeError = fullPage && !!id && !conversation && !!thread.connectionIssue
   const showComposer = !inboxState && !archived && !audit && (!id || !!conversation)
-  return <section className={`agent-thread flex min-h-0 min-w-0 flex-1 flex-col ${stage ? 'agent-thread-start overflow-y-auto [&>form]:my-auto' : ''}`} aria-label={conversation?.title ?? 'message composer'}>
+  return <section className={`agent-thread flex min-h-0 min-w-0 flex-1 flex-col ${fullPage ? 'max-[700px]:overflow-y-auto max-[700px]:[&:has(.agent-thread-bar)>.relative]:min-h-48' : ''} ${stage ? 'agent-thread-start overflow-y-auto [&>form]:my-auto' : ''}`} aria-label={conversation?.title ?? 'message composer'}>
     {dockBar ? <header className="agent-dock-bar grid flex-none grid-cols-[minmax(0,1fr)_repeat(3,auto)] grid-rows-[48px] items-center px-[8px] [&>:is(.button,.icon-button)]:row-start-1 [.agent-sheet_&]:grid-rows-[44px] [.agent-sheet_&]:px-[4px]">
       {dockBar.switcher}
       {dockBar.controls}
