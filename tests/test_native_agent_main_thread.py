@@ -7,7 +7,13 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 from nm_core.db import connect, transaction
 from nm_svc_agent.conversations import Conversations, message
-from nm_svc_agent.main_thread import ChannelEvent, MainThread, Outbound, Presentation
+from nm_svc_agent.main_thread import (
+    ChannelEvent,
+    MainThread,
+    Presentation,
+    ReplayTurn,
+    ThreadInvariant,
+)
 
 
 def rows(sql, params=()):
@@ -90,7 +96,18 @@ def test_archive_failure_rolls_back_singleton_creation():
 def test_concurrent_open_creates_exactly_one_main_on_empty_database():
     async def check():
         attempts = await asyncio.wait_for(
-            asyncio.gather(*(MainThread.open() for _ in range(12))), timeout=10
+            asyncio.gather(*(MainThread.open() for _ in range(50))), timeout=10
+        )
+        assert (
+            len(
+                {
+                    point["operation_id"]
+                    for point in await asyncio.gather(
+                        *(store.checkpoint() for store in attempts)
+                    )
+                }
+            )
+            == 1
         )
         id = attempts[0].conversation_id
         assert {store.conversation_id for store in attempts} == {id}
@@ -149,15 +166,23 @@ def test_channels_share_main_and_outbound_replay_keeps_original_owner():
             }
             for event in (imessage, web)
         ]
-        await main.record_outbound(w.id, "reply-w", "web payload")
-        assert await main.next_outbound("imessage") is None
-        assert not await main.ack_outbound("imessage", "reply-w")
-        await main.record_outbound(i.id, "reply-i", "text payload")
-        await main.record_outbound(i.id, "reply-i2", "another text reply")
-        with pytest.raises(ValueError, match="different reply"):
-            await main.record_outbound(i.id, "reply-w", "web payload")
-        with pytest.raises(ValueError, match="Unknown source"):
-            await main.record_outbound("legacy-message", "reply-invalid", "not queued")
+        await bind_fixture(main)
+        replies_by_id = {
+            w.id: (("w", "web payload"),),
+            i.id: (("i", "text payload"), ("i2", "another reply")),
+        }
+        for n in range(2):
+            receipt = await main.claim_next()
+            replies = replies_by_id.pop(receipt.id)
+            await main.transition(receipt.id, "running")
+            old = None if n == 0 else "0"
+            await main.project(
+                "root",
+                old,
+                [ReplayTurn(str(n), "completed", receipt.delivery_id, replies)],
+                str(n),
+            )
+
         # Even a future DB writer cannot attach a different channel to an accepted event.
         with (
             closing(connect("agent")) as db,
@@ -176,18 +201,73 @@ def test_channels_share_main_and_outbound_replay_keeps_original_owner():
             )
             == i
         )
-        assert await main.next_outbound("web") == Outbound(
-            "reply-w", w.id, "thread", "web payload", web.presentation
+        web_out = await main.next_outbound("web")
+        text_out = await main.next_outbound("imessage")
+        assert web_out.event_id == w.id and web_out.presentation == web.presentation
+        assert (
+            text_out.event_id == i.id and text_out.presentation == imessage.presentation
         )
-        assert await main.next_outbound("imessage") == Outbound(
-            "reply-i", i.id, "thread", "text payload", imessage.presentation
-        )
-        assert not await main.ack_outbound("web", "reply-i")
-        assert await main.ack_outbound("imessage", "reply-i")
-        assert await main.ack_outbound("imessage", "reply-i")
-        await main.record_outbound(i.id, "reply-i", "text payload")
+        assert not await main.ack_outbound("web", text_out.id)
+        assert await main.ack_outbound("imessage", text_out.id)
+        assert await main.ack_outbound("imessage", text_out.id)
         main = await MainThread.open()
-        assert (await main.next_outbound("imessage")).id == "reply-i2"
-        assert (await main.next_outbound("web")).id == "reply-w"
+        assert (await main.next_outbound("imessage")).payload == "another reply"
+        assert await main.next_outbound("web") == web_out
+
+    asyncio.run(check())
+
+
+async def bind_fixture(main):
+    # The exact create/recover RPC is not implemented. Seed only a pre-bound session.
+    await (await Conversations.open()).bind_session(main.conversation_id, "root")
+
+
+def inbound(id, *, stamp=0, channel="web", route="owner"):
+    return ChannelEvent(
+        channel=channel,
+        external_thread=route,
+        external_message_id=str(id),
+        text=f"input {id}",
+        sent_at=datetime(2026, 1, 1, tzinfo=UTC) + timedelta(seconds=stamp),
+        authority="interactive" if channel == "web" else "read_only",
+        presentation=Presentation(format="markdown", verbosity="normal"),
+    )
+
+
+def test_fifo_and_atomic_projection_rollback():
+    async def check():
+        main = await MainThread.open()
+        await bind_fixture(main)
+        newer = await main.enqueue(inbound("later", stamp=2))
+        first = await main.enqueue(inbound("first", stamp=1))
+        second = await main.enqueue(inbound("tied", stamp=1))
+        claims = await asyncio.gather(*(main.claim_next() for _ in range(12)))
+        assert {claim.id for claim in claims} == {first.id}
+        assert await main.cancel(second.id)
+        await main.transition(first.id, "running")
+        turn = ReplayTurn(
+            "turn", "completed", first.delivery_id, (("reply", "answer"),)
+        )
+        with closing(connect("agent")) as db:
+            db.execute(
+                "CREATE TRIGGER stop_projection BEFORE INSERT ON main_thread_outbound BEGIN SELECT raise(ABORT, 'stop'); END"
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="stop"):
+            await main.project("root", None, [turn], "terminal")
+        assert (await main.checkpoint())["cursor"] is None
+        assert not rows("SELECT * FROM messages")
+        assert not rows("SELECT * FROM message_text")
+        assert (await main.active()).state == "running"
+        with closing(connect("agent")) as db:
+            db.execute("DROP TRIGGER stop_projection")
+        await main.project("root", None, [turn], "terminal")
+        assert (await main.checkpoint())["cursor"] == "terminal"
+        assert rows(
+            "SELECT text FROM message_text WHERE message_text MATCH 'answer'"
+        ) == [{"text": "answer"}]
+        with pytest.raises(ThreadInvariant):
+            await main.transition(first.id, "failed", "changed terminal")
+        assert await main.enqueue(replace(inbound("first"), text="duplicate")) == first
+        assert (await main.claim_next()).id == newer.id
 
     asyncio.run(check())
