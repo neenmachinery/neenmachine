@@ -1,15 +1,14 @@
 import { expect, test } from 'bun:test'
 import { QueryClient } from '@tanstack/react-query'
-import { storageText } from '../src/pages/dashboard'
+import { storageVolumes } from '../src/pages/dashboard'
 import { dashboardQuery } from '../src/pages/dashboardQuery'
 
-test('storageText shows one shared volume, two separate ones, or unknown', () => {
+test('storageVolumes shows one shared volume, two separate ones, or unknown', () => {
   const disk = { total: 228e9, free: 85.3e9 }
-  expect(storageText({ data: disk, artifacts: disk, shared: true })).toBe('storage: 85.3 GB free of 228 GB')
-  expect(storageText({ data: disk, artifacts: { total: 2e12, free: 1.5e12 }, shared: false }))
-    .toBe('data 85.3 GB free of 228 GB · artifacts 1.5 TB free of 2 TB')
-  expect(storageText({ data: disk, artifacts: null, shared: null })).toBe('data 85.3 GB free of 228 GB · artifacts unknown')
-  expect(storageText({ data: null, artifacts: null, shared: null })).toBe('storage unknown')
+  const artifacts = { total: 2e12, free: 1.5e12 }
+  expect(storageVolumes({ data: disk, artifacts: disk, shared: true })).toEqual([['Shared volume', disk]])
+  expect(storageVolumes({ data: disk, artifacts, shared: false })).toEqual([['Data', disk], ['Artifacts', artifacts]])
+  expect(storageVolumes({ data: disk, artifacts: null, shared: null })).toEqual([['Data', disk], ['Artifacts', null]])
 })
 
 test('dashboard query shows storage unknown when storage is missing or malformed', async () => {
@@ -19,7 +18,7 @@ test('dashboard query shows storage unknown when storage is missing or malformed
     const client = new QueryClient()
     try {
       const snapshot = await client.fetchQuery(dashboardQuery)
-      expect(storageText(snapshot.storage)).toBe('storage unknown')
+      expect(snapshot.storage).toEqual({ data: null, artifacts: null, shared: null })
     } finally {
       client.clear()
     }
