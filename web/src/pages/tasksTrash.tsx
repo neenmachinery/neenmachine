@@ -52,7 +52,7 @@ function TrashRow({ batch, result, restore, openProject }: {
   const path = result?.kind === 'restored' ? result.path : undefined
   return <li className="grid grid-cols-[minmax(0,1fr)_minmax(0,13rem)] gap-x-[16px] min-h-[47px] gap-y-[8px] px-4 py-[10px] odd:bg-stripe [&_:is(h4,p)]:m-0 [&_:is(h4,p)]:mb-[4px] [@media(max-width:550px)]:grid-cols-1" data-batch={batch.id}>
     <div>
-      <h4 className="font-sans text-base/[1.35] wrap-anywhere" tabIndex={-1} data-trash-batch-heading="">{name}</h4>
+      <h4 className="font-mono text-base/[1.35] wrap-anywhere" tabIndex={-1} data-trash-batch-heading="">{name}</h4>
       <p className="text-muted">{batch.root_type} · {batch.project.name} ({batch.project.key})</p>
       {batch.root_type === 'project' && <p className="text-muted">
         {plural(batch.counts.arcs, 'arc')} · {plural(batch.counts.tickets, 'ticket')} · {plural(batch.counts.docs, 'doc')}

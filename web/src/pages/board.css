@@ -2,7 +2,7 @@
 @import "@excalidraw/excalidraw/index.css" layer(vendor);
 
 @layer vendor-overrides {
-  .board-canvas .excalidraw { --color-primary: var(--color-fg); --border-radius-md: 0; --border-radius-lg: 0; color: var(--color-fg); }
+  .board-canvas .excalidraw { --ui-font: var(--font-mono); --color-primary: var(--color-fg); --border-radius-md: 0; --border-radius-lg: 0; color: var(--color-fg); }
 
   /* Keep drawing tools at the bottom, away from the header, zoom and minimap. */
   .board-canvas .excalidraw .shapes-section {

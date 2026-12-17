@@ -168,7 +168,7 @@ function Composer({ page, viewing, here, field, caret, autoFocus, online, add }:
     onClick={() => setKeep(keep => ({ ...keep, [part]: !keep[part] }))}>{label}</button>
   return <form className="page-notes-compose grid gap-[6px]" onSubmit={event => { event.preventDefault(); save() }}>
     <label className="sr-only" htmlFor="page-note-text">add a note</label>
-    <textarea ref={field} id="page-note-text" data-primitive="" className="input box-border w-full min-h-[72px] font-sans text-[15px]/[24px] [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] resize-y rounded-control px-2 py-2 focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-1" rows={3} placeholder="add a note" autoFocus={autoFocus} value={draft.text}
+    <textarea ref={field} id="page-note-text" data-primitive="" className="input box-border w-full min-h-[72px] font-mono text-[15px]/[24px] [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] resize-y rounded-control px-2 py-2 focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-1" rows={3} placeholder="add a note" autoFocus={autoFocus} value={draft.text}
       aria-describedby="page-note-help" aria-invalid={over || undefined}
       onChange={event => setNoteDraft(page.id, { text: event.currentTarget.value, error: draft.error })}
       onKeyDown={event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !composing(event)) {
@@ -238,7 +238,7 @@ function NoteText({ body }: { body: string }) {
     if (element && !all) setLong(element.scrollHeight > element.clientHeight + 1)
   }, [body, all])
   return <>
-    <p ref={text} className={`page-note-text font-sans text-[15px]/[24px] whitespace-pre-wrap wrap-anywhere ${all ? '' : 'line-clamp-12 [line-clamp:12]'}`}>{body}</p>
+    <p ref={text} className={`page-note-text font-mono text-[15px]/[24px] whitespace-pre-wrap wrap-anywhere ${all ? '' : 'line-clamp-12 [line-clamp:12]'}`}>{body}</p>
     {/* Safari's mouse press does not focus a button; this one stays, so focus stays on it. */}
     {long && <Button compact className="ghost -ml-[11px] justify-self-start" aria-expanded={all} onClick={event => { event.currentTarget.focus(); setAll(!all) }}>{all ? 'show less' : 'show all'}</Button>}
   </>

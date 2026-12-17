@@ -18,7 +18,7 @@ const file = {
 }
 const event = { id: 1, source: 'neenmachine', kind: 'artifact_uploaded', title: 'uploaded review.txt', url: null, occurred_at: file.created_at }
 const fixtures = {
-  '/api/services': { services: [] },
+  '/api/services': { checked_at: file.created_at, revision: 'fixture', error: null, storage: null, services: [] },
   '/artifacts/api/limits': { max_bytes: 1048576 },
   '/activity/api/sources': {
     sources: ['github', 'linear', 'neenmachine'].map(name => ({ name, status: 'ok', last_polled_at: null })),
@@ -29,6 +29,7 @@ const fixtures = {
   '/artifacts/api/files/sample': file,
 }
 async function stub(route) {
+  if (route.request().method() !== 'GET') return route.abort()
   const url = new URL(route.request().url())
   if (url.pathname === file.raw_url) return route.fulfill({ body: 'sample text\n', contentType: 'text/plain' })
   if (url.pathname === '/artifacts/api/files') {
@@ -40,7 +41,7 @@ async function stub(route) {
 
 // Header table: the fine-pointer transition, the touch wrap, and more/less room on both sides.
 const widths = [[390, 844, true], [900, 1200, true], [1024, 768, true], [1112, 834, true],
-  [1180, 820, true], [1280, 900, false], [1440, 900, false], [1600, 900, false]]
+  [1180, 820, true], [1280, 900, false], [1440, 900, false], [1600, 900, false], [1920, 900, false]]
 const failures = []
 function check(name, fn) {
   try { fn(); console.log(`ok ${name}`) }
@@ -58,6 +59,29 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       const page = await context.newPage()
       try {
         await context.route('**/api/**', stub)
+        if ([390, 1440, 1920].includes(width)) {
+          await page.goto(base)
+          const header = page.locator('main header').filter({ has: page.getByRole('heading', { name: 'Home', exact: true }) })
+          const title = header.getByRole('heading')
+          const action = header.locator('button.primary')
+          await action.waitFor({ timeout: 5000 })
+          await page.evaluate(() => document.fonts.ready)
+          const type = await title.evaluate(el => {
+            const { fontFamily, fontSize, lineHeight, letterSpacing } = getComputedStyle(el)
+            return [fontFamily, parseFloat(fontSize), parseFloat(lineHeight), parseFloat(letterSpacing)]
+          })
+          const [h, a] = await Promise.all([title.boundingBox(), action.boundingBox()])
+          check(`${engine} ${width} PageHeader`, () => {
+            const size = width === 390 ? 22 : 28
+            const target = width === 390 ? 44 : 40
+            assert.match(type[0], /Ioskeley Mono/)
+            assert.equal(type[1], size)
+            assert.equal(type[2], width === 390 ? 24 : 30)
+            assert.ok(Math.abs(type[3] + size * 0.01) < 0.001, `tracking is ${type[3]}px`)
+            assert.ok(a.width >= target && a.height >= target && a.x >= h.x + h.width && a.x + a.width <= width)
+            assert.ok(Math.abs(h.y + h.height / 2 - a.y - a.height / 2) <= 1, 'action centers on the first title line')
+          })
+        }
         for (const depth of [1, 3, 5]) {
           await page.goto(`${base}/artifacts?folder=${path[depth - 1].id}`)
           const current = page.locator('.crumbs').getByRole('link', { name: path[depth - 1].name, exact: true })

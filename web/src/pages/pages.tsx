@@ -133,7 +133,7 @@ function SeriesShelf({ series, read }: { series: SeriesEntry[]; read: (event: Mo
       const state = allDone ? 'done' : entry.parts.some(page => pageStatus(page) !== 'unread') ? 'reading' : 'unread'
       return <li key={entry.slug}><Link to={pageLink(entry.next.id)} onClick={event => read(event, entry.next.id)} className={cardLayout}
         aria-label={entry.title} aria-describedby={`series-meta-${entry.slug}`}>
-        <span className="page-card-title wrap-anywhere font-sans text-[16px]/[1.35] font-normal text-fg" title={entry.title}>{entry.title}</span>
+        <span className="page-card-title wrap-anywhere font-mono text-[16px]/[1.35] font-normal text-fg" title={entry.title}>{entry.title}</span>
         <span id={`series-meta-${entry.slug}`} className={cardMeta}>
           <span className={allDone ? doneStatus : "[@media(width>700px)]:sr-only"}><span className={cardStatus}>{state}</span>
             {allDone && <span className={doneIcon} title="all done" aria-hidden="true"><Glyph name="done" /></span>}</span>
@@ -294,7 +294,7 @@ export function Component() {
   // The library's pages as cards; a text hit shows its snippet in place of the subtitle.
   const results = (shown: Shown) => <ul className={narrowed ? "m-0 list-none p-0 pb-5" : `${cardGrid} ${cardPadding}`}>{shown.map(({ page, match }) => <li key={page.id} className={narrowed ? "odd:bg-stripe" : undefined}>
     <Link {...open(page)} className={narrowed ? "flex min-h-[47px] flex-col justify-center gap-1 px-4 py-2 text-inherit no-underline hover:bg-hover focus-visible:-outline-offset-2" : cardLayout} aria-label={page.title} aria-describedby={`page-meta-${page.id}`}>
-      <span className="page-card-title wrap-anywhere font-sans text-[16px]/[1.35] font-normal text-fg" title={page.title}>{page.title}</span>
+      <span className="page-card-title wrap-anywhere font-mono text-[16px]/[1.35] font-normal text-fg" title={page.title}>{page.title}</span>
       <Meta page={page} part={parts.get(page.id)} />
       {!narrowed && <Cover key={page.cover_url} page={page} />}
       {match ? <Snippet match={match} /> : page.subtitle && <span className="line-clamp-2 wrap-anywhere text-[13px]/[20px] text-muted">{page.subtitle}</span>}
@@ -325,7 +325,7 @@ export function Component() {
         <h2 id="pages-continue-title" className="m-0 flex min-h-[44px] items-center bg-toolbar px-4 font-mono text-[14px]/[20px] font-semibold mb-2">Continue</h2>
         <ul className={`${tileGrid} [@container_(width<calc(49.5rem+40px))]:has-[>:nth-child(3)]:grid-cols-[minmax(0,1fr)]`}>{shelf.map(page => <li key={page.id} className="bg-stripe">
           <Link className="flex min-h-[47px] items-center gap-3 px-3 py-2 text-inherit no-underline [&>.glyph]:flex-none [&>.glyph]:text-muted focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-2 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover pointer-coarse:min-h-(--spacing-target-coarse)" to={pageLink(page.id)} onClick={event => read(event, page.id)}><Glyph name={page.kind ?? 'page'} />
-            <span className="flex min-w-0 flex-col gap-[2px]"><span className="wrap-anywhere font-sans text-[16px]/[1.35] font-normal text-fg" title={page.title}>{page.title}</span>
+            <span className="flex min-w-0 flex-col gap-[2px]"><span className="wrap-anywhere font-mono text-[16px]/[1.35] font-normal text-fg" title={page.title}>{page.title}</span>
               <span className={metaLine}>{parts.has(page.id) && <span className="page-part">part {parts.get(page.id)!.n} of {parts.get(page.id)!.m}</span>}
                 {page.kind && <span>{page.kind}</span>}{unsaved.has(page.id)
                   ? <span className="text-deleted">open not saved</span> : <span>opened <Ago iso={page.last_opened_at!} /></span>}</span></span></Link>
@@ -340,7 +340,7 @@ export function Component() {
         <span className="sr-only" role="status">loading pages…</span>
         <ul className={`page-skeleton ${cardGrid} ${cardPadding} [&_i]:block [&_i]:[--bar:linear-gradient(var(--color-line-soft),var(--color-line-soft))]`} aria-hidden="true">
           {[0, 1, 2, 3, 4, 5].map(at => <li key={at} className={cardLayout}>
-            <i className="h-[1lh] font-sans text-[15px]/[21px] [background:var(--bar)_0_50%/70%_10px_no-repeat]" />
+            <i className="h-[1lh] font-mono text-[15px]/[21px] [background:var(--bar)_0_50%/70%_10px_no-repeat]" />
             <i className={`${cardTail} mt-[3px] h-[1lh] font-mono text-[12px]/[18px] [background:var(--bar)_0_50%/40%_8px_no-repeat]`} />
             <span className={cardCover} />
             <i className="h-[2lh] text-[13px]/[20px] [background:var(--bar)_0_25%/90%_8px_no-repeat,var(--bar)_0_75%/60%_8px_no-repeat]" />

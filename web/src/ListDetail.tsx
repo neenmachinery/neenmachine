@@ -121,7 +121,7 @@ const sameFields = (a: object, b: object) => {
 // redraws two rows, not the list. `title` and `meta` must therefore render from the item alone: they
 // are new functions on every page render and are not compared. Rows are plain links (the list follows clicks),
 // because a router link redraws on every URL change.
-const rowTarget = 'flex min-h-row min-w-row items-center gap-[10px] pl-gutter pr-3 text-fg font-sans text-[15px] no-underline [scroll-margin:var(--group-label-height)_0_calc(var(--spacing-row)*1.5)] after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:focus-indicator focus-visible:after:-outline-offset-(--focus-ring-width) [&>.glyph:last-child:not(:first-child)]:ml-auto'
+const rowTarget = 'flex min-h-row min-w-row items-center gap-[10px] pl-gutter pr-3 text-fg font-mono text-[15px] no-underline [scroll-margin:var(--group-label-height)_0_calc(var(--spacing-row)*1.5)] after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:focus-indicator focus-visible:after:-outline-offset-(--focus-ring-width) [&>.glyph:last-child:not(:first-child)]:ml-auto'
 const Row = memo(function Row({ item, href, selected, current, picked, tabbable, title, meta, prefetchItem }: RowProps<{ id: string }>) {
   const observe = useMemo(() => prefetchItem && intentPrefetch(() => prefetchItem(item.id)), [prefetchItem, item.id])
   const intent = useIntent(observe)

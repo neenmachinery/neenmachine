@@ -59,7 +59,7 @@ const fixtures = {
 // `opener` finds the control that opens the overlay, `overlay` the open overlay; `phone` and `desktop` limit the widths.
 const button = (name) => (page) => page.getByRole('button', { name, exact: true })
 const overlays = [
-  { kind: 'agent composer (no overlay)', rule: 'restore', path: '/agent?id=composer', async check(page, { path }) {
+  { kind: '⌘K with no overlay', rule: 'restore', path: '/agent?id=composer', async check(page, { path }) {
     await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'MacIntel' }))
     await page.goto(base + path)
     const composer = page.getByPlaceholder('write a message')
@@ -78,6 +78,21 @@ const overlays = [
       if (!restored) return `press ${i}/20: focus on ${await active(page)}`
       assert.equal(await palette.count(), 0, 'one Escape closes the palette')
     }
+    // P-01: on a settled route, the landing heading is not a control that opened the palette.
+    await page.goto(base + '/')
+    const home = page.getByRole('heading', { name: 'Home', exact: true })
+    await home.waitFor()
+    assert.equal(await active(page), 'h1 "Home"', 'Home has route landing focus before ⌘K')
+    await page.keyboard.press('Meta+k')
+    await palette.getByRole('combobox', { name: 'page or search text' }).waitFor()
+    const popup = await palette.elementHandle()
+    await settledOpen(page, popup)
+    await page.keyboard.press('Escape')
+    await settledExit(page, popup)
+    assert.equal(await palette.count(), 0, 'one Escape closes the palette')
+    const observed = await active(page)
+    const opener = 'button "go to a page or search"'
+    assert.equal(observed, opener, `P-01: Escape should return to the palette opener ${opener}; observed ${observed}`)
     return 'ok'
   } },
   { kind: 'Menu', rule: 'palette', path: '/tasks', opener: (page) => page.locator('[data-task-view-trigger]'), overlay: (page) => page.getByRole('menu', { name: 'ticket views' }) },

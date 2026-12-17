@@ -83,7 +83,7 @@ export function Component() {
           {pages.items.map((board) => (
             <li key={board.id} data-board={board.id} className="group/board flex items-center gap-1 odd:bg-stripe pr-1">
               <ListRow className="flex min-h-[47px] min-w-0 flex-1 items-center justify-between gap-4 px-4 py-2 text-fg no-underline [@media(width<=480px)]:flex-col [@media(width<=480px)]:items-start [@media(width<=480px)]:gap-0.5 [@media(width<=480px)]:py-2" to={`/board/${encodeURIComponent(board.id)}`}>
-                <span className="min-w-0 wrap-anywhere font-sans text-[16px]/[1.35]">{board.title}</span>
+                <span className="min-w-0 wrap-anywhere font-mono text-[16px]/[1.35]">{board.title}</span>
                 <span className="flex flex-none items-baseline gap-3 whitespace-nowrap font-mono text-[12px]/[18px] text-muted [@media(width<=480px)]:w-full [@media(width<=480px)]:justify-between"><span>revision {board.revision}</span><Ago iso={board.updated_at} /></span>
               </ListRow>
               <IconButton ref={actsOnOnePress} className="flex-none max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover/board:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/board:opacity-100" aria-label={`move ${board.title} to trash`} title="move to trash"

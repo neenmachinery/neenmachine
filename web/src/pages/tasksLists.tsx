@@ -62,7 +62,7 @@ export function Projects({ data, path, q, filterControl, backFocus, onCreated, o
   return (
     <ListDetail items={rows} backLabel="back to projects" backFocus={backFocus}
       renderGroupHeader={(_, rows) => <GroupBar name="Projects" count={rows.length} controls={filterControl} />}
-      title={({ project }) => <><span className="tasks-key font-mono text-[12px]/[18px] shrink-0 text-muted font-normal">{project.key}</span><span className="row-title min-w-0 py-2 font-sans text-[16px]/[1.35] whitespace-normal wrap-anywhere">{project.name}</span></>}
+      title={({ project }) => <><span className="tasks-key font-mono text-[12px]/[18px] shrink-0 text-muted font-normal">{project.key}</span><span className="row-title min-w-0 py-2 font-mono text-[16px]/[1.35] whitespace-normal wrap-anywhere">{project.name}</span></>}
       meta={({ project }) => <>
         {project.archived && <span className="cell wrap-anywhere text-end text-[12px] text-muted inline-block px-[6px] text-[11px]/[18px] font-medium no-underline whitespace-nowrap shrink-0 mr-[8px]">archived</span>}
         <span className="cell wrap-anywhere text-end text-[12px] text-muted tasks-count w-[4.5rem] [@container(max-width:360px)]:w-auto [@container(max-width:360px)]:pr-(--spacing-gutter) [@container(max-width:360px)]:[&+.time]:hidden">{project.open_ticket_count} open</span>
@@ -107,7 +107,7 @@ export function Tickets({ path, filters, projects, arcs, anchor, filterControl, 
       selectionMode="multiple" openOnClick bulkActions={(keys) => <TicketBulk keys={keys} rows={paging.items} />}
       title={({ ticket }) => <>
         <span className="tasks-key font-mono text-[12px] text-muted tabular-nums">{ticket.key}</span>
-        <span className="row-title min-w-0 font-sans text-[16px]/[1.35] whitespace-normal wrap-anywhere [@container(max-width:600px)]:col-span-full [@container(max-width:600px)]:row-start-2">{ticket.title}{ticket.status !== ticket.queueStatus && <span className="ml-2 font-mono text-xs text-muted">{statusName(ticket.status)}</span>}</span>
+        <span className="row-title min-w-0 font-mono text-[16px]/[1.35] whitespace-normal wrap-anywhere [@container(max-width:600px)]:col-span-full [@container(max-width:600px)]:row-start-2">{ticket.title}{ticket.status !== ticket.queueStatus && <span className="ml-2 font-mono text-xs text-muted">{statusName(ticket.status)}</span>}</span>
         <span aria-hidden="true" className={`inline-flex items-center gap-1.5 font-mono text-[12px] capitalize ${ticket.priority === 'high' || ticket.priority === 'urgent' ? 'font-semibold text-fg' : 'text-muted'}`}>
           <span>{({ urgent: '↑', high: '⌃', medium: '=', low: '⌄', none: '–' })[ticket.priority]}</span>
           <span className="tasks-priority">{ticket.priority === 'none' ? 'no priority' : ticket.priority}</span>
@@ -230,7 +230,7 @@ export function Docs({ data, path, filters, project, missing, filterControl, bac
   return (
     <ListDetail items={paging.items} backLabel="back to docs" backFocus={backFocus}
       renderGroupHeader={(_, rows) => <GroupBar name="Docs" count={rows.length} controls={filterControl} />}
-      title={(doc) => <><Glyph name="text" /><span className="row-title min-w-0 py-2 font-sans text-[16px]/[1.35] whitespace-normal wrap-anywhere">{doc.title}</span></>}
+      title={(doc) => <><Glyph name="text" /><span className="row-title min-w-0 py-2 font-mono text-[16px]/[1.35] whitespace-normal wrap-anywhere">{doc.title}</span></>}
       meta={(doc) => <Cell iso={doc.updated_at} />}
       href={() => null}
       panel={(id, row) => id === NEW
