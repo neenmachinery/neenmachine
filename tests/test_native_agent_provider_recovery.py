@@ -27,6 +27,16 @@ class AccountPeer(MainPeer):
         self.busy_at_switch = None
 
     def apply(self, method, params):
+        if method == "hello" and "notification_context_v1" not in params["features"]:
+            # The home-only controller can negotiate and list accounts, but
+            # has no session authority for a switch.
+            return super().apply(
+                method,
+                {
+                    **params,
+                    "features": [*params["features"], "notification_context_v1"],
+                },
+            )
         if method == "session_settings":
             return {"result": {"model": self.model, "approval_mode": "ask"}}
         if method == "model_catalog":
@@ -46,7 +56,13 @@ class AccountPeer(MainPeer):
             if self.running_turn:
                 self.busy_at_switch = True
                 return {"error": {"code": -32004}}
-            if not any(method in ("resume", "new_session") for method, _ in self.calls):
+            hello_index = max(
+                i for i, (name, _) in enumerate(self.calls) if name == "hello"
+            )
+            if not any(
+                name in ("resume", "new_session")
+                for name, _ in self.calls[hello_index:]
+            ):
                 return {"error": {"code": -32003}}
             self.account = params["account"]
             return {"result": {"account": self.account, "replay": False}}
