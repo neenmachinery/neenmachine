@@ -1,6 +1,7 @@
 """Fault injection against a dormant runner and a private Unix-socket peer."""
 
 import asyncio
+import hashlib
 import json
 import sqlite3
 from contextlib import closing
@@ -13,26 +14,25 @@ from nm_svc_agent import main_thread
 from nm_svc_agent.main_thread import MainThread, Presentation
 from nm_svc_agent.zeta_client import (
     FEATURES,
-    Z1_FEATURE,
-    Z3_FEATURE,
+    MAIN_FEATURES,
     Client,
     MainThreadRunner,
     PublicationFailed,
-    Unavailable,
     delivery_policy,
 )
 from test_native_agent import Peer, run_peer
 from test_native_agent_main_thread import (
     TEST_BUDGET,
-    bind_fixture,
+    TEST_WINDOW,
     budget_snapshot,
     inbound,
     rows,
+    stub_admission,
 )
 
 
 def runner_for(main, path, **kwargs):
-    return MainThreadRunner(main, path, tree_budget=TEST_BUDGET, **kwargs)
+    return MainThreadRunner(main, path, **kwargs)
 
 
 def policy_row(turn, authority):
@@ -54,7 +54,13 @@ class MainPeer(Peer):
         self.delivered = set()
         self.registrations = {}
         self.version = "1.2"
-        self.extra_features = [Z1_FEATURE, Z3_FEATURE]
+        self.extra_features = [
+            f for f in MAIN_FEATURES if f != "notification_context_v1"
+        ]
+        self.operations = {}
+        self.create_duplicates = []
+        self.day = "2026-01-01"
+        self.terminal_source = None
         self.tokens = 0
         self.z2_requests = ["notification_context_register"]
         self.z2_features = ["notification_context_v1"]
@@ -155,16 +161,35 @@ class MainPeer(Peer):
             case "mcp_server_list":
                 assert params == {"scope": "effective"}
                 result = {"data": {"items": self.mcp_servers}}
-            case "resume":
-                assert params["session_id"] == "root"
+            case "new_session" | "resume":
+                assert params["session_tree_budget_window"] == TEST_WINDOW
+                if method == "new_session":
+                    identity = {
+                        k: v
+                        for k, v in params.items()
+                        if k not in ("mcp_bindings", "host_commands")
+                    }
+                    prior = self.operations.setdefault(params["operation_id"], identity)
+                    assert prior == identity
+                    self.create_duplicates.append(prior is not identity)
+                else:
+                    assert params["session_id"] == "root" and self.operations
                 assert params["session_tree_budget"] == TEST_BUDGET
                 result = {
                     "session": {"session_id": "root"},
-                    "session_tree_budget": budget_snapshot(self.tokens),
+                    "session_tree_budget_window": budget_snapshot(
+                        self.tokens, day=self.day
+                    ),
                 }
+                if method == "new_session":
+                    result["duplicate"] = self.create_duplicates[-1]
             case "status":
                 assert params == {"session_id": "root"}
-                result = {"session_tree_budget": budget_snapshot(self.tokens)}
+                result = {
+                    "session_tree_budget_window": budget_snapshot(
+                        self.tokens, day=self.day
+                    )
+                }
             case "delivery_status":
                 assert set(params) == {"delivery_id"}
                 result = {
@@ -282,7 +307,13 @@ class MainPeer(Peer):
                     accepted=True,
                     duplicate=prior is not params,
                     expires_at="2026-12-22T12:00:00.000Z",
+                    status="registered",
                 )
+                if self.terminal_source:
+                    result.update(
+                        status="terminal_associated",
+                        source={"notification_id": self.terminal_source},
+                    )
             case _:
                 raise AssertionError(f"unexpected RPC {method}")
         return {"result": result}
@@ -305,82 +336,129 @@ def main_end(turn):
     }
 
 
-def main_wake(turn, items=None, *, count=1):
+def association_row(owner, items):
+    return {
+        "id": f"{owner}:notification_context_associated",
+        "role": "system",
+        "event": "notification_context_associated",
+        "data": {"items": items},
+    }
+
+
+def main_wake(turn, items=None, *, count=1, start=True):
+    cause = [
+        {
+            "kind": "agent_completion"
+            if items and items[0]["work"]["kind"] == "child_run"
+            else "task_exited",
+            "notification_id": f"{turn}-{i}",
+        }
+        for i in range(count)
+    ]
     rows = [
         {
-            "id": f"start-{turn}",
+            "id": entry["notification_id"],
             "role": "system",
-            "event": "turn_start",
-            "data": {
-                "turn": 1,
-                "turn_id": turn,
-                "cause": [
-                    {
-                        "kind": "agent_completion"
-                        if items and items[0]["work"]["kind"] == "child_run"
-                        else "task_exited",
-                        "notification_id": f"{turn}-{i}",
-                    }
-                    for i in range(count)
-                ],
-            },
-        },
-        {
-            "id": f"staged-{turn}",
-            "role": "user",
-            "content": [{"type": "text", "text": "private model context"}],
-        },
+            "notification": {"kind": entry["kind"]},
+        }
+        for entry in cause
     ]
+    if start:
+        rows.insert(
+            0,
+            {
+                "id": f"start-{turn}",
+                "role": "system",
+                "event": "turn_start",
+                "data": {"turn": 1, "turn_id": turn, "cause": cause},
+            },
+        )
+    rows.append({"id": f"staged-{turn}", "role": "user", "content": []})
     if items is not None:
         rows.append(
-            {
-                "id": f"staged-{turn}:notification_context_claimed",
-                "role": "system",
-                "event": "notification_context_claimed",
-                "data": {"items": items},
-            }
+            association_row(
+                f"staged-{turn}",
+                [
+                    item | {"source": {"notification_id": f"{turn}-{i}"}}
+                    for i, item in enumerate(items)
+                ],
+            )
         )
     return [*rows, main_reply(turn, turn), main_end(turn)]
 
 
+async def open_root(peer, path, main):
+    await runner_for(main, path).run()
+    assert (await main.checkpoint())["session_id"] == "root"
+    peer.calls.clear()
+    stub_admission(main)
+
+
 @pytest.mark.parametrize(
-    "gate", ["feature", "method", "version", "malformed", "create", "policy", "mcp"]
+    "gate",
+    [
+        *MAIN_FEATURES,
+        "requests-missing",
+        "requests-malformed",
+        "features-missing",
+        "features-malformed",
+        "method",
+        "version",
+        "policy",
+        "mcp",
+        "mcp-extra",
+    ],
 )
 def test_main_runner_blocks_without_deliveries(tmp_path, gate):
+    class GatePeer(MainPeer):
+        def apply(self, method, params):
+            response = super().apply(method, params)
+            if method == "hello":
+                info = response["result"]
+                caps = info["capabilities"]
+                if gate in MAIN_FEATURES:
+                    caps["features"].remove(gate)
+                elif gate.endswith("-missing"):
+                    caps.pop(gate.split("-")[0])
+                elif gate.endswith("-malformed"):
+                    caps[gate.split("-")[0]] = [None]
+                elif gate == "method":
+                    caps["requests"] = []
+                elif gate == "version":
+                    info["protocol_version"] = "1.1"
+                elif gate == "policy":
+                    info["enforce_approvals"] = False
+            if method == "mcp_server_list":
+                items = response["result"]["data"]["items"]
+                if gate == "mcp":
+                    response["result"]["data"]["items"] = []
+                if gate == "mcp-extra":
+                    response["result"]["data"]["items"] = [
+                        *items,
+                        {"name": "other", "enabled": True},
+                    ]
+            return response
 
     async def test(peer, path):
         main = await MainThread.open()
         await main.enqueue(inbound("queued"))
-        if gate == "feature":
-            peer.z2_features = []
-        elif gate == "method":
-            peer.z2_requests = []
-        elif gate == "version":
-            peer.version = "1.1"
-        elif gate == "malformed":
-            peer.z2_requests = "notification_context_register"
-        elif gate == "policy":
-            peer.enforce = False
-        elif gate == "mcp":
-            peer.mcp_servers = []
-        expected = {
-            "create": "zeta_514_pending",
-            "policy": "policy_mismatch",
-            "mcp": "mcp_unavailable",
-        }.get(gate, "z2_protocol")
+        await main.enqueue(inbound("queued-sms", channel="imessage"))
         for _ in range(2):
             await runner_for(await MainThread.open(), path).run()
             await asyncio.wait_for(peer.closed.wait(), 5)
             checkpoint = await main.checkpoint()
-            assert checkpoint["block"] == expected
-            assert checkpoint["blocked_at"]
-            if _ == 0:
-                stamp = checkpoint["blocked_at"]
-            assert checkpoint["blocked_at"] == stamp
-        assert rows("SELECT state FROM main_thread_events") == [{"state": "queued"}]
-        assert not peer.sends
+            assert checkpoint["block"] == {
+                "policy": "policy_mismatch",
+                "mcp": "mcp_unavailable",
+                "mcp-extra": "policy_mismatch",
+            }.get(gate, "protocol_mismatch")
+            assert checkpoint["session_id"] is None
+        assert rows("SELECT state FROM main_thread_events") == [{"state": "queued"}] * 2
+        assert not (dict(peer.calls).keys() - {"hello", "mcp_server_list"})
+        assert not rows("SELECT * FROM main_thread_outbound")
+        assert not rows("SELECT * FROM approvals")
 
-    run_peer(tmp_path, test, MainPeer)
+    run_peer(tmp_path, test, GatePeer)
 
 
 RPC_FAULTS = ("cancel-before", "suspend", "success-cancel", "before", "after")
@@ -463,7 +541,7 @@ def test_main_runner_reconciles_fifo_after_interruption(
 
     async def test(peer, path):
         main = await MainThread.open()
-        await bind_fixture(main)
+        await open_root(peer, path, main)
         # Force a page fetch before claim, even without an earlier delivery.
         peer.history.extend(main_wake("earlier-wake"))
         first = await main.enqueue(inbound("first", channel="imessage", route="direct"))
@@ -516,7 +594,7 @@ def test_main_runner_z2_registration_replays_once(tmp_path, monkeypatch, fault):
 
     async def test(peer, path):
         main = await MainThread.open()
-        await bind_fixture(main)
+        await open_root(peer, path, main)
         source = await main.enqueue(inbound("source", channel="imessage"))
         await main.cancel(source.id)  # No input dispatch in this registration test.
         runner = runner_for(main, path)
@@ -593,7 +671,7 @@ def test_main_runner_z2_routes_only_proven_causes(tmp_path, case):
 
     async def test(peer, path):
         main = await MainThread.open()
-        await bind_fixture(main)
+        await open_root(peer, path, main)
         runner = runner_for(main, path)
         items = []
         for i in range(2):
@@ -624,6 +702,9 @@ def test_main_runner_z2_routes_only_proven_causes(tmp_path, case):
         if case == "partial":
             items = items[:1]
         if case == "reverse":
+            # Even a cause row that claims write authority cannot raise a wake.
+            with closing(connect("agent")) as db, db:
+                db.execute("UPDATE main_thread_causes SET authority='interactive'")
             peer.history.extend(main_wake("second", items[1:]))
             peer.history.extend(main_wake("first", items[:1]))
         else:
@@ -640,6 +721,7 @@ def test_main_runner_z2_routes_only_proven_causes(tmp_path, case):
             )
             assert wake[0]["authority"] == "read_only"
         elif case == "reverse":
+            assert [w["authority"] for w in wake] == ["read_only"] * 2
             assert (await main.next_outbound("web")).payload == "second"
             assert (await main.next_outbound("imessage")).payload == "first"
         else:
@@ -668,11 +750,44 @@ def test_main_runner_z2_routes_only_proven_causes(tmp_path, case):
     run_peer(tmp_path, test, MainPeer)
 
 
+def test_foreground_turn_keeps_reply_with_unsettled_notification(tmp_path):
+    class MidTurnNotificationPeer(MainPeer):
+        """A child completion is appended to the root log while a turn runs."""
+
+        def apply(self, method, params):
+            result = super().apply(method, params)
+            if method == "send":
+                end = self.history.pop()
+                self.history.append(
+                    {
+                        "id": "notice-1",
+                        "role": "system",
+                        "notification": {"kind": "task_exited"},
+                    }
+                )
+                self.history.append(end)
+            return result
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        item = await main.enqueue(inbound("hi", channel="imessage"))
+        await runner_for(main, path).run()
+        assert peer.sends == [item.delivery_id]
+        assert rows("SELECT state FROM main_thread_events") == [{"state": "completed"}]
+        assert rows("SELECT event_id,channel FROM main_thread_outbound") == [
+            {"event_id": item.id, "channel": "imessage"}
+        ], "the delivery's own reply must be texted back"
+        assert not rows("SELECT * FROM main_thread_wakes")
+
+    run_peer(tmp_path, test, MidTurnNotificationPeer)
+
+
 def test_main_runner_replays_after_live_terminal(tmp_path):
 
     async def test(peer, path):
         main = await MainThread.open()
-        await bind_fixture(main)
+        await open_root(peer, path, main)
         queued = await main.enqueue(inbound("after wake"))
         peer.history.extend(main_wake("uncorrelated"))
         peer.hold_turn = True
@@ -697,7 +812,7 @@ def test_main_runner_socket_connect_cleanup(tmp_path, monkeypatch, fault):
 
     async def test(peer, path):
         main = await MainThread.open()
-        await bind_fixture(main)
+        await open_root(peer, path, main)
         receipt = await main.enqueue(inbound("connect"))
         hit = asyncio.Event()
 
@@ -742,7 +857,7 @@ def test_main_runner_drains_100_fifo_one_active_with_exact_and_changed_duplicate
 
     async def test(peer, path):
         main = await MainThread.open()
-        await bind_fixture(main)
+        await open_root(peer, path, main)
         receipts = []
         for i in range(100):
             event = inbound(
@@ -792,7 +907,7 @@ def test_main_runner_live_receive_replays_terminal(tmp_path, monkeypatch, case, 
 
     async def test(peer, path):
         main = await MainThread.open()
-        await bind_fixture(main)
+        await open_root(peer, path, main)
         source = await main.enqueue(
             inbound("source", channel="imessage", route="direct")
         )
@@ -893,7 +1008,7 @@ def test_main_runner_terminal_commit_and_next_claim(tmp_path, monkeypatch, fault
 
     async def test(peer, path):
         main = await MainThread.open()
-        await bind_fixture(main)
+        await open_root(peer, path, main)
         first = await main.enqueue(inbound("first", channel="imessage"))
         after = await main.enqueue(inbound("after", stamp=1))
         runner = runner_for(main, path)
@@ -976,7 +1091,7 @@ def test_main_runner_stage_first_does_not_forge_route(tmp_path, monkeypatch, pha
 
     async def test(peer, path):
         main = await MainThread.open()
-        await bind_fixture(main)
+        await open_root(peer, path, main)
         source = await main.enqueue(
             inbound("source", channel="imessage", route="direct")
         )
@@ -1051,7 +1166,7 @@ def test_main_runner_unprovable_abort_blocks_once_then_observes_terminal(
 
     async def test(peer, path):
         main = await MainThread.open()
-        await bind_fixture(main)
+        await open_root(peer, path, main)
         first = await main.enqueue(inbound("active"))
         following = await main.enqueue(inbound("next", stamp=1))
         assert (await main.claim_next()).id == first.id
@@ -1100,7 +1215,7 @@ def test_main_runner_durable_block_commit(tmp_path, monkeypatch, fault):
 
     async def test(peer, path):
         main = await MainThread.open()
-        await bind_fixture(main)
+        await open_root(peer, path, main)
         queued = await main.enqueue(inbound("blocked"))
         peer.z2_features = []
         runner = runner_for(main, path)
@@ -1169,7 +1284,7 @@ def test_main_runner_durable_block_commit(tmp_path, monkeypatch, fault):
             await runner.run()
             await assert_runner_closed(peer, runner)
             assert (await main.checkpoint())["blocked_at"] == expected
-            assert (await main.checkpoint())["block"] == "z2_protocol"
+            assert (await main.checkpoint())["block"] == "protocol_mismatch"
         assert [method for method, _ in peer.calls] == ["hello"] * 3
         peer.z2_features = ["notification_context_v1"]
         await runner.run()
@@ -1187,7 +1302,7 @@ def test_main_runner_shutdown_does_not_orphan_controller(tmp_path, monkeypatch, 
 
     async def test(peer, path):
         main = await MainThread.open()
-        await bind_fixture(main)
+        await open_root(peer, path, main)
         first = await main.enqueue(inbound("first"))
         waiting = asyncio.Event()
         real_wait_closed = asyncio.StreamWriter.wait_closed
@@ -1256,7 +1371,7 @@ def test_main_runner_shutdown_does_not_orphan_controller(tmp_path, monkeypatch, 
 def test_main_runner_only_skips_the_unsubmitted_event(tmp_path, monkeypatch, case):
     async def test(peer, path):
         main = await MainThread.open()
-        await bind_fixture(main)
+        await open_root(peer, path, main)
         event = inbound("skipped", channel="imessage")
         if case == "invalid-text":
             event = replace(event, text="")
@@ -1298,7 +1413,6 @@ def test_main_runner_only_skips_the_unsubmitted_event(tmp_path, monkeypatch, cas
 def test_main_runner_post_commit_publication(tmp_path, monkeypatch, kind, fault):
     async def test(peer, path):
         main = await MainThread.open()
-        await bind_fixture(main)
         first = await main.enqueue(inbound("first", channel="imessage", route="direct"))
         following = await main.enqueue(inbound("following", stamp=1))
         if kind == "runner_status":
@@ -1312,7 +1426,7 @@ def test_main_runner_post_commit_publication(tmp_path, monkeypatch, kind, fault)
             return event == kind and (
                 data.get("role") == "assistant"
                 if kind == "message"
-                else data.get("block") == "z2_protocol"
+                else data.get("block") == "protocol_mismatch"
             )
 
         def assert_committed(conversation, event, data):
@@ -1437,258 +1551,692 @@ def test_main_runner_post_commit_publication(tmp_path, monkeypatch, kind, fault)
     run_peer(tmp_path, test, MainPeer)
 
 
-def test_bound_runner_admits_out_of_order_status(tmp_path, monkeypatch):
-    monkeypatch.setattr(main_thread, "now", lambda: "2026-12-20T12:00:00Z")
+@pytest.mark.parametrize(
+    "boundary",
+    [
+        "B1-before-request",
+        "B2-in-flight",
+        "B3-before-reply",
+        "B4-before-bind",
+        "B5-before-history",
+        "B6-before-claim",
+    ],
+)
+def test_restart_safe_create(tmp_path, monkeypatch, boundary):
+    class Bindings:
+        def __init__(self, generation):
+            self.generation = generation
+
+        def begin_main(self, conversation, mutate):
+            return {"nm": {"headers": {"X-Test-Attachment": self.generation}}}
+
+        main_scope = None
+
+        def end_main(self):
+            pass
 
     async def test(peer, path):
         main = await MainThread.open()
-        await bind_fixture(main)
-        peer.history.extend(main_wake("prior work")[:-1])
-        peer.running_turn = True
-        runner = runner_for(main, path)
-        attached, held = asyncio.Event(), asyncio.Event()
-        wait, write = runner._wait_for_turn, peer.write
-        delayed = None
-
-        async def wait_for_turn(*args):
-            attached.set()
-            await wait(*args)
-
-        async def delay_older_status(writer, frame):
-            nonlocal delayed
-            budget = frame.get("result", {}).get("session_tree_budget", {})
-            if budget.get("used", {}).get("tokens") == 100:
-                delayed = (writer, frame)
-                held.set()
-                return
-            await write(writer, frame)
-
-        def usage():
-            return rows("SELECT snapshot FROM main_thread_tree_usage")
-
-        monkeypatch.setattr(runner, "_wait_for_turn", wait_for_turn)
-        monkeypatch.setattr(peer, "write", delay_older_status)
-        web, text = inbound("web"), inbound("text", channel="imessage")
-        running = asyncio.create_task(runner.run())
-        older = None
-        try:
-            await asyncio.wait_for(attached.wait(), 3)
-            peer.tokens = 100
-            older = asyncio.create_task(runner.enqueue(web))
-            await asyncio.wait_for(held.wait(), 3)
-            peer.tokens = 200
-            newer = await asyncio.wait_for(runner.enqueue(text), 3)
-            committed = usage()
-            assert json.loads(committed[0]["snapshot"])["used"]["tokens"] == 200
-            await write(*delayed)
-            (first,) = await asyncio.wait_for(
-                asyncio.gather(older, return_exceptions=True), 3
+        operation = (await main.checkpoint())["operation_id"]
+        # Read-only entries avoid needing an approval/interactive tool fixture.
+        queued = [
+            await main.enqueue(inbound(str(i), stamp=i, channel="imessage"))
+            for i in range(2)
+        ]
+        peer.history.extend(main_wake("preexisting"))
+        runner = runner_for(main, path, tools=Bindings("old"))
+        rpc = {
+            "B1-before-request": "cancel-before",
+            "B2-in-flight": "suspend",
+            "B3-before-reply": "after",
+        }
+        if boundary in rpc:
+            await interrupt_rpc(peer, runner, monkeypatch, "new_session", rpc[boundary])
+        elif boundary == "B5-before-history":
+            await interrupt_rpc(
+                peer,
+                runner,
+                monkeypatch,
+                "session_history_and_subscribe",
+                "cancel-before",
             )
-            states = [
-                getattr(result, "state", repr(result)) for result in (first, newer)
-            ]
-            assert states == ["accepted", "accepted"]
-            assert await runner.enqueue(web) == first
-            assert await runner.enqueue(text) == newer
-            assert usage() == committed
-            assert rows("SELECT accepted_events FROM main_thread_daily_admission") == [
-                {"accepted_events": 2}
-            ]
-        finally:
-            if older:
-                older.cancel()
-                await asyncio.gather(older, return_exceptions=True)
-            running.cancel()
-            await asyncio.gather(running, return_exceptions=True)
-        await assert_runner_closed(peer, runner)
+        else:
+            owner, method = (
+                (main, "bind_session")
+                if boundary == "B4-before-bind"
+                else (runner, "_dispatch_next")
+            )
 
-    run_peer(tmp_path, test, MainPeer)
+            async def crash(*args):
+                if boundary == "B6-before-claim":
+                    assert (await main.checkpoint())["phase"] == "subscribed"
+                    assert rows("SELECT text FROM messages") == [
+                        {"text": "preexisting"}
+                    ]
+                await cancel_here()
 
+            with monkeypatch.context() as patch:
+                patch.setattr(owner, method, crash)
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(runner.run(), 5)
+            await assert_runner_closed(peer, runner)
 
-@pytest.mark.parametrize("fault", RPC_FAULTS)
-@pytest.mark.parametrize("method", ["resume", "status"])
-def test_budget_config_status_faults(tmp_path, monkeypatch, method, fault):
-    async def test(peer, path):
+        before = await main.checkpoint()
+        bound = boundary.startswith(("B5", "B6"))
+        assert before["session_id"] == ("root" if bound else None)
+        assert before["operation_id"] == operation and not peer.sends
+        assert rows("SELECT state FROM main_thread_events") == [{"state": "queued"}] * 2
         main = await MainThread.open()
-        receipt = await main.enqueue(inbound("budget"))
-        await bind_fixture(main)
-        peer.tokens = 4_550_000
-        runner = runner_for(main, path)
-        await interrupt_rpc(peer, runner, monkeypatch, method, fault)
-        await runner_for(main, path).run()
-        assert peer.sends == [receipt.delivery_id]
-        assert [(w["metric"], w["percent"]) for w in await main.warnings()] == [
-            ("tokens", 70),
-            ("tokens", 90),
+        restarted = runner_for(main, path, tools=Bindings("current"))
+        await asyncio.wait_for(asyncio.gather(restarted.run(), restarted.run()), 10)
+        assert (await main.checkpoint())["session_id"] == "root"
+        assert list(peer.operations) == [operation]
+        assert peer.operations[operation] == {
+            "operation_id": operation,
+            "session_tree_budget": TEST_BUDGET,
+            "session_tree_budget_window": TEST_WINDOW,
+        }
+        assert peer.create_duplicates == (
+            [False, True] if boundary.startswith(("B3", "B4")) else [False]
+        )
+        attachments = [
+            (m, p["mcp_bindings"]["nm"]["headers"]["X-Test-Attachment"])
+            for m, p in peer.calls
+            if m in ("new_session", "resume")
         ]
-        assert (await main.checkpoint())["block"] is None
-        await assert_runner_closed(peer, runner)
+        assert attachments[-2] == ("resume" if bound else "new_session", "current")
+        if not boundary.startswith("B1"):
+            assert attachments[0] == ("new_session", "old")
+        assert peer.sends == [q.delivery_id for q in queued]
+        assert len(rows("SELECT * FROM main_thread_outbound")) == 2
+        assert len(rows("SELECT text FROM messages WHERE text='preexisting'")) == 1
 
     run_peer(tmp_path, test, MainPeer)
 
 
-def test_budget_crossing_reconnect_and_conservative_utc_baseline(tmp_path, monkeypatch):
-    async def test(peer, path):
-        day = "2026-12-20"
-        monkeypatch.setattr(main_thread, "now", lambda: f"{day}T23:59:00Z")
-        main = await MainThread.open()
-        await bind_fixture(main)
-        published = {}
+@pytest.mark.parametrize(
+    ("rpc", "reason", "retryable"),
+    [
+        (-32005, "new_session_operation_conflict", None),
+        (-32005, "new_session_operation_collision", None),
+        (-32602, "new_session_operation_settings_too_large", None),
+        (-32004, "new_session_operation_in_progress", True),
+        (-32004, "new_session_operation_in_progress", 1),
+    ],
+)
+def test_create_operation_error(tmp_path, rpc, reason, retryable):
+    class ErrorPeer(MainPeer):
+        def apply(self, method, params):
+            if method == "new_session" and not self.release.is_set():
+                data = {"code": reason}
+                if retryable is not None:
+                    data["retryable"] = retryable
+                return {"error": {"code": rpc, "message": "private", "data": data}}
+            return super().apply(method, params)
 
-        async def publish(_, kind, view):
-            if kind == "usage_warning":
-                published[view["id"]] = view
-
-        runner = runner_for(main, path, publish=publish)
-        peer.tokens = 3_500_000
-        assert (await runner.enqueue(inbound("70%"))).state == "accepted"
-        peer.tokens = 4_500_000
-        assert (await runner.enqueue(inbound("90%"))).state == "accepted"
-        peer.tokens = 5_500_000  # observed after an already-running turn overshot
-        refused = await runner.enqueue(inbound("over"))
-        assert refused.reason == "daily_token_limit"
-        await runner.run()
-        assert (await main.checkpoint())["block"] == "daily_token_limit"
-        assert not peer.sends
-        await runner_for(main, path, publish=publish).run()
-        assert sorted(w["percent"] for w in published.values()) == [70, 90]
-        peer.tokens -= 1
-        await runner.run()
-        assert (await main.checkpoint())["block"] == "reconciliation_invalid"
-        day = "2026-12-21"
-        peer.tokens = 10_500_000  # includes usage in the observation gap
-        assert (await runner.enqueue(inbound("next"))).reason == "daily_token_limit"
-        assert await runner.enqueue(inbound("over")) == refused
-        assert rows("SELECT day,baseline FROM main_thread_token_days ORDER BY day") == [
-            {"day": "2026-12-20", "baseline": 0},
-            {"day": day, "baseline": 5_500_000},
-        ]
-        peer.tokens = TEST_BUDGET["token_limit"]
-        await runner.run()
-        assert (await main.checkpoint())["block"] == "tree_budget_exhausted"
-        day = "2026-12-22"
-        assert (
-            await runner.enqueue(inbound("outer"))
-        ).reason == "tree_budget_exhausted"
-        await runner_for(main, path).run()
-        assert (await main.checkpoint())["block"] == "tree_budget_exhausted"
-        assert not peer.sends
-        await assert_runner_closed(peer, runner)
-
-    run_peer(tmp_path, test, MainPeer)
-
-
-@pytest.mark.parametrize("missing", [Z1_FEATURE, Z3_FEATURE])
-def test_required_z1_z3_fail_closed(tmp_path, missing):
     async def test(peer, path):
         main = await MainThread.open()
-        await main.enqueue(inbound("queued"))
-        await bind_fixture(main)
-        peer.extra_features.remove(missing)
+        q = await main.enqueue(inbound("queued"))
         runner = runner_for(main, path)
         await runner.run()
         checkpoint = await main.checkpoint()
-        await runner.run()
-        assert await main.checkpoint() == checkpoint
-        assert checkpoint["block"] == "protocol_mismatch"
+        assert checkpoint["block"] == (
+            "engine_rejected" if retryable == 1 and retryable is not True else reason
+        )
+        assert checkpoint["session_id"] is None and not peer.sends
+        if retryable is True:
+            peer.release.set()
+            await runner.run()
+            assert peer.sends == [q.delivery_id]
+            assert len([p for m, p in peer.calls if m == "new_session"]) == 2
+            assert all(
+                p["operation_id"] == checkpoint["operation_id"]
+                for m, p in peer.calls
+                if m == "new_session"
+            )
+
+    run_peer(tmp_path, test, ErrorPeer)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("duplicate", None),
+        ("duplicate", 0),
+        ("attached", True),
+        ("attached", "idle"),
+        ("session", {"session_id": None}),
+    ],
+)
+def test_create_result_fails_closed(tmp_path, field, value):
+    class BadCreate(MainPeer):
+        def apply(self, method, params):
+            result = super().apply(method, params)
+            if method == "new_session":
+                result["result"][field] = value
+            return result
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await main.enqueue(inbound("queued"))
+        await runner_for(main, path).run()
+        checkpoint = await main.checkpoint()
+        assert (
+            checkpoint["session_id"] is None
+            and checkpoint["block"] == "root_attachment_invalid"
+        )
         assert not peer.sends
-        await assert_runner_closed(peer, runner)
+
+    run_peer(tmp_path, test, BadCreate)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "direct-ack",
+        "late-registration",
+        "receipt-crash",
+        "history-crash",
+        "project-rollback",
+        "history-unavailable",
+        "owner-forked",
+        "source-forked",
+        "unknown-source",
+        "wrong-work",
+        "inconsistent-owner",
+        "ambiguous-work",
+        "wrong-session",
+        "inconsistent-start",
+        "wrong-receipt",
+        "live-and-history",
+        "live-conflict",
+    ],
+)
+def test_branch_global_notification_association(tmp_path, monkeypatch, case):
+    class AssociationPeer(MainPeer):
+        def apply(self, method, params):
+            if (
+                case == "history-unavailable"
+                and method == "session_history"
+                and not self.release.is_set()
+            ):
+                return {
+                    "error": {
+                        "code": -32005,
+                        "message": "state unavailable",
+                        "data": {"code": "state_unavailable", "retryable": True},
+                    }
+                }
+            return super().apply(method, params)
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        inbound_receipt = await main.enqueue(inbound("source", channel="imessage"))
+        await main.cancel(inbound_receipt.id)
+        work = {"kind": "background_task", "id": "task-0123456789ab"}
+        runner = runner_for(main, path)
+        source_id = "completion-0"
+        notice = main_wake("completion", start=case != "direct-ack")
+        if case == "direct-ack":
+            # Exact direct ack projection: the marker reprojects the source
+            # notification and adds its derived association shadow, not a staged
+            # model frame or a matching wake-start row. No live frame is sent.
+            notice.pop(1)
+        if case in ("live-and-history", "live-conflict"):
+            peer.running_turn = True
+
+            async def feed_live():
+                while not any(
+                    m == "session_history_and_subscribe" for m, _ in peer.calls
+                ):
+                    await asyncio.sleep(0)
+                live_items = [
+                    item
+                    if case == "live-and-history"
+                    else item | {"correlation_key": "bad"}
+                ]
+                peer.history.extend([*notice, row])
+                peer.running_turn = False
+                for seq, (name, data) in enumerate(
+                    (
+                        ("notification_context_associated", {"items": live_items}),
+                        ("agent_end", {}),
+                    ),
+                    1,
+                ):
+                    await peer.write(
+                        peer.writer,
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "event",
+                            "params": {
+                                "event": name,
+                                "data": data,
+                                "session_id": "root",
+                                "stream_id": f"stream-{peer.streams}",
+                                "seq": seq,
+                            },
+                        },
+                    )
+        else:
+            peer.history.extend(notice)
+        if case == "late-registration":
+            await runner.run()  # The wake previously projected transcript-only.
+            assert not await main.next_outbound("imessage")
+        if case == "inconsistent-start":
+            notice[0]["data"]["cause"][0]["kind"] = "agent_completion"
+        correlation = await runner.register_cause(
+            inbound_receipt.id, work=work, context={"data": None}
+        )
+        item = {
+            "work": work,
+            "correlation_key": correlation,
+            "source": {"notification_id": source_id},
+        }
+        peer.terminal_source = (
+            "other-notification" if case == "wrong-receipt" else source_id
+        )
+        if case == "wrong-work":
+            item["work"] = {"kind": "background_task", "id": "task-aaaaaaaaaaaa"}
+        if case == "unknown-source":
+            item["source"] = {"notification_id": "unknown"}
+        owner = "ack-owner" if case == "direct-ack" else "late-registration-owner"
+        row = association_row(owner, [item])
+        if case == "wrong-session":
+            row["session_id"] = "another-root"
+        if case == "direct-ack":
+            peer.history.insert(1, row)
+            peer.terminal_source = None  # Register-first direct ack.
+        elif case not in ("live-and-history", "live-conflict"):
+            peer.history.append(row)
+        if case == "ambiguous-work":
+            peer.history.extend(main_wake("competing"))
+            peer.history.append(
+                association_row(
+                    "other", [item | {"source": {"notification_id": "competing-0"}}]
+                )
+            )
+            peer.terminal_source = None
+        if case == "inconsistent-owner":
+            peer.history.append(
+                association_row("other", [item | {"correlation_key": "unknown"}])
+            )
+        if case == "owner-forked":
+            peer.history.remove(row)
+        if case == "source-forked":
+            peer.history.remove(next(r for r in notice if r["id"] == source_id))
+        if case in ("receipt-crash", "history-crash"):
+            rpc = (
+                "session_history_and_subscribe"
+                if case == "receipt-crash"
+                else "session_history"
+            )
+            await interrupt_rpc(
+                peer,
+                runner,
+                monkeypatch,
+                rpc,
+                "cancel-before" if case == "receipt-crash" else "success-cancel",
+            )
+            assert rows("SELECT state,expected_source FROM main_thread_causes") == [
+                {"state": "accepted", "expected_source": source_id}
+            ]
+            assert not rows("SELECT * FROM main_thread_wakes")
+        if case == "project-rollback":
+            with closing(connect("agent")) as db:
+                db.execute("""CREATE TRIGGER stop_outbound BEFORE INSERT ON main_thread_outbound
+                    BEGIN SELECT raise(ABORT, 'outbox write failed'); END""")
+            await runner.run()
+            assert (await main.checkpoint())["block"] == "reconciliation_invalid"
+            assert not rows("SELECT * FROM main_thread_wakes")
+            assert rows("SELECT owned_source FROM main_thread_causes") == [
+                {"owned_source": None}
+            ]
+            assert (await main.checkpoint())["cursor"] is None
+            with closing(connect("agent")) as db:
+                db.execute("DROP TRIGGER stop_outbound")
+        if case == "history-unavailable":
+            await runner.run()
+            assert (await main.checkpoint())["block"] == "history_state_unavailable"
+            assert not rows("SELECT * FROM main_thread_wakes")
+            peer.release.set()
+        if case in ("live-and-history", "live-conflict"):
+            await asyncio.wait_for(asyncio.gather(runner.run(), feed_live()), 5)
+        else:
+            for _ in range(2):
+                main = await MainThread.open()
+                await runner_for(main, path).run()
+        routable = case in {
+            "direct-ack",
+            "late-registration",
+            "receipt-crash",
+            "history-crash",
+            "project-rollback",
+            "history-unavailable",
+            "live-and-history",
+        }
+        wakes = rows("SELECT event_id,authority FROM main_thread_wakes")
+        if case == "ambiguous-work":
+            assert len(wakes) == 2
+            assert all(
+                wake == {"event_id": None, "authority": "read_only"} for wake in wakes
+            )
+            assert not rows("SELECT * FROM main_thread_outbound")
+            return
+        assert wakes == [
+            {
+                "event_id": inbound_receipt.id if routable else None,
+                "authority": "read_only",
+            }
+        ]
+        assert len(rows("SELECT * FROM main_thread_outbound")) == int(routable)
+        assert rows("SELECT text FROM messages") == [{"text": "completion"}]
+        assert not rows("SELECT * FROM approvals") and not peer.sends
+
+    run_peer(tmp_path, test, AssociationPeer)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "root_session_id",
+        "kind",
+        "starts_at",
+        "ends_at",
+        "updated_at",
+        "limits",
+        "used",
+        "remaining",
+        "warning_percents",
+        "next_warning_percent",
+        "in_flight",
+        "exhausted",
+        "state",
+        "alias",
+    ],
+)
+@pytest.mark.parametrize("rpc", ["new_session", "resume", "status"])
+def test_window_snapshot_fail_closed(tmp_path, rpc, field):
+    values = {
+        "root_session_id": "foreign",
+        "kind": "cumulative",
+        "starts_at": "2026-01-01",
+        "ends_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00+01:00",
+        "limits": {"tokens": False},
+        "used": [],
+        "remaining": {},
+        "warning_percents": [80],
+        "next_warning_percent": True,
+        "in_flight": True,
+        "exhausted": ["tokens"],
+        "state": "warning",
+    }
+
+    class BudgetPeer(MainPeer):
+        def apply(self, method, params):
+            response = super().apply(method, params)
+            if method == rpc and self.release.is_set():
+                result = response["result"]
+                if field == "alias":
+                    result["session_tree_budget"] = result.pop(
+                        "session_tree_budget_window"
+                    )
+                else:
+                    result["session_tree_budget_window"][field] = values[field]
+            return response
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        if rpc != "new_session":
+            await open_root(peer, path, main)
+        await main.enqueue(inbound("queued"))
+        peer.release.set()
+        await runner_for(main, path).run()
+        assert (await main.checkpoint())["block"] == "budget_window_invalid"
+        assert not peer.sends
+        assert rows("SELECT state FROM main_thread_events") == [{"state": "queued"}]
+
+    run_peer(tmp_path, test, BudgetPeer)
+
+
+def budget_event_id(label):
+    return hashlib.sha256(label.encode()).hexdigest()
+
+
+def budget_row(identity, snapshot, transition, **extra):
+    return {
+        "id": f"budget-{identity}",
+        "role": "system",
+        "event": "session_tree_budget_window_changed",
+        "data": {
+            "transition": transition,
+            "event_id": budget_event_id(identity),
+            "window_id": snapshot["window_id"],
+            "session_tree_budget_window": snapshot,
+            **extra,
+        },
+    }
+
+
+def warning_row(identity, snapshot, percent):
+    return budget_row(
+        identity,
+        snapshot,
+        "warning",
+        metric="tokens",
+        threshold_percent=percent,
+        source_session_id="root:1",
+        source_kind="background",
+    )
+
+
+@pytest.mark.parametrize("delivery", ["live", "history-only"])
+def test_window_warnings_ordered_and_recovered(tmp_path, monkeypatch, delivery):
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        peer.running_turn = True
+        peer.tokens = 4_600_000
+        warnings = [
+            warning_row(f"threshold-{n}", budget_snapshot(peer.tokens), n)
+            for n in (70, 90)
+        ]
+        views = []
+
+        async def publish(_, kind, view):
+            if kind == "usage_warning":
+                views.append((view["id"], view["percent"]))
+
+        runner = runner_for(main, path, publish=publish)
+        received = asyncio.Event()
+        original = runner._wait_for_turn
+
+        async def waiting(*args):
+            received.set()
+            await original(*args)
+
+        monkeypatch.setattr(runner, "_wait_for_turn", waiting)
+        task = asyncio.create_task(runner.run())
+        try:
+            await asyncio.wait_for(received.wait(), 5)
+            peer.history.extend(warnings)
+            peer.running_turn = False
+            if delivery == "history-only":
+                peer.writer.close()
+            else:
+                # The 70 live frame can be lost; replay must still publish 70 first.
+                await peer.write(
+                    peer.writer,
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "event",
+                        "params": {
+                            "session_id": "root",
+                            "stream_id": f"stream-{peer.streams}",
+                            "seq": 1,
+                            "event": warnings[1]["event"],
+                            "data": warnings[1]["data"],
+                        },
+                    },
+                )
+            await asyncio.wait_for(task, 5)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        if delivery == "history-only":
+            assert not views
+            runner = runner_for(await MainThread.open(), path, publish=publish)
+        await runner.run()
+        await runner.run()
+        assert views == [
+            (budget_event_id("threshold-70"), 70),
+            (budget_event_id("threshold-90"), 90),
+        ]
+        assert len(await main.warnings()) == 2
 
     run_peer(tmp_path, test, MainPeer)
 
 
-@pytest.mark.parametrize("fault", RPC_FAULTS)
-@pytest.mark.parametrize("event", ["session_tree_budget_changed", "error"])
-def test_z3_live_crossing_recovers_from_authoritative_status(
-    tmp_path, monkeypatch, event, fault
-):
-    async def check(peer, path):
+def test_budget_exhaustion_and_skipped_day_renewal(tmp_path):
+    async def test(peer, path):
         main = await MainThread.open()
-        item = await main.enqueue(inbound("waiting"))
-        await bind_fixture(main)
-        peer.history.extend(main_wake("prior work")[:-1])
-        peer.running_turn = True
+        event = inbound("queued")
+        receipt = await main.enqueue(event)
         runner = runner_for(main, path)
-        received, observing = asyncio.Event(), asyncio.Event()
-        wait = runner._wait_for_turn
-        observe = runner._observe
-
-        async def waiting(*args):
-            received.set()
-            if fault == "cancel-before":
-                await cancel_here()
-            await wait(*args)
-
-        async def collect(session, frame, *, sampled_after=None):
-            live = sampled_after is None
-            if live:
-                observing.set()
-                if fault == "suspend":
-                    await asyncio.wait_for(asyncio.Event().wait(), 3)
-                if fault == "after":
-                    raise Unavailable("lost event acknowledgement")
-            result = await observe(session, frame, sampled_after=sampled_after)
-            if live and fault == "success-cancel":
-                await cancel_here()
-            return result
-
-        monkeypatch.setattr(runner, "_wait_for_turn", waiting)
-        monkeypatch.setattr(runner, "_observe", collect)
-        task = asyncio.create_task(runner.run())
-        try:
-            await asyncio.wait_for(received.wait(), 3)
-            peer.tokens = TEST_BUDGET["token_limit"] if event == "error" else 16_000_000
-            snapshot = budget_snapshot(peer.tokens)
-            if fault not in ("before", "cancel-before"):
-                payload = {"session_tree_budget": snapshot}
-                if event == "session_tree_budget_changed":
-                    payload.update(
-                        transition="warning",
-                        metric="tokens",
-                        source_session_id="root:1",
-                        source_kind="background",
-                    )
-                frame = {
-                    "event": event,
-                    "session_id": "root",
-                    "stream_id": f"stream-{peer.streams}",
-                    "seq": 1,
-                    "data": payload,
-                }
-                if event == "error":
-                    frame["error"] = {
-                        "code": "session_tree_budget_exhausted",
-                        "message": "session tree usage budget exhausted",
-                    }
-                await peer.write(
-                    peer.writer, {"jsonrpc": "2.0", "method": "event", "params": frame}
-                )
-                await asyncio.wait_for(observing.wait(), 3)
-            elif fault == "before":
-                # Budget events are best effort; no delivery before disconnect.
-                peer.writer.close()
-            if fault == "suspend":
-                task.cancel()
-            if fault in ("before", "after"):
-                await asyncio.wait_for(task, 3)
-            else:
-                with pytest.raises(asyncio.CancelledError):
-                    await asyncio.wait_for(task, 3)
-        finally:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        await assert_runner_closed(peer, runner)
-        peer.history.append(main_end("prior work"))
-        peer.running_turn = False
-        await runner_for(main, path).run()
-        assert not peer.sends
-        assert (await main.checkpoint())["block"] == (
-            "tree_budget_exhausted" if event == "error" else "daily_token_limit"
+        peer.tokens = 5_000_000
+        await runner.run()
+        assert (await main.checkpoint())["block"] == "tree_budget_exhausted"
+        assert rows("SELECT state FROM main_thread_events") == [{"state": "queued"}]
+        refused = await runner.enqueue(inbound("blocked"))
+        assert refused.reason == "tree_budget_exhausted"
+        assert await runner.enqueue(event) == receipt
+        peer.day, peer.tokens = "2026-01-04", 0
+        peer.history.extend(
+            [
+                budget_row(
+                    "renewed",
+                    budget_snapshot(day=peer.day),
+                    "renewal",
+                    previous_window_id="2026-01-01",
+                    skipped_windows=2,
+                ),
+                warning_row(
+                    "late-90",
+                    budget_snapshot(5_100_000) | {"updated_at": "2026-01-04T00:00:00Z"},
+                    90,
+                ),
+            ]
         )
-        assert [w["percent"] for w in await main.warnings()] == [70, 90]
-        assert rows("SELECT state FROM main_thread_events WHERE id=?", (item.id,)) == [
-            {"state": "queued"}
+        assert (await runner.enqueue(inbound("next"))).state == "accepted"
+        await runner.run()
+        checkpoint = await main.checkpoint()
+        assert (
+            checkpoint["block"] is None
+            and json.loads(checkpoint["budget_window"])["window_id"] == peer.day
+        )
+        assert len(peer.sends) == 2 and peer.sends[0] == receipt.delivery_id
+        # A late warning of a past window is stored but never republished.
+        assert rows("SELECT id FROM main_thread_warnings") == [
+            {"id": budget_event_id("late-90")}
         ]
-        await assert_runner_closed(peer, runner)
+        assert await main.warnings() == []
 
-    run_peer(tmp_path, check, MainPeer)
+    run_peer(tmp_path, test, MainPeer)
+
+
+def test_resume_budget_policy_conflict_keeps_root_and_queue(tmp_path):
+    class ConflictPeer(MainPeer):
+        def apply(self, method, params):
+            if method == "resume":
+                assert params["session_tree_budget_window"] == TEST_WINDOW
+                return {
+                    "error": {
+                        "code": -32005,
+                        "data": {
+                            "code": "session_tree_budget_window_conflict",
+                            "session_tree_budget": TEST_BUDGET,
+                            "session_tree_budget_window": None,
+                        },
+                    }
+                }
+            return super().apply(method, params)
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        await main.enqueue(inbound("queued"))
+        await runner_for(main, path).run()
+        checkpoint = await main.checkpoint()
+        assert checkpoint["session_id"] == "root"
+        assert checkpoint["block"] == "session_tree_budget_window_conflict"
+        assert not peer.sends and not any(m == "new_session" for m, _ in peer.calls)
+
+    run_peer(tmp_path, test, ConflictPeer)
+
+
+@pytest.mark.parametrize("malformed", [False, True])
+def test_live_budget_refusal_blocks_queued_work(tmp_path, monkeypatch, malformed):
+    async def test(peer, path):
+        main = await MainThread.open()
+        await main.enqueue(inbound("waiting"))
+        runner = runner_for(main, path)
+        peer.running_turn = True
+        wait = runner._wait_for_turn
+
+        async def inject(client, session, stream, old_stream):
+            snapshot = budget_snapshot(
+                5_000_000, session="other" if malformed else "root"
+            )
+            await peer.write(
+                peer.writer,
+                {
+                    "jsonrpc": "2.0",
+                    "method": "event",
+                    "params": {
+                        "session_id": "root",
+                        "stream_id": stream,
+                        "seq": 1,
+                        "event": "error",
+                        "error": {"code": "session_tree_budget_exhausted"},
+                        "data": {"session_tree_budget_window": snapshot},
+                    },
+                },
+            )
+            await wait(client, session, stream, old_stream)
+
+        monkeypatch.setattr(runner, "_wait_for_turn", inject)
+        await asyncio.wait_for(runner.run(), 5)
+        assert (await main.checkpoint())["block"] == (
+            "budget_window_invalid" if malformed else "tree_budget_exhausted"
+        )
+        assert rows("SELECT state FROM main_thread_events") == [{"state": "queued"}]
+        assert not peer.sends and not rows("SELECT * FROM main_thread_outbound")
+
+    run_peer(tmp_path, test, MainPeer)
+
+
+def test_bound_ingress_cap_and_duplicate_receipt(tmp_path):
+    async def test(peer, path):
+        main = await MainThread.open()
+        runner = runner_for(main, path)
+        await runner.run()
+
+        # Use the real runner preflight for the boundary and duplicate retry.
+        async def observe(_):
+            return budget_snapshot()
+
+        for i in range(199):
+            await main.enqueue(inbound(str(i)), observe=observe)
+        event = inbound("200")
+        last = await runner.enqueue(event)
+        assert last.state == "accepted"
+        count = len(peer.calls)
+        assert await runner.enqueue(event) == last and len(peer.calls) == count
+        assert (await runner.enqueue(inbound("201"))).reason == "daily_event_limit"
+        assert rows("SELECT accepted_events FROM main_thread_daily_admission") == [
+            {"accepted_events": 200}
+        ]
+
+    run_peer(tmp_path, test, MainPeer)

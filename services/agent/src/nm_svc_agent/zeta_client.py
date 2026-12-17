@@ -17,10 +17,17 @@ from nm_core.agent import ACCOUNT_PROVIDERS, DAILY_LIMITS, approval_mode
 from nm_core.db import DatabaseBusy
 
 from . import accounts, context
-from ._main_replay import completed_turns, z2_context, z2_work
+from ._main_replay import (
+    ASSOCIATED,
+    association_items,
+    completed_turns,
+    notification_id,
+    z2_context,
+    z2_work,
+)
 from .approvals import Approvals, execute
 from .conversations import DEFAULT_TITLE, context_label, key, message, now
-from .main_thread import TOKEN_LIMIT, ThreadInvariant
+from .main_thread import ThreadInvariant
 from .registry import RegistryError
 from .tools import NM_DESCRIBE, NM_QUERY, NM_WRITE, selection
 
@@ -48,10 +55,22 @@ Z2_REGISTER = "notification_context_register"
 
 Z1_FEATURE = "delivery_tool_policy_v1"
 Z1_POLICY = "delivery_tool_policy"
-Z3_FEATURE = "session_tree_budget_v1"
-Z3_BUDGET = "session_tree_budget"
-Z3_METRICS = ("requests", "tokens", "provider_turns")
-Z3_PARAMETERS = ("request_limit", "token_limit", "provider_turn_limit")
+MAIN_FEATURES = (
+    Z1_FEATURE,
+    Z2_FEATURE,
+    "notification_context_terminal_association_v1",
+    "idempotent_new_session_v1",
+    "session_tree_budget_v1",
+    "session_tree_budget_windows_v1",
+)
+WINDOW = "session_tree_budget_window"
+WINDOW_CHANGED = "session_tree_budget_window_changed"
+WINDOW_LIMITS = {
+    "requests": 2**63 - 1,
+    "tokens": 5_000_000,
+    "provider_turns": 2**63 - 1,
+}
+WINDOW_WARNINGS = (70, 90)
 NM_BASE_TOOLS = tuple(f"nm__{name}" for name in (NM_QUERY, NM_WRITE, NM_DESCRIBE))
 
 
@@ -99,36 +118,126 @@ def _require_budget_metrics(snapshot, limits):
     return used
 
 
-def tree_snapshot(value, session, config):
-    limits = dict(zip(Z3_METRICS, (config[k] for k in Z3_PARAMETERS), strict=True))
+def _utc_timestamp(value):
+    if not isinstance(value, str) or not re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)",
+        value,
+    ):
+        raise ValueError
+    return datetime.fromisoformat(value)
+
+
+def _window_snapshot(value, session):
     try:
-        snapshot = value[Z3_BUDGET]
-        used = _require_budget_metrics(snapshot, limits)
+        snapshot = value[WINDOW]
+        if "session_tree_budget" in value or set(snapshot) != {
+            "root_session_id",
+            "state",
+            "kind",
+            "window_id",
+            "starts_at",
+            "ends_at",
+            "warning_percents",
+            "limits",
+            "used",
+            "remaining",
+            "exhausted",
+            "in_flight",
+            "updated_at",
+            "next_warning_percent",
+        }:
+            raise ValueError
+        used = _require_budget_metrics(snapshot, WINDOW_LIMITS)
+        start, end, updated = (
+            _utc_timestamp(snapshot[k]) for k in ("starts_at", "ends_at", "updated_at")
+        )
+        exhausted = [k for k, n in WINDOW_LIMITS.items() if used[k] >= n]
+        percent = max(used[k] * 100 // n for k, n in WINDOW_LIMITS.items())
+        next_warning = next((p for p in WINDOW_WARNINGS if p > percent), None)
         if (
             snapshot["root_session_id"] != session
+            or snapshot["kind"] != "utc_day"
+            or snapshot["window_id"] != start.date().isoformat()
+            or start != datetime.combine(start.date(), datetime.min.time(), UTC)
+            or end != start + timedelta(days=1)
+            or updated < start  # Late settlements can update past the exclusive end.
+            or snapshot["warning_percents"] != list(WINDOW_WARNINGS)
+            or any(type(n) is not int for n in snapshot["warning_percents"])
             or type(snapshot["in_flight"]) is not int
-            or snapshot["in_flight"] < 0
-            or type(snapshot["warning_percent"]) is not int
-            or snapshot["warning_percent"] != 80
-            or datetime.fromisoformat(snapshot["updated_at"]).utcoffset()
-            != timedelta(0)
+            or not 0 <= snapshot["in_flight"] <= used["requests"]
+            or snapshot["exhausted"] != exhausted
+            or snapshot["state"]
+            != ("exhausted" if exhausted else "warning" if percent >= 70 else "active")
+            or snapshot["next_warning_percent"] != next_warning
+            or type(snapshot["next_warning_percent"]) is not type(next_warning)
         ):
             raise ValueError
-        exhausted = [k for k in Z3_METRICS if used[k] >= limits[k]]
-        state = (
-            "exhausted"
-            if exhausted
-            else "warning"
-            if any(used[k] * 100 >= n * 80 for k, n in limits.items())
-            else "active"
-        )
-        if snapshot["exhausted"] != exhausted or snapshot["state"] != state:
-            raise ValueError
-    except ValueError, TypeError, KeyError, AttributeError:
+    except ValueError, TypeError, KeyError, AttributeError, OverflowError:
         raise Unavailable(
-            "invalid tree budget snapshot", "z3_accounting_mismatch"
+            "invalid tree budget snapshot", "budget_window_invalid"
         ) from None
     return snapshot
+
+
+def _window_event(data, session):
+    snapshot = _window_snapshot(data, session)
+    try:
+        transition, identity, day = (
+            data[k] for k in ("transition", "event_id", "window_id")
+        )
+        if (
+            not isinstance(identity, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", identity)
+            or day != snapshot["window_id"]
+        ):
+            raise ValueError
+        extra = set(data) - {"transition", "event_id", "window_id", WINDOW}
+        if transition == "renewal":
+            previous = data["previous_window_id"]
+            delta = (
+                datetime.fromisoformat(day) - datetime.fromisoformat(previous)
+            ).days
+            if (
+                extra != {"previous_window_id", "skipped_windows"}
+                or delta < 1
+                or previous != datetime.fromisoformat(previous).date().isoformat()
+                or type(data["skipped_windows"]) is not int
+                or data["skipped_windows"] != delta - 1
+                or any(snapshot["used"].values())
+                or snapshot["in_flight"]
+                or snapshot["updated_at"][:10] != day
+            ):
+                raise ValueError
+            return snapshot, None
+        metric, source, kind = (
+            data[k] for k in ("metric", "source_session_id", "source_kind")
+        )
+        if (
+            metric not in WINDOW_LIMITS
+            or not isinstance(source, str)
+            or not re.fullmatch(r"[A-Za-z0-9_:-]{1,128}", source)
+            or kind
+            not in ("foreground", "background", "notification", "compaction", "memory")
+        ):
+            raise ValueError
+        fields = {"metric", "source_session_id", "source_kind"}
+        if transition == "warning" and extra == fields | {"threshold_percent"}:
+            percent = data["threshold_percent"]
+            if (
+                type(percent) is int
+                and percent in WINDOW_WARNINGS
+                and snapshot["used"][metric] * 100 >= WINDOW_LIMITS[metric] * percent
+            ):
+                return snapshot, (identity, metric, day, percent)
+        if (
+            transition == "exhausted"
+            and extra == fields
+            and metric in snapshot["exhausted"]
+        ):
+            return snapshot, None
+    except ValueError, TypeError, KeyError:
+        pass
+    raise Unavailable("invalid budget window event", "budget_window_invalid")
 
 
 class Unavailable(Exception):
@@ -156,26 +265,6 @@ class Rejected(Exception):
         self.context_code = (
             data.get("code") if self.code == -32602 and isinstance(data, dict) else None
         )
-
-
-def _require_notification_contract(caps, version):
-    if (
-        not isinstance(caps, dict)
-        or not isinstance(caps.get("features"), list)
-        or not all(isinstance(feature, str) for feature in caps["features"])
-    ):
-        raise Unavailable("invalid capabilities", "z2_protocol")
-    requests = caps.get("requests")
-    if (
-        not isinstance(version, str)
-        or not re.fullmatch(r"[0-9]{1,4}\.[0-9]{1,4}", version)
-        or tuple(map(int, version.split("."))) < (1, 2)
-        or not isinstance(requests, list)
-        or not all(isinstance(item, str) for item in requests)
-        or Z2_REGISTER not in requests
-        or Z2_FEATURE not in caps["features"]
-    ):
-        raise Unavailable("missing notification context contract", "z2_protocol")
 
 
 class Client:
@@ -207,21 +296,30 @@ class Client:
                 "engine socket unavailable", "socket_unavailable"
             ) from None
 
-    async def hello(self, mode, *, main_thread=False):
-        required = (
-            (*FEATURES, Z1_FEATURE, Z2_FEATURE, Z3_FEATURE) if main_thread else FEATURES
-        )
-        offered = (*required, context.FEATURE, accounts.CALLBACK)
+    async def hello(self, mode):
         info = await self.call(
             "hello",
             protocol_version="1.2",
-            features=offered,
+            features=(*FEATURES, context.FEATURE, accounts.CALLBACK),
         )
-        caps = info.get("capabilities", {})
-        version = info.get("protocol_version")
-        if main_thread:
-            _require_notification_contract(caps, version)
-        features = set(caps.get("features", []))
+        self.check_hello(info, mode)
+        self.check_mcp(await self.call("mcp_server_list", scope="effective"))
+        return info["instance_id"]
+
+    def check_hello(self, info, mode, required=FEATURES):
+        caps = info.get("capabilities")
+        features = caps.get("features") if isinstance(caps, dict) else None
+        if (
+            not isinstance(features, list)
+            or not all(isinstance(f, str) for f in features)
+            or not set(required) <= set(features)
+            or info.get("protocol_version") != "1.2"
+            or not isinstance(info.get("instance_id"), str)
+            or not info["instance_id"]
+        ):
+            raise Unavailable(
+                "engine capabilities do not match the pin", "protocol_mismatch"
+            )
         enforce = mode == "ask"
         if (
             info.get("enforce_approvals") is not enforce
@@ -232,34 +330,27 @@ class Client:
                 "engine approval policy does not match the configured mode",
                 "policy_mismatch",
             )
-        if (
-            (not main_thread and version != "1.2")
-            or not set(required) <= features
-            or not isinstance(info.get("instance_id"), str)
-        ):
-            raise Unavailable(
-                "engine capabilities do not match the pin", "protocol_mismatch"
-            )
-        listing = await self.call("mcp_server_list", scope="effective")
+        self.capabilities = sorted(
+            set(features).intersection((*required, context.FEATURE, accounts.CALLBACK))
+        )
+        self.host_context = context.FEATURE in self.capabilities
+
+    @staticmethod
+    def check_mcp(listing):
+        items = listing.get("data", {}).get("items", [])
+        if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+            raise Unavailable("invalid MCP listing", "mcp_unavailable")
         if not any(
             item.get("name") == "nm"
             and item.get("scope") == "user"
             and item.get("enabled") is True
             and item.get("trusted") is True
-            for item in listing.get("data", {}).get("items", [])
+            for item in items
         ):
             raise Unavailable(
                 "trusted agent MCP server is not configured", "mcp_unavailable"
             )
-        if main_thread and [
-            item.get("name")
-            for item in listing["data"]["items"]
-            if item.get("enabled") is True
-        ] != ["nm"]:
-            raise Unavailable("unexpected enabled MCP server", "policy_mismatch")
-        self.capabilities = sorted(features.intersection(offered))
-        self.host_context = context.FEATURE in self.capabilities
-        return info["instance_id"]
+        return items
 
     async def call(self, method, **params):
         if self.reader.done():
@@ -1453,10 +1544,11 @@ def _prove_replay_policy(active, completed, segment, idle):
             _require_turn_policy(turn_rows, active.authority)
     if idle:
         return None
+    # Wake evidence is turn_start or staged context (a user row without delivery_id);
+    # an unsettled notification card appended mid-turn is not.
     inputs = [row.get("delivery_id") for row in segment if row.get("role") == "user"]
     if inputs != [active.delivery_id] or any(
-        row.get("event") in ("turn_start", "notification_context_claimed")
-        for row in segment
+        row.get("event") == "turn_start" for row in segment
     ):
         return None
     _require_turn_policy(segment, active.authority)
@@ -1506,19 +1598,7 @@ class MainThreadRunner:
     outbound deliveries. A failed publication interrupts this wake.
     """
 
-    def __init__(
-        self, thread, path, *, tree_budget, tools=None, revision=None, publish=None
-    ):
-        if (
-            set(tree_budget) != set(Z3_PARAMETERS)
-            or any(
-                type(n) is not int or not 0 < n <= 2**63 - 1
-                for n in tree_budget.values()
-            )
-            or tree_budget["token_limit"] <= TOKEN_LIMIT
-        ):
-            raise ValueError("invalid outer tree budget")
-        self.tree_budget = dict(tree_budget)
+    def __init__(self, thread, path, *, tools=None, revision=None, publish=None):
         self.thread = thread
         self.path = path
         self._client = None
@@ -1530,6 +1610,7 @@ class MainThreadRunner:
         self._pending = set()
         self._confirmed = {}
         self._published_warnings = set()
+        self._live_associations = {}
         self.lock = asyncio.Lock()
         self._publish = publish
         self._published_message = 0
@@ -1539,7 +1620,7 @@ class MainThreadRunner:
         """Stage an immutable local registration for the next controller wake."""
         session = (await self.thread.checkpoint())["session_id"]
         if not session:
-            raise Unavailable("no durable session", "zeta_514_pending")
+            raise Unavailable("no durable session", "main_session_unbound")
         kind, identity = z2_work(session, work)
         if ttl_seconds is not None and (
             type(ttl_seconds) is not int or not 60 <= ttl_seconds <= 2592000
@@ -1557,7 +1638,8 @@ class MainThreadRunner:
             try:
                 await self._publish_committed()
                 client = await Client.connect(self.path)
-                await client.hello("ask", main_thread=True)
+                await self._negotiate(client)
+                self._live_associations.clear()
                 await self._run_bound(client)
             except Unavailable as exc:
                 await self.thread.block(exc.cause)
@@ -1874,8 +1956,27 @@ class MainThreadRunner:
             # A local sink failure is not a wire or reconciliation failure.
             raise PublicationFailed("main-thread publication failed") from None
 
+    async def _negotiate(self, client):
+        required = (*FEATURES, *MAIN_FEATURES)
+        info = await client.call("hello", protocol_version="1.2", features=required)
+        client.check_hello(info, "ask", required)
+        methods = info["capabilities"].get("requests")
+        if (
+            not isinstance(methods, list)
+            or not all(isinstance(m, str) for m in methods)
+            or Z2_REGISTER not in methods
+        ):
+            raise Unavailable("missing registration contract", "protocol_mismatch")
+        items = client.check_mcp(
+            await client.call("mcp_server_list", scope="effective")
+        )
+        if [item.get("name") for item in items if item.get("enabled") is True] != [
+            "nm"
+        ]:
+            raise Unavailable("unexpected enabled MCP server", "policy_mismatch")
+
     async def _run_bound(self, client):
-        session = await self._resume(client, bind=True)
+        session = await self._create_or_resume(client, attach_tools=True)
         self._client = client
         await self._register_pending(client, session)
         stream = None
@@ -1890,51 +1991,97 @@ class MainThreadRunner:
             if not await self._dispatch_next(client, session, outcome):
                 return
 
-    async def _resume(self, client, *, bind=False):
-        session = (await self.thread.checkpoint())["session_id"]
-        if not session:
-            # ZETA-514: no create/recover wire call until its exact contract lands.
-            raise Unavailable("restart-safe create unavailable", "zeta_514_pending")
-        params = {"session_id": session, "session_tree_budget": self.tree_budget}
-        if bind and self.tools:
+    async def _create_or_resume(self, client, *, attach_tools):
+        checkpoint = await self.thread.checkpoint()
+        session = checkpoint["session_id"]
+        params = {
+            "session_tree_budget": dict(
+                zip(
+                    ("request_limit", "token_limit", "provider_turn_limit"),
+                    WINDOW_LIMITS.values(),
+                    strict=True,
+                )
+            ),
+            WINDOW: {"kind": "utc_day", "warning_percents": list(WINDOW_WARNINGS)},
+        }
+        if attach_tools and self.tools:
             params["mcp_bindings"] = self.tools.begin_main(
                 self.thread.conversation_id, self._mutate
             )
-        floor = await self.thread._tree_sample_floor(session)
-        result = await client.call("resume", **params)
-        if result["session"]["session_id"] != session:
-            raise ThreadInvariant("resume changed session")
-        await self._observe(session, result, sampled_after=floor)
-        await self.thread.phase("binding")
-        return session
-
-    async def _observe(self, session, value, *, sampled_after=None):
-        return await self.thread.observe_tree(
-            tree_snapshot(value, session, self.tree_budget), sampled_after=sampled_after
-        )
+        operation = checkpoint["operation_id"]
+        try:
+            if session:
+                result = await client.call("resume", session_id=session, **params)
+            else:
+                if (
+                    not isinstance(operation, str)
+                    or not 1 <= len(operation.encode()) <= 128
+                ):
+                    raise ThreadInvariant("invalid root operation identity")
+                result = await client.call(
+                    "new_session", operation_id=operation, **params
+                )
+        except Rejected as exc:
+            code = exc.safe_code
+            if session and (exc.code, code) == (
+                -32005,
+                "session_tree_budget_window_conflict",
+            ):
+                raise Unavailable("immutable budget disagrees", code) from None
+            if not session and (exc.code, code) in {
+                (-32005, "new_session_operation_conflict"),
+                (-32005, "new_session_operation_collision"),
+                (-32602, "new_session_operation_settings_too_large"),
+            }:
+                raise Unavailable("root creation refused", code) from None
+            if (
+                not session
+                and (exc.code, code) == (-32004, "new_session_operation_in_progress")
+                and exc.data.get("retryable") is True
+            ):
+                raise Unavailable("root creation must retry", code) from None
+            raise
+        identity = result.get("session", {}).get("session_id")
+        if (
+            not isinstance(identity, str)
+            or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", identity)
+            or (session and session != identity)
+            or (not session and type(result.get("duplicate")) is not bool)
+            or ("attached" in result and result["attached"] != "live_turn")
+        ):
+            raise Unavailable("invalid root attachment", "root_attachment_invalid")
+        snapshot = _window_snapshot(result, identity)
+        if not session:
+            await self.thread.bind_session(operation, identity)
+        await self.thread.observe_window(snapshot)
+        return identity
 
     async def enqueue(self, event):
-        """Admit with a fresh tree read, sharing the current controller if attached."""
+        """Admit with fresh status from the bound root, sharing its controller."""
 
         async def observe(session):
             if self._client is not None:
-                status = await self._client.call("status", session_id=session)
-                return tree_snapshot(status, session, self.tree_budget)
+                return await self._status_window(self._client, session)
             async with self.lock:
                 client = await Client.connect(self.path)
                 try:
-                    await client.hello("ask", main_thread=True)
-                    if await self._resume(client) != session:
+                    await self._negotiate(client)
+                    if (
+                        await self._create_or_resume(client, attach_tools=False)
+                        != session
+                    ):
                         raise ThreadInvariant("admission session changed")
-                    return tree_snapshot(
-                        await client.call("status", session_id=session),
-                        session,
-                        self.tree_budget,
-                    )
+                    return await self._status_window(client, session)
                 finally:
                     await client.close()
 
         return await self.thread.enqueue(event, observe=observe)
+
+    @staticmethod
+    async def _status_window(client, session):
+        return _window_snapshot(
+            await client.call("status", session_id=session), session
+        )
 
     @staticmethod
     def _discard_previous_frames(client):
@@ -1960,12 +2107,31 @@ class MainThreadRunner:
         return active, outcome
 
     async def _replay(self, client, session, old_stream):
-        joined = await client.call("session_history_and_subscribe", session_id=session)
-        stream, idle, frames = _replay_status(joined, old_stream)
+        try:
+            joined = await client.call(
+                "session_history_and_subscribe", session_id=session
+            )
+            stream, idle, frames = _replay_status(joined, old_stream)
+            rows = await self._history(client, session, joined)
+        except Rejected as exc:
+            if exc.code == -32005 and exc.data == {
+                "code": "state_unavailable",
+                "retryable": True,
+            }:
+                raise Unavailable(
+                    "active history unavailable", "history_state_unavailable"
+                ) from None
+            raise
         cursor = (await self.thread.checkpoint())["cursor"]
-        rows = await self._history(client, session, joined, cursor)
         completed, next_cursor, segment, incomplete = completed_turns(
-            session, rows, cursor
+            session, rows, cursor, self._live_associations
+        )
+        await self.thread.budget_events(
+            [
+                _window_event(row["data"], session)
+                for row in rows
+                if row.get("event") == WINDOW_CHANGED
+            ]
         )
         if idle and incomplete:
             raise ThreadInvariant("idle history has an unterminated turn")
@@ -2016,9 +2182,8 @@ class MainThreadRunner:
         await self._wait_for_turn(client, session, stream, old_stream)
 
     async def _dispatch_next(self, client, session, outcome):
-        floor = await self.thread._tree_sample_floor(session)
-        status = await client.call("status", session_id=session)
-        reason = await self._observe(session, status, sampled_after=floor)
+        snapshot = await self._status_window(client, session)
+        reason = await self.thread.observe_window(snapshot)
         if reason:
             raise Unavailable("tree budget does not admit a new delivery", reason)
         current = await self.thread.active()
@@ -2080,47 +2245,48 @@ class MainThreadRunner:
                 if exc.code == -32005 and exc.data == {
                     "code": "notification_context_work_retired"
                 }:
-                    # Stage-first is an ordinary transcript-only wake in v1.
                     await self.thread.cause_result(cause, "retired")
                     continue
                 raise Unavailable(
                     "notification registration refused", "z2_registration"
                 ) from None
-            if (
-                set(result)
-                != {
+            try:
+                status = result["status"]
+                fields = {
                     "accepted",
                     "duplicate",
                     "session_id",
                     "work",
                     "correlation_key",
                     "expires_at",
+                    "status",
                 }
-                or result["accepted"] is not True
-                or type(result["duplicate"]) is not bool
-                or any(
-                    result[key] != request[key]
-                    for key in ("session_id", "work", "correlation_key")
-                )
-                or not isinstance(result["expires_at"], str)
-                or not re.fullmatch(
-                    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z",
-                    result["expires_at"],
-                )
-            ):
+                source = None
+                if status == "terminal_associated":
+                    fields.add("source")
+                    source = notification_id(result["source"])
+                if (
+                    status not in ("registered", "terminal_associated")
+                    or set(result) != fields
+                    or result["accepted"] is not True
+                    or type(result["duplicate"]) is not bool
+                    or any(
+                        result[k] != request[k]
+                        for k in ("session_id", "work", "correlation_key")
+                    )
+                ):
+                    raise ValueError
+                _utc_timestamp(result["expires_at"])
+            except KeyError, TypeError, ValueError:
                 raise Unavailable(
-                    "invalid notification registration result", "z2_protocol"
-                )
-            try:
-                datetime.fromisoformat(result["expires_at"])
-            except ValueError:
-                raise Unavailable(
-                    "invalid notification expiry", "z2_protocol"
+                    "invalid notification registration result", "z2_registration"
                 ) from None
-            await self.thread.cause_result(cause, "accepted", result["expires_at"])
+            await self.thread.cause_result(
+                cause, "accepted", result["expires_at"], source
+            )
 
     @staticmethod
-    async def _history(client, session, joined, cursor):
+    async def _history(client, session, joined):
         pages, seen = [], set()
         page = joined
         validator = joined["history_validator"]
@@ -2128,15 +2294,9 @@ class MainThreadRunner:
         while True:
             rows = page["messages"]
             _track_history_identities(rows, seen)
-            ids = [row["id"] for row in rows]
-            if cursor in ids:
-                pages.append(rows[ids.index(cursor) + 1 :])
-                break
             pages.append(rows)
             before = page["next_before"]
             if before is None:
-                if cursor is not None:
-                    raise ThreadInvariant("history cursor missing")
                 break
             if (
                 type(before) is not int
@@ -2153,20 +2313,24 @@ class MainThreadRunner:
             )
         return [row for page in reversed(pages) for row in page]
 
-    async def _observe_live_budget(self, session, frame):
-        if frame["event"] == "session_tree_budget_changed":
-            data = frame["data"]
-            if (
-                data.get("transition") not in ("warning", "exhausted")
-                or data.get("metric") not in Z3_METRICS
-            ):
-                raise Unavailable("invalid tree transition", "z3_accounting_mismatch")
-            await self._observe(session, data)
+    async def _observe_live(self, session, frame):
+        if frame["event"] == ASSOCIATED:
+            for source, proof in association_items(session, frame.get("data")).items():
+                key = (session, source)
+                if self._live_associations.setdefault(key, proof) != proof:
+                    self._live_associations[key] = None
+        if frame["event"] == WINDOW_CHANGED:
+            # Publish crossings in durable history order, including missing live frames.
+            _window_event(frame["data"], session)
         if (
             frame["event"] == "error"
             and frame.get("error", {}).get("code") == "session_tree_budget_exhausted"
         ):
-            await self._observe(session, frame["data"])
+            snapshot = _window_snapshot(frame.get("data"), session)
+            if snapshot["state"] != "exhausted":
+                raise Unavailable("invalid budget refusal", "budget_window_invalid")
+            await self.thread.observe_window(snapshot)
+            raise Unavailable("tree budget refused work", "tree_budget_exhausted")
 
     async def _wait_for_turn(self, client, session, stream, old_stream):
         seq = 0
@@ -2182,7 +2346,9 @@ class MainThreadRunner:
                 continue  # controller events ahead of the first join
             seq += 1
             _require_replay_frame(frame, session, stream, seq)
-            await self._observe_live_budget(session, frame)
+            await self._observe_live(session, frame)
+            if event == WINDOW_CHANGED:
+                return  # Publish from ordered durable history, even mid-turn.
             if event in ("agent_end", "error", "turn_aborted"):
                 self._clear_foreground()
                 return

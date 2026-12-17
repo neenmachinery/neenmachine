@@ -2,11 +2,10 @@ import asyncio
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
 from nm_core.db import connect, transaction
-from nm_svc_agent import main_thread
 from nm_svc_agent.conversations import Conversations, message
 from nm_svc_agent.main_thread import (
     ChannelEvent,
@@ -219,8 +218,11 @@ def test_channels_share_main_and_outbound_replay_keeps_original_owner():
 
 
 async def bind_fixture(main):
-    # The exact create/recover RPC is not implemented. Seed only a pre-bound session.
-    await (await Conversations.open()).bind_session(main.conversation_id, "root")
+    await main.bind_session((await main.checkpoint())["operation_id"], "root")
+    stub_admission(main)
+
+
+def stub_admission(main):
     enqueue = main.enqueue
 
     async def fake_status(session):
@@ -233,32 +235,39 @@ async def bind_fixture(main):
 
 
 TEST_BUDGET = {
-    "request_limit": 10000,
-    "token_limit": 20_000_000,
-    "provider_turn_limit": 10000,
+    "request_limit": 2**63 - 1,
+    "token_limit": 5_000_000,
+    "provider_turn_limit": 2**63 - 1,
 }
+TEST_WINDOW = {"kind": "utc_day", "warning_percents": [70, 90]}
 
 
-def budget_snapshot(tokens=0, *, session="root"):
+def budget_snapshot(tokens=0, *, session="root", day="2026-01-01"):
     limits = {
         "requests": TEST_BUDGET["request_limit"],
         "tokens": TEST_BUDGET["token_limit"],
         "provider_turns": TEST_BUDGET["provider_turn_limit"],
     }
+    used = {"requests": bool(tokens) * 1, "tokens": tokens, "provider_turns": 0}
+    percent = tokens * 100 // limits["tokens"]
     return {
+        **TEST_WINDOW,
         "limits": limits,
         "root_session_id": session,
-        "warning_percent": 80,
-        "used": {"requests": 0, "tokens": tokens, "provider_turns": 0},
-        "remaining": limits | {"tokens": max(0, limits["tokens"] - tokens)},
+        "window_id": day,
+        "starts_at": f"{day}T00:00:00Z",
+        "ends_at": f"{date.fromisoformat(day) + timedelta(days=1)}T00:00:00Z",
+        "used": used,
+        "remaining": {k: max(0, n - used[k]) for k, n in limits.items()},
         "state": "exhausted"
-        if tokens >= limits["tokens"]
+        if percent >= 100
         else "warning"
-        if tokens * 100 >= limits["tokens"] * 80
+        if percent >= 70
         else "active",
-        "exhausted": ["tokens"] if tokens >= limits["tokens"] else [],
+        "exhausted": ["tokens"] if percent >= 100 else [],
         "in_flight": 0,
-        "updated_at": "2026-01-01T00:00:00Z",
+        "updated_at": f"{day}T00:00:00.000000Z",
+        "next_warning_percent": next((p for p in (70, 90) if p > percent), None),
     }
 
 
@@ -335,56 +344,6 @@ def test_status_identity_migration_preserves_existing_block():
         assert ready["block"] is None and ready["status_id"] != migrated["status_id"]
         await main.ready()
         assert await main.checkpoint() == ready
-
-    asyncio.run(check())
-
-
-@pytest.mark.parametrize(
-    ("tokens", "expected"),
-    [
-        (5_000_000, "daily_token_limit"),
-        (20_000_000, "tree_budget_exhausted"),
-        (200, None),
-    ],
-    ids=["daily-exhaustion", "outer-exhaustion", "mixed-regression"],
-)
-def test_overlapping_budget_samples_keep_refusal_and_validation(
-    tokens, expected, monkeypatch
-):
-    monkeypatch.setattr(main_thread, "now", lambda: "2026-12-20T12:00:00Z")
-
-    async def check():
-        main = await MainThread.open()
-        await bind_fixture(main)
-        older = inbound("older")
-        newer = inbound("newer", channel="imessage")
-        committed = []
-
-        async def new_status(_):
-            return budget_snapshot(tokens)
-
-        async def late_status(_):
-            newer_receipt = await main.enqueue(newer, observe=new_status)
-            assert newer_receipt.reason == expected
-            committed.extend(rows("SELECT * FROM main_thread_tree_usage"))
-            snapshot = budget_snapshot(100)
-            if expected is None:
-                snapshot["used"]["requests"] = 1
-                snapshot["remaining"]["requests"] -= 1
-            return snapshot
-
-        if expected is None:
-            with pytest.raises(ThreadInvariant, match="tree accounting regressed"):
-                await main.enqueue(older, observe=late_status)
-            assert rows("SELECT accepted_events FROM main_thread_daily_admission") == [
-                {"accepted_events": 1}
-            ]
-        else:
-            receipt = await main.enqueue(older, observe=late_status)
-            assert receipt.state == "refused" and receipt.reason == expected
-            assert await main.enqueue(older) == receipt
-            assert not rows("SELECT * FROM main_thread_daily_admission")
-        assert rows("SELECT * FROM main_thread_tree_usage") == committed
 
     asyncio.run(check())
 

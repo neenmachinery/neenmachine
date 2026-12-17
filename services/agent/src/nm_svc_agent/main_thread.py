@@ -23,7 +23,6 @@ from .approvals import GENERALIZED
 from .conversations import _Database, insert_conversation, key, message, now
 
 EVENT_LIMIT = 200
-TOKEN_LIMIT = 5_000_000
 
 Channel = Literal["web", "imessage"]
 
@@ -86,7 +85,7 @@ class ReplayTurn:
     terminal: str
     delivery_id: str | None
     replies: tuple[tuple[str, str], ...]
-    claims: tuple[tuple[str, str, str], ...] = ()
+    associations: tuple[tuple[str, str, str, str], ...] = ()
     wake: bool = False
 
 
@@ -129,13 +128,6 @@ _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS main_thread_daily_admission (
         day TEXT PRIMARY KEY, accepted_events INTEGER NOT NULL CHECK (accepted_events BETWEEN 1 AND 200)
     )""",
-    """CREATE TABLE IF NOT EXISTS main_thread_tree_usage (
-        session TEXT PRIMARY KEY, day TEXT NOT NULL, snapshot TEXT NOT NULL
-    )""",
-    """CREATE TABLE IF NOT EXISTS main_thread_token_days (
-        session TEXT NOT NULL, day TEXT NOT NULL, baseline INTEGER NOT NULL,
-        PRIMARY KEY(session,day)
-    )""",
     """CREATE TABLE IF NOT EXISTS main_thread_warnings (
         id TEXT PRIMARY KEY, metric TEXT NOT NULL, day TEXT NOT NULL, percent INTEGER NOT NULL
     )""",
@@ -158,7 +150,7 @@ _SCHEMA = (
         phase TEXT NOT NULL DEFAULT 'absent',
         cursor TEXT,
         block TEXT, blocked_at TEXT, blocked_event TEXT REFERENCES main_thread_events(id),
-        status_id TEXT
+        status_id TEXT, budget_window TEXT
     )""",
     """CREATE TABLE IF NOT EXISTS main_thread_causes (
         id TEXT PRIMARY KEY, event_id TEXT NOT NULL REFERENCES main_thread_events(id),
@@ -166,6 +158,7 @@ _SCHEMA = (
         request TEXT NOT NULL, channel TEXT NOT NULL, external_thread TEXT NOT NULL,
         authority TEXT NOT NULL, format TEXT NOT NULL, verbosity TEXT NOT NULL,
         max_chunk_chars INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'pending', expires_at TEXT,
+        expected_source TEXT, owned_source TEXT, owned_wake TEXT,
         UNIQUE(session_id,kind,work_id)
     )""",
     """CREATE TABLE IF NOT EXISTS main_thread_wakes (
@@ -202,6 +195,18 @@ def _open():
                 "UPDATE main_thread_runner SET status_id=? WHERE block IS NOT NULL",
                 (uuid4().hex,),
             )
+        for table, columns in (
+            ("main_thread_runner", ("budget_window",)),
+            ("main_thread_causes", ("expected_source", "owned_source", "owned_wake")),
+        ):
+            existing = {
+                row["name"] for row in db.execute(f"PRAGMA table_info({table})")
+            }
+            for column in columns:
+                if column not in existing:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+        db.execute("DROP TABLE IF EXISTS main_thread_tree_usage")
+        db.execute("DROP TABLE IF EXISTS main_thread_token_days")
         row = db.execute("SELECT conversation_id FROM main_thread").fetchone()
         if row is None:
             conversation_id = uuid4().hex
@@ -256,72 +261,25 @@ def _bound_session(db):
         ON conversations.id=main_thread.conversation_id""").fetchone()[0]
 
 
-def _tree_usage(db, session):
-    row = db.execute(
-        "SELECT day,snapshot FROM main_thread_tree_usage WHERE session=?", (session,)
-    ).fetchone()
-    return (row[0], json.loads(row[1])) if row else (None, None)
-
-
-def _usage_at_most(left, right):
-    return all(value <= right["used"][metric] for metric, value in left["used"].items())
-
-
-def _current_usage(day, snapshot, previous_day, previous, sampled_after):
-    if sampled_after is not None and sampled_after[0] > day:
-        raise ThreadInvariant("tree accounting disagreement")
-    if previous is None:
-        return snapshot
-    if previous["limits"] != snapshot["limits"] or previous_day > day:
-        raise ThreadInvariant("tree accounting disagreement")
-    if _usage_at_most(previous, snapshot):
-        return snapshot
-    if previous_day != day or not _usage_at_most(snapshot, previous):
-        raise ThreadInvariant("tree accounting regressed")
-    # Live frames can be queued behind a newer commit. For a polled snapshot,
-    # only accept that explanation if it did not regress from before the RPC.
-    if sampled_after is not None:
-        sampled_day, floor = sampled_after
-        if sampled_day != day or (
-            floor is not None and not _usage_at_most(floor, snapshot)
-        ):
-            raise ThreadInvariant("tree accounting regressed")
-    return previous
-
-
-def _observe_tree(db, snapshot, day, sampled_after):
-    session = snapshot["root_session_id"]
-    if session != _bound_session(db):
+def _observe_window(db, snapshot):
+    if snapshot["root_session_id"] != _bound_session(db):
         raise ThreadInvariant("tree root mismatch")
-    previous_day, previous = _tree_usage(db, session)
-    current = _current_usage(day, snapshot, previous_day, previous, sampled_after)
-    baseline = previous["used"]["tokens"] if previous_day and previous_day < day else 0
-    db.execute(
-        "INSERT OR IGNORE INTO main_thread_token_days VALUES (?,?,?)",
-        (session, day, baseline),
-    )
-    baseline = db.execute(
-        "SELECT baseline FROM main_thread_token_days WHERE session=? AND day=?",
-        (session, day),
-    ).fetchone()[0]
-    if current is snapshot:
-        db.execute(
-            "INSERT OR REPLACE INTO main_thread_tree_usage VALUES (?,?,?)",
-            (session, day, json.dumps(current)),
-        )
-    used = current["used"]["tokens"] - baseline
-    _warn(db, "tokens", day, used, TOKEN_LIMIT)
-    if current["exhausted"]:
-        return "tree_budget_exhausted"
-    if used >= TOKEN_LIMIT:
-        return "daily_token_limit"
-    return None
-
-
-def _admission_refusal(db, day, snapshot, sampled_after):
-    if sampled_after is not None and (
-        reason := _observe_tree(db, snapshot, day, sampled_after)
+    raw = db.execute("SELECT budget_window FROM main_thread_runner").fetchone()[0]
+    previous = json.loads(raw) if raw else None
+    if previous is None or (
+        snapshot["window_id"] > previous["window_id"]
+        or snapshot["window_id"] == previous["window_id"]
+        and all(snapshot["used"][k] >= n for k, n in previous["used"].items())
     ):
+        db.execute(
+            "UPDATE main_thread_runner SET budget_window=?", (json.dumps(snapshot),)
+        )
+        previous = snapshot
+    return "tree_budget_exhausted" if previous["state"] == "exhausted" else None
+
+
+def _admission_refusal(db, day, snapshot):
+    if snapshot is not None and (reason := _observe_window(db, snapshot)):
         return reason
     count = db.execute(
         """INSERT INTO main_thread_daily_admission VALUES (?,1)
@@ -345,14 +303,14 @@ def _validate_inbound(event):
         raise ValueError("Invalid event authority.")
 
 
-def _enqueue(db, event, route, bound, snapshot, sampled_after):
+def _enqueue(db, event, route, bound, snapshot):
     if receipt := _receipt(db, route):
         return receipt
     _validate_inbound(event)
     if _bound_session(db) != bound:
         raise ThreadInvariant("admission session changed")
     received = now()
-    reason = _admission_refusal(db, received[:10], snapshot, sampled_after)
+    reason = _admission_refusal(db, received[:10], snapshot)
     return _write_receipt(db, event, route, received, reason)
 
 
@@ -489,39 +447,45 @@ class MainThread:
         if receipt := await self._db(lambda db: _receipt(db, route)):
             return receipt
         bound = (await self.checkpoint())["session_id"]
-        snapshot, sampled_after = await self._admission_sample(bound, observe)
-        return await self._db(
-            lambda db: _enqueue(db, event, route, bound, snapshot, sampled_after),
-            write=True,
-        )
-
-    async def _admission_sample(self, bound, observe):
-        if not bound:
-            return None, None
-        if observe is None:
+        if bound and observe is None:
             raise ThreadInvariant("bound admission requires current tree status")
-        floor = await self._tree_sample_floor(bound)
-        return await observe(bound), floor
-
-    async def _tree_sample_floor(self, session):
-        return await self._db(lambda db: (now()[:10], _tree_usage(db, session)[1]))
-
-    async def observe_tree(self, snapshot, *, sampled_after=None):
+        snapshot = await observe(bound) if bound else None
         return await self._db(
-            lambda db: _observe_tree(db, snapshot, now()[:10], sampled_after),
-            write=True,
+            lambda db: _enqueue(db, event, route, bound, snapshot), write=True
         )
+
+    async def observe_window(self, snapshot):
+        return await self._db(lambda db: _observe_window(db, snapshot), write=True)
+
+    async def budget_events(self, events):
+        def write(db):
+            for snapshot, warning in events:
+                _observe_window(db, snapshot)
+                if warning:
+                    db.execute(
+                        "INSERT OR IGNORE INTO main_thread_warnings VALUES (?,?,?,?)",
+                        warning,
+                    )
+
+        if events:
+            await self._db(write, write=True)
 
     async def warnings(self):
-        return await self._db(
-            lambda db: [
+        """Warnings of the current budget window and of today's event admission."""
+
+        def read(db):
+            today = now()[:10]
+            raw = db.execute("SELECT budget_window FROM main_thread_runner").fetchone()
+            window = json.loads(raw[0])["window_id"] if raw and raw[0] else today
+            return [
                 dict(row)
                 for row in db.execute(
-                    "SELECT * FROM main_thread_warnings WHERE day=? ORDER BY rowid",
-                    (now()[:10],),
+                    "SELECT * FROM main_thread_warnings WHERE day IN (?,?) ORDER BY rowid",
+                    (window, today),
                 )
             ]
-        )
+
+        return await self._db(read)
 
     async def next_outbound(self, channel: Channel) -> Outbound | None:
         """Read the channel's oldest unacked reply without advancing the outbox.
@@ -558,11 +522,18 @@ class MainThread:
 
         return await self._db(read)
 
-    async def phase(self, phase):
-        await self._db(
-            lambda db: db.execute("UPDATE main_thread_runner SET phase=?", (phase,)),
-            write=True,
-        )
+    async def bind_session(self, operation_id, session_id):
+        def write(db):
+            if not db.execute(
+                """UPDATE conversations SET zeta_session=?
+                WHERE id=(SELECT conversation_id FROM main_thread JOIN main_thread_runner
+                          USING(singleton) WHERE operation_id=?)
+                AND (zeta_session IS NULL OR zeta_session=?)""",
+                (session_id, operation_id, session_id),
+            ).rowcount:
+                raise ThreadInvariant("main root binding changed")
+
+        await self._db(write, write=True)
 
     async def block(self, reason):
         def write(db):
@@ -710,12 +681,12 @@ class MainThread:
             ]
         )
 
-    async def cause_result(self, cause, state, expires_at=None):
+    async def cause_result(self, cause, state, expires_at=None, source=None):
         def write(db):
             if not db.execute(
-                """UPDATE main_thread_causes SET state=?,expires_at=? WHERE id=?
-                    AND (state='pending' OR (state=? AND expires_at IS ?))""",
-                (state, expires_at, cause, state, expires_at),
+                """UPDATE main_thread_causes SET state=?,expires_at=?,expected_source=? WHERE id=?
+                    AND (state='pending' OR (state=? AND expires_at IS ? AND expected_source IS ?))""",
+                (state, expires_at, source, cause, state, expires_at, source),
             ).rowcount:
                 raise ThreadInvariant("conflicting cause result")
 
@@ -775,13 +746,30 @@ def _transition(db, event, target, reason):
         db.execute("DELETE FROM main_thread_aborts WHERE event_id=?", (event,))
 
 
-def _notification_source(db, session, claims):
+def _notification_source(db, session, wake, associations):
     sources = []
-    for cause, kind, work in claims:
+    for notification, cause, kind, work in associations:
         row = db.execute(
             """SELECT * FROM main_thread_causes WHERE id=? AND session_id=?
-            AND kind=? AND work_id=? AND state='accepted'""",
-            (cause, session, kind, work),
+            AND kind=? AND work_id=? AND state='accepted'
+            AND (expected_source IS NULL OR expected_source=?)
+            AND (owned_source IS NULL OR (owned_source=? AND owned_wake=?))
+            AND NOT EXISTS (SELECT 1 FROM main_thread_causes other
+                WHERE other.session_id=? AND other.id<>? AND
+                (other.owned_source=? OR other.expected_source=?))""",
+            (
+                cause,
+                session,
+                kind,
+                work,
+                notification,
+                notification,
+                wake,
+                session,
+                cause,
+                notification,
+                notification,
+            ),
         ).fetchone()
         if not row:
             return NotificationSource()
@@ -790,7 +778,14 @@ def _notification_source(db, session, claims):
         return NotificationSource()
     if len({(r["channel"], r["external_thread"]) for r in sources}) != 1:
         return NotificationSource()
-    # Deferred work does not inherit the root's MCP write binding (Z4).
+    if len({r["id"] for r in sources}) != len(sources):
+        return NotificationSource()
+    for notification, cause, _, _ in associations:
+        db.execute(
+            "UPDATE main_thread_causes SET owned_source=?,owned_wake=? WHERE id=?",
+            (notification, wake, cause),
+        )
+    # Deferred work never inherits the root's MCP write binding (Z4).
     authority = "read_only"
     return NotificationSource(
         min(r["event_id"] for r in sources),
@@ -834,7 +829,12 @@ def _project_turn(db, conversation, session, turn):
     owner = event["id"] if event else None
     if turn.wake or not event:
         wake = key("main-wake", session, turn.id)
-        source = _notification_source(db, session, turn.claims)
+        existing = db.execute(
+            "SELECT event_id FROM main_thread_wakes WHERE id=?", (wake,)
+        ).fetchone()
+        if existing and existing[0] is not None:
+            return  # A later branch cannot transfer committed ownership.
+        source = _notification_source(db, session, wake, turn.associations)
         policy = source.presentation
         values = (
             wake,
@@ -845,18 +845,13 @@ def _project_turn(db, conversation, session, turn):
             policy.verbosity if policy else None,
             policy.max_chunk_chars if policy else None,
         )
-        db.execute(
-            "INSERT OR IGNORE INTO main_thread_wakes VALUES (?,?,?,?,?,?,?)", values
-        )
-        if (
-            tuple(
-                db.execute(
-                    "SELECT * FROM main_thread_wakes WHERE id=?", (wake,)
-                ).fetchone()
+        if existing is None:
+            db.execute("INSERT INTO main_thread_wakes VALUES (?,?,?,?,?,?,?)", values)
+        elif existing[0] is None and source.event_id is not None:
+            db.execute(
+                "UPDATE main_thread_wakes SET event_id=?,authority=?,format=?,verbosity=?,max_chunk_chars=? WHERE id=?",
+                (*values[2:], wake),
             )
-            != values
-        ):
-            raise ThreadInvariant("conflicting wake replay")
         owner = source.event_id
     for source_id, text in turn.replies:
         id = key("main-reply", session, source_id)
