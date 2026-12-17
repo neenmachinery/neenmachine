@@ -8,9 +8,9 @@ import { notice } from '../notice'
 import { SkeletonBody } from '../Skeleton'
 import { size } from '../size'
 import { Time } from '../Time'
-import { buttonStyle, Button, Glyph, ContentHeader, SearchField, Facts } from '../ui'
+import { buttonStyle, Button, Glyph, Note, PageHeader, SearchField, Facts, StatusBadge } from '../ui'
 import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
-import { Crumbs, When, artifactBrowser, artifactKind, artifactShell, artifactStatus, artifactWorkspace } from './artifacts'
+import { When, artifactBrowser, artifactKind, artifactShell, artifactStatus, artifactWorkspace } from './artifacts'
 import { ArtifactRefusal, failure } from './artifactCommands'
 import { type Crumb, type Restored, type TrashEntry, kindLabel, restoredUrl } from './artifactsApi'
 import { artifactWrite, goneFromTrash, refreshArtifacts, restoreFromTrash, restoredText, trashLimit, trashQuery, useArtifactsOnline } from './artifactsQuery'
@@ -60,21 +60,24 @@ export function Trash() {
   }
 
   return (
-    <main className={`${artifactShell} ${artifactBrowser} artifact-trash-view`}>
+    <main className={`${artifactShell} ${artifactBrowser} artifact-trash-view [&>header]:mx-gutter [&>header]:mt-3`}>
       <title>trash · artifacts · neenmachine</title>
-      <ContentHeader title={<Crumbs path={[]} current="trash" />}>
+      <PageHeader title="Trash" description="Restore or permanently delete files and folders." action={
+        <Link data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to="/artifacts" aria-label="back to artifacts">artifacts</Link>
+      } />
+      <div className="mx-gutter my-2 bg-toolbar p-2">
         <div ref={searchBox} className="flex min-w-0 flex-1 [&>.search-field]:w-full [&_input]:min-w-0" role="search">
           <SearchField value={box} onChange={setBox} label="search trash by name" placeholder="search trash" />
         </div>
-      </ContentHeader>
+      </div>
       {!online && <p className={artifactStatus} role="status">offline · changes are unavailable.</p>}
       {query.isPending ? <SkeletonBody shape="trash" status="loading trash…" />
-        : query.isError && !query.data ? <div className="empty-state px-gutter py-4 text-muted [&_p]:m-0 [&_p]:mb-2.5" role="alert">
+        : query.isError && !query.data ? <Note className="mx-gutter" tone="danger" label="Trash unavailable" role="alert">
           <p>{query.error instanceof TypeError || (query.error instanceof ArtifactRefusal && query.error.status >= 500)
             ? 'cannot load trash. the artifacts service did not answer.' : failure(query.error)}</p>
           <Button onClick={() => void query.refetch()}>retry</Button>
-        </div>
-        : <div className={`${artifactWorkspace} [&_.row>a]:py-[4px]`}>
+        </Note>
+        : <div className={`${artifactWorkspace} [&_.row>a]:py-1 [&_.rows>.row:nth-child(odd):not([data-current],[data-picked])]:bg-stripe`}>
           <ListDetail items={rows} backLabel="back to trash" selectionMode="single"
             group={(row) => (row.restored ? 'restored' : 'in trash')}
             title={(row) => <><Glyph name={row.entry.root_type === 'folder' ? 'folder' : row.entry.kind ?? 'file'} />
@@ -129,8 +132,8 @@ function TrashPanel({ row: { entry, restored }, online, held, parent, onRestore,
     if (restored && (!document.activeElement || document.activeElement === document.body)) shown.current?.focus()
   }, [restored])
   return <>
-    <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-[12px]/[18px] font-medium text-muted"><Glyph name={entry.root_type === 'folder' ? 'folder' : entry.kind ?? 'file'} />{type(entry)}</p>
     <h2 className="artifact-name wrap-anywhere">{restored?.name ?? entry.name}</h2>
+    <StatusBadge tone={restored ? 'good' : 'neutral'}>{restored ? 'restored' : 'in trash'}</StatusBadge>
     <Facts rows={[
       ['was in', where(entry)],
       ['deleted', <Time iso={entry.deleted_at} />],
@@ -141,10 +144,10 @@ function TrashPanel({ row: { entry, restored }, online, held, parent, onRestore,
       <p>{restoredText(restored, entry.path)}</p>
       <Link ref={shown} data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={restoredUrl(restored)}>show in {placeOf(restored)}</Link>
     </div> : <>
-      {parent && <p className="text-muted">{parent.name} is also in trash. restore it first to put this back where it was.</p>}
-      {!!held.length && <p className="text-muted">
+      {parent && <Note tone="warn"><p>{parent.name} is also in trash. restore it first to put this back where it was.</p></Note>}
+      {!!held.length && <Note tone="warn"><p>
         {held.length === 1 ? `${held[0].name} was` : `${held.length} items were`} deleted from it earlier and {held.length === 1 ? 'is' : 'are'} still in trash.
-        restore or delete {held.length === 1 ? 'it' : 'them'} first to delete this permanently.</p>}
+        restore or delete {held.length === 1 ? 'it' : 'them'} first to delete this permanently.</p></Note>}
       <div className="artifact-actions flex flex-wrap items-center gap-[6px] m-0 mt-[16px] [@media(max-width:700px)]:[&>.button]:min-h-[var(--spacing-target-coarse)]">
         <Button compact className="primary" busy={busy} disabled={!online} onClick={() => {
           setBusy(true)
