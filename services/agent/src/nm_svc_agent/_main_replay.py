@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from .main_thread import ReplayTurn, ThreadInvariant
 
 ASSOCIATED = "notification_context_associated"
+# zeta 6074db7 HISTORY_GROUP_TRUNCATED (server/handlers/history_projection.py:70)
+HISTORY_GROUP_TRUNCATED = "[history group too large; truncated]"
 
 
 def z2_work(session, value):
@@ -202,7 +204,8 @@ def classify_segment(segment, turn_id, active, idle):
     it is input to the part it lands in, or, as a steer-started successor
     turn, an unowned wake (transcript only). Tool-use and tool-result rows,
     with their image stubs, are the part's bounded tool rows; a malformed
-    one fails the whole segment closed.
+    one fails the whole segment closed. zeta's documented truncation marker
+    can leave a result without its call: that result is skipped.
     """
     steered = _steered(segment)
     parts = []
@@ -280,8 +283,9 @@ def _next_opener(segment, opened, turn_id, active, steered):
 
 
 def _delivery_owner(rows, opened, interrupted):
-    _transcript(rows[:opened])  # validate rows ahead of the input
-    replies, tools = _transcript(rows[opened:])
+    truncated = _truncated(rows)
+    _transcript(rows[:opened], truncated)  # validate rows ahead of the input
+    replies, tools = _transcript(rows[opened:], truncated)
     return Owner(
         "interrupted" if interrupted else "delivery",
         rows[opened]["delivery_id"],
@@ -301,12 +305,13 @@ def _wake_owner(segment, turn_id):
     own = [i for i, row in starts if _start_id(row) == turn_id]
     if any(own and i > own[0] for i, row in starts if i not in own):
         raise ThreadInvariant("history wake/terminal mismatch")
+    truncated = _truncated(segment)
     if turn_id is None and not any(row.get("role") == "assistant" for row in segment):
-        _transcript(segment)  # validate, even when nothing is projected
+        _transcript(segment, truncated)  # validate, even when nothing is projected
         return Owner("empty", cards=_cards(segment))
     opened = own[0] if own else (starts[-1][0] if starts else 0)
-    _transcript(segment[:opened])
-    replies, tools = _transcript(segment[opened:])
+    _transcript(segment[:opened], truncated)
+    replies, tools = _transcript(segment[opened:], truncated)
     return Owner(
         "wake",
         turn_id=turn_id,
@@ -375,35 +380,69 @@ def _tool_status(result):
     return "error" if result["is_error"] or result.get("is_canceled") else "done"
 
 
-def _transcript(rows):
-    """Replies and bounded tool rows of one part, in history order (D6).
+def _truncated(rows):
+    """Whether zeta replaced a history group of these rows with its marker.
 
-    A call without a result in its part ended with the turn: it failed.
+    At zeta 6074db7 (`history_projection.py:280-298`) a group that does not
+    fit one frame becomes this one system row: an assistant group's
+    tool_use parts are gone, while its tool-result rows can remain.
     """
-    replies, calls, ended = [], {}, {}
+    return any(
+        row.get("role") == "system"
+        and row.get("tool_result", False) is None
+        and row.get("content") == [{"type": "text", "text": HISTORY_GROUP_TRUNCATED}]
+        for row in rows
+    )
+
+
+def _reply_text(row):
+    return "\n".join(part["text"] for part in row["content"] if part["type"] == "text")
+
+
+def _transcript(rows, truncated):
+    """Replies and bounded tool rows of one part, in history order (D6)."""
+    replies = tuple(
+        (row["id"], text)
+        for row in rows
+        if row.get("role") == "assistant" and (text := _reply_text(row))
+    )
+    return replies, _tools(rows, truncated)
+
+
+def _tools(rows, truncated):
+    """(replies before, call id, name, status) per call, at most MAX_TOOL_ROWS.
+
+    A call without a result in its part ended with the turn: it failed. In a
+    part that holds the truncation marker, a well-formed result whose call
+    is unknown lost its call to the marker: it is skipped, not a card.
+    """
+    calls, ended, before = {}, {}, 0
     for row in rows:
         if row.get("role") == "assistant":
-            text = "\n".join(
-                part["text"] for part in row["content"] if part["type"] == "text"
-            )
-            if text:
-                replies.append((row["id"], text))
+            before += bool(_reply_text(row))
             for part in row["content"]:
                 if part["type"] == "tool_use":
                     call_id, name = tool_identity(part)
                     if call_id in calls:
                         raise ThreadInvariant("duplicate history tool call")
-                    calls[call_id] = (len(replies), name)
-        if (result := row.get("tool_result")) is not None:
-            call_id = result.get("tool_call_id") if isinstance(result, dict) else None
-            if not isinstance(call_id, str) or call_id not in calls or call_id in ended:
-                raise ThreadInvariant("unmatched history tool result")
-            ended[call_id] = _tool_status(result)
+                    calls[call_id] = (before, name)
+        if (result := row.get("tool_result")) is None:
+            continue
+        call_id = result.get("tool_call_id") if isinstance(result, dict) else None
+        if (
+            not isinstance(call_id, str)
+            or call_id in ended
+            or (call_id not in calls and not truncated)
+        ):
+            raise ThreadInvariant("unmatched history tool result")
+        status = _tool_status(result)  # a skipped result is still validated
+        if call_id in calls:
+            ended[call_id] = status
     tools = tuple(
-        (before, call_id, name, ended.get(call_id, "error"))
-        for call_id, (before, name) in calls.items()
+        (index, call_id, name, ended.get(call_id, "error"))
+        for call_id, (index, name) in calls.items()
     )
-    return tuple(replies), tools[:MAX_TOOL_ROWS]
+    return tools[:MAX_TOOL_ROWS]
 
 
 def _segments(rows, active, idle):

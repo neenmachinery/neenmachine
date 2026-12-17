@@ -16,6 +16,7 @@ from nm_svc_agent.context import ContextError
 from nm_svc_agent.conversations import key
 from nm_svc_agent.main_thread import MainThread, Presentation
 from nm_svc_agent.zeta_client import (
+    DELTA_CHARS,
     FEATURES,
     MAIN_FEATURES,
     Client,
@@ -2793,6 +2794,53 @@ def test_bound_ingress_cap_and_duplicate_receipt(tmp_path):
     run_peer(tmp_path, test, MainPeer)
 
 
+def test_live_reply_view_is_increments_and_skips_nested_tools(tmp_path):
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        views = []
+
+        async def publish(_, kind, view):
+            views.append((kind, view))
+
+        runner = runner_for(main, path, publish=publish)
+        # Past the old 64,000-character running total, one delta at the bound.
+        deltas = [f"{i:03}" * 1_000 for i in range(30)] + ["x" * DELTA_CHARS]
+        for delta in deltas:
+            frame = {"event": "assistant_delta", "kind": "assistant", "delta": delta}
+            await within(runner._publish_live("root", "stream-1", frame))
+        call = {"id": "c1", "name": "bash", "arguments": {}}
+        for nested in ({"code_parent_id": "code-1"}, {"agent_instance_id": "root:1"}):
+            frame = {"event": "tool_start", "tool_call": call} | nested
+            await within(runner._publish_live("root", "stream-1", frame))
+        await within(
+            runner._publish_live(
+                "root", "stream-1", {"event": "tool_start", "tool_call": call}
+            )
+        )
+        increments = [view for kind, view in views if kind == "delta"]
+        assert [view["text"] for view in increments] == deltas, (
+            "one increment per delta, never the running total"
+        )
+        assert "".join(view["text"] for view in increments) == "".join(deltas)
+        assert max(len(view["text"]) for view in increments) <= DELTA_CHARS
+        assert {view["message_key"] for view in increments} == {
+            key("main-delta", "root", "stream-1")
+        }
+        tools = [view["tool"] for kind, view in views if kind == "tool"]
+        assert tools == [
+            {
+                "call_id": key("main-tool", "root", "c1"),
+                "name": "bash",
+                "approval_id": None,
+                "status": "running",
+                "summary": "Running",
+            }
+        ], "nested code-mode and child tool frames publish no card"
+
+    run_peer(tmp_path, test, MainPeer)
+
+
 def turn_start(turn, sources=("n-1",)):
     cause = [{"kind": "task_exited", "notification_id": s} for s in sources]
     return {
@@ -2965,6 +3013,22 @@ OWNERSHIP = {
         "invalid": True,
     },
     "tool-result-without-call": {"inside": [tool_result("ghost")], "invalid": True},
+    # zeta 6074db7 history_projection.py:280-298: a group too large for one
+    # frame becomes one marker row; its tool_use parts are gone, the
+    # tool-result rows stay. A documented shape: no block, no card.
+    "truncated-group+orphan-result": {
+        "inside": [
+            {
+                "id": "use-c1",
+                "role": "system",
+                "content": [
+                    {"type": "text", "text": "[history group too large; truncated]"}
+                ],
+                "tool_result": None,
+            },
+            tool_result("c1"),
+        ],
+    },
     "image-stub-with-data": {
         "inside": [
             tool_use("c1"),
