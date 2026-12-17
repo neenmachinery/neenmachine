@@ -702,6 +702,9 @@ def test_main_runner_z2_routes_only_proven_causes(tmp_path, case):
         if case == "partial":
             items = items[:1]
         if case == "reverse":
+            # Even a cause row that claims write authority cannot raise a wake.
+            with closing(connect("agent")) as db, db:
+                db.execute("UPDATE main_thread_causes SET authority='interactive'")
             peer.history.extend(main_wake("second", items[1:]))
             peer.history.extend(main_wake("first", items[:1]))
         else:
