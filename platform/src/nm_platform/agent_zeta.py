@@ -121,6 +121,64 @@ def _environment(data):
     }
 
 
+# Storage writer epoch for zeta.rev. A pin that changes it must review rollout.
+STORAGE_EPOCH = 17
+
+
+def _check_storage(home):
+    if home.resolve() != home:
+        raise ValueError("agent zeta home must not be a symlink or traverse symlinks")
+    manifest = home / "storage-format.json"
+    hint = "keep agent stopped and inspect or restore the complete zeta home"
+    try:
+        fd = os.open(manifest, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        try:
+            nonempty = next(home.iterdir(), None) is not None
+        except FileNotFoundError:
+            return
+        if not nonempty:
+            return
+        raise ValueError(f"missing {manifest} in a nonempty home; {hint}") from None
+    except OSError:
+        raise ValueError(f"cannot safely open {manifest}; {hint}") from None
+
+    def single_field(pairs):
+        if len(pairs) != 1:
+            raise ValueError
+        return dict(pairs)
+
+    try:
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError
+            raw = stream.read(4097)
+        if len(raw) > 4096:
+            raise ValueError
+        text = raw.decode()
+        value, end = json.JSONDecoder(object_pairs_hook=single_field).raw_decode(text)
+        if text[end:].strip() or not isinstance(value, dict):
+            raise ValueError
+        epoch = value.get("writer_epoch")
+        if type(epoch) is not int or epoch < 0:
+            raise ValueError
+    except OSError, ValueError, RecursionError:
+        raise ValueError(f"invalid {manifest}; {hint}") from None
+
+    if epoch == 16:
+        raise ValueError(
+            f"{home} is at epoch 16; stop agent and agent-zeta with bin/nm down agent, "
+            "verify a full owner-only backup, then set ZETA_HOME to this home and run "
+            "the pinned release offline: zeta storage-format advance "
+            "--expected-epoch 16 --target-epoch 17"
+        )
+    if epoch != STORAGE_EPOCH:
+        raise ValueError(
+            f"unexpected epoch in {manifest} (need {STORAGE_EPOCH}); {hint}"
+        )
+
+
 def login(repo, data, provider, account):
     pin = (repo / "zeta.rev").read_text().strip()
     root = repo / ".cache/zeta-releases"
@@ -140,6 +198,7 @@ def login(repo, data, provider, account):
         raise ValueError("pinned zeta is not provisioned; run bin/nm up agent first")
     _verify_release(release, pin)
     env = _environment(data)
+    _check_storage(Path(env["ZETA_HOME"]))
     for name in ("ZETA_HOME", "ZETA_ACCOUNT_HOME", "HOME"):
         private(Path(env[name]))
     args = [str(executable), "login", ACCOUNT_PROVIDERS[provider]]
@@ -290,6 +349,7 @@ def scratch_check(repo, executable, settings, provider, model, replace):
 
 def activate(repo, uv, jobs, inspected, data, logs, port, replace):
     approval_mode()
+    _check_storage(Path(_environment(data)["ZETA_HOME"]))
     path, state = inspected
     previous = path.read_bytes() if path.exists() else None
     installed = None
@@ -356,7 +416,12 @@ def _activate_job(
             else:
                 replace(p, contents)
         failed_state = jobs.inspect(NAME)[1]
-        if previous and state is not None:
+        # A previous release may not support this home's writer epoch.
+        if (
+            previous
+            and state is not None
+            and plistlib.loads(previous)["ProgramArguments"][0] == str(executable)
+        ):
             jobs.up(NAME, path, failed_state, previous)
         else:
             jobs.down(NAME, failed_state)
