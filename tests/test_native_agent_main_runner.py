@@ -11,6 +11,8 @@ from threading import Event
 import pytest
 from nm_core.db import connect
 from nm_svc_agent import main_thread, zeta_client
+from nm_svc_agent._main_replay import MAX_TOOL_ROWS
+from nm_svc_agent.context import ContextError
 from nm_svc_agent.conversations import key
 from nm_svc_agent.main_thread import MainThread, Presentation
 from nm_svc_agent.zeta_client import (
@@ -35,6 +37,11 @@ from test_native_agent_main_thread import (
 
 def runner_for(main, path, **kwargs):
     return MainThreadRunner(main, path, **kwargs)
+
+
+def within(awaitable):
+    """Bound one awaited call in a test."""
+    return asyncio.wait_for(awaitable, 10)
 
 
 def until_idle():
@@ -92,6 +99,7 @@ class MainPeer(Peer):
         self.hold_turn = False
         self.running_turn = False
         self.writer = None
+        self.envelopes = []
 
     async def handle(self, reader, writer):
         self.writer = writer
@@ -219,7 +227,12 @@ class MainPeer(Peer):
                     "delivery_id",
                     "text",
                     "delivery_tool_policy",
+                    "host_context",
                 }
+                envelope = params["host_context"]
+                assert envelope["label"] == "channel event"
+                assert envelope["data"]["kind"] == "channel_event"
+                self.envelopes.append(envelope)
                 authority = (
                     "interactive"
                     if params["delivery_tool_policy"]["approval_mode"] == "ask"
@@ -1186,6 +1199,7 @@ class StopPeer(MainPeer):
         self.keep = 2  # rows of a held send: its acceptance and its input
         self.seq = 0
         self.on_abort = None
+        self.abort_end = None  # an Event that holds turn_aborted until set
         self.sent = asyncio.Event()
         self.registered = asyncio.Event()
 
@@ -1196,7 +1210,7 @@ class StopPeer(MainPeer):
             if self.on_abort:
                 self.on_abort()
             loop = asyncio.get_running_loop()
-            loop.call_soon(lambda: loop.create_task(self.push("turn_aborted")))
+            loop.call_soon(lambda: loop.create_task(self.end_aborted()))
             return {"result": {"aborted": True}}
         result = super().apply(method, params)
         if method == "send":
@@ -1208,6 +1222,11 @@ class StopPeer(MainPeer):
         if method == "notification_context_register":
             self.registered.set()
         return result
+
+    async def end_aborted(self):
+        if self.abort_end:
+            await asyncio.wait_for(self.abort_end.wait(), 10)
+        await self.push("turn_aborted")
 
     async def push(self, event, **fields):
         self.seq += 1
@@ -1297,8 +1316,13 @@ def test_abort_at_reconnect_uses_owner_and_q5_notice(tmp_path, requester):
     run_peer(tmp_path, test, StopPeer)
 
 
-def test_abort_waits_for_live_echo_and_delivery_turn_start(tmp_path):
-    """D3 (a): live proof is the echo, then a turn_start with a null cause."""
+@pytest.mark.parametrize("second_wake", [False, True], ids=["once", "second-wake"])
+def test_abort_waits_for_live_echo_and_delivery_turn_start(tmp_path, second_wake):
+    """D3 (a): live proof is the echo, then a turn_start with a null cause.
+
+    A local wake between the abort reply and the terminal (a second stop
+    press) sends no second abort: it could cancel a following wake turn.
+    """
 
     async def test(peer, path):
         main = await MainThread.open()
@@ -1337,7 +1361,19 @@ def test_abort_waits_for_live_echo_and_delivery_turn_start(tmp_path):
             assert not aborts(peer), "no proof yet"
             await peer.push("user_message", delivery_id=item.delivery_id, mode="send")
             data = {"turn": 1, "cause": None, "turn_id": turn}
+            if second_wake:
+                peer.abort_end = asyncio.Event()
+            checked.clear()
             await peer.push("turn_start", data=data)
+            if second_wake:
+                await asyncio.wait_for(checked.wait(), 10)
+                assert aborts(peer) == [{"scope": "foreground"}]
+                checked.clear()
+                await asyncio.wait_for(
+                    runner.cancel(item.id, channel="web", expect="running"), 10
+                )
+                await asyncio.wait_for(checked.wait(), 10)
+                peer.abort_end.set()
             await asyncio.wait_for(task, 10)
         finally:
             task.cancel()
@@ -1409,6 +1445,121 @@ def test_abort_after_terminal_is_a_no_op(tmp_path):
         assert not rows("SELECT * FROM main_thread_aborts")
 
     run_peer(tmp_path, test, StopPeer)
+
+
+def test_abort_reads_frames_queued_after_the_join_first(tmp_path):
+    """A terminal queued right after the join ends proof (b) before any abort."""
+
+    async def test(peer, path):
+        main = await within(MainThread.open())
+        await within(open_root(peer, path, main))
+        item = await within(main.enqueue(inbound("ending")))
+        await within(main.claim_next())
+        turn = f"delivery-{item.delivery_id}"
+        peer.delivered.add(item.delivery_id)
+        peer.history.extend(delivery_rows(turn, item.delivery_id, "interactive"))
+        assert await within(main.cancel(item.id, channel="web", expect="running"))
+        peer.hold_turn = True  # the join says running, then agent_end follows
+        runner = runner_for(await within(MainThread.open()), path)
+        wait = runner._wait_for_turn
+
+        async def wait_for_turn(client, *args):
+            async def queued():
+                while client.events.empty():
+                    await asyncio.sleep(0.01)
+
+            await asyncio.wait_for(queued(), 10)
+            peer.history.extend(ended_turn(turn, "completed", "answer"))
+            await wait(client, *args)
+
+        runner._wait_for_turn = wait_for_turn
+        await asyncio.wait_for(runner.run(until_idle()), 10)
+        await within(assert_runner_closed(peer, runner))
+        assert not aborts(peer), "the queued terminal ended the proof"
+        assert await within(main.ended(item.id)) == {
+            "event_id": item.id,
+            "channel": "web",
+            "reason": "completed",
+            "requested_by": None,
+        }
+        assert (await within(main.checkpoint()))["block"] is None
+
+    run_peer(tmp_path, test, StopPeer)
+
+
+PAGE = {
+    "data": {"kind": "ticket", "id": "NM-1", "title": "fix sync"},
+    "label": "NM-1 fix sync",
+}
+
+
+def canonical(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def test_envelope_retry_is_byte_identical_and_oversize_is_never_sent(tmp_path):
+    """D4: the host_context comes only from stored columns and fits 16 KiB."""
+
+    async def test(peer, path):
+        main = await within(MainThread.open())
+        await within(open_root(peer, path, main))
+        web = await within(main.enqueue(replace(inbound("page"), context=PAGE)))
+        changed = replace(inbound("page"), context={"data": {}, "label": "other"})
+        assert await within(main.enqueue(changed)) == web, "the first acceptance wins"
+        sms = await within(main.enqueue(inbound("sms", stamp=1, channel="imessage")))
+        text_page = replace(inbound("x", stamp=2, channel="imessage"), context=PAGE)
+        with pytest.raises(ContextError) as refused:
+            await within(main.enqueue(text_page))
+        assert refused.value.code == "context_invalid", "page context is web-only"
+        admitted = rows("SELECT * FROM main_thread_daily_admission")
+        big = {"data": {"body": "x" * 16_384}, "label": "big"}
+        with pytest.raises(ContextError) as refused:
+            await within(main.enqueue(replace(inbound("big", stamp=2), context=big)))
+        assert (refused.value.status, refused.value.code) == (413, "context_too_large")
+        assert rows("SELECT * FROM main_thread_daily_admission") == admitted
+        assert not rows(
+            "SELECT id FROM main_thread_receipts WHERE external_message_id='big'"
+        ), "nothing is admitted"
+        # A stored envelope that no longer fits fails before send, not in zeta.
+        late = await within(main.enqueue(inbound("late", stamp=3)))
+        with closing(connect("agent")) as db, db:
+            db.execute(
+                "UPDATE main_thread_events SET context=? WHERE id=?",
+                (canonical(big), late.id),
+            )
+        peer.fault = ("send", "before")  # the first send never reaches zeta
+        await asyncio.wait_for(runner_for(main, path).run(until_idle()), 10)
+        assert (await within(main.checkpoint()))["block"] is not None and not peer.sends
+        await asyncio.wait_for(runner_for(main, path).run(until_idle()), 10)
+        assert peer.sends == [web.delivery_id, sms.delivery_id]
+        sent = [p["host_context"] for m, p in peer.calls if m == "send"]
+        assert canonical(sent[0]) == canonical(sent[1]), "the retry is byte-identical"
+        reply = {"channel": "web", "format": "markdown", "verbosity": "normal"}
+        assert sent[1] == {
+            "label": "channel event",
+            "data": {
+                "kind": "channel_event",
+                "schema": 1,
+                "channel": "web",
+                "event_id": web.id,
+                "sent_at": "2026-01-01T00:00:00.000000+00:00",
+                "authority": "interactive",
+                "reply": reply | {"max_chunk_chars": 0},
+                "page_context": PAGE,
+            },
+        }
+        assert sent[2]["data"]["authority"] == "read_only"
+        assert sent[2]["data"]["reply"]["channel"] == "imessage"
+        assert "page_context" not in sent[2]["data"]
+        assert "owner" not in canonical(sent[2]), "no external address"
+        assert await within(main.ended(late.id)) == {
+            "event_id": late.id,
+            "channel": "web",
+            "reason": "context_too_large",
+            "requested_by": None,
+        }
+
+    run_peer(tmp_path, test, MainPeer)
 
 
 def test_abort_residual_race_cancels_a_wake_and_keeps_routes(tmp_path):
@@ -2656,6 +2807,61 @@ def card(id):
     return {"id": id, "role": "system", "notification": {"kind": "task_exited"}}
 
 
+def tool_use(call, name="bash"):
+    call = {"id": call, "name": name, "arguments": {}, "arguments_truncated": False}
+    return {
+        "id": f"use-{call['id']}",
+        "role": "assistant",
+        "content": [{"type": "tool_use", "tool_call": call}],
+        "tool_result": None,
+    }
+
+
+def tool_result(call, *, is_error=False, blocks=()):
+    result = {
+        "tool_call_id": call,
+        "content": "output",
+        "is_error": is_error,
+        "content_blocks": list(blocks),
+        "structured_content": None,
+    }
+    return {
+        "id": f"result-{call}",
+        "role": "tool_result",
+        "content": [],
+        "tool_result": result,
+    }
+
+
+IMAGE_STUB = {"type": "image", "mimeType": "image/png", "size": 9, "data_omitted": True}
+
+
+def steer(delivery, status="delivered"):
+    """A steer as zeta writes it: a delivered one is its tagged input row,
+    then its terminal row; a dropped one is only the terminal row."""
+    text = [{"type": "text", "text": "also check the tests"}]
+    end = {
+        "id": f"steer-{delivery}",
+        "role": "system",
+        "event": "delivery_status",
+        "delivery_id": delivery,
+        "method": "steer",
+        "status": status,
+        "content": text,
+    }
+    if status == "dropped":
+        return [end | {"reason": "turn_end"}]
+    return [
+        {
+            "id": f"in-{delivery}",
+            "role": "user",
+            "delivery_id": delivery,
+            "content": text,
+        },
+        end,
+    ]
+
+
 # Shapes zeta 2ba8680 can write around one delivery: `pre` rows are history
 # before the shaped send, `before` and `inside` sit in its segment around the
 # input, and `invalid` marks shapes zeta cannot produce. A preempted or crashed
@@ -2714,6 +2920,60 @@ OWNERSHIP = {
     },
     "two-deliveries": {
         "inside": [{"id": "other", "role": "user", "delivery_id": "other"}],
+        "invalid": True,
+    },
+    # session_history_fidelity rows (zeta 6074db7 docs/serve-protocol.md:2007,
+    # :4322). A steer is input to the turn it lands in, never an opener.
+    "delivery+steer": {"inside": [*steer("steer-1"), *steer("steer-2", "dropped")]},
+    # A steer the turn did not read starts a successor turn with no send: it
+    # has no owner, so its reply stays in the transcript only.
+    "steer-successor-turn": {
+        "pre": [*steer("steer-0"), main_reply("s", "steered"), main_end("s")],
+        "wakes": ["s"],
+    },
+    "delivery+tool-rows": {
+        "inside": [
+            tool_use("c1"),
+            tool_result("c1"),
+            tool_use("c2", "nm__nm_query"),
+            tool_result("c2", is_error=True),
+            tool_use("c3"),  # no result before the terminal
+        ],
+        "tools": [("bash", "done"), ("nm__nm_query", "error"), ("bash", "error")],
+    },
+    "delivery+image-stub": {
+        "inside": [tool_use("c1", "read"), tool_result("c1", blocks=[IMAGE_STUB])],
+        "tools": [("read", "done")],
+    },
+    "delivery+tools-bounded": {
+        "inside": [
+            row
+            for i in range(MAX_TOOL_ROWS + 44)
+            for row in (tool_use(f"c{i}"), tool_result(f"c{i}"))
+        ],
+        "tools": [("bash", "done")] * MAX_TOOL_ROWS,
+    },
+    # Malformed fidelity rows fail closed: no partial projection.
+    "tool-call-without-name": {
+        "inside": [
+            {
+                "id": "use-x",
+                "role": "assistant",
+                "content": [{"type": "tool_use", "tool_call": {"id": "x"}}],
+            }
+        ],
+        "invalid": True,
+    },
+    "tool-result-without-call": {"inside": [tool_result("ghost")], "invalid": True},
+    "image-stub-with-data": {
+        "inside": [
+            tool_use("c1"),
+            tool_result("c1", blocks=[IMAGE_STUB | {"data": "AAAA"}]),
+        ],
+        "invalid": True,
+    },
+    "steer-row-malformed": {
+        "inside": [{**steer("steer-1", "dropped")[0], "method": "send"}],
         "invalid": True,
     },
 }
@@ -2846,6 +3106,13 @@ def test_turn_ownership_table(tmp_path, monkeypatch, shape, approval):
             )
         ]
 
+    def tool_cards():
+        cards = rows("SELECT tool FROM messages WHERE role='tool' ORDER BY rowid")
+        return [
+            (tool["name"], tool["status"])
+            for tool in (json.loads(card["tool"]) for card in cards)
+        ]
+
     async def replay(peer, path, main):
         await asyncio.wait_for(
             runner_for(await MainThread.open(), path).run(until_idle()), 10
@@ -2860,6 +3127,7 @@ def test_turn_ownership_table(tmp_path, monkeypatch, shape, approval):
             list(peer.sends),
             interrupted(),
             transcript(),
+            tool_cards(),
         )
 
     async def check_replay(peer, path):
@@ -2869,7 +3137,10 @@ def test_turn_ownership_table(tmp_path, monkeypatch, shape, approval):
         shaped = await main.enqueue(inbound("shaped", channel=channel))
         later = await main.enqueue(inbound("later", stamp=1))
         first = await replay(peer, path, main)
-        events, outbound, wake_rows, checkpoint, sends, terminals, text = first
+        events, outbound, wake_rows, checkpoint, sends, terminals, text, tools = first
+        assert tools == ([] if invalid else row.get("tools", [])), (
+            "bounded tool cards in history order; none from a malformed segment"
+        )
         assert checkpoint["block"] == ("reconciliation_invalid" if invalid else None), (
             "only an impossible shape blocks the queue"
         )
