@@ -2,11 +2,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { Ago } from '../Time'
 import { Button, Note, StateMessage } from '../ui'
+import { useUrlParams } from '../urlParams'
 import { type Approvals } from './AgentApproval'
 import { plainPreview } from './agentApi'
 import { type LegacyRow, type LegacySnapshot, readHistory, readLegacy } from './agentMainApi'
 import { AgentTranscript } from './AgentTranscript'
-import { Link, useNavigate, useSearchParams } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 
 // `key` names what `read` loads: a new key reads again, a new function alone does not.
 function useRead<T>(read: (signal: AbortSignal) => Promise<T>, key: string) {
@@ -45,7 +46,7 @@ function Detail({ id, approvals, onBack }: { id: string; approvals: Approvals; o
 
 export function AgentHistory({ approvals, onClose }: { approvals: Approvals; onClose: () => void }) {
   const { value: rows, error, retry } = useRead<LegacyRow[]>(readHistory, 'history')
-  const [params] = useSearchParams()
+  const params = useUrlParams()
   const open = params.get('history')
   const navigate = useNavigate()
   const opener = useRef<string>(undefined)

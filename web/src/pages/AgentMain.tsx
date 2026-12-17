@@ -1,8 +1,9 @@
 import { type KeyboardEvent, type RefObject, useEffect, useId, useRef, useState } from 'react'
 import { buttonStyle, Button, composing, Glyph, Note, PageHeader, SearchField, StateMessage, StatusBadge, useDesktop } from '../ui'
-import { Link, useNavigate, useSearchParams } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 import type { ReactNode } from 'react'
 import { useAgentPageContext } from '../AgentContextRef'
+import { useUrlParams } from '../urlParams'
 import { AgentAccounts } from './AgentAccounts'
 import { ApprovalCard } from './AgentApproval'
 import type { Approval, Decision, Tool } from './agentApi'
@@ -158,7 +159,7 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   const thread = useResidentThread()
   const compact = !!dockControls
   const desktop = useDesktop() && !compact
-  const [params] = useSearchParams()
+  const params = useUrlParams()
   const navigate = useNavigate()
   const history = !compact && params.has('history')
   const [query, setQuery] = useState('')
