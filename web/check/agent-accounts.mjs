@@ -87,7 +87,7 @@ async function verify(browser, name, width, colorScheme) {
         assert.equal(req.postDataJSON().callback_url === callback, true)
         const error = ['callback_url_invalid', 'state_mismatch', 'login_not_pending'][callbacks++]
         if (error === 'login_not_pending') login = 'idle'
-        if (error) return reply({ error, detail: callback }, error === 'login_not_pending' ? 409 : 422)
+        if (error) return reply({ code: error, detail: callback }, error === 'login_not_pending' ? 409 : 422)
         login = 'succeeded'; return reply({ state: 'pending' }, 202)
       case '/agent/api/main/messages':
         sends++; return reply({ code: 'rate_limited' }, 429)

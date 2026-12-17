@@ -86,7 +86,7 @@ function Composer({ thread, field, compact }: { thread: MainThread; field: RefOb
     : <span className="hidden pointer-fine:inline">enter to send, shift+enter for a new line</span>
   return <form className="mx-auto box-border grid w-full max-w-[46rem] flex-none grid-cols-[minmax(0,1fr)] gap-[8px] px-gutter pt-[12px] pb-[max(12px,env(safe-area-inset-bottom))]"
     onSubmit={(event) => { event.preventDefault(); if (blocked) return; delivery.send(context && { kind: context.kind, id: context.id }); field.current?.focus() }}>
-    <div className="grid grid-cols-[minmax(0,1fr)] gap-1.5 bg-toolbar px-2.5 py-2.5">
+    <div className={`grid grid-cols-[minmax(0,1fr)] gap-1.5 bg-toolbar px-2.5 py-2.5 ${kind === 'ready' ? '' : 'max-[700px]:py-2'}`}>
       {context && <Button className="ghost justify-self-start" onClick={removeContext} aria-label={`remove context: ${context.label}`}>context: {context.label} <Glyph name="close" /></Button>}
       <label className="sr-only" htmlFor={id}>message to the main agent</label>
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-[8px] [&>.button]:w-target-pointer [&>.button]:px-0 pointer-coarse:[&>.button]:w-target-coarse">
