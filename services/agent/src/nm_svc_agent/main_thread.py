@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Literal
@@ -83,6 +83,7 @@ class Delivery:
     verbosity: str
     max_chunk_chars: int
     context: str | None  # canonical JSON, byte-identical on every retry
+    alternative: str | None = None
 
 
 # The effective authority: only web work keeps its stored interactive bound.
@@ -99,6 +100,12 @@ class NotificationSource:
 
 
 @dataclass(frozen=True, slots=True)
+class UsageLimit:
+    notice: str
+    alternative: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ReplayTurn:
     id: str
     terminal: str
@@ -107,6 +114,7 @@ class ReplayTurn:
     associations: tuple[tuple[str, str, str, str], ...] = ()
     # (replies before it, call_id, name, "done" | "error"), in history order.
     tools: tuple[tuple[int, str, str, str], ...] = ()
+    usage_limit: UsageLimit | None = None
 
 
 class ThreadInvariant(ValueError):
@@ -144,6 +152,10 @@ _SCHEMA = (
         context TEXT,
         UNIQUE (channel, external_thread, external_message_id),
         UNIQUE (id, channel)
+    )""",
+    """CREATE TABLE IF NOT EXISTS main_thread_usage_retries (
+        event_id TEXT PRIMARY KEY REFERENCES main_thread_events(id),
+        delivery_id TEXT NOT NULL UNIQUE, alternative TEXT NOT NULL, notice TEXT NOT NULL
     )""",
     """CREATE INDEX IF NOT EXISTS main_thread_queue
         ON main_thread_events(state,sent_at,seq)""",
@@ -716,6 +728,23 @@ class MainThread:
 
         return await self._db(read)
 
+    async def refuse_usage_retry(self, event):
+        def write(db):
+            row = db.execute(
+                "SELECT notice FROM main_thread_usage_retries WHERE event_id=?",
+                (event.id,),
+            ).fetchone()
+            _failure_reply(
+                db,
+                self.conversation_id,
+                event.id,
+                event.channel,
+                row[0],
+                "account_limit",
+            )
+
+        await self._db(write, write=True)
+
     async def active(self):
         return await self._db(_active)
 
@@ -921,7 +950,16 @@ def _active(db):
         f"""SELECT {_DELIVERY} FROM main_thread_events
         WHERE state IN ('dispatching','running')"""
     ).fetchone()
-    return Delivery(*row) if row else None
+    if row is None:
+        return None
+    event = Delivery(*row)
+    retry = db.execute(
+        "SELECT delivery_id,alternative FROM main_thread_usage_retries WHERE event_id=?",
+        (event.id,),
+    ).fetchone()
+    return (
+        replace(event, delivery_id=retry[0], alternative=retry[1]) if retry else event
+    )
 
 
 def _transition(db, event, target, reason, requested_by=None):
@@ -1030,13 +1068,26 @@ def _notification_source(db, session, wake, associations):
     )
 
 
+def _failure_reply(db, conversation, event, channel, notice, reason):
+    reply = key("main-failure-notice", event)
+    if channel == "web":
+        _project_message(db, conversation, message(reply, "assistant", notice))
+    else:
+        _record_outbound(db, event, reply, notice)
+    _transition(db, event, "failed", reason)
+
+
 def _project_turn(db, conversation, session, turn):
     event = None
     if turn.delivery_id:
         event = db.execute(
-            "SELECT id,state,text,channel FROM main_thread_events WHERE delivery_id=?",
-            (turn.delivery_id,),
+            """SELECT e.id,e.state,e.text,e.channel,e.delivery_id,r.delivery_id AS retry
+            FROM main_thread_events e LEFT JOIN main_thread_usage_retries r ON r.event_id=e.id
+            WHERE e.delivery_id=? OR r.delivery_id=?""",
+            (turn.delivery_id, turn.delivery_id),
         ).fetchone()
+        if event and event["retry"] and turn.delivery_id != event["retry"]:
+            return  # A cursor rewind must not publish the superseded attempt.
         if not event or event["state"] not in (
             "running",
             "completed",
@@ -1044,12 +1095,41 @@ def _project_turn(db, conversation, session, turn):
             "cancelled",
         ):
             raise ThreadInvariant("unconfirmed history delivery")
-        id = key("main-input", conversation, turn.delivery_id)
+        delivery = event["delivery_id"]
+        id = key("main-input", conversation, delivery)
         _project_message(
-            db,
-            conversation,
-            message(id, "user", event["text"], delivery_id=turn.delivery_id),
+            db, conversation, message(id, "user", event["text"], delivery_id=delivery)
         )
+        if limit := turn.usage_limit:
+            for _, call_id, name, status in turn.tools:
+                _project_tools(
+                    db, conversation, session, ((0, call_id, name, status),), 0
+                )
+            if (
+                limit.alternative
+                and not event["retry"]
+                and not _stop_requester(db, event["id"])
+            ):
+                # Cursor and successor delivery identity commit together. Neither a
+                # socket loss nor a lost send acknowledgement can create a third attempt.
+                db.execute(
+                    "INSERT INTO main_thread_usage_retries VALUES (?,?,?,?)",
+                    (event["id"], str(uuid4()), limit.alternative, limit.notice),
+                )
+                db.execute(
+                    "UPDATE main_thread_events SET state='dispatching' WHERE id=?",
+                    (event["id"],),
+                )
+            else:
+                _failure_reply(
+                    db,
+                    conversation,
+                    event["id"],
+                    event["channel"],
+                    limit.notice,
+                    "account_limit",
+                )
+            return
     wake = None
     owner = event["id"] if event else None
     if not event:
@@ -1113,6 +1193,17 @@ def _project_turn(db, conversation, session, turn):
     if notice:
         _record_outbound(db, owner, key(notice[0], event["id"]), notice[1])
     if event:
+        if turn.terminal == "error" and not turn.replies:
+            # A disconnected client may miss the live-only account_limit hint.
+            _failure_reply(
+                db,
+                conversation,
+                event["id"],
+                channel,
+                "could not complete this request; please try again",
+                "error",
+            )
+            return
         state = {
             "completed": "completed",
             "user_stop": "cancelled",

@@ -180,6 +180,14 @@ class MainPeer:
 
     def apply(self, method, params):
         match method:
+            case "model_catalog":
+                result = {
+                    "models": ["gpt-5.6-luna"],
+                    "providers": {"gpt-5.6-luna": "codex"},
+                }
+            case "session_settings":
+                assert params == {"session_id": "root"}
+                result = {"model": "gpt-5.6-luna", "approval_mode": "ask"}
             case "hello":
                 assert "notification_context_v1" in params["features"]
                 self.negotiated = [f for f in self.optional if f in params["features"]]

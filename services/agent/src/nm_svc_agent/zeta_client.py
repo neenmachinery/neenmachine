@@ -2,9 +2,13 @@
 
 import asyncio
 import json
+import logging
+import os
 import re
 import sqlite3
 import stat
+from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from nm_core.agent import (
@@ -36,9 +40,13 @@ from .approvals import (
     execute,
 )
 from .conversations import key, now
-from .main_thread import ThreadInvariant, host_context, tool_message
+from .main_thread import ThreadInvariant, UsageLimit, host_context, tool_message
 from .tools import NM_DESCRIBE, NM_QUERY, NM_WRITE, selection
 
+_LOG = logging.getLogger(__name__)
+# e30673e08 model_catalog exposes membership, but not provider defaults.
+# Keep these in sync with the pin's zeta/models/catalog.py:DEFAULT_MODELS.
+DEFAULT_MODELS = {"claude": "claude-sonnet-4-6", "codex": "gpt-5.6-luna"}
 ENQUEUE_DEADLINE = 5
 WINDOW = "session_tree_budget_window"
 WINDOW_CHANGED = "session_tree_budget_window_changed"
@@ -254,6 +262,7 @@ class Client:
         self.number = 0
         self.host_context = False
         self.capabilities = []
+        self.observe_frame = None
         self.reader = asyncio.create_task(self._read(reader))
 
     @classmethod
@@ -370,7 +379,10 @@ class Client:
             while line := await reader.readline():
                 frame = json.loads(line)
                 if frame.get("method") == "event":
-                    self.events.put_nowait(frame["params"])
+                    params = frame["params"]
+                    if self.observe_frame is not None:
+                        self.observe_frame(params)
+                    self.events.put_nowait(params)
                     # Let the consumer drain a burst already buffered by the socket.
                     if self.events.qsize() % 64 == 0:
                         await asyncio.sleep(0)
@@ -569,6 +581,9 @@ class MainThreadRunner:
         self._abort_proof = None
         self._aborts_sent = set()
         self._conditional_abort = False
+        self._idle_write = asyncio.Lock()
+        self._live_turn = None
+        self._usage_limits = {}
 
     def connection_status(self):
         client = self._client
@@ -981,10 +996,10 @@ class MainThreadRunner:
             raise PublicationFailed("main-thread publication failed") from None
 
     async def _run_bound(self, client, stop):
+        self._live_turn = None
         session = await self._create_or_resume(client, attach_tools=True)
         self._client = client
-        self.last_reconnect_at = now()
-        self.attached.set()
+        settings_synced = False
         await self._on_local_wake(client, session)
         stream = None
         while True:
@@ -995,12 +1010,100 @@ class MainThreadRunner:
             if not idle:
                 await self._wait_for_turn(client, session, stream, old_stream, active)
                 continue
-            if await self._dispatch_next(client, session, outcome):
-                continue
+            async with self._idle_write:
+                if not settings_synced:
+                    if not await self._sync_settings(client, session):
+                        continue
+                    settings_synced = True
+                    self.last_reconnect_at = now()
+                    self.attached.set()
+                current = await self.thread.active()
+                # Projection may have installed a fresh delivery for the same event.
+                if current and (
+                    not active or current.delivery_id != active.delivery_id
+                ):
+                    continue
+                if await self._dispatch_next(client, session, outcome):
+                    continue
             if stop.is_set() or await self._wait_while_idle(
                 client, session, stream, old_stream, stop
             ):
                 return
+
+    async def _sync_settings(self, client, session):
+        provider = os.environ.get("NM_AGENT_PROVIDER", "codex")
+        target = os.environ.get("NM_AGENT_MODEL") or DEFAULT_MODELS.get(provider)
+        catalog = await client.call("model_catalog")
+        if (
+            not target
+            or target not in catalog["models"]
+            or catalog["providers"].get(target) != provider
+        ):
+            raise Unavailable(
+                "configured model is not in the provider catalog",
+                "provider_model_invalid",
+            )
+        current = (await client.call("session_settings", session_id=session))["model"]
+        if current == target:
+            return True
+        try:
+            applied = await client.call(
+                "set_settings", session_id=session, model=target
+            )
+        except Rejected as exc:
+            if exc.code == -32004:
+                return False  # A notification turn won the idle race; replay it first.
+            if exc.code == -32000:
+                _LOG.warning(
+                    "main thread settings require login for provider %s", provider
+                )
+                raise Unavailable(
+                    "configured provider needs login", "provider_login_required"
+                ) from None
+            raise
+        if applied.get("model") != target or applied.get("approval_mode") != "ask":
+            raise ThreadInvariant("invalid settings result")
+        _LOG.info("main thread changed model to %s (%s)", target, provider)
+        return True
+
+    @asynccontextmanager
+    async def idle_controller(self):
+        # Use the owner connection. A second controller is not attached to the
+        # resident session, and cannot perform idle session writes there.
+        async with self._idle_write:
+            client = self._client
+            if client is None or not self.attached.is_set():
+                raise Unavailable("resident controller unavailable")
+            if await self.thread.active():
+                raise Problem(409, "turn_running", "A turn is already running.")
+            yield client
+
+    def _observe_limit(self, session, frame):
+        # account_limit is live-only. Capture it before a history rejoin can
+        # replace this stream, then match its turn ID to the durable terminal.
+        if frame.get("session_id") != session:
+            return
+        event = frame.get("event")
+        data = frame.get("data")
+        if event == "turn_start":
+            turn = data.get("turn_id") if isinstance(data, dict) else None
+            self._live_turn = turn if isinstance(turn, str) else None
+        elif event in ("agent_end", "error", "turn_aborted"):
+            self._live_turn = None
+        elif event == "account_limit" and self._live_turn and isinstance(data, dict):
+            reset = data.get("reset_local")
+            notice = "out of usage"
+            if isinstance(reset, str) and reset.isprintable() and 0 < len(reset) <= 80:
+                notice += f" until {reset}"
+            alternative = data.get("alternative")
+            if (
+                not isinstance(alternative, str)
+                or not re.fullmatch(accounts.ACCOUNT_ID, alternative)
+                or alternative == data.get("account")
+                or data.get("action") == "none"
+            ):
+                alternative = None
+            self._usage_limits[self._live_turn] = UsageLimit(notice, alternative)
 
     async def _on_local_wake(self, client, session):
         self.wake.clear()
@@ -1026,6 +1129,10 @@ class MainThreadRunner:
         operation = checkpoint["operation_id"]
         try:
             if session:
+                if attach_tools:
+                    client.observe_frame = lambda frame: self._observe_limit(
+                        session, frame
+                    )
                 result = await client.call("resume", session_id=session, **params)
             else:
                 if (
@@ -1069,6 +1176,8 @@ class MainThreadRunner:
         if not session:
             await self.thread.bind_session(operation, identity)
         await self.thread.observe_window(snapshot)
+        if attach_tools and not session:
+            client.observe_frame = lambda frame: self._observe_limit(identity, frame)
         return identity
 
     async def enqueue(self, event):
@@ -1187,9 +1296,18 @@ class MainThreadRunner:
         await self._reconcile_approvals(
             client, session, active, rows, frames, idle, foreground
         )
-        await self.thread.project(
-            session, cursor, [turn for turn, _ in completed], next_cursor
-        )
+        turns = []
+        for turn, _ in completed:
+            if (
+                active
+                and turn.delivery_id == active.delivery_id
+                and turn.terminal == "error"
+            ):
+                turn = replace(turn, usage_limit=self._usage_limits.get(turn.id))
+            turns.append(turn)
+        await self.thread.project(session, cursor, turns, next_cursor)
+        for turn in turns:
+            self._usage_limits.pop(turn.id, None)
         await self._publish_committed()
         return stream, idle
 
@@ -1243,6 +1361,8 @@ class MainThreadRunner:
             raise ThreadInvariant("new delivery already exists")
         if await self.thread.abort_requested(event.id):
             await self.thread.transition(event.id, "cancelled", "cancelled_before_send")
+        elif event.alternative and not await self._switch_retry(client, session, event):
+            return True  # Recheck idle: a notification turn may have started.
         elif not event.text:
             await self.thread.transition(event.id, "failed", "invalid_delivery_text")
         else:
@@ -1255,6 +1375,23 @@ class MainThreadRunner:
                 await self._send(client, session, event, envelope)
         await self.thread.ready()
         await self._publish_committed()
+        return True
+
+    async def _switch_retry(self, client, session, event):
+        try:
+            result = await client.call(
+                "account_switch", session_id=session, account=event.alternative
+            )
+        except Rejected as exc:
+            if exc.code == -32004:
+                return False
+            await self.thread.refuse_usage_retry(event)
+            return False
+        if (
+            result.get("account") != event.alternative
+            or result.get("replay") is not False
+        ):
+            raise ThreadInvariant("invalid account switch result")
         return True
 
     async def _send(self, client, session, event, envelope):
