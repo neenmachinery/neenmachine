@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react'
-import { Button, Input } from '../ui'
+import { Button, Input, Note } from '../ui'
 import { AgentRefusal, cancelLogin, type LoginState, type Provider, readLogin, startLogin, submitLogin } from './agentApi'
 
 const expired = 'this sign-in expired or is no longer pending. start sign-in again.'
@@ -136,7 +136,7 @@ export function AgentLogin({ login, canPaste, providers, enabled }: {
     </div>}
     {attempt?.state === 'succeeded' && <p role="status">signed in to {attempt.provider}.</p>}
     {attempt?.state === 'cancelled' && <p role="status">sign-in cancelled.</p>}
-    {attempt?.state === 'failed' && !error && <p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">sign-in failed. start again or use the host command.</p>}
-    {error && <p className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]" role="alert">{error}</p>}
+    {attempt?.state === 'failed' && !error && <Note tone="danger" role="alert" className="my-2! text-[13px]/[20px]!">sign-in failed. start again or use the host command.</Note>}
+    {error && <Note tone="danger" role="alert" className="my-2! text-[13px]/[20px]!">{error}</Note>}
   </section>
 }

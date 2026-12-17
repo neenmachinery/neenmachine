@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { closePopups, Menu } from '../choices'
-import { Button, Glyph, IconButton, NameField } from '../ui'
+import { Button, Glyph, IconButton, NameField, Note, StatusBadge } from '../ui'
 import { AgentAccounts } from './AgentAccounts'
 import { AgentRefusal, type Conversation, readConversation, updateConversation } from './agentApi'
 
@@ -48,13 +48,15 @@ export function ConversationHeading({ row, locked, saved, audit, setAudit, statu
     <button type="button" aria-haspopup="dialog" onClick={() => { closePopups(); openAccounts() }}>accounts and limits</button>
   </Menu>
 
-  const state = <>{row.archived_at && <span className="text-[12px]/normal text-muted flex-none wrap-anywhere [.agent-dock-bar_&]:max-w-[4.25rem] [@media(max-width:700px)]:min-w-0 [@media(max-width:700px)]:max-w-[35%] [.agent-dock-bar_&]:[@media(max-width:700px)]:max-w-[4.25rem]">archived</span>}
-    <span className="text-[12px]/normal text-muted flex-none wrap-anywhere [.agent-dock-bar_&]:max-w-[4.25rem] [@media(max-width:700px)]:min-w-0 [@media(max-width:700px)]:max-w-[35%] [.agent-dock-bar_&]:[@media(max-width:700px)]:max-w-[4.25rem]" title={status || undefined} role="status">{status}</span></>
+  const state = <div className="flex min-w-0 max-w-[38%] flex-wrap items-center gap-1 [.agent-dock-bar_&]:max-w-[5.5rem]">
+    {row.archived_at && <StatusBadge>archived</StatusBadge>}
+    <span className="min-w-0" title={status || undefined} role="status"><StatusBadge tone="warn">{status}</StatusBadge></span>
+  </div>
   const moreControl = <AgentAccounts dock={dock} menu={{ opener: more, render: actions }} />
   return <>
     {dock ? <div className="row-start-1 flex items-center">{state}{moreControl}</div> : <div className="flex min-h-[47px] items-center gap-2 px-gutter [&>:is(.button,.icon-button)]:flex-none [@media(max-width:700px)]:pt-[env(safe-area-inset-top)] [@media(max-width:700px)]:ps-[max(4px,env(safe-area-inset-left))] [@media(max-width:700px)]:pe-[max(4px,env(safe-area-inset-right))]">
       {onBack && <ThreadBack onBack={onBack} />}
-      <h2 className="m-0 min-w-0 flex-1 wrap-anywhere max-[700px]:line-clamp-2 max-[700px]:overflow-visible max-[700px]:contain-paint font-mono text-[16px]/[22px] font-normal" title={row.title}>{row.title}</h2>
+      <h2 className="m-0 min-w-0 flex-1 wrap-anywhere font-mono text-[16px]/[22px] font-normal" title={row.title}>{row.title}</h2>
       {state}
       {moreControl}
     </div>}
@@ -68,7 +70,7 @@ export function ConversationHeading({ row, locked, saved, audit, setAudit, statu
       <Button type="submit" className="primary" busy={busy} failed={!!error} disabled={!title.trim() || title.trim() === row.title}>save</Button>
       <Button busy={busy} onClick={closeRename}>cancel</Button>
     </form>}
-    {error && <p className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))] col-span-full px-gutter py-[8px]" role="alert">{error}</p>}
+    {error && <Note className="col-span-full m-0!" tone="danger" role="alert">{error}</Note>}
   </>
 }
 

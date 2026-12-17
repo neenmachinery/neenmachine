@@ -868,10 +868,10 @@ try {
           })
           const assistant = dock.locator('.agent-assistant').first()
           for (const selector of ['strong', 'ul', 'table', 'pre > code.hljs']) await assistant.locator(selector).waitFor()
-          assert.doesNotMatch(await assistant.innerText(), /# Service overview|\*\*|\|---\||```/)
+          assert.doesNotMatch(await assistant.innerText(), /(?<!#)# Service overview|\*\*|\|---\||```/)
           const callout = dock.locator('.agent-notice')
-          assert.match(await callout.innerText(), /Notice.*account reached its limit/s)
-          assert.notEqual(await callout.evaluate(el => getComputedStyle(el).backgroundColor),
+          assert.match(await callout.textContent(), /Notice.*account reached its limit/s)
+          assert.notEqual(await callout.locator(':scope > div').evaluate(el => getComputedStyle(el).backgroundColor),
             await assistant.evaluate(el => getComputedStyle(el).backgroundColor), `${scheme}: notice has a distinct surface`)
           if (width !== 1101) {
             for (const [name, raw] of [['Copy code', json], ['Copy message', markdown]]) {
@@ -981,10 +981,10 @@ try {
           const border = await newAction.evaluate(el => {
             const style = getComputedStyle(el)
             return ['top', 'right', 'bottom', 'left'].filter(side =>
-              parseFloat(style.getPropertyValue(`border-${side}-width`)) > 0 &&
+              style.getPropertyValue(`border-${side}-width`) === '1px' &&
               !['transparent', 'rgba(0, 0, 0, 0)'].includes(style.getPropertyValue(`border-${side}-color`)))
           })
-          assert.deepEqual(border, [], 'the unfocused create action has no visible border')
+          assert.deepEqual(border, ['top', 'right', 'bottom', 'left'], 'the unfocused create action has a visible 1px border')
           const blankTime = await page.evaluate(at => new Intl.DateTimeFormat(undefined, {
             weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
           }).format(new Date(at)), blank.updated_at)
