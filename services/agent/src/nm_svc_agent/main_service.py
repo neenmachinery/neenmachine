@@ -554,7 +554,7 @@ class MainThreadService:
             await self._emit("queue", {**state, "ended": row})
         self._queue = state
 
-    # accounts and sign-in, over a second controller on the main session
+    # home-level account catalog and sign-in use a separate connection
 
     @asynccontextmanager
     async def _controller(self):
@@ -631,7 +631,7 @@ class MainThreadService:
         if account is not None:
             params["account"] = account
         try:
-            async with self._controller() as client:
+            async with self.runner.idle_controller() as client:
                 result = await _account_rpc(client, action, **params)
                 if action == "account_refresh":
                     return {"accounts": accounts.catalog(result["accounts"], resident)}
