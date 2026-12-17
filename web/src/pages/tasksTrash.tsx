@@ -1,12 +1,11 @@
 import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
-import { Input, Button, PageHeader, buttonStyle } from '../ui'
+import { Input, Button, Note, PageHeader, StatusBadge, buttonStyle } from '../ui'
+import { Ago } from '../Time'
 import { useUrlSearch } from '../urlParams'
 import { failure, type TrashEntry } from './tasksApi'
 import { type Filters, plural, TaskViewSwitcher } from './tasksFilters'
 import { type RestoreResult, useTaskTrash } from './tasksTrashQuery'
-
-const deletedTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
 function groupBy(rows: TrashEntry[], key: (row: TrashEntry) => string) {
   const groups = new Map<string, TrashEntry[]>()
@@ -52,12 +51,12 @@ function TrashRow({ batch, result, restore, openProject }: {
   const path = result?.kind === 'restored' ? result.path : undefined
   return <li className="grid grid-cols-[minmax(0,1fr)_minmax(0,13rem)] gap-x-[16px] min-h-[47px] gap-y-[8px] px-4 py-[10px] odd:bg-stripe [&_:is(h4,p)]:m-0 [&_:is(h4,p)]:mb-[4px] [@media(max-width:550px)]:grid-cols-1" data-batch={batch.id}>
     <div>
-      <h4 className="font-mono text-base/[1.35] wrap-anywhere" tabIndex={-1} data-trash-batch-heading="">{name}</h4>
-      <p className="text-muted">{batch.root_type} · {batch.project.name} ({batch.project.key})</p>
+      <h4 className="font-mono text-sm/[1.45] wrap-anywhere" tabIndex={-1} data-trash-batch-heading="">{name}</h4>
+      <p className="text-muted"><StatusBadge>{batch.root_type}</StatusBadge> {batch.project.name} ({batch.project.key})</p>
       {batch.root_type === 'project' && <p className="text-muted">
         {plural(batch.counts.arcs, 'arc')} · {plural(batch.counts.tickets, 'ticket')} · {plural(batch.counts.docs, 'doc')}
       </p>}
-      <p className="text-muted">deleted <time dateTime={batch.deleted_at}>{deletedTime.format(new Date(batch.deleted_at))}</time>
+      <p className="text-muted">deleted <Ago iso={batch.deleted_at} />
         {batch.deleted_by && <> · by {batch.deleted_by.name}</>}
       </p>
     </div>
@@ -117,11 +116,11 @@ export function TasksTrash({ filters }: { filters: Filters }) {
   const clear = () => { input.current?.focus(); setSearch('') }
   let content: ReactNode
   if (list.isPending) content = <p role="status">loading Trash…</p>
-  else if (list.isError) content = <div><p role="alert">{failure(list.error)}</p><Button type="button" onClick={() => { input.current?.focus(); void list.refetch() }}>try again</Button></div>
+  else if (list.isError) content = <Note tone="danger" role="alert"><p>{failure(list.error)}</p><Button type="button" onClick={() => { input.current?.focus(); void list.refetch() }}>try again</Button></Note>
   else if (!list.data.length) content = <p role="status">Trash is empty.</p>
   else if (!matches.length) content = <p role="status">no matches in Trash.</p>
   else content = [...projects].map(([id, rows]) => <section key={id} aria-labelledby={`trash-${id}`}>
-    <h2 className="m-0 mt-6 bg-toolbar px-4 py-3 font-mono text-sm font-semibold" id={`trash-${id}`}>{rows[0].project.name} <span className="text-muted">{rows[0].project.key}</span></h2>
+    <h2 className="m-0 mt-6 bg-toolbar px-4 py-3 font-mono text-sm font-semibold wrap-anywhere" id={`trash-${id}`}>{rows[0].project.name} <span className="text-muted">{rows[0].project.key}</span></h2>
     {[...groupBy(rows, row => row.root_type)].map(([type, batches]) => <section key={type} aria-labelledby={`trash-${id}-${type}`}>
       <h3 className="m-0 px-4 py-2 font-mono text-xs text-muted" id={`trash-${id}-${type}`}>{plural(batches.length, type)}</h3>
       <ul>{batches.map(batch => <TrashRow key={batch.id} batch={batch} result={results[batch.id]}

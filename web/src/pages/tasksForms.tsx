@@ -6,7 +6,7 @@ import { Link, useLocation } from 'react-router'
 import { draftKey, hasSessionDraft, readSessionDraft, useDraftScope, useDraftUnload, useSessionDraft } from '../sessionDraft'
 import { Time } from '../Time'
 import { Markdown } from '../Markdown'
-import { NameField, Input, Button, buttonStyle, composing } from '../ui'
+import { NameField, Input, Button, Note, buttonStyle, composing } from '../ui'
 import { ApiError, type Arc, arcStatuses, type ArcStatus, type Doc, failure, formatLinks, get, invalidField, isArc, isDoc, isPage, isProject, isTicket, type Page, parseLabels, parseLinks, priorities, type Priority, type Project, projectPath, request, type Status, statuses, type Ticket, type TrashEntry } from './tasksApi'
 import { moveToTrash } from './tasksTrashQuery'
 import { pageSize, NEW, statusName, plural, taskTrashPath } from './tasksFilters'
@@ -127,12 +127,14 @@ export function DraftReview({ draft }: { draft: TaskDraft }) {
   const stale = !!draft.stale
   useLayoutEffect(() => { if (stale) review.current?.focus() }, [stale])
   if (!draft.stale) return null
-  return <div className="tasks-conflict my-[12px] mx-0 px-[12px] py-[10px] border border-line-strong rounded-control bg-canvas text-[13px] [&>p]:m-0 [&>p:not(:last-child)]:mb-[8px] [&_:is(.button,.input,select)]:min-h-(--spacing-target-coarse) [&_:is(.button,.input,select)]:min-w-(--spacing-target-coarse)" ref={review} tabIndex={-1} role="status">
-    <p>draft saved <Time iso={new Date(draft.stale.savedAt).toISOString()} />. its server version differs from the current version.</p>
-    <div className="actions flex flex-wrap items-center gap-1.5 gap-[6px] mt-[16px] mb-0 mx-0">
-      <Button compact type="button" onClick={draft.apply}>apply saved draft</Button>
-      <Button compact type="button" className="ghost" onClick={draft.clear}>discard draft</Button>
-    </div>
+  return <div ref={review} tabIndex={-1}>
+    <Note tone="warn" role="status" className="my-3!">
+      <p>draft saved <Time iso={new Date(draft.stale.savedAt).toISOString()} />. its server version differs from the current version.</p>
+      <div className="actions flex flex-wrap items-center gap-1.5 gap-[6px] mt-[16px] mb-0 mx-0">
+        <Button type="button" onClick={draft.apply}>apply saved draft</Button>
+        <Button type="button" className="ghost" onClick={draft.clear}>discard draft</Button>
+      </div>
+    </Note>
   </div>
 }
 
@@ -178,7 +180,7 @@ export function ArcForm({ arc, project, busy, error, formRef, onSubmit, onCancel
       <span className="flex gap-[2px] [&_.button]:h-(--spacing-target-coarse) [&_.button]:px-[6px] [&_.button]:text-xs pointer-coarse:[&_.button]:px-[12px] pointer-coarse:[&_.button]:text-[15px]"><Button compact type="button" className="ghost" aria-pressed={!preview} onClick={() => setPreview(false)}>write</Button>
         <Button compact type="button" className="ghost" aria-pressed={preview} onClick={() => setPreview(true)}>preview</Button></span></div>
       <textarea id="arc-description" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-mono text-[15px]/[24px] text-fg placeholder:text-muted [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="description" rows={10} maxLength={20_000} value={description} onChange={draft.input} hidden={preview} />
-      {preview && (description ? <div className="tasks-preview min-h-[8rem] px-[12px] border border-line-control rounded-control"><Markdown text={description} /></div> : <p className="text-muted mt-[1.25rem] mb-0 mx-0">nothing to preview.</p>)}</div>
+      {preview && (description ? <div className="min-h-[8rem] px-[12px] border border-line-control rounded-control"><Markdown text={description} /></div> : <p className="text-muted mt-[1.25rem] mb-0 mx-0">nothing to preview.</p>)}</div>
     </fieldset>
     <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{error ?? writes.error}</p>
     <div className="flex items-center gap-3"><Button type="submit" className="primary" busy={pending} disabled={!!draft.stale}>{pending ? 'saving…' : arc ? 'save' : 'create arc'}</Button>
@@ -208,12 +210,12 @@ export function DeleteProject({ project, onClose, onDeleted, onChanged }: { proj
     setBusy(false)
   }
   return <Dialog open title={`move project ${project.key} to trash?`} intent="danger" onOpenChange={onClose} busy={busy}
-    description={<>
+    description={<Note tone="warn" className="my-3!">
       <p><strong>{plural(project.ticket_count, 'ticket')}, {plural(project.arc_count, 'arc')}, and {plural(project.doc_count, 'doc')}</strong>, with their comments, move to trash with it.</p>
       <p className="text-muted">you can undo this, or restore the project from trash. to hide the project but keep it in place, archive it.</p>
-    </>}>
+    </Note>}>
     {(cancel, complete) => <>
-      {changed && <p className="tasks-conflict my-[12px] mx-0 px-[12px] py-[10px] border border-line-strong rounded-control bg-canvas text-[13px] [&>p]:m-0 [&>p:not(:last-child)]:mb-[8px] [&_:is(.button,.input,select)]:min-h-(--spacing-target-coarse) [&_:is(.button,.input,select)]:min-w-(--spacing-target-coarse)" role="alert">this project changed since you opened it. check the counts again.</p>}
+      {changed && <Note tone="warn" className="my-3!" role="alert">this project changed since you opened it. check the counts again.</Note>}
       {error && <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{error}</p>}
       <div className="actions flex flex-wrap items-center gap-1.5 gap-[6px] mt-[16px] mb-0 mx-0 tasks-commands gap-y-[max(6px,calc(var(--spacing-target-pointer)-var(--spacing-control)))] [&_.button]:relative [&_.button]:after:absolute [&_.button]:after:inset-x-0 [&_.button]:after:inset-y-[min(0px,calc((var(--spacing-control)-var(--spacing-target-pointer))/2-1px))] [@media(any-pointer:coarse)]:[&_.button]:min-h-target-coarse">
         {cancel}
@@ -447,7 +449,7 @@ export function DocForm({ doc, project, busy, error, formRef, onSubmit, onCancel
         </div>
         {/* Hidden, not removed, so the draft and its undo history stay. */}
         <textarea id="doc-body" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-mono text-[15px]/[24px] text-fg placeholder:text-muted [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="body" rows={14} value={body} onChange={draft.input} hidden={preview} />
-        {preview && (body ? <div className="tasks-preview min-h-[8rem] px-[12px] border border-line-control rounded-control"><Markdown text={body} /></div> : <p className="text-muted mt-[1.25rem] mb-0 mx-0">nothing to preview.</p>)}
+        {preview && (body ? <div className="min-h-[8rem] px-[12px] border border-line-control rounded-control"><Markdown text={body} /></div> : <p className="text-muted mt-[1.25rem] mb-0 mx-0">nothing to preview.</p>)}
       </div>
       </fieldset>
       <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{error ?? writes.error}</p>

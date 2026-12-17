@@ -9,7 +9,7 @@ import { setUrlParams, useUrlParams } from '../urlParams'
 import { Markdown } from '../Markdown'
 import { Ago, Time } from '../Time'
 import { notice } from '../notice'
-import { Button, focusLanding, Glyph, Select, metaStyle, buttonStyle } from '../ui'
+import { Button, focusLanding, Glyph, Meter, Note, Select, StatusBadge, metaStyle, buttonStyle } from '../ui'
 import { ApiError, type Arc, arcPath, type Author, type Comment, type Doc, docPath, failure, get, isArc, isComment, isCommentAdded, isDoc, isPage, isProject, isTicket, type Page, type Priority, type Project, projectPath, query, request, type Status, statuses, type Ticket, ticketPath, type TrashEntry } from './tasksApi'
 import { focusIn, moveToTrash, offerUndo } from './tasksTrashQuery'
 import { pageSize, NEW, statusName, arcValue, StatusGlyph, ArcStatusGlyph, statusOptions, priorityOptions, plural } from './tasksFilters'
@@ -17,6 +17,9 @@ import { pageLeaving, unconfirmed, useCommentDraft } from './commentDraft'
 import { useWrites, writeFailure, RestoreFromTrash, InTrashOrWrongLink, submitKey, ArcForm, DeleteProject, ProjectForm, useProjectArcs, hasTaskDraft, requireSaved, type TicketFields, TicketForm, DocForm } from './tasksForms'
 
 import { by, TicketComment, TicketDescription, TicketIdentity } from './ticketContext'
+const panelStyle = 'tasks-panel [&_.event-kind]:flex-wrap [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-[13px] pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:min-h-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]'
+const conflictStyle = 'my-3! [&_p+p]:mt-2 [&_.button]:min-h-target-pointer [&_.button]:min-w-target-pointer pointer-coarse:[&_.button]:min-h-target-coarse pointer-coarse:[&_.button]:min-w-target-coarse'
+
 // A resource the panel shows: the loaded row, else fetched (a direct link, or after a save); 'gone' when it is in Trash.
 type Loaded<T> = T | 'gone' | { error: string } | undefined
 
@@ -48,10 +51,10 @@ function useResource<T>(path: string, valid: (body: any) => boolean, item?: T) {
 function Loading<T>({ value, what, q, seen }: { value: Loaded<T>; what: ReactNode; q: string; seen: boolean }) {
   if (value === undefined) return <p className="text-muted" role="status">loading…</p>
   // In a .tasks-panel like every loaded panel: the kind line stays under the panel bar's back button.
-  if (value === 'gone') return <div className="tasks-panel [&_.event-kind]:flex-wrap [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-[13px] pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:min-h-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]">{seen
+  if (value === 'gone') return <div className={panelStyle}>{seen
     ? <><p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-[12px]/[18px] font-medium text-muted">in trash</p><p className="text-muted">{what} was moved to trash. <RestoreFromTrash q={q} />.</p></>
     : <><p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-[12px]/[18px] font-medium text-muted">not found</p><p className="text-muted"><InTrashOrWrongLink what={what} q={q} />.</p></>}</div>
-  return <p className="font-medium" role="alert">{(value as { error: string }).error}</p>
+  return <Note tone="danger" role="alert">{(value as { error: string }).error}</Note>
 }
 const ready = <T,>(value: Loaded<T>): value is T => value !== undefined && value !== 'gone' && !(typeof value === 'object' && value && 'error' in value)
 
@@ -59,12 +62,12 @@ const ready = <T,>(value: Loaded<T>): value is T => value !== undefined && value
 // The draft stays in its form; "reload current" takes the current version as the new base.
 function Conflict({ what, editing, reloaded = false, onReload, children }: { what: string; editing: boolean; reloaded?: boolean; onReload: () => void; children?: ReactNode }) {
   return (
-    <div className="tasks-conflict my-[12px] mx-0 px-[12px] py-[10px] border border-line-strong rounded-control bg-canvas text-[13px] [&>p]:m-0 [&>p:not(:last-child)]:mb-[8px] [&_:is(.button,.input,select)]:min-h-(--spacing-target-coarse) [&_:is(.button,.input,select)]:min-w-(--spacing-target-coarse)" role="alert">
+    <Note tone="warn" className={conflictStyle} role="alert">
       {reloaded ? <p>loaded the current {what}. review it before saving your draft.</p>
         : <p>this {what} changed since you opened it. {editing ? 'your draft is kept.' : 'reload it, then try again.'}</p>}
       {!reloaded && <Button compact type="button" onClick={onReload}>reload current</Button>}
       {reloaded && children}
-    </div>
+    </Note>
   )
 }
 
@@ -133,7 +136,7 @@ export function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { proje
   const tickets = `/tasks?view=tickets&project=${encodeURIComponent(project.key)}`
 
   return (
-    <div className="tasks-panel [&_.event-kind]:flex-wrap [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-[13px] pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:min-h-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]">
+    <div className={panelStyle}>
       <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-[12px]/[18px] font-medium text-muted">project <span className="font-mono text-[12px]/[18px] shrink-0 text-muted font-normal">{project.key}</span>{project.archived && <span className="inline-block px-[6px] text-muted text-[11px]/[18px] font-medium no-underline whitespace-nowrap">archived</span>}</p>
       {mode === 'edit' ? <>
         {writes.conflict && <Conflict what="project" editing reloaded={writes.conflict === 'reloaded'} onReload={() => void reload().then((fresh) => fresh && writes.setConflict('reloaded'))} />}
@@ -201,7 +204,7 @@ function ProjectOverview({ project, reload, focus }: { project: Project; reload:
     <div className="tasks-section-heading mt-[1.75rem] flex items-center justify-between gap-[12px] border-b border-line-soft [&>h3]:my-0!"><h3 ref={heading} tabIndex={-1}>arcs</h3><Link data-primitive="" className={`${buttonStyle} button h-control`} data-panel-opener="new-arc" to={nested(NEW)}>new arc</Link></div>
     {content.arcs.items.length ? <ul className="tasks-nested-list m-0 list-none p-0 [&>li+li]:border-t [&>li+li]:border-line-soft [&_a]:flex [&_a]:items-center [&_a]:min-w-0 [&_a]:min-h-[36px] [&_a]:gap-[8px] [&_a]:px-[2px] [&_a]:py-[4px] [&_a]:text-inherit [&_a]:no-underline [&_a]:hover:bg-hover [&_a]:focus-visible:outline-offset-[-2px] [&_.row-title]:min-w-0 [&_.row-title]:wrap-anywhere pointer-coarse:[&_a]:min-h-(--spacing-target-coarse)">
       {content.arcs.items.map((arc) => <li key={arc.id}><Link className="[&_.row-title]:flex-1 [@media(max-width:700px)]:flex-wrap [@media(max-width:700px)]:gap-y-[2px] [@media(max-width:700px)]:[&_.row-title]:basis-[calc(100%-24px)] [@media(max-width:700px)]:[&_.row-title]:max-w-[calc(100%-24px)] [@media(max-width:700px)]:[&_.row-title]:whitespace-normal" data-panel-opener={`arc-${arc.id}`} to={nested(arc.id)}>
-        <ArcStatusGlyph status={arc.status} /><span className="row-title wrap-anywhere">{arc.title}</span><span className="flex shrink-0 items-center gap-[8px] text-muted text-xs [@media(max-width:700px)]:ms-auto">{statusName(arc.status)} · <Progress arc={arc} /></span>
+        <ArcStatusGlyph status={arc.status} /><span className="row-title wrap-anywhere">{arc.title}</span><span className="flex shrink-0 items-center gap-[8px] text-muted text-xs [@media(max-width:700px)]:ms-auto"><StatusBadge tone={arc.status === 'done' ? 'good' : 'neutral'}>{statusName(arc.status)}</StatusBadge><Progress arc={arc} /></span>
       </Link></li>)}
     </ul> : <p className="text-muted mt-[1.25rem] mb-0 mx-0">no arcs yet.</p>}
     {content.arcs.total > content.arcs.items.length && <p className="text-muted m-0 text-xs">showing {content.arcs.items.length} of {content.arcs.total} arcs.</p>}
@@ -216,8 +219,8 @@ function ProjectOverview({ project, reload, focus }: { project: Project; reload:
 }
 
 function Progress({ arc }: { arc: Arc }) {
-  const percent = arc.progress.total ? Math.round(arc.progress.done * 100 / arc.progress.total) : 0
-  return <span className="inline-flex items-center gap-[6px] tabular-nums whitespace-nowrap"><span>{arc.progress.done} / {arc.progress.total}</span><span className="block w-[56px] h-[4px] overflow-hidden rounded-control bg-canvas [&>span]:block [&>span]:h-full [&>span]:bg-muted" aria-hidden="true"><span style={{ width: `${percent}%` }} /></span></span>
+  const { done, total } = arc.progress
+  return <span className="inline-flex flex-wrap items-center gap-2 tabular-nums"><span>{done} / {total}</span>{total > 0 && <span className="w-12"><Meter label="tickets complete" value={done} max={total} warn={total + 1} danger={total + 1} /></span>}</span>
 }
 
 function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: { project: Project; arcId: string; onBack: () => void; onMismatch: () => void; onChanged: () => void; onTrashed: (entry: TrashEntry) => void }) {
@@ -228,13 +231,13 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: 
   const writes = useWrites('arc', () => setArc('gone'), project.key)
   const ticketUrl = (id?: string) => `/tasks?${query({ view: 'tickets', project: project.key, arc: arcId, id })}`
   useEffect(() => { if (ready(arc) && arc.project.key !== project.key) onMismatch() }, [arc, project.key])
-  if (arcId === NEW) return <div className="tasks-panel [&_.event-kind]:flex-wrap [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-[13px] pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:min-h-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]"><Button compact type="button" className="ghost -mt-[4px] mb-[12px] mx-0" onClick={onBack}>back to project</Button>
+  if (arcId === NEW) return <div className={panelStyle}><Button compact type="button" className="ghost -mt-[4px] mb-[12px] mx-0" onClick={onBack}>back to project</Button>
     <ArcForm project={project} onSaved={(saved) => {
       notice.success(`created arc ${saved.title}.`)
       void setUrlParams({ arc: saved.id })
       onChanged()
     }} /></div>
-  if (!ready(arc)) return <div className="tasks-panel [&_.event-kind]:flex-wrap [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-[13px] pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:min-h-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]"><Button compact type="button" className="ghost -mt-[4px] mb-[12px] mx-0" onClick={onBack}>back to project</Button>
+  if (!ready(arc)) return <div className={panelStyle}><Button compact type="button" className="ghost -mt-[4px] mb-[12px] mx-0" onClick={onBack}>back to project</Button>
     <Loading value={arc} what="this arc" q={project.key} seen={seen} /></div>
 
   const patch = (fields: object, clear?: () => void) => writes.run(async () => {
@@ -254,7 +257,7 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: 
   const grouped = statuses.map((status) => [status, loaded ? loaded.items.filter((ticket) => ticket.status === status) : []] as const)
   // The page is in queue order, so only the last loaded group can be partial.
   const partial = loaded?.has_more ? loaded.items.at(-1)?.status : undefined
-  return <div className="tasks-panel [&_.event-kind]:flex-wrap [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-[13px] pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:min-h-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]">
+  return <div className={panelStyle}>
     <Button compact type="button" className="ghost -mt-[4px] mb-[12px] mx-0" onClick={onBack}>back to project</Button>
     <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-[12px]/[18px] font-medium text-muted"><ArcStatusGlyph status={arc.status} /> arc <span className="font-mono text-[12px]/[18px] shrink-0 text-muted font-normal">{project.key}</span></p>
     {mode === 'edit' ? <>
@@ -339,7 +342,7 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
   })
 
   return (
-    <div className="tasks-panel [&_.event-kind]:flex-wrap [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-[13px] pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:min-h-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]">
+    <div className={panelStyle}>
       <TicketIdentity ticket={ticket} project={<Link to={`/tasks?view=tickets&project=${encodeURIComponent(ticket.project.key)}`}>{ticket.project.name}</Link>} />
       {mode === 'edit' ? <>
         {writes.conflict && <Conflict what="ticket" editing reloaded={writes.conflict === 'reloaded'} onReload={reloadCurrent}>
@@ -350,11 +353,11 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
         <TicketForm ticket={ticket} arcs={Array.isArray(arcs) ? arcs : []} arcError={Array.isArray(arcs) ? '' : arcs.error} busy={ticketChange.isPending} gone={deleted} error={writes.error} formRef={writes.form}
           onSubmit={patch} onCancel={() => { writes.reset(); setMode('view') }} />
         {/* After the form actions: a notice must not move or cover the field being typed in. */}
-        {deleted ? <div className="tasks-conflict my-[12px] mx-0 px-[12px] py-[10px] border border-line-strong rounded-control bg-canvas text-[13px] [&>p]:m-0 [&>p:not(:last-child)]:mb-[8px] [&_:is(.button,.input,select)]:min-h-(--spacing-target-coarse) [&_:is(.button,.input,select)]:min-w-(--spacing-target-coarse)" role="status"><p>{ticket.key} was moved to trash elsewhere, so it cannot be saved. your draft stays in the form: <RestoreFromTrash q={ticket.key} /> to save it, or copy it into a new ticket.</p></div>
-          : !writes.conflict && serverVersion > ticket.version && <div className="tasks-conflict my-[12px] mx-0 px-[12px] py-[10px] border border-line-strong rounded-control bg-canvas text-[13px] [&>p]:m-0 [&>p:not(:last-child)]:mb-[8px] [&_:is(.button,.input,select)]:min-h-(--spacing-target-coarse) [&_:is(.button,.input,select)]:min-w-(--spacing-target-coarse)" role="status">
+        {deleted ? <Note tone="warn" className={conflictStyle} role="status"><p>{ticket.key} was moved to trash elsewhere, so it cannot be saved. your draft stays in the form: <RestoreFromTrash q={ticket.key} /> to save it, or copy it into a new ticket.</p></Note>
+          : !writes.conflict && serverVersion > ticket.version && <Note tone="warn" className={conflictStyle} role="status">
             <p>newer server version available. your draft is kept; reload the server version to review the difference.</p>
             <Button compact type="button" onClick={reloadCurrent}>reload current</Button>
-          </div>}
+          </Note>}
       </> : <>
         <h2>{ticket.title}</h2>
         <div className="tasks-controls -ml-[8px] mt-3 mb-0 mr-0 flex flex-wrap items-center gap-2">
@@ -428,10 +431,10 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
     <section className="tasks-comments mt-[2rem]" aria-label="comments">
       <h3>comments</h3>
       {comments === undefined ? <p className="text-muted" role="status">loading…</p>
-        : 'error' in comments ? <p className="font-medium" role="alert">{comments.error}</p>
-        : comments.map((comment) => <TicketComment key={comment.id} comment={comment} />)}
+        : 'error' in comments ? <Note tone="danger" role="alert">{comments.error}</Note>
+        : comments.map((comment) => <TicketComment key={comment.id} comment={comment} className="max-w-reading border-l-2 border-line-strong pl-3" />)}
       {(Array.isArray(comments) ? unconfirmed(draft.outbox, comments) : draft.outbox).map((comment) => (
-        <article key={comment.id} className="comment sending">
+        <article key={comment.id} className="comment sending mt-4 max-w-reading border-l-2 border-line-strong pl-3">
           <p className={`${metaStyle} m-0 text-[.9em]`} role="status">sending…</p>
           <Markdown text={comment.body} />
         </article>
@@ -465,7 +468,7 @@ export function DocPanel({ docId, item, onChanged, onDeleted }: { docId: string;
   })
 
   return (
-    <div className="tasks-panel [&_.event-kind]:flex-wrap [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-[13px] pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:min-h-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]">
+    <div className={panelStyle}>
       <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-[12px]/[18px] font-medium text-muted"><Glyph name="text" />doc in <Link to={`/tasks?view=docs&project=${encodeURIComponent(doc.project.key)}`}>{doc.project.name}</Link></p>
       {mode === 'edit' ? <>
         {writes.conflict && <Conflict what="doc" editing reloaded={writes.conflict === 'reloaded'} onReload={reloadCurrent}>
