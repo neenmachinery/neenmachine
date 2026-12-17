@@ -537,7 +537,7 @@ async function scenarios(browser, origin, viewport) {
     await page.reload()
     await page.getByText('no messages yet').waitFor()
     await page.getByText('idle · waiting 0').waitFor()
-    assert.equal(await page.locator('aside button[aria-expanded]').count(), 0, 'no show/hide toggle with nothing to show')
+    assert.equal(await page.locator('aside[aria-label="queue and approvals"] button[aria-expanded]').count(), 0, 'no show/hide toggle with nothing to show')
   })
   else await step('the newest-200 line keeps 8 px above the transcript', async (page) => {
     const gap = await page.evaluate(() => document.querySelector('.agent-history').getBoundingClientRect().top
