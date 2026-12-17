@@ -1,10 +1,11 @@
 import { toJsxRuntime } from 'hast-util-to-jsx-runtime'
-import { type ComponentType, type JSX, type ReactNode, type Ref, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type ComponentProps, type ComponentType, type JSX, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
 import type { MermaidConfig } from 'mermaid'
 import { Link } from 'react-router'
 import { highlightStyle } from './Code'
-import { Button } from './ui'
+import { Button, ReadingHeading, readingStyle } from './ui'
+import type { DiffLine } from './highlight'
 import type { Hast } from './markdownParse'
 import { textWorker, useAgentMarkdown, useTextWorker } from './textWorker'
 
@@ -20,25 +21,21 @@ export function Markdown({ text, repo, event, itemUrl, agent, streaming = false 
   const transcriptTree = useAgentMarkdown(agent ? text : undefined, streaming)
   const tree = agent ? transcriptTree : documentTree
   const content = useMemo(() => tree && renderTree(tree, { itemUrl, agent }), [tree, itemUrl, agent])
-  if (agent) return <div className={`${proseStyle} ${inlineCode} [&_:not(pre)>code]:border [&_:not(pre)>code]:border-line-soft [&_:not(pre)>code]:bg-canvas [&_:not(pre)>code]:px-[.35em] [&_:not(pre)>code]:text-[.86em] font-mono text-[16px]/[1.6] wrap-anywhere [&>:first-child]:mt-0! [&>:last-child]:mb-0! [&_p]:text-pretty`}>{tree?.children?.length ? content : <p className="agent-markdown-plain whitespace-pre-wrap">{text}</p>}</div>
   // One wrapper in every state, so the body never remounts (an opened <details> stays open).
-  return <div className={`${proseStyle} ${inlineCode} mt-[1.25rem] [.comment_&]:mt-[.4rem] [.tasks-preview_&]:mt-[.75rem] [.preview_&]:mt-0 [&_:not(pre)>code]:bg-line-soft [&_:not(pre)>code]:px-[.3em]`} aria-busy={tree === undefined}>
-    {tree === undefined && <p className="text-muted markdown-loading m-0! transition-[visibility] transition-discrete duration-0 delay-300 starting:invisible">loading…</p>}
-    {tree === null ? <><p className="text-muted">cannot render this text right now; showing it as text.</p><pre className={`markdown-plain ${blockStyle} m-[0_0_.75rem] whitespace-pre-wrap`}>{text}</pre></> : content}
+  return <div className={`${proseStyle} ${agent ? '[&>:first-child]:mt-0! [&>:last-child]:mb-0!' : 'mt-[1.25rem] [.comment_&]:mt-[.4rem] [.tasks-preview_&]:mt-[.75rem] [.preview_&]:mt-0'}`} aria-busy={agent ? undefined : tree === undefined}>
+    {!agent && tree === undefined && <p className="text-muted markdown-loading m-0! transition-[visibility] transition-discrete duration-0 delay-300 starting:invisible">loading…</p>}
+    {agent && !tree?.children?.length ? <p className="agent-markdown-plain whitespace-pre-wrap!">{text}</p> : tree === null ? <><p className="text-muted">cannot render this text right now; showing it as text.</p><CodeBlock className="markdown-plain mb-3" bounded>{text}</CodeBlock></> : content}
   </div>
 }
 
-const proseStyle = `markdown relative min-w-0 wrap-anywhere
-  [&_:is(p,ul,ol,blockquote)]:max-w-reading [&_:is(p,ul,ol,blockquote)]:m-[0_0_.75rem] [&_p]:whitespace-pre-line
-  [&_:is(p,li)]:text-[16px]/[1.6]
-  [&_blockquote]:border-l-2 [&_blockquote]:border-l-line-strong [&_blockquote]:pl-[1rem] [&_blockquote]:text-muted
+const proseStyle = `markdown relative min-w-0 ${readingStyle}
+  [&_:is(p,ul,ol)]:max-w-reading [&_:is(p,ul,ol)]:m-[0_0_.75rem] [&_p]:whitespace-pre-line
+  [&_:not(pre)>code]:border [&_:not(pre)>code]:border-code-line [&_:not(pre)>code]:bg-code-bg [&_:not(pre)>code]:text-code-fg [&_:not(pre)>code]:px-[.35em] [&_:not(pre)>code]:py-[.05em] [&_:not(pre)>code]:text-[.86em]
   [&_:is(ul,ol)]:pl-[1.5rem] [&_li>_:is(ul,ol)]:m-[.15rem_0_0] [&_li+li]:mt-[.15rem]
   [&_.contains-task-list]:list-none [&_.contains-task-list]:pl-[.25rem]
   [&_.task-list-item_input]:m-[0_.4rem_0_0] [&_.task-list-item_input]:align-[-.1em]
   [&_section.footnotes]:m-[0_0_.75rem] [&_section.footnotes]:border-t [&_section.footnotes]:border-t-line-soft
   [&_section.footnotes]:pt-[.5rem] [&_section.footnotes]:text-[.9em] [&_section.footnotes]:text-muted`
-
-const inlineCode = '[&_:not(pre)>code]:rounded-control [&_:not(pre)>code]:py-[.05em]'
 
 type Context = { itemUrl?: string; agent?: boolean }
 
@@ -123,11 +120,54 @@ function Mermaid({ code, auto }: { code: string; auto: boolean }) {
   </>
 }
 
-// Keep code keyboard-focusable for selection and vertically bounded previews.
-const blockStyle = 'wrap-anywhere rounded-control border border-line-soft px-[.8rem] py-[.6rem] font-mono text-[12px]/[18px] [tab-size:4] [.preview_&]:max-h-[70vh] [.preview_&]:overflow-auto [.preview_&]:px-[12px] [.preview_&]:py-[10px]'
+// Dense tables fold each logical row into a grid when columns would be too narrow to read.
+// Keep native table elements, order and headers; the container is the detail panel, not the viewport.
+export function ContentTable({ className = '', stickyHead, ...props }: ComponentProps<'table'> & { stickyHead?: boolean }) {
+  return <div className="@container min-w-0 [--wide-table:initial]">
+    <table {...props} className={`w-full table-fixed border-collapse font-mono text-[13.5px]/[1.45]
+      [&>:is(thead,tbody,tfoot)>tr>:is(th,td)]:wrap-anywhere [&>:is(thead,tbody,tfoot)>tr>:is(th,td)]:align-top
+      [&>:is(thead,tbody,tfoot)>tr>:is(th,td)]:px-[min(1.5%,.75rem)] [&>:is(thead,tbody,tfoot)>tr>:is(th,td)]:py-[.55rem]
+      [&>thead>tr>th]:bg-toolbar [&>thead>tr>th]:[font:inherit] [&>thead>tr>th]:font-medium
+      [&>tbody>tr:nth-child(even)]:bg-stripe [&_:is(th,td)]:text-left
+      ${stickyHead ? '[&>thead]:top-0 [&>thead]:z-1 [&>thead]:[position:var(--table-head,sticky)]' : ''}
+      [--table-head:sticky] [--wide-row:table-row]
+      @max-[40rem]:has-[>*>tr>:nth-child(7)]:[--wide-table:block] @max-[65rem]:has-[>*>tr>:nth-child(13)]:[--wide-table:block] has-[>*>tr>:nth-child(21)]:[--wide-table:block]
+      [display:var(--wide-table,table)] [&>*]:[display:var(--wide-table,revert-layer)]
+      @max-[40rem]:has-[>*>tr>:nth-child(7)]:[--wide-row:grid] @max-[65rem]:has-[>*>tr>:nth-child(13)]:[--wide-row:grid] has-[>*>tr>:nth-child(21)]:[--wide-row:grid]
+      @max-[40rem]:has-[>*>tr>:nth-child(7)]:[--table-head:static] @max-[65rem]:has-[>*>tr>:nth-child(13)]:[--table-head:static] has-[>*>tr>:nth-child(21)]:[--table-head:static]
+      [&>*>tr]:[display:var(--wide-row)] [&>*>tr]:grid-cols-[repeat(auto-fill,minmax(min(100%,5rem),1fr))] ${className}`} />
+  </div>
+}
 
-function CodeBlock({ children, ref, agent }: { children: ReactNode; ref?: Ref<HTMLPreElement>; agent?: boolean }) {
-  return <pre className={`${blockStyle} whitespace-pre-wrap [&_code]:text-[1em] ${agent ? 'm-0 border-0! text-[12.5px]/[1.55]!' : 'm-[0_0_.75rem]'}`} ref={ref} tabIndex={0} aria-label="code block">{children}</pre>
+export const codeSurface = 'min-w-0 wrap-anywhere border border-code-line bg-code-bg text-code-fg font-mono text-[12px]/[18px] [tab-size:4]'
+const codeBar = 'min-w-0 border-b border-code-line bg-code-bar px-[.8rem] py-1.5 text-[12px]/[18px] wrap-anywhere'
+
+// Keep code keyboard-focusable for selection; previews may bound its height, never its lines.
+export function CodeBlock({ children, className = '', bounded, label = 'code block', role, ref }: Pick<ComponentProps<'pre'>, 'role' | 'ref'> & {
+  children: ReactNode; className?: string; bounded?: boolean; label?: string
+}) {
+  return <pre className={`${codeSurface} ${bounded ? 'max-h-[70vh] overflow-y-auto' : ''} m-0 whitespace-pre-wrap px-[.8rem] py-[.6rem] [&_code]:text-[1em] ${className}`} ref={ref} tabIndex={0} role={role} aria-label={label}>{children}</pre>
+}
+
+const codeDim = 'text-[color:color-mix(in_srgb,var(--color-code-dim),var(--color-code-fg)_32%)]'
+const codeAdded = 'text-[color:color-mix(in_srgb,var(--color-code-added),var(--color-code-fg)_18%)]'
+
+export function DiffBlock({ patch, language, label }: { patch: string; language?: string; label: string }) {
+  const lines = useTextWorker<DiffLine[]>((done) => textWorker.diff(patch, language, done), patch, language)
+  const tone = {
+    add: `${codeAdded} bg-[color-mix(in_srgb,var(--color-code-added)_14%,transparent)]`,
+    del: 'text-code-deleted bg-[color-mix(in_srgb,var(--color-code-deleted)_14%,transparent)]',
+    hunk: codeDim,
+    context: '',
+  }
+  return <CodeBlock className="diff px-0! [&>code>span]:block [&>code>span]:px-[.8rem]" label={label}>
+    <code>{lines ? lines.map(({ kind, text, html }, index) => <span key={index} className={tone[kind ?? 'context']}>{html ? <>{text[0]}<span className={highlightStyle} dangerouslySetInnerHTML={{ __html: html }} /></> : text || ' '}</span>) : <span>{patch}</span>}</code>
+  </CodeBlock>
+}
+
+export function Terminal({ lines }: { lines: readonly { text: string; kind?: 'prompt' | 'output' | 'good' | 'bad' }[] }) {
+  const tone = { prompt: 'text-code-prompt', output: codeDim, good: codeAdded, bad: 'text-code-deleted' }
+  return <CodeBlock label="terminal output" className="text-[13.5px]/[1.6]!"><code>{lines.map(({ text, kind = 'output' }, index) => <span key={index} className={tone[kind]}>{index > 0 && '\n'}{text}</span>)}</code></CodeBlock>
 }
 
 export function MarkdownCopy({ source, label }: { source: string; label: string }) {
@@ -160,12 +200,12 @@ function domProps<T extends { node?: Hast }>({ node, ...props }: T) {
 function makeComponents({ itemUrl, agent }: Context): Components {
   return {
     // Headings sit under the page's own h1 and the panel's h2.
-    h1: (props) => <h3 {...domProps(props)} className={`${props.className ?? ''} ${agent ? 'm-[18px_0_6px] text-[17px]/[1.35] tracking-[-.015em] text-balance' : 'm-[1.25rem_0_.4rem] text-[1.15em]'}`} />,
-    h2: (props) => <h4 {...domProps(props)} className={`${props.className ?? ''} ${agent ? 'm-[18px_0_6px] text-[14.5px]/[1.4] text-balance' : 'm-[1.25rem_0_.4rem] text-[1.05em]'}`} />,
-    h3: (props) => <h5 {...domProps(props)} className={`${props.className ?? ''} m-[1.25rem_0_.4rem] text-[1em]`} />,
-    h4: (props) => <h6 {...domProps(props)} className={`${props.className ?? ''} m-[1.25rem_0_.4rem] text-[1em]`} />,
-    h5: (props) => <h6 {...domProps(props)} className={`${props.className ?? ''} m-[1.25rem_0_.4rem] text-[1em]`} />,
-    h6: (props) => <h6 {...domProps(props)} className={`${props.className ?? ''} m-[1.25rem_0_.4rem] text-[1em]`} />,
+    h1: (props) => <ReadingHeading as="h3" {...domProps(props)} />,
+    h2: (props) => <ReadingHeading as="h4" {...domProps(props)} />,
+    h3: (props) => <ReadingHeading as="h5" {...domProps(props)} />,
+    h4: (props) => <ReadingHeading as="h6" {...domProps(props)} />,
+    h5: (props) => <ReadingHeading as="h6" {...domProps(props)} />,
+    h6: (props) => <ReadingHeading as="h6" {...domProps(props)} />,
     // The worker resolved every href, or removed it.
     a({ href, children, ...rest }) {
       const props = { ...rest, node: undefined, ...(agent && { className: `${rest.className ?? ''} text-inherit underline decoration-muted underline-offset-[.18em]` }) } // The hast node is not an attribute.
@@ -174,23 +214,23 @@ function makeComponents({ itemUrl, agent }: Context): Components {
       return href[0] === '#' ? <a href={href} {...props}>{children}</a> : <a href={href} target="_blank" rel="noreferrer noopener" {...props}>{children}</a>
     },
     img: ({ src, alt, title, width, height, node }) => agent ? (alt || 'image') : <Image src={typeof src === 'string' ? src : undefined} alt={alt} title={title} width={width} height={height} node={node} itemUrl={itemUrl} />,
-    table: (props) => <table {...domProps(props)} className={`w-full table-fixed m-[0_0_.75rem] border-collapse text-[.92em] ${agent ? 'text-[13.5px]/[1.45]' : ''}`} />,
-    th: (props) => <th {...domProps(props)} className={`px-1 sm:px-[.7rem] py-[.3rem] align-top wrap-anywhere font-medium text-left border-line-soft [.preview_&]:sticky [.preview_&]:top-0 [.preview_&]:whitespace-pre-wrap ${agent ? 'border-b bg-transparent' : 'border bg-canvas'}`} />,
-    td: (props) => <td {...domProps(props)} className={`px-1 sm:px-[.7rem] py-[.3rem] align-top wrap-anywhere border-line-soft [.preview_&]:text-left [.preview_&]:whitespace-pre-wrap ${agent ? 'border-b' : 'border'}`} />,
+    table: (props) => <ContentTable {...domProps(props)} className="mb-3" />,
+    blockquote: (props) => <blockquote {...domProps(props)} className="my-5 max-w-reading border-l-2 border-line-strong bg-stripe px-4 py-[.7rem] text-muted [&>:last-child]:mb-0" />,
     hr: (props) => <hr {...domProps(props)} className="m-[0_0_.75rem] h-0 border-0 border-t border-t-line-strong" />,
-    details: (props) => <details {...domProps(props)} className="m-[0_0_.75rem] px-[.7rem] py-[.4rem] border border-line-soft rounded-control open:[&>summary]:mb-[.5rem]" />,
+    details: (props) => <details {...domProps(props)} className="mb-3 border border-line-strong px-[.7rem] py-[.4rem] open:[&>summary]:mb-2" />,
     summary: (props) => <summary {...domProps(props)} className="cursor-pointer font-medium" />,
-    kbd: (props) => <kbd {...domProps(props)} className="px-[.35em] py-[.05em] border border-b-2 border-line-strong rounded-control text-[.85em]" />,
     del: (props) => <del {...domProps(props)} className="text-muted" />,
     pre({ node, children }) {
       const code = (node as Hast | undefined)?.children?.[0]
-      if (code?.source === undefined) return <CodeBlock>{children}</CodeBlock>
+      const previewBounds = '[.preview_&]:max-h-[70vh] [.preview_&]:overflow-y-auto'
+      if (code?.source === undefined) return <CodeBlock className={`mb-3 ${previewBounds}`}>{children}</CodeBlock>
       if (!agent && code.mermaid) return <Mermaid code={code.source} auto={code.mermaid === 'draw'} />
-      const block = <CodeBlock agent={agent}>{code.html ? <code className={highlightStyle} dangerouslySetInnerHTML={{ __html: code.html }} /> : <code>{code.source}</code>}</CodeBlock>
-      if (!agent) return block
       const language = (code.properties?.className as string[] | undefined)?.find(name => name.startsWith('language-'))?.slice(9)
-      return <div className="agent-code mb-[.75rem] border border-line-soft rounded-float bg-canvas">
-        <div className="agent-code-bar flex items-center justify-between gap-[8px] pl-[10px] pr-[4px] border-b border-b-line-soft text-muted text-[12px] wrap-anywhere"><span>{language || 'code'}</span><MarkdownCopy source={code.source} label="Copy code" /></div>
+      const bar = !!language || agent
+      const block = <CodeBlock className={`${previewBounds} ${bar ? 'border-0!' : 'mb-3!'} ${agent ? 'text-[12.5px]/[1.55]!' : ''}`}>{code.html ? <code className={highlightStyle} dangerouslySetInnerHTML={{ __html: code.html }} /> : <code>{code.source}</code>}</CodeBlock>
+      if (!bar) return block
+      return <div className={`${agent ? 'agent-code' : ''} mb-3 min-w-0 border border-code-line`}>
+        <div className={`${codeBar} ${agent ? 'agent-code-bar flex items-center justify-between gap-2 py-0! pr-1!' : ''}`}><span className="min-w-0">{language || 'code'}</span>{agent && <MarkdownCopy source={code.source} label="Copy code" />}</div>
         {block}
       </div>
     },

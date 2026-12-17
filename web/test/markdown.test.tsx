@@ -13,7 +13,7 @@ const html = (text: string, repo?: string) =>
 // Compare the rendered tags and attributes without pinning presentation classes. Keep any
 // class used by these assertions as a whole token, and check banned markup on the raw output.
 const structure = (markup: string) => markup.replace(
-  /(<(?:h[3-6]|table|th|td|pre|code|details|summary|kbd|img|span|del|hr)\b[^>]*?) class="([^"]*)"/g,
+  /(<(?:h[3-6]|table|th|td|blockquote|pre|code|details|summary|kbd|img|span|del|hr)\b[^>]*?) class="([^"]*)"/g,
   (_, tag: string, value: string) => {
     const hooks = value.split(/\s+/).filter(name => name === 'hljs' || name === 'image-fallback')
     if (tag === '<span' && !hooks.length) return `${tag} class="${value}"`
@@ -50,7 +50,7 @@ test('an SVG renders only as an image source', () => {
 
 // One row per markdown row of the render audit: [name, input, expected substrings, absent substrings, repo].
 const gfm: [string, string, string[], string[]?, string?][] = [
-  ['headings sit under the panel title', '# a\n\n## b', ['<h3>a</h3>', '<h4>b</h4>']],
+  ['headings sit under the panel title', '# a\n\n## b', ['<h3><span aria-hidden="true">## </span>a</h3>', '<h4><span aria-hidden="true">## </span>b</h4>']],
   ['html comments drop', 'a <!-- hidden --> b\n\n<!-- block -->', ['<p>a  b</p>'], ['hidden', 'block', '&lt;!--']],
   ['bullet list', '- a\n- b', ['<ul>\n<li>a</li>\n<li>b</li>\n</ul>']],
   ['nested lists keep their level', '1. one\n   1. one-a\n2. two\n   - deep\n     - deeper', ['<li>one\n<ol>\n<li>one-a</li>\n</ol>\n</li>', '<li>deep\n<ul>\n<li>deeper</li>']],
@@ -96,7 +96,7 @@ test('deep nesting past the cap renders as text instead of running out of stack'
   const divs = html('<div>'.repeat(5_000) + 'deep')
   expect(divs).toContain('deep')
   expect(divs.split('<div>').length).toBeLessThan(40)
-  expect(html('> '.repeat(32) + 'ok')).toContain('<blockquote>\nok\n</blockquote>')
+  expect(structure(html('> '.repeat(32) + 'ok'))).toContain('<blockquote>\nok\n</blockquote>')
 })
 
 // Same caps as the csv/tsv preview: 100 columns, then the rows that fit in 10 000 cells.

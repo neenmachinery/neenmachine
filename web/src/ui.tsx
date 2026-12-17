@@ -1,5 +1,5 @@
 import { modalSelector } from './Dialog'
-import { type ButtonHTMLAttributes, forwardRef, type InputHTMLAttributes, type KeyboardEvent as KeyEvent, type ReactNode, type TextareaHTMLAttributes, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { type ButtonHTMLAttributes, type ComponentProps, forwardRef, type InputHTMLAttributes, type KeyboardEvent as KeyEvent, type ReactNode, type TextareaHTMLAttributes, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Link, NavLink, type LinkProps, type NavLinkProps } from 'react-router'
 import { ariaKeys, shortcuts } from './shortcuts'
 import { popupsOpen } from './choices'
@@ -330,7 +330,7 @@ export function PageState({ title, header = title, page = '', role, message, act
 export function StateMessage({ role, message, action }: { role?: 'alert'; message: ReactNode; action?: ReactNode }) {
   return (
     <div className="page-body page-state box-border max-w-reading wrap-anywhere px-gutter pt-7 pb-16 [&>p]:m-0 [&>p]:mb-4">
-      <p role={role}>{message}</p>
+      <p role={role} className={readingStyle}>{message}</p>
       {action}
     </div>
   )
@@ -338,4 +338,73 @@ export function StateMessage({ role, message, action }: { role?: 'alert'; messag
 
 // Shared layout for read-only metadata. Callers own their context-specific adjustments.
 export const metaStyle = 'meta flex flex-wrap gap-x-[1.5ch] text-muted'
-export const factsStyle = 'facts grid grid-cols-[max-content_minmax(0,1fr)] gap-x-[1.5rem] gap-y-[.3rem] my-[1.25rem] text-[13px] [&_dt]:font-mono [&_dt]:text-[13px]/[18px] [&_div]:contents [&_dd]:wrap-break-word'
+// Reading markers are visual, not part of the accessible heading name.
+export function ReadingHeading({ as: Heading = 'h2', children, className = '', ...props }: ComponentProps<'h2'> & { as?: 'h2' | 'h3' | 'h4' | 'h5' | 'h6' }) {
+  return <Heading {...props} className={`mt-5 mb-1.5 max-w-reading wrap-anywhere font-mono text-[1.1rem]/[1.4] font-medium ${className}`}><span aria-hidden="true" className="text-muted">{'## '}</span>{children}</Heading>
+}
+
+export const readingStyle = 'font-mono text-[16px]/[1.6] wrap-anywhere'
+
+const statusTone = {
+  neutral: 'border-line-strong text-muted',
+  good: 'border-positive text-positive',
+  bad: 'border-danger text-danger',
+  warn: 'border-orange text-orange',
+}
+
+export function StatusBadge({ tone = 'neutral', subdued, children, ...semantics }: Pick<ComponentProps<'span'>, 'role' | 'aria-live'> & {
+  tone?: keyof typeof statusTone; subdued?: boolean; children: ReactNode
+}) {
+  if (children == null || children === '') return null
+  return <span {...semantics} className={`inline-block box-border min-w-0 max-w-full wrap-anywhere whitespace-normal border px-2 py-[.05rem] font-mono text-[12px]/[1.5] font-medium ${statusTone[subdued ? 'neutral' : tone]}`}>{children}</span>
+}
+
+type FactRows = readonly (readonly [label: string, value: ReactNode])[]
+
+export function Facts({ rows, className = '' }: { rows: FactRows; className?: string }) {
+  const shown = rows.filter(([, value]) => value != null)
+  if (!shown.length) return null
+  return <dl className={`facts grid grid-cols-[repeat(auto-fit,minmax(min(100%,11rem),1fr))] gap-px p-px my-5 font-mono wrap-anywhere ${className}`}>
+    {shown.map(([label, value]) => <div key={label} className="min-w-0 px-[.8rem] py-[.55rem] outline outline-line-strong">
+      <dt className="text-[12px]/[1.4] text-muted">{label}</dt><dd className="mt-[.15rem] text-[14px]/[1.4]">{value}</dd>
+    </div>)}
+  </dl>
+}
+
+const noteTone = {
+  neutral: 'border-muted text-muted',
+  tip: 'border-positive text-positive',
+  warn: 'border-orange text-orange',
+  danger: 'border-danger text-danger',
+}
+
+export function Note({ tone = 'neutral', label, children, className = '', ...semantics }: Pick<ComponentProps<'div'>, 'role' | 'aria-live'> & {
+  tone?: keyof typeof noteTone; label?: string; children: ReactNode; className?: string
+}) {
+  if (!label && (children == null || children === '')) return null
+  return <div {...semantics} className={`${readingStyle} my-5 box-border min-w-0 max-w-reading border-l-[3px] bg-stripe px-4 py-[.7rem] ${noteTone[tone]} ${className}`}>
+    {label && <div className="mb-1 text-[13px]/[1.4] font-medium uppercase tracking-[.06em]">{label}</div>}
+    <div className="text-fg [&>:first-child]:mt-0 [&>:last-child]:mb-0">{children}</div>
+  </div>
+}
+
+export function StatGrid({ rows }: { rows: FactRows }) {
+  if (!rows.length) return null
+  return <dl className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,11rem),1fr))] gap-3 font-mono wrap-anywhere">
+    {rows.map(([label, value]) => <div key={label} className="flex min-w-0 flex-col border-l-2 border-fg bg-stripe px-3 py-2">
+      <dt className="order-last text-[12px]/[1.4] text-muted">{label}</dt><dd className="text-[1.5rem]/[1.25] tabular-nums">{value}</dd>
+    </div>)}
+  </dl>
+}
+
+// A bounded measurement, not task progress. Callers name the measurement and set its thresholds.
+export function Meter({ value, max = 100, warn = max * .75, danger = max * .9, label }: {
+  value: number; max?: number; warn?: number; danger?: number; label: string
+}) {
+  if (!Number.isFinite(value) || !Number.isFinite(max) || max <= 0) return null
+  const bounded = Math.max(0, Math.min(value, max))
+  const fill = bounded >= danger ? 'bg-danger' : bounded >= warn ? 'bg-orange' : 'bg-positive'
+  return <span role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={max} aria-valuenow={bounded} className="block h-[.6rem] w-full min-w-0 bg-selected forced-colors:border">
+    <span className={`block h-full ${fill} forced-colors:bg-[Highlight]`} style={{ width: `${bounded / max * 100}%` }} />
+  </span>
+}

@@ -6,7 +6,7 @@ export type Shape = 'home' | 'list-detail' | 'finder' | 'chat' | 'tasks' | 'tras
 const eight = Array.from({ length: 8 }, (_, index) => index)
 
 export function SkeletonDetail({ className = '' }: { className?: string }) {
-  return <div className={`skeleton-detail grid min-w-0 content-start gap-4 px-gutter py-4 [.skeleton-layout>&]:border-s [.skeleton-layout>&]:border-line-soft [@media(max-width:700px)]:[.with-detail>&]:border-s-0 [&>i]:block [&>i]:h-2 [&>i]:w-[min(100%,48ch)] [&>i]:bg-line-soft [&>i:nth-child(3n)]:mb-2 [&>i:nth-child(3n)]:w-[min(45%,20ch)] [.skeleton-body[data-shape=chat]_&>i]:m-0 [.skeleton-body[data-shape=chat]_&>i]:h-[calc(var(--spacing-row)+12px)] [.skeleton-body[data-shape=chat]_&>i]:w-3/5 [.skeleton-body[data-shape=chat]_&>i:nth-child(even)]:w-[48%] [.skeleton-body[data-shape=chat]_&>i:nth-child(even)]:justify-self-end ${className}`} aria-hidden="true">
+  return <div className={`skeleton-detail grid min-w-0 content-start gap-4 px-gutter py-4 [.skeleton-layout>&]:border-s [.skeleton-layout>&]:border-line-soft [@media(max-width:700px)]:[.with-detail>&]:border-s-0 [&>i]:block [&>i]:h-2 [&>i]:w-[min(100%,48ch)] [&>i]:bg-stripe [&>i:nth-child(3n)]:mb-2 [&>i:nth-child(3n)]:w-[min(45%,20ch)] [.skeleton-body[data-shape=chat]_&>i]:m-0 [.skeleton-body[data-shape=chat]_&>i]:h-[calc(var(--spacing-row)+12px)] [.skeleton-body[data-shape=chat]_&>i]:w-3/5 [.skeleton-body[data-shape=chat]_&>i:nth-child(even)]:w-[48%] [.skeleton-body[data-shape=chat]_&>i:nth-child(even)]:justify-self-end ${className}`} aria-hidden="true">
     {eight.map((i) => <i key={i} />)}
   </div>
 }
@@ -31,7 +31,7 @@ export function SkeletonBody({ shape, search = '', status = 'loading…' }: { sh
   const body = useSkeletonLayout(shape, search)
   return <>
     {status && <span className="sr-only" role="status">{status}</span>}
-    <div className="skeleton-body [&_i]:block [&_i]:h-2 [&_i]:min-w-0 [&_i]:bg-line-soft" data-shape={body.shape} data-layout={body.layout} aria-hidden="true">
+    <div className="skeleton-body [&_i]:block [&_i]:h-2 [&_i]:min-w-0 [&_i]:bg-stripe" data-shape={body.shape} data-layout={body.layout} aria-hidden="true">
       {shape === 'home' && <div className="skeleton-summary m-0 flex min-h-row items-center px-gutter py-3 [&>i]:w-[14ch]"><i /></div>}
       <div className={`skeleton-layout grid grid-cols-[minmax(0,1fr)] ${body.detail ? 'with-detail [@media(min-width:1101px)]:grid-cols-[minmax(0,1fr)_clamp(40rem,60%,56rem)] [@media(min-width:701px)]:[.skeleton-body[data-shape=chat]_&]:grid-cols-[min(36%,24rem)_minmax(0,1fr)]' : ''} [.skeleton-body[data-layout=columns]_&]:grid-cols-[216px_minmax(0,1fr)]`}>
         <div className="skeleton-list [@media(max-width:700px)]:[.with-detail>&]:hidden [.skeleton-body[data-layout=columns]_&]:bg-canvas [.skeleton-body[data-layout=columns]_&]:p-1">
@@ -57,7 +57,7 @@ export function SkeletonPage({ name, shape, search, actions, pending, status = `
     if (!pending || !held || skeleton.contains(held) || (held !== document.body && !skeleton.parentElement!.contains(held))) return
     focusLanding(skeleton.querySelector('h1')!)
   }, [pending])
-  return <main ref={main} className={`skeleton-page [.content>&]:min-h-full [.content>&]:max-w-none [.content>&]:p-0 [&_.skeleton-actions]:flex [&_.skeleton-actions]:items-center [&_.skeleton-actions]:gap-2 [&_.skeleton-actions_i]:block [&_.skeleton-actions_i]:h-control [&_.skeleton-actions_i]:w-[min(12ch,20vw)] [&_.skeleton-actions_i]:bg-line-soft${pending ? ' route-pending' : ''}${shape === 'tasks' ? ' tasks [.content>&]:flex [.content>&]:h-full [.content>&]:max-w-none [.content>&]:flex-col [.content>&]:p-0' : shape === 'finder' ? ' artifacts [.content>&]:flex [.content>&]:h-full [.content>&]:flex-col' : ''}`}>
+  return <main ref={main} className={`skeleton-page [.content>&]:min-h-full [.content>&]:max-w-none [.content>&]:p-0 [&_.skeleton-actions]:flex [&_.skeleton-actions]:items-center [&_.skeleton-actions]:gap-2 [&_.skeleton-actions_i]:block [&_.skeleton-actions_i]:h-control [&_.skeleton-actions_i]:w-[min(12ch,20vw)] [&_.skeleton-actions_i]:bg-stripe${pending ? ' route-pending' : ''}${shape === 'tasks' ? ' tasks [.content>&]:flex [.content>&]:h-full [.content>&]:max-w-none [.content>&]:flex-col [.content>&]:p-0' : shape === 'finder' ? ' artifacts [.content>&]:flex [.content>&]:h-full [.content>&]:flex-col' : ''}`}>
     <title>{`${name} · neenmachine`}</title>
     <RouteActions title={name}>
       {actions ?? <>
@@ -65,7 +65,7 @@ export function SkeletonPage({ name, shape, search, actions, pending, status = `
         <div className="skeleton-actions" aria-hidden="true"><i /></div>
       </>}
     </RouteActions>
-    {shape === 'chat' && <div className="filter-bar skeleton-filters flex shrink-0 flex-wrap items-center gap-1.5 px-gutter py-2 [&>i]:h-control [&>i]:w-[min(12ch,20vw)] [&>i]:bg-line-soft" aria-hidden="true"><i /><i /><i /></div>}
+    {shape === 'chat' && <div className="filter-bar skeleton-filters flex shrink-0 flex-wrap items-center gap-1.5 px-gutter py-2 [&>i]:h-control [&>i]:w-[min(12ch,20vw)] [&>i]:bg-stripe" aria-hidden="true"><i /><i /><i /></div>}
     {error}
     <SkeletonBody shape={shape} search={search} status={status} />
   </main>

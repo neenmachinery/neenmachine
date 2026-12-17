@@ -6,7 +6,7 @@ import { Link } from 'react-router'
 import { Code, languageOf } from './Code'
 import type { Table } from './csv'
 import { ImagePreview, VideoPreview } from './ImageViewer'
-import { Markdown } from './Markdown'
+import { CodeBlock, codeSurface, ContentTable, Markdown } from './Markdown'
 import { type Artifact, folderUrl, isTsv, kindLabel, selectIn } from './pages/artifactsApi'
 import { size } from './size'
 import { textWorker, useTextWorker } from './textWorker'
@@ -17,10 +17,6 @@ import { buttonStyle, Button, Glyph, metaStyle } from './ui'
 // add their actions around these; the activity panel shows an uploaded file with ArtifactSummary.
 
 const textCap = 1_000_000
-
-const previewCode = 'max-h-[70vh] overflow-auto px-[12px] py-[10px] border border-line-soft rounded-control font-mono text-[12px]/[18px] wrap-anywhere'
-const previewPre = `${previewCode} m-0 whitespace-pre-wrap [tab-size:4]`
-const previewCell = 'wrap-anywhere px-[10px] py-[4px] border-b border-b-line-soft text-left align-top whitespace-pre-wrap'
 
 // A file's panel header: the same on the artifacts list and in the activity panel.
 export function ArtifactHead({ artifact }: { artifact: Artifact }) {
@@ -49,7 +45,7 @@ export function Where({ artifact }: { artifact: Artifact }) {
   const query = useQuery({ ...listingQuery(useQueryClient(), folder ?? '', '', false, 0, 1), enabled: !!folder && !given })
   const path = given ?? (folder ? query.data?.path : [])
   return (
-    <p className={`${metaStyle} flex [&>span]:min-w-0 [&>span]:wrap-anywhere pointer-coarse:min-h-target-coarse pointer-coarse:items-center pointer-coarse:[&>span]:leading-(--spacing-target-coarse) pointer-coarse:[&_a]:py-[15px] mb-0 mx-0 mt-[2px] pointer-coarse:mt-0 text-[.9em] [.event-detail_&]:mt-[.35rem] [.event-detail_&]:text-[12px]`}>
+    <p className={`${metaStyle} flex [&>span]:min-w-0 [&>span]:wrap-anywhere pointer-coarse:min-h-target-coarse pointer-coarse:items-center pointer-coarse:[&>span]:leading-(--spacing-target-coarse) pointer-coarse:[&_a]:py-[15px] mb-0 mx-0 mt-[2px] pointer-coarse:mt-0 text-[12px] [.event-detail_&]:mt-[.35rem]`}>
       <span title={path && ['artifacts', ...path.map(({ name }) => name)].join(' / ')}>in <Link to="/artifacts">artifacts</Link>{path?.map(({ id, name }) => <Fragment key={id}> / <Link to={folderUrl(id)}><bdi>{name}</bdi></Link></Fragment>)}</span>
     </p>
   )
@@ -227,12 +223,12 @@ function TextPreview({ artifact }: { artifact: Artifact }) {
       const value: unknown = JSON.parse(text)
       text = JSON.stringify(value, null, 2)
       language = 'json'
-      if (text.length > jsonTreeFrom) return <><div className={`json-tree ${previewCode}`} tabIndex={0} role="region" aria-label={`${artifact.name} preview`}><JsonValue value={value} depth={0} /></div>{notes}</>
+      if (text.length > jsonTreeFrom) return <><div className={`json-tree ${codeSurface} max-h-[70vh] overflow-y-auto px-3 py-2.5`} tabIndex={0} role="region" aria-label={`${artifact.name} preview`}><JsonValue value={value} depth={0} /></div>{notes}</>
     } catch {}
   }
   return (
     <>
-      <pre className={previewPre} tabIndex={0} aria-label={`${artifact.name} preview`}><Code text={text} language={language} /></pre>
+      <CodeBlock bounded label={`${artifact.name} preview`}><Code text={text} language={language} /></CodeBlock>
       {notes}
     </>
   )
@@ -244,17 +240,17 @@ function TablePreview({ name, text, delimiter, notes }: { name: string; text: st
   if (table === undefined) return <p className="text-muted" role="status" aria-busy="true">loading preview…</p>
   if (table === null || table.rows.length === 0) return <>
     {table === null && <p className="text-muted">cannot show this table right now; showing it as text.</p>}
-    <pre className={previewPre} tabIndex={0} aria-label={`${name} preview`}><code>{text}</code></pre>
+    <CodeBlock bounded label={`${name} preview`}><code>{text}</code></CodeBlock>
     {notes}
   </>
   const [head, ...body] = table.rows
   return (
     <>
       <div className="max-h-[70vh] overflow-y-auto border border-line-soft rounded-control" tabIndex={0} role="region" aria-label={`${name} preview`}>
-        <table className="w-full table-fixed border-collapse text-[12px]">
-          <thead><tr>{head.map((cell, i) => <th className={`${previewCell} sticky top-0 bg-canvas font-medium`} key={i} scope="col">{cell}</th>)}</tr></thead>
-          <tbody>{body.map((row, r) => <tr key={r}>{row.map((cell, i) => <td className={previewCell} key={i}>{cell}</td>)}</tr>)}</tbody>
-        </table>
+        <ContentTable stickyHead className="[&_:is(th,td)]:whitespace-pre-wrap">
+          <thead><tr>{head.map((cell, i) => <th key={i} scope="col">{cell}</th>)}</tr></thead>
+          <tbody>{body.map((row, r) => <tr key={r}>{row.map((cell, i) => <td key={i}>{cell}</td>)}</tr>)}</tbody>
+        </ContentTable>
       </div>
       {table.cut && <p className="text-muted">showing the first {table.cells.toLocaleString('en')} cells ({body.length} rows, {head.length} columns). download the file to see all of it.</p>}
       {notes}
@@ -268,7 +264,7 @@ function MarkdownPreview({ name, text, notes }: { name: string; text: string; no
     <p className="preview-mode m-[0_0_.75rem] text-[13px]">
       <button type="button" className="min-h-target-coarse -mx-[.35rem] -my-3 border-0 bg-transparent px-[.35rem] py-3 text-muted [font:inherit] underline decoration-line-strong underline-offset-[.2em] cursor-pointer touch-manipulation hover:enabled:text-fg hover:enabled:decoration-current active:enabled:text-fg disabled:no-underline disabled:cursor-progress" aria-pressed={source} onClick={() => setSource(!source)}>{source ? 'show rendered' : 'show source'}</button>
     </p>
-    {source ? <pre className={previewPre} tabIndex={0} aria-label={`${name} source`}><Code text={text} language="markdown" /></pre> : <Markdown text={text} />}
+    {source ? <CodeBlock bounded label={`${name} source`}><Code text={text} language="markdown" /></CodeBlock> : <Markdown text={text} />}
     {notes}
   </>
 }

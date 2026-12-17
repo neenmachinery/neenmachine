@@ -9,7 +9,7 @@ import { textWorker, usePrefetchTextWorker, useTextWorker } from '../textWorker'
 import type { MarkdownProps } from '../Markdown'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
-import { Button, buttonStyle, type ChoiceOption, Glyph as FileGlyph, PageHeader, Popover, SearchField, Select, metaStyle, factsStyle } from '../ui'
+import { Button, buttonStyle, type ChoiceOption, Glyph as FileGlyph, PageHeader, Popover, SearchField, Select, metaStyle, Facts as ContentFacts } from '../ui'
 import { kindOfName } from './artifactsApi'
 import { isArcRef, isComment, priorities as ticketPriorities, statuses, type Comment, type Status, type Ticket } from './tasksApi'
 import { statusName } from './tasksFilters'
@@ -522,7 +522,7 @@ function ContextDescription({ children, truncated, shortened }: { children: Reac
 
 function Facts({ rows }: { rows: [string, ReactNode][] }) {
   const shown = rows.filter(([, value]) => value !== null && value !== undefined && value !== false && value !== '')
-  return shown.length > 0 && <dl className={factsStyle}>{shown.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
+  return <ContentFacts rows={shown} />
 }
 
 // Provider dates are text; show them in local time when they parse.
