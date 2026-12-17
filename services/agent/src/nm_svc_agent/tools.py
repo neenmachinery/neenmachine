@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import math
 import secrets
 import time
 
@@ -147,7 +148,11 @@ class Tools:
         self.main_scope = ()  # main attachment, no authorized foreground
         self.write_lease = None
         self.mutate = mutate
-        return self.bind(conversation)
+        bindings = self.bind(conversation)
+        # The resident root keeps its token for the whole attachment: end_main
+        # or a reconnect replaces it, never a turn-length timer.
+        self.binding = (*self.binding[:2], math.inf)
+        return bindings
 
     def end_main(self):
         self.binding = None

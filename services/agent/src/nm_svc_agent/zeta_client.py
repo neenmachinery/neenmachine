@@ -63,7 +63,10 @@ MAIN_FEATURES = (
     "idempotent_new_session_v1",
     "session_tree_budget_v1",
     "session_tree_budget_windows_v1",
+    "abort_scope",
 )
+# An admission never waits longer than this for the resident controller.
+ENQUEUE_DEADLINE = 5
 WINDOW = "session_tree_budget_window"
 WINDOW_CHANGED = "session_tree_budget_window_changed"
 WINDOW_LIMITS = {
@@ -1562,10 +1565,13 @@ class PublicationFailed(RuntimeError):
 
 
 class MainThreadRunner:
-    """One dormant controller. A wake reconciles and drains until idle or blocked.
+    """One dormant resident controller for the main thread.
 
-    No timer retries a blocked controller. The future composition owns explicit
-    ingress/reconnect wakes and transport backoff.
+    run(stop) holds one attached controller: it reconciles, drains the FIFO,
+    and then waits for a local wake (enqueue, stop request, cause) or a server
+    frame, until a block or until `stop` is set at an idle point. Cancel the
+    task to stop at once. No timer retries a blocked controller; the future
+    composition owns reconnect backoff.
 
     The optional local publisher receives (conversation_id, kind, data). It
     must apply a repeated (kind, data["id"]) as an upsert, not a new effect.
@@ -1590,6 +1596,12 @@ class MainThreadRunner:
         self._publish = publish
         self._published_message = 0
         self._published_status = None
+        # Set by every local input; the attached controller handles it.
+        self.wake = asyncio.Event()
+        self.attached = asyncio.Event()
+        self._getter = None
+        self._abort_proof = None
+        self._aborts_sent = set()
 
     async def register_cause(self, event_id, *, work, context, ttl_seconds=None):
         """Stage an immutable local registration for the next controller wake."""
@@ -1601,13 +1613,21 @@ class MainThreadRunner:
             type(ttl_seconds) is not int or not 60 <= ttl_seconds <= 2592000
         ):
             raise ValueError("invalid ttl")
-        return (
-            await self.thread.stage_cause(
-                event_id, session, kind, identity, z2_context(context), ttl_seconds
-            )
-        )["correlation_key"]
+        request = await self.thread.stage_cause(
+            event_id, session, kind, identity, z2_context(context), ttl_seconds
+        )
+        self.wake.set()
+        return request["correlation_key"]
 
-    async def run(self):
+    async def cancel(self, event_id, *, channel, external_thread=None, expect):
+        """Stop an event within the requester's scope (MainThread.cancel)."""
+        result = await self.thread.cancel(
+            event_id, channel=channel, external_thread=external_thread, expect=expect
+        )
+        self.wake.set()
+        return result
+
+    async def run(self, stop):
         async with self.lock:
             client = None
             try:
@@ -1615,7 +1635,7 @@ class MainThreadRunner:
                 client = await Client.connect(self.path)
                 await self._negotiate(client)
                 self._live_associations.clear()
-                await self._run_bound(client)
+                await self._run_bound(client, stop)
             except Unavailable as exc:
                 await self.thread.block(exc.cause)
             except Rejected:
@@ -1631,6 +1651,12 @@ class MainThreadRunner:
                 await self.thread.block("reconciliation_invalid")
             finally:
                 self._client = None
+                self.attached.clear()
+                if self._getter:
+                    self._getter.cancel()
+                    self._getter = None
+                self._abort_proof = None
+                self._aborts_sent.clear()
                 self._clear_foreground()
                 if self.tools:
                     self.tools.end_main()
@@ -1950,10 +1976,11 @@ class MainThreadRunner:
         ]:
             raise Unavailable("unexpected enabled MCP server", "policy_mismatch")
 
-    async def _run_bound(self, client):
+    async def _run_bound(self, client, stop):
         session = await self._create_or_resume(client, attach_tools=True)
         self._client = client
-        await self._register_pending(client, session)
+        self.attached.set()
+        await self._on_local_wake(client, session)
         stream = None
         while True:
             self._discard_previous_frames(client)
@@ -1961,10 +1988,18 @@ class MainThreadRunner:
             old_stream = stream
             stream, idle = await self._replay(client, session, old_stream)
             if not idle:
-                await self._wait_for_idle(client, session, stream, old_stream, active)
+                await self._wait_for_turn(client, session, stream, old_stream, active)
                 continue
-            if not await self._dispatch_next(client, session, outcome):
+            if await self._dispatch_next(client, session, outcome):
+                continue
+            if stop.is_set() or await self._wait_while_idle(
+                client, session, stream, old_stream, stop
+            ):
                 return
+
+    async def _on_local_wake(self, client, session):
+        self.wake.clear()
+        await self._register_pending(client, session)
 
     async def _create_or_resume(self, client, *, attach_tools):
         checkpoint = await self.thread.checkpoint()
@@ -2032,11 +2067,33 @@ class MainThreadRunner:
         return identity
 
     async def enqueue(self, event):
-        """Admit with fresh status from the bound root, sharing its controller."""
+        """Admit with fresh status from the bound root, sharing its controller.
+
+        Never waits longer than ENQUEUE_DEADLINE for the controller: on a
+        deadline or a lost connection nothing is admitted and Unavailable
+        names `engine_unavailable`, which a caller may retry.
+        """
 
         async def observe(session):
-            if self._client is not None:
-                return await self._status_window(self._client, session)
+            try:
+                return await asyncio.wait_for(fresh(session), ENQUEUE_DEADLINE)
+            except TimeoutError:
+                raise Unavailable("engine unavailable", "engine_unavailable") from None
+            except Unavailable as exc:
+                if exc.cause in ("stream_interrupted", "socket_unavailable"):
+                    raise Unavailable(
+                        "engine unavailable", "engine_unavailable"
+                    ) from None
+                raise
+
+        async def fresh(session):
+            if self._client is None and self.lock.locked():
+                # A wake is connecting; use its controller once it attaches.
+                await self.attached.wait()
+            if (client := self._client) is not None:
+                return await self._status_window(client, session)
+            # Losing this lock to a new wake ends in the deadline, never a wait
+            # for a whole run.
             async with self.lock:
                 client = await Client.connect(self.path)
                 try:
@@ -2050,7 +2107,10 @@ class MainThreadRunner:
                 finally:
                     await client.close()
 
-        return await self.thread.enqueue(event, observe=observe)
+        receipt = await self.thread.enqueue(event, observe=observe)
+        if receipt.state == "accepted":
+            self.wake.set()
+        return receipt
 
     @staticmethod
     async def _status_window(client, session):
@@ -2058,10 +2118,12 @@ class MainThreadRunner:
             await client.call("status", session_id=session), session
         )
 
-    @staticmethod
-    def _discard_previous_frames(client):
+    def _discard_previous_frames(self, client):
         # The next authoritative snapshot replaces these frames, including any
         # committed terminal. Disconnects and unsupported approvals still block.
+        if self._getter is not None and self._getter.done():
+            getter, self._getter = self._getter, None
+            MainThreadRunner._check_frame(getter.result())
         while not client.events.empty():
             MainThreadRunner._check_frame(client.events.get_nowait())
 
@@ -2115,6 +2177,7 @@ class MainThreadRunner:
             ]
         )
         foreground = _prove_replay_policy(active, completed, segment, owner, idle)
+        self._track_foreground(None, active, replay=foreground is not None)
         await self._reconcile_approvals(
             client, session, active, rows, frames, idle, foreground
         )
@@ -2155,13 +2218,6 @@ class MainThreadRunner:
                 idle,
             )
             await self._propose_pending(client, session, owner, frames, live, proposals)
-
-    async def _wait_for_idle(self, client, session, stream, old_stream, active):
-        if active and await self.thread.abort_requested(active.id):
-            # Current abort is not conditional on a delivery identity. A
-            # notification can take the foreground after the status snapshot.
-            raise Unavailable("cannot prove abort target", "abort_target_unproven")
-        await self._wait_for_turn(client, session, stream, old_stream)
 
     async def _dispatch_next(self, client, session, outcome):
         snapshot = await self._status_window(client, session)
@@ -2314,21 +2370,118 @@ class MainThreadRunner:
             await self.thread.observe_window(snapshot)
             raise Unavailable("tree budget refused work", "tree_budget_exhausted")
 
-    async def _wait_for_turn(self, client, session, stream, old_stream):
-        seq = 0
+    async def _next_frame(self, client, stop=None):
+        """The next server frame, or None after a local wake or `stop`.
+
+        One get() task survives a wake, so no frame is lost; when a frame and a
+        wake arrive together, the frame comes first and the wake stays set.
+        """
+        if self._getter is None:
+            self._getter = asyncio.ensure_future(client.events.get())
+        waiters = [asyncio.ensure_future(self.wake.wait())]
+        if stop is not None:
+            waiters.append(asyncio.ensure_future(stop.wait()))
+        try:
+            await asyncio.wait(
+                (self._getter, *waiters), return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            for waiter in waiters:
+                waiter.cancel()
+        if not self._getter.done():
+            return None
+        getter, self._getter = self._getter, None
+        frame = getter.result()
+        MainThreadRunner._check_frame(frame)  # None is a disconnect, not a wake.
+        return frame
+
+    async def _next_live(self, client, session, stream, old_stream, seq, stop=None):
+        """This stream's frame after `seq`, or None after a local wake or `stop`."""
         while True:
-            frame = await client.events.get()
-            MainThreadRunner._check_frame(frame)
-            event = frame["event"]
+            frame = await self._next_frame(client, stop)
+            if frame is None:
+                return None
             if old_stream is not None and frame.get("stream_id") == old_stream:
                 continue
-            if event == "replay_stream_ended":
+            if frame["event"] == "replay_stream_ended":
                 raise Unavailable("subscription ended")
             if frame.get("stream_id") is None and "seq" not in frame:
                 continue  # controller events ahead of the first join
-            seq += 1
-            _require_replay_frame(frame, session, stream, seq)
+            _require_replay_frame(frame, session, stream, seq + 1)
             await self._observe_live(session, frame)
+            return frame
+
+    async def _wait_while_idle(self, client, session, stream, old_stream, stop):
+        """Wait idle and attached. True when `stop` ends the run."""
+        frame = await self._next_live(client, session, stream, old_stream, 0, stop)
+        if frame is None:
+            if stop.is_set():
+                return True
+            await self._on_local_wake(client, session)
+        # Any frame of this stream can start a turn: replay it.
+        return False
+
+    def _track_foreground(self, frame, active, *, replay=False):
+        """The one live-frame foreground tracker for a proven abort (D3).
+
+        Called with frame=None at each join: `replay` is True when the replay
+        owner proved the open tail is the active delivery. Live proof is the
+        active delivery's user_message echo, then a turn_start with a null
+        cause. A terminal or a wake turn_start ends either proof. Returns True
+        when this frame proves the target.
+        """
+        if frame is None:
+            self._abort_proof = "proven" if replay else None
+            return replay
+        event = frame["event"]
+        if active is None:
+            self._abort_proof = None
+        elif event == "user_message" and frame.get("delivery_id") == active.delivery_id:
+            self._abort_proof = self._abort_proof or "echo"
+        elif event == "turn_start":
+            data = frame.get("data")
+            if not isinstance(data, dict) or data.get("cause") is not None:
+                self._abort_proof = None
+            elif self._abort_proof == "echo":
+                self._abort_proof = "proven"
+                return True
+        elif event in ("agent_end", "error", "turn_aborted"):
+            self._abort_proof = None
+        return False
+
+    async def _abort_if_proven(self, client, active):
+        """Send one foreground abort for a requested stop of the proven target.
+
+        Zeta abort has no delivery condition (ZETA-522 is not bound). Residual
+        race: the turn can end and a notification turn start between the proof
+        and zeta handling `abort`; foreground scope then cancels that
+        notification turn, and zeta schedules one follow-up for it. Children,
+        tasks, and the reply route are unchanged. Session scope is never used.
+        """
+        if (
+            active is None
+            or self._abort_proof != "proven"
+            or active.id in self._aborts_sent
+            or not await self.thread.abort_requested(active.id)
+        ):
+            return
+        self._aborts_sent.add(active.id)
+        result = await client.call("abort", scope="foreground")
+        if type(result.get("aborted")) is not bool:
+            raise Unavailable("invalid abort reply")
+
+    async def _wait_for_turn(self, client, session, stream, old_stream, active):
+        seq = 0
+        await self._abort_if_proven(client, active)
+        while True:
+            frame = await self._next_live(client, session, stream, old_stream, seq)
+            if frame is None:
+                await self._on_local_wake(client, session)
+                await self._abort_if_proven(client, active)
+                continue
+            seq += 1
+            event = frame["event"]
+            proven = self._track_foreground(frame, active)
             if event == WINDOW_CHANGED:
                 return  # Publish from ordered durable history, even mid-turn.
             if event in ("agent_end", "error", "turn_aborted"):
@@ -2340,3 +2493,5 @@ class MainThreadRunner:
                 "delivery_tool_policy_changed",
             ):
                 return
+            if proven:
+                await self._abort_if_proven(client, active)

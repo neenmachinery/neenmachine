@@ -23,6 +23,7 @@ from test_native_agent_main_runner import (
     main_end,
     main_wake,
     runner_for,
+    until_idle,
 )
 from test_native_agent_main_thread import inbound, rows
 
@@ -133,7 +134,7 @@ async def start_root(peer, path, tools, publish):
     main = await MainThread.open()
     item = await main.enqueue(inbound("proposal"))
     runner = runner_for(main, path, tools=tools, publish=publish)
-    return main, item, runner, asyncio.create_task(runner.run())
+    return main, item, runner, asyncio.create_task(runner.run(until_idle()))
 
 
 async def end_root(peer, runner, task):
@@ -212,7 +213,7 @@ def test_intent_before_forward_and_decision_reconnect(tmp_path, monkeypatch, fau
                 await asyncio.wait_for(task, 3)
                 await assert_runner_closed(peer, runner)
                 restarted = runner_for(main, path, tools=tools)
-                restart = asyncio.create_task(restarted.run())
+                restart = asyncio.create_task(restarted.run(until_idle()))
                 try:
                     if fault in ("success-cancel", "after"):
                         # The prior controller already got the durable effect.
@@ -304,7 +305,7 @@ def test_authority_cross_product(tmp_path, monkeypatch, channel, kind, reconnect
         peer.kind = kind
         if reconnect:
             peer.fault = ("send", "after")
-            await runner_for(main, path, tools=tools).run()
+            await runner_for(main, path, tools=tools).run(until_idle())
             assert not rows("SELECT * FROM approvals")
         shown = asyncio.Event()
 
@@ -313,7 +314,7 @@ def test_authority_cross_product(tmp_path, monkeypatch, channel, kind, reconnect
                 shown.set()
 
         runner = runner_for(main, path, tools=tools, publish=publish)
-        task = asyncio.create_task(runner.run())
+        task = asyncio.create_task(runner.run(until_idle()))
         try:
             permitted = channel == "web" and kind == "root" and not reconnect
             await asyncio.wait_for((shown if permitted else peer.decision).wait(), 3)
@@ -400,7 +401,7 @@ def test_mutation_dispatch_never_repeats_after_uncertainty(
             await asyncio.gather(task, return_exceptions=True)
         await assert_runner_closed(peer, runner)
         peer.finish_turn()
-        await runner_for(main, path, tools=tools).run()
+        await runner_for(main, path, tools=tools).run(until_idle())
         assert calls == (
             [id] if fault in ("success-cancel", "suspend", "after") else []
         )
@@ -483,7 +484,7 @@ def test_approval_and_result_publications_are_commit_first(
             sink[kind, view["id"]] = view
 
         restarted = runner_for(main, path, tools=tools, publish=replay)
-        restart = asyncio.create_task(restarted.run())
+        restart = asyncio.create_task(restarted.run(until_idle()))
         try:
             if publication == "proposal":
                 # No lease is recovered; the same pending card becomes denied.

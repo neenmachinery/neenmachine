@@ -201,9 +201,9 @@ def test_channels_share_main_and_outbound_replay_keeps_original_owner():
             )
             == i
         )
-        web_out = await main.next_outbound("web")
+        # The web transcript is the web delivery: no web outbound rows.
+        assert await main.next_outbound("web") is None
         text_out = await main.next_outbound("imessage")
-        assert web_out.event_id == w.id and web_out.presentation == web.presentation
         assert (
             text_out.event_id == i.id and text_out.presentation == imessage.presentation
         )
@@ -212,7 +212,7 @@ def test_channels_share_main_and_outbound_replay_keeps_original_owner():
         assert await main.ack_outbound("imessage", text_out.id)
         main = await MainThread.open()
         assert (await main.next_outbound("imessage")).payload == "another reply"
-        assert await main.next_outbound("web") == web_out
+        assert await main.next_outbound("web") is None
 
     asyncio.run(check())
 
@@ -292,14 +292,14 @@ def test_fifo_and_atomic_projection_rollback():
         second = await main.enqueue(inbound("tied", stamp=1))
         claims = await asyncio.gather(*(main.claim_next() for _ in range(12)))
         assert {claim.id for claim in claims} == {first.id}
-        assert await main.cancel(second.id)
+        assert await main.cancel(second.id, channel="web", expect="queued")
         await main.transition(first.id, "running")
         turn = ReplayTurn(
             "turn", "completed", first.delivery_id, (("reply", "answer"),)
         )
         with closing(connect("agent")) as db:
             db.execute(
-                "CREATE TRIGGER stop_projection BEFORE INSERT ON main_thread_outbound BEGIN SELECT raise(ABORT, 'stop'); END"
+                "CREATE TRIGGER stop_projection BEFORE INSERT ON main_thread_terminals BEGIN SELECT raise(ABORT, 'stop'); END"
             )
         with pytest.raises(sqlite3.IntegrityError, match="stop"):
             await main.project("root", None, [turn], "terminal")

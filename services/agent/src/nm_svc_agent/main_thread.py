@@ -24,6 +24,9 @@ from .conversations import _Database, insert_conversation, key, message, now
 
 EVENT_LIMIT = 200
 INTERRUPT_NOTICE = "interrupted; please send it again"
+STOP_NOTICE = "stopped from web"
+# Terminal reasons of a stop: a cancel before send or an explicit abort.
+STOP_REASONS = ("cancelled_before_send", "user_stop")
 
 Channel = Literal["web", "imessage"]
 
@@ -91,6 +94,14 @@ class ReplayTurn:
 
 class ThreadInvariant(ValueError):
     pass
+
+
+class StopRefused(Exception):
+    """The event is in the requester's scope but not in the expected state."""
+
+    def __init__(self, code: Literal["not_queued", "not_running"]):
+        super().__init__(code)
+        self.code = code
 
 
 _SCHEMA = (
@@ -171,10 +182,11 @@ _SCHEMA = (
             REFERENCES main_thread_wakes(id)
     )""",
     """CREATE TABLE IF NOT EXISTS main_thread_terminals (
-        event_id TEXT PRIMARY KEY REFERENCES main_thread_events(id), reason TEXT NOT NULL
+        event_id TEXT PRIMARY KEY REFERENCES main_thread_events(id), reason TEXT NOT NULL,
+        requested_by TEXT
     )""",
     """CREATE TABLE IF NOT EXISTS main_thread_aborts (
-        event_id TEXT PRIMARY KEY REFERENCES main_thread_events(id)
+        event_id TEXT PRIMARY KEY REFERENCES main_thread_events(id), requested_by TEXT
     )""",
 )
 
@@ -198,6 +210,8 @@ def _open():
         for table, columns in (
             ("main_thread_runner", ("budget_window",)),
             ("main_thread_causes", ("expected_source", "owned_source", "owned_wake")),
+            ("main_thread_terminals", ("requested_by",)),
+            ("main_thread_aborts", ("requested_by",)),
         ):
             existing = {
                 row["name"] for row in db.execute(f"PRAGMA table_info({table})")
@@ -598,24 +612,87 @@ class MainThread:
 
         return await self._db(write, write=True)
 
-    async def cancel(self, event_id):
-        """Cancel queued input or durably request an explicit abort of running input."""
+    async def cancel(self, event_id, *, channel, external_thread=None, expect):
+        """Cancel a queued event or durably request an abort of the active one.
+
+        Web is the trusted surface: it may stop any event. iMessage may stop only
+        events of its own thread. An unknown or out-of-scope event returns False.
+        `expect` keeps a cancel from turning into an abort: a state mismatch
+        raises StopRefused. A web abort request replaces an iMessage one.
+        """
+        if channel not in ("web", "imessage") or expect not in ("queued", "running"):
+            raise ValueError("Invalid stop request.")
+        if channel == "imessage" and not external_thread:
+            raise ValueError("An iMessage stop needs its thread.")
 
         def write(db):
             row = db.execute(
-                "SELECT state FROM main_thread_events WHERE id=?", (event_id,)
+                "SELECT state,channel,external_thread FROM main_thread_events WHERE id=?",
+                (event_id,),
             ).fetchone()
-            if row is None or row[0] not in ("queued", "dispatching", "running"):
+            if row is None or (
+                channel != "web"
+                and (row["channel"], row["external_thread"])
+                != (channel, external_thread)
+            ):
                 return False
-            if row[0] == "queued":
-                _transition(db, event_id, "cancelled", "cancelled_before_send")
-            else:
-                db.execute(
-                    "INSERT OR IGNORE INTO main_thread_aborts VALUES (?)", (event_id,)
+            if expect == "queued":
+                if row["state"] != "queued":
+                    raise StopRefused("not_queued")
+                _transition(
+                    db, event_id, "cancelled", "cancelled_before_send", channel
                 )
+                return True
+            if row["state"] not in ("dispatching", "running"):
+                raise StopRefused("not_running")
+            db.execute(
+                """INSERT INTO main_thread_aborts(event_id,requested_by) VALUES (?,?)
+                ON CONFLICT(event_id) DO UPDATE SET requested_by='web'
+                WHERE excluded.requested_by='web'""",
+                (event_id, channel),
+            )
             return True
 
         return await self._db(write, write=True)
+
+    async def queue(self):
+        """The active event and the waiting events in dispatch order."""
+
+        def read(db):
+            items = [
+                dict(row)
+                for row in db.execute("""SELECT e.id AS event_id,e.channel,e.state,
+                    substr(e.text,1,120) AS preview,e.sent_at,
+                    a.event_id IS NOT NULL AS abort_requested
+                FROM main_thread_events e LEFT JOIN main_thread_aborts a ON a.event_id=e.id
+                WHERE e.state IN ('queued','dispatching','running')
+                ORDER BY e.state='queued',e.sent_at,e.seq""")
+            ]
+            active = None
+            queued = []
+            for item in items:
+                item["abort_requested"] = bool(item["abort_requested"])
+                if item["state"] == "queued":
+                    item["position"] = len(queued) + 1
+                    queued.append(item)
+                else:
+                    item["position"] = None
+                    active = item
+            return {"queue": queued, "active": active}
+
+        return await self._db(read)
+
+    async def ended(self, event_id):
+        """How an event ended, and which channel's stop request ended it."""
+        row = await self._db(
+            lambda db: db.execute(
+                """SELECT e.id AS event_id,e.channel,t.reason,t.requested_by
+                FROM main_thread_terminals t JOIN main_thread_events e ON e.id=t.event_id
+                WHERE t.event_id=?""",
+                (event_id,),
+            ).fetchone()
+        )
+        return dict(row) if row else None
 
     async def abort_requested(self, event_id):
         return await self._db(
@@ -714,7 +791,7 @@ def _active(db):
     return Delivery(*row) if row else None
 
 
-def _transition(db, event, target, reason):
+def _transition(db, event, target, reason, requested_by=None):
     row = db.execute(
         """SELECT state,reason FROM main_thread_events LEFT JOIN main_thread_terminals
         ON event_id=id WHERE id=?""",
@@ -742,8 +819,23 @@ def _transition(db, event, target, reason):
         (target, event, row[0]),
     )
     if reason:
-        db.execute("INSERT INTO main_thread_terminals VALUES (?,?)", (event, reason))
+        # The stop's requester outlives its abort request, for replay and readers.
+        if requested_by is None and reason in STOP_REASONS:
+            requested_by = _stop_requester(db, event)
+        db.execute(
+            "INSERT INTO main_thread_terminals(event_id,reason,requested_by) VALUES (?,?,?)",
+            (event, reason, requested_by if reason in STOP_REASONS else None),
+        )
         db.execute("DELETE FROM main_thread_aborts WHERE event_id=?", (event,))
+
+
+def _stop_requester(db, event):
+    row = db.execute(
+        """SELECT requested_by FROM main_thread_aborts WHERE event_id=?
+        UNION ALL SELECT requested_by FROM main_thread_terminals WHERE event_id=?""",
+        (event, event),
+    ).fetchone()
+    return row[0] if row else None
 
 
 def _notification_source(db, session, wake, associations):
@@ -853,9 +945,27 @@ def _project_turn(db, conversation, session, turn):
                 (*values[2:], wake),
             )
         owner = source.event_id
-    # A crash interrupted this text turn: its partial replies stay web-only,
-    # and the sender gets one notice instead.
-    notice = turn.terminal == "interrupted" and event["channel"] == "imessage"
+    # The web transcript is the web delivery: web owners get no outbound rows.
+    channel = owner and (
+        event["channel"]
+        if event
+        else db.execute(
+            "SELECT channel FROM main_thread_events WHERE id=?", (owner,)
+        ).fetchone()[0]
+    )
+    texted = channel not in (None, "web")
+    # A crash interrupted this text turn, or web stopped it: its partial
+    # replies stay web-only, and the sender gets one fixed notice instead.
+    notice = None
+    if texted and event and turn.terminal == "interrupted":
+        notice = ("main-interrupt-notice", INTERRUPT_NOTICE)
+    if (
+        texted
+        and event
+        and turn.terminal == "user_stop"
+        and _stop_requester(db, event["id"]) == "web"
+    ):
+        notice = ("main-stop-notice", STOP_NOTICE)
     for source_id, text in turn.replies:
         id = key("main-reply", session, source_id)
         _project_message(db, conversation, message(id, "assistant", text))
@@ -863,11 +973,10 @@ def _project_turn(db, conversation, session, turn):
             db.execute(
                 "INSERT OR IGNORE INTO main_thread_reply_wakes VALUES (?,?)", (id, wake)
             )
-        if owner and not notice:
+        if texted and not notice:
             _record_outbound(db, owner, id, text)
     if notice:
-        id = key("main-interrupt-notice", event["id"])
-        _record_outbound(db, owner, id, INTERRUPT_NOTICE)
+        _record_outbound(db, owner, key(notice[0], event["id"]), notice[1])
     if event:
         state = {
             "completed": "completed",
