@@ -428,10 +428,24 @@ def run_peer(tmp_path, test, peer_factory=MainPeer):
         path = tmp_path.parent.parent / f"z-{uuid4().hex[:8]}"
         path.mkdir(mode=0o700)
         peer = peer_factory()
+        connections = {}
+
+        async def handle(reader, writer):
+            connections[asyncio.current_task()] = writer
+            await peer.handle(reader, writer)
+
         try:
-            async with await asyncio.start_unix_server(peer.handle, path / "s"):
-                async with asyncio.timeout(10):
-                    await test(peer, path / "s")
+            async with await asyncio.start_unix_server(handle, path / "s"):
+                try:
+                    async with asyncio.timeout(10):
+                        await test(peer, path / "s")
+                finally:
+                    # A failed test can leave a client connected; the server
+                    # close would then wait for its handler forever.
+                    for task, writer in connections.items():
+                        task.cancel()
+                        writer.close()
+                    await asyncio.gather(*connections, return_exceptions=True)
         finally:
             (path / "s").unlink(missing_ok=True)
             path.rmdir()

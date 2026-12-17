@@ -4,6 +4,7 @@ import asyncio
 import json
 import subprocess
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -164,6 +165,7 @@ async def call_mcp(tools, frame):
     return json.loads(json.loads(response.body)["result"]["content"][0]["text"])
 
 
+@asynccontextmanager
 async def start(peer, path, tools, channel, published):
     async def publish(_, kind, view):
         published.append(kind)
@@ -172,18 +174,19 @@ async def start(peer, path, tools, channel, published):
     item = await main.enqueue(inbound("work", channel=channel))
     runner = runner_for(main, path, tools=tools, publish=publish)
     task = asyncio.create_task(runner.run(until_idle()))
-    await asyncio.wait_for(peer.started.wait(), 5)
-    return main, item, runner, task
+    try:
+        await asyncio.wait_for(peer.started.wait(), 5)
+        yield main, item, runner, task
+    finally:
+        # A failed assertion must not leave the runner connected to the peer.
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 async def finish(peer, runner, task, *rows):
-    try:
-        peer.finish_turn(*rows)
-        await peer.live_terminal()
-        await asyncio.wait_for(task, 5)
-    finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+    peer.finish_turn(*rows)
+    await peer.live_terminal()
+    await asyncio.wait_for(task, 5)
     await assert_runner_closed(peer, runner)
 
 
@@ -194,10 +197,13 @@ def test_every_channel_writes_and_runs_host_tools_without_approval(
     async def check(peer, path):
         tools, _, calls = harness(monkeypatch)
         published = []
-        _, item, runner, task = await start(peer, path, tools, channel, published)
-        try:
+        async with start(peer, path, tools, channel, published) as (
+            _,
+            item,
+            runner,
+            task,
+        ):
             value = await call_mcp(tools, WRITE)
-        finally:
             await finish(peer, runner, task, *host_tool_rows())
         assert value == {"ok": True, "receipt": {"done": True}}
         assert len(calls) == 1
@@ -242,10 +248,15 @@ def test_an_unexpected_approval_request_is_denied_and_audited(
         peer.ask = True
         tools, _, calls = harness(monkeypatch)
         published = []
-        _, item, runner, task = await start(peer, path, tools, channel, published)
-        await peer.live_terminal("approval_request")
-        await asyncio.wait_for(peer.decided.wait(), 5)
-        await finish(peer, runner, task)
+        async with start(peer, path, tools, channel, published) as (
+            _,
+            item,
+            runner,
+            task,
+        ):
+            await peer.live_terminal("approval_request")
+            await asyncio.wait_for(peer.decided.wait(), 5)
+            await finish(peer, runner, task)
         assert peer.decisions == ["deny"] and not calls
         assert "approval" not in published
         assert rows("SELECT id,type,tool,result,delivery_id FROM audit_events") == [
@@ -269,8 +280,7 @@ def test_mutation_dispatch_never_repeats_after_uncertainty(
     async def check(peer, path):
         tools, validated, calls = harness(monkeypatch)
         hit, release = asyncio.Event(), Event()
-        main, _, runner, task = await start(peer, path, tools, "imessage", [])
-        try:
+        async with start(peer, path, tools, "imessage", []) as (main, _, runner, _):
             original = tools.registry.execute_write
             loop = asyncio.get_running_loop()
 
@@ -312,9 +322,6 @@ def test_mutation_dispatch_never_repeats_after_uncertainty(
                 release.set()
                 mutation.cancel()
                 await asyncio.gather(mutation, return_exceptions=True)
-        finally:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
         await assert_runner_closed(peer, runner)
         peer.finish_turn()
         await runner_for(main, path, tools=tools).run(until_idle())
@@ -386,10 +393,8 @@ def test_legacy_approval_rows_stay_readable_and_rollback_opens(tmp_path, monkeyp
         legacy_rows = rows("SELECT * FROM approvals")
         legacy_audit = rows("SELECT * FROM audit_events")
         tools, _, calls = harness(monkeypatch)
-        main, _, runner, task = await start(peer, path, tools, "web", [])
-        try:
+        async with start(peer, path, tools, "web", []) as (main, _, runner, task):
             await call_mcp(tools, WRITE)
-        finally:
             await finish(peer, runner, task)
         assert len(calls) == 1
         assert rows("SELECT * FROM approvals") == legacy_rows
