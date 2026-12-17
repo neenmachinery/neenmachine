@@ -92,18 +92,36 @@ LIMITS = (
 SKIP_DIRS = {".git", "node_modules", "__pycache__", "__MACOSX"}
 SKIP_FILES = {".DS_Store"}
 PREVIEW_PREFIX = "/s/preview/"
-# Mirror of web/kit/v1/ (test_pages_cli.py asserts it): the shared page kit the pages
-# origin serves at /_kit/v1/, the one root-absolute path a page may link.
-KIT_PREFIX = "/_kit/v1/"
-KATEX = "katex-0.19.1/"
+# Full paths mirror the files Caddy serves from web/kit/; checked by test_pages_cli.py.
+KIT_PREFIX = "/_kit/"
+HOUSE_KIT = KIT_PREFIX + "v2/"
+HOUSE_STYLES = {KIT_PREFIX + version + "/nm-page.css" for version in ("v1", "v2")}
+KATEX = KIT_PREFIX + "v1/katex-0.19.1/"
+MERMAID = HOUSE_KIT + "mermaid-11.12.2/mermaid.min.js"
 KIT_FILES = frozenset(
-    {
-        "nm-page.css",
-        "nm-page.js",
+    HOUSE_STYLES
+    | {
+        f"{KIT_PREFIX}v1/nm-page.js",
+        f"{HOUSE_KIT}nm-page.js",
         f"{KATEX}LICENSE",
         f"{KATEX}katex.min.css",
         f"{KATEX}katex.min.js",
         f"{KATEX}contrib/auto-render.min.js",
+        f"{HOUSE_KIT}highlight-11.11.1/highlight.min.js",
+        f"{HOUSE_KIT}highlight-11.11.1/LICENSE",
+        MERMAID,
+        f"{HOUSE_KIT}mermaid-11.12.2/LICENSE",
+    }
+    | {
+        f"{HOUSE_KIT}fonts/{name}"
+        for name in (
+            "IBMPlexSans-Regular.woff2",
+            "IBMPlexSans-Medium.woff2",
+            "OFL.txt",
+            "IoskeleyMono-Regular.woff2",
+            "IoskeleyMono-Medium.woff2",
+            "IoskeleyMono-OFL.txt",
+        )
     }
     | {
         f"{KATEX}fonts/KaTeX_{name}.woff2"
@@ -867,7 +885,7 @@ class QualityHTML:
         for present, repair in (
             (
                 kit,
-                f"no v1 house stylesheet; link {KIT_PREFIX}nm-page.css to inherit kit fixes, or maintain responsive layout and accessibility in your own CSS",
+                f"no house stylesheet; link {HOUSE_KIT}nm-page.css to inherit kit fixes, or maintain responsive layout and accessibility in your own CSS",
             ),
             (
                 self.lang,
@@ -974,9 +992,7 @@ _FONT_BLOCKED = "(font-src allows only the pages origin and data:)"
 # from a URL; other whitespace, such as U+00A0, stays part of it.
 _URL_TRIM = "".join(map(chr, range(0x21)))
 # Kit files in suggestion order: the house files first.
-_KIT_URLS = sorted(
-    (KIT_PREFIX + f for f in KIT_FILES), key=lambda u: ("nm-page" not in u, u)
-)
+_KIT_URLS = sorted(KIT_FILES, key=lambda u: ("nm-page" not in u, u))
 
 
 def external_problem(tag, attrs, url, parts):
@@ -991,7 +1007,7 @@ def external_problem(tag, attrs, url, parts):
             return (
                 "warning",
                 f"fonts this stylesheet loads from {host} are blocked {_FONT_BLOCKED}; for KaTeX link "
-                + f"{KIT_PREFIX}{KATEX}katex.min.css and its scripts from the kit, else bundle the font files",
+                + f"{KATEX}katex.min.css and its scripts from the kit, else bundle the font files",
             )
         return None
     if tag == "css" and _FONT.search(parts.path):
@@ -1038,7 +1054,7 @@ def ref_problem(files, source, tag, attrs, url):
     # A path with a _kit/ segment is a kit link, maybe mistyped.
     kit = re.search(r"(^|/)_kit/", parts.path, re.IGNORECASE)
     if url.startswith("/"):
-        if parts.path in _KIT_URLS:
+        if parts.path in KIT_FILES:
             return None
         if kit:
             return kit_problem(url, parts.path)
@@ -1312,7 +1328,7 @@ def quality_problems(files, path, facts, stylesheets):
             continue  # the reference checker owns invalid URLs
         if parts.scheme or parts.netloc or url.startswith("//"):
             continue
-        if parts.path == KIT_PREFIX + "nm-page.css":
+        if parts.path in HOUSE_STYLES:
             kit = True
         elif parts.path and not url.startswith("/"):
             target = posixpath.normpath(
@@ -1870,6 +1886,7 @@ def preview_handler(root, policy):
 
     class Handler(BaseHTTPRequestHandler):
         def kit(self, path):
+            limit = 3 * MAX_KIT_BYTES if path == MERMAID else MAX_KIT_BYTES
             try:
                 origin = kit_origin()
             except Failure as exc:
@@ -1879,12 +1896,12 @@ def preview_handler(root, policy):
                 with build_opener(NoRedirect()).open(
                     origin + path, timeout=30
                 ) as response:
-                    status, body = response.status, response.read(MAX_KIT_BYTES + 1)
+                    status, body = response.status, response.read(limit + 1)
                     mime = response.headers.get("Content-Type", "text/plain")
-                if len(body) > MAX_KIT_BYTES:
+                if len(body) > limit:
                     warn(
                         "size",
-                        f"{origin}{path} is over {MAX_KIT_BYTES} bytes; not served",
+                        f"{origin}{path} is over {limit} bytes; not served",
                     )
                     return self.reply(
                         502, {"Content-Type": "text/plain"}, b"Bad gateway"
@@ -1923,7 +1940,7 @@ def preview_handler(root, policy):
             path = urlsplit(self.path).path
             if path in {"", "/", PREVIEW_PREFIX.rstrip("/")}:
                 return self.reply(302, {"Location": PREVIEW_PREFIX})
-            if path in _KIT_URLS:  # anything else under /_kit/ is a local 404
+            if path in KIT_FILES:  # anything else under /_kit/ is a local 404
                 return self.kit(path)
             files = bundle(root)[0] if path.startswith(PREVIEW_PREFIX) else {}
             name = unquote(path.removeprefix(PREVIEW_PREFIX)) or "index.html"
@@ -2288,8 +2305,8 @@ HEAD = f"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{title}}</title>
-<link rel="stylesheet" href="{KIT_PREFIX}nm-page.css">{{math}}{{theme}}
-<script defer src="{KIT_PREFIX}nm-page.js"></script>
+<link rel="stylesheet" href="{HOUSE_KIT}nm-page.css">{{math}}{{theme}}
+<script defer src="{HOUSE_KIT}nm-page.js"></script>
 </head>
 <body>
 <main class="page">
@@ -2299,13 +2316,13 @@ HEAD = f"""<!doctype html>
 </header>
 """
 KATEX_HEAD = f"""
-<link rel="stylesheet" href="{KIT_PREFIX}{KATEX}katex.min.css">
-<script defer src="{KIT_PREFIX}{KATEX}katex.min.js"></script>
-<script defer src="{KIT_PREFIX}{KATEX}contrib/auto-render.min.js" onload="renderMathInElement(document.body)"></script>"""
+<link rel="stylesheet" href="{KATEX}katex.min.css">
+<script defer src="{KATEX}katex.min.js"></script>
+<script defer src="{KATEX}contrib/auto-render.min.js" onload="renderMathInElement(document.body)"></script>"""
 
 
 def page(title, subtitle, meta, body, math="", *, theme=False):
-    """index.html in the house markup: the kit, a centered header, the subtitle as the lede."""
+    """index.html in the house markup: the kit, a header, the subtitle as the lede."""
     lede = f'<p class="lede">{subtitle}</p>'
     body = body.replace("{lede}", lede)
     return (
@@ -2370,7 +2387,7 @@ STUB_PNG = base64.b64decode(
     "gg=="
 )
 
-THEME_CSS = """/* Page-owned styles, loaded after the v1 kit. See: nm-pages guide customize */
+THEME_CSS = """/* Page-owned styles, loaded after the v2 kit. See: nm-pages guide customize */
 :root {
   /* --page-width: 42rem; */
   /* --heading-font: var(--sans); */
@@ -2727,27 +2744,33 @@ def init(kind, target):
 
 
 GUIDES = {
-    "customize": """customize the v1 page kit
+    "customize": """customize the v2 page kit
 
-Keep the paper-and-ink defaults by linking only the kit. For a custom look,
-create theme.css next to index.html and link it after the kit in <head>:
+Link v2 for the house look: light by default, dark when the system asks for
+it. Add a page-owned theme.css after it to change the look:
 
-  <link rel="stylesheet" href="/_kit/v1/nm-page.css">
+  <link rel="stylesheet" href="/_kit/v2/nm-page.css">
   <link rel="stylesheet" href="theme.css">
 
-Set these public v1 properties on :root. page.json is publication metadata,
-not a stylesheet or theme selector.
+Set public properties on :root. page.json is publication metadata, not a
+stylesheet. The v1 names still work in v2; existing v1 pages need no edits.
 
   --paper, --panel, --grid           page, panel, and diagram grid surfaces
   --ink, --muted, --line             primary text, secondary text, and rules
   --accent, --bad, --p1, --p2        accent, error, and two diagram/data colors
   --pill                            button background
   --serif, --sans, --mono            base font stacks (mono for code)
-  --page-width                      maximum reading column width (660px)
-  --page-gutter                     total horizontal inset on narrow screens (2.5rem)
-  --heading-font, --body-font        headings and prose (both var(--serif))
-  --structure-font                  UI, tables, captions, and SVG text (var(--sans))
-  --control-radius, --code-radius    buttons (999px) and inline code (3px)
+  --page-width                      column maximum (960px)
+  --page-gutter                     total horizontal inset (2.5rem)
+  --body-font                       prose (16px IBM Plex Sans)
+  --heading-font, --structure-font  headings, UI, captions (Ioskeley Mono)
+  --control-radius, --code-radius    buttons and inline code (square)
+
+Code uses Gruvbox hues on neutral greys. Override code tokens in both schemes:
+  --c-bg, --c-bar, --c-line, --c-fg, --c-dim     surfaces, rule, text
+  --c-key, --c-str, --c-num, --c-fn, --c-type    syntax colors
+  --c-com, --c-op, --c-attr                     comment, operator, attribute
+  --c-add, --c-del, --c-prompt                  diff and terminal colors
 
 Recipe: technical report. Copy this into theme.css for a complete light/dark
 palette, sans prose and headings, mono structure, and square corners.
@@ -2769,7 +2792,7 @@ on narrow screens without changing the shared kit.
     --pill: #e4e4e0;
     --body-font: "IBM Plex Sans", system-ui, sans-serif;
     --heading-font: var(--body-font);
-    --structure-font: "JetBrains Mono", ui-monospace, monospace;
+    --structure-font: "Ioskeley Mono", ui-monospace, monospace;
     --control-radius: 0;
     --code-radius: 0;
   }
@@ -2789,19 +2812,18 @@ on narrow screens without changing the shared kit.
     }
   }
 
-Recipe: compact paper-and-ink. Use this instead to keep both stock palettes
+Recipe: compact house style. Use this instead to keep both stock palettes
 and fonts, but narrow the measure and give phones more room:
 
   :root { --page-width: 600px; --page-gutter: 2rem; }
 
-For the named fonts in the first recipe, bundle licensed WOFF2 files and their
-licenses with the page. Add a local @font-face rule per family, weight, and
-style you ship; use fallbacks for any fonts you do not bundle. For example,
-if you include fonts/ibm-plex-sans-regular.woff2, add this to theme.css:
+IBM Plex Sans and Ioskeley Mono are bundled in v2. For other fonts, bundle
+licensed WOFF2 files and their licenses and add a local @font-face rule per
+family, weight, and style. For example, with fonts/custom.woff2:
 
   @font-face {
-    font-family: "IBM Plex Sans";
-    src: url("./fonts/ibm-plex-sans-regular.woff2") format("woff2");
+    font-family: "Custom";
+    src: url("./fonts/custom.woff2") format("woff2");
     font-weight: 400;
     font-style: normal;
     font-display: swap;
@@ -2811,10 +2833,10 @@ Font URLs are relative to the CSS file. Do not use remote font URLs or font
 CDNs; the sandbox allows fonts from the pages origin or data: only.
 
 See also: nm-pages guide blocks; nm-pages guide quality""",
-    "blocks": """use the v1 kit's blocks
+    "blocks": """use the v2 kit's blocks
 
-Link /_kit/v1/nm-page.css in <head>. Add /_kit/v1/nm-page.js with defer for
-the active contents link and video chapter buttons. Use semantic HTML:
+Link /_kit/v2/nm-page.css in <head>. Add /_kit/v2/nm-page.js with defer for
+contents, video chapters, tabs, code highlighting, and diagrams. Use semantic HTML:
 
   <main class="page">
     <header><h1>Release report</h1><p class="meta">December 2026</p></header>
@@ -2923,6 +2945,101 @@ an output for its readout. Use native buttons with action names for controls.
   </div>
 
 Bundle the referenced media. Update the slider readout in your own script.
+
+Code bars, syntax highlighting, diffs, and terminal transcripts:
+
+  <div class="codeblock">
+    <div class="codebar"><span>status.js</span><span>JavaScript</span></div>
+    <pre><code class="language-javascript">const status = "ready";</code></pre>
+  </div>
+  <pre class="diff"><span class="ctx">  status:</span><span class="del">- waiting</span><span class="add">+ ready</span></pre>
+  <div class="terminal" role="region" aria-label="Terminal transcript">
+    <p><span class="prompt">$</span> nm-pages check ./report</p>
+    <p class="out good">Check passed.</p>
+  </div>
+  <p>Press <kbd>Enter</kbd> to run the command.</p>
+
+Use pre > code with a language-* class from the Highlight.js common build.
+Without JavaScript or a supported language, the code is still readable.
+Use .out for normal terminal output and add .good or .bad for status.
+
+Notes, quotes, and status badges:
+
+  <aside class="note"><b>Note</b><p>Preview runs locally.</p></aside>
+  <aside class="note tip"><b>Tip</b><p>Check both color schemes.</p></aside>
+  <aside class="note warn"><b>Warning</b><p>Use a fresh folder.</p></aside>
+  <aside class="note danger"><b>Danger</b><p>Revoke removes the entire page.</p></aside>
+  <blockquote><p>Keep the summary short.</p><cite>Review checklist</cite></blockquote>
+  <p><span class="badge">Draft</span> <span class="badge good">Ready</span>
+    <span class="badge warn">Review</span> <span class="badge bad">Blocked</span></p>
+
+Facts, checklists, meters, and sparklines:
+
+  <dl class="facts"><div><dt>Owner</dt><dd>Pages</dd></div><div><dt>Checks</dt><dd>8</dd></div></dl>
+  <ul class="checklist">
+    <li><input type="checkbox" id="review-light" checked><label for="review-light">Review light</label></li>
+    <li><input type="checkbox" id="review-dark"><label for="review-dark">Review dark</label></li>
+  </ul>
+  <div class="meters"><div>
+    <label for="pass-rate">Pass rate</label><meter id="pass-rate" min="0" max="100" value="75">75%</meter>
+    <output for="pass-rate">75%</output>
+  </div></div>
+  <svg class="spark" viewBox="0 0 100 24" role="img" aria-label="Passes rose from 2 to 8">
+    <polyline points="0,20 25,14 50,16 75,8 100,4"/>
+  </svg>
+
+Add .bad to a sparkline to use the error color. Include the trend in text.
+Checklist changes are not saved by the kit.
+
+Timeline and file tree:
+
+  <ol class="timeline"><li><time datetime="2026-12-16">16 Dec</time><p>Review started.</p></li></ol>
+  <pre class="tree">report/
+  ├── index.html
+  └── page.json</pre>
+
+Tabs: use unique ids and pair each aria-controls with a panel id, and each
+aria-labelledby with its tab id. Set the initial selection in HTML. Left and
+Right arrows wrap; Home and End select the first and last tab. Enter and
+Space activate the focused button. Tab moves on to the selected panel.
+
+  <div class="tabs">
+    <div role="tablist" aria-label="Examples">
+      <button type="button" role="tab" id="tab-one" aria-controls="panel-one" aria-selected="true">One</button>
+      <button type="button" role="tab" id="tab-two" aria-controls="panel-two" aria-selected="false" tabindex="-1">Two</button>
+    </div>
+    <div role="tabpanel" id="panel-one" aria-labelledby="tab-one" tabindex="0"><p>First example.</p></div>
+    <div role="tabpanel" id="panel-two" aria-labelledby="tab-two" tabindex="0" hidden><p>Second example.</p></div>
+  </div>
+
+Footnotes: link to the note and back to the reference.
+
+  <p>See the sample<sup><a href="#fn-1" id="ref-1" aria-label="Footnote 1">1</a></sup>.</p>
+  <ol class="footnotes"><li id="fn-1">Sample size: eight. <a href="#ref-1" aria-label="Back to text">↩</a></li></ol>
+
+Mermaid: put escaped source text in pre.mermaid. The kit loads Mermaid locally,
+uses strict mode (no clickable Mermaid nodes), and re-renders when the system
+scheme changes. Keep a caption and a short label. Use .wide-diagram with
+.diagram on the same panel when you need an internal horizontal scroller.
+
+  <figure>
+    <div class="panel diagram">
+      <pre class="mermaid" aria-label="Draft leads to review">flowchart LR
+  A[Draft] --&gt; B[Review]</pre>
+    </div>
+    <figcaption>Draft to review.</figcaption>
+  </figure>
+  <figure>
+    <div class="panel diagram wide-diagram" role="region" aria-label="Release flow" tabindex="0">
+      <pre class="mermaid" aria-label="Draft, review, then release">flowchart LR
+  A[Draft] --&gt; B[Review] --&gt; C[Release]</pre>
+    </div>
+    <figcaption>Scroll inside the panel on narrow screens.</figcaption>
+  </figure>
+
+For math, v2 still uses the existing /_kit/v1/katex-0.19.1/katex.min.css and
+its companion scripts; no second KaTeX copy is needed.
+
 See also: nm-pages guide customize; nm-pages guide quality""",
     "quality": """check, review, and publish a page
 
@@ -2939,6 +3056,9 @@ See also: nm-pages guide customize; nm-pages guide quality""",
 
 The guide and check work offline. Preview serves the bundle on loopback with
 the production headers; kit files still need a configured, reachable server.
+New templates use v2. Existing v1 pages still check, preview, and publish.
+On both widths and schemes, check tabs with the keyboard and scroll wide
+diagrams inside their panels, not the page. Confirm code and diagrams load.
 Configure your server before publishing. Publish runs check again and prints
 the page id and stable URL on success.
 
