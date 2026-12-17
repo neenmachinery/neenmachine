@@ -27,7 +27,13 @@ from ._main_replay import (
     z2_context,
     z2_work,
 )
-from .approvals import Approvals, execute
+from .approvals import (
+    BUILTIN_SUBJECTS,
+    Approvals,
+    builtin_call,
+    builtin_results,
+    execute,
+)
 from .conversations import DEFAULT_TITLE, context_label, key, message, now
 from .main_thread import ThreadInvariant, host_context, tool_message
 from .registry import RegistryError
@@ -1718,17 +1724,22 @@ class MainThreadRunner:
         if self.tools and self.tools.main_scope is not None:
             self.tools.permit_write(())
 
-    def _settle_approval(self, db, row, state, still_pending):
+    def _settle_approval(self, db, row, state, still_pending, results):
         if state:
             if state == "approved" and row["intent"] != "approve":
                 raise ThreadInvariant("approval without local intent")
             self.approvals.resolve(db, row["id"], state)
-        if not still_pending:
+        if row["tool"] in BUILTIN_SUBJECTS:
+            # Zeta runs an approved built-in; its history result is the end.
+            self.approvals.builtin_ended(
+                db, row["id"], results.get(row["request"]), still_pending
+            )
+        elif not still_pending:
             if row["state"] == "pending" and not state:
                 self.approvals.resolve(db, row["id"], "expired")
             self.approvals.tool_ended(db, row["id"])
 
-    async def _settle_orphans(self, session, active, ends, pending, idle):
+    async def _settle_orphans(self, session, active, ends, pending, idle, results):
         def reconcile(db):
             for row in self.approvals.generalized(db, self.thread.conversation_id):
                 if row["session"] != session:
@@ -1737,7 +1748,11 @@ class MainThreadRunner:
                     not idle and active and active.id == row["event_id"]
                 )
                 self._settle_approval(
-                    db, row, ends.get((row["delivery"], row["request"])), still_pending
+                    db,
+                    row,
+                    ends.get((row["delivery"], row["request"])),
+                    still_pending,
+                    results,
                 )
 
         await self.thread._db(reconcile, write=True)
@@ -1749,15 +1764,19 @@ class MainThreadRunner:
             or not _direct_approval(frame)
             or not isinstance(call, dict)
             or call != proven_call
-            or call.get("name") != f"nm__{NM_WRITE}"
             or not isinstance(call.get("id"), str)
-            or not call["id"]
+            or not 0 < len(call["id"]) <= 256
         ):
             raise ValueError
-        action, params = selection(NM_WRITE, call.get("arguments"))
-        validated = self.tools.registry.prepare_write(action, params)
         call_id = key(delivery, "tool", call["id"])
-        if validated.preview.get("reversible") is not True:
+        if call.get("name") in BUILTIN_SUBJECTS:
+            validated = builtin_call(call)
+        elif call.get("name") == f"nm__{NM_WRITE}":
+            action, params = selection(NM_WRITE, call.get("arguments"))
+            validated = self.tools.registry.prepare_write(action, params)
+            if validated.preview.get("reversible") is not True:
+                raise ValueError
+        else:
             raise ValueError
         if known and (
             known["digest"] != validated.digest
@@ -1796,9 +1815,23 @@ class MainThreadRunner:
                 frame, proposals.get(request), known, delivery, live
             )
         except ValueError:
+            call = frame.get("tool_call")
+            tool = call.get("name") if isinstance(call, dict) else None
+            named = isinstance(tool, str) and tool != f"nm__{NM_WRITE}"
             await self.thread._db(
-                lambda db: self.approvals.denied_proposal(
-                    db, self.thread.conversation_id, session, delivery, id
+                lambda db: (
+                    self.approvals.denied_tool(
+                        db,
+                        self.thread.conversation_id,
+                        session,
+                        delivery,
+                        id,
+                        tool[:128],
+                    )
+                    if named
+                    else self.approvals.denied_proposal(
+                        db, self.thread.conversation_id, session, delivery, id
+                    )
                 ),
                 write=True,
             )
@@ -1826,15 +1859,27 @@ class MainThreadRunner:
             "decided_at": None,
         } | validated.preview
         await self.thread._db(
-            lambda db: self.approvals.proposal(
-                db,
-                view,
-                session,
-                request,
-                owner.delivery_id,
-                validated.digest,
-                validated.read_after,
-                event_id=owner.id,
+            lambda db: (
+                self.approvals.builtin_proposal(
+                    db,
+                    view,
+                    session,
+                    request,
+                    owner.delivery_id,
+                    validated.digest,
+                    event_id=owner.id,
+                )
+                if validated.name in BUILTIN_SUBJECTS
+                else self.approvals.proposal(
+                    db,
+                    view,
+                    session,
+                    request,
+                    owner.delivery_id,
+                    validated.digest,
+                    validated.read_after,
+                    event_id=owner.id,
+                )
             ),
             write=True,
         )
@@ -1874,18 +1919,24 @@ class MainThreadRunner:
                     409, "not_pending", "Approval is not available for a decision."
                 )
             try:
-                request, _ = await self.thread._db(
-                    lambda db: self.approvals.intent(
+
+                def intend(db):
+                    request, _ = self.approvals.intent(
                         db, id, scope[0], scope[1], decision, actor
-                    ),
-                    write=True,
-                )
+                    )
+                    tool = db.execute(
+                        "SELECT tool FROM approvals WHERE id=?", (id,)
+                    ).fetchone()
+                    return request, tool and tool["tool"]
+
+                request, tool = await self.thread._db(intend, write=True)
                 if not request:
                     raise Problem(
                         409, "not_pending", "Approval is not available for a decision."
                     )
                 confirmed = asyncio.Event()
-                if decision == "approve":
+                # Only an nm_write card waits for _mutate; zeta runs a built-in.
+                if decision == "approve" and tool not in BUILTIN_SUBJECTS:
                     self._confirmed[id] = confirmed
                 view = await self._forward_decision(client, id, request, decision)
                 confirmed.set()
@@ -2221,6 +2272,7 @@ class MainThreadRunner:
                 approval_decisions(rows, active and active.delivery_id, idle),
                 pending,
                 idle,
+                builtin_results(rows),
             )
             await self._propose_pending(client, session, owner, frames, live, proposals)
 
