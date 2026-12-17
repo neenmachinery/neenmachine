@@ -871,7 +871,7 @@ try {
           assert.doesNotMatch(await assistant.innerText(), /(?<!#)# Service overview|\*\*|\|---\||```/)
           const callout = dock.locator('.agent-notice')
           assert.match(await callout.textContent(), /Notice.*account reached its limit/s)
-          assert.notEqual(await callout.evaluate(el => getComputedStyle(el).backgroundColor),
+          assert.notEqual(await callout.locator(':scope > div').evaluate(el => getComputedStyle(el).backgroundColor),
             await assistant.evaluate(el => getComputedStyle(el).backgroundColor), `${scheme}: notice has a distinct surface`)
           if (width !== 1101) {
             for (const [name, raw] of [['Copy code', json], ['Copy message', markdown]]) {
