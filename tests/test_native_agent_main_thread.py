@@ -271,3 +271,29 @@ def test_fifo_and_atomic_projection_rollback():
         assert (await main.claim_next()).id == newer.id
 
     asyncio.run(check())
+
+
+def test_status_identity_migration_preserves_existing_block():
+    async def check():
+        main = await MainThread.open()
+        await main.block("zeta_protocol")
+        before = await main.checkpoint()
+        # Recreate the previous schema shape, with an existing durable block.
+        with closing(connect("agent")) as db:
+            db.execute("ALTER TABLE main_thread_runner DROP COLUMN status_id")
+        main = await MainThread.open()
+        migrated = await main.checkpoint()
+        assert {key: migrated[key] for key in before if key != "status_id"} == {
+            key: value for key, value in before.items() if key != "status_id"
+        }
+        assert migrated["status_id"]
+        main = await MainThread.open()
+        await main.block("zeta_protocol")
+        assert await main.checkpoint() == migrated
+        await main.ready()
+        ready = await main.checkpoint()
+        assert ready["block"] is None and ready["status_id"] != migrated["status_id"]
+        await main.ready()
+        assert await main.checkpoint() == ready
+
+    asyncio.run(check())
