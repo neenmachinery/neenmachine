@@ -5,6 +5,7 @@ import os
 import plistlib
 import re
 import selectors
+import shlex
 import shutil
 import stat
 import subprocess
@@ -121,15 +122,87 @@ def _environment(data):
     }
 
 
-def login(repo, data, provider, account):
+# Storage writer epoch for zeta.rev. A pin that changes it must review rollout.
+STORAGE_EPOCH = 17
+_STORAGE_HINT = "keep agent stopped and inspect or restore the complete zeta home"
+
+
+def _pinned_release(repo):
     pin = (repo / "zeta.rev").read_text().strip()
-    root = repo / ".cache/zeta-releases"
-    release = root / pin
+    if not SHA.fullmatch(pin):
+        raise ValueError("invalid zeta.rev")
+    return repo / ".cache/zeta-releases" / pin
+
+
+def _read_storage_epoch(manifest):
+    try:
+        fd = os.open(manifest, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise ValueError(f"cannot safely open {manifest}; {_STORAGE_HINT}") from None
+
+    def single_field(pairs):
+        if len(pairs) != 1:
+            raise ValueError
+        return dict(pairs)
+
+    try:
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError
+            raw = stream.read(4097)
+        if len(raw) > 4096:
+            raise ValueError
+        text = raw.decode()
+        value, end = json.JSONDecoder(object_pairs_hook=single_field).raw_decode(text)
+        if text[end:].strip() or not isinstance(value, dict):
+            raise ValueError
+        epoch = value.get("writer_epoch")
+        if type(epoch) is not int or epoch < 0:
+            raise ValueError
+    except OSError, ValueError, RecursionError:
+        raise ValueError(f"invalid {manifest}; {_STORAGE_HINT}") from None
+    return epoch
+
+
+def _check_storage(repo, home):
+    if home.resolve() != home:
+        raise ValueError("agent zeta home must not be a symlink or traverse symlinks")
+    manifest = home / "storage-format.json"
+    epoch = _read_storage_epoch(manifest)
+    if epoch is None:
+        try:
+            first_entry = next(home.iterdir(), None)
+        except FileNotFoundError:
+            return
+        if first_entry is None:
+            return
+        raise ValueError(f"missing {manifest} in a nonempty home; {_STORAGE_HINT}")
+    if epoch == 16:
+        executable = _pinned_release(repo) / ".venv/bin/zeta"
+        raise ValueError(
+            f"{home} is at epoch 16; stop agent and agent-zeta with bin/nm down agent, "
+            "verify a full owner-only backup, and verify the exact pinned release. "
+            "If absent, provision and verify that exact release offline first. "
+            "With both jobs stopped, run offline:\n"
+            f"env {shlex.quote(f'ZETA_HOME={home}')} {shlex.quote(str(executable))} "
+            "storage-format advance --expected-epoch 16 --target-epoch 17"
+        )
+    if epoch != STORAGE_EPOCH:
+        raise ValueError(
+            f"unexpected epoch in {manifest} (need {STORAGE_EPOCH}); {_STORAGE_HINT}"
+        )
+
+
+def login(repo, data, provider, account):
+    release = _pinned_release(repo)
+    root = release.parent
     current = repo / ".cache/zeta"
     executable = release / ".venv/bin/zeta"
     if (
-        not SHA.fullmatch(pin)
-        or root.resolve() != root
+        root.resolve() != root
         or release.is_symlink()
         or not current.is_symlink()
         or current.resolve() != release
@@ -138,8 +211,9 @@ def login(repo, data, provider, account):
         or not os.access(executable, os.X_OK)
     ):
         raise ValueError("pinned zeta is not provisioned; run bin/nm up agent first")
-    _verify_release(release, pin)
+    _verify_release(release, release.name)
     env = _environment(data)
+    _check_storage(repo, Path(env["ZETA_HOME"]))
     for name in ("ZETA_HOME", "ZETA_ACCOUNT_HOME", "HOME"):
         private(Path(env[name]))
     args = [str(executable), "login", ACCOUNT_PROVIDERS[provider]]
@@ -211,10 +285,9 @@ def _verify_release(release, pin):
 
 
 def install(repo, uv, installed):
-    pin = (repo / "zeta.rev").read_text().strip()
-    if not SHA.fullmatch(pin):
-        raise ValueError("invalid zeta.rev")
-    root = repo / ".cache/zeta-releases"
+    release = _pinned_release(repo)
+    pin = release.name
+    root = release.parent
     if root.resolve() != root:
         raise ValueError("invalid zeta release directory")
     root.mkdir(parents=True, exist_ok=True)
@@ -223,7 +296,6 @@ def install(repo, uv, installed):
         if not current.is_symlink() or current.resolve().parent != root:
             raise ValueError("invalid .cache/zeta checkout link")
         _clean(current.resolve())
-    release = root / pin
     if release.is_symlink():
         raise ValueError("invalid pinned zeta checkout")
     if not release.exists():
@@ -290,6 +362,7 @@ def scratch_check(repo, executable, settings, provider, model, replace):
 
 def activate(repo, uv, jobs, inspected, data, logs, port, replace):
     approval_mode()
+    _check_storage(repo, Path(_environment(data)["ZETA_HOME"]))
     path, state = inspected
     previous = path.read_bytes() if path.exists() else None
     installed = None
@@ -356,7 +429,12 @@ def _activate_job(
             else:
                 replace(p, contents)
         failed_state = jobs.inspect(NAME)[1]
-        if previous and state is not None:
+        # A previous release may not support this home's writer epoch.
+        if (
+            previous
+            and state is not None
+            and plistlib.loads(previous)["ProgramArguments"][0] == str(executable)
+        ):
             jobs.up(NAME, path, failed_state, previous)
         else:
             jobs.down(NAME, failed_state)

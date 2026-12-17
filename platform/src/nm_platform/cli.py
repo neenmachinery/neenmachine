@@ -511,7 +511,9 @@ def _up(
                 replace,
             )
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            print("agent: zeta provisioning or readiness failed", file=sys.stderr)
+            print(
+                f"agent: zeta provisioning or readiness failed: {exc}", file=sys.stderr
+            )
             if selected == "agent":
                 raise ValueError(f"could not activate pinned zeta: {exc}") from exc
             del plists["agent"]

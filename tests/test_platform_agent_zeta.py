@@ -1,5 +1,6 @@
 import ast
 import json
+import os
 import plistlib
 import subprocess
 import sys
@@ -30,6 +31,10 @@ class FakeJobs:
         path.write_bytes(content)
         self.running = Path(plistlib.loads(content)["ProgramArguments"][0])
         self.started.append(self.running)
+
+    def down(self, name, state):
+        assert state == self.inspect(name)[1]
+        self.running = None
 
 
 def _release(repo, digit):
@@ -196,8 +201,12 @@ def test_platform_does_not_import_service_packages():
             )
 
 
-def test_failed_readiness_restores_previous_job_and_checkout(tmp_path, monkeypatch):
-    old, new = (_release(tmp_path, digit) for digit in "ab")
+@pytest.mark.parametrize("same_release", [True, False])
+def test_failed_readiness_only_restarts_same_release(
+    tmp_path, monkeypatch, same_release
+):
+    old = _release(tmp_path, "a")
+    new = old if same_release else _release(tmp_path, "b")
     current = tmp_path / ".cache/zeta"
     current.symlink_to(old.parents[2])
     jobs = FakeJobs(tmp_path / "agent.plist", old)
@@ -229,9 +238,9 @@ def test_failed_readiness_restores_previous_job_and_checkout(tmp_path, monkeypat
             8100,
             Path.write_bytes,
         )
-    assert jobs.started == [new, old]
+    assert jobs.started == ([new, old] if same_release else [new])
+    assert jobs.running == (old if same_release else None)
     assert jobs.path.read_bytes() == previous
-    assert jobs.running == old
     assert current.resolve() == old.parents[2]
 
 
@@ -286,6 +295,15 @@ def test_agent_login_uses_pinned_executable_and_private_environment(
     assert calls == []
 
     (release.parent.parent / "zeta").symlink_to(release)
+    home = data / "agent/zeta"
+    home.mkdir(parents=True, mode=0o700)
+    manifest = home / "storage-format.json"
+    manifest.write_bytes(b'{"writer_epoch":16}\n')
+    with pytest.raises(ValueError, match="is at epoch 16"):
+        agent_zeta.login(tmp_path, data, provider, account)
+    assert calls == []
+    assert not (data / "agent/accounts").exists()
+    manifest.write_bytes(b'{"writer_epoch":17}\n')
     assert agent_zeta.login(tmp_path, data, provider, account) == 7
     env = {
         "HOME": str(data / "agent/home"),
@@ -301,3 +319,132 @@ def test_agent_login_uses_pinned_executable_and_private_environment(
         )
     ]
     assert Path(env["ZETA_ACCOUNT_HOME"]).stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize(
+    ("raw", "error"),
+    [
+        (b'{"writer_epoch":16}\n', "is at epoch 16"),
+        (b'{"writer_epoch":15}', "unexpected epoch"),
+        (b'{"writer_epoch":18}', "unexpected epoch"),
+        (b'{"writer_epoch":-1}', "invalid"),
+        (b'{"writer_epoch":17.0}', "invalid"),
+        (b'{"writer_epoch":"17"}', "invalid"),
+        (b'{"writer_epoch":true}', "invalid"),
+        (b'{"writer_epoch":NaN}', "invalid"),
+        (b'{"writer_epoch":16,"writer_epoch":17}', "invalid"),
+        (b'{"writer_epoch":17,"unknown":0}', "invalid"),
+        (b'{"writer_epoch":17}{}', "invalid"),
+        (b' {"writer_epoch":17}', "invalid"),
+        (b"\xff", "invalid"),
+        (b"[]", "invalid"),
+        (b"[" * 3000, "invalid"),
+        (b'{"writer_epoch":17}' + b" " * 4096, "invalid"),
+        (None, "missing"),
+    ],
+)
+def test_activate_refuses_storage_before_provision(tmp_path, monkeypatch, raw, error):
+    repo = tmp_path / "test repo"
+    repo.mkdir()
+    pin = "b" * 40
+    (repo / "zeta.rev").write_text(f"{pin}\n")
+    data = tmp_path / "test data"
+    home = data / "agent/zeta"
+    home.mkdir(parents=True)
+    (home / "sessions").mkdir()
+    manifest = home / "storage-format.json"
+    if raw is not None:
+        manifest.write_bytes(raw)
+    monkeypatch.setattr(
+        agent_zeta,
+        "install",
+        lambda *_: pytest.fail("provisioned before storage check"),
+    )
+    with pytest.raises(ValueError, match=error) as exc:
+        agent_zeta.activate(
+            repo,
+            None,
+            None,
+            (repo / "agent.plist", None),
+            data,
+            None,
+            8100,
+            None,
+        )
+    if error == "is at epoch 16":
+        executable = repo / ".cache/zeta-releases" / pin / ".venv/bin/zeta"
+        assert str(exc.value) == (
+            f"{home} is at epoch 16; stop agent and agent-zeta with bin/nm down agent, "
+            "verify a full owner-only backup, and verify the exact pinned release. "
+            "If absent, provision and verify that exact release offline first. "
+            "With both jobs stopped, run offline:\n"
+            f"env 'ZETA_HOME={home}' '{executable}' storage-format advance "
+            "--expected-epoch 16 --target-epoch 17"
+        )
+    assert (manifest.read_bytes() if manifest.exists() else None) == raw
+
+
+@pytest.mark.parametrize("kind", ["absent", "empty", "epoch17"])
+def test_activate_allows_new_or_current_storage(tmp_path, monkeypatch, kind):
+    data = tmp_path / "data"
+    home = data / "agent/zeta"
+    if kind != "absent":
+        home.mkdir(parents=True)
+    if kind == "epoch17":
+        (home / "storage-format.json").write_bytes(b'{"writer_epoch":17}\n')
+
+    class ReachedInstall(Exception):
+        pass
+
+    def install(*_):
+        raise ReachedInstall
+
+    monkeypatch.setattr(agent_zeta, "install", install)
+    with pytest.raises(ReachedInstall):
+        agent_zeta.activate(
+            tmp_path,
+            None,
+            None,
+            (tmp_path / "agent.plist", None),
+            data,
+            None,
+            8100,
+            None,
+        )
+
+
+@pytest.mark.parametrize(
+    "kind", ["symlink", "dangling", "fifo", "directory", "hardlink", "parent-link"]
+)
+def test_activate_refuses_unsafe_storage_input(tmp_path, kind):
+    data = tmp_path / "data"
+    home = data / "agent/zeta"
+    outside = tmp_path / "outside"
+    outside.write_bytes(b'{"writer_epoch":17}\n')
+    manifest = home / "storage-format.json"
+    if kind == "parent-link":
+        data.symlink_to(tmp_path / "missing")
+    else:
+        home.mkdir(parents=True)
+        if kind == "symlink":
+            manifest.symlink_to(outside)
+        elif kind == "dangling":
+            manifest.symlink_to(outside.with_name("missing"))
+        elif kind == "fifo":
+            os.mkfifo(manifest)
+        elif kind == "hardlink":
+            os.link(outside, manifest)
+        else:
+            manifest.mkdir()
+    with pytest.raises(ValueError, match="manifest|storage-format.json|symlink"):
+        agent_zeta.activate(
+            tmp_path,
+            None,
+            None,
+            (tmp_path / "agent.plist", None),
+            data,
+            None,
+            8100,
+            None,
+        )
+    assert outside.read_bytes() == b'{"writer_epoch":17}\n'
