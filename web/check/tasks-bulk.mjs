@@ -222,14 +222,15 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
   await focusPaths(engine, type)
   const browser = await type.launch()
   try {
-    for (const width of [1440, 390, 320]) for (const colorScheme of ['light', 'dark']) {
+    for (const width of [390, 1440, 320]) for (const colorScheme of ['light', 'dark']) {
       const touch = width < 701
-      const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme, hasTouch: touch, serviceWorkers: 'block' })
+      const page = await browser.newPage({ viewport: { width, height: touch ? 844 : 900 }, colorScheme, hasTouch: touch, serviceWorkers: 'block' })
       page.setDefaultTimeout(8000)
       const tickets = Array.from({ length: 1000 }, (_, i) => make(i + 1))
       const events = [], batches = [], errors = []
       let rank = tickets.map((_, i) => i), held = null
       const seen = new Set()
+      let unavailable = false
       page.on('pageerror', error => errors.push(error.message))
       page.on('requestfailed', request => errors.push(`${request.url()} ${request.failure()?.errorText}`))
       // Settle the panel's reads before Escape closes it, so the unmount aborts none of them (as tasks-targets does).
@@ -251,7 +252,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       const settle = () => page.evaluate(() => window.settleReads())
       page.on('console', msg => {
         // The conflict is intentional and separately asserted.
-        if (msg.type() === 'error' && !msg.text().includes('409')) errors.push(msg.text())
+        if (!unavailable && msg.type() === 'error' && !msg.text().includes('409')) errors.push(msg.text())
       })
       const change = (n, fields) => {
         const row = tickets[n - 1]
@@ -263,7 +264,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         const reply = (json, status = 200) => route.fulfill({ json, status })
         switch (url.pathname) {
           case '/api/services': return reply({ services: [] })
-          case '/tasks/api/projects': return reply({ items: [resource], limit: 50, offset: 0, total: 1 })
+          case '/tasks/api/projects': return unavailable ? reply({}, 503) : reply({ items: [resource], limit: 50, offset: 0, total: 1 })
           case '/tasks/api/views': return reply({ items: [], limit: 100, offset: 0, total: 0 })
           case '/tasks/api/projects/UX/arcs': return reply({ items: [], limit: 50, offset: 0, total: 0 })
           case '/tasks/api/changes': {
@@ -317,8 +318,44 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       }
       const scroll = (n) => scroller.evaluate((node, top) => { node.scrollTop = top }, n)
       try {
+        const auditFailures = []
+        const audit = (check) => {
+          try { check() } catch (error) { auditFailures.push(error) }
+        }
+        // Start with the loader's project read failing, not the later ticket query.
+        unavailable = true
+        await page.goto(`${base}/tasks`)
+        await page.locator('main [role=alert]').waitFor()
+        const header = await page.locator('main').evaluate(main => ({
+          title: main.querySelector('h1')?.textContent,
+          standard: !!main.querySelector('header h1'),
+          description: main.querySelector('header p')?.textContent,
+        }))
+        audit(() => assert.deepEqual(header, { title: 'Tasks', standard: true, description: 'Browse and triage tickets.' },
+          'P-07: standard Tasks route header and description remain on initial loader failure'))
+        unavailable = false
         await page.goto(`${base}/tasks`)
         await row(1).waitFor()
+        // Scroll the actual nested list with input, before any programmatic paging.
+        const box = await scroller.boundingBox()
+        await page.mouse.move(box.x + box.width / 2, box.y + 120)
+        await page.mouse.wheel(0, 480)
+        await page.waitForFunction(() => document.querySelector('.tasks-tickets .list-column').scrollTop > 100)
+        const context = await scroller.evaluate(list => {
+          const bounds = list.getBoundingClientRect()
+          const group = list.querySelector('[data-task-group]').getBoundingClientRect()
+          const select = list.parentElement.querySelector('.list-select-mode').getBoundingClientRect()
+          return { chaining: getComputedStyle(list).overscrollBehaviorY,
+            sticky: Math.abs(group.top - bounds.top) <= 2,
+            selectTop: Math.round(select.top), selectBottom: Math.round(select.bottom),
+            listBottom: Math.round(bounds.bottom), viewportBottom: innerHeight }
+        })
+        if (touch) audit(() => assert.ok(context.selectTop >= context.listBottom && context.selectBottom <= context.viewportBottom,
+          `P-03: incomplete or detached mobile select control overlays the scrolling ticket rows: ${JSON.stringify(context)}`))
+        audit(() => assert.deepEqual({ chaining: context.chaining, sticky: context.sticky }, { chaining: 'auto', sticky: true },
+          'P-04: nested Tasks scroll must allow chaining and keep the group toolbar in its sticky list context'))
+        if (auditFailures.length) throw new AggregateError(auditFailures, `${engine} ${width} ${colorScheme}: Tasks polish`)
+        await scroll(0)
         const loaded = (n) => page.locator('.list-column > .sr-only').getByText(`${n} tickets`, { exact: false }).waitFor()
         // A focused row the reader scrolls away from does not pull the list back when the next page loads.
         await row(2).focus()
@@ -344,15 +381,6 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         const height = (await row(1).locator('..').boundingBox()).height
         if (!touch) assert.equal(height, 49, "direction A single-line desktop row")
         if (touch) {
-          // Idle, the touch `select` floats over the list: the list keeps the full height, and no `0 selected` shows.
-          const { room, inside } = await page.evaluate(() => {
-            const list = document.querySelector('.tasks-tickets .list-column').getBoundingClientRect()
-            const select = document.querySelector('.list-select-mode').getBoundingClientRect()
-            return { room: document.querySelector('.tasks-tickets .list-detail').getBoundingClientRect().bottom - list.bottom,
-              inside: select.top >= list.top && select.bottom <= list.bottom }
-          })
-          assert.equal(room, 0, `the idle bar takes no list height (${room}px)`)
-          assert.ok(inside, 'the idle select floats over the list')
           await selected(0)
           // The empty count stays rendered, so screen readers have the live region before its first change.
           assert.ok(await page.locator('.list-bulk [role=status]').evaluate(node => node.getClientRects().length > 0), 'the empty count stays in the accessibility tree')

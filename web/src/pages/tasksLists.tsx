@@ -5,7 +5,7 @@ import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef, useSt
 import { Link } from 'react-router'
 import { ListDetail, ListMore } from '../ListDetail'
 import { Ago } from '../Time'
-import { Button, Glyph, Input, Select, buttonStyle } from '../ui'
+import { Button, Glyph, Input, Note, Select, StatusBadge, buttonStyle } from '../ui'
 import { type Arc, type Doc, failure, get, isArc, isDoc, isPage, isProject, parseLabels, projectPath, type Page, type Priority, type Project, type Status, type Ticket, type TicketSummary, type TrashEntry } from './tasksApi'
 import { NEW, validLabel, statusName, type Filters, plural, statusOptions, priorityOptions } from './tasksFilters'
 import { ProjectForm, TicketForm, DocForm, InTrashOrWrongLink } from './tasksForms'
@@ -47,7 +47,7 @@ function Cell({ iso }: { iso: string }) {
 function GroupBar({ name, count, controls }: { name: string; count: number; controls?: ReactNode }) {
   return <div data-task-group="" className="sticky top-0 z-[2] flex min-h-[50px] flex-wrap items-center justify-between gap-x-2 bg-toolbar px-[16px] font-mono max-[700px]:px-[11px]">
     <h2 className="m-0 flex min-h-9 items-center gap-2 font-mono text-sm font-semibold capitalize">
-      <Glyph name="series" />{name}<span className="text-[11px] font-normal text-muted normal-case">{count} shown</span>
+      {name}<span className="text-xs font-normal text-muted normal-case tabular-nums">{count} shown</span>
     </h2>
     {controls && <div className="ml-auto [&_button]:capitalize">{controls}</div>}
   </div>
@@ -62,9 +62,9 @@ export function Projects({ data, path, q, filterControl, backFocus, onCreated, o
   return (
     <ListDetail items={rows} backLabel="back to projects" backFocus={backFocus}
       renderGroupHeader={(_, rows) => <GroupBar name="Projects" count={rows.length} controls={filterControl} />}
-      title={({ project }) => <><span className="tasks-key font-mono text-[12px]/[18px] shrink-0 text-muted font-normal">{project.key}</span><span className="row-title min-w-0 py-2 font-mono text-[16px]/[1.35] whitespace-normal wrap-anywhere">{project.name}</span></>}
+      title={({ project }) => <><span className="tasks-key font-mono text-[12px]/[18px] shrink-0 text-muted font-normal">{project.key}</span><span className="row-title min-w-0 py-2 font-mono text-sm/[1.45] whitespace-normal wrap-anywhere">{project.name}</span></>}
       meta={({ project }) => <>
-        {project.archived && <span className="cell wrap-anywhere text-end text-[12px] text-muted inline-block px-[6px] text-[11px]/[18px] font-medium no-underline whitespace-nowrap shrink-0 mr-[8px]">archived</span>}
+        {project.archived && <span className="cell mr-2"><StatusBadge>archived</StatusBadge></span>}
         <span className="cell wrap-anywhere text-end text-[12px] text-muted tasks-count w-[4.5rem] [@container(max-width:360px)]:w-auto [@container(max-width:360px)]:pr-(--spacing-gutter) [@container(max-width:360px)]:[&+.time]:hidden">{project.open_ticket_count} open</span>
         <Cell iso={project.updated_at} />
       </>}
@@ -72,7 +72,7 @@ export function Projects({ data, path, q, filterControl, backFocus, onCreated, o
       panel={(id, row) => id === NEW
         ? <ProjectForm onSaved={onCreated} />
         : <ProjectPanel key={id} projectKey={id} item={row?.project} onChanged={onChanged} onDeleted={onDeleted} />}>
-      {rows.length === 0 && <p className="list-note m-0 px-gutter py-3 text-muted">{q ? 'no projects match.' : 'no projects yet. choose new project to start one.'}</p>}
+      {rows.length === 0 && <p className="list-note m-0 max-w-reading px-gutter py-3 text-sm text-muted">{q ? 'no projects match.' : 'no projects yet. choose new project to start one.'}</p>}
       <More left={paging.total - paging.items.length} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
   )
@@ -94,23 +94,24 @@ export function Tickets({ path, filters, projects, arcs, anchor, filterControl, 
   }, [paging.items])
   const filtered = filters.arc || filters.status.length || filters.priority.length || filters.labels.some(validLabel) || filters.q
   // Keep each ticket one hit target; the title moves below key and priority on narrow lists.
-  return (<div ref={box} className={`tasks-tickets contents [&_.list-detail]:grid-rows-[minmax(0,1fr)_auto] [&_.list-column]:[grid-area:1/1] [&_.list-bulk]:static [&_.list-bulk]:[grid-area:2/1] [&_.list-bulk_.button]:min-w-target-pointer [&_.list-bulk[data-idle]]:[grid-area:1/1] [&_.list-bulk[data-idle]]:self-end [&_.list-bulk[data-idle]]:justify-self-stretch [&_.list-bulk[data-idle]]:z-[2] [&_.list-bulk[data-idle]]:bg-canvas [&_.list-bulk[data-idle]]:border-t [&_.list-bulk[data-idle]]:border-line-soft [&_.list-bulk[data-idle]_.list-select-mode]:-ml-[10px] [@media(max-width:700px),(pointer:coarse)]:[&_.list-detail:has(>.list-bulk[data-idle])>.list-column]:scroll-pb-[calc(var(--spacing-target-coarse)+16px)] [@media(max-width:700px),(pointer:coarse)]:[&_.list-column]:[-webkit-touch-callout:none] [@media(max-width:700px),(pointer:coarse)]:[&_.list-column]:[-webkit-tap-highlight-color:transparent] [@media(min-width:1101px)]:[&_.detail-panel]:[grid-row:1/3] [@media(max-width:1100px)]:[&_.list-detail.open>.detail-panel]:[grid-row:1/3]
-    [&_.row]:grid-cols-1 [&_.row>[data-id]]:box-border [&_.row>[data-id]]:grid [&_.row>[data-id]]:grid-cols-[104px_minmax(0,1fr)_94px] [&_.row>[data-id]]:gap-x-[16px] [&_.row>[data-id]]:py-[12.5px]
+  return (<div ref={box} className={`tasks-tickets contents [&_.list-detail]:grid-rows-[minmax(0,1fr)_auto] [&_.list-column]:[grid-area:1/1] [&_.list-bulk]:static [&_.list-bulk]:[grid-area:2/1] [&_.list-bulk_.button]:min-w-target-pointer [&_.list-detail]:border [&_.list-detail]:border-line-strong [&_.list-bulk]:border-t [&_.list-bulk]:border-line-strong [&_.list-bulk]:bg-toolbar [&_.list-bulk]:pb-[max(6px,env(safe-area-inset-bottom))] [&_.list-select-mode]:border [&_.list-select-mode]:border-line-control [@media(max-width:700px),(pointer:coarse)]:[&_.list-column]:[-webkit-touch-callout:none] [@media(max-width:700px),(pointer:coarse)]:[&_.list-column]:[-webkit-tap-highlight-color:transparent] [@media(min-width:1101px)]:[&_.detail-panel]:[grid-row:1/3] [@media(max-width:1100px)]:[&_.list-detail.open>.detail-panel]:[grid-row:1/3]
+    [&_.row]:grid-cols-1 [&_.row>[data-id]]:box-border [&_.row>[data-id]]:grid [&_.row>[data-id]]:grid-cols-[104px_minmax(0,1fr)_108px] [&_.row>[data-id]]:gap-x-[16px] [&_.row>[data-id]]:py-[12.5px]
     [@container(max-width:600px)]:[&_.row>[data-id]]:grid-cols-[auto_1fr] [@container(max-width:600px)]:[&_.row>[data-id]]:gap-y-1 [@container(max-width:600px)]:[&_.row>[data-id]]:px-[11px] [@container(max-width:600px)]:[&_.row>[data-id]>span[aria-hidden=true]:first-child]:w-[11px]`}>
     <ListDetail items={rows} backLabel="back to tickets" backFocus={backFocus} group={({ ticket }) => statusName(ticket.queueStatus)}
       renderGroupHeader={(name, rows, first) => <>
         <GroupBar name={name || (filters.view === 'history' ? 'History' : filters.view === 'active' ? 'Active' : 'Tickets')} count={rows.length} controls={first && filterControl} />
-        {first && rows.length > 0 && <div aria-hidden="true" className="grid h-[41px] grid-cols-[104px_minmax(0,1fr)_94px] items-center gap-x-[16px] px-[16px] font-mono text-xs text-muted [@container(max-width:600px)]:hidden">
+        {first && rows.length > 0 && <div aria-hidden="true" className="grid h-[41px] grid-cols-[104px_minmax(0,1fr)_108px] items-center gap-x-[16px] border-b border-line-strong px-[16px] font-mono text-xs text-muted [@container(max-width:600px)]:hidden">
           <span>Key</span><span>Title</span><span>Priority</span>
         </div>}
       </>}
       selectionMode="multiple" openOnClick bulkActions={(keys) => <TicketBulk keys={keys} rows={paging.items} />}
       title={({ ticket }) => <>
         <span className="tasks-key font-mono text-[12px] text-muted tabular-nums">{ticket.key}</span>
-        <span className="row-title min-w-0 font-mono text-[16px]/[1.35] whitespace-normal wrap-anywhere [@container(max-width:600px)]:col-span-full [@container(max-width:600px)]:row-start-2">{ticket.title}{ticket.status !== ticket.queueStatus && <span className="ml-2 font-mono text-xs text-muted">{statusName(ticket.status)}</span>}</span>
-        <span aria-hidden="true" className={`inline-flex items-center gap-1.5 font-mono text-[12px] capitalize ${ticket.priority === 'high' || ticket.priority === 'urgent' ? 'font-semibold text-fg' : 'text-muted'}`}>
-          <span>{({ urgent: '↑', high: '⌃', medium: '=', low: '⌄', none: '–' })[ticket.priority]}</span>
-          <span className="tasks-priority">{ticket.priority === 'none' ? 'no priority' : ticket.priority}</span>
+        <span className="row-title min-w-0 font-mono text-sm/[1.45] whitespace-normal wrap-anywhere [@container(max-width:600px)]:col-span-full [@container(max-width:600px)]:row-start-2">{ticket.title}{ticket.status !== ticket.queueStatus && <span className="ml-2 font-mono text-xs text-muted"><StatusBadge>{statusName(ticket.status)}</StatusBadge></span>}</span>
+        <span aria-hidden="true" className="flex items-center">
+          <StatusBadge tone={ticket.priority === 'urgent' ? 'bad' : ticket.priority === 'high' ? 'warn' : 'neutral'}>
+            <span className="tasks-priority">{ticket.priority === 'none' ? 'no priority' : ticket.priority}</span>
+          </StatusBadge>
         </span>
       </>}
       // Priority is visually inside the grid hit target, but remains row metadata, not part of the link name.
@@ -120,12 +121,12 @@ export function Tickets({ path, filters, projects, arcs, anchor, filterControl, 
         ? <TicketForm key={JSON.stringify([filters.project, filters.arc])} projects={projects} project={filters.project} arcs={arcs} arc={filters.arc} onSaved={onCreated} />
         : <TicketPanel key={id} ticketKey={id} onChanged={onChanged} onDeleted={onDeleted} />}>
       <p className="sr-only" aria-live="polite">{plural(rows.length, 'ticket')}{paging.hasMore ? ' shown, more available' : ''}</p>
-      {paging.error ? <p className="font-medium" role="alert">{failure(paging.error)}</p>
-        : paging.loading ? <p className="list-note m-0 px-gutter py-3 text-muted" role="status">loading…</p>
-        : paging.missing ? <p className="list-note m-0 px-gutter py-3 text-muted">{filters.arc && filters.arc !== 'none' ? <>arc unavailable. <Link to={`/tasks?${new URLSearchParams({ view: filters.view, ...(filters.project ? { project: filters.project } : {}) })}`}>clear arc filter</Link>.</> : <><InTrashOrWrongLink what={`project ${filters.project}`} q={filters.project ?? ''} />, or see <Link to="/tasks?view=tickets">all tickets</Link>.</>}</p>
+      {paging.error ? <Note tone="danger" role="alert" className="mx-gutter">{failure(paging.error)}</Note>
+        : paging.loading ? <p className="list-note m-0 max-w-reading px-gutter py-3 text-sm text-muted" role="status">loading…</p>
+        : paging.missing ? <p className="list-note m-0 max-w-reading px-gutter py-3 text-sm text-muted">{filters.arc && filters.arc !== 'none' ? <>arc unavailable. <Link to={`/tasks?${new URLSearchParams({ view: filters.view, ...(filters.project ? { project: filters.project } : {}) })}`}>clear arc filter</Link>.</> : <><InTrashOrWrongLink what={`project ${filters.project}`} q={filters.project ?? ''} />, or see <Link to="/tasks?view=tickets">all tickets</Link>.</>}</p>
         : rows.length === 0 && (filtered || projects.length
-          ? <p className="list-note m-0 px-gutter py-3 text-muted">{filtered ? 'no tickets match these filters.' : filters.view === 'history' ? 'no tickets in history yet. done and canceled tickets move here after seven days.' : 'no tickets in this queue. choose new ticket to add one.'}</p>
-          : <div className="empty-state px-gutter py-4 text-muted [&_p]:m-0 [&_p]:mb-2.5">
+          ? <p className="list-note m-0 max-w-reading px-gutter py-3 text-sm text-muted">{filtered ? 'no tickets match these filters.' : filters.view === 'history' ? 'no tickets in history yet. done and canceled tickets move here after seven days.' : 'no tickets in this queue. choose new ticket to add one.'}</p>
+          : <div className="empty-state max-w-reading px-gutter py-4 text-sm text-muted [&_p]:m-0 [&_p]:mb-2.5">
             <p>no projects yet. create a project first, then add tickets to it.</p>
             <span className="empty-actions flex flex-wrap gap-2"><Link data-primitive="" className={`${buttonStyle} button  h-control`} data-panel-opener="empty-tickets" to={`/tasks?view=projects&id=${NEW}`}>new project</Link></span>
           </div>)}
@@ -230,15 +231,15 @@ export function Docs({ data, path, filters, project, missing, filterControl, bac
   return (
     <ListDetail items={paging.items} backLabel="back to docs" backFocus={backFocus}
       renderGroupHeader={(_, rows) => <GroupBar name="Docs" count={rows.length} controls={filterControl} />}
-      title={(doc) => <><Glyph name="text" /><span className="row-title min-w-0 py-2 font-mono text-[16px]/[1.35] whitespace-normal wrap-anywhere">{doc.title}</span></>}
+      title={(doc) => <><Glyph name="text" /><span className="row-title min-w-0 py-2 font-mono text-sm/[1.45] whitespace-normal wrap-anywhere">{doc.title}</span></>}
       meta={(doc) => <Cell iso={doc.updated_at} />}
       href={() => null}
       panel={(id, row) => id === NEW
         ? project ? <DocForm key={project.key} project={project.key} onSaved={onCreated} /> : <p className="text-muted">choose a project first.</p>
         : <DocPanel key={id} docId={id} item={row} onChanged={onChanged} onDeleted={onDeleted} />}>
-      {!filters.project ? <p className="list-note m-0 px-gutter py-3 text-muted">docs belong to a project. choose one above or <Link to="/tasks?view=projects">browse projects</Link>.</p>
-        : missing ? <p className="list-note m-0 px-gutter py-3 text-muted"><InTrashOrWrongLink what={`project ${filters.project}`} q={filters.project} />.</p>
-        : paging.items.length === 0 && <p className="list-note m-0 px-gutter py-3 text-muted">{filters.q ? 'no docs match.' : `no docs in ${filters.project} yet. choose new doc to write one.`}</p>}
+      {!filters.project ? <p className="list-note m-0 max-w-reading px-gutter py-3 text-sm text-muted">docs belong to a project. choose one above or <Link to="/tasks?view=projects">browse projects</Link>.</p>
+        : missing ? <p className="list-note m-0 max-w-reading px-gutter py-3 text-sm text-muted"><InTrashOrWrongLink what={`project ${filters.project}`} q={filters.project} />.</p>
+        : paging.items.length === 0 && <p className="list-note m-0 max-w-reading px-gutter py-3 text-sm text-muted">{filters.q ? 'no docs match.' : `no docs in ${filters.project} yet. choose new doc to write one.`}</p>}
       <More left={paging.total - paging.items.length} more={paging.more} loadMore={() => void paging.loadMore()} />
     </ListDetail>
   )

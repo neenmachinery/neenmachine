@@ -1,12 +1,12 @@
 import { FilterDisclosure } from '../FilterDisclosure'
 import { useQueryClient } from '@tanstack/react-query'
 import { feedRunning, refreshTickets, useTaskChanges } from './tasksQuery'
-import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+import { type MouseEvent, type Ref, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { data, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigation, useNavigationType, useRevalidator } from 'react-router'
 import { notice } from '../notice'
-import { Button, type ChoiceOption, PageHeader, Glyph } from '../ui'
+import { Button, type ChoiceOption, PageHeader, Glyph, Note } from '../ui'
 import { selectRow, setUrlParams, type ParamChanges, useUrlParams, useUrlSearch } from '../urlParams'
-import { ApiError, type Arc, type Doc, get, type ChangePage, isArc, isChangePage, isDoc, isPage, isProject, type Page, type Project, projectPath, query, type TrashEntry } from './tasksApi'
+import { ApiError, type Arc, type Doc, get, type ChangePage, isArc, isChangePage, isDoc, isPage, isProject, type Page, type Project, projectPath, query, unreachable, type TrashEntry } from './tasksApi'
 import { TaskViewSwitcher, TicketFilters, ticketFilterCount, pageSize, NEW, isTicketView, statusName, readFilters, ticketListPath, plural } from './tasksFilters'
 import { hasTaskDraft, TaskDraftGuard } from './tasksForms'
 import { SessionDraftScope, useDraftScope } from '../sessionDraft'
@@ -25,17 +25,19 @@ async function orMissing<T>(load: Promise<T>, codes = ['project_not_found']): Pr
 }
 
 export async function loader(args: LoaderFunctionArgs) {
+  const filters = readFilters(new URL(args.request.url).searchParams)
   try {
-    return await loadTasks(args)
+    return await loadTasks(args.request.signal, filters)
   } catch (error) {
-    if (error instanceof TypeError || (error instanceof ApiError && error.status >= 500)) throw error
+    if (args.request.signal.aborted) throw error
+    // Keep service outages in the route's data region, not in the app error boundary.
+    if (error instanceof TypeError || (error instanceof ApiError && error.status >= 500)) return { filters, unavailable: true as const }
     if (error instanceof ApiError) throw data(error.message, { status: error.status })
     throw data('the tasks service sent a response this page cannot read.', { status: 500 })
   }
 }
 
-async function loadTasks({ request: { url, signal } }: LoaderFunctionArgs) {
-  const filters = readFilters(new URL(url).searchParams)
+async function loadTasks(signal: AbortSignal, filters: ReturnType<typeof readFilters>) {
   const { view, project, q } = filters
   if (view === 'trash') return { filters, trash: true as const }
   // The change feed's first cursor, read beside the loader's reads and before any ticket query of this page,
@@ -72,18 +74,44 @@ export function shouldRevalidate({ currentUrl, nextUrl, defaultShouldRevalidate 
 
 export function Component() {
   const data = useLoaderData<typeof loader>()
-  const previousTrash = useRef(data.trash)
+  const trash = 'trash' in data && data.trash
+  const previousTrash = useRef(trash)
   const { search } = useLocation()
   const navigationType = useNavigationType()
   useEffect(() => {
-    if (previousTrash.current === data.trash) return
-    previousTrash.current = data.trash
+    if (previousTrash.current === trash) return
+    previousTrash.current = trash
     // Run after the old menu closes and any restored task panel takes focus.
-    if (data.trash || navigationType === 'POP' || !new URLSearchParams(search).has('id')) {
+    if (trash || navigationType === 'POP' || !new URLSearchParams(search).has('id')) {
       document.querySelector<HTMLElement>('[data-task-view-trigger]')?.focus({ preventScroll: true })
     }
-  }, [data.trash, navigationType, search])
+  }, [trash, navigationType, search])
+  if ('unavailable' in data) return <TasksUnavailable filters={data.filters} />
   return data.trash ? <TasksTrash filters={data.filters} /> : <TaskWorkspace data={data} />
+}
+
+const workspaceStyle = 'tasks mx-auto box-border flex h-full w-full max-w-data flex-col px-[48px] pt-6 max-[900px]:px-5 max-[700px]:pt-3'
+
+function TasksHeader({ noun, opener, onCreate }: { noun?: string; opener?: Ref<HTMLButtonElement>; onCreate?: () => void }) {
+  return <PageHeader title="Tasks" description="Browse and triage tickets." action={noun && (
+    <Button ref={opener} className="primary shrink-0 px-[14px] max-[700px]:min-h-target-coarse max-[700px]:px-[10px]"
+      disabled={!onCreate} onClick={onCreate} aria-label={`new ${noun}`}><Glyph name="plus" />New {noun}</Button>
+  )} />
+}
+
+function TasksUnavailable({ filters }: { filters: ReturnType<typeof readFilters> }) {
+  const { revalidate, state } = useRevalidator()
+  const noun = filters.view === 'projects' ? 'project' : filters.view === 'docs' ? (filters.project ? 'doc' : undefined) : 'ticket'
+  return <main className={workspaceStyle}>
+    <title>Tasks · neenmachine</title>
+    <TasksHeader noun={noun} />
+    <div className="mt-[43px]">
+      <Note tone="danger" className="mt-0">
+        <p role="alert">{unreachable}</p>
+        <Button busy={state !== 'idle'} onClick={() => void revalidate()}>retry</Button>
+      </Note>
+    </div>
+  </main>
 }
 
 function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loader>>, { trash: false }> }) {
@@ -199,13 +227,11 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
   )
   return (
     <SessionDraftScope value={drafts.slots}>
-    <main ref={main} className="tasks mx-auto box-border flex h-full w-full max-w-data flex-col px-[48px] pt-6 max-[900px]:[--tasks-gutter:20px] max-[900px]:px-(--tasks-gutter) max-[700px]:pt-3 [@media(max-width:700px)]:[&_.list-bulk:not([data-idle])]:-mx-(--tasks-gutter) [&_.list-detail]:min-h-0 [&_.list-detail]:flex-1 [&_.list-column]:h-full [&_.list-column]:overflow-auto [&_:is(.list-column,.detail-panel)]:box-border [&_:is(.list-column,.detail-panel)]:pb-[calc(var(--spacing-notice-action)+42px+env(safe-area-inset-bottom))] [&_.panel-bar]:justify-start [&_.panel-bar_.button]:min-h-(--spacing-target-coarse) [&_.panel-bar_.button]:min-w-(--spacing-target-coarse)
-      [&_.list-column]:[--group-label-height:50px] [&_.rows>.row]:min-h-[47px] [&_.rows>.row]:grid-cols-[minmax(0,1fr)] [&_.rows>.row:nth-child(odd):not([data-current],[data-picked])]:bg-stripe [@media(hover:hover)_and_(pointer:fine)]:[&_.rows>.row:not([data-current],[data-picked]):hover]:bg-hover [&_.rows>.row>[data-id]]:min-h-[47px] [&_.rows>.row>[data-id]]:min-w-0 [&_.rows>.row>[data-id]]:px-[16px]" aria-busy={pending || undefined} onClickCapture={rememberPanelOpener}>
+    <main ref={main} className={`${workspaceStyle} [&_.list-detail]:min-h-0 [&_.list-detail]:flex-1 [&_.list-column]:h-full [&_.list-column]:overflow-auto [&_.list-column]:overscroll-auto [&_.list-column]:scrollbar-thin [&_.list-column]:[scrollbar-color:var(--color-line-strong)_var(--color-canvas)] [&_:is(.list-column,.detail-panel)]:box-border [&_:is(.list-column,.detail-panel)]:pb-[calc(var(--spacing-notice-action)+42px+env(safe-area-inset-bottom))] [&_.panel-bar]:justify-start [&_.panel-bar_.button]:min-h-(--spacing-target-coarse) [&_.panel-bar_.button]:min-w-(--spacing-target-coarse)
+      [&_.list-column]:[--group-label-height:50px] [&_.rows>.row]:min-h-[47px] [&_.rows>.row]:grid-cols-[minmax(0,1fr)] [&_.rows>.row:nth-child(odd):not([data-current],[data-picked])]:bg-stripe [@media(hover:hover)_and_(pointer:fine)]:[&_.rows>.row:not([data-current],[data-picked]):hover]:bg-hover [&_.rows>.row>[data-id]]:min-h-[47px] [&_.rows>.row>[data-id]]:min-w-0 [&_.rows>.row>[data-id]]:px-[16px]`} aria-busy={pending || undefined} onClickCapture={rememberPanelOpener}>
       <title>{`${view}${current ? ` · ${current.key}` : ''} · tasks · neenmachine`}</title>
-      <PageHeader title="Tasks" description="Browse and triage tickets." action={(view !== 'docs' || (current && !missing)) && (
-          <Button ref={createOpener} type="button" className="primary shrink-0 px-[14px] max-[700px]:min-h-target-coarse max-[700px]:px-[10px]" onClick={() => void setUrlParams(selectRow(params, NEW), { push: true })}
-            aria-label={`new ${noun}`}><Glyph name="plus" />New {noun}</Button>
-        )} />
+      <TasksHeader noun={view !== 'docs' || (current && !missing) ? noun : undefined} opener={createOpener}
+        onCreate={() => void setUrlParams(selectRow(params, NEW), { push: true })} />
       <div className="flex min-h-[43px] shrink-0 items-center justify-end">
         <span className="inline-flex min-w-0 items-center gap-[4px] text-xs [&>.button]:flex-none [@media(max-width:700px)]:flex-1 [@media(max-width:700px)]:justify-end" role="status">
           {changes.paused && <span className="min-w-0 truncate text-muted">updates paused</span>}
