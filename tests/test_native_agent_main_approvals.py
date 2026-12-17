@@ -24,7 +24,7 @@ from test_native_agent_main_runner import (
     main_wake,
     runner_for,
 )
-from test_native_agent_main_thread import bind_fixture, inbound, rows
+from test_native_agent_main_thread import inbound, rows
 
 ACTOR = "a" * 64
 
@@ -132,7 +132,6 @@ def harness(monkeypatch):
 async def start_root(peer, path, tools, publish):
     main = await MainThread.open()
     item = await main.enqueue(inbound("proposal"))
-    await bind_fixture(main)
     runner = runner_for(main, path, tools=tools, publish=publish)
     return main, item, runner, asyncio.create_task(runner.run())
 
@@ -254,7 +253,6 @@ def test_authority_cross_product(tmp_path, monkeypatch, channel, kind, reconnect
         item = await main.enqueue(
             replace(inbound("matrix", channel=channel), authority="interactive")
         )
-        await bind_fixture(main)
         peer.kind = kind
         if reconnect:
             peer.fault = ("send", "after")
