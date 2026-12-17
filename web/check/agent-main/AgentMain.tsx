@@ -1,5 +1,5 @@
 // The main agent page: one canonical thread, no "new conversation" action (NM-248 S4W, dormant until S4B routes it).
-import { type RefObject, useEffect, useId, useRef, useState } from 'react'
+import { type KeyboardEvent, type RefObject, useEffect, useId, useRef, useState } from 'react'
 import { Button, composing, Glyph, Note, PageHeader, SearchField, StateMessage, StatusBadge, useDesktop } from '../../src/ui'
 import { ApprovalCard } from '../../src/pages/AgentApproval'
 import type { Approval, Decision, Tool } from '../../src/pages/agentApi'
@@ -40,16 +40,22 @@ function blockDetail(kind: BlockKind) {
 }
 
 // Desktop: the block as a note. The phone shows the block once, in the composer's hint (see Composer).
-function Blocked({ thread }: { thread: MainThread }) {
+function Blocked({ thread, desktop }: { thread: MainThread; desktop: boolean }) {
   const { kind, warnings } = thread
   if (kind === 'ready') {
     const lines = warningLines(warnings)
     return lines.length ? <Note tone="warn" className="my-0! max-w-none! text-[13px]/[20px]!"><p className="m-0">{lines.join('; ')}.</p></Note> : null
   }
-  return <Note tone={kind === 'configuration' ? 'danger' : 'warn'} className="my-0! max-w-none! text-[13px]/[20px]! max-[700px]:hidden">
+  // One source for the split (`useDesktop`): exactly one of this note and the composer's phone disclosure shows.
+  if (!desktop) return null
+  return <Note tone={blockTone(kind)} className="my-0! max-w-none! text-[13px]/[20px]!">
     <p className="m-0"><strong>{status(thread).text}</strong></p><p className="m-0 mt-0.5">{blockDetail(kind)}</p>
   </Note>
 }
+
+// Danger only for a configuration block; transport and limit blocks are warnings everywhere.
+const blockTone = (kind: BlockKind) => kind === 'configuration' ? 'danger' : 'warn'
+const toneText = { danger: 'text-danger', warn: 'text-orange' } as const
 
 function disabledReason(kind: BlockKind, thread: MainThread) {
   if (kind === 'configuration') return `sending is off: engine unavailable (${cause(thread)}).`
@@ -68,8 +74,8 @@ function Composer({ thread, field }: { thread: MainThread; field: RefObject<HTML
   // The live region holds only this text; the error alert and the stop control sit beside it.
   const line = outgoing?.retrying ? <span className="text-orange">sending, retrying (attempt {outgoing.attempt + 1})</span>
     : outgoing ? 'sending…'
-    : loading ? 'loading the main thread…'
-    : reason && desktop ? <span className="text-danger">{reason}</span>
+    : loading ? (thread.loadError ? 'sending is off until the thread loads.' : 'loading the main thread…')
+    : reason && desktop ? <span className={toneText[blockTone(kind)]}>{reason}</span>
     : delivery.error ? undefined
     : delivery.notice ? delivery.notice
     : <span className="hidden pointer-fine:inline">enter to send, shift+enter for a new line</span>
@@ -97,7 +103,7 @@ function Composer({ thread, field }: { thread: MainThread; field: RefObject<HTML
         {!outgoing && delivery.error && <span className="min-w-0 text-danger wrap-anywhere" role="alert">{delivery.error}</span>}
         {/* The phone shows a block once, here, with its meaning one tap away. */}
         {!desktop && kind !== 'ready' && !loading && !outgoing && <details className="group min-w-0 basis-full">
-          <summary className={`flex min-h-target-coarse cursor-pointer list-none items-center gap-2 outline-none focus-visible:focus-indicator [&::-webkit-details-marker]:hidden ${kind === 'configuration' ? 'text-danger' : 'text-orange'}`}>
+          <summary className={`flex min-h-target-coarse cursor-pointer list-none items-center gap-2 outline-none focus-visible:focus-indicator [&::-webkit-details-marker]:hidden ${toneText[blockTone(kind)]}`}>
             <span className="min-w-0 flex-1 wrap-anywhere">{reason ?? `${status(thread).text}: you can still send.`}</span>
             <span className="shrink-0 text-muted group-open:hidden">more</span><span className="hidden shrink-0 text-muted group-open:inline">less</span>
           </summary>
@@ -131,6 +137,13 @@ function Search({ query }: { query: string }) {
   </div>
 }
 
+// A held Enter or Space repeats its keydown; on a queue or approval control each repeat would act on whatever has focus
+// next. Only a fresh key press acts there.
+function ignoreHeldKeys(event: KeyboardEvent) {
+  if (event.repeat && (event.key === 'Enter' || event.key === ' ') && event.target instanceof HTMLButtonElement
+    && event.target.closest('[data-event], article')) event.preventDefault()
+}
+
 export function AgentMain() {
   const thread = useMainThread()
   const desktop = useDesktop()
@@ -141,19 +154,25 @@ export function AgentMain() {
   const field = useRef<HTMLTextAreaElement>(null)
   const tray = useRef<HTMLElement>(null)
   const approvalsHeading = useRef<HTMLHeadingElement>(null)
-  const summary = useRef<HTMLButtonElement>(null)
+  const summary = useRef<HTMLElement | null>(null)
+  const summaryRef = (el: HTMLElement | null) => { summary.current = el }
   const returning = useRef(false)
   useEffect(() => {
     if (!history && returning.current) historyButton.current?.focus()
     returning.current = false
   }, [history])
   const { active, queue } = thread
-  // After a confirmed decision the card's buttons are gone: focus the next waiting card, else the approvals heading.
-  const approvals = { ...thread.approvals, async decide(approval: Approval, decision: Decision) {
-    const index = thread.approvals.pending.findIndex((row) => row.id === approval.id)
-    if (!await thread.approvals.decide(approval, decision)) return
-    afterRender(() => land(tray.current?.querySelectorAll('article')[index]?.querySelector('button'),
-      tray.current?.querySelector('article button'), approvalsHeading.current, summary.current))
+  const owner = thread.approvals
+  // The shape the shared ApprovalCard takes: a decision that resolves to nothing.
+  const approvals = { ...owner, async decide(approval: Approval, decision: Decision) { await owner.decide(approval, decision) } }
+  // Tray cards only: after a confirmed decision the card's buttons are gone, so focus the next waiting card itself (never
+  // its decision buttons, so a second Enter cannot approve it), else the approvals heading. An inline transcript card keeps
+  // the reader's place.
+  const trayApprovals = { ...approvals, async decide(approval: Approval, decision: Decision) {
+    const index = owner.pending.findIndex((row) => row.id === approval.id)
+    if (!await owner.decide(approval, decision)) return
+    afterRender(() => land(tray.current?.querySelectorAll('[data-approval]')[index], tray.current?.querySelector('[data-approval]'),
+      approvalsHeading.current, summary.current))
   } }
   const cards = new Map(approvals.pending.map((row) => [row.id, row]))
   for (const row of approvals.settled.values()) cards.set(row.id, row)
@@ -167,11 +186,13 @@ export function AgentMain() {
     ? { id: thread.conversationId, title: 'main agent', running: !!active, updated_at: '', archived_at: null } : undefined
   const empty = conversation && !thread.messages.length && !thread.tools.length && !thread.partial
   // The phone folds the queue and the approvals into one summary row; it names waiting approvals above the fold.
-  const collapsed = !desktop && !expanded
   const waiting = queue.filter((item) => item.event_id !== active?.event_id).length
   const pending = approvals.pending.length
+  // Nothing to expand: the summary is plain text, not a toggle.
+  const idle = !!thread.conversationId && !active && !waiting && !pending
+  const collapsed = !desktop && (!expanded || idle)
   const counts = `${active ? 'running 1' : 'idle'} · waiting ${waiting}${pending ? ` · ${pending} approval${pending > 1 ? 's' : ''}` : ''}`
-  return <main className="agent-main mx-auto box-border flex h-full w-full max-w-data flex-col px-12 pt-6 max-[900px]:px-5 max-[700px]:px-0 max-[700px]:pt-3 max-[700px]:[&_button]:min-h-target-coarse">
+  return <main onKeyDownCapture={ignoreHeldKeys} className="agent-main mx-auto box-border flex h-full w-full max-w-data flex-col px-12 pt-6 max-[900px]:px-5 max-[700px]:px-0 max-[700px]:pt-3 max-[700px]:[&_button]:min-h-target-coarse">
     <title>main agent · neenmachine</title>
     <div className="mb-2 shrink-0 max-[700px]:px-gutter">
       <PageHeader title="main agent" description={<span className="inline-flex flex-wrap items-baseline gap-x-2">
@@ -182,7 +203,7 @@ export function AgentMain() {
       <div className="grid shrink-0 gap-2 bg-toolbar px-gutter py-1.5 [&_.search-field]:w-full [&_.search-field]:max-w-[26rem]">
         <SearchField label="search the main thread" placeholder="search the main thread" value={query} onChange={(value) => setQuery(value.slice(0, 200))} />
       </div>
-      <div className="grid shrink-0 gap-2 px-gutter pt-2 empty:hidden"><Blocked thread={thread} />{thread.hasOlder && !q && desktop &&
+      <div className="grid shrink-0 gap-2 px-gutter pt-2 pb-2 empty:hidden"><Blocked thread={thread} desktop={desktop} />{thread.hasOlder && !q && desktop &&
         <p className="m-0 font-mono text-[12px]/[18px] text-muted">showing the newest 200 messages. search to find older ones.</p>}</div>
       <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto_auto] min-[1100px]:grid-cols-[minmax(0,1fr)_minmax(16rem,22rem)] min-[1100px]:grid-rows-[minmax(0,1fr)_auto]">
         <div className="flex min-h-0 min-w-0 flex-col">
@@ -194,16 +215,21 @@ export function AgentMain() {
         </div>
         <div className="min-w-0 min-[1100px]:col-start-1 min-[1100px]:row-start-2"><Composer thread={thread} field={field} /></div>
         <aside className="grid min-h-0 min-w-0 content-start gap-3 overflow-y-auto pb-3 max-[1099px]:max-h-[28dvh] min-[1100px]:col-start-2 min-[1100px]:row-span-2 min-[1100px]:row-start-1 min-[1100px]:border-s min-[1100px]:border-line-soft min-[1100px]:pt-2 max-[700px]:pb-1" aria-label="queue and approvals">
-          {!desktop && <div className="px-gutter"><Button ref={summary} className="w-full justify-between! px-2!" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
-            <span className="min-w-0 text-start wrap-anywhere tabular-nums">{thread.conversationId ? counts : 'queue'}</span><span className="shrink-0 text-muted">{expanded ? 'hide' : 'show'}</span>
-          </Button></div>}
+          {!desktop && <div className="px-gutter">{idle
+            ? <p ref={summaryRef} tabIndex={-1} className="m-0 flex min-h-target-coarse items-center px-2 font-mono text-[13px]/[20px] text-muted tabular-nums outline-none focus-visible:focus-indicator">{counts}</p>
+            : <Button ref={summaryRef} className="w-full justify-between! px-2!" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
+              <span className="min-w-0 text-start wrap-anywhere tabular-nums">{thread.conversationId ? counts : 'queue'}</span><span className="shrink-0 text-muted">{expanded ? 'hide' : 'show'}</span>
+            </Button>}</div>}
           <MainQueue thread={thread} collapsed={collapsed} fallback={() => summary.current} />
           <section ref={tray} className="mx-auto box-border grid w-full max-w-[46rem] gap-2 px-gutter empty:hidden" aria-label="pending approvals">
             {!collapsed && <>
-              <h2 ref={approvalsHeading} tabIndex={-1} className="m-0 font-mono text-[13px]/[20px] font-normal text-muted outline-none focus-visible:focus-indicator">
+              <h2 ref={approvalsHeading} tabIndex={-1} className="m-0 font-mono text-[13px]/[20px] font-normal text-muted outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
                 approvals {thread.conversationId && <span className="tabular-nums">· {pending} pending</span>}
               </h2>
-              {approvals.pending.map((approval) => <ApprovalCard key={approval.id} approval={approval} approvals={approvals} />)}
+              {approvals.pending.map((approval) => <div key={approval.id} data-approval="" role="group" tabIndex={-1}
+                aria-label={`approval: ${approval.action} ${approval.target.label}`} className="min-w-0 outline-none focus-visible:focus-indicator">
+                <ApprovalCard approval={approval} approvals={trayApprovals} />
+              </div>)}
             </>}
             {approvals.error && <Note tone="danger" className="my-0! max-w-none! text-[13px]/[20px]!"><p className="m-0" role="alert">{approvals.error}</p></Note>}
           </section>

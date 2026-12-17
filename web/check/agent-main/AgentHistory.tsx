@@ -31,7 +31,7 @@ function Detail({ id, approvals, onBack }: { id: string; approvals: Approvals; o
     {/* The one bar of the detail. On the phone the title takes its own row below the back button. */}
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 bg-toolbar px-gutter py-2">
       <Button onClick={onBack}>back to history</Button>
-      <h3 id="legacy-detail-title" ref={heading} tabIndex={-1} className="m-0 min-w-0 flex-1 font-mono text-[15px]/[22px] font-normal wrap-anywhere outline-none focus-visible:focus-indicator max-[700px]:order-last max-[700px]:basis-full">
+      <h3 id="legacy-detail-title" ref={heading} tabIndex={-1} className="m-0 min-w-0 flex-1 font-mono text-[15px]/[22px] font-normal wrap-anywhere outline-none focus-visible:focus-indicator focus-visible:outline-offset-3 max-[700px]:order-last max-[700px]:basis-full">
         {value?.title ?? 'conversation'}
       </h3>
       <span className="ms-auto font-mono text-[12px]/[18px] text-muted">read-only</span>
@@ -55,7 +55,7 @@ export function AgentHistory({ approvals, onClose }: { approvals: Approvals; onC
   }, [open])
   return <section className="flex min-h-0 flex-1 flex-col" aria-labelledby="legacy-history-title">
     <div className={`flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-toolbar px-gutter py-2 ${open ? 'hidden' : ''}`}>
-      <h2 id="legacy-history-title" ref={heading} tabIndex={-1} className="m-0 font-mono text-[15px]/[22px] font-normal outline-none focus-visible:focus-indicator">
+      <h2 id="legacy-history-title" ref={heading} tabIndex={-1} className="m-0 font-mono text-[15px]/[22px] font-normal outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
         legacy history <span className="text-[12px] text-muted">read-only</span>
       </h2>
       <Button onClick={onClose}>back to main agent</Button>

@@ -1,7 +1,7 @@
 // NM-248 S4W local gate for the dormant main-agent page. Not a CI step; one browser process at a time.
 //   node web/check/agent-main.mjs                     # Chromium and WebKit, 1440/1920/390, light and dark
 //   node web/check/agent-main.mjs --engine webkit     # one engine
-//   node web/check/agent-main.mjs --shots <dir>       # only Chromium screenshots of the harness: ready and a policy block
+//   node web/check/agent-main.mjs --shots <dir>       # only Chromium screenshots (1440, 390, light) of the changed states
 // Builds the app and the harness into a temporary directory (web/dist is untouched), serves them with a fixture API
 // on 127.0.0.1, and removes everything when done.
 import assert from 'node:assert/strict'
@@ -68,7 +68,7 @@ async function api(req, res, url) {
   if (req.method !== 'GET') fx.writes.push(`${req.method} ${url.pathname}`)
   const path = url.pathname.replace(/^\/agent\/api/, '')
   let match
-  if (path === '/main') return reply(snapshot())
+  if (path === '/main') return fx.broken ? reply({ error: 'boom' }, 500) : reply(snapshot())
   if (path === '/main/events') {
     const after = Number(req.headers['last-event-id'] ?? 0)
     fx.opens.push(after)
@@ -104,7 +104,7 @@ async function api(req, res, url) {
       const ended = { event_id: id, channel: fx.active.channel, reason: 'user_stop', requested_by: 'web' }
       fx.active = null
       emitQueue(ended)
-    }, 300)
+    }, fx.stopDelay ?? 300)
     return reply({}, 202)
   }
   if (path === '/main/search') return reply({ results: [{ message_id: 'a-1', role: 'assistant', snippet: [{ text: 'answer 1: the ', hit: false }, { text: 'deploy', hit: true }, { text: ' is green.', hit: false }] }] })
@@ -171,6 +171,7 @@ const focused = (page) => page.evaluate(() => {
   const el = document.activeElement
   return `${el?.localName} ${el?.getAttribute('aria-label') ?? el?.textContent?.trim() ?? ''}`
 })
+const ringShown = (page) => page.evaluate(() => document.activeElement?.matches(':focus-visible') ?? false)
 // Focus moves after the write's answer: wait up to 3 s for it, then assert.
 async function focusIs(page, pattern, what) {
   for (let end = Date.now() + 3000; Date.now() < end && !pattern.test(await focused(page));) await page.waitForTimeout(50)
@@ -207,6 +208,18 @@ async function open(browser, viewport, colorScheme, origin) {
   // Markdown renders in a worker: wait for it before measuring or capturing.
   await page.locator('.agent-assistant strong').last().waitFor()
   return { context, page, errors }
+}
+
+// A page that does not reach the ready state (empty thread, load error).
+async function openBare(browser, viewport, origin) {
+  const mobile = viewport.width < 700
+  const context = await browser.newContext({ viewport, colorScheme: 'light', hasTouch: mobile, isMobile: mobile, serviceWorkers: 'block', reducedMotion: 'reduce' })
+  await context.route('**/*', (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
+  const page = await context.newPage()
+  page.setDefaultTimeout(5000)
+  await page.goto(origin + harness)
+  await page.getByRole('heading', { name: 'main agent', level: 1 }).waitFor()
+  return { context, page }
 }
 
 async function scenarios(browser, origin, viewport) {
@@ -252,7 +265,7 @@ async function scenarios(browser, origin, viewport) {
     await expand(page)
     await page.getByRole('button', { name: 'cancel queued web message 1' }).click()
     await page.locator('[data-event="e-web"]').waitFor({ state: 'detached' })
-    await focusIs(page, /^button cancel queued imessage message/, 'focus moves to the next row\'s control')
+    await focusIs(page, /^li queued.* imessage message: is the build green/, 'focus moves to the next row itself, not its control')
     await announced(page, 'cancelled: summarize the open NM tickets')
     await page.getByRole('button', { name: /cancel queued imessage message/ }).click()
     await page.locator('[data-event="e-im"]').waitFor({ state: 'detached' })
@@ -268,14 +281,21 @@ async function scenarios(browser, origin, viewport) {
     // The server dropped e-im without a queue event: the page still shows it, and the cancel is refused.
     fx.queue = fx.queue.filter((row) => row.event_id !== 'e-im')
     await page.getByRole('button', { name: 'cancel queued imessage message 2' }).click()
-    await page.getByText('that message is no longer queued.').waitFor()
+    const reason = page.getByText('that message is no longer queued.')
+    await reason.waitFor()
+    // The stale row is gone with its cancel, and the reason is in view (on the phone: right below the summary row).
+    await page.locator('[data-event="e-im"]').waitFor({ state: 'detached' })
+    assert.ok(await reason.evaluate((el) => { const box = el.getBoundingClientRect(); return box.top >= 0 && box.bottom <= innerHeight
+      && document.elementFromPoint(box.left + 2, box.top + box.height / 2)?.closest('[role=alert]') !== null }), 'the reason is visible')
+    await focusIs(page, /^h2 queue|^button running/, 'focus on the heading (or the phone summary)')
   })
 
   await step('stop an imessage-started turn from web: sender notice (Q5), focus moves on', async (page) => {
     await expand(page)
     await page.getByRole('button', { name: 'stop running imessage turn' }).click()
-    await focusIs(page, /^button cancel queued web message 1/, 'focus moves to the next row\'s control')
+    await focusIs(page, /^li queued.* web message: summarize/, 'focus moves to the next row itself')
     await announced(page, 'stopping: check the backup status')
+    await announced(page, 'stopped: check the backup status')
     await page.getByText('the sender got a “stopped from web” text').waitFor()
     assert.equal(await page.getByRole('button', { name: 'stop running imessage turn' }).count(), 0)
     assert.deepEqual(fx.writes, ['POST /agent/api/main/queue/e-run/abort'])
@@ -359,7 +379,8 @@ async function scenarios(browser, origin, viewport) {
     await field.fill('first try')
     await field.press('Enter').catch(() => {})
     if (phone) await page.getByRole('button', { name: 'send message' }).click()
-    await page.getByText('engine unavailable (protocol_mismatch)').waitFor()
+    await page.getByText('sending is off: the engine is unavailable. your draft is kept.').waitFor()
+    assert.equal(await page.getByText('protocol_mismatch').count(), 0, 'fixed copy: the server detail is not echoed')
     assert.equal(await field.inputValue(), 'first try')
     await page.getByRole('button', { name: 'send message' }).click()
     await page.getByText('daily message limit reached; resets at 00:00 UTC. send again').waitFor()
@@ -395,7 +416,11 @@ async function scenarios(browser, origin, viewport) {
       if (off) {
         assert.equal(await page.getByRole('button', { name: 'send message' }).isDisabled(), true)
         assert.ok(await field.evaluate((el) => { el.focus(); el.select(); return el.selectionEnd - el.selectionStart }) > 0, 'the draft can be selected')
-        await page.getByText(`sending is off: ${kind === 'limit' ? expected : 'engine unavailable'}`).first().waitFor()
+        const reason = page.getByText(`sending is off: ${kind === 'limit' ? expected : 'engine unavailable'}`).filter({ visible: true }).first()
+        await reason.waitFor()
+        // The composer reason has the block's tone: danger only for configuration, on the desktop and the phone alike.
+        const tone = await reason.evaluate((el) => el.closest('.text-danger, .text-orange')?.classList.contains('text-danger') ? 'danger' : 'warn')
+        assert.equal(tone, kind === 'configuration' ? 'danger' : 'warn', 'composer reason tone')
       }
       // The block is stated in the header and once more in the composer; the desktop adds a note with its meaning.
       const statements = await page.getByText(kind === 'limit' ? expected.split(';')[0] : expected).filter({ visible: true }).count()
@@ -418,12 +443,89 @@ async function scenarios(browser, origin, viewport) {
     const tray = page.getByRole('region', { name: 'pending approvals' })
     await tray.getByRole('button', { name: 'approve once' }).first().click()
     await page.getByText('· 1 pending').waitFor()
-    await focusIs(page, /^button approve once/, 'focus on the next card')
+    await focusIs(page, /^div approval: close ticket/, 'focus on the next card itself, not its decision buttons')
     await announced(page, 'approved')
     await tray.getByRole('button', { name: 'deny' }).click()
     await page.getByText('· 0 pending').waitFor()
     await focusIs(page, /^h2 approvals/, 'no card left: focus on the approvals heading')
     assert.deepEqual(fx.writes, ['POST /agent/api/approvals/ap-1/approve', 'POST /agent/api/approvals/ap-2/deny'])
+  })
+
+  // M-A: one deliberate key press is one write. A second Enter (30, 120, 250 ms later) or a held Enter lands on the next
+  // card or row itself, where Enter does nothing.
+  const third = { ...approval, id: 'ap-3', call_id: 'call-ap3', action: 'delete page' }
+  const twoMore = [{ ...approval, id: 'ap-2', call_id: 'call-ap2', action: 'close ticket' }, third]
+  const keyCases = [...[30, 120, 250].map((gap) => [`double Enter ${gap} ms`, async (page) => {
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(gap)
+    await page.keyboard.press('Enter')
+  }]), ['held Enter', async (page) => {
+    for (let i = 0; i < 12; i++) { await page.keyboard.down('Enter'); await page.waitForTimeout(35) }
+    await page.keyboard.up('Enter')
+  }]]
+  for (const [name, keys] of keyCases) {
+    await step(`${name} on "approve once": one write`, async (page) => {
+      fx.approvals = [approval, ...twoMore]
+      await page.reload()
+      await page.getByText('final answer').waitFor()
+      await expand(page)
+      await page.getByRole('region', { name: 'pending approvals' }).getByRole('button', { name: 'approve once' }).first().focus()
+      await keys(page)
+      await focusIs(page, /^div approval: close ticket/, 'focus on the next card itself')
+      await page.waitForTimeout(600)
+      assert.deepEqual(fx.writes, ['POST /agent/api/approvals/ap-1/approve'], `${name}: one approval`)
+      assert.equal(await ringShown(page), true, 'a keyboard landing shows the focus ring')
+    })
+    await step(`${name} on "cancel": one write`, async (page) => {
+      await expand(page)
+      await page.getByRole('button', { name: 'cancel queued web message 1' }).focus()
+      await keys(page)
+      await focusIs(page, /^li queued.* imessage message/, 'focus on the next row itself')
+      await page.waitForTimeout(600)
+      assert.deepEqual(fx.writes, ['POST /agent/api/main/queue/e-web/cancel'], `${name}: one cancel`)
+      assert.equal(await ringShown(page), true, 'a keyboard landing shows the focus ring')
+    })
+  }
+
+  await step('a decision on an inline transcript card keeps the reader\'s place', async (page) => {
+    fx.messages = [...fx.messages, message('tool-ap', 'tool', '', { tool: { call_id: 'call-ap', name: 'tickets.update', status: 'running', summary: '', approval_id: 'ap-1' } })]
+    fx.approvals = [approval, ...twoMore]
+    await page.reload()
+    await page.getByText('final answer').waitFor()
+    const inline = page.locator('.agent-history').getByRole('button', { name: 'approve once' })
+    await inline.waitFor()
+    await inline.focus()
+    await page.keyboard.press('Enter')
+    while (!fx.writes.length) await page.waitForTimeout(50)
+    await page.waitForTimeout(300)
+    assert.equal(await page.evaluate(() => !!document.activeElement?.closest('[aria-label="pending approvals"], aside')), false, 'focus does not jump to the tray')
+    assert.deepEqual(fx.writes, ['POST /agent/api/approvals/ap-1/approve'])
+  })
+
+  await step('stopping: one "stopping…" label, accessible name matches it', async (page) => {
+    fx.stopDelay = 3000
+    await expand(page)
+    await page.getByRole('button', { name: 'stop running imessage turn' }).click()
+    const stopping = page.getByRole('button', { name: 'stopping imessage turn' })
+    await stopping.waitFor()
+    assert.equal(await stopping.innerText(), 'stopping…')
+    assert.equal(await page.locator('[data-event="e-run"]').getByText('stopping', { exact: false }).count(), 1, 'one "stopping…" per row')
+  })
+
+  if (phone) await step('empty thread: the phone summary is not a toggle', async (page) => {
+    fx.messages = []
+    fx.approvals = []
+    fx.active = null
+    fx.queue = []
+    await page.reload()
+    await page.getByText('no messages yet').waitFor()
+    await page.getByText('idle · waiting 0').waitFor()
+    assert.equal(await page.locator('aside button[aria-expanded]').count(), 0, 'no show/hide toggle with nothing to show')
+  })
+  else await step('the newest-200 line keeps 8 px above the transcript', async (page) => {
+    const gap = await page.evaluate(() => document.querySelector('.agent-history').getBoundingClientRect().top
+      - [...document.querySelectorAll('p')].find((el) => el.textContent.startsWith('showing the newest')).getBoundingClientRect().bottom)
+    assert.ok(gap >= 8, `gap ${gap} px`)
   })
 
   await step('search the main thread; Escape clears it', async (page) => {
@@ -436,8 +538,10 @@ async function scenarios(browser, origin, viewport) {
   })
 
   await step('legacy history: read-only list and detail, focus returns', async (page) => {
-    await page.getByRole('button', { name: 'legacy history' }).click()
+    await page.getByRole('button', { name: 'legacy history' }).focus()
+    await page.keyboard.press('Enter')
     await page.waitForFunction(() => document.activeElement?.id === 'legacy-history-title')
+    assert.equal(await page.evaluate(() => getComputedStyle(document.activeElement).outlineOffset), '3px', 'the heading ring keeps off its glyphs')
     await page.locator('[data-conversation="old-2"]').getByText('archived', { exact: true }).waitFor()
     assert.equal(await page.locator('[data-conversation="old-1"]').getByText('archived', { exact: true }).count(), 0, 'archived marker only on archived rows')
     assert.deepEqual(await fonts(page), [], 'legacy list fonts')
@@ -454,6 +558,33 @@ async function scenarios(browser, origin, viewport) {
     await page.waitForFunction(() => document.activeElement?.textContent === 'legacy history')
     assert.deepEqual(fx.writes, [])
   })
+}
+
+// Once per engine: the load-error composer line, and the 700/701 px split under a block.
+async function edges(browser, origin) {
+  const engine = browser.browserType().name()
+  for (const width of [1440, 390]) {
+    reset({ broken: true })
+    const { context, page } = await openBare(browser, { width, height: width < 700 ? 844 : 900 }, origin)
+    try {
+      await page.getByText('cannot load the main thread').waitFor()
+      await page.getByText('sending is off until the thread loads.').waitFor()
+      assert.equal(await page.getByText('loading the main thread').count(), 0)
+    } finally { await context.close() }
+    console.log(`  pass ${engine} ${width} load error: the composer says sending is off`)
+  }
+  for (const width of [699, 700, 701]) {
+    reset()
+    const { context, page } = await open(browser, { width, height: 900 }, 'light', origin)
+    try {
+      emit('runner_status', { state: 'blocked', cause: 'policy_mismatch', reset_at: null })
+      await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent.startsWith('engine unavailable'))
+      const note = await page.getByText('sending is off until the engine configuration is fixed').filter({ visible: true }).count()
+      const details = await page.locator('form details').filter({ visible: true }).count()
+      assert.equal(note + details, 1, `${engine} ${width}: exactly one of the note (${note}) and the phone details (${details})`)
+    } finally { await context.close() }
+    console.log(`  pass ${engine} ${width} block: one of note and phone details`)
+  }
 }
 
 async function capture(page, name, suffix = '') {
@@ -486,18 +617,45 @@ try {
   reset()
 
   if (shots) {
-    // Screenshots only: the harness ready and under a policy (configuration) block, Chromium, both widths and themes.
+    // Screenshots only, Chromium, 1440 and 390, light: the states whose visuals the fix rounds changed.
     await mkdir(shots, { recursive: true })
     const browser = await chromium.launch()
+    const states = {
+      ready: async () => {},
+      policy: async (page) => {
+        emit('runner_status', { state: 'blocked', cause: 'policy_mismatch', reset_at: null })
+        await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent.startsWith('engine unavailable'))
+      },
+      limit: async (page) => {
+        emit('runner_status', { state: 'blocked', cause: 'tree_budget_exhausted', reset_at: null })
+        await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent.startsWith('daily token limit'))
+      },
+      'send-refused': async (page) => {
+        fx.sendPlan = [{ status: 503, body: { code: 'engine_unavailable', retryable: false, detail: 'engine unavailable' } }]
+        await page.getByLabel('message to the main agent').fill('restart the backup')
+        await page.getByRole('button', { name: 'send message' }).click()
+        await page.locator('[role=alert]').first().waitFor()
+      },
+      'stale-cancel': async (page) => {
+        await expand(page)
+        fx.queue = fx.queue.filter((row) => row.event_id !== 'e-web')
+        await page.getByRole('button', { name: 'cancel queued web message 1' }).click()
+        await page.getByText('that message is no longer queued.').waitFor()
+      },
+      empty: async () => {},
+      'load-error': async () => {},
+    }
+    const before = { empty: { messages: [], approvals: [], active: null, queue: [] }, 'load-error': { broken: true } }
     try {
-      for (const width of [1440, 390]) for (const colorScheme of ['light', 'dark']) {
-        reset()
-        const { context, page } = await open(browser, { width, height: width < 700 ? 844 : 900 }, colorScheme, origin)
+      for (const width of [1440, 390]) for (const [name, run] of Object.entries(states)) {
+        reset(before[name])
+        const viewport = { width, height: width < 700 ? 844 : 900 }
+        const { context, page } = name in before ? await openBare(browser, viewport, origin) : await open(browser, viewport, 'light', origin)
         try {
-          await capture(page, `ready-${width}-${colorScheme}`)
-          emit('runner_status', { state: 'blocked', cause: 'policy_mismatch', reset_at: null })
-          await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent.startsWith('engine unavailable'))
-          await capture(page, `policy-${width}-${colorScheme}`)
+          if (name === 'empty') await page.getByText('no messages yet').waitFor()
+          if (name === 'load-error') await page.getByText('cannot load the main thread').waitFor()
+          await run(page)
+          await capture(page, `${name}-${width}`)
         } finally { await context.close() }
       }
     } finally { await browser.close() }
@@ -506,6 +664,7 @@ try {
     const browser = await engine.launch()
     try {
       for (const width of [1440, 390]) await scenarios(browser, origin, { width, height: width < 700 ? 844 : 900 })
+      await edges(browser, origin)
       // Width-only cells: every theme and 1920, ready state and legacy history.
       for (const width of [1440, 1920, 390]) for (const colorScheme of ['light', 'dark']) {
         reset()
