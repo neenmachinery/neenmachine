@@ -643,5 +643,14 @@ def test_agent_doctor_requires_main_features_and_two_controller_cap():
     }
     assert all(value for _, value in agent_status.checks(status, pin))
     assert "controllers 2/2; residents 1/1" in agent_status.describe(status)
+    status["channels"] = {
+        "imessage": {"state": "degraded", "reason": "private sentinel"}
+    }
+    before = agent_status.describe(status)
+    assert "imessage: degraded" in before and "private sentinel" not in before
+    assert all(value for _, value in agent_status.checks(status, pin))
+    status["channels"]["imessage"]["state"] = "private sentinel"
+    after = agent_status.describe(status)
+    assert "imessage: unknown" in after and "private sentinel" not in after
     status["capabilities"].remove("idempotent_new_session_v1")
     assert dict(agent_status.checks(status, pin))["required capabilities"] is False

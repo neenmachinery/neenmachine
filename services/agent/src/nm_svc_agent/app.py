@@ -9,6 +9,7 @@ from nm_core.config import data_dir
 from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT, install_guard
 
+from .imessage import API_KEY_ENV, ENABLED_ENV, LINE_ENV, SENDERS_ENV
 from .main_api import router
 from .main_service import MainThreadService
 from .main_thread import MainThread
@@ -27,17 +28,31 @@ async def lifespan(app):
     stop = asyncio.Event()
     task = asyncio.create_task(service.run(stop))
     relay = asyncio.create_task(tools.relay.maintain())
+    channel = asyncio.create_task(service.imessage.run(stop))
     try:
         yield
     finally:
         stop.set()
+        channel.cancel()
         relay.cancel()
-        await asyncio.gather(task, relay, return_exceptions=True)
+        await asyncio.gather(task, relay, channel, return_exceptions=True)
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None, redirect_slashes=False)
 install_guard(
-    app, "agent", env_keys=frozenset({"NM_ALLOWED_LOGINS", "NM_DATA_DIR", "NM_LOG_DIR"})
+    app,
+    "agent",
+    env_keys=frozenset(
+        {
+            "NM_ALLOWED_LOGINS",
+            "NM_DATA_DIR",
+            "NM_LOG_DIR",
+            ENABLED_ENV,
+            API_KEY_ENV,
+            LINE_ENV,
+            SENDERS_ENV,
+        }
+    ),
 )
 app.include_router(router)
 

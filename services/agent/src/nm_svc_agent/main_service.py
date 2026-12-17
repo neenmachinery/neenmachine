@@ -24,6 +24,7 @@ from nm_core.db import DatabaseBusy
 
 from . import accounts, context
 from .conversations import _MESSAGES, EVENT_BLOCK, _Database, snippet_parts
+from .imessage import IMessageAdapter
 from .main_thread import (
     ChannelEvent,
     MainThread,
@@ -203,6 +204,7 @@ class MainThreadService:
         self.path = path
         self.tools = tools
         self.revision = revision
+        self.imessage = IMessageAdapter(self)
         self.runner = MainThreadRunner(
             thread, path, tools=tools, revision=revision, publish=self._publish
         )
@@ -442,6 +444,7 @@ class MainThreadService:
             "degraded_cause": None if ready else block,
             "status": status,
             "zeta_revision": self.revision,
+            "channels": {"imessage": self.imessage.status()},
             "resident": {
                 "controllers": int(connected) + int(second),
                 "controller_limit": 2,
