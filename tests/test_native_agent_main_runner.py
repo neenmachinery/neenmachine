@@ -2284,7 +2284,11 @@ OWNERSHIP = {
         "pre": [turn_start("orphan"), *main_wake("w")],
         "wakes": ["w"],
     },
-    "crash-tail-then-restart": {"pre": [turn_start("orphan")]},
+    "orphan-then-correlated-wake": {"correlated": True, "wakes": ["w"]},
+    # The crashed wake's partial reply is not the delivery's reply.
+    "crash-tail-then-restart": {
+        "pre": [turn_start("orphan"), main_reply("orphan", "abandoned")]
+    },
     "own-start+delivery": {
         "inside": lambda turn: [turn_start(turn)],
         "invalid": True,
@@ -2368,15 +2372,41 @@ def test_turn_ownership_table(tmp_path, monkeypatch, shape, approval):
             "SELECT id,event_id,authority FROM main_thread_wakes ORDER BY rowid"
         )
 
+    source = None
+
     def expected_wakes():
         return [
             {
                 "id": key("main-wake", "root", w),
-                "event_id": None,
+                "event_id": source.id if source else None,
                 "authority": "read_only",
             }
             for w in row.get("wakes", [])
         ]
+
+    async def seed(peer, path, main):
+        # Only the later wake that consumes a source may route it; the
+        # abandoned wake before it is no evidence either way.
+        nonlocal source
+        await open_root(peer, path, main)
+        peer.shape = row
+        pre = row.get("pre", [])
+        if row.get("correlated"):
+            source = await main.enqueue(inbound("source", channel="imessage"))
+            await main.cancel(source.id)
+            work = {"kind": "child_run", "id": "root:1"}
+            cause = await runner_for(main, path).register_cause(
+                source.id, work=work, context={"data": None}
+            )
+            items = [{"work": work, "correlation_key": cause}]
+            pre = [turn_start("orphan"), *main_wake("w", items)]
+        peer.history.extend(pre)
+        if not source:
+            return [], []
+        return (
+            [{"id": source.id, "state": "cancelled"}],
+            [{"event_id": source.id, "channel": "imessage", "payload": "w"}],
+        )
 
     async def replay(peer, path, main):
         await asyncio.wait_for(runner_for(await MainThread.open(), path).run(), 10)
@@ -2392,9 +2422,7 @@ def test_turn_ownership_table(tmp_path, monkeypatch, shape, approval):
 
     async def check_replay(peer, path):
         main = await MainThread.open()
-        await open_root(peer, path, main)
-        peer.shape = row
-        peer.history.extend(row.get("pre", []))
+        prior_events, prior_out = await seed(peer, path, main)
         shaped = await main.enqueue(inbound("shaped", channel="imessage"))
         later = await main.enqueue(inbound("later", stamp=1))
         first = await replay(peer, path, main)
@@ -2405,16 +2433,19 @@ def test_turn_ownership_table(tmp_path, monkeypatch, shape, approval):
         assert wake_rows == expected_wakes(), "wake rows and read_only authority"
         if invalid:
             assert events == [
+                *prior_events,
                 {"id": shaped.id, "state": "running"},
                 {"id": later.id, "state": "queued"},
             ]
-            assert outbound == [] and sends == [shaped.delivery_id]
+            assert outbound == prior_out and sends == [shaped.delivery_id]
         else:
             assert events == [
+                *prior_events,
                 {"id": shaped.id, "state": "completed"},
                 {"id": later.id, "state": "completed"},
             ]
             assert outbound == [
+                *prior_out,
                 {
                     "event_id": shaped.id,
                     "channel": "imessage",
@@ -2440,9 +2471,8 @@ def test_turn_ownership_table(tmp_path, monkeypatch, shape, approval):
                 shown.set()
 
         main = await MainThread.open()
-        await open_root(peer, path, main)
-        peer.shape, peer.hold = row, True
-        peer.history.extend(row.get("pre", []))
+        prior_events, prior_out = await seed(peer, path, main)
+        peer.hold = True
         item = await main.enqueue(inbound("proposal"))
         runner = runner_for(main, path, tools=tools, publish=publish)
         reconcile = runner._reconcile_approvals
@@ -2480,12 +2510,26 @@ def test_turn_ownership_table(tmp_path, monkeypatch, shape, approval):
             assert (await main.checkpoint())["block"] == (
                 None if ended else "reconciliation_invalid"
             )
-            assert rows("SELECT state FROM main_thread_events") == [
-                {"state": "completed" if ended else "running"}
+            assert rows("SELECT id,state FROM main_thread_events ORDER BY seq") == [
+                *prior_events,
+                {"id": item.id, "state": "completed" if ended else "running"},
             ]
-            assert rows("SELECT event_id FROM main_thread_outbound") == (
-                [{"event_id": item.id}] if ended else []
-            )
+            assert rows(
+                "SELECT event_id,channel,payload FROM main_thread_outbound ORDER BY seq"
+            ) == [
+                *prior_out,
+                *(
+                    [
+                        {
+                            "event_id": item.id,
+                            "channel": "web",
+                            "payload": "input proposal",
+                        }
+                    ]
+                    if ended
+                    else []
+                ),
+            ]
         finally:
             for pending in (task, card):
                 pending.cancel()
