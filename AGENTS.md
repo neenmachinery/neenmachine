@@ -77,6 +77,13 @@ tests and checks that start Caddy use `nm_platform.scratch.scratch_gateway`: it 
 - per UTC day the thread accepts at most 200 events and the session tree can use at most 5,000,000 observed tokens. warnings appear at 70% and 90%. web also limits each Serve identity to 20 new messages per 60 seconds. account and sign-in calls use a separate controller when needed.
 - after provisioning, run `bin/nm agent-login codex` or `bin/nm agent-login claude` from deploy for the configured provider. add `--account NAME` to select a name. sign-in is interactive and saves credentials only in the private agent account store.
 
+### imessage operations
+
+- ship with `NM_AGENT_IMESSAGE_ENABLED` unset. only the exact value `true` enables outbound HTTPS polling of the existing Linq line. restart the agent to apply changes. to disable, unset the flag and restart; the next enable starts a fresh poll floor and does not replay messages from the gap.
+- before deploying this revision, the operator must provide `LINQ_API_KEY`, `LINQ_FROM_NUMBER`, and `NM_AGENT_IMESSAGE_ALLOWED_SENDERS` in the private mode-0600 deploy `.env`: doctor checks the declared names even with the channel off. use the existing account, existing line, and exactly one direct sender. never expose the values.
+- `/agent/api/status` shows `channels.imessage`; `bin/nm status` and `bin/nm doctor` report the channel state for information only. channel degradation does not affect `/agent/healthz` or block web input.
+- the separate operator check `uv run python -m nm_svc_agent.imessage check` is GET-only, even with the enable flag set. it contacts Linq, so do not run it as an offline check. no webhook or new exposure is needed. stopping a queued text turn sends no stop confirmation. limit notices are best-effort and capped at one per sender per rolling hour.
+
 ## operations
 
 - first deploy (after merge): from a repo worktree, `git fetch origin` and `git worktree add --detach ~/fun/machine/.worktrees/deploy origin/main`. use that deploy checkout, never the primary checkout. from deploy, run `uv sync --locked && bin/nm up`.

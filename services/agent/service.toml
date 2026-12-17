@@ -1,3 +1,4 @@
 name = "agent"
 route = "/agent"
 port = 8107
+secrets = ["LINQ_API_KEY", "LINQ_FROM_NUMBER", "NM_AGENT_IMESSAGE_ALLOWED_SENDERS"]

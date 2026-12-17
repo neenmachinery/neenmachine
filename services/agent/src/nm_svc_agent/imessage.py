@@ -57,6 +57,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from http.client import HTTPException, HTTPSConnection
+from threading import Event
 from typing import Literal
 from urllib.parse import quote, urlencode
 
@@ -454,6 +455,11 @@ class Linq:
         self._transport = transport
         self._sleep = sleep
         self._allow_send = allow_send
+        self._closed = Event()
+
+    def close(self) -> None:
+        """Prevent more requests and interrupt the retry wait."""
+        self._closed.set()
 
     def __repr__(self):
         return f"Linq(send={'enabled' if self._allow_send else 'disabled'})"
@@ -590,6 +596,8 @@ class Linq:
             headers["Content-Type"] = "application/json"
             body = json.dumps(payload, ensure_ascii=False).encode()
         for attempt in range(RETRIES + 1):
+            if self._closed.is_set():
+                raise LinqError("closed")
             try:
                 status, response_headers, data = self._transport(
                     method, target, body, headers
@@ -602,19 +610,20 @@ class Linq:
                     return _json_object(data)
                 error = _error(status, response_headers, data)
             _LOG.warning(
-                "linq %s %s failed reason=%s status=%s code=%s trace_id=%s attempt=%s",
+                "linq %s %s failed reason=%s status=%s attempt=%s",
                 method,
                 endpoint,
                 error.reason,
                 error.status,
-                error.code,
-                error.trace_id,
                 attempt,
             )
             delay = _retry_delay(error, attempt)
             if delay is None or attempt == RETRIES:
                 raise error
-            self._sleep(delay)
+            if self._sleep is time.sleep:
+                self._closed.wait(delay)
+            else:
+                self._sleep(delay)
         raise AssertionError("unreachable")
 
 
@@ -658,6 +667,8 @@ def _error(status, headers, data) -> LinqError:
         reason = "opted_out" if code == 2024 else "forbidden"
     elif status == 404:
         reason = "not_found"
+    elif code in {2009, 2022} and 400 <= status < 500 and status != 429:
+        reason = "transient"
     elif status == 429:
         reason = "rate_limited"
     elif status >= 500:
@@ -672,7 +683,7 @@ def _error(status, headers, data) -> LinqError:
 
 
 def _retry_delay(error: LinqError, attempt: int) -> float | None:
-    if error.reason in ("network", "server_error"):
+    if error.reason in ("network", "server_error", "transient"):
         return float(2**attempt)
     if error.reason == "rate_limited":
         if error.retry_after is None:
@@ -708,6 +719,43 @@ NOTICES = {
 # Linq will never accept this text for this chat: drop it so it cannot block the
 # outbox. `opted_out` is the carrier opt-out (403, code 2024).
 UNDELIVERABLE = ("opted_out", "rejected", "not_found")
+_REASONS = {
+    "config_invalid",
+    "internal_error",
+    "linq_backoff",
+    "poll_gap",
+    "engine_unavailable",
+    "admission_invalid",
+    *(
+        f"linq_{reason}"
+        for reason in (
+            "unauthorized",
+            "forbidden",
+            "opted_out",
+            "not_found",
+            "rate_limited",
+            "server_error",
+            "rejected",
+            "unexpected_status",
+            "transient",
+            "network",
+            "malformed",
+            "page_cap",
+            "too_large",
+        )
+    ),
+}
+_COUNT_KEYS = {
+    "accepted",
+    "carrier_stops",
+    "dropped",
+    "gaps",
+    "limited",
+    "outbound_sent",
+    "refused",
+    *(f"notice_{kind}" for kind in NOTICES),
+}
+_STATUS_COUNT_CAP = 2**31 - 1
 
 _ADAPTER_SCHEMA = (
     # The digest key is the adapter's own random key, independent of the API key,
@@ -727,6 +775,9 @@ _ADAPTER_SCHEMA = (
     )""",
     """CREATE INDEX IF NOT EXISTS imessage_admission_window
         ON imessage_admission(sender_digest, accepted_at)""",
+    """CREATE TABLE IF NOT EXISTS imessage_limit_notice (
+        sender_digest TEXT PRIMARY KEY, reserved_at TEXT NOT NULL
+    )""",
     """CREATE TABLE IF NOT EXISTS imessage_notices (
         external_message_id TEXT PRIMARY KEY, kind TEXT NOT NULL, sent_at TEXT
     )""",
@@ -737,15 +788,16 @@ def _iso(value: datetime) -> str:
     return value.astimezone(UTC).isoformat(timespec="microseconds")
 
 
-def _initialize(now):
-    with closing(connect("agent")) as db, transaction(db, write=True):
-        for statement in _ADAPTER_SCHEMA:
-            db.execute(statement)
-        db.execute(
-            "INSERT OR IGNORE INTO imessage_state VALUES (1,?,?)", (os.urandom(32), now)
-        )
-        row = db.execute("SELECT digest_key,enabled_at FROM imessage_state").fetchone()
-        return bytes(row[0]), row[1]
+def _initialize(db, now):
+    for statement in _ADAPTER_SCHEMA:
+        db.execute(statement)
+    db.execute(
+        "INSERT OR IGNORE INTO imessage_state VALUES (1,?,?)", (os.urandom(32), now)
+    )
+    db.execute("UPDATE imessage_state SET enabled_at=max(enabled_at,?)", (now,))
+    row = db.execute("SELECT digest_key,enabled_at FROM imessage_state").fetchone()
+    db.execute("UPDATE imessage_sync SET floor_at=max(floor_at,?)", (row[1],))
+    return bytes(row[0]), row[1]
 
 
 def _sync(db, thread, floor):
@@ -761,7 +813,7 @@ def _sync(db, thread, floor):
 
 
 def _admit(db, message, sender, now):
-    """D9: count and admit once, or refuse with a pending `limit` notice."""
+    """D9: count and admit once, or refuse."""
     if db.execute(
         "SELECT 1 FROM imessage_admission WHERE external_message_id=?", (message,)
     ).fetchone():
@@ -773,14 +825,29 @@ def _admit(db, message, sender, now):
         (_iso(now - timedelta(hours=1)), _iso(day), sender),
     ).fetchone()
     if hour >= HOUR_LIMIT or today >= DAY_LIMIT:
-        db.execute(
-            "INSERT OR IGNORE INTO imessage_notices VALUES (?,'limit',NULL)", (message,)
-        )
         return False
     db.execute(
         "INSERT INTO imessage_admission VALUES (?,?,?)", (message, sender, _iso(now))
     )
     return True
+
+
+def _reserve_limit_notice(db, message, sender, now):
+    stamp = _iso(now)
+    # Mark every refusal terminal, even when its text is suppressed. Reserve
+    # before sending so a lost response or restart cannot choose a second text.
+    if not db.execute(
+        "INSERT OR IGNORE INTO imessage_notices VALUES (?,'limit',?)", (message, stamp)
+    ).rowcount:
+        return False
+    return bool(
+        db.execute(
+            """INSERT INTO imessage_limit_notice VALUES (?,?)
+        ON CONFLICT(sender_digest) DO UPDATE SET reserved_at=excluded.reserved_at
+        WHERE imessage_limit_notice.reserved_at<=?""",
+            (sender, stamp, _iso(now - timedelta(hours=1))),
+        ).rowcount
+    )
 
 
 class _Halt(Exception):
@@ -819,7 +886,7 @@ class IMessageAdapter:
         self._delay = 0
         self._state = "disabled"
         self._reason = None
-        self._chats = 0
+        self._direct_chats: frozenset[str] | None = None
         self._last_success = None
         self._counts = Counter()
 
@@ -831,26 +898,31 @@ class IMessageAdapter:
         return {
             "state": self._state,
             "reason": self._reason,
-            "chats": self._chats,
+            "chats": len(self._direct_chats or ()),
             "last_success_at": self._last_success,
             "retry_at": self._retry_at and _iso(self._retry_at),
-            "counts": dict(self._counts),
+            "counts": {
+                key: min(self._counts[key], _STATUS_COUNT_CAP)
+                for key in sorted(_COUNT_KEYS & self._counts.keys())
+            },
         }
 
     def configure(self) -> bool:
         """Parse the settings; true only when enabled and every secret parses."""
+        environ = os.environ if self._environ is None else self._environ
+        if environ.get(ENABLED_ENV) != "true":
+            return False
         try:
-            config = Config.from_env(
-                os.environ if self._environ is None else self._environ
-            )
+            config = Config.from_env(environ)
         except ConfigError:
             self._state, self._reason = "disabled", "config_invalid"
             return False
-        if not config.enabled:
-            self._state, self._reason = "disabled", None
-            return False
         self._config = config
         self._linq = Linq(config, transport=self._transport, sleep=self._sleep)
+        self._key = None
+        self._enabled_at = _iso(self._now())
+        self._direct_chats = None
+        self._retry_at, self._delay = None, 0
         self._state, self._reason = "starting", None
         return True
 
@@ -859,18 +931,34 @@ class IMessageAdapter:
         if not self.configure():
             _LOG.info("imessage adapter disabled reason=%s", self._reason)
             return
-        loop = asyncio.get_running_loop()
-        next_poll = loop.time()
-        while not stop.is_set():
-            if loop.time() >= next_poll:
-                await self._guard(self.poll)
-                next_poll = loop.time() + POLL_SECONDS
-            await self._guard(self.drain)
-            wait = max(0, min(OUTBOX_SECONDS, next_poll - loop.time()))
-            try:
-                await asyncio.wait_for(stop.wait(), wait)
-            except TimeoutError:
-                pass
+        try:
+            loop = asyncio.get_running_loop()
+            next_poll = loop.time()
+            while not stop.is_set():
+                if loop.time() >= next_poll:
+                    await self._guard(self.poll)
+                    next_poll = loop.time() + POLL_SECONDS
+                await self._guard(self.drain)
+                wait = max(0, min(OUTBOX_SECONDS, next_poll - loop.time()))
+                try:
+                    await asyncio.wait_for(stop.wait(), wait)
+                except TimeoutError:
+                    pass
+        finally:
+            self._linq.close()
+            self._linq = self._config = None
+            self._state, self._reason = "disabled", None
+
+    async def _call(self, method, *args):
+        task = asyncio.create_task(asyncio.to_thread(method, *args))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # A request already on the wire may finish. Do not retry it or
+            # start another, and join the bounded worker before returning.
+            self._linq.close()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
 
     async def _guard(self, step):
         try:
@@ -883,11 +971,12 @@ class IMessageAdapter:
 
     async def poll(self) -> None:
         """One pass over every direct chat of the line and the allowed sender."""
-        await self._open()
         if self._retry_at and self._now() < self._retry_at:
             return
+        await self._open()
+        self._direct_chats = None
         try:
-            records = await asyncio.to_thread(self._linq.list_chats)
+            records = await self._call(self._linq.list_chats)
         except LinqError as error:
             self._backoff(f"linq_{error.reason}")
             return
@@ -901,7 +990,7 @@ class IMessageAdapter:
                 if chat
             }
         )
-        self._chats = len(chats)
+        self._direct_chats = frozenset(chats)
         problem = None
         for chat in chats:
             try:
@@ -931,11 +1020,13 @@ class IMessageAdapter:
         floor = datetime.fromisoformat(sync["floor_at"])
         mark = sync["latest_created_at"]
         mark = (
-            (datetime.fromisoformat(mark), sync["latest_message_id"]) if mark else None
+            (min(now, datetime.fromisoformat(mark)), sync["latest_message_id"])
+            if mark
+            else None
         )
         since = max(floor, mark[0] if mark else floor) - POLL_OVERLAP
         try:
-            read = await asyncio.to_thread(self._linq.list_messages, chat, since)
+            read = await self._call(self._linq.list_messages, chat, since)
         except LinqError as error:
             await self._chat_backoff(thread)
             raise _Halt(f"linq_{error.reason}", linq=True) from None
@@ -945,7 +1036,10 @@ class IMessageAdapter:
                 await self._decide(chat, thread, record, floor)
                 created = parse_time(record.get("created_at"))
                 if created is not None:
-                    key = (created, self._digest("message", str(record.get("id"))))
+                    key = (
+                        min(now, created),
+                        self._digest("message", str(record.get("id"))),
+                    )
                     latest = key if latest is None else max(latest, key)
         except _Halt as halt:
             if halt.linq:
@@ -984,8 +1078,12 @@ class IMessageAdapter:
     async def _decide(self, chat, thread, record, floor):
         """Decide one record: ignore, notice, stop, or admit. Raises _Halt to retry."""
         message = inbound(record, chat, self._config.allowlist)
-        if message is None or message.created_at < floor:
-            return  # not from the sender, or before the first enable
+        if (
+            message is None
+            or message.created_at < floor
+            or (message.sent_at is not None and message.sent_at < floor)
+        ):
+            return  # not from the sender, or before this enable
         digest = self._digest("message", message.message_id)
         notice = await self._db(
             lambda db: db.execute(
@@ -994,7 +1092,7 @@ class IMessageAdapter:
             ).fetchone()
         )
         if notice is not None:
-            if notice["sent_at"] is None:
+            if notice["sent_at"] is None and notice["kind"] != "limit":
                 await self._send_notice(chat, digest, notice["kind"])
             return
         kind = classify(message.text) if message.kind == "text" else message.kind
@@ -1040,7 +1138,7 @@ class IMessageAdapter:
         sender = sender_digest(message.sender, self._key)
         if not await self._db(lambda db: _admit(db, digest, sender, self._now()), True):
             self._counts["limited"] += 1
-            await self._send_notice(chat, digest, "limit")
+            await self._limit_notice(chat, digest, sender)
             return
         event = ChannelEvent(
             channel="imessage",
@@ -1060,7 +1158,7 @@ class IMessageAdapter:
         if receipt.state != "accepted":
             _LOG.info("imessage refused by core reason=%s", receipt.reason)
             self._counts["refused"] += 1
-            await self._notice(chat, digest, "limit")
+            await self._limit_notice(chat, digest, sender)
             return
         self._counts["accepted"] += 1
         state = await thread.queue()
@@ -1090,6 +1188,12 @@ class IMessageAdapter:
         return stopped
 
     # notices and outbound
+
+    async def _limit_notice(self, chat, digest, sender):
+        if await self._db(
+            lambda db: _reserve_limit_notice(db, digest, sender, self._now()), True
+        ):
+            await self._send_notice(chat, digest, "limit")
 
     async def _notice(self, chat, digest, kind):
         await self._db(
@@ -1122,7 +1226,7 @@ class IMessageAdapter:
         An undeliverable text counts as done (dropped) so it cannot block the
         channel."""
         try:
-            await asyncio.to_thread(self._linq.send_text, chat, text, key)
+            await self._call(self._linq.send_text, chat, text, key)
         except LinqError as error:
             if error.reason in UNDELIVERABLE:
                 _LOG.warning("imessage text dropped reason=%s", error.reason)
@@ -1141,7 +1245,10 @@ class IMessageAdapter:
         Each chunk keeps a stable idempotency key, so after a lost ack the resend
         makes no second text. The ack follows only after every chunk is accepted.
         """
-        await self._open()
+        if self._retry_at and self._now() < self._retry_at:
+            return
+        if self._direct_chats is None:
+            return  # a fresh discovery must succeed before sending
         thread = self.service.thread
         done = set()  # a row whose ack did not hold waits for the next drain
         while (out := await thread.next_outbound("imessage")) is not None:
@@ -1156,7 +1263,10 @@ class IMessageAdapter:
                 sync["retry_at"]
             ):
                 return
-            if sync["latest_stop_at"] is None:
+            if out.external_thread not in self._direct_chats:
+                _LOG.warning("imessage reply dropped reason=unverified_chat")
+                self._counts["dropped"] += 1
+            elif sync["latest_stop_at"] is None:
                 size = out.presentation.max_chunk_chars or CHUNK_UNITS
                 for index, text in enumerate(chunks(out.payload, size)):
                     key = idempotency_key(out.id, index)
@@ -1175,7 +1285,9 @@ class IMessageAdapter:
         if self._config is None and not self.configure():
             raise ConfigError("the iMessage channel is not enabled")
         if self._key is None:
-            self._key, enabled = await asyncio.to_thread(_initialize, _iso(self._now()))
+            self._key, enabled = await self._db(
+                lambda db: _initialize(db, self._enabled_at), True
+            )
             self._enabled_at = enabled
 
     def _digest(self, kind, value):
@@ -1218,6 +1330,7 @@ class IMessageAdapter:
         self._degrade(reason)
 
     def _degrade(self, reason):
+        reason = reason if reason in _REASONS else "internal_error"
         if self._state != "disabled":
             self._state, self._reason = "degraded", reason
         _LOG.warning("imessage degraded reason=%s", reason)

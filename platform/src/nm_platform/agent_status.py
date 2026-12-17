@@ -53,7 +53,21 @@ def _bounds(status):
     )
 
 
+def imessage_state(status):
+    """Informational only. Never print arbitrary data from the channel block."""
+    channels = status.get("channels")
+    channel = channels.get("imessage") if isinstance(channels, dict) else None
+    state = channel.get("state") if isinstance(channel, dict) else None
+    return (
+        state if state in ("disabled", "starting", "ready", "degraded") else "unknown"
+    )
+
+
 def describe(status):
+    return f"{_describe_engine(status)}; imessage: {imessage_state(status)}"
+
+
+def _describe_engine(status):
     engine = status.get("engine")
     if engine != "ready":
         cause = status.get("degraded_cause")

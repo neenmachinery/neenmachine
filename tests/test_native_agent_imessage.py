@@ -4,7 +4,10 @@ import json
 import logging
 import traceback
 from datetime import UTC, datetime, timedelta
+from threading import Event
+from uuid import uuid4
 
+import httpx2
 import pytest
 from nm_svc_agent import imessage
 from nm_svc_agent.imessage import (
@@ -567,7 +570,6 @@ def test_429_honors_retry_after_and_gives_up_when_too_long():
         (403, 2005, "forbidden"),
         (403, 2024, "opted_out"),
         (404, 2001, "not_found"),
-        (409, 2009, "rejected"),
         (302, None, "unexpected_status"),
     ],
 )
@@ -581,6 +583,24 @@ def test_other_errors_are_not_retried(status, code, reason):
         code,
     )
     assert (len(fake.calls), fake.sleeps) == (1, [])
+
+
+@pytest.mark.parametrize(("status", "code"), [(409, 2009), (400, 2022)])
+def test_transient_provider_codes_retry_same_send(status, code):
+    fake = Fake((status, error(status, code)), (200, {"message": {"id": MESSAGE}}))
+    assert fake.client().send_text(CHAT, BODY, idempotency_key("o", 0)) == MESSAGE
+    assert fake.sleeps == [1] and fake.calls[0] == fake.calls[1]
+
+
+def test_main_constructs_get_only_client(monkeypatch):
+    def check(config, client, out):
+        assert config.enabled and repr(client) == "Linq(send=disabled)"
+        with pytest.raises(SendDisabled):
+            client.send_text(CHAT, BODY, idempotency_key("o", 0))
+        return 0
+
+    monkeypatch.setattr(imessage, "check", check)
+    assert imessage.main(["check"], environ=ENV, transport=Fake()) == 0
 
 
 def test_send_retry_reuses_the_same_request():
@@ -977,7 +997,7 @@ def test_duplicate_poll_and_restart_create_one_event():
         await restarted.poll()
         assert len(events()) == 1
         assert len(rows("SELECT * FROM imessage_admission")) == 1
-        # The floor is the first enable, kept across restarts.
+        # Each enable updates the floor, including for an existing chat.
         assert rows("SELECT floor_at FROM imessage_sync") == rows(
             "SELECT enabled_at AS floor_at FROM imessage_state"
         )
@@ -1057,28 +1077,32 @@ def test_sender_limits_survive_restart():
         return linq.texts().count("message limit reached; try again later")
 
     async def check():
-        _main, service, _adapter, linq, clock = await setup()
+        _main, service, adapter, linq, clock = await setup()
         for n in range(31):
             clock.advance(seconds=10)
             linq.inbound(n, f"hour {n}", at=clock())
+        await adapter.poll()
         restarted = IMessageAdapter(
             service, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
         )
         await restarted.poll()
         assert len(events()) == 30 and limits(linq) == 1
         posts = len(linq.posts)
-        await restarted.poll()  # the refusal is terminal: one notice
+        clock.advance(seconds=10)
+        linq.inbound(61, "still limited", at=clock())
+        await restarted.poll()  # restart does not buy another limit notice
         assert len(linq.posts) == posts and len(events()) == 30
         # A new hour; the day cap (50) still holds after another restart.
         clock.advance(hours=1)
-        for n in range(31, 60):
-            clock.advance(seconds=10)
-            linq.inbound(n, f"day {n}", at=clock())
         again = IMessageAdapter(
             service, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
         )
         await again.poll()
-        assert len(events()) == 50 and limits(linq) == 1 + 9
+        for n in range(31, 60):
+            clock.advance(seconds=10)
+            linq.inbound(n, f"day {n}", at=clock())
+        await again.poll()
+        assert len(events()) == 50 and limits(linq) == 2
         assert len(rows("SELECT * FROM imessage_admission")) == 50
 
     asyncio.run(within(check()))
@@ -1193,7 +1217,10 @@ def test_stop_acts_only_on_its_own_thread_and_never_on_web_work():
         await adapter.poll()
         clock.advance(minutes=1)
         linq.inbound(3, "Stop", at=clock())
+        before = list(linq.posts)
         await adapter.poll()
+        await adapter.drain()
+        assert linq.posts == before
         states = {e["text"]: e["state"] for e in events()}
         assert states == {"mine": "cancelled", "theirs": "queued"}
         assert (await main.active()).id == web.id
@@ -1312,7 +1339,7 @@ def test_run_polls_sends_and_stops():
             await asyncio.sleep(0.01)
         stop.set()
         await within(task)
-        assert adapter.status()["state"] == "ready"
+        assert adapter.status()["state"] == "disabled"
 
     asyncio.run(within(check()))
 
@@ -1341,3 +1368,202 @@ def test_status_logs_and_tables_carry_no_private_identifiers(caplog):
     leaks(status, text, caplog.text, *tables)
     for value in (status, text, caplog.text, *tables):
         assert "feedbeef" not in value and "hello" not in value
+
+
+def test_disable_gap_is_not_replayed_on_enable():
+    async def check():
+        _main, service, _adapter, linq, clock = await setup()
+        environ = dict(ENV)
+        del environ[imessage.ENABLED_ENV]
+        disabled = IMessageAdapter(service, environ=environ, transport=linq, now=clock)
+        await disabled.run(asyncio.Event())
+        clock.advance(minutes=1)
+        linq.inbound(1, at=clock())
+        linq.inbound(2, "stop", at=clock())  # would reply if the old floor were used
+        clock.advance(minutes=1)
+        linq.inbound(
+            3, at=clock(), sent_at=(clock() - timedelta(seconds=30)).isoformat()
+        )
+        enabled = IMessageAdapter(service, environ=ENV, transport=linq, now=clock)
+        await enabled.poll()
+        await enabled.drain()
+        assert events() == [] and linq.posts == []
+        clock.advance(seconds=1)
+        linq.inbound(4, "new", at=clock())
+        await enabled.poll()
+        assert [e["text"] for e in events()] == ["new"]
+
+    asyncio.run(within(check()))
+
+
+def test_future_created_at_cannot_move_watermark_past_now():
+    async def check():
+        _main, _service, adapter, linq, clock = await setup()
+        linq.inbound(1, at=clock() + timedelta(days=1))
+        await adapter.poll()
+        assert (
+            datetime.fromisoformat(
+                rows("SELECT latest_created_at FROM imessage_sync")[0][
+                    "latest_created_at"
+                ]
+            )
+            == clock()
+        )
+
+    asyncio.run(within(check()))
+
+
+def test_drain_respects_global_and_chat_backoff():
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        clock.advance(minutes=1)
+        linq.inbound(1, at=clock())
+        await adapter.poll()
+        await reply(main, rows("SELECT id FROM main_thread_events")[0]["id"], "answer")
+        linq.fail = [(401, error(401, 2004))]
+        await adapter.poll()
+        await adapter.drain()
+        assert linq.posts == []  # global backoff, even with a pending reply
+        clock.advance(seconds=30)
+        await adapter.drain()  # no send until chat discovery succeeds again
+        assert linq.posts == []
+        await adapter.poll()
+        linq.fail = [(401, error(401, 2004))]
+        await adapter.drain()
+        assert not linq.fail
+        await adapter.drain()  # per-chat backoff after the send failed
+        assert linq.posts == []
+        clock.advance(seconds=30)
+        await adapter.drain()
+        assert linq.texts() == ["answer"]
+
+    asyncio.run(within(check()))
+
+
+@pytest.fixture
+def mounted_agent(monkeypatch):
+    from nm_svc_agent import app as agent
+
+    async def service_run(self, stop):
+        await stop.wait()
+
+    async def open_service(*args, **kwargs):
+        thread = args[0]
+        await bind_fixture(thread)
+        service = await service_open(*args, **kwargs)
+        service.runner.enqueue = thread.enqueue
+        return service
+
+    service_open = MainThreadService.open
+    monkeypatch.setattr(MainThreadService, "open", open_service)
+    monkeypatch.setattr(MainThreadService, "run", service_run)
+    for key in ENV:
+        monkeypatch.delenv(key, raising=False)
+    return agent
+
+
+def test_lifespan_does_not_construct_client_when_off_or_unconfigured(
+    mounted_agent, monkeypatch
+):
+    def refuse(*args, **kwargs):
+        pytest.fail("constructed a Linq client")
+
+    monkeypatch.setattr(imessage, "Linq", refuse)
+
+    async def check():
+        app = mounted_agent.app
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            for flag, reason in ((None, None), ("true", "config_invalid")):
+                if flag:
+                    monkeypatch.setenv(imessage.ENABLED_ENV, flag)
+                async with app.router.lifespan_context(app):
+                    await asyncio.sleep(0)
+                    status = (await client.get("/agent/api/status")).json()["channels"][
+                        "imessage"
+                    ]
+                    assert status == {
+                        "state": "disabled",
+                        "reason": reason,
+                        "chats": 0,
+                        "last_success_at": None,
+                        "retry_at": None,
+                        "counts": {},
+                    }
+
+    asyncio.run(within(check()))
+
+
+def test_lifespan_reports_degraded_without_blocking_web(
+    mounted_agent, monkeypatch, caplog
+):
+    for key, value in ENV.items():
+        monkeypatch.setenv(key, value)
+    fake = Fake((401, {"error": {"code": 2004, "message": " ".join(SECRETS)}}))
+    monkeypatch.setattr(imessage, "Linq", lambda config, **kw: fake.client())
+
+    async def check():
+        app = mounted_agent.app
+        async with (
+            app.router.lifespan_context(app),
+            httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app), base_url="http://test"
+            ) as client,
+        ):
+            while True:
+                reply = await client.get("/agent/api/status")
+                channel = reply.json()["channels"]["imessage"]
+                if channel["state"] == "degraded":
+                    break
+                await asyncio.sleep(0.01)
+            leaks(reply.text, caplog.text)
+            assert channel["reason"] == "linq_unauthorized" and channel["retry_at"]
+            assert (await client.get("/agent/healthz")).status_code == 200
+            receipt = await client.post(
+                "/agent/api/main/messages",
+                json={"text": "hello", "delivery_id": str(uuid4())},
+                headers={"Tailscale-User-Login": "owner@example.com"},
+            )
+            assert receipt.status_code == 202 and receipt.json()["state"] == "accepted"
+        assert len(fake.calls) == 1 and fake.calls[0][0] == "GET"
+
+    asyncio.run(within(check()))
+
+
+def test_lifespan_cancels_inflight_poll_without_retry(mounted_agent, monkeypatch):
+    for key, value in ENV.items():
+        monkeypatch.setenv(key, value)
+    entered, release = asyncio.Event(), Event()
+    calls = []
+    original = Linq.close
+
+    def close(client):
+        original(client)
+        release.set()
+
+    monkeypatch.setattr(Linq, "close", close)
+
+    async def check():
+        loop = asyncio.get_running_loop()
+
+        def transport(method, *_):
+            calls.append(method)
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(5)
+            raise OSError("transport ended")
+
+        monkeypatch.setattr(
+            imessage, "Linq", lambda config, **kw: Linq(config, transport=transport)
+        )
+        app = mounted_agent.app
+        try:
+            async with app.router.lifespan_context(app):
+                await within(entered.wait())
+                assert app.state.main_thread.imessage.status()["state"] == "starting"
+        finally:
+            release.set()
+        assert calls == ["GET"]
+        assert app.state.main_thread.imessage.status()["state"] == "disabled"
+
+    asyncio.run(within(check()))
