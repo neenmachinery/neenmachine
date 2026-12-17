@@ -77,7 +77,7 @@ export function Component() {
       [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:w-auto [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:shadow-none
       [@media(min-width:701px)]:[&_.list-column]:border-e [@media(min-width:701px)]:[&_.list-column]:border-line-soft
       [@media(max-width:700px)]:[&>.list-detail.open]:flex [@media(max-width:700px)]:[&>.list-detail.open]:flex-col [@media(max-width:700px)]:[&>.list-detail.open]:items-stretch
-      [@media(max-width:700px)]:[&_.list-detail.open>.list-column]:hidden [@media(max-width:700px)]:[&_.detail-panel]:relative
+      [@media(max-width:700px)]:[&_.list-detail.open>.list-column]:hidden [@media(max-width:700px)]:[&_.detail-panel]:relative [@media(max-width:700px)]:[&_.detail-panel]:overflow-y-auto
       [@media(max-width:700px)]:[&_.detail-panel]:inset-auto [@media(max-width:700px)]:[&_.detail-panel]:w-full [@media(max-width:700px)]:[&_.detail-panel]:z-auto
       ${composing ? '[@media(max-width:700px)]:[&>.list-detail]:hidden' : '[@media(max-width:700px)]:[&>section]:hidden'}`} ref={workspace}>
       <ListDetail items={rows} title={(row) => <><span className="row-title min-w-0 wrap-anywhere font-mono text-[16px]/[22px]">{row.title}</span><Ago iso={row.updated_at} /></>}
