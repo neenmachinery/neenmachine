@@ -406,6 +406,31 @@ def _transcript(rows):
     return replies, _tools(rows)
 
 
+def _approval_carrier(row, carriers, seen):
+    """Whether `row` is zeta's re-carry of calls that await approval.
+
+    zeta persists each approval request as a synthetic assistant message
+    that repeats the pending tool_use (zeta e30673e08
+    `core/approval/__init__.py:1405-1414`); history projects it with the
+    approval_request row's id. Only that exact shape is the same call: every
+    part a tool_use repeating an earlier call of this part unchanged.
+    """
+    content = row.get("content")
+    return (
+        row.get("role") == "assistant"
+        and row.get("id") in carriers
+        and isinstance(content, list)
+        and bool(content)
+        and all(
+            isinstance(part, dict)
+            and part.get("type") == "tool_use"
+            and isinstance(part.get("tool_call"), dict)
+            and seen.get(part["tool_call"].get("id")) == part["tool_call"]
+            for part in content
+        )
+    )
+
+
 def _tools(rows):
     """(replies before, call id, name, status) per call, at most MAX_TOOL_ROWS.
 
@@ -415,8 +440,12 @@ def _tools(rows):
     not a card. Without such a marker it is invalid.
     """
     calls, ended, before, truncated = {}, {}, 0, False
+    seen = {}
+    carriers = {row["id"] for row in rows if row.get("event") == "approval_request"}
     for row in rows:
         truncated = truncated or _truncated(row)
+        if _approval_carrier(row, carriers, seen):
+            continue
         if row.get("role") == "assistant":
             before += bool(_reply_text(row))
             for part in row["content"]:
@@ -425,6 +454,7 @@ def _tools(rows):
                     if call_id in calls:
                         raise ThreadInvariant("duplicate history tool call")
                     calls[call_id] = (before, name)
+                    seen[call_id] = part["tool_call"]
         if (result := row.get("tool_result")) is None:
             continue
         call_id = result.get("tool_call_id") if isinstance(result, dict) else None
