@@ -1,5 +1,5 @@
 import { type ReactNode, useId, useLayoutEffect, useRef } from 'react'
-import { Button, composing, Glyph, Icon, IconButton } from '../ui'
+import { Button, composing, Glyph, Icon, IconButton, Note } from '../ui'
 import { accountExhausted, type ContextLabel } from './agentApi'
 import { useAgentSession } from './AgentSession'
 import { type useAgentDelivery } from './useAgentDelivery'
@@ -38,11 +38,10 @@ export function AgentFeedback({ edit }: { edit?: () => void }) {
   } else if (thread.error && !thread.messages.some(message => message.role === 'notice' && message.text === thread.error)) {
     banner = { title: 'The last action could not be completed', detail: 'Check the conversation before trying again.', tone: 'danger' }
   } else return null
-  return <div className={`agent-banner ${banner.tone} flex flex-wrap items-center justify-between gap-x-[12px] gap-y-[6px] rounded-control border px-[12px] py-[8px] text-fg [&_p]:mx-0 [&_p]:mt-[2px] [&_p]:mb-0
-    ${banner.tone === 'danger' ? 'border-[color:color-mix(in_srgb,var(--color-danger)_45%,var(--color-line-control))] bg-[color-mix(in_srgb,var(--color-danger)_12%,var(--color-canvas))]' : 'border-[color:color-mix(in_srgb,var(--color-warning)_45%,var(--color-line-control))] bg-[color-mix(in_srgb,var(--color-warning)_12%,var(--color-canvas))]'}`}>
-    <div role="status"><strong>{banner.title}</strong>{banner.detail && <p>{banner.detail}</p>}</div>
+  return <Note tone={banner.tone} className={`agent-banner ${banner.tone} my-0! max-w-none! text-[13px]/[20px]! [&>div]:flex [&>div]:flex-wrap [&>div]:items-center [&>div]:justify-between [&>div]:gap-x-3 [&>div]:gap-y-1.5`}>
+    <div role="status"><strong>{banner.title}</strong>{banner.detail && <p className="m-0 mt-0.5">{banner.detail}</p>}</div>
     {banner.actions && <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]">{banner.actions}</div>}
-  </div>
+  </Note>
 }
 
 export function AgentComposer({ id, draft, ready, canWrite, thread, context, removeContext, composerRef, stage, prompts }: {

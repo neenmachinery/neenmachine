@@ -122,9 +122,9 @@ async function verify(browser, name, width, colorScheme) {
     if (touch) assert.equal(await pill.isVisible(), false)
     else {
       await pill.waitFor()
-      const track = await pill.locator('.agent-meter').boundingBox()
+      const track = await pill.locator('[role=meter]').boundingBox()
       assert.deepEqual([track.width, track.height], [28, 4])
-      await checkMeter(pill.locator('.agent-meter'), 22)
+      await checkMeter(pill.locator('[role=meter]'), 22)
       await page.screenshot({ path: join(shots, `${stem}-header.png`) })
       await press(pill)
       const close = button(dialog, 'Close')
@@ -153,9 +153,9 @@ async function verify(browser, name, width, colorScheme) {
     await dialog.getByText(/this account reached its current limit/i).waitFor()
     await dialog.getByText('7-day usage window', { exact: true }).first().waitFor()
     assert.doesNotMatch(await dialog.innerText(), /168 hr/)
-    const meters = dialog.locator('.agent-meter')
-    for (const [i, percent, token] of [[0, 22, '--color-fg'], [1, 80, '--color-orange'], [2, 95, '--color-danger'],
-      [3, 100, '--color-danger'], [4, 18.42, '--color-fg'], [5, 15, '--color-fg']]) {
+    const meters = dialog.locator('[role=meter]')
+    for (const [i, percent, token] of [[0, 22, '--color-positive'], [1, 80, '--color-orange'], [2, 95, '--color-danger'],
+      [3, 100, '--color-danger'], [4, 18.42, '--color-positive'], [5, 15, '--color-positive']]) {
       await checkMeter(meters.nth(i), percent, token)
     }
     const diagnostics = dialog.locator('summary').filter({ hasText: 'Engine diagnostics' })
@@ -274,7 +274,7 @@ async function checkMeter(meter, percent, token) {
     expected.remove()
     return { ratio: 100 * fill.getBoundingClientRect().width / track.getBoundingClientRect().width,
       color: getComputedStyle(fill).backgroundColor, expected: color }
-  }, token ?? '--color-fg')
+  }, token ?? '--color-positive')
   assert.ok(Math.abs(measured.ratio - percent) < 1, `expected ${percent}%, got ${measured.ratio}%`)
   assert.equal(measured.color, measured.expected)
 }

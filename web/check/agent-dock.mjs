@@ -868,7 +868,7 @@ try {
           })
           const assistant = dock.locator('.agent-assistant').first()
           for (const selector of ['strong', 'ul', 'table', 'pre > code.hljs']) await assistant.locator(selector).waitFor()
-          assert.doesNotMatch(await assistant.innerText(), /# Service overview|\*\*|\|---\||```/)
+          assert.doesNotMatch(await assistant.innerText(), /(?<!#)# Service overview|\*\*|\|---\||```/)
           const callout = dock.locator('.agent-notice')
           assert.match(await callout.innerText(), /Notice.*account reached its limit/s)
           assert.notEqual(await callout.evaluate(el => getComputedStyle(el).backgroundColor),

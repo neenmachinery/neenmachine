@@ -4,8 +4,9 @@ import { Dialog, openDialog } from '../Dialog'
 import { useUnknownResult } from '../formWrite'
 import { ListDetail, ListMore, ListRows } from '../ListDetail'
 import { SkeletonBody } from '../Skeleton'
+import { codeSurface } from '../Markdown'
 import { Time } from '../Time'
-import { Input, Button, focusLanding, PageHeader, StateMessage, Facts } from '../ui'
+import { Input, Button, focusLanding, PageHeader, Facts, Note, readingStyle, StatusBadge } from '../ui'
 import { CopyButton, shellQuote } from './artifactCommands'
 import { slugPattern, type Collection, type Join, type Machine, type Token } from './relayApi'
 import type { Bubble, Conversation } from './relayConversations'
@@ -24,8 +25,8 @@ const ChatTime = ({ iso }: { iso: string }) => <time dateTime={iso} title={new D
 function JoinPanel({ join }: { join?: Join }) {
   if (!join) return <p className="text-muted">this join is not in the loaded list.</p>
   return <article className="event-detail wrap-anywhere">
-    <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-[12px]/[18px] font-medium text-muted">{join.state === 'active' ? 'active join' : 'stale join'}</p>
     <h2><code>{join.address}</code></h2>
+    <StatusBadge tone={join.state === 'active' ? 'good' : 'neutral'}>{join.state === 'active' ? 'active join' : 'stale join'}</StatusBadge>
     <Facts rows={[
       ['state', join.state], ['lease', <>{join.state === 'active' ? 'ends ' : 'ended '}<Time iso={join.lease_expires_at} /></>],
       ['session', <code>{join.session_id}</code>], ['machine id', <code>{join.machine_id}</code>],
@@ -38,11 +39,11 @@ const MessageBubble = memo(function MessageBubble({ bubble }: { bubble: Bubble }
   return <li className={`chat-bubble box-border max-w-[min(88%,68ch)] min-w-[min(100%,12rem)] px-4 py-3 wrap-anywhere text-wrap ${side === 'right' ? 'self-end bg-selected' : 'self-start bg-stripe'}`} data-message={m.id}>
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 font-mono text-[12px]/[18px]"><strong className="font-normal text-muted">{sender}</strong><ChatTime iso={m.created_at} /></div>
           <p className="mt-1.5 mb-0 whitespace-pre-wrap font-mono text-[16px]/[22px] font-normal text-fg">{m.title}</p>
-          {m.body && <p className="mt-1.5 mb-0 whitespace-pre-wrap text-wrap font-mono text-[15px]/[24px]">{m.body}</p>}
+          {m.body && <p className={`mt-1.5 mb-0 whitespace-pre-wrap ${readingStyle}`}>{m.body}</p>}
           <details className="group mt-1">
             <summary className="w-fit list-none content-center cursor-pointer font-mono text-[12px]/[18px] text-muted [&::-webkit-details-marker]:hidden before:me-[6px] before:inline-block before:content-['›'] group-open:before:rotate-90">details</summary>
             <Facts className="mt-[6px]! mb-0!" rows={[
-              ['kind', m.kind], ['state', m.delivery_state], ['acknowledged', m.acknowledged_at && <Time iso={m.acknowledged_at} />],
+              ['kind', m.kind], ['state', <StatusBadge>{m.delivery_state}</StatusBadge>], ['acknowledged', m.acknowledged_at && <Time iso={m.acknowledged_at} />],
               ['sent', <Time iso={m.created_at} />], ['expires', <Time iso={m.expires_at} />],
               ['from', <code>{m.from}</code>], ['to', <code>{m.to}</code>],
               ['sender session', <code>{m.from_session_id}</code>], ['recipient session', <code>{m.to_session_id}</code>],
@@ -60,7 +61,7 @@ const olderMore = (relay: Relay, name: Collection, left: boolean) => {
 }
 
 function DetailStatus({ relay }: { relay: Relay }) {
-  return (!relay.online || relay.failed) && <p className="hidden [@media(max-width:700px)]:block m-0 flex-none px-gutter py-[6px] text-muted" role="status">{relayUnavailable} showing saved results.</p>
+  return (!relay.online || relay.failed) && <Note className="hidden [@media(max-width:700px)]:block m-0! shrink-0 text-[13px]/[20px]!" tone="warn" role="status">{relayUnavailable} showing saved results.</Note>
 }
 
 function Thread({ pair, relay }: { pair: Conversation; relay: Relay }) {
@@ -154,7 +155,7 @@ function Joins({ relay }: { relay: Relay }) {
   const { joins } = relay.data!
   return <ListDetail items={joins.items} group={() => "Joins"} renderGroupHeader={groupHeading} href={listHref} backLabel="back to joins"
     title={j => <span className="min-w-0 wrap-anywhere font-mono text-[16px]/[22px]">{j.address}</span>}
-    meta={j => <span className="text-right font-mono text-[12px]/[18px] text-muted">{j.state}</span>}
+    meta={j => <StatusBadge tone={j.state === 'active' ? 'good' : 'neutral'}>{j.state}</StatusBadge>}
     panel={(_, join) => <><DetailStatus relay={relay} /><JoinPanel join={join} /></>}>
     {!joins.items.length && <div className="empty-state max-w-[36rem] px-gutter py-8">
       <p className="m-0 text-fg">no joins yet. an agent appears here after it runs <code>zeta relay join</code>.</p>
@@ -265,8 +266,8 @@ function TokenResult({ relay, done }: { relay: Relay; done: () => void }) {
   const command = `zeta relay enroll --server ${shellQuote(location.origin)} --machine ${slug} --token ${token.token}`
   return <section className="flex-none bg-stripe px-gutter py-[12px]" aria-labelledby="token-title">
     <h2 className="m-[0_0_4px]" id="token-title" ref={heading} tabIndex={-1}>enroll {slug}</h2>
-    <p className="m-[0_0_8px]">shown once. expires at <Time iso={token.expires_at} />.</p>
-    <code className="relay-token mb-[8px] block select-all wrap-anywhere bg-toolbar px-[10px] py-[8px]">{token.token}</code>
+    <Note tone="warn" className="my-2! text-[13px]/[20px]!">shown once. expires at <Time iso={token.expires_at} />.</Note>
+    <code className={`${codeSurface} relay-token mb-[8px] block select-all px-[10px] py-[8px]`}>{token.token}</code>
     <div className="actions flex flex-wrap items-center gap-1.5"><CopyButton text={token.token} label="copy token" className="primary" />
       <CopyButton text={command} label="copy enrollment command" /><Button className="ghost" onClick={done}>done</Button></div>
   </section>
@@ -296,14 +297,14 @@ export function Component() {
     <title>relay · neenmachine</title>
     <PageHeader title="Relay" description="Review joins and messages." action={relay.data !== null && <Button ref={addMachine} className="primary" disabled={!relay.canWrite}
       aria-haspopup="dialog" onClick={event => openDialog(event, () => open('enroll'))}>add machine</Button>} />
-    {relay.data === null ? <StateMessage role="alert" message="not authorized. open relay through the tailnet address with the relay admin’s login." action={retry} /> : <>
+    {relay.data === null ? <Note tone="danger" role="alert"><p>not authorized. open relay through the tailnet address with the relay admin’s login.</p>{retry}</Note> : <>
       <nav className="mt-2 mb-2 flex min-h-[50px] shrink-0 flex-wrap items-center gap-1 bg-toolbar px-3 py-1 [@media(max-width:700px)]:mt-1 [&_.button]:px-2" aria-label="relay views">
         {views.map(name => <Button key={name} className="ghost aria-pressed:bg-selected" aria-pressed={name === view} onClick={() => {
           // A view opens with no row: its rows are not the last view's.
           if (name !== view) void setUrlParams({ view: name === 'conversations' ? null : name, id: null, tab: null }, { push: true })
         }}>{name}</Button>)}
       </nav>
-      {unavailable && <div className="relay-feedback flex flex-wrap items-center gap-x-[10px] gap-y-[4px] px-gutter py-[6px] text-muted" role="status"><span>{relayUnavailable}{relay.data && ' showing saved results.'}</span>{retry}</div>}
+      {unavailable && <Note tone="warn" className="relay-feedback my-1! shrink-0 text-[13px]/[20px]!" role="status"><div className="flex flex-wrap items-center gap-x-3 gap-y-1"><span>{relayUnavailable}{relay.data && ' showing saved results.'}</span>{retry}</div></Note>}
       {relay.shown && currentDialog !== 'enroll' && <TokenResult relay={relay} done={() => {
         // The notice leaves with its done button: focus returns to the token's opener.
         if (addMachine.current) focusLanding(addMachine.current)

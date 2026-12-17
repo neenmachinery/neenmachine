@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type UIEvent } from 'react'
-import { Markdown, MarkdownCopy } from '../Markdown'
-import { Button, Glyph, IconButton, readingStyle, StateMessage } from '../ui'
+import { Markdown, MarkdownCopy, codeSurface } from '../Markdown'
+import { Button, Glyph, IconButton, Note, readingStyle, StateMessage, StatusBadge } from '../ui'
 import { ApprovalCard, type Approvals } from './AgentApproval'
 import { AgentTime } from './AgentAccounts'
 import { type Approval, type AuditEvent, type Message, readAudit, type Tool } from './agentApi'
@@ -83,17 +83,17 @@ function ToolGroup({ tools, approvals, cardFor }: { tools: Tool[]; approvals: Ap
   const pending = steps.some(({ approval }) => approval?.state === 'pending')
   const label = toolGroupLabel(steps, active, pending, failed)
   return <li className="agent-tool-group -mt-[14px] min-w-0 font-mono text-[13px]/[20px] text-muted"><details open={pending || undefined}>
-    <summary className="flex min-h-target-pointer w-fit max-w-full cursor-pointer list-none items-center gap-[6px] whitespace-nowrap rounded-control px-[4px] pointer-coarse:min-h-target-coarse hover:bg-hover hover:text-fg [&::-webkit-details-marker]:hidden [&>.glyph:last-child]:size-[13px] [&>.glyph:last-child]:flex-none [details[open]>&>.glyph:last-child]:rotate-90 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph:last-child]:transition-transform motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph:last-child]:duration-150 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph:last-child]:ease-out">
+    <summary className="flex min-h-target-pointer w-fit max-w-full cursor-pointer list-none items-center gap-[6px] px-[4px] pointer-coarse:min-h-target-coarse hover:bg-hover hover:text-fg [&::-webkit-details-marker]:hidden [&>.glyph:last-child]:size-[13px] [&>.glyph:last-child]:flex-none [details[open]>&>.glyph:last-child]:rotate-90 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph:last-child]:transition-transform motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph:last-child]:duration-150 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph:last-child]:ease-out">
       {active.length > 0 ? <span className="agent-spinner size-[13px] flex-none rounded-[50%] border border-(--color-line-control) border-t-fg motion-safe:animate-spin motion-safe:[animation-duration:750ms] motion-reduce:border-fg" aria-hidden="true" />
         : failed ? <span className="font-medium text-danger" aria-hidden="true">!</span> : <span className="agent-step-done flex text-positive"><Glyph name="done" /></span>}
       <span className="min-w-0 wrap-anywhere" title={label}>{label}</span>
       <span className="flex-none tabular-nums">· {tools.length} {tools.length === 1 ? 'step' : 'steps'}</span>
       <Glyph name="chevron" />
     </summary>
-    <ol className="mt-[2px] mr-0 mb-0 ml-[10px] list-none border-l border-line-soft py-0 pr-0 pl-[12px]" role="list">{steps.map(({ tool, words, approval }) => <li key={tool.call_id} className="tool-step">
-      <div className="flex items-baseline justify-between gap-[8px] py-[4px] [&>:first-child]:text-fg">
+    <ol className={`${codeSurface} my-1 list-none px-3 py-1 [&>li+li]:border-t [&>li+li]:border-code-line`} role="list">{steps.map(({ tool, words, approval }) => <li key={tool.call_id} className="tool-step">
+      <div className="flex items-baseline justify-between gap-[8px] py-[4px]">
         <span>{tool.status === 'running' ? `${words[0]}…` : tool.status === 'error' ? words[0] : words[1]}</span>
-        <span className={tool.status === 'error' ? 'font-medium text-danger' : undefined}>{tool.status === 'error' ? 'failed' : tool.status}</span>
+        <StatusBadge tone={tool.status === 'error' ? 'bad' : 'neutral'}>{tool.status === 'error' ? 'failed' : tool.status}</StatusBadge>
       </div>
       {approval && <ApprovalCard approval={approval} approvals={approvals} />}
     </li>)}</ol>
@@ -179,8 +179,8 @@ export function AgentTranscript({ thread, draft, approvals, cardFor }: {
             {!streaming && message.text && <div className="w-fit [@media(hover:hover)_and_(pointer:fine)]:not-has-[.agent-copy-status:not(:empty)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within:opacity-100 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:transition-opacity motion-safe:[@media(hover:hover)_and_(pointer:fine)]:duration-120 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:ease-out group-focus-within:duration-0"><MarkdownCopy source={message.text} label="Copy message" /></div>}
           </li>
         }
-        if (message.role === 'notice') return <li className="agent-notice wrap-anywhere rounded-panel border border-[color:color-mix(in_srgb,var(--color-orange)_32%,var(--color-canvas))] bg-[color-mix(in_srgb,var(--color-orange)_9%,var(--color-canvas))] px-[12px] py-[10px] text-[13.5px]/[1.5] [&>p]:mx-0 [&>p]:mt-[2px] [&>p]:mb-0 [&>p]:whitespace-pre-wrap" key={message.id}>
-          <strong>Notice</strong><p>{message.text}</p>
+        if (message.role === 'notice') return <li className="agent-notice min-w-0" key={message.id}>
+          <Note tone="warn" label="Notice" className="my-0!"><p className="whitespace-pre-wrap">{message.text}</p></Note>
         </li>
         return <li className="agent-user grid min-w-0 max-w-[min(82%,38rem)] justify-items-end gap-[4px] self-end wrap-anywhere" key={message.id}>
           <span className="sr-only">You</span>

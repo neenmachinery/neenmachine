@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ResizeHandle } from '../AppShell'
 import { Ago } from '../Time'
 import { ListDetail } from '../ListDetail'
-import { Button, PageHeader, SearchField, StateMessage } from '../ui'
+import { Button, Note, PageHeader, SearchField, StateMessage, StatusBadge } from '../ui'
 import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { AgentAccounts } from './AgentAccounts'
 import { ApprovalCard } from './AgentApproval'
@@ -50,6 +50,9 @@ export function Component() {
   const rows = listed ? list.rows.map((row) => ({ ...row, needsApproval: row.pending_approvals > 0
     || approvals.pending.some((approval) => approval.conversation_id === row.id) })) : []
 
+  const approvalReadError = approvals.readError && <Note className="my-0! text-[13px]/[20px]!" tone="danger">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5"><p className="m-0" role="alert">{approvals.readError}</p><Button onClick={approvals.refresh}>retry</Button></div>
+  </Note>
   const title = id && (thread.conversation?.id === id ? thread.conversation.title : rows.find((row) => row.id === id)?.title)
   return <main className={`agent flex h-full w-full max-w-data mx-auto box-border flex-col px-12 pt-6 max-[900px]:px-5 max-[700px]:[&_button]:min-h-target-coarse max-[700px]:[&_button]:min-w-target-coarse ${composing ? 'agent-draft' : ''} ${id || composing ? 'agent-selected max-[700px]:px-0 max-[700px]:pt-0 [@media(max-width:700px)]:pb-[env(safe-area-inset-bottom)]' : 'max-[700px]:pt-3'}`}>
     <title>{`${title ? `${title} · ` : ''}agent · neenmachine`}</title>
@@ -58,6 +61,7 @@ export function Component() {
         <Button className="primary" aria-label="new conversation" disabled={newPending} onClick={startConversation}>new</Button>
       } />
     </div>
+    {!!(id || composing) && approvalReadError && <div className="order-none shrink-0 max-[700px]:order-1">{approvalReadError}</div>}
     <div className={`relative grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-hidden
       [--agent-rail-w:clamp(220px,var(--agent-rail-width,264px),340px)] [@media(min-width:701px)]:grid-cols-[var(--agent-rail-w)_minmax(0,1fr)]
       [&>.list-detail]:min-h-0 [&>.list-detail]:min-w-0 [&>.list-detail]:grid-rows-[minmax(0,1fr)]
@@ -82,8 +86,8 @@ export function Component() {
         meta={(row) => <div className="agent-row-meta grid gap-[3px] px-gutter pb-[9px] text-muted">
           <span className="agent-preview wrap-anywhere text-[12px]/[18px]">{row.match ? row.match.snippet.map(({ text, hit }, i) => hit ? <mark className="bg-picked text-fg" key={i}>{plainPreview(text)}</mark> : plainPreview(text)) : plainPreview(row.preview) || 'no messages yet'}</span>
           {(row.needsApproval || row.running) && <span className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px] font-mono text-[12px]/[18px] text-muted">
-            {row.needsApproval && <span className="font-medium text-fg">needs approval</span>}
-            {row.running && <span>running</span>}
+            {row.needsApproval && <StatusBadge tone="warn">needs approval</StatusBadge>}
+            {row.running && <StatusBadge>running</StatusBadge>}
           </span>}
         </div>} renderDetail={(_, dismiss) => <AgentThread key={threadId} fullPage onBack={dismiss} />} toolbar={
           <div className="grid gap-1.5 bg-toolbar px-gutter py-1.5 [&_.search-field]:-mx-2 [&_.search-field]:w-auto [&_.search-field]:min-w-0">
@@ -95,7 +99,10 @@ export function Component() {
             <SearchField label="search conversations" placeholder="search conversations" value={search} onChange={(value) => setSearch(value.slice(0, 200))} />
           </div>
         }>
-        {listError ? <StateMessage role="alert" message={listError} action={<Button onClick={changed}>retry list</Button>} />
+        {!id && !composing && approvalReadError}
+        {listError ? <Note className="my-0! text-[13px]/[20px]!" tone="danger">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5"><p className="m-0" role="alert">{listError}</p><Button onClick={changed}>retry list</Button></div>
+        </Note>
           : !listed ? <StateMessage message="loading conversations…" />
           : !rows.length && <StateMessage message={q ? 'no matching conversations.' : archived ? 'no archived conversations.' : 'no conversations yet.'} />}
       </ListDetail>
@@ -103,10 +110,9 @@ export function Component() {
         column={() => workspace.current?.querySelector('.list-column') ?? null} />
       {!id && !archived && <AgentThread key={threadId} fullPage onBack={composing ? () => void setUrlParams({ tab: null }) : undefined} />}
     </div>
-    {!!(approvals.pending.length || approvals.readError || approvals.error) && <aside className="flex-none bg-toolbar px-gutter py-[8px]" aria-labelledby="agent-tray-title">
+    {!!(approvals.pending.length || approvals.error) && <aside className="flex-none bg-toolbar px-gutter py-[8px]" aria-labelledby="agent-tray-title">
       <div><h2 id="agent-tray-title" className="mx-0 mt-0 mb-[6px] text-[13px]">needs approval <span className="ms-[4px] text-muted">{approvals.pending.length || ''}</span></h2></div>
-      {approvals.error && <p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">{approvals.error}</p>}
-      {approvals.readError && <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]"><p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">{approvals.readError}</p><Button onClick={approvals.refresh}>retry</Button></div>}
+      {approvals.error && <Note className="my-0! text-[13px]/[20px]!" tone="danger" role="alert">{approvals.error}</Note>}
       {approvals.pending.length > 0 && <div className="flex max-h-[30dvh] items-start gap-[8px] overflow-auto overscroll-contain [@media(max-width:700px)]:flex-col [@media(max-width:700px)]:items-stretch" role="region" aria-label="pending approval requests" tabIndex={0}>
         {approvals.pending.map((approval) => <ApprovalCard key={approval.id} approval={approval} approvals={approvals} />)}
       </div>}
