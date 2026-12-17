@@ -1,9 +1,6 @@
-// Typed client for the frozen main-thread API (NM-248 plan, S4A-2 table). Dormant: only the S4W harness imports it.
-// The table fixes paths and effects. The body shapes below are this client's reading of it; S4A-2 serves them and
-// S4B checks them against the routed page.
-import { readJson } from '../../src/api'
-import { agentFrames } from '../../src/pages/agentSse'
-import type { Approval, ContextRef, Conversation, Decision, Message, Tool } from '../../src/pages/agentApi'
+import { readJson } from '../api'
+import { agentFrames } from './agentSse'
+import type { Approval, ContextRef, Conversation, Decision, Message, Tool } from './agentApi'
 
 const api = '/agent/api'
 
@@ -20,7 +17,7 @@ export type RunnerStatus = { state: 'ready' } | { state: 'blocked'; cause: strin
 export type Warning = { id: string; metric: string; day: string; percent: number }
 export type MainSnapshot = QueueState & {
   conversation_id: string; last_event_id: number; messages: Message[]; has_older: boolean
-  approvals: Approval[]; warnings: Warning[]; status: RunnerStatus
+  approvals: Approval[]; warnings: Warning[]; status: RunnerStatus; stopped_from_web?: Ended
 }
 export type Receipt = { event_id: string; state: 'accepted' | 'refused'; position: number | null; reason?: string | null }
 export type SearchHit = { message_id: string; role: Message['role']; snippet: { text: string; hit: boolean }[] }

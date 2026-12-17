@@ -12,12 +12,11 @@ await mkdir(shots, { recursive: true })
 const now = '2026-12-09T01:00:00Z'
 const row = { id: 'sample', title: 'morning review', updated_at: now, archived_at: null, running: false, preview: '', pending_approvals: 0 }
 const label = 'Operations account with an intentionally long label for narrow screens'
-const code = 'daily_limit_reached'
 let feed
 const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: Number(process.env.AGENT_ACCOUNTS_PORT ?? 0), strictPort: true },
   plugins: [{ name: 'stream', configurePreviewServer(server) {
     server.middlewares.use((req, res, next) => {
-      if (req.url !== '/agent/api/conversations/sample/events') return next()
+      if (req.url !== '/agent/api/main/events') return next()
       feed = res
       res.writeHead(200, { 'Content-Type': 'text/event-stream' }).write(': ready\n\n')
     })
@@ -46,7 +45,7 @@ async function verify(browser, name, width, colorScheme) {
   let refreshed = false
   let callbacks = 0
   const callback = 'http://localhost:1455/auth/callback?code=fixture&state=fixture'
-  const status = { engine: 'ready', approval_mode: 'auto', zeta_revision: '0123456789abcdef', protocol_version: '1.2',
+  const status = { engine: 'ready', zeta_revision: '0123456789abcdef', protocol_version: '1.2',
     capabilities: ['account_list_idle_v1', 'send_host_context'], last_reconnect_at: now, degraded_cause: null,
     resident: { controllers: 1, controller_limit: 1, sessions: 1, session_limit: 1 },
     limits: { rate: { used: 3, limit: 20 }, daily: { requests: 200, request_limit: 200, tokens: 184200, token_limit: 1000000, reset_at: now, blocked: true } } }
@@ -61,7 +60,7 @@ async function verify(browser, name, width, colorScheme) {
     ] } } },
   ]
   await context.route('https://login.example.invalid/**', (route) => route.fulfill({ body: 'mock provider' }))
-  await context.route(/\/api\/(?!conversations\/sample\/events)/, (route) => {
+  await context.route(/\/api\/(?!main\/events)/, (route) => {
     const req = route.request()
     const path = new URL(req.url()).pathname
     const method = req.method()
@@ -69,17 +68,16 @@ async function verify(browser, name, width, colorScheme) {
     switch (path) {
       case '/agent/api/status': return reply({ ...status, login_callback: capable })
       case '/agent/api/approvals': return reply({ approvals: [] })
-      case '/agent/api/conversations': return reply({ conversations: [row] })
-      case '/agent/api/conversations/sample': return reply({ ...row, messages: [], approvals: [], last_event_id: 0 })
-      case '/agent/api/accounts': return reply({ revision: 1, accounts: accounts(), resident_conversation_id: row.id, providers: [{ id: 'codex', credentials_present: true }, { id: 'claude', credentials_present: true }] })
+      case '/agent/api/main': return reply({ conversation_id: row.id, messages: [], approvals: [], warnings: [], queue: [], active: null, has_older: false, status: { state: 'ready' }, last_event_id: 0 })
+      case '/agent/api/accounts': return reply({ revision: 1, accounts: accounts(), resident_conversation_id: row.id, login_callback: capable, providers: [{ id: 'codex', credentials_present: true }, { id: 'claude', credentials_present: true }] })
       case '/agent/api/accounts/switch':
-        assert.deepEqual(req.postDataJSON(), { conversation_id: row.id, account: 'codex:backup', confirm: true })
+        assert.deepEqual(req.postDataJSON(), { account: 'codex:backup', confirm: true })
         selected = true; return reply({ account: 'codex:backup', replay: false, accounts: accounts() })
       case '/agent/api/accounts/logout':
-        assert.deepEqual(req.postDataJSON(), { conversation_id: row.id, account: 'codex:main', confirm: true })
+        assert.deepEqual(req.postDataJSON(), { account: 'codex:main', confirm: true })
         removed = true; return reply({ accounts: accounts() })
       case '/agent/api/accounts/usage/refresh':
-        assert.deepEqual(req.postDataJSON(), { conversation_id: row.id })
+        assert.equal(req.postData(), null)
         refreshed = true; return reply({ accounts: accounts() })
       case '/agent/api/accounts/login/codex':
         if (method === 'POST') { login = 'pending'; return reply({ state: login, authorization_url: 'https://login.example.invalid/start' }, 202) }
@@ -89,10 +87,10 @@ async function verify(browser, name, width, colorScheme) {
         assert.equal(req.postDataJSON().callback_url === callback, true)
         const error = ['callback_url_invalid', 'state_mismatch', 'login_not_pending'][callbacks++]
         if (error === 'login_not_pending') login = 'idle'
-        if (error) return reply({ error, detail: callback }, error === 'login_not_pending' ? 409 : 422)
+        if (error) return reply({ code: error, detail: callback }, error === 'login_not_pending' ? 409 : 422)
         login = 'succeeded'; return reply({ state: 'pending' }, 202)
-      case '/agent/api/messages':
-        sends++; return reply({ code, error: code, limit_kind: 'daily_requests', resets_at: now, daily: status.limits.daily }, 429)
+      case '/agent/api/main/messages':
+        sends++; return reply({ code: 'rate_limited' }, 429)
       default: return reply({ items: [], events: [], sources: [], services: [], next: null })
     }
   })
@@ -115,12 +113,11 @@ async function verify(browser, name, width, colorScheme) {
     await tab.close()
   }
   try {
-    await page.goto(`${base}/agent?id=${row.id}`)
-    await page.getByRole('heading', { name: row.title }).waitFor()
+    await page.goto(`${base}/agent`)
+    await page.getByRole('heading', { name: 'main agent' }).waitFor()
     const pill = page.getByRole('button', { name: 'accounts and limits: codex, 22% used' })
     assert.equal(await page.getByText('auto-approve', { exact: true }).count(), 0)
-    if (touch) assert.equal(await pill.isVisible(), false)
-    else {
+    if (!touch) {
       await pill.waitFor()
       const track = await pill.locator('[role=meter]').boundingBox()
       assert.deepEqual([track.width, track.height], [28, 4])
@@ -134,23 +131,16 @@ async function verify(browser, name, width, colorScheme) {
       await dialog.waitFor({ state: 'hidden' })
       assert.equal(await pill.evaluate((node) => node === document.activeElement), true)
     }
-    const message = page.getByRole('textbox', { name: 'message', exact: true })
+    const message = page.getByRole('textbox', { name: 'message to the main agent', exact: true })
     await message.fill('preserve this draft')
     await press(button(page, 'send message'))
-    await page.getByText(/daily limit reached \(200 messages\).*02:00 local time/).waitFor()
+    await page.getByText(/too many messages in a minute/).waitFor()
     assert.equal(await message.inputValue(), 'preserve this draft')
-    feed.write('id: 1\nevent: turn\ndata: {"state":"idle","error":"This account reached its current limit. Choose another account, then send again."}\n\n')
-    await message.fill('another explicit send')
-    await page.getByText(/this account reached its current limit/i).waitFor()
-    const opener = button(page, 'more conversation actions')
-    async function openAccounts() {
-      await press(opener)
-      await press(page.getByRole('menuitem', { name: 'accounts and limits', exact: true }))
-    }
+    const opener = page.getByRole('button', { name: /^accounts and limits/ })
+    async function openAccounts() { await press(opener) }
     await openAccounts()
     await dialog.getByText('3 of 20 this minute', { exact: true }).waitFor()
     await dialog.getByRole('button', { name: 'sign in again to work', exact: true }).waitFor()
-    await dialog.getByText(/this account reached its current limit/i).waitFor()
     await dialog.getByText('7-day usage window', { exact: true }).first().waitFor()
     assert.doesNotMatch(await dialog.innerText(), /168 hr/)
     const meters = dialog.locator('[role=meter]')
@@ -207,7 +197,9 @@ async function verify(browser, name, width, colorScheme) {
     await press(button(dialog, 'submit URL'))
     await dialog.getByText('signed in to codex.').waitFor()
     capable = false
-    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+    await openAccounts()
     await dialog.getByText(/open sign-in in a browser on the agent host/).waitFor()
     if (touch) {
       await page.keyboard.press('Escape')
@@ -243,23 +235,6 @@ async function verify(browser, name, width, colorScheme) {
     await page.keyboard.press('Escape')
     await dialog.waitFor({ state: 'hidden' })
     assert.equal(await opener.evaluate((node) => node === document.activeElement), true)
-    await page.emulateMedia({ reducedMotion: 'reduce' })
-    await page.goto(base + '/tasks')
-    await press(button(page, 'agent dock'))
-    if (!touch) assert.deepEqual(await page.locator('.agent-dock-frame > .agent-thread').evaluate((node) => {
-      const style = getComputedStyle(node)
-      return [style.animationName, style.transitionDuration, style.transform, style.opacity]
-    }), ['none', '0s', 'none', '1'])
-    const dockOpener = button(page, 'more conversation actions')
-    await press(dockOpener)
-    await press(page.getByRole('menuitem', { name: 'accounts and limits', exact: true }))
-    await dialog.getByText('3 of 20 this minute', { exact: true }).waitFor()
-    await shot('dock')
-    await page.keyboard.press('Meta+k')
-    assert.equal(await dialog.isVisible(), true)
-    await page.keyboard.press('Escape')
-    await dialog.waitFor({ state: 'hidden' })
-    assert.equal(await dockOpener.evaluate((node) => node === document.activeElement), true)
     console.log(`${stem}: pass`)
   } finally { feed?.end(); await context.close() }
 }

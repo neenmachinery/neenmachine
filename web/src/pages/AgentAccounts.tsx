@@ -1,9 +1,9 @@
-import { type ReactNode, type RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Dialog, openDialog } from '../Dialog'
 import { Button, Facts, Glyph, Icon, Meter, Note, StatusBadge } from '../ui'
-import { type Account, accountExhausted, AgentRefusal, changeAccount, type EngineDetails } from './agentApi'
-import { AgentLogin } from './AgentLogin'
-import { useAgentSession } from './AgentSession'
+import { type Account, type Accounts, AgentRefusal, changeAccount, type EngineDetails, readAccounts, readEngine } from './agentApi'
+import { useAgentLogin, AgentLogin } from './AgentLogin'
+import type { MainThread } from './useMainThread'
 
 const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
 export function AgentTime({ at }: { at: string }) {
@@ -69,11 +69,16 @@ function Usage({ usage }: { usage: Account['usage'] }) {
   </div>
 }
 
-type Confirmation = { action: 'switch' | 'logout'; account: Account; conversationId: string; title: string }
+type Confirmation = { action: 'switch' | 'logout'; account: Account }
 
-export function AgentAccounts({ menu, dock }: { dock?: boolean; menu?: { opener: RefObject<HTMLButtonElement | null>; render: (open: () => void) => ReactNode } }) {
-  const { id, details, engine, thread, draft, accounts, accountsError, checkAccounts, acceptAccounts, check, archived, login, setLoginVisible } = useAgentSession()
-  const conversation = thread.conversation?.id === id ? thread.conversation : undefined
+export function AgentAccounts({ thread }: { thread: MainThread }) {
+  const { conversationId: id } = thread
+  const [accounts, setAccounts] = useState<Accounts>()
+  const [accountsError, setAccountsError] = useState(false)
+  const [details, setDetails] = useState<Partial<EngineDetails>>()
+  const [attempt, retry] = useState(0)
+  const checkAccounts = () => retry((n) => n + 1)
+  const engine = thread.kind === 'ready' && id ? 'ready' : 'unavailable'
   const [open, setOpen] = useState(false)
   const [confirmation, confirm] = useState<Confirmation>()
   const [busy, setBusy] = useState(false)
@@ -82,13 +87,20 @@ export function AgentAccounts({ menu, dock }: { dock?: boolean; menu?: { opener:
   const writing = useRef(false)
   const safe = useRef<HTMLButtonElement>(null)
   const button = useRef<HTMLButtonElement>(null)
-  const fromPill = useRef(false)
   const confirmationHeading = useId()
   const accountsHeading = useRef<HTMLHeadingElement>(null)
-  useEffect(() => { setLoginVisible(open); return () => setLoginVisible(false) }, [open, setLoginVisible])
+  const login = useAgentLogin(open, checkAccounts)
+  useEffect(() => {
+    if (!open && !id) return
+    const ctrl = new AbortController()
+    void readAccounts(ctrl.signal).then((value) => {
+      if (!ctrl.signal.aborted) { setAccounts(value); setAccountsError(false) }
+    }, () => { if (!ctrl.signal.aborted) setAccountsError(true) })
+    if (open) void readEngine(ctrl.signal).then(({ details }) => { if (!ctrl.signal.aborted) setDetails(details) }, () => {})
+    return () => ctrl.abort()
+  }, [open, id, attempt])
   const current = id && accounts?.resident_conversation_id === id ? accounts.accounts.find((account) => account.current) : undefined
-  const locked = !conversation || archived || engine !== 'ready' || thread.running || !!draft.sending
-  const exhausted = thread.error === accountExhausted
+  const locked = !id || engine !== 'ready' || !!thread.active || !!thread.delivery.outgoing
   useLayoutEffect(() => { if (confirmation) safe.current?.focus() }, [confirmation])
 
   function back() {
@@ -96,20 +108,19 @@ export function AgentAccounts({ menu, dock }: { dock?: boolean; menu?: { opener:
     accountsHeading.current?.focus()
   }
   async function change(action: 'switch' | 'logout' | 'usage/refresh') {
-    if (locked || !conversation || writing.current || (confirmation && confirmation.conversationId !== conversation.id)) return
+    if (locked || writing.current) return
     writing.current = true
     setBusy(true)
     setFault('')
     setNotice('')
     try {
-      const result = await changeAccount(conversation.id, action, confirmation?.account.id)
-      acceptAccounts(conversation.id, result.accounts)
+      const result = await changeAccount(action, confirmation?.account.id)
+      setAccounts((old) => old && { ...old, accounts: result.accounts })
       if (confirmation) back()
-      if (action === 'switch' && exhausted) thread.dispatch({ error: '' })
       setNotice(action === 'switch' ? 'account switched. send again when ready.' : action === 'logout' ? 'account removed locally.' : 'usage checked.')
     } catch (cause) {
       setFault(cause instanceof AgentRefusal ? cause.message : 'change not confirmed. check the account list before trying again.')
-    } finally { checkAccounts(); check(); writing.current = false; setBusy(false) }
+    } finally { checkAccounts(); writing.current = false; setBusy(false) }
   }
 
   const summary = current ?? accounts?.accounts.find((account) => account.default)
@@ -119,22 +130,20 @@ export function AgentAccounts({ menu, dock }: { dock?: boolean; menu?: { opener:
     Math.max(max ?? 0, window.used_percent), undefined)
   const usageLabel = provider && (percent === undefined ? `${provider}, usage unknown` :
     `${provider}, ${percent}% used${summary.usage.freshness === 'stale' ? ', stale' : ''}`)
-  const openAccounts = (pill: boolean) => { fromPill.current = pill; setOpen(true); check(); checkAccounts() }
 
   return <>
-    {(!menu || !dock) && <Button ref={button} className={`ghost flex-none px-[2px] ${menu ? '[@media(max-width:700px)]:hidden' : ''}`} aria-haspopup="dialog"
+    <Button ref={button} className="ghost flex-none px-[2px]" aria-haspopup="dialog"
       aria-label={usageLabel ? `accounts and limits: ${usageLabel}` : 'accounts and limits'} title="accounts and limits"
-      onClick={(event) => openDialog(event, () => openAccounts(true))}>
+      onClick={(event) => openDialog(event, () => setOpen(true))}>
       {provider ? <span className="agent-usage-pill inline-flex items-center gap-[5px] whitespace-nowrap rounded-control bg-canvas px-[7px] py-[3px] text-[12px]/normal tabular-nums">{provider}
         {percent !== undefined && <span className="w-7 [&>span]:h-1" aria-hidden="true"><Meter value={percent} warn={80} danger={95} label="usage" /></span>}<span>{percent === undefined ? '—' : `${percent}%`}</span>
       </span> : <Glyph name="account" />}
-    </Button>}
-    {menu?.render(() => openAccounts(false))}
+    </Button>
     <Dialog open={open} onOpenChange={(next) => {
       setOpen(next)
       if (!next) { confirm(undefined); setFault(''); setNotice('') }
     }} title="accounts and limits" className="agent-settings [box-shadow:none] [&>.dialog-title]:pe-[48px] [&>.dialog-title]:text-[17px] [&>.dialog-title]:capitalize" initialFocus="title"
-      finalFocus={() => (fromPill.current && button.current?.getClientRects().length ? button.current : menu?.opener.current) ?? false}
+      finalFocus={() => (button.current?.getClientRects().length ? button.current : false) ?? false}
       closeLabel="Close" closeIcon={<Icon name="close" />} busy={busy || login.busy}>
       {(close) => <>
         <div className="absolute end-[max(4px,env(safe-area-inset-right))] top-[4px]">{close}</div>
@@ -142,9 +151,8 @@ export function AgentAccounts({ menu, dock }: { dock?: boolean; menu?: { opener:
           <div className="flex items-baseline justify-between gap-[8px]"><h3 className="mx-0 mt-0 mb-[6px] text-[13px]" ref={accountsHeading} tabIndex={-1}>accounts</h3><Button disabled={locked || !accounts?.accounts.length || !!confirmation} busy={busy && !confirmation} onClick={() => void change('usage/refresh')}>refresh usage</Button></div>
           {accountsError ? <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]"><p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">could not read accounts.</p><Button onClick={checkAccounts}>retry list</Button></div>
             : !accounts ? <p role="status">loading accounts…</p> : !accounts.accounts.length ? <p>no accounts. sign in below.</p>
-            : !current && <p className="text-[12px]/normal text-muted">current account is shown after this conversation becomes resident.</p>}
-          {locked && <p className="text-[12px]/normal text-muted">select an active, idle conversation to switch, remove, or refresh accounts.</p>}
-          {exhausted && !notice && <Note tone="warn" className="my-2! text-[13px]/[20px]!">{accountExhausted}</Note>}
+            : !current && <p className="text-[12px]/normal text-muted">current account is shown when the main thread is connected.</p>}
+          {locked && <p className="text-[12px]/normal text-muted">wait for the main thread to be idle to switch, remove, or refresh accounts.</p>}
           {accounts?.accounts.map((account) => {
             const provider = accountProvider[account.id.split(':', 1)[0]] ?? ''
             const providerId = accounts.providers.find((item) => item.id === provider)?.id
@@ -156,21 +164,21 @@ export function AgentAccounts({ menu, dock }: { dock?: boolean; menu?: { opener:
               <Usage usage={account.usage} />
               <div className="flex flex-wrap items-baseline gap-[6px]">
                 {account.available && !isCurrent && <Button {...rowActions} aria-label={`switch to ${account.label}`} onClick={() => {
-                  if (conversation) confirm({ action: 'switch', account, conversationId: conversation.id, title: conversation.title })
+                  confirm({ action: 'switch', account })
                 }}>switch</Button>}
                 {providerId && <Button disabled={engine !== 'ready' || login.busy || !!login.pending || !!confirmation} aria-label={`sign in again to ${account.label}`}
                   onClick={() => login.start(providerId, account.id)}>sign in again</Button>}
                 <Button {...rowActions} className="ghost agent-account-remove ms-auto" aria-label={`remove ${account.label} locally`} onClick={() => {
-                  if (conversation) confirm({ action: 'logout', account, conversationId: conversation.id, title: conversation.title })
+                  confirm({ action: 'logout', account })
                 }}>remove locally</Button>
               </div>
               {confirmation?.account.id === account.id && <form className="mt-[8px] rounded-panel border border-line-soft p-[8px]" aria-labelledby={confirmationHeading} onSubmit={(event) => {
                 event.preventDefault(); void change(confirmation.action)
               }}>
-                <p id={confirmationHeading}>{confirmation.action === 'switch' ? <>switch <strong>{confirmation.title}</strong> to <strong>{account.label}</strong>? no message will be resent.</>
-                  : <>remove <strong>{account.label}</strong> from this zeta installation using <strong>{confirmation.title}</strong>? this does not revoke access at the provider.</>}</p>
+                <p id={confirmationHeading}>{confirmation.action === 'switch' ? <>switch <strong>main agent</strong> to <strong>{account.label}</strong>? no message will be resent.</>
+                  : <>remove <strong>{account.label}</strong> from this zeta installation using <strong>main agent</strong>? this does not revoke access at the provider.</>}</p>
                 <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]"><Button ref={safe} onClick={back} disabled={busy}>back</Button>
-                  <Button type="submit" className={confirmation.action === 'logout' ? 'danger' : 'primary'} disabled={locked || conversation?.id !== confirmation.conversationId} busy={busy} failed={!!fault}>
+                  <Button type="submit" className={confirmation.action === 'logout' ? 'danger' : 'primary'} disabled={locked} busy={busy} failed={!!fault}>
                     {confirmation.action === 'switch' ? 'confirm switch' : 'confirm removal'}</Button></div>
                 {fault && <p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">{fault}</p>}
               </form>}
@@ -179,7 +187,7 @@ export function AgentAccounts({ menu, dock }: { dock?: boolean; menu?: { opener:
           {!confirmation && fault && <p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">{fault}</p>}
           {notice && <p role="status">{notice}</p>}
         </section>
-        <AgentLogin login={login} canPaste={details?.login_callback === true} providers={accounts?.providers.map((item) => item.id) ?? []} enabled={engine === 'ready' && !confirmation} />
+        <AgentLogin login={login} canPaste={accounts?.login_callback === true} providers={accounts?.providers.map((item) => item.id) ?? []} enabled={engine === 'ready' && !confirmation} />
         <EngineFacts details={details} engine={engine} />
       </>}
     </Dialog>

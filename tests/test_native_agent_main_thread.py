@@ -5,8 +5,9 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
+from fixtures.agent_pre_slice3_reader import _Database as LegacyDatabase
 from nm_core.db import connect, transaction
-from nm_svc_agent.conversations import Conversations, message
+from nm_svc_agent.conversations import insert_conversation, message
 from nm_svc_agent.main_thread import (
     ChannelEvent,
     MainThread,
@@ -22,17 +23,33 @@ def rows(sql, params=()):
         return [dict(row) for row in db.execute(sql, params)]
 
 
+def legacy_conversation(title, id=None, *, archived=False, session=None, value=None):
+    from uuid import uuid4
+
+    LegacyDatabase.initialize()
+    id = id or uuid4().hex
+    with closing(connect("agent")) as db, transaction(db, write=True):
+        insert_conversation(db, id, title)
+        db.execute(
+            "UPDATE conversations SET archived_at=?,zeta_session=? WHERE id=?",
+            ("2020-01-01T00:00:00Z" if archived else None, session, id),
+        )
+        if value:
+            LegacyDatabase._put(db, id, value)
+    return id
+
+
 def test_open_archives_history_and_old_writer_can_still_open():
     async def check():
-        old = await Conversations.open()
-        active = (await old.create("Open history"))["id"]
-        archived = (await old.create("Archived history"))["id"]
-        await old.patch(archived, None, True)
-        for index, conv in enumerate((active, archived)):
-            await old.bind_session(conv, f"legacy-session-{index}")
-            await old.put(
-                conv, message(f"message-{index}", "assistant", "Legacy content")
+        active, archived = [
+            legacy_conversation(
+                title,
+                archived=bool(index),
+                session=f"legacy-session-{index}",
+                value=message(f"message-{index}", "assistant", "Legacy content"),
             )
+            for index, title in enumerate(("Open history", "Archived history"))
+        ]
         before = rows("SELECT * FROM conversations ORDER BY id")
         messages = rows("SELECT * FROM messages ORDER BY rowid")
         assert len(messages) == 2
@@ -59,14 +76,13 @@ def test_open_archives_history_and_old_writer_can_still_open():
         )
 
         # Reopen through the unchanged pre-cutover writer without dropping any data.
-        rolled_back = await Conversations.open()
+        LegacyDatabase.initialize()
+        rolled_back = LegacyDatabase()
         for conv in (active, archived):
-            assert (await rolled_back.detail(conv))["messages"][0][
-                "text"
-            ] == "Legacy content"
-        new_legacy = (await rolled_back.create("Created during rollback"))["id"]
+            assert rolled_back.detail(conv)["messages"][0]["text"] == "Legacy content"
+        new_legacy = legacy_conversation("Created during rollback")
         assert (await MainThread.open()).conversation_id == main.conversation_id
-        assert (await rolled_back.row(new_legacy))["archived_at"]
+        assert rolled_back.row(new_legacy)["archived_at"]
         assert rows("SELECT * FROM messages ORDER BY rowid") == messages
         assert not rows("PRAGMA foreign_key_check")
 
@@ -75,8 +91,7 @@ def test_open_archives_history_and_old_writer_can_still_open():
 
 def test_archive_failure_rolls_back_singleton_creation():
     async def check():
-        old = await Conversations.open()
-        legacy = (await old.create("Legacy history"))["id"]
+        legacy = legacy_conversation("Legacy history")
         with closing(connect("agent")) as db, transaction(db, write=True):
             db.execute("""CREATE TRIGGER fail_archive BEFORE UPDATE OF archived_at ON conversations
                           BEGIN SELECT raise(ABORT, 'injected archive failure'); END""")
@@ -89,7 +104,7 @@ def test_archive_failure_rolls_back_singleton_creation():
         with closing(connect("agent")) as db, transaction(db, write=True):
             db.execute("DROP TRIGGER fail_archive")
         assert (await MainThread.open()).conversation_id != legacy
-        assert (await old.row(legacy))["archived_at"]
+        assert LegacyDatabase().row(legacy)["archived_at"]
 
     asyncio.run(check())
 

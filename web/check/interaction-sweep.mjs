@@ -33,6 +33,14 @@ const publishedPage = { id: 'ux-page-id', title: 'ux route page', url: new URL('
   subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null, last_opened_at: null, done_at: null, progress: null, series: null }
 const fixtures = [
   {
+    label: 'agent', path: '/agent', sentinel: (page) => page.getByRole('heading', { name: 'main agent' }),
+    responses: {
+      '/agent/api/main': { conversation_id: 'main', messages: [], queue: [], active: null, approvals: [], warnings: [], status: { state: 'ready' }, has_older: false, last_event_id: 0 },
+      '/agent/api/accounts': { resident_conversation_id: 'main', accounts: [], providers: [] },
+      '/agent/api/main/events': { contentType: 'text/event-stream', body: ': fixture\n\n' },
+    },
+  },
+  {
     label: 'home', path: '/', sentinel: (page) => page.getByText('ux-shell-service', { exact: true }),
     responses: {
       '/api/services': {
@@ -129,7 +137,9 @@ async function installFixture(page, fixture) {
     }
     assert.equal(request.method(), 'GET', `unexpected mutation ${request.method()} ${url.pathname}`)
     if (url.pathname === '/api/services') await new Promise((resolve) => setTimeout(resolve, 75))
-    await route.fulfill({ json: fixture.responses[url.pathname] })
+    const response = fixture.responses[url.pathname]
+    // Like the route-width fixture, end the stream after a comment; this sweep needs no live updates.
+    await route.fulfill(url.pathname === '/agent/api/main/events' ? response : { json: response })
   })
 }
 

@@ -18,7 +18,7 @@ type Page = { path: string; name: string; lazy: () => Promise<object>; shape?: S
 const home: Page = { path: '/', name: 'home', shape: 'home', lazy: () => import('./pages/dashboard') }
 const pages: Page[] = [
   { path: '/activity', name: 'activity', lazy: () => import('./pages/activity') },
-  { path: '/agent', name: 'agent', shape: 'chat', lazy: () => import('./pages/agent') },
+  { path: '/agent', name: 'agent', shape: 'chat', lazy: () => import('./pages/AgentMain') },
   { path: '/artifacts', name: 'artifacts', shape: 'finder', lazy: () => import('./pages/artifacts') },
   { path: '/board', name: 'board', lazy: () => import('./pages/boards') },
   { path: '/health', name: 'machine health', lazy: () => import('./pages/machineHealth') },

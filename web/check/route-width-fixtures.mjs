@@ -46,11 +46,10 @@ const home = { '/api/services': { checked_at: now, error: null, revision: digest
 const row = { id: 'archive', title: `${title}: snapshot-${digest}`, updated_at: now, archived_at: null, running: false, preview: `Compare the archived manifest at ${url} with today’s release.`, pending_approvals: 0 }
 const agent = {
   '/agent/api/accounts': { revision: 1, accounts: [], providers: [], resident_conversation_id: null },
-  '/agent/api/status': { engine: 'ready', approval_mode: 'auto', host_context: false },
-  '/agent/api/approvals': { approvals: [] },
-  '/agent/api/conversations': { conversations: [row] },
-  '/agent/api/conversations/archive': { ...row, messages: [{ id: 'answer', role: 'assistant', text: markdown, state: null, tool: null, delivery_id: null }], approvals: [], last_event_id: 0 },
-  '/agent/api/conversations/archive/events': { contentType: 'text/event-stream', body: ': fixture\n\n' },
+  '/agent/api/status': { engine: 'ready' },
+  '/agent/api/history': { conversations: [row] },
+  '/agent/api/main': { conversation_id: 'main', queue: [], active: null, warnings: [], status: { state: 'ready' }, has_older: false, messages: [{ id: 'answer', role: 'assistant', text: markdown, state: null, tool: null, delivery_id: null }], approvals: [], last_event_id: 0 },
+  '/agent/api/main/events': { contentType: 'text/event-stream', body: ': fixture\n\n' },
 }
 const collection = items => ({ items, total: items.length, limit: 50, offset: 0 })
 const uid = i => i.toString(16).repeat(32)
@@ -118,7 +117,7 @@ const editor = {
   [`${boardApi}/history`]: { items: [{ operation_id: uid(14), cursor: 1, board_revision: 1, actor: presence.actor, summary: file, occurred_at: now, touched_ids: [], can_undo: false }], next_before: null },
 }
 const pending = { id: 'approve-archive', conversation_id: row.id, call_id: 'archive-call', action: 'update archive snapshot', target: { kind: 'file', id: digest, label: file }, changes: [{ field: 'manifest', before: null, after: url }], body: line, reversible: false, undo: null, state: 'pending' }
-const approval = { ...agent, '/agent/api/approvals': { approvals: [pending] }, '/agent/api/conversations/archive': { ...agent['/agent/api/conversations/archive'], approvals: [pending] } }
+const approval = { ...agent, '/agent/api/main': { ...agent['/agent/api/main'], approvals: [pending] } }
 const taskTrash = { id: uid(12), root_type: 'ticket', root_id: ticket.id, key: ticket.key, title: `${title} ${digest}`, project, deleted_at: now, counts: { arcs: 0, tickets: 1, docs: 0 } }
 const trashProject = { ...project, name: 'Regional archive migration and snapshot reader compatibility' }
 const projectBatch = { ...taskTrash, id: uid(14), root_type: 'project', root_id: trashProject.id,
@@ -200,10 +199,9 @@ const fixtures = [
   { label: 'home-service-detail', path: '/?id=archive-maintenance', responses: home, sentinel: '.detail-panel h2', split: 'ordinary' },
   { label: 'home-empty', path: '/', responses: { '/api/services': { ...home['/api/services'], services: [] } }, sentinel: 'main :text("no services yet")' },
   { label: 'home-error', path: '/', responses: { '/api/services': failed }, sentinel: 'main [role=alert]' },
-  { label: 'agent-approval', path: '/agent?id=archive', responses: approval, sentinel: '[aria-label="pending approval requests"]' },
-  { label: 'agent-conversations', path: '/agent', responses: agent, sentinel: '.agent-preview', content: [row.title, row.preview], wideShot: true },
-  { label: 'agent-transcript', path: '/agent?id=archive', responses: agent, sentinel: '.markdown table', content: [...cells, line], wideShot: true },
-  { label: 'agent-new', path: '/agent', responses: agent, sentinel: '.agent-preview', setup: page => page.getByRole('button', { name: 'new conversation' }).press('Enter') },
+  { label: 'agent-approval', path: '/agent', responses: approval, sentinel: '[aria-label="queue and approvals"]' },
+  { label: 'agent-history', path: '/agent?history', responses: agent, sentinel: '[data-conversation]', content: [row.title, row.preview], wideShot: true },
+  { label: 'agent-transcript', path: '/agent', responses: agent, sentinel: '.markdown table', content: [...cells, line], wideShot: true },
   { label: 'artifacts-root', path: '/artifacts', responses: artifactResponses, sentinel: 'main :text-is("Archive"):visible' },
   { label: 'artifacts-deep-finder', path: '/artifacts?folder=folder-4', responses: artifactResponses, sentinel: 'main a[href*="id="]', content: [folders.at(-1).name], wideShot: true },
   { label: 'artifacts-search', path: '/artifacts?q=snapshot&everywhere=1', responses: artifactResponses, sentinel: '.list-column .row', content: [artifacts[0].name] },

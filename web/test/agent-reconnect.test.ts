@@ -1,10 +1,13 @@
 import { expect, test } from 'bun:test'
 import { mock } from 'node:test'
 
-import { listConversations, readConversation, readEngine, reportConnectionFailure, watchEvents } from '../src/pages/agentApi'
+import { type MainSnapshot, watchMain } from '../src/pages/agentMainApi'
+import { useMainThread } from '../src/pages/useMainThread'
 import { replaceGlobals } from './globals'
 
-const row = { id: 'inbox', title: 'inbox', running: false, updated_at: '2026-12-09', archived_at: null }
+const main = '/agent/api/main'
+const events = `${main}/events`
+const eventHeaders = { 'Content-Type': 'text/event-stream' }
 
 function removeProperty(target: object, key: string) {
   const descriptor = Object.getOwnPropertyDescriptor(target, key)
@@ -12,164 +15,144 @@ function removeProperty(target: object, key: string) {
   return () => { if (descriptor) Object.defineProperty(target, key, descriptor) }
 }
 
-test('agent opens the stream and receives a delta without newer browser APIs', async () => {
-  const restore = [removeProperty(AbortSignal, 'any'), removeProperty(AbortSignal, 'timeout'), removeProperty(globalThis, 'TextDecoderStream')]
-  const fetch = globalThis.fetch
+test('main thread opens SSE and decodes a split UTF-8 delta without newer browser APIs', async () => {
   const stop = new AbortController()
-  const paths: string[] = []
   const frame = new TextEncoder().encode('id: 8\r\nevent: delta\r\ndata: {"message_key":"m","text":"café"}\r\n\r\n')
   const split = frame.indexOf(0xc3) + 1
-  globalThis.fetch = (async (url: string, options?: RequestInit) => {
-    paths.push(url)
-    if (url === '/agent/api/status') return Response.json({ engine: 'ready' })
-    if (url === '/agent/api/conversations?archived=false') return Response.json({ conversations: [{ ...row, preview: '', pending_approvals: 0 }] })
-    if (url === '/agent/api/conversations/inbox') return Response.json({ ...row, last_event_id: 7, messages: [], approvals: [] })
-    if (url === '/agent/api/conversations/inbox/events' && new Headers(options?.headers).get('Last-Event-ID') === '7') {
-      return new Response(new ReadableStream({ start(controller) {
-        controller.enqueue(frame.slice(0, split))
-        controller.enqueue(frame.slice(split))
-        controller.close()
-      } }), { headers: { 'Content-Type': 'text/event-stream' } })
-    }
-    return new Response(null, { status: 404 })
-  }) as typeof fetch
-  let opened = false
-  const deltas: string[] = []
-  let failure: unknown
+  const restoreFetch = replaceGlobals({ fetch: async (url: string, options?: RequestInit) => {
+    expect(url).toBe(events)
+    expect(new Headers(options?.headers).get('Last-Event-ID')).toBe('7')
+    const body = new ReadableStream({ start(controller) {
+      controller.enqueue(frame.slice(0, split))
+      controller.enqueue(frame.slice(split))
+      controller.close()
+    } })
+    return new Response(body, { headers: eventHeaders })
+  } })
+  const restore = [removeProperty(AbortSignal, 'any'), removeProperty(AbortSignal, 'timeout'), removeProperty(globalThis, 'TextDecoderStream')]
+  const received: unknown[] = []
   try {
-    if (AbortSignal.any || AbortSignal.timeout || globalThis.TextDecoderStream) throw new Error('browser APIs were not removed')
-    await readEngine(stop.signal)
-    const [selected] = await listConversations(false, '', stop.signal)
-    const snapshot = await readConversation(selected.id, stop.signal)
-    await watchEvents(selected.id, snapshot.last_event_id, stop.signal, () => { opened = true }, (id, event) => {
-      if (event.type === 'delta') deltas.push(`${id}: ${event.text}`)
+    expect(AbortSignal.any).toBeUndefined()
+    expect(AbortSignal.timeout).toBeUndefined()
+    expect(globalThis.TextDecoderStream).toBeUndefined()
+    await watchMain(7, stop.signal, () => received.push('opened'), (id, event) => {
+      received.push([id, event])
       stop.abort()
     })
-  } catch (cause) { failure = cause } finally {
+    expect(received).toEqual(['opened', [8, { type: 'delta', key: 'm', text: 'café' }]])
+  } finally {
     stop.abort()
-    globalThis.fetch = fetch
+    restoreFetch()
     restore.forEach((undo) => undo())
   }
-  expect(opened, `stream opened after ${paths.join(', ') || 'no requests'}; failure: ${failure ?? 'none'}`).toBe(true)
-  expect(deltas).toEqual(['8: café'])
 })
 
-test('list failures log the step and HTTP detail for diagnostics', async () => {
-  const error = console.error
-  const logs: unknown[][] = []
-  const restore = replaceGlobals({ fetch: async () => new Response(null, { status: 503 }) })
-  console.error = (...args) => { logs.push(args) }
-  try {
-    await listConversations(false, '', new AbortController().signal).catch(cause => reportConnectionFailure('list', cause))
-    expect(logs).toEqual([['[agent] list: request failed (503)']])
-  } finally {
-    restore()
-    console.error = error
-  }
-})
-
-async function withThread(fetch: (url: string) => Response, check: (fixture: {
-  win: EventTarget; logs: unknown[][]; thread: () => ReturnType<typeof import('../src/pages/useAgentThread').useAgentThread>
-  act: typeof import('react').act; tick: (ms: number) => Promise<void>
+type Thread = ReturnType<typeof useMainThread>
+async function withThread(fetch: (url: string, options?: RequestInit) => Response, check: (fixture: {
+  thread: () => Thread; act: typeof import('react').act; tick: (ms: number) => Promise<void>; unmount: () => Promise<void>
 }) => Promise<void>) {
   const { act, createElement } = await import('react')
   const { createRoot } = await import('react-dom/client')
-  const { useAgentThread } = await import('../src/pages/useAgentThread')
   const win = Object.assign(new EventTarget(), { HTMLIFrameElement: class {} })
   const doc = Object.assign(new EventTarget(), { nodeType: 9, defaultView: win })
   const container = Object.assign(new EventTarget(), { nodeType: 1, tagName: 'DIV', ownerDocument: doc })
-  const error = console.error
-  const logs: unknown[][] = []
-  const restore = replaceGlobals({ window: win, IS_REACT_ACT_ENVIRONMENT: true, fetch: async (url: string) => fetch(url) })
+  const restore = replaceGlobals({ window: win, IS_REACT_ACT_ENVIRONMENT: true, fetch: async (url: string, options?: RequestInit) => fetch(url, options) })
   const root = createRoot(container as unknown as Element)
-  let thread!: ReturnType<typeof useAgentThread>
-  function Page() {
-    thread = useAgentThread(row.id, { engine() {}, approval() {}, reconnect() {}, changed() {} })
+  let thread!: Thread
+  function ThreadProbe() {
+    thread = useMainThread(true)
     return null
   }
-  mock.timers.enable({ apis: ['setTimeout'] })
-  console.error = (...args) => { logs.push(args) }
-  try {
-    await act(async () => root.render(createElement(Page)))
-    await check({ win, logs, thread: () => thread, act, tick: (ms) => act(async () => { mock.timers.tick(ms) }) })
-  } finally {
+  let mounted = true
+  async function unmount() {
+    if (!mounted) return
+    mounted = false
     await act(async () => root.unmount())
-    mock.timers.reset()
-    restore()
-    console.error = error
+  }
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    await act(async () => root.render(createElement(ThreadProbe)))
+    await check({ thread: () => thread, act, tick: (ms) => act(async () => { mock.timers.tick(ms) }), unmount })
+  } finally {
+    try { await unmount() } finally {
+      mock.timers.reset()
+      restore()
+    }
   }
 }
 
-const snapshot = () => Response.json({ ...row, last_event_id: 7, messages: [], approvals: [] })
+const snapshot = () => Response.json({
+  conversation_id: 'main', last_event_id: 7, messages: [], has_older: false, approvals: [], warnings: [],
+  status: { state: 'ready' }, queue: [], active: null,
+} satisfies MainSnapshot)
+
 function openStream() {
-  let stream!: ReadableStreamDefaultController
-  const body = new ReadableStream({ start(controller) { stream = controller } })
-  return { response: new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }), stream }
+  let stream!: ReadableStreamDefaultController<Uint8Array>
+  const body = new ReadableStream<Uint8Array>({ start(controller) { stream = controller } })
+  return { response: new Response(body, { headers: eventHeaders }), stream }
 }
 
-for (const order of ['after', 'before']) {
-  test(`a stream error ${order} pagehide is not reported`, async () => {
-    const { response, stream } = openStream()
-    await withThread((url) => url.endsWith('/events') ? response : snapshot(), async ({ win, logs, thread, act, tick }) => {
-      expect(thread().connected).toBe(true)
-      const hide = () => win.dispatchEvent(new Event('pagehide'))
-      if (order === 'after') hide()
-      // Let the rejection reach the hook before dispatching pagehide.
-      await act(async () => stream.error(new TypeError('Load failed')))
-      if (order === 'before') hide()
-      await tick(1_000)
-      expect(logs).toEqual([])
-      expect(thread().connectionIssue).toBeUndefined()
-    })
-  })
-}
-
-for (const step of ['snapshot', 'stream'] as const) {
-  test(`${step} logs only changed failures until that step succeeds`, async () => {
-    let status = 503
-    let requests = 0
-    const { response, stream } = openStream()
-    const expected = `${step}: request failed (503)`
-    const entry = [`[agent] ${expected}`]
+test('main thread clears the initial load error after a snapshot and retries a failed stream open', async () => {
+  const { response, stream } = openStream()
+  const requests: string[] = []
+  let failSnapshot = true
+  let failStream = true
+  try {
     await withThread((url) => {
-      const actualStep = url.endsWith('/events') ? 'stream' : 'snapshot'
-      if (actualStep === step) {
-        requests++
-        if (status !== 200) return new Response(null, { status })
+      requests.push(url)
+      if (url === main) {
+        if (!failSnapshot) return snapshot()
+        failSnapshot = false
+      } else if (url === events) {
+        if (!failStream) return response
+        failStream = false
       }
-      return actualStep === 'stream' ? response : snapshot()
-    }, async ({ logs, thread, act, tick }) => {
-      await tick(1_000)
-      expect(thread().connectionIssue).toBe(step)
-      expect(logs).toEqual([entry])
-      await tick(1_000)
-      await tick(1_000)
-      expect(requests).toBe(2)
-      expect(logs).toEqual([entry])
+      return new Response(null, { status: 503 })
+    }, async ({ thread, tick }) => {
+      expect(requests).toEqual([main])
+      expect(thread().link).toBe('reconnecting')
+      expect(thread().loadError).not.toBe('')
 
-      status = 502
-      await tick(3_000)
       await tick(1_000)
-      expect(logs).toEqual([entry, [`[agent] ${step}: request failed (502)`]])
-      status = 503
-      await tick(7_000)
-      await tick(1_000)
-      expect(logs.at(-1)).toEqual(entry)
+      expect(requests).toEqual([main, main, events])
+      expect(thread().link).toBe('reconnecting')
+      expect(thread().loadError).toBe('')
 
-      status = 200
+      await tick(1_999)
+      expect(requests).toHaveLength(3)
+      await tick(1)
+      expect(requests).toEqual([main, main, events, events])
+      expect(thread().link).toBe('live')
+    })
+  } finally {
+    stream.close()
+  }
+})
+
+for (const order of ['before', 'after'] as const) {
+  test(`main thread does not retry a stream error ${order} owner cleanup`, async () => {
+    const { response, stream } = openStream()
+    let attempts = 0
+    let signal: AbortSignal | null | undefined
+    await withThread((url, options) => {
+      if (url === main) return snapshot()
+      attempts++
+      signal = options?.signal
+      return response
+    }, async ({ thread, act, tick, unmount }) => {
+      expect(thread().link).toBe('live')
+      expect(signal?.aborted).toBe(false)
+      if (order === 'after') {
+        await unmount()
+        expect(signal?.aborted).toBe(true)
+      }
+      await act(async () => stream.error(new TypeError('Load failed')))
+      if (order === 'before') {
+        expect(thread().link).toBe('reconnecting')
+        await unmount()
+      }
       await tick(15_000)
-      expect(thread().connected).toBe(true)
-      expect(thread().connectionIssue).toBeUndefined()
-      const reported = logs.length
-      // For stream, fail the newly opened body with the same message as the last failed request.
-      await act(async () => stream.error(new Error('request failed (503)')))
-      if (step === 'snapshot') {
-        status = 503
-        await tick(2_000)
-      }
-      await tick(1_000)
-      expect(thread().connectionIssue).toBe(step)
-      expect(logs.slice(reported).filter(([message]) => message === entry[0])).toEqual([entry])
+      expect(attempts).toBe(1)
     })
   })
 }

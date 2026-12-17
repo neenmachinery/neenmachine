@@ -2,7 +2,7 @@
 
 It owns the resident runner and its reconnect backoff (D1), the web rolling
 limit, the SSE fan-out of runner views and queue changes, status assembly, and
-account and sign-in calls over a second controller. Dormant until cutover.
+account and sign-in calls over a second controller.
 """
 
 import asyncio
@@ -33,7 +33,6 @@ from .main_thread import (
     _receipt,
 )
 from .zeta_client import (
-    DISCONNECTED,
     Client,
     MainThreadRunner,
     Problem,
@@ -55,6 +54,17 @@ SLOW = (
     "reconciliation_invalid",
 )
 LIMITS = ("tree_budget_exhausted", "daily_event_limit")
+ACCOUNT_DISCONNECTED = (
+    Unavailable,
+    Rejected,
+    DatabaseBusy,
+    ValueError,
+    KeyError,
+    TypeError,
+    AttributeError,
+)
+
+
 BACKOFF_FLOOR, BACKOFF_CEILING, SLOW_PAUSE = 0.25, 8, 60
 HEARTBEAT = 15  # seconds without a frame before an SSE comment
 FRAMES = 1024  # retained SSE frames; an older cursor gets 410
@@ -88,7 +98,7 @@ def _runner_status(block):
 _VIEWS = {
     "message": lambda value: {"state": None, "context": None} | value,
     # Increments keyed by the reply's message id (S4A-1c); a committed message
-    # with that id, or a queue frame without `active`, clears the partial.
+    # from the assistant, or a queue frame without `active`, clears the partial.
     "delta": lambda value: {"message_key": value["message_key"], "text": value["text"]},
     "tool": lambda value: value["tool"],
     "approval": lambda value: value,
@@ -197,6 +207,7 @@ class MainThreadService:
             thread, path, tools=tools, revision=revision, publish=self._publish
         )
         self._rate = deque()
+        self._submit_lock = asyncio.Lock()
         # SSE frames (seq, kind, data); ids come from the shared durable block,
         # so a cursor from an earlier process is below `_retained`: 410.
         self._frames = deque(maxlen=FRAMES)
@@ -241,7 +252,11 @@ class MainThreadService:
                     _LOG.error("main runner failed: %s", type(results[0]).__name__)
                 if not attached.cancelled():
                     pause = BACKOFF_FLOOR
-                block = (await self.thread.checkpoint())["block"]
+                try:
+                    block = (await self.thread.checkpoint())["block"]
+                except DatabaseBusy, sqlite3.Error:
+                    _LOG.warning("main checkpoint unavailable; backing off")
+                    block = None
                 self._nudge()
                 delay = (
                     SLOW_PAUSE if block in SLOW else random.uniform(pause / 2, pause)
@@ -265,6 +280,15 @@ class MainThreadService:
 
     async def submit_web(self, text, delivery_id, actor, context_ref) -> dict:
         """Admit one web message; the same delivery id returns the same receipt."""
+        async with self._submit_lock:
+            try:
+                return await self._submit_web(text, delivery_id, actor, context_ref)
+            except DatabaseBusy:
+                raise engine_unavailable(True) from None
+            except Rejected, ThreadInvariant, sqlite3.Error:
+                raise engine_unavailable(False) from None
+
+    async def _submit_web(self, text, delivery_id, actor, context_ref):
         route = ("web", "web", delivery_id)
         receipt = await self.thread._db(lambda db: _receipt(db, route))
         if receipt is None:
@@ -296,14 +320,11 @@ class MainThreadService:
                 receipt = await self.enqueue(event)
             except Unavailable as exc:
                 raise engine_unavailable(exc.cause in TRANSPORT) from None
-            except DatabaseBusy:
-                raise engine_unavailable(True) from None
-            except Rejected, ThreadInvariant, sqlite3.Error:
-                raise engine_unavailable(False) from None
-            self._rate.append((time.monotonic(), actor))
+            if receipt.state == "accepted":
+                self._rate.append((time.monotonic(), actor))
         state = await self.thread.queue()
         position = next(
-            (i["position"] for i in state["queue"] if i["event_id"] == receipt.id),
+            (i["position"] - 1 for i in state["queue"] if i["event_id"] == receipt.id),
             None,
         )
         return {
@@ -344,6 +365,8 @@ class MainThreadService:
                 external_thread=external_thread,
                 expect=expect,
             )
+        except DatabaseBusy:
+            raise engine_unavailable(True) from None
         finally:
             self._nudge()
 
@@ -372,6 +395,7 @@ class MainThreadService:
             "approvals": approvals,
             "warnings": await self.thread.warnings(),
             "status": await self._current_status(),
+            "stopped_from_web": await self.thread.last_web_stop(),
             **await self.thread.queue(),
         }
 
@@ -407,19 +431,34 @@ class MainThreadService:
 
     async def status(self, actor) -> dict:
         status = await self._current_status()
-        ready = status["state"] == "ready"
+        connection = self.runner.connection_status()
+        connected = connection.pop("connected")
+        block = status.get("cause")
+        ready = connected and (block is None or block in LIMITS)
+        second = self._account is not None and not self._account.reader.done()
         return {
-            # `engine` and `reason` keep the existing status readers working.
+            **connection,
             "engine": "ready" if ready else "unavailable",
-            "reason": None if ready else status["cause"],
+            "degraded_cause": None if ready else block,
             "status": status,
             "zeta_revision": self.revision,
-            "warnings": await self.thread.warnings(),
-            "limits": {"rate": self._rate_snapshot(actor)[0]},
+            "resident": {
+                "controllers": int(connected) + int(second),
+                "controller_limit": 2,
+                "sessions": int(connected),
+                "session_limit": 1,
+            },
+            "limits": {
+                "rate": self._rate_snapshot(actor)[0],
+                "daily": await self.thread.daily_usage(),
+            },
         }
 
     async def _current_status(self):
-        return _runner_status((await self.thread.checkpoint())["block"])
+        block = (await self.thread.checkpoint())["block"]
+        if block is None and not self.runner.connection_status()["connected"]:
+            block = "engine_unavailable"
+        return _runner_status(block)
 
     # SSE fan-out
 
@@ -473,8 +512,10 @@ class MainThreadService:
             nudged = self._nudged
             try:
                 await self._refresh()
-            except DatabaseBusy, sqlite3.Error:
-                _LOG.warning("main queue refresh failed")
+            except Exception as exc:  # noqa: BLE001 - keep the watcher running
+                _LOG.warning("main queue refresh failed: %s", type(exc).__name__)
+                await asyncio.sleep(POLL)
+                continue
             busy = self._queue is None or self._queue["queue"] or self._queue["active"]
             try:
                 await asyncio.wait_for(nudged.wait(), POLL if busy else None)
@@ -485,12 +526,12 @@ class MainThreadService:
         """Emit `runner_status` and `queue` frames when either changed."""
         status = await self._current_status()
         if status != self._status:
-            self._status = status
             await self._emit("runner_status", status)
+            self._status = status
         state = await self.thread.queue()
         if state == self._queue:
             return
-        previous, self._queue = self._queue, state
+        previous = self._queue
         present = {
             item["event_id"] for item in (state["active"], *state["queue"]) if item
         }
@@ -508,6 +549,7 @@ class MainThreadService:
                     ended.append(row)
         for row in ended or [None]:
             await self._emit("queue", {**state, "ended": row})
+        self._queue = state
 
     # accounts and sign-in, over a second controller on the main session
 
@@ -522,7 +564,7 @@ class MainThreadService:
                 client = await Client.connect(self.path)
                 try:
                     # Requests the account callback and context features.
-                    await client.hello("ask")
+                    await client.account_hello()
                 except BaseException:
                     await client.close()
                     raise
@@ -559,6 +601,7 @@ class MainThreadService:
                 return {
                     "revision": revision,
                     "resident_conversation_id": resident,
+                    "login_callback": accounts.CALLBACK in client.capabilities,
                     "accounts": catalog,
                     "providers": [
                         {
@@ -570,7 +613,7 @@ class MainThreadService:
                         if row.get("provider") in ACCOUNT_PROVIDERS
                     ],
                 }
-        except DISCONNECTED:
+        except ACCOUNT_DISCONNECTED:
             raise engine_unavailable(True) from None
 
     async def account_action(self, action, account=None):
@@ -590,7 +633,7 @@ class MainThreadService:
                 if action == "account_refresh":
                     return {"accounts": accounts.catalog(result["accounts"], resident)}
                 _, catalog = await self._catalog(client, resident)
-        except DISCONNECTED:
+        except ACCOUNT_DISCONNECTED:
             raise engine_unavailable(True) from None
         reply = {"account": account, "accounts": catalog}
         if action == "account_switch":
@@ -621,7 +664,7 @@ class MainThreadService:
                     action != "login_cancel" and state["state"] == "pending"
                 )
                 return state
-        except DISCONNECTED:
+        except ACCOUNT_DISCONNECTED:
             async with self._account_lock:
                 await self._close_account()
             raise engine_unavailable(True) from None

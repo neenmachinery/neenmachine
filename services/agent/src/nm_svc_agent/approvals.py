@@ -7,7 +7,7 @@ import re
 from contextlib import closing
 from dataclasses import dataclass
 
-from nm_core.db import connect, transaction
+from nm_core.db import connect
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS approvals (
@@ -103,19 +103,8 @@ def audit(db, id):
 
 
 class Approvals:
-    def __init__(self, store, revision):
-        self.store, self.revision = store, revision
-
-    async def write(self, operation, *args):
-        value, frames = await asyncio.to_thread(self._write, operation, args)
-        for event in frames:
-            await self.store.emit(event["conversation_id"], "approval", event)
-        return value
-
-    @staticmethod
-    def _write(operation, args):
-        with closing(connect("agent")) as db, transaction(db, write=True):
-            return operation(db, *args)
+    def __init__(self, revision):
+        self.revision = revision
 
     def record(
         self,
@@ -314,61 +303,11 @@ class Approvals:
         ).fetchone()
         return self.result(db, id, "unknown" if dispatched else "not_run")
 
-    def settle(self, db, conversation=None, delivery=None, restarted=False):
-        frames = []
-        rows = db.execute(
-            """SELECT a.id,a.state,d.id AS dispatched FROM approvals a
-            LEFT JOIN audit_events d ON d.id=a.id || ':dispatched'
-            WHERE NOT EXISTS (SELECT 1 FROM audit_events r WHERE r.id=a.id || ':result')
-            AND ((? IS NULL AND d.id IS NOT NULL) OR (a.conversation_id=? AND a.delivery=?))
-        """,
-            (conversation, conversation, delivery),
-        ).fetchall()
-        for row in rows:
-            if row["state"] == "pending":
-                _, updated = self.resolve(
-                    db, row["id"], "engine_restarted" if restarted else "expired"
-                )
-            else:
-                _, updated = self.result(
-                    db, row["id"], "unknown" if row["dispatched"] else "not_run"
-                )
-            frames.extend(updated)
-        from .conversations import now
-
-        db.execute(
-            """INSERT OR IGNORE INTO audit_events
-            SELECT substr(id, 1, length(id)-length(':dispatched')) || ':result',
-                ?, 'result', tool, 'Action outcome unknown', NULL, NULL, 'unknown',
-                delivery_id, conversation_id, session, revision, actor
-            FROM audit_events d WHERE d.type='dispatched' AND d.approval_id IS NULL
-                AND (? IS NULL OR (d.conversation_id=? AND d.delivery_id=?))
-                AND NOT EXISTS (SELECT 1 FROM audit_events r
-                    WHERE r.id=substr(d.id, 1, length(d.id)-length(':dispatched')) || ':result')""",
-            (now(), conversation, conversation, delivery),
-        )
-        return None, frames
-
     @staticmethod
     def _lookup(query, args):
         with closing(connect("agent")) as db:
             row = db.execute(query, args).fetchone()
             return row[0] if row else None
-
-    async def pending_intent(self, id):
-        return await asyncio.to_thread(
-            self._lookup,
-            "SELECT intent FROM approvals WHERE id=? AND state='pending'",
-            (id,),
-        )
-
-    async def for_call(self, conversation, call):
-        return await asyncio.to_thread(
-            self._lookup,
-            """SELECT id FROM approvals
-            WHERE conversation_id=? AND json_extract(view,'$.call_id')=?""",
-            (conversation, call),
-        )
 
     async def unknown(self, conversation, name, digest):
         return await asyncio.to_thread(

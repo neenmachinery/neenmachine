@@ -1,36 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState, type UIEvent } from 'react'
+import { useLayoutEffect, useRef, useState, type UIEvent } from 'react'
 import { Markdown, MarkdownCopy, codeSurface } from '../Markdown'
-import { Button, Glyph, IconButton, Note, readingStyle, StateMessage, StatusBadge } from '../ui'
+import { Glyph, IconButton, Note, readingStyle, StateMessage, StatusBadge } from '../ui'
 import { ApprovalCard, type Approvals } from './AgentApproval'
-import { AgentTime } from './AgentAccounts'
-import { type Approval, type AuditEvent, type Message, readAudit, type Tool } from './agentApi'
+import { type Approval, type Message, type Tool } from './agentApi'
 import { toolWords } from './agentTools'
-import { type useAgentDelivery } from './useAgentDelivery'
-import { type useAgentThread } from './useAgentThread'
-
-export function AgentAudit({ id, version }: { id: string; version: number }) {
-  const [events, setEvents] = useState<AuditEvent[]>()
-  const [error, setError] = useState(false)
-  const [retry, setRetry] = useState(0)
-  useEffect(() => {
-    const ctrl = new AbortController()
-    void readAudit(id, ctrl.signal).then((rows) => {
-      if (!ctrl.signal.aborted) { setEvents(rows); setError(false) }
-    }, () => { if (!ctrl.signal.aborted) setError(true) })
-    return () => ctrl.abort()
-  }, [id, version, retry])
-  return <div className="min-h-0 flex-1 overflow-auto" role="region" aria-label="conversation audit" tabIndex={0}>
-    {error && <StateMessage role="alert" message="cannot load audit." action={<Button onClick={() => setRetry((n) => n + 1)}>retry audit</Button>} />}
-    {events?.length ? <ol className="m-0 list-none p-0">{events.map((row) => <li className="min-h-[47px] px-gutter py-3 odd:bg-stripe" key={row.id}>
-      <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px] justify-between [&>time]:font-mono [&>time]:text-[12px]/[18px] [&>time]:tabular-nums [&>time]:text-muted"><strong>{row.type}</strong><AgentTime at={row.at} /></div>
-      <p className="mx-0 mt-[3px] mb-0 whitespace-pre-wrap wrap-anywhere">{[row.tool, row.summary, row.decision, row.result].filter(Boolean).join(' · ')}</p>
-      {(row.approval_id || row.delivery_id) && <p className="mx-0 mt-[3px] mb-0 whitespace-pre-wrap wrap-anywhere font-mono text-[12px]/[18px] tabular-nums text-muted">
-        {[row.approval_id && `approval: ${row.approval_id}`, row.delivery_id && `delivery: ${row.delivery_id}`].filter(Boolean).join(' · ')}
-      </p>}
-    </li>)}</ol> : !error && <StateMessage message={events ? 'no audit events yet.' : 'loading audit…'} />}
-  </div>
-}
-
 type Row = { type: 'message'; message: Message } | { type: 'tools'; key: string; tools: Tool[] }
 
 function groupRows(messages: Message[], tools: Tool[]) {
@@ -115,7 +88,7 @@ function useScrollFollow(hasRows: boolean) {
     const resize = () => {
       const bottom = Math.max(0, box.scrollHeight - box.clientHeight)
       // Measure against the old bottom: growth is not a scroll away from the latest reply.
-      if (follow.current && Math.min(measuredBottom.current, bottom) - box.scrollTop <= followDistance) {
+      if (follow.current) {
         box.scrollTop = bottom
       }
       measuredBottom.current = bottom
@@ -132,7 +105,8 @@ function useScrollFollow(hasRows: boolean) {
   function onScroll(event: UIEvent<HTMLDivElement>) {
     const box = event.currentTarget
     const bottom = box.scrollHeight - box.clientHeight
-    follow.current = Math.min(measuredBottom.current, bottom) - box.scrollTop <= followDistance
+    const previous = Math.min(measuredBottom.current, bottom)
+    follow.current = previous - box.scrollTop <= followDistance
     setShowJump(!follow.current)
   }
 
@@ -147,18 +121,17 @@ function useScrollFollow(hasRows: boolean) {
   return { scroll, list, showJump: hasRows && showJump, onScroll, jumpToBottom }
 }
 
-export function AgentTranscript({ thread, draft, approvals, cardFor }: {
-  thread: ReturnType<typeof useAgentThread>; draft: ReturnType<typeof useAgentDelivery>; approvals: Approvals
-  cardFor: (tool: Tool) => Approval | undefined
+export type TranscriptView = {
+  messages: Message[]; tools: Tool[]; partial?: { id: string; text: string }; running: boolean; loaded: boolean
+}
+
+export function AgentTranscript({ view, sending, approvals, cardFor }: {
+  view: TranscriptView; sending: boolean; approvals: Approvals; cardFor: (tool: Tool) => Approval | undefined
 }) {
-  const { messages, tools, partial, conversation, running } = thread
-  const pending = draft.pendingDelivery
-  const echo: Message | undefined = pending && !messages.some(row => row.delivery_id === pending.delivery_id)
-    ? { id: pending.delivery_id, role: 'user', text: pending.text, state: null, delivery_id: pending.delivery_id, tool: null }
-    : undefined
-  const rows = groupRows(echo ? [...messages, echo] : messages, tools)
+  const { messages, tools, partial, running, loaded } = view
+  const rows = groupRows(messages, tools)
   const tail = rows.at(-1)
-  const thinking = !partial && (running || draft.sending) && tail?.type === 'message'
+  const thinking = !partial && (running || sending) && tail?.type === 'message'
     && tail.message.role === 'user'
   if (partial) rows.push({ type: 'message', message: { ...partial, role: 'assistant', state: null, tool: null, delivery_id: null } })
 
@@ -189,6 +162,6 @@ export function AgentTranscript({ thread, draft, approvals, cardFor }: {
         </li>
       })}
       {thinking && <li className="-mt-[14px] min-w-0 font-mono text-[13px]/[20px] text-muted [&>div]:flex [&>div]:min-h-[30px] [&>div]:items-center [&>div]:gap-[6px]"><div role="status"><span className="agent-spinner size-[13px] flex-none rounded-[50%] border border-(--color-line-control) border-t-fg motion-safe:animate-spin motion-safe:[animation-duration:750ms] motion-reduce:border-fg" aria-hidden="true" />Thinking…</div></li>}
-    </ol> : !conversation && !thread.connectionIssue && <div className="m-auto px-gutter text-center"><StateMessage message="loading conversation…" /></div>}
+    </ol> : !loaded && <div className="m-auto px-gutter text-center"><StateMessage message="loading main thread…" /></div>}
   </div>{showJump && <IconButton className="absolute start-1/2 bottom-[8px] z-1 -translate-x-1/2 bg-toolbar [&>.glyph]:rotate-180" aria-label="Jump to bottom" title="Jump to bottom" onClick={jumpToBottom}><Glyph name="up" /></IconButton>}</div>
 }

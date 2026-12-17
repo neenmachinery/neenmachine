@@ -9,14 +9,23 @@ import httpx2
 import pytest
 from fastapi import FastAPI
 from nm_svc_agent import main_service
-from nm_svc_agent.conversations import Conversations, message
+from nm_svc_agent.conversations import message
 from nm_svc_agent.main_api import router
 from nm_svc_agent.main_service import FRAMES, MainThreadService
 from nm_svc_agent.main_thread import MainThread, tool_message
 from nm_svc_agent.zeta_client import Problem, Unavailable
-from test_native_agent import run_peer
-from test_native_agent_main_runner import MainPeer, assert_runner_closed, open_root
-from test_native_agent_main_thread import bind_fixture, inbound, rows
+from test_native_agent_main_runner import (
+    MainPeer,
+    assert_runner_closed,
+    open_root,
+    run_peer,
+)
+from test_native_agent_main_thread import (
+    bind_fixture,
+    inbound,
+    legacy_conversation,
+    rows,
+)
 
 USER = {"Tailscale-User-Login": "owner@example.com"}
 
@@ -62,7 +71,7 @@ def test_web_message_is_interactive_web_and_idempotent():
             assert receipt == {
                 "event_id": receipt["event_id"],
                 "state": "accepted",
-                "position": 1,
+                "position": 0,
                 "reason": None,
             }
             assert (await send(client, delivery)).json() == receipt
@@ -218,9 +227,9 @@ def test_web_stops_imessage_events_and_always_names_web():
 
 def test_history_is_legacy_only_and_read_only():
     async def check():
-        legacy = await Conversations.open()
-        old = (await legacy.create("Old"))["id"]
-        await legacy.put(old, message("m-1", "assistant", "legacy reply"))
+        old = legacy_conversation(
+            "Old", value=message("m-1", "assistant", "legacy reply")
+        )
         main, _, client, _ = await mounted()
         async with client:
             listed = (await within(client.get("/agent/api/history"))).json()
@@ -410,3 +419,64 @@ def test_stop_cancels_an_attached_runner_at_once(tmp_path):
         assert not live_tasks()
 
     run_peer(tmp_path, test, MainPeer)
+
+
+def test_cutover_has_no_legacy_writes():
+    from nm_svc_agent.app import app
+
+    async def check():
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            for method, path in (
+                ("POST", "conversations"),
+                ("PATCH", "conversations/legacy"),
+                ("POST", "messages"),
+                ("POST", "conversations/legacy/abort"),
+                ("PATCH", "history/legacy"),
+            ):
+                response = await within(
+                    client.request(method, f"/agent/api/{path}", json={}, headers=USER)
+                )
+                assert response.status_code in (404, 405), (
+                    f"legacy write route still mounted: {method} {path}"
+                )
+
+    asyncio.run(check())
+
+
+def test_concurrent_submit_positions_and_atomic_rolling_limit():
+    async def check():
+        _, _, client, admitted = await mounted()
+        async with client:
+            first = await within(asyncio.gather(send(client), send(client)))
+            assert all(response.status_code == 202 for response in first)
+            assert sorted(response.json()["position"] for response in first) == [0, 1]
+            burst = await within(asyncio.gather(*(send(client) for _ in range(19))))
+            assert sorted(response.status_code for response in burst) == [202] * 18 + [
+                429
+            ]
+            assert len(admitted) == 20
+
+    asyncio.run(check())
+
+
+def test_stop_database_busy_returns_retryable_503(monkeypatch):
+    from nm_core.db import DatabaseBusy
+
+    async def check():
+        _, service, client, _ = await mounted()
+
+        async def busy(*args, **kwargs):
+            raise DatabaseBusy
+
+        monkeypatch.setattr(service.runner, "cancel", busy)
+        async with client:
+            for action in ("cancel", "abort"):
+                response = await within(
+                    client.post(f"/agent/api/main/queue/test/{action}", headers=USER)
+                )
+                assert response.status_code == 503
+                assert response.json()["retryable"] is True
+
+    asyncio.run(check())

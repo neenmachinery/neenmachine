@@ -5,7 +5,6 @@ import json
 import sys
 from pathlib import Path
 
-from nm_core.agent import approval_mode
 from nm_core.manifest import LOOPBACK
 
 from .tools import MCP_PATH, NM_WRITE
@@ -38,16 +37,15 @@ DENY = [
 ]
 
 
-def settings(port, *, main_thread=False):
-    enforce = main_thread or approval_mode() == "ask"
+def settings(port):
     offered = list(NM_BASE_TOOLS)
-    ask = [f"nm__{NM_WRITE}"] if enforce else []
+    ask = [f"nm__{NM_WRITE}"]
     allow = [name for name in offered if name not in ask]
     # At this pin the registry checks `tools` before approval, denying unlisted
     # calls. Hello's approval default is only ask/allow; never enable yolo.
     return {
         "settings.toml": (
-            f"enforce_approvals = {json.dumps(enforce)}\nyolo = false\n"
+            "enforce_approvals = true\nyolo = false\n"
             f"tools = {json.dumps(offered)}\ndisallowed_tools = {json.dumps(DENY)}\n"
             f"\n[approval]\nallow = {json.dumps(allow)}\nask = {json.dumps(ask)}\n"
             f"deny = {json.dumps(DENY)}\n"
@@ -74,7 +72,7 @@ def main():
             raise SystemExit(str(exc)) from None
     elif command == "probe":
         try:
-            asyncio.run(probe(Path(value), approval_mode()))
+            asyncio.run(probe(Path(value)))
             result = True
         except Rejected, Unavailable, TimeoutError:
             result = False

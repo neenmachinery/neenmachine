@@ -621,3 +621,27 @@ def test_doctor_checks_serve_and_launch_agreement(
         assert "(24.0h old)" in output
     if drift == "reset":
         assert "Serve HTTPS 10000 (pages): missing or unexpected" in output
+
+
+def test_agent_doctor_requires_main_features_and_two_controller_cap():
+    from nm_core.agent import FEATURES, MAIN_FEATURES
+    from nm_platform import agent_status
+
+    pin = "a" * 40
+    status = {
+        "engine": "ready",
+        "zeta_revision": pin,
+        "protocol_version": "1.2",
+        "capabilities": [*FEATURES, *MAIN_FEATURES],
+        "resident": {
+            "controllers": 2,
+            "controller_limit": 2,
+            "sessions": 1,
+            "session_limit": 1,
+        },
+        "limits": {"daily": {"request_limit": 200, "token_limit": 5_000_000}},
+    }
+    assert all(value for _, value in agent_status.checks(status, pin))
+    assert "controllers 2/2; residents 1/1" in agent_status.describe(status)
+    status["capabilities"].remove("idempotent_new_session_v1")
+    assert dict(agent_status.checks(status, pin))["required capabilities"] is False

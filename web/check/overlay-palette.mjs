@@ -22,10 +22,9 @@ const ticket = { id: '2'.repeat(32), key: 'ZETA-1', number: 1, title: 'overlay t
 const file = { id: '3'.repeat(32), name: 'overlay.bin', kind: 'other', mime: 'application/octet-stream', size: 1, sha256: '0'.repeat(64),
   created_at: now, folder_id: null, raw_url: '/artifacts/api/files/raw', download_url: '/artifacts/api/files/raw' }
 const fixtures = {
-  '/agent/api/status': { engine: 'ready', host_context: false },
-  '/agent/api/approvals': { approvals: [] },
-  '/agent/api/conversations': { conversations: [] },
-  '/agent/api/conversations/composer': { id: 'composer', title: 'New conversation', updated_at: now, archived_at: null, running: false, messages: [], approvals: [], last_event_id: 0 },
+  '/agent/api/status': { engine: 'ready' },
+  '/agent/api/accounts': { resident_conversation_id: 'main', accounts: [], providers: [] },
+  '/agent/api/main': { conversation_id: 'main', messages: [], queue: [], active: null, approvals: [], warnings: [], status: { state: 'ready' }, has_older: false, last_event_id: 0 },
   '/api/services': { checked_at: now, revision: 'fixture', error: null, storage: null, services: [] },
   '/activity/api/sources': {
     sources: [{ name: 'github', status: 'failed', last_polled_at: now, last_success_at: null, error: 'fixture failure' },
@@ -59,7 +58,7 @@ const fixtures = {
 // `opener` finds the control that opens the overlay, `overlay` the open overlay; `phone` and `desktop` limit the widths.
 const button = (name) => (page) => page.getByRole('button', { name, exact: true })
 const overlays = [
-  { kind: '⌘K with no overlay', rule: 'restore', path: '/agent?id=composer', async check(page, { path }) {
+  { kind: '⌘K with no overlay', rule: 'restore', path: '/agent', async check(page, { path }) {
     await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'MacIntel' }))
     await page.goto(base + path)
     const composer = page.getByPlaceholder('write a message')
@@ -109,21 +108,12 @@ const overlays = [
   { kind: 'sheet (page notes)', rule: 'modal', path: '/pages/overlay', opener: (page) => page.getByRole('button', { name: /^notes/ }), overlay: (page) => page.getByRole('dialog', { name: 'notes' }), phone: true },
   { kind: 'sheet (agent dock)', rule: 'modal', path: '/tasks', opener: button('agent dock'), overlay: (page) => page.getByRole('dialog', { name: 'agent', exact: true }), phone: true,
     check: checkDock },
-  { kind: 'Menu (dock conversations)', rule: 'palette', path: '/tasks', desktop: true,
-    opener: (page) => page.getByRole('button', { name: /^switch conversation:/ }), overlay: (page) => page.getByRole('menu', { name: 'recent conversations' }),
-    async check(page, { path, rule, opener, overlay }) {
-      await page.goto(base + path)
-      await button('agent dock')(page).click()
-      const switcher = opener(page)
-      await switcher.press('ArrowDown')
-      return checkOpenOverlay(page, rule, overlay(page), switcher)
-    } },
   { kind: 'sheet (phone menu)', rule: 'modal', path: '/activity', opener: button('open menu'), overlay: (page) => page.getByRole('dialog', { name: 'main' }), phone: true },
 ]
 
 const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: Number(process.env.OVERLAY_PALETTE_PORT ?? 0), strictPort: true },
   plugins: [{ name: 'composer-stream', configurePreviewServer(server) {
-    server.middlewares.use('/agent/api/conversations/composer/events', (_req, res) => {
+    server.middlewares.use('/agent/api/main/events', (_req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' }).write(': ready\n\n')
     })
   } }] })
@@ -142,7 +132,7 @@ try {
           context.setDefaultTimeout(5000)
           await context.route('**/api/**', (route) => {
             if (route.request().method() !== 'GET') return route.abort()
-            if (new URL(route.request().url()).pathname === '/agent/api/conversations/composer/events') return route.continue()
+            if (new URL(route.request().url()).pathname === '/agent/api/main/events') return route.continue()
             return route.fulfill({ json: fixtures[new URL(route.request().url()).pathname] ?? empty })
           })
           const page = await context.newPage()
