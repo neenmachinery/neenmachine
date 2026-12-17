@@ -113,7 +113,6 @@ function BoardTitle({ title, rename, notices, editable }: { title: string; edita
     else { kept.current = draft; close(false) }
   }
   const error = message && notices && createPortal(<p id="board-title-error" className="pointer-events-none absolute top-[4px] left-[12px] m-0 box-border max-w-[min(48ch,calc(100%-24px))] border border-solid border-[var(--color-line-control)] rounded-[var(--radius-control)] bg-canvas px-[8px] py-[4px] font-mono text-[12px]/[18px] text-danger [@media(width<=700px)]:top-[76px] [@media(width<=700px)]:left-[8px] [@media(width<=700px)]:max-w-[calc(100%-16px)]" role="alert">{message}</p>, notices)
-  if (!editable) return <h1 className="m-0 px-[11px] py-2 font-mono text-[16px]/[22px] font-normal wrap-anywhere">{title}</h1>
   if (draft !== null) return <><h1 className="m-0 flex min-w-0 text-[14px]/[18px]" aria-label={title}><NameField ref={field} className="board-title-input w-[min(100%,40ch)] min-h-target-pointer max-[700px]:min-h-target-coarse pointer-coarse:min-h-target-coarse px-[10px] focus-visible:-outline-offset-[1px] pointer-coarse:text-[16px]" aria-label="board title" autoFocus value={draft}
     aria-invalid={invalid || undefined} aria-describedby={message ? 'board-title-error' : undefined}
     onFocus={event => event.currentTarget.select()} onChange={event => setDraft(event.target.value)} onBlur={leave}
@@ -124,7 +123,7 @@ function BoardTitle({ title, rename, notices, editable }: { title: string; edita
       if (event.key === 'Enter') save(true)
       else { kept.current = null; close(true) }
     }} /></h1>{error}</>
-  return <><h1 className="m-0 flex min-w-0 text-[14px]/[18px]" aria-label={title}><Button ref={trigger} className="ghost flex h-auto! min-w-target-pointer min-h-target-pointer max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-w-full gap-1.5 py-2 text-left text-fg focus-visible:-outline-offset-[2px] [@media(hover:hover)]:hover:bg-selected [&>.icon]:hidden [&>.icon]:size-[14px] [&>.icon]:text-muted pointer-coarse:[&>.icon]:block" title={title} aria-label="rename board"
+  return <><h1 className="m-0 flex min-w-0 text-[14px]/[18px]" aria-label={title}><Button ref={trigger} disabled={!editable} className="ghost flex h-auto! min-w-target-pointer min-h-target-pointer max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-w-full gap-1.5 py-2 text-left text-fg focus-visible:-outline-offset-[2px] [@media(hover:hover)]:hover:bg-selected [&>.icon]:hidden [&>.icon]:size-[14px] [&>.icon]:text-muted pointer-coarse:[&>.icon]:block" title={title} aria-label="rename board"
     aria-describedby={message ? 'board-title-error' : undefined}
     onClick={() => { if (closedByPress.current) return; editing.current = true; setFailure(null); setTried(kept.current !== null); setDraft(kept.current ?? title) }}><span className="min-w-0 wrap-anywhere font-mono text-[16px]/[22px] font-normal">{title}</span><Icon name="edit" /></Button></h1>{error}</>
 }
