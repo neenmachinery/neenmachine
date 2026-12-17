@@ -459,16 +459,6 @@ class MainThread:
             ]
         )
 
-    async def has_retired_cause(self, session):
-        return await self._db(
-            lambda db: bool(
-                db.execute(
-                    "SELECT 1 FROM main_thread_causes WHERE session_id=? AND state='retired' LIMIT 1",
-                    (session,),
-                ).fetchone()
-            )
-        )
-
     async def cause_result(self, cause, state, expires_at=None):
         def write(db):
             if not db.execute(
@@ -531,6 +521,7 @@ def _transition(db, event, target, reason):
     )
     if reason:
         db.execute("INSERT INTO main_thread_terminals VALUES (?,?)", (event, reason))
+        db.execute("DELETE FROM main_thread_aborts WHERE event_id=?", (event,))
 
 
 def _notification_source(db, session, claims):
