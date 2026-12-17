@@ -84,6 +84,8 @@ WINDOW_LIMITS = {
     "provider_turns": 2**63 - 1,
 }
 WINDOW_WARNINGS = (70, 90)
+# Largest live reply increment per view frame (the bound Engine uses).
+DELTA_CHARS = 8000
 NM_BASE_TOOLS = tuple(f"nm__{name}" for name in (NM_QUERY, NM_WRITE, NM_DESCRIBE))
 
 
@@ -1611,7 +1613,6 @@ class MainThreadRunner:
         self._getter = None
         self._abort_proof = None
         self._aborts_sent = set()
-        self._delta = (None, "")  # (stream, text) of the live reply view
 
     async def register_cause(self, event_id, *, work, context, ttl_seconds=None):
         """Stage an immutable local registration for the next controller wake."""
@@ -2292,9 +2293,9 @@ class MainThreadRunner:
         else:
             try:
                 envelope = host_context(event)
-            except context.ContextError:
+            except context.ContextError as exc:
                 # Refused before send: zeta would reject it and deliver nothing.
-                await self.thread.transition(event.id, "failed", "context_too_large")
+                await self.thread.transition(event.id, "failed", exc.code)
             else:
                 await self._send(client, session, event, envelope)
         await self.thread.ready()
@@ -2534,35 +2535,54 @@ class MainThreadRunner:
         ) or not client.events.empty()
 
     async def _publish_live(self, session, stream, frame):
-        """Ephemeral views of a running turn; committed rows replace them (D6)."""
-        if self._publish is None:
+        """Ephemeral views of a running turn (D6); history decides the rows."""
+        live = {
+            "assistant_delta": self._live_delta,
+            "tool_start": self._live_tool,
+            "tool_end": self._live_tool,
+        }.get(frame["event"])
+        if self._publish is not None and live is not None:
+            await live(session, stream, frame)
+
+    async def _live_delta(self, session, stream, frame):
+        """Publish each reply increment, as Engine does, never a running total.
+
+        A delta carries no message id, so the committed reply's id (its
+        history row) is unknown while streaming: the view is keyed to the
+        stream. Binding for S4A-2: a committed reply or the turn end clears
+        that stream's partial.
+        """
+        delta = frame.get("delta")
+        if frame.get("kind") != "assistant" or not isinstance(delta, str):
             return
-        event = frame["event"]
-        if event == "assistant_delta" and frame.get("kind") == "assistant":
-            delta = frame.get("delta")
-            if isinstance(delta, str):
-                text = self._delta[1] if self._delta[0] == stream else ""
-                self._delta = (stream, (text + delta)[:64_000])
-                identity = key("main-delta", session, stream)
-                await self._publish_view(
-                    "delta", {"id": identity, "text": self._delta[1]}
-                )
-        elif event in ("tool_start", "tool_end"):
-            try:
-                call_id, name = tool_identity(frame)
-            except ThreadInvariant:
-                return  # history decides; a live view is only a hint
-            result = frame.get("tool_result")
-            status = (
-                "running"
-                if event == "tool_start"
-                else "error"
-                if not isinstance(result, dict) or result.get("is_error") is not False
-                else "done"
-            )
+        identity = key("main-delta", session, stream)
+        for start in range(0, len(delta), DELTA_CHARS):
+            increment = delta[start : start + DELTA_CHARS]
             await self._publish_view(
-                "tool", tool_message(session, call_id, name, status)
+                "delta", {"message_key": identity, "text": increment}
             )
+
+    async def _live_tool(self, session, _stream, frame):
+        # History holds only top-level tool_use: no committed row would ever
+        # replace a nested code-mode call's or a child's card.
+        if (
+            frame.get("code_parent_id") is not None
+            or frame.get("agent_instance_id") is not None
+        ):
+            return
+        try:
+            call_id, name = tool_identity(frame)
+        except ThreadInvariant:
+            return  # history decides; a live view is only a hint
+        result = frame.get("tool_result")
+        status = (
+            "running"
+            if frame["event"] == "tool_start"
+            else "error"
+            if not isinstance(result, dict) or result.get("is_error") is not False
+            else "done"
+        )
+        await self._publish_view("tool", tool_message(session, call_id, name, status))
 
     async def _wait_for_turn(self, client, session, stream, old_stream, active):
         seq = 0
