@@ -364,7 +364,7 @@ type FactRows = readonly (readonly [label: string, value: ReactNode])[]
 export function Facts({ rows, className = '' }: { rows: FactRows; className?: string }) {
   const shown = rows.filter(([, value]) => value != null)
   if (!shown.length) return null
-  return <dl className={`facts grid grid-cols-[repeat(auto-fit,minmax(min(100%,11rem),1fr))] gap-px p-px my-5 font-mono wrap-anywhere ${className}`}>
+  return <dl className={`facts grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-px p-px my-5 font-mono wrap-anywhere ${className}`}>
     {shown.map(([label, value]) => <div key={label} className="min-w-0 px-[.8rem] py-[.55rem] outline outline-line-strong">
       <dt className="text-[12px]/[1.4] text-muted">{label}</dt><dd className="mt-[.15rem] text-[14px]/[1.4]">{value}</dd>
     </div>)}

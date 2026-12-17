@@ -71,6 +71,16 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           assert.equal(geometry.document, geometry.viewport, `document overflow: ${JSON.stringify(geometry.beyond)}`)
           assert.equal(geometry.body, geometry.viewport, 'body overflow')
           assert.deepEqual(geometry.overflow, [], 'inner overflow')
+          if (width === 390 || width === 1440) {
+            const facts = await page.locator('main > .facts').evaluate(list => {
+              const { width } = list.getBoundingClientRect()
+              const rows = [...list.children].map(row => row.getBoundingClientRect())
+              const fullWidthRows = rows.filter((row, i) => width - row.width <= 2 && (!i || row.top >= rows[i - 1].bottom)).length
+              return { fullWidthRows, columns: new Set(rows.map(row => row.left)).size }
+            })
+            if (width === 390) assert.equal(facts.fullWidthRows, 3, '390px long facts: one full-width row per fact')
+            else assert.equal(facts.columns, 3, '1440px long facts: three columns')
+          }
           const ratios = await page.evaluate(() => {
             const canvas = document.createElement('canvas').getContext('2d')
             function luminance(color) {
