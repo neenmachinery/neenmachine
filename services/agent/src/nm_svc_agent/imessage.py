@@ -1,0 +1,707 @@
+"""Linq iMessage text transport for the main thread (NM-7 slice S5A-1).
+
+Dormant: no module imports this file, and nothing here reads the environment at
+import. The S5A-2 poll adapter will own the loop, the tables, and the decisions.
+
+The transport only makes outbound HTTPS requests to one fixed Linq host. It has no
+listener, no webhook, and no call that provisions or changes a number. It handles
+text only, for exactly one allowlisted direct sender.
+
+Private values (the API key, the line number, the allowed sender, chat ids, message
+ids, and message bodies) never appear in a repr, an exception, a log line, or the
+`check` output. Logs carry metadata only; use `sender_digest` to correlate a sender.
+
+`python -m nm_svc_agent.imessage check` is GET-only: its client cannot send.
+
+Fixture assumptions. The Linq docs and the old homelab consumer do not settle these
+(`imessage/linq-api-facts.md`, section 10). The tests use them as fixtures; the
+slice-6 no-send check must confirm each one before the channel is enabled:
+
+1. `GET /v3/chats/{id}/messages` returns the newest message first (homelab only).
+   `check` prints the observed order. The reader does not rely on it for output
+   order (it sorts), only for when it stops paging.
+2. the default page size and the order of `GET /v3/chats` (the reader always
+   sends `limit` and does not depend on the chat order).
+3. whether a reconciled (late) message has an ingest or an original `created_at`.
+   the reader pages back to `since` (the caller's watermark minus `POLL_OVERLAP`)
+   and returns every record with its id, so the adapter dedupes by message id.
+4. whether the line is zero-day retention (polled text would be empty). `inbound`
+   reports such a message as kind `empty`, and `check` counts them.
+5. idempotency key lifetime and scope. keys are unique per outbound reply and
+   chunk, so a key is never reused for different text.
+6. read rate limits for the list endpoints (none documented).
+7. the unit of the 10,000 character text limit: counted here in UTF-16 code units.
+8. the message history retention period of the account (bounds recovery).
+9. chat, handle, and message ids are UUIDs, and a message carries `chat_id` (docs
+   only). a record without them is refused.
+10. a send succeeds with a 2xx JSON body that holds `message.id` (docs: 200).
+11. `GET /v3/phone_numbers` returns `phone_numbers[].phone_number` (homelab only;
+    used only by `check`).
+"""
+
+import hashlib
+import hmac
+import json
+import logging
+import os
+import re
+import ssl
+import sys
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from http.client import HTTPException, HTTPSConnection
+from typing import Literal
+from urllib.parse import quote, urlencode
+
+LINQ_HOST = "api.linqapp.com"
+API_PREFIX = "/api/partner/v3"
+TIMEOUT_SECONDS = 20
+MAX_BODY_BYTES = 1024 * 1024
+RETRIES = 2
+MAX_RETRY_AFTER_SECONDS = 30
+PAGE_LIMIT = 100
+CHAT_PAGES = 10
+MESSAGE_PAGES = 5
+POLL_OVERLAP = timedelta(minutes=15)
+MAX_TEXT_UNITS = 10_000
+CHUNK_UNITS = 1800
+CHUNK_CAP = 8
+TRUNCATED = "[reply truncated: too long for one text]"
+
+ENABLED_ENV = "NM_AGENT_IMESSAGE_ENABLED"
+API_KEY_ENV = "LINQ_API_KEY"
+LINE_ENV = "LINQ_FROM_NUMBER"
+SENDERS_ENV = "NM_AGENT_IMESSAGE_ALLOWED_SENDERS"
+
+_LOG = logging.getLogger("nm_core.agent.imessage")
+_UUID = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
+_E164 = re.compile(r"\+[1-9][0-9]{7,14}")
+_EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+_API_KEY = re.compile(r"[\x21-\x7e]{1,4096}")
+_CURSOR = re.compile(r"[\x21-\x7e]{1,512}")
+_TRACE = re.compile(r"[0-9a-fA-F]{32}")
+_RFC3339 = re.compile(
+    r"(\d{4}-\d{2}-\d{2})[Tt](\d{2}:\d{2}:\d{2})(?:\.(\d+))?([Zz]|[+-]\d{2}:\d{2})"
+)
+_CARRIER_WORDS = frozenset({"STOP", "UNSUBSCRIBE", "OPTOUT", "CANCEL", "END", "QUIT"})
+_CARRIER_OPT_OUT = re.compile(r"opt[ -]?out", re.IGNORECASE)
+_CONVERSATIONAL_STOP = frozenset({"stop", "cancel", "nvm stop"})
+
+Transport = Callable[
+    [str, str, bytes | None, Mapping[str, str]], tuple[int, Mapping[str, str], bytes]
+]
+
+
+class ConfigError(Exception):
+    """Configuration is missing or invalid. The message names variables, never values."""
+
+
+class SendDisabled(Exception):
+    """A GET-only client was asked to send."""
+
+
+class LinqError(Exception):
+    """A Linq call failed. Carries only metadata: never a body, id, or number."""
+
+    def __init__(
+        self, reason, *, status=None, code=None, trace_id=None, retry_after=None
+    ):
+        self.reason = reason
+        self.status = status
+        self.code = code
+        self.trace_id = trace_id
+        self.retry_after = retry_after
+        super().__init__(f"linq {reason} status={status} code={code}")
+
+
+@dataclass(frozen=True, repr=False)
+class Config:
+    enabled: bool
+    api_key: str
+    line: str
+    sender: str
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str] | None = None) -> Config:
+        """Parse the channel settings. `enabled` is true only for the exact value `true`."""
+        if environ is None:
+            environ = os.environ
+        api_key = environ.get(API_KEY_ENV, "")
+        if not _API_KEY.fullmatch(api_key):
+            raise ConfigError(f"{API_KEY_ENV} is missing or invalid")
+        line = normalize_handle(environ.get(LINE_ENV, ""))
+        if line is None or not _E164.fullmatch(line):
+            raise ConfigError(f"{LINE_ENV} is missing or not a phone number")
+        entries = [e for e in environ.get(SENDERS_ENV, "").split(",") if e.strip()]
+        if len(entries) != 1:
+            raise ConfigError(f"{SENDERS_ENV} must hold exactly one sender")
+        sender = normalize_handle(entries[0])
+        if sender is None:
+            raise ConfigError(f"{SENDERS_ENV} is not a phone number or email")
+        if sender == line:
+            raise ConfigError(f"{SENDERS_ENV} must not be {LINE_ENV}")
+        return cls(environ.get(ENABLED_ENV) == "true", api_key, line, sender)
+
+    @property
+    def allowlist(self) -> frozenset[str]:
+        return frozenset({self.sender})
+
+    @property
+    def digest_key(self) -> bytes:
+        """A local key for `sender_digest`, derived from the API key."""
+        return hmac.digest(self.api_key.encode(), b"nm-agent-imessage-digest", "sha256")
+
+    def __repr__(self):
+        return f"Config(enabled={self.enabled}, <redacted>)"
+
+
+@dataclass(frozen=True, repr=False)
+class Inbound:
+    """A verified message from the allowed sender. `created_at` is UTC."""
+
+    message_id: str
+    chat_id: str
+    sender: str
+    created_at: datetime
+    sent_at: datetime | None
+    text: str
+    kind: Literal["text", "attachment_only", "empty"]
+
+    def __repr__(self):
+        return f"Inbound(kind={self.kind}, <redacted>)"
+
+
+@dataclass(frozen=True, repr=False)
+class Messages:
+    """One poll read of a chat.
+
+    `records` are raw message records, deduped by id and sorted oldest first (a
+    record without a parseable `created_at` sorts first; `inbound` refuses it).
+    `complete` is true when the read reached a message at or before `since` or the
+    end of the history; false when the page cap stopped it first (a gap is possible).
+    `newest_first` is the observed raw order, None when it cannot be told.
+    """
+
+    records: tuple[dict, ...]
+    complete: bool
+    newest_first: bool | None
+
+    def __repr__(self):
+        return f"Messages(count={len(self.records)}, complete={self.complete})"
+
+
+def normalize_handle(value: object) -> str | None:
+    """Normalize a phone number to E.164 or an email to lower case; else None.
+
+    Phone rule from the old consumer: keep digits and `+`; ten digits without `+`
+    get `+1`, other lengths get `+`.
+    """
+    if not isinstance(value, str):
+        return None
+    value = value.strip().lower()
+    if "@" in value:
+        return value if len(value) <= 254 and _EMAIL.fullmatch(value) else None
+    if re.search(r"[^0-9+()\-. ]", value):
+        return None
+    kept = "".join(c for c in value if c.isdigit() or c == "+")
+    if not kept.startswith("+"):
+        kept = ("+1" if len(kept) == 10 else "+") + kept
+    return kept if _E164.fullmatch(kept) else None
+
+
+def parse_time(value: object) -> datetime | None:
+    """Parse an RFC 3339 time with any offset and return it in UTC; else None."""
+    if not isinstance(value, str):
+        return None
+    match = _RFC3339.fullmatch(value)
+    if match is None:
+        return None
+    day, clock, fraction, offset = match.groups()
+    fraction = f".{fraction[:6]}" if fraction else ""
+    offset = "+00:00" if offset in "Zz" else offset
+    try:
+        parsed = datetime.fromisoformat(f"{day}T{clock}{fraction}{offset}")
+    except ValueError:
+        return None
+    return parsed.astimezone(UTC)
+
+
+def utf16_units(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _handle_of(record) -> tuple[str | None, bool | None]:
+    if not isinstance(record, dict):
+        return None, None
+    is_me = record.get("is_me")
+    return normalize_handle(record.get("handle")), is_me if isinstance(
+        is_me, bool
+    ) else None
+
+
+def direct_chat(record: object, line: str, allowlist: frozenset[str]) -> str | None:
+    """Return the chat id when the record is a direct chat of `line` with the sender.
+
+    Requires `is_group` exactly False, a UUID id, and the active handles to be
+    exactly our line plus the one allowed sender. A handle has left when it has a
+    `left_at` or a `status` other than `active`.
+    """
+    if not isinstance(record, dict) or record.get("is_group") is not False:
+        return None
+    chat_id = record.get("id")
+    handles = record.get("handles")
+    if not _is_uuid(chat_id) or not isinstance(handles, list) or len(allowlist) != 1:
+        return None
+    mine, others = set(), set()
+    for entry in handles:
+        if not isinstance(entry, dict):
+            return None
+        if entry.get("left_at") is not None or entry.get("status") not in (
+            None,
+            "active",
+        ):
+            continue
+        handle, is_me = _handle_of(entry)
+        if handle is None:
+            return None
+        if is_me is True or (is_me is None and handle == line):
+            mine.add(handle)
+        else:
+            others.add(handle)
+    return chat_id if mine == {line} and others == allowlist else None
+
+
+def inbound(record: object, chat_id: str, allowlist: frozenset[str]) -> Inbound | None:
+    """Return the verified inbound message, or None to refuse the record."""
+    if not isinstance(record, dict) or record.get("is_from_me") is not False:
+        return None
+    message_id = record.get("id")
+    if not _is_uuid(message_id) or not _is_uuid(chat_id):
+        return None
+    if record.get("chat_id") != chat_id:
+        return None
+    raw = record.get("from_handle")
+    if raw is None:
+        raw = record.get("from")
+    if isinstance(raw, dict):
+        sender, is_me = _handle_of(raw)
+        if is_me is True:
+            return None
+    else:
+        sender = normalize_handle(raw)
+    if sender is None or sender not in allowlist:
+        return None
+    created_at = parse_time(record.get("created_at"))
+    sent_raw = record.get("sent_at")
+    sent_at = None if sent_raw is None else parse_time(sent_raw)
+    if created_at is None or (sent_raw is not None and sent_at is None):
+        return None
+    parts = record.get("parts")
+    if parts is None:
+        parts = []
+    if not isinstance(parts, list):
+        return None
+    texts, other = [], False
+    for part in parts:
+        if not isinstance(part, dict) or not isinstance(part.get("type"), str):
+            return None
+        if part["type"] != "text":
+            other = True
+        elif isinstance(part.get("value"), str):
+            texts.append(part["value"])
+        else:
+            return None
+    text = "\n".join(texts).replace("\r\n", "\n").replace("\r", "\n").strip()
+    kind = "text" if text else "attachment_only" if other else "empty"
+    return Inbound(message_id, chat_id, sender, created_at, sent_at, text, kind)
+
+
+def classify(text: str) -> Literal["carrier_stop", "conversational_stop", "text"]:
+    """Carrier opt-out words (whole message), then the conversational stop words."""
+    value = text.strip()
+    if value in _CARRIER_WORDS or _CARRIER_OPT_OUT.fullmatch(value):
+        return "carrier_stop"
+    if value.casefold() in _CONVERSATIONAL_STOP:
+        return "conversational_stop"
+    return "text"
+
+
+def chunks(text: str, size: int = CHUNK_UNITS, cap: int = CHUNK_CAP) -> list[str]:
+    """Split a reply deterministically into at most `cap` texts of `size` UTF-16 units.
+
+    Cut at a paragraph, then a line, then a word boundary, else hard (never inside
+    a surrogate pair). More than one chunk gets an `i/n ` prefix, counted in `size`.
+    Over `cap`, the last chunk is the truncation notice.
+    """
+    text = text.strip()
+    if not text:
+        return []
+    if utf16_units(text) <= size:
+        return [text]
+    budget = size - utf16_units(f"{cap}/{cap} ")
+    if budget < 1 or cap < 2:
+        raise ValueError("chunk size too small")
+    pieces, rest = [], text
+    while rest and len(pieces) < cap:
+        piece, rest = _cut(rest, budget)
+        pieces.append(piece)
+    if rest:
+        pieces[cap - 1] = TRUNCATED
+    count = len(pieces)
+    return [f"{index}/{count} {piece}" for index, piece in enumerate(pieces, 1)]
+
+
+def _cut(text: str, budget: int) -> tuple[str, str]:
+    if utf16_units(text) <= budget:
+        return text, ""
+    units, end = 0, 0
+    for end, char in enumerate(text):
+        units += 2 if ord(char) > 0xFFFF else 1
+        if units > budget:
+            break
+    window = text[: max(end, 1)]
+    for separator in ("\n\n", "\n", " "):
+        at = window.rfind(separator)
+        piece = window[:at].rstrip() if at > len(window) // 2 else ""
+        if piece:
+            return piece, text[at:].lstrip()
+    return window, text[len(window) :].lstrip()
+
+
+def idempotency_key(outbound_id: str, index: int) -> str:
+    """A stable Linq key for one chunk of one outbound reply (no raw id inside)."""
+    if not isinstance(outbound_id, str) or not outbound_id:
+        raise ValueError("outbound id required")
+    if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < 100:
+        raise ValueError("chunk index out of range")
+    return f"nm-agent-{hashlib.sha256(outbound_id.encode()).hexdigest()[:40]}-{index}"
+
+
+def sender_digest(sender: str, key: bytes) -> str:
+    """A keyed digest of a sender for logs and status, never the sender itself."""
+    return "s-" + hmac.new(key, sender.encode(), "sha256").hexdigest()[:16]
+
+
+def _is_uuid(value) -> bool:
+    return isinstance(value, str) and _UUID.fullmatch(value) is not None
+
+
+def _https(method, target, body, headers):
+    connection = HTTPSConnection(
+        LINQ_HOST, 443, timeout=TIMEOUT_SECONDS, context=ssl.create_default_context()
+    )
+    try:
+        connection.request(method, target, body=body, headers=dict(headers))
+        response = connection.getresponse()
+        data = response.read(MAX_BODY_BYTES + 1)
+        return response.status, {k.lower(): v for k, v in response.getheaders()}, data
+    finally:
+        connection.close()
+
+
+class Linq:
+    """The Linq REST client. Every call is blocking; run it in a worker thread."""
+
+    def __init__(
+        self,
+        config: Config,
+        *,
+        transport: Transport = _https,
+        sleep: Callable[[float], None] = time.sleep,
+        allow_send: bool = True,
+    ):
+        self._config = config
+        self._transport = transport
+        self._sleep = sleep
+        self._allow_send = allow_send
+
+    def __repr__(self):
+        return f"Linq(send={'enabled' if self._allow_send else 'disabled'})"
+
+    def list_phone_numbers(self) -> list[str]:
+        """The account's line numbers, normalized (used only by `check`)."""
+        data = self._request("GET", "phone_numbers", "/phone_numbers")
+        numbers = data.get("phone_numbers")
+        if not isinstance(numbers, list) or not all(
+            isinstance(n, dict) for n in numbers
+        ):
+            raise LinqError("malformed")
+        return [
+            n for n in (normalize_handle(n.get("phone_number")) for n in numbers) if n
+        ]
+
+    def list_chats(self) -> list[dict]:
+        """Chats between our line and the allowed sender, every page up to the cap."""
+        query = {
+            "from": self._config.line,
+            "to": self._config.sender,
+            "limit": PAGE_LIMIT,
+        }
+        chats, complete = self._pages("chats", "/chats", query, CHAT_PAGES)
+        if not complete:
+            raise LinqError("page_cap")
+        return chats
+
+    def list_messages(self, chat_id: str, since: datetime) -> Messages:
+        """Page back from the newest message until one at or before `since`.
+
+        Pass the adapter watermark minus `POLL_OVERLAP` as `since`, and dedupe the
+        result by message id: a reconciled message can arrive late.
+        """
+        if not _is_uuid(chat_id):
+            raise ValueError("chat id must be a UUID")
+        if since.tzinfo is None:
+            raise ValueError("since must be timezone-aware")
+        path = f"/chats/{quote(chat_id, safe='')}/messages"
+        records, complete = self._pages(
+            "messages",
+            path,
+            {"limit": PAGE_LIMIT},
+            MESSAGE_PAGES,
+            lambda page: any(
+                (t := parse_time(r.get("created_at"))) and t <= since for r in page
+            ),
+        )
+        unique, seen = [], set()
+        for record in records:
+            key = record.get("id")
+            if isinstance(key, str):
+                if key in seen:
+                    continue
+                seen.add(key)
+            unique.append(record)
+        times = [t for t in (parse_time(r.get("created_at")) for r in records) if t]
+        order = None
+        if len(set(times)) > 1 and times in (
+            sorted(times),
+            sorted(times, reverse=True),
+        ):
+            order = times[0] > times[-1]
+        floor = datetime.min.replace(tzinfo=UTC)
+        unique.sort(
+            key=lambda r: (parse_time(r.get("created_at")) or floor, str(r.get("id")))
+        )
+        return Messages(tuple(unique), complete, order)
+
+    def send_text(self, chat_id: str, text: str, key: str) -> str:
+        """Send one text to an existing chat; return the Linq message id.
+
+        Retries reuse the same idempotency key, so a resend never makes a second text.
+        """
+        if not self._allow_send:
+            raise SendDisabled("this client is GET-only")
+        if not _is_uuid(chat_id):
+            raise ValueError("chat id must be a UUID")
+        if not isinstance(text, str) or not 1 <= utf16_units(text) <= MAX_TEXT_UNITS:
+            raise ValueError("text length out of range")
+        if not isinstance(key, str) or not _CURSOR.fullmatch(key) or len(key) > 255:
+            raise ValueError("invalid idempotency key")
+        body = {
+            "message": {
+                "parts": [{"type": "text", "value": text}],
+                "idempotency_key": key,
+            }
+        }
+        data = self._request(
+            "POST", "send", f"/chats/{quote(chat_id, safe='')}/messages", payload=body
+        )
+        message = data.get("message")
+        if data.get("chat_id", chat_id) != chat_id or not isinstance(message, dict):
+            raise LinqError("malformed")
+        if not _is_uuid(message.get("id")):
+            raise LinqError("malformed")
+        return message["id"]
+
+    def _pages(self, endpoint, path, query, cap, stop=None):
+        """Read up to `cap` pages; return the records and whether the read finished
+        (no next page, or `stop` held for a page)."""
+        records, cursors = [], set()
+        for _ in range(cap):
+            data = self._request("GET", endpoint, path, query=query)
+            page, cursor = data.get(endpoint), data.get("next_cursor")
+            if not isinstance(page, list) or not all(isinstance(r, dict) for r in page):
+                raise LinqError("malformed")
+            if cursor is not None and (
+                not isinstance(cursor, str) or not _CURSOR.fullmatch(cursor)
+            ):
+                raise LinqError("malformed")
+            records += page
+            if cursor is None or (stop is not None and stop(page)):
+                return records, True
+            if cursor in cursors:
+                raise LinqError("malformed")
+            cursors.add(cursor)
+            query = {**query, "cursor": cursor}
+        return records, False
+
+    def _request(self, method, endpoint, path, *, query=None, payload=None) -> dict:
+        if method != "GET" and not self._allow_send:
+            raise SendDisabled("this client is GET-only")
+        target = API_PREFIX + path + (f"?{urlencode(query)}" if query else "")
+        headers = {
+            "Authorization": f"Bearer {self._config.api_key}",
+            "Accept": "application/json",
+            "User-Agent": "neenmachine-agent",
+        }
+        body = None
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(payload, ensure_ascii=False).encode()
+        for attempt in range(RETRIES + 1):
+            try:
+                status, response_headers, data = self._transport(
+                    method, target, body, headers
+                )
+            except OSError, HTTPException:
+                error = LinqError("network")
+            else:
+                if 200 <= status < 300:
+                    _LOG.debug("linq %s %s status=%s", method, endpoint, status)
+                    return _json_object(data)
+                error = _error(status, response_headers, data)
+            _LOG.warning(
+                "linq %s %s failed reason=%s status=%s code=%s trace_id=%s attempt=%s",
+                method,
+                endpoint,
+                error.reason,
+                error.status,
+                error.code,
+                error.trace_id,
+                attempt,
+            )
+            delay = _retry_delay(error, attempt)
+            if delay is None or attempt == RETRIES:
+                raise error
+            self._sleep(delay)
+        raise AssertionError("unreachable")
+
+
+def _json_object(data: bytes) -> dict:
+    if len(data) > MAX_BODY_BYTES:
+        raise LinqError("too_large")
+    try:
+        value = json.loads(data)
+    except ValueError:
+        raise LinqError("malformed") from None
+    if not isinstance(value, dict):
+        raise LinqError("malformed")
+    return value
+
+
+def _error(status, headers, data) -> LinqError:
+    code = trace_id = retry_after = None
+    try:
+        value = json.loads(data) if len(data) <= MAX_BODY_BYTES else None
+    except ValueError:
+        value = None
+    if isinstance(value, dict):
+        detail = value.get("error")
+        if isinstance(detail, dict):
+            if isinstance(detail.get("code"), int) and not isinstance(
+                detail["code"], bool
+            ):
+                code = detail["code"]
+            if isinstance(detail.get("retry_after"), int):
+                retry_after = detail["retry_after"]
+        if isinstance(value.get("trace_id"), str) and _TRACE.fullmatch(
+            value["trace_id"]
+        ):
+            trace_id = value["trace_id"]
+    header = {k.lower(): v for k, v in headers.items()}.get("retry-after", "")
+    if header.isdigit():
+        retry_after = int(header)
+    if status == 401:
+        reason = "unauthorized"
+    elif status == 403:
+        reason = "opted_out" if code == 2024 else "forbidden"
+    elif status == 404:
+        reason = "not_found"
+    elif status == 429:
+        reason = "rate_limited"
+    elif status >= 500:
+        reason = "server_error"
+    elif 400 <= status < 500:
+        reason = "rejected"
+    else:
+        reason = "unexpected_status"
+    return LinqError(
+        reason, status=status, code=code, trace_id=trace_id, retry_after=retry_after
+    )
+
+
+def _retry_delay(error: LinqError, attempt: int) -> float | None:
+    if error.reason in ("network", "server_error"):
+        return float(2**attempt)
+    if error.reason == "rate_limited":
+        if error.retry_after is None:
+            return float(2**attempt)
+        if 0 <= error.retry_after <= MAX_RETRY_AFTER_SECONDS:
+            return float(error.retry_after)
+    return None
+
+
+def check(config: Config, client: Linq, out=sys.stdout) -> int:
+    """GET-only health check: print counts, never ids, numbers, or text."""
+
+    def say(name, value):
+        print(f"{name}: {value}", file=out)
+
+    try:
+        numbers = client.list_phone_numbers()
+        say("line_on_account", "yes" if config.line in numbers else "no")
+        chats = client.list_chats()
+        direct = [
+            c
+            for c in (direct_chat(r, config.line, config.allowlist) for r in chats)
+            if c
+        ]
+        say("chats", len(chats))
+        say("direct_chats", len(direct))
+        if len(direct) != 1:
+            return 1
+        messages = client.list_messages(
+            direct[0], datetime.now(UTC) - timedelta(days=1)
+        )
+        kinds = {"text": 0, "attachment_only": 0, "empty": 0}
+        refused = 0
+        for record in messages.records:
+            message = inbound(record, direct[0], config.allowlist)
+            if message is None:
+                refused += 1
+            else:
+                kinds[message.kind] += 1
+        say("messages", len(messages.records))
+        say("complete", "yes" if messages.complete else "no")
+        order = {True: "newest_first", False: "oldest_first", None: "unknown"}
+        say("order", order[messages.newest_first])
+        for kind, count in kinds.items():
+            say(f"inbound_{kind}", count)
+        say("not_inbound", refused)
+        return 0 if config.line in numbers else 1
+    except LinqError as error:
+        say("error", f"{error.reason} status={error.status} code={error.code}")
+        return 1
+
+
+def main(argv=None, environ=None, transport: Transport = _https, out=sys.stdout) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv != ["check"]:
+        print("usage: python -m nm_svc_agent.imessage check", file=out)
+        return 2
+    if environ is None:
+        from nm_core.config import CHECKOUT, load_env
+
+        environ = dict(os.environ)
+        load_env(CHECKOUT, environ=environ)
+    try:
+        config = Config.from_env(environ)
+    except ConfigError as error:
+        print(f"error: {error}", file=out)
+        return 1
+    return check(config, Linq(config, transport=transport, allow_send=False), out)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
