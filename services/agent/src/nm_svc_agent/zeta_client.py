@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 import stat
+import traceback
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -231,6 +232,18 @@ class Unavailable(Exception):
     def __init__(self, message, cause="stream_interrupted"):
         super().__init__(message)
         self.cause = cause
+
+
+def _block_detail(exc):
+    """Exception class, fixed message, and raising frame; never payload text.
+
+    Only ThreadInvariant messages are fixed strings. Other messages can carry
+    history or user text, so they are left out: the frame locates the fault.
+    """
+    frame = traceback.extract_tb(exc.__traceback__)[-1:] or None
+    where = f"{os.path.basename(frame[0].filename)}:{frame[0].lineno}" if frame else "-"
+    message = str(exc) if isinstance(exc, ThreadInvariant) else "-"
+    return f"error={type(exc).__name__} detail={message} at={where}"
 
 
 class Rejected(Exception):
@@ -629,8 +642,12 @@ class MainThreadRunner:
                 self._live_associations.clear()
                 await self._run_bound(client, stop)
             except Unavailable as exc:
+                _LOG.warning("main thread blocked cause=%s", exc.cause)
                 await self.thread.block(exc.cause)
-            except Rejected:
+            except Rejected as exc:
+                _LOG.warning(
+                    "main thread blocked cause=engine_rejected code=%s", exc.code
+                )
                 await self.thread.block("engine_rejected")
             except (
                 ValueError,
@@ -639,7 +656,11 @@ class MainThreadRunner:
                 AttributeError,
                 DatabaseBusy,
                 sqlite3.Error,
-            ):
+            ) as exc:
+                _LOG.warning(
+                    "main thread blocked cause=reconciliation_invalid %s",
+                    _block_detail(exc),
+                )
                 await self.thread.block("reconciliation_invalid")
             finally:
                 self._client = None
