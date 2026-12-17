@@ -262,7 +262,7 @@ function MarkdownPreview({ name, text, notes }: { name: string; text: string; no
   const [source, setSource] = useState(false)
   return <>
     <p className="preview-mode m-[0_0_.75rem] text-[13px]">
-      <button type="button" className="min-h-target-coarse -mx-[.35rem] -my-3 border-0 bg-transparent px-[.35rem] py-3 text-muted [font:inherit] underline decoration-line-strong underline-offset-[.2em] cursor-pointer touch-manipulation hover:enabled:text-fg hover:enabled:decoration-current active:enabled:text-fg disabled:no-underline disabled:cursor-progress" aria-pressed={source} onClick={() => setSource(!source)}>{source ? 'show rendered' : 'show source'}</button>
+      <button type="button" className="min-h-target-coarse bg-transparent px-[.35rem] py-3 text-muted [font:inherit] underline decoration-line-strong underline-offset-[.2em] cursor-pointer touch-manipulation hover:enabled:text-fg hover:enabled:decoration-current active:enabled:text-fg disabled:no-underline disabled:cursor-progress" aria-pressed={source} onClick={() => setSource(!source)}>{source ? 'show rendered' : 'show source'}</button>
     </p>
     {source ? <CodeBlock bounded label={`${name} source`}><Code text={text} language="markdown" /></CodeBlock> : <Markdown text={text} />}
     {notes}

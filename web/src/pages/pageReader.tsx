@@ -135,7 +135,7 @@ export function Component() {
     <ReaderBar title={page.title} onBack={goBack} backRef={backButton} cue={<FrameLoading slow={slow} />}
       label={series && <span className="wrap-anywhere font-mono text-[11px]/[16px] text-muted tabular-nums" title={series.title}>part {series.at + 1} of {series.parts.length} · {series.title}</span>}>
       {series && <SeriesNav {...series} reader={reader} navRef={steps} onStep={(step, to) => { stepped.current = { step, to }; recordStep(reader, to) }} />}
-      <a data-primitive="" data-ui="button" className={`${buttonStyle} button flex-none whitespace-nowrap [@media(max-width:700px)]:text-[14px] [@media(max-width:700px)]:px-[8px] [@media(max-width:700px)]:py-0 [@media(max-width:700px)]:border-transparent [@media(max-width:700px)]:[background:none] [@media(max-width:700px)]:text-muted min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} href={page.url} target="_blank" rel="noopener noreferrer" aria-label="open live page"><span>open<span className="[@media(max-width:700px)]:hidden"> live page</span></span></a>
+      <a data-primitive="" data-ui="button" className={`${buttonStyle} button flex-none whitespace-nowrap [@media(max-width:700px)]:text-[14px] [@media(max-width:700px)]:px-[8px] [@media(max-width:700px)]:py-0 [@media(max-width:700px)]:[background:none] [@media(max-width:700px)]:text-muted min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} href={page.url} target="_blank" rel="noopener noreferrer" aria-label="open live page"><span>open<span className="[@media(max-width:700px)]:hidden"> live page</span></span></a>
       <NotesButton id={page.id} open={notesOpen} beside={beside} buttonRef={notesButton} onToggle={() => setNotesOpen(!notesOpen)} />
       <PageActions page={page} online={online} series={series} more={more} open={open} onReload={() => setReloads(reloads => reloads + 1)} />
     </ReaderBar>
@@ -197,7 +197,7 @@ function NotesButton({ id, open, beside, buttonRef, onToggle }: {
 }) {
   const notes = usePageNotes(id)
   const count = notes.data?.filter(note => note.status === 'open').length ?? 0
-  return <Button ref={buttonRef}  className="page-reader-notes flex-none whitespace-nowrap [@media(max-width:700px)]:text-[14px] [@media(max-width:700px)]:px-[8px] [@media(max-width:700px)]:py-0 [@media(max-width:700px)]:border-transparent [@media(max-width:700px)]:[background:none] [@media(max-width:700px)]:text-muted" aria-expanded={open} aria-controls={open && beside ? 'page-notes' : undefined}
+  return <Button ref={buttonRef}  className="page-reader-notes flex-none whitespace-nowrap [@media(max-width:700px)]:text-[14px] [@media(max-width:700px)]:px-[8px] [@media(max-width:700px)]:py-0 [@media(max-width:700px)]:[background:none] [@media(max-width:700px)]:text-muted" aria-expanded={open} aria-controls={open && beside ? 'page-notes' : undefined}
     aria-label={count ? `notes, ${count} open` : 'notes'} title="notes (n)" aria-keyshortcuts={ariaKeys(shortcuts.pages.notes)}
     onClick={event => { event.currentTarget.focus({ preventScroll: true }); onToggle() }}>
     notes{count > 0 && <span className="ml-[6px] text-muted tabular-nums">{count}</span>}</Button>

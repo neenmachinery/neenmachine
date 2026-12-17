@@ -130,7 +130,7 @@ const Row = memo(function Row({ item, href, selected, current, picked, tabbable,
     // `current` marks the open row (as in single lists); `picked` marks a multi-selected row. Both can show at once.
     <li className="row relative grid grid-flow-col grid-cols-[minmax(13rem,1fr)] items-center min-h-row text-[13px] [&>:not(a,.list-select-row)]:pointer-events-none [&>:last-child:not(a,.list-select-row)]:pr-gutter [@container(max-width:300px)]:[&>:nth-last-child(2):has(+.cell.time):not(a)]:pr-gutter" data-current={current || undefined} data-picked={picked || undefined}>
       {href === undefined
-        ? <button {...intent} type="button" className={`list-select-row border-0 bg-transparent text-start [font:inherit] cursor-pointer touch-manipulation ${rowTarget}`} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-pressed={selected}>{marker}{title(item)}</button>
+        ? <button {...intent} type="button" className={`list-select-row bg-transparent text-start [font:inherit] cursor-pointer touch-manipulation ${rowTarget}`} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-pressed={selected}>{marker}{title(item)}</button>
         : <a {...intent} className={rowTarget} href={href} data-id={item.id} tabIndex={tabbable ? 0 : -1} aria-current={current || undefined} aria-description={picked ? 'selected' : undefined}>{marker}{title(item)}</a>}
       {meta(item)}
     </li>

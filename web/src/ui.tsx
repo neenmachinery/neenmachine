@@ -10,7 +10,7 @@ const classes = (...names: (string | undefined)[]) => names.filter(Boolean).join
 
 export const focusStyle = 'outline-none focus-visible:focus-indicator'
 const target = 'min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse'
-const flat = 'box-border rounded-control border-0 touch-manipulation scroll-m-(--focus-space)'
+const flat = 'box-border rounded-control touch-manipulation scroll-m-(--focus-space)'
 const transparent = classes(flat, 'bg-transparent')
 const press = '[@media(hover:hover)_and_(pointer:fine)]:enabled:not-aria-disabled:hover:underline enabled:not-aria-disabled:active:underline data-[popup-open]:underline aria-expanded:underline'
 const disabled = 'disabled:cursor-default aria-disabled:cursor-default forced-colors:disabled:text-[GrayText] forced-colors:aria-disabled:text-[GrayText] forced-colors:disabled:opacity-100 forced-colors:aria-disabled:opacity-100'
@@ -22,7 +22,7 @@ export const buttonStyle = classes(transparent, focusStyle, press, disabled,
   '[.poll-status_>&]:px-0 [.poll-status_>&]:h-auto [.poll-status_>&]:[font:inherit] [.poll-status_>&:not([data-failed])]:text-inherit [.agent-compose_>&]:px-0')
 export const iconButtonStyle = classes(transparent, focusStyle, press, disabled, target,
   'inline-grid size-target-pointer pointer-coarse:size-target-coarse place-items-center p-0 text-muted cursor-pointer disabled:opacity-35 aria-disabled:opacity-35 data-[failed]:text-danger')
-const fieldStyle = classes(transparent, focusStyle, target,
+const fieldStyle = classes(transparent, 'border-0', focusStyle, target,
   'px-[10px] font-mono text-[15px]/[24px] [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] text-fg placeholder:text-muted')
 const inputStyle = classes(fieldStyle, 'h-target-pointer pointer-coarse:h-target-coarse py-0')
 
@@ -46,7 +46,7 @@ export function LinkButton({ className, ...props }: Omit<NavLinkProps, 'classNam
 }
 
 export function ListRow({ className, ...props }: Omit<NavLinkProps, 'className'> & { className?: string }) {
-  return <NavLink {...props} className={classes('list-row', flat, focusStyle, target, 'px-2 aria-[current=page]:text-fg aria-[current=page]:underline', className)} data-primitive="" data-ui="list-row" />
+  return <NavLink {...props} className={classes('list-row', flat, 'border-0', focusStyle, target, 'px-2 aria-[current=page]:text-fg aria-[current=page]:underline', className)} data-primitive="" data-ui="list-row" />
 }
 
 export function Breadcrumb({ className, ...props }: LinkProps) {
@@ -343,7 +343,7 @@ export function ReadingHeading({ as: Heading = 'h2', children, className = '', .
   return <Heading {...props} className={`mt-5 mb-1.5 max-w-reading wrap-anywhere font-mono text-[1.1rem]/[1.4] font-medium ${className}`}><span aria-hidden="true" className="text-muted">{'## '}</span>{children}</Heading>
 }
 
-export const readingStyle = 'font-mono text-[16px]/[1.6] wrap-anywhere'
+export const readingStyle = 'font-mono text-[15px]/[1.6] wrap-anywhere'
 
 const statusTone = {
   neutral: 'border-line-strong text-muted',

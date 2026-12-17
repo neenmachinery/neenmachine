@@ -114,7 +114,7 @@ function Mermaid({ code, auto }: { code: string; auto: boolean }) {
     <div role="img" aria-label="mermaid diagram" dangerouslySetInnerHTML={{ __html: svg }} />
   </div>
   return <>
-    {!draw && <p className="text-muted">diagram not drawn; showing its source. <button type="button" className="min-h-target-coarse -mx-[.35rem] -my-3 border-0 bg-transparent px-[.35rem] py-3 text-muted [font:inherit] underline decoration-line-strong underline-offset-[.2em] cursor-pointer touch-manipulation hover:enabled:text-fg hover:enabled:decoration-current active:enabled:text-fg disabled:no-underline disabled:cursor-progress" onClick={() => setAsked(true)}>draw diagram</button></p>}
+    {!draw && <p className="text-muted">diagram not drawn; showing its source. <button type="button" className="min-h-target-coarse bg-transparent px-[.35rem] py-3 text-muted [font:inherit] underline decoration-line-strong underline-offset-[.2em] cursor-pointer touch-manipulation hover:enabled:text-fg hover:enabled:decoration-current active:enabled:text-fg disabled:no-underline disabled:cursor-progress" onClick={() => setAsked(true)}>draw diagram</button></p>}
     <CodeBlock ref={source}><code>{code}</code></CodeBlock>
     {failed && <p className="text-muted">cannot draw this mermaid diagram; showing its source.</p>}
   </>

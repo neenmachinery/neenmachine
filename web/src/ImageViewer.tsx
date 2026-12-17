@@ -34,10 +34,10 @@ function Svg({ name }: { name: keyof typeof icons }) {
 }
 
 const previewMedia = 'block max-w-full max-h-[70vh] rounded-control outline outline-line-soft -outline-offset-1'
-const viewerButton = `viewer-button inline-grid place-items-center min-w-[32px] h-[32px] px-[6px] py-0 border-0 rounded-control bg-transparent text-[#c8cad0] [font:inherit] tabular-nums cursor-pointer touch-manipulation
+const viewerButton = `viewer-button inline-grid place-items-center min-w-[32px] h-[32px] px-[6px] py-0 rounded-control bg-transparent text-[#c8cad0] [font:inherit] tabular-nums cursor-pointer touch-manipulation
   pointer-coarse:min-w-(--spacing-target-coarse) pointer-coarse:h-(--spacing-target-coarse) disabled:opacity-35 disabled:cursor-default
   [&:not(:disabled)]:hover:bg-[rgb(255_255_255_/_0.08)] [&:not(:disabled)]:hover:text-white [&:not(:disabled)]:active:bg-[rgb(255_255_255_/_0.16)] [&:not(:disabled)]:active:text-white`
-const viewerNav = `viewer-nav absolute top-1/2 grid place-items-center size-[40px] -mt-[20px] border-0 rounded-control bg-[rgb(28_28_32_/_0.82)] text-[#e4e5e9] cursor-pointer
+const viewerNav = `viewer-nav absolute top-1/2 grid place-items-center size-[40px] -mt-[20px] rounded-control bg-[rgb(28_28_32_/_0.82)] text-[#e4e5e9] cursor-pointer
   hover:bg-[rgb(48_48_54_/_0.92)] active:bg-[rgb(255_255_255_/_0.16)] active:text-white disabled:opacity-0 disabled:pointer-events-none pointer-coarse:hidden`
 
 // The image preview in the panel, full page and phone sheet: a click opens it in the viewer.
@@ -45,7 +45,7 @@ export function ImagePreview({ artifact, alone, onError }: { artifact: Artifact;
   const [open, setOpen] = useState(false)
   return (
     <>
-      <button type="button" className="preview-open block max-w-full p-0 border-0 rounded-control bg-transparent cursor-zoom-in" aria-label={`view ${artifact.name} larger`} title="view larger" aria-haspopup="dialog" onClick={(event) => openDialog(event, () => setOpen(true))}>
+      <button type="button" className="preview-open block max-w-full p-0 rounded-control bg-transparent cursor-zoom-in" aria-label={`view ${artifact.name} larger`} title="view larger" aria-haspopup="dialog" onClick={(event) => openDialog(event, () => setOpen(true))}>
         <img className={previewMedia} src={artifact.raw_url} alt={artifact.name} onError={onError} />
       </button>
       {open && <Viewer artifact={artifact} alone={alone} onClose={() => setOpen(false)} />}

@@ -403,7 +403,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
   const gitObject = event?.source === 'github' && href ? /^https:\/\/github\.com\/[^/]+\/[^/]+\/(pull|issues)\/[1-9]\d*(?:#.*)?$/.exec(href)?.[1] : null
   const gitName = gitObject === 'pull' ? 'pull request' : 'issue'
   const title = gitDetail ? `#${gitDetail.context.number} ${gitDetail.context.title}` : event?.title
-  const retry = <button type="button" className="min-h-target-coarse -mx-[.35rem] -my-3 border-0 bg-transparent px-[.35rem] py-3 text-muted [font:inherit] underline decoration-line-strong underline-offset-[.2em] cursor-pointer touch-manipulation hover:enabled:text-fg hover:enabled:decoration-current active:enabled:text-fg disabled:no-underline disabled:cursor-progress" aria-disabled={retrying || undefined} onClick={() => {
+  const retry = <button type="button" className="min-h-target-coarse bg-transparent px-[.35rem] py-3 text-muted [font:inherit] underline decoration-line-strong underline-offset-[.2em] cursor-pointer touch-manipulation hover:enabled:text-fg hover:enabled:decoration-current active:enabled:text-fg disabled:no-underline disabled:cursor-progress" aria-disabled={retrying || undefined} onClick={() => {
     if (retrying) return
     if (ticketEvent) setRetrying(true)
     else setReply('loading')
@@ -414,8 +414,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
   // The shared summary supplies the destination once it knows the file's current folder.
   const openArtifact = artifact && typeof event.url === 'string' && /^\/artifacts\/[0-9a-f]{32}$/.test(event.url)
     ? <p><Link data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={event.url}>open in artifacts</Link></p> : null
-  return <article className="event-detail wrap-anywhere [&_.button:not([role=tab])]:mt-2
-    [&_.artifact-actions_.button:not(.primary)]:border-transparent [&_.artifact-actions_.button:not(.primary)]:hover:border-transparent [&_.artifact-actions_.button:not(.primary)]:active:border-transparent" aria-busy={reply === 'loading' || retrying}>
+  return <article className="event-detail wrap-anywhere [&_.button:not([role=tab])]:mt-2" aria-busy={reply === 'loading' || retrying}>
     {kindLine}
     {parent || artifact ? <p>{title}</p> : <h2>{title ?? 'activity event'}</h2>}
     {gitDetail && event?.title !== title && event?.title !== gitDetail.context.title && <p className="mt-1 mb-0 text-muted">{event?.title}</p>}
@@ -473,9 +472,8 @@ function TicketParent({ detail: { ticket, change, comments, comments_truncated }
     </section>}
     <section className="mt-6">
       <h3 className="mx-0 mt-7 mb-2 text-[1rem]">description</h3>
-      <ContextDescription truncated={ticket.body_truncated} shortened="description is shortened. open ticket for the full description.">
-        <TicketDescription body={ticket.body} />
-      </ContextDescription>
+      <TicketDescription body={ticket.body} />
+      {ticket.body_truncated && <p className="text-muted">description is shortened. open ticket for the full description.</p>}
     </section>
     <section className="mt-6">
       <h3 className="mx-0 mt-7 mb-2 text-[1rem]">recent comments</h3>
@@ -487,37 +485,6 @@ function TicketParent({ detail: { ticket, change, comments, comments_truncated }
       {comments_truncated && <p className="text-muted">showing {comments.length} comments. open ticket for the full conversation.</p>}
     </section>
   </div>
-}
-
-function ContextDescription({ children, truncated, shortened }: { children: ReactNode; truncated: boolean; shortened: string }) {
-  const description = useRef<HTMLDivElement>(null)
-  const descriptionId = useId()
-  const [expanded, setExpanded] = useState(false)
-  const [overflows, setOverflows] = useState(false)
-  useEffect(() => {
-    if (expanded || truncated) return
-    const box = description.current!
-    const measure = () => setOverflows(box.scrollHeight > box.clientHeight)
-    const observer = new ResizeObserver(measure)
-    observer.observe(box)
-    if (box.firstElementChild) observer.observe(box.firstElementChild)
-    measure()
-    return () => observer.disconnect()
-  }, [expanded, truncated])
-
-  return <>
-      <div id={descriptionId} ref={description} className="data-[collapsed=true]:max-h-72 data-[collapsed=true]:overflow-auto" data-collapsed={!expanded && !truncated}
-        tabIndex={!expanded && overflows ? 0 : undefined} aria-label={!expanded && overflows ? 'description preview' : undefined}>
-        <div>{children}</div>
-      </div>
-      {truncated ? <p className="text-muted">{shortened}</p>
-        : (overflows || expanded) && <button type="button" className="min-h-target-coarse -mx-[.35rem] -my-3 border-0 bg-transparent px-[.35rem] py-3 text-muted [font:inherit] underline decoration-line-strong underline-offset-[.2em] cursor-pointer touch-manipulation hover:enabled:text-fg hover:enabled:decoration-current active:enabled:text-fg disabled:no-underline disabled:cursor-progress pointer-coarse:min-h-target-coarse" aria-expanded={expanded} aria-controls={descriptionId}
-          onClick={(event) => {
-            const button = event.currentTarget
-            setExpanded(!expanded)
-            if (expanded) requestAnimationFrame(() => button.scrollIntoView({ block: 'nearest' }))
-          }}>{expanded ? 'show less' : 'show more'}</button>}
-  </>
 }
 
 function Facts({ rows }: { rows: [string, ReactNode][] }) {
@@ -652,9 +619,7 @@ function GitHubContext({ detail, markdown }: { detail: GitHubParent; markdown: C
   return <div className="mt-6 wrap-anywhere">
     <section className="mt-6">
       <h3 className="mx-0 mt-7 mb-2 text-[1rem]">description</h3>
-      <ContextDescription truncated={detail.body_truncated} shortened="description is shortened. open on GitHub to read the rest.">
-        <BodyText text={detail.body} truncated={false} empty="no description." markdown={parentMarkdown} />
-      </ContextDescription>
+      <BodyText text={detail.body} truncated={detail.body_truncated} empty="no description." markdown={parentMarkdown} />
     </section>
     {context.type === 'pr' && <section className="mt-6">
       <h3 className="mx-0 mt-7 mb-2 text-[1rem]">checks and reviews</h3>
@@ -681,9 +646,7 @@ function GitHubContext({ detail, markdown }: { detail: GitHubParent; markdown: C
           <span>{item.author ?? 'unknown author'}</span>{item.created_at && <Time iso={item.created_at} />}
           {item.state && <span className={`inline-block rounded-control border border-current px-2 py-[.1rem] text-[12px] font-medium ${item.state === 'approved' ? 'text-positive' : item.state === 'changes_requested' ? 'text-danger' : item.state === 'commented' || item.state === 'dismissed' ? 'text-muted' : ''}`}>{item.state.replaceAll('_', ' ')}</span>}
         </p>
-        <ContextDescription truncated={item.body_truncated} shortened="this message is shortened. open on GitHub to read the rest.">
-          <BodyText text={item.body} truncated={false} empty="no text." markdown={item.event ? markdown : parentMarkdown} />
-        </ContextDescription>
+        <BodyText text={item.body} truncated={item.body_truncated} empty="no text." markdown={item.event ? markdown : parentMarkdown} />
       </article>)}
       {conversation && (conversation.truncated_before || conversation.truncated_after) && <p className="text-muted">this is a partial conversation. open on GitHub for the full thread.</p>}
     </section>
@@ -792,7 +755,7 @@ function Timeline({ query, initial, tick, onClear }: { query: string; initial?: 
   </>
   return <>
     {page && page.events.length === 0 ? <p className="list-note m-0 px-gutter py-3 text-muted" role="status">
-      {onClear ? <>no activity matches.{' '}<button type="button" className="min-h-target-coarse -mx-[.35rem] -my-3 border-0 bg-transparent px-[.35rem] py-3 text-muted [font:inherit] underline decoration-line-strong underline-offset-[.2em] cursor-pointer touch-manipulation hover:enabled:text-fg hover:enabled:decoration-current active:enabled:text-fg disabled:no-underline disabled:cursor-progress" onClick={onClear}>clear filters</button></>
+      {onClear ? <>no activity matches.{' '}<button type="button" className="min-h-target-coarse bg-transparent px-[.35rem] py-3 text-muted [font:inherit] underline decoration-line-strong underline-offset-[.2em] cursor-pointer touch-manipulation hover:enabled:text-fg hover:enabled:decoration-current active:enabled:text-fg disabled:no-underline disabled:cursor-progress" onClick={onClear}>clear filters</button></>
         : query ? 'no activity matches. try a different search or filter.' : 'no activity yet. events appear here after a source polls.'}
     </p> : <ListDetail
       // A new query's rows start at the top; the last query's rows stay, dimmed, until they arrive. The list is there

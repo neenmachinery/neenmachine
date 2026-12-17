@@ -142,7 +142,7 @@
       --color-code-bg: #1c1c1c;
       --color-code-bar: #242424;
       --color-code-line: #333333;
-      --color-code-fg: #ebdbb2;
+      --color-code-fg: #f0f0f0;
       --color-code-dim: #a89984;
       --color-code-keyword: #fb4934;
       --color-code-string: #b8bb26;
@@ -224,6 +224,21 @@
     .hljs :is(.hljs-title, .hljs-section) { --syntax-mix: 3%; }
     .hljs :is(.hljs-built_in, .hljs-type, .hljs-title.class_) { --syntax-mix: 29%; }
     .hljs :is(.hljs-comment, .hljs-doctag, .hljs-quote) { --syntax-mix: 31%; }
+  }
+}
+
+@layer vendor-overrides {
+  /* One button edge, including native Base UI and board editor buttons. */
+  :is(button, a.button) {
+    box-sizing: border-box;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 0;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    :is(button, a.button):not(:disabled, [aria-disabled="true"], [data-disabled]):hover { border-color: var(--color-muted); }
+  }
+  :is(button, a.button):not(:disabled, [aria-disabled="true"], [data-disabled]):is(:active, :focus-visible, [aria-pressed="true"], [aria-selected="true"], [data-popup-open]) {
+    border-color: var(--color-fg);
   }
 }
 
