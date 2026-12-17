@@ -131,7 +131,8 @@ _SCHEMA = (
         operation_id TEXT NOT NULL UNIQUE,
         phase TEXT NOT NULL DEFAULT 'absent',
         cursor TEXT,
-        block TEXT, blocked_at TEXT, blocked_event TEXT REFERENCES main_thread_events(id)
+        block TEXT, blocked_at TEXT, blocked_event TEXT REFERENCES main_thread_events(id),
+        status_id TEXT
     )""",
     """CREATE TABLE IF NOT EXISTS main_thread_causes (
         id TEXT PRIMARY KEY, event_id TEXT NOT NULL REFERENCES main_thread_events(id),
@@ -165,6 +166,15 @@ def _open():
     with closing(connect("agent")) as db, transaction(db, write=True):
         for statement in _SCHEMA:
             db.execute(statement)
+        if "status_id" not in {
+            column["name"]
+            for column in db.execute("PRAGMA table_info(main_thread_runner)")
+        }:
+            db.execute("ALTER TABLE main_thread_runner ADD COLUMN status_id TEXT")
+            db.execute(
+                "UPDATE main_thread_runner SET status_id=? WHERE block IS NOT NULL",
+                (uuid4().hex,),
+            )
         row = db.execute("SELECT conversation_id FROM main_thread").fetchone()
         if row is None:
             conversation_id = uuid4().hex
@@ -341,12 +351,13 @@ class MainThread:
         def write(db):
             active = _active(db)
             db.execute(
-                """UPDATE main_thread_runner SET block=?,blocked_at=?,blocked_event=?
+                """UPDATE main_thread_runner SET block=?,blocked_at=?,blocked_event=?,status_id=?
                 WHERE block IS NOT ? OR blocked_event IS NOT ?""",
                 (
                     reason,
                     now(),
                     active.id if active else None,
+                    uuid4().hex,
                     reason,
                     active.id if active else None,
                 ),
@@ -356,10 +367,33 @@ class MainThread:
 
     async def ready(self):
         await self._db(
-            lambda db: db.execute("""UPDATE main_thread_runner
-            SET phase='subscribed',block=NULL,blocked_at=NULL,blocked_event=NULL"""),
+            lambda db: db.execute(
+                """UPDATE main_thread_runner SET phase='subscribed',
+                status_id=CASE WHEN block IS NOT NULL OR status_id IS NULL THEN ? ELSE status_id END,
+                block=NULL,blocked_at=NULL,blocked_event=NULL""",
+                (uuid4().hex,),
+            ),
             write=True,
         )
+
+    async def publication_batch(self, after):
+        """Read a bounded page of committed transcript and the current status."""
+
+        def read(db):
+            messages = [
+                dict(row)
+                for row in db.execute(
+                    """SELECT rowid AS seq,id,role,text,created_at,delivery_id
+                    FROM messages WHERE conversation_id=? AND rowid>?
+                    ORDER BY rowid LIMIT 128""",
+                    (self.conversation_id, after),
+                )
+            ]
+            status = db.execute("""SELECT status_id AS id,block,blocked_at,blocked_event
+                FROM main_thread_runner WHERE status_id IS NOT NULL""").fetchone()
+            return messages, dict(status) if status else None
+
+        return await self._db(read)
 
     async def active(self):
         return await self._db(_active)

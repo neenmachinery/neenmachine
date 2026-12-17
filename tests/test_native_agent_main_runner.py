@@ -11,7 +11,12 @@ import pytest
 from nm_core.db import connect
 from nm_svc_agent import main_thread
 from nm_svc_agent.main_thread import MainThread, Presentation
-from nm_svc_agent.zeta_client import FEATURES, Client, MainThreadRunner
+from nm_svc_agent.zeta_client import (
+    FEATURES,
+    Client,
+    MainThreadRunner,
+    PublicationFailed,
+)
 from test_native_agent import Peer, run_peer
 from test_native_agent_main_thread import bind_fixture, inbound, rows
 
@@ -1232,5 +1237,149 @@ def test_main_runner_only_skips_the_unsubmitted_event(tmp_path, monkeypatch, cas
         assert not rows("SELECT * FROM main_thread_aborts")
         assert not await main.next_outbound("imessage")
         assert (await main.next_outbound("web")).event_id == next_event.id
+
+    run_peer(tmp_path, test, MainPeer)
+
+
+@pytest.mark.parametrize("kind", ["message", "runner_status"])
+@pytest.mark.parametrize("fault", RPC_FAULTS)
+def test_main_runner_post_commit_publication(tmp_path, monkeypatch, kind, fault):
+    async def test(peer, path):
+        main = await MainThread.open()
+        await bind_fixture(main)
+        first = await main.enqueue(inbound("first", channel="imessage", route="direct"))
+        following = await main.enqueue(inbound("following", stamp=1))
+        if kind == "runner_status":
+            peer.z2_features = []  # Publish a durable block with no provider work.
+        sent = {}
+        attempted = []
+        entered = asyncio.Event()
+        failed_id = None
+
+        def target(event, data):
+            return event == kind and (
+                data.get("role") == "assistant"
+                if kind == "message"
+                else data.get("block") == "z2_protocol"
+            )
+
+        def assert_committed(conversation, event, data):
+            assert conversation == main.conversation_id
+            if event == "message":
+                expected = rows(
+                    "SELECT id,text,role FROM messages WHERE id=? AND conversation_id=?",
+                    (data["id"], conversation),
+                )
+                assert expected == [
+                    {name: data[name] for name in ("id", "text", "role")}
+                ]
+                if data["role"] == "assistant":
+                    out = rows(
+                        "SELECT id FROM main_thread_outbound WHERE id=?", (data["id"],)
+                    )
+                    assert out == [{"id": data["id"]}]
+                    assert rows("SELECT cursor FROM main_thread_runner")[0]["cursor"]
+            else:
+                assert rows(
+                    "SELECT status_id AS id,block,blocked_at,blocked_event FROM main_thread_runner"
+                ) == [data]
+
+        async def publish(conversation, event, data):
+            nonlocal failed_id
+            assert_committed(conversation, event, data)
+            identity = (event, data["id"])
+            inject = failed_id is None and target(event, data)
+            attempted.append(identity)
+            if inject:
+                failed_id = identity
+                if fault == "before":
+                    raise OSError("publisher unavailable")
+                if fault == "suspend":
+                    entered.set()
+                    await asyncio.wait_for(asyncio.Event().wait(), 5)
+            # Delivery is at least once. The sink upserts by stable view identity.
+            assert sent.setdefault(identity, data) == data
+            if inject and fault == "success-cancel":
+                await cancel_here()
+            if inject and fault == "after":
+                raise OSError("publication acknowledgement lost")
+
+        runner = MainThreadRunner(main, path, publish=publish)
+        real_publish = runner._publish_view
+
+        async def cancel_before_publish(event, data):
+            nonlocal failed_id
+            if target(event, data):
+                assert_committed(main.conversation_id, event, data)
+                failed_id = (event, data["id"])
+                await cancel_here()
+            await real_publish(event, data)
+
+        if fault == "cancel-before":
+            monkeypatch.setattr(runner, "_publish_view", cancel_before_publish)
+        task = asyncio.create_task(runner.run())
+        try:
+            if fault == "suspend":
+                await asyncio.wait_for(entered.wait(), 5)
+                task.cancel()
+            error = (
+                PublicationFailed
+                if fault in ("before", "after")
+                else asyncio.CancelledError
+            )
+            with pytest.raises(error):
+                await asyncio.wait_for(task, 5)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await assert_runner_closed(peer, runner)
+        assert failed_id is not None
+        assert (failed_id in sent) == (fault in ("success-cancel", "after"))
+        assert (failed_id in attempted) == (fault != "cancel-before")
+        if kind == "message":
+            assert peer.sends == [first.delivery_id]
+            assert (await main.checkpoint())["block"] is None
+            out = await main.next_outbound("imessage")
+            assert (out.id, out.event_id, out.external_thread) == (
+                failed_id[1],
+                first.id,
+                "direct",
+            )
+            assert not await main.next_outbound("web")
+        else:
+            assert not peer.sends
+            assert (await main.checkpoint())["status_id"] == failed_id[1]
+            assert not rows("SELECT id FROM messages")
+
+        main = await MainThread.open()
+        restarted = MainThreadRunner(main, path, publish=publish)
+        await restarted.run()
+        await assert_runner_closed(peer, restarted)
+        assert failed_id in sent
+        assert attempted.count(failed_id) == (1 if fault == "cancel-before" else 2)
+        if kind == "runner_status":
+            assert not peer.sends
+            await (
+                restarted.run()
+            )  # Same block: no new event ID or repeated publication.
+            await assert_runner_closed(peer, restarted)
+            assert attempted.count(failed_id) == (1 if fault == "cancel-before" else 2)
+            assert [event for event, _ in sent if event == "runner_status"] == [
+                "runner_status"
+            ]
+            peer.z2_features = ["notification_context_v1"]
+            await restarted.run()
+            await assert_runner_closed(peer, restarted)
+        else:
+            assert await main.next_outbound("imessage") == out
+        assert peer.sends == [first.delivery_id, following.delivery_id]
+        assert (await main.next_outbound("web")).event_id == following.id
+        assert not rows("SELECT * FROM approvals")
+        assert len(rows("SELECT id FROM main_thread_outbound")) == 2
+        assert len(rows("SELECT id FROM messages")) == 4
+        assert {identity for event, identity in sent if event == "message"} == {
+            row["id"] for row in rows("SELECT id FROM messages")
+        }
+        assert (await main.checkpoint())["block"] is None
 
     run_peer(tmp_path, test, MainPeer)

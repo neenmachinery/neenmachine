@@ -1303,17 +1303,29 @@ class Engine:
                     pass
 
 
+class PublicationFailed(RuntimeError):
+    """A local view could not be published; its durable source is unchanged."""
+
+
 class MainThreadRunner:
     """One dormant controller. A wake reconciles and drains until idle or blocked.
 
     No timer retries a blocked controller. The future composition owns explicit
     ingress/reconnect wakes and transport backoff. This runner never approves.
+
+    The optional local publisher receives (conversation_id, kind, data). It
+    must apply a repeated (kind, data["id"]) as an upsert, not a new effect.
+    A fresh runner republishes committed messages and the latest status, not
+    outbound deliveries. A failed publication interrupts this wake.
     """
 
-    def __init__(self, thread, path):
+    def __init__(self, thread, path, *, publish=None):
         self.thread = thread
         self.path = path
         self.lock = asyncio.Lock()
+        self._publish = publish
+        self._published_message = 0
+        self._published_status = None
 
     async def register_cause(self, event_id, *, work, context, ttl_seconds=None):
         """Stage an immutable local registration for the next controller wake."""
@@ -1335,6 +1347,7 @@ class MainThreadRunner:
         async with self.lock:
             client = None
             try:
+                await self._publish_committed()
                 client = await Client.connect(self.path)
                 await client.hello("ask", main_thread=True)
                 await self._run_bound(client)
@@ -1354,6 +1367,32 @@ class MainThreadRunner:
             finally:
                 if client:
                     await client.close()
+            await self._publish_committed()
+
+    async def _publish_committed(self):
+        if self._publish is None:
+            return
+        while True:
+            messages, status = await self.thread.publication_batch(
+                self._published_message
+            )
+            if not messages:
+                break
+            for value in messages:
+                seq = value.pop("seq")
+                await self._publish_view("message", value)
+                self._published_message = seq
+        if status and status["id"] != self._published_status:
+            identity = status["id"]
+            await self._publish_view("runner_status", status)
+            self._published_status = identity
+
+    async def _publish_view(self, kind, value):
+        try:
+            await self._publish(self.thread.conversation_id, kind, value)
+        except Exception:  # noqa: BLE001 - isolate exceptions from the injected sink
+            # A local sink failure is not a wire or reconciliation failure.
+            raise PublicationFailed("main-thread publication failed") from None
 
     async def _run_bound(self, client):
         session = await self._resume(client)
@@ -1430,6 +1469,7 @@ class MainThreadRunner:
         if idle and incomplete:
             raise ThreadInvariant("idle history has an unterminated turn")
         await self.thread.project(session, cursor, turns, next_cursor)
+        await self._publish_committed()
         return stream, idle
 
     async def _wait_for_idle(self, client, session, stream, old_stream, active):
@@ -1457,6 +1497,7 @@ class MainThreadRunner:
         else:
             await self._send(client, session, event)
         await self.thread.ready()
+        await self._publish_committed()
         return True
 
     async def _send(self, client, session, event):
