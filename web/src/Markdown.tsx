@@ -24,7 +24,7 @@ export function Markdown({ text, repo, event, itemUrl, agent, streaming = false 
   // One wrapper in every state, so the body never remounts (an opened <details> stays open).
   return <div className={`${proseStyle} ${agent ? '[&>:first-child]:mt-0! [&>:last-child]:mb-0!' : 'mt-[1.25rem] [.comment_&]:mt-[.4rem] [.tasks-preview_&]:mt-[.75rem] [.preview_&]:mt-0'}`} aria-busy={agent ? undefined : tree === undefined}>
     {!agent && tree === undefined && <p className="text-muted markdown-loading m-0! transition-[visibility] transition-discrete duration-0 delay-300 starting:invisible">loading…</p>}
-    {agent && !tree?.children?.length ? <p className="agent-markdown-plain whitespace-pre-wrap!">{text}</p> : tree === null ? <><p className="text-muted">cannot render this text right now; showing it as text.</p><CodeBlock className="markdown-plain mb-3" bounded>{text}</CodeBlock></> : content}
+    {agent && !tree?.children?.length ? <p className="agent-markdown-plain whitespace-pre-wrap!">{text}</p> : tree === null ? <><p className="text-muted">cannot render this text right now; showing it as text.</p><CodeBlock className="markdown-plain mb-3" bounded label="plain text">{text}</CodeBlock></> : content}
   </div>
 }
 
@@ -191,6 +191,19 @@ export function MarkdownCopy({ source, label }: { source: string; label: string 
   </span>
 }
 
+const previewBounds = '[.preview_&]:max-h-[70vh] [.preview_&]:overflow-y-auto'
+
+function renderSourceCode(source: string, { properties, html }: Hast, agent?: boolean) {
+  const language = (properties?.className as string[] | undefined)?.find(name => name.startsWith('language-'))?.slice(9)
+  const bar = !!language || agent
+  const block = <CodeBlock className={`${previewBounds} ${bar ? 'border-0!' : 'mb-3!'} ${agent ? 'text-[12.5px]/[1.55]!' : ''}`}>{html ? <code className={highlightStyle} dangerouslySetInnerHTML={{ __html: html }} /> : <code>{source}</code>}</CodeBlock>
+  if (!bar) return block
+  return <div className={`${agent ? 'agent-code' : ''} mb-3 min-w-0 border border-code-line`}>
+    <div className={`${codeBar} ${agent ? 'agent-code-bar flex items-center justify-between gap-2 py-0! pr-1!' : ''}`}><span className="min-w-0">{language || 'code'}</span>{agent && <MarkdownCopy source={source} label="Copy code" />}</div>
+    {block}
+  </div>
+}
+
 // The runtime sends the HAST node to all mapped components; do not forward it to DOM.
 function domProps<T extends { node?: Hast }>({ node, ...props }: T) {
   void node
@@ -221,18 +234,10 @@ function makeComponents({ itemUrl, agent }: Context): Components {
     summary: (props) => <summary {...domProps(props)} className="cursor-pointer font-medium" />,
     del: (props) => <del {...domProps(props)} className="text-muted" />,
     pre({ node, children }) {
-      const code = (node as Hast | undefined)?.children?.[0]
-      const previewBounds = '[.preview_&]:max-h-[70vh] [.preview_&]:overflow-y-auto'
+      const code = node?.children?.[0]
       if (code?.source === undefined) return <CodeBlock className={`mb-3 ${previewBounds}`}>{children}</CodeBlock>
       if (!agent && code.mermaid) return <Mermaid code={code.source} auto={code.mermaid === 'draw'} />
-      const language = (code.properties?.className as string[] | undefined)?.find(name => name.startsWith('language-'))?.slice(9)
-      const bar = !!language || agent
-      const block = <CodeBlock className={`${previewBounds} ${bar ? 'border-0!' : 'mb-3!'} ${agent ? 'text-[12.5px]/[1.55]!' : ''}`}>{code.html ? <code className={highlightStyle} dangerouslySetInnerHTML={{ __html: code.html }} /> : <code>{code.source}</code>}</CodeBlock>
-      if (!bar) return block
-      return <div className={`${agent ? 'agent-code' : ''} mb-3 min-w-0 border border-code-line`}>
-        <div className={`${codeBar} ${agent ? 'agent-code-bar flex items-center justify-between gap-2 py-0! pr-1!' : ''}`}><span className="min-w-0">{language || 'code'}</span>{agent && <MarkdownCopy source={code.source} label="Copy code" />}</div>
-        {block}
-      </div>
+      return renderSourceCode(code.source, code, agent)
     },
   }
 }
