@@ -70,13 +70,13 @@ export function AgentHistory({ approvals, onClose }: { approvals: Approvals; onC
           : !rows ? <StateMessage message="loading legacy history…" />
           : !rows.length ? <StateMessage message="no legacy conversations." />
           : <ol className="m-0 list-none p-0" ref={list}>{rows.map((row) => <li key={row.id} className="odd:bg-stripe">
-            <Link to={`/agent?${new URLSearchParams({ history: row.id })}`} data-conversation={row.id} className="grid w-full min-h-[47px] cursor-pointer gap-1 border-0 bg-transparent px-gutter py-2 text-start font-mono text-fg outline-none focus-visible:focus-indicator [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover"
+            <Link to={`/agent?${new URLSearchParams({ history: row.id })}`} data-conversation={row.id} className="grid min-w-0 grid-cols-[minmax(0,1fr)] min-h-[47px] cursor-pointer gap-1 border-0 bg-transparent px-gutter py-2 text-start font-mono text-fg outline-none focus-visible:focus-indicator [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover"
               onClick={() => { opener.current = row.id }}>
               <span className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3">
                 <span className="min-w-0 font-mono text-[15px]/[22px] wrap-anywhere">{row.title}</span>
                 <span className="flex items-baseline gap-x-2 font-mono text-[11px] text-muted tabular-nums">{row.archived_at && <span>archived</span>}<Ago iso={row.updated_at} /></span>
               </span>
-              <span className="text-[12px]/[18px] text-muted wrap-anywhere line-clamp-2">{plainPreview(row.preview) || 'no messages'}</span>
+              <span className="text-[12px]/[18px] text-muted wrap-anywhere">{plainPreview(row.preview) || 'no messages'}</span>
             </Link>
           </li>)}</ol>}
       </div>}

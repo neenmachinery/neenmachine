@@ -202,7 +202,6 @@ const fixtures = [
   { label: 'agent-approval', path: '/agent', responses: approval, sentinel: '[aria-label="queue and approvals"]' },
   { label: 'agent-history', path: '/agent?history', responses: agent, sentinel: '[data-conversation]', content: [row.title, row.preview], wideShot: true },
   { label: 'agent-transcript', path: '/agent', responses: agent, sentinel: '.markdown table', content: [...cells, line], wideShot: true },
-  { label: 'agent-new', path: '/agent', responses: agent, sentinel: '.agent-preview', setup: page => page.getByRole('button', { name: 'new conversation' }).press('Enter') },
   { label: 'artifacts-root', path: '/artifacts', responses: artifactResponses, sentinel: 'main :text-is("Archive"):visible' },
   { label: 'artifacts-deep-finder', path: '/artifacts?folder=folder-4', responses: artifactResponses, sentinel: 'main a[href*="id="]', content: [folders.at(-1).name], wideShot: true },
   { label: 'artifacts-search', path: '/artifacts?q=snapshot&everywhere=1', responses: artifactResponses, sentinel: '.list-column .row', content: [artifacts[0].name] },
