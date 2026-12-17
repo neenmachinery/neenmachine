@@ -1,6 +1,6 @@
 // Queue strip of the main thread: the running turn and the waiting messages of every channel (NM-248 S4W, Q5).
 import { useRef } from 'react'
-import { Button, focusLanding, Note, StatusBadge } from '../../src/ui'
+import { Button, focusLanding, Note, StatusBadge } from '../ui'
 import type { QueueItem } from './agentMainApi'
 import type { MainThread } from './useMainThread'
 
@@ -59,14 +59,14 @@ export function MainQueue({ thread, collapsed, fallback }: { thread: MainThread;
       <h2 ref={heading} tabIndex={-1} className="m-0 flex flex-wrap items-baseline gap-x-2 font-mono text-[13px]/[20px] font-normal text-muted outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
         queue {conversationId && <span className="tabular-nums">{active ? 'running 1' : 'idle'} · waiting {waiting.length}</span>}
       </h2>
-      {(active || waiting.length > 0) && <ol className="m-0 grid max-h-[min(40vh,18rem)] list-none overflow-y-auto border border-line-soft p-0" role="list">
+      {(active || waiting.length > 0) && <ol className="m-0 grid list-none border border-line-soft p-0" role="list">
         {active && <Row item={active} thread={thread} act={act} />}
         {waiting.map((item) => <Row key={item.event_id} item={item} thread={thread} act={act} />)}
       </ol>}
     </>}
     {stoppedFromWeb && <Note tone="warn" className="my-0! max-w-none! text-[13px]/[20px]!">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
-        <p className="m-0" role="status">stopped the imessage turn. the sender got a “stopped from web” text and no partial reply.</p>
+        <p className="m-0" role="status">stopped the imessage turn. no partial reply was sent.</p>
         <Button onClick={() => { thread.dismissStopNotice(); afterRender(() => land(heading.current, fallback())) }}>dismiss</Button>
       </div>
     </Note>}

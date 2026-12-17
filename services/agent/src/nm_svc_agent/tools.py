@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import math
 import secrets
 import time
 
@@ -139,20 +138,13 @@ class Tools:
         self.relay = Relay(manifests.get("relay"))
         self.registry = Registry(manifests, self.relay)
 
-    def bind(self, conversation):
-        token = secrets.token_urlsafe(32)
-        self.binding = (conversation, token, time.monotonic() + 900)
-        return [{"server": "nm", "headers": {"Authorization": f"Bearer {token}"}}]
-
     def begin_main(self, conversation, mutate):
-        self.main_scope = ()  # main attachment, no authorized foreground
+        self.main_scope = None  # no authorized foreground until the runner proves one
         self.write_lease = None
         self.mutate = mutate
-        bindings = self.bind(conversation)
-        # The resident root keeps its token for the whole attachment: end_main
-        # or a reconnect replaces it, never a turn-length timer.
-        self.binding = (*self.binding[:2], math.inf)
-        return bindings
+        token = secrets.token_urlsafe(32)
+        self.binding = (conversation, token)
+        return [{"server": "nm", "headers": {"Authorization": f"Bearer {token}"}}]
 
     def end_main(self):
         self.binding = None
@@ -177,7 +169,6 @@ class Tools:
             current
             and len(headers) == 1
             and headers[0].isascii()
-            and time.monotonic() < current[2]
             and secrets.compare_digest(headers[0], f"Bearer {current[1]}")
         )
 
@@ -230,7 +221,7 @@ class Tools:
                 args = params.get("arguments")
                 name, values = selection(kind, args)
                 if kind == NM_WRITE:
-                    if self.main_scope is not None and not self.leased(self.main_scope):
+                    if not self.leased(self.main_scope):
                         raise RegistryError("approval_required")
                     validated = self.registry.prepare_write(name, values)
                     value = (

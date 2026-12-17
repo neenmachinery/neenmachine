@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from nm_core.agent import ACCOUNT_PROVIDERS, approval_mode, socket_path
+from nm_core.agent import ACCOUNT_PROVIDERS, socket_path
 
 from .render import agent_plist
 
@@ -361,7 +361,6 @@ def scratch_check(repo, executable, settings, provider, model, replace):
 
 
 def activate(repo, uv, jobs, inspected, data, logs, port, replace):
-    approval_mode()
     _check_storage(repo, Path(_environment(data)["ZETA_HOME"]))
     path, state = inspected
     previous = path.read_bytes() if path.exists() else None

@@ -1,3 +1,0 @@
-/* NM-248 S4W harness entry (D7): the app theme plus this folder's utilities. The live build never scans this folder. */
-@import "../../src/app.css";
-@source "./**/*.tsx";

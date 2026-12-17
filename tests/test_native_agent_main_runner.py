@@ -7,8 +7,10 @@ import sqlite3
 from contextlib import closing
 from dataclasses import replace
 from threading import Event
+from uuid import uuid4
 
 import pytest
+from nm_core.agent import FEATURES, MAIN_FEATURES
 from nm_core.db import connect
 from nm_svc_agent import main_thread, zeta_client
 from nm_svc_agent._main_replay import MAX_TOOL_ROWS
@@ -17,15 +19,12 @@ from nm_svc_agent.conversations import key
 from nm_svc_agent.main_thread import MainThread, Presentation
 from nm_svc_agent.zeta_client import (
     DELTA_CHARS,
-    FEATURES,
-    MAIN_FEATURES,
     Client,
     MainThreadRunner,
     PublicationFailed,
     Unavailable,
     delivery_policy,
 )
-from test_native_agent import Peer, run_peer
 
 # zeta b359b8892 protocol.py:301 (ZETA-522); a literal so base runs reach it.
 ABORT_EXPECTED = "abort_expected_delivery"
@@ -70,11 +69,16 @@ def delivery_rows(turn, delivery, authority):
     return [policy_row(turn, authority), user]
 
 
-class MainPeer(Peer):
+class MainPeer:
     """A private JSON-RPC peer. Durable effects survive connection replacement."""
 
     def __init__(self):
-        super().__init__()
+        self.mcp_servers = [
+            {"name": "nm", "scope": "user", "enabled": True, "trusted": True}
+        ]
+        self.history = []
+        self.sends = []
+        self.send_params = []
         self.enforce = True
         self.calls = []
         self.delivered = set()
@@ -107,6 +111,11 @@ class MainPeer(Peer):
         # Optional features this server supports; hello echoes the requested ones.
         self.optional = []
         self.negotiated = []
+
+    @staticmethod
+    async def write(writer, frame):
+        writer.write(json.dumps(frame).encode() + b"\n")
+        await writer.drain()
 
     async def handle(self, reader, writer):
         self.writer = writer
@@ -417,6 +426,23 @@ def main_wake(turn, items=None, *, count=1, start=True):
             )
         )
     return [*rows, main_reply(turn, turn), main_end(turn)]
+
+
+def run_peer(tmp_path, test, peer_factory=MainPeer):
+    async def run():
+        # CI's pytest tmp path can exceed the macOS socket length limit.
+        path = tmp_path.parent.parent / f"z-{uuid4().hex[:8]}"
+        path.mkdir(mode=0o700)
+        peer = peer_factory()
+        try:
+            async with await asyncio.start_unix_server(peer.handle, path / "s"):
+                async with asyncio.timeout(10):
+                    await test(peer, path / "s")
+        finally:
+            (path / "s").unlink(missing_ok=True)
+            path.rmdir()
+
+    asyncio.run(run())
 
 
 async def open_root(peer, path, main):

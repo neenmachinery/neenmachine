@@ -448,3 +448,17 @@ def test_activate_refuses_unsafe_storage_input(tmp_path, kind):
             None,
         )
     assert outside.read_bytes() == b'{"writer_epoch":17}\n'
+
+
+def test_scratch_probe_requires_main_thread_features(tmp_path):
+    from nm_svc_agent.zeta_client import Unavailable, probe
+    from test_native_agent_main_runner import run_peer
+
+    async def check(peer, socket):
+        await probe(socket)
+        peer.extra_features.remove("idempotent_new_session_v1")
+        with pytest.raises(Unavailable) as error:
+            await probe(socket)
+        assert error.value.cause == "protocol_mismatch"
+
+    run_peer(tmp_path, check)

@@ -1,10 +1,8 @@
-"""Durable conversations and safe transcript projection; transient SSE frames stay in memory."""
+"""Durable conversations and safe transcript projection."""
 
-import asyncio
 import hashlib
 import json
 import re
-from collections import deque
 from contextlib import closing
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -12,18 +10,6 @@ from uuid import uuid4
 from nm_core.db import connect, transaction
 
 from .approvals import SCHEMA, audit, initialize_audit, views
-
-DEFAULT_TITLE = "New conversation"
-
-
-def first_message_title(text):
-    excerpt = " ".join(text.split()).removeprefix("# ")
-    if not excerpt or excerpt == DEFAULT_TITLE:
-        return "First message"
-    if len(excerpt) <= 64:
-        return excerpt
-    cut = excerpt[:64].rpartition(" ")[0]
-    return (cut if len(cut) >= 40 else excerpt[:63]) + "…"
 
 
 def now():
@@ -160,15 +146,6 @@ class _Database:
             db.execute("INSERT INTO event_ids VALUES (?)", (floor + EVENT_BLOCK,))
         return floor
 
-    def rows(self):
-        with closing(connect("agent")) as db:
-            return [
-                dict(row)
-                for row in db.execute(
-                    "SELECT * FROM conversations ORDER BY updated_at DESC, id"
-                )
-            ]
-
     def summaries(self, archived, q):
         archived_clause = (
             "c.archived_at IS NOT NULL" if archived else "c.archived_at IS NULL"
@@ -215,29 +192,6 @@ class _Database:
                 }
                 for row in matches
             ]
-
-    def create(self, title):
-        id = uuid4().hex
-        with closing(connect("agent")) as db, transaction(db, write=True):
-            insert_conversation(db, id, title)
-            return self.summary(
-                db.execute(f"{_SUMMARY} WHERE c.id=?", (id,)).fetchone()
-            )
-
-    def patch(self, id, title, archived):
-        with closing(connect("agent")) as db, transaction(db, write=True):
-            if title is not None:
-                db.execute(
-                    "UPDATE conversations SET title=?,updated_at=? WHERE id=?",
-                    (title, now(), id),
-                )
-            else:
-                db.execute(
-                    "UPDATE conversations SET archived_at=CASE WHEN ? THEN coalesce(archived_at,?) END WHERE id=?",
-                    (archived, now(), id),
-                )
-            row = db.execute(f"{_SUMMARY} WHERE c.id=?", (id,)).fetchone()
-            return self.summary(row) if row else None
 
     def row(self, id):
         with closing(connect("agent")) as db:
@@ -286,102 +240,9 @@ class _Database:
         return value
 
     @staticmethod
-    def pending():
-        with closing(connect("agent")) as db:
-            return views(db)
-
-    @staticmethod
     def audit(id):
         with closing(connect("agent")) as db:
             return audit(db, id)
-
-    def delivery(self, id):
-        with closing(connect("agent")) as db:
-            row = db.execute(f"{_MESSAGES} WHERE m.delivery_id = ?", (id,)).fetchone()
-            return (row["conversation_id"], self._message(row)) if row else None
-
-    def snapshot(self, message_id):
-        with closing(connect("agent")) as db:
-            return json.loads(
-                db.execute(
-                    "SELECT snapshot FROM message_context WHERE message_id=?",
-                    (message_id,),
-                ).fetchone()[0]
-            )
-
-    @staticmethod
-    def daily(day):
-        with closing(connect("agent")) as db:
-            row = db.execute(
-                "SELECT requests,input_tokens,output_tokens FROM daily_usage WHERE day=?",
-                (day,),
-            ).fetchone()
-            return tuple(row) if row else (0, 0, 0)
-
-    @staticmethod
-    def _prune_daily(db):
-        db.execute(
-            "DELETE FROM daily_usage WHERE day < coalesce((SELECT day FROM daily_usage ORDER BY day DESC LIMIT 1 OFFSET 31), '')"
-        )
-
-    def tokens(self, day, input_tokens, output_tokens):
-        with closing(connect("agent")) as db, transaction(db, write=True):
-            db.execute(
-                """INSERT INTO daily_usage(day,input_tokens,output_tokens) VALUES (?,?,?)
-                       ON CONFLICT(day) DO UPDATE SET input_tokens=input_tokens+excluded.input_tokens,
-                       output_tokens=output_tokens+excluded.output_tokens""",
-                (day, input_tokens, output_tokens),
-            )
-            self._prune_daily(db)
-
-    @staticmethod
-    def bind_session(id, session):
-        with closing(connect("agent")) as db, transaction(db, write=True):
-            db.execute(
-                "UPDATE conversations SET zeta_session=? WHERE id=?", (session, id)
-            )
-
-    def start(self, id, session, value, instance, snapshot, initial_title):
-        with closing(connect("agent")) as db, transaction(db, write=True):
-            db.execute(
-                """INSERT INTO conversations (id,title,created_at,updated_at,zeta_session)
-                          VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET zeta_session=excluded.zeta_session""",
-                (id, initial_title, value["created_at"], value["created_at"], session),
-            )
-            self._put(db, id, value)
-            source = db.execute(
-                "SELECT channel,sender FROM channel_inbound WHERE delivery_id=? AND conversation_id=?",
-                (value["delivery_id"], id),
-            ).fetchone()
-            if source:
-                value = value | {"source": dict(source)}
-            db.execute(
-                """INSERT INTO daily_usage(day,requests) VALUES (?,1)
-                       ON CONFLICT(day) DO UPDATE SET requests=requests+1""",
-                (value["created_at"][:10],),
-            )
-            self._prune_daily(db)
-            if snapshot:
-                db.execute(
-                    "INSERT INTO message_context(message_id,snapshot) VALUES (?,?)",
-                    (value["id"], json.dumps(snapshot)),
-                )
-            db.execute(
-                "UPDATE conversations SET active_delivery=?, engine_instance=? WHERE id=?",
-                (value["delivery_id"], instance, id),
-            )
-        return [
-            *([(id, "message", value)] if snapshot is None else []),
-            (id, "turn", {"state": "running", "error": None}),
-        ]
-
-    def running(self, id, delivery, instance):
-        with closing(connect("agent")) as db, transaction(db, write=True):
-            db.execute(
-                "UPDATE conversations SET active_delivery=?, engine_instance=? WHERE id=?",
-                (delivery, instance, id),
-            )
-        return [(id, "turn", {"state": "running", "error": None})]
 
     @staticmethod
     def _put(db, id, value):
@@ -409,193 +270,3 @@ class _Database:
                 (rowid, value["text"]),
             )
         db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now(), id))
-
-    def _upsert(self, db, id, value):
-        old = db.execute(f"{_MESSAGES} WHERE m.id=?", (value["id"],)).fetchone()
-        if old:
-            value = value | {"created_at": old["created_at"]}
-            if self._message(old) == value:
-                return []
-        self._put(db, id, value)
-        frames = [(id, "tool", value["tool"])] if value["tool"] else []
-        return frames + [(id, "message", value)]
-
-    def put(self, id, value):
-        with closing(connect("agent")) as db, transaction(db, write=True):
-            return self._upsert(db, id, value)
-
-    def propose(self, id, value, proposal, *args):
-        with closing(connect("agent")) as db, transaction(db, write=True):
-            approval_frames = proposal(db, *args)
-            return self._upsert(db, id, value) + approval_frames
-
-    def confirm(self, delivery):
-        with closing(connect("agent")) as db, transaction(db, write=True):
-            row = db.execute(
-                f"{_MESSAGES} WHERE m.delivery_id=?", (delivery,)
-            ).fetchone()
-            if row is None or row["state"] == "sent":
-                return []
-            id, value = row["conversation_id"], self._message(row)
-            title = first_message_title(value["text"])
-            renamed = db.execute(
-                """UPDATE conversations SET title=? WHERE id=? AND title=?
-                   AND NOT EXISTS (SELECT 1 FROM messages
-                                   WHERE conversation_id=? AND role='user' AND state='sent')""",
-                (title, id, DEFAULT_TITLE, id),
-            ).rowcount
-            frames = self._upsert(db, id, value | {"state": "sent"})
-            return frames + ([(id, "title", {"title": title})] if renamed else [])
-
-    def idle(self, id, error, notice, rejected, engine_rejected):
-        frames = []
-        with closing(connect("agent")) as db, transaction(db, write=True):
-            if engine_rejected:
-                db.execute(
-                    "UPDATE channel_inbound SET refusal='engine_rejected' WHERE delivery_id=?",
-                    (engine_rejected,),
-                )
-            db.execute(
-                "UPDATE conversations SET active_delivery=NULL WHERE id=?", (id,)
-            )
-            if rejected:
-                row = db.execute(
-                    "SELECT id,rowid FROM messages WHERE delivery_id=?", (rejected,)
-                ).fetchone()
-                db.execute(
-                    "DELETE FROM message_context WHERE message_id=?", (row["id"],)
-                )
-                db.execute("DELETE FROM message_text WHERE rowid=?", (row["rowid"],))
-                db.execute("DELETE FROM messages WHERE id=?", (row["id"],))
-            rows = db.execute(
-                f"{_MESSAGES} WHERE m.conversation_id=? AND m.role='tool'", (id,)
-            ).fetchall()
-            for row in rows:
-                value = self._message(row)
-                if value["tool"]["status"] != "running":
-                    continue
-                value["tool"] |= {"status": "error", "summary": "Tool did not finish"}
-                frames.extend(self._upsert(db, id, value))
-            if notice:
-                frames.extend(self._upsert(db, id, notice))
-        return frames + [(id, "turn", {"state": "idle", "error": error})]
-
-
-class Conversations:
-    @classmethod
-    async def open(cls):
-        db = _Database()
-        await asyncio.to_thread(db.initialize)
-        return cls(db, await asyncio.to_thread(db.reserve_events))
-
-    def __init__(self, db, floor):
-        self._db = db
-        self._floor = self._seq = floor
-        self._ceiling = floor + EVENT_BLOCK
-        self._cursors = {}
-        self._publish = asyncio.Lock()
-        self.frames = deque(maxlen=1024)
-        self.changed = asyncio.Event()
-
-    async def rows(self):
-        return await asyncio.to_thread(self._db.rows)
-
-    async def summaries(self, archived=False, q=None):
-        return await asyncio.to_thread(self._db.summaries, archived, q)
-
-    async def create(self, title):
-        return await asyncio.to_thread(self._db.create, title)
-
-    async def patch(self, id, title, archived):
-        return await asyncio.to_thread(self._db.patch, id, title, archived)
-
-    async def row(self, id):
-        return await asyncio.to_thread(self._db.row, id)
-
-    async def detail(self, id):
-        # Capture before reading: a concurrent commit can be replayed but not skipped.
-        cursor = self._cursors.get(id, self._floor)
-        detail = await asyncio.to_thread(self._db.detail, id)
-        if detail is not None:
-            detail["last_event_id"] = cursor
-        return detail
-
-    async def pending(self):
-        return await asyncio.to_thread(self._db.pending)
-
-    async def audit(self, id):
-        return await asyncio.to_thread(self._db.audit, id)
-
-    async def delivery(self, id):
-        return await asyncio.to_thread(self._db.delivery, id)
-
-    async def snapshot(self, message_id):
-        return await asyncio.to_thread(self._db.snapshot, message_id)
-
-    async def daily(self, day):
-        return await asyncio.to_thread(self._db.daily, day)
-
-    async def tokens(self, day, *counts):
-        await asyncio.to_thread(self._db.tokens, day, *counts)
-
-    async def bind_session(self, id, session):
-        await asyncio.to_thread(self._db.bind_session, id, session)
-
-    async def start(
-        self, id, session, value, instance, snapshot=None, initial_title="inbox"
-    ):
-        await self._project(
-            self._db.start, id, session, value, instance, snapshot, initial_title
-        )
-
-    async def running(self, id, delivery, instance):
-        await self._project(self._db.running, id, delivery, instance)
-
-    async def put(self, id, value):
-        await self._project(self._db.put, id, value)
-
-    async def propose(self, id, value, proposal, *args):
-        await self._project(self._db.propose, id, value, proposal, *args)
-
-    async def confirm(self, delivery):
-        await self._project(self._db.confirm, delivery)
-
-    async def idle(
-        self, id, error=None, notice=None, *, rejected=None, engine_rejected=None
-    ):
-        await self._project(self._db.idle, id, error, notice, rejected, engine_rejected)
-
-    async def _project(self, write, *args):
-        await self._emit(await asyncio.to_thread(write, *args))
-
-    async def emit(self, id, kind, data):
-        await self._emit([(id, kind, data)])
-
-    async def _emit(self, frames):
-        if not frames:
-            return
-        async with self._publish:
-            for id, kind, data in frames:
-                if self._seq == self._ceiling:
-                    self._seq = await asyncio.to_thread(self._db.reserve_events)
-                    self._ceiling = self._seq + EVENT_BLOCK
-                self._seq += 1
-                self._cursors[id] = self._seq
-                self.frames.append((id, self._seq, kind, data))
-            self.changed.set()
-            self.changed = asyncio.Event()
-
-    async def events(self, id, after):
-        while True:
-            changed = self.changed
-            batch = [
-                frame for frame in self.frames if frame[0] == id and frame[1] > after
-            ]
-            for _, seq, kind, data in batch:
-                after = seq
-                yield f"id: {after}\nevent: {kind}\ndata: {json.dumps(data)}\n\n"
-            if not batch:
-                try:
-                    await asyncio.wait_for(changed.wait(), 15)
-                except TimeoutError:
-                    yield ": heartbeat\n\n"

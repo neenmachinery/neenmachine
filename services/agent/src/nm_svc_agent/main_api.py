@@ -1,4 +1,4 @@
-"""The main-thread HTTP API under /agent/api. Dormant: cutover includes this router.
+"""The main-thread HTTP API under /agent/api.
 
 Errors are `{code, detail, retryable?}`. Every route reads or writes only the
 main conversation; legacy conversations are read-only history.

@@ -12,18 +12,18 @@ import asyncio
 import json
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Literal
 from uuid import uuid4
 
+from nm_core.agent import EVENT_LIMIT, TOKEN_LIMIT
 from nm_core.db import BUSY_TIMEOUT, DatabaseBusy, connect, transaction
 
 from .approvals import GENERALIZED
 from .context import MAX_BYTES, invalid, too_large
 from .conversations import _Database, insert_conversation, key, message, now
 
-EVENT_LIMIT = 200
 INTERRUPT_NOTICE = "interrupted; please send it again"
 STOP_NOTICE = "stopped from web"
 # Terminal reasons of a stop: a cancel before send or an explicit abort.
@@ -611,6 +611,40 @@ class MainThread:
             await asyncio.gather(task, return_exceptions=True)
             raise
 
+    async def daily_usage(self):
+        at = datetime.now(UTC)
+        day = at.date().isoformat()
+
+        def read(db):
+            row = db.execute(
+                "SELECT accepted_events FROM main_thread_daily_admission WHERE day=?",
+                (day,),
+            ).fetchone()
+            window = db.execute(
+                "SELECT budget_window FROM main_thread_runner"
+            ).fetchone()[0]
+            budget = json.loads(window) if window else {}
+            return row[0] if row else 0, budget
+
+        events, budget = await self._db(read)
+        tokens = (
+            budget.get("used", {}).get("tokens")
+            if budget.get("window_id") == day
+            else None
+        )
+        return {
+            "requests": events,
+            "request_limit": EVENT_LIMIT,
+            "tokens": tokens,
+            "token_limit": TOKEN_LIMIT,
+            "reset_at": (
+                at.replace(hour=0, minute=0, second=0, microsecond=0)
+                + timedelta(days=1)
+            ).isoformat(),
+            "blocked": events >= EVENT_LIMIT
+            or (tokens is not None and tokens >= TOKEN_LIMIT),
+        }
+
     async def checkpoint(self):
         def read(db):
             return dict(
@@ -767,6 +801,17 @@ class MainThread:
             return {"queue": queued, "active": active}
 
         return await self._db(read)
+
+    async def last_web_stop(self):
+        row = await self._db(
+            lambda db: db.execute(
+                """SELECT e.id AS event_id,e.channel,t.reason,t.requested_by
+                FROM main_thread_terminals t JOIN main_thread_events e ON e.id=t.event_id
+                WHERE e.channel='imessage' AND t.reason='user_stop' AND t.requested_by='web'
+                ORDER BY t.rowid DESC LIMIT 1"""
+            ).fetchone()
+        )
+        return dict(row) if row else None
 
     async def ended(self, event_id):
         """How an event ended, and which channel's stop request ended it."""

@@ -1,8 +1,8 @@
-// NM-248 S4W local gate for the dormant main-agent page. Not a CI step; one browser process at a time.
+// NM-248 local gate for the routed main-agent page. Not a CI step; one browser process at a time.
 //   node web/check/agent-main.mjs                     # Chromium and WebKit, 1440/1920/390, light and dark
 //   node web/check/agent-main.mjs --engine webkit     # one engine
 //   node web/check/agent-main.mjs --shots <dir>       # only Chromium screenshots (1440, 390, light) of the changed states
-// Builds the app and the harness into a temporary directory (web/dist is untouched), serves them with a fixture API
+// Builds the app into a temporary directory (web/dist is untouched), serves them with a fixture API
 // on 127.0.0.1, and removes everything when done.
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
@@ -13,7 +13,7 @@ import { chromium, webkit } from 'playwright'
 import { staticType } from './served-assets.mjs'
 
 const web = fileURLToPath(new URL('../', import.meta.url))
-const harness = '/check/agent-main-harness.html'
+const route = '/agent'
 const args = process.argv.slice(2)
 const shots = args[0] === '--shots' ? args[1] : undefined
 const only = args[0] === '--engine' ? { chromium, webkit }[args[1]] : undefined
@@ -52,7 +52,7 @@ function reset(change = {}) {
     queue: [item('e-web', 'web', 'queued', 1, 'summarize the open NM tickets'), item('e-im', 'imessage', 'queued', 2, `is the build green? ${'longword'.repeat(20)}`)],
     ...change }
 }
-const snapshot = () => ({ conversation_id: 'main', last_event_id: fx.cursor, messages: fx.messages, has_older: fx.has_older,
+const snapshot = () => ({ conversation_id: 'main', last_event_id: fx.cursor, messages: fx.messages, has_older: fx.has_older, stopped_from_web: fx.stopped_from_web,
   approvals: fx.approvals, warnings: fx.warnings, status: fx.status, queue: fx.queue, active: fx.active })
 function emit(type, data) {
   const event = { id: ++fx.cursor, type, data }
@@ -86,7 +86,7 @@ async function api(req, res, url) {
     const event_id = `e-${fx.sends.length}`
     fx.queue = [...fx.queue, item(event_id, 'web', 'queued', fx.queue.length + 1, body.text)]
     emitQueue()
-    return reply({ event_id, state: 'accepted', position: fx.queue.length }, 202)
+    return reply({ event_id, state: 'accepted', position: fx.queue.length - 1 }, 202)
   }
   if ((match = path.match(/^\/main\/queue\/([^/]+)\/(cancel|abort)$/)) && req.method === 'POST') {
     const [, id, action] = match
@@ -100,9 +100,12 @@ async function api(req, res, url) {
     if (fx.active?.event_id !== id) return reply({ code: 'not_running', detail: 'not running' }, 409)
     fx.active = { ...fx.active, abort_requested: true }
     emitQueue()
+    const stopped = fx
     setTimeout(() => {
+      if (stopped !== fx || fx.active?.event_id !== id) return
       const ended = { event_id: id, channel: fx.active.channel, reason: 'user_stop', requested_by: 'web' }
       fx.active = null
+      fx.stopped_from_web = ended
       emitQueue(ended)
     }, fx.stopDelay ?? 300)
     return reply({}, 202)
@@ -120,9 +123,7 @@ async function api(req, res, url) {
     const row = legacyRows.find((r) => r.id === match[1])
     return row ? reply({ ...row, messages: longTranscript().slice(0, 12), approvals: [] }) : reply({ error: 'not_found' }, 404)
   }
-  // The legacy page (screenshots only).
   if (path === '/status') return reply({ engine: 'ready', host_context: false })
-  if (path === '/conversations') return reply({ conversations: legacyRows.map((row) => ({ ...row, pending_approvals: 0 })) })
   if (path === '/accounts') return reply({ resident_conversation_id: null, accounts: [], providers: [] })
   return reply({ error: 'no fixture' }, 404)
 }
@@ -180,7 +181,7 @@ async function focusIs(page, pattern, what) {
 
 // The phone folds the queue and approvals into a summary row: open it before using them.
 async function expand(page) {
-  const summary = page.locator('aside button[aria-expanded="false"]')
+  const summary = page.locator('aside[aria-label="queue and approvals"] button[aria-expanded="false"]')
   if (await summary.count()) await summary.click()
 }
 const transcriptHeight = (page) => page.locator('.agent-history').evaluate((el) => el.clientHeight)
@@ -201,12 +202,17 @@ async function open(browser, viewport, colorScheme, origin) {
   page.setDefaultTimeout(5000)
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
-  await page.goto(origin + harness)
+  await page.goto(origin + route)
   await page.getByRole('heading', { name: 'main agent', level: 1 }).waitFor()
   await page.getByText('final answer').waitFor()
   await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent === 'ready')
   // Markdown renders in a worker: wait for it before measuring or capturing.
   await page.locator('.agent-assistant strong').last().waitFor()
+  if (browser.browserType().name() === 'webkit') {
+    await page.waitForTimeout(1000)
+    const gap = await page.getByRole('region', { name: 'message history' }).evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)
+    assert.ok(gap <= 2, `WebKit did not follow parsed markdown: ${gap}px from bottom`)
+  }
   return { context, page, errors }
 }
 
@@ -217,7 +223,7 @@ async function openBare(browser, viewport, origin) {
   await context.route('**/*', (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
   const page = await context.newPage()
   page.setDefaultTimeout(5000)
-  await page.goto(origin + harness)
+  await page.goto(origin + route)
   await page.getByRole('heading', { name: 'main agent', level: 1 }).waitFor()
   return { context, page }
 }
@@ -296,8 +302,11 @@ async function scenarios(browser, origin, viewport) {
     await focusIs(page, /^li queued.* web message: summarize/, 'focus moves to the next row itself')
     await announced(page, 'stopping: check the backup status')
     await announced(page, 'stopped: check the backup status')
-    await page.getByText('the sender got a “stopped from web” text').waitFor()
+    await page.getByText('no partial reply was sent.').waitFor()
     assert.equal(await page.getByRole('button', { name: 'stop running imessage turn' }).count(), 0)
+    await page.reload()
+    await page.getByText('no partial reply was sent.').waitFor()
+    await expand(page)
     assert.deepEqual(fx.writes, ['POST /agent/api/main/queue/e-run/abort'])
     await page.getByRole('button', { name: 'dismiss' }).click()
     await focusIs(page, /^h2 queue/, 'dismiss: focus on the queue heading')
@@ -309,7 +318,7 @@ async function scenarios(browser, origin, viewport) {
     emitQueue()
     await page.locator('[data-event="e-run"]').waitFor({ state: 'detached' }).catch(() => {})
     emitQueue({ event_id: 'e-run', channel: 'imessage', reason: 'user_stop', requested_by: 'web' })
-    await page.getByText('the sender got a “stopped from web” text').waitFor()
+    await page.getByText('no partial reply was sent.').waitFor()
   })
 
   await step('tool cards survive an SSE disconnect (Last-Event-ID) and a reload', async (page) => {
@@ -331,6 +340,14 @@ async function scenarios(browser, origin, viewport) {
     await page.reload()
     await page.getByText('final answer').waitFor()
     assert.match(await group.innerText(), /· 2 steps/)
+  })
+
+  await step('committed assistant message clears a partial from a different key', async (page) => {
+    emit('delta', { message_key: 'wake-delta', text: 'unfinished wake response' })
+    await page.getByText('unfinished wake response', { exact: true }).waitFor()
+    emit('message', message('settled-turn', 'assistant', 'settled reply'))
+    await page.getByText('settled reply', { exact: true }).waitFor()
+    assert.equal(await page.getByText('unfinished wake response', { exact: true }).count(), 0)
   })
 
   await step('503 engine_unavailable: retry with the same delivery id, 1 s then 2 s', async (page) => {
@@ -538,21 +555,22 @@ async function scenarios(browser, origin, viewport) {
   })
 
   await step('legacy history: read-only list and detail, focus returns', async (page) => {
-    await page.getByRole('button', { name: 'legacy history' }).focus()
+    await page.getByRole('link', { name: 'legacy history' }).focus()
     await page.keyboard.press('Enter')
     await page.waitForFunction(() => document.activeElement?.id === 'legacy-history-title')
     assert.equal(await page.evaluate(() => getComputedStyle(document.activeElement).outlineOffset), '3px', 'the heading ring keeps off its glyphs')
     await page.locator('[data-conversation="old-2"]').getByText('archived', { exact: true }).waitFor()
     assert.equal(await page.locator('[data-conversation="old-1"]').getByText('archived', { exact: true }).count(), 0, 'archived marker only on archived rows')
     assert.deepEqual(await fonts(page), [], 'legacy list fonts')
-    await page.getByRole('button', { name: /backup follow-up/ }).click()
+    await page.getByRole('link', { name: /backup follow-up/ }).click()
     await page.waitForFunction(() => document.activeElement?.id === 'legacy-detail-title')
     await page.getByText('answer 1:').first().waitFor()
     assert.equal(await page.getByText('read-only', { exact: true }).filter({ visible: true }).count(), 1, 'one bar, "read-only" once')
     assert.equal(await page.locator('textarea').count(), 0, 'legacy detail has no composer')
     assert.equal(await page.getByRole('button', { name: /^(new|send)/ }).count(), 0)
     assert.deepEqual(await overflow(page), [], 'legacy detail overflow')
-    await page.getByRole('button', { name: 'back to history' }).click()
+    assert.equal(new URL(page.url()).searchParams.get('history'), 'old-2')
+    await page.goBack()
     await page.waitForFunction(() => document.activeElement?.getAttribute('data-conversation') === 'old-2')
     await page.getByRole('button', { name: 'back to main agent' }).click()
     await page.waitForFunction(() => document.activeElement?.textContent === 'legacy history')
@@ -598,7 +616,7 @@ const { build } = await import('vite')
 const outDir = await mkdtemp(join(web, 'node_modules', '.agent-main-'))
 let server
 try {
-  await build({ root: web, logLevel: 'error', build: { outDir, rolldownOptions: { input: [join(web, 'index.html'), join(web, harness)] } } })
+  await build({ root: web, logLevel: 'error', build: { outDir } })
   const files = new Map()
   for (const file of await readdir(outDir, { recursive: true, withFileTypes: true })) {
     if (file.isFile()) files.set(join(file.parentPath, file.name).slice(outDir.length), await readFile(join(file.parentPath, file.name)))
@@ -672,15 +690,15 @@ try {
         try {
           assert.deepEqual(await overflow(page), [], `${engine.name()} ${width} ${colorScheme}: overflow`)
           assert.deepEqual(await fonts(page), [], `${engine.name()} ${width} ${colorScheme}: fonts`)
-          await page.getByRole('button', { name: 'legacy history' }).click()
-          await page.getByRole('button', { name: /backup follow-up/ }).waitFor()
+          await page.getByRole('link', { name: 'legacy history' }).click()
+          await page.getByRole('link', { name: /backup follow-up/ }).waitFor()
           assert.deepEqual(await overflow(page), [], `${engine.name()} ${width} ${colorScheme}: history overflow`)
           assert.deepEqual(await fonts(page), [], `${engine.name()} ${width} ${colorScheme}: history fonts`)
         } finally { await context.close() }
         console.log(`  pass ${engine.name()} ${width} ${colorScheme} width`)
       }
     } finally { await browser.close() }
-    console.log(`PASS agent-main harness (${engine.name()})`)
+    console.log(`PASS routed agent-main (${engine.name()})`)
   }
 } finally {
   for (const feed of fx?.feeds ?? []) feed.destroy()

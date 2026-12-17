@@ -1,9 +1,8 @@
 import { useId } from 'react'
 import { Button, Note, StatusBadge } from '../ui'
-import { type Approval } from './agentApi'
-import type { useAgentApprovals } from './useAgentApprovals'
+import type { Approval, Decision } from './agentApi'
 
-export type Approvals = ReturnType<typeof useAgentApprovals>
+export type Approvals = { busy: ReadonlySet<string>; decide: (approval: Approval, decision: Decision) => Promise<void> }
 const labels: Record<Approval['state'], string> = {
   pending: 'needs approval', approved: 'approved', denied: 'denied', expired: 'expired',
   engine_restarted: 'not run - engine restarted', stale: 'not run - target changed (stale)',

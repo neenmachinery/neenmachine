@@ -1,11 +1,12 @@
 // Read-only legacy conversations (NM-248: web makes no new conversations; old ones stay readable).
 import { useEffect, useRef, useState } from 'react'
-import { Ago } from '../../src/Time'
-import { Button, Note, StateMessage } from '../../src/ui'
-import { type Approvals } from '../../src/pages/AgentApproval'
-import { plainPreview } from '../../src/pages/agentApi'
+import { Ago } from '../Time'
+import { Button, Note, StateMessage } from '../ui'
+import { type Approvals } from './AgentApproval'
+import { plainPreview } from './agentApi'
 import { type LegacyRow, type LegacySnapshot, readHistory, readLegacy } from './agentMainApi'
-import { noCard, Transcript } from './Transcript'
+import { AgentTranscript } from './AgentTranscript'
+import { Link, useNavigate, useSearchParams } from 'react-router'
 
 // `key` names what `read` loads: a new key reads again, a new function alone does not.
 function useRead<T>(read: (signal: AbortSignal) => Promise<T>, key: string) {
@@ -37,21 +38,23 @@ function Detail({ id, approvals, onBack }: { id: string; approvals: Approvals; o
       <span className="ms-auto font-mono text-[12px]/[18px] text-muted">read-only</span>
     </div>
     {error ? <StateMessage role="alert" message="cannot load this conversation." action={<Button onClick={retry}>retry</Button>} />
-      : <Transcript view={{ messages: value?.messages ?? [], tools: [], partial: undefined, running: false, connectionIssue: undefined, conversation: value }}
-        sending={false} approvals={approvals} cardFor={noCard} />}
+      : <AgentTranscript view={{ messages: value?.messages ?? [], tools: [], running: false, loaded: !!value }}
+        sending={false} approvals={approvals} cardFor={() => undefined} />}
   </section>
 }
 
 export function AgentHistory({ approvals, onClose }: { approvals: Approvals; onClose: () => void }) {
   const { value: rows, error, retry } = useRead<LegacyRow[]>(readHistory, 'history')
-  const [open, setOpen] = useState<string>()
+  const [params] = useSearchParams()
+  const open = params.get('history')
+  const navigate = useNavigate()
   const opener = useRef<string>(undefined)
   const heading = useRef<HTMLHeadingElement>(null)
   const list = useRef<HTMLOListElement>(null)
   useEffect(() => heading.current?.focus({ preventScroll: true }), [])
   useEffect(() => {
     if (open || !opener.current) return
-    list.current?.querySelector<HTMLButtonElement>(`[data-conversation="${CSS.escape(opener.current)}"]`)?.focus()
+    list.current?.querySelector<HTMLAnchorElement>(`[data-conversation="${CSS.escape(opener.current)}"]`)?.focus()
   }, [open])
   return <section className="flex min-h-0 flex-1 flex-col" aria-labelledby="legacy-history-title">
     <div className={`flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-toolbar px-gutter py-2 ${open ? 'hidden' : ''}`}>
@@ -60,21 +63,21 @@ export function AgentHistory({ approvals, onClose }: { approvals: Approvals; onC
       </h2>
       <Button onClick={onClose}>back to main agent</Button>
     </div>
-    {open ? <Detail key={open} id={open} approvals={approvals} onBack={() => setOpen(undefined)} />
+    {open ? <Detail key={open} id={open} approvals={approvals} onBack={() => navigate('/agent?history', { replace: true })} />
       : <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-label="legacy conversations" tabIndex={0}>
         <Note className="mx-gutter! my-3! max-w-none! text-[13px]/[20px]!">conversations from before the main thread. you can read them; new messages go to the main agent.</Note>
         {error ? <StateMessage role="alert" message="cannot load legacy history." action={<Button onClick={retry}>retry</Button>} />
           : !rows ? <StateMessage message="loading legacy history…" />
           : !rows.length ? <StateMessage message="no legacy conversations." />
           : <ol className="m-0 list-none p-0" ref={list}>{rows.map((row) => <li key={row.id} className="odd:bg-stripe">
-            <button type="button" data-conversation={row.id} className="grid w-full min-h-[47px] cursor-pointer gap-1 border-0 bg-transparent px-gutter py-2 text-start font-mono text-fg outline-none focus-visible:focus-indicator [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover"
-              onClick={() => { opener.current = row.id; setOpen(row.id) }}>
+            <Link to={`/agent?${new URLSearchParams({ history: row.id })}`} data-conversation={row.id} className="grid w-full min-h-[47px] cursor-pointer gap-1 border-0 bg-transparent px-gutter py-2 text-start font-mono text-fg outline-none focus-visible:focus-indicator [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover"
+              onClick={() => { opener.current = row.id }}>
               <span className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3">
                 <span className="min-w-0 font-mono text-[15px]/[22px] wrap-anywhere">{row.title}</span>
                 <span className="flex items-baseline gap-x-2 font-mono text-[11px] text-muted tabular-nums">{row.archived_at && <span>archived</span>}<Ago iso={row.updated_at} /></span>
               </span>
               <span className="text-[12px]/[18px] text-muted wrap-anywhere line-clamp-2">{plainPreview(row.preview) || 'no messages'}</span>
-            </button>
+            </Link>
           </li>)}</ol>}
       </div>}
   </section>

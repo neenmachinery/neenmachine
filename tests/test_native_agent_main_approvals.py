@@ -16,7 +16,6 @@ from nm_svc_agent.conversations import key
 from nm_svc_agent.main_thread import MainThread
 from nm_svc_agent.tools import Tools
 from nm_svc_agent.zeta_client import Client, Problem, PublicationFailed, Unavailable
-from test_native_agent import run_peer
 from test_native_agent_main_runner import (
     RPC_FAULTS,
     MainPeer,
@@ -24,10 +23,11 @@ from test_native_agent_main_runner import (
     cancel_here,
     main_end,
     main_wake,
+    run_peer,
     runner_for,
     until_idle,
 )
-from test_native_agent_main_thread import inbound, rows
+from test_native_agent_main_thread import inbound, legacy_conversation, rows
 
 ACTOR = "a" * 64
 
@@ -593,27 +593,25 @@ def test_mcp_denies_absent_or_mismatched_lease_before_dispatch(monkeypatch, fail
 
 
 async def exercise_legacy(conversation, suffix, previous):
-    from nm_svc_agent.approvals import Approvals
-    from nm_svc_agent.conversations import Conversations, message
+    from fixtures.agent_pre_slice3_reader import Approvals, _Database, message
 
-    store = await Conversations.open()
+    store = _Database()
+    store.initialize()
     journal = Approvals(store, "legacy-pin")
     if conversation is None:
-        conversation = (await store.create("Legacy"))["id"]
+        conversation = legacy_conversation("Legacy")
     delivery = f"delivery-{suffix}"
     msg = message(f"msg-{suffix}", "user", "legacy transcript", delivery_id=delivery)
     msg["created_at"] = "2040-01-01T00:00:00Z"
-    await store.start(conversation, "legacy-session", msg, "engine")
-    await store.tokens("2040-01-01", 12, 3)
-    assert await store.daily("2040-01-01") == (
+    store.start(conversation, "legacy-session", msg, "engine", None, "Legacy")
+    store.tokens("2040-01-01", 12, 3)
+    assert store.daily("2040-01-01") == (
         previous + 1,
         (previous + 1) * 12,
         (previous + 1) * 3,
     )
-    assert (await store.detail(conversation))["messages"][0][
-        "text"
-    ] == "legacy transcript"
-    assert (await store.row(conversation))["zeta_session"] == "legacy-session"
+    assert (store.detail(conversation))["messages"][0]["text"] == "legacy transcript"
+    assert (store.row(conversation))["zeta_session"] == "legacy-session"
     id = f"legacy-{suffix}"
     view = {
         "id": id,
@@ -625,7 +623,7 @@ async def exercise_legacy(conversation, suffix, previous):
         "state": "pending",
         "decided_at": None,
     }
-    await store.propose(
+    store.propose(
         conversation,
         message(id, "tool", "legacy write"),
         journal.proposal,
@@ -636,26 +634,24 @@ async def exercise_legacy(conversation, suffix, previous):
         "legacy-digest",
         "legacy.read",
     )
-    assert await store.pending() == [view]
+    assert store.pending() == [view]
     assert (
-        await journal.write(
-            journal.intent, id, "legacy-session", delivery, "approve", ACTOR
-        )
+        journal._write(
+            journal.intent, (id, "legacy-session", delivery, "approve", ACTOR)
+        )[0]
         == id
     )
-    assert (await journal.write(journal.resolve, id, "approved"))["state"] == "approved"
+    assert journal._write(journal.resolve, (id, "approved"))[0]["state"] == "approved"
     assert (
-        await journal.write(
-            journal.claim, conversation, "legacy.write", "legacy-digest"
-        )
+        journal._write(journal.claim, (conversation, "legacy.write", "legacy-digest"))[
+            0
+        ]
         == id
     )
-    await journal.write(journal.result, id, "done")
-    assert not await store.pending()
+    journal._write(journal.result, (id, "done"))
+    assert not store.pending()
     assert [
-        row["type"]
-        for row in await store.audit(conversation)
-        if row["approval_id"] == id
+        row["type"] for row in store.audit(conversation) if row["approval_id"] == id
     ] == [
         "proposal",
         "decision",
@@ -666,7 +662,7 @@ async def exercise_legacy(conversation, suffix, previous):
 
 
 def test_additive_migration_and_rollback_open(tmp_path, monkeypatch):
-    from nm_svc_agent.conversations import Conversations
+    from fixtures.agent_pre_slice3_reader import _Database
 
     async def check(peer, path):
         legacy = await exercise_legacy(None, "before", 0)
@@ -694,9 +690,7 @@ def test_additive_migration_and_rollback_open(tmp_path, monkeypatch):
         try:
             await asyncio.wait_for(ready.wait(), 3)
             id = key("root", event.delivery_id, "approval", "request")
-            assert [
-                row["id"] for row in await (await Conversations.open()).pending()
-            ] == [id]
+            assert [row["id"] for row in _Database.pending()] == [id]
             assert (await runner.decide_web(id, "deny", ACTOR))["state"] == "denied"
             await end_root(peer, runner, task)
         finally:

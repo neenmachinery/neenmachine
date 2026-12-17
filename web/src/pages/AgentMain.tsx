@@ -1,13 +1,17 @@
-// The main agent page: one canonical thread, no "new conversation" action (NM-248 S4W, dormant until S4B routes it).
 import { type KeyboardEvent, type RefObject, useEffect, useId, useRef, useState } from 'react'
-import { Button, composing, Glyph, Note, PageHeader, SearchField, StateMessage, StatusBadge, useDesktop } from '../../src/ui'
-import { ApprovalCard } from '../../src/pages/AgentApproval'
-import type { Approval, Decision, Tool } from '../../src/pages/agentApi'
+import { buttonStyle, Button, composing, Glyph, Note, PageHeader, SearchField, StateMessage, StatusBadge, useDesktop } from '../ui'
+import { Link, useNavigate, useSearchParams } from 'react-router'
+import type { ReactNode } from 'react'
+import { useAgentPageContext } from '../AgentContextRef'
+import { AgentAccounts } from './AgentAccounts'
+import { ApprovalCard } from './AgentApproval'
+import type { Approval, Decision, Tool } from './agentApi'
 import { AgentHistory } from './AgentHistory'
 import { type BlockKind, limitReached, type SearchHit, searchMain, type Warning } from './agentMainApi'
 import { afterRender, land, MainQueue } from './MainQueue'
-import { Transcript } from './Transcript'
-import { type MainThread, useMainThread } from './useMainThread'
+import { AgentTranscript } from './AgentTranscript'
+import { useResidentThread } from './MainThreadOwner'
+import { type MainThread } from './useMainThread'
 
 const metricLabel = (metric: string) => metric === 'events' ? 'messages' : metric
 const cause = ({ status }: MainThread) => status.state === 'blocked' ? status.cause : ''
@@ -49,7 +53,7 @@ function Blocked({ thread, desktop }: { thread: MainThread; desktop: boolean }) 
   // One source for the split (`useDesktop`): exactly one of this note and the composer's phone disclosure shows.
   if (!desktop) return null
   return <Note tone={blockTone(kind)} className="my-0! max-w-none! text-[13px]/[20px]!">
-    <p className="m-0"><strong>{status(thread).text}</strong></p><p className="m-0 mt-0.5">{blockDetail(kind)}</p>
+    <p className="m-0">{blockDetail(kind)}</p>
   </Note>
 }
 
@@ -62,26 +66,28 @@ function disabledReason(kind: BlockKind, thread: MainThread) {
   if (kind === 'limit') return `sending is off: ${resetNote(thread)}.`
 }
 
-function Composer({ thread, field }: { thread: MainThread; field: RefObject<HTMLTextAreaElement | null> }) {
+function Composer({ thread, field, compact }: { thread: MainThread; field: RefObject<HTMLTextAreaElement | null>; compact: boolean }) {
   const { delivery, kind } = thread
   const id = useId()
   const hint = useId()
-  const desktop = useDesktop()
+  const desktop = useDesktop() && !compact
   const loading = !thread.conversationId
   const reason = disabledReason(kind, thread)
   const { outgoing } = delivery
+  const { context, removeContext } = useAgentPageContext()
   const blocked = loading || !!reason
   // The live region holds only this text; the error alert and the stop control sit beside it.
   const line = outgoing?.retrying ? <span className="text-orange">sending, retrying (attempt {outgoing.attempt + 1})</span>
     : outgoing ? 'sending…'
     : loading ? (thread.loadError ? 'sending is off until the thread loads.' : 'loading the main thread…')
-    : reason && desktop ? <span className={toneText[blockTone(kind)]}>{reason}</span>
+    : reason ? desktop ? <span className={toneText[blockTone(kind)]}>{reason}</span> : undefined
     : delivery.error ? undefined
     : delivery.notice ? delivery.notice
     : <span className="hidden pointer-fine:inline">enter to send, shift+enter for a new line</span>
   return <form className="mx-auto box-border grid w-full max-w-[46rem] flex-none grid-cols-[minmax(0,1fr)] gap-[8px] px-gutter pt-[12px] pb-[max(12px,env(safe-area-inset-bottom))]"
-    onSubmit={(event) => { event.preventDefault(); if (blocked) return; delivery.send(); field.current?.focus() }}>
+    onSubmit={(event) => { event.preventDefault(); if (blocked) return; delivery.send(context && { kind: context.kind, id: context.id }); field.current?.focus() }}>
     <div className="grid grid-cols-[minmax(0,1fr)] gap-1.5 bg-toolbar px-2.5 py-2.5">
+      {context && <Button className="ghost justify-self-start" onClick={removeContext} aria-label={`remove context: ${context.label}`}>context: {context.label} <Glyph name="close" /></Button>}
       <label className="sr-only" htmlFor={id}>message to the main agent</label>
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-[8px] [&>.button]:w-target-pointer [&>.button]:px-0 pointer-coarse:[&>.button]:w-target-coarse">
         {/* Blocked: read-only, not disabled, so a kept draft can still be selected and copied. */}
@@ -144,14 +150,22 @@ function ignoreHeldKeys(event: KeyboardEvent) {
     && event.target.closest('[data-event], article')) event.preventDefault()
 }
 
-export function AgentMain() {
-  const thread = useMainThread()
-  const desktop = useDesktop()
-  const [history, setHistory] = useState(false)
+export function Component() {
+  return <AgentMain />
+}
+
+export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode; fieldRef?: RefObject<HTMLTextAreaElement | null> }) {
+  const thread = useResidentThread()
+  const compact = !!dockControls
+  const desktop = useDesktop() && !compact
+  const [params] = useSearchParams()
+  const navigate = useNavigate()
+  const history = !compact && params.has('history')
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState(false)
-  const historyButton = useRef<HTMLButtonElement>(null)
-  const field = useRef<HTMLTextAreaElement>(null)
+  const historyButton = useRef<HTMLAnchorElement>(null)
+  const ownField = useRef<HTMLTextAreaElement>(null)
+  const field = fieldRef ?? ownField
   const tray = useRef<HTMLElement>(null)
   const approvalsHeading = useRef<HTMLHeadingElement>(null)
   const summary = useRef<HTMLElement | null>(null)
@@ -182,8 +196,7 @@ export function AgentMain() {
   // The phone header names the block without its cause or reset: the composer line right below says those once.
   const badge = desktop || thread.kind === 'ready' ? shown.text : shown.text.replace(/ \(.*\)$|; resets.*$/, '')
   const q = query.trim().slice(0, 200)
-  const conversation = thread.conversationId
-    ? { id: thread.conversationId, title: 'main agent', running: !!active, updated_at: '', archived_at: null } : undefined
+  const conversation = !!thread.conversationId
   const empty = conversation && !thread.messages.length && !thread.tools.length && !thread.partial
   // The phone folds the queue and the approvals into one summary row; it names waiting approvals above the fold.
   const waiting = queue.filter((item) => item.event_id !== active?.event_id).length
@@ -192,30 +205,36 @@ export function AgentMain() {
   const idle = !!thread.conversationId && !active && !waiting && !pending
   const collapsed = !desktop && (!expanded || idle)
   const counts = `${active ? 'running 1' : 'idle'} · waiting ${waiting}${pending ? ` · ${pending} approval${pending > 1 ? 's' : ''}` : ''}`
-  return <main onKeyDownCapture={ignoreHeldKeys} className="agent-main mx-auto box-border flex h-full w-full max-w-data flex-col px-12 pt-6 max-[900px]:px-5 max-[700px]:px-0 max-[700px]:pt-3 max-[700px]:[&_button]:min-h-target-coarse">
-    <title>main agent · neenmachine</title>
+  const Surface = compact ? 'section' : 'main'
+  return <Surface onKeyDownCapture={ignoreHeldKeys} className={`agent-main mx-auto box-border flex min-h-0 h-full w-full max-w-data flex-col ${compact ? '' : 'px-12 pt-6 max-[900px]:px-5 max-[700px]:px-0 max-[700px]:pt-3 max-[700px]:[&_button]:min-h-target-coarse'}`}>
+    {compact ? <header className="flex min-w-0 items-center gap-2 bg-toolbar px-gutter">
+      <strong className="me-auto">main agent</strong><StatusBadge tone={shown.tone}>{badge}</StatusBadge>{dockControls}
+    </header> : <><title>main agent · neenmachine</title>
     <div className="mb-2 shrink-0 max-[700px]:px-gutter">
       <PageHeader title="main agent" description={<span className="inline-flex flex-wrap items-baseline gap-x-2">
         <span className="max-[700px]:hidden">one thread for web and imessage.</span> <StatusBadge tone={shown.tone} role="status" aria-live="polite">{badge}</StatusBadge>
-      </span>} action={!history && <Button ref={historyButton} onClick={() => setHistory(true)}>legacy history</Button>} />
-    </div>
-    {history ? <AgentHistory approvals={approvals} onClose={() => { returning.current = true; setHistory(false) }} /> : <>
-      <div className="grid shrink-0 gap-2 bg-toolbar px-gutter py-1.5 [&_.search-field]:w-full [&_.search-field]:max-w-[26rem]">
+      </span>} action={!history && <div className="flex items-center gap-1">
+        <AgentAccounts thread={thread} />
+        <Link ref={historyButton} to="/agent?history" className={buttonStyle}>legacy history</Link>
+      </div>} />
+    </div></>}
+    {history ? <AgentHistory approvals={approvals} onClose={() => { returning.current = true; navigate('/agent', { replace: true }) }} /> : <>
+      {!compact && <div className="grid shrink-0 gap-2 bg-toolbar px-gutter py-1.5 [&_.search-field]:w-full [&_.search-field]:max-w-[26rem]">
         <SearchField label="search the main thread" placeholder="search the main thread" value={query} onChange={(value) => setQuery(value.slice(0, 200))} />
-      </div>
+      </div>}
       <div className="grid shrink-0 gap-2 px-gutter pt-2 pb-2 empty:hidden"><Blocked thread={thread} desktop={desktop} />{thread.hasOlder && !q && desktop &&
         <p className="m-0 font-mono text-[12px]/[18px] text-muted">showing the newest 200 messages. search to find older ones.</p>}</div>
-      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto_auto] min-[1100px]:grid-cols-[minmax(0,1fr)_minmax(16rem,22rem)] min-[1100px]:grid-rows-[minmax(0,1fr)_auto]">
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto_auto] [main_&]:min-[1100px]:grid-cols-[minmax(0,1fr)_minmax(16rem,22rem)] [main_&]:min-[1100px]:grid-rows-[minmax(0,1fr)_auto]">
         <div className="flex min-h-0 min-w-0 flex-col">
           {q ? <Search query={q} /> : thread.loadError && !conversation
             ? <StateMessage role="alert" message={`${thread.loadError} retrying…`} />
             : empty ? <StateMessage message="no messages yet. write below or text the agent." />
-            : <Transcript view={{ messages: thread.messages, tools: thread.tools, partial: thread.partial, running: !!active,
-              connectionIssue: undefined, conversation }} sending={!!thread.delivery.outgoing} approvals={approvals} cardFor={cardFor} />}
+            : <AgentTranscript view={{ messages: thread.messages, tools: thread.tools, partial: thread.partial, running: !!active,
+              loaded: conversation }} sending={!!thread.delivery.outgoing} approvals={approvals} cardFor={cardFor} />}
         </div>
-        <div className="min-w-0 min-[1100px]:col-start-1 min-[1100px]:row-start-2"><Composer thread={thread} field={field} /></div>
-        <aside className="grid min-h-0 min-w-0 content-start gap-3 overflow-y-auto pb-3 max-[1099px]:max-h-[28dvh] min-[1100px]:col-start-2 min-[1100px]:row-span-2 min-[1100px]:row-start-1 min-[1100px]:border-s min-[1100px]:border-line-soft min-[1100px]:pt-2 max-[700px]:pb-1" aria-label="queue and approvals">
-          {!desktop && <div className="px-gutter">{idle
+        <div className="min-w-0 [main_&]:min-[1100px]:col-start-1 [main_&]:min-[1100px]:row-start-2"><Composer thread={thread} field={field} compact={compact} /></div>
+        <aside className="grid min-h-0 min-w-0 content-start gap-3 overflow-y-auto overscroll-contain pb-3 max-h-[28dvh] [main_&]:min-[1100px]:max-h-none [main_&]:min-[1100px]:col-start-2 [main_&]:min-[1100px]:row-span-2 [main_&]:min-[1100px]:row-start-1 [main_&]:min-[1100px]:border-s [main_&]:min-[1100px]:border-line-soft [main_&]:min-[1100px]:pt-2 max-[700px]:pb-1" aria-label="queue and approvals">
+          {!desktop && conversation && <div className="px-gutter">{idle
             ? <p ref={summaryRef} tabIndex={-1} className="m-0 flex min-h-target-coarse items-center px-2 font-mono text-[13px]/[20px] text-muted tabular-nums outline-none focus-visible:focus-indicator">{counts}</p>
             : <Button ref={summaryRef} className="w-full justify-between! px-2!" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
               <span className="min-w-0 text-start wrap-anywhere tabular-nums">{thread.conversationId ? counts : 'queue'}</span><span className="shrink-0 text-muted">{expanded ? 'hide' : 'show'}</span>
@@ -237,5 +256,5 @@ export function AgentMain() {
         </aside>
       </div>
     </>}
-  </main>
+  </Surface>
 }

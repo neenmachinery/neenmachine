@@ -5,35 +5,23 @@ import re
 from datetime import datetime
 from http.client import HTTPConnection, HTTPException
 
+from nm_core.agent import EVENT_LIMIT, FEATURES, MAIN_FEATURES, TOKEN_LIMIT
 from nm_core.manifest import LOOPBACK
 
 CAUSES = {
     "socket_unavailable",
+    "engine_unavailable",
     "protocol_mismatch",
     "policy_mismatch",
     "mcp_unavailable",
     "stream_interrupted",
-    "configuration_invalid",
+    "z1_policy_mismatch",
+    "reconciliation_invalid",
+    "engine_rejected",
+    "history_state_unavailable",
+    "delivery_unknown",
 }
-# Callback paste is optional until the pinned release supports it.
-REQUIRED = {
-    "session_mcp_bindings",
-    "delivery_id",
-    "delivery_session_guard",
-    "user_message_delivery_id",
-    "multi_controller",
-    "approval_reconnect",
-    "approval_history",
-    "approval_restart_reason",
-    "mcp_management_v1",
-    "turn_reconnect",
-    "resume_attach",
-    "session_replay_seq",
-    "in_flight_replay",
-    "served_turn_end",
-    "account_list_idle_v1",
-    "send_host_context",
-}
+REQUIRED = {*FEATURES, *MAIN_FEATURES}
 
 
 def read(port):
@@ -55,10 +43,12 @@ def read(port):
 def _bounds(status):
     count = status.get("resident")
     return isinstance(count, dict) and all(
-        type(count.get(key)) is int and 0 <= count[key] <= 1 and count.get(cap) == 1
-        for key, cap in (
-            ("controllers", "controller_limit"),
-            ("sessions", "session_limit"),
+        type(count.get(key)) is int
+        and 0 <= count[key] <= limit
+        and count.get(cap) == limit
+        for key, cap, limit in (
+            ("controllers", "controller_limit", 2),
+            ("sessions", "session_limit", 1),
         )
     )
 
@@ -85,7 +75,7 @@ def describe(status):
         reconnect = "unknown"
     count = status["resident"] if _bounds(status) else {}
     return (
-        f"ready; zeta {revision}; protocol {protocol}; controllers {count.get('controllers', '?')}/1; "
+        f"ready; zeta {revision}; protocol {protocol}; controllers {count.get('controllers', '?')}/2; "
         f"residents {count.get('sessions', '?')}/1; last reconnect {reconnect}"
     )
 
@@ -105,8 +95,6 @@ def checks(status, pin):
     yield (
         "daily limits configured",
         isinstance(daily, dict)
-        and all(
-            type(daily.get(k)) is int and daily[k] > 0
-            for k in ("request_limit", "token_limit")
-        ),
+        and daily.get("request_limit") == EVENT_LIMIT
+        and daily.get("token_limit") == TOKEN_LIMIT,
     )

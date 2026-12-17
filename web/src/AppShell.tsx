@@ -1,6 +1,6 @@
 import { AgentContextOwner } from './AgentContextRef'
 import { AgentDock, PreviewDockSlot, useAgentPanel } from './AgentDock'
-import { agentNavigationState, AgentSession } from './pages/AgentSession'
+import { MainThreadOwner } from './pages/MainThreadOwner'
 import { useQuery } from '@tanstack/react-query'
 import { Dialog, openDialog } from './Dialog'
 import { createPortal } from 'react-dom'
@@ -162,7 +162,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     }
     setDock(!dockVisible)
   }
-  useLayoutEffect(() => { if (dockVisible && dockPanel) document.querySelector<HTMLElement>('#agent-dock .agent-dock-switcher')?.focus() }, [dockVisible, dockPanel])
+  useLayoutEffect(() => { if (dockVisible && dockPanel) document.querySelector<HTMLElement>('#agent-dock textarea')?.focus() }, [dockVisible, dockPanel])
   const navigation = useNavigationType()
   const nextPath = useNavigation().location?.pathname
   const content = useRef<HTMLDivElement>(null)
@@ -278,18 +278,18 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     </IconButton>
   </Tooltip>
 
-  return (<AgentContextOwner><AgentSession dockOpen={dockVisible} onPage={onAgentPage}>
+  return (<AgentContextOwner><MainThreadOwner enabled={dockVisible || onAgentPage}>
     <div className={`app grid h-dvh [--shell-sidebar:clamp(var(--sidebar-min),var(--sidebar-width),360px)]
       ${dockVisible && dockPanel
         ? 'grid-cols-[var(--shell-sidebar)_minmax(0,1fr)_clamp(22rem,var(--agent-dock-width,26rem),36rem)]'
         : 'grid-cols-[var(--shell-sidebar)_minmax(0,1fr)]'}
       [@media(max-width:700px)]:grid-cols-[minmax(0,1fr)]
-      [@media(max-width:700px)]:[&:not(:has(>_.content_>_main.page-reader,>_.content_>_main.agent-selected))]:grid-rows-[auto_minmax(0,1fr)]
-      [@media(max-width:700px)]:has-[>_.content_>_main:is(.page-reader,.agent-selected)]:grid-rows-[minmax(0,1fr)]`} onMouseOver={fullTextTip}>
+      [@media(max-width:700px)]:[&:not(:has(>_.content_>_main.page-reader))]:grid-rows-[auto_minmax(0,1fr)]
+      [@media(max-width:700px)]:has-[>_.content_>_main:is(.page-reader)]:grid-rows-[minmax(0,1fr)]`} onMouseOver={fullTextTip}>
       <aside ref={sidebar} className="sidebar relative min-h-0 flex-col bg-rail
         [@media(width>700px)]:flex [@media(width>700px)]:px-[18px] [@media(width>700px)]:py-[25px]
-        [@media(max-width:700px)]:[.app:not(:has(>_.content_>_main:is(.page-reader,.agent-selected)))>&]:flex
-        [@media(max-width:700px)]:[.app:has(>_.content_>_main:is(.page-reader,.agent-selected))>&]:hidden
+        [@media(max-width:700px)]:[.app:not(:has(>_.content_>_main:is(.page-reader)))>&]:flex
+        [@media(max-width:700px)]:[.app:has(>_.content_>_main:is(.page-reader))>&]:hidden
         [@media(max-width:700px)]:[.app:has(.artifacts-browser[data-detail],.relay_.list-detail.open)>&]:invisible
         [@media(max-width:700px)]:z-(--layer-top-bar) [@media(max-width:700px)]:pt-[env(safe-area-inset-top)]">
         <div className="sidebar-top flex min-h-target-pointer shrink-0 items-center [@media(width>700px)]:mr-[-8px] [@media(width>700px)]:pl-2 [@media(max-width:700px)]:h-[60px] [@media(max-width:700px)]:pr-[max(10px,env(safe-area-inset-right))] [@media(max-width:700px)]:pl-[max(20px,env(safe-area-inset-left))]">
@@ -328,7 +328,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
     {/* Outside the grid: Sonner's section is in flow and would add a row. */}
     {/* Bottom right, clear of the sidebar's `?` button. */}
     <Notices />
-  </AgentSession></AgentContextOwner>)
+  </MainThreadOwner></AgentContextOwner>)
 }
 
 // Key caps for one shortcut, from the shortcut table.
@@ -430,7 +430,7 @@ function SiteMenu({ open, pages, onOpenChange, returnFocus }: { open: boolean; p
         {pages.map((page) => <NavItem key={page.path} {...page} onClick={(event) => {
           if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
           event.preventDefault()
-          complete(() => navigate(page.path, { state: agentNavigationState(page.path), viewTransition: true }))
+          complete(() => navigate(page.path, { viewTransition: true }))
         }} />)}
       </nav>
       {cancel}
@@ -452,7 +452,7 @@ function Palette({ open, pages, onOpenChange, returnFocus }: { open: boolean; pa
   const pick = (value: string, complete: (afterClose: () => void) => void) => {
     const to = new URL(value, location.href)
     leaving.current = to.pathname !== location.pathname
-    complete(() => navigate(value, { state: agentNavigationState(value), viewTransition: true }))
+    complete(() => navigate(value, { viewTransition: true }))
   }
   return <Dialog open={open} onOpenChange={onOpenChange} title="go to a page or search" className="palette [&]:p-0 [@media(max-width:700px)]:[&]:inset-[0_0_auto] [@media(max-width:700px)]:[&]:p-[env(safe-area-inset-top)_env(safe-area-inset-right)_0_env(safe-area-inset-left)] [@media(max-width:700px)]:origin-top" closeLabel="close search" finalFocus={finalFocus}>
     {(cancel, complete) => <PaletteSearch pages={pages} pick={(value) => pick(value, complete)} cancel={cancel} />}

@@ -1,6 +1,6 @@
-// Snapshot, live events and writes of the one main thread (NM-248 S4W, dormant).
+// Snapshot, live events and writes of the one main thread (NM-248).
 import { useEffect, useReducer, useRef, useState } from 'react'
-import type { Approval, Decision, Message, Tool } from '../../src/pages/agentApi'
+import type { Approval, ContextRef, Decision, Message, Tool } from './agentApi'
 import {
   blockKind, cancelQueued, decideApproval, type Ended, limitReached, MainRefusal, type MainEvent, type MainSnapshot, type QueueItem,
   type QueueState, readMain, type RunnerStatus, sendMain, stopRunning, StreamGone, type Warning, watchMain,
@@ -36,7 +36,7 @@ function apply(state: State, event: MainEvent): State {
     case 'message': {
       const { message } = event
       return { ...state, messages: upsert(state.messages, message, (row) => row.id === message.id),
-        partial: state.partial?.id === message.id ? undefined : state.partial,
+        partial: message.role === 'assistant' ? undefined : state.partial,
         tools: state.tools.filter((row) => row.call_id !== message.tool?.call_id) }
     }
     case 'delta':
@@ -63,7 +63,7 @@ function reduce(state: State, action: Action): State {
   const { snapshot } = action
   const running = !!snapshot.active
   return { ...state, conversationId: snapshot.conversation_id, messages: snapshot.messages, approvals: snapshot.approvals,
-    queue: snapshot.queue, active: snapshot.active, warnings: snapshot.warnings, status: snapshot.status, hasOlder: snapshot.has_older,
+    queue: snapshot.queue, active: snapshot.active, warnings: snapshot.warnings, status: snapshot.status, stoppedFromWeb: snapshot.stopped_from_web, hasOlder: snapshot.has_older,
     partial: running && !snapshot.messages.some(({ id }) => id === state.partial?.id) ? state.partial : undefined,
     tools: running ? state.tools.filter((tool) => !snapshot.messages.some((row) => row.tool?.call_id === tool.call_id)) : [] }
 }
@@ -71,7 +71,7 @@ function reduce(state: State, action: Action): State {
 export type Link = 'connecting' | 'live' | 'reconnecting'
 // D7: a retryable 503 resends the same delivery after 1 s, doubling to at most 15 s.
 export const retryDelay = (attempt: number) => Math.min(1_000 * 2 ** attempt, 15_000)
-export type Outgoing = { text: string; delivery_id: string; retrying: boolean; unconfirmed: boolean; attempt: number; retryAt?: number }
+export type Outgoing = { text: string; delivery_id: string; retrying: boolean; unconfirmed: boolean; attempt: number; retryAt?: number; context?: ContextRef }
 
 // Fixed copy per error code; the server's detail is never shown, so it cannot repeat the code or leak internals.
 const sendErrorText = (cause: MainRefusal) => cause.code === 'engine_unavailable' ? 'sending is off: the engine is unavailable. your draft is kept.'
@@ -109,14 +109,14 @@ function useDelivery() {
   async function attempt(body: Outgoing) {
     setOutgoing({ ...body, retryAt: undefined })
     try {
-      const receipt = await sendMain({ text: body.text, delivery_id: body.delivery_id })
+      const receipt = await sendMain({ text: body.text, delivery_id: body.delivery_id, context: body.context })
       if (current.current !== body.delivery_id) return
       if (receipt.state === 'refused') return giveBack(body, refusal(receipt.reason))
       current.current = undefined
       setOutgoing(undefined)
       setText('')
       setError('')
-      setNotice(receipt.position ? `queued, position ${receipt.position}.` : 'sent.')
+      setNotice(receipt.position != null ? `queued, position ${receipt.position + 1}.` : 'sent.')
     } catch (cause) {
       if (current.current !== body.delivery_id) return
       const refused = cause instanceof MainRefusal
@@ -133,13 +133,13 @@ function useDelivery() {
   return {
     text, outgoing, error, notice,
     edit(value: string) { if (!outgoing) { setText(value); setError(''); setNotice('') } },
-    send() {
+    send(context?: ContextRef) {
       const value = text.trim()
-      if (outgoing || !value) return
+      if (current.current || !value) return
       setNotice('')
       const delivery_id = crypto.randomUUID()
       current.current = delivery_id
-      void attempt({ text: value, delivery_id, retrying: false, unconfirmed: false, attempt: 0 })
+      void attempt({ text: value, delivery_id, retrying: false, unconfirmed: false, attempt: 0, context })
     },
     // Only while a retry waits. Keep the text; an unconfirmed delivery may already be queued, so say so.
     stopRetrying() {
@@ -150,7 +150,7 @@ function useDelivery() {
   }
 }
 
-export function useMainThread() {
+export function useMainThread(enabled: boolean) {
   const [state, dispatch] = useReducer(reduce, initial)
   const [link, setLink] = useState<Link>('connecting')
   const [loadError, setLoadError] = useState('')
@@ -165,6 +165,7 @@ export function useMainThread() {
   const [announcement, setAnnouncement] = useState('')
 
   useEffect(() => {
+    if (!enabled) return
     const stop = new AbortController()
     let cursor: number | undefined
     let fresh = true
@@ -199,7 +200,7 @@ export function useMainThread() {
     }, () => {})
     void connect()
     return () => { stop.abort(); clearTimeout(retry) }
-  }, [])
+  }, [enabled])
 
   // Writes in flight, read synchronously: a second key press before the next render must not send a second write.
   const inFlight = useRef(new Set<string>())
