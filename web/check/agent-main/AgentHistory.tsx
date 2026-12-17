@@ -1,0 +1,80 @@
+// Read-only legacy conversations (NM-248: web makes no new conversations; old ones stay readable).
+import { useEffect, useRef, useState } from 'react'
+import { Ago } from '../../src/Time'
+import { Button, Note, StateMessage } from '../../src/ui'
+import { type Approvals } from '../../src/pages/AgentApproval'
+import { plainPreview } from '../../src/pages/agentApi'
+import { type LegacyRow, type LegacySnapshot, readHistory, readLegacy } from './agentMainApi'
+import { noCard, Transcript } from './Transcript'
+
+// `key` names what `read` loads: a new key reads again, a new function alone does not.
+function useRead<T>(read: (signal: AbortSignal) => Promise<T>, key: string) {
+  const [result, setResult] = useState<{ key: string; value?: T; error?: true }>()
+  const [attempt, setAttempt] = useState(0)
+  const reader = useRef(read)
+  reader.current = read
+  useEffect(() => {
+    const ctrl = new AbortController()
+    void reader.current(ctrl.signal).then((value) => { if (!ctrl.signal.aborted) setResult({ key, value }) },
+      () => { if (!ctrl.signal.aborted) setResult({ key, error: true }) })
+    return () => ctrl.abort()
+  }, [key, attempt])
+  const current = result?.key === key ? result : undefined
+  return { value: current?.value, error: !!current?.error, retry: () => setAttempt((n) => n + 1) }
+}
+
+function Detail({ id, approvals, onBack }: { id: string; approvals: Approvals; onBack: () => void }) {
+  const { value, error, retry } = useRead<LegacySnapshot>((signal) => readLegacy(id, signal), id)
+  const heading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => heading.current?.focus({ preventScroll: true }), [])
+  return <section className="flex min-h-0 flex-1 flex-col" aria-labelledby="legacy-detail-title">
+    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line-soft px-gutter py-2">
+      <Button onClick={onBack}>back to history</Button>
+      <h3 id="legacy-detail-title" ref={heading} tabIndex={-1} className="m-0 min-w-0 flex-1 font-mono text-[15px]/[22px] font-normal wrap-anywhere outline-none focus-visible:focus-indicator">
+        {value?.title ?? 'conversation'}
+      </h3>
+      <span className="font-mono text-[12px]/[18px] text-muted">read-only</span>
+    </div>
+    {error ? <StateMessage role="alert" message="cannot load this conversation." action={<Button onClick={retry}>retry</Button>} />
+      : <Transcript view={{ messages: value?.messages ?? [], tools: [], partial: undefined, running: false, connectionIssue: undefined, conversation: value }}
+        sending={false} approvals={approvals} cardFor={noCard} />}
+  </section>
+}
+
+export function AgentHistory({ approvals, onClose }: { approvals: Approvals; onClose: () => void }) {
+  const { value: rows, error, retry } = useRead<LegacyRow[]>(readHistory, 'history')
+  const [open, setOpen] = useState<string>()
+  const opener = useRef<string>(undefined)
+  const heading = useRef<HTMLHeadingElement>(null)
+  const list = useRef<HTMLOListElement>(null)
+  useEffect(() => heading.current?.focus({ preventScroll: true }), [])
+  useEffect(() => {
+    if (open || !opener.current) return
+    list.current?.querySelector<HTMLButtonElement>(`[data-conversation="${CSS.escape(opener.current)}"]`)?.focus()
+  }, [open])
+  return <section className="flex min-h-0 flex-1 flex-col" aria-labelledby="legacy-history-title">
+    <div className={`flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-toolbar px-gutter py-2 ${open ? 'max-[700px]:hidden' : ''}`}>
+      <h2 id="legacy-history-title" ref={heading} tabIndex={-1} className="m-0 font-mono text-[15px]/[22px] font-normal outline-none focus-visible:focus-indicator">
+        legacy history <span className="text-[12px] text-muted">read-only</span>
+      </h2>
+      <Button onClick={onClose}>back to main agent</Button>
+    </div>
+    {open ? <Detail key={open} id={open} approvals={approvals} onBack={() => setOpen(undefined)} />
+      : <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-label="legacy conversations" tabIndex={0}>
+        <Note className="mx-gutter! my-3! max-w-none! text-[13px]/[20px]!">conversations from before the main thread. you can read them; new messages go to the main agent.</Note>
+        {error ? <StateMessage role="alert" message="cannot load legacy history." action={<Button onClick={retry}>retry</Button>} />
+          : !rows ? <StateMessage message="loading legacy history…" />
+          : !rows.length ? <StateMessage message="no legacy conversations." />
+          : <ol className="m-0 list-none p-0" ref={list}>{rows.map((row) => <li key={row.id} className="odd:bg-stripe">
+            <button type="button" data-conversation={row.id} className="grid w-full min-h-[47px] cursor-pointer gap-1 border-0 bg-transparent px-gutter py-2 text-start text-fg outline-none focus-visible:focus-indicator [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover"
+              onClick={() => { opener.current = row.id; setOpen(row.id) }}>
+              <span className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3">
+                <span className="min-w-0 font-mono text-[15px]/[22px] wrap-anywhere">{row.title}</span>
+                <span className="font-mono text-[11px] text-muted tabular-nums"><Ago iso={row.updated_at} /></span>
+              </span>
+              <span className="text-[12px]/[18px] text-muted wrap-anywhere line-clamp-2">{plainPreview(row.preview) || 'no messages'}</span>
+            </button>
+          </li>)}</ol>}
+      </div>}
+  </section>
+}

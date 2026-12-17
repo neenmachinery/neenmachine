@@ -1,0 +1,182 @@
+// Typed client for the frozen main-thread API (NM-248 plan, S4A-2 table). Dormant: only the S4W harness imports it.
+// The table fixes paths and effects. The body shapes below are this client's reading of it; S4A-2 serves them and
+// S4B checks them against the routed page.
+import { readJson } from '../../src/api'
+import { agentFrames } from '../../src/pages/agentSse'
+import type { Approval, ContextRef, Conversation, Decision, Message, Tool } from '../../src/pages/agentApi'
+
+const api = '/agent/api'
+
+export type Channel = 'web' | 'imessage'
+// `dispatching` is sent to zeta but not yet running; it can no longer be cancelled, only stopped.
+export type QueueItem = {
+  event_id: string; channel: Channel; state: 'queued' | 'dispatching' | 'running'; position: number | null
+  preview: string; sent_at: string; abort_requested: boolean
+}
+// `ended` names the event that just left `active`: its terminal reason and who asked to stop it, if anyone.
+export type Ended = { event_id: string; channel: Channel; reason: string; requested_by: Channel | null }
+export type QueueState = { queue: QueueItem[]; active: QueueItem | null; ended?: Ended | null }
+export type RunnerStatus = { state: 'ready' } | { state: 'blocked'; cause: string; reset_at: string | null }
+export type Warning = { id: string; metric: string; day: string; percent: number }
+export type MainSnapshot = QueueState & {
+  conversation_id: string; last_event_id: number; messages: Message[]; has_older: boolean
+  approvals: Approval[]; warnings: Warning[]; status: RunnerStatus
+}
+export type Receipt = { event_id: string; state: 'accepted' | 'refused'; position: number | null; reason?: string | null }
+export type SearchHit = { message_id: string; role: Message['role']; snippet: { text: string; hit: boolean }[] }
+export type LegacyRow = Conversation & { preview: string }
+export type LegacySnapshot = Conversation & { messages: Message[]; approvals: Approval[] }
+
+export type MainEvent = { type: 'message'; message: Message } | { type: 'delta'; key: string; text: string }
+  | { type: 'tool'; tool: Tool } | ({ type: 'queue' } & QueueState) | { type: 'runner_status'; status: RunnerStatus }
+  | { type: 'approval'; approval: Approval } | { type: 'usage_warning'; warning: Warning }
+
+// D7 groups the runner's block causes. An unknown cause is treated as configuration: the page cannot promise a retry.
+const transport = ['stream_interrupted', 'socket_unavailable', 'engine_unavailable']
+const limit = ['tree_budget_exhausted', 'daily_event_limit']
+export type BlockKind = 'ready' | 'transport' | 'configuration' | 'limit'
+export const blockKind = (status: RunnerStatus): BlockKind => status.state === 'ready' ? 'ready'
+  : transport.includes(status.cause) ? 'transport' : limit.includes(status.cause) ? 'limit' : 'configuration'
+
+const text = (value: unknown): value is string => typeof value === 'string'
+const nullableText = (value: unknown) => value === null || text(value)
+const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+const list = <T,>(value: unknown, valid: (row: any) => boolean): value is T[] => Array.isArray(value) && value.every(valid)
+const isTool = (body: any): body is Tool => text(body?.call_id) && text(body.name)
+  && ['running', 'done', 'error'].includes(body.status) && text(body.summary)
+const isMessage = (body: any): body is Message => text(body?.id) && text(body.text)
+  && ['user', 'assistant', 'tool', 'notice'].includes(body.role) && (body.tool === null || isTool(body.tool))
+  && nullableText(body.delivery_id) && [null, 'sent', 'delivery_unknown'].includes(body.state)
+  && (body.context == null || (text(body.context.kind) && text(body.context.id) && text(body.context.label)))
+const isApproval = (body: any): body is Approval => [body?.id, body?.conversation_id, body?.call_id, body?.action,
+  body?.target?.kind, body?.target?.id, body?.target?.label].every(text) && text(body.state)
+  && nullableText(body.body) && typeof body.reversible === 'boolean' && nullableText(body.undo)
+  && (body.changes === null || list(body.changes, (row) => text(row?.field) && nullableText(row.before) && text(row.after)))
+const isItem = (body: any): body is QueueItem => text(body?.event_id) && ['web', 'imessage'].includes(body.channel)
+  && ['queued', 'dispatching', 'running'].includes(body.state) && (body.position === null || count(body.position))
+  && text(body.preview) && text(body.sent_at) && typeof body.abort_requested === 'boolean'
+const isQueue = (body: any): body is QueueState => list(body?.queue, isItem) && (body.active === null || isItem(body.active))
+  && (body.ended == null || (text(body.ended.event_id) && ['web', 'imessage'].includes(body.ended.channel) && text(body.ended.reason)
+    && [null, 'web', 'imessage'].includes(body.ended.requested_by)))
+const isStatus = (body: any): body is RunnerStatus => body?.state === 'ready'
+  || (body?.state === 'blocked' && text(body.cause) && nullableText(body.reset_at ?? null))
+const isWarning = (body: any): body is Warning => text(body?.id) && text(body.metric) && text(body.day) && count(body.percent)
+const isConversation = (body: any): boolean => text(body?.id) && text(body.title) && text(body.updated_at)
+  && typeof body.running === 'boolean' && nullableText(body.archived_at)
+
+export class MainRefusal extends Error {
+  constructor(readonly status: number, readonly code: string, readonly retryable: boolean, detail: string) { super(detail) }
+}
+
+async function call<T>(path: string, init: RequestInit, ms: number, read: (response: Response) => Promise<T>) {
+  const ctrl = new AbortController()
+  const stop = () => ctrl.abort()
+  init.signal?.addEventListener('abort', stop)
+  const timer = setTimeout(stop, ms)
+  try {
+    if (init.signal?.aborted) throw new DOMException('aborted', 'AbortError')
+    return await read(await fetch(api + path, { cache: 'no-store', ...init, signal: ctrl.signal }))
+  } finally {
+    clearTimeout(timer)
+    init.signal?.removeEventListener('abort', stop)
+  }
+}
+
+const get = <T,>(path: string, signal: AbortSignal, valid: (body: any) => boolean) =>
+  call(path, { signal }, 10_000, (response) => readJson<T>(response, valid))
+
+// A 4xx, or a 503 with a code, is the server's answer. Anything else leaves the write unconfirmed and throws an Error.
+function post<T>(path: string, status: number, valid: (body: any) => boolean, body?: object) {
+  return call(path, { method: 'POST', ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) },
+    20_000, async (response) => {
+      if (response.status === status) return readJson<T>(response, valid)
+      const error = await response.json().catch(() => null)
+      const code = text(error?.code) ? error.code : text(error?.error) ? error.error : ''
+      if ((response.status >= 400 && response.status < 500 && response.status !== 408) || (response.status === 503 && code)) {
+        throw new MainRefusal(response.status, code, error?.retryable === true,
+          text(error?.detail) ? error.detail : 'the agent refused the request.')
+      }
+      throw new Error(`unconfirmed request (${response.status})`)
+    })
+}
+
+export const readMain = (signal: AbortSignal) => get<MainSnapshot>('/main', signal, (body) => text(body?.conversation_id)
+  && count(body.last_event_id) && list(body.messages, isMessage) && typeof body.has_older === 'boolean'
+  && list(body.approvals, isApproval) && list(body.warnings, isWarning) && isStatus(body.status) && isQueue(body))
+
+export const sendMain = (body: { text: string; delivery_id: string; context?: ContextRef }) =>
+  post<Receipt>('/main/messages', 202, (result) => text(result?.event_id) && ['accepted', 'refused'].includes(result.state)
+    && (result.position === null || count(result.position)), body)
+
+const queueWrite = (id: string, action: 'cancel' | 'abort') =>
+  post<unknown>(`/main/queue/${encodeURIComponent(id)}/${action}`, 202, () => true)
+export const cancelQueued = (id: string) => queueWrite(id, 'cancel')
+export const stopRunning = (id: string) => queueWrite(id, 'abort')
+
+export async function searchMain(q: string, signal: AbortSignal) {
+  const { results } = await get<{ results: SearchHit[] }>(`/main/search?q=${encodeURIComponent(q)}`, signal,
+    (body) => list(body?.results, (row) => text(row?.message_id) && text(row.role)
+      && list(row.snippet, (part) => text(part?.text) && typeof part.hit === 'boolean')))
+  return results
+}
+
+export const decideApproval = (id: string, decision: Decision) =>
+  post<Approval>(`/approvals/${encodeURIComponent(id)}/${decision}`, 200, (body) => isApproval(body) && body.id === id)
+
+export const readHistory = (signal: AbortSignal) => get<{ conversations: LegacyRow[] }>('/history', signal,
+  (body) => list(body?.conversations, (row) => isConversation(row) && text(row.preview))).then(({ conversations }) => conversations)
+export const readLegacy = (id: string, signal: AbortSignal) => get<LegacySnapshot>(`/history/${encodeURIComponent(id)}`, signal,
+  (body) => body?.id === id && isConversation(body) && list(body.messages, isMessage) && list(body.approvals, isApproval))
+
+function decode(type: string, body: any): MainEvent | undefined {
+  if (type === 'message' && isMessage(body)) return { type, message: body }
+  if (type === 'delta' && text(body?.message_key) && text(body.text)) return { type, key: body.message_key, text: body.text }
+  if (type === 'tool' && isTool(body)) return { type, tool: body }
+  if (type === 'queue' && isQueue(body)) return { type, queue: body.queue, active: body.active, ended: body.ended ?? null }
+  if (type === 'runner_status' && isStatus(body)) return { type, status: body }
+  if (type === 'approval' && isApproval(body)) return { type, approval: body }
+  if (type === 'usage_warning' && isWarning(body)) return { type, warning: body }
+  // `audit` and the engine `status` kind carry nothing this page shows; D7 state comes from `runner_status`.
+}
+
+export class StreamGone extends Error {}
+
+// EventSource cannot set Last-Event-ID on the first request, so read the stream with fetch.
+export async function watchMain(after: number, stop: AbortSignal, open: () => void, receive: (id: number, event: MainEvent) => void) {
+  const ctrl = new AbortController()
+  const abort = () => ctrl.abort()
+  stop.addEventListener('abort', abort)
+  let timer = setTimeout(abort, 35_000)
+  try {
+    const response = await fetch(`${api}/main/events`, { cache: 'no-store', signal: ctrl.signal,
+      headers: { Accept: 'text/event-stream', 'Last-Event-ID': String(after) } })
+    // The cursor is gone (pruned, or another main thread): read a fresh snapshot.
+    if (response.status === 409 || response.status === 410) throw new StreamGone('event cursor expired')
+    if (!response.ok || !response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) {
+      throw new Error(`event stream failed (${response.status})`)
+    }
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    const frames = agentFrames()
+    open()
+    while (!stop.aborted) {
+      const { value, done } = await reader.read()
+      if (stop.aborted) return
+      if (done) throw new Error('event stream closed')
+      clearTimeout(timer)
+      timer = setTimeout(abort, 35_000)
+      for (const frame of frames(decoder.decode(value, { stream: true }))) {
+        if (frame.id <= after) continue
+        let data: unknown
+        try { data = JSON.parse(frame.data) } catch { throw new Error('invalid event JSON') }
+        const event = decode(frame.type, data)
+        if (event) receive(frame.id, event)
+        after = frame.id
+      }
+    }
+  } finally {
+    clearTimeout(timer)
+    stop.removeEventListener('abort', abort)
+    ctrl.abort()
+  }
+}
