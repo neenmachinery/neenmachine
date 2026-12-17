@@ -11,6 +11,7 @@ from threading import Event
 import pytest
 from nm_core.db import connect
 from nm_svc_agent import main_thread
+from nm_svc_agent.conversations import key
 from nm_svc_agent.main_thread import MainThread, Presentation
 from nm_svc_agent.zeta_client import (
     FEATURES,
@@ -373,7 +374,8 @@ def main_wake(turn, items=None, *, count=1, start=True):
                 "data": {"turn": 1, "turn_id": turn, "cause": cause},
             },
         )
-    rows.append({"id": f"staged-{turn}", "role": "user", "content": []})
+    # zeta stages notification context as a role-system harness_notice.
+    rows.append({"id": f"staged-{turn}", "role": "system", "content": []})
     if items is not None:
         rows.append(
             association_row(
@@ -2240,3 +2242,253 @@ def test_bound_ingress_cap_and_duplicate_receipt(tmp_path):
         ]
 
     run_peer(tmp_path, test, MainPeer)
+
+
+def turn_start(turn, sources=("n-1",)):
+    cause = [{"kind": "task_exited", "notification_id": s} for s in sources]
+    return {
+        "id": f"start-{turn}",
+        "role": "system",
+        "event": "turn_start",
+        "data": {"turn": 1, "turn_id": turn, "cause": cause},
+    }
+
+
+def card(id):
+    return {"id": id, "role": "system", "notification": {"kind": "task_exited"}}
+
+
+# Shapes zeta 2ba8680 can write around one delivery: `pre` rows are history
+# before the shaped send, `before` and `inside` sit in its segment around the
+# input, and `invalid` marks shapes zeta cannot produce. A preempted or crashed
+# wake leaves a turn_start with no served_turn_end of its own.
+OWNERSHIP = {
+    "delivery": {},
+    "delivery+card": {"inside": [card("n-1")]},
+    "delivery+system-staged": {
+        "inside": [
+            {
+                "id": "staged",
+                "role": "system",
+                "content": [{"type": "text", "text": "[zeta] staged context"}],
+            }
+        ]
+    },
+    "delivery+user-without-delivery": {
+        "inside": [{"id": "unowned", "role": "user", "content": []}]
+    },
+    "wake-with-start": {"pre": main_wake("w"), "wakes": ["w"]},
+    "wake-direct-ack": {"pre": main_wake("w", start=False), "wakes": ["w"]},
+    "orphan-then-delivery": {"before": [turn_start("orphan"), card("n-1")]},
+    "orphan-then-wake": {
+        "pre": [turn_start("orphan"), *main_wake("w")],
+        "wakes": ["w"],
+    },
+    "crash-tail-then-restart": {"pre": [turn_start("orphan")]},
+    "own-start+delivery": {
+        "inside": lambda turn: [turn_start(turn)],
+        "invalid": True,
+    },
+    # The open tail cannot know the input's future turn id, so only the
+    # terminal proves this one malformed.
+    "own-start-before-delivery": {
+        "before": lambda turn: [turn_start(turn)],
+        "invalid": "replay",
+    },
+    "two-deliveries": {
+        "inside": [{"id": "other", "role": "user", "delivery_id": "other"}],
+        "invalid": True,
+    },
+}
+
+
+class OwnershipPeer(MainPeer):
+    """Writes one table shape around the first send; later sends are plain."""
+
+    def __init__(self):
+        super().__init__()
+        self.shape = {}
+        self.hold = False
+        self.pending = []
+        self.decisions = []
+
+    def apply(self, method, params):
+        if method in ("approve", "deny"):
+            self.pending.clear()
+            self.decisions.append(method)
+            return {
+                "result": {
+                    "accepted": True,
+                    "request_id": "request",
+                    "decision": method,
+                }
+            }
+        result = super().apply(method, params)
+        if method == "send" and len(self.sends) == 1:
+            user, policy, reply, end = self.history[-4:]
+            turn = end["data"]["turn_id"]
+            before, inside = (
+                value(turn) if callable(value) else value
+                for value in (
+                    self.shape.get("before", []),
+                    self.shape.get("inside", []),
+                )
+            )
+            segment = [*before, user, policy, *inside, reply]
+            self.history[-4:] = segment if self.hold else [*segment, end]
+            if self.hold:
+                self.running_turn = True
+                self.end = end
+                call = {
+                    "id": "call",
+                    "name": "nm__nm_write",
+                    "arguments": {"action": "artifact.trash", "params": {"id": "x"}},
+                }
+                self.pending = [
+                    {"request_id": "request", "tool_call": call, "delegated": False}
+                ]
+                self.history.append(
+                    {"id": reply["id"], "event": "approval_request", **self.pending[0]}
+                )
+        if method == "session_history_and_subscribe":
+            result["result"]["status"]["pending_approvals"] = list(self.pending)
+        return result
+
+
+@pytest.mark.parametrize("approval", [False, True], ids=["replay", "approval"])
+@pytest.mark.parametrize("shape", OWNERSHIP)
+def test_turn_ownership_table(tmp_path, monkeypatch, shape, approval):
+    from test_native_agent_main_approvals import harness
+
+    row = OWNERSHIP[shape]
+    invalid = row.get("invalid") in (True, "approval" if approval else "replay")
+
+    def wakes():
+        return rows(
+            "SELECT id,event_id,authority FROM main_thread_wakes ORDER BY rowid"
+        )
+
+    def expected_wakes():
+        return [
+            {
+                "id": key("main-wake", "root", w),
+                "event_id": None,
+                "authority": "read_only",
+            }
+            for w in row.get("wakes", [])
+        ]
+
+    async def replay(peer, path, main):
+        await asyncio.wait_for(runner_for(await MainThread.open(), path).run(), 10)
+        return (
+            rows("SELECT id,state FROM main_thread_events ORDER BY seq"),
+            rows(
+                "SELECT event_id,channel,payload FROM main_thread_outbound ORDER BY seq"
+            ),
+            wakes(),
+            (await main.checkpoint())["block"],
+            list(peer.sends),
+        )
+
+    async def check_replay(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        peer.shape = row
+        peer.history.extend(row.get("pre", []))
+        shaped = await main.enqueue(inbound("shaped", channel="imessage"))
+        later = await main.enqueue(inbound("later", stamp=1))
+        first = await replay(peer, path, main)
+        events, outbound, wake_rows, block, sends = first
+        assert block == ("reconciliation_invalid" if invalid else None), (
+            "only an impossible shape blocks the queue"
+        )
+        assert wake_rows == expected_wakes(), "wake rows and read_only authority"
+        if invalid:
+            assert events == [
+                {"id": shaped.id, "state": "running"},
+                {"id": later.id, "state": "queued"},
+            ]
+            assert outbound == [] and sends == [shaped.delivery_id]
+        else:
+            assert events == [
+                {"id": shaped.id, "state": "completed"},
+                {"id": later.id, "state": "completed"},
+            ]
+            assert outbound == [
+                {
+                    "event_id": shaped.id,
+                    "channel": "imessage",
+                    "payload": "input shaped",
+                },
+                {"event_id": later.id, "channel": "web", "payload": "input later"},
+            ], "each delivery's reply goes to its own channel"
+            assert sends == [shaped.delivery_id, later.delivery_id]
+        assert not rows("SELECT * FROM approvals")
+        # A restart, and the same input again, replays to the identical state.
+        assert await replay(peer, path, main) == first
+        assert (
+            await main.enqueue(inbound("shaped", channel="imessage"))
+        ).id == shaped.id
+        assert await replay(peer, path, main) == first
+
+    async def check_approval(peer, path):
+        tools, _, _ = harness(monkeypatch)
+        shown, replayed = asyncio.Event(), asyncio.Event()
+
+        async def publish(_, kind, view):
+            if kind == "approval" and view["state"] == "pending":
+                shown.set()
+
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        peer.shape, peer.hold = row, True
+        peer.history.extend(row.get("pre", []))
+        item = await main.enqueue(inbound("proposal"))
+        runner = runner_for(main, path, tools=tools, publish=publish)
+        reconcile = runner._reconcile_approvals
+
+        async def observed(*args):
+            await reconcile(*args)
+            replayed.set()
+
+        runner._reconcile_approvals = observed
+        task = asyncio.create_task(runner.run())
+        card = asyncio.create_task(shown.wait())
+        try:
+            await asyncio.wait({task, card}, timeout=5, return_when="FIRST_COMPLETED")
+            if invalid:
+                assert task.done(), "an impossible shape blocks the runner"
+                assert (await main.checkpoint())["block"] == "reconciliation_invalid"
+                assert not rows("SELECT * FROM approvals")
+                return
+            assert peer.decisions == [], "replay denied the live web approval"
+            assert card.done() and not task.done(), "the web approval card is live"
+            replayed.clear()
+            # Replay the same running segment again inside the connection.
+            await peer.live_terminal("delivery_tool_policy_changed")
+            await asyncio.wait_for(replayed.wait(), 10)
+            assert peer.decisions == [], "replay denied the live web approval"
+            assert rows("SELECT state FROM approvals") == [{"state": "pending"}]
+            assert wakes() == expected_wakes()
+            peer.pending.clear()
+            peer.history.append(peer.end)
+            peer.running_turn = False
+            await peer.live_terminal()
+            await asyncio.wait_for(task, 10)
+            # A shape only its terminal proves malformed blocks there instead.
+            ended = row.get("invalid") != "replay"
+            assert (await main.checkpoint())["block"] == (
+                None if ended else "reconciliation_invalid"
+            )
+            assert rows("SELECT state FROM main_thread_events") == [
+                {"state": "completed" if ended else "running"}
+            ]
+            assert rows("SELECT event_id FROM main_thread_outbound") == (
+                [{"event_id": item.id}] if ended else []
+            )
+        finally:
+            for pending in (task, card):
+                pending.cancel()
+            await asyncio.gather(task, card, return_exceptions=True)
+
+    run_peer(tmp_path, check_approval if approval else check_replay, OwnershipPeer)

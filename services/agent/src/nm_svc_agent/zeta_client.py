@@ -19,6 +19,7 @@ from nm_core.db import DatabaseBusy
 from . import accounts, context
 from ._main_replay import (
     ASSOCIATED,
+    approval_decisions,
     association_items,
     completed_turns,
     notification_id,
@@ -1535,21 +1536,14 @@ def _require_turn_policy(rows, authority):
     require_policy(policies[0] if len(policies) == 1 else None, authority)
 
 
-def _prove_replay_policy(active, completed, segment, idle):
+def _prove_replay_policy(active, completed, segment, owner, idle):
     """Verify committed deliveries and return the proven foreground segment, if any."""
     if active is None:
         return None
     for turn, turn_rows in completed:
         if turn.delivery_id == active.delivery_id:
             _require_turn_policy(turn_rows, active.authority)
-    if idle:
-        return None
-    # Wake evidence is turn_start or staged context (a user row without delivery_id);
-    # an unsettled notification card appended mid-turn is not.
-    inputs = [row.get("delivery_id") for row in segment if row.get("role") == "user"]
-    if inputs != [active.delivery_id] or any(
-        row.get("event") == "turn_start" for row in segment
-    ):
+    if idle or owner.delivery_id != active.delivery_id:
         return None
     _require_turn_policy(segment, active.authority)
     return segment
@@ -1561,25 +1555,6 @@ def _direct_approval(frame):
         and "agent_instance_id" not in frame
         and "harness" not in frame
     )
-
-
-def _replayed_approval_decisions(rows):
-    # Resolution is authoritative only in its delivery's history segment.
-    ends = {}
-    delivery = None
-    states = {"allow": "approved", "deny": "denied", "abort": "expired"}
-    for row in rows:
-        if row.get("role") == "user":
-            delivery = row.get("delivery_id")
-        if row.get("event") == "served_turn_end":
-            delivery = None
-        if row.get("event") != "approval_end" or not isinstance(
-            row.get("request_id"), str
-        ):
-            continue
-        if state := states.get(row.get("data", {}).get("decision")):
-            ends[delivery, row["request_id"]] = state
-    return ends
 
 
 class PublicationFailed(RuntimeError):
@@ -2123,7 +2098,7 @@ class MainThreadRunner:
                 ) from None
             raise
         cursor = (await self.thread.checkpoint())["cursor"]
-        completed, next_cursor, segment, incomplete = completed_turns(
+        completed, next_cursor, segment, owner = completed_turns(
             session, rows, cursor, self._live_associations
         )
         await self.thread.budget_events(
@@ -2133,10 +2108,10 @@ class MainThreadRunner:
                 if row.get("event") == WINDOW_CHANGED
             ]
         )
-        if idle and incomplete:
+        if idle and owner.kind == "delivery":
             raise ThreadInvariant("idle history has an unterminated turn")
         active = await self.thread.active()
-        foreground = _prove_replay_policy(active, completed, segment, idle)
+        foreground = _prove_replay_policy(active, completed, segment, owner, idle)
         await self._reconcile_approvals(
             client, session, active, rows, frames, idle, foreground
         )
@@ -2170,7 +2145,7 @@ class MainThreadRunner:
         }
         async with self._approval_lock:
             await self._settle_orphans(
-                session, active, _replayed_approval_decisions(rows), pending, idle
+                session, active, approval_decisions(rows), pending, idle
             )
             await self._propose_pending(client, session, owner, frames, live, proposals)
 

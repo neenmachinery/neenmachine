@@ -2,6 +2,7 @@
 
 import json
 import re
+from dataclasses import dataclass
 
 from .main_thread import ReplayTurn, ThreadInvariant
 
@@ -158,30 +159,123 @@ def _branch_associations(session, rows, live):
 _KINDS = {"child_run": "agent_completion", "background_task": "task_exited"}
 
 
-def _turn_associations(session, segment, end, proofs, ambiguous):
+@dataclass(frozen=True, slots=True)
+class Owner:
+    """Who owns one history segment, and the rows it owns."""
+
+    kind: str  # "delivery", "wake", or "empty"
+    delivery_id: str | None = None
+    turn_id: str | None = None
+    starts: tuple = ()  # the wake's own turn_start rows
+    cards: tuple = ()  # every notification card in the segment
+    replies: tuple[tuple[str, str], ...] = ()
+
+
+def classify_segment(segment, turn_id):
+    """The single owner of turn-ownership classification (zeta 2ba8680).
+
+    `segment` is the rows after the previous served_turn_end; `turn_id` is its
+    own terminal's id, or None for the open tail. A delivery input owns its
+    turn: cards, system staged context, and user rows without delivery_id do
+    not change that. A turn_start for another turn before the opener is an
+    abandoned wake (cancelled by a send before its publish, or crashed): zeta
+    never writes its terminal, so it is no evidence and its sources stay
+    uncorrelated unless a later wake consumes them.
+    """
+    cards = tuple(row for row in segment if "notification" in row)
+    deliveries = [
+        (i, row["delivery_id"])
+        for i, row in enumerate(segment)
+        if row.get("role") == "user" and row.get("delivery_id") is not None
+    ]
+    starts = [
+        (i, row) for i, row in enumerate(segment) if row.get("event") == "turn_start"
+    ]
+    if len(deliveries) > 1:
+        raise ThreadInvariant("ambiguous turn ownership")
+    if deliveries:
+        ((opened, delivery),) = deliveries
+        # zeta refuses send once a wake is published, and runs no wake inside
+        # a delivery turn, so a start after the input or with its id is malformed.
+        if any(i > opened or _start_id(row) == turn_id for i, row in starts):
+            raise ThreadInvariant("ambiguous turn ownership")
+        return Owner(
+            "delivery", delivery, cards=cards, replies=_replies(segment[opened:])
+        )
+    if turn_id is None:
+        wake = starts[-1][1] if starts else None
+        turn_id = _start_id(wake) if wake else None
+    own = [i for i, row in starts if _start_id(row) == turn_id]
+    if any(own and i > own[0] for i, row in starts if i not in own):
+        raise ThreadInvariant("history wake/terminal mismatch")
+    if turn_id is None and not any(row.get("role") == "assistant" for row in segment):
+        return Owner("empty", cards=cards)
+    opened = own[0] if own else (starts[-1][0] if starts else 0)
+    return Owner(
+        "wake",
+        turn_id=turn_id,
+        starts=tuple(segment[i] for i in own),
+        cards=cards,
+        replies=_replies(segment[opened:]),
+    )
+
+
+def _start_id(row):
+    data = row.get("data")
+    if not isinstance(data, dict) or not isinstance(data.get("turn_id"), str):
+        raise ThreadInvariant("invalid durable wake identity")
+    return data["turn_id"]
+
+
+def _replies(rows):
+    replies = []
+    for row in rows:
+        if row.get("role") == "assistant":
+            text = "\n".join(
+                part["text"] for part in row["content"] if part["type"] == "text"
+            )
+            if text:
+                replies.append((row["id"], text))
+    return tuple(replies)
+
+
+def _segments(rows):
+    """Split history at served_turn_end and classify each segment once."""
+    segment = []
+    for row in rows:
+        if row.get("event") != "served_turn_end":
+            segment.append(row)
+            continue
+        end = row["data"]
+        if end["reason"] not in ("completed", "error", "user_stop", "disconnect"):
+            raise ThreadInvariant("invalid durable terminal")
+        if not isinstance(end["turn_id"], str) or not end["turn_id"]:
+            raise ThreadInvariant("invalid durable turn identity")
+        yield segment, row, classify_segment(segment, end["turn_id"])
+        segment = []
+    yield segment, None, classify_segment(segment, None)
+
+
+def _turn_associations(session, owner, proofs, ambiguous):
     # The active history's public notification rows link sources to this turn.
     # Optional turn_start evidence must agree, but cannot substitute for a source row.
     sources = {}
-    starts = []
-    for row in segment:
-        if "notification" in row:
-            data = row["notification"]
-            if (
-                not isinstance(data, dict)
-                or row.get("session_id", session) != session
-                or row.get("role") != "system"
-                or row["id"] in sources
-                or row["id"] in ambiguous
-            ):
-                return ()
-            sources[row["id"]] = data.get("kind", "agent_completion")
-        if row.get("event") == "turn_start":
-            starts.append(row)
-    if starts:
+    for row in owner.cards:
+        data = row["notification"]
+        if (
+            not isinstance(data, dict)
+            or row.get("session_id", session) != session
+            or row.get("role") != "system"
+            or row["id"] in sources
+            or row["id"] in ambiguous
+        ):
+            return ()
+        sources[row["id"]] = data.get("kind", "agent_completion")
+    if owner.starts:
         try:
-            (start,) = starts
+            (start,) = owner.starts
             cause = start["data"]["cause"]
-            if start["data"]["turn_id"] != end or not isinstance(cause, list):
+            if not isinstance(cause, list):
                 return ()
             evidence = {item["notification_id"]: item["kind"] for item in cause}
             if len(cause) != len(evidence) or evidence != sources:
@@ -197,76 +291,52 @@ def _turn_associations(session, segment, end, proofs, ambiguous):
     return tuple(associations)
 
 
-def _read_turn(session, segment, end, proofs, ambiguous):
-    if end["reason"] not in ("completed", "error", "user_stop", "disconnect"):
-        raise ThreadInvariant("invalid durable terminal")
-    turn_id = end["turn_id"]
-    if not isinstance(turn_id, str) or not turn_id:
-        raise ThreadInvariant("invalid durable turn identity")
-    deliveries, replies = [], []
-    starts = notified = unowned_input = False
-    for entry in segment:
-        if entry.get("event") == "turn_start":
-            data = entry.get("data")
-            if not isinstance(data, dict) or data.get("turn_id") != turn_id:
-                raise ThreadInvariant("history wake/terminal mismatch")
-            starts = True
-        # An unsettled notification is projected at its append position, so a
-        # completion during a foreground turn lands in that turn's segment.
-        notified |= "notification" in entry
-        if entry.get("role") == "user":
-            if entry.get("delivery_id") is None:
-                unowned_input = True
-            else:
-                deliveries.append(entry["delivery_id"])
-        if entry.get("role") == "assistant":
-            text = "\n".join(
-                part["text"] for part in entry["content"] if part["type"] == "text"
-            )
-            if text:
-                replies.append((entry["id"], text))
-    if len(deliveries) > 1 or (starts and deliveries):
-        raise ThreadInvariant("ambiguous turn ownership")
-    return ReplayTurn(
-        turn_id,
-        end["reason"],
-        deliveries[0] if deliveries else None,
-        tuple(replies),
-        ()
-        if deliveries
-        else _turn_associations(session, segment, turn_id, proofs, ambiguous),
-        # A delivery owns its turn; notification cards are wake evidence only without one.
-        unowned_input or (not deliveries and (starts or notified)),
-    )
-
-
 def completed_turns(session, rows, cursor, live):
-    """Resolve association ownership branch-globally before projecting terminals."""
+    """Resolve association ownership branch-globally before projecting terminals.
+
+    Returns the turns to project, the new cursor, and the open tail's rows and
+    owner. An open-tail wake is not proof of a running turn: zeta can commit a
+    wake's turn_start and then abandon it.
+    """
     proofs = _branch_associations(session, rows, live)
+    segments = list(_segments(rows))
     seen, ambiguous = set(), set()
-    for row in rows:
-        if "notification" in row:
+    for _, _, owner in segments:
+        for row in owner.cards:
             if row["id"] in seen:
                 ambiguous.add(row["id"])
             seen.add(row["id"])
     # Only new foreground terminals need delivery/approval effects. Historical
     # wakes are reconsidered because a late owner can be appended after their cursor.
     past_cursor = not any(row["id"] == cursor for row in rows)
-    turns, segment, cursor_after = [], [], None
-    for row in rows:
-        if row.get("event") == "served_turn_end":
-            turn = _read_turn(session, segment, row["data"], proofs, ambiguous)
-            if past_cursor or (not turn.delivery_id and turn.associations):
-                turns.append((turn, segment))
-            past_cursor |= row["id"] == cursor
-            cursor_after = row["id"]
-            segment = []
-        else:
-            segment.append(row)
-    incomplete = any(
-        row.get("delivery_id")
-        or row.get("role") == "assistant"
-        or row.get("event") == "turn_start"
-        for row in segment
-    )
-    return turns, cursor_after, segment, incomplete
+    turns, cursor_after = [], None
+    *closed, (tail, _, tail_owner) = segments
+    for segment, end, owner in closed:
+        wake = owner.kind != "delivery"
+        turn = ReplayTurn(
+            end["data"]["turn_id"],
+            end["data"]["reason"],
+            owner.delivery_id,
+            owner.replies,
+            _turn_associations(session, owner, proofs, ambiguous) if wake else (),
+        )
+        if past_cursor or (wake and turn.associations):
+            turns.append((turn, segment))
+        past_cursor |= end["id"] == cursor
+        cursor_after = end["id"]
+    return turns, cursor_after, tail, tail_owner
+
+
+def approval_decisions(rows):
+    """Resolution is authoritative only in its delivery's history segment."""
+    states = {"allow": "approved", "deny": "denied", "abort": "expired"}
+    ends = {}
+    for segment, _, owner in _segments(rows):
+        for row in segment:
+            if row.get("event") != "approval_end" or not isinstance(
+                row.get("request_id"), str
+            ):
+                continue
+            if state := states.get(row.get("data", {}).get("decision")):
+                ends[owner.delivery_id, row["request_id"]] = state
+    return ends
