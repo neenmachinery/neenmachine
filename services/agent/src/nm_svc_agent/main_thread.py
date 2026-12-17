@@ -639,9 +639,7 @@ class MainThread:
             if expect == "queued":
                 if row["state"] != "queued":
                     raise StopRefused("not_queued")
-                _transition(
-                    db, event_id, "cancelled", "cancelled_before_send", channel
-                )
+                _transition(db, event_id, "cancelled", "cancelled_before_send", channel)
                 return True
             if row["state"] not in ("dispatching", "running"):
                 raise StopRefused("not_running")

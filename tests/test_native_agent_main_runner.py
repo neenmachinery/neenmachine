@@ -10,7 +10,7 @@ from threading import Event
 
 import pytest
 from nm_core.db import connect
-from nm_svc_agent import main_thread
+from nm_svc_agent import main_thread, zeta_client
 from nm_svc_agent.conversations import key
 from nm_svc_agent.main_thread import MainThread, Presentation
 from nm_svc_agent.zeta_client import (
@@ -19,6 +19,7 @@ from nm_svc_agent.zeta_client import (
     Client,
     MainThreadRunner,
     PublicationFailed,
+    Unavailable,
     delivery_policy,
 )
 from test_native_agent import Peer, run_peer
@@ -605,7 +606,9 @@ def test_main_runner_z2_registration_replays_once(tmp_path, monkeypatch, fault):
         main = await MainThread.open()
         await open_root(peer, path, main)
         source = await main.enqueue(inbound("source", channel="imessage"))
-        await main.cancel(source.id, channel="web", expect="queued")  # No input dispatch in this registration test.
+        await main.cancel(
+            source.id, channel="web", expect="queued"
+        )  # No input dispatch in this registration test.
         runner = runner_for(main, path)
         work = {"kind": "background_task", "id": "task-0123456789ab"}
         cause = await runner.register_cause(
@@ -695,7 +698,9 @@ def test_main_runner_z2_routes_only_proven_causes(tmp_path, case):
                     ),
                 )
             receipt = await main.enqueue(event)
-            await main.cancel(receipt.id, channel="web", expect="queued")  # Only replay notification work in this test.
+            await main.cancel(
+                receipt.id, channel="web", expect="queued"
+            )  # Only replay notification work in this test.
             work = {"kind": "child_run", "id": f"root:{i + 1}"}
             cause = await runner.register_cause(
                 receipt.id, work=work, context={"data": None}
@@ -1108,7 +1113,9 @@ def test_main_runner_stage_first_does_not_forge_route(tmp_path, monkeypatch, pha
             inbound("source", channel="imessage", route="direct")
         )
         runner = runner_for(main, path)
-        await runner.run(until_idle())  # Establish the actual source event; ack only its own reply.
+        await runner.run(
+            until_idle()
+        )  # Establish the actual source event; ack only its own reply.
         await assert_runner_closed(peer, runner)
         assert await main.ack_outbound(
             "imessage", (await main.next_outbound("imessage")).id
@@ -1171,50 +1178,426 @@ def test_main_runner_stage_first_does_not_forge_route(tmp_path, monkeypatch, pha
     run_peer(tmp_path, test, MainPeer)
 
 
-@pytest.mark.parametrize("terminal", ["completed", "user_stop"])
-def test_main_runner_unprovable_abort_blocks_once_then_observes_terminal(
-    tmp_path, monkeypatch, terminal
-):
+class StopPeer(MainPeer):
+    """Holds each sent turn open; `abort` runs `on_abort`, then turn_aborted."""
+
+    def __init__(self):
+        super().__init__()
+        self.keep = 2  # rows of a held send: its acceptance and its input
+        self.seq = 0
+        self.on_abort = None
+        self.sent = asyncio.Event()
+        self.registered = asyncio.Event()
+
+    def apply(self, method, params):
+        if method == "abort":
+            assert params == {"scope": "foreground"}
+            self.running_turn = False
+            if self.on_abort:
+                self.on_abort()
+            loop = asyncio.get_running_loop()
+            loop.call_soon(lambda: loop.create_task(self.push("turn_aborted")))
+            return {"result": {"aborted": True}}
+        result = super().apply(method, params)
+        if method == "send":
+            del self.history[self.keep - 4 :]
+            self.running_turn = True
+            self.sent.set()
+        if method == "session_history_and_subscribe":
+            self.seq = 0
+        if method == "notification_context_register":
+            self.registered.set()
+        return result
+
+    async def push(self, event, **fields):
+        self.seq += 1
+        await self.write(
+            self.writer,
+            {
+                "jsonrpc": "2.0",
+                "method": "event",
+                "params": {
+                    "event": event,
+                    "seq": self.seq,
+                    "session_id": "root",
+                    "stream_id": f"stream-{self.streams}",
+                    **fields,
+                },
+            },
+        )
+
+
+def ended_turn(turn, reason, reply=None):
+    end = main_end(turn)
+    end["data"]["reason"] = reason
+    return [main_reply(turn, reply), end] if reply else [end]
+
+
+def aborts(peer):
+    return [params for method, params in peer.calls if method == "abort"]
+
+
+def wake_rows():
+    return rows("SELECT event_id FROM main_thread_wakes ORDER BY rowid")
+
+
+def outbound():
+    return rows(
+        "SELECT event_id,channel,payload FROM main_thread_outbound ORDER BY seq"
+    )
+
+
+@pytest.mark.parametrize("requester", ["web", "imessage", "imessage-then-web"])
+def test_abort_at_reconnect_uses_owner_and_q5_notice(tmp_path, requester):
+    """D3 (b): the owner proves the running delivery, even after an orphan wake."""
 
     async def test(peer, path):
         main = await MainThread.open()
         await open_root(peer, path, main)
-        first = await main.enqueue(inbound("active"))
-        following = await main.enqueue(inbound("next", stamp=1))
-        assert (await main.claim_next()).id == first.id
-        assert await main.cancel(first.id)
-        peer.delivered.add(first.delivery_id)
+        item = await main.enqueue(inbound("long", channel="imessage"))
+        assert (await main.claim_next()).id == item.id
+        turn = f"delivery-{item.delivery_id}"
+        peer.delivered.add(item.delivery_id)
         peer.running_turn = True
-        peer.history.extend(delivery_rows("input", first.delivery_id, "interactive"))
-        for stamp in ("first block", "must not replace first block"):
-            monkeypatch.setattr(main_thread, "now", lambda stamp=stamp: stamp)
+        peer.history.extend(
+            [turn_start("orphan"), *delivery_rows(turn, item.delivery_id, "read_only")]
+        )
+        for channel in requester.split("-then-"):
+            assert await main.cancel(
+                item.id, channel=channel, external_thread="owner", expect="running"
+            )
+        peer.on_abort = lambda: peer.history.extend(
+            ended_turn(turn, "user_stop", "partial")
+        )
+        by = "imessage" if requester == "imessage" else "web"
+        for _ in range(3):  # then a restart and a duplicate replay
             runner = runner_for(await MainThread.open(), path)
-            await runner.run(until_idle())
+            await asyncio.wait_for(runner.run(until_idle()), 10)
             await assert_runner_closed(peer, runner)
-            checkpoint = await main.checkpoint()
-            assert checkpoint["block"] == "abort_target_unproven"
-            assert checkpoint["blocked_at"] == "first block"
-            assert checkpoint["blocked_event"] == first.id
-            assert (await main.active()).state == "running"
-            assert not peer.sends
-            assert not rows("SELECT id FROM messages")
-        # The announced abort is session/foreground scoped, not guarded by delivery
-        # identity. Do not invoke it or speculate about its outcome (RPC a–e n/a).
-        assert not any(method == "abort" for method, _ in peer.calls)
-        peer.running_turn = False
-        end = main_end("turn")
-        end["data"]["reason"] = terminal
-        peer.history.append(end)
+            assert aborts(peer) == [{"scope": "foreground"}], "sent once"
+            assert outbound() == [
+                {
+                    "event_id": item.id,
+                    "channel": "imessage",
+                    "payload": "stopped from web" if by == "web" else "partial",
+                }
+            ]
+            assert await main.ended(item.id) == {
+                "event_id": item.id,
+                "channel": "imessage",
+                "reason": "user_stop",
+                "requested_by": by,
+            }
+            assert rows("SELECT text FROM messages WHERE role='assistant'") == [
+                {"text": "partial"}
+            ]
+            assert (await main.checkpoint())["block"] is None
+        assert not rows("SELECT * FROM main_thread_aborts")
+
+    run_peer(tmp_path, test, StopPeer)
+
+
+def test_abort_waits_for_live_echo_and_delivery_turn_start(tmp_path):
+    """D3 (a): live proof is the echo, then a turn_start with a null cause."""
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        peer.keep = 1  # the join shows only the acceptance, not the input
+        item = await main.enqueue(inbound("live"))
+        turn = f"delivery-{item.delivery_id}"
         runner = runner_for(await MainThread.open(), path)
-        await runner.run(until_idle())
+        waiting, checked = asyncio.Event(), asyncio.Event()
+        wait, check = runner._wait_for_turn, runner._abort_if_proven
+
+        async def wait_for_turn(*args):
+            waiting.set()
+            await wait(*args)
+
+        async def abort_if_proven(*args):
+            await check(*args)
+            checked.set()
+
+        runner._wait_for_turn = wait_for_turn
+        runner._abort_if_proven = abort_if_proven
+
+        def finish():
+            user = delivery_rows(turn, item.delivery_id, "interactive")[1]
+            peer.history.extend([user, *ended_turn(turn, "user_stop", "partial")])
+
+        peer.on_abort = finish
+        task = asyncio.create_task(runner.run(until_idle()))
+        try:
+            await asyncio.wait_for(waiting.wait(), 10)
+            checked.clear()
+            await asyncio.wait_for(
+                runner.cancel(item.id, channel="web", expect="running"), 10
+            )
+            await asyncio.wait_for(checked.wait(), 10)
+            assert not aborts(peer), "no proof yet"
+            await peer.push("user_message", delivery_id=item.delivery_id, mode="send")
+            data = {"turn": 1, "cause": None, "turn_id": turn}
+            await peer.push("turn_start", data=data)
+            await asyncio.wait_for(task, 10)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         await assert_runner_closed(peer, runner)
-        assert peer.sends == [following.delivery_id]
-        assert rows("SELECT state FROM main_thread_events ORDER BY seq") == [
-            {"state": "completed" if terminal == "completed" else "cancelled"},
-            {"state": "completed"},
+        assert aborts(peer) == [{"scope": "foreground"}]
+        assert (await main.ended(item.id))["requested_by"] == "web"
+        assert not outbound(), "a web turn has no outbound rows"
+
+    run_peer(tmp_path, test, StopPeer)
+
+
+def test_abort_before_send_ack_waits_for_the_ack(tmp_path, monkeypatch):
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        item = await main.enqueue(inbound("racing"))
+        turn = f"delivery-{item.delivery_id}"
+        call = Client.call
+
+        async def request_during_send(client, method, **params):
+            if method == "send":
+                assert await asyncio.wait_for(
+                    main.cancel(item.id, channel="web", expect="running"), 10
+                )
+            return await call(client, method, **params)
+
+        monkeypatch.setattr(Client, "call", request_during_send)
+        peer.on_abort = lambda: peer.history.extend(ended_turn(turn, "user_stop"))
+        runner = runner_for(await MainThread.open(), path)
+        await asyncio.wait_for(runner.run(until_idle()), 10)
+        await assert_runner_closed(peer, runner)
+        methods = [method for method, _ in peer.calls]
+        assert methods.count("abort") == 1
+        assert methods.index("send") < methods.index("abort")
+        assert (await main.ended(item.id))["reason"] == "user_stop"
+
+    run_peer(tmp_path, test, StopPeer)
+
+
+def test_abort_after_terminal_is_a_no_op(tmp_path):
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        item = await main.enqueue(inbound("done", channel="imessage"))
+        await main.claim_next()
+        turn = f"delivery-{item.delivery_id}"
+        peer.delivered.add(item.delivery_id)
+        peer.history.extend(
+            [
+                *delivery_rows(turn, item.delivery_id, "read_only"),
+                *ended_turn(turn, "completed", "answer"),
+            ]
+        )
+        assert await main.cancel(item.id, channel="web", expect="running")
+        runner = runner_for(await MainThread.open(), path)
+        await asyncio.wait_for(runner.run(until_idle()), 10)
+        await assert_runner_closed(peer, runner)
+        assert not aborts(peer)
+        assert await main.ended(item.id) == {
+            "event_id": item.id,
+            "channel": "imessage",
+            "reason": "completed",
+            "requested_by": None,
+        }
+        assert outbound() == [
+            {"event_id": item.id, "channel": "imessage", "payload": "answer"}
         ]
         assert not rows("SELECT * FROM main_thread_aborts")
-        assert (await main.checkpoint())["block"] is None
+
+    run_peer(tmp_path, test, StopPeer)
+
+
+def test_abort_residual_race_cancels_a_wake_and_keeps_routes(tmp_path):
+    """The turn ends before zeta handles abort; foreground scope hits a wake."""
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        item = await main.enqueue(inbound("racing", channel="imessage"))
+        await main.claim_next()
+        turn = f"delivery-{item.delivery_id}"
+        peer.delivered.add(item.delivery_id)
+        peer.running_turn = True
+        peer.history.extend(delivery_rows(turn, item.delivery_id, "read_only"))
+        assert await main.cancel(item.id, channel="web", expect="running")
+        cancelled = [r for r in main_wake("w1") if r["role"] != "assistant"]
+        cancelled[-1]["data"]["reason"] = "user_stop"
+        follow_up = [
+            turn_start("w2", ("w1-0",)),
+            *ended_turn("w2", "completed", "later"),
+        ]
+        follow_up[0]["data"]["cause"][0]["kind"] = "task_exited"
+        peer.on_abort = lambda: peer.history.extend(
+            [*ended_turn(turn, "completed", "answer"), *cancelled, *follow_up]
+        )
+        for _ in range(2):
+            runner = runner_for(await MainThread.open(), path)
+            await asyncio.wait_for(runner.run(until_idle()), 10)
+            await assert_runner_closed(peer, runner)
+            assert aborts(peer) == [{"scope": "foreground"}]
+            assert (await main.ended(item.id))["reason"] == "completed"
+            assert outbound() == [
+                {"event_id": item.id, "channel": "imessage", "payload": "answer"}
+            ], "no stop notice and no misrouted wake reply"
+            assert [w["event_id"] for w in wake_rows()] == [None, None]
+            assert rows(
+                "SELECT text FROM messages WHERE role='assistant' ORDER BY rowid"
+            ) == [{"text": "answer"}, {"text": "later"}]
+
+    run_peer(tmp_path, test, StopPeer)
+
+
+@pytest.mark.parametrize("case", ["attach", "deadline", "lock-free"])
+def test_enqueue_never_waits_for_a_whole_run(tmp_path, monkeypatch, case):
+    """D1: admission uses the attaching controller, or refuses by a deadline."""
+
+    async def test(peer, path):
+        await open_root(peer, path, await MainThread.open())
+        main = await MainThread.open()  # real admission, not the stub
+        runner = runner_for(main, path)
+        reached, release, stop = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        call = Client.call
+
+        async def gated(client, method, **params):
+            if method == "resume" and case != "lock-free":
+                reached.set()
+                await asyncio.wait_for(release.wait(), 10)
+            return await call(client, method, **params)
+
+        monkeypatch.setattr(Client, "call", gated)
+        if case == "deadline":
+            monkeypatch.setattr(zeta_client, "ENQUEUE_DEADLINE", 0.2)
+        task = asyncio.create_task(runner.run(stop))
+        try:
+            if case == "lock-free":
+                result = await asyncio.wait_for(
+                    asyncio.gather(
+                        runner.enqueue(inbound("during")), return_exceptions=True
+                    ),
+                    10,
+                )
+            else:
+                await asyncio.wait_for(reached.wait(), 10)
+                admission = asyncio.create_task(runner.enqueue(inbound("during")))
+                if case == "attach":
+                    await asyncio.sleep(0.05)
+                    assert not admission.done(), "waits for the attaching wake"
+                    release.set()
+                result = await asyncio.wait_for(
+                    asyncio.gather(admission, return_exceptions=True), 10
+                )
+            (receipt,) = result
+            if isinstance(receipt, Unavailable):
+                assert case != "attach"
+                assert receipt.cause == "engine_unavailable"
+                assert not rows("SELECT * FROM main_thread_receipts")
+            else:
+                assert case != "deadline" and receipt.state == "accepted"
+                if case == "attach":
+                    # One controller: the admission used the bound client.
+                    assert [m for m, _ in peer.calls].count("hello") == 1
+            release.set()
+            stop.set()
+            await asyncio.wait_for(task, 10)
+        finally:
+            release.set()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await assert_runner_closed(peer, runner)
+        assert peer.sends == (
+            [] if isinstance(receipt, Unavailable) else [receipt.delivery_id]
+        )
+
+    run_peer(tmp_path, test, MainPeer)
+
+
+def test_cause_staged_mid_turn_registers_on_the_local_wake(tmp_path):
+    """D1: no reconnect is needed to register a cause or to route its wake."""
+
+    async def test(peer, path):
+        await open_root(peer, path, await MainThread.open())
+        main = await MainThread.open()
+        runner = runner_for(main, path)
+        source = await asyncio.wait_for(
+            runner.enqueue(inbound("source", channel="imessage")), 10
+        )
+        peer.calls.clear()  # that admission used its own short controller
+        stop = asyncio.Event()
+        task = asyncio.create_task(runner.run(stop))
+        try:
+            await asyncio.wait_for(peer.sent.wait(), 10)
+            work = {"kind": "background_task", "id": "task-0123456789ab"}
+            cause = await asyncio.wait_for(
+                runner.register_cause(source.id, work=work, context={"data": None}),
+                10,
+            )
+            await asyncio.wait_for(peer.registered.wait(), 10)
+            assert [m for m, _ in peer.calls].count("hello") == 1
+            turn = f"delivery-{source.delivery_id}"
+            peer.history.extend(
+                [
+                    *ended_turn(turn, "completed", "answer"),
+                    *main_wake("done", [{"work": work, "correlation_key": cause}]),
+                ]
+            )
+            peer.running_turn = False
+            await peer.push("agent_end")
+            stop.set()
+            await asyncio.wait_for(task, 10)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await assert_runner_closed(peer, runner)
+        assert [w["event_id"] for w in wake_rows()] == [source.id]
+        assert [o["payload"] for o in outbound()] == ["answer", "done"]
+
+    run_peer(tmp_path, test, StopPeer)
+
+
+def test_idle_wait_wakes_on_local_input_and_server_frames(tmp_path):
+    """D1: an idle controller stays attached; shutdown orphans nothing."""
+
+    async def test(peer, path):
+        await open_root(peer, path, await MainThread.open())
+        main = await MainThread.open()
+        late = asyncio.Event()
+
+        async def publish(_, kind, view):
+            if kind == "message" and view["text"] == "late":
+                late.set()
+
+        runner = runner_for(main, path, publish=publish)
+        idle, sent = asyncio.Event(), asyncio.Event()
+        wait = runner._wait_while_idle
+
+        async def wait_while_idle(*args):
+            idle.set()
+            return await wait(*args)
+
+        runner._wait_while_idle = wait_while_idle
+        peer.on_send = lambda _: sent.set()
+        task = asyncio.create_task(runner.run(asyncio.Event()))
+        try:
+            await asyncio.wait_for(idle.wait(), 10)
+            idle.clear()
+            receipt = await asyncio.wait_for(runner.enqueue(inbound("woken")), 10)
+            await asyncio.wait_for(sent.wait(), 10)
+            assert peer.sends == [receipt.delivery_id]
+            await asyncio.wait_for(idle.wait(), 10)
+            peer.history.extend(main_wake("late"))
+            await peer.live_terminal("turn_start")
+            await asyncio.wait_for(late.wait(), 10)
+            assert [m for m, _ in peer.calls].count("hello") == 1
+            assert runner.attached.is_set() and not task.done()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await assert_runner_closed(peer, runner)
+        assert not runner.attached.is_set()
 
     run_peer(tmp_path, test, MainPeer)
 
@@ -1536,8 +1919,8 @@ def test_main_runner_post_commit_publication(tmp_path, monkeypatch, kind, fault)
         assert attempted.count(failed_id) == (1 if fault == "cancel-before" else 2)
         if kind == "runner_status":
             assert not peer.sends
-            await (
-                restarted.run(until_idle())
+            await restarted.run(
+                until_idle()
             )  # Same block: no new event ID or repeated publication.
             await assert_runner_closed(peer, restarted)
             assert attempted.count(failed_id) == (1 if fault == "cancel-before" else 2)
@@ -1639,7 +2022,9 @@ def test_restart_safe_create(tmp_path, monkeypatch, boundary):
         assert rows("SELECT state FROM main_thread_events") == [{"state": "queued"}] * 2
         main = await MainThread.open()
         restarted = runner_for(main, path, tools=Bindings("current"))
-        await asyncio.wait_for(asyncio.gather(restarted.run(until_idle()), restarted.run(until_idle())), 10)
+        await asyncio.wait_for(
+            asyncio.gather(restarted.run(until_idle()), restarted.run(until_idle())), 10
+        )
         assert (await main.checkpoint())["session_id"] == "root"
         assert list(peer.operations) == [operation]
         assert peer.operations[operation] == {
@@ -1833,7 +2218,9 @@ def test_branch_global_notification_association(tmp_path, monkeypatch, case):
         else:
             peer.history.extend(notice)
         if case == "late-registration":
-            await runner.run(until_idle())  # The wake previously projected transcript-only.
+            await runner.run(
+                until_idle()
+            )  # The wake previously projected transcript-only.
             assert not await main.next_outbound("imessage")
         if case == "inconsistent-start":
             notice[0]["data"]["cause"][0]["kind"] = "agent_completion"
@@ -1913,7 +2300,9 @@ def test_branch_global_notification_association(tmp_path, monkeypatch, case):
             assert not rows("SELECT * FROM main_thread_wakes")
             peer.release.set()
         if case in ("live-and-history", "live-conflict"):
-            await asyncio.wait_for(asyncio.gather(runner.run(until_idle()), feed_live()), 5)
+            await asyncio.wait_for(
+                asyncio.gather(runner.run(until_idle()), feed_live()), 5
+            )
         else:
             for _ in range(2):
                 main = await MainThread.open()
@@ -2458,7 +2847,9 @@ def test_turn_ownership_table(tmp_path, monkeypatch, shape, approval):
         ]
 
     async def replay(peer, path, main):
-        await asyncio.wait_for(runner_for(await MainThread.open(), path).run(until_idle()), 10)
+        await asyncio.wait_for(
+            runner_for(await MainThread.open(), path).run(until_idle()), 10
+        )
         return (
             rows("SELECT id,state FROM main_thread_events ORDER BY seq"),
             rows(
@@ -2585,9 +2976,12 @@ def test_turn_ownership_table(tmp_path, monkeypatch, shape, approval):
                 *prior_events,
                 {"id": item.id, "state": "failed" if crash else state},
             ]
-            assert rows(
-                "SELECT event_id,channel,payload FROM main_thread_outbound ORDER BY seq"
-            ) == prior_out, "a web delivery has no outbound rows"
+            assert (
+                rows(
+                    "SELECT event_id,channel,payload FROM main_thread_outbound ORDER BY seq"
+                )
+                == prior_out
+            ), "a web delivery has no outbound rows"
             assert wakes() == expected_wakes()
             if crash:
                 assert interrupted()[-1] == {"state": "failed", "reason": "interrupted"}

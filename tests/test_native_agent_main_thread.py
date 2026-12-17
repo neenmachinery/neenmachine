@@ -12,6 +12,7 @@ from nm_svc_agent.main_thread import (
     MainThread,
     Presentation,
     ReplayTurn,
+    StopRefused,
     ThreadInvariant,
 )
 
@@ -398,3 +399,80 @@ def test_admission_transaction_error_is_not_a_refusal():
         assert (await main.enqueue(item)).state == "accepted"
 
     asyncio.run(check())
+
+
+def test_stop_scope_queue_read_and_web_stop_notice():
+    """Q5: web stops any event; iMessage only its own thread's events."""
+
+    async def check():
+        main = await MainThread.open()
+        await bind_fixture(main)
+        text = await main.enqueue(inbound("text", channel="imessage"))
+        web = await main.enqueue(inbound("web", stamp=1))
+        other = await main.enqueue(
+            inbound("other", stamp=2, channel="imessage", route="other")
+        )
+        queued = await main.enqueue(inbound("queued", stamp=3, channel="imessage"))
+        for event in (web, other):
+            for expect in ("queued", "running"):
+                assert not await main.cancel(
+                    event.id, channel="imessage", external_thread="owner", expect=expect
+                ), "iMessage cannot stop web work or another thread"
+        with pytest.raises(StopRefused) as refused:
+            await main.cancel(text.id, channel="web", expect="running")
+        assert refused.value.code == "not_running"
+        assert await main.cancel(queued.id, channel="web", expect="queued")
+        assert await main.ended(queued.id) == {
+            "event_id": queued.id,
+            "channel": "imessage",
+            "reason": "cancelled_before_send",
+            "requested_by": "web",
+        }
+        assert (await main.claim_next()).id == text.id
+        with pytest.raises(StopRefused) as refused:
+            await main.cancel(text.id, channel="web", expect="queued")
+        assert refused.value.code == "not_queued"
+        assert await main.cancel(
+            text.id, channel="imessage", external_thread="owner", expect="running"
+        )
+        snapshot = await main.queue()
+        assert snapshot["active"] == {
+            "event_id": text.id,
+            "channel": "imessage",
+            "state": "dispatching",
+            "position": None,
+            "preview": "input text",
+            "sent_at": "2026-01-01T00:00:00.000000+00:00",
+            "abort_requested": True,
+        }
+        assert [(i["event_id"], i["position"]) for i in snapshot["queue"]] == [
+            (web.id, 1),
+            (other.id, 2),
+        ]
+        assert not snapshot["queue"][0]["abort_requested"]
+        # A web request upgrades the requester; iMessage cannot downgrade it.
+        assert await main.cancel(text.id, channel="web", expect="running")
+        assert await main.cancel(
+            text.id, channel="imessage", external_thread="owner", expect="running"
+        )
+        assert rows("SELECT requested_by FROM main_thread_aborts") == [
+            {"requested_by": "web"}
+        ]
+        await main.transition(text.id, "running")
+        turn = ReplayTurn("t1", "user_stop", text.delivery_id, (("r", "partial"),))
+        await main.project("root", None, [turn], "t1")
+        # A repeated projection after the abort row is gone adds nothing.
+        await main.project("root", "t1", [turn], "t1")
+        assert rows(
+            "SELECT event_id,channel,payload FROM main_thread_outbound ORDER BY seq"
+        ) == [
+            {"event_id": text.id, "channel": "imessage", "payload": "stopped from web"}
+        ]
+        assert rows("SELECT text FROM messages WHERE role='assistant'") == [
+            {"text": "partial"}
+        ]
+        assert (await main.ended(text.id))["requested_by"] == "web"
+        assert not rows("SELECT * FROM main_thread_aborts")
+        assert (await main.queue())["active"] is None
+
+    asyncio.run(asyncio.wait_for(check(), 10))
