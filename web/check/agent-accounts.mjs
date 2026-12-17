@@ -10,7 +10,7 @@ const shots = process.argv[2]
 if (!shots) throw new Error('pass a screenshot directory')
 await mkdir(shots, { recursive: true })
 const now = '2026-12-09T01:00:00Z'
-const row = { id: 'sample', title: 'morning review', updated_at: now, archived_at: null, running: false, preview: '', pending_approvals: 0 }
+const row = { id: 'sample', title: 'morning review', updated_at: now, archived_at: null, running: false, preview: '' }
 const label = 'Operations account with an intentionally long label for narrow screens'
 let feed
 const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: Number(process.env.AGENT_ACCOUNTS_PORT ?? 0), strictPort: true },
@@ -67,8 +67,7 @@ async function verify(browser, name, width, colorScheme) {
     const reply = (json, code = 200) => route.fulfill({ json, status: code })
     switch (path) {
       case '/agent/api/status': return reply({ ...status, login_callback: capable })
-      case '/agent/api/approvals': return reply({ approvals: [] })
-      case '/agent/api/main': return reply({ conversation_id: row.id, messages: [], approvals: [], warnings: [], queue: [], active: null, has_older: false, status: { state: 'ready' }, last_event_id: 0 })
+      case '/agent/api/main': return reply({ conversation_id: row.id, messages: [], warnings: [], queue: [], active: null, has_older: false, status: { state: 'ready' }, last_event_id: 0 })
       case '/agent/api/accounts': return reply({ revision: 1, accounts: accounts(), resident_conversation_id: row.id, login_callback: capable, providers: [{ id: 'codex', credentials_present: true }, { id: 'claude', credentials_present: true }] })
       case '/agent/api/accounts/switch':
         assert.deepEqual(req.postDataJSON(), { account: 'codex:backup', confirm: true })

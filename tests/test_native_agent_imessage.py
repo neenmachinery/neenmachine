@@ -934,7 +934,7 @@ async def setup(linq=None, clock=None, environ=ENV):
 
 def events():
     return rows(
-        "SELECT external_thread,external_message_id,text,authority,channel,state "
+        "SELECT external_thread,external_message_id,text,channel,state "
         "FROM main_thread_events WHERE channel='imessage' ORDER BY seq"
     )
 
@@ -957,7 +957,7 @@ def test_run_is_dormant_unless_enabled_and_configured():
     asyncio.run(within(check()))
 
 
-def test_first_enable_does_not_replay_and_a_new_text_is_read_only():
+def test_first_enable_does_not_replay_and_a_new_text_is_queued():
     async def check():
         _, _, adapter, linq, clock = await setup()
         linq.inbound(1, "old history", at=ENABLED_AT - timedelta(minutes=1))
@@ -971,13 +971,12 @@ def test_first_enable_does_not_replay_and_a_new_text_is_read_only():
                 "external_thread": CHAT,
                 "external_message_id": new,
                 "text": "yes",
-                "authority": "read_only",
                 "channel": "imessage",
                 "state": "queued",
             }
         ]
-        # A "yes" is only text: it decided no approval and sent nothing.
-        assert rows("SELECT * FROM approvals") == [] and linq.sent == {}
+        # A "yes" is only text: it sent nothing.
+        assert linq.sent == {}
         assert adapter.status()["state"] == "ready"
         assert adapter.status()["counts"] == {"accepted": 1}
 

@@ -1,8 +1,7 @@
 import { useLayoutEffect, useRef, useState, type UIEvent } from 'react'
 import { Markdown, MarkdownCopy, codeSurface } from '../Markdown'
 import { Glyph, IconButton, Note, readingStyle, StateMessage, StatusBadge } from '../ui'
-import { ApprovalCard, type Approvals } from './AgentApproval'
-import { type Approval, type Message, type Tool } from './agentApi'
+import { type Message, type Tool } from './agentApi'
 import { toolWords } from './agentTools'
 type Row = { type: 'message'; message: Message } | { type: 'tools'; key: string; tools: Tool[] }
 
@@ -35,10 +34,8 @@ const sourceList = new Intl.ListFormat('en', { style: 'long', type: 'conjunction
 function toolGroupLabel(
   steps: { words: ReturnType<typeof toolWords> }[],
   active: { words: ReturnType<typeof toolWords> }[],
-  pending: boolean,
   failed: number,
 ) {
-  if (pending) return 'Waiting for approval'
   if (active.length) {
     const verbs = [...new Set(active.map(({ words }) => words[0]))]
     return `${sourceList.format(verbs.map((verb, i) => i ? verb.toLowerCase() : verb))}…`
@@ -49,13 +46,12 @@ function toolGroupLabel(
   return sources.length === steps.length ? `Checked ${sourceList.format([...new Set(sources)])}` : 'Completed work'
 }
 
-function ToolGroup({ tools, approvals, cardFor }: { tools: Tool[]; approvals: Approvals; cardFor: (tool: Tool) => Approval | undefined }) {
-  const steps = tools.map(tool => ({ tool, words: toolWords(tool.name), approval: cardFor(tool) }))
+function ToolGroup({ tools }: { tools: Tool[] }) {
+  const steps = tools.map(tool => ({ tool, words: toolWords(tool.name) }))
   const failed = tools.filter(tool => tool.status === 'error').length
   const active = steps.filter(({ tool }) => tool.status === 'running')
-  const pending = steps.some(({ approval }) => approval?.state === 'pending')
-  const label = toolGroupLabel(steps, active, pending, failed)
-  return <li className="agent-tool-group -mt-[14px] min-w-0 font-mono text-[13px]/[20px] text-muted"><details open={pending || undefined}>
+  const label = toolGroupLabel(steps, active, failed)
+  return <li className="agent-tool-group -mt-[14px] min-w-0 font-mono text-[13px]/[20px] text-muted"><details>
     <summary className="flex min-h-target-pointer w-fit max-w-full cursor-pointer list-none items-center gap-[6px] px-[4px] pointer-coarse:min-h-target-coarse hover:bg-hover hover:text-fg [&::-webkit-details-marker]:hidden [&>.glyph:last-child]:size-[13px] [&>.glyph:last-child]:flex-none [details[open]>&>.glyph:last-child]:rotate-90 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph:last-child]:transition-transform motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph:last-child]:duration-150 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph:last-child]:ease-out">
       {active.length > 0 ? <span className="agent-spinner size-[13px] flex-none rounded-[50%] border border-(--color-line-control) border-t-fg motion-safe:animate-spin motion-safe:[animation-duration:750ms] motion-reduce:border-fg" aria-hidden="true" />
         : failed ? <span className="font-medium text-danger" aria-hidden="true">!</span> : <span className="agent-step-done flex text-positive"><Glyph name="done" /></span>}
@@ -63,12 +59,11 @@ function ToolGroup({ tools, approvals, cardFor }: { tools: Tool[]; approvals: Ap
       <span className="flex-none tabular-nums">· {tools.length} {tools.length === 1 ? 'step' : 'steps'}</span>
       <Glyph name="chevron" />
     </summary>
-    <ol className={`${codeSurface} my-1 list-none px-3 py-0.5 [&>li+li]:border-t [&>li+li]:border-code-line`} role="list">{steps.map(({ tool, words, approval }) => <li key={tool.call_id} className="tool-step">
+    <ol className={`${codeSurface} my-1 list-none px-3 py-0.5 [&>li+li]:border-t [&>li+li]:border-code-line`} role="list">{steps.map(({ tool, words }) => <li key={tool.call_id} className="tool-step">
       <div className="flex items-baseline justify-between gap-[8px] py-0.5">
         <span>{tool.status === 'running' ? `${words[0]}…` : tool.status === 'error' ? words[0] : words[1]}</span>
         <StatusBadge tone={tool.status === 'error' ? 'bad' : 'neutral'}>{tool.status === 'error' ? 'failed' : tool.status}</StatusBadge>
       </div>
-      {approval && <ApprovalCard approval={approval} approvals={approvals} />}
     </li>)}</ol>
   </details></li>
 }
@@ -125,9 +120,7 @@ export type TranscriptView = {
   messages: Message[]; tools: Tool[]; partial?: { id: string; text: string }; running: boolean; loaded: boolean
 }
 
-export function AgentTranscript({ view, sending, approvals, cardFor }: {
-  view: TranscriptView; sending: boolean; approvals: Approvals; cardFor: (tool: Tool) => Approval | undefined
-}) {
+export function AgentTranscript({ view, sending }: { view: TranscriptView; sending: boolean }) {
   const { messages, tools, partial, running, loaded } = view
   const rows = groupRows(messages, tools)
   const tail = rows.at(-1)
@@ -142,7 +135,7 @@ export function AgentTranscript({ view, sending, approvals, cardFor }: {
     onScroll={onScroll}>
     {hasRows ? <ol className="mx-auto my-0 box-border flex w-full max-w-[46rem] flex-none list-none flex-col gap-[26px] px-gutter pt-[28px] pb-[44px] [.agent-dock_&]:gap-[18px] [.agent-dock_&]:pt-[18px] [.agent-dock_&]:pb-[28px] [@media(max-width:700px)]:gap-[20px] [@media(max-width:700px)]:pt-[18px] [@media(max-width:700px)]:pb-[28px]" role="list" ref={list}>
       {rows.map((row) => {
-        if (row.type === 'tools') return <ToolGroup key={row.key} tools={row.tools} approvals={approvals} cardFor={cardFor} />
+        if (row.type === 'tools') return <ToolGroup key={row.key} tools={row.tools} />
         const { message } = row
         if (message.role === 'assistant') {
           const streaming = message.id === partial?.id

@@ -23,7 +23,6 @@ from nm_svc_agent.zeta_client import (
     MainThreadRunner,
     PublicationFailed,
     Unavailable,
-    delivery_policy,
 )
 
 # zeta b359b8892 protocol.py:301 (ZETA-522); a literal so base runs reach it.
@@ -54,19 +53,9 @@ def until_idle():
     return stop
 
 
-def policy_row(turn, authority):
-    return {
-        "id": f"{turn}:policy",
-        "role": "system",
-        "event": "delivery_tool_policy_changed",
-        "data": delivery_policy(authority)[1],
-    }
-
-
-def delivery_rows(turn, delivery, authority):
-    """One accepted delivery as zeta writes it: acceptance (policy), then input."""
-    user = {"id": turn, "role": "user", "delivery_id": delivery, "content": []}
-    return [policy_row(turn, authority), user]
+def delivery_rows(turn, delivery):
+    """One accepted delivery as zeta writes it: its input row."""
+    return [{"id": turn, "role": "user", "delivery_id": delivery, "content": []}]
 
 
 class MainPeer:
@@ -79,7 +68,8 @@ class MainPeer:
         self.history = []
         self.sends = []
         self.send_params = []
-        self.enforce = True
+        self.enforce = False
+        self.approval_mode = "ask"  # a session admitted before approvals were removed
         self.calls = []
         self.delivered = set()
         self.registrations = {}
@@ -187,7 +177,15 @@ class MainPeer:
                 }
             case "session_settings":
                 assert params == {"session_id": "root"}
-                result = {"model": "gpt-5.6-luna", "approval_mode": "ask"}
+                result = {"model": "gpt-5.6-luna", "approval_mode": self.approval_mode}
+            case "set_settings":
+                assert params == {
+                    "session_id": "root",
+                    "model": "gpt-5.6-luna",
+                    "approval_mode": "allow",
+                }
+                self.approval_mode = params["approval_mode"]
+                result = {"model": params["model"], "approval_mode": self.approval_mode}
             case "hello":
                 assert "notification_context_v1" in params["features"]
                 self.negotiated = [f for f in self.optional if f in params["features"]]
@@ -195,8 +193,7 @@ class MainPeer:
                     "protocol_version": self.version,
                     "instance_id": "main-peer",
                     "enforce_approvals": self.enforce,
-                    "default_approval_mode": "ask",
-                    "persistent_approval_grants_allowed": False,
+                    "default_approval_mode": "allow",
                     "capabilities": {
                         "features": [
                             *FEATURES,
@@ -252,19 +249,12 @@ class MainPeer:
                     "session_id",
                     "delivery_id",
                     "text",
-                    "delivery_tool_policy",
                     "host_context",
                 }
                 envelope = params["host_context"]
                 assert envelope["label"] == "channel event"
                 assert envelope["data"]["kind"] == "channel_event"
                 self.envelopes.append(envelope)
-                authority = (
-                    "interactive"
-                    if params["delivery_tool_policy"]["approval_mode"] == "ask"
-                    else "read_only"
-                )
-                assert params["delivery_tool_policy"] == delivery_policy(authority)[0]
                 delivery = params["delivery_id"]
                 assert params["session_id"] == "root" and delivery not in self.delivered
                 assert self.calls[-2] == (
@@ -281,16 +271,12 @@ class MainPeer:
                 turn = f"delivery-{delivery}"
                 self.history.extend(
                     [
-                        *delivery_rows(turn, delivery, authority),
+                        *delivery_rows(turn, delivery),
                         main_reply(turn, params["text"]),
                         main_end(turn),
                     ]
                 )
-                result = {
-                    "accepted": True,
-                    "session_id": "root",
-                    "delivery_tool_policy": delivery_policy(authority)[1],
-                }
+                result = {"accepted": True, "session_id": "root"}
             case "session_history_and_subscribe" | "session_history":
                 end = (
                     len(self.history)
@@ -493,7 +479,7 @@ def test_main_runner_blocks_without_deliveries(tmp_path, gate):
                 elif gate == "version":
                     info["protocol_version"] = "1.1"
                 elif gate == "policy":
-                    info["enforce_approvals"] = False
+                    info["enforce_approvals"] = True
             if method == "mcp_server_list":
                 items = response["result"]["data"]["items"]
                 if gate == "mcp":
@@ -522,7 +508,7 @@ def test_main_runner_blocks_without_deliveries(tmp_path, gate):
         assert rows("SELECT state FROM main_thread_events") == [{"state": "queued"}] * 2
         assert not (dict(peer.calls).keys() - {"hello", "mcp_server_list"})
         assert not rows("SELECT * FROM main_thread_outbound")
-        assert not rows("SELECT * FROM approvals")
+        assert not rows("SELECT * FROM audit_events")
 
     run_peer(tmp_path, test, GatePeer)
 
@@ -650,7 +636,7 @@ def test_main_runner_reconciles_fifo_after_interruption(
         assert await main.next_outbound("imessage") is None
         assert rows("SELECT * FROM main_thread_outbound ORDER BY id") == snapshot
         assert len(rows("SELECT id FROM messages")) == 5
-        assert not rows("SELECT * FROM approvals")
+        assert not rows("SELECT * FROM audit_events")
 
     run_peer(tmp_path, test, MainPeer)
 
@@ -687,11 +673,10 @@ def test_main_runner_z2_registration_replays_once(tmp_path, monkeypatch, fault):
                 "ttl_seconds": 60,
             }
             assert rows(
-                "SELECT event_id,authority,channel,external_thread,state FROM main_thread_causes"
+                "SELECT event_id,channel,external_thread,state FROM main_thread_causes"
             ) == [
                 {
                     "event_id": source.id,
-                    "authority": "read_only",
                     "channel": "imessage",
                     "external_thread": "owner",
                     "state": "pending",
@@ -725,7 +710,7 @@ def test_main_runner_z2_registration_replays_once(tmp_path, monkeypatch, fault):
         assert await main.next_outbound("web") is None
         assert rows("SELECT text FROM messages") == [{"text": "registered"}]
         assert rows("SELECT id FROM main_thread_events") == [{"id": source.id}]
-        assert not rows("SELECT * FROM approvals")
+        assert not rows("SELECT * FROM audit_events")
         assert not peer.sends
 
     run_peer(tmp_path, test, MainPeer)
@@ -772,9 +757,6 @@ def test_main_runner_z2_routes_only_proven_causes(tmp_path, case):
         if case == "partial":
             items = items[:1]
         if case == "reverse":
-            # Even a cause row that claims write authority cannot raise a wake.
-            with closing(connect("agent")) as db, db:
-                db.execute("UPDATE main_thread_causes SET authority='interactive'")
             peer.history.extend(main_wake("second", items[1:]))
             peer.history.extend(main_wake("first", items[:1]))
         else:
@@ -782,16 +764,14 @@ def test_main_runner_z2_routes_only_proven_causes(tmp_path, case):
         for _ in range(2):
             await runner_for(await MainThread.open(), path).run(until_idle())
         wake = rows(
-            "SELECT event_id,authority,format,verbosity,max_chunk_chars FROM main_thread_wakes ORDER BY rowid"
+            "SELECT event_id,format,verbosity,max_chunk_chars FROM main_thread_wakes ORDER BY rowid"
         )
         if case == "same-route":
             out = await main.next_outbound("imessage")
             assert out.presentation == Presentation(
                 format="plain_text", verbosity="short", max_chunk_chars=480
             )
-            assert wake[0]["authority"] == "read_only"
         elif case == "reverse":
-            assert [w["authority"] for w in wake] == ["read_only"] * 2
             assert await main.next_outbound("web") is None
             assert (await main.next_outbound("imessage")).payload == "first"
         else:
@@ -800,14 +780,13 @@ def test_main_runner_z2_routes_only_proven_causes(tmp_path, case):
             assert wake == [
                 {
                     "event_id": None,
-                    "authority": "read_only",
                     "format": None,
                     "verbosity": None,
                     "max_chunk_chars": None,
                 }
             ]
             assert rows("SELECT text FROM messages") == [{"text": "completion"}]
-        assert not rows("SELECT * FROM approvals")
+        assert not rows("SELECT * FROM audit_events")
         assert len(rows("SELECT id FROM main_thread_events")) == 2
         assert not peer.sends
         if case == "retired":
@@ -999,7 +978,7 @@ def test_main_runner_live_receive_replays_terminal(tmp_path, monkeypatch, case, 
             await main.claim_next()
             peer.delivered.add(source.delivery_id)
             terminal_rows = [
-                *delivery_rows("turn", source.delivery_id, "read_only"),
+                *delivery_rows("turn", source.delivery_id),
                 main_reply("turn", "done"),
                 main_end("turn"),
             ]
@@ -1071,7 +1050,7 @@ def test_main_runner_live_receive_replays_terminal(tmp_path, monkeypatch, case, 
             rows("SELECT id,event_id FROM main_thread_outbound ORDER BY id") == snapshot
         )
         assert len(rows("SELECT id FROM main_thread_wakes")) == (case == "z2")
-        assert not rows("SELECT * FROM approvals")
+        assert not rows("SELECT * FROM audit_events")
 
     run_peer(tmp_path, test, MainPeer)
 
@@ -1217,13 +1196,10 @@ def test_main_runner_stage_first_does_not_forge_route(tmp_path, monkeypatch, pha
             assert rows("SELECT * FROM main_thread_outbound") == original_outbound
             assert not await main.next_outbound("imessage")
             assert not await main.next_outbound("web")
-            assert not rows("SELECT * FROM approvals")
-            snapshot = rows("SELECT id,event_id,authority FROM main_thread_wakes")
+            assert not rows("SELECT * FROM audit_events")
+            snapshot = rows("SELECT id,event_id FROM main_thread_wakes")
             assert len(snapshot) == 1
-            assert (
-                snapshot[0]["event_id"] is None
-                and snapshot[0]["authority"] == "read_only"
-            )
+            assert snapshot[0]["event_id"] is None
             assert wakes is None or snapshot == wakes
             wakes = snapshot
         later = await restarted.enqueue(inbound("later"))
@@ -1332,7 +1308,7 @@ def test_abort_at_reconnect_uses_owner_and_q5_notice(tmp_path, requester):
         peer.delivered.add(item.delivery_id)
         peer.running_turn = True
         peer.history.extend(
-            [turn_start("orphan"), *delivery_rows(turn, item.delivery_id, "read_only")]
+            [turn_start("orphan"), *delivery_rows(turn, item.delivery_id)]
         )
         for channel in requester.split("-then-"):
             assert await main.cancel(
@@ -1399,7 +1375,7 @@ def test_abort_waits_for_live_echo_and_delivery_turn_start(tmp_path, second_wake
         runner._abort_if_proven = abort_if_proven
 
         def finish():
-            user = delivery_rows(turn, item.delivery_id, "interactive")[1]
+            user = delivery_rows(turn, item.delivery_id)[0]
             peer.history.extend([user, *ended_turn(turn, "user_stop", "partial")])
 
         peer.on_abort = finish
@@ -1491,11 +1467,8 @@ def test_conditional_abort_names_the_running_delivery(tmp_path, channel, request
         turn = f"delivery-{item.delivery_id}"
         peer.delivered.add(item.delivery_id)
         peer.running_turn = True
-        authority = "interactive" if channel == "web" else "read_only"
         # A wake ran before: no live echo and no replay proof is needed.
-        peer.history.extend(
-            [*main_wake("w0"), *delivery_rows(turn, item.delivery_id, authority)]
-        )
+        peer.history.extend([*main_wake("w0"), *delivery_rows(turn, item.delivery_id)])
         assert await main.cancel(
             item.id, channel=requester, external_thread="owner", expect="running"
         )
@@ -1536,7 +1509,7 @@ def test_conditional_abort_skipped_keeps_the_replayed_terminal(tmp_path, skip):
         turn = f"delivery-{item.delivery_id}"
         peer.delivered.add(item.delivery_id)
         peer.running_turn = True
-        peer.history.extend(delivery_rows(turn, item.delivery_id, "read_only"))
+        peer.history.extend(delivery_rows(turn, item.delivery_id))
         assert await main.cancel(item.id, channel="web", expect="running")
         # other_turn: a wake started after the delivery's turn ended, and it
         # completes normally. no_turn: nothing runs when zeta handles abort.
@@ -1658,7 +1631,7 @@ def test_abort_after_terminal_is_a_no_op(tmp_path):
         peer.delivered.add(item.delivery_id)
         peer.history.extend(
             [
-                *delivery_rows(turn, item.delivery_id, "read_only"),
+                *delivery_rows(turn, item.delivery_id),
                 *ended_turn(turn, "completed", "answer"),
             ]
         )
@@ -1691,7 +1664,7 @@ def test_abort_reads_frames_queued_after_the_join_first(tmp_path):
         await within(main.claim_next())
         turn = f"delivery-{item.delivery_id}"
         peer.delivered.add(item.delivery_id)
-        peer.history.extend(delivery_rows(turn, item.delivery_id, "interactive"))
+        peer.history.extend(delivery_rows(turn, item.delivery_id))
         assert await within(main.cancel(item.id, channel="web", expect="running"))
         peer.hold_turn = True  # the join says running, then agent_end follows
         runner = runner_for(await within(MainThread.open()), path)
@@ -1777,12 +1750,10 @@ def test_envelope_retry_is_byte_identical_and_oversize_is_never_sent(tmp_path):
                 "channel": "web",
                 "event_id": web.id,
                 "sent_at": "2026-01-01T00:00:00.000000+00:00",
-                "authority": "interactive",
                 "reply": reply | {"max_chunk_chars": 0},
                 "page_context": PAGE,
             },
         }
-        assert sent[2]["data"]["authority"] == "read_only"
         assert sent[2]["data"]["reply"]["channel"] == "imessage"
         assert "page_context" not in sent[2]["data"]
         assert "owner" not in canonical(sent[2]), "no external address"
@@ -1807,7 +1778,7 @@ def test_abort_residual_race_cancels_a_wake_and_keeps_routes(tmp_path):
         turn = f"delivery-{item.delivery_id}"
         peer.delivered.add(item.delivery_id)
         peer.running_turn = True
-        peer.history.extend(delivery_rows(turn, item.delivery_id, "read_only"))
+        peer.history.extend(delivery_rows(turn, item.delivery_id))
         assert await main.cancel(item.id, channel="web", expect="running")
         cancelled = [r for r in main_wake("w1") if r["role"] != "assistant"]
         cancelled[-1]["data"]["reason"] = "user_stop"
@@ -2319,7 +2290,7 @@ def test_main_runner_post_commit_publication(tmp_path, monkeypatch, kind, fault)
             assert await main.next_outbound("imessage") == out
         assert peer.sends == [first.delivery_id, following.delivery_id]
         assert await main.next_outbound("web") is None
-        assert not rows("SELECT * FROM approvals")
+        assert not rows("SELECT * FROM audit_events")
         assert len(rows("SELECT id FROM main_thread_outbound")) == 1
         assert len(rows("SELECT id FROM messages")) == 4
         assert {identity for event, identity in sent if event == "message"} == {
@@ -2701,23 +2672,20 @@ def test_branch_global_notification_association(tmp_path, monkeypatch, case):
             "history-unavailable",
             "live-and-history",
         }
-        wakes = rows("SELECT event_id,authority FROM main_thread_wakes")
+        wakes = rows("SELECT event_id FROM main_thread_wakes")
         if case == "ambiguous-work":
             assert len(wakes) == 2
-            assert all(
-                wake == {"event_id": None, "authority": "read_only"} for wake in wakes
-            )
+            assert all(wake == {"event_id": None} for wake in wakes)
             assert not rows("SELECT * FROM main_thread_outbound")
             return
         assert wakes == [
             {
                 "event_id": inbound_receipt.id if routable else None,
-                "authority": "read_only",
             }
         ]
         assert len(rows("SELECT * FROM main_thread_outbound")) == int(routable)
         assert rows("SELECT text FROM messages") == [{"text": "completion"}]
-        assert not rows("SELECT * FROM approvals") and not peer.sends
+        assert not rows("SELECT * FROM audit_events") and not peer.sends
 
     run_peer(tmp_path, test, AssociationPeer)
 
@@ -3065,7 +3033,6 @@ def test_live_reply_view_is_increments_and_skips_nested_tools(tmp_path):
             {
                 "call_id": key("main-tool", "root", "c1"),
                 "name": "bash",
-                "approval_id": None,
                 "status": "running",
                 "summary": "Running",
             }
@@ -3193,6 +3160,23 @@ OWNERSHIP = {
         "channel": "web",
         "between": [{"id": "later-notice", "role": "system", "content": []}],
     },
+    # History from before approvals were removed: zeta wrote each delivery's
+    # policy acceptance right before its input.
+    "legacy-policy-acceptance": {
+        "before": lambda turn: [
+            {
+                "id": f"{turn}:policy",
+                "role": "system",
+                "event": "delivery_tool_policy_changed",
+                "data": {
+                    "tools": "restricted",
+                    "tool_count": 2,
+                    "approval_mode": "deny",
+                    "revision": 1,
+                },
+            }
+        ]
+    },
     "crash-then-wake-open": {"crash": True, "after": main_wake("w")[:-1]},
     "crash-then-wake-closed": {
         "crash": True,
@@ -3303,26 +3287,13 @@ class OwnershipPeer(MainPeer):
     def __init__(self):
         super().__init__()
         self.shape = {}
-        self.hold = False
-        self.pending = []
-        self.decisions = []
 
     def apply(self, method, params):
-        if method in ("approve", "deny"):
-            self.pending.clear()
-            self.decisions.append(method)
-            return {
-                "result": {
-                    "accepted": True,
-                    "request_id": "request",
-                    "decision": method,
-                }
-            }
         result = super().apply(method, params)
         if method == "send" and len(self.sends) == 2:
-            self.history[-4:-4] = self.shape.get("between", [])
+            self.history[-3:-3] = self.shape.get("between", [])
         if method == "send" and len(self.sends) == 1:
-            policy, user, reply, end = self.history[-4:]
+            user, reply, end = self.history[-3:]
             turn = end["data"]["turn_id"]
             before, inside = (
                 value(turn) if callable(value) else value
@@ -3332,44 +3303,21 @@ class OwnershipPeer(MainPeer):
                 )
             )
             replies = [reply] if self.shape.get("reply", True) else []
-            segment = [*before, policy, user, *inside, *replies]
-            if self.hold:
-                self.history[-4:] = segment
-            elif self.shape.get("crash"):
-                self.history[-4:] = [*segment, *self.shape.get("after", [])]
+            segment = [*before, user, *inside, *replies]
+            if self.shape.get("crash"):
+                self.history[-3:] = [*segment, *self.shape.get("after", [])]
             else:
-                self.history[-4:] = [*segment, end]
-            if self.hold:
-                self.running_turn = True
-                self.end = end
-                call = {
-                    "id": "call",
-                    "name": "nm__nm_write",
-                    "arguments": {"action": "artifact.trash", "params": {"id": "x"}},
-                }
-                self.pending = [
-                    {"request_id": "request", "tool_call": call, "delegated": False}
-                ]
-                self.history.append(
-                    {"id": reply["id"], "event": "approval_request", **self.pending[0]}
-                )
-        if method == "session_history_and_subscribe":
-            result["result"]["status"]["pending_approvals"] = list(self.pending)
+                self.history[-3:] = [*segment, end]
         return result
 
 
-@pytest.mark.parametrize("approval", [False, True], ids=["replay", "approval"])
 @pytest.mark.parametrize("shape", OWNERSHIP)
-def test_turn_ownership_table(tmp_path, monkeypatch, shape, approval):
-    from test_native_agent_main_approvals import harness
-
+def test_turn_ownership_table(tmp_path, shape):
     row = OWNERSHIP[shape]
-    invalid = row.get("invalid") in (True, "approval" if approval else "replay")
+    invalid = row.get("invalid") in (True, "replay")
 
     def wakes():
-        return rows(
-            "SELECT id,event_id,authority FROM main_thread_wakes ORDER BY rowid"
-        )
+        return rows("SELECT id,event_id FROM main_thread_wakes ORDER BY rowid")
 
     source = None
 
@@ -3378,7 +3326,6 @@ def test_turn_ownership_table(tmp_path, monkeypatch, shape, approval):
             {
                 "id": key("main-wake", "root", w),
                 "event_id": source.id if source else None,
-                "authority": "read_only",
             }
             for w in row.get("wakes", [])
         ]
@@ -3462,7 +3409,7 @@ def test_turn_ownership_table(tmp_path, monkeypatch, shape, approval):
         assert checkpoint["block"] == ("reconciliation_invalid" if invalid else None), (
             "only an impossible shape blocks the queue"
         )
-        assert wake_rows == expected_wakes(), "wake rows and read_only authority"
+        assert wake_rows == expected_wakes(), "wake rows"
         if invalid:
             assert events == [
                 *prior_events,
@@ -3495,103 +3442,10 @@ def test_turn_ownership_table(tmp_path, monkeypatch, shape, approval):
             if crash:
                 assert terminals[-2] == {"state": "failed", "reason": "interrupted"}
                 assert ("input shaped" in text) == partial, "partial reply kept"
-        assert not rows("SELECT * FROM approvals")
+        assert not rows("SELECT * FROM audit_events")
         # A restart, and the same input again, replays to the identical state.
         assert await replay(peer, path, main) == first
         assert (await main.enqueue(inbound("shaped", channel=channel))).id == shaped.id
         assert await replay(peer, path, main) == first
 
-    async def check_approval(peer, path):
-        tools, _, _ = harness(monkeypatch)
-        shown, replayed = asyncio.Event(), asyncio.Event()
-
-        async def publish(_, kind, view):
-            if kind == "approval" and view["state"] == "pending":
-                shown.set()
-
-        main = await MainThread.open()
-        prior_events, prior_out = await seed(peer, path, main)
-        peer.hold = True
-        item = await main.enqueue(inbound("proposal"))
-        runner = runner_for(main, path, tools=tools, publish=publish)
-        reconcile = runner._reconcile_approvals
-
-        async def observed(*args):
-            await reconcile(*args)
-            replayed.set()
-
-        runner._reconcile_approvals = observed
-        task = asyncio.create_task(runner.run(until_idle()))
-        card = asyncio.create_task(shown.wait())
-        try:
-            await asyncio.wait({task, card}, timeout=5, return_when="FIRST_COMPLETED")
-            if invalid:
-                assert task.done(), "an impossible shape blocks the runner"
-                assert (await main.checkpoint())["block"] == "reconciliation_invalid"
-                assert not rows("SELECT * FROM approvals")
-                return
-            assert peer.decisions == [], "replay denied the live web approval"
-            assert card.done() and not task.done(), "the web approval card is live"
-            replayed.clear()
-            # Replay the same running segment again inside the connection.
-            await peer.live_terminal("delivery_tool_policy_changed")
-            await asyncio.wait_for(replayed.wait(), 10)
-            assert peer.decisions == [], "replay denied the live web approval"
-            assert rows("SELECT state FROM approvals") == [{"state": "pending"}]
-            assert wakes() == ([] if crash else expected_wakes())
-            peer.pending.clear()
-            if crash:
-                # A hard crash writes no terminal; restart recovery aborts
-                # the stale approval, and a post-restart wake may follow.
-                abort = {
-                    "id": "abort",
-                    "event": "approval_end",
-                    "request_id": "request",
-                    "data": {"decision": "abort"},
-                }
-                peer.history.extend([abort, *row.get("after", [])])
-            else:
-                peer.history.append(peer.end)
-            peer.running_turn = False
-            await peer.live_terminal()
-            await asyncio.wait_for(task, 10)
-            # A shape only its terminal proves malformed blocks there instead.
-            ended = row.get("invalid") != "replay"
-            assert (await main.checkpoint())["block"] == (
-                None if ended else "reconciliation_invalid"
-            )
-            state = "completed" if ended else "running"
-            assert rows("SELECT id,state FROM main_thread_events ORDER BY seq") == [
-                *prior_events,
-                {"id": item.id, "state": "failed" if crash else state},
-            ]
-            assert (
-                rows(
-                    "SELECT event_id,channel,payload FROM main_thread_outbound ORDER BY seq"
-                )
-                == prior_out
-            ), "a web delivery has no outbound rows"
-            assert wakes() == expected_wakes()
-            if crash:
-                assert interrupted()[-1] == {"state": "failed", "reason": "interrupted"}
-                assert rows("SELECT state FROM approvals") == [{"state": "expired"}]
-                assert peer.decisions == []
-                # A restart, and a duplicate replay, give identical rows.
-                before = (
-                    rows("SELECT id,state FROM main_thread_events ORDER BY seq"),
-                    rows(
-                        "SELECT event_id,channel,payload FROM main_thread_outbound"
-                        " ORDER BY seq"
-                    ),
-                    wakes(),
-                    {k: (await main.checkpoint())[k] for k in ("block", "cursor")},
-                )
-                settled = await replay(peer, path, main)
-                assert settled[:4] == before
-                assert await replay(peer, path, main) == settled
-        finally:
-            for pending in (task, card):
-                pending.cancel()
-            await asyncio.gather(task, card, return_exceptions=True)
-
-    run_peer(tmp_path, check_approval if approval else check_replay, OwnershipPeer)
+    run_peer(tmp_path, check_replay, OwnershipPeer)

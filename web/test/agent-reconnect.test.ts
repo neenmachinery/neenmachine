@@ -82,7 +82,7 @@ async function withThread(fetch: (url: string, options?: RequestInit) => Respons
 }
 
 const snapshot = () => Response.json({
-  conversation_id: 'main', last_event_id: 7, messages: [], has_older: false, approvals: [], warnings: [],
+  conversation_id: 'main', last_event_id: 7, messages: [], has_older: false, warnings: [],
   status: { state: 'ready' }, queue: [], active: null,
 } satisfies MainSnapshot)
 

@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from 'react'
 import { Ago } from '../Time'
 import { Button, Note, StateMessage } from '../ui'
 import { useUrlParams } from '../urlParams'
-import { type Approvals } from './AgentApproval'
 import { plainPreview } from './agentApi'
 import { type LegacyRow, type LegacySnapshot, readHistory, readLegacy } from './agentMainApi'
 import { AgentTranscript } from './AgentTranscript'
@@ -25,7 +24,7 @@ function useRead<T>(read: (signal: AbortSignal) => Promise<T>, key: string) {
   return { value: current?.value, error: !!current?.error, retry: () => setAttempt((n) => n + 1) }
 }
 
-function Detail({ id, approvals, onBack }: { id: string; approvals: Approvals; onBack: () => void }) {
+function Detail({ id, onBack }: { id: string; onBack: () => void }) {
   const { value, error, retry } = useRead<LegacySnapshot>((signal) => readLegacy(id, signal), id)
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => heading.current?.focus({ preventScroll: true }), [])
@@ -40,11 +39,11 @@ function Detail({ id, approvals, onBack }: { id: string; approvals: Approvals; o
     </div>
     {error ? <StateMessage role="alert" message="cannot load this conversation." action={<Button onClick={retry}>retry</Button>} />
       : <AgentTranscript view={{ messages: value?.messages ?? [], tools: [], running: false, loaded: !!value }}
-        sending={false} approvals={approvals} cardFor={() => undefined} />}
+        sending={false} />}
   </section>
 }
 
-export function AgentHistory({ approvals, onClose }: { approvals: Approvals; onClose: () => void }) {
+export function AgentHistory({ onClose }: { onClose: () => void }) {
   const { value: rows, error, retry } = useRead<LegacyRow[]>(readHistory, 'history')
   const params = useUrlParams()
   const open = params.get('history')
@@ -64,7 +63,7 @@ export function AgentHistory({ approvals, onClose }: { approvals: Approvals; onC
       </h2>
       <Button onClick={onClose}>back to main agent</Button>
     </div>
-    {open ? <Detail key={open} id={open} approvals={approvals} onBack={() => navigate('/agent?history', { replace: true })} />
+    {open ? <Detail key={open} id={open} onBack={() => navigate('/agent?history', { replace: true })} />
       : <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-label="legacy conversations" tabIndex={0}>
         <Note className="mx-gutter! my-3! max-w-none! text-[13px]/[20px]!">conversations from before the main thread. you can read them; new messages go to the main agent.</Note>
         {error ? <StateMessage role="alert" message="cannot load legacy history." action={<Button onClick={retry}>retry</Button>} />

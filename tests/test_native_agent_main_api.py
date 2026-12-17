@@ -89,33 +89,15 @@ def test_web_message_is_interactive_web_and_idempotent():
                 }
             assert len(admitted) == 1
         assert rows(
-            """SELECT id,channel,external_thread,external_message_id,authority
-            FROM main_thread_events"""
+            "SELECT id,channel,external_thread,external_message_id FROM main_thread_events"
         ) == [
             {
                 "id": receipt["event_id"],
                 "channel": "web",
                 "external_thread": "web",
                 "external_message_id": delivery,
-                "authority": "interactive",
             }
         ]
-
-    asyncio.run(check())
-
-
-def test_approval_decision_requires_serve_identity():
-    async def check():
-        _, _, client, _ = await mounted()
-        async with client:
-            url = "/agent/api/approvals/a-1/approve"
-            anonymous = await within(client.post(url))
-            assert anonymous.status_code == 403
-            assert anonymous.json()["code"] == "authentication_required"
-            # Passed the identity gate: refused only because nothing is pending.
-            signed = await within(client.post(url, headers=USER))
-            assert signed.status_code == 409
-            assert signed.json()["code"] == "not_pending"
 
     asyncio.run(check())
 

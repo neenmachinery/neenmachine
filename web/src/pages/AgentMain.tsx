@@ -5,11 +5,9 @@ import type { ReactNode } from 'react'
 import { useAgentPageContext } from '../AgentContextRef'
 import { useUrlParams } from '../urlParams'
 import { AgentAccounts } from './AgentAccounts'
-import { ApprovalCard } from './AgentApproval'
-import type { Approval, Decision, Tool } from './agentApi'
 import { AgentHistory } from './AgentHistory'
 import { type BlockKind, limitReached, type SearchHit, searchMain, type Warning } from './agentMainApi'
-import { afterRender, land, MainQueue } from './MainQueue'
+import { MainQueue } from './MainQueue'
 import { AgentTranscript } from './AgentTranscript'
 import { useResidentThread } from './MainThreadOwner'
 import { type MainThread } from './useMainThread'
@@ -144,11 +142,11 @@ function Search({ query }: { query: string }) {
   </div>
 }
 
-// A held Enter or Space repeats its keydown; on a queue or approval control each repeat would act on whatever has focus
+// A held Enter or Space repeats its keydown; on a queue control each repeat would act on whatever has focus
 // next. Only a fresh key press acts there.
 function ignoreHeldKeys(event: KeyboardEvent) {
   if (event.repeat && (event.key === 'Enter' || event.key === ' ') && event.target instanceof HTMLButtonElement
-    && event.target.closest('[data-event], article')) event.preventDefault()
+    && event.target.closest('[data-event]')) event.preventDefault()
 }
 
 export function Component() {
@@ -167,8 +165,6 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   const historyButton = useRef<HTMLAnchorElement>(null)
   const ownField = useRef<HTMLTextAreaElement>(null)
   const field = fieldRef ?? ownField
-  const tray = useRef<HTMLElement>(null)
-  const approvalsHeading = useRef<HTMLHeadingElement>(null)
   const summary = useRef<HTMLElement | null>(null)
   const summaryRef = (el: HTMLElement | null) => { summary.current = el }
   const returning = useRef(false)
@@ -177,35 +173,18 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
     returning.current = false
   }, [history])
   const { active, queue } = thread
-  const owner = thread.approvals
-  // The shape the shared ApprovalCard takes: a decision that resolves to nothing.
-  const approvals = { ...owner, async decide(approval: Approval, decision: Decision) { await owner.decide(approval, decision) } }
-  // Tray cards only: after a confirmed decision the card's buttons are gone, so focus the next waiting card itself (never
-  // its decision buttons, so a second Enter cannot approve it), else the approvals heading. An inline transcript card keeps
-  // the reader's place.
-  const trayApprovals = { ...approvals, async decide(approval: Approval, decision: Decision) {
-    const index = owner.pending.findIndex((row) => row.id === approval.id)
-    if (!await owner.decide(approval, decision)) return
-    afterRender(() => land(tray.current?.querySelectorAll('[data-approval]')[index], tray.current?.querySelector('[data-approval]'),
-      approvalsHeading.current, summary.current))
-  } }
-  const cards = new Map(approvals.pending.map((row) => [row.id, row]))
-  for (const row of approvals.settled.values()) cards.set(row.id, row)
-  const cardFor = (tool: Tool) => tool.approval_id ? cards.get(tool.approval_id)
-    : [...cards.values()].reverse().find((row) => row.call_id === tool.call_id)
   const shown = status(thread)
   // The phone header names the block without its cause or reset: the composer line right below says those once.
   const badge = desktop || thread.kind === 'ready' ? shown.text : shown.text.replace(/ \(.*\)$|; resets.*$/, '')
   const q = query.trim().slice(0, 200)
   const conversation = !!thread.conversationId
   const empty = conversation && !thread.messages.length && !thread.tools.length && !thread.partial
-  // The phone folds the queue and the approvals into one summary row; it names waiting approvals above the fold.
+  // The phone folds the queue into one summary row.
   const waiting = queue.filter((item) => item.event_id !== active?.event_id).length
-  const pending = approvals.pending.length
   // Nothing to expand: the summary is plain text, not a toggle.
-  const idle = !!thread.conversationId && !active && !waiting && !pending
+  const idle = !!thread.conversationId && !active && !waiting
   const collapsed = !desktop && (!expanded || idle)
-  const counts = `${active ? 'running 1' : 'idle'} · waiting ${waiting}${pending ? ` · ${pending} approval${pending > 1 ? 's' : ''}` : ''}`
+  const counts = `${active ? 'running 1' : 'idle'} · waiting ${waiting}`
   const Surface = compact ? 'section' : 'main'
   return <Surface onKeyDownCapture={ignoreHeldKeys} className={`agent-main mx-auto box-border flex min-h-0 h-full w-full max-w-data flex-col ${compact ? '' : 'px-12 pt-6 max-[900px]:px-5 max-[700px]:px-0 max-[700px]:pt-3 max-[700px]:[&_button]:min-h-target-coarse'}`}>
     {compact ? <header className="flex min-w-0 items-center gap-2 bg-toolbar px-gutter">
@@ -219,7 +198,7 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
         <Link ref={historyButton} to="/agent?history" className={buttonStyle}>legacy history</Link>
       </div>} />
     </div></>}
-    {history ? <AgentHistory approvals={approvals} onClose={() => { returning.current = true; navigate('/agent', { replace: true }) }} /> : <>
+    {history ? <AgentHistory onClose={() => { returning.current = true; navigate('/agent', { replace: true }) }} /> : <>
       {!compact && <div className="grid shrink-0 gap-2 bg-toolbar px-gutter py-1.5 [&_.search-field]:w-full [&_.search-field]:max-w-[26rem]">
         <SearchField label="search the main thread" placeholder="search the main thread" value={query} onChange={(value) => setQuery(value.slice(0, 200))} />
       </div>}
@@ -231,28 +210,16 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
             ? <StateMessage role="alert" message={`${thread.loadError} retrying…`} />
             : empty ? <StateMessage message="no messages yet. write below or text the agent." />
             : <AgentTranscript view={{ messages: thread.messages, tools: thread.tools, partial: thread.partial, running: !!active,
-              loaded: conversation }} sending={!!thread.delivery.outgoing} approvals={approvals} cardFor={cardFor} />}
+              loaded: conversation }} sending={!!thread.delivery.outgoing} />}
         </div>
         <div className="min-w-0 [main_&]:min-[1100px]:col-start-1 [main_&]:min-[1100px]:row-start-2"><Composer thread={thread} field={field} compact={compact} /></div>
-        <aside className="grid min-h-0 min-w-0 content-start gap-3 overflow-y-auto overscroll-contain pb-3 max-h-[28dvh] [main_&]:min-[1100px]:max-h-none [main_&]:min-[1100px]:col-start-2 [main_&]:min-[1100px]:row-span-2 [main_&]:min-[1100px]:row-start-1 [main_&]:min-[1100px]:border-s [main_&]:min-[1100px]:border-line-soft [main_&]:min-[1100px]:pt-2 max-[700px]:pb-1" aria-label="queue and approvals">
+        <aside className="grid min-h-0 min-w-0 content-start gap-3 overflow-y-auto overscroll-contain pb-3 max-h-[28dvh] [main_&]:min-[1100px]:max-h-none [main_&]:min-[1100px]:col-start-2 [main_&]:min-[1100px]:row-span-2 [main_&]:min-[1100px]:row-start-1 [main_&]:min-[1100px]:border-s [main_&]:min-[1100px]:border-line-soft [main_&]:min-[1100px]:pt-2 max-[700px]:pb-1" aria-label="queue">
           {!desktop && conversation && <div className="px-gutter">{idle
             ? <p ref={summaryRef} tabIndex={-1} className="m-0 flex min-h-target-coarse items-center px-2 font-mono text-[13px]/[20px] text-muted tabular-nums outline-none focus-visible:focus-indicator">{counts}</p>
             : <Button ref={summaryRef} className="w-full justify-between! px-2!" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
               <span className="min-w-0 text-start wrap-anywhere tabular-nums">{thread.conversationId ? counts : 'queue'}</span><span className="shrink-0 text-muted">{expanded ? 'hide' : 'show'}</span>
             </Button>}</div>}
           <MainQueue thread={thread} collapsed={collapsed} fallback={() => summary.current} />
-          <section ref={tray} className="mx-auto box-border grid w-full max-w-[46rem] gap-2 px-gutter empty:hidden" aria-label="pending approvals">
-            {!collapsed && <>
-              <h2 ref={approvalsHeading} tabIndex={-1} className="m-0 font-mono text-[13px]/[20px] font-normal text-muted outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
-                approvals {thread.conversationId && <span className="tabular-nums">· {pending} pending</span>}
-              </h2>
-              {approvals.pending.map((approval) => <div key={approval.id} data-approval="" role="group" tabIndex={-1}
-                aria-label={`approval: ${approval.action} ${approval.target.label}`} className="min-w-0 outline-none focus-visible:focus-indicator">
-                <ApprovalCard approval={approval} approvals={trayApprovals} />
-              </div>)}
-            </>}
-            {approvals.error && <Note tone="danger" className="my-0! max-w-none! text-[13px]/[20px]!"><p className="m-0" role="alert">{approvals.error}</p></Note>}
-          </section>
           <p className="sr-only" role="status" aria-live="polite">{thread.announcement}</p>
         </aside>
       </div>
