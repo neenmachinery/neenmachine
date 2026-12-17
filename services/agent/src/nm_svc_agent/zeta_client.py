@@ -2098,8 +2098,14 @@ class MainThreadRunner:
                 ) from None
             raise
         cursor = (await self.thread.checkpoint())["cursor"]
+        active = await self.thread.active()
         completed, next_cursor, segment, owner = completed_turns(
-            session, rows, cursor, self._live_associations
+            session,
+            rows,
+            cursor,
+            self._live_associations,
+            active and active.delivery_id,
+            idle,
         )
         await self.thread.budget_events(
             [
@@ -2108,9 +2114,6 @@ class MainThreadRunner:
                 if row.get("event") == WINDOW_CHANGED
             ]
         )
-        if idle and owner.kind == "delivery":
-            raise ThreadInvariant("idle history has an unterminated turn")
-        active = await self.thread.active()
         foreground = _prove_replay_policy(active, completed, segment, owner, idle)
         await self._reconcile_approvals(
             client, session, active, rows, frames, idle, foreground
@@ -2145,7 +2148,11 @@ class MainThreadRunner:
         }
         async with self._approval_lock:
             await self._settle_orphans(
-                session, active, approval_decisions(rows), pending, idle
+                session,
+                active,
+                approval_decisions(rows, active and active.delivery_id, idle),
+                pending,
+                idle,
             )
             await self._propose_pending(client, session, owner, frames, live, proposals)
 

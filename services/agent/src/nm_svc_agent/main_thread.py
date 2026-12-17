@@ -23,6 +23,7 @@ from .approvals import GENERALIZED
 from .conversations import _Database, insert_conversation, key, message, now
 
 EVENT_LIMIT = 200
+INTERRUPT_NOTICE = "interrupted; please send it again"
 
 Channel = Literal["web", "imessage"]
 
@@ -808,7 +809,7 @@ def _project_turn(db, conversation, session, turn):
     event = None
     if turn.delivery_id:
         event = db.execute(
-            "SELECT id,state,text FROM main_thread_events WHERE delivery_id=?",
+            "SELECT id,state,text,channel FROM main_thread_events WHERE delivery_id=?",
             (turn.delivery_id,),
         ).fetchone()
         if not event or event["state"] not in (
@@ -852,6 +853,9 @@ def _project_turn(db, conversation, session, turn):
                 (*values[2:], wake),
             )
         owner = source.event_id
+    # A crash interrupted this text turn: its partial replies stay web-only,
+    # and the sender gets one notice instead.
+    notice = turn.terminal == "interrupted" and event["channel"] == "imessage"
     for source_id, text in turn.replies:
         id = key("main-reply", session, source_id)
         _project_message(db, conversation, message(id, "assistant", text))
@@ -859,14 +863,18 @@ def _project_turn(db, conversation, session, turn):
             db.execute(
                 "INSERT OR IGNORE INTO main_thread_reply_wakes VALUES (?,?)", (id, wake)
             )
-        if owner:
+        if owner and not notice:
             _record_outbound(db, owner, id, text)
+    if notice:
+        id = key("main-interrupt-notice", event["id"])
+        _record_outbound(db, owner, id, INTERRUPT_NOTICE)
     if event:
         state = {
             "completed": "completed",
             "user_stop": "cancelled",
             "error": "failed",
             "disconnect": "cancelled",
+            "interrupted": "failed",
         }.get(turn.terminal)
         if state is None:
             raise ThreadInvariant("unknown delivery outcome")
