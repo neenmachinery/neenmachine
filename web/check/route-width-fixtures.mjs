@@ -134,7 +134,7 @@ async function openTrashBatch(page) {
   const date = await batch.locator(`time[datetime="${projectBatch.deleted_at}"]`).innerText()
   assert.ok(date.trim(), 'the selected batch renders its deletion date')
   assert.equal(await batch.innerText().then(text => text.replace(/\s+/g, ' ').trim()), [
-    `${projectBatch.key} · ${projectBatch.title}`, `project · ${trashProject.name} (${trashProject.key})`,
+    `${projectBatch.key} · ${projectBatch.title}`, `project ${trashProject.name} (${trashProject.key})`,
     '2 arcs · 13 tickets · 4 docs', `deleted ${date} · by ${projectBatch.deleted_by.name}`, 'restore',
   ].join(' '))
   await heading.press(page.context().browser().browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab')
