@@ -295,6 +295,15 @@ def test_agent_login_uses_pinned_executable_and_private_environment(
     assert calls == []
 
     (release.parent.parent / "zeta").symlink_to(release)
+    home = data / "agent/zeta"
+    home.mkdir(parents=True, mode=0o700)
+    manifest = home / "storage-format.json"
+    manifest.write_bytes(b'{"writer_epoch":16}\n')
+    with pytest.raises(ValueError, match="is at epoch 16"):
+        agent_zeta.login(tmp_path, data, provider, account)
+    assert calls == []
+    assert not (data / "agent/accounts").exists()
+    manifest.write_bytes(b'{"writer_epoch":17}\n')
     assert agent_zeta.login(tmp_path, data, provider, account) == 7
     env = {
         "HOME": str(data / "agent/home"),
@@ -315,10 +324,7 @@ def test_agent_login_uses_pinned_executable_and_private_environment(
 @pytest.mark.parametrize(
     ("raw", "error"),
     [
-        (
-            b'{"writer_epoch":16}\n',
-            "zeta storage-format advance --expected-epoch 16 --target-epoch 17",
-        ),
+        (b'{"writer_epoch":16}\n', "is at epoch 16"),
         (b'{"writer_epoch":15}', "unexpected epoch"),
         (b'{"writer_epoch":18}', "unexpected epoch"),
         (b'{"writer_epoch":-1}', "invalid"),
@@ -338,7 +344,11 @@ def test_agent_login_uses_pinned_executable_and_private_environment(
     ],
 )
 def test_activate_refuses_storage_before_provision(tmp_path, monkeypatch, raw, error):
-    data = tmp_path / "data"
+    repo = tmp_path / "test repo"
+    repo.mkdir()
+    pin = "b" * 40
+    (repo / "zeta.rev").write_text(f"{pin}\n")
+    data = tmp_path / "test data"
     home = data / "agent/zeta"
     home.mkdir(parents=True)
     (home / "sessions").mkdir()
@@ -350,16 +360,26 @@ def test_activate_refuses_storage_before_provision(tmp_path, monkeypatch, raw, e
         "install",
         lambda *_: pytest.fail("provisioned before storage check"),
     )
-    with pytest.raises(ValueError, match=error):
+    with pytest.raises(ValueError, match=error) as exc:
         agent_zeta.activate(
-            tmp_path,
+            repo,
             None,
             None,
-            (tmp_path / "agent.plist", None),
+            (repo / "agent.plist", None),
             data,
             None,
             8100,
             None,
+        )
+    if error == "is at epoch 16":
+        executable = repo / ".cache/zeta-releases" / pin / ".venv/bin/zeta"
+        assert str(exc.value) == (
+            f"{home} is at epoch 16; stop agent and agent-zeta with bin/nm down agent, "
+            "verify a full owner-only backup, and verify the exact pinned release. "
+            "If absent, provision and verify that exact release offline first. "
+            "With both jobs stopped, run offline:\n"
+            f"env 'ZETA_HOME={home}' '{executable}' storage-format advance "
+            "--expected-epoch 16 --target-epoch 17"
         )
     assert (manifest.read_bytes() if manifest.exists() else None) == raw
 
