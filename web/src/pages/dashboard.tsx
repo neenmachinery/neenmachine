@@ -5,7 +5,7 @@ import { Ago, date, Time } from '../Time'
 import { size } from '../size'
 import { readJson } from '../api'
 import { buttonStyle, Button, PageHeader, Glyph, Facts, Meter, Note, StatGrid, StatusBadge } from '../ui'
-import { dashboardQuery, type Job, type Service } from './dashboardQuery'
+import { dashboardQuery, type Job, type Service, type Storage } from './dashboardQuery'
 
 const failed = (job: Job) => job.last_run_at !== null && job.status !== 'ok'
 
@@ -75,6 +75,10 @@ function ServicePanel({ service, revision }: { service: Service | undefined; rev
 const serviceGlyph: Record<string, string> = { activity: 'audio', agent: 'terminal', artifacts: 'folder', board: 'table', dashboard: 'terminal', relay: 'open-page', tasks: 'done' }
 
 const groupHeading = 'm-0 flex h-[48px] items-center bg-toolbar px-[16px] font-mono text-sm font-semibold'
+
+export function storageVolumes({ data, artifacts, shared }: Storage) {
+  return shared ? [['Shared volume', data]] as const : [['Data', data], ['Artifacts', artifacts]] as const
+}
 
 type ActivityRow = { id: number; title: string; occurred_at: string }
 const recentActivity = {
@@ -153,10 +157,7 @@ export function Component() {
           <section aria-labelledby="home-storage">
             <h2 className={groupHeading} id="home-storage">Storage</h2>
             {data && <>
-              <div className="mt-3"><StatGrid rows={(data.storage.shared
-                ? [['Shared volume', data.storage.data]] as const
-                : [['Data', data.storage.data], ['Artifacts', data.storage.artifacts]] as const
-              ).map(([label, disk]) => [label, disk ? <>
+              <div className="mt-3"><StatGrid rows={storageVolumes(data.storage).map(([label, disk]) => [label, disk ? <>
                 {size(disk.free)} <span className="text-xs text-muted">free</span>
                 <span className="block pb-2 text-xs text-muted">{size(disk.total)} total</span>
                 <Meter label={`${label} used`} value={disk.total - disk.free} max={disk.total} />
