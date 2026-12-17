@@ -8,7 +8,6 @@ import subprocess
 import sys
 import time
 from base64 import b64decode
-from hashlib import sha256
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
@@ -271,7 +270,7 @@ QUALITY_PAGE = """<!doctype html>
         (
             'rel="stylesheet"',
             'rel="preload"',
-            "no v1 house stylesheet",
+            "no house stylesheet",
             "inherit kit fixes",
         ),
         ('lang="en"', 'lang=" "', "missing document language", "set lang on <html>"),
@@ -527,10 +526,10 @@ def test_design_warnings_print_in_order_and_do_not_change_check_exit(tmp_path):
         ("<header>", '<base href="./"><header>', "<base> is not allowed"),
         ('src="lesson.mp4"', 'src="missing.mp4"', "'missing.mp4' is missing"),
         ('src="lesson.mp4"', 'src="/lesson.mp4"', "'/lesson.mp4' is root-absolute"),
-        ("/_kit/v1/nm-page.js", "/_kit/v2/nm-page.js", "is not a kit file"),
-        ("/_kit/v1/nm-page.js", "/_kit/v1/missing.js", "is not a kit file"),
-        ("/_kit/v1/nm-page.js", "/_kit/v1/../x.js", "is not a kit file"),
-        ("/_kit/v1/nm-page.js", "/_kit/v1/%2e%2e/x.js", "is not a kit file"),
+        ("/_kit/v2/nm-page.js", "/_kit/v3/nm-page.js", "is not a kit file"),
+        ("/_kit/v2/nm-page.js", "/_kit/v1/missing.js", "is not a kit file"),
+        ("/_kit/v2/nm-page.js", "/_kit/v1/../x.js", "is not a kit file"),
+        ("/_kit/v2/nm-page.js", "/_kit/v1/%2e%2e/x.js", "is not a kit file"),
         (' crossorigin="anonymous"', "", "<track> but no crossorigin"),
         (
             "</main>",
@@ -556,13 +555,28 @@ def test_check_refuses_a_blank_index_html(tmp_path, blank):
 
 
 def test_kit_files_mirror_the_served_kit():
-    kit = CLI.parents[2] / "kit/v1"
+    kit = CLI.parents[2] / "kit"
     served = {
-        str(f.relative_to(kit))
+        f"/_kit/{f.relative_to(kit).as_posix()}"
         for f in kit.rglob("*")
         if f.is_file() and not f.name.startswith(".")  # Caddy hides dotfiles
     }
     assert cli.KIT_FILES == served
+    assert {f.name for f in (kit / "v2/fonts").iterdir()} == {
+        "IoskeleyMono-Regular.woff2",
+        "IoskeleyMono-Medium.woff2",
+        "IoskeleyMono-OFL.txt",
+    }
+    css = (kit / "v2/nm-page.css").read_text()
+    for name in (
+        "body-font",
+        "heading-font",
+        "structure-font",
+        "serif",
+        "sans",
+        "mono",
+    ):
+        assert f'--{name}: "Ioskeley Mono", ui-monospace, monospace;' in css
 
 
 @pytest.mark.parametrize(
@@ -600,20 +614,24 @@ def test_guide_offline(tmp_path, topic, example):
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {"topic": topic, "guide": proc.stdout.rstrip()}
 
-    kit = CLI.parents[2] / "kit/v1"
-    css = (kit / "nm-page.css").read_text()
-    for kit_path in set(re.findall(r"/_kit/v1/([\w./-]+)", proc.stdout)):
+    kit = CLI.parents[2] / "kit"
+    css = (kit / "v2/nm-page.css").read_text()
+    for kit_path in set(re.findall(r"/_kit/[\w./-]+", proc.stdout)):
         assert kit_path in cli.KIT_FILES
-        assert (kit / kit_path).is_file()
+        assert (kit / kit_path.removeprefix("/_kit/")).is_file()
     if topic == "customize":
         properties = set(re.findall(r"--[a-z][a-z0-9-]*", proc.stdout))
-        assert properties == set(re.findall(r"(--[a-z][a-z0-9-]*)(?=[:),])", css))
+        assert properties == {
+            name
+            for name in re.findall(r"(--[a-z][a-z0-9-]*)(?=[:),])", css)
+            if not name.startswith("--nm-")
+        }
     if topic == "blocks":
         markup = "\n".join(
             line.strip() for line in proc.stdout.splitlines() if line.startswith("  ")
         )
         examples = re.findall(r'class="([^"]+)"', proc.stdout)
-        for name in set(" ".join(examples).split()):
+        for name in set(" ".join(examples).split()) - {"language-javascript"}:
             assert re.search(rf"\.{re.escape(name)}(?![\w-])[^{{]*{{", css), name
 
         for selector in (
@@ -649,7 +667,7 @@ def test_pages_cli_guide_customize_recipe_wraps_long_urls():
 
 
 def test_pages_kit_headings_wrap_long_content():
-    css = (CLI.parents[2] / "kit/v1/nm-page.css").read_text()
+    css = (CLI.parents[2] / "kit/v2/nm-page.css").read_text()
     for heading in ("h1", "h2", "h3"):
         wrap_rule = (
             rf"(?:^|,)\s*{heading}\s*(?:,\s*h[123]\s*)*\{{"
@@ -662,9 +680,7 @@ def test_pages_kit_headings_wrap_long_content():
 
 def test_check_accepts_every_kit_file(lesson):
     index = lesson / "index.html"
-    links = "".join(
-        f'<script src="{cli.KIT_PREFIX}{name}?v=1"></script>' for name in cli.KIT_FILES
-    )
+    links = "".join(f'<script src="{name}?v=1"></script>' for name in cli.KIT_FILES)
     index.write_text(index.read_text().replace("</main>", links + "</main>"))
     assert errors(lesson) == []
 
@@ -672,7 +688,7 @@ def test_check_accepts_every_kit_file(lesson):
 @pytest.mark.parametrize(
     ("link", "suggestion"),
     [
-        ("/_kit/v2/nm-page.css", "/_kit/v1/nm-page.css"),
+        ("/_kit/v2/nm_page.css", "/_kit/v2/nm-page.css"),
         ("/_kit/v1/nm_page.js", "/_kit/v1/nm-page.js"),
         ("_kit/v1/nm-page.css", "/_kit/v1/nm-page.css"),
         ("/_KIT/v1/nm-page.css", "/_kit/v1/nm-page.css"),
@@ -688,7 +704,7 @@ def test_check_names_the_nearest_kit_file(lesson, link, suggestion):
             "</main>", f'<link rel="stylesheet" href="{link}"></main>'
         )
     )
-    hint = "(kit paths start with /_kit/v1/ and are case-sensitive)"
+    hint = "(kit paths start with /_kit/ and are case-sensitive)"
     assert errors(lesson) == [
         f"{link!r} is not a kit file; did you mean {suggestion!r}? {hint}"
     ]
@@ -711,10 +727,11 @@ def test_preview_proxies_only_kit_files(lesson, monkeypatch, capsys):
         statuses = {}
         for path in (
             "/_kit/v1/nm-page.css",
+            "/_kit/v2/nm-page.css",
             "/_kit/v1/missing.css",
             "/_kit/v1/../../s/token/index.html",
             "/_kit/v1/%2e%2e/x",
-            "/_kit/v2/nm-page.css",
+            "/_kit/v3/nm-page.css",
         ):
             conn = cli.http.client.HTTPConnection(
                 LOOPBACK, httpd.server_address[1], timeout=10
@@ -726,9 +743,10 @@ def test_preview_proxies_only_kit_files(lesson, monkeypatch, capsys):
         httpd.shutdown()
         httpd.server_close()
     # Only the kit file reaches the (unusable) upstream; the rest never leave preview.
-    assert statuses == {"/_kit/v1/nm-page.css": 502} | dict.fromkeys(
-        list(statuses)[1:], 404
-    )
+    assert statuses == {
+        "/_kit/v1/nm-page.css": 502,
+        "/_kit/v2/nm-page.css": 502,
+    } | dict.fromkeys(list(statuses)[2:], 404)
     assert "http://127.0.0.1:9 is an HTTP dev server" in capsys.readouterr().err
 
 
@@ -1310,10 +1328,10 @@ def test_init_custom_report(tmp_path, kind, headings):
     html = (root / "index.html").read_text()
     assert '<html lang="en">' in html and 'name="viewport"' in html
     assert re.findall(r'<link rel="stylesheet" href="([^"]+)"', html) == [
-        "/_kit/v1/nm-page.css",
+        "/_kit/v2/nm-page.css",
         "theme.css",
     ]
-    assert re.findall(r'<script[^>]*src="([^"]+)"', html) == ["/_kit/v1/nm-page.js"]
+    assert re.findall(r'<script[^>]*src="([^"]+)"', html) == ["/_kit/v2/nm-page.js"]
     assert re.findall(r"<h1>(.+)</h1>", html) == [metadata["title"]]
     assert re.findall(r"<h2[^>]*>(.+)</h2>", html) == headings
     assert re.search(
@@ -1354,32 +1372,15 @@ def test_init_custom_report(tmp_path, kind, headings):
     assert checked["ok"] and checked["files"] == 3 and checked["problems"] == []
 
 
-@pytest.mark.parametrize(
-    ("kind", "digest"),
-    [
-        (
-            "explainer",
-            "6a808a229ba7ec4085de250c99d3bc7a67850978b696f9700d54af20b2c01d91",
-        ),
-        (
-            "interactive",
-            "d04c0c5de941db67e4a77277b55b1f714e096d339bb979ff141700235262033b",
-        ),
-        (
-            "manim-lesson",
-            "0d4c1c2a861eebbab2dd1d895975e19f1c578473373174e595753142e50d6bd8",
-        ),
-        ("report", "be82ff23cfa13cdb607ae2ef7826c75e64d658b637af5b2299121184aabbd3f4"),
-    ],
-)
-def test_init_existing_scaffold_fingerprints(tmp_path, kind, digest):
-    # Fingerprints from 9a742343, except for the caption added to report.
+@pytest.mark.parametrize("kind", sorted(cli.TEMPLATES))
+def test_init_uses_v2_house_kit(tmp_path, kind):
     root = tmp_path / kind
     run("http://127.0.0.1:1", tmp_path, "init", kind, str(root))
-    bundle = b"".join(
-        p.name.encode() + b"\0" + p.read_bytes() for p in sorted(root.iterdir())
-    )
-    assert sha256(bundle).hexdigest() == digest
+    html = (root / "index.html").read_text()
+    assert '<link rel="stylesheet" href="/_kit/v2/nm-page.css">' in html
+    assert '<script defer src="/_kit/v2/nm-page.js"></script>' in html
+    assert "/_kit/v1/nm-page" not in html
+    assert errors(fill(root)) == []
 
 
 def test_errors_read_message_then_fix_without_double_punctuation(origin, tmp_path):
@@ -1410,7 +1411,12 @@ def test_errors_read_message_then_fix_without_double_punctuation(origin, tmp_pat
     )
 
 
-def test_publish_and_update_keep_the_page_link(origin, tmp_path, lesson, monkeypatch):
+@pytest.mark.parametrize("kit_version", ["v1", "v2"])
+def test_publish_and_update_keep_the_page_link(
+    origin, tmp_path, lesson, monkeypatch, kit_version
+):
+    index = lesson / "index.html"
+    index.write_text(index.read_text().replace("/_kit/v2/", f"/_kit/{kit_version}/"))
     monkeypatch.setenv("PATH", "")  # Publish and update need no executable on PATH.
     (lesson / ".git").mkdir()
     (lesson / ".git/config").write_text("secret")

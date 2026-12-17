@@ -251,18 +251,22 @@ def test_gateway_proxies_requests_with_tailnet_host(tmp_path, monkeypatch):
                 # The page kit is served by Caddy alone, with the pages policy.
                 policy = received["Content-Security-Policy"]
                 count = len(captured)
-                css = "/_kit/v1/nm-page.css"
-                status, headers = request(css, denied, port=pages_port)
-                assert status == 200
-                assert headers.get_all("Content-Security-Policy") == [policy]
-                for key in ("Referrer-Policy", "X-Content-Type-Options"):
-                    assert headers[key] == received[key]
+                for css in ("/_kit/v1/nm-page.css", "/_kit/v2/nm-page.css"):
+                    status, headers = request(css, denied, port=pages_port)
+                    assert status == 200
+                    assert headers.get_all("Content-Security-Policy") == [policy]
+                    for key in ("Referrer-Policy", "X-Content-Type-Options"):
+                        assert headers[key] == received[key]
+                    assert headers["Access-Control-Allow-Origin"] == "null"
+                    assert headers["Cache-Control"] == "no-cache"
+                    etag = headers["ETag"]
+                    assert etag
+                    status, _ = request(css, {"If-None-Match": etag}, port=pages_port)
+                    assert status == 304
+                font = "/_kit/v2/fonts/IoskeleyMono-Regular.woff2"
+                status, headers = request(font, denied, port=pages_port)
+                assert (status, headers["Content-Type"]) == (200, "font/woff2")
                 assert headers["Access-Control-Allow-Origin"] == "null"
-                assert headers["Cache-Control"] == "no-cache"
-                etag = headers["ETag"]
-                assert etag
-                status, _ = request(css, {"If-None-Match": etag}, port=pages_port)
-                assert status == 304
                 font = "/_kit/v1/katex-0.19.1/fonts/KaTeX_Main-Regular.woff2"
                 status, headers = request(font, denied, port=pages_port)
                 assert (status, headers["Content-Type"]) == (200, "font/woff2")
