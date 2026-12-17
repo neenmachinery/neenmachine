@@ -91,7 +91,7 @@ function ToolGroup({ tools, approvals, cardFor }: { tools: Tool[]; approvals: Ap
       <Glyph name="chevron" />
     </summary>
     <ol className={`${codeSurface} my-1 list-none px-3 py-1 [&>li+li]:border-t [&>li+li]:border-code-line`} role="list">{steps.map(({ tool, words, approval }) => <li key={tool.call_id} className="tool-step">
-      <div className="flex items-baseline justify-between gap-[8px] py-[4px]">
+      <div className="flex items-baseline justify-between gap-[8px] py-0.5">
         <span>{tool.status === 'running' ? `${words[0]}…` : tool.status === 'error' ? words[0] : words[1]}</span>
         <StatusBadge tone={tool.status === 'error' ? 'bad' : 'neutral'}>{tool.status === 'error' ? 'failed' : tool.status}</StatusBadge>
       </div>
