@@ -137,7 +137,7 @@ export function AgentMain() {
     <title>main agent · neenmachine</title>
     <div className="mb-2 shrink-0 max-[700px]:px-gutter">
       <PageHeader title="main agent" description={<span className="inline-flex flex-wrap items-baseline gap-x-2">
-        one thread for web and imessage. <StatusBadge tone={shown.tone} role="status" aria-live="polite">{shown.text}</StatusBadge>
+        <span className="max-[700px]:hidden">one thread for web and imessage.</span> <StatusBadge tone={shown.tone} role="status" aria-live="polite">{shown.text}</StatusBadge>
       </span>} action={!history && <Button ref={historyButton} onClick={() => setHistory(true)}>legacy history</Button>} />
     </div>
     {history ? <AgentHistory approvals={approvals} onClose={() => { returning.current = true; setHistory(false) }} /> : <>
@@ -154,7 +154,7 @@ export function AgentMain() {
               connectionIssue: undefined, conversation }} sending={!!thread.delivery.outgoing} approvals={approvals} cardFor={cardFor} />}
         </div>
         <div className="min-w-0 min-[1100px]:col-start-1 min-[1100px]:row-start-2"><Composer thread={thread} /></div>
-        <aside className="grid min-h-0 min-w-0 content-start gap-3 overflow-y-auto pb-3 max-[1099px]:max-h-[40vh] min-[1100px]:col-start-2 min-[1100px]:row-span-2 min-[1100px]:row-start-1 min-[1100px]:border-s min-[1100px]:border-line-soft min-[1100px]:pt-2" aria-label="queue and approvals">
+        <aside className="grid min-h-0 min-w-0 content-start gap-3 overflow-y-auto pb-3 max-[1099px]:max-h-[28dvh] min-[1100px]:col-start-2 min-[1100px]:row-span-2 min-[1100px]:row-start-1 min-[1100px]:border-s min-[1100px]:border-line-soft min-[1100px]:pt-2" aria-label="queue and approvals">
           <MainQueue thread={thread} />
           <section className="mx-auto box-border grid w-full max-w-[46rem] gap-2 px-gutter" aria-label="pending approvals">
             <h2 className="m-0 font-mono text-[13px]/[20px] font-normal text-muted">approvals <span className="tabular-nums">· {approvals.pending.length} pending</span></h2>

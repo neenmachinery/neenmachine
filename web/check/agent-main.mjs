@@ -168,6 +168,8 @@ async function open(browser, viewport, colorScheme, origin) {
   await page.getByRole('heading', { name: 'main agent', level: 1 }).waitFor()
   await page.getByText('final answer').waitFor()
   await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent === 'ready')
+  // Markdown renders in a worker: wait for it before measuring or capturing.
+  await page.locator('.agent-assistant strong').last().waitFor()
   return { context, page, errors }
 }
 
