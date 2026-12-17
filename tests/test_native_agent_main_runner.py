@@ -2289,9 +2289,24 @@ OWNERSHIP = {
     "crash-tail-then-restart": {
         "pre": [turn_start("orphan"), main_reply("orphan", "abandoned")]
     },
-    "own-start+delivery": {
-        "inside": lambda turn: [turn_start(turn)],
-        "invalid": True,
+    # A hard crash writes no served_turn_end for the delivery. Zeta commits a
+    # terminal before it reports idle, so an idle unterminated delivery, or a
+    # later opener after its input, proves the crash. A wake's turn id is its
+    # turn_start row, so an own-id start after the input is this crash shape.
+    "crash-idle-tail": {"crash": True, "reply": False},
+    "crash-imessage-partial": {"crash": True},
+    # A row zeta appends after the interruption, before the next input,
+    # must not hide the next delivery from the replay cursor.
+    "crash-then-next-delivery": {
+        "crash": True,
+        "channel": "web",
+        "between": [{"id": "later-notice", "role": "system", "content": []}],
+    },
+    "crash-then-wake-open": {"crash": True, "after": main_wake("w")[:-1]},
+    "crash-then-wake-closed": {
+        "crash": True,
+        "after": main_wake("w"),
+        "wakes": ["w"],
     },
     # The open tail cannot know the input's future turn id, so only the
     # terminal proves this one malformed.
@@ -2328,6 +2343,8 @@ class OwnershipPeer(MainPeer):
                 }
             }
         result = super().apply(method, params)
+        if method == "send" and len(self.sends) == 2:
+            self.history[-4:-4] = self.shape.get("between", [])
         if method == "send" and len(self.sends) == 1:
             user, policy, reply, end = self.history[-4:]
             turn = end["data"]["turn_id"]
@@ -2338,8 +2355,14 @@ class OwnershipPeer(MainPeer):
                     self.shape.get("inside", []),
                 )
             )
-            segment = [*before, user, policy, *inside, reply]
-            self.history[-4:] = segment if self.hold else [*segment, end]
+            replies = [reply] if self.shape.get("reply", True) else []
+            segment = [*before, user, policy, *inside, *replies]
+            if self.hold:
+                self.history[-4:] = segment
+            elif self.shape.get("crash"):
+                self.history[-4:] = [*segment, *self.shape.get("after", [])]
+            else:
+                self.history[-4:] = [*segment, end]
             if self.hold:
                 self.running_turn = True
                 self.end = end
@@ -2408,6 +2431,23 @@ def test_turn_ownership_table(tmp_path, monkeypatch, shape, approval):
             [{"event_id": source.id, "channel": "imessage", "payload": "w"}],
         )
 
+    crash = row.get("crash", False)
+    notice = "interrupted; please send it again"
+
+    def interrupted():
+        return rows(
+            """SELECT e.state,t.reason FROM main_thread_events e
+            JOIN main_thread_terminals t ON t.event_id=e.id ORDER BY e.seq"""
+        )
+
+    def transcript():
+        return [
+            r["text"]
+            for r in rows(
+                "SELECT text FROM messages WHERE role='assistant' ORDER BY rowid"
+            )
+        ]
+
     async def replay(peer, path, main):
         await asyncio.wait_for(runner_for(await MainThread.open(), path).run(), 10)
         return (
@@ -2416,18 +2456,21 @@ def test_turn_ownership_table(tmp_path, monkeypatch, shape, approval):
                 "SELECT event_id,channel,payload FROM main_thread_outbound ORDER BY seq"
             ),
             wakes(),
-            (await main.checkpoint())["block"],
+            {k: (await main.checkpoint())[k] for k in ("block", "cursor")},
             list(peer.sends),
+            interrupted(),
+            transcript(),
         )
 
     async def check_replay(peer, path):
         main = await MainThread.open()
         prior_events, prior_out = await seed(peer, path, main)
-        shaped = await main.enqueue(inbound("shaped", channel="imessage"))
+        channel = row.get("channel", "imessage")
+        shaped = await main.enqueue(inbound("shaped", channel=channel))
         later = await main.enqueue(inbound("later", stamp=1))
         first = await replay(peer, path, main)
-        events, outbound, wake_rows, block, sends = first
-        assert block == ("reconciliation_invalid" if invalid else None), (
+        events, outbound, wake_rows, checkpoint, sends, terminals, text = first
+        assert checkpoint["block"] == ("reconciliation_invalid" if invalid else None), (
             "only an impossible shape blocks the queue"
         )
         assert wake_rows == expected_wakes(), "wake rows and read_only authority"
@@ -2441,25 +2484,31 @@ def test_turn_ownership_table(tmp_path, monkeypatch, shape, approval):
         else:
             assert events == [
                 *prior_events,
-                {"id": shaped.id, "state": "completed"},
+                {"id": shaped.id, "state": "failed" if crash else "completed"},
                 {"id": later.id, "state": "completed"},
             ]
+            partial = row.get("reply", True)
+            if crash and channel == "imessage":
+                # Partial text of an interrupted text turn is never texted.
+                shaped_out = [notice]
+            else:
+                shaped_out = ["input shaped"] if partial else []
             assert outbound == [
                 *prior_out,
-                {
-                    "event_id": shaped.id,
-                    "channel": "imessage",
-                    "payload": "input shaped",
-                },
+                *(
+                    {"event_id": shaped.id, "channel": channel, "payload": payload}
+                    for payload in shaped_out
+                ),
                 {"event_id": later.id, "channel": "web", "payload": "input later"},
             ], "each delivery's reply goes to its own channel"
             assert sends == [shaped.delivery_id, later.delivery_id]
+            if crash:
+                assert terminals[-2] == {"state": "failed", "reason": "interrupted"}
+                assert ("input shaped" in text) == partial, "partial reply kept"
         assert not rows("SELECT * FROM approvals")
         # A restart, and the same input again, replays to the identical state.
         assert await replay(peer, path, main) == first
-        assert (
-            await main.enqueue(inbound("shaped", channel="imessage"))
-        ).id == shaped.id
+        assert (await main.enqueue(inbound("shaped", channel=channel))).id == shaped.id
         assert await replay(peer, path, main) == first
 
     async def check_approval(peer, path):
@@ -2499,9 +2548,20 @@ def test_turn_ownership_table(tmp_path, monkeypatch, shape, approval):
             await asyncio.wait_for(replayed.wait(), 10)
             assert peer.decisions == [], "replay denied the live web approval"
             assert rows("SELECT state FROM approvals") == [{"state": "pending"}]
-            assert wakes() == expected_wakes()
+            assert wakes() == ([] if crash else expected_wakes())
             peer.pending.clear()
-            peer.history.append(peer.end)
+            if crash:
+                # A hard crash writes no terminal; restart recovery aborts
+                # the stale approval, and a post-restart wake may follow.
+                abort = {
+                    "id": "abort",
+                    "event": "approval_end",
+                    "request_id": "request",
+                    "data": {"decision": "abort"},
+                }
+                peer.history.extend([abort, *row.get("after", [])])
+            else:
+                peer.history.append(peer.end)
             peer.running_turn = False
             await peer.live_terminal()
             await asyncio.wait_for(task, 10)
@@ -2510,9 +2570,10 @@ def test_turn_ownership_table(tmp_path, monkeypatch, shape, approval):
             assert (await main.checkpoint())["block"] == (
                 None if ended else "reconciliation_invalid"
             )
+            state = "completed" if ended else "running"
             assert rows("SELECT id,state FROM main_thread_events ORDER BY seq") == [
                 *prior_events,
-                {"id": item.id, "state": "completed" if ended else "running"},
+                {"id": item.id, "state": "failed" if crash else state},
             ]
             assert rows(
                 "SELECT event_id,channel,payload FROM main_thread_outbound ORDER BY seq"
@@ -2526,10 +2587,28 @@ def test_turn_ownership_table(tmp_path, monkeypatch, shape, approval):
                             "payload": "input proposal",
                         }
                     ]
-                    if ended
+                    if ended and row.get("reply", True)
                     else []
                 ),
             ]
+            assert wakes() == expected_wakes()
+            if crash:
+                assert interrupted()[-1] == {"state": "failed", "reason": "interrupted"}
+                assert rows("SELECT state FROM approvals") == [{"state": "expired"}]
+                assert peer.decisions == []
+                # A restart, and a duplicate replay, give identical rows.
+                before = (
+                    rows("SELECT id,state FROM main_thread_events ORDER BY seq"),
+                    rows(
+                        "SELECT event_id,channel,payload FROM main_thread_outbound"
+                        " ORDER BY seq"
+                    ),
+                    wakes(),
+                    {k: (await main.checkpoint())[k] for k in ("block", "cursor")},
+                )
+                settled = await replay(peer, path, main)
+                assert settled[:4] == before
+                assert await replay(peer, path, main) == settled
         finally:
             for pending in (task, card):
                 pending.cancel()

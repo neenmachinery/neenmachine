@@ -161,47 +161,90 @@ _KINDS = {"child_run": "agent_completion", "background_task": "task_exited"}
 
 @dataclass(frozen=True, slots=True)
 class Owner:
-    """Who owns one history segment, and the rows it owns."""
+    """Who owns one part of a history segment, and the rows it owns."""
 
-    kind: str  # "delivery", "wake", or "empty"
+    kind: str  # "delivery", "interrupted", "wake", or "empty"
     delivery_id: str | None = None
     turn_id: str | None = None
     starts: tuple = ()  # the wake's own turn_start rows
-    cards: tuple = ()  # every notification card in the segment
+    cards: tuple = ()  # every notification card in the part
     replies: tuple[tuple[str, str], ...] = ()
 
 
-def classify_segment(segment, turn_id):
+def classify_segment(segment, turn_id, active, idle):
     """The single owner of turn-ownership classification (zeta 2ba8680).
 
     `segment` is the rows after the previous served_turn_end; `turn_id` is its
-    own terminal's id, or None for the open tail. A delivery input owns its
-    turn: cards, system staged context, and user rows without delivery_id do
-    not change that. A turn_start for another turn before the opener is an
-    abandoned wake (cancelled by a send before its publish, or crashed): zeta
-    never writes its terminal, so it is no evidence and its sources stay
-    uncorrelated unless a later wake consumes them.
+    own terminal's id, or None for the open tail; `active` is the delivery id
+    of the local active event; `idle` is zeta's status for the open tail.
+    Returns (rows, Owner) parts in history order: the last part owns the
+    terminal (or the open tail); an "interrupted" part is a delivery that a
+    crash ended without a terminal.
+
+    A delivery input owns its turn: cards, system staged context, and user
+    rows without delivery_id do not change that. A turn_start for another
+    turn before the input is an abandoned wake (cancelled by a send before
+    its publish, or crashed): zeta never writes its terminal, so it is no
+    evidence and its sources stay uncorrelated unless a later wake consumes
+    them. A hard crash writes no terminal for a delivery either, and after
+    restart zeta can start a wake or accept the next send; that later opener
+    ends the crashed delivery's part. zeta commits served_turn_end before it
+    reports idle, so an idle open-tail delivery crashed too; one that is no
+    longer active was already settled as interrupted.
     """
-    cards = tuple(row for row in segment if "notification" in row)
-    deliveries = [
-        (i, row["delivery_id"])
-        for i, row in enumerate(segment)
-        if row.get("role") == "user" and row.get("delivery_id") is not None
-    ]
+    parts = []
+    while (opened := next(_inputs(segment), None)) is not None:
+        later = _next_opener(segment, opened, turn_id, active)
+        rows = segment[:later]
+        interrupted = later is not None or (
+            turn_id is None and (idle or rows[opened]["delivery_id"] != active)
+        )
+        parts.append((rows, _delivery_owner(rows, opened, interrupted)))
+        if later is None:
+            return tuple(parts)
+        segment = segment[later:]
+    parts.append((segment, _wake_owner(segment, turn_id)))
+    return tuple(parts)
+
+
+def _inputs(rows, start=0):
+    for i in range(start, len(rows)):
+        if rows[i].get("role") == "user" and rows[i].get("delivery_id") is not None:
+            yield i
+
+
+def _next_opener(segment, opened, turn_id, active):
+    """The index of the first opener after the input at `opened`, or None."""
+    starts = [i for i, row in enumerate(segment) if row.get("event") == "turn_start"]
+    # zeta refuses send once a wake is published, so the terminal's own wake
+    # cannot start before the input, even across a crash.
+    if any(i < opened and _start_id(segment[i]) == turn_id for i in starts):
+        raise ThreadInvariant("ambiguous turn ownership")
+    after = [i for i in starts if i > opened]
+    later = min([*after, *_inputs(segment, opened + 1)], default=None)
+    # The runner sends only after the active delivery is settled.
+    if (
+        later is not None
+        and later not in after
+        and segment[opened]["delivery_id"] == active
+    ):
+        raise ThreadInvariant("ambiguous turn ownership")
+    return later
+
+
+def _delivery_owner(rows, opened, interrupted):
+    return Owner(
+        "interrupted" if interrupted else "delivery",
+        rows[opened]["delivery_id"],
+        cards=_cards(rows),
+        replies=_replies(rows[opened:]),
+    )
+
+
+def _wake_owner(segment, turn_id):
     starts = [
         (i, row) for i, row in enumerate(segment) if row.get("event") == "turn_start"
     ]
-    if len(deliveries) > 1:
-        raise ThreadInvariant("ambiguous turn ownership")
-    if deliveries:
-        ((opened, delivery),) = deliveries
-        # zeta refuses send once a wake is published, and runs no wake inside
-        # a delivery turn, so a start after the input or with its id is malformed.
-        if any(i > opened or _start_id(row) == turn_id for i, row in starts):
-            raise ThreadInvariant("ambiguous turn ownership")
-        return Owner(
-            "delivery", delivery, cards=cards, replies=_replies(segment[opened:])
-        )
     if turn_id is None:
         wake = starts[-1][1] if starts else None
         turn_id = _start_id(wake) if wake else None
@@ -209,15 +252,19 @@ def classify_segment(segment, turn_id):
     if any(own and i > own[0] for i, row in starts if i not in own):
         raise ThreadInvariant("history wake/terminal mismatch")
     if turn_id is None and not any(row.get("role") == "assistant" for row in segment):
-        return Owner("empty", cards=cards)
+        return Owner("empty", cards=_cards(segment))
     opened = own[0] if own else (starts[-1][0] if starts else 0)
     return Owner(
         "wake",
         turn_id=turn_id,
         starts=tuple(segment[i] for i in own),
-        cards=cards,
+        cards=_cards(segment),
         replies=_replies(segment[opened:]),
     )
+
+
+def _cards(rows):
+    return tuple(row for row in rows if "notification" in row)
 
 
 def _start_id(row):
@@ -239,7 +286,7 @@ def _replies(rows):
     return tuple(replies)
 
 
-def _segments(rows):
+def _segments(rows, active, idle):
     """Split history at served_turn_end and classify each segment once."""
     segment = []
     for row in rows:
@@ -251,9 +298,9 @@ def _segments(rows):
             raise ThreadInvariant("invalid durable terminal")
         if not isinstance(end["turn_id"], str) or not end["turn_id"]:
             raise ThreadInvariant("invalid durable turn identity")
-        yield segment, row, classify_segment(segment, end["turn_id"])
+        yield row, classify_segment(segment, end["turn_id"], active, False)
         segment = []
-    yield segment, None, classify_segment(segment, None)
+    yield None, classify_segment(segment, None, active, idle)
 
 
 def _turn_associations(session, owner, proofs, ambiguous):
@@ -291,52 +338,73 @@ def _turn_associations(session, owner, proofs, ambiguous):
     return tuple(associations)
 
 
-def completed_turns(session, rows, cursor, live):
+def completed_turns(session, rows, cursor, live, active, idle):
     """Resolve association ownership branch-globally before projecting terminals.
 
     Returns the turns to project, the new cursor, and the open tail's rows and
     owner. An open-tail wake is not proof of a running turn: zeta can commit a
-    wake's turn_start and then abandon it.
+    wake's turn_start and then abandon it. `active` and `idle` are as for
+    classify_segment.
     """
     proofs = _branch_associations(session, rows, live)
-    segments = list(_segments(rows))
+    segments = list(_segments(rows, active, idle))
     seen, ambiguous = set(), set()
-    for _, _, owner in segments:
-        for row in owner.cards:
-            if row["id"] in seen:
-                ambiguous.add(row["id"])
-            seen.add(row["id"])
+    for _, parts in segments:
+        for _, owner in parts:
+            for row in owner.cards:
+                if row["id"] in seen:
+                    ambiguous.add(row["id"])
+                seen.add(row["id"])
+    *closed, (_, tail_parts) = segments
+    ended = [
+        (part, owner, None if owner.kind == "interrupted" else end)
+        for end, parts in closed
+        for part, owner in parts
+    ]
+    ended += [
+        (part, owner, None) for part, owner in tail_parts if owner.kind == "interrupted"
+    ]
+    tail, tail_owner = tail_parts[-1]
     # Only new foreground terminals need delivery/approval effects. Historical
-    # wakes are reconsidered because a late owner can be appended after their cursor.
+    # wakes are reconsidered because a late owner can be appended after their
+    # cursor. The cursor is the last row of the last ended part.
     past_cursor = not any(row["id"] == cursor for row in rows)
     turns, cursor_after = [], None
-    *closed, (tail, _, tail_owner) = segments
-    for segment, end, owner in closed:
-        wake = owner.kind != "delivery"
-        turn = ReplayTurn(
-            end["data"]["turn_id"],
-            end["data"]["reason"],
-            owner.delivery_id,
-            owner.replies,
-            _turn_associations(session, owner, proofs, ambiguous) if wake else (),
+    for part, owner, end in ended:
+        if end is None:
+            turn = ReplayTurn(
+                owner.delivery_id, "interrupted", owner.delivery_id, owner.replies
+            )
+            cursor_after = part[-1]["id"]
+        else:
+            wake = owner.delivery_id is None
+            turn = ReplayTurn(
+                end["data"]["turn_id"],
+                end["data"]["reason"],
+                owner.delivery_id,
+                owner.replies,
+                _turn_associations(session, owner, proofs, ambiguous) if wake else (),
+            )
+            cursor_after = end["id"]
+        if past_cursor or turn.associations:
+            turns.append((turn, part))
+        past_cursor |= any(row["id"] == cursor for row in part) or (
+            cursor_after == cursor
         )
-        if past_cursor or (wake and turn.associations):
-            turns.append((turn, segment))
-        past_cursor |= end["id"] == cursor
-        cursor_after = end["id"]
     return turns, cursor_after, tail, tail_owner
 
 
-def approval_decisions(rows):
-    """Resolution is authoritative only in its delivery's history segment."""
+def approval_decisions(rows, active, idle):
+    """Resolution is authoritative only in its delivery's history part."""
     states = {"allow": "approved", "deny": "denied", "abort": "expired"}
     ends = {}
-    for segment, _, owner in _segments(rows):
-        for row in segment:
-            if row.get("event") != "approval_end" or not isinstance(
-                row.get("request_id"), str
-            ):
-                continue
-            if state := states.get(row.get("data", {}).get("decision")):
-                ends[owner.delivery_id, row["request_id"]] = state
+    for _, parts in _segments(rows, active, idle):
+        for part, owner in parts:
+            for row in part:
+                if row.get("event") != "approval_end" or not isinstance(
+                    row.get("request_id"), str
+                ):
+                    continue
+                if state := states.get(row.get("data", {}).get("decision")):
+                    ends[owner.delivery_id, row["request_id"]] = state
     return ends
