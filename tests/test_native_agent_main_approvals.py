@@ -4,6 +4,7 @@ import asyncio
 import json
 import subprocess
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
@@ -522,7 +523,7 @@ def test_ineligible_proposals_are_audited_without_cards(tmp_path, monkeypatch, p
                 "scope": "always",
             }
         elif problem == "static_denied":
-            peer.call["name"] = "bash"
+            peer.call["name"] = "read"  # a built-in outside the card allow list
         elif problem == "irreversible":
             valid.preview["reversible"] = False
         _, _, runner, task = await start_root(peer, path, tools, None)
@@ -804,16 +805,17 @@ def test_web_builtin_card_forwards_only_after_web_approve(tmp_path, monkeypatch)
     async def check(peer, path):
         tools, _, calls = harness(monkeypatch)
         shown = []
+        published = asyncio.Event()
 
         async def publish(_, kind, view):
             if kind == "approval":
                 shown.append(view)
+                published.set()
 
         _, event, runner, task = await start_root(peer, path, tools, publish)
         id = key("root", event.delivery_id, "approval", "request")
         try:
-            while not shown:
-                await asyncio.sleep(0.01)
+            await asyncio.wait_for(published.wait(), 3)
             assert shown[0]["tool"] == "bash"
             assert shown[0]["subject"] == {
                 "kind": "command",
@@ -824,10 +826,10 @@ def test_web_builtin_card_forwards_only_after_web_approve(tmp_path, monkeypatch)
                 {"presenter": "builtin"}
             ]
             with pytest.raises(Problem) as denied:
-                await runner.decide_web(id, "approve", None)
+                await asyncio.wait_for(runner.decide_web(id, "approve", None), 3)
             assert denied.value.status == 403
             assert not peer.decisions
-            view = await runner.decide_web(id, "approve", ACTOR)
+            view = await asyncio.wait_for(runner.decide_web(id, "approve", ACTOR), 3)
             assert view["state"] == "approved"
             assert peer.decisions == ["approve"]  # the peer asserts scope "once"
             await end_root(peer, runner, task)
@@ -847,6 +849,36 @@ def test_web_builtin_card_forwards_only_after_web_approve(tmp_path, monkeypatch)
             },
             {"type": "result", "tool": "bash", "decision": None, "result": "done"},
         ]
+
+    run_peer(tmp_path, check, BuiltinPeer)
+
+
+def test_builtin_approve_grants_no_nm_write_authority(tmp_path, monkeypatch):
+    # Zeta runs an approved built-in itself; only an nm_write approve may arm
+    # _mutate, so a later nm_write card in the same turn still has one grant.
+    async def check(peer, path):
+        tools, valid, calls = harness(monkeypatch)
+        shown = asyncio.Event()
+
+        async def publish(_, kind, view):
+            if kind == "approval" and view["state"] == "pending":
+                shown.set()
+
+        _, event, runner, task = await start_root(peer, path, tools, publish)
+        id = key("root", event.delivery_id, "approval", "request")
+        try:
+            await asyncio.wait_for(shown.wait(), 3)
+            view = await asyncio.wait_for(runner.decide_web(id, "approve", ACTOR), 3)
+            assert view["state"] == "approved"
+            assert runner._confirmed == {}
+            headers = [f"Bearer {tools.binding[1]}"]
+            mutated = await asyncio.wait_for(runner._mutate(valid, headers), 3)
+            assert mutated == {"error": "approval_required"}
+            await end_root(peer, runner, task)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        assert not calls
 
     run_peer(tmp_path, check, BuiltinPeer)
 
@@ -956,6 +988,33 @@ def test_builtin_digest_binds_exact_arguments(tmp_path, monkeypatch):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         assert peer.decisions == ["deny"]
-        assert rows("SELECT state FROM approvals") != [{"state": "approved"}]
+        assert rows("SELECT state FROM approvals") == [{"state": "denied"}]
 
     run_peer(tmp_path, check, BuiltinPeer)
+
+
+@pytest.mark.parametrize(
+    "filler",
+    ["a-" * 131072, "key-" * 65536, "token" * 52428],
+    ids=["dash", "key", "token"],
+)
+def test_redact_stays_linear_on_adversarial_text(filler):
+    # Model-controlled text reaches redact on the event loop; it must not
+    # backtrack quadratically within the 256 KiB argument bound.
+    from nm_svc_agent.approvals import builtin_view, redact
+
+    text = (
+        "export OPENAI_API_KEY=SENTINELhead "
+        + filler
+        + " mysql --password=SENTINELpw ghp_SENTINELaaaaaaaaaaaaaaaaaaaaaaa"
+    )
+    started = time.perf_counter()
+    redacted = redact(text)
+    elapsed = time.perf_counter() - started
+    assert elapsed < 0.1, f"redact took {elapsed:.3f} s"
+    assert "SENTINEL" not in redacted
+    started = time.perf_counter()
+    view = builtin_view("bash", {"command": text[:250_000]})
+    assert time.perf_counter() - started < 0.1
+    assert "SENTINEL" not in view["subject"]["text"]
+    assert view["subject"]["truncated"] is True

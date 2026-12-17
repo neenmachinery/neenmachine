@@ -1731,9 +1731,8 @@ class MainThreadRunner:
             self.approvals.resolve(db, row["id"], state)
         if row["tool"] in BUILTIN_SUBJECTS:
             # Zeta runs an approved built-in; its history result is the end.
-            call = json.loads(row["view"])["tool_call_id"]
             self.approvals.builtin_ended(
-                db, row["id"], results.get(call), still_pending
+                db, row["id"], results.get(row["request"]), still_pending
             )
         elif not still_pending:
             if row["state"] == "pending" and not state:
@@ -1920,18 +1919,24 @@ class MainThreadRunner:
                     409, "not_pending", "Approval is not available for a decision."
                 )
             try:
-                request, _ = await self.thread._db(
-                    lambda db: self.approvals.intent(
+
+                def intend(db):
+                    request, _ = self.approvals.intent(
                         db, id, scope[0], scope[1], decision, actor
-                    ),
-                    write=True,
-                )
+                    )
+                    tool = db.execute(
+                        "SELECT tool FROM approvals WHERE id=?", (id,)
+                    ).fetchone()
+                    return request, tool and tool["tool"]
+
+                request, tool = await self.thread._db(intend, write=True)
                 if not request:
                     raise Problem(
                         409, "not_pending", "Approval is not available for a decision."
                     )
                 confirmed = asyncio.Event()
-                if decision == "approve":
+                # Only an nm_write card waits for _mutate; zeta runs a built-in.
+                if decision == "approve" and tool not in BUILTIN_SUBJECTS:
                     self._confirmed[id] = confirmed
                 view = await self._forward_decision(client, id, request, decision)
                 confirmed.set()

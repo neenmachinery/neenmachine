@@ -490,8 +490,10 @@ _SECRETS = (
     ),
     (
         re.compile(
-            r"(?i)(\b[A-Za-z0-9_-]*(?:api[_-]?key|secret|token|passw(?:or)?d|pwd"
-            r"|credentials?)[A-Za-z0-9_-]*[\"']?\s*[=:]\s*)"
+            # Starts only at a name's first character and never gives the
+            # name back, so a long name is scanned once (linear, not quadratic).
+            r"(?i)((?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*?(?:api[_-]?key|secret|token"
+            r"|passw(?:or)?d|pwd|credentials?))[A-Za-z0-9_-]++[\"']?\s*+[=:]\s*+)"
             r"(?:\"[^\"]*\"|'[^']*'|[^\s;&|]+)"
         ),
         None,
@@ -520,8 +522,12 @@ def _canonical(name, arguments):
 
 
 def _bounded_text(text):
-    text = redact(text)
-    return text[:PREVIEW_LIMIT], len(text) > PREVIEW_LIMIT
+    # Redact only a bounded window: the cut keeps PREVIEW_LIMIT characters, and
+    # the margin lets a secret that crosses the cut still match and redact.
+    redacted = redact(text[: PREVIEW_LIMIT + 2048])
+    return redacted[:PREVIEW_LIMIT], len(redacted) > PREVIEW_LIMIT or len(
+        text
+    ) > PREVIEW_LIMIT + 2048
 
 
 def builtin_view(name, arguments):
@@ -583,11 +589,26 @@ def builtin_call(call):
 
 
 def builtin_results(rows):
-    """Tool call id -> "done" or "failed" for each tool result in history."""
-    results = {}
+    """Request id -> "done" or "failed": the first result for the call of an
+    approval request, among the history rows after that request row."""
+    waiting, results = {}, {}
     for row in rows:
+        call = row.get("tool_call")
+        if (
+            row.get("event") == "approval_request"
+            and isinstance(row.get("request_id"), str)
+            and isinstance(call, dict)
+            and isinstance(call.get("id"), str)
+        ):
+            waiting[call["id"]] = row["request_id"]
+            continue
         result = row.get("tool_result")
-        if isinstance(result, dict) and isinstance(result.get("tool_call_id"), str):
+        if not isinstance(result, dict) or not isinstance(
+            result.get("tool_call_id"), str
+        ):
+            continue
+        request = waiting.pop(result["tool_call_id"], None)
+        if request is not None:
             failed = result.get("is_error") is not False or result.get("is_canceled")
-            results[result["tool_call_id"]] = "failed" if failed else "done"
+            results[request] = "failed" if failed else "done"
     return results
