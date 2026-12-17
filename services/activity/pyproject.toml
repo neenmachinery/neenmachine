@@ -2,7 +2,7 @@
 name = "neenmachine-service-activity"
 version = "0.1.0"
 requires-python = ">=3.14"
-dependencies = ["neenmachine-core"]
+dependencies = ["neenmachine-core", "httpx2"]
 
 [build-system]
 requires = ["uv_build>=0.13,<0.14"]

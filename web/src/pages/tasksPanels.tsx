@@ -398,9 +398,35 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
   const [refresh, setRefresh] = useState(0)
   useEffect(() => {
     const controller = new AbortController()
-    // shortcut: the first 500 comments, oldest first; page them when a ticket has more.
-    get<Page<Comment>>(`${ticketPath(ticket.key)}/comments?limit=500`, isPage(isComment), controller.signal)
-      .then((page) => { setComments(page.items); draft.reconcile(page.items) }, (error) => controller.signal.aborted || setComments({ error: failure(error) }))
+    async function load() {
+      const items: Comment[] = []
+      const ids = new Set<string>()
+      const encoder = new TextEncoder()
+      let bytes = encoder.encode(ticket.body).length
+      const limit = 50
+      let total: number | undefined
+      for (;;) {
+        const offset = items.length
+        const page = await get<Page<Comment>>(`${ticketPath(ticket.key)}/comments?limit=${limit}&offset=${offset}`, isPage(isComment), controller.signal)
+        if (page.total > 2000) throw new Error('conversation is too large to display safely.')
+        if ((total !== undefined && total !== page.total) || page.offset !== offset || page.items.length > limit ||
+            offset + page.items.length > page.total || (!page.items.length && offset < page.total)) throw new Error('conversation changed while loading. reload the ticket to try again.')
+        total = page.total
+        for (const comment of page.items) {
+          if (ids.has(comment.id)) throw new Error('conversation changed while loading. reload the ticket to try again.')
+          ids.add(comment.id)
+          bytes += encoder.encode(comment.body).length
+          if (bytes > 2 * 1024 ** 2) throw new Error('conversation is too large to display safely.')
+          items.push(comment)
+        }
+        if (items.length === page.total) return items
+      }
+    }
+    void load().then(items => {
+      if (!controller.signal.aborted) { setComments(items); draft.reconcile(items) }
+    }, error => {
+      if (!controller.signal.aborted) setComments({ error: failure(error) })
+    })
     return () => controller.abort()
     // A new version (a save, a comment, "reload current") can come with comments from elsewhere.
   }, [ticket.key, ticket.version, refresh])
@@ -415,8 +441,7 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
     try {
       const added = await request<{ comment: Comment; ticket_version: number }>('POST', `${ticketPath(ticket.key)}/comments`, isCommentAdded, { body })
       requireSaved(!!added?.comment.id && added.ticket_version > ticket.version)
-      // A reload for an earlier comment may already list this one.
-      setComments((current) => Array.isArray(current) && current.some(({ id }) => id === added.comment.id) ? current : [...(Array.isArray(current) ? current : []), added.comment])
+      // Reload the complete thread; never publish a one-comment prefix after a failed read.
       sent.confirm(added.comment.id)
       onAdded(added.ticket_version)
     } catch (error) {

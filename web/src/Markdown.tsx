@@ -24,7 +24,7 @@ export function Markdown({ text, repo, event, itemUrl, agent, streaming = false 
   // One wrapper in every state, so the body never remounts (an opened <details> stays open).
   return <div className={`${proseStyle} ${agent ? '[&>:first-child]:mt-0! [&>:last-child]:mb-0!' : 'mt-[1.25rem] [.comment_&]:mt-[.4rem] [.tasks-preview_&]:mt-[.75rem] [.preview_&]:mt-0'}`} aria-busy={agent ? undefined : tree === undefined}>
     {!agent && tree === undefined && <p className="text-muted markdown-loading m-0! transition-[visibility] transition-discrete duration-0 delay-300 starting:invisible">loading…</p>}
-    {agent && !tree?.children?.length ? <p className="agent-markdown-plain whitespace-pre-wrap!">{text}</p> : tree === null ? <><p className="text-muted">cannot render this text right now; showing it as text.</p><CodeBlock className="markdown-plain mb-3" bounded label="plain text">{text}</CodeBlock></> : content}
+    {agent && !tree?.children?.length ? <p className="agent-markdown-plain whitespace-pre-wrap!">{text}</p> : tree === null ? <><p className="text-muted">cannot render this text right now; showing it as text.</p><CodeBlock className={`markdown-plain mb-3 ${previewBounds}`} label="plain text">{text}</CodeBlock></> : content}
   </div>
 }
 
@@ -114,7 +114,7 @@ function Mermaid({ code, auto }: { code: string; auto: boolean }) {
     <div role="img" aria-label="mermaid diagram" dangerouslySetInnerHTML={{ __html: svg }} />
   </div>
   return <>
-    {!draw && <p className="text-muted">diagram not drawn; showing its source. <button type="button" className="min-h-target-coarse -mx-[.35rem] -my-3 border-0 bg-transparent px-[.35rem] py-3 text-muted [font:inherit] underline decoration-line-strong underline-offset-[.2em] cursor-pointer touch-manipulation hover:enabled:text-fg hover:enabled:decoration-current active:enabled:text-fg disabled:no-underline disabled:cursor-progress" onClick={() => setAsked(true)}>draw diagram</button></p>}
+    {!draw && <p className="text-muted">diagram not drawn; showing its source. <button type="button" className="min-h-target-coarse bg-transparent px-[.35rem] py-3 text-muted [font:inherit] underline decoration-line-strong underline-offset-[.2em] cursor-pointer touch-manipulation hover:enabled:text-fg hover:enabled:decoration-current active:enabled:text-fg disabled:no-underline disabled:cursor-progress" onClick={() => setAsked(true)}>draw diagram</button></p>}
     <CodeBlock ref={source}><code>{code}</code></CodeBlock>
     {failed && <p className="text-muted">cannot draw this mermaid diagram; showing its source.</p>}
   </>

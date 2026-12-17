@@ -268,15 +268,14 @@ function itemHref(url: string | null) {
 // The detail endpoint's reply: the stored event, plus the current upstream content when it has one.
 type Text = string | null
 type Count = number | null
-type Body = { body: Text; body_truncated: boolean }
+type Body = { body: Text }
 type PrFile = { filename: Text; previous_filename?: Text; status: Text; additions: Count; deletions: Count; patch: Text; patch_truncated: boolean }
 type TicketContext = {
   type: 'neenmachine_ticket'; url: string
-  ticket: Pick<Ticket, 'key' | 'title' | 'status' | 'priority' | 'project' | 'arc' | 'body'> & { body_truncated: boolean }
+  ticket: Pick<Ticket, 'key' | 'title' | 'status' | 'priority' | 'project' | 'arc' | 'body'>
   change: { type: 'status'; before: Status | null; after: Status }
     | { type: 'comment'; comment_id: string } | { type: 'other'; label: string }
-  comments: (Comment & { body_truncated: boolean; event: boolean })[]
-  comments_truncated: boolean
+  comments: (Comment & { event: boolean })[]
 }
 
 const ticketKinds = new Set(['ticket_created', 'ticket_status_changed', 'ticket_commented'])
@@ -286,13 +285,13 @@ function isTicketContext(value: any, event: Activity): value is TicketContext {
   const { ticket, change, comments } = value
   return ticketHref(value.url) && value.url === event?.url && event.source === 'neenmachine' && ticketKinds.has(event.kind) &&
     'string' === typeof ticket?.key && typeof ticket.title === 'string' && typeof ticket.body === 'string' &&
-    typeof ticket.body_truncated === 'boolean' && statuses.includes(ticket.status) && ticketPriorities.includes(ticket.priority) &&
+    statuses.includes(ticket.status) && ticketPriorities.includes(ticket.priority) &&
     typeof ticket.project?.id === 'string' && 'string' === typeof ticket.project.key && typeof ticket.project.name === 'string' &&
     (ticket.arc === null || isArcRef(ticket.arc)) &&
     (change?.type === 'status' ? (change.before === null || statuses.includes(change.before)) && statuses.includes(change.after)
       : change?.type === 'comment' ? typeof change.comment_id === 'string' : change?.type === 'other' && typeof change.label === 'string') &&
-    typeof value.comments_truncated === 'boolean' && Array.isArray(comments) && comments.length <= 5 &&
-    comments.every(comment => isComment(comment) && typeof comment.event === 'boolean' && typeof comment.body_truncated === 'boolean')
+    Array.isArray(comments) && comments.length <= 2000 &&
+    comments.every(comment => isComment(comment) && typeof comment.event === 'boolean')
 }
 
 const githubProblems = {
@@ -305,14 +304,14 @@ type GitHubParent = Body & {
   state: 'open' | 'closed' | 'merged'; author: Text
   checks: { total: number; passed: number; failed: number; pending: number; other: number; truncated: boolean } | null
   reviews: { total: Count; approved: number; changes_requested: number; commented: number; dismissed: number; truncated: boolean } | null
-  conversation: { items: (Body & { id: string; author: Text; created_at: Text; state: Text; event: boolean })[]; truncated_before: boolean; truncated_after: boolean } | null
-  problems: Partial<Record<'checks' | 'reviews' | 'review_count' | 'conversation' | 'event' | 'files', keyof typeof githubProblems>>
+  conversation: { items: (Body & { id: string; author: Text; created_at: Text; state: Text; event: boolean })[] } | null
+  problems: Partial<Record<'checks' | 'reviews' | 'review_count' | 'conversation' | 'files', keyof typeof githubProblems>>
 }
 
 function isGitHubParent(value: any, event: Activity | null): value is GitHubParent {
   const { context, checks, reviews, conversation, problems } = value
   const text = (v: unknown) => v === null || typeof v === 'string'
-  const body = (v: any) => v && text(v.body) && typeof v.body_truncated === 'boolean'
+  const body = (v: any) => v && text(v.body)
   const count = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
   const summary = (v: any, keys: string[]) => v && keys.every(key => count(v[key])) && typeof v.truncated === 'boolean'
   return event?.source === 'github' && context && (context.type === 'issue' || context.type === 'pr') &&
@@ -320,8 +319,7 @@ function isGitHubParent(value: any, event: Activity | null): value is GitHubPare
     context.url === event.url?.split('#')[0] && ['open', 'closed', 'merged'].includes(value.state) && text(value.author) && body(value) &&
     (checks === null || summary(checks, ['total', 'passed', 'failed', 'pending', 'other'])) &&
     (reviews === null || (summary(reviews, ['approved', 'changes_requested', 'commented', 'dismissed']) && (reviews.total === null || count(reviews.total)))) &&
-    (conversation === null || (Array.isArray(conversation?.items) && conversation.items.length <= 5 &&
-      typeof conversation.truncated_before === 'boolean' && typeof conversation.truncated_after === 'boolean' &&
+    (conversation === null || (Array.isArray(conversation?.items) && conversation.items.length <= 2000 &&
       conversation.items.every((item: any) => body(item) && typeof item.id === 'string' && text(item.author) && text(item.state) &&
         (item.created_at === null || timestamp(item.created_at)) && typeof item.event === 'boolean'))) &&
     problems && typeof problems === 'object' && Object.values(problems).every(reason => typeof reason === 'string' && Object.hasOwn(githubProblems, reason)) &&
@@ -344,7 +342,7 @@ type Detail =
   | Body & { type: 'github_release'; url: string; tag: Text; name: Text }
   | {
     type: 'linear_issue'; url: string; identifier: Text; title: Text; state: Text; assignee: Text; priority: Count
-    labels: string[]; project: Text; cycle: Text; cycle_number: Count; description: Text; description_truncated: boolean
+    labels: string[]; project: Text; cycle: Text; cycle_number: Count; description: Text
     comments: (Body & { author: Text; created_at: Text })[]
   }
   | { type: 'neenmachine'; revision: Text; run_error: Text; service: Text; disk_free_pct: number | null; artifact_id: Text }
@@ -403,7 +401,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
   const gitObject = event?.source === 'github' && href ? /^https:\/\/github\.com\/[^/]+\/[^/]+\/(pull|issues)\/[1-9]\d*(?:#.*)?$/.exec(href)?.[1] : null
   const gitName = gitObject === 'pull' ? 'pull request' : 'issue'
   const title = gitDetail ? `#${gitDetail.context.number} ${gitDetail.context.title}` : event?.title
-  const retry = <button type="button" className="min-h-target-coarse -mx-[.35rem] -my-3 border-0 bg-transparent px-[.35rem] py-3 text-muted [font:inherit] underline decoration-line-strong underline-offset-[.2em] cursor-pointer touch-manipulation hover:enabled:text-fg hover:enabled:decoration-current active:enabled:text-fg disabled:no-underline disabled:cursor-progress" aria-disabled={retrying || undefined} onClick={() => {
+  const retry = <button type="button" className="min-h-target-coarse bg-transparent px-[.35rem] py-3 text-muted [font:inherit] underline decoration-line-strong underline-offset-[.2em] cursor-pointer touch-manipulation hover:enabled:text-fg hover:enabled:decoration-current active:enabled:text-fg disabled:no-underline disabled:cursor-progress" aria-disabled={retrying || undefined} onClick={() => {
     if (retrying) return
     if (ticketEvent) setRetrying(true)
     else setReply('loading')
@@ -414,8 +412,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
   // The shared summary supplies the destination once it knows the file's current folder.
   const openArtifact = artifact && typeof event.url === 'string' && /^\/artifacts\/[0-9a-f]{32}$/.test(event.url)
     ? <p><Link data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={event.url}>open in artifacts</Link></p> : null
-  return <article className="event-detail wrap-anywhere [&_.button:not([role=tab])]:mt-2
-    [&_.artifact-actions_.button:not(.primary)]:border-transparent [&_.artifact-actions_.button:not(.primary)]:hover:border-transparent [&_.artifact-actions_.button:not(.primary)]:active:border-transparent" aria-busy={reply === 'loading' || retrying}>
+  return <article className="event-detail wrap-anywhere [&_.button:not([role=tab])]:mt-2" aria-busy={reply === 'loading' || retrying}>
     {kindLine}
     {parent || artifact ? <p>{title}</p> : <h2>{title ?? 'activity event'}</h2>}
     {gitDetail && event?.title !== title && event?.title !== gitDetail.context.title && <p className="mt-1 mb-0 text-muted">{event?.title}</p>}
@@ -433,6 +430,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
       {gitObject ? `open ${gitName} on GitHub` : event.source === 'neenmachine' ? 'open' : `open on ${event.source}`}<span aria-hidden="true"> ↗</span>
     </a></p>}
     {reply === 'loading' ? <p className="text-muted" role="status">{ticketEvent ? 'loading ticket context…' : 'loading details…'}</p>
+      : typeof reply === 'object' && reply.status === 413 ? <p role="alert">content is too large to display safely.</p>
       : ticketEvent && (reply === 'failed' || reply.error) ?
         (typeof reply === 'object' && reply.status === 404 && reply.event
           ? <div><h3 className="mx-0 mt-7 mb-2 text-[1rem]">ticket unavailable</h3><p className="text-muted">it may be deleted, in trash, or no longer visible.</p></div>
@@ -457,7 +455,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
   </article>
 }
 
-function TicketParent({ detail: { ticket, change, comments, comments_truncated }, link }: { detail: TicketContext; link: ReactNode }) {
+function TicketParent({ detail: { ticket, change, comments }, link }: { detail: TicketContext; link: ReactNode }) {
   return <div className="mt-6 wrap-anywhere">
     <TicketIdentity ticket={ticket} project={<span>{ticket.project.name}</span>} />
     <h2>{ticket.title}</h2>
@@ -473,51 +471,16 @@ function TicketParent({ detail: { ticket, change, comments, comments_truncated }
     </section>}
     <section className="mt-6">
       <h3 className="mx-0 mt-7 mb-2 text-[1rem]">description</h3>
-      <ContextDescription truncated={ticket.body_truncated} shortened="description is shortened. open ticket for the full description.">
-        <TicketDescription body={ticket.body} />
-      </ContextDescription>
+      <TicketDescription body={ticket.body} />
     </section>
     <section className="mt-6">
-      <h3 className="mx-0 mt-7 mb-2 text-[1rem]">recent comments</h3>
+      <h3 className="mx-0 mt-7 mb-2 text-[1rem]">comments</h3>
       {comments.length === 0 && <p className="text-muted">no comments yet.</p>}
       {comments.map(comment => <TicketComment key={comment.id} comment={comment} className={comment.event ? 'bg-selected px-4 py-3 [&>:last-child]:mb-0' : undefined}
         label={comment.event ? 'event comment' : undefined}>
-        {comment.body_truncated && <p className="text-muted">comment is shortened. open ticket to read it in full.</p>}
       </TicketComment>)}
-      {comments_truncated && <p className="text-muted">showing {comments.length} comments. open ticket for the full conversation.</p>}
     </section>
   </div>
-}
-
-function ContextDescription({ children, truncated, shortened }: { children: ReactNode; truncated: boolean; shortened: string }) {
-  const description = useRef<HTMLDivElement>(null)
-  const descriptionId = useId()
-  const [expanded, setExpanded] = useState(false)
-  const [overflows, setOverflows] = useState(false)
-  useEffect(() => {
-    if (expanded || truncated) return
-    const box = description.current!
-    const measure = () => setOverflows(box.scrollHeight > box.clientHeight)
-    const observer = new ResizeObserver(measure)
-    observer.observe(box)
-    if (box.firstElementChild) observer.observe(box.firstElementChild)
-    measure()
-    return () => observer.disconnect()
-  }, [expanded, truncated])
-
-  return <>
-      <div id={descriptionId} ref={description} className="data-[collapsed=true]:max-h-72 data-[collapsed=true]:overflow-auto" data-collapsed={!expanded && !truncated}
-        tabIndex={!expanded && overflows ? 0 : undefined} aria-label={!expanded && overflows ? 'description preview' : undefined}>
-        <div>{children}</div>
-      </div>
-      {truncated ? <p className="text-muted">{shortened}</p>
-        : (overflows || expanded) && <button type="button" className="min-h-target-coarse -mx-[.35rem] -my-3 border-0 bg-transparent px-[.35rem] py-3 text-muted [font:inherit] underline decoration-line-strong underline-offset-[.2em] cursor-pointer touch-manipulation hover:enabled:text-fg hover:enabled:decoration-current active:enabled:text-fg disabled:no-underline disabled:cursor-progress pointer-coarse:min-h-target-coarse" aria-expanded={expanded} aria-controls={descriptionId}
-          onClick={(event) => {
-            const button = event.currentTarget
-            setExpanded(!expanded)
-            if (expanded) requestAnimationFrame(() => button.scrollIntoView({ block: 'nearest' }))
-          }}>{expanded ? 'show less' : 'show more'}</button>}
-  </>
 }
 
 function Facts({ rows }: { rows: [string, ReactNode][] }) {
@@ -532,10 +495,9 @@ function when(text: Text) {
 
 type Context = Omit<MarkdownProps, 'text'>
 
-function BodyText({ text, truncated, empty, markdown }: { text: Text; truncated: boolean; empty: string; markdown: Context }) {
+function BodyText({ text, empty, markdown }: { text: Text; empty: string; markdown: Context }) {
   return <>
     {text ? <Markdown text={text} {...markdown} /> : <p className="text-muted">{empty}</p>}
-    {truncated && <p className="text-muted">the text is cut here; the rest is on the original page.</p>}
   </>
 }
 
@@ -647,14 +609,11 @@ function problem(detail: GitHubParent, section: keyof GitHubParent['problems']) 
 function GitHubContext({ detail, markdown }: { detail: GitHubParent; markdown: Context }) {
   const { context, checks, reviews, conversation } = detail
   const reviewEvent = markdown.itemUrl?.includes('#pullrequestreview-')
-  const around = markdown.itemUrl?.includes('#')
   const parentMarkdown = { ...markdown, itemUrl: context.url }
   return <div className="mt-6 wrap-anywhere">
     <section className="mt-6">
       <h3 className="mx-0 mt-7 mb-2 text-[1rem]">description</h3>
-      <ContextDescription truncated={detail.body_truncated} shortened="description is shortened. open on GitHub to read the rest.">
-        <BodyText text={detail.body} truncated={false} empty="no description." markdown={parentMarkdown} />
-      </ContextDescription>
+      <BodyText text={detail.body} empty="no description." markdown={parentMarkdown} />
     </section>
     {context.type === 'pr' && <section className="mt-6">
       <h3 className="mx-0 mt-7 mb-2 text-[1rem]">checks and reviews</h3>
@@ -671,9 +630,8 @@ function GitHubContext({ detail, markdown }: { detail: GitHubParent; markdown: C
       ]} />
     </section>}
     <section className="mt-6">
-      <h3 className="mx-0 mt-7 mb-2 text-[1rem]">{reviewEvent ? 'conversation around this review' : around ? 'conversation around this comment' : 'recent comments'}</h3>
-      {problem(detail, 'event') && <p className="text-muted">the event {reviewEvent ? 'review' : 'comment'} is unavailable. {problem(detail, 'event')}</p>}
-      {(conversation === null || problem(detail, 'conversation')) && <p className="text-muted">{conversation ? 'nearby conversation' : 'conversation'} unavailable. {problem(detail, 'conversation')}</p>}
+      <h3 className="mx-0 mt-7 mb-2 text-[1rem]">{reviewEvent ? 'reviews' : markdown.itemUrl?.includes('#discussion_r') ? 'inline comments' : 'comments'}</h3>
+      {(conversation === null || problem(detail, 'conversation')) && <p className="text-muted">conversation unavailable. {problem(detail, 'conversation')}</p>}
       {conversation?.items.length === 0 && <p className="text-muted">{reviewEvent ? 'no reviews to show.' : 'no comments yet.'}</p>}
       {conversation?.items.map(item => <article key={item.id} className={item.event ? 'mt-4 border border-line-strong bg-selected p-3 [&>:last-child]:mb-0' : 'mt-4 border-t border-line-soft pt-3'}>
         <p className={`${metaStyle} mt-[.35rem] mb-0 mx-0 text-[12px]`}>
@@ -681,11 +639,8 @@ function GitHubContext({ detail, markdown }: { detail: GitHubParent; markdown: C
           <span>{item.author ?? 'unknown author'}</span>{item.created_at && <Time iso={item.created_at} />}
           {item.state && <span className={`inline-block rounded-control border border-current px-2 py-[.1rem] text-[12px] font-medium ${item.state === 'approved' ? 'text-positive' : item.state === 'changes_requested' ? 'text-danger' : item.state === 'commented' || item.state === 'dismissed' ? 'text-muted' : ''}`}>{item.state.replaceAll('_', ' ')}</span>}
         </p>
-        <ContextDescription truncated={item.body_truncated} shortened="this message is shortened. open on GitHub to read the rest.">
-          <BodyText text={item.body} truncated={false} empty="no text." markdown={item.event ? markdown : parentMarkdown} />
-        </ContextDescription>
+        <BodyText text={item.body} empty="no text." markdown={item.event ? markdown : parentMarkdown} />
       </article>)}
-      {conversation && (conversation.truncated_before || conversation.truncated_after) && <p className="text-muted">this is a partial conversation. open on GitHub for the full thread.</p>}
     </section>
   </div>
 }
@@ -707,7 +662,7 @@ function DetailView({ detail, markdown }: { detail: Detail; markdown: Context })
     case 'github_create': return <Facts rows={[['ref', detail.ref && <code>{detail.ref}</code>]]} />
     case 'github_release': return <>
       <Facts rows={[['tag', detail.tag && <code>{detail.tag}</code>], ['name', detail.name]]} />
-      <BodyText text={detail.body} truncated={detail.body_truncated} empty="no release notes." markdown={markdown} />
+      <BodyText text={detail.body} empty="no release notes." markdown={markdown} />
     </>
     case 'linear_issue': return <>
       <Facts rows={[
@@ -715,11 +670,11 @@ function DetailView({ detail, markdown }: { detail: Detail; markdown: Context })
         ['priority', detail.priority !== null && (priorities[detail.priority] ?? detail.priority)], ['labels', detail.labels.join(', ')],
         ['project', detail.project], ['cycle', detail.cycle ?? (detail.cycle_number !== null && `cycle ${detail.cycle_number}`)],
       ]} />
-      <BodyText text={detail.description} truncated={detail.description_truncated} empty="no description." markdown={markdown} />
-      {detail.comments.length > 0 && <h3 className="mx-0 mt-7 mb-2 text-[1rem]">latest comments</h3>}
+      <BodyText text={detail.description} empty="no description." markdown={markdown} />
+      {detail.comments.length > 0 && <h3 className="mx-0 mt-7 mb-2 text-[1rem]">comments</h3>}
       {detail.comments.map((comment, n) => <section key={n} className="mt-4 border-t border-line-soft pt-3">
         <p className={`${metaStyle} mt-[.35rem] mb-0 mx-0 text-[12px]`}><span>{comment.author ?? 'someone'}</span>{when(comment.created_at)}</p>
-        <BodyText text={comment.body} truncated={comment.body_truncated} empty="no text." markdown={markdown} />
+        <BodyText text={comment.body} empty="no text." markdown={markdown} />
       </section>)}
     </>
     case 'neenmachine': return <Facts rows={[
@@ -792,7 +747,7 @@ function Timeline({ query, initial, tick, onClear }: { query: string; initial?: 
   </>
   return <>
     {page && page.events.length === 0 ? <p className="list-note m-0 px-gutter py-3 text-muted" role="status">
-      {onClear ? <>no activity matches.{' '}<button type="button" className="min-h-target-coarse -mx-[.35rem] -my-3 border-0 bg-transparent px-[.35rem] py-3 text-muted [font:inherit] underline decoration-line-strong underline-offset-[.2em] cursor-pointer touch-manipulation hover:enabled:text-fg hover:enabled:decoration-current active:enabled:text-fg disabled:no-underline disabled:cursor-progress" onClick={onClear}>clear filters</button></>
+      {onClear ? <>no activity matches.{' '}<button type="button" className="min-h-target-coarse bg-transparent px-[.35rem] py-3 text-muted [font:inherit] underline decoration-line-strong underline-offset-[.2em] cursor-pointer touch-manipulation hover:enabled:text-fg hover:enabled:decoration-current active:enabled:text-fg disabled:no-underline disabled:cursor-progress" onClick={onClear}>clear filters</button></>
         : query ? 'no activity matches. try a different search or filter.' : 'no activity yet. events appear here after a source polls.'}
     </p> : <ListDetail
       // A new query's rows start at the top; the last query's rows stay, dimmed, until they arrive. The list is there

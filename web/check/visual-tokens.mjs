@@ -25,7 +25,7 @@ function auditEntryLayer(file, rules, order) {
   assert.equal(rules[0].nodes, undefined)
   for (const node of rules.slice(1)) {
     assert(node.type === 'atrule' && (['import', 'font-face', 'theme', 'source'].includes(node.name) ||
-      node.name === 'layer' && node.params === 'base' || node.name === 'utility' && node.params === 'focus-indicator'), `${file}: unexpected ${node}`)
+      node.name === 'layer' && ['base', 'vendor-overrides'].includes(node.params) || node.name === 'utility' && node.params === 'focus-indicator'), `${file}: unexpected ${node}`)
   }
 }
 
@@ -99,19 +99,20 @@ const palette = {
     + ' #f2f2f2 #e2e2e2 #cfcfcf #3c3836 #7c6f64 #9d0006 #79740e #8f3f71 #427b58 #b57614 #928374 #af3a03 #076678 #79740e #9d0006 #af3a03',
   dark: '#171717 #f0f0f0 #aaaaaa #6fc29a #6fc29a #ff7b70 #ff7b70 #f7d774 #e8955c #a5a0f0 #dabaff'
     + ' #111111 #282828 #202020 #2b2b2b #363636 #6fc29a #ff7b70 #e8955c #a5a0f0'
-    + ' #1c1c1c #242424 #333333 #ebdbb2 #a89984 #fb4934 #b8bb26 #d3869b #8ec07c #fabd2f #928374 #fe8019 #83a598 #b8bb26 #fb4934 #fe8019',
+    + ' #1c1c1c #242424 #333333 #f0f0f0 #a89984 #fb4934 #b8bb26 #d3869b #8ec07c #fabd2f #928374 #fe8019 #83a598 #b8bb26 #fb4934 #fe8019',
 }
+const kitCss = readFileSync(new URL('../kit/v2/nm-page.css', import.meta.url), 'utf8')
 const syntax = { keyword: 'keyword', string: 'string', number: 'number', title: 'function', type: 'type', comment: 'comment',
   operator: 'operator', attr: 'attribute', addition: 'added', deletion: 'deleted', params: 'fg' }
 const probes = `
   <h1>overview</h1><h2>services</h2><header class="content-header"><h1 class="m-0 text-[20px]/[26px]">tickets</h1></header>
   <div class="markdown"><h3>checks</h3><h4>setup</h4><h5>status</h5><h6>report</h6>
-    <p class="text-[16px]/[1.6]">Run <code>status</code> before reopening the workspace.</p><ul><li class="text-[16px]/[1.6]">check the backup first</li></ul>
+    <p class="text-[15px]/[1.6]">Run <code>status</code> before reopening the workspace.</p><ul><li class="text-[15px]/[1.6]">check the backup first</li></ul>
     <table><tr><th>revision</th></tr></table></div>
-  <p class="agent-user-text text-[16px]/[24px]">Check service health.</p>
-  <div class="agent-assistant"><div class="markdown text-[16px]/[1.6]"><p>The agent is ready.</p><div class="agent-markdown-plain">All checks passed.</div></div></div>
+  <p class="agent-user-text text-[15px]/[1.6]">Check service health.</p>
+  <div class="agent-assistant"><div class="markdown text-[15px]/[1.6]"><p>The agent is ready.</p><div class="agent-markdown-plain">All checks passed.</div></div></div>
   <pre id="syntax"><code class="hljs">${Object.keys(syntax).map(name => `<span class="hljs-${name}">${name}</span>`).join(' ')}</code></pre>
-  <p class="page-note-text">The proof skips a step.</p><p class="lede font-mono text-[15px]/[24px]">Review the active services.</p>
+  <p class="page-note-text text-[15px]/[1.6]">The proof skips a step.</p><p class="lede font-mono text-[15px]/[24px]">Review the active services.</p>
   <label for="visual-input">search</label><input class="input rounded-control font-mono text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]" id="visual-input" value="service">
   <textarea class="input rounded-control font-mono text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">follow-up checklist</textarea>
   <div class="agent-compose"><textarea class="input rounded-control font-mono text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">check the backup</textarea></div>
@@ -188,11 +189,32 @@ async function check(page, colorScheme, phone) {
     if (colorScheme === 'dark') assert.equal(hex(rgb), expected[`code-${token}`], `${name} uses the exact dark token`)
     codeRatios[name] = contrast.toFixed(2)
   }
+  const kitFrame = await page.evaluateHandle(css => {
+    const frame = document.createElement('iframe')
+    frame.hidden = true
+    document.body.append(frame)
+    const doc = frame.contentDocument
+    const style = doc.createElement('style')
+    style.textContent = css
+    doc.head.append(style)
+    doc.body.innerHTML = '<pre>default code</pre>'
+    return frame
+  }, kitCss)
+  const kitColors = await kitFrame.evaluate(frame => {
+    const style = frame.contentWindow.getComputedStyle(frame.contentDocument.querySelector('pre'))
+    return [style.color, style.backgroundColor].map(color => color.match(/\d+/g).map(Number))
+  })
+  await kitFrame.evaluate(frame => frame.remove())
+  await kitFrame.dispose()
+  assert.deepEqual(kitColors.map(hex), [expected['code-fg'], expected['code-bg']], 'kit code tokens agree with the app')
+  const [kitInk, kitPaper] = kitColors.map(luminance)
+  const kitContrast = (Math.max(kitInk, kitPaper) + 0.05) / (Math.min(kitInk, kitPaper) + 0.05)
+  assert(kitContrast >= 4.5, `${colorScheme} rendered kit code contrast: ${kitContrast.toFixed(2)}:1`)
+  console.log(`${colorScheme} rendered kit code contrast: ${kitContrast.toFixed(2)}:1`)
   console.log(`${colorScheme} rendered code contrast: ${JSON.stringify(codeRatios)}`)
-  for (const selector of ['.markdown p', '.markdown li', '.agent-assistant > .markdown', '.agent-markdown-plain'])
-    await addProbe(`#visual ${selector}`, ['Ioskeley Mono', '16px', '25.6px'])
-  await addProbe('#visual .agent-user-text', ['Ioskeley Mono', '16px', '24px'])
-  await addProbe('#visual :is(.page-note-text,.lede)', ['Ioskeley Mono', '15px', '24px'])
+  for (const selector of ['.markdown p', '.markdown li', '.agent-assistant > .markdown', '.agent-markdown-plain', '.agent-user-text', '.page-note-text'])
+    await addProbe(`#visual ${selector}`, ['Ioskeley Mono', '15px', '24px'])
+  await addProbe('#visual .lede', ['Ioskeley Mono', '15px', '24px'])
   await addProbe('#visual :is(.input, .choice-input)', ['Ioskeley Mono', phone ? '16px' : '15px', '24px'])
   for (const [selector, size, leading] of [['#visual > h1', 20, 26], ['#visual > h2', 18, 24], ['#visual .content-header h1', 20, 26]])
     await addProbe(selector, ['Ioskeley Mono', `${size}px`, `${leading}px`])
@@ -404,7 +426,7 @@ async function checkOrganize(page, phone) {
   assert(await done.evaluate(node => document.activeElement === node && node.matches(':focus-visible')), 'organize keeps visible keyboard focus')
   await page.mouse.move(0, 0)
   const failures = []
-  await compareStyles(done, 'selected organize', { backgroundColor: 'var(--color-selected)', textDecorationLine: 'underline',
+  await compareStyles(done, 'selected organize', { borderTopColor: 'var(--color-fg)', textDecorationLine: 'underline',
     outlineStyle: 'solid', outlineWidth: '2px', outlineColor: 'var(--color-fg)' }, failures)
   assert.deepEqual(failures, [])
   const selected = await target(done, true)
@@ -519,7 +541,9 @@ function controlContract(elements, { actionable, excluded, surfaces, sweep = fal
     const wrappers = boxedWrappers(el)
     const checks = {
       radius: s.borderRadius === '0px',
-      border: border.every(width => width === '0px'),
+      border: el.matches('button, a.button')
+        ? borders.every(side => s[`border${side}Width`] === '1px' && hasVisibleBorder(s, side))
+        : border.every(width => width === '0px'),
       shadow: s.boxShadow === wantShadow,
       background: validBackground(s, fill),
       outline: validOutline(s, focus),

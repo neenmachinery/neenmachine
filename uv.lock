@@ -249,11 +249,15 @@ name = "neenmachine-service-activity"
 version = "0.1.0"
 source = { editable = "services/activity" }
 dependencies = [
+    { name = "httpx2" },
     { name = "neenmachine-core" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "neenmachine-core", editable = "core" }]
+requires-dist = [
+    { name = "httpx2" },
+    { name = "neenmachine-core", editable = "core" },
+]
 
 [[package]]
 name = "neenmachine-service-agent"

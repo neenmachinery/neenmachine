@@ -48,7 +48,7 @@ def proxy(tmp_path, monkeypatch):
         "body": f"![shot]({_ASSET})\n![raw]({_SIGNED})\n",
     }
 
-    def gh_get(path, accept=None, environ=None):
+    def gh_get(path, accept=None, environ=None, *, deadline=None):
         gh_calls.append((path, accept))
         if accept:
             body_html = f'<img src="{_SIGNED.replace("&", "&amp;")}">'
@@ -82,7 +82,7 @@ def proxy(tmp_path, monkeypatch):
             pass
 
     monkeypatch.setattr(github, "_get", gh_get)
-    monkeypatch.setattr(linear, "issue_detail", lambda identifier: data)
+    monkeypatch.setattr(linear, "issue_detail", lambda identifier, *, deadline: data)
     monkeypatch.setattr(image, "HTTPSConnection", Connection)
     store.initialize()
     with closing(connect("activity")) as db, db:

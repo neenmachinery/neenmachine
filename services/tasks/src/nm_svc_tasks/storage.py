@@ -9,6 +9,7 @@ from time import sleep
 from uuid import uuid4
 
 from nm_core.db import DatabaseBusy, connect, transaction
+from nm_core.detail_limits import DetailBudget, DetailTooLarge
 from pydantic import ValidationError
 
 from .model import (
@@ -1588,55 +1589,6 @@ def list_events(after, limit):
     }
 
 
-_CONTEXT_COMMENT_LIMIT = 5
-
-
-def _preview_body(body, limit):
-    raw = body.encode("utf-8")
-    return {
-        "body": raw[:limit].decode("utf-8", errors="ignore"),
-        "body_truncated": len(raw) > limit,
-    }
-
-
-def _comment_window(db, ticket_id, comment_id):
-    source = """SELECT id, body, created_at, author, author_login
-                FROM comments WHERE ticket_id = ?"""
-    latest = db.execute(
-        f"{source} ORDER BY created_at DESC, id DESC LIMIT ?",
-        (ticket_id, _CONTEXT_COMMENT_LIMIT + 1),
-    ).fetchall()
-    selected = {}
-    event = (
-        db.execute(f"{source} AND id = ?", (ticket_id, comment_id)).fetchone()
-        if comment_id
-        else None
-    )
-    if event is not None:
-        selected[comment_id] = event
-        for op, order in (("<", "DESC"), (">", "ASC")):
-            neighbors = db.execute(
-                f"""{source} AND (created_at, id) {op} (?, ?)
-                    ORDER BY created_at {order}, id {order} LIMIT 2""",
-                (ticket_id, event["created_at"], comment_id),
-            )
-            selected.update((row["id"], row) for row in neighbors)
-    for row in latest:
-        if len(selected) == _CONTEXT_COMMENT_LIMIT:
-            break
-        selected[row["id"]] = row
-    return [
-        {
-            **_comment_resource(row),
-            **_preview_body(row["body"], 8 * 1024),
-            "event": row["id"] == comment_id,
-        }
-        for row in sorted(
-            selected.values(), key=lambda row: (row["created_at"], row["id"])
-        )
-    ], len(latest) > _CONTEXT_COMMENT_LIMIT
-
-
 def event_context(sequence):
     with _transaction() as db:
         row = _required(
@@ -1651,7 +1603,28 @@ def event_context(sequence):
             "ticket",
             "for this event",
         )
-        comments, truncated = _comment_window(db, row["id"], row["comment_id"])
+        budget = DetailBudget()
+        comments = []
+        try:
+            budget.add(row["body"])
+            for comment in db.execute(
+                """SELECT id, body, created_at, author, author_login FROM comments
+                   WHERE ticket_id = ? ORDER BY created_at, id""",
+                (row["id"],),
+            ):
+                budget.add(comment["body"], item=True)
+                comments.append(
+                    {
+                        **_comment_resource(comment),
+                        "event": comment["id"] == row["comment_id"],
+                    }
+                )
+        except DetailTooLarge:
+            raise TaskError(
+                413,
+                "detail_too_large",
+                "Ticket context is too large to display safely.",
+            ) from None
         return {
             "ticket": {
                 **{
@@ -1660,12 +1633,11 @@ def event_context(sequence):
                 },
                 "project": _project_ref(row),
                 "arc": _ticket_arc(row),
-                **_preview_body(row["body"], 16 * 1024),
+                "body": row["body"],
             },
             "kind": row["kind"],
             "before_status": row["before_status"],
             "after_status": row["after_status"],
             "comment_id": row["comment_id"],
             "comments": comments,
-            "comments_truncated": truncated,
         }

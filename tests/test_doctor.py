@@ -272,12 +272,35 @@ def test_doctor_reports_problems_without_values(
     monkeypatch.setattr(cli, "Jobs", Jobs)
     commands = []
 
+    probes = []
+    gh_env = {
+        "PATH": "/example/bin",
+        "HOME": str(tmp_path),
+        "GH_CONFIG_DIR": str(tmp_path / "gh"),
+        "GH_TOKEN": "dummy-gh-token",
+    }
+    for key in (
+        "GH_HOST",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+        "XDG_CONFIG_HOME",
+        "XDG_RUNTIME_DIR",
+        "DBUS_SESSION_BUS_ADDRESS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in gh_env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("GH_DEBUG", "api")  # must not reach gh
+
+    def auth_required(command, env, *, timeout):
+        probes.append((command, env))
+        return 4, b""
+
+    monkeypatch.setattr("nm_core.github._read_cli", auth_required)
+
     def execute(command, **kwargs):
         commands.append(command)
-        if command[0] == "gh":
-            return subprocess.CompletedProcess(
-                command, 4, stdout=b"", stderr=b"dummy-stderr"
-            )
         if command[0] == "caddy":
             data = adapted_caddy(bind)
         else:
@@ -304,8 +327,18 @@ def test_doctor_reports_problems_without_values(
     assert "hello secret OTHER_KEY: present" in output.out
     assert "dummy-" not in output.out + output.err
     assert "host.example.invalid" not in output.out
-    probe = [("gh", "api", "--method", "GET", "--include", "--", "user")]
-    assert commands == (probe if github else []) + [
+    expected = (
+        ("gh", "api", "--method", "GET", "--include", "--", "user"),
+        dict(
+            gh_env,
+            GH_NO_UPDATE_NOTIFIER="1",
+            GH_PROMPT_DISABLED="1",
+            GH_NO_EXTENSION_UPDATE_NOTIFIER="1",
+            GH_TELEMETRY="0",
+        ),
+    )
+    assert probes == ([expected] if github else [])
+    assert commands == [
         ("caddy", "adapt", "--config", str(config), "--adapter", "caddyfile"),
         ("/example/Tailscale", "serve", "status", "--json"),
     ]

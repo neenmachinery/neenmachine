@@ -63,17 +63,16 @@ def fake_gh(monkeypatch, tmp_path):
     calls = []
     responses = deque()
 
-    def run(command, *, check, capture_output, stdin, timeout, env):
+    def run(command, env, *, timeout):
         assert command[:-1] == ("gh", "api", "--method", "GET", "--include", "--")
-        assert capture_output and stdin == subprocess.DEVNULL and 0 < timeout <= 30
         assert env["GH_PROMPT_DISABLED"] == "1"
         calls.append(urlsplit(command[-1]))
         reply = responses.popleft()
         if isinstance(reply, Exception):
             raise reply
-        return reply
+        return reply.returncode, reply.stdout
 
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr("nm_core.github._read_cli", run)
     yield GitHub(Path.cwd()), calls, responses
     assert not responses
 
@@ -276,9 +275,24 @@ def test_dotenv_token_reaches_gh_without_process_env(fake_gh, monkeypatch, tmp_p
     )
     seen = []
     monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda *args, env, **kwargs: seen.append(env) or response({"login": "x"}),
+        "nm_core.github._read_cli",
+        lambda command, env, *, timeout: (
+            0,
+            (seen.append(env) or response({"login": "x"})).stdout,
+        ),
     )
     assert GitHub(Path.cwd()).credential_status() == "ok"
     assert seen[0].get("GH_TOKEN") == "dotenv-test-token"
+
+
+def test_repo_output_ceiling_works_before_json_decode(monkeypatch, tmp_path):
+    gh = tmp_path / "gh"
+    gh.write_text(
+        "#!/bin/sh\nprintf 'HTTP/2.0 200 OK\\r\\n\\r\\n'\nexec /bin/dd if=/dev/zero bs=1048576 count=9 2>/dev/null\n"
+    )
+    gh.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("NM_GITHUB_REPOS", "example/repo")
+    with pytest.raises(GitHubError) as error:
+        GitHub(Path.cwd()).repo_json("example/repo", "issues", "1")
+    assert error.value.kind == "payload_cap"

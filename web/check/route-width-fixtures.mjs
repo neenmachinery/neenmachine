@@ -22,7 +22,7 @@ const prUrl = 'https://github.com/example/archive/pull/247'
 const event = { id: 247, source: 'github', kind: 'pr_opened', title, url: prUrl, scope: 'example/archive', actor: 'release-maintainer', occurred_at: now }
 const pr = {
   type: 'github_pr', context: { type: 'pr', number: 247, title, url: prUrl }, state: 'open', author: event.actor,
-  body: markdown, body_truncated: false, checks: null, reviews: null, conversation: null, problems: {},
+  body: markdown, checks: null, reviews: null, conversation: null, problems: {},
   head: `refs/heads/archive/snapshot-${digest}`, base: 'main', created_at: now, merged_at: null, closed_at: null, labels: ['data migration'],
   files: [file, 'services/archive/reader.ts', 'services/archive/writer.ts', 'services/archive/index.ts'].map(filename => ({
     filename, status: 'modified', additions: 1, deletions: 0, patch: `@@ -10,0 +11 @@\n+${line}`, patch_truncated: false,
@@ -92,7 +92,7 @@ const publication = { id: uid(10), title, updated_at: now, size: 1024, file_coun
   subtitle: 'Release documentation for the storage migration', kind: null, tags: [`archive-${digest.slice(0, 60)}`], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null, last_opened_at: now, done_at: null, progress: { section, media: { [media]: 72 } }, series: null }
 const secondPart = { ...publication, id: uid(13), title: 'Roll back the archive migration', last_opened_at: null, series: { slug: 'archive-migration', title: `${title} ${digest.slice(0, 72)}`, position: 2 } }
 const seriesPart = { ...publication, series: { ...secondPart.series, position: 1 }, title: `${title} ${digest.slice(0, 72)}` }
-const readerNote = { id: 1, page_id: publication.id, version: 1, section: digest.slice(0, 64), media: null, at: null, body: `${title} ${url}`, author: `reviewer-${digest.slice(0, 96)}`, created_at: now, status: 'open', resolved_at: null, resolved_by: null, resolved_version: null }
+const readerNote = { id: 1, page_id: publication.id, version: 1, section: digest.slice(0, 64), media: null, at: null, body: [`${title} ${url}`, ...Array.from({ length: 13 }, (_, i) => `note line ${i + 1}`)].join('\n'), author: `reviewer-${digest.slice(0, 96)}`, created_at: now, status: 'open', resolved_at: null, resolved_by: null, resolved_version: null }
 const pages = {
   '/artifacts/api/pages': request => ({ json: (request.searchParams.has('q') ? [{ ...seriesPart, match: { at: null, snippet: [{ text: `Snapshot ${url}`, hit: true }] } }] : [seriesPart, secondPart]).map(part => ({ ...part, url: new URL(readerPath, request).href })) }),
   [`/artifacts/api/pages/${publication.id}`]: request => ({ json: { ...seriesPart, url: new URL(readerPath, request).href } }),
@@ -160,7 +160,7 @@ const detailEvent = (kind, detail, extra = {}) => {
   return { ...activity, '/activity/api/events': { events: [item], next: null }, '/activity/api/events/247/detail': { event: item, detail, error: null } }
 }
 const activityTicketUrl = '/tasks?view=tickets&project=ARC&id=ARC-247'
-const ticketComment = { id: uid(13), author, body: markdown, created_at: now, event: true, body_truncated: false }
+const ticketComment = { id: uid(13), author, body: markdown, created_at: now, event: true }
 const operational = { type: 'neenmachine', revision: digest, run_error: `cannot read ${file}`, service: service.name, disk_free_pct: null, artifact_id: null }
 
 
@@ -168,8 +168,8 @@ const fixtures = [
   { label: 'activity-pr-description', path: '/activity?id=247', responses: activity, sentinel: 'article table', split: 'ordinary', content: [...cells, line], wideShot: true },
   { label: 'activity-pr-files', path: '/activity?id=247&tab=files', responses: activity, sentinel: '.diff', split: 'ordinary', content: [file, line], wideShot: true },
   { label: 'activity-operational', path: '/activity?id=247', responses: detailEvent('service_up', operational, { source: 'neenmachine', url: null }), sentinel: '.detail-panel article h2' },
-  { label: 'activity-issue-comment', path: '/activity?id=247', responses: detailEvent('issue_comment', { ...pr, type: 'github_parent', context: { ...pr.context, type: 'issue' }, conversation: { items: [{ state: null, id: 'comment', author: row.id, created_at: now, body: markdown, body_truncated: false, event: true, kind: 'issue_comment', url: null }], truncated_before: false, truncated_after: false } }), sentinel: '.detail-panel article .markdown table' },
-  { label: 'activity-ticket-comment', path: '/activity?id=247', responses: detailEvent('ticket_commented', { type: 'neenmachine_ticket', url: activityTicketUrl, ticket: { ...ticket, body_truncated: false }, change: { type: 'comment', comment_id: ticketComment.id }, comments: [ticketComment], comments_truncated: false }, { source: 'neenmachine', url: activityTicketUrl }), sentinel: '.detail-panel .markdown table', content: [line] },
+  { label: 'activity-issue-comment', path: '/activity?id=247', responses: detailEvent('issue_comment', { ...pr, type: 'github_parent', context: { ...pr.context, type: 'issue' }, conversation: { items: [{ state: null, id: 'comment', author: row.id, created_at: now, body: markdown, event: true, kind: 'issue_comment', url: null }] } }), sentinel: '.detail-panel article .markdown table' },
+  { label: 'activity-ticket-comment', path: '/activity?id=247', responses: detailEvent('ticket_commented', { type: 'neenmachine_ticket', url: activityTicketUrl, ticket, change: { type: 'comment', comment_id: ticketComment.id }, comments: [ticketComment] }, { source: 'neenmachine', url: activityTicketUrl }), sentinel: '.detail-panel .markdown table', content: [line] },
   { label: 'activity-artifact', path: '/activity?id=247', responses: { ...artifactResponses, ...detailEvent('artifact_uploaded', { ...operational, artifact_id: artifacts[0].id }, { source: 'neenmachine', url: `/artifacts/${artifacts[0].id}` }) }, sentinel: '.detail-panel .preview' },
   { label: 'activity-list', path: '/activity', responses: activity, sentinel: '.list-column .row', content: [title] },
   { label: 'home-services', path: '/', responses: home, sentinel: '.list-column .row', content: [service.name] },
@@ -212,7 +212,7 @@ const fixtures = [
   { label: 'pages-error', path: '/pages', responses: { ...pages, '/artifacts/api/pages': failed }, sentinel: 'main [role=alert]' },
   { label: 'reader-loading', path: `/pages/${publication.id}`, responses: pages, hold: '/artifacts/api/pages', sentinel: '.page-reader[aria-busy]' },
   { label: 'reader-error', path: '/pages/missing', responses: { ...pages, '/artifacts/api/pages': failed }, sentinel: 'main :text("could not load this page")' },
-  { label: 'reader-notes', path: `/pages/${publication.id}`, responses: pages, sentinel: '.page-reader iframe', setup: page => page.locator('.page-reader-notes').press('Enter'), settled: '.page-note', content: [readerNote.body, ...anchorLabels], targets: ['.page-notes-compose [aria-pressed]'], wrappedTargets: true },
+  { label: 'reader-notes', path: `/pages/${publication.id}`, responses: pages, sentinel: '.page-reader iframe', setup: page => page.locator('.page-reader-notes').press('Enter'), settled: '.page-note', content: ['note line 13', ...anchorLabels], targets: ['.page-notes-compose [aria-pressed]'], wrappedTargets: true },
   { label: 'pages-reader', path: `/pages/${publication.id}`, responses: pages, sentinel: '.page-reader iframe', content: [seriesPart.title] },
   ...['conversations', 'joins', 'machines'].flatMap(view => [
     { label: `relay-${view}`, path: `/relay?view=${view}`, responses: populatedRelay, sentinel: '.list-column .row' },
@@ -436,6 +436,7 @@ export async function assertRouteWidths(browser, engine, base) {
       await page.locator(fixture.sentinel).first().waitFor({ timeout: 3500 })
       await fixture.setup?.(page)
       if (fixture.settled) await page.locator(fixture.settled).first().waitFor({ timeout: 3500 })
+      if (fixture.label === 'reader-notes') assert(await page.locator('.page-note-text').evaluate(el => el.scrollHeight === el.clientHeight), 'note line 13 must not be clamped')
       if (directory && (viewport.width !== 1920 || fixture.wideShot)) {
         await page.screenshot({ path: join(directory, `${engine}-${viewport.width}-${colorScheme}-${fixture.label}.png`), animations: 'disabled', timeout: 5000 })
       }

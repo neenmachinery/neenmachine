@@ -27,7 +27,7 @@
     --paper: #171717; --panel: #202020; --grid: #2b2b2b; --ink: #f0f0f0; --muted: #aaa; --line: #363636;
     --accent: #6fc29a; --bad: #ff7b70; --p1: #e8955c; --p2: #a5a0f0; --pill: #282828;
     --nm-toolbar: #282828; --nm-stripe: #202020; --nm-selected: #2b2b2b;
-    --c-bg: #1c1c1c; --c-bar: #242424; --c-line: #333333; --c-fg: #ebdbb2; --c-dim: #a89984;
+    --c-bg: #1c1c1c; --c-bar: #242424; --c-line: #333333; --c-fg: #f0f0f0; --c-dim: #a89984;
     --c-key: #fb4934; --c-str: #b8bb26; --c-num: #d3869b; --c-fn: #8ec07c; --c-type: #fabd2f;
     --c-com: #928374; --c-op: #fe8019; --c-attr: #83a598;
     --c-add: #b8bb26; --c-del: #fb4934; --c-prompt: #fe8019;

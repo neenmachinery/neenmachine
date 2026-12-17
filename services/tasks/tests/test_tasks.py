@@ -1275,7 +1275,7 @@ def test_event_context_status_and_legacy_defaults(client, database):
     )
     assert context["ticket"]["status"] == "done"
     assert context["ticket"]["arc"] == ticket["arc"]
-    assert context["comments"] == [] and not context["comments_truncated"]
+    assert context["comments"] == []
     assert (
         result(client.get(url, headers={"X-Forwarded-Host": "example.test"}), 404)[
             "code"
@@ -1299,55 +1299,47 @@ def test_event_context_status_and_legacy_defaults(client, database):
     assert legacy["ticket"] == context["ticket"]
 
 
-def test_event_context_comment_window_bounds_and_trashed_ticket(client):
+@pytest.mark.parametrize(
+    "aspect", ["description", "comment", "conversation", "ceiling"]
+)
+def test_event_context_complete(client, aspect):
     create_project(client)
-    ticket = create_ticket(client, body="x" + "🙂" * 4096)
+    body = "🙂" * (262144 if aspect == "ceiling" else 4097)
+    create_ticket(client, body=body)
+    comment = "€" * (21000 if aspect == "ceiling" else 3000)
+    count = 17 if aspect == "ceiling" else 9
     comments = [
-        result(
-            client.post(
-                f"{TICKET}/comments",
-                json={"body": "x" + "🙂" * 2048 if i == 3 else str(i)},
-            ),
-            201,
-        )
-        for i in range(9)
+        result(client.post(f"{TICKET}/comments", json={"body": comment}), 201)
+        for _ in range(count)
     ]
-    events = result(client.get(EVENTS))["events"]
-    url = f"{EVENTS}/{events[4]['id']}/context"
-    context = result(client.get(url))
-    ids = [comment["comment"]["id"] for comment in comments]
-    assert context["comment_id"] == ids[3]
-    assert [comment["id"] for comment in context["comments"]] == ids[1:6]
-    assert [comment["event"] for comment in context["comments"]] == [
-        False,
-        False,
-        True,
-        False,
-        False,
-    ]
-    assert context["comments_truncated"]
-    highlighted = context["comments"][2]
-    assert highlighted["body_truncated"] and highlighted["body"] == "x" + "🙂" * 2047
-    assert (
-        context["ticket"]["body_truncated"]
-        and context["ticket"]["body"] == "x" + "🙂" * 4095
-    )
-    for event, expected in (
-        (events[0], ids[-5:]),
-        (events[1], [*ids[:3], *ids[-2:]]),
-        (events[-1], ids[-5:]),
-    ):
-        preview = result(client.get(f"{EVENTS}/{event['id']}/context"))
-        assert [comment["id"] for comment in preview["comments"]] == expected
+    sequence = result(client.get(EVENTS))["events"][0]["id"]
+    response = client.get(f"{EVENTS}/{sequence}/context")
+    if aspect == "ceiling":
+        assert response.status_code == 413
+        assert response.json()["code"] == "detail_too_large"
+    else:
+        context = result(response)
+        if aspect == "description":
+            assert context["ticket"]["body"] == body
+        elif aspect == "comment":
+            assert context["comments"][-1]["body"] == comment
+        else:
+            assert [c["id"] for c in context["comments"]] == [
+                c["comment"]["id"] for c in comments
+            ]
+
+
+def test_event_context_trashed_ticket(client):
+    create_project(client)
+    ticket = create_ticket(client)
+    url = f"{EVENTS}/{result(client.get(EVENTS))['events'][0]['id']}/context"
     assert result(client.get(TICKET))["body"] == ticket["body"]
     for sequence in ("garbage", "9223372036854775808", "999"):
         assert (
             result(client.get(f"{EVENTS}/{sequence}/context"), 404)["code"]
             == "ticket_not_found"
         )
-    trash = result(
-        client.delete(TICKET, params={"version": comments[-1]["ticket_version"]})
-    )
+    trash = result(client.delete(TICKET, params={"version": ticket["version"]}))
     assert result(client.get(url), 404)["code"] == "ticket_not_found"
     result(client.delete(f"{API}/trash/{trash['id']}"), 204)
     assert result(client.get(url), 404)["code"] == "ticket_not_found"

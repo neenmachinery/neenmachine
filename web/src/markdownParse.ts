@@ -24,7 +24,16 @@ export function parseMarkdown(text: string, context: ParseContext = {}): Hast {
     // The sanitizer prefixes every id with `user-content-` (so text cannot clobber the page's own ids).
     .use(remarkRehype, { allowDangerousHtml: !context.agent, clobberPrefix: '' })
     .use(rehypeRaw).use(rehypeSanitize).use(() => (tree: Hast) => finish(tree, context))
-  return processor.runSync(processor.parse(text), text) as Hast
+  const parsed = processor.parse(text)
+  function oversized(node: MdNode): boolean {
+    if (node.type === 'table') {
+      const columns = node.align?.length ?? 0
+      return columns > maxColumns || columns * (node.children?.length ?? 0) > maxCells
+    }
+    return node.children?.some(oversized) ?? false
+  }
+  if (oversized(parsed)) return { type: 'root', children: [{ type: 'element', tagName: 'pre', children: [{ type: 'text', value: text }] }] }
+  return processor.runSync(parsed, text) as Hast
 }
 
 // Fields the parse adds for the page (all after the sanitizer):
@@ -139,7 +148,7 @@ function resolveImage(img: Hast, { repo, event }: ParseContext) {
 
 // A small mdast walk: text outside links and code gets GitHub references and emoji shortcodes, and
 // long wide tables are cut.
-type MdNode = { type: string; value?: string; url?: string; align?: unknown[]; children?: MdNode[] }
+type MdNode = { type: string; value?: string; url?: string; align?: unknown[] | null; children?: MdNode[] }
 const opaque = new Set(['link', 'linkReference', 'inlineCode', 'code', 'html', 'definition'])
 // owner/repo#1, #1, @user, a commit sha, then :shortcode:. Each branch is bounded, so the scan stays linear.
 const refPattern = /(?<![\w/.@#-])(?:([\w.-]{1,100}\/[\w.-]{1,100})#(\d{1,9})|#(\d{1,9})|@([A-Za-z\d](?:[A-Za-z\d]|-(?=[A-Za-z\d])){0,38})|([\da-f]{7,40}))(?![\w/@-])|:([a-z\d_+-]{1,40}):/g
@@ -172,29 +181,11 @@ function remarkRefs(repo?: string) {
     if (!node.children || opaque.has(node.type)) return
     node.children = node.children.flatMap((child) => {
       if (child.type === 'text') return split(child.value!)
-      const cut = child.type === 'table' ? cutTable(child) : undefined
       walk(child)
-      return cut ? [child, cut] : [child]
+      return [child]
     })
   }
   return walk
-}
-
-// Every row of a table becomes as many cells as the header has columns, so a wide header over many
-// short lines makes millions of elements. Keep `maxColumns` columns and the rows that fit in `maxCells`
-// (the csv/tsv caps); returns the note.
-function cutTable(table: MdNode): MdNode | undefined {
-  const rows = table.children!
-  const width = table.align?.length ?? 0
-  const columns = Math.min(width, maxColumns)
-  const keep = Math.max(1, Math.floor(maxCells / Math.max(1, columns)))
-  if (rows.length <= keep && width <= columns) return undefined
-  table.align = table.align?.slice(0, columns)
-  table.children = rows.slice(0, keep)
-  for (const row of table.children) row.children = row.children?.slice(0, columns)
-  const cut = [rows.length > keep && `${keep - 1} of ${rows.length - 1} rows`, width > columns && `${columns} of ${width} columns`]
-  const value = `table cut: showing ${cut.filter(Boolean).join(' and ')}.`
-  return { type: 'paragraph', children: [{ type: 'emphasis', children: [{ type: 'text', value }] }] }
 }
 
 // shortcut: a few common GitHub shortcodes; others stay literal. Upgrade to gemoji if bodies use more.

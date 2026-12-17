@@ -3,7 +3,7 @@ import { Dialog } from '../Dialog'
 import { mac } from '../shortcuts'
 import { actsOnOnePress } from '../onePress'
 import { Ago } from '../Time'
-import { Button, composing, Segmented } from '../ui'
+import { Button, composing, readingStyle, Segmented } from '../ui'
 import { clock, type NoteAnchor, type PublishedPage } from './pagesApi'
 import { type NoteFilter, type NoteWrite, notesOffline, setNoteDraft, type ShownNote, shownNotes, useNoteDraft, useNoteWrites, usePageNotes, usePages } from './pagesQuery'
 
@@ -163,7 +163,7 @@ function Composer({ page, viewing, here, field, caret, autoFocus, online, add }:
     setAnchor(here())
     setKeep({ section: true, media: true })
   }
-  const chip = (part: 'section' | 'media', label: string) => <button type="button" className="min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-w-full wrap-anywhere rounded-control border-0 px-[6px] py-[2px] bg-hover font-mono text-[12px]/[18px] text-muted cursor-pointer touch-manipulation aria-pressed:bg-selected aria-pressed:text-fg aria-[pressed=false]:line-through focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-1" aria-pressed={keep[part]}
+  const chip = (part: 'section' | 'media', label: string) => <button type="button" className="min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-w-full wrap-anywhere rounded-control px-[6px] py-[2px] bg-hover font-mono text-[12px]/[18px] text-muted cursor-pointer touch-manipulation aria-pressed:bg-selected aria-pressed:text-fg aria-[pressed=false]:line-through focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-1" aria-pressed={keep[part]}
     title={keep[part] ? 'press to leave this out of the note' : 'press to add this to the note'}
     onClick={() => setKeep(keep => ({ ...keep, [part]: !keep[part] }))}>{label}</button>
   return <form className="page-notes-compose grid gap-[6px]" onSubmit={event => { event.preventDefault(); save() }}>
@@ -219,29 +219,13 @@ function Note({ note, online, pending, failure, write, onLeave }: {
         <span className="page-note-status aria-hidden:invisible" aria-hidden={!resolved || undefined}>· resolved</span>
       </>}
     </p>
-    <NoteText body={note.body} />
+    <p className={`page-note-text ${readingStyle} whitespace-pre-wrap`}>{note.body}</p>
     {failure && <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{failure}</p>}
     {!note.pending && <NoteActions note={note} online={online} pending={pending} failed={!!failure} write={change => {
       if ('remove' in change) wrote.current = true
       write(change)
     }} />}
   </li>
-}
-
-// A long note shows its first lines, and all of it on request.
-function NoteText({ body }: { body: string }) {
-  const text = useRef<HTMLParagraphElement>(null)
-  const [long, setLong] = useState(false)
-  const [all, setAll] = useState(false)
-  useLayoutEffect(() => {
-    const element = text.current
-    if (element && !all) setLong(element.scrollHeight > element.clientHeight + 1)
-  }, [body, all])
-  return <>
-    <p ref={text} className={`page-note-text font-mono text-[15px]/[24px] whitespace-pre-wrap wrap-anywhere ${all ? '' : 'line-clamp-12 [line-clamp:12]'}`}>{body}</p>
-    {/* Safari's mouse press does not focus a button; this one stays, so focus stays on it. */}
-    {long && <Button compact className="ghost -ml-[11px] justify-self-start" aria-expanded={all} onClick={event => { event.currentTarget.focus(); setAll(!all) }}>{all ? 'show less' : 'show all'}</Button>}
-  </>
 }
 
 // Resolve or reopen, and delete after one question in the row. A write on its way keeps focus on its button and ignores

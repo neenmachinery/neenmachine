@@ -605,7 +605,7 @@ async function replaySameValue(browser) {
     const fixture = fixtures.find(({ label }) => label === 'tasks')
     const writes = []
     await installFixture(page, { ...fixture, responses: { ...fixture.responses,
-      '/tasks/api/tickets/UX-1': ticket, '/tasks/api/tickets/UX-1/comments': { ...emptyPage, limit: 500 },
+      '/tasks/api/tickets/UX-1': ticket, '/tasks/api/tickets/UX-1/comments': { ...emptyPage, limit: 50 },
       '/tasks/api/projects/UX/arcs': emptyPage } })
     await page.route('**/tasks/api/tickets/UX-1', (route) => {
       if (route.request().method() === 'GET') return route.fallback()
