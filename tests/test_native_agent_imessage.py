@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 import logging
@@ -9,6 +10,7 @@ from nm_svc_agent import imessage
 from nm_svc_agent.imessage import (
     Config,
     ConfigError,
+    IMessageAdapter,
     Linq,
     LinqError,
     SendDisabled,
@@ -21,6 +23,11 @@ from nm_svc_agent.imessage import (
     sender_digest,
     utf16_units,
 )
+from nm_svc_agent.main_service import MainThreadService
+from nm_svc_agent.main_thread import MainThread, ReplayTurn
+from nm_svc_agent.zeta_client import Unavailable
+from test_native_agent_main_thread import bind_fixture, rows
+from test_native_agent_main_thread import inbound as web_event
 
 # Sentinels: fictional values that must never leak into logs, errors, or output.
 KEY = "sk-SENTINEL-KEY-7f3a"
@@ -811,3 +818,526 @@ def test_deeply_nested_json_fails_closed_as_malformed():
             error = caught
         assert isinstance(error, LinqError), f"escaped as {type(error).__name__}"
         assert error.reason == ("malformed" if status == 200 else "server_error")
+
+
+# S5A-2: the poll adapter against a stateful fake Linq and the real service.
+
+OTHER_CHAT = "d0ffee00-1111-4222-8333-444455556666"
+ENABLED_AT = datetime(2026, 12, 17, 12, tzinfo=UTC)
+
+
+def within(awaitable):
+    return asyncio.wait_for(awaitable, 10)
+
+
+class Clock:
+    def __init__(self, at=ENABLED_AT):
+        self.at = at
+
+    def __call__(self):
+        return self.at
+
+    def advance(self, **delta):
+        self.at += timedelta(**delta)
+
+
+class FakeLinq:
+    """A stateful Linq: one direct chat, its messages, and idempotent sends."""
+
+    def __init__(self):
+        self.chats = [chat()]
+        self.messages = {CHAT: []}
+        self.sent = {}  # idempotency key -> (chat, text); Linq keeps the first
+        self.posts = []  # every accepted POST, including idempotent repeats
+        self.fail = []  # queued (status, payload) answers for the next calls
+
+    def inbound(self, n, text=BODY, *, at, chat_id=CHAT, **changes):
+        record = (
+            message(
+                id=f"feedbeef-1111-4222-8333-{n:012d}",
+                chat_id=chat_id,
+                created_at=at.isoformat().replace("+00:00", "Z"),
+                parts=[{"type": "text", "value": text}],
+            )
+            | changes
+        )
+        self.messages[chat_id].append(record)
+        return record["id"]
+
+    def texts(self):
+        return [text for _, text in self.sent.values()]
+
+    def __call__(self, method, target, body, headers):
+        if self.fail:
+            status, payload = self.fail.pop(0)
+            return status, {}, json.dumps(payload).encode()
+        path = target.split("?")[0].removeprefix("/api/partner/v3")
+        if method == "GET" and path == "/chats":
+            return (
+                200,
+                {},
+                json.dumps({"chats": self.chats, "next_cursor": None}).encode(),
+            )
+        chat_id = path.split("/")[2]
+        if method == "GET":
+            newest = sorted(
+                self.messages[chat_id], key=lambda r: r["created_at"], reverse=True
+            )
+            return (
+                200,
+                {},
+                json.dumps({"messages": newest, "next_cursor": None}).encode(),
+            )
+        sent = json.loads(body)["message"]
+        key = sent["idempotency_key"]
+        self.posts.append(key)
+        self.sent.setdefault(key, (chat_id, sent["parts"][0]["value"]))
+        reply = {"chat_id": chat_id, "message": {"id": MESSAGE}}
+        return 200, {}, json.dumps(reply).encode()
+
+
+async def setup(linq=None, clock=None, environ=ENV):
+    """A bound main thread, the real service (stub tree budget), and the adapter."""
+    main = await MainThread.open()
+    await bind_fixture(main)
+    service = await MainThreadService.open(main, "/nonexistent/zeta.sock")
+    service.runner.enqueue = main.enqueue  # admission without a zeta engine
+    linq = linq or FakeLinq()
+    clock = clock or Clock()
+    adapter = IMessageAdapter(
+        service, environ=environ, transport=linq, sleep=lambda _: None, now=clock
+    )
+    if environ is ENV:
+        await adapter.poll()  # the first enable sets the floor
+    return main, service, adapter, linq, clock
+
+
+def events():
+    return rows(
+        "SELECT external_thread,external_message_id,text,authority,channel,state "
+        "FROM main_thread_events WHERE channel='imessage' ORDER BY seq"
+    )
+
+
+def test_run_is_dormant_unless_enabled_and_configured():
+    async def check():
+        for environ in (
+            {k: v for k, v in ENV.items() if "ENABLED" not in k},
+            {**ENV, "NM_AGENT_IMESSAGE_ENABLED": "1"},
+            {**ENV, "LINQ_API_KEY": ""},
+            {**ENV, "NM_AGENT_IMESSAGE_ALLOWED_SENDERS": f"{SENDER},+15555550198"},
+        ):
+            linq = FakeLinq()
+            _, _, adapter, _, _ = await setup(linq, environ=environ)
+            await within(adapter.run(asyncio.Event()))  # returns at once
+            assert adapter.status()["state"] == "disabled"
+            assert linq.posts == [] and linq.fail == []
+        assert rows("SELECT name FROM sqlite_master WHERE name LIKE 'imessage%'") == []
+
+    asyncio.run(within(check()))
+
+
+def test_first_enable_does_not_replay_and_a_new_text_is_read_only():
+    async def check():
+        _, _, adapter, linq, clock = await setup()
+        linq.inbound(1, "old history", at=ENABLED_AT - timedelta(minutes=1))
+        await adapter.poll()
+        assert events() == []
+        clock.advance(minutes=1)
+        new = linq.inbound(2, "yes", at=clock())
+        await adapter.poll()
+        assert events() == [
+            {
+                "external_thread": CHAT,
+                "external_message_id": new,
+                "text": "yes",
+                "authority": "read_only",
+                "channel": "imessage",
+                "state": "queued",
+            }
+        ]
+        # A "yes" is only text: it decided no approval and sent nothing.
+        assert rows("SELECT * FROM approvals") == [] and linq.sent == {}
+        assert adapter.status()["state"] == "ready"
+        assert adapter.status()["counts"] == {"accepted": 1}
+
+    asyncio.run(within(check()))
+
+
+def test_duplicate_poll_and_restart_create_one_event():
+    async def check():
+        _main, service, adapter, linq, clock = await setup()
+        clock.advance(minutes=1)
+        linq.inbound(1, at=clock())
+        await adapter.poll()
+        await adapter.poll()
+        restarted = IMessageAdapter(
+            service, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
+        )
+        await restarted.poll()
+        assert len(events()) == 1
+        assert len(rows("SELECT * FROM imessage_admission")) == 1
+        # The floor is the first enable, kept across restarts.
+        assert rows("SELECT floor_at FROM imessage_sync") == rows(
+            "SELECT enabled_at AS floor_at FROM imessage_state"
+        )
+
+    asyncio.run(within(check()))
+
+
+def test_crash_between_admission_and_enqueue_completes_once():
+    async def check():
+        main, service, adapter, linq, clock = await setup()
+        clock.advance(minutes=1)
+        linq.inbound(1, at=clock())
+
+        async def crash(event):
+            raise RuntimeError("process died")
+
+        service.runner.enqueue = crash
+        await adapter._guard(adapter.poll)  # the loop survives any failure
+        assert events() == [] and len(rows("SELECT * FROM imessage_admission")) == 1
+        assert adapter.status()["reason"] == "internal_error"
+        service.runner.enqueue = main.enqueue
+        restarted = IMessageAdapter(
+            service, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
+        )
+        await restarted.poll()
+        await restarted.poll()
+        assert len(events()) == 1 and len(rows("SELECT * FROM imessage_admission")) == 1
+
+    asyncio.run(within(check()))
+
+
+def test_engine_unavailable_keeps_the_watermark_and_counts_the_sender_once():
+    async def check():
+        main, service, adapter, linq, clock = await setup()
+        clock.advance(minutes=1)
+        first = linq.inbound(1, "first", at=clock())
+        clock.advance(seconds=1)
+        linq.inbound(2, "second", at=clock())
+        calls = []
+
+        async def down(event):
+            calls.append(event.external_message_id)
+            if event.external_message_id != first:
+                raise Unavailable("engine unavailable", "engine_unavailable")
+            return await main.enqueue(event)
+
+        service.runner.enqueue = down
+        await adapter.poll()
+        status = adapter.status()
+        assert (status["state"], status["reason"]) == ("degraded", "engine_unavailable")
+        assert status["retry_at"] == (clock() + timedelta(seconds=30)).isoformat(
+            timespec="microseconds"
+        )
+        # The watermark stops before the failed message; both used a sender slot.
+        assert rows("SELECT latest_created_at FROM imessage_sync") == [
+            {
+                "latest_created_at": (clock() - timedelta(seconds=1)).isoformat(
+                    timespec="microseconds"
+                )
+            }
+        ]
+        assert len(rows("SELECT * FROM imessage_admission")) == 2
+        await adapter.poll()  # still in backoff: no call
+        assert len(calls) == 2
+        service.runner.enqueue = main.enqueue
+        clock.advance(seconds=30)
+        await adapter.poll()
+        assert [e["text"] for e in events()] == ["first", "second"]
+        assert len(rows("SELECT * FROM imessage_admission")) == 2
+        assert adapter.status()["state"] == "ready"
+
+    asyncio.run(within(check()))
+
+
+def test_sender_limits_survive_restart():
+    def limits(linq):
+        return linq.texts().count("message limit reached; try again later")
+
+    async def check():
+        _main, service, _adapter, linq, clock = await setup()
+        for n in range(31):
+            clock.advance(seconds=10)
+            linq.inbound(n, f"hour {n}", at=clock())
+        restarted = IMessageAdapter(
+            service, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
+        )
+        await restarted.poll()
+        assert len(events()) == 30 and limits(linq) == 1
+        posts = len(linq.posts)
+        await restarted.poll()  # the refusal is terminal: one notice
+        assert len(linq.posts) == posts and len(events()) == 30
+        # A new hour; the day cap (50) still holds after another restart.
+        clock.advance(hours=1)
+        for n in range(31, 60):
+            clock.advance(seconds=10)
+            linq.inbound(n, f"day {n}", at=clock())
+        again = IMessageAdapter(
+            service, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
+        )
+        await again.poll()
+        assert len(events()) == 50 and limits(linq) == 1 + 9
+        assert len(rows("SELECT * FROM imessage_admission")) == 50
+
+    asyncio.run(within(check()))
+
+
+def test_busy_thread_queues_the_event_and_sends_the_queued_notice_once():
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        web = await main.enqueue(web_event(1))
+        assert (await main.claim_next()).id == web.id
+        clock.advance(minutes=1)
+        linq.inbound(1, at=clock())
+        await adapter.poll()
+        await adapter.poll()
+        assert [e["state"] for e in events()] == ["queued"]
+        assert linq.texts() == ["queued behind current work"]
+        assert len(linq.posts) == 1
+        # Nothing waits ahead of the next one: no notice.
+        await main.transition(web.id, "running")
+        await main.transition(web.id, "completed", "completed")
+        clock.advance(minutes=1)
+        await main.claim_next()
+        await main.transition((await main.active()).id, "running")
+        await main.transition((await main.active()).id, "completed", "completed")
+        linq.inbound(2, at=clock())
+        await adapter.poll()
+        assert len(linq.posts) == 1
+
+    asyncio.run(within(check()))
+
+
+async def reply(
+    main, event_id, text, session="root", cursor=None, terminal="completed"
+):
+    delivery = rows(
+        "SELECT delivery_id FROM main_thread_events WHERE id=?", (event_id,)
+    )
+    turn = ReplayTurn(
+        f"t-{event_id}",
+        terminal,
+        delivery[0]["delivery_id"],
+        (("r-" + event_id, text),),
+    )
+    if (await main.active()) is None:
+        await main.claim_next()
+    await main.transition(event_id, "running")
+    await main.project(session, cursor, [turn], turn.id)
+    return turn.id
+
+
+def test_outbound_chunks_and_a_lost_ack_resends_the_same_keys():
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        clock.advance(minutes=1)
+        linq.inbound(1, at=clock())
+        await adapter.poll()
+        event = rows("SELECT id FROM main_thread_events")[0]["id"]
+        long = "word " * 500  # 2,500 units: two chunks
+        await reply(main, event, long)
+        acked = []
+        ack = main.ack_outbound
+
+        async def lose(channel, outbound_id):
+            acked.append(outbound_id)  # the ack never reaches the database
+
+        main.ack_outbound = lose
+        await adapter.drain()
+        first = list(linq.posts)
+        assert len(first) == 2 and [t[:4] for t in linq.texts()] == ["1/2 ", "2/2 "]
+        main.ack_outbound = ack
+        await adapter.drain()
+        assert linq.posts == first + first  # the same keys: Linq keeps one text each
+        assert len(linq.sent) == 2
+        await adapter.drain()
+        assert len(linq.posts) == 4 and await main.next_outbound("imessage") is None
+        assert adapter.status()["counts"]["outbound_sent"] == 2
+
+    asyncio.run(within(check()))
+
+
+def test_an_uncorrelated_completion_sends_no_text():
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        clock.advance(minutes=1)
+        linq.inbound(1, at=clock())
+        await adapter.poll()
+        event = rows("SELECT id FROM main_thread_events")[0]["id"]
+        cursor = await reply(main, event, "answer")
+        await adapter.drain()
+        assert linq.texts() == ["answer"]
+        # A wake whose registration retired or expired has no source: the
+        # transcript-only fallback, no imessage outbound.
+        wake = ReplayTurn("w1", "completed", None, (("w-r", "late result"),))
+        await main.project("root", cursor, [wake], "w1")
+        await adapter.drain()
+        assert linq.texts() == ["answer"]
+        assert rows("SELECT text FROM messages WHERE text='late result'")
+
+    asyncio.run(within(check()))
+
+
+def test_stop_acts_only_on_its_own_thread_and_never_on_web_work():
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        linq.chats.append(chat(id=OTHER_CHAT))
+        linq.messages[OTHER_CHAT] = []
+        web = await main.enqueue(web_event(1))
+        await main.claim_next()  # web work is running
+        clock.advance(minutes=1)
+        linq.inbound(1, "mine", at=clock())
+        linq.inbound(2, "theirs", at=clock(), chat_id=OTHER_CHAT)
+        await adapter.poll()
+        clock.advance(minutes=1)
+        linq.inbound(3, "Stop", at=clock())
+        await adapter.poll()
+        states = {e["text"]: e["state"] for e in events()}
+        assert states == {"mine": "cancelled", "theirs": "queued"}
+        assert (await main.active()).id == web.id
+        assert not rows("SELECT * FROM main_thread_aborts")
+        assert rows(
+            "SELECT kind,sent_at IS NOT NULL AS sent FROM imessage_notices "
+            "WHERE kind IN ('stop','nothing_running')"
+        ) == [{"kind": "stop", "sent": 1}]
+        # A repeated read of the stop does nothing again.
+        await adapter.poll()
+        assert states == {e["text"]: e["state"] for e in events()}
+        # Its own running turn: an abort request from imessage.
+        await main.transition(web.id, "running")
+        await main.transition(web.id, "completed", "completed")
+        theirs = await main.claim_next()
+        clock.advance(minutes=1)
+        linq.inbound(4, "stop", at=clock())  # the other chat's turn is not ours
+        await adapter.poll()
+        assert not rows("SELECT * FROM main_thread_aborts")
+        assert linq.texts()[-1] == "nothing is running"
+        linq.inbound(5, "nvm stop", at=clock(), chat_id=OTHER_CHAT)
+        await adapter.poll()
+        assert rows("SELECT event_id,requested_by FROM main_thread_aborts") == [
+            {"event_id": theirs.id, "requested_by": "imessage"}
+        ]
+
+    asyncio.run(within(check()))
+
+
+def test_web_stop_of_a_text_turn_sends_one_notice_and_no_partial_reply():
+    async def check():
+        main, service, adapter, linq, clock = await setup()
+        clock.advance(minutes=1)
+        linq.inbound(1, at=clock())
+        await adapter.poll()
+        event = rows("SELECT id FROM main_thread_events")[0]["id"]
+        await main.claim_next()
+        assert await service.abort(event, channel="web")
+        await reply(main, event, "partial", terminal="user_stop")
+        await adapter.drain()
+        await adapter.drain()
+        assert linq.texts() == ["stopped from web"] and len(linq.posts) == 1
+
+    asyncio.run(within(check()))
+
+
+def test_attachment_long_text_and_carrier_stop():
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        clock.advance(minutes=1)
+        linq.inbound(1, at=clock(), parts=[{"type": "media", "url": "x"}])
+        linq.inbound(2, "x" * 8001, at=clock() + timedelta(seconds=1))
+        linq.inbound(3, "STOP", at=clock() + timedelta(seconds=2))
+        await adapter.poll()
+        await adapter.poll()
+        assert events() == []
+        assert linq.texts() == [
+            "text only for now; please send it as text",
+            "that message is too long; please send a shorter one",
+        ]
+        assert rows("SELECT latest_stop_at IS NOT NULL AS stop FROM imessage_sync") == [
+            {"stop": 1}
+        ]
+        # Under a carrier opt-out a pending reply is dropped, never texted.
+        clock.advance(minutes=1)
+        before = await main.enqueue(web_event(9, channel="imessage", route=CHAT))
+        await reply(main, before.id, "after STOP")
+        await adapter.drain()
+        assert "after STOP" not in linq.texts()
+        assert await main.next_outbound("imessage") is None
+        # A later normal text ends the opt-out.
+        linq.inbound(4, "hello again", at=clock())
+        await adapter.poll()
+        assert rows("SELECT latest_stop_at FROM imessage_sync") == [
+            {"latest_stop_at": None}
+        ]
+        assert [e["text"] for e in events()][-1] == "hello again"
+
+    asyncio.run(within(check()))
+
+
+def test_linq_failures_back_off_per_chat_and_keep_the_watermark():
+    async def check():
+        _main, _service, adapter, linq, clock = await setup()
+        clock.advance(minutes=1)
+        linq.inbound(1, at=clock())
+        linq.fail = [(500, error(500, 3006))] * 3
+        await adapter.poll()
+        assert adapter.status()["reason"] == "linq_server_error"
+        await adapter.poll()  # the adapter backs off after a list failure
+        assert events() == []
+        clock.advance(seconds=30)
+        linq.fail = [(200, {"chats": [chat()], "next_cursor": None})] + [
+            (429, error(429, 1))
+        ] * 3
+        await adapter.poll()
+        sync = rows("SELECT retry_delay_seconds,latest_created_at FROM imessage_sync")
+        assert sync == [{"retry_delay_seconds": 30, "latest_created_at": None}]
+        assert adapter.status()["reason"] == "linq_rate_limited"
+        clock.advance(seconds=31)
+        await adapter.poll()
+        assert len(events()) == 1 and adapter.status()["state"] == "ready"
+        assert rows("SELECT retry_at FROM imessage_sync") == [{"retry_at": None}]
+
+    asyncio.run(within(check()))
+
+
+def test_run_polls_sends_and_stops():
+    async def check():
+        _main, _service, adapter, linq, clock = await setup()
+        clock.advance(minutes=1)
+        linq.inbound(1, at=clock())
+        stop = asyncio.Event()
+        task = asyncio.create_task(adapter.run(stop))
+        while not events():
+            await asyncio.sleep(0.01)
+        stop.set()
+        await within(task)
+        assert adapter.status()["state"] == "ready"
+
+    asyncio.run(within(check()))
+
+
+def test_status_logs_and_tables_carry_no_private_identifiers(caplog):
+    caplog.set_level(logging.DEBUG, logger="nm_core")
+
+    async def check():
+        _main, _service, adapter, linq, clock = await setup()
+        clock.advance(minutes=1)
+        linq.inbound(1, at=clock())
+        linq.inbound(2, "stop", at=clock() + timedelta(seconds=1))
+        linq.inbound(3, at=clock() + timedelta(seconds=2), parts=[])
+        await adapter.poll()
+        linq.fail = [(500, error(500, 3006))] * 3
+        clock.advance(minutes=5)
+        await adapter.poll()
+        tables = [
+            json.dumps(rows(f"SELECT * FROM {name}"), default=str)
+            for name in ("imessage_sync", "imessage_admission", "imessage_notices")
+        ]
+        return json.dumps(adapter.status()), repr(adapter), tables
+
+    status, text, tables = asyncio.run(within(check()))
+    assert caplog.records
+    leaks(status, text, caplog.text, *tables)
+    for value in (status, text, caplog.text, *tables):
+        assert "feedbeef" not in value and "hello" not in value
