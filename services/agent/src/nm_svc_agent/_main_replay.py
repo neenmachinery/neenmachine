@@ -283,9 +283,8 @@ def _next_opener(segment, opened, turn_id, active, steered):
 
 
 def _delivery_owner(rows, opened, interrupted):
-    truncated = _truncated(rows)
-    _transcript(rows[:opened], truncated)  # validate rows ahead of the input
-    replies, tools = _transcript(rows[opened:], truncated)
+    _transcript(rows[:opened])  # validate rows ahead of the input
+    replies, tools = _transcript(rows[opened:])
     return Owner(
         "interrupted" if interrupted else "delivery",
         rows[opened]["delivery_id"],
@@ -305,13 +304,12 @@ def _wake_owner(segment, turn_id):
     own = [i for i, row in starts if _start_id(row) == turn_id]
     if any(own and i > own[0] for i, row in starts if i not in own):
         raise ThreadInvariant("history wake/terminal mismatch")
-    truncated = _truncated(segment)
     if turn_id is None and not any(row.get("role") == "assistant" for row in segment):
-        _transcript(segment, truncated)  # validate, even when nothing is projected
+        _transcript(segment)  # validate, even when nothing is projected
         return Owner("empty", cards=_cards(segment))
     opened = own[0] if own else (starts[-1][0] if starts else 0)
-    _transcript(segment[:opened], truncated)
-    replies, tools = _transcript(segment[opened:], truncated)
+    _transcript(segment[:opened])
+    replies, tools = _transcript(segment[opened:])
     return Owner(
         "wake",
         turn_id=turn_id,
@@ -380,18 +378,17 @@ def _tool_status(result):
     return "error" if result["is_error"] or result.get("is_canceled") else "done"
 
 
-def _truncated(rows):
-    """Whether zeta replaced a history group of these rows with its marker.
+def _truncated(row):
+    """Whether zeta replaced a history group with this marker row.
 
     At zeta 6074db7 (`history_projection.py:280-298`) a group that does not
     fit one frame becomes this one system row: an assistant group's
-    tool_use parts are gone, while its tool-result rows can remain.
+    tool_use parts are gone, while its later tool-result rows can remain.
     """
-    return any(
+    return (
         row.get("role") == "system"
         and row.get("tool_result", False) is None
         and row.get("content") == [{"type": "text", "text": HISTORY_GROUP_TRUNCATED}]
-        for row in rows
     )
 
 
@@ -399,25 +396,27 @@ def _reply_text(row):
     return "\n".join(part["text"] for part in row["content"] if part["type"] == "text")
 
 
-def _transcript(rows, truncated):
+def _transcript(rows):
     """Replies and bounded tool rows of one part, in history order (D6)."""
     replies = tuple(
         (row["id"], text)
         for row in rows
         if row.get("role") == "assistant" and (text := _reply_text(row))
     )
-    return replies, _tools(rows, truncated)
+    return replies, _tools(rows)
 
 
-def _tools(rows, truncated):
+def _tools(rows):
     """(replies before, call id, name, status) per call, at most MAX_TOOL_ROWS.
 
-    A call without a result in its part ended with the turn: it failed. In a
-    part that holds the truncation marker, a well-formed result whose call
-    is unknown lost its call to the marker: it is skipped, not a card.
+    A call without a result in its part ended with the turn: it failed. A
+    well-formed result whose call is unknown, after a truncation marker
+    earlier in the same part, lost its call to the marker: it is skipped,
+    not a card. Without such a marker it is invalid.
     """
-    calls, ended, before = {}, {}, 0
+    calls, ended, before, truncated = {}, {}, 0, False
     for row in rows:
+        truncated = truncated or _truncated(row)
         if row.get("role") == "assistant":
             before += bool(_reply_text(row))
             for part in row["content"]:

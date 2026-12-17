@@ -26,6 +26,9 @@ from nm_svc_agent.zeta_client import (
     delivery_policy,
 )
 from test_native_agent import Peer, run_peer
+
+# zeta b359b8892 protocol.py:301 (ZETA-522); a literal so base runs reach it.
+ABORT_EXPECTED = "abort_expected_delivery"
 from test_native_agent_main_thread import (
     TEST_BUDGET,
     TEST_WINDOW,
@@ -101,6 +104,9 @@ class MainPeer(Peer):
         self.running_turn = False
         self.writer = None
         self.envelopes = []
+        # Optional features this server supports; hello echoes the requested ones.
+        self.optional = []
+        self.negotiated = []
 
     async def handle(self, reader, writer):
         self.writer = writer
@@ -167,6 +173,7 @@ class MainPeer(Peer):
         match method:
             case "hello":
                 assert "notification_context_v1" in params["features"]
+                self.negotiated = [f for f in self.optional if f in params["features"]]
                 result = {
                     "protocol_version": self.version,
                     "instance_id": "main-peer",
@@ -178,6 +185,7 @@ class MainPeer(Peer):
                             *FEATURES,
                             *self.z2_features,
                             *self.extra_features,
+                            *self.negotiated,
                         ],
                         "requests": self.z2_requests,
                     },
@@ -1203,15 +1211,25 @@ class StopPeer(MainPeer):
         self.abort_end = None  # an Event that holds turn_aborted until set
         self.sent = asyncio.Event()
         self.registered = asyncio.Event()
+        self.skip = None  # a conditional abort's `skipped` reply, when set
 
     def apply(self, method, params):
         if method == "abort":
-            assert params == {"scope": "foreground"}
+            expected = params.get("expected_delivery_id")
+            if expected is not None and ABORT_EXPECTED not in self.negotiated:
+                return {"error": {"code": -32602, "message": "invalid params"}}
+            assert params == {"scope": "foreground"} | (
+                {"expected_delivery_id": expected} if expected else {}
+            )
             self.running_turn = False
             if self.on_abort:
                 self.on_abort()
+            # A skipped abort cancels nothing: the running turn ends on its own.
+            end = "agent_end" if self.skip else "turn_aborted"
             loop = asyncio.get_running_loop()
-            loop.call_soon(lambda: loop.create_task(self.end_aborted()))
+            loop.call_soon(lambda: loop.create_task(self.end_aborted(end)))
+            if self.skip:
+                return {"result": {"aborted": False, "skipped": self.skip}}
             return {"result": {"aborted": True}}
         result = super().apply(method, params)
         if method == "send":
@@ -1224,10 +1242,10 @@ class StopPeer(MainPeer):
             self.registered.set()
         return result
 
-    async def end_aborted(self):
+    async def end_aborted(self, event="turn_aborted"):
         if self.abort_end:
             await asyncio.wait_for(self.abort_end.wait(), 10)
-        await self.push("turn_aborted")
+        await self.push(event)
 
     async def push(self, event, **fields):
         self.seq += 1
@@ -1387,8 +1405,11 @@ def test_abort_waits_for_live_echo_and_delivery_turn_start(tmp_path, second_wake
     run_peer(tmp_path, test, StopPeer)
 
 
-def test_abort_before_send_ack_waits_for_the_ack(tmp_path, monkeypatch):
+@pytest.mark.parametrize("negotiated", [False, True], ids=["pin", "conditional"])
+def test_abort_before_send_ack_waits_for_the_ack(tmp_path, monkeypatch, negotiated):
     async def test(peer, path):
+        if negotiated:
+            peer.optional = [ABORT_EXPECTED]
         main = await MainThread.open()
         await open_root(peer, path, main)
         item = await main.enqueue(inbound("racing"))
@@ -1410,7 +1431,185 @@ def test_abort_before_send_ack_waits_for_the_ack(tmp_path, monkeypatch):
         methods = [method for method, _ in peer.calls]
         assert methods.count("abort") == 1
         assert methods.index("send") < methods.index("abort")
+        condition = {"expected_delivery_id": item.delivery_id} if negotiated else {}
+        assert aborts(peer) == [{"scope": "foreground"} | condition]
+        hello = next(params for method, params in peer.calls if method == "hello")
+        assert ABORT_EXPECTED in hello["features"], "always requested, optional"
         assert (await main.ended(item.id))["reason"] == "user_stop"
+        assert (await main.checkpoint())["block"] is None
+
+    run_peer(tmp_path, test, StopPeer)
+
+
+@pytest.mark.parametrize(
+    "channel,requester",
+    [("web", "web"), ("imessage", "web"), ("imessage", "imessage")],
+)
+def test_conditional_abort_names_the_running_delivery(tmp_path, channel, requester):
+    """ZETA-522: no proof needed; one abort names the delivery, once."""
+
+    async def test(peer, path):
+        peer.optional = [ABORT_EXPECTED]
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        item = await main.enqueue(inbound("long", channel=channel))
+        await main.claim_next()
+        turn = f"delivery-{item.delivery_id}"
+        peer.delivered.add(item.delivery_id)
+        peer.running_turn = True
+        authority = "interactive" if channel == "web" else "read_only"
+        # A wake ran before: no live echo and no replay proof is needed.
+        peer.history.extend(
+            [*main_wake("w0"), *delivery_rows(turn, item.delivery_id, authority)]
+        )
+        assert await main.cancel(
+            item.id, channel=requester, external_thread="owner", expect="running"
+        )
+        peer.on_abort = lambda: peer.history.extend(
+            ended_turn(turn, "user_stop", "partial")
+        )
+        for _ in range(3):  # then a restart and a duplicate replay
+            runner = runner_for(await MainThread.open(), path)
+            await asyncio.wait_for(runner.run(until_idle()), 10)
+            await assert_runner_closed(peer, runner)
+            assert aborts(peer) == [
+                {"scope": "foreground", "expected_delivery_id": item.delivery_id}
+            ], "sent once"
+            assert (await main.ended(item.id))["reason"] == "user_stop"
+            notice = "stopped from web" if requester == "web" else "partial"
+            assert outbound() == (
+                [{"event_id": item.id, "channel": "imessage", "payload": notice}]
+                if channel == "imessage"
+                else []
+            ), "one notice for an imessage event, none for a web event"
+            assert (await main.checkpoint())["block"] is None
+
+    run_peer(tmp_path, test, StopPeer)
+
+
+@pytest.mark.parametrize("skip", ["other_turn", "no_turn"])
+def test_conditional_abort_skipped_keeps_the_replayed_terminal(tmp_path, skip):
+    """The delivery's turn ended before zeta handled the abort: nothing is
+    cancelled, nothing is retried, and replay decides the outcome."""
+
+    async def test(peer, path):
+        peer.optional = [ABORT_EXPECTED]
+        peer.skip = skip
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        item = await main.enqueue(inbound("racing", channel="imessage"))
+        await main.claim_next()
+        turn = f"delivery-{item.delivery_id}"
+        peer.delivered.add(item.delivery_id)
+        peer.running_turn = True
+        peer.history.extend(delivery_rows(turn, item.delivery_id, "read_only"))
+        assert await main.cancel(item.id, channel="web", expect="running")
+        # other_turn: a wake started after the delivery's turn ended, and it
+        # completes normally. no_turn: nothing runs when zeta handles abort.
+        wake = main_wake("w1") if skip == "other_turn" else []
+        peer.on_abort = lambda: peer.history.extend(
+            [*ended_turn(turn, "completed", "answer"), *wake]
+        )
+        for _ in range(2):
+            runner = runner_for(await MainThread.open(), path)
+            await asyncio.wait_for(runner.run(until_idle()), 10)
+            await assert_runner_closed(peer, runner)
+            assert aborts(peer) == [
+                {"scope": "foreground", "expected_delivery_id": item.delivery_id}
+            ], "no retry and no other abort"
+            assert (await main.ended(item.id))["reason"] == "completed"
+            assert outbound() == [
+                {"event_id": item.id, "channel": "imessage", "payload": "answer"}
+            ], "no stop notice"
+            assert rows(
+                "SELECT text FROM messages WHERE role='assistant' ORDER BY rowid"
+            ) == [{"text": "answer"}, *([{"text": "w1"}] if wake else [])]
+            assert (await main.checkpoint())["block"] is None
+        assert not rows("SELECT * FROM main_thread_aborts")
+
+    run_peer(tmp_path, test, StopPeer)
+
+
+def test_conditional_abort_once_per_attachment(tmp_path):
+    """A second stop press while the abort is in flight sends nothing more."""
+
+    async def test(peer, path):
+        peer.optional = [ABORT_EXPECTED]
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        item = await main.enqueue(inbound("live"))
+        turn = f"delivery-{item.delivery_id}"
+        runner = runner_for(await MainThread.open(), path)
+        waiting, checked = asyncio.Event(), asyncio.Event()
+        wait, check = runner._wait_for_turn, runner._abort_if_proven
+
+        async def wait_for_turn(*args):
+            waiting.set()
+            await wait(*args)
+
+        async def abort_if_proven(*args):
+            await check(*args)
+            checked.set()
+
+        runner._wait_for_turn = wait_for_turn
+        runner._abort_if_proven = abort_if_proven
+        peer.abort_end = asyncio.Event()
+        peer.on_abort = lambda: peer.history.extend(ended_turn(turn, "user_stop"))
+        task = asyncio.create_task(runner.run(until_idle()))
+        try:
+            await within(waiting.wait())
+            await within(checked.wait())  # the check at the join: no stop yet
+            assert not aborts(peer)
+            for _ in range(2):
+                checked.clear()
+                await within(runner.cancel(item.id, channel="web", expect="running"))
+                await within(checked.wait())
+                assert aborts(peer) == [
+                    {"scope": "foreground", "expected_delivery_id": item.delivery_id}
+                ]
+            peer.abort_end.set()
+            await within(task)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await assert_runner_closed(peer, runner)
+        await within(runner_for(await MainThread.open(), path).run(until_idle()))
+        await assert_runner_closed(peer, runner)
+        assert len(aborts(peer)) == 1, "the reconnect finds the terminal"
+        assert (await main.ended(item.id))["reason"] == "user_stop"
+
+    run_peer(tmp_path, test, StopPeer)
+
+
+def test_fake_peer_refuses_the_condition_unless_negotiated(tmp_path):
+    """As zeta does (abort_scope.py:50): the pin tests would block on a leak."""
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        item = await main.enqueue(inbound("x"))
+        await main.claim_next()
+        peer.delivered.add(item.delivery_id)
+        client = await Client.connect(path)
+        try:
+            await within(
+                client.call(
+                    "hello",
+                    protocol_version="1.2",
+                    features=(*FEATURES, *MAIN_FEATURES),
+                )
+            )
+            with pytest.raises(zeta_client.Rejected) as refused:
+                await within(
+                    client.call(
+                        "abort",
+                        scope="foreground",
+                        expected_delivery_id=item.delivery_id,
+                    )
+                )
+            assert refused.value.code == -32602
+        finally:
+            await client.close()
 
     run_peer(tmp_path, test, StopPeer)
 
@@ -2837,6 +3036,12 @@ def test_live_reply_view_is_increments_and_skips_nested_tools(tmp_path):
                 "summary": "Running",
             }
         ], "nested code-mode and child tool frames publish no card"
+        views.clear()
+        long = "ab" * (DELTA_CHARS // 2) + "z"  # DELTA_CHARS + 1
+        frame = {"event": "assistant_delta", "kind": "assistant", "delta": long}
+        await within(runner._publish_live("root", "stream-1", frame))
+        split = [view["text"] for kind, view in views if kind == "delta"]
+        assert len(split) == 2 and "".join(split) == long, "one bound, then the rest"
 
     run_peer(tmp_path, test, MainPeer)
 
@@ -3028,6 +3233,21 @@ OWNERSHIP = {
             },
             tool_result("c1"),
         ],
+    },
+    # The marker must come before the orphan result in its part.
+    "orphan-result+later-truncated-group": {
+        "inside": [
+            tool_result("c1"),
+            {
+                "id": "use-c2",
+                "role": "system",
+                "content": [
+                    {"type": "text", "text": "[history group too large; truncated]"}
+                ],
+                "tool_result": None,
+            },
+        ],
+        "invalid": True,
     },
     "image-stub-with-data": {
         "inside": [
