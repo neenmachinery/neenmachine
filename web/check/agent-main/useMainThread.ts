@@ -2,16 +2,16 @@
 import { useEffect, useReducer, useRef, useState } from 'react'
 import type { Approval, Decision, Message, Tool } from '../../src/pages/agentApi'
 import {
-  blockKind, cancelQueued, decideApproval, MainRefusal, type MainEvent, type MainSnapshot, type QueueItem, type QueueState,
-  readMain, type RunnerStatus, sendMain, stopRunning, StreamGone, type Warning, watchMain,
+  blockKind, cancelQueued, decideApproval, type Ended, limitReached, MainRefusal, type MainEvent, type MainSnapshot, type QueueItem,
+  type QueueState, readMain, type RunnerStatus, sendMain, stopRunning, StreamGone, type Warning, watchMain,
 } from './agentMainApi'
 
 type State = {
   conversationId?: string; messages: Message[]; tools: Tool[]; partial?: { id: string; text: string }
   approvals: Approval[]; queue: QueueItem[]; active: QueueItem | null; warnings: Warning[]; status: RunnerStatus
-  hasOlder: boolean; stoppedFromWeb?: QueueItem
+  hasOlder: boolean; stoppedFromWeb?: Ended
 }
-type Action = { snapshot: MainSnapshot } | { event: MainEvent }
+type Action = { snapshot: MainSnapshot } | { event: MainEvent } | { dismissStop: true } | { cancelled: string }
 const initial: State = { messages: [], tools: [], approvals: [], queue: [], active: null, warnings: [], status: { state: 'ready' }, hasOlder: false }
 
 const upsert = <T,>(rows: T[], item: T, same: (row: T) => boolean) =>
@@ -19,9 +19,8 @@ const upsert = <T,>(rows: T[], item: T, same: (row: T) => boolean) =>
 
 function settleQueue(state: State, next: QueueState): State {
   const { ended } = next
-  // Q5: a web stop of an imessage-started turn texts the sender one fixed notice. Show that it went out.
-  const stopped = ended?.channel === 'imessage' && ended.reason === 'user_stop' && ended.requested_by === 'web'
-    ? (state.active?.event_id === ended.event_id ? state.active : undefined) ?? state.stoppedFromWeb : state.stoppedFromWeb
+  // Q5: a web stop of an imessage-started turn texts the sender one fixed notice. Show that it went out; `ended` alone says so.
+  const stopped = ended?.channel === 'imessage' && ended.reason === 'user_stop' && ended.requested_by === 'web' ? ended : state.stoppedFromWeb
   const running = !!next.active
   return { ...state, queue: next.queue, active: next.active, stoppedFromWeb: stopped,
     partial: running ? state.partial : undefined, tools: running ? state.tools : state.tools.filter((row) => row.status !== 'running') }
@@ -51,8 +50,10 @@ function apply(state: State, event: MainEvent): State {
   }
 }
 
-function reduce(state: State, action: Action | { dismissStop: true }): State {
+function reduce(state: State, action: Action): State {
   if ('dismissStop' in action) return { ...state, stoppedFromWeb: undefined }
+  // A confirmed cancel: the item is gone even before the stream's queue event (which may be late while reconnecting).
+  if ('cancelled' in action) return { ...state, queue: state.queue.filter((item) => item.event_id !== action.cancelled) }
   if ('event' in action) return apply(state, action.event)
   const { snapshot } = action
   const running = !!snapshot.active
@@ -67,10 +68,8 @@ export type Link = 'connecting' | 'live' | 'reconnecting'
 export const retryDelay = (attempt: number) => Math.min(1_000 * 2 ** attempt, 15_000)
 export type Outgoing = { text: string; delivery_id: string; retrying: boolean; unconfirmed: boolean; attempt: number; retryAt?: number }
 
-const refusals: Record<string, string> = {
-  daily_event_limit: 'daily limit reached; resets at 00:00 UTC. send again after the reset.',
-  tree_budget_exhausted: 'daily limit reached; resets at 00:00 UTC. send again after the reset.',
-}
+const refusal = (reason: string | null | undefined) => reason === 'daily_event_limit' || reason === 'tree_budget_exhausted'
+  ? `${limitReached(reason)}; resets at 00:00 UTC. send again after the reset.` : `not accepted (${reason ?? 'refused'}).`
 
 function useDelivery() {
   const [text, setText] = useState('')
@@ -78,10 +77,12 @@ function useDelivery() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  const live = useRef(true)
-  useEffect(() => () => { live.current = false; clearTimeout(timer.current) }, [])
+  // The delivery this page still owns. An attempt whose id no longer matches (stopped, given back, or done) does nothing.
+  const current = useRef<string>(undefined)
+  useEffect(() => () => { current.current = undefined; clearTimeout(timer.current) }, [])
 
   function giveBack(body: Outgoing, message: string) {
+    current.current = undefined
     setOutgoing(undefined)
     setText(body.text)
     setError(message)
@@ -91,14 +92,15 @@ function useDelivery() {
     setOutgoing({ ...body, retryAt: undefined })
     try {
       const receipt = await sendMain({ text: body.text, delivery_id: body.delivery_id })
-      if (!live.current) return
-      if (receipt.state === 'refused') return giveBack(body, refusals[receipt.reason ?? ''] ?? `not accepted (${receipt.reason ?? 'refused'}).`)
+      if (current.current !== body.delivery_id) return
+      if (receipt.state === 'refused') return giveBack(body, refusal(receipt.reason))
+      current.current = undefined
       setOutgoing(undefined)
       setText('')
       setError('')
       setNotice(receipt.position ? `queued, position ${receipt.position}.` : 'sent.')
     } catch (cause) {
-      if (!live.current) return
+      if (current.current !== body.delivery_id) return
       const refused = cause instanceof MainRefusal
       if (refused && !(cause.code === 'engine_unavailable' && cause.retryable)) {
         const reason = cause.code === 'engine_unavailable' ? `engine unavailable (${cause.message})`
@@ -110,7 +112,7 @@ function useDelivery() {
       const next = { ...body, retrying: true, unconfirmed: body.unconfirmed || !refused, attempt: body.attempt + 1 }
       const wait = retryDelay(body.attempt)
       setOutgoing({ ...next, retryAt: Date.now() + wait })
-      timer.current = setTimeout(() => void attempt(next), wait)
+      timer.current = setTimeout(() => { if (current.current === next.delivery_id) void attempt(next) }, wait)
     }
   }
 
@@ -121,11 +123,13 @@ function useDelivery() {
       const value = text.trim()
       if (outgoing || !value) return
       setNotice('')
-      void attempt({ text: value, delivery_id: crypto.randomUUID(), retrying: false, unconfirmed: false, attempt: 0 })
+      const delivery_id = crypto.randomUUID()
+      current.current = delivery_id
+      void attempt({ text: value, delivery_id, retrying: false, unconfirmed: false, attempt: 0 })
     },
-    // Keep the text; an unconfirmed delivery may already be queued, so say so.
+    // Only while a retry waits. Keep the text; an unconfirmed delivery may already be queued, so say so.
     stopRetrying() {
-      if (!outgoing) return
+      if (!outgoing?.retryAt) return
       clearTimeout(timer.current)
       giveBack(outgoing, outgoing.unconfirmed ? 'stopped retrying. the message may already be queued: check the queue before sending again.' : 'stopped retrying.')
     },
@@ -143,6 +147,8 @@ export function useMainThread() {
   const [queueError, setQueueError] = useState('')
   const [approvalBusy, setApprovalBusy] = useState<Set<string>>(new Set())
   const [approvalError, setApprovalError] = useState('')
+  // One polite line that confirms a queue or approval write; the row it names is gone by then.
+  const [announcement, setAnnouncement] = useState('')
 
   useEffect(() => {
     const stop = new AbortController()
@@ -163,7 +169,7 @@ export function useMainThread() {
         // Resume from the last applied id: the stream sends only later events, so nothing is applied twice.
         await watchMain(cursor, stop.signal, () => { delay = 1_000; setLink('live') }, (id, event) => {
           cursor = id
-          dispatch({ event })
+          if (event) dispatch({ event })
         })
       } catch (cause) {
         if (stop.signal.aborted) return
@@ -181,15 +187,22 @@ export function useMainThread() {
     return () => { stop.abort(); clearTimeout(retry) }
   }, [])
 
+  // True when the server confirmed the write.
   async function queueAction(item: QueueItem, action: 'cancel' | 'stop') {
-    if (queueBusy.has(item.event_id)) return
+    if (queueBusy.has(item.event_id)) return false
     setQueueBusy((rows) => new Set(rows).add(item.event_id))
     setQueueError('')
-    try { await (action === 'cancel' ? cancelQueued : stopRunning)(item.event_id) } catch (cause) {
+    try {
+      await (action === 'cancel' ? cancelQueued : stopRunning)(item.event_id)
+      if (action === 'cancel') dispatch({ cancelled: item.event_id })
+      setAnnouncement(`${action === 'cancel' ? 'cancelled' : 'stopping'}: ${item.preview.slice(0, 80)}`)
+      return true
+    } catch (cause) {
       const code = cause instanceof MainRefusal ? cause.code : ''
-      setQueueError(code === 'not_queued' ? 'that message already started. stop it instead.'
+      setQueueError(code === 'not_queued' ? 'that message is no longer queued.'
         : code === 'not_running' ? 'that turn already ended.'
         : cause instanceof MainRefusal ? cause.message : `${action} not confirmed. check the queue before trying again.`)
+      return false
     } finally {
       // The queue event from the stream moves the item; there is nothing to reread.
       setQueueBusy((rows) => { const next = new Set(rows); next.delete(item.event_id); return next })
@@ -203,15 +216,19 @@ export function useMainThread() {
     busy: approvalBusy, error: approvalError, readError: '',
     receive: (approval: Approval) => dispatch({ event: { type: 'approval', approval } }),
     refresh: () => reloadApprovals.current(),
+    // True when the server confirmed the decision.
     async decide(approval: Approval, decision: Decision) {
-      if (approval.state !== 'pending' || approvalBusy.has(approval.id)) return
+      if (approval.state !== 'pending' || approvalBusy.has(approval.id)) return false
       setApprovalBusy((rows) => new Set(rows).add(approval.id))
       setApprovalError('')
       try {
         dispatch({ event: { type: 'approval', approval: await decideApproval(approval.id, decision) } })
+        setAnnouncement(decision === 'approve' ? 'approved' : 'denied')
+        return true
       } catch (cause) {
         setApprovalError(cause instanceof MainRefusal ? cause.message : 'decision not confirmed. check the approval before retrying.')
         reloadApprovals.current()
+        return false
       } finally {
         setApprovalBusy((rows) => { const next = new Set(rows); next.delete(approval.id); return next })
       }
@@ -219,7 +236,7 @@ export function useMainThread() {
   }
 
   return {
-    ...state, kind: blockKind(state.status), link, loadError, delivery, approvals,
+    ...state, kind: blockKind(state.status), link, loadError, delivery, approvals, announcement,
     queueBusy, queueError, cancel: (item: QueueItem) => queueAction(item, 'cancel'), stop: (item: QueueItem) => queueAction(item, 'stop'),
     dismissStopNotice: () => dispatch({ dismissStop: true }),
   }

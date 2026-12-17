@@ -37,6 +37,8 @@ const limit = ['tree_budget_exhausted', 'daily_event_limit']
 export type BlockKind = 'ready' | 'transport' | 'configuration' | 'limit'
 export const blockKind = (status: RunnerStatus): BlockKind => status.state === 'ready' ? 'ready'
   : transport.includes(status.cause) ? 'transport' : limit.includes(status.cause) ? 'limit' : 'configuration'
+// The limit a cause or refusal names: messages (accepted channel events) or tokens (the agent tree's budget).
+export const limitReached = (cause: string) => cause === 'tree_budget_exhausted' ? 'daily token limit reached' : 'daily message limit reached'
 
 const text = (value: unknown): value is string => typeof value === 'string'
 const nullableText = (value: unknown) => value === null || text(value)
@@ -142,7 +144,8 @@ function decode(type: string, body: any): MainEvent | undefined {
 export class StreamGone extends Error {}
 
 // EventSource cannot set Last-Event-ID on the first request, so read the stream with fetch.
-export async function watchMain(after: number, stop: AbortSignal, open: () => void, receive: (id: number, event: MainEvent) => void) {
+// `receive` gets every frame id, with its event when this page shows it, so the resume cursor is the last frame seen.
+export async function watchMain(after: number, stop: AbortSignal, open: () => void, receive: (id: number, event?: MainEvent) => void) {
   const ctrl = new AbortController()
   const abort = () => ctrl.abort()
   stop.addEventListener('abort', abort)
@@ -169,8 +172,7 @@ export async function watchMain(after: number, stop: AbortSignal, open: () => vo
         if (frame.id <= after) continue
         let data: unknown
         try { data = JSON.parse(frame.data) } catch { throw new Error('invalid event JSON') }
-        const event = decode(frame.type, data)
-        if (event) receive(frame.id, event)
+        receive(frame.id, decode(frame.type, data))
         after = frame.id
       }
     }

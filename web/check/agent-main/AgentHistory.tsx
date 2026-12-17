@@ -28,12 +28,13 @@ function Detail({ id, approvals, onBack }: { id: string; approvals: Approvals; o
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => heading.current?.focus({ preventScroll: true }), [])
   return <section className="flex min-h-0 flex-1 flex-col" aria-labelledby="legacy-detail-title">
-    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line-soft px-gutter py-2">
+    {/* The one bar of the detail. On the phone the title takes its own row below the back button. */}
+    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 bg-toolbar px-gutter py-2">
       <Button onClick={onBack}>back to history</Button>
-      <h3 id="legacy-detail-title" ref={heading} tabIndex={-1} className="m-0 min-w-0 flex-1 font-mono text-[15px]/[22px] font-normal wrap-anywhere outline-none focus-visible:focus-indicator">
+      <h3 id="legacy-detail-title" ref={heading} tabIndex={-1} className="m-0 min-w-0 flex-1 font-mono text-[15px]/[22px] font-normal wrap-anywhere outline-none focus-visible:focus-indicator max-[700px]:order-last max-[700px]:basis-full">
         {value?.title ?? 'conversation'}
       </h3>
-      <span className="font-mono text-[12px]/[18px] text-muted">read-only</span>
+      <span className="ms-auto font-mono text-[12px]/[18px] text-muted">read-only</span>
     </div>
     {error ? <StateMessage role="alert" message="cannot load this conversation." action={<Button onClick={retry}>retry</Button>} />
       : <Transcript view={{ messages: value?.messages ?? [], tools: [], partial: undefined, running: false, connectionIssue: undefined, conversation: value }}
@@ -53,7 +54,7 @@ export function AgentHistory({ approvals, onClose }: { approvals: Approvals; onC
     list.current?.querySelector<HTMLButtonElement>(`[data-conversation="${CSS.escape(opener.current)}"]`)?.focus()
   }, [open])
   return <section className="flex min-h-0 flex-1 flex-col" aria-labelledby="legacy-history-title">
-    <div className={`flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-toolbar px-gutter py-2 ${open ? 'max-[700px]:hidden' : ''}`}>
+    <div className={`flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-toolbar px-gutter py-2 ${open ? 'hidden' : ''}`}>
       <h2 id="legacy-history-title" ref={heading} tabIndex={-1} className="m-0 font-mono text-[15px]/[22px] font-normal outline-none focus-visible:focus-indicator">
         legacy history <span className="text-[12px] text-muted">read-only</span>
       </h2>
@@ -66,11 +67,11 @@ export function AgentHistory({ approvals, onClose }: { approvals: Approvals; onC
           : !rows ? <StateMessage message="loading legacy history…" />
           : !rows.length ? <StateMessage message="no legacy conversations." />
           : <ol className="m-0 list-none p-0" ref={list}>{rows.map((row) => <li key={row.id} className="odd:bg-stripe">
-            <button type="button" data-conversation={row.id} className="grid w-full min-h-[47px] cursor-pointer gap-1 border-0 bg-transparent px-gutter py-2 text-start text-fg outline-none focus-visible:focus-indicator [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover"
+            <button type="button" data-conversation={row.id} className="grid w-full min-h-[47px] cursor-pointer gap-1 border-0 bg-transparent px-gutter py-2 text-start font-mono text-fg outline-none focus-visible:focus-indicator [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover"
               onClick={() => { opener.current = row.id; setOpen(row.id) }}>
               <span className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3">
                 <span className="min-w-0 font-mono text-[15px]/[22px] wrap-anywhere">{row.title}</span>
-                <span className="font-mono text-[11px] text-muted tabular-nums"><Ago iso={row.updated_at} /></span>
+                <span className="flex items-baseline gap-x-2 font-mono text-[11px] text-muted tabular-nums">{row.archived_at && <span>archived</span>}<Ago iso={row.updated_at} /></span>
               </span>
               <span className="text-[12px]/[18px] text-muted wrap-anywhere line-clamp-2">{plainPreview(row.preview) || 'no messages'}</span>
             </button>

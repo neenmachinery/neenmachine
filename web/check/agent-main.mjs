@@ -1,6 +1,7 @@
 // NM-248 S4W local gate for the dormant main-agent page. Not a CI step; one browser process at a time.
 //   node web/check/agent-main.mjs                     # Chromium and WebKit, 1440/1920/390, light and dark
-//   node web/check/agent-main.mjs --shots <dir>       # also Chromium screenshots: legacy /agent (before) and the harness (after)
+//   node web/check/agent-main.mjs --engine webkit     # one engine
+//   node web/check/agent-main.mjs --shots <dir>       # only Chromium screenshots of the harness: ready and a policy block
 // Builds the app and the harness into a temporary directory (web/dist is untouched), serves them with a fixture API
 // on 127.0.0.1, and removes everything when done.
 import assert from 'node:assert/strict'
@@ -15,7 +16,8 @@ const web = fileURLToPath(new URL('../', import.meta.url))
 const harness = '/check/agent-main-harness.html'
 const args = process.argv.slice(2)
 const shots = args[0] === '--shots' ? args[1] : undefined
-assert.ok(args.length === 0 || (shots && args.length === 2), 'usage: agent-main.mjs [--shots <dir>]')
+const only = args[0] === '--engine' ? { chromium, webkit }[args[1]] : undefined
+assert.ok(args.length === 0 || ((shots || only) && args.length === 2), 'usage: agent-main.mjs [--engine chromium|webkit | --shots <dir>]')
 const now = '2026-12-17T12:00:00Z'
 
 // ---- fixture API -------------------------------------------------------------------------------------------------
@@ -79,6 +81,7 @@ async function api(req, res, url) {
   if (path === '/main/messages' && req.method === 'POST') {
     fx.sends.push({ ...body, at: Date.now() })
     const planned = fx.sendPlan.shift()
+    if (planned?.delay) await new Promise((resolve) => setTimeout(resolve, planned.delay))
     if (planned) return reply(planned.body, planned.status)
     const event_id = `e-${fx.sends.length}`
     fx.queue = [...fx.queue, item(event_id, 'web', 'queued', fx.queue.length + 1, body.text)]
@@ -90,7 +93,8 @@ async function api(req, res, url) {
     if (action === 'cancel') {
       if (!fx.queue.some((row) => row.event_id === id)) return reply({ code: 'not_queued', detail: 'not queued' }, 409)
       fx.queue = fx.queue.filter((row) => row.event_id !== id).map((row, i) => ({ ...row, position: i + 1 }))
-      emitQueue()
+      // `quietCancel`: the stream is late, so only the 202 tells the page.
+      if (!fx.quietCancel) emitQueue()
       return reply({}, 202)
     }
     if (fx.active?.event_id !== id) return reply({ code: 'not_running', detail: 'not running' }, 409)
@@ -148,6 +152,38 @@ const focusName = (page) => page.evaluate(() => {
   return `${el?.localName} ${el?.getAttribute('aria-label') ?? el?.textContent?.trim().slice(0, 40) ?? ''}`
 })
 
+// NM-251: Ioskeley Mono is the only font. Every element that shows its own text, and every native control that shows text, uses it.
+const fonts = (page) => page.evaluate(() => {
+  const found = new Set()
+  for (const el of document.querySelectorAll('body *')) {
+    if (!el.getClientRects().length || el.closest('svg')) continue
+    const own = [...el.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim())
+    // A native control sets its own UA font; one that shows no text (an icon button) shows no font either.
+    if (!own && !el.matches('input, textarea, select') && !(el.matches('button, summary') && el.textContent.trim())) continue
+    const family = getComputedStyle(el).fontFamily
+    if (!/^"?Ioskeley Mono/.test(family)) found.add(`${el.localName}.${[...el.classList].slice(0, 2).join('.')} "${(el.getAttribute('aria-label') ?? el.textContent).trim().slice(0, 30)}": ${family.split(',')[0]}`)
+  }
+  return [...found]
+})
+
+// The element with focus, as `h2 queue …` or `button <aria-label>`.
+const focused = (page) => page.evaluate(() => {
+  const el = document.activeElement
+  return `${el?.localName} ${el?.getAttribute('aria-label') ?? el?.textContent?.trim() ?? ''}`
+})
+// Focus moves after the write's answer: wait up to 3 s for it, then assert.
+async function focusIs(page, pattern, what) {
+  for (let end = Date.now() + 3000; Date.now() < end && !pattern.test(await focused(page));) await page.waitForTimeout(50)
+  assert.match(await focused(page), pattern, what)
+}
+
+// The phone folds the queue and approvals into a summary row: open it before using them.
+async function expand(page) {
+  const summary = page.locator('aside button[aria-expanded="false"]')
+  if (await summary.count()) await summary.click()
+}
+const transcriptHeight = (page) => page.locator('.agent-history').evaluate((el) => el.clientHeight)
+
 async function tabUntil(page, name, limit = 12) {
   for (let i = 0; i < limit; i++) {
     await page.keyboard.press(page.context().browser().browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab')
@@ -175,25 +211,32 @@ async function open(browser, viewport, colorScheme, origin) {
 
 async function scenarios(browser, origin, viewport) {
   const engine = browser.browserType().name()
+  const phone = viewport.width < 700
   const label = (name) => `${engine} ${viewport.width} ${name}`
   const step = async (name, run) => {
     reset()
     const { context, page, errors } = await open(browser, viewport, 'light', origin)
     try {
       await run(page)
-      const wide = await overflow(page)
-      assert.deepEqual(wide, [], `${label(name)}: horizontal overflow`)
+      assert.deepEqual(await overflow(page), [], `${label(name)}: horizontal overflow`)
+      assert.deepEqual(await fonts(page), [], `${label(name)}: a font other than Ioskeley Mono`)
       assert.deepEqual(errors, [], `${label(name)}: page errors`)
       console.log(`  pass ${label(name)}`)
     } finally { await context.close() }
   }
+  const announced = (page, text) => page.waitForFunction((t) => [...document.querySelectorAll('aside [role=status]')].some((el) => el.textContent.startsWith(t)), text)
 
   await step('ready: header, no new action, long transcript, queue, approvals', async (page) => {
     assert.equal(await page.getByRole('button', { name: /new/i }).count(), 0, 'no "new conversation" action')
+    if (phone) {
+      // The summary row names the running turn, the waiting messages and the waiting approval above the fold.
+      await page.getByRole('button', { name: /running 1 · waiting 2 · 1 approval/ }).waitFor()
+      assert.equal(await page.getByText('showing the newest 200 messages').count(), 0, 'the phone hides the newest-200 line')
+      await expand(page)
+    } else await page.getByText('showing the newest 200 messages').waitFor()
     assert.equal(await page.getByRole('button', { name: 'stop running imessage turn' }).count(), 1)
     assert.equal(await page.getByRole('button', { name: 'cancel queued web message 1' }).count(), 1)
     assert.equal(await page.getByRole('button', { name: 'cancel queued imessage message 2' }).count(), 1)
-    await page.getByText('showing the newest 200 messages').waitFor()
     assert.equal(await page.getByRole('status').first().getAttribute('aria-live'), 'polite')
     // Keyboard path: composer, then the queue (stop, cancel, cancel), then the approval tray.
     await page.getByLabel('message to the main agent').focus()
@@ -205,17 +248,48 @@ async function scenarios(browser, origin, viewport) {
     assert.equal(order.length, 4)
   })
 
-  await step('cancel a queued imessage message from web (Q5)', async (page) => {
-    await page.getByRole('button', { name: 'cancel queued imessage message 2' }).click()
-    await page.getByRole('button', { name: 'cancel queued imessage message 2' }).waitFor({ state: 'detached' })
-    assert.deepEqual(fx.writes, ['POST /agent/api/main/queue/e-im/cancel'])
+  await step('cancel a queued message from web (Q5): focus moves on, one polite line', async (page) => {
+    await expand(page)
+    await page.getByRole('button', { name: 'cancel queued web message 1' }).click()
+    await page.locator('[data-event="e-web"]').waitFor({ state: 'detached' })
+    await focusIs(page, /^button cancel queued imessage message/, 'focus moves to the next row\'s control')
+    await announced(page, 'cancelled: summarize the open NM tickets')
+    await page.getByRole('button', { name: /cancel queued imessage message/ }).click()
+    await page.locator('[data-event="e-im"]').waitFor({ state: 'detached' })
+    await focusIs(page, /^h2 queue/, 'the last row gone: focus on the queue heading')
+    assert.deepEqual(fx.writes, ['POST /agent/api/main/queue/e-web/cancel', 'POST /agent/api/main/queue/e-im/cancel'])
   })
 
-  await step('stop an imessage-started turn from web: sender notice (Q5)', async (page) => {
+  await step('a confirmed cancel removes the row without a queue event; a stale cancel says so', async (page) => {
+    await expand(page)
+    fx.quietCancel = true
+    await page.getByRole('button', { name: 'cancel queued web message 1' }).click()
+    await page.locator('[data-event="e-web"]').waitFor({ state: 'detached' })
+    // The server dropped e-im without a queue event: the page still shows it, and the cancel is refused.
+    fx.queue = fx.queue.filter((row) => row.event_id !== 'e-im')
+    await page.getByRole('button', { name: 'cancel queued imessage message 2' }).click()
+    await page.getByText('that message is no longer queued.').waitFor()
+  })
+
+  await step('stop an imessage-started turn from web: sender notice (Q5), focus moves on', async (page) => {
+    await expand(page)
     await page.getByRole('button', { name: 'stop running imessage turn' }).click()
+    await focusIs(page, /^button cancel queued web message 1/, 'focus moves to the next row\'s control')
+    await announced(page, 'stopping: check the backup status')
     await page.getByText('the sender got a “stopped from web” text').waitFor()
     assert.equal(await page.getByRole('button', { name: 'stop running imessage turn' }).count(), 0)
     assert.deepEqual(fx.writes, ['POST /agent/api/main/queue/e-run/abort'])
+    await page.getByRole('button', { name: 'dismiss' }).click()
+    await focusIs(page, /^h2 queue/, 'dismiss: focus on the queue heading')
+  })
+
+  await step('the "stopped from web" notice comes from `ended` alone', async (page) => {
+    // The active item left in an earlier queue event; the one with `ended` still shows the notice.
+    fx.active = null
+    emitQueue()
+    await page.locator('[data-event="e-run"]').waitFor({ state: 'detached' }).catch(() => {})
+    emitQueue({ event_id: 'e-run', channel: 'imessage', reason: 'user_stop', requested_by: 'web' })
+    await page.getByText('the sender got a “stopped from web” text').waitFor()
   })
 
   await step('tool cards survive an SSE disconnect (Last-Event-ID) and a reload', async (page) => {
@@ -224,11 +298,14 @@ async function scenarios(browser, origin, viewport) {
     emit('tool', { call_id: 'live-1', name: 'tickets.list', status: 'running', summary: '' })
     await page.waitForFunction((n) => document.querySelectorAll('.agent-tool-group').length === n + 1, before)
     assert.match(await group.innerText(), /· 1 step/)
+    // A frame the page does not show still moves the resume cursor.
+    emit('audit', { kind: 'turn' })
     const last = fx.cursor
+    await new Promise((resolve) => setTimeout(resolve, 200))
     for (const feed of fx.feeds) feed.destroy()
     emit('tool', { call_id: 'live-2', name: 'activity.list', status: 'running', summary: '' })
     await page.waitForFunction(() => /· 2 steps/.test([...document.querySelectorAll('.agent-tool-group')].at(-1)?.textContent ?? ''), null, { timeout: 8000 })
-    assert.equal(fx.opens.at(-1), last, 'the reconnect resumes with the last applied event id')
+    assert.equal(fx.opens.at(-1), last, 'the reconnect resumes with the last frame id, shown or not')
     // Commit both calls, then reload: the snapshot carries them.
     for (const call of ['live-1', 'live-2']) fx.messages = [...fx.messages, message(`m-${call}`, 'tool', '', { tool: { call_id: call, name: 'tickets.list', status: 'done', summary: 'ok' } })]
     await page.reload()
@@ -241,7 +318,8 @@ async function scenarios(browser, origin, viewport) {
     const field = page.getByLabel('message to the main agent')
     await field.fill('restart the backup')
     await page.getByRole('button', { name: 'send message' }).click()
-    await page.getByText('sending, retrying').waitFor()
+    await focusIs(page, /^textarea/, 'send keeps focus in the composer')
+    await page.getByText('sending, retrying (attempt 2)').waitFor()
     assert.equal(await field.inputValue(), 'restart the backup', 'the draft stays while retrying')
     await page.getByText('queued, position 3').waitFor({ timeout: 8000 })
     assert.equal(await field.inputValue(), '')
@@ -251,43 +329,101 @@ async function scenarios(browser, origin, viewport) {
     assert.ok(gaps[0] >= 900 && gaps[0] < 1900 && gaps[1] >= 1900 && gaps[1] < 3500, `backoff gaps ${gaps}`)
   })
 
+  await step('stop retrying: only while a retry waits; nothing resumes and the draft stays', async (page) => {
+    const retryable = { status: 503, body: { code: 'engine_unavailable', retryable: true, detail: 'engine unavailable' } }
+    fx.sendPlan = [retryable, { ...retryable, delay: 1500 }, retryable, retryable]
+    const field = page.getByLabel('message to the main agent')
+    const stopRetrying = page.getByRole('button', { name: 'stop retrying' })
+    await field.fill('restart the backup')
+    await page.getByRole('button', { name: 'send message' }).click()
+    await stopRetrying.waitFor()
+    // The second attempt is in flight: no retry waits, so there is nothing to stop.
+    while (fx.sends.length < 2) await new Promise((resolve) => setTimeout(resolve, 50))
+    await stopRetrying.waitFor({ state: 'detached' })
+    // Its 503 schedules the third attempt; stop it there.
+    await stopRetrying.waitFor({ timeout: 4000 })
+    await stopRetrying.click()
+    await focusIs(page, /^textarea/, 'stop retrying: focus on the composer')
+    await page.getByText('stopped retrying').waitFor()
+    await field.fill('a new draft')
+    await new Promise((resolve) => setTimeout(resolve, 4500))
+    assert.equal(fx.sends.length, 2, 'no attempt after stop retrying')
+    assert.equal(await field.inputValue(), 'a new draft', 'the new draft is kept')
+    assert.equal(await field.isEditable(), true)
+  })
+
   await step('503 not retryable and a refusal receipt give the draft back', async (page) => {
     fx.sendPlan = [{ status: 503, body: { code: 'engine_unavailable', retryable: false, detail: 'protocol_mismatch' } },
       { status: 202, body: { event_id: 'e-x', state: 'refused', position: null, reason: 'daily_event_limit' } }]
     const field = page.getByLabel('message to the main agent')
     await field.fill('first try')
     await field.press('Enter').catch(() => {})
-    if (viewport.width < 700) await page.getByRole('button', { name: 'send message' }).click()
+    if (phone) await page.getByRole('button', { name: 'send message' }).click()
     await page.getByText('engine unavailable (protocol_mismatch)').waitFor()
     assert.equal(await field.inputValue(), 'first try')
     await page.getByRole('button', { name: 'send message' }).click()
-    await page.getByText('daily limit reached; resets at 00:00 UTC. send again').waitFor()
+    await page.getByText('daily message limit reached; resets at 00:00 UTC. send again').waitFor()
     assert.equal(await field.inputValue(), 'first try')
     assert.notEqual(fx.sends[0].delivery_id, fx.sends[1].delivery_id, 'a refused delivery is final; a resend is new')
   })
 
-  for (const [cause, kind] of [['stream_interrupted', 'transport'], ['protocol_mismatch', 'configuration'], ['daily_event_limit', 'limit']]) {
+  const readyHeight = phone ? await (async () => {
+    reset()
+    const { context, page } = await open(browser, viewport, 'light', origin)
+    try { return await transcriptHeight(page) } finally { await context.close() }
+  })() : 0
+  for (const [cause, kind, expected] of [['stream_interrupted', 'transport', 'reconnecting (stream_interrupted)'],
+    ['protocol_mismatch', 'configuration', 'engine unavailable (protocol_mismatch)'],
+    ['daily_event_limit', 'limit', 'daily message limit reached; resets at 00:00 UTC'],
+    ['tree_budget_exhausted', 'limit', 'daily token limit reached; resets at 00:00 UTC']]) {
     await step(`D7 ${kind} block (${cause})`, async (page) => {
-      fx.warnings = kind === 'limit' ? [{ id: 'w1', metric: 'events', day: '2026-12-17', percent: 90 }] : []
-      if (kind === 'limit') emit('usage_warning', fx.warnings[0])
+      const field = page.getByLabel('message to the main agent')
+      await field.fill('keep this draft')
+      fx.warnings = [{ id: 'w1', metric: 'events', day: '2026-12-17', percent: 90 }]
+      emit('usage_warning', fx.warnings[0])
+      await page.getByText('messages at 90% of the daily limit').waitFor()
       emit('runner_status', { state: 'blocked', cause, reset_at: null })
       const header = page.getByRole('status').first()
-      const expected = kind === 'transport' ? `reconnecting (${cause})` : kind === 'configuration' ? `engine unavailable (${cause})` : 'daily limit reached; resets at 00:00 UTC'
-      await page.waitForFunction((text) => document.querySelector('[role=status]')?.textContent === text, expected)
+      await page.waitForFunction((text) => document.querySelector('[role=status]')?.textContent === text, phone ? expected.replace(/ \(.*\)$|; resets.*$/, '') : expected)
       assert.equal(await header.getAttribute('aria-live'), 'polite')
-      const field = page.getByLabel('message to the main agent')
-      assert.equal(await field.isDisabled(), kind !== 'transport', 'composer enabled only for a transport block')
-      if (kind === 'limit') await page.getByText('messages at 90% of the daily limit').first().waitFor()
-      if (kind !== 'transport') await page.getByText(`sending is off: ${kind === 'limit' ? 'daily limit reached' : 'engine unavailable'}`).waitFor()
+      assert.equal(await page.getByText('messages at 90% of the daily limit').count(), 0, 'no lower warning while blocked')
+      const off = kind !== 'transport'
+      // Blocked: read-only and aria-disabled, the draft kept and selectable; the send button off.
+      assert.equal(await field.isEditable(), !off, 'composer editable only for a transport block')
+      assert.equal(await field.getAttribute('aria-disabled'), off ? 'true' : null)
+      assert.equal(await field.inputValue(), 'keep this draft')
+      if (off) {
+        assert.equal(await page.getByRole('button', { name: 'send message' }).isDisabled(), true)
+        assert.ok(await field.evaluate((el) => { el.focus(); el.select(); return el.selectionEnd - el.selectionStart }) > 0, 'the draft can be selected')
+        await page.getByText(`sending is off: ${kind === 'limit' ? expected : 'engine unavailable'}`).first().waitFor()
+      }
+      // The block is stated in the header and once more in the composer; the desktop adds a note with its meaning.
+      const statements = await page.getByText(kind === 'limit' ? expected.split(';')[0] : expected).filter({ visible: true }).count()
+      if (phone) {
+        assert.ok(statements <= 2, `${statements} statements of the block on the phone`)
+        const height = await transcriptHeight(page)
+        assert.ok(height >= readyHeight - 60, `phone transcript ${height} px blocked vs ${readyHeight} px ready`)
+        console.log(`    phone transcript ${height} px blocked, ${readyHeight} px ready`)
+      }
+      await expand(page)
       assert.equal(await page.getByRole('button', { name: 'cancel queued web message 1' }).isEnabled(), true, 'queued items stay cancellable')
-      if (kind === 'transport' && engine === 'chromium' && viewport.width === 1440) await capture(page, 'blocked-transport')
     })
   }
 
-  await step('approve from the tray', async (page) => {
-    await page.getByRole('region', { name: 'pending approvals' }).getByRole('button', { name: 'approve once' }).click()
+  await step('approve from the tray: focus moves to the next card, then the heading', async (page) => {
+    fx.approvals = [approval, { ...approval, id: 'ap-2', call_id: 'call-ap2', action: 'close ticket' }]
+    await page.reload()
+    await page.getByText('final answer').waitFor()
+    await expand(page)
+    const tray = page.getByRole('region', { name: 'pending approvals' })
+    await tray.getByRole('button', { name: 'approve once' }).first().click()
+    await page.getByText('· 1 pending').waitFor()
+    await focusIs(page, /^button approve once/, 'focus on the next card')
+    await announced(page, 'approved')
+    await tray.getByRole('button', { name: 'deny' }).click()
     await page.getByText('· 0 pending').waitFor()
-    assert.deepEqual(fx.writes, ['POST /agent/api/approvals/ap-1/approve'])
+    await focusIs(page, /^h2 approvals/, 'no card left: focus on the approvals heading')
+    assert.deepEqual(fx.writes, ['POST /agent/api/approvals/ap-1/approve', 'POST /agent/api/approvals/ap-2/deny'])
   })
 
   await step('search the main thread; Escape clears it', async (page) => {
@@ -302,9 +438,13 @@ async function scenarios(browser, origin, viewport) {
   await step('legacy history: read-only list and detail, focus returns', async (page) => {
     await page.getByRole('button', { name: 'legacy history' }).click()
     await page.waitForFunction(() => document.activeElement?.id === 'legacy-history-title')
+    await page.locator('[data-conversation="old-2"]').getByText('archived', { exact: true }).waitFor()
+    assert.equal(await page.locator('[data-conversation="old-1"]').getByText('archived', { exact: true }).count(), 0, 'archived marker only on archived rows')
+    assert.deepEqual(await fonts(page), [], 'legacy list fonts')
     await page.getByRole('button', { name: /backup follow-up/ }).click()
     await page.waitForFunction(() => document.activeElement?.id === 'legacy-detail-title')
     await page.getByText('answer 1:').first().waitFor()
+    assert.equal(await page.getByText('read-only', { exact: true }).filter({ visible: true }).count(), 1, 'one bar, "read-only" once')
     assert.equal(await page.locator('textarea').count(), 0, 'legacy detail has no composer')
     assert.equal(await page.getByRole('button', { name: /^(new|send)/ }).count(), 0)
     assert.deepEqual(await overflow(page), [], 'legacy detail overflow')
@@ -346,27 +486,23 @@ try {
   reset()
 
   if (shots) {
+    // Screenshots only: the harness ready and under a policy (configuration) block, Chromium, both widths and themes.
     await mkdir(shots, { recursive: true })
     const browser = await chromium.launch()
     try {
       for (const width of [1440, 390]) for (const colorScheme of ['light', 'dark']) {
-        const viewport = { width, height: width < 700 ? 844 : 900 }
-        const context = await browser.newContext({ viewport, colorScheme, serviceWorkers: 'block', reducedMotion: 'reduce', hasTouch: width < 700, isMobile: width < 700 })
-        const page = await context.newPage()
-        await page.goto(`${origin}/agent`)
-        await page.getByText('backup follow-up').first().waitFor()
-        await capture(page, `before-legacy-agent-${width}-${colorScheme}`)
-        await context.close()
         reset()
-        const opened = await open(browser, viewport, colorScheme, origin)
-        await capture(opened.page, `after-main-agent-${width}-${colorScheme}`)
-        await opened.context.close()
+        const { context, page } = await open(browser, { width, height: width < 700 ? 844 : 900 }, colorScheme, origin)
+        try {
+          await capture(page, `ready-${width}-${colorScheme}`)
+          emit('runner_status', { state: 'blocked', cause: 'policy_mismatch', reset_at: null })
+          await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent.startsWith('engine unavailable'))
+          await capture(page, `policy-${width}-${colorScheme}`)
+        } finally { await context.close() }
       }
     } finally { await browser.close() }
     console.log(`screenshots in ${shots}`)
-  }
-
-  for (const engine of [chromium, webkit]) {
+  } else for (const engine of only ? [only] : [chromium, webkit]) {
     const browser = await engine.launch()
     try {
       for (const width of [1440, 390]) await scenarios(browser, origin, { width, height: width < 700 ? 844 : 900 })
@@ -376,15 +512,17 @@ try {
         const { context, page } = await open(browser, { width, height: 900 }, colorScheme, origin)
         try {
           assert.deepEqual(await overflow(page), [], `${engine.name()} ${width} ${colorScheme}: overflow`)
+          assert.deepEqual(await fonts(page), [], `${engine.name()} ${width} ${colorScheme}: fonts`)
           await page.getByRole('button', { name: 'legacy history' }).click()
           await page.getByRole('button', { name: /backup follow-up/ }).waitFor()
           assert.deepEqual(await overflow(page), [], `${engine.name()} ${width} ${colorScheme}: history overflow`)
+          assert.deepEqual(await fonts(page), [], `${engine.name()} ${width} ${colorScheme}: history fonts`)
         } finally { await context.close() }
         console.log(`  pass ${engine.name()} ${width} ${colorScheme} width`)
       }
     } finally { await browser.close() }
+    console.log(`PASS agent-main harness (${engine.name()})`)
   }
-  console.log('PASS agent-main harness')
 } finally {
   for (const feed of fx?.feeds ?? []) feed.destroy()
   if (server?.listening) { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)) }
