@@ -1,11 +1,11 @@
 import { type QueryClient, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Fragment, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { Dialog } from '../Dialog'
 import { notice } from '../notice'
 import { actsOnOnePress } from '../onePress'
 import { size } from '../size'
 import { Ago } from '../Time'
-import { Button } from '../ui'
+import { Button, Facts, Note, readingStyle, StatusBadge } from '../ui'
 import { ArtifactRefusal } from './artifactCommands'
 import { type PageVersion, type PublishedPage } from './pagesApi'
 import { AlreadyDone, historyBusy, pageWrites, usePages, usePageWrite, useVersions } from './pagesQuery'
@@ -69,10 +69,10 @@ export function PageHistory({ page, onClose, onPreview, onRestored }: {
   return <Dialog open title={`history of ${page.title}`} closeLabel="close"  busy={pending} onOpenChange={onClose} initialFocus="title"
     description="the newest 20 versions are kept. older ones are deleted on the next replace or restore.">
     {(close, complete) => <>
-      {failure && <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{failure}</p>}
+      {failure && <Note tone="danger" role="alert" label="restore failed">{failure}</Note>}
       {versions.isPending ? <p role="status">loading versions…</p>
-        : versions.isError ? <p role="alert">could not load the versions. <Button tabIndex={0} busy={versions.isFetching} onClick={() => void versions.refetch()}>retry</Button></p>
-        : <ol className="my-[12px] list-none p-0 [&_p]:m-0 [&_p]:mb-[2px]">{versions.data.map(row => { const busy = restoring === row.version && restoreBusy; return <li key={row.version} className="border-t border-line-soft py-[10px] last:border-b">
+        : versions.isError ? <Note tone="danger" role="alert" label="could not load the versions"><Button tabIndex={0} busy={versions.isFetching} onClick={() => void versions.refetch()}>retry</Button></Note>
+        : <ol className="my-3 ms-1 list-none border-s border-line-strong p-0">{versions.data.map(row => { const busy = restoring === row.version && restoreBusy; return <li key={row.version} className="relative min-w-0 ps-4 pb-4 last:pb-0 before:absolute before:-start-1 before:top-2 before:size-[7px] before:bg-fg">
           <Version row={row} title={page.title} />
           {!row.current && <div className="actions flex flex-wrap items-center gap-1.5 mt-[8px]">
             <Button tabIndex={0} onClick={() => complete(() => onPreview(row.version))}>preview</Button>
@@ -91,16 +91,16 @@ export function PageHistory({ page, onClose, onPreview, onRestored }: {
   </Dialog>
 }
 
-// The meta line's parts: each one's separator stays at its end, so a wrapped line never starts with one.
 function Version({ row, title }: { row: PageVersion; title: string }) {
-  const parts = [row.published_by && <>by {row.published_by}</>, <Ago iso={row.created_at} />, size(row.size),
-    `${row.file_count}\u00a0${row.file_count === 1 ? 'file' : 'files'}`, row.restored_from !== null && `restored from version ${row.restored_from}`].filter(Boolean)
   return <>
-    <p className="flex items-center gap-[8px]"><strong>version {row.version}</strong>{row.current && <span className="rounded-control bg-selected px-1.5 font-mono text-[11px]/[18px] text-fg">current</span>}</p>
+    <p className="m-0 flex flex-wrap items-center gap-2"><strong>version {row.version}</strong>{row.current && <StatusBadge tone="good">current</StatusBadge>}</p>
     {/* A restore takes the version's title with it: say so when it is not the page's title now. */}
-    {row.title !== title && <p className="wrap-anywhere">titled “{row.title}”</p>}
-    <p className={row.note ? undefined : 'text-muted'}>{row.note ?? 'no note'}</p>
-    <p className="font-mono text-[12px]/[18px] text-muted tabular-nums">{parts.map((part, at) => <Fragment key={at}>{part}{at < parts.length - 1 && <>&nbsp;· </>}</Fragment>)}</p>
+    {row.title !== title && <p className={`${readingStyle} my-1`}>titled “{row.title}”</p>}
+    <p className={`${readingStyle} my-1 whitespace-pre-wrap ${row.note ? '' : 'text-muted'}`}>{row.note ?? 'no note'}</p>
+    <Facts className="my-2 grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] tabular-nums" rows={[
+      ['published', <Ago iso={row.created_at} />], ['by', row.published_by],
+      ['files', `${row.file_count} · ${size(row.size)}`], ['restored from', row.restored_from === null ? null : `version ${row.restored_from}`],
+    ]} />
   </>
 }
 

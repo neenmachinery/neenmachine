@@ -1,6 +1,6 @@
 import { type InfiniteData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Button, type ChoiceOption, Combobox, Glyph } from '../ui'
+import { Button, type ChoiceOption, Combobox, Glyph, Note, StatusBadge } from '../ui'
 import { type Crumb, type Listing, list, pageSize } from './artifactsApi'
 import { failure } from './artifactCommands'
 import { type FieldEvent, kept, key, type Results, shown, start, step } from './artifactSearch'
@@ -35,13 +35,13 @@ export function PublicationFile({ file, previous, onFile, disabled }: {
       const input = event.currentTarget
       void choose(input.files).finally(() => { input.value = '' })
     }} />
-    <Button className="mb-[8px] w-full [&]:min-h-[64px] border border-dashed border-line-strong" disabled={disabled} onClick={() => input.current?.click()}
+    <Button className="mb-[8px] w-full [&]:min-h-[64px] border border-line-strong" disabled={disabled} onClick={() => input.current?.click()}
       onDragOver={event => event.preventDefault()} onDrop={event => {
         event.preventDefault()
         if (!disabled) void choose(event.dataTransfer.files)
       }}><Glyph name="upload" />{file ? 'choose a different file' : 'choose an HTML or ZIP file'}</Button>
-    {error && <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{error}</p>}
-    {file ? <p className="publication-file flex flex-wrap items-center gap-[8px] [&>strong]:min-w-0" role="status"><Glyph name={/\.zip$/i.test(file.name) ? 'other' : 'html'} /><strong>{file.name}</strong><span className="text-muted">selected</span></p>
+    {error && <Note tone="danger" role="alert" className="my-2">{error}</Note>}
+    {file ? <p className="publication-file flex flex-wrap items-center gap-2 border border-code-line bg-code-bg px-3 py-2 text-code-fg" role="status"><Glyph name={/\.zip$/i.test(file.name) ? 'other' : 'html'} /><code className="min-w-0 wrap-anywhere">{file.name}</code><StatusBadge>selected</StatusBadge></p>
       : previous ? <p role="status">reselect {previous}. the draft saved its name, not the file.</p> : !error && <p className="text-muted">or drop one file on the choose button.</p>}
   </>
 }
@@ -174,7 +174,7 @@ function FolderBrowser({ source, onSource }: { source?: Crumb; onSource: (source
   const chosen = !!here && source?.id === here.id
   return <div className="publication-picker m-0 mb-[10px] [&_.actions:not(:empty)]:mb-[8px] [&_.choice-field]:mb-[10px] [&_.choice-field]:w-full">
     {/* The open folder, when it is the chosen one, is named by its use button. */}
-    {source && source.id !== folder && <p className="publication-file flex flex-wrap items-center gap-[8px] [&>strong]:min-w-0" role="status"><strong>{source.name}</strong><span className="text-muted">selected</span></p>}
+    {source && source.id !== folder && <p className="publication-file flex flex-wrap items-center gap-2 border border-code-line bg-code-bg px-3 py-2 text-code-fg" role="status"><code className="min-w-0 wrap-anywhere">{source.name}</code><StatusBadge>selected</StatusBadge></p>}
     <nav className="crumbs m-0 -ml-[6px] mb-[8px] [&_.crumb:last-child]:min-w-0 [&_:is(button,[aria-current])]:min-w-0 [&_:is(button,[aria-current])]:overflow-hidden [&_:is(button,[aria-current])]:text-ellipsis [&_button]:max-w-[10rem] [&_button]:rounded-control [&_button]:bg-transparent [&_button]:px-[6px] [&_button]:py-[2px] [&_button]:text-muted [&_button]:[font:inherit] [&_button]:cursor-pointer hover:[&_button:hover]:bg-hover hover:[&_button:hover]:text-fg pointer-coarse:[&_button]:min-h-(--spacing-target-coarse) pointer-coarse:[&_.dots>button]:box-border pointer-coarse:[&_.dots>button]:min-w-(--spacing-target-coarse) pointer-coarse:[&_.dots>button]:me-[-9px]" aria-label="folder">
       {deep && <span className="crumb dots"><button type="button" aria-label="artifacts" title={path.map(crumb => crumb.name).join(' › ')} onClick={() => setFolder('')}>…</button></span>}
       {(deep ? path.slice(-2) : path).map((crumb, at) => <span key={crumb.id} className="crumb">

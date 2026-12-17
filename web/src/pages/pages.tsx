@@ -6,7 +6,7 @@ import { openDialog } from '../Dialog'
 import { store, stored } from '../storage'
 import { Ago } from '../Time'
 import { type ParamChanges, setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
-import { Button, focusLanding, Glyph, holdsFocus, ignoreHotkey, PageHeader, Select } from '../ui'
+import { Button, focusLanding, Glyph, holdsFocus, ignoreHotkey, PageHeader, Select, StatusBadge } from '../ui'
 import { continueShelf, type FilterChoice, pageFilters, pageStatus, type SeriesEntry, seriesShelf } from './pageFilters'
 import { Publication } from './pagePublication'
 import { nearHit } from './pageSnippet'
@@ -33,15 +33,12 @@ function length({ duration_sec: seconds, reading_time_min: minutes }: PublishedP
 // Keep phone scan order in the DOM; wider cards move the cover first and metadata after the excerpt.
 const cardGrid = "page-cards m-0 grid list-none gap-y-7 grid-cols-[repeat(auto-fill,minmax(min(100%,16.5rem),1fr))] gap-x-5 [@media(max-width:700px)]:gap-y-5"
 const tileGrid = "m-0 grid list-none gap-y-1.5 grid-cols-[repeat(auto-fill,minmax(min(100%,16.5rem),1fr))] gap-x-5 p-0 [&>li]:grid"
-const cardLayout = "flex flex-col gap-[3px] text-inherit no-underline focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-4 hover:[&_.page-cover]:bg-hover hover:[&_.page-card-title]:underline hover:[&_.page-card-title]:decoration-line-strong hover:[&_.page-card-title]:underline-offset-[.2em] [@media(width>700px)]:[&>:is(.page-cover,.page-stack)]:order-first [@media(max-width:700px)]:[&>.page-cover]:mt-1"
+const cardLayout = "flex flex-col gap-[3px] border-t border-line-soft pt-2 text-inherit no-underline focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-4 hover:[&_.page-cover]:bg-hover hover:[&_.page-card-title]:underline hover:[&_.page-card-title]:decoration-line-strong hover:[&_.page-card-title]:underline-offset-[.2em] [@media(width>700px)]:[&>:is(.page-cover,.page-stack)]:order-first [@media(max-width:700px)]:[&>.page-cover]:mt-1"
 const cardCover = "page-cover relative mb-[8px] block aspect-video w-full overflow-hidden bg-stripe [@media(max-width:700px)]:aspect-[4/1] [@media(max-width:700px)]:max-h-24"
 const cardTail = "[@media(width>700px)]:order-last"
 const cardPadding = "p-0 pt-3 pb-8"
 const metaLine = "flex flex-wrap gap-x-[13px] overflow-hidden font-mono text-[12px]/[18px] whitespace-nowrap text-muted [&>*+*]:relative [&>*+*]:before:absolute [&>*+*]:before:start-[-9px] [&>*+*]:before:content-['·']"
-const cardMeta = `${metaLine} mt-[3px] [@media(width>700px)]:[&>:nth-child(2)]:before:content-none`
-const cardStatus = "text-fg [@media(width>700px)]:sr-only"
-const doneStatus = "[@media(width>700px)]:-me-[8px] [@media(width>700px)]:inline-flex [@media(width>700px)]:items-center"
-const doneIcon = "[&_.glyph]:size-[12px] [&_.glyph]:text-positive [@media(max-width:700px)]:hidden"
+const cardMeta = "mt-[3px] flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]/[18px] text-muted"
 
 // Why a page matched: plain text with the matched words marked and, for captions, the hit time.
 // The page still opens at its start.
@@ -64,10 +61,10 @@ const lead = 16
 
 function Cover({ page }: { page: PublishedPage }) {
   const [failed, setFailed] = useState(false)
-  // The title is the link's name, so the cover adds nothing for a screen reader.
-  return <span className={cardCover} data-kind={page.kind ?? 'page'}>{page.cover_url && !failed
-    ? <img className="block size-full object-cover" src={page.cover_url} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} />
-    : <span className="page-cover-fallback grid h-full place-content-center text-muted [&_.glyph]:size-[26px]"><Glyph name={page.kind ?? 'page'} /></span>}</span>
+  if (!page.cover_url || failed) return null
+  return <span className={cardCover} data-kind={page.kind ?? 'page'}>
+    <img className="block size-full object-cover" src={page.cover_url} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} />
+  </span>
 }
 
 // `part`: the page's place among its series' live parts, when the series has at least two.
@@ -76,8 +73,7 @@ type Part = { n: number; m: number }
 function Meta({ page, part }: { page: PublishedPage; part?: Part }) {
   const time = length(page)
   return <span id={`page-meta-${page.id}`} className={`${cardMeta} ${cardTail}`}>
-    <span className={page.done_at ? doneStatus : "[@media(width>700px)]:sr-only"}><span className={cardStatus}>{pageStatus(page)}</span>
-      {page.done_at && <span className={doneIcon} title="done" aria-hidden="true"><Glyph name="done" /></span>}</span>
+    <StatusBadge tone={page.done_at ? 'good' : 'neutral'}>{pageStatus(page)}</StatusBadge>
     {part && <span className="page-part">part {part.n} of {part.m}</span>}{page.kind && <span>{page.kind}</span>}{time && <span>{time}</span>}<Ago iso={page.updated_at} /></span>
 }
 
@@ -135,11 +131,10 @@ function SeriesShelf({ series, read }: { series: SeriesEntry[]; read: (event: Mo
         aria-label={entry.title} aria-describedby={`series-meta-${entry.slug}`}>
         <span className="page-card-title wrap-anywhere font-mono text-[16px]/[1.35] font-normal text-fg" title={entry.title}>{entry.title}</span>
         <span id={`series-meta-${entry.slug}`} className={cardMeta}>
-          <span className={allDone ? doneStatus : "[@media(width>700px)]:sr-only"}><span className={cardStatus}>{state}</span>
-            {allDone && <span className={doneIcon} title="all done" aria-hidden="true"><Glyph name="done" /></span>}</span>
+          <StatusBadge tone={allDone ? 'good' : 'neutral'}>{state}</StatusBadge>
           <span>{entry.parts.length} parts</span>
           <span>{entry.done} done<span className="sr-only">, opens part {entry.parts.indexOf(entry.next) + 1} of the series</span></span></span>
-        <span className="page-stack relative isolate mt-[8px] block before:absolute before:-top-[8px] before:inset-x-[14px] before:h-[3px] before:bg-[color-mix(in_srgb,var(--color-fg)_6%,var(--color-canvas))] before:content-[''] after:absolute after:-top-[4px] after:inset-x-[7px] after:h-[3px] after:bg-[color-mix(in_srgb,var(--color-fg)_9%,var(--color-canvas))] after:content-['']"><Cover key={entry.parts[0].cover_url} page={entry.parts[0]} /></span>
+        <span className="page-stack relative isolate mt-[8px] block empty:hidden before:absolute before:-top-[8px] before:inset-x-[14px] before:h-[3px] before:bg-[color-mix(in_srgb,var(--color-fg)_6%,var(--color-canvas))] before:content-[''] after:absolute after:-top-[4px] after:inset-x-[7px] after:h-[3px] after:bg-[color-mix(in_srgb,var(--color-fg)_9%,var(--color-canvas))] after:content-['']"><Cover key={entry.parts[0].cover_url} page={entry.parts[0]} /></span>
       </Link></li>
     })}</ul>
   </section>

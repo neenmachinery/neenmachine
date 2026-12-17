@@ -3,7 +3,7 @@ import { Dialog } from '../Dialog'
 import { mac } from '../shortcuts'
 import { actsOnOnePress } from '../onePress'
 import { Ago } from '../Time'
-import { Button, composing, readingStyle, Segmented } from '../ui'
+import { Button, composing, Note as Callout, readingStyle, Segmented } from '../ui'
 import { clock, type NoteAnchor, type PublishedPage } from './pagesApi'
 import { type NoteFilter, type NoteWrite, notesOffline, setNoteDraft, type ShownNote, shownNotes, useNoteDraft, useNoteWrites, usePageNotes, usePages } from './pagesQuery'
 
@@ -47,7 +47,7 @@ export function PageNotes({ page, beside, viewing, here, opener, onClose }: {
     event.stopPropagation()
     close()
   }}>
-    <header className="flex h-[40px] flex-none items-center justify-between gap-[8px] border-b border-line-soft pr-[8px] pl-[12px]"><h2 id="page-notes-title" className="m-0 text-[13px]/[18px]">notes</h2>
+    <header className="flex h-[40px] flex-none items-center justify-between gap-[8px] border-b border-line-soft bg-toolbar pr-[8px] pl-[12px]"><h2 id="page-notes-title" className="m-0 text-[13px]/[18px]">notes</h2>
       <Button className="ghost" title="close notes (esc)" onClick={close}>close</Button></header>
     <Notes {...notes} autoFocus />
   </section>
@@ -106,7 +106,7 @@ function Notes({ page, viewing, here, field, caret, autoFocus, kept, setKept }: 
     <div ref={filterRef}><Segmented label="show notes" name="page-notes-filter" value={filter} onChange={show}
       options={[{ value: 'open', label: 'open' }, { value: 'all', label: 'all' }]} /></div>
     {notes.isPending ? <p className="text-muted" role="status">loading notes…</p>
-      : notes.isError && !notes.data ? <p role="alert">could not load the notes. <Button busy={notes.isFetching} disabled={!online} onClick={() => void notes.refetch()}>retry</Button></p>
+      : notes.isError && !notes.data ? <Callout tone="danger" role="alert" label="could not load the notes" className="my-0"><Button busy={notes.isFetching} disabled={!online} onClick={() => void notes.refetch()}>retry</Button></Callout>
       : <NoteList shown={shown} empty={filter === 'open' && resolved ? `no open notes. ${resolved} resolved under all.` : 'no notes yet.'}
         online={online} state={writes.state} write={write} onLeave={onLeave} />}
   </div>
@@ -163,7 +163,7 @@ function Composer({ page, viewing, here, field, caret, autoFocus, online, add }:
     setAnchor(here())
     setKeep({ section: true, media: true })
   }
-  const chip = (part: 'section' | 'media', label: string) => <button type="button" className="min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-w-full wrap-anywhere rounded-control px-[6px] py-[2px] bg-hover font-mono text-[12px]/[18px] text-muted cursor-pointer touch-manipulation aria-pressed:bg-selected aria-pressed:text-fg aria-[pressed=false]:line-through focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-1" aria-pressed={keep[part]}
+  const chip = (part: 'section' | 'media', label: string) => <button type="button" className="min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-w-full wrap-anywhere border border-line-strong px-[6px] py-[2px] bg-stripe hover:bg-hover aria-pressed:border-fg font-mono text-[12px]/[18px] text-muted cursor-pointer touch-manipulation aria-pressed:bg-selected aria-pressed:text-fg aria-[pressed=false]:line-through focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-1" aria-pressed={keep[part]}
     title={keep[part] ? 'press to leave this out of the note' : 'press to add this to the note'}
     onClick={() => setKeep(keep => ({ ...keep, [part]: !keep[part] }))}>{label}</button>
   return <form className="page-notes-compose grid gap-[6px]" onSubmit={event => { event.preventDefault(); save() }}>
@@ -208,7 +208,7 @@ function Note({ note, online, pending, failure, write, onLeave }: {
   }, [onLeave])
   const resolved = note.status === 'resolved'
   const anchor = anchorLine(note)
-  return <li ref={row} className={`page-note grid grid-cols-[minmax(0,1fr)] gap-[3px] border-t border-line-soft py-[10px] last:border-b [&_.button:focus-visible]:-outline-offset-2 ${note.pending ? 'opacity-60' : ''} ${resolved ? '[&_.page-note-text]:text-muted' : ''}`}
+  return <li ref={row} className={`page-note grid grid-cols-[minmax(0,1fr)] gap-[3px] border-t border-line-soft bg-stripe py-[10px] last:border-b [&_.button:focus-visible]:-outline-offset-2 ${note.pending ? 'opacity-60' : ''} ${resolved ? '[&_.page-note-text]:text-muted' : ''}`}
     aria-busy={note.pending || pending || undefined}>
     <p className="page-note-meta flex flex-wrap gap-x-[.35em] text-muted font-mono text-[12px]/[18px] min-h-[1.5em] tabular-nums wrap-anywhere [&>:not(.page-note-author,.page-note-anchor)]:flex-none">
       {!note.pending && note.author && <span className="page-note-author flex-[0_1_auto] min-w-0 wrap-anywhere" title={note.author}>{note.author}</span>}
@@ -216,11 +216,11 @@ function Note({ note, online, pending, failure, write, onLeave }: {
       <span className="page-note-anchor min-w-0 wrap-anywhere" title={anchor}>{note.pending ? '' : '· '}{anchor}</span>
       {note.pending ? <span>· saving…</span> : <>
         <span>· <Ago iso={note.created_at} /></span>
-        <span className="page-note-status aria-hidden:invisible" aria-hidden={!resolved || undefined}>· resolved</span>
+        <span className="page-note-status outline outline-line-strong -outline-offset-1 text-fg aria-hidden:invisible" aria-hidden={!resolved || undefined}>· resolved</span>
       </>}
     </p>
     <p className={`page-note-text ${readingStyle} whitespace-pre-wrap`}>{note.body}</p>
-    {failure && <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{failure}</p>}
+    {failure && <Callout tone="danger" role="alert" className="my-0">{failure}</Callout>}
     {!note.pending && <NoteActions note={note} online={online} pending={pending} failed={!!failure} write={change => {
       if ('remove' in change) wrote.current = true
       write(change)
@@ -275,7 +275,7 @@ function NoteActions({ note, online, pending, failed, write }: { note: ShownNote
       onClick={() => setAsk(true)}>delete…</Button>
     {resolved && (version || resolver) && <span className="flex gap-[.3em] min-w-0 ms-auto text-muted font-mono text-[12px]/[18px] whitespace-nowrap" title={[version, resolver].filter(Boolean).join(' ')}>
       {version && <span className="flex-none">{version}</span>}
-      {resolver && <span className="wrap-anywhere">{version && ' '}{resolver}</span>}
+      {resolver && <span className="truncate">{version && ' '}{resolver}</span>}
     </span>}
   </div>
 }
