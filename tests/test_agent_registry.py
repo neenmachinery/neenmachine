@@ -52,7 +52,7 @@ CASES = [
     ("artifact.trash", "artifacts", "DELETE", "/files/{id}", {"id": "file", "kind": "files"}, "/files/file", None),
     ("artifact.trash", "artifacts", "DELETE", "/folders/{id}", {"id": "folder", "kind": "folders"}, "/folders/folder", None),
     ("artifact.restore", "artifacts", "POST", "/trash/{id}/restore", {"id": "trash"}, "/trash/trash/restore", None),
-    ("board.apply", "board", "POST", "/boards/{board_id}/apply", {"id": "board", "operations": [{"op": "edit_text", "id": "el", "if_revision": 2, "text": "change"}]}, "/boards/board/apply", {"operations": [{"op": "edit_text", "id": "el", "if_revision": 2, "text": "change"}], "summary": "Apply approved board operations", "presence_id": "presence"}),
+    ("board.apply", "board", "POST", "/boards/{board_id}/apply", {"id": "board", "operations": [{"op": "edit_text", "id": "el", "if_revision": 2, "text": "change"}]}, "/boards/board/apply", {"operations": [{"op": "edit_text", "id": "el", "if_revision": 2, "text": "change"}], "summary": "Apply agent board operations", "presence_id": "presence"}),
     ("board.undo", "board", "POST", "/boards/{board_id}/operations/{operation_id}/undo", {"id": "board", "operation_id": "op"}, "/boards/board/operations/op/undo", {"presence_id": "presence"}),
     ("page.publish", "artifacts", "POST", "/pages/from-artifact", {"id": "file", "source": "artifact"}, "/pages/from-artifact", {"artifact_id": "file"}),
     ("page.publish", "artifacts", "POST", "/pages/from-folder", {"id": "folder", "source": "folder", "title": "Page"}, "/pages/from-folder", {"folder_id": "folder", "title": "Page"}),

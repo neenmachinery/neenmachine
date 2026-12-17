@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from nm_core.db import connect, transaction
 
-from .approvals import SCHEMA, audit, initialize_audit, views
+from .audit import audit, initialize_audit
 
 
 def now():
@@ -57,8 +57,7 @@ EVENT_BLOCK = 1 << 20
 
 _SUMMARY = """SELECT c.*, coalesce((SELECT substr(text, 1, 200) FROM messages m
     WHERE m.conversation_id=c.id AND m.role IN ('user','assistant') AND m.text<>''
-    ORDER BY m.rowid DESC LIMIT 1), '') AS preview, (SELECT count(*) FROM approvals a WHERE a.conversation_id=c.id
-    AND a.state='pending') AS pending_approvals FROM conversations c"""
+    ORDER BY m.rowid DESC LIMIT 1), '') AS preview FROM conversations c"""
 
 
 def snippet_parts(text, start, end):
@@ -111,7 +110,6 @@ class _Database:
                 CREATE INDEX IF NOT EXISTS channel_inbound_order ON channel_inbound(conversation_id, sent_at);
             """)
 
-            db.executescript(SCHEMA)
             with transaction(db, write=True):
                 initialize_audit(db)
                 if not any(
@@ -206,7 +204,6 @@ class _Database:
             "running": row["active_delivery"] is not None,
             "archived_at": row["archived_at"],
             "preview": row["preview"],
-            "pending_approvals": row["pending_approvals"],
         }
 
     def detail(self, id):
@@ -219,7 +216,6 @@ class _Database:
             )
             return self.summary(row) | {
                 "last_event_id": row["last_event_id"],
-                "approvals": views(db, conversation=id),
                 "messages": [self._message(m) for m in rows],
             }
 
@@ -227,8 +223,9 @@ class _Database:
     def _message(row):
         value = dict(row)
         del value["conversation_id"]
+        # Rows from before approvals were removed also carry an approval_id.
         value["tool"] = (
-            ({"approval_id": None} | json.loads(value["tool"]))
+            {k: v for k, v in json.loads(value["tool"]).items() if k != "approval_id"}
             if value["tool"]
             else None
         )

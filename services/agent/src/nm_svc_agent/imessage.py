@@ -863,8 +863,8 @@ class IMessageAdapter:
     """The poll adapter on the main-thread service.
 
     `service` is the MainThreadService: `enqueue`, `cancel`, `abort`, and its
-    thread's `queue`, `next_outbound`, and `ack_outbound`. Authority is always
-    `read_only`: a text can never approve or mutate, and a "yes" is plain text.
+    thread's `queue`, `next_outbound`, and `ack_outbound`. A text has the same
+    authority as a web message; there are no approvals, so "yes" is plain text.
     """
 
     def __init__(
@@ -1146,7 +1146,6 @@ class IMessageAdapter:
             external_message_id=message.message_id,
             sent_at=message.sent_at or message.created_at,
             text=message.text,
-            authority="read_only",
             presentation=PRESENTATION,
         )
         try:

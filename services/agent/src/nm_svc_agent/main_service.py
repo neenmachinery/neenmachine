@@ -102,8 +102,6 @@ _VIEWS = {
     # from the assistant, or a queue frame without `active`, clears the partial.
     "delta": lambda value: {"message_key": value["message_key"], "text": value["text"]},
     "tool": lambda value: value["tool"],
-    "approval": lambda value: value,
-    "audit": lambda value: value,
     "usage_warning": lambda value: value,
 }
 
@@ -114,17 +112,7 @@ def _recent(db, conversation):
         (conversation, SNAPSHOT_MESSAGES + 1),
     ).fetchall()
     messages = [_Database._message(row) for row in reversed(rows[:SNAPSHOT_MESSAGES])]
-    return messages, len(rows) > SNAPSHOT_MESSAGES, _pending(db, conversation)
-
-
-def _pending(db, conversation):
-    return [
-        json.loads(row[0])
-        for row in db.execute(
-            "SELECT view FROM approvals WHERE conversation_id=? AND state='pending' ORDER BY rowid",
-            (conversation,),
-        )
-    ]
+    return messages, len(rows) > SNAPSHOT_MESSAGES
 
 
 def _search(db, conversation, q):
@@ -314,7 +302,6 @@ class MainThreadService:
                 external_message_id=delivery_id,
                 sent_at=datetime.now(UTC),
                 text=text,
-                authority="interactive",
                 presentation=WEB,
                 context=page,
             )
@@ -372,21 +359,13 @@ class MainThreadService:
         finally:
             self._nudge()
 
-    async def decide(self, approval_id, decision, actor) -> dict:
-        try:
-            return await self.runner.decide_web(approval_id, decision, actor)
-        except Unavailable, Rejected, DatabaseBusy, sqlite3.Error:
-            raise engine_unavailable(False) from None
-        finally:
-            self._nudge()
-
     # reads
 
     async def snapshot(self) -> dict:
         # Capture first: a frame emitted during the reads is replayed, not skipped.
         cursor = self._seq
         conversation = self.thread.conversation_id
-        messages, has_older, approvals = await self.thread._db(
+        messages, has_older = await self.thread._db(
             lambda db: _recent(db, conversation)
         )
         return {
@@ -394,7 +373,6 @@ class MainThreadService:
             "last_event_id": cursor,
             "messages": messages,
             "has_older": has_older,
-            "approvals": approvals,
             "warnings": await self.thread.warnings(),
             "status": await self._current_status(),
             "stopped_from_web": await self.thread.last_web_stop(),
@@ -404,10 +382,6 @@ class MainThreadService:
     async def search(self, q):
         conversation = self.thread.conversation_id
         return await self.thread._db(lambda db: _search(db, conversation, q))
-
-    async def approvals(self):
-        conversation = self.thread.conversation_id
-        return await self.thread._db(lambda db: _pending(db, conversation))
 
     async def history(self):
         """Legacy conversations, read-only. The main conversation is never listed."""

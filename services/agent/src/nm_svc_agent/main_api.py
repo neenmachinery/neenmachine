@@ -165,16 +165,6 @@ async def search(
     return {"results": await service(request).search(q)}
 
 
-@router.get("/approvals")
-async def approvals(request: Request, state: Literal["pending"] = "pending"):
-    return {"approvals": await service(request).approvals()}
-
-
-@router.post("/approvals/{id}/{decision}")
-async def decide(id: Id, decision: Literal["approve", "deny"], request: Request):
-    return await service(request).decide(id, decision, identity(request))
-
-
 @router.get("/history")
 async def history(request: Request):
     return {"conversations": await service(request).history()}

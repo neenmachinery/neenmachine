@@ -553,18 +553,3 @@ def completed_turns(session, rows, cursor, live, active, idle):
             cursor_after == cursor
         )
     return turns, cursor_after, tail, tail_owner
-
-
-def approval_decisions(rows, active, idle):
-    """Resolution is authoritative only in its delivery's history part."""
-    states = {"allow": "approved", "deny": "denied", "abort": "expired"}
-    ends = {}
-    for part, owner, _ in _segments(rows, active, idle):
-        for row in part:
-            if row.get("event") != "approval_end" or not isinstance(
-                row.get("request_id"), str
-            ):
-                continue
-            if state := states.get(row.get("data", {}).get("decision")):
-                ends[owner.delivery_id, row["request_id"]] = state
-    return ends

@@ -20,7 +20,6 @@ from uuid import uuid4
 from nm_core.agent import EVENT_LIMIT, TOKEN_LIMIT
 from nm_core.db import BUSY_TIMEOUT, DatabaseBusy, connect, transaction
 
-from .approvals import GENERALIZED
 from .context import MAX_BYTES, invalid, too_large
 from .conversations import _Database, insert_conversation, key, message, now
 
@@ -46,7 +45,6 @@ class ChannelEvent:
     external_message_id: str
     sent_at: datetime
     text: str
-    authority: Literal["interactive", "read_only"]
     presentation: Presentation
     # A web event's resolved page context ({"data", "label"}), stored as sent.
     context: dict | None = None
@@ -76,7 +74,6 @@ class Delivery:
     delivery_id: str
     text: str
     state: str
-    authority: str
     channel: str
     sent_at: str
     format: str
@@ -86,16 +83,16 @@ class Delivery:
     alternative: str | None = None
 
 
-# The effective authority: only web work keeps its stored interactive bound.
-_DELIVERY = """id,delivery_id,text,state,
-    CASE WHEN channel='web' THEN authority ELSE 'read_only' END,
-    channel,sent_at,format,verbosity,max_chunk_chars,context"""
+# Every delivery has the same authority. The NOT NULL `authority` columns of
+# events, causes, and wakes are legacy: new rows write LEGACY_AUTHORITY, and
+# nothing reads them.
+LEGACY_AUTHORITY = "interactive"
+_DELIVERY = """id,delivery_id,text,state,channel,sent_at,format,verbosity,max_chunk_chars,context"""
 
 
 @dataclass(frozen=True, slots=True)
 class NotificationSource:
     event_id: str | None = None
-    authority: str = "read_only"
     presentation: Presentation | None = None
 
 
@@ -227,7 +224,6 @@ def _open():
     with closing(connect("agent")) as db, transaction(db, write=True):
         for statement in _SCHEMA:
             db.execute(statement)
-        db.execute(GENERALIZED)
         if "status_id" not in {
             column["name"]
             for column in db.execute("PRAGMA table_info(main_thread_runner)")
@@ -341,11 +337,8 @@ def _admission_refusal(db, day, snapshot):
 def _validate_inbound(event):
     if event.sent_at.utcoffset() is None:
         raise ValueError("Expected a timezone-aware send time.")
-    if event.channel not in ("web", "imessage") or event.authority not in (
-        "interactive",
-        "read_only",
-    ):
-        raise ValueError("Invalid event authority.")
+    if event.channel not in ("web", "imessage"):
+        raise ValueError("Invalid event channel.")
     page = event.context
     if page is not None and (
         event.channel != "web"
@@ -382,7 +375,6 @@ def host_context(delivery: Delivery) -> dict:
         "channel": delivery.channel,
         "event_id": delivery.id,
         "sent_at": delivery.sent_at,
-        "authority": delivery.authority,
         "reply": {
             "channel": delivery.channel,
             "format": delivery.format,
@@ -421,7 +413,6 @@ def _write_receipt(db, event, route, received, reason):
             delivery,
             event.text,
             "queued",
-            effective_authority(event.channel, event.authority),
             event.channel,
             event.sent_at.astimezone(UTC).isoformat(timespec="microseconds"),
             policy.format,
@@ -442,7 +433,7 @@ def _write_receipt(db, event, route, received, reason):
                 *route,
                 stored.sent_at,
                 event.text,
-                stored.authority,
+                LEGACY_AUTHORITY,
                 policy.format,
                 policy.verbosity,
                 policy.max_chunk_chars,
@@ -463,16 +454,6 @@ def _write_receipt(db, event, route, received, reason):
     )
     return Receipt(
         identity, conversation, delivery, "accepted" if accepted else "refused", reason
-    )
-
-
-def effective_authority(channel, *bounds):
-    return (
-        "interactive"
-        if channel == "web"
-        and bounds
-        and all(bound == "interactive" for bound in bounds)
-        else "read_only"
     )
 
 
@@ -898,9 +879,9 @@ class MainThread:
                 """INSERT INTO main_thread_causes
                 (id,event_id,session_id,kind,work_id,request,channel,external_thread,
                  authority,format,verbosity,max_chunk_chars)
-                SELECT ?,id,?,?,?,?,channel,external_thread,'read_only',format,verbosity,max_chunk_chars
+                SELECT ?,id,?,?,?,?,channel,external_thread,?,format,verbosity,max_chunk_chars
                 FROM main_thread_events WHERE id=?""",
-                (cause, session, kind, work_id, encoded, event_id),
+                (cause, session, kind, work_id, encoded, LEGACY_AUTHORITY, event_id),
             ).rowcount:
                 raise ThreadInvariant("unknown source event")
             return request
@@ -1048,11 +1029,8 @@ def _notification_source(db, session, wake, associations):
             "UPDATE main_thread_causes SET owned_source=?,owned_wake=? WHERE id=?",
             (notification, wake, cause),
         )
-    # Deferred work never inherits the root's MCP write binding (Z4).
-    authority = "read_only"
     return NotificationSource(
         min(r["event_id"] for r in sources),
-        authority,
         Presentation(
             format="plain_text"
             if any(r["format"] == "plain_text" for r in sources)
@@ -1145,7 +1123,7 @@ def _project_turn(db, conversation, session, turn):
             wake,
             session,
             source.event_id,
-            source.authority,
+            LEGACY_AUTHORITY,
             policy.format if policy else None,
             policy.verbosity if policy else None,
             policy.max_chunk_chars if policy else None,
@@ -1223,7 +1201,6 @@ def tool_message(session, call_id, name, status):
     tool = {
         "call_id": id,
         "name": name,
-        "approval_id": None,
         "status": status,
         "summary": summary,
     }

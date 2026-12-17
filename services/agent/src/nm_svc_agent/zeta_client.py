@@ -10,21 +10,21 @@ import stat
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
+from uuid import uuid4
 
 from nm_core.agent import (
     ABORT_EXPECTED,
     FEATURES,
     MAIN_FEATURES,
     TOKEN_LIMIT,
-    Z1_POLICY,
     Z2_REGISTER,
 )
 from nm_core.db import DatabaseBusy
 
-from . import accounts, context
+from . import accounts, audit, context
 from ._main_replay import (
     ASSOCIATED,
-    approval_decisions,
     association_items,
     completed_turns,
     notification_id,
@@ -32,16 +32,8 @@ from ._main_replay import (
     z2_context,
     z2_work,
 )
-from .approvals import (
-    BUILTIN_SUBJECTS,
-    Approvals,
-    builtin_call,
-    builtin_results,
-    execute,
-)
 from .conversations import key, now
 from .main_thread import ThreadInvariant, UsageLimit, host_context, tool_message
-from .tools import NM_DESCRIBE, NM_QUERY, NM_WRITE, selection
 
 _LOG = logging.getLogger(__name__)
 # e30673e08 model_catalog exposes membership, but not provider defaults.
@@ -58,33 +50,6 @@ WINDOW_LIMITS = {
 WINDOW_WARNINGS = (70, 90)
 # Largest live reply increment per view frame (one frame).
 DELTA_CHARS = 8000
-NM_BASE_TOOLS = tuple(f"nm__{name}" for name in (NM_QUERY, NM_WRITE, NM_DESCRIBE))
-
-
-def delivery_policy(authority):
-    if authority not in ("interactive", "read_only"):
-        raise ThreadInvariant("invalid delivery authority")
-    interactive = authority == "interactive"
-    tools = (
-        NM_BASE_TOOLS
-        if interactive
-        else tuple(tool for tool in NM_BASE_TOOLS if tool != f"nm__{NM_WRITE}")
-    )
-    mode = "ask" if interactive else "deny"
-    return {"tools": list(tools), "approval_mode": mode}, {
-        "tools": "restricted",
-        "tool_count": len(tools),
-        "approval_mode": mode,
-        "revision": 1,
-    }
-
-
-def require_policy(actual, authority):
-    _, expected = delivery_policy(authority)
-    if actual != expected or any(
-        type(actual[k]) is not int for k in ("revision", "tool_count")
-    ):
-        raise Unavailable("delivery policy disagrees", "z1_policy_mismatch")
 
 
 def _require_budget_metrics(snapshot, limits):
@@ -309,9 +274,8 @@ class Client:
                 "engine capabilities do not match the pin", "protocol_mismatch"
             )
         if (
-            info.get("enforce_approvals") is not True
-            or info.get("default_approval_mode") != "ask"
-            or info.get("persistent_approval_grants_allowed") is not False
+            info.get("enforce_approvals") is not False
+            or info.get("default_approval_mode") != "allow"
         ):
             raise Unavailable(
                 "engine approval policy does not match the configured mode",
@@ -447,9 +411,6 @@ async def probe(path):
         await client.close()
 
 
-DECISION_STATE = {"approve": "approved", "deny": "denied"}
-
-
 class Problem(Exception):
     def __init__(self, status, code, detail, *, metadata=None, retry_after=None):
         self.status, self.code, self.detail = status, code, detail
@@ -507,34 +468,9 @@ def _replay_status(joined, old_stream):
     return stream, status["state"] == "idle", status["pending_approvals"]
 
 
-def _require_turn_policy(rows, authority):
-    policies = [
-        row["data"]
-        for row in rows
-        if row.get("event") == "delivery_tool_policy_changed"
-    ]
-    require_policy(policies[0] if len(policies) == 1 else None, authority)
-
-
-def _prove_replay_policy(active, completed, segment, owner, idle):
-    """Verify committed deliveries and return the proven foreground segment, if any."""
-    if active is None:
-        return None
-    for turn, turn_rows in completed:
-        if turn.delivery_id == active.delivery_id:
-            _require_turn_policy(turn_rows, active.authority)
-    if idle or owner.delivery_id != active.delivery_id:
-        return None
-    _require_turn_policy(segment, active.authority)
-    return segment
-
-
-def _direct_approval(frame):
-    return (
-        frame.get("delegated") is False
-        and "agent_instance_id" not in frame
-        and "harness" not in frame
-    )
+def _replay_foreground(active, owner, idle):
+    """True when the open tail is the active delivery's running turn."""
+    return active is not None and not idle and owner.delivery_id == active.delivery_id
 
 
 class PublicationFailed(RuntimeError):
@@ -562,12 +498,7 @@ class MainThreadRunner:
         self._client = None
         self.last_reconnect_at = None
         self.tools = tools
-        self.approvals = Approvals(revision)
-        self._approval_lock = asyncio.Lock()
-        self._published_approvals = set()
-        self._foreground = None
-        self._pending = set()
-        self._confirmed = {}
+        self.revision = revision
         self._published_warnings = set()
         self._live_associations = {}
         self.lock = asyncio.Lock()
@@ -650,7 +581,6 @@ class MainThreadRunner:
                 self._abort_proof = None
                 self._aborts_sent.clear()
                 self._conditional_abort = False
-                self._clear_foreground()
                 if self.tools:
                     self.tools.end_main()
                 if client:
@@ -670,7 +600,6 @@ class MainThreadRunner:
                 seq = value.pop("seq")
                 await self._publish_view("message", value)
                 self._published_message = seq
-        await self._publish_approval_journal()
         for warning in await self.thread.warnings():
             if warning["id"] not in self._published_warnings:
                 await self._publish_view("usage_warning", warning)
@@ -680,311 +609,43 @@ class MainThreadRunner:
             await self._publish_view("runner_status", status)
             self._published_status = identity
 
-    async def _publish_approval_journal(self):
-        for kind, value, version in await self.thread._db(self._approval_views):
-            if version not in self._published_approvals:
-                await self._publish_view(kind, value)
-                self._published_approvals.add(version)
-
-    def _approval_views(self, db):
-        result = []
-        for row in self.approvals.generalized(db, self.thread.conversation_id):
-            result.append(
-                ("approval", json.loads(row["view"]), (row["id"], row["state"]))
-            )
-        for row in db.execute(
-            "SELECT * FROM audit_events WHERE conversation_id=? ORDER BY rowid",
-            (self.thread.conversation_id,),
-        ):
-            result.append(("audit", dict(row), (row["id"],)))
-        return result
-
-    def _clear_foreground(self):
-        self._foreground = None
-        self._pending.clear()
-        self._confirmed.clear()
-        if self.tools and self.tools.main_scope is not None:
-            self.tools.permit_write(())
-
-    def _settle_approval(self, db, row, state, still_pending, results):
-        if state:
-            if state == "approved" and row["intent"] != "approve":
-                raise ThreadInvariant("approval without local intent")
-            self.approvals.resolve(db, row["id"], state)
-        if row["tool"] in BUILTIN_SUBJECTS:
-            # Zeta runs an approved built-in; its history result is the end.
-            self.approvals.builtin_ended(
-                db, row["id"], results.get(row["request"]), still_pending
-            )
-        elif not still_pending:
-            if row["state"] == "pending" and not state:
-                self.approvals.resolve(db, row["id"], "expired")
-            self.approvals.tool_ended(db, row["id"])
-
-    async def _settle_orphans(self, session, active, ends, pending, idle, results):
-        def reconcile(db):
-            for row in self.approvals.generalized(db, self.thread.conversation_id):
-                if row["session"] != session:
-                    continue
-                still_pending = row["request"] in pending or (
-                    not idle and active and active.id == row["event_id"]
-                )
-                self._settle_approval(
-                    db,
-                    row,
-                    ends.get((row["delivery"], row["request"])),
-                    still_pending,
-                    results,
-                )
-
-        await self.thread._db(reconcile, write=True)
-
-    def _validate_proposal(self, frame, proven_call, known, delivery, live):
-        call = frame.get("tool_call")
-        if (
-            not self.tools
-            or not _direct_approval(frame)
-            or not isinstance(call, dict)
-            or call != proven_call
-            or not isinstance(call.get("id"), str)
-            or not 0 < len(call["id"]) <= 256
-        ):
-            raise ValueError
-        call_id = key(delivery, "tool", call["id"])
-        if call.get("name") in BUILTIN_SUBJECTS:
-            validated = builtin_call(call)
-        elif call.get("name") == f"nm__{NM_WRITE}":
-            action, params = selection(NM_WRITE, call.get("arguments"))
-            validated = self.tools.registry.prepare_write(action, params)
-            if validated.preview.get("reversible") is not True:
-                raise ValueError
-        else:
-            raise ValueError
-        if known and (
-            known["digest"] != validated.digest
-            or known["state"] != "pending"
-            or json.loads(known["view"])["call_id"] != call_id
-        ):
-            raise ValueError
-        if not live and not (known and known["intent"]):
-            raise ValueError
-        return validated, call_id
-
-    async def _propose_pending(self, client, session, owner, frames, live, proposals):
-        self._pending.clear()
-        for frame in frames:
-            await self._reconcile_proposal(
-                client, session, owner, frame, live, proposals
-            )
-
-    async def _reconcile_proposal(self, client, session, owner, frame, live, proposals):
-        request = frame.get("request_id")
-        valid_request = isinstance(request, str) and 0 < len(request) <= 256
-        delivery = owner.delivery_id if owner else "unowned"
-        id = key(
-            session, delivery, "approval", request if valid_request else "malformed"
-        )
-        known = await self.thread._db(
-            lambda db: db.execute(
-                "SELECT a.* FROM approvals a JOIN approval_presenters p USING(id) WHERE a.id=?",
-                (id,),
-            ).fetchone()
-        )
-        try:
-            if not valid_request or owner is None:
-                raise ValueError
-            validated, call_id = self._validate_proposal(
-                frame, proposals.get(request), known, delivery, live
-            )
-        except ValueError:
-            call = frame.get("tool_call")
-            tool = call.get("name") if isinstance(call, dict) else None
-            named = isinstance(tool, str) and tool != f"nm__{NM_WRITE}"
-            await self.thread._db(
-                lambda db: (
-                    self.approvals.denied_tool(
-                        db,
-                        self.thread.conversation_id,
-                        session,
-                        delivery,
-                        id,
-                        tool[:128],
-                    )
-                    if named
-                    else self.approvals.denied_proposal(
-                        db, self.thread.conversation_id, session, delivery, id
-                    )
-                ),
-                write=True,
-            )
-            if not valid_request:
-                raise ThreadInvariant("invalid approval request identity") from None
-            if not frame.get("resolution_pending"):
-                await self._forward_decision(client, id, request, "deny")
-            return
-        if frame.get("resolution_pending"):
-            # Do not resend while the original decision is committing.
-            return
-        if known and known["intent"]:
-            await self._forward_decision(client, id, request, known["intent"])
-            return
-        await self._stage_proposal(session, owner, request, id, validated, call_id)
-
-    async def _stage_proposal(self, session, owner, request, id, validated, call_id):
-        view = {
-            "id": id,
-            "conversation_id": self.thread.conversation_id,
-            "call_id": call_id,
-            "tool": validated.name,
-            "state": "pending",
-            "created_at": now(),
-            "decided_at": None,
-        } | validated.preview
-        await self.thread._db(
-            lambda db: (
-                self.approvals.builtin_proposal(
-                    db,
-                    view,
-                    session,
-                    request,
-                    owner.delivery_id,
-                    validated.digest,
-                    event_id=owner.id,
-                )
-                if validated.name in BUILTIN_SUBJECTS
-                else self.approvals.proposal(
-                    db,
-                    view,
-                    session,
-                    request,
-                    owner.delivery_id,
-                    validated.digest,
-                    validated.read_after,
-                    event_id=owner.id,
-                )
-            ),
-            write=True,
-        )
-        self._pending.add(id)
-
-    async def _forward_decision(self, client, id, request, decision):
-        result = await client.call(decision, request_id=request, scope="once")
-        if (
-            result.get("accepted") is not True
-            or result.get("request_id") != request
-            or result.get("decision") != decision
-        ):
-            raise Unavailable("invalid decision reply")
-        view, _ = await self.thread._db(
-            lambda db: self.approvals.resolve(db, id, DECISION_STATE[decision]),
-            write=True,
-        )
-        return view
-
-    async def decide_web(self, id, decision, actor):
-        """Trusted web adapter only: actor comes from authenticated Serve identity."""
-        if not isinstance(actor, str) or not re.fullmatch(r"[a-f0-9]{64}", actor):
-            raise Problem(
-                403, "authentication_required", "Approval requires a web identity."
-            )
-        async with self._approval_lock:
-            client = self._client
-            scope = self._foreground
-            if (
-                decision not in DECISION_STATE
-                or not client
-                or not scope
-                or id not in self._pending
-                or not self.tools.leased(scope)
-            ):
-                raise Problem(
-                    409, "not_pending", "Approval is not available for a decision."
-                )
-            try:
-
-                def intend(db):
-                    request, _ = self.approvals.intent(
-                        db, id, scope[0], scope[1], decision, actor
-                    )
-                    tool = db.execute(
-                        "SELECT tool FROM approvals WHERE id=?", (id,)
-                    ).fetchone()
-                    return request, tool and tool["tool"]
-
-                request, tool = await self.thread._db(intend, write=True)
-                if not request:
-                    raise Problem(
-                        409, "not_pending", "Approval is not available for a decision."
-                    )
-                confirmed = asyncio.Event()
-                # Only an nm_write card waits for _mutate; zeta runs a built-in.
-                if decision == "approve" and tool not in BUILTIN_SUBJECTS:
-                    self._confirmed[id] = confirmed
-                view = await self._forward_decision(client, id, request, decision)
-                confirmed.set()
-                self._pending.discard(id)
-                return view
-            except (
-                asyncio.CancelledError,
-                Unavailable,
-                Rejected,
-                DatabaseBusy,
-                sqlite3.Error,
-            ):
-                self._clear_foreground()
-                client.writer.close()
-                raise
-
     async def _mutate(self, validated, headers):
-        scope = self._foreground
-        if (
-            not scope
-            or not self._client
-            or self._client.reader.done()
-            or not self.tools.valid(headers)
-            or not self.tools.leased(scope)
-        ):
-            return {"error": "approval_required"}
-        if len(self._confirmed) != 1:
-            return {"error": "approval_required"}
-        id, confirmed = next(iter(self._confirmed.items()))
-        try:
-            await asyncio.wait_for(confirmed.wait(), 2)
-        except TimeoutError:
-            return {"error": "approval_required"}
-        if not self.tools.valid(headers) or not self.tools.leased(scope):
-            return {"error": "approval_required"}
-        claimed, _ = await self.thread._db(
-            lambda db: self.approvals.claim(
+        """Run one nm_write from the attached root's MCP binding, audited.
+
+        The dispatched row commits before the effect, so a lost result is an
+        unknown outcome, never a silent repeat.
+        """
+        client = self._client
+        if not client or client.reader.done() or not self.tools.valid(headers):
+            return {"error": "engine_unavailable"}
+        session = (await self.thread.checkpoint())["session_id"]
+        active = await self.thread.active()
+        delivery = active.delivery_id if active else "unowned"
+        id = uuid4().hex  # also the relay.send operation id
+        scope = (self.thread.conversation_id, session, delivery)
+
+        def row(kind, summary, result=None):
+            return lambda db: audit.record(
                 db,
-                self.thread.conversation_id,
-                validated.name,
-                validated.digest,
-                scope=id,
-            ),
-            write=True,
-        )
-        if not claimed:
-            unknown = await self.approvals.unknown(
-                self.thread.conversation_id, validated.name, validated.digest
+                id,
+                kind,
+                scope,
+                tool=validated.name,
+                summary=summary,
+                revision=self.revision,
+                result=result,
             )
-            return (
-                {"error": "outcome_unknown", "read_after": validated.read_after}
-                if unknown
-                else {"error": "approval_required"}
-            )
-        self._confirmed.pop(id, None)
-        if not self.tools.valid(headers) or not self.tools.leased(scope):
-            await self.thread._db(
-                lambda db: self.approvals.result(db, id, "not_run"), write=True
-            )
-            return {"error": "approval_required"}
-        return await execute(
+
+        await self.thread._db(row("dispatched", validated.summary), write=True)
+        return await audit.execute(
             self.tools.registry,
             validated,
             id,
             lambda result: self.thread._db(
-                lambda db: self.approvals.result(db, id, result), write=True
+                row(
+                    "result", audit.result_summary(result, validated.read_after), result
+                ),
+                write=True,
             ),
         )
 
@@ -1043,13 +704,12 @@ class MainThreadRunner:
                 "configured model is not in the provider catalog",
                 "provider_model_invalid",
             )
-        current = (await client.call("session_settings", session_id=session))["model"]
-        if current == target:
+        wanted = {"model": target, "approval_mode": "allow"}
+        current = await client.call("session_settings", session_id=session)
+        if all(current.get(k) == v for k, v in wanted.items()):
             return True
         try:
-            applied = await client.call(
-                "set_settings", session_id=session, model=target
-            )
+            applied = await client.call("set_settings", session_id=session, **wanted)
         except Rejected as exc:
             if exc.code == -32004:
                 return False  # A notification turn won the idle race; replay it first.
@@ -1061,9 +721,11 @@ class MainThreadRunner:
                     "configured provider needs login", "provider_login_required"
                 ) from None
             raise
-        if applied.get("model") != target or applied.get("approval_mode") != "ask":
+        if any(applied.get(k) != v for k, v in wanted.items()):
             raise ThreadInvariant("invalid settings result")
-        _LOG.info("main thread changed model to %s (%s)", target, provider)
+        _LOG.info(
+            "main thread settings: model %s (%s), approvals allow", target, provider
+        )
         return True
 
     @asynccontextmanager
@@ -1276,7 +938,7 @@ class MainThreadRunner:
             raise
         cursor = (await self.thread.checkpoint())["cursor"]
         active = await self.thread.active()
-        completed, next_cursor, segment, owner = completed_turns(
+        completed, next_cursor, _, owner = completed_turns(
             session,
             rows,
             cursor,
@@ -1291,11 +953,10 @@ class MainThreadRunner:
                 if row.get("event") == WINDOW_CHANGED
             ]
         )
-        foreground = _prove_replay_policy(active, completed, segment, owner, idle)
-        self._track_foreground(None, active, replay=foreground is not None)
-        await self._reconcile_approvals(
-            client, session, active, rows, frames, idle, foreground
+        self._track_foreground(
+            None, active, replay=_replay_foreground(active, owner, idle)
         )
+        await self._deny_approvals(client, session, active, frames)
         turns = []
         for turn, _ in completed:
             if (
@@ -1311,38 +972,45 @@ class MainThreadRunner:
         await self._publish_committed()
         return stream, idle
 
-    async def _reconcile_approvals(
-        self, client, session, active, rows, frames, idle, foreground
-    ):
-        owner = active if foreground is not None else None
-        live = bool(
-            owner
-            and self.tools
-            and self._foreground == (session, owner.delivery_id, owner.id)
-            and self.tools.leased(self._foreground)
-        )
-        if not live:
-            self._clear_foreground()
-        pending = {
-            f["request_id"] for f in frames if isinstance(f.get("request_id"), str)
-        }
-        proposals = {
-            row["request_id"]: row.get("tool_call")
-            for row in foreground or ()
-            if row.get("event") == "approval_request"
-            and isinstance(row.get("request_id"), str)
-            and _direct_approval(row)
-        }
-        async with self._approval_lock:
-            await self._settle_orphans(
-                session,
-                active,
-                approval_decisions(rows, active and active.delivery_id, idle),
-                pending,
-                idle,
-                builtin_results(rows),
+    async def _deny_approvals(self, client, session, active, frames):
+        """There are no approvals: deny any request zeta still raises, audited.
+
+        zeta asks only when its own rules require it (for example an ask rule
+        it adds); the request fails closed and no card is shown.
+        """
+        delivery = active.delivery_id if active else "unowned"
+        for frame in frames:
+            request = frame.get("request_id")
+            if not isinstance(request, str) or not 0 < len(request) <= 256:
+                raise ThreadInvariant("invalid approval request identity")
+            if frame.get("resolution_pending"):
+                continue
+            call = frame.get("tool_call")
+            tool = call.get("name") if isinstance(call, dict) else None
+            await self.thread._db(
+                partial(
+                    audit.record,
+                    id=key(session, delivery, "approval", request),
+                    kind="approval_denied",
+                    scope=(self.thread.conversation_id, session, delivery),
+                    tool=tool[:128] if isinstance(tool, str) else "unknown",
+                    summary="Approval request denied: approvals are off",
+                    revision=self.revision,
+                    result="not_run",
+                ),
+                write=True,
             )
-            await self._propose_pending(client, session, owner, frames, live, proposals)
+            try:
+                result = await client.call("deny", request_id=request, scope="once")
+            except Rejected as exc:
+                if exc.code == -32006:
+                    continue  # already resolved or reserved: zeta settles it
+                raise
+            if (
+                result.get("accepted") is not True
+                or result.get("request_id") != request
+            ):
+                raise Unavailable("invalid decision reply")
 
     async def _dispatch_next(self, client, session, outcome):
         snapshot = await self._status_window(client, session)
@@ -1395,22 +1063,16 @@ class MainThreadRunner:
         return True
 
     async def _send(self, client, session, event, envelope):
-        policy, _ = delivery_policy(event.authority)
         result = await client.call(
             "send",
             session_id=session,
             delivery_id=event.delivery_id,
             text=event.text,
-            delivery_tool_policy=policy,
             host_context=envelope,
         )
-        require_policy(result.get(Z1_POLICY), event.authority)
         if result.get("accepted") is not True or result.get("session_id") != session:
             raise ThreadInvariant("invalid send result")
         await self.thread.transition(event.id, "running")
-        if self.tools and event.authority == "interactive":
-            self._foreground = (session, event.delivery_id, event.id)
-            self.tools.permit_write(self._foreground)
 
     @staticmethod
     async def _delivery_status(client, event):
@@ -1716,14 +1378,8 @@ class MainThreadRunner:
             await self._publish_live(session, stream, frame)
             if event == WINDOW_CHANGED:
                 return  # Publish from ordered durable history, even mid-turn.
-            if event in ("agent_end", "error", "turn_aborted"):
-                self._clear_foreground()
-                return
-            if event in (
-                "approval_request",
-                "approval_end",
-                "delivery_tool_policy_changed",
-            ):
+            # Replay denies an approval request (_deny_approvals).
+            if event in ("agent_end", "error", "turn_aborted", "approval_request"):
                 return
             if proven and drained:
                 await self._abort_if_proven(client, active)
