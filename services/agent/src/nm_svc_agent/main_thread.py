@@ -86,7 +86,6 @@ class ReplayTurn:
     delivery_id: str | None
     replies: tuple[tuple[str, str], ...]
     associations: tuple[tuple[str, str, str, str], ...] = ()
-    wake: bool = False
 
 
 class ThreadInvariant(ValueError):
@@ -827,7 +826,7 @@ def _project_turn(db, conversation, session, turn):
         )
     wake = None
     owner = event["id"] if event else None
-    if turn.wake or not event:
+    if not event:
         wake = key("main-wake", session, turn.id)
         existing = db.execute(
             "SELECT event_id FROM main_thread_wakes WHERE id=?", (wake,)

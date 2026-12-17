@@ -1,0 +1,729 @@
+import io
+import json
+import logging
+import traceback
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from nm_svc_agent import imessage
+from nm_svc_agent.imessage import (
+    Config,
+    ConfigError,
+    Linq,
+    LinqError,
+    SendDisabled,
+    chunks,
+    classify,
+    direct_chat,
+    idempotency_key,
+    inbound,
+    parse_time,
+    sender_digest,
+    utf16_units,
+)
+
+# Sentinels: fictional values that must never leak into logs, errors, or output.
+KEY = "sk-SENTINEL-KEY-7f3a"
+LINE = "+15555550100"
+SENDER = "+15555550199"
+CHAT = "c0ffee00-1111-4222-8333-444455556666"
+MESSAGE = "feedbeef-1111-4222-8333-444455556666"
+BODY = "SENTINEL-BODY-do-not-log"
+SECRETS = (KEY, LINE, SENDER, "5555550100", "5555550199", CHAT, MESSAGE, BODY)
+ENV = {
+    "NM_AGENT_IMESSAGE_ENABLED": "true",
+    "LINQ_API_KEY": KEY,
+    "LINQ_FROM_NUMBER": LINE,
+    "NM_AGENT_IMESSAGE_ALLOWED_SENDERS": SENDER,
+}
+
+
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("real network")
+
+    monkeypatch.setattr(imessage, "HTTPSConnection", refuse)
+
+
+class Fake:
+    """An injected transport: answers queued responses and records every call."""
+
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.calls = []
+        self.sleeps = []
+
+    def __call__(self, method, target, body, headers):
+        self.calls.append((method, target, body, dict(headers)))
+        if not self.responses:
+            raise AssertionError("unexpected call")
+        response = self.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        status, payload, *rest = response
+        data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        return status, rest[0] if rest else {}, data
+
+    def client(self, **kwargs):
+        return Linq(config(), transport=self, sleep=self.sleeps.append, **kwargs)
+
+
+def config(**changes):
+    return Config.from_env({**ENV, **changes})
+
+
+def handle(value, is_me, **extra):
+    return (
+        {"id": "a0000000-0000-4000-8000-000000000001", "handle": value}
+        | ({} if is_me is None else {"is_me": is_me})
+        | extra
+    )
+
+
+def chat(**changes):
+    return {
+        "id": CHAT,
+        "is_group": False,
+        "display_name": SENDER,
+        "handles": [handle(LINE, True), handle(SENDER, False)],
+    } | changes
+
+
+def message(**changes):
+    return {
+        "id": MESSAGE,
+        "chat_id": CHAT,
+        "created_at": "2026-12-17T10:00:00Z",
+        "is_from_me": False,
+        "from_handle": handle(SENDER, False),
+        "parts": [{"type": "text", "value": BODY}],
+    } | changes
+
+
+def error(status, code, **extra):
+    detail = {"status": status, "code": code, "message": f"{SENDER} {BODY}"} | extra
+    return {"success": False, "error": detail, "trace_id": "ab" * 16}
+
+
+def test_config_parses_and_redacts():
+    parsed = config()
+    assert (parsed.enabled, parsed.line, parsed.sender) == (True, LINE, SENDER)
+    assert parsed.allowlist == frozenset({SENDER})
+    assert repr(parsed) == "Config(enabled=True, <redacted>)"
+    assert not config(NM_AGENT_IMESSAGE_ENABLED="1").enabled
+    assert not Config.from_env(
+        {k: v for k, v in ENV.items() if "ENABLED" not in k}
+    ).enabled
+    assert config(NM_AGENT_IMESSAGE_ALLOWED_SENDERS=" (555) 555-0199 ").sender == SENDER
+    assert config(NM_AGENT_IMESSAGE_ALLOWED_SENDERS="Me@Example.com").sender == (
+        "me@example.com"
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("LINQ_API_KEY", ""),
+        ("LINQ_API_KEY", f"{KEY}\r\nX-Injected: 1"),
+        ("LINQ_FROM_NUMBER", ""),
+        ("LINQ_FROM_NUMBER", "me@example.com"),
+        ("LINQ_FROM_NUMBER", f"{LINE}x"),
+        ("NM_AGENT_IMESSAGE_ALLOWED_SENDERS", ""),
+        ("NM_AGENT_IMESSAGE_ALLOWED_SENDERS", f"{SENDER},+15555550198"),
+        ("NM_AGENT_IMESSAGE_ALLOWED_SENDERS", "not a number"),
+        ("NM_AGENT_IMESSAGE_ALLOWED_SENDERS", LINE),
+    ],
+)
+def test_config_refuses_without_values(name, value):
+    with pytest.raises(ConfigError) as caught:
+        config(**{name: value})
+    assert name in str(caught.value)
+    assert not value or value not in str(caught.value)
+    leaks(str(caught.value))
+
+
+def test_direct_chat_requires_exactly_line_and_sender():
+    allow = frozenset({SENDER})
+    assert direct_chat(chat(), LINE, allow) == CHAT
+    left = handle("+15555550123", False, left_at="2026-12-01T00:00:00Z")
+    removed = handle("+15555550124", False, status="removed")
+    assert direct_chat(chat(handles=[*chat()["handles"], left, removed]), LINE, allow)
+    own_without_flag = [handle(LINE, None), handle(SENDER, False)]
+    assert direct_chat(chat(handles=own_without_flag), LINE, allow) == CHAT
+    refused = [
+        chat(is_group=True),
+        chat(is_group=None),
+        {k: v for k, v in chat().items() if k != "is_group"},
+        chat(id=""),
+        chat(id="../../v3/phone_numbers"),
+        chat(handles=[*chat()["handles"], handle("+15555550123", False)]),
+        chat(handles=[*chat()["handles"], handle("+15555550123", None)]),
+        chat(handles=[handle(LINE, True)]),
+        chat(handles=[handle("+15555550111", True), handle(SENDER, False)]),
+        chat(handles=[handle(LINE, True), handle("+15555550123", False)]),
+        chat(handles=[handle(LINE, True), handle(SENDER, True)]),
+        chat(handles=[handle(LINE, True), handle(SENDER, False, status="left")]),
+        chat(handles=[handle(LINE, True), "not a handle"]),
+        chat(handles=[handle(LINE, True), handle(None, False)]),
+        chat(handles=None),
+        "not a chat",
+        None,
+    ]
+    for record in refused:
+        assert direct_chat(record, LINE, allow) is None, record
+
+
+def test_parse_time_accepts_offsets_and_converts_to_utc():
+    expected = datetime(2025, 10, 23, 18, 7, 55, 19000, tzinfo=UTC)
+    assert parse_time("2025-10-23T13:07:55.019-05:00") == expected
+    assert parse_time("2025-10-23T18:07:55.019Z") == expected
+    assert parse_time("2025-10-23T18:07:55.019123456+00:00") == expected.replace(
+        microsecond=19123
+    )
+    for value in (
+        "2025-10-23T18:07:55",
+        "2025-10-23 18:07:55Z",
+        "2025-13-23T18:07:55Z",
+        "1761242875",
+        1761242875,
+        None,
+        "",
+    ):
+        assert parse_time(value) is None, value
+
+
+def test_inbound_accepts_only_the_allowed_sender_in_the_chat():
+    allow = frozenset({SENDER})
+    accepted = inbound(message(created_at="2026-12-17T05:00:00-05:00"), CHAT, allow)
+    assert accepted is not None
+    assert (accepted.message_id, accepted.chat_id, accepted.sender) == (
+        MESSAGE,
+        CHAT,
+        SENDER,
+    )
+    assert accepted.created_at == datetime(2026, 12, 17, 10, tzinfo=UTC)
+    assert (accepted.text, accepted.kind, accepted.sent_at) == (BODY, "text", None)
+    assert repr(accepted) == "Inbound(kind=text, <redacted>)"
+    legacy = {k: v for k, v in message().items() if k != "from_handle"} | {
+        "from": SENDER
+    }
+    assert inbound(legacy, CHAT, allow).sender == SENDER
+    assert inbound(message(from_handle=SENDER), CHAT, allow).sender == SENDER
+    sent = inbound(message(sent_at="2026-12-17T09:00:00+01:00"), CHAT, allow)
+    assert sent.sent_at == datetime(2026, 12, 17, 8, tzinfo=UTC)
+
+    refused = [
+        message(is_from_me=True),
+        message(is_from_me=None),
+        {k: v for k, v in message().items() if k != "is_from_me"},
+        message(from_handle=handle(SENDER, True)),
+        message(from_handle=handle("+15555550123", False)),
+        message(from_handle=None),
+        message(from_handle={"handle": 5}),
+        message(id=None),
+        message(id=""),
+        message(id="not-a-uuid"),
+        message(chat_id=None),
+        message(chat_id="d0ffee00-1111-4222-8333-444455556666"),
+        message(created_at=None),
+        message(created_at="2026-12-17T10:00:00"),
+        message(sent_at="yesterday"),
+        message(parts="text"),
+        message(parts=[{"type": "text", "value": 5}]),
+        message(parts=[{"value": BODY}]),
+        message(parts=["text"]),
+        "not a message",
+    ]
+    for record in refused:
+        assert inbound(record, CHAT, allow) is None, record
+
+
+def test_inbound_kinds():
+    allow = frozenset({SENDER})
+    parts = [
+        {"type": "text", "value": " first\r\n"},
+        {"type": "media", "id": "m"},
+        {"type": "text", "value": "second "},
+    ]
+    mixed = inbound(message(parts=parts), CHAT, allow)
+    assert (mixed.text, mixed.kind) == ("first\n\nsecond", "text")
+    media = [{"type": "media"}, {"type": "text", "value": "  "}]
+    assert inbound(message(parts=media), CHAT, allow).kind == "attachment_only"
+    empty = [{"type": "text", "value": ""}]
+    assert inbound(message(parts=empty), CHAT, allow).kind == "empty"
+    assert inbound(message(parts=None), CHAT, allow).kind == "empty"
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        ("STOP", "carrier_stop"),
+        ("  QUIT \n", "carrier_stop"),
+        ("UNSUBSCRIBE", "carrier_stop"),
+        ("OPTOUT", "carrier_stop"),
+        ("opt out", "carrier_stop"),
+        ("Opt-Out", "carrier_stop"),
+        ("optout", "carrier_stop"),
+        ("CANCEL", "carrier_stop"),
+        ("END", "carrier_stop"),
+        ("stop", "conversational_stop"),
+        ("Stop", "conversational_stop"),
+        ("cancel", "conversational_stop"),
+        ("NVM stop", "conversational_stop"),
+        ("end", "text"),
+        ("stop it", "text"),
+        ("please STOP", "text"),
+        ("hello", "text"),
+    ],
+)
+def test_classify(text, kind):
+    assert classify(text) == kind
+
+
+def test_chunks_boundaries_prefix_and_cap():
+    assert chunks("  ") == []
+    exact = "a" * 1800
+    assert chunks(exact) == [exact]
+    paragraphs = "\n\n".join(["word " * 200] * 4)
+    split = chunks(paragraphs)
+    assert len(split) == 4
+    assert [c.split(" ", 1)[0] for c in split] == ["1/4", "2/4", "3/4", "4/4"]
+    assert all(utf16_units(c) <= 1800 for c in split)
+    assert split[0].endswith("word") and "\n\n" not in split[0]
+    assert chunks(paragraphs) == split
+
+    hard = chunks("x" * 1801)
+    assert [utf16_units(c) for c in hard] == [1800, 9]
+    assert "".join(c.split(" ", 1)[1] for c in hard) == "x" * 1801
+
+    emoji = "\U0001f600" * 1000
+    split = chunks(emoji)
+    assert all(utf16_units(c) <= 1800 for c in split)
+    assert "".join(c.split(" ", 1)[1] for c in split) == emoji
+
+    huge = chunks("y " * 20000)
+    assert len(huge) == 8
+    assert huge[-1] == f"8/8 {imessage.TRUNCATED}"
+    assert all(c.startswith(f"{i}/8 ") for i, c in enumerate(huge, 1))
+    assert all(utf16_units(c) <= 1800 for c in huge)
+    seven = chunks("z" * (1796 * 7))
+    assert len(seven) == 7 and imessage.TRUNCATED not in seven[-1]
+
+
+def test_idempotency_key_and_sender_digest():
+    key = idempotency_key("outbound-1", 0)
+    assert key == idempotency_key("outbound-1", 0)
+    assert (
+        len({key, idempotency_key("outbound-1", 1), idempotency_key("outbound-2", 0)})
+        == 3
+    )
+    assert "outbound-1" not in key and len(key) <= 255
+    assert len(idempotency_key("o" * 5000, 7)) <= 255
+    for bad in (("", 0), ("o", -1), ("o", 100), ("o", True)):
+        with pytest.raises(ValueError):
+            idempotency_key(*bad)
+    digest = sender_digest(SENDER, config().digest_key)
+    assert digest == sender_digest(SENDER, config().digest_key)
+    assert digest != sender_digest(SENDER, config(LINQ_API_KEY="other-key").digest_key)
+    leaks(digest)
+
+
+def test_list_chats_follows_cursor_and_sends_auth():
+    fake = Fake(
+        (200, {"chats": [chat()], "next_cursor": "20"}),
+        (
+            200,
+            {
+                "chats": [chat(id="d0ffee00-1111-4222-8333-444455556666")],
+                "next_cursor": None,
+            },
+        ),
+    )
+    records = fake.client().list_chats()
+    assert [r["id"] for r in records] == [CHAT, "d0ffee00-1111-4222-8333-444455556666"]
+    (m1, t1, b1, h1), (_, t2, _, _) = fake.calls
+    assert (m1, b1) == ("GET", None)
+    assert t1 == "/api/partner/v3/chats?from=%2B15555550100&to=%2B15555550199&limit=100"
+    assert t2.endswith("&cursor=20")
+    assert h1["Authorization"] == f"Bearer {KEY}"
+    assert "Content-Type" not in h1
+
+
+def test_list_chats_page_cap_and_cursor_loop_fail_closed():
+    pages = [(200, {"chats": [], "next_cursor": str(n)}) for n in range(10)]
+    fake = Fake(*pages)
+    with pytest.raises(LinqError) as caught:
+        fake.client().list_chats()
+    assert caught.value.reason == "page_cap" and len(fake.calls) == 10
+    fake = Fake(
+        (200, {"chats": [], "next_cursor": "a"}),
+        (200, {"chats": [], "next_cursor": "a"}),
+    )
+    with pytest.raises(LinqError) as caught:
+        fake.client().list_chats()
+    assert caught.value.reason == "malformed"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"not json",
+        b"[]",
+        {"chats": None, "next_cursor": None},
+        {"chats": {"id": CHAT}, "next_cursor": None},
+        {"chats": ["x"], "next_cursor": None},
+        {"chats": [], "next_cursor": 20},
+        {"chats": [], "next_cursor": ""},
+        {"chats": [], "next_cursor": "a b"},
+        {"next_cursor": None},
+    ],
+)
+def test_malformed_chat_responses_fail_closed(payload):
+    fake = Fake((200, payload))
+    with pytest.raises(LinqError) as caught:
+        fake.client().list_chats()
+    assert caught.value.reason == "malformed"
+    assert caught.value.__suppress_context__ or caught.value.__context__ is None
+    assert len(fake.calls) == 1
+
+
+def test_oversized_body_fails_closed():
+    fake = Fake((200, b" " * (imessage.MAX_BODY_BYTES + 1)))
+    with pytest.raises(LinqError) as caught:
+        fake.client().list_chats()
+    assert caught.value.reason == "too_large"
+
+
+def stamp(minutes):
+    base = datetime(2026, 12, 17, 12, tzinfo=UTC)
+    return (base + timedelta(minutes=minutes)).isoformat().replace("+00:00", "Z")
+
+
+def numbered(n, minutes):
+    return message(id=f"feedbeef-1111-4222-8333-{n:012d}", created_at=stamp(minutes))
+
+
+def test_list_messages_pages_back_to_since_and_sorts_oldest_first():
+    since = datetime(2026, 12, 17, 12, 1, tzinfo=UTC)
+    fake = Fake(
+        (200, {"messages": [numbered(5, 5), numbered(4, 4)], "next_cursor": "p2"}),
+        (
+            200,
+            {
+                "messages": [numbered(4, 4), numbered(3, 3), numbered(2, 2)],
+                "next_cursor": "p3",
+            },
+        ),
+        (200, {"messages": [numbered(1, 1), numbered(0, 0)], "next_cursor": "p4"}),
+    )
+    read = fake.client().list_messages(CHAT, since)
+    assert [r["id"][-1] for r in read.records] == ["0", "1", "2", "3", "4", "5"]
+    assert read.complete and read.newest_first is True
+    assert len(fake.calls) == 3
+    assert fake.calls[0][1] == f"/api/partner/v3/chats/{CHAT}/messages?limit=100"
+    assert fake.calls[1][1].endswith("&cursor=p2")
+    assert repr(read) == "Messages(count=6, complete=True)"
+
+
+def test_list_messages_returns_reconciled_messages_inside_the_overlap():
+    # A reconciled message can carry a created_at before the last watermark; the
+    # reader returns it with its id so the adapter dedupes instead of skipping it.
+    watermark = datetime(2026, 12, 17, 12, 10, tzinfo=UTC)
+    late = numbered(9, 3)
+    late["reconciled_at"] = stamp(11)
+    fake = Fake(
+        (
+            200,
+            {"messages": [numbered(8, 12), late, numbered(7, 10)], "next_cursor": "p2"},
+        ),
+        (200, {"messages": [numbered(6, -20)], "next_cursor": None}),
+    )
+    read = fake.client().list_messages(CHAT, watermark - imessage.POLL_OVERLAP)
+    assert {r["id"][-1] for r in read.records} == {"6", "7", "8", "9"}
+    assert read.complete and read.newest_first is None
+
+
+def test_list_messages_end_of_history_and_page_cap():
+    since = datetime(2026, 12, 17, tzinfo=UTC)
+    fake = Fake((200, {"messages": [numbered(1, 1)], "next_cursor": None}))
+    assert fake.client().list_messages(CHAT, since).complete
+    pages = [
+        (200, {"messages": [numbered(n, 100 - n)], "next_cursor": f"c{n}"})
+        for n in range(imessage.MESSAGE_PAGES)
+    ]
+    fake = Fake(*pages)
+    read = fake.client().list_messages(CHAT, since)
+    assert not read.complete and len(read.records) == imessage.MESSAGE_PAGES
+    assert len(fake.calls) == imessage.MESSAGE_PAGES
+    for bad in (CHAT + "/x", "../chats", ""):
+        with pytest.raises(ValueError):
+            fake.client().list_messages(bad, since)
+    with pytest.raises(ValueError):
+        fake.client().list_messages(CHAT, datetime(2026, 12, 17))
+
+
+def test_list_messages_malformed_fails_closed():
+    since = datetime(2026, 12, 17, tzinfo=UTC)
+    for payload in ({"messages": None, "next_cursor": None}, {"messages": [1]}, b"{"):
+        fake = Fake((200, payload))
+        with pytest.raises(LinqError):
+            fake.client().list_messages(CHAT, since)
+
+
+def test_send_text_body_and_result():
+    sent = "e0000000-0000-4000-8000-000000000001"
+    fake = Fake((200, {"chat_id": CHAT, "message": {"id": sent, "parts": []}}))
+    key = idempotency_key("outbound-1", 0)
+    assert fake.client().send_text(CHAT, BODY, key) == sent
+    ((method, target, body, headers),) = fake.calls
+    assert (method, target) == ("POST", f"/api/partner/v3/chats/{CHAT}/messages")
+    assert json.loads(body) == {
+        "message": {"parts": [{"type": "text", "value": BODY}], "idempotency_key": key}
+    }
+    assert headers["Content-Type"] == "application/json"
+
+
+def test_send_text_validates_before_any_call():
+    fake = Fake()
+    client = fake.client()
+    key = idempotency_key("o", 0)
+    for args in (
+        ("not-a-chat", "hi", key),
+        (CHAT, "", key),
+        (CHAT, "a" * 10_001, key),
+        (CHAT, "\U0001f600" * 5001, key),
+        (CHAT, "hi", ""),
+        (CHAT, "hi", "k" * 256),
+        (CHAT, "hi", "bad key"),
+    ):
+        with pytest.raises(ValueError):
+            client.send_text(*args)
+    assert fake.calls == []
+    assert (
+        Fake((200, {"message": {"id": MESSAGE}}))
+        .client()
+        .send_text(CHAT, "a" * 10_000, key)
+    )
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"chat_id": "d0ffee00-1111-4222-8333-444455556666", "message": {"id": MESSAGE}},
+        {"message": None},
+        {"message": {"id": ""}},
+        {"message": {}},
+    ],
+)
+def test_send_text_malformed_result_fails_closed(payload):
+    with pytest.raises(LinqError) as caught:
+        Fake((200, payload)).client().send_text(CHAT, "hi", idempotency_key("o", 0))
+    assert caught.value.reason == "malformed"
+
+
+def test_retries_network_and_5xx_twice_with_backoff():
+    ok = (200, {"chats": [], "next_cursor": None})
+    fake = Fake(OSError("down"), (502, error(502, 3006)), ok)
+    assert fake.client().list_chats() == []
+    assert (len(fake.calls), fake.sleeps) == (3, [1.0, 2.0])
+    fake = Fake(TimeoutError(), (500, b"oops"), (503, error(503, 4004)))
+    with pytest.raises(LinqError) as caught:
+        fake.client().list_chats()
+    assert (caught.value.reason, caught.value.code, len(fake.calls)) == (
+        "server_error",
+        4004,
+        3,
+    )
+
+
+def test_429_honors_retry_after_and_gives_up_when_too_long():
+    ok = (200, {"chats": [], "next_cursor": None})
+    fake = Fake((429, error(429, 1007), {"Retry-After": "7"}), ok)
+    fake.client().list_chats()
+    assert fake.sleeps == [7.0]
+    fake = Fake((429, error(429, 1007, retry_after=4)), ok)
+    fake.client().list_chats()
+    assert fake.sleeps == [4.0]
+    fake = Fake((429, error(429, 1007, retry_after=45)))
+    with pytest.raises(LinqError) as caught:
+        fake.client().list_chats()
+    assert (caught.value.reason, caught.value.retry_after) == ("rate_limited", 45)
+    assert (len(fake.calls), fake.sleeps) == (1, [])
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "reason"),
+    [
+        (400, 1002, "rejected"),
+        (401, 2004, "unauthorized"),
+        (403, 2005, "forbidden"),
+        (403, 2024, "opted_out"),
+        (404, 2001, "not_found"),
+        (409, 2009, "rejected"),
+        (302, None, "unexpected_status"),
+    ],
+)
+def test_other_errors_are_not_retried(status, code, reason):
+    fake = Fake((status, error(status, code) if code else b""))
+    with pytest.raises(LinqError) as caught:
+        fake.client().send_text(CHAT, BODY, idempotency_key("o", 0))
+    assert (caught.value.reason, caught.value.status, caught.value.code) == (
+        reason,
+        status,
+        code,
+    )
+    assert (len(fake.calls), fake.sleeps) == (1, [])
+
+
+def test_send_retry_reuses_the_same_request():
+    fake = Fake(OSError(), (500, b""), (200, {"message": {"id": MESSAGE}}))
+    assert fake.client().send_text(CHAT, BODY, idempotency_key("o", 3)) == MESSAGE
+    assert len({(m, t, b) for m, t, b, _ in fake.calls}) == 1
+
+
+def check_responses(messages):
+    return [
+        (200, {"phone_numbers": [{"phone_number": LINE}]}),
+        (200, {"chats": [chat(), chat(is_group=True)], "next_cursor": None}),
+        (200, {"messages": messages, "next_cursor": None}),
+    ]
+
+
+def test_check_is_get_only_and_prints_counts():
+    records = [
+        message(),
+        message(id="feedbeef-1111-4222-8333-000000000002", parts=[{"type": "media"}]),
+        message(id="feedbeef-1111-4222-8333-000000000003", parts=[]),
+        message(id="feedbeef-1111-4222-8333-000000000004", is_from_me=True),
+    ]
+    fake = Fake(*check_responses(records))
+    out = io.StringIO()
+    assert imessage.main(["check"], ENV, fake, out) == 0
+    assert {call[0] for call in fake.calls} == {"GET"}
+    assert all(call[2] is None for call in fake.calls)
+    lines = dict(line.split(": ") for line in out.getvalue().splitlines())
+    assert lines == {
+        "line_on_account": "yes",
+        "chats": "2",
+        "direct_chats": "1",
+        "messages": "4",
+        "complete": "yes",
+        "order": "unknown",
+        "inbound_text": "1",
+        "inbound_attachment_only": "1",
+        "inbound_empty": "1",
+        "not_inbound": "1",
+    }
+    leaks(out.getvalue())
+
+
+def test_check_client_cannot_send():
+    fake = Fake((200, {"message": {"id": MESSAGE}}))
+    client = fake.client(allow_send=False)
+    assert repr(client) == "Linq(send=disabled)"
+    with pytest.raises(SendDisabled):
+        client.send_text(CHAT, BODY, idempotency_key("o", 0))
+    with pytest.raises(SendDisabled):
+        client._request("POST", "send", "/chats", payload={})
+    assert fake.calls == []
+
+
+def test_check_fails_without_exactly_one_direct_chat_or_on_errors():
+    fake = Fake(
+        (200, {"phone_numbers": []}),
+        (
+            200,
+            {
+                "chats": [chat(), chat(id="d0ffee00-1111-4222-8333-444455556666")],
+                "next_cursor": None,
+            },
+        ),
+    )
+    out = io.StringIO()
+    assert imessage.main(["check"], ENV, fake, out) == 1
+    assert (
+        "line_on_account: no" in out.getvalue() and "direct_chats: 2" in out.getvalue()
+    )
+    fake = Fake((401, error(401, 2004)))
+    out = io.StringIO()
+    assert imessage.main(["check"], ENV, fake, out) == 1
+    assert out.getvalue() == "error: unauthorized status=401 code=2004\n"
+    out = io.StringIO()
+    assert imessage.main(["check"], {**ENV, "LINQ_API_KEY": ""}, Fake(), out) == 1
+    assert out.getvalue() == "error: LINQ_API_KEY is missing or invalid\n"
+    assert imessage.main(["send"], ENV, Fake(), io.StringIO()) == 2
+
+
+def test_no_private_value_in_logs_errors_or_output(caplog):
+    caplog.set_level(logging.DEBUG, logger="nm_core")
+    loud = error(500, 3006, message=f"{SENDER} {CHAT} {BODY} {KEY}")
+    failures = [
+        lambda c: c.list_chats(),
+        lambda c: c.list_messages(CHAT, datetime(2026, 12, 17, tzinfo=UTC)),
+        lambda c: c.send_text(CHAT, BODY, idempotency_key(CHAT, 0)),
+    ]
+    responses = [
+        (500, loud),
+        (403, error(403, 2024, message=f"{SENDER} opted out")),
+        (200, f"{BODY} not json {KEY}".encode()),
+        (200, {"chats": BODY, "messages": BODY, "next_cursor": CHAT + " x"}),
+        OSError(f"{CHAT} {KEY}"),
+    ]
+    texts = []
+    for call in failures:
+        for response in responses:
+            fake = Fake(response, response, response)
+            with pytest.raises(LinqError) as caught:
+                call(fake.client())
+            texts += [str(caught.value), repr(caught.value)]
+            texts += traceback.format_exception(caught.value)
+    texts.append(repr(inbound(message(), CHAT, frozenset({SENDER}))))
+    texts += [repr(config()), repr(Linq(config()))]
+    assert caplog.records, "failures must be logged"
+    leaks(caplog.text, *texts)
+
+
+def test_https_transport_uses_the_fixed_host_and_bounds_reads(monkeypatch):
+    opened = []
+
+    class Response:
+        status = 200
+
+        def read(self, limit):
+            opened.append(("read", limit))
+            return b"{}"
+
+        def getheaders(self):
+            return [("Retry-After", "1")]
+
+    class Connection:
+        def __init__(self, host, port, *, timeout, context):
+            opened.append((host, port, timeout, context.verify_mode))
+
+        def request(self, method, target, *, body, headers):
+            opened.append((method, target))
+
+        def getresponse(self):
+            return Response()
+
+        def close(self):
+            opened.append("closed")
+
+    monkeypatch.setattr(imessage, "HTTPSConnection", Connection)
+    status, headers, data = imessage._https("GET", "/api/partner/v3/chats", None, {})
+    assert (status, headers, data) == (200, {"retry-after": "1"}, b"{}")
+    import ssl
+
+    assert opened == [
+        ("api.linqapp.com", 443, imessage.TIMEOUT_SECONDS, ssl.CERT_REQUIRED),
+        ("GET", "/api/partner/v3/chats"),
+        ("read", imessage.MAX_BODY_BYTES + 1),
+        "closed",
+    ]
+
+
+def leaks(*texts):
+    for text in texts:
+        for secret in SECRETS:
+            assert secret not in text
