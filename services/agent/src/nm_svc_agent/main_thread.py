@@ -9,6 +9,7 @@ without a downgrade migration; it does not know about queued events or egress.
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -18,7 +19,7 @@ from uuid import uuid4
 
 from nm_core.db import BUSY_TIMEOUT, DatabaseBusy, connect, transaction
 
-from .conversations import _Database, insert_conversation, now
+from .conversations import _Database, insert_conversation, key, message, now
 
 Channel = Literal["web", "imessage"]
 
@@ -58,6 +59,35 @@ class Outbound:
     presentation: Presentation
 
 
+@dataclass(frozen=True, slots=True)
+class Delivery:
+    id: str
+    delivery_id: str
+    text: str
+    state: str
+
+
+@dataclass(frozen=True, slots=True)
+class NotificationSource:
+    event_id: str | None = None
+    authority: str = "read_only"
+    presentation: Presentation | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReplayTurn:
+    id: str
+    terminal: str
+    delivery_id: str | None
+    replies: tuple[tuple[str, str], ...]
+    claims: tuple[tuple[str, str, str], ...] = ()
+    wake: bool = False
+
+
+class ThreadInvariant(ValueError):
+    pass
+
+
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS main_thread (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -94,6 +124,38 @@ _SCHEMA = (
     )""",
     """CREATE INDEX IF NOT EXISTS main_thread_outbox
         ON main_thread_outbound(channel,seq) WHERE acknowledged_at IS NULL""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS main_thread_active ON main_thread_events((1))
+        WHERE state IN ('dispatching','running')""",
+    """CREATE TABLE IF NOT EXISTS main_thread_runner (
+        singleton INTEGER PRIMARY KEY REFERENCES main_thread(singleton),
+        operation_id TEXT NOT NULL UNIQUE,
+        phase TEXT NOT NULL DEFAULT 'absent',
+        cursor TEXT,
+        block TEXT, blocked_at TEXT, blocked_event TEXT REFERENCES main_thread_events(id)
+    )""",
+    """CREATE TABLE IF NOT EXISTS main_thread_causes (
+        id TEXT PRIMARY KEY, event_id TEXT NOT NULL REFERENCES main_thread_events(id),
+        session_id TEXT NOT NULL, kind TEXT NOT NULL, work_id TEXT NOT NULL,
+        request TEXT NOT NULL, channel TEXT NOT NULL, external_thread TEXT NOT NULL,
+        authority TEXT NOT NULL, format TEXT NOT NULL, verbosity TEXT NOT NULL,
+        max_chunk_chars INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'pending', expires_at TEXT,
+        UNIQUE(session_id,kind,work_id)
+    )""",
+    """CREATE TABLE IF NOT EXISTS main_thread_wakes (
+        id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+        event_id TEXT REFERENCES main_thread_events(id), authority TEXT NOT NULL,
+        format TEXT, verbosity TEXT, max_chunk_chars INTEGER
+    )""",
+    """CREATE TABLE IF NOT EXISTS main_thread_reply_wakes (
+        reply_id TEXT PRIMARY KEY REFERENCES messages(id), wake_id TEXT NOT NULL
+            REFERENCES main_thread_wakes(id)
+    )""",
+    """CREATE TABLE IF NOT EXISTS main_thread_terminals (
+        event_id TEXT PRIMARY KEY REFERENCES main_thread_events(id), reason TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS main_thread_aborts (
+        event_id TEXT PRIMARY KEY REFERENCES main_thread_events(id)
+    )""",
 )
 
 
@@ -110,6 +172,10 @@ def _open():
             db.execute("INSERT INTO main_thread VALUES (1,?)", (conversation_id,))
         else:
             conversation_id = row["conversation_id"]
+        db.execute(
+            "INSERT OR IGNORE INTO main_thread_runner(singleton,operation_id) VALUES (1,?)",
+            (uuid4().hex,),
+        )
         # Include any conversations created by an older binary after rollback.
         db.execute(
             "UPDATE conversations SET archived_at=? WHERE id<>? AND archived_at IS NULL",
@@ -143,37 +209,40 @@ def _enqueue(event):
             ),
         )
         row = db.execute(
-            """SELECT id, conversation_id, delivery_id, state FROM main_thread_events
+            """SELECT id, conversation_id, delivery_id, 'queued' FROM main_thread_events
                WHERE channel=? AND external_thread=? AND external_message_id=?""",
             route,
         ).fetchone()
         return Receipt(*row)
 
 
-def _record_outbound(event_id, outbound_id, payload):
-    with closing(connect("agent")) as db, transaction(db, write=True):
-        if row := db.execute(
-            "SELECT event_id,payload FROM main_thread_outbound WHERE id=?",
-            (outbound_id,),
-        ).fetchone():
-            if tuple(row) != (event_id, payload):
-                raise ValueError("Outbound ID already belongs to a different reply.")
-            return
-        inserted = db.execute(
-            """INSERT INTO main_thread_outbound(id,event_id,channel,payload)
-               SELECT ?,id,channel,? FROM main_thread_events WHERE id=?""",
-            (outbound_id, payload, event_id),
-        )
-        if not inserted.rowcount:
-            raise ValueError("Unknown source event.")
+def _record_outbound(db, event_id, outbound_id, payload):
+    if row := db.execute(
+        "SELECT event_id,payload FROM main_thread_outbound WHERE id=?",
+        (outbound_id,),
+    ).fetchone():
+        if tuple(row) != (event_id, payload):
+            raise ValueError("Outbound ID already belongs to a different reply.")
+        return
+    inserted = db.execute(
+        """INSERT INTO main_thread_outbound(id,event_id,channel,payload)
+           SELECT ?,id,channel,? FROM main_thread_events WHERE id=?""",
+        (outbound_id, payload, event_id),
+    )
+    if not inserted.rowcount:
+        raise ValueError("Unknown source event.")
 
 
 def _next_outbound(channel):
     with closing(connect("agent")) as db, transaction(db):
         row = db.execute(
             """SELECT o.id,o.event_id,e.external_thread,o.payload,
-                      e.format,e.verbosity,e.max_chunk_chars
+                      coalesce(w.format,e.format) AS format,
+                      coalesce(w.verbosity,e.verbosity) AS verbosity,
+                      coalesce(w.max_chunk_chars,e.max_chunk_chars) AS max_chunk_chars
                FROM main_thread_outbound o JOIN main_thread_events e ON e.id=o.event_id
+               LEFT JOIN main_thread_reply_wakes rw ON rw.reply_id=o.id
+               LEFT JOIN main_thread_wakes w ON w.id=rw.wake_id
                WHERE o.channel=? AND o.acknowledged_at IS NULL ORDER BY o.seq LIMIT 1""",
             (channel,),
         ).fetchone()
@@ -227,12 +296,6 @@ class MainThread:
         """
         return await asyncio.to_thread(_enqueue, event)
 
-    async def record_outbound(
-        self, event_id: str, outbound_id: str, payload: str
-    ) -> None:
-        """Persist a reply using its stable projection ID; exact replay is a no-op."""
-        await asyncio.to_thread(_record_outbound, event_id, outbound_id, payload)
-
     async def next_outbound(self, channel: Channel) -> Outbound | None:
         """Read the channel's oldest unacked reply without advancing the outbox.
 
@@ -243,3 +306,352 @@ class MainThread:
     async def ack_outbound(self, channel: Channel, outbound_id: str) -> bool:
         """Acknowledge after external acceptance; repeated owner acks succeed."""
         return await asyncio.to_thread(_ack_outbound, channel, outbound_id)
+
+    async def _db(self, operation, *, write=False):
+        def run():
+            with closing(connect("agent")) as db, transaction(db, write=write):
+                return operation(db)
+
+        # A cancelled caller can restart immediately. Do not release its controller
+        # while a started sqlite transaction is still running in the worker.
+        task = asyncio.create_task(asyncio.to_thread(run))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+
+    async def checkpoint(self):
+        def read(db):
+            return dict(
+                db.execute("""SELECT r.*,c.zeta_session AS session_id
+                FROM main_thread_runner r JOIN main_thread m USING(singleton)
+                JOIN conversations c ON c.id=m.conversation_id""").fetchone()
+            )
+
+        return await self._db(read)
+
+    async def phase(self, phase):
+        await self._db(
+            lambda db: db.execute("UPDATE main_thread_runner SET phase=?", (phase,)),
+            write=True,
+        )
+
+    async def block(self, reason):
+        def write(db):
+            active = _active(db)
+            db.execute(
+                """UPDATE main_thread_runner SET block=?,blocked_at=?,blocked_event=?
+                WHERE block IS NOT ? OR blocked_event IS NOT ?""",
+                (
+                    reason,
+                    now(),
+                    active.id if active else None,
+                    reason,
+                    active.id if active else None,
+                ),
+            )
+
+        await self._db(write, write=True)
+
+    async def ready(self):
+        await self._db(
+            lambda db: db.execute("""UPDATE main_thread_runner
+            SET phase='subscribed',block=NULL,blocked_at=NULL,blocked_event=NULL"""),
+            write=True,
+        )
+
+    async def active(self):
+        return await self._db(_active)
+
+    async def claim_next(self):
+        def write(db):
+            if active := _active(db):
+                return active
+            row = db.execute("""UPDATE main_thread_events SET state='dispatching'
+                WHERE seq=(SELECT seq FROM main_thread_events WHERE state='queued'
+                           ORDER BY sent_at,seq LIMIT 1) AND state='queued'
+                RETURNING id,delivery_id,text,state""").fetchone()
+            return Delivery(*row) if row else None
+
+        return await self._db(write, write=True)
+
+    async def cancel(self, event_id):
+        """Cancel queued input or durably request an explicit abort of running input."""
+
+        def write(db):
+            row = db.execute(
+                "SELECT state FROM main_thread_events WHERE id=?", (event_id,)
+            ).fetchone()
+            if row is None or row[0] not in ("queued", "dispatching", "running"):
+                return False
+            if row[0] == "queued":
+                _transition(db, event_id, "cancelled", "cancelled_before_send")
+            else:
+                db.execute(
+                    "INSERT OR IGNORE INTO main_thread_aborts VALUES (?)", (event_id,)
+                )
+            return True
+
+        return await self._db(write, write=True)
+
+    async def abort_requested(self, event_id):
+        return await self._db(
+            lambda db: bool(
+                db.execute(
+                    "SELECT 1 FROM main_thread_aborts WHERE event_id=?", (event_id,)
+                ).fetchone()
+            )
+        )
+
+    async def transition(self, event_id, state, reason=None):
+        await self._db(lambda db: _transition(db, event_id, state, reason), write=True)
+
+    async def stage_cause(self, event_id, session, kind, work_id, context_json, ttl):
+        def write(db):
+            bound = db.execute(
+                "SELECT zeta_session FROM conversations WHERE id=?",
+                (self.conversation_id,),
+            ).fetchone()[0]
+            if bound != session:
+                raise ThreadInvariant("cause session mismatch")
+            row = db.execute(
+                """SELECT id,request,event_id FROM main_thread_causes
+                WHERE session_id=? AND kind=? AND work_id=?""",
+                (session, kind, work_id),
+            ).fetchone()
+            cause = row[0] if row else uuid4().hex
+            request = {
+                "session_id": session,
+                "work": {"kind": kind, "id": work_id},
+                "correlation_key": cause,
+                "context": json.loads(context_json),
+            }
+            if ttl is not None:
+                request["ttl_seconds"] = ttl
+            encoded = json.dumps(
+                request, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+            )
+            if row:
+                if (encoded, event_id) != tuple(row)[1:]:
+                    raise ThreadInvariant("changed cause registration")
+            elif not db.execute(
+                """INSERT INTO main_thread_causes
+                (id,event_id,session_id,kind,work_id,request,channel,external_thread,
+                 authority,format,verbosity,max_chunk_chars)
+                SELECT ?,id,?,?,?,?,channel,external_thread,authority,format,verbosity,max_chunk_chars
+                FROM main_thread_events WHERE id=?""",
+                (cause, session, kind, work_id, encoded, event_id),
+            ).rowcount:
+                raise ThreadInvariant("unknown source event")
+            return request
+
+        return await self._db(write, write=True)
+
+    async def pending_causes(self, session):
+        return await self._db(
+            lambda db: [
+                json.loads(r[0])
+                for r in db.execute(
+                    "SELECT request FROM main_thread_causes WHERE session_id=? AND state='pending' ORDER BY rowid",
+                    (session,),
+                )
+            ]
+        )
+
+    async def has_retired_cause(self, session):
+        return await self._db(
+            lambda db: bool(
+                db.execute(
+                    "SELECT 1 FROM main_thread_causes WHERE session_id=? AND state='retired' LIMIT 1",
+                    (session,),
+                ).fetchone()
+            )
+        )
+
+    async def cause_result(self, cause, state, expires_at=None):
+        def write(db):
+            if not db.execute(
+                """UPDATE main_thread_causes SET state=?,expires_at=? WHERE id=?
+                    AND (state='pending' OR (state=? AND expires_at IS ?))""",
+                (state, expires_at, cause, state, expires_at),
+            ).rowcount:
+                raise ThreadInvariant("conflicting cause result")
+
+        await self._db(write, write=True)
+
+    async def project(self, session, cursor, turns, next_cursor):
+        def write(db):
+            row = db.execute("""SELECT r.cursor,c.zeta_session FROM main_thread_runner r
+                JOIN main_thread m USING(singleton) JOIN conversations c ON c.id=m.conversation_id""").fetchone()
+            if tuple(row) != (cursor, session):
+                raise ThreadInvariant("stale replay checkpoint")
+            for turn in turns:
+                _project_turn(db, self.conversation_id, session, turn)
+            db.execute(
+                "UPDATE main_thread_runner SET cursor=?,phase='subscribed'",
+                (next_cursor,),
+            )
+
+        await self._db(write, write=True)
+
+
+def _active(db):
+    row = db.execute("""SELECT id,delivery_id,text,state FROM main_thread_events
+        WHERE state IN ('dispatching','running')""").fetchone()
+    return Delivery(*row) if row else None
+
+
+def _transition(db, event, target, reason):
+    row = db.execute(
+        """SELECT state,reason FROM main_thread_events LEFT JOIN main_thread_terminals
+        ON event_id=id WHERE id=?""",
+        (event,),
+    ).fetchone()
+    if row and tuple(row) == (target, reason):
+        return
+    allowed = {
+        ("queued", "cancelled"),
+        ("dispatching", "cancelled"),
+        ("dispatching", "failed"),
+        ("dispatching", "running"),
+        ("running", "completed"),
+        ("running", "failed"),
+        ("running", "cancelled"),
+    }
+    if (
+        not row
+        or (row[0], target) not in allowed
+        or (reason is None) != (target == "running")
+    ):
+        raise ThreadInvariant("illegal event transition")
+    db.execute(
+        "UPDATE main_thread_events SET state=? WHERE id=? AND state=?",
+        (target, event, row[0]),
+    )
+    if reason:
+        db.execute("INSERT INTO main_thread_terminals VALUES (?,?)", (event, reason))
+
+
+def _notification_source(db, session, claims):
+    sources = []
+    for cause, kind, work in claims:
+        row = db.execute(
+            """SELECT * FROM main_thread_causes WHERE id=? AND session_id=?
+            AND kind=? AND work_id=? AND state='accepted'""",
+            (cause, session, kind, work),
+        ).fetchone()
+        if not row:
+            return NotificationSource()
+        sources.append(row)
+    if not sources:
+        return NotificationSource()
+    authority = (
+        "read_only"
+        if any(r["authority"] == "read_only" for r in sources)
+        else "interactive"
+    )
+    if len({(r["channel"], r["external_thread"]) for r in sources}) != 1:
+        return NotificationSource(authority=authority)
+    return NotificationSource(
+        min(r["event_id"] for r in sources),
+        authority,
+        Presentation(
+            format="plain_text"
+            if any(r["format"] == "plain_text" for r in sources)
+            else "markdown",
+            verbosity="short"
+            if any(r["verbosity"] == "short" for r in sources)
+            else "normal",
+            max_chunk_chars=min(
+                (r["max_chunk_chars"] for r in sources if r["max_chunk_chars"]),
+                default=0,
+            ),
+        ),
+    )
+
+
+def _project_turn(db, conversation, session, turn):
+    event = None
+    if turn.delivery_id:
+        event = db.execute(
+            "SELECT id,state,text FROM main_thread_events WHERE delivery_id=?",
+            (turn.delivery_id,),
+        ).fetchone()
+        if not event or event["state"] not in (
+            "running",
+            "completed",
+            "failed",
+            "cancelled",
+        ):
+            raise ThreadInvariant("unconfirmed history delivery")
+        id = key("main-input", conversation, turn.delivery_id)
+        _project_message(
+            db,
+            conversation,
+            message(id, "user", event["text"], delivery_id=turn.delivery_id),
+        )
+    wake = None
+    owner = event["id"] if event else None
+    if turn.wake or not event:
+        wake = key("main-wake", session, turn.id)
+        source = _notification_source(db, session, turn.claims)
+        policy = source.presentation
+        values = (
+            wake,
+            session,
+            source.event_id,
+            source.authority,
+            policy.format if policy else None,
+            policy.verbosity if policy else None,
+            policy.max_chunk_chars if policy else None,
+        )
+        db.execute(
+            "INSERT OR IGNORE INTO main_thread_wakes VALUES (?,?,?,?,?,?,?)", values
+        )
+        if (
+            tuple(
+                db.execute(
+                    "SELECT * FROM main_thread_wakes WHERE id=?", (wake,)
+                ).fetchone()
+            )
+            != values
+        ):
+            raise ThreadInvariant("conflicting wake replay")
+        owner = source.event_id
+    for source_id, text in turn.replies:
+        id = key("main-reply", session, source_id)
+        _project_message(db, conversation, message(id, "assistant", text))
+        if wake:
+            db.execute(
+                "INSERT OR IGNORE INTO main_thread_reply_wakes VALUES (?,?)", (id, wake)
+            )
+        if owner:
+            _record_outbound(db, owner, id, text)
+    if event:
+        state = {
+            "completed": "completed",
+            "user_stop": "cancelled",
+            "error": "failed",
+            "disconnect": "cancelled",
+        }.get(turn.terminal)
+        if state is None:
+            raise ThreadInvariant("unknown delivery outcome")
+        _transition(db, event["id"], state, turn.terminal)
+
+
+def _project_message(db, conversation, value):
+    row = db.execute(
+        "SELECT conversation_id,role,text,delivery_id FROM messages WHERE id=?",
+        (value["id"],),
+    ).fetchone()
+    if row:
+        if tuple(row) != (
+            conversation,
+            value["role"],
+            value["text"],
+            value["delivery_id"],
+        ):
+            raise ThreadInvariant("conflicting transcript replay")
+        return
+    _Database._put(db, conversation, value)

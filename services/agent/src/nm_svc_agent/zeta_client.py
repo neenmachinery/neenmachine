@@ -6,6 +6,7 @@ import math
 import os
 import random
 import re
+import sqlite3
 import stat
 import time
 from collections import deque
@@ -18,6 +19,7 @@ from nm_core.db import DatabaseBusy
 from . import accounts, context
 from .approvals import Approvals
 from .conversations import DEFAULT_TITLE, context_label, key, message, now
+from .main_thread import ReplayTurn, ThreadInvariant
 from .registry import RegistryError
 from .tools import NM_DESCRIBE, NM_QUERY, NM_WRITE, selection
 
@@ -40,6 +42,11 @@ FEATURES = (
 )
 
 
+Z2_FEATURE = "notification_context_v1"
+Z2_REGISTER = "notification_context_register"
+Z2_CLAIM = "notification_context_claimed"
+
+
 class Unavailable(Exception):
     def __init__(self, message, cause="stream_interrupted"):
         super().__init__(message)
@@ -51,6 +58,7 @@ class Rejected(Exception):
         super().__init__()
         code = error.get("code")
         self.code = code if type(code) is int else None
+        self.data = error.get("data")
         data = error.get("data")
         code = data.get("code") if isinstance(data, dict) else None
         self.safe_code = code if isinstance(code, str) else None
@@ -95,13 +103,36 @@ class Client:
                 "engine socket unavailable", "socket_unavailable"
             ) from None
 
-    async def hello(self, mode):
+    async def hello(self, mode, *, main_thread=False):
+        required = (*FEATURES, Z2_FEATURE) if main_thread else FEATURES
+        offered = (*required, context.FEATURE, accounts.CALLBACK)
         info = await self.call(
             "hello",
             protocol_version="1.2",
-            features=(*FEATURES, context.FEATURE, accounts.CALLBACK),
+            features=offered,
         )
-        features = set(info.get("capabilities", {}).get("features", []))
+        caps = info.get("capabilities", {})
+        if main_thread and (
+            not isinstance(caps, dict)
+            or not all(isinstance(feature, str) for feature in caps["features"])
+        ):
+            raise Unavailable("invalid capabilities", "z2_protocol")
+        features = set(caps.get("features", []))
+        version = info.get("protocol_version")
+        if main_thread:
+            requests = caps.get("requests")
+            if (
+                not isinstance(version, str)
+                or not re.fullmatch(r"[0-9]{1,4}\.[0-9]{1,4}", version)
+                or tuple(map(int, version.split("."))) < (1, 2)
+                or not isinstance(requests, list)
+                or not all(isinstance(item, str) for item in requests)
+                or Z2_REGISTER not in requests
+                or Z2_FEATURE not in features
+            ):
+                raise Unavailable(
+                    "missing notification context contract", "z2_protocol"
+                )
         enforce = mode == "ask"
         if (
             info.get("enforce_approvals") is not enforce
@@ -113,8 +144,8 @@ class Client:
                 "policy_mismatch",
             )
         if (
-            info.get("protocol_version") != "1.2"
-            or not set(FEATURES) <= features
+            (not main_thread and version != "1.2")
+            or not set(required) <= features
             or not isinstance(info.get("instance_id"), str)
         ):
             raise Unavailable(
@@ -131,9 +162,7 @@ class Client:
             raise Unavailable(
                 "trusted agent MCP server is not configured", "mcp_unavailable"
             )
-        self.capabilities = sorted(
-            features.intersection((*FEATURES, context.FEATURE, accounts.CALLBACK))
-        )
+        self.capabilities = sorted(features.intersection(offered))
         self.host_context = context.FEATURE in self.capabilities
         return info["instance_id"]
 
@@ -1272,3 +1301,481 @@ class Engine:
                     await self.client.call("abort", session_id=self.session)
                 except DISCONNECTED:
                     pass
+
+
+def _z2_work(session, value):
+    if not isinstance(value, dict) or set(value) != {"kind", "id"}:
+        raise ValueError("invalid work")
+    kind, id = value["kind"], value["id"]
+    if isinstance(id, str):
+        if kind == "background_task" and re.fullmatch(r"task-[0-9a-f]{12}", id):
+            return kind, id
+        if (
+            kind == "child_run"
+            and len(id.encode()) <= 256
+            and id.startswith(session)
+            and re.fullmatch(r"(?::[1-9][0-9]*){1,64}", id[len(session) :])
+        ):
+            return kind, id
+    raise ValueError("invalid work")
+
+
+def _z2_context(context_value):
+    if not isinstance(context_value, dict) or not {"data"} <= set(context_value) <= {
+        "data",
+        "label",
+    }:
+        raise ValueError("invalid context keys")
+    if "label" in context_value:
+        label = context_value["label"]
+        if (
+            not isinstance(label, str)
+            or not 1 <= len(label) <= 80
+            or not label.isprintable()
+        ):
+            raise ValueError("invalid context label")
+    count = 0
+
+    def visit(node, depth):
+        nonlocal count
+        count += 1
+        if count > 256:
+            raise ValueError("context count")
+        if type(node) is dict or type(node) is list:
+            if depth == 8:
+                raise ValueError("context depth")
+            if type(node) is dict:
+                for key, value in node.items():
+                    if type(key) is not str or len(key.encode()) > 128:
+                        raise ValueError("invalid context key")
+                    visit(key, depth + 1)
+                    visit(value, depth + 1)
+            else:
+                for value in node:
+                    visit(value, depth + 1)
+        elif type(node) is str:
+            if len(node.encode()) > 4096:
+                raise ValueError("context string too large")
+        elif node is not None and type(node) not in (bool, int, float):
+            raise ValueError("invalid context value")
+
+    visit(context_value["data"], 0)
+    encoded = json.dumps(
+        context_value,
+        allow_nan=False,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    if len(encoded.encode()) > 16384:
+        raise ValueError("context too large")
+    return encoded
+
+
+def _z2_claims(session, data):
+    """A malformed claim never contributes a route, even partially."""
+    try:
+        if (
+            set(data) != {"items"}
+            or not isinstance(data["items"], list)
+            or not data["items"]
+        ):
+            return ()
+        items = []
+        for item in data["items"]:
+            if set(item) != {"correlation_key", "work"}:
+                return ()
+            cause = item["correlation_key"]
+            if (
+                not isinstance(cause, str)
+                or not cause
+                or not cause.isprintable()
+                or len(cause.encode()) > 256
+            ):
+                return ()
+            items.append((cause, *_z2_work(session, item["work"])))
+        return tuple(items) if len({item[1:] for item in items}) == len(items) else ()
+    except TypeError, ValueError, KeyError:
+        return ()
+
+
+def _completed_turns(session, rows, cursor):
+    """Read durable history, not provisional live assistant frames.
+
+    A cursor ends at a served turn, so an incomplete suffix can be replayed
+    together with all its ownership evidence after a reconnect.
+    """
+    turns, segment = [], []
+    for row in rows:
+        segment.append(row)
+        if row.get("event") != "served_turn_end":
+            continue
+        end = row["data"]
+        if end["reason"] not in ("completed", "error", "user_stop", "disconnect"):
+            raise ThreadInvariant("invalid durable terminal")
+        turn_id = end["turn_id"]
+        if not isinstance(turn_id, str) or not turn_id:
+            raise ThreadInvariant("invalid durable turn identity")
+        deliveries, replies, claims, wakes = [], [], [], []
+        unowned_input = False
+        for index, entry in enumerate(segment[:-1]):
+            event = entry.get("event")
+            if event == "turn_start":
+                if entry["data"]["turn_id"] != turn_id:
+                    raise ThreadInvariant("history wake/terminal mismatch")
+                wakes.append(entry["data"]["cause"])
+            if event == Z2_CLAIM:
+                if (
+                    index == 0
+                    or entry["id"] != segment[index - 1]["id"] + ":" + Z2_CLAIM
+                ):
+                    claims.append(())
+                else:
+                    claims.append(_z2_claims(session, entry.get("data")))
+            if entry.get("role") == "user":
+                if entry.get("delivery_id") is not None:
+                    deliveries.append(entry["delivery_id"])
+                else:
+                    unowned_input = True
+            if entry.get("role") == "assistant":
+                text = "\n".join(
+                    part["text"] for part in entry["content"] if part["type"] == "text"
+                )
+                if text:
+                    replies.append((entry["id"], text))
+        if len(deliveries) > 1 or len(wakes) > 1 or (wakes and deliveries):
+            raise ThreadInvariant("ambiguous turn ownership")
+        # A claim covers only matched staged notifications. If public history
+        # cannot account for every admitted cause, never infer a partial route.
+        wake_causes = wakes[0] if wakes else None
+        correlated = ()
+        if len(claims) == 1 and isinstance(wake_causes, list):
+            kinds = {"child_run": "agent_completion", "background_task": "task_exited"}
+            try:
+                ids = [item["notification_id"] for item in wake_causes]
+                if (
+                    all(isinstance(id, str) and id for id in ids)
+                    and len(set(ids)) == len(ids)
+                    and sorted(item["kind"] for item in wake_causes)
+                    == sorted(kinds[kind] for _, kind, _ in claims[0])
+                ):
+                    correlated = claims[0]
+            except TypeError, KeyError:
+                pass  # non-terminal or malformed wake causes are not routable
+        turns.append(
+            ReplayTurn(
+                turn_id,
+                end["reason"],
+                deliveries[0] if deliveries else None,
+                tuple(replies),
+                correlated,
+                bool(wakes or claims or unowned_input),
+            )
+        )
+        cursor = row["id"]
+        segment.clear()
+    return (
+        turns,
+        cursor,
+        bool(
+            segment
+            and any(
+                row.get("delivery_id")
+                or row.get("role") == "assistant"
+                or row.get("event") in ("turn_start", Z2_CLAIM)
+                for row in segment
+            )
+        ),
+    )
+
+
+class MainThreadRunner:
+    """One dormant controller. A wake reconciles and drains until idle or blocked.
+
+    No timer retries a blocked controller. The future composition owns explicit
+    ingress/reconnect wakes and transport backoff. This runner never approves.
+    """
+
+    def __init__(self, thread, path):
+        self.thread = thread
+        self.path = path
+        self.lock = asyncio.Lock()
+
+    async def register_cause(self, event_id, *, work, context, ttl_seconds=None):
+        """Stage an immutable local registration for the next controller wake."""
+        session = (await self.thread.checkpoint())["session_id"]
+        if not session:
+            raise Unavailable("no durable session", "zeta_514_pending")
+        kind, identity = _z2_work(session, work)
+        if ttl_seconds is not None and (
+            type(ttl_seconds) is not int or not 60 <= ttl_seconds <= 2592000
+        ):
+            raise ValueError("invalid ttl")
+        return (
+            await self.thread.stage_cause(
+                event_id, session, kind, identity, _z2_context(context), ttl_seconds
+            )
+        )["correlation_key"]
+
+    async def run(self):
+        async with self.lock:
+            client = None
+            try:
+                client = await Client.connect(self.path)
+                await client.hello("ask", main_thread=True)
+                await self._run_bound(client)
+            except Unavailable as exc:
+                await self.thread.block(exc.cause)
+            except Rejected:
+                await self.thread.block("engine_rejected")
+            except (
+                ValueError,
+                KeyError,
+                TypeError,
+                AttributeError,
+                DatabaseBusy,
+                sqlite3.Error,
+            ):
+                await self.thread.block("reconciliation_invalid")
+            finally:
+                if client:
+                    await client.close()
+
+    @staticmethod
+    def _require_late_correlation():
+        # ZETA-515: replace only with the announced durable stage-first receipt
+        # and its replay association. Current work_retired is not acceptance.
+        raise Unavailable("late correlation unavailable", "zeta_515_pending")
+
+    async def _run_bound(self, client):
+        checkpoint = await self.thread.checkpoint()
+        session = checkpoint["session_id"]
+        if not session:
+            # ZETA-514: operation_id is durable; no create/recover wire call yet.
+            raise Unavailable("restart-safe create unavailable", "zeta_514_pending")
+        result = await client.call("resume", session_id=session)
+        if result["session"]["session_id"] != session:
+            raise ThreadInvariant("resume changed session")
+        await self.thread.phase("binding")
+        retired = await self._register_pending(client, session)
+        old_stream = None
+        while True:
+            # Every buffered frame here predates the next join. The authoritative
+            # history snapshot replaces it, including any committed terminal.
+            while not client.events.empty():
+                frame = client.events.get_nowait()
+                if frame is None or frame.get("event") == "server_closing":
+                    raise Unavailable("subscription disconnected")
+                if frame.get("event") == "approval_request":
+                    raise Unavailable(
+                        "approval projection is deferred", "approval_unsupported"
+                    )
+            active = await self.thread.active()
+            outcome = await self._delivery_status(client, active) if active else None
+            if outcome == "delivered" and active.state == "dispatching":
+                await self.thread.transition(active.id, "running")
+            if outcome == "unknown" and active.state == "running":
+                raise ThreadInvariant("confirmed delivery disappeared")
+            joined = await client.call(
+                "session_history_and_subscribe", session_id=session
+            )
+            stream = joined["replay"]["stream_id"]
+            if (
+                not isinstance(stream, str)
+                or not stream
+                or stream == old_stream
+                or joined["replay"]["history_seq"] != 0
+            ):
+                raise ThreadInvariant("invalid replay baseline")
+            cursor = (await self.thread.checkpoint())["cursor"]
+            rows = await self._history(client, session, joined, cursor)
+            turns, next_cursor, incomplete = _completed_turns(session, rows, cursor)
+            await self.thread.project(session, cursor, turns, next_cursor)
+            status = joined["status"]
+            if (
+                status["state"] not in ("idle", "running", "tool")
+                or status["pending_approvals"] != []
+                or status["pending_approvals_truncated"] is not False
+            ):
+                raise ThreadInvariant("unsupported session status")
+            if retired:
+                raise Unavailable("work already staged", "zeta_515_pending")
+            self._require_late_correlation()
+            if status["state"] != "idle":
+                if active and await self.thread.abort_requested(active.id):
+                    # Current abort targets the foreground/session, not a delivery.
+                    # A notification can take the foreground after our snapshot.
+                    raise Unavailable(
+                        "cannot prove abort target", "abort_target_unproven"
+                    )
+                await self._wait_for_turn(client, session, stream, old_stream)
+                old_stream = stream
+                continue
+            if incomplete:
+                raise ThreadInvariant("idle history has an unterminated turn")
+            current = await self.thread.active()
+            if current and outcome != "unknown":
+                raise ThreadInvariant("idle delivery has no durable terminal")
+            await self.thread.ready()
+            event = current or await self.thread.claim_next()
+            if not event:
+                return
+            # The existing delivery was checked above. A freshly claimed one
+            # must also be checked, including after send acknowledgement loss.
+            if not current and await self._delivery_status(client, event) != "unknown":
+                raise ThreadInvariant("new delivery already exists")
+            if await self.thread.abort_requested(event.id):
+                await self.thread.transition(
+                    event.id, "cancelled", "cancelled_before_send"
+                )
+                old_stream = stream
+                continue
+            if not event.text:
+                await self.thread.transition(
+                    event.id, "failed", "invalid_delivery_text"
+                )
+                old_stream = stream
+                continue
+            result = await client.call(
+                "send",
+                session_id=session,
+                delivery_id=event.delivery_id,
+                text=event.text,
+            )
+            if (
+                result.get("accepted") is not True
+                or result.get("session_id") != session
+            ):
+                raise ThreadInvariant("invalid send result")
+            await self.thread.transition(event.id, "running")
+            old_stream = stream
+
+    @staticmethod
+    async def _delivery_status(client, event):
+        result = await client.call("delivery_status", delivery_id=event.delivery_id)
+        status = result["status"]
+        if status == "evicted":
+            status = result["outcome"]
+        if result["delivery_id"] != event.delivery_id or status not in (
+            "unknown",
+            "delivered",
+        ):
+            raise ThreadInvariant("unsupported delivery status")
+        return status
+
+    async def _register_pending(self, client, session):
+        for request in await self.thread.pending_causes(session):
+            cause = request["correlation_key"]
+            try:
+                result = await client.call(Z2_REGISTER, **request)
+            except Rejected as exc:
+                if exc.code == -32005 and exc.data == {
+                    "code": "notification_context_work_retired"
+                }:
+                    await self.thread.cause_result(cause, "retired")
+                    continue
+                raise Unavailable(
+                    "notification registration refused", "z2_registration"
+                ) from None
+            if (
+                set(result)
+                != {
+                    "accepted",
+                    "duplicate",
+                    "session_id",
+                    "work",
+                    "correlation_key",
+                    "expires_at",
+                }
+                or result["accepted"] is not True
+                or type(result["duplicate"]) is not bool
+                or any(
+                    result[key] != request[key]
+                    for key in ("session_id", "work", "correlation_key")
+                )
+                or not isinstance(result["expires_at"], str)
+                or not re.fullmatch(
+                    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z",
+                    result["expires_at"],
+                )
+            ):
+                raise Unavailable(
+                    "invalid notification registration result", "z2_protocol"
+                )
+            try:
+                datetime.fromisoformat(result["expires_at"])
+            except ValueError:
+                raise Unavailable(
+                    "invalid notification expiry", "z2_protocol"
+                ) from None
+            await self.thread.cause_result(cause, "accepted", result["expires_at"])
+        return await self.thread.has_retired_cause(session)
+
+    @staticmethod
+    async def _history(client, session, joined, cursor):
+        pages, seen = [], set()
+        page = joined
+        validator = joined["history_validator"]
+        previous = None
+        while True:
+            rows = page["messages"]
+            if not isinstance(rows, list) or any(
+                not isinstance(row["id"], str) or not row["id"] for row in rows
+            ):
+                raise ThreadInvariant("invalid history rows")
+            ids = [row["id"] for row in rows]
+            if len(ids) != len(set(ids)) or seen.intersection(ids):
+                raise ThreadInvariant("duplicate history identity")
+            seen.update(ids)
+            if cursor in ids:
+                pages.append(rows[ids.index(cursor) + 1 :])
+                break
+            pages.append(rows)
+            before = page["next_before"]
+            if before is None:
+                if cursor is not None:
+                    raise ThreadInvariant("history cursor missing")
+                break
+            if (
+                type(before) is not int
+                or before < 0
+                or (previous is not None and before >= previous)
+            ):
+                raise ThreadInvariant("invalid paging cursor")
+            previous = before
+            page = await client.call(
+                "session_history",
+                session_id=session,
+                before=before,
+                history_validator=validator,
+            )
+        return [row for page in reversed(pages) for row in page]
+
+    @staticmethod
+    async def _wait_for_turn(client, session, stream, old_stream):
+        seq = 0
+        while True:
+            frame = await client.events.get()
+            if frame is None:
+                raise Unavailable("subscription disconnected")
+            event = frame["event"]
+            if old_stream is not None and frame.get("stream_id") == old_stream:
+                continue
+            if event == "server_closing":
+                raise Unavailable("server closing")
+            if frame.get("stream_id") is None and "seq" not in frame:
+                continue  # controller events ahead of the first join
+            seq += 1
+            if (
+                frame["stream_id"] != stream
+                or frame["session_id"] != session
+                or type(frame.get("seq")) is not int
+                or frame["seq"] != seq
+            ):
+                raise ThreadInvariant("invalid subscription sequence")
+            if event == "approval_request":
+                raise Unavailable(
+                    "approval projection is deferred", "approval_unsupported"
+                )
+            if event == "agent_end":
+                return
