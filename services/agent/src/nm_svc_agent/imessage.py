@@ -1,7 +1,9 @@
-"""Linq iMessage text transport for the main thread (NM-7 slice S5A-1).
+"""Linq iMessage channel for the main thread: text transport (NM-7 S5A-1) and the
+poll adapter (S5A-2).
 
 Dormant: no module imports this file, and nothing here reads the environment at
-import. The S5A-2 poll adapter will own the loop, the tables, and the decisions.
+import. Nothing starts `IMessageAdapter.run`, and it returns at once unless
+NM_AGENT_IMESSAGE_ENABLED is exactly `true` and every secret parses.
 
 The transport only makes outbound HTTPS requests to one fixed Linq host. It has no
 listener, no webhook, and no call that provisions or changes a number. It handles
@@ -39,6 +41,7 @@ slice-6 no-send check must confirm each one before the channel is enabled:
     used only by `check`).
 """
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -48,16 +51,31 @@ import re
 import ssl
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from http.client import HTTPException, HTTPSConnection
 from typing import Literal
 from urllib.parse import quote, urlencode
 
+from nm_core.db import connect, transaction
+
+from .main_thread import (
+    ChannelEvent,
+    Presentation,
+    StopRefused,
+    ThreadInvariant,
+    _receipt,
+)
+from .zeta_client import Unavailable
+
 LINQ_HOST = "api.linqapp.com"
 API_PREFIX = "/api/partner/v3"
-TIMEOUT_SECONDS = 20
+TIMEOUT_SECONDS = 20  # one socket operation
+REQUEST_DEADLINE = 60  # one whole request: connect, send, and read
+READ_SIZE = 64 * 1024
 MAX_BODY_BYTES = 1024 * 1024
 RETRIES = 2
 MAX_RETRY_AFTER_SECONDS = 30
@@ -147,11 +165,6 @@ class Config:
     @property
     def allowlist(self) -> frozenset[str]:
         return frozenset({self.sender})
-
-    @property
-    def digest_key(self) -> bytes:
-        """A local key for `sender_digest`, derived from the API key."""
-        return hmac.digest(self.api_key.encode(), b"nm-agent-imessage-digest", "sha256")
 
     def __repr__(self):
         return f"Config(enabled={self.enabled}, <redacted>)"
@@ -388,15 +401,40 @@ def _is_uuid(value) -> bool:
     return isinstance(value, str) and _UUID.fullmatch(value) is not None
 
 
-def _https(method, target, body, headers):
+def _https(method, target, body, headers, *, clock=time.monotonic):
+    """One request within REQUEST_DEADLINE.
+
+    Each socket operation waits at most the time left (and at most
+    TIMEOUT_SECONDS), so a slow trickle cannot stretch the read past the deadline.
+    Name resolution is not bounded by it.
+    """
+    deadline = clock() + REQUEST_DEADLINE
+
+    def left():
+        remaining = deadline - clock()
+        if remaining <= 0:
+            raise TimeoutError("linq request deadline")
+        return min(TIMEOUT_SECONDS, remaining)
+
     connection = HTTPSConnection(
         LINQ_HOST, 443, timeout=TIMEOUT_SECONDS, context=ssl.create_default_context()
     )
     try:
+        connection.connect()
+        sock = connection.sock  # the response reads through this socket
+        sock.settimeout(left())
         connection.request(method, target, body=body, headers=dict(headers))
+        sock.settimeout(left())
         response = connection.getresponse()
-        data = response.read(MAX_BODY_BYTES + 1)
-        return response.status, {k.lower(): v for k, v in response.getheaders()}, data
+        data = bytearray()
+        while len(data) <= MAX_BODY_BYTES:
+            sock.settimeout(left())
+            piece = response.read1(min(READ_SIZE, MAX_BODY_BYTES + 1 - len(data)))
+            if not piece:
+                break
+            data += piece
+        headers = {k.lower(): v for k, v in response.getheaders()}
+        return response.status, headers, bytes(data)
     finally:
         connection.close()
 
@@ -460,8 +498,10 @@ class Linq:
             path,
             {"limit": PAGE_LIMIT},
             MESSAGE_PAGES,
-            lambda page: any(
-                (t := parse_time(r.get("created_at"))) and t <= since for r in page
+            # Newest first: the page's last record is its oldest. A reconciled
+            # record earlier in the page does not end the read.
+            lambda page: bool(
+                page and (t := parse_time(page[-1].get("created_at"))) and t <= since
             ),
         )
         unique, seen = [], set()
@@ -583,7 +623,7 @@ def _json_object(data: bytes) -> dict:
         raise LinqError("too_large")
     try:
         value = json.loads(data)
-    except ValueError:
+    except ValueError, RecursionError:
         raise LinqError("malformed") from None
     if not isinstance(value, dict):
         raise LinqError("malformed")
@@ -594,7 +634,7 @@ def _error(status, headers, data) -> LinqError:
     code = trace_id = retry_after = None
     try:
         value = json.loads(data) if len(data) <= MAX_BODY_BYTES else None
-    except ValueError:
+    except ValueError, RecursionError:
         value = None
     if isinstance(value, dict):
         detail = value.get("error")
@@ -640,6 +680,552 @@ def _retry_delay(error: LinqError, attempt: int) -> float | None:
         if 0 <= error.retry_after <= MAX_RETRY_AFTER_SECONDS:
             return float(error.retry_after)
     return None
+
+
+# The S5A-2 poll adapter. One task polls Linq every POLL_SECONDS, decides each
+# inbound message once, and texts the channel's outbound rows. Its tables hold
+# keyed digests of chat and message ids, never the ids, numbers, or text: the
+# core tables are the only store of those.
+
+POLL_SECONDS = 30
+OUTBOX_SECONDS = 2
+BACKOFF_FLOOR, BACKOFF_CEILING = 30, 300
+HOUR_LIMIT, DAY_LIMIT = 30, 50
+MAX_INBOUND_UNITS = 8000
+PRESENTATION = Presentation(
+    format="plain_text", verbosity="short", max_chunk_chars=CHUNK_UNITS
+)
+# One fixed text per triggering message. `stop` records a stop that acted: the
+# turn's own projection answers it, so it sends nothing.
+NOTICES = {
+    "queued": "queued behind current work",
+    "limit": "message limit reached; try again later",
+    "attachment": "text only for now; please send it as text",
+    "too_long": "that message is too long; please send a shorter one",
+    "nothing_running": "nothing is running",
+    "stop": None,
+}
+# Linq will never accept this text for this chat: drop it so it cannot block the
+# outbox. `opted_out` is the carrier opt-out (403, code 2024).
+UNDELIVERABLE = ("opted_out", "rejected", "not_found")
+
+_ADAPTER_SCHEMA = (
+    # The digest key is the adapter's own random key, independent of the API key,
+    # so a key rotation keeps every digest (and the D9 counts) stable.
+    """CREATE TABLE IF NOT EXISTS imessage_state (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        digest_key BLOB NOT NULL, enabled_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS imessage_sync (
+        external_thread TEXT PRIMARY KEY, floor_at TEXT NOT NULL,
+        latest_created_at TEXT, latest_message_id TEXT, latest_stop_at TEXT,
+        last_success_at TEXT, retry_at TEXT, retry_delay_seconds INTEGER
+    )""",
+    """CREATE TABLE IF NOT EXISTS imessage_admission (
+        external_message_id TEXT PRIMARY KEY, sender_digest TEXT NOT NULL,
+        accepted_at TEXT NOT NULL
+    )""",
+    """CREATE INDEX IF NOT EXISTS imessage_admission_window
+        ON imessage_admission(sender_digest, accepted_at)""",
+    """CREATE TABLE IF NOT EXISTS imessage_notices (
+        external_message_id TEXT PRIMARY KEY, kind TEXT NOT NULL, sent_at TEXT
+    )""",
+)
+
+
+def _iso(value: datetime) -> str:
+    return value.astimezone(UTC).isoformat(timespec="microseconds")
+
+
+def _initialize(now):
+    with closing(connect("agent")) as db, transaction(db, write=True):
+        for statement in _ADAPTER_SCHEMA:
+            db.execute(statement)
+        db.execute(
+            "INSERT OR IGNORE INTO imessage_state VALUES (1,?,?)", (os.urandom(32), now)
+        )
+        row = db.execute("SELECT digest_key,enabled_at FROM imessage_state").fetchone()
+        return bytes(row[0]), row[1]
+
+
+def _sync(db, thread, floor):
+    db.execute(
+        "INSERT OR IGNORE INTO imessage_sync(external_thread,floor_at) VALUES (?,?)",
+        (thread, floor),
+    )
+    return dict(
+        db.execute(
+            "SELECT * FROM imessage_sync WHERE external_thread=?", (thread,)
+        ).fetchone()
+    )
+
+
+def _admit(db, message, sender, now):
+    """D9: count and admit once, or refuse with a pending `limit` notice."""
+    if db.execute(
+        "SELECT 1 FROM imessage_admission WHERE external_message_id=?", (message,)
+    ).fetchone():
+        return True
+    day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    hour, today = db.execute(
+        """SELECT count(*) FILTER (WHERE accepted_at>?), count(*) FILTER (WHERE accepted_at>=?)
+        FROM imessage_admission WHERE sender_digest=?""",
+        (_iso(now - timedelta(hours=1)), _iso(day), sender),
+    ).fetchone()
+    if hour >= HOUR_LIMIT or today >= DAY_LIMIT:
+        db.execute(
+            "INSERT OR IGNORE INTO imessage_notices VALUES (?,'limit',NULL)", (message,)
+        )
+        return False
+    db.execute(
+        "INSERT INTO imessage_admission VALUES (?,?,?)", (message, sender, _iso(now))
+    )
+    return True
+
+
+class _Halt(Exception):
+    """Stop this chat's pass at the current message; keep the watermark before it."""
+
+    def __init__(self, reason, *, linq=False):
+        super().__init__(reason)
+        self.reason = reason
+        self.linq = linq
+
+
+class IMessageAdapter:
+    """The poll adapter on the main-thread service.
+
+    `service` is the MainThreadService: `enqueue`, `cancel`, `abort`, and its
+    thread's `queue`, `next_outbound`, and `ack_outbound`. Authority is always
+    `read_only`: a text can never approve or mutate, and a "yes" is plain text.
+    """
+
+    def __init__(
+        self,
+        service,
+        *,
+        environ: Mapping[str, str] | None = None,
+        transport: Transport = _https,
+        sleep: Callable[[float], None] = time.sleep,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ):
+        self.service = service
+        self._environ = environ
+        self._transport = transport
+        self._sleep = sleep
+        self._now = now
+        self._config = self._linq = self._key = self._enabled_at = None
+        self._retry_at = None
+        self._delay = 0
+        self._state = "disabled"
+        self._reason = None
+        self._chats = 0
+        self._last_success = None
+        self._counts = Counter()
+
+    def __repr__(self):
+        return f"IMessageAdapter(state={self._state})"
+
+    def status(self) -> dict:
+        """Counts, timestamps, and reason codes only."""
+        return {
+            "state": self._state,
+            "reason": self._reason,
+            "chats": self._chats,
+            "last_success_at": self._last_success,
+            "retry_at": self._retry_at and _iso(self._retry_at),
+            "counts": dict(self._counts),
+        }
+
+    def configure(self) -> bool:
+        """Parse the settings; true only when enabled and every secret parses."""
+        try:
+            config = Config.from_env(
+                os.environ if self._environ is None else self._environ
+            )
+        except ConfigError:
+            self._state, self._reason = "disabled", "config_invalid"
+            return False
+        if not config.enabled:
+            self._state, self._reason = "disabled", None
+            return False
+        self._config = config
+        self._linq = Linq(config, transport=self._transport, sleep=self._sleep)
+        self._state, self._reason = "starting", None
+        return True
+
+    async def run(self, stop: asyncio.Event) -> None:
+        """Poll and send until `stop`. Nothing raises out of it."""
+        if not self.configure():
+            _LOG.info("imessage adapter disabled reason=%s", self._reason)
+            return
+        loop = asyncio.get_running_loop()
+        next_poll = loop.time()
+        while not stop.is_set():
+            if loop.time() >= next_poll:
+                await self._guard(self.poll)
+                next_poll = loop.time() + POLL_SECONDS
+            await self._guard(self.drain)
+            wait = max(0, min(OUTBOX_SECONDS, next_poll - loop.time()))
+            try:
+                await asyncio.wait_for(stop.wait(), wait)
+            except TimeoutError:
+                pass
+
+    async def _guard(self, step):
+        try:
+            await step()
+        except Exception as exc:  # noqa: BLE001 - the loop must survive any failure
+            _LOG.error("imessage step failed error=%s", type(exc).__name__)
+            self._backoff("internal_error")
+
+    # inbound
+
+    async def poll(self) -> None:
+        """One pass over every direct chat of the line and the allowed sender."""
+        await self._open()
+        if self._retry_at and self._now() < self._retry_at:
+            return
+        try:
+            records = await asyncio.to_thread(self._linq.list_chats)
+        except LinqError as error:
+            self._backoff(f"linq_{error.reason}")
+            return
+        chats = sorted(
+            {
+                chat
+                for chat in (
+                    direct_chat(r, self._config.line, self._config.allowlist)
+                    for r in records
+                )
+                if chat
+            }
+        )
+        self._chats = len(chats)
+        problem = None
+        for chat in chats:
+            try:
+                problem = await self._poll_chat(chat) or problem
+            except _Halt as halt:
+                problem = halt.reason
+                if not halt.linq:
+                    self._backoff(halt.reason)  # the engine: stop every chat
+                    break
+        if problem is None:
+            self._ok()
+        else:
+            self._degrade(problem)
+        _LOG.info(
+            "imessage poll chats=%s state=%s reason=%s",
+            len(chats),
+            self._state,
+            self._reason,
+        )
+
+    async def _poll_chat(self, chat):
+        thread = self._digest("chat", chat)
+        sync = await self._db(lambda db: _sync(db, thread, self._enabled_at), True)
+        now = self._now()
+        if sync["retry_at"] and now < datetime.fromisoformat(sync["retry_at"]):
+            return "linq_backoff"
+        floor = datetime.fromisoformat(sync["floor_at"])
+        mark = sync["latest_created_at"]
+        mark = (
+            (datetime.fromisoformat(mark), sync["latest_message_id"]) if mark else None
+        )
+        since = max(floor, mark[0] if mark else floor) - POLL_OVERLAP
+        try:
+            read = await asyncio.to_thread(self._linq.list_messages, chat, since)
+        except LinqError as error:
+            await self._chat_backoff(thread)
+            raise _Halt(f"linq_{error.reason}", linq=True) from None
+        latest = mark
+        try:
+            for record in read.records:
+                await self._decide(chat, thread, record, floor)
+                created = parse_time(record.get("created_at"))
+                if created is not None:
+                    key = (created, self._digest("message", str(record.get("id"))))
+                    latest = key if latest is None else max(latest, key)
+        except _Halt as halt:
+            if halt.linq:
+                await self._chat_backoff(thread)
+            raise
+        finally:
+            await self._save_watermark(thread, latest)
+        await self._db(
+            lambda db: db.execute(
+                """UPDATE imessage_sync SET last_success_at=?,retry_at=NULL,
+                retry_delay_seconds=NULL WHERE external_thread=?""",
+                (_iso(self._now()), thread),
+            ),
+            True,
+        )
+        if not read.complete:
+            # The page cap ended the read before the watermark: older messages
+            # in the gap are not replayed. Visible in status, once per pass.
+            _LOG.warning("imessage poll gap records=%s", len(read.records))
+            self._counts["gaps"] += 1
+            return "poll_gap"
+        return None
+
+    async def _save_watermark(self, thread, latest):
+        if latest is None:
+            return
+        await self._db(
+            lambda db: db.execute(
+                """UPDATE imessage_sync SET latest_created_at=?,latest_message_id=?
+                WHERE external_thread=?""",
+                (_iso(latest[0]), latest[1], thread),
+            ),
+            True,
+        )
+
+    async def _decide(self, chat, thread, record, floor):
+        """Decide one record: ignore, notice, stop, or admit. Raises _Halt to retry."""
+        message = inbound(record, chat, self._config.allowlist)
+        if message is None or message.created_at < floor:
+            return  # not from the sender, or before the first enable
+        digest = self._digest("message", message.message_id)
+        notice = await self._db(
+            lambda db: db.execute(
+                "SELECT kind,sent_at FROM imessage_notices WHERE external_message_id=?",
+                (digest,),
+            ).fetchone()
+        )
+        if notice is not None:
+            if notice["sent_at"] is None:
+                await self._send_notice(chat, digest, notice["kind"])
+            return
+        kind = classify(message.text) if message.kind == "text" else message.kind
+        stamp = _iso(message.created_at)
+        if kind == "carrier_stop":
+            # No turn and no reply. Linq enforces the opt-out too.
+            await self._db(
+                lambda db: db.execute(
+                    """UPDATE imessage_sync SET latest_stop_at=? WHERE external_thread=?
+                    AND (latest_stop_at IS NULL OR latest_stop_at<?)""",
+                    (stamp, thread, stamp),
+                ),
+                True,
+            )
+            self._counts["carrier_stops"] += 1
+            return
+        # A later normal message ends a carrier opt-out.
+        await self._db(
+            lambda db: db.execute(
+                """UPDATE imessage_sync SET latest_stop_at=NULL
+                WHERE external_thread=? AND latest_stop_at<?""",
+                (thread, stamp),
+            ),
+            True,
+        )
+        if kind == "empty":
+            return
+        if kind == "attachment_only":
+            await self._notice(chat, digest, "attachment")
+        elif kind == "conversational_stop":
+            stopped = await self._stop(chat)
+            await self._notice(chat, digest, "stop" if stopped else "nothing_running")
+        elif utf16_units(message.text) > MAX_INBOUND_UNITS:
+            await self._notice(chat, digest, "too_long")
+        else:
+            await self._admit(chat, digest, message)
+
+    async def _admit(self, chat, digest, message):
+        route = ("imessage", chat, message.message_id)
+        thread = self.service.thread
+        if await thread._db(lambda db: _receipt(db, route)):
+            return  # decided in an earlier pass
+        sender = sender_digest(message.sender, self._key)
+        if not await self._db(lambda db: _admit(db, digest, sender, self._now()), True):
+            self._counts["limited"] += 1
+            await self._send_notice(chat, digest, "limit")
+            return
+        event = ChannelEvent(
+            channel="imessage",
+            external_thread=chat,
+            external_message_id=message.message_id,
+            sent_at=message.sent_at or message.created_at,
+            text=message.text,
+            authority="read_only",
+            presentation=PRESENTATION,
+        )
+        try:
+            receipt = await self.service.enqueue(event)
+        except Unavailable:
+            raise _Halt("engine_unavailable") from None
+        except ThreadInvariant:
+            raise _Halt("admission_invalid") from None
+        if receipt.state != "accepted":
+            _LOG.info("imessage refused by core reason=%s", receipt.reason)
+            self._counts["refused"] += 1
+            await self._notice(chat, digest, "limit")
+            return
+        self._counts["accepted"] += 1
+        state = await thread.queue()
+        waiting = next((i for i in state["queue"] if i["event_id"] == receipt.id), None)
+        if waiting and (waiting["position"] > 1 or state["active"] is not None):
+            await self._notice(chat, digest, "queued")
+
+    async def _stop(self, chat) -> bool:
+        """Stop this chat's events. The core refuses any other thread's or web event."""
+        state = await self.service.thread.queue()
+        items = [state["active"]] if state["active"] else []
+        stopped = False
+        for item in items + state["queue"]:
+            if item["channel"] != "imessage":
+                continue
+            scope = {"channel": "imessage", "external_thread": chat}
+            try:
+                if item["state"] == "queued":
+                    try:
+                        stopped |= await self.service.cancel(item["event_id"], **scope)
+                        continue
+                    except StopRefused:
+                        pass  # dispatched since the read: abort it instead
+                stopped |= await self.service.abort(item["event_id"], **scope)
+            except StopRefused:
+                continue  # ended since the read
+        return stopped
+
+    # notices and outbound
+
+    async def _notice(self, chat, digest, kind):
+        await self._db(
+            lambda db: db.execute(
+                "INSERT OR IGNORE INTO imessage_notices VALUES (?,?,NULL)",
+                (digest, kind),
+            ),
+            True,
+        )
+        await self._send_notice(chat, digest, kind)
+
+    async def _send_notice(self, chat, digest, kind):
+        text = NOTICES.get(kind)
+        if text is not None:
+            key = idempotency_key(f"notice-{digest}", 0)
+            if failed := await self._send(chat, text, key):
+                raise _Halt(failed, linq=True)
+            self._counts[f"notice_{kind}"] += 1
+        await self._db(
+            lambda db: db.execute(
+                "UPDATE imessage_notices SET sent_at=? WHERE external_message_id=?",
+                (_iso(self._now()), digest),
+            ),
+            True,
+        )
+
+    async def _send(self, chat, text, key) -> str | None:
+        """Send one text; return the reason of a retryable failure, else None.
+
+        An undeliverable text counts as done (dropped) so it cannot block the
+        channel."""
+        try:
+            await asyncio.to_thread(self._linq.send_text, chat, text, key)
+        except LinqError as error:
+            if error.reason in UNDELIVERABLE:
+                _LOG.warning("imessage text dropped reason=%s", error.reason)
+                self._counts["dropped"] += 1
+                return None
+            self._degrade(f"linq_{error.reason}")
+            return f"linq_{error.reason}"
+        except ValueError:
+            _LOG.warning("imessage text dropped reason=invalid")
+            self._counts["dropped"] += 1
+        return None
+
+    async def drain(self) -> None:
+        """Text every unacknowledged outbound row, oldest first.
+
+        Each chunk keeps a stable idempotency key, so after a lost ack the resend
+        makes no second text. The ack follows only after every chunk is accepted.
+        """
+        await self._open()
+        thread = self.service.thread
+        done = set()  # a row whose ack did not hold waits for the next drain
+        while (out := await thread.next_outbound("imessage")) is not None:
+            if out.id in done:
+                return
+            done.add(out.id)
+            digest = self._digest("chat", out.external_thread)
+            sync = await self._db(
+                lambda db, chat=digest: _sync(db, chat, self._enabled_at), True
+            )
+            if sync["retry_at"] and self._now() < datetime.fromisoformat(
+                sync["retry_at"]
+            ):
+                return
+            if sync["latest_stop_at"] is None:
+                size = out.presentation.max_chunk_chars or CHUNK_UNITS
+                for index, text in enumerate(chunks(out.payload, size)):
+                    key = idempotency_key(out.id, index)
+                    if await self._send(out.external_thread, text, key):
+                        await self._chat_backoff(digest)
+                        return
+                self._counts["outbound_sent"] += 1
+            else:
+                _LOG.info("imessage reply dropped reason=carrier_opt_out")
+                self._counts["dropped"] += 1
+            await thread.ack_outbound("imessage", out.id)
+
+    # state
+
+    async def _open(self):
+        if self._config is None and not self.configure():
+            raise ConfigError("the iMessage channel is not enabled")
+        if self._key is None:
+            self._key, enabled = await asyncio.to_thread(_initialize, _iso(self._now()))
+            self._enabled_at = enabled
+
+    def _digest(self, kind, value):
+        return hmac.new(self._key, f"{kind}\0{value}".encode(), "sha256").hexdigest()[
+            :32
+        ]
+
+    async def _db(self, operation, write=False):
+        def run():
+            with closing(connect("agent")) as db, transaction(db, write=write):
+                return operation(db)
+
+        task = asyncio.create_task(asyncio.to_thread(run))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+
+    async def _chat_backoff(self, thread):
+        def write(db):
+            row = db.execute(
+                "SELECT retry_delay_seconds FROM imessage_sync WHERE external_thread=?",
+                (thread,),
+            ).fetchone()
+            delay = min(
+                max(BACKOFF_FLOOR, 2 * ((row and row[0]) or 0)), BACKOFF_CEILING
+            )
+            db.execute(
+                """UPDATE imessage_sync SET retry_at=?,retry_delay_seconds=?
+                WHERE external_thread=?""",
+                (_iso(self._now() + timedelta(seconds=delay)), delay, thread),
+            )
+
+        await self._db(write, True)
+
+    def _backoff(self, reason):
+        self._delay = min(max(BACKOFF_FLOOR, 2 * self._delay), BACKOFF_CEILING)
+        self._retry_at = self._now() + timedelta(seconds=self._delay)
+        self._degrade(reason)
+
+    def _degrade(self, reason):
+        if self._state != "disabled":
+            self._state, self._reason = "degraded", reason
+        _LOG.warning("imessage degraded reason=%s", reason)
+
+    def _ok(self):
+        self._delay, self._retry_at = 0, None
+        self._state, self._reason = "ready", None
+        self._last_success = _iso(self._now())
 
 
 def check(config: Config, client: Linq, out=sys.stdout) -> int:
