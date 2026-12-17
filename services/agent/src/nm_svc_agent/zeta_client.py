@@ -23,12 +23,13 @@ from ._main_replay import (
     association_items,
     completed_turns,
     notification_id,
+    tool_identity,
     z2_context,
     z2_work,
 )
 from .approvals import Approvals, execute
 from .conversations import DEFAULT_TITLE, context_label, key, message, now
-from .main_thread import ThreadInvariant
+from .main_thread import ThreadInvariant, host_context, tool_message
 from .registry import RegistryError
 from .tools import NM_DESCRIBE, NM_QUERY, NM_WRITE, selection
 
@@ -64,6 +65,8 @@ MAIN_FEATURES = (
     "session_tree_budget_v1",
     "session_tree_budget_windows_v1",
     "abort_scope",
+    context.FEATURE,  # send_host_context: the channel envelope (D4)
+    "session_history_fidelity",  # tool rows and cards from history (D6)
 )
 # An admission never waits longer than this for the resident controller.
 ENQUEUE_DEADLINE = 5
@@ -1602,6 +1605,7 @@ class MainThreadRunner:
         self._getter = None
         self._abort_proof = None
         self._aborts_sent = set()
+        self._delta = (None, "")  # (stream, text) of the live reply view
 
     async def register_cause(self, event_id, *, work, context, ttl_seconds=None):
         """Stage an immutable local registration for the next controller wake."""
@@ -2239,12 +2243,18 @@ class MainThreadRunner:
         elif not event.text:
             await self.thread.transition(event.id, "failed", "invalid_delivery_text")
         else:
-            await self._send(client, session, event)
+            try:
+                envelope = host_context(event)
+            except context.ContextError:
+                # Refused before send: zeta would reject it and deliver nothing.
+                await self.thread.transition(event.id, "failed", "context_too_large")
+            else:
+                await self._send(client, session, event, envelope)
         await self.thread.ready()
         await self._publish_committed()
         return True
 
-    async def _send(self, client, session, event):
+    async def _send(self, client, session, event, envelope):
         policy, _ = delivery_policy(event.authority)
         result = await client.call(
             "send",
@@ -2252,6 +2262,7 @@ class MainThreadRunner:
             delivery_id=event.delivery_id,
             text=event.text,
             delivery_tool_policy=policy,
+            host_context=envelope,
         )
         require_policy(result.get(Z1_POLICY), event.authority)
         if result.get("accepted") is not True or result.get("session_id") != session:
@@ -2470,18 +2481,61 @@ class MainThreadRunner:
         if type(result.get("aborted")) is not bool:
             raise Unavailable("invalid abort reply")
 
+    def _frame_queued(self, client):
+        return (
+            self._getter is not None and self._getter.done()
+        ) or not client.events.empty()
+
+    async def _publish_live(self, session, stream, frame):
+        """Ephemeral views of a running turn; committed rows replace them (D6)."""
+        if self._publish is None:
+            return
+        event = frame["event"]
+        if event == "assistant_delta" and frame.get("kind") == "assistant":
+            delta = frame.get("delta")
+            if isinstance(delta, str):
+                text = self._delta[1] if self._delta[0] == stream else ""
+                self._delta = (stream, (text + delta)[:64_000])
+                identity = key("main-delta", session, stream)
+                await self._publish_view(
+                    "delta", {"id": identity, "text": self._delta[1]}
+                )
+        elif event in ("tool_start", "tool_end"):
+            try:
+                call_id, name = tool_identity(frame)
+            except ThreadInvariant:
+                return  # history decides; a live view is only a hint
+            result = frame.get("tool_result")
+            status = (
+                "running"
+                if event == "tool_start"
+                else "error"
+                if not isinstance(result, dict) or result.get("is_error") is not False
+                else "done"
+            )
+            await self._publish_view(
+                "tool", tool_message(session, call_id, name, status)
+            )
+
     async def _wait_for_turn(self, client, session, stream, old_stream, active):
         seq = 0
-        await self._abort_if_proven(client, active)
+        # Frames that arrived after the join go through the tracker before
+        # the first abort, so a queued terminal ends the proof first.
+        drained = False
         while True:
+            if not drained and not self._frame_queued(client):
+                drained = True
+                await self._abort_if_proven(client, active)
             frame = await self._next_live(client, session, stream, old_stream, seq)
             if frame is None:
                 await self._on_local_wake(client, session)
-                await self._abort_if_proven(client, active)
+                if drained:
+                    await self._abort_if_proven(client, active)
                 continue
             seq += 1
             event = frame["event"]
             proven = self._track_foreground(frame, active)
+            await self._publish_live(session, stream, frame)
             if event == WINDOW_CHANGED:
                 return  # Publish from ordered durable history, even mid-turn.
             if event in ("agent_end", "error", "turn_aborted"):
@@ -2493,5 +2547,5 @@ class MainThreadRunner:
                 "delivery_tool_policy_changed",
             ):
                 return
-            if proven:
+            if proven and drained:
                 await self._abort_if_proven(client, active)

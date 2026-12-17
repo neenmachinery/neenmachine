@@ -20,6 +20,7 @@ from uuid import uuid4
 from nm_core.db import BUSY_TIMEOUT, DatabaseBusy, connect, transaction
 
 from .approvals import GENERALIZED
+from .context import MAX_BYTES, invalid, too_large
 from .conversations import _Database, insert_conversation, key, message, now
 
 EVENT_LIMIT = 200
@@ -47,6 +48,8 @@ class ChannelEvent:
     text: str
     authority: Literal["interactive", "read_only"]
     presentation: Presentation
+    # A web event's resolved page context ({"data", "label"}), stored as sent.
+    context: dict | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +77,18 @@ class Delivery:
     text: str
     state: str
     authority: str
+    channel: str
+    sent_at: str
+    format: str
+    verbosity: str
+    max_chunk_chars: int
+    context: str | None  # canonical JSON, byte-identical on every retry
+
+
+# The effective authority: only web work keeps its stored interactive bound.
+_DELIVERY = """id,delivery_id,text,state,
+    CASE WHEN channel='web' THEN authority ELSE 'read_only' END,
+    channel,sent_at,format,verbosity,max_chunk_chars,context"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +105,8 @@ class ReplayTurn:
     delivery_id: str | None
     replies: tuple[tuple[str, str], ...]
     associations: tuple[tuple[str, str, str, str], ...] = ()
+    # (replies before it, call_id, name, "done" | "error"), in history order.
+    tools: tuple[tuple[int, str, str, str], ...] = ()
 
 
 class ThreadInvariant(ValueError):
@@ -124,6 +141,7 @@ _SCHEMA = (
         max_chunk_chars INTEGER NOT NULL CHECK (max_chunk_chars >= 0),
         state TEXT NOT NULL DEFAULT 'queued',
         delivery_id TEXT NOT NULL UNIQUE,
+        context TEXT,
         UNIQUE (channel, external_thread, external_message_id),
         UNIQUE (id, channel)
     )""",
@@ -208,6 +226,7 @@ def _open():
                 (uuid4().hex,),
             )
         for table, columns in (
+            ("main_thread_events", ("context",)),
             ("main_thread_runner", ("budget_window",)),
             ("main_thread_causes", ("expected_source", "owned_source", "owned_wake")),
             ("main_thread_terminals", ("requested_by",)),
@@ -315,6 +334,56 @@ def _validate_inbound(event):
         "read_only",
     ):
         raise ValueError("Invalid event authority.")
+    page = event.context
+    if page is not None and (
+        event.channel != "web"
+        or not isinstance(page, dict)
+        or set(page) != {"data", "label"}
+        or not isinstance(page["label"], str)
+    ):
+        raise invalid()
+
+
+def _canonical(value):
+    # zeta's host_context size: compact sorted JSON without ASCII escaping.
+    try:
+        return json.dumps(
+            value,
+            allow_nan=False,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    except TypeError, ValueError, UnicodeError, RecursionError:
+        raise invalid() from None
+
+
+def host_context(delivery: Delivery) -> dict:
+    """The data-only channel envelope sent with a delivery (D4).
+
+    Built only from stored columns, so a retried send is byte-identical. Holds
+    no external address. Raises ContextError 413 when it exceeds zeta's limit.
+    """
+    data = {
+        "kind": "channel_event",
+        "schema": 1,
+        "channel": delivery.channel,
+        "event_id": delivery.id,
+        "sent_at": delivery.sent_at,
+        "authority": delivery.authority,
+        "reply": {
+            "channel": delivery.channel,
+            "format": delivery.format,
+            "verbosity": delivery.verbosity,
+            "max_chunk_chars": delivery.max_chunk_chars,
+        },
+    }
+    if delivery.context is not None:
+        data["page_context"] = json.loads(delivery.context)
+    value = {"label": "channel event", "data": data}
+    if len(_canonical(value)) > MAX_BYTES:
+        raise too_large()
+    return value
 
 
 def _enqueue(db, event, route, bound, snapshot):
@@ -335,22 +404,38 @@ def _write_receipt(db, event, route, received, reason):
     delivery = str(uuid4()) if accepted else None
     if accepted:
         policy = event.presentation
+        stored = Delivery(
+            identity,
+            delivery,
+            event.text,
+            "queued",
+            effective_authority(event.channel, event.authority),
+            event.channel,
+            event.sent_at.astimezone(UTC).isoformat(timespec="microseconds"),
+            policy.format,
+            policy.verbosity,
+            policy.max_chunk_chars,
+            None if event.context is None else _canonical(event.context).decode(),
+        )
+        host_context(stored)  # refuse an oversized envelope before any send
         db.execute(
             """INSERT INTO main_thread_events
                (id,conversation_id,channel,external_thread,external_message_id,
-                sent_at,text,authority,format,verbosity,max_chunk_chars,delivery_id)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                sent_at,text,authority,format,verbosity,max_chunk_chars,delivery_id,
+                context)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 identity,
                 conversation,
                 *route,
-                event.sent_at.astimezone(UTC).isoformat(timespec="microseconds"),
+                stored.sent_at,
                 event.text,
-                effective_authority(event.channel, event.authority),
+                stored.authority,
                 policy.format,
                 policy.verbosity,
                 policy.max_chunk_chars,
                 delivery,
+                stored.context,
             ),
         )
     db.execute(
@@ -583,9 +668,9 @@ class MainThread:
 
         def read(db):
             messages = [
-                dict(row)
+                dict(row) | {"tool": row["tool"] and json.loads(row["tool"])}
                 for row in db.execute(
-                    """SELECT rowid AS seq,id,role,text,created_at,delivery_id
+                    """SELECT rowid AS seq,id,role,text,created_at,delivery_id,tool
                     FROM messages WHERE conversation_id=? AND rowid>?
                     ORDER BY rowid LIMIT 128""",
                     (self.conversation_id, after),
@@ -604,10 +689,13 @@ class MainThread:
         def write(db):
             if active := _active(db):
                 return active
-            row = db.execute("""UPDATE main_thread_events SET state='dispatching'
+            row = db.execute(
+                """UPDATE main_thread_events SET state='dispatching'
                 WHERE seq=(SELECT seq FROM main_thread_events WHERE state='queued'
                            ORDER BY sent_at,seq LIMIT 1) AND state='queued'
-                RETURNING id,delivery_id,text,state, CASE WHEN channel='web' THEN authority ELSE 'read_only' END""").fetchone()
+                RETURNING """
+                + _DELIVERY
+            ).fetchone()
             return Delivery(*row) if row else None
 
         return await self._db(write, write=True)
@@ -784,8 +872,10 @@ class MainThread:
 
 
 def _active(db):
-    row = db.execute("""SELECT id,delivery_id,text,state, CASE WHEN channel='web' THEN authority ELSE 'read_only' END FROM main_thread_events
-        WHERE state IN ('dispatching','running')""").fetchone()
+    row = db.execute(
+        f"""SELECT {_DELIVERY} FROM main_thread_events
+        WHERE state IN ('dispatching','running')"""
+    ).fetchone()
     return Delivery(*row) if row else None
 
 
@@ -964,7 +1054,8 @@ def _project_turn(db, conversation, session, turn):
         and _stop_requester(db, event["id"]) == "web"
     ):
         notice = ("main-stop-notice", STOP_NOTICE)
-    for source_id, text in turn.replies:
+    for index, (source_id, text) in enumerate(turn.replies):
+        _project_tools(db, conversation, session, turn.tools, index)
         id = key("main-reply", session, source_id)
         _project_message(db, conversation, message(id, "assistant", text))
         if wake:
@@ -973,6 +1064,7 @@ def _project_turn(db, conversation, session, turn):
             )
         if texted and not notice:
             _record_outbound(db, owner, id, text)
+    _project_tools(db, conversation, session, turn.tools, len(turn.replies))
     if notice:
         _record_outbound(db, owner, key(notice[0], event["id"]), notice[1])
     if event:
@@ -986,6 +1078,29 @@ def _project_turn(db, conversation, session, turn):
         if state is None:
             raise ThreadInvariant("unknown delivery outcome")
         _transition(db, event["id"], state, turn.terminal)
+
+
+def tool_message(session, call_id, name, status):
+    """A tool card, keyed by its zeta call so replay and live views upsert it."""
+    id = key("main-tool", session, call_id)
+    summary = {"running": "Running", "done": "Complete", "error": "Failed"}[status]
+    tool = {
+        "call_id": id,
+        "name": name,
+        "approval_id": None,
+        "status": status,
+        "summary": summary,
+    }
+    return message(id, "tool", "", tool=tool)
+
+
+def _project_tools(db, conversation, session, tools, position):
+    # Tool cards stay in the web transcript; they are never texted.
+    for before, call_id, name, status in tools:
+        if before == position:
+            _project_message(
+                db, conversation, tool_message(session, call_id, name, status)
+            )
 
 
 def _project_message(db, conversation, value):

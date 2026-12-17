@@ -92,6 +92,7 @@ class MainPeer(Peer):
         self.hold_turn = False
         self.running_turn = False
         self.writer = None
+        self.envelopes = []
 
     async def handle(self, reader, writer):
         self.writer = writer
@@ -219,7 +220,12 @@ class MainPeer(Peer):
                     "delivery_id",
                     "text",
                     "delivery_tool_policy",
+                    "host_context",
                 }
+                envelope = params["host_context"]
+                assert envelope["label"] == "channel event"
+                assert envelope["data"]["kind"] == "channel_event"
+                self.envelopes.append(envelope)
                 authority = (
                     "interactive"
                     if params["delivery_tool_policy"]["approval_mode"] == "ask"

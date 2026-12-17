@@ -169,6 +169,7 @@ class Owner:
     starts: tuple = ()  # the wake's own turn_start rows
     cards: tuple = ()  # every notification card in the part
     replies: tuple[tuple[str, str], ...] = ()
+    tools: tuple[tuple[int, str, str, str], ...] = ()  # ReplayTurn.tools
 
 
 def classify_segment(segment, turn_id, active, idle):
@@ -195,13 +196,21 @@ def classify_segment(segment, turn_id, active, idle):
     zeta appends a delivery's acceptance (delivery_tool_policy_changed) and
     then its input at the next seq, so a later delivery's part starts at its
     acceptance row: the interrupted part before it never holds that policy.
+
+    Fidelity rows (session_history_fidelity) never open or end a part. A
+    delivered steer is a tagged user row plus its steer delivery_status row:
+    it is input to the part it lands in, or, as a steer-started successor
+    turn, an unowned wake (transcript only). Tool-use and tool-result rows,
+    with their image stubs, are the part's bounded tool rows; a malformed
+    one fails the whole segment closed.
     """
+    steered = _steered(segment)
     parts = []
-    while (opened := next(_inputs(segment), None)) is not None:
-        later = _next_opener(segment, opened, turn_id, active)
+    while (opened := next(_inputs(segment, steered), None)) is not None:
+        later = _next_opener(segment, opened, turn_id, active, steered)
         if (
             later is not None
-            and _is_input(segment[later])
+            and _is_input(segment[later], steered)
             and segment[later - 1].get("event") == "delivery_tool_policy_changed"
         ):
             later -= 1
@@ -217,17 +226,41 @@ def classify_segment(segment, turn_id, active, idle):
     return tuple(parts)
 
 
-def _is_input(row):
-    return row.get("role") == "user" and row.get("delivery_id") is not None
+def _is_input(row, steered):
+    return (
+        row.get("role") == "user"
+        and row.get("delivery_id") is not None
+        and row["delivery_id"] not in steered
+    )
 
 
-def _inputs(rows, start=0):
+def _inputs(rows, steered, start=0):
     for i in range(start, len(rows)):
-        if _is_input(rows[i]):
+        if _is_input(rows[i], steered):
             yield i
 
 
-def _next_opener(segment, opened, turn_id, active):
+def _steered(rows):
+    """Delivery ids of steers delivered in these rows; validates steer rows."""
+    steered = set()
+    for row in rows:
+        if row.get("event") != "delivery_status":
+            continue
+        identity = row.get("delivery_id")
+        if (
+            row.get("role") != "system"
+            or row.get("method") != "steer"
+            or row.get("status") not in ("delivered", "dropped")
+            or not isinstance(identity, str)
+            or not identity
+        ):
+            raise ThreadInvariant("invalid steer row")
+        if row["status"] == "delivered":
+            steered.add(identity)
+    return steered
+
+
+def _next_opener(segment, opened, turn_id, active, steered):
     """The index of the first opener after the input at `opened`, or None."""
     starts = [i for i, row in enumerate(segment) if row.get("event") == "turn_start"]
     # zeta refuses send once a wake is published, so the terminal's own wake
@@ -235,7 +268,7 @@ def _next_opener(segment, opened, turn_id, active):
     if any(i < opened and _start_id(segment[i]) == turn_id for i in starts):
         raise ThreadInvariant("ambiguous turn ownership")
     after = [i for i in starts if i > opened]
-    later = min([*after, *_inputs(segment, opened + 1)], default=None)
+    later = min([*after, *_inputs(segment, steered, opened + 1)], default=None)
     # The runner sends only after the active delivery is settled.
     if (
         later is not None
@@ -247,11 +280,14 @@ def _next_opener(segment, opened, turn_id, active):
 
 
 def _delivery_owner(rows, opened, interrupted):
+    _transcript(rows[:opened])  # validate rows ahead of the input
+    replies, tools = _transcript(rows[opened:])
     return Owner(
         "interrupted" if interrupted else "delivery",
         rows[opened]["delivery_id"],
         cards=_cards(rows),
-        replies=_replies(rows[opened:]),
+        replies=replies,
+        tools=tools,
     )
 
 
@@ -266,14 +302,18 @@ def _wake_owner(segment, turn_id):
     if any(own and i > own[0] for i, row in starts if i not in own):
         raise ThreadInvariant("history wake/terminal mismatch")
     if turn_id is None and not any(row.get("role") == "assistant" for row in segment):
+        _transcript(segment)  # validate, even when nothing is projected
         return Owner("empty", cards=_cards(segment))
     opened = own[0] if own else (starts[-1][0] if starts else 0)
+    _transcript(segment[:opened])
+    replies, tools = _transcript(segment[opened:])
     return Owner(
         "wake",
         turn_id=turn_id,
         starts=tuple(segment[i] for i in own),
         cards=_cards(segment),
-        replies=_replies(segment[opened:]),
+        replies=replies,
+        tools=tools,
     )
 
 
@@ -288,8 +328,59 @@ def _start_id(row):
     return data["turn_id"]
 
 
-def _replies(rows):
-    replies = []
+# Tool rows per turn: zeta bounds each field; this bounds the transcript.
+MAX_TOOL_ROWS = 256
+
+
+def _bounded(value, limit):
+    return (
+        isinstance(value, str)
+        and 1 <= len(value.encode()) <= limit
+        and value.isprintable()
+    )
+
+
+def tool_identity(part):
+    """(call id, name) of a block or frame holding `tool_call`; strict."""
+    call = part.get("tool_call")
+    if (
+        not isinstance(call, dict)
+        or not _bounded(call.get("id"), 256)
+        or not _bounded(call.get("name"), 128)
+        or not isinstance(call.get("arguments", {}), dict)
+        or type(call.get("arguments_truncated", False)) is not bool
+    ):
+        raise ThreadInvariant("invalid history tool call")
+    return call["id"], call["name"]
+
+
+def _tool_status(result):
+    """A tool result's terminal status; image blocks must be metadata stubs."""
+    blocks = result.get("content_blocks") or []
+    if (
+        not isinstance(result.get("content", ""), str)
+        or type(result.get("is_error")) is not bool
+        or type(result.get("is_canceled", False)) is not bool
+        or result.get("structured_content_truncated") not in (None, True, False)
+        or not isinstance(blocks, list)
+        or any(
+            not isinstance(block, dict)
+            or block.get("type") != "image"
+            or block.get("data_omitted") is not True
+            or "data" in block
+            for block in blocks
+        )
+    ):
+        raise ThreadInvariant("invalid history tool result")
+    return "error" if result["is_error"] or result.get("is_canceled") else "done"
+
+
+def _transcript(rows):
+    """Replies and bounded tool rows of one part, in history order (D6).
+
+    A call without a result in its part ended with the turn: it failed.
+    """
+    replies, calls, ended = [], {}, {}
     for row in rows:
         if row.get("role") == "assistant":
             text = "\n".join(
@@ -297,7 +388,22 @@ def _replies(rows):
             )
             if text:
                 replies.append((row["id"], text))
-    return tuple(replies)
+            for part in row["content"]:
+                if part["type"] == "tool_use":
+                    call_id, name = tool_identity(part)
+                    if call_id in calls:
+                        raise ThreadInvariant("duplicate history tool call")
+                    calls[call_id] = (len(replies), name)
+        if (result := row.get("tool_result")) is not None:
+            call_id = result.get("tool_call_id") if isinstance(result, dict) else None
+            if not isinstance(call_id, str) or call_id not in calls or call_id in ended:
+                raise ThreadInvariant("unmatched history tool result")
+            ended[call_id] = _tool_status(result)
+    tools = tuple(
+        (before, call_id, name, ended.get(call_id, "error"))
+        for call_id, (before, name) in calls.items()
+    )
+    return tuple(replies), tools[:MAX_TOOL_ROWS]
 
 
 def _segments(rows, active, idle):
@@ -385,7 +491,11 @@ def completed_turns(session, rows, cursor, live, active, idle):
     for part, owner, end in ended:
         if end is None:
             turn = ReplayTurn(
-                owner.delivery_id, "interrupted", owner.delivery_id, owner.replies
+                owner.delivery_id,
+                "interrupted",
+                owner.delivery_id,
+                owner.replies,
+                tools=owner.tools,
             )
             cursor_after = part[-1]["id"]
         else:
@@ -396,6 +506,7 @@ def completed_turns(session, rows, cursor, live, active, idle):
                 owner.delivery_id,
                 owner.replies,
                 _turn_associations(session, owner, proofs, ambiguous) if wake else (),
+                owner.tools,
             )
             cursor_after = end["id"]
         if past_cursor or turn.associations:
