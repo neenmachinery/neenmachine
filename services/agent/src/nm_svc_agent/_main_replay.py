@@ -191,10 +191,20 @@ def classify_segment(segment, turn_id, active, idle):
     ends the crashed delivery's part. zeta commits served_turn_end before it
     reports idle, so an idle open-tail delivery crashed too; one that is no
     longer active was already settled as interrupted.
+
+    zeta appends a delivery's acceptance (delivery_tool_policy_changed) and
+    then its input at the next seq, so a later delivery's part starts at its
+    acceptance row: the interrupted part before it never holds that policy.
     """
     parts = []
     while (opened := next(_inputs(segment), None)) is not None:
         later = _next_opener(segment, opened, turn_id, active)
+        if (
+            later is not None
+            and _is_input(segment[later])
+            and segment[later - 1].get("event") == "delivery_tool_policy_changed"
+        ):
+            later -= 1
         rows = segment[:later]
         interrupted = later is not None or (
             turn_id is None and (idle or rows[opened]["delivery_id"] != active)
@@ -207,9 +217,13 @@ def classify_segment(segment, turn_id, active, idle):
     return tuple(parts)
 
 
+def _is_input(row):
+    return row.get("role") == "user" and row.get("delivery_id") is not None
+
+
 def _inputs(rows, start=0):
     for i in range(start, len(rows)):
-        if rows[i].get("role") == "user" and rows[i].get("delivery_id") is not None:
+        if _is_input(rows[i]):
             yield i
 
 
@@ -287,7 +301,11 @@ def _replies(rows):
 
 
 def _segments(rows, active, idle):
-    """Split history at served_turn_end and classify each segment once."""
+    """Split history at served_turn_end and classify each segment once.
+
+    Yields (part, owner, end) in history order: `end` is the served_turn_end
+    row a part owns, or None for an interrupted part and the open tail.
+    """
     segment = []
     for row in rows:
         if row.get("event") != "served_turn_end":
@@ -298,9 +316,11 @@ def _segments(rows, active, idle):
             raise ThreadInvariant("invalid durable terminal")
         if not isinstance(end["turn_id"], str) or not end["turn_id"]:
             raise ThreadInvariant("invalid durable turn identity")
-        yield row, classify_segment(segment, end["turn_id"], active, False)
+        for part, owner in classify_segment(segment, end["turn_id"], active, False):
+            yield part, owner, None if owner.kind == "interrupted" else row
         segment = []
-    yield None, classify_segment(segment, None, active, idle)
+    for part, owner in classify_segment(segment, None, active, idle):
+        yield part, owner, None
 
 
 def _turn_associations(session, owner, proofs, ambiguous):
@@ -347,24 +367,16 @@ def completed_turns(session, rows, cursor, live, active, idle):
     classify_segment.
     """
     proofs = _branch_associations(session, rows, live)
-    segments = list(_segments(rows, active, idle))
+    *ended, last = _segments(rows, active, idle)
     seen, ambiguous = set(), set()
-    for _, parts in segments:
-        for _, owner in parts:
-            for row in owner.cards:
-                if row["id"] in seen:
-                    ambiguous.add(row["id"])
-                seen.add(row["id"])
-    *closed, (_, tail_parts) = segments
-    ended = [
-        (part, owner, None if owner.kind == "interrupted" else end)
-        for end, parts in closed
-        for part, owner in parts
-    ]
-    ended += [
-        (part, owner, None) for part, owner in tail_parts if owner.kind == "interrupted"
-    ]
-    tail, tail_owner = tail_parts[-1]
+    for _, owner, _ in (*ended, last):
+        for row in owner.cards:
+            if row["id"] in seen:
+                ambiguous.add(row["id"])
+            seen.add(row["id"])
+    tail, tail_owner, _ = last
+    if tail_owner.kind == "interrupted":
+        ended.append(last)
     # Only new foreground terminals need delivery/approval effects. Historical
     # wakes are reconsidered because a late owner can be appended after their
     # cursor. The cursor is the last row of the last ended part.
@@ -398,13 +410,12 @@ def approval_decisions(rows, active, idle):
     """Resolution is authoritative only in its delivery's history part."""
     states = {"allow": "approved", "deny": "denied", "abort": "expired"}
     ends = {}
-    for _, parts in _segments(rows, active, idle):
-        for part, owner in parts:
-            for row in part:
-                if row.get("event") != "approval_end" or not isinstance(
-                    row.get("request_id"), str
-                ):
-                    continue
-                if state := states.get(row.get("data", {}).get("decision")):
-                    ends[owner.delivery_id, row["request_id"]] = state
+    for part, owner, _ in _segments(rows, active, idle):
+        for row in part:
+            if row.get("event") != "approval_end" or not isinstance(
+                row.get("request_id"), str
+            ):
+                continue
+            if state := states.get(row.get("data", {}).get("decision")):
+                ends[owner.delivery_id, row["request_id"]] = state
     return ends

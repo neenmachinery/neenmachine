@@ -45,6 +45,12 @@ def policy_row(turn, authority):
     }
 
 
+def delivery_rows(turn, delivery, authority):
+    """One accepted delivery as zeta writes it: acceptance (policy), then input."""
+    user = {"id": turn, "role": "user", "delivery_id": delivery, "content": []}
+    return [policy_row(turn, authority), user]
+
+
 class MainPeer(Peer):
     """A private JSON-RPC peer. Durable effects survive connection replacement."""
 
@@ -228,13 +234,7 @@ class MainPeer(Peer):
                 turn = f"delivery-{delivery}"
                 self.history.extend(
                     [
-                        {
-                            "id": turn,
-                            "role": "user",
-                            "delivery_id": delivery,
-                            "content": [],
-                        },
-                        policy_row(turn, authority),
+                        *delivery_rows(turn, delivery, authority),
                         main_reply(turn, params["text"]),
                         main_end(turn),
                     ]
@@ -927,8 +927,7 @@ def test_main_runner_live_receive_replays_terminal(tmp_path, monkeypatch, case, 
             await main.claim_next()
             peer.delivered.add(source.delivery_id)
             terminal_rows = [
-                {"id": "input", "role": "user", "delivery_id": source.delivery_id},
-                policy_row("turn", "read_only"),
+                *delivery_rows("turn", source.delivery_id, "read_only"),
                 main_reply("turn", "done"),
                 main_end("turn"),
             ]
@@ -1175,10 +1174,7 @@ def test_main_runner_unprovable_abort_blocks_once_then_observes_terminal(
         assert await main.cancel(first.id)
         peer.delivered.add(first.delivery_id)
         peer.running_turn = True
-        peer.history.append(
-            {"id": "input", "role": "user", "delivery_id": first.delivery_id}
-        )
-        peer.history.append(policy_row("input", "interactive"))
+        peer.history.extend(delivery_rows("input", first.delivery_id, "interactive"))
         for stamp in ("first block", "must not replace first block"):
             monkeypatch.setattr(main_thread, "now", lambda stamp=stamp: stamp)
             runner = runner_for(await MainThread.open(), path)
@@ -2346,7 +2342,7 @@ class OwnershipPeer(MainPeer):
         if method == "send" and len(self.sends) == 2:
             self.history[-4:-4] = self.shape.get("between", [])
         if method == "send" and len(self.sends) == 1:
-            user, policy, reply, end = self.history[-4:]
+            policy, user, reply, end = self.history[-4:]
             turn = end["data"]["turn_id"]
             before, inside = (
                 value(turn) if callable(value) else value
@@ -2356,7 +2352,7 @@ class OwnershipPeer(MainPeer):
                 )
             )
             replies = [reply] if self.shape.get("reply", True) else []
-            segment = [*before, user, policy, *inside, *replies]
+            segment = [*before, policy, user, *inside, *replies]
             if self.hold:
                 self.history[-4:] = segment
             elif self.shape.get("crash"):
