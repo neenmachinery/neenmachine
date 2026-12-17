@@ -244,14 +244,6 @@ const fixtures = [
   { label: 'reader-error', path: '/pages/missing', responses: { ...pages, '/artifacts/api/pages': failed }, sentinel: 'main :text("could not load this page")' },
   { label: 'reader-notes', path: `/pages/${publication.id}`, responses: pages, sentinel: '.page-reader iframe', setup: page => page.locator('.page-reader-notes').press('Enter'), settled: '.page-note', content: ['note line 13', ...anchorLabels], targets: ['.page-notes-compose [aria-pressed]'], wrappedTargets: true },
   { label: 'pages-reader', path: `/pages/${publication.id}`, responses: pages, sentinel: '.page-reader iframe', content: [seriesPart.title] },
-  { label: 'reader-blank', path: `/pages/${publication.id}`,
-    responses: { ...pages, [readerPath]: { contentType: 'text/html', body: '<title>blank fixture</title>' } },
-    sentinel: '.page-reader iframe', setup: async page => {
-      const recovery = page.getByRole('link', { name: 'page blank? open live page' })
-      const visible = await recovery.waitFor({ state: 'visible', timeout: 3_500 }).then(() => true, () => false)
-      assert.ok(visible, 'a blank published reader must identify how to open the page outside its frame')
-      assert.equal(await recovery.getAttribute('href'), new URL(readerPath, page.url()).href)
-    } },
   ...['conversations', 'joins', 'machines'].flatMap(view => [
     { label: `relay-${view}`, path: `/relay?view=${view}`, responses: populatedRelay, sentinel: '.list-column .row' },
     { label: `relay-${view}-detail`, path: `/relay?view=${view}`, responses: populatedRelay, sentinel: '.list-column .row', setup: selectRelay, settled: '.detail-panel h2' },

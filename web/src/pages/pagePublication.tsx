@@ -23,7 +23,8 @@ const sourceKinds = [{ value: 'upload', label: 'upload file' }, { value: 'artifa
 function PublishLimits() {
   return <details className="text-muted [&>summary]:w-fit [&>summary]:content-center [&>summary]:cursor-pointer [&_p]:text-[15px]/[1.6]">
     <summary>publishing limits</summary>
-    <pre className="my-2 border p-3 whitespace-pre-wrap wrap-anywhere font-mono text-[13px]/[1.6]"><code>{'page.zip / folder\n├── index.html  (required)\n└── assets/     (use relative paths)'}</code></pre>\n    <p>you can also publish a standalone HTML file.</p>
+    <pre className="my-2 border p-3 whitespace-pre-wrap wrap-anywhere font-mono text-[13px]/[1.6]"><code>{'page.zip / folder\n├── index.html  (required)\n└── assets/     (use relative paths)'}</code></pre>
+    <p>you can also publish a standalone HTML file.</p>
     <p>no authored <code>&lt;base&gt;</code>, direct workers (including module workers), forms, popups, persistent storage, or server router fallback.</p>
     <p>external loads are limited to scripts and styles from cdn.jsdelivr.net, unpkg.com, cdnjs.cloudflare.com, and esm.sh.</p>
   </details>
