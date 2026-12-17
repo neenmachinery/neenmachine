@@ -870,7 +870,7 @@ try {
           for (const selector of ['strong', 'ul', 'table', 'pre > code.hljs']) await assistant.locator(selector).waitFor()
           assert.doesNotMatch(await assistant.innerText(), /(?<!#)# Service overview|\*\*|\|---\||```/)
           const callout = dock.locator('.agent-notice')
-          assert.match(await callout.innerText(), /Notice.*account reached its limit/s)
+          assert.match(await callout.textContent(), /Notice.*account reached its limit/s)
           assert.notEqual(await callout.evaluate(el => getComputedStyle(el).backgroundColor),
             await assistant.evaluate(el => getComputedStyle(el).backgroundColor), `${scheme}: notice has a distinct surface`)
           if (width !== 1101) {
