@@ -323,9 +323,9 @@ def test_idempotency_key_and_sender_digest():
     for bad in (("", 0), ("o", -1), ("o", 100), ("o", True)):
         with pytest.raises(ValueError):
             idempotency_key(*bad)
-    digest = sender_digest(SENDER, config().digest_key)
-    assert digest == sender_digest(SENDER, config().digest_key)
-    assert digest != sender_digest(SENDER, config(LINQ_API_KEY="other-key").digest_key)
+    digest = sender_digest(SENDER, b"k" * 32)
+    assert digest == sender_digest(SENDER, b"k" * 32)
+    assert digest != sender_digest(SENDER, b"j" * 32)
     leaks(digest)
 
 
@@ -684,15 +684,23 @@ def test_no_private_value_in_logs_errors_or_output(caplog):
     leaks(caplog.text, *texts)
 
 
-def test_https_transport_uses_the_fixed_host_and_bounds_reads(monkeypatch):
-    opened = []
+class Socket:
+    def __init__(self, log):
+        self.log = log
 
+    def settimeout(self, value):
+        self.log.append(("timeout", value))
+
+
+def connection_class(opened, pieces, clock=None):
     class Response:
         status = 200
 
-        def read(self, limit):
-            opened.append(("read", limit))
-            return b"{}"
+        def read1(self, limit):
+            opened.append(("read1", limit))
+            if clock is not None:
+                clock.append(clock[-1] + 25)
+            return pieces.pop(0)[:limit] if pieces else b""
 
         def getheaders(self):
             return [("Retry-After", "1")]
@@ -700,6 +708,10 @@ def test_https_transport_uses_the_fixed_host_and_bounds_reads(monkeypatch):
     class Connection:
         def __init__(self, host, port, *, timeout, context):
             opened.append((host, port, timeout, context.verify_mode))
+            self.sock = None
+
+        def connect(self):
+            self.sock = Socket(opened)
 
         def request(self, method, target, *, body, headers):
             opened.append((method, target))
@@ -710,20 +722,92 @@ def test_https_transport_uses_the_fixed_host_and_bounds_reads(monkeypatch):
         def close(self):
             opened.append("closed")
 
-    monkeypatch.setattr(imessage, "HTTPSConnection", Connection)
-    status, headers, data = imessage._https("GET", "/api/partner/v3/chats", None, {})
-    assert (status, headers, data) == (200, {"retry-after": "1"}, b"{}")
+    return Connection
+
+
+def test_https_transport_uses_the_fixed_host_and_bounds_reads(monkeypatch):
     import ssl
 
-    assert opened == [
-        ("api.linqapp.com", 443, imessage.TIMEOUT_SECONDS, ssl.CERT_REQUIRED),
+    opened = []
+    monkeypatch.setattr(
+        imessage, "HTTPSConnection", connection_class(opened, [b"{", b"}"])
+    )
+    status, headers, data = imessage._https("GET", "/api/partner/v3/chats", None, {})
+    assert (status, headers, data) == (200, {"retry-after": "1"}, b"{}")
+    limit = imessage.TIMEOUT_SECONDS
+    assert opened[0] == ("api.linqapp.com", 443, limit, ssl.CERT_REQUIRED)
+    assert opened[1:] == [
+        ("timeout", limit),
         ("GET", "/api/partner/v3/chats"),
-        ("read", imessage.MAX_BODY_BYTES + 1),
+        ("timeout", limit),
+        ("timeout", limit),
+        ("read1", imessage.READ_SIZE),
+        ("timeout", limit),
+        ("read1", imessage.READ_SIZE),
+        ("timeout", limit),
+        ("read1", imessage.READ_SIZE),
         "closed",
     ]
+    # The read stops one byte past the cap, so the caller sees `too_large`.
+    opened.clear()
+    big = [b"x" * imessage.READ_SIZE] * 20
+    monkeypatch.setattr(imessage, "HTTPSConnection", connection_class(opened, big))
+    _, _, data = imessage._https("GET", "/x", None, {})
+    assert len(data) == imessage.MAX_BODY_BYTES + 1
+
+
+def test_https_transport_has_a_whole_request_deadline(monkeypatch):
+    # A trickle of one byte per read, each 25 s apart: every read stays under the
+    # per-operation timeout, but the whole request ends at the deadline.
+    opened, clock = [], [0.0]
+    monkeypatch.setattr(
+        imessage, "HTTPSConnection", connection_class(opened, [b"{"] * 10, clock)
+    )
+    with pytest.raises(TimeoutError):
+        imessage._https("GET", "/x", None, {}, clock=lambda: clock[-1])
+    timeouts = [entry[1] for entry in opened if entry[0] == "timeout"]
+    assert timeouts[-1] == imessage.REQUEST_DEADLINE - 50 and opened[-1] == "closed"
+    assert all(value <= imessage.TIMEOUT_SECONDS for value in timeouts)
+    # The client maps the deadline to a retried network failure.
+    fake = Fake(TimeoutError(), TimeoutError(), TimeoutError())
+    with pytest.raises(LinqError) as caught:
+        fake.client().list_chats()
+    assert caught.value.reason == "network"
 
 
 def leaks(*texts):
     for text in texts:
         for secret in SECRETS:
             assert secret not in text
+
+
+def test_list_messages_stops_on_the_last_record_of_a_page():
+    # A reconciled record at or before `since` in the middle of a page must not
+    # end the read while the page's oldest record is still newer than `since`.
+    since = datetime(2026, 12, 17, 12, 5, tzinfo=UTC)
+    fake = Fake(
+        (
+            200,
+            {
+                "messages": [numbered(12, 12), numbered(3, 3), numbered(10, 10)],
+                "next_cursor": "p2",
+            },
+        ),
+        (200, {"messages": [numbered(9, 9), numbered(1, 1)], "next_cursor": "p3"}),
+    )
+    read = fake.client().list_messages(CHAT, since)
+    ids = {int(r["id"][-12:]) for r in read.records}
+    assert ids == {12, 3, 10, 9, 1}, "a newer message on the next page was skipped"
+    assert read.complete and len(fake.calls) == 2
+
+
+def test_deeply_nested_json_fails_closed_as_malformed():
+    deep = b"[" * 100_000
+    for status in (200, 500):
+        fake = Fake((status, deep), (status, deep), (status, deep))
+        try:
+            fake.client().list_chats()
+        except Exception as caught:  # noqa: BLE001 - the type is the assertion
+            error = caught
+        assert isinstance(error, LinqError), f"escaped as {type(error).__name__}"
+        assert error.reason == ("malformed" if status == 200 else "server_error")

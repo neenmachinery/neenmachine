@@ -57,7 +57,9 @@ from urllib.parse import quote, urlencode
 
 LINQ_HOST = "api.linqapp.com"
 API_PREFIX = "/api/partner/v3"
-TIMEOUT_SECONDS = 20
+TIMEOUT_SECONDS = 20  # one socket operation
+REQUEST_DEADLINE = 60  # one whole request: connect, send, and read
+READ_SIZE = 64 * 1024
 MAX_BODY_BYTES = 1024 * 1024
 RETRIES = 2
 MAX_RETRY_AFTER_SECONDS = 30
@@ -147,11 +149,6 @@ class Config:
     @property
     def allowlist(self) -> frozenset[str]:
         return frozenset({self.sender})
-
-    @property
-    def digest_key(self) -> bytes:
-        """A local key for `sender_digest`, derived from the API key."""
-        return hmac.digest(self.api_key.encode(), b"nm-agent-imessage-digest", "sha256")
 
     def __repr__(self):
         return f"Config(enabled={self.enabled}, <redacted>)"
@@ -388,15 +385,40 @@ def _is_uuid(value) -> bool:
     return isinstance(value, str) and _UUID.fullmatch(value) is not None
 
 
-def _https(method, target, body, headers):
+def _https(method, target, body, headers, *, clock=time.monotonic):
+    """One request within REQUEST_DEADLINE.
+
+    Each socket operation waits at most the time left (and at most
+    TIMEOUT_SECONDS), so a slow trickle cannot stretch the read past the deadline.
+    Name resolution is not bounded by it.
+    """
+    deadline = clock() + REQUEST_DEADLINE
+
+    def left():
+        remaining = deadline - clock()
+        if remaining <= 0:
+            raise TimeoutError("linq request deadline")
+        return min(TIMEOUT_SECONDS, remaining)
+
     connection = HTTPSConnection(
         LINQ_HOST, 443, timeout=TIMEOUT_SECONDS, context=ssl.create_default_context()
     )
     try:
+        connection.connect()
+        sock = connection.sock  # the response reads through this socket
+        sock.settimeout(left())
         connection.request(method, target, body=body, headers=dict(headers))
+        sock.settimeout(left())
         response = connection.getresponse()
-        data = response.read(MAX_BODY_BYTES + 1)
-        return response.status, {k.lower(): v for k, v in response.getheaders()}, data
+        data = bytearray()
+        while len(data) <= MAX_BODY_BYTES:
+            sock.settimeout(left())
+            piece = response.read1(min(READ_SIZE, MAX_BODY_BYTES + 1 - len(data)))
+            if not piece:
+                break
+            data += piece
+        headers = {k.lower(): v for k, v in response.getheaders()}
+        return response.status, headers, bytes(data)
     finally:
         connection.close()
 
@@ -460,8 +482,10 @@ class Linq:
             path,
             {"limit": PAGE_LIMIT},
             MESSAGE_PAGES,
-            lambda page: any(
-                (t := parse_time(r.get("created_at"))) and t <= since for r in page
+            # Newest first: the page's last record is its oldest. A reconciled
+            # record earlier in the page does not end the read.
+            lambda page: bool(
+                page and (t := parse_time(page[-1].get("created_at"))) and t <= since
             ),
         )
         unique, seen = [], set()
@@ -583,7 +607,7 @@ def _json_object(data: bytes) -> dict:
         raise LinqError("too_large")
     try:
         value = json.loads(data)
-    except ValueError:
+    except ValueError, RecursionError:
         raise LinqError("malformed") from None
     if not isinstance(value, dict):
         raise LinqError("malformed")
@@ -594,7 +618,7 @@ def _error(status, headers, data) -> LinqError:
     code = trace_id = retry_after = None
     try:
         value = json.loads(data) if len(data) <= MAX_BODY_BYTES else None
-    except ValueError:
+    except ValueError, RecursionError:
         value = None
     if isinstance(value, dict):
         detail = value.get("error")
