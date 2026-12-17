@@ -246,26 +246,28 @@
     border-color: var(--color-fg);
   }
 
-  /* One scrollbar everywhere (the page, the rail, lists, panes, code, overlays, the board editor): square and monochrome.
-     The thumb is 6px inside a 10px grab strip, fills the strip on hover and turns ink while dragged; the track shows the
-     surface under it. Chromium ignores the ::-webkit-scrollbar family on any element with scrollbar-width or
-     scrollbar-color, so the standard properties apply only where the family is unsupported. Forced colors keep the
-     system scrollbar. */
+  /* One scrollbar for every scroll region (the rail, lists, panes, code, overlays, the board editor): square and
+     monochrome. The thumb is 6px inside a 10px grab strip, fills the strip on hover and turns ink while dragged; the
+     track shows the surface under it. Chromium ignores the ::-webkit-scrollbar family on any element with
+     scrollbar-width or scrollbar-color, so the standard properties apply only where the family is unsupported.
+     The app page never scrolls, so the page scrollbar (html, and body, which Chromium also reads for it) stays the
+     system one: a styled one takes layout room, and a dialog's scroll lock would then narrow every fixed layer.
+     Forced colors keep the system scrollbar. */
   @media (forced-colors: none) {
     @supports not selector(::-webkit-scrollbar) {
-      * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--color-muted) 55%, transparent) transparent; }
+      :not(html, body) { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--color-muted) 55%, transparent) transparent; }
     }
-    ::-webkit-scrollbar { width: 10px; height: 10px; background: transparent; }
-    ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
-    ::-webkit-scrollbar-thumb {
+    :not(html, body)::-webkit-scrollbar { width: 10px; height: 10px; background: transparent; }
+    :not(html, body)::-webkit-scrollbar-track, :not(html, body)::-webkit-scrollbar-corner { background: transparent; }
+    :not(html, body)::-webkit-scrollbar-thumb {
       min-width: 32px;
       min-height: 32px;
       border: 2px solid transparent;
       border-radius: 0;
       background: color-mix(in srgb, var(--color-muted) 55%, transparent) padding-box;
     }
-    ::-webkit-scrollbar-thumb:hover { border-width: 0; background-color: var(--color-muted); }
-    ::-webkit-scrollbar-thumb:active { border-width: 0; background-color: var(--color-fg); }
+    :not(html, body)::-webkit-scrollbar-thumb:hover { border-width: 0; background-color: var(--color-muted); }
+    :not(html, body)::-webkit-scrollbar-thumb:active { border-width: 0; background-color: var(--color-fg); }
   }
 }
 
