@@ -1,19 +1,19 @@
 """Read one bounded Tasks ticket snapshot for an Activity event."""
 
-import http.client
 import re
-from contextlib import closing
 from typing import Literal
 
 from nm_core.detail_limits import (
     CONTEXT_BYTES,
     CONVERSATION_ITEMS,
     DetailBudget,
+    DetailDeadline,
     DetailTooLarge,
 )
 from nm_core.manifest import LOOPBACK, load_manifest
 from pydantic import BaseModel, Field
 
+from . import detail_http
 from .neenmachine import _TASKS_MANIFEST
 
 Status = Literal["backlog", "todo", "in_progress", "done", "canceled"]
@@ -67,26 +67,36 @@ class TicketMissing(Exception):
     pass
 
 
-def resolve(event: dict) -> dict:
+async def _read_context(url: str, deadline: DetailDeadline) -> tuple[int, bytearray]:
+    async with detail_http.client() as conn:
+        # JSON escapes can take up to six bytes per input byte, plus metadata.
+        return await detail_http.read_page(
+            conn,
+            "GET",
+            url,
+            deadline=deadline,
+            request_seconds=5,
+            byte_limit=CONTEXT_BYTES,
+        )
+
+
+def resolve(event: dict, *, deadline: DetailDeadline) -> dict:
     match = re.fullmatch(r"task_event:([1-9][0-9]{0,18})", event["external_id"])
     if not match or int(match[1]) >= 2**63:
         raise ValueError("invalid tasks sequence")
     manifest = load_manifest(_TASKS_MANIFEST)
-    with closing(
-        http.client.HTTPConnection(LOOPBACK, manifest.port, timeout=5)
-    ) as conn:
-        conn.request("GET", f"{manifest.route}/api/events/{match[1]}/context")
-        response = conn.getresponse()
-        if response.status == 404:
-            raise TicketMissing
-        if response.status == 413:
-            raise DetailTooLarge
-        if response.status != 200:
-            raise ValueError("tasks context request failed")
-        # JSON escapes can take up to six bytes per input byte, plus metadata.
-        data = response.read(CONTEXT_BYTES + 1)
-        if len(data) > CONTEXT_BYTES:
-            raise DetailTooLarge
+    status, data = detail_http.run_detail(
+        _read_context(
+            f"http://{LOOPBACK}:{manifest.port}{manifest.route}/api/events/{match[1]}/context",
+            deadline,
+        )
+    )
+    if status == 404:
+        raise TicketMissing
+    if status == 413:
+        raise DetailTooLarge
+    if status != 200:
+        raise ValueError("tasks context request failed")
     context = _Context.model_validate_json(data, strict=True)
     ticket = context.ticket
     url = f"{manifest.route}?view=tickets&project={ticket.project.key}&id={ticket.key}"

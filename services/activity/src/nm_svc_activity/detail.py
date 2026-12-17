@@ -1,4 +1,3 @@
-import http.client
 import logging
 import os
 import re
@@ -9,10 +8,15 @@ from threading import Lock
 from time import monotonic
 from urllib.parse import unquote
 
-from nm_core.detail_limits import DetailBudget, DetailTooLarge
+from nm_core.detail_limits import (
+    DetailBudget,
+    DetailDeadline,
+    DetailTimedOut,
+    DetailTooLarge,
+)
 from nm_core.github import GitHub, GitHubError
 
-from . import linear, ticket_context
+from . import detail_http, linear, ticket_context
 from .model import TASK_KINDS, NotConfigured
 
 _TEXT_BYTES = 64 * 1024
@@ -22,7 +26,7 @@ _SHA = r"[0-9a-fA-F]{40}"
 _NUMBER = r"[1-9][0-9]{0,18}"
 # The GitHub and Linear polls run */5 (service.toml) and warm details after each poll.
 _POLL_SECONDS = 300
-# Each upstream request times out after 10 s; this bounds the whole warm (scheduler thread).
+# Every warm detail also inherits this scheduler deadline.
 _WARM_SECONDS = 60
 # Warm refreshes entries that expire before the next poll has warmed them again.
 _WARM_AHEAD = _POLL_SECONDS + _WARM_SECONDS
@@ -475,12 +479,12 @@ def body_item(event):
     return _item_route(*found) if found else None
 
 
-def _github(event, repo_root):
+def _github(event, repo_root, deadline):
     scope, url, kind = event["scope"], event["url"], event["kind"]
     path = _github_path(event)
     if path is None:
         return None
-    github = GitHub(repo_root)
+    github = GitHub(repo_root, deadline=deadline)
     if kind == "push":
         return _push(github, scope, path, url)
     if kind == "create" and (m := re.fullmatch(r"tree/([^/#?]+)", path)):
@@ -500,14 +504,14 @@ def _github(event, repo_root):
     return _discussion(github, scope, kind, path, url)
 
 
-def _linear(event):
+def _linear(event, deadline):
     url = event["url"] or ""
     match = re.match(
         r"https://linear\.app/[^/#?]+/issue/([a-zA-Z0-9_-]+-[0-9]+)(?=[/#?]|$)", url
     )
     if not match:
         return None
-    issue = linear.issue_detail(match[1])
+    issue = linear.issue_detail(match[1], deadline=deadline)
     if issue is None:
         return None
     comments = _items(_record(issue["comments"])["nodes"])
@@ -589,11 +593,24 @@ def resolve(event: dict, repo_root: Path) -> tuple[int, dict]:
     return _refresh(event, repo_root)
 
 
-def _refresh(event: dict, repo_root: Path) -> tuple[int, dict]:
+def _refresh(
+    event: dict, repo_root: Path, *, stop_at: float | None = None
+) -> tuple[int, dict]:
     """Fetch and cache a preview; a failure keeps any cached entry."""
     # Concurrent misses for one id may each fetch; the last success wins.
+    deadline = DetailDeadline(stop_at=stop_at)
     try:
-        status, payload = _fetch(event, repo_root)
+        status, payload = _fetch(event, repo_root, deadline)
+        deadline.remaining()
+    except DetailTimedOut:
+        provider = {"github": "GitHub", "linear": "Linear"}.get(event["source"])
+        return 502, {
+            "event": _public_event(event),
+            "detail": None,
+            "error": f"{provider} detail request failed"
+            if provider
+            else "Could not load the ticket context.",
+        }
     except DetailTooLarge:
         _LOG.warning(
             "activity detail exceeded a safety limit for event %s", event["id"]
@@ -637,7 +654,7 @@ def warm(events: list[dict], repo_root: Path) -> None:
                 len(events),
             )
             break
-        status, payload = _refresh(event, repo_root)
+        status, payload = _refresh(event, repo_root, stop_at=deadline)
         problems = (payload["detail"] or {}).get("problems", {})
         if status == 503 or "rate_limit" in problems.values():
             _LOG.warning(
@@ -661,7 +678,7 @@ def _public_event(event: dict) -> dict:
     }
 
 
-def _fetch(event: dict, repo_root: Path) -> tuple[int, dict]:
+def _fetch(event: dict, repo_root: Path, deadline: DetailDeadline) -> tuple[int, dict]:
     """Fetch a preview for a stored event without changing the activity feed."""
     source = event["source"]
     payload = {"event": _public_event(event), "detail": None, "error": None}
@@ -671,18 +688,18 @@ def _fetch(event: dict, repo_root: Path) -> tuple[int, dict]:
         and event["kind"] != "project_deleted"
     ):
         try:
-            payload["detail"] = ticket_context.resolve(event)
+            payload["detail"] = ticket_context.resolve(event, deadline=deadline)
         except ticket_context.TicketMissing:
             return 404, dict(payload, error="Ticket unavailable")
-        except OSError, http.client.HTTPException, ValueError:
+        except detail_http.DetailReadFailed, ValueError:
             return 502, dict(payload, error="Could not load the ticket context.")
         return 200, payload
     provider = "GitHub" if source == "github" else "Linear"
     try:
         if source == "github":
-            payload["detail"] = _github(event, repo_root)
+            payload["detail"] = _github(event, repo_root, deadline)
         elif source == "linear":
-            payload["detail"] = _linear(event)
+            payload["detail"] = _linear(event, deadline)
         elif source == "neenmachine":
             payload["detail"] = _local(event)
     except NotConfigured:

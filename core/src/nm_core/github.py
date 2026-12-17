@@ -12,7 +12,7 @@ from time import monotonic
 from urllib.parse import quote, urlencode
 
 from .config import load_env
-from .detail_limits import CONVERSATION_ITEMS, UPSTREAM_BYTES
+from .detail_limits import CONVERSATION_ITEMS, UPSTREAM_BYTES, DetailDeadline
 from .errors import SafeError
 
 _REPO = re.compile(
@@ -84,8 +84,8 @@ def _invalid_response() -> GitHubError:
     return GitHubError("response", "unexpected GitHub response")
 
 
-def _read_cli(command, env):
-    deadline = monotonic() + _TIMEOUT
+def _read_cli(command, env, *, timeout=_TIMEOUT):
+    deadline = monotonic() + timeout
     output = bytearray()
     with subprocess.Popen(
         command,
@@ -100,7 +100,7 @@ def _read_cli(command, env):
                 while True:
                     remaining = deadline - monotonic()
                     if remaining <= 0 or not selector.select(remaining):
-                        raise subprocess.TimeoutExpired(command, _TIMEOUT)
+                        raise subprocess.TimeoutExpired(command, timeout)
                     chunk = os.read(
                         process.stdout.fileno(),
                         min(65536, UPSTREAM_BYTES + 1 - len(output)),
@@ -119,7 +119,11 @@ def _read_cli(command, env):
 
 
 def _get(
-    endpoint: str, accept: str | None = None, environ: Mapping[str, str] = os.environ
+    endpoint: str,
+    accept: str | None = None,
+    environ: Mapping[str, str] = os.environ,
+    *,
+    deadline: DetailDeadline | None = None,
 ) -> tuple[object, dict[bytes, bytes]]:
     env = {
         key: environ[key]
@@ -155,8 +159,13 @@ def _get(
             "--",
             endpoint,
         )
-        returncode, stdout = _read_cli(command, env)
+        timeout = min(_TIMEOUT, deadline.remaining()) if deadline else _TIMEOUT
+        returncode, stdout = _read_cli(command, env, timeout=timeout)
+        if deadline:
+            deadline.remaining()
     except subprocess.TimeoutExpired:
+        if deadline:
+            deadline.remaining()
         raise GitHubError("timeout", "GitHub query timed out") from None
     except FileNotFoundError:
         raise GitHubError("cli_missing", "GitHub CLI is not installed") from None
@@ -250,13 +259,16 @@ def _pages(
     items_key: str | None = None,
     environ: Mapping[str, str] = os.environ,
     page_cap: int = _PAGE_CAP,
+    deadline: DetailDeadline | None = None,
 ) -> Iterator[list]:
     for page in range(1, page_cap + 1):
         try:
             params = urlencode(dict(query or {}, per_page=100, page=page))
         except UnicodeEncodeError:
             raise GitHubError("ref", "invalid GitHub branch encoding") from None
-        payload, headers = _get(f"{endpoint}?{params}", environ=environ)
+        payload, headers = _get(
+            f"{endpoint}?{params}", environ=environ, deadline=deadline
+        )
         items = _field(payload, items_key, list) if items_key else payload
         if not isinstance(items, list):
             raise _invalid_response()
@@ -290,7 +302,8 @@ def user_events(cursor: str | None = None) -> tuple[list[dict], str | None]:
 class GitHub:
     """Query an allowlisted repo; raises GitHubError on rejection or query failure."""
 
-    def __init__(self, repo_root: Path):
+    def __init__(self, repo_root: Path, *, deadline: DetailDeadline | None = None):
+        self._deadline = deadline
         # gh runs with these settings, so callers need not load .env into os.environ.
         self._env = settings = dict(os.environ)
         try:
@@ -338,7 +351,12 @@ class GitHub:
     ) -> tuple[object, dict[bytes, bytes]]:
         """Read one allowlisted response and its headers without following pagination."""
         path = self._repo_path(repo, segments)
-        return _get(path + (f"?{urlencode(query)}" if query else ""), accept, self._env)
+        return _get(
+            path + (f"?{urlencode(query)}" if query else ""),
+            accept,
+            self._env,
+            deadline=self._deadline,
+        )
 
     def _repo_path(self, repo: str, segments: tuple[str, ...]) -> str:
         repo = self._repo(repo)
@@ -355,6 +373,7 @@ class GitHub:
             self._repo_path(repo, segments),
             environ=self._env,
             page_cap=CONVERSATION_ITEMS // 100,
+            deadline=self._deadline or DetailDeadline(),
         ):
             count += len(page)
             if count > CONVERSATION_ITEMS:
@@ -369,7 +388,9 @@ class GitHub:
         if type(number) is not int or number < 1:
             raise GitHubError("ref", "invalid GitHub pull request number")
         payload, headers = _get(
-            f"repos/{repo}/pulls/{number}/reviews?per_page=1", environ=self._env
+            f"repos/{repo}/pulls/{number}/reviews?per_page=1",
+            environ=self._env,
+            deadline=self._deadline,
         )
         if not isinstance(payload, list) or len(payload) > 1:
             raise _invalid_response()

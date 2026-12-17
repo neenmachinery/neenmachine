@@ -9,9 +9,11 @@ from nm_core.detail_limits import (
     CONVERSATION_ITEMS,
     UPSTREAM_BYTES,
     DetailBudget,
+    DetailDeadline,
     DetailTooLarge,
 )
 
+from . import detail_http
 from .model import Event, NotConfigured, utc_timestamp
 
 _LOG = logging.getLogger("nm_core.activity.linear")
@@ -125,6 +127,10 @@ def _query(conn, key, query, **variables):
         status, body = response.status, response.read(UPSTREAM_BYTES + 1)
     if len(body) > UPSTREAM_BYTES:
         raise DetailTooLarge
+    return _query_result(status, body)
+
+
+def _query_result(status, body):
     try:
         payload = json.loads(body)
     except ValueError, RecursionError:
@@ -329,12 +335,30 @@ def is_configured() -> bool:
     return bool(api_key())
 
 
-def issue_detail(identifier: str) -> dict | None:
+def issue_detail(
+    identifier: str, *, deadline: DetailDeadline | None = None
+) -> dict | None:
+    deadline = deadline or DetailDeadline()
     key = api_key()
     if not key:
         raise NotConfigured
-    conn = HTTPSConnection("api.linear.app", timeout=10)
     try:
+        return detail_http.run_detail(_issue_detail(identifier, key, deadline))
+    except (
+        detail_http.DetailReadFailed,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RecursionError,
+    ):
+        raise _PollFailure("Linear detail query failed") from None
+
+
+async def _issue_detail(
+    identifier: str, key: str, deadline: DetailDeadline
+) -> dict | None:
+    async with detail_http.client() as conn:
         cursor = None
         seen = set()
         ids = set()
@@ -342,7 +366,21 @@ def issue_detail(identifier: str) -> dict | None:
         budget = DetailBudget()
         parent = None
         for _ in range(CONVERSATION_ITEMS // 100):
-            issue = _query(conn, key, _DETAIL, issue=identifier, after=cursor)["issue"]
+            status, body = await detail_http.read_page(
+                conn,
+                "POST",
+                "https://api.linear.app/graphql",
+                deadline=deadline,
+                request_seconds=10,
+                byte_limit=UPSTREAM_BYTES,
+                read_error_body=True,
+                headers={"Authorization": key},
+                json={
+                    "query": _DETAIL,
+                    "variables": {"issue": identifier, "after": cursor},
+                },
+            )
+            issue = _query_result(status, body)["issue"]
             if issue is None and parent is None:
                 return None
             if not isinstance(issue, dict):
@@ -365,18 +403,6 @@ def issue_detail(identifier: str) -> dict | None:
                 raise ValueError("invalid Linear continuation cursor")
             seen.add(cursor)
         raise DetailTooLarge
-    except (
-        OSError,
-        HTTPException,
-        ValueError,
-        TypeError,
-        KeyError,
-        AttributeError,
-        RecursionError,
-    ):
-        raise _PollFailure("Linear detail query failed") from None
-    finally:
-        conn.close()
 
 
 def poll(cursor: str | None) -> tuple[list[Event], str]:

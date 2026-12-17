@@ -63,7 +63,7 @@ def fake_gh(monkeypatch, tmp_path):
     calls = []
     responses = deque()
 
-    def run(command, env):
+    def run(command, env, *, timeout):
         assert command[:-1] == ("gh", "api", "--method", "GET", "--include", "--")
         assert env["GH_PROMPT_DISABLED"] == "1"
         calls.append(urlsplit(command[-1]))
@@ -276,7 +276,10 @@ def test_dotenv_token_reaches_gh_without_process_env(fake_gh, monkeypatch, tmp_p
     seen = []
     monkeypatch.setattr(
         "nm_core.github._read_cli",
-        lambda command, env: (0, (seen.append(env) or response({"login": "x"})).stdout),
+        lambda command, env, *, timeout: (
+            0,
+            (seen.append(env) or response({"login": "x"})).stdout,
+        ),
     )
     assert GitHub(Path.cwd()).credential_status() == "ok"
     assert seen[0].get("GH_TOKEN") == "dotenv-test-token"
