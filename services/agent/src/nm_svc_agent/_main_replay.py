@@ -204,13 +204,19 @@ def _read_turn(session, segment, end, proofs, ambiguous):
     if not isinstance(turn_id, str) or not turn_id:
         raise ThreadInvariant("invalid durable turn identity")
     deliveries, replies = [], []
-    wake = False
+    starts = notified = unowned_input = False
     for entry in segment:
-        if entry.get("event") == "turn_start" or "notification" in entry:
-            wake = True
+        if entry.get("event") == "turn_start":
+            data = entry.get("data")
+            if not isinstance(data, dict) or data.get("turn_id") != turn_id:
+                raise ThreadInvariant("history wake/terminal mismatch")
+            starts = True
+        # An unsettled notification is projected at its append position, so a
+        # completion during a foreground turn lands in that turn's segment.
+        notified |= "notification" in entry
         if entry.get("role") == "user":
             if entry.get("delivery_id") is None:
-                wake = True
+                unowned_input = True
             else:
                 deliveries.append(entry["delivery_id"])
         if entry.get("role") == "assistant":
@@ -219,7 +225,7 @@ def _read_turn(session, segment, end, proofs, ambiguous):
             )
             if text:
                 replies.append((entry["id"], text))
-    if len(deliveries) > 1:
+    if len(deliveries) > 1 or (starts and deliveries):
         raise ThreadInvariant("ambiguous turn ownership")
     return ReplayTurn(
         turn_id,
@@ -229,7 +235,8 @@ def _read_turn(session, segment, end, proofs, ambiguous):
         ()
         if deliveries
         else _turn_associations(session, segment, turn_id, proofs, ambiguous),
-        wake,
+        # A delivery owns its turn; notification cards are wake evidence only without one.
+        unowned_input or (not deliveries and (starts or notified)),
     )
 
 

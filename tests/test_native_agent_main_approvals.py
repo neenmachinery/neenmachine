@@ -240,6 +240,54 @@ def test_intent_before_forward_and_decision_reconnect(tmp_path, monkeypatch, fau
     run_peer(tmp_path, check, ApprovalPeer)
 
 
+def test_unsettled_notification_keeps_web_approval_pending(tmp_path, monkeypatch):
+    # A background completion lands in the running web turn's segment. Its card
+    # is not wake evidence, so the next replay keeps the user's approval live.
+    async def check(peer, path):
+        tools, validated, calls = harness(monkeypatch)
+        shown, replayed = asyncio.Event(), asyncio.Event()
+
+        async def publish(_, kind, view):
+            if kind == "approval" and view["state"] == "pending":
+                shown.set()
+
+        _, event, runner, task = await start_root(peer, path, tools, publish)
+        reconcile = runner._reconcile_approvals
+
+        async def observed(*args):
+            await reconcile(*args)
+            replayed.set()
+
+        runner._reconcile_approvals = observed
+        id = key("root", event.delivery_id, "approval", "request")
+        try:
+            await asyncio.wait_for(shown.wait(), 3)
+            replayed.clear()
+            peer.history.append(
+                {
+                    "id": "notice-1",
+                    "role": "system",
+                    "notification": {"kind": "task_exited"},
+                }
+            )
+            await peer.live_terminal("delivery_tool_policy_changed")
+            await asyncio.wait_for(replayed.wait(), 3)
+            assert peer.decisions == [], "replay denied the live web approval"
+            assert rows("SELECT state FROM approvals") == [{"state": "pending"}]
+            decided = await asyncio.wait_for(runner.decide_web(id, "approve", ACTOR), 3)
+            assert decided["state"] == "approved"
+            assert peer.decisions == ["approve"]
+            headers = [f"Bearer {tools.binding[1]}"]
+            assert await runner._mutate(validated, headers) == {"done": True}
+            assert calls == [id]
+            await end_root(peer, runner, task)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    run_peer(tmp_path, check, ApprovalPeer)
+
+
 @pytest.mark.parametrize("channel", ["web", "imessage"])
 @pytest.mark.parametrize(
     "kind", ["root", "child", "recovered_child", "notification", "fallback"]

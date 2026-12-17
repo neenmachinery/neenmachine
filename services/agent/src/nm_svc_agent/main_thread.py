@@ -471,14 +471,21 @@ class MainThread:
             await self._db(write, write=True)
 
     async def warnings(self):
-        return await self._db(
-            lambda db: [
+        """Warnings of the current budget window and of today's event admission."""
+
+        def read(db):
+            today = now()[:10]
+            raw = db.execute("SELECT budget_window FROM main_thread_runner").fetchone()
+            window = json.loads(raw[0])["window_id"] if raw and raw[0] else today
+            return [
                 dict(row)
                 for row in db.execute(
-                    "SELECT * FROM main_thread_warnings ORDER BY rowid",
+                    "SELECT * FROM main_thread_warnings WHERE day IN (?,?) ORDER BY rowid",
+                    (window, today),
                 )
             ]
-        )
+
+        return await self._db(read)
 
     async def next_outbound(self, channel: Channel) -> Outbound | None:
         """Read the channel's oldest unacked reply without advancing the outbox.
@@ -778,10 +785,8 @@ def _notification_source(db, session, wake, associations):
             "UPDATE main_thread_causes SET owned_source=?,owned_wake=? WHERE id=?",
             (notification, wake, cause),
         )
-    # Deferred work does not inherit the root's MCP write binding (Z4).
-    authority = effective_authority(
-        sources[0]["channel"], *(r["authority"] for r in sources), "read_only"
-    )
+    # Deferred work never inherits the root's MCP write binding (Z4).
+    authority = "read_only"
     return NotificationSource(
         min(r["event_id"] for r in sources),
         authority,

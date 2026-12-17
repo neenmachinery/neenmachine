@@ -1544,9 +1544,11 @@ def _prove_replay_policy(active, completed, segment, idle):
             _require_turn_policy(turn_rows, active.authority)
     if idle:
         return None
+    # Wake evidence is turn_start or staged context (a user row without delivery_id);
+    # an unsettled notification card appended mid-turn is not.
     inputs = [row.get("delivery_id") for row in segment if row.get("role") == "user"]
     if inputs != [active.delivery_id] or any(
-        row.get("event") == "turn_start" or "notification" in row for row in segment
+        row.get("event") == "turn_start" for row in segment
     ):
         return None
     _require_turn_policy(segment, active.authority)

@@ -718,6 +718,7 @@ def test_main_runner_z2_routes_only_proven_causes(tmp_path, case):
             )
             assert wake[0]["authority"] == "read_only"
         elif case == "reverse":
+            assert [w["authority"] for w in wake] == ["read_only"] * 2
             assert (await main.next_outbound("web")).payload == "second"
             assert (await main.next_outbound("imessage")).payload == "first"
         else:
@@ -744,6 +745,39 @@ def test_main_runner_z2_routes_only_proven_causes(tmp_path, case):
             assert (await main.checkpoint())["block"] == None
 
     run_peer(tmp_path, test, MainPeer)
+
+
+def test_foreground_turn_keeps_reply_with_unsettled_notification(tmp_path):
+    class MidTurnNotificationPeer(MainPeer):
+        """A child completion is appended to the root log while a turn runs."""
+
+        def apply(self, method, params):
+            result = super().apply(method, params)
+            if method == "send":
+                end = self.history.pop()
+                self.history.append(
+                    {
+                        "id": "notice-1",
+                        "role": "system",
+                        "notification": {"kind": "task_exited"},
+                    }
+                )
+                self.history.append(end)
+            return result
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        item = await main.enqueue(inbound("hi", channel="imessage"))
+        await runner_for(main, path).run()
+        assert peer.sends == [item.delivery_id]
+        assert rows("SELECT state FROM main_thread_events") == [{"state": "completed"}]
+        assert rows("SELECT event_id,channel FROM main_thread_outbound") == [
+            {"event_id": item.id, "channel": "imessage"}
+        ], "the delivery's own reply must be texted back"
+        assert not rows("SELECT * FROM main_thread_wakes")
+
+    run_peer(tmp_path, test, MidTurnNotificationPeer)
 
 
 def test_main_runner_replays_after_live_terminal(tmp_path):
@@ -2100,7 +2134,11 @@ def test_budget_exhaustion_and_skipped_day_renewal(tmp_path):
             and json.loads(checkpoint["budget_window"])["window_id"] == peer.day
         )
         assert len(peer.sends) == 2 and peer.sends[0] == receipt.delivery_id
-        assert [w["id"] for w in await main.warnings()] == [budget_event_id("late-90")]
+        # A late warning of a past window is stored but never republished.
+        assert rows("SELECT id FROM main_thread_warnings") == [
+            {"id": budget_event_id("late-90")}
+        ]
+        assert await main.warnings() == []
 
     run_peer(tmp_path, test, MainPeer)
 
