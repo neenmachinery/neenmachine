@@ -3,15 +3,27 @@ import { SkeletonPage } from '../Skeleton'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { artifactQuery, listingQuery, moveToTrash, useArtifactChange, useArtifactsOnline } from './artifactsQuery'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router'
+import { replace, type LoaderFunctionArgs, useNavigate, useParams } from 'react-router'
 import { ArtifactMeta, Preview } from '../ArtifactPreview'
 import { Dialog } from '../Dialog'
 import { notice } from '../notice'
-import { buttonStyle, IconButton, Button, Glyph, ignoreHotkey, listStep, Menu, ContentHeader, PageState } from '../ui'
-import { Crumbs, Curl, artifactShell } from './artifacts'
+import { IconButton, Button, Glyph, ignoreHotkey, listStep, Menu, ContentHeader } from '../ui'
+import { ArtifactRouteError, Crumbs, Curl, artifactShell } from './artifacts'
 import { failure, shellQuote } from './artifactCommands'
 import { Publication, canPublish } from './pagePublication'
-import { type Artifact, type Crumb, folderUrl, kindLabel, selectIn } from './artifactsApi'
+import { type Artifact, type Crumb, folderUrl, kindLabel, selectIn, trashUrl } from './artifactsApi'
+
+// `trash` is not a file id. Keep the query-based view as the single URL owner.
+export function loader({ params, request }: LoaderFunctionArgs) {
+  if (params.id !== 'trash') return null
+  const target = new URL(trashUrl, request.url)
+  const source = new URL(request.url)
+  for (const key of ['q', 'id']) {
+    const value = source.searchParams.get(key)
+    if (value) target.searchParams.set(key, value)
+  }
+  return replace(target.pathname + target.search)
+}
 
 export function Component() {
   const client = useQueryClient()
@@ -61,20 +73,18 @@ export function Component() {
     }
   }, [])
 
-  if (query.isError && artifact === undefined) throw query.error
   if (query.isPending) return <SkeletonPage name="artifacts" shape="list-detail" />
-  if (!artifact) {
-    return <PageState title="not found" page={artifactShell} header={<Crumbs path={[]} current="not found" />}
-      message="this file does not exist. it was deleted, or the link is wrong." action={<Link data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to="/artifacts">back to artifacts</Link>} />
-  }
+  if (!artifact) return <ArtifactRouteError
+    message={query.isError ? failure(query.error) : 'this file does not exist. it was deleted, or the link is wrong.'}
+    retry={query.isError ? () => void query.refetch() : undefined} />
 
   return (
     <main className={artifactShell}>
       <title>{`${artifact.name} · neenmachine`}</title>
       <ContentHeader title={<Crumbs path={path} current={artifact.name} />} />
       <article className="artifact-page box-border w-full min-w-0 px-[28px] pt-3 pb-[48px] [@media(max-width:700px)]:px-4 [@media(max-width:700px)]:pt-2 [@media(max-width:700px)]:pb-4">
-        <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-[12px]/[18px] font-medium text-muted"><Glyph name={artifact.kind} />{kindLabel(artifact)}</p>
         <h2 data-landing tabIndex={-1} className="artifact-name wrap-anywhere m-[0_0_.35rem] text-[18px] tracking-[-.01em] focus:outline-none">{artifact.name}</h2>
+        <p className="mt-0 mb-2 text-[12px] text-muted">{kindLabel(artifact)}</p>
         <ArtifactView key={artifact.id} artifact={artifact}
           onTrashed={() => {
             // Back to the folder with the next file selected and focused (the previous at the end, the first

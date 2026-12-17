@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react'
+import { CodeBlock } from '../Markdown'
 import { Button } from '../ui'
 import { notice } from '../notice'
 import { api } from './artifactsApi'
@@ -56,6 +58,15 @@ export async function copyText(text: string, failed = 'cannot copy here. select 
   }
 }
 
-export function CopyButton({ text, label = 'copy', className = 'ghost copy px-1.5 text-[12px] pointer-coarse:px-3 pointer-coarse:text-[15px]' }: { text: string; label?: string; className?: string }) {
-  return <Button className={className} onClick={() => void copyText(text)}>{label}</Button>
+export function CopyButton({ text, label = 'copy', className = 'ghost copy px-1.5 text-[12px] pointer-coarse:px-3 pointer-coarse:text-[15px]', id }: { text: string; label?: string; className?: string; id?: string }) {
+  return <Button id={id} className={className} onClick={() => void copyText(text)}>{label}</Button>
+}
+
+// Upload and download recipes use the same terminal surface and keep the literal copy text.
+export function CurlRecipe({ copy, children, copyId }: { copy: string; children: ReactNode; copyId?: string }) {
+  return <>
+    <div className="mt-1.5 border border-code-line bg-code-bar px-3 py-1.5 text-[12px] text-code-fg">terminal</div>
+    <CodeBlock label="curl command" className="border-t-0 select-all [&_var]:text-code-prompt"><code>{children}</code></CodeBlock>
+    <CopyButton id={copyId} className="ghost copy mt-1" text={copy} />
+  </>
 }

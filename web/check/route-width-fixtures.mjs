@@ -211,6 +211,13 @@ const fixtures = [
     sentinel: ['main .preview pre', 'main .preview table', 'main .preview table', 'main .preview img'][i], content: [[line], cells, [...cells, line], [artifact.name]][i] })),
   { label: 'artifacts-search-detail', path: `/artifacts?q=snapshot&everywhere=1&id=${artifacts[0].id}`, responses: artifactResponses, sentinel: '.detail-panel .preview pre:visible', content: [line] },
   { label: 'artifacts-trash', path: '/artifacts?view=trash', responses: artifactResponses, sentinel: '.list-column .row', content: [artifactTrash.name] },
+  { label: 'artifacts-trash-deep-link', path: '/artifacts/trash', sentinel: 'main h1:has-text("trash"), main h1:has-text("not found")',
+    responses: { ...artifactResponses, '/artifacts/api/trash': collection([]), '/artifacts/api/files/trash': { status: 404, json: { detail: 'file not found' } } },
+    setup: async (page) => {
+      const heading = await page.locator('main h1').innerText()
+      assert.match(heading, /\btrash\b/i, `expected Trash title at /artifacts/trash; observed generic route heading ${JSON.stringify(heading)}`)
+      await page.getByText('trash is empty', { exact: true }).waitFor()
+    } },
   { label: 'artifacts-trash-detail', path: `/artifacts?view=trash&id=${artifactTrash.id}`, responses: artifactResponses, sentinel: '.detail-panel h2' },
   { label: 'artifact-missing', path: '/artifacts/missing', responses: { '/artifacts/api/files/missing': absent }, sentinel: 'main :text("this file does not exist")' },
   { label: 'artifact-image-viewer', path: `/artifacts/${artifacts[3].id}`, responses: artifactResponses, sentinel: 'main .preview img', setup: page => page.locator('.preview-open').press('Enter'), settled: '[role=dialog] .viewer-stage' },

@@ -4,7 +4,7 @@ import { artifactQuery, artifactWrite, moveToTrash, refreshListings, uploadLimit
 import { Dialog } from '../Dialog'
 import { FilterDisclosure } from '../FilterDisclosure'
 import { Publication } from './pagePublication'
-import { CopyButton, failure, shellQuote } from './artifactCommands'
+import { CurlRecipe, failure, shellQuote } from './artifactCommands'
 import { type ReactNode, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Link, matchPath, useLocation, useNavigate } from 'react-router'
 import { useArtifactUploads } from './artifactUploads'
@@ -13,7 +13,7 @@ import { usePrefetchTextWorker } from '../textWorker'
 import { size } from '../size'
 import { notice } from '../notice'
 import { shortcuts } from '../shortcuts'
-import { buttonStyle, IconButton, NameField, Button, focusList, Glyph, Icon, ignoreHotkey, Menu, PageHeader, PageState, Popover, useFinderColumns } from '../ui'
+import { buttonStyle, IconButton, NameField, Button, focusList, Glyph, Icon, ignoreHotkey, Menu, Note, PageHeader, Popover, StatusBadge, useFinderColumns } from '../ui'
 import { setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
 import { ArtifactHead, Where } from '../ArtifactPreview'
 import { ArtifactView, FolderPicker, useMoveFile } from './artifact'
@@ -47,10 +47,9 @@ export const artifactKind = 'cell kind font-mono text-[12px]/[18px] text-muted w
 // Quiet, collapsed curl help for sending files from another machine. `copy` is the command as plain text.
 export function Curl({ copy, children }: { copy: string; children: ReactNode }) {
   return (
-    <details className="curl mt-[12px] text-muted text-[12px] [&>.button.copy]:mt-1 [&:not([open])>.button.copy]:hidden">
+    <details className="curl mt-[12px] text-muted text-[12px] [&:not([open])>:not(summary)]:hidden">
       <summary className="w-fit cursor-pointer pointer-coarse:py-[calc((var(--spacing-target-coarse)-1lh)/2)]">use curl</summary>
-      <pre className="m-0 mt-[6px] px-[10px] py-[8px] border border-line-soft rounded-control bg-canvas select-all [&_var]:text-muted text-fg whitespace-pre-wrap wrap-anywhere"><code>{children}</code></pre>
-      <CopyButton text={copy} />
+      <CurlRecipe copy={copy}>{children}</CurlRecipe>
     </details>
   )
 }
@@ -83,6 +82,18 @@ export function Crumbs({ path, current }: { path: Crumb[]; current?: ReactNode }
       <Glyph name="chevron" /><span className="min-w-0" aria-current="page">{current}</span>
     </span>}
   </span>
+}
+
+export function ArtifactRouteError({ message, retry }: { message: string; retry?: () => void }) {
+  return <main className="artifacts mx-auto box-border w-full max-w-data px-gutter pt-6 max-[700px]:pt-3">
+    <title>artifacts · neenmachine</title>
+    <PageHeader title="Artifacts" description="Browse files and folders." />
+    <Note role="alert" tone="danger" label="File or folder unavailable"><p>{message}</p></Note>
+    <div className="flex flex-wrap gap-2">
+      {retry && <Button onClick={retry}>retry</Button>}
+      <Link data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to="/artifacts">back to artifacts</Link>
+    </div>
+  </main>
 }
 
 export function Component() {
@@ -246,7 +257,7 @@ function Browser() {
   const uploadUrl = `${window.location.origin}${api}/files${data.folder ? `?folder=${encodeURIComponent(folder)}` : ''}`
   const hasUploads = uploads.some((upload) => upload.folder === folder)
   const moreRows = <>
-    {browser.error && online && <p className="list-note m-0 px-gutter py-3" role="status">{listing ? 'some files could not load.' : failure(browser.error)} <Button onClick={browser.retry}>retry</Button></p>}
+    {browser.error && online && <Note className="mx-gutter" tone="danger" label="Files unavailable" role="alert"><p>{listing ? 'some files could not load.' : failure(browser.error)}</p><Button onClick={browser.retry}>retry</Button></Note>}
     {browser.pending && online && <p className="list-note m-0 px-gutter py-3" role="status">loading files…</p>}
     {browser.loadingMore && online && <p className="list-note m-0 px-gutter py-3" role="status">loading more files…</p>}
     <div ref={browser.edge} className="artifact-page-edge h-px [@media(max-width:700px)]:[main[data-detail]_&]:hidden" aria-hidden="true" />
@@ -266,8 +277,7 @@ function Browser() {
         with it. A touch screen has no keys to name. */}
     {!matchMedia('(hover: none)').matches && hints(ringed).length > 0 && <p className="mt-6 mb-0 font-mono text-[12px]/[18px] text-muted">open a folder or file with one click. use {new Intl.ListFormat('en').format(hints(ringed))}.</p>}
   </aside>
-  if (listing === null) return <PageState title="folder not found" page={artifactShell} header={<Crumbs path={[]} current="not found" />}
-    message="this folder does not exist. it was deleted, or the link is wrong." action={<Link data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to="/artifacts">back to artifacts</Link>} />
+  if (listing === null) return <ArtifactRouteError message="this folder does not exist. it was deleted, or the link is wrong." />
 
   return (
     <main className={`artifacts mx-auto box-border flex h-full w-full max-w-data flex-col px-[48px] pt-6 max-[1172px]:px-5 max-[700px]:pt-3 [container:artifacts/inline-size] [&_.list-detail]:flex-1 [&_.list-detail]:min-h-0 [&_.list-column]:h-full [&_.list-column]:overflow-auto [&_.event-kind_.glyph]:text-muted [&_.form-error:not(:empty)]:mt-2 ${artifactBrowser} [@media(max-width:700px)]:data-detail:[&>:not(.artifact-workspace)]:invisible [@media(max-width:700px)]:data-detail:[&_.list-column]:invisible`} data-detail={!!selected || undefined}>
@@ -301,11 +311,10 @@ function Browser() {
             </label>)}
           </fieldset>
         </FilterDisclosure>
-        <Popover label="upload with curl" trigger={<IconButton className="[@media(max-width:700px)]:min-h-target-coarse [@media(max-width:700px)]:min-w-target-coarse" aria-label="upload with curl" title="upload with curl"><Glyph name="terminal" /></IconButton>}>
+        <Popover label="upload with curl" initialFocusId="copy-upload-command" trigger={<IconButton className="[@media(max-width:700px)]:min-h-target-coarse [@media(max-width:700px)]:min-w-target-coarse" aria-label="upload with curl" title="upload with curl"><Glyph name="terminal" /></IconButton>}>
           {() => <div className="curl-help [&>.button.copy]:mt-1">
             <p>upload into {current ? <strong>{current.name}</strong> : 'artifacts'} from another machine:</p>
-            <pre className="m-0 px-[10px] py-[8px] border border-line-soft rounded-control bg-canvas select-all [&_var]:text-muted whitespace-pre-wrap wrap-anywhere"><code>curl -F file=@<var>path</var> {shellQuote(uploadUrl)}</code></pre>
-            <CopyButton text={`curl -F file=@path ${shellQuote(uploadUrl)}`} />
+            <CurlRecipe copyId="copy-upload-command" copy={`curl -F file=@path ${shellQuote(uploadUrl)}`}>curl -F file=@<var>path</var> {shellQuote(uploadUrl)}</CurlRecipe>
           </div>}
         </Popover>
         <Popover key={data.folder} label="new folder" initialFocusId="new-folder-name" trigger={<Button className="ghost [@container_artifacts_(max-width:999px)]:w-[var(--spacing-control)] [@container_artifacts_(max-width:999px)]:p-0 [@container_artifacts_(max-width:999px)]:[&>.label]:hidden pointer-coarse:[@container_artifacts_(max-width:1247px)]:w-[var(--spacing-control)] pointer-coarse:[@container_artifacts_(max-width:1247px)]:p-0 pointer-coarse:[@container_artifacts_(max-width:1247px)]:[&>.label]:hidden" title="new folder"><Glyph name="folder-plus" /><span className="label">new folder</span></Button>}>
@@ -335,10 +344,10 @@ function Browser() {
       {limits.isError && online && <p className={artifactStatus} role="status">upload unavailable. <Button onClick={() => void limits.refetch()}>retry upload setup</Button></p>}
 
       {hasUploads && <ul className="uploads flex-none max-h-[30%] overflow-auto grid gap-[4px] m-0 py-[4px] px-[var(--spacing-gutter)] list-none" aria-label="uploads to this folder">
-        {uploads.filter((upload) => upload.folder === folder).map(({ id, file, state, progress, message }) => <li key={id} className="flex flex-wrap items-center gap-x-[8px] gap-y-[4px] text-[13px]">
+        {uploads.filter((upload) => upload.folder === folder).map(({ id, file, state, progress, message }) => <li key={id} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-2 text-[13px] odd:bg-stripe">
           <span className="upload-name min-w-0 flex-1 wrap-anywhere">{file.name}</span>
-          {(state === 'queued' || state === 'sending') && <progress className="flex-[0_1_8rem] min-w-0 h-[4px] accent-fg" max={1} value={state === 'queued' ? 0 : progress} aria-label={`${file.name} upload`} />}
-          <span role="status">{message ?? (state === 'queued' ? 'queued' : progress === undefined ? 'uploading…' : `${Math.floor(progress * 100)}%`)}</span>
+          {(state === 'queued' || state === 'sending') && <progress className="flex-[0_1_8rem] min-w-0 h-[.6rem] accent-positive bg-selected [&::-webkit-progress-bar]:bg-selected [&::-webkit-progress-value]:bg-positive [&::-moz-progress-bar]:bg-positive" max={1} value={state === 'queued' ? 0 : progress} aria-label={`${file.name} upload`} />}
+          <StatusBadge tone={state === 'refused' ? 'bad' : 'neutral'} role="status">{message ?? (state === 'queued' ? 'queued' : progress === undefined ? 'uploading…' : `${Math.floor(progress * 100)}%`)}</StatusBadge>
           {state === 'refused' && <Button disabled={!online} onClick={() => owner.retry(id)}>retry</Button>}
           <Button className="ghost" onClick={() => owner.cancel(id)}>{state === 'queued' ? 'cancel' : state === 'sending' ? 'stop transfer' : 'dismiss'}</Button>
         </li>)}
@@ -523,7 +532,7 @@ function Panel({ id, item, onTrashed, onGone }: {
   if (artifact === 'missing') {
     return seen ? <><ArtifactHead artifact={seen} /><p className="text-muted">this file was deleted.</p></> : <p className="text-muted">file not found. it was deleted, or the link is wrong.</p>
   }
-  if ('error' in artifact) return <p className="font-medium" role="alert">{artifact.error}</p>
+  if ('error' in artifact) return <Note role="alert" tone="danger" label="File unavailable"><p>{artifact.error}</p></Note>
   return (
     <>
       <ArtifactHead artifact={artifact} />
