@@ -3,13 +3,16 @@
 import json
 import os
 import re
+import selectors
 import subprocess
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic
 from urllib.parse import quote, urlencode
 
 from .config import load_env
+from .detail_limits import CONVERSATION_ITEMS, UPSTREAM_BYTES
 from .errors import SafeError
 
 _REPO = re.compile(
@@ -81,6 +84,40 @@ def _invalid_response() -> GitHubError:
     return GitHubError("response", "unexpected GitHub response")
 
 
+def _read_cli(command, env):
+    deadline = monotonic() + _TIMEOUT
+    output = bytearray()
+    with subprocess.Popen(
+        command,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env=env,
+    ) as process:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - monotonic()
+                    if remaining <= 0 or not selector.select(remaining):
+                        raise subprocess.TimeoutExpired(command, _TIMEOUT)
+                    chunk = os.read(
+                        process.stdout.fileno(),
+                        min(65536, UPSTREAM_BYTES + 1 - len(output)),
+                    )
+                    if not chunk:
+                        break
+                    output.extend(chunk)
+                    if len(output) > UPSTREAM_BYTES:
+                        raise GitHubError(
+                            "payload_cap", "GitHub response exceeded the byte limit"
+                        )
+            return process.wait(timeout=max(0, deadline - monotonic())), bytes(output)
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
 def _get(
     endpoint: str, accept: str | None = None, environ: Mapping[str, str] = os.environ
 ) -> tuple[object, dict[bytes, bytes]]:
@@ -108,40 +145,34 @@ def _get(
         GH_TELEMETRY="0",
     )
     try:
-        result = subprocess.run(
-            (
-                "gh",
-                "api",
-                "--method",
-                "GET",
-                "--include",
-                *(("--header", f"Accept: {accept}") if accept else ()),
-                "--",
-                endpoint,
-            ),
-            check=False,
-            capture_output=True,
-            stdin=subprocess.DEVNULL,
-            timeout=_TIMEOUT,
-            env=env,
+        command = (
+            "gh",
+            "api",
+            "--method",
+            "GET",
+            "--include",
+            *(("--header", f"Accept: {accept}") if accept else ()),
+            "--",
+            endpoint,
         )
+        returncode, stdout = _read_cli(command, env)
     except subprocess.TimeoutExpired:
         raise GitHubError("timeout", "GitHub query timed out") from None
     except FileNotFoundError:
         raise GitHubError("cli_missing", "GitHub CLI is not installed") from None
     except OSError:
         raise GitHubError("cli", "could not run the GitHub CLI") from None
-    if result.returncode == 4:  # gh exit code for authentication required
+    if returncode == 4:  # gh exit code for authentication required
         raise GitHubError("auth", "GitHub CLI is not logged in")
 
     # Only fixed diagnostics and validated numeric metadata leave this function on errors.
-    parts = re.split(rb"\r?\n\r?\n", result.stdout, maxsplit=1)
+    parts = re.split(rb"\r?\n\r?\n", stdout, maxsplit=1)
     lines = parts[0].splitlines()
     match = (
         re.fullmatch(rb"HTTP/\S+ ([1-5][0-9]{2})(?: .*)?", lines[0]) if lines else None
     )
     if not match or len(parts) != 2:
-        if result.returncode:
+        if returncode:
             raise GitHubError("cli", "GitHub CLI could not complete the query")
         raise _invalid_response()
     status = int(match[1])
@@ -172,7 +203,7 @@ def _get(
             retry_after=number(b"retry-after"),
             reset_at=number(b"x-ratelimit-reset"),
         )
-    if not 200 <= status < 300 or result.returncode:
+    if not 200 <= status < 300 or returncode:
         raise GitHubError("http", "GitHub query failed", status=status)
     try:
         return json.loads(body), headers
@@ -218,8 +249,9 @@ def _pages(
     query: dict[str, str] | None = None,
     items_key: str | None = None,
     environ: Mapping[str, str] = os.environ,
+    page_cap: int = _PAGE_CAP,
 ) -> Iterator[list]:
-    for page in range(1, _PAGE_CAP + 1):
+    for page in range(1, page_cap + 1):
         try:
             params = urlencode(dict(query or {}, per_page=100, page=page))
         except UnicodeEncodeError:
@@ -305,17 +337,31 @@ class GitHub:
         self, repo: str, *segments: str, accept: str | None = None, **query: int | str
     ) -> tuple[object, dict[bytes, bytes]]:
         """Read one allowlisted response and its headers without following pagination."""
+        path = self._repo_path(repo, segments)
+        return _get(path + (f"?{urlencode(query)}" if query else ""), accept, self._env)
+
+    def _repo_path(self, repo: str, segments: tuple[str, ...]) -> str:
         repo = self._repo(repo)
         if any(
             not part or {".", ".."}.intersection(part.split("/")) for part in segments
         ):
             raise GitHubError("ref", "invalid GitHub path segment")
-        path = "/".join(quote(part, safe="") for part in segments)
-        return _get(
-            f"repos/{repo}/{path}" + (f"?{urlencode(query)}" if query else ""),
-            accept,
-            self._env,
-        )
+        return f"repos/{repo}/" + "/".join(quote(part, safe="") for part in segments)
+
+    def repo_items(self, repo: str, *segments: str) -> Iterator[dict]:
+        """Read a complete repo collection or raise; consume before publishing any result."""
+        count = 0
+        for page in _pages(
+            self._repo_path(repo, segments),
+            environ=self._env,
+            page_cap=CONVERSATION_ITEMS // 100,
+        ):
+            count += len(page)
+            if count > CONVERSATION_ITEMS:
+                raise GitHubError(
+                    "page_cap", "GitHub conversation exceeded the item limit"
+                )
+            yield from page
 
     def pull_review_count(self, repo: str, number: int) -> int | None:
         """Use the last page number at one review per page, without following links."""

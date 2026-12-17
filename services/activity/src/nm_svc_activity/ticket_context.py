@@ -5,6 +5,12 @@ import re
 from contextlib import closing
 from typing import Literal
 
+from nm_core.detail_limits import (
+    CONTEXT_BYTES,
+    CONVERSATION_ITEMS,
+    DetailBudget,
+    DetailTooLarge,
+)
 from nm_core.manifest import LOOPBACK, load_manifest
 from pydantic import BaseModel, Field
 
@@ -33,7 +39,6 @@ class _Ticket(BaseModel):
     project: _Project
     arc: _Arc | None
     body: str
-    body_truncated: bool
 
 
 class _Author(BaseModel):
@@ -46,7 +51,6 @@ class _Comment(BaseModel):
     author: _Author
     created_at: str
     body: str
-    body_truncated: bool
     event: bool
 
 
@@ -56,8 +60,7 @@ class _Context(BaseModel):
     before_status: Status | None
     after_status: Status | None
     comment_id: str | None
-    comments: list[_Comment] = Field(max_length=5)
-    comments_truncated: bool
+    comments: list[_Comment] = Field(max_length=CONVERSATION_ITEMS)
 
 
 class TicketMissing(Exception):
@@ -76,26 +79,28 @@ def resolve(event: dict) -> dict:
         response = conn.getresponse()
         if response.status == 404:
             raise TicketMissing
+        if response.status == 413:
+            raise DetailTooLarge
         if response.status != 200:
             raise ValueError("tasks context request failed")
         # JSON escapes can take up to six bytes per input byte, plus metadata.
-        data = response.read(384 * 1024 + 1)
-        if len(data) > 384 * 1024:
-            raise ValueError("tasks context too large")
+        data = response.read(CONTEXT_BYTES + 1)
+        if len(data) > CONTEXT_BYTES:
+            raise DetailTooLarge
     context = _Context.model_validate_json(data, strict=True)
     ticket = context.ticket
     url = f"{manifest.route}?view=tickets&project={ticket.project.key}&id={ticket.key}"
     if (
         context.kind != event["kind"]
         or url != event["url"]
-        or len(ticket.body.encode("utf-8")) > 16 * 1024
-        or any(
-            len(comment.body.encode("utf-8")) > 8 * 1024 for comment in context.comments
-        )
         or [c.id for c in context.comments if c.event]
         != ([context.comment_id] if context.comment_id is not None else [])
     ):
         raise ValueError("invalid tasks context")
+    budget = DetailBudget()
+    budget.add(ticket.body)
+    for comment in context.comments:
+        budget.add(comment.body, item=True)
     if context.kind == "ticket_status_changed" and context.after_status is not None:
         change = {
             "type": "status",
@@ -119,5 +124,4 @@ def resolve(event: dict) -> dict:
         "ticket": ticket.model_dump(),
         "change": change,
         "comments": [comment.model_dump() for comment in context.comments],
-        "comments_truncated": context.comments_truncated,
     }

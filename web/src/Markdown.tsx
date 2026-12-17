@@ -24,7 +24,7 @@ export function Markdown({ text, repo, event, itemUrl, agent, streaming = false 
   // One wrapper in every state, so the body never remounts (an opened <details> stays open).
   return <div className={`${proseStyle} ${agent ? '[&>:first-child]:mt-0! [&>:last-child]:mb-0!' : 'mt-[1.25rem] [.comment_&]:mt-[.4rem] [.tasks-preview_&]:mt-[.75rem] [.preview_&]:mt-0'}`} aria-busy={agent ? undefined : tree === undefined}>
     {!agent && tree === undefined && <p className="text-muted markdown-loading m-0! transition-[visibility] transition-discrete duration-0 delay-300 starting:invisible">loading…</p>}
-    {agent && !tree?.children?.length ? <p className="agent-markdown-plain whitespace-pre-wrap!">{text}</p> : tree === null ? <><p className="text-muted">cannot render this text right now; showing it as text.</p><CodeBlock className="markdown-plain mb-3" bounded label="plain text">{text}</CodeBlock></> : content}
+    {agent && !tree?.children?.length ? <p className="agent-markdown-plain whitespace-pre-wrap!">{text}</p> : tree === null ? <><p className="text-muted">cannot render this text right now; showing it as text.</p><CodeBlock className={`markdown-plain mb-3 ${previewBounds}`} label="plain text">{text}</CodeBlock></> : content}
   </div>
 }
 

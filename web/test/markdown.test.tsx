@@ -99,19 +99,14 @@ test('deep nesting past the cap renders as text instead of running out of stack'
   expect(structure(html('> '.repeat(32) + 'ok'))).toContain('<blockquote>\nok\n</blockquote>')
 })
 
-// Same caps as the csv/tsv preview: 100 columns, then the rows that fit in 10 000 cells.
-const wideTables: [string, string, number, string][] = [
-  ['500 columns, 31 000 rows', '|a'.repeat(500) + '\n' + '|-'.repeat(500) + '\n' + 'x\n'.repeat(31_000), 99 * 100,
-    'table cut: showing 99 of 31000 rows and 100 of 500 columns.'],
-  ['62 000 columns, header only', '|a'.repeat(62_000) + '\n' + '|-'.repeat(62_000), 0,
-    'table cut: showing 100 of 62000 columns.'],
+// The rich renderer rejects the whole table rather than dropping rows or columns.
+const wideTables = [
+  ['500 columns, 31 000 rows', '|a'.repeat(500) + '\n' + '|-'.repeat(500) + '\n' + 'x\n'.repeat(31_000)],
+  ['62 000 columns, header only', '|a'.repeat(62_000) + '\n' + '|-'.repeat(62_000)],
 ]
 
-test.each(wideTables)('a table of %s is cut and says so', (_, input, cells, note) => {
-  const out = html(input)
-  expect(out.match(/<th(?=[\s>])/g)?.length ?? 0).toBe(100)
-  expect(out.match(/<td(?=[\s>])/g)?.length ?? 0).toBe(cells)
-  expect(out).toContain(`<em>${note}</em>`)
+test.each(wideTables)('a table of %s renders complete inert plain text', (_, input) => {
+  expect(html(input).replace(/^<pre[^>]*>/, '<pre>')).toBe(`<pre>${input}</pre>`)
 })
 
 // Crafted bodies that make the parser (upstream micromark) slow or overflow its stack. The page bounds
@@ -268,7 +263,7 @@ test('mentions and refs link only for github text', () => {
   expect(html('@a #1 35c0db8')).not.toContain('<a ')
 })
 
-// Our own steps (references, the depth cap, the table cut) must stay linear. Upstream micromark and
+// Our own steps (references, the depth cap, the table guard) must stay linear. Upstream micromark and
 // highlight.js grammars are super-linear on some inputs (nesting, `*_`, `www.a_`, a ts fence of `_`):
 // those are bounded by the worker deadline instead, not by this test.
 test('our own steps at the 64 KiB field cap stay linear', () => {

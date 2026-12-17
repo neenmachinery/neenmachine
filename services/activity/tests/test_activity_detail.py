@@ -124,7 +124,7 @@ def test_pr_files_and_caps(request_detail, monkeypatch):
     assert detail["reviews"]["total"] == 12 and detail["reviews"]["approved"] == 1
     assert detail["checks"]["total"] == 0 and detail["conversation"]["items"] == []
     assert detail["body"].startswith("## Preview\n<em>Raw text</em>\n[redacted]\n")
-    assert detail["body_truncated"] and len(detail["body"].encode()) <= 16384
+    assert detail["body"] == pr["body"].replace("fake-credential", "[redacted]")
     assert len(detail["files"]) == 20 and detail["files_truncated"]
     assert detail["files"][0] == {
         "filename": "preview.ts",
@@ -164,7 +164,9 @@ def test_github_push_commits(request_detail, monkeypatch):
 def test_linear_issue_with_comments(request_detail, monkeypatch):
     data = _fixture("linear")
     nodes = data["data"]["issue"]["comments"]["nodes"]
-    nodes.extend([nodes[-1]] * 4)
+    nodes.extend([dict(nodes[-1]) for _ in range(4)])
+    for n, node in enumerate(nodes):
+        node["id"] = str(n)
     monkeypatch.setenv("LINEAR_API_KEY", "fixture-only-key")
 
     class Connection:
@@ -174,12 +176,27 @@ def test_linear_issue_with_comments(request_detail, monkeypatch):
         def request(self, method, path, body, headers):
             assert (method, path) == ("POST", "/graphql")
             request = json.loads(body)
-            assert request["variables"] == {"issue": "ENG-12"}
+            assert request["variables"]["issue"] == "ENG-12"
+            self.after = request["variables"]["after"]
             assert request["query"].strip().startswith("query ActivityIssueDetail")
-            assert "comments(first: 5, orderBy: createdAt)" in request["query"]
+            assert (
+                "comments(first: 100, after: $after, orderBy: createdAt)"
+                in request["query"]
+            )
 
         def getresponse(self):
-            response = io.StringIO(json.dumps(data))
+            page = {
+                "nodes": nodes[:3] if self.after is None else nodes[3:],
+                "pageInfo": {
+                    "hasNextPage": self.after is None,
+                    "endCursor": "next" if self.after is None else None,
+                },
+            }
+            response = io.BytesIO(
+                json.dumps(
+                    {"data": {"issue": {**data["data"]["issue"], "comments": page}}}
+                ).encode()
+            )
             response.status = 200
             return response
 
@@ -193,6 +210,7 @@ def test_linear_issue_with_comments(request_detail, monkeypatch):
     assert response.status_code == 200
     detail = response.json()["detail"]
     comments = detail.pop("comments")
+    assert len(comments) == 6
     assert detail == {
         "type": "linear_issue",
         "identifier": "ENG-12",
@@ -205,15 +223,13 @@ def test_linear_issue_with_comments(request_detail, monkeypatch):
         "cycle": None,
         "cycle_number": 4,
         "description": "**Steps:** open the list",
-        "description_truncated": False,
         "url": _LINEAR,
     }
-    assert len(comments) == 5
+    assert len(comments) == 6
     assert comments[0] == {
         "author": "Example contributor",
         "created_at": _AT,
         "body": "I can reproduce this.",
-        "body_truncated": False,
     }
     assert (
         comments[1]["author"] is None
@@ -747,13 +763,11 @@ def _tasks_context(**changes):
             "project": {"id": "project", "key": "NM", "name": "Neenmachine"},
             "arc": None,
             "body": "Description",
-            "body_truncated": False,
         },
         "before_status": "todo",
         "after_status": "in_progress",
         "comment_id": None,
         "comments": [],
-        "comments_truncated": False,
         **changes,
     }
 
@@ -789,7 +803,6 @@ def test_ticket_detail_status(request_detail, monkeypatch, before, after, change
         "ticket": snapshot["ticket"],
         "change": change,
         "comments": [],
-        "comments_truncated": False,
     }
     assert requests == [("GET", "/tasks/api/events/27/context")]
 
@@ -800,7 +813,6 @@ def test_ticket_detail_marks_comment(request_detail, monkeypatch):
         "body": "This event",
         "created_at": _AT,
         "author": {"name": "example", "login": None},
-        "body_truncated": False,
         "event": True,
     }
     _stub_tasks(
@@ -888,6 +900,13 @@ def test_github_comment_window(request_detail, monkeypatch, inline, drift):
             {},
         ),
     }
+    responses[f"{parent}/comments?per_page=100&page=1"] = (
+        rows[:7],
+        {b"link": b'<https://other.invalid/>; rel="next"'},
+    )
+    responses[f"{parent}/comments?per_page=100&page=2"] = rows[7:], {}
+    rows[5] = event
+    responses[f"{parent}/comments?per_page=100&page=1"][0][5] = event
     if not drift:
         responses[f"{parent}/comments?per_page=5&page=1"] = rows[:5], {}
     if inline:
@@ -917,18 +936,11 @@ def test_github_comment_window(request_detail, monkeypatch, inline, drift):
     assert (parent_context["checks"] is not None) == inline
     assert parent_context["problems"] == {}
     window = parent_context["conversation"]
-    assert window["truncated_before"] and window["truncated_after"]
-    assert [item["id"] for item in window["items"]] == (
-        ["106"] if drift else ["104", "105", "106", "107", "108"]
-    )
+    assert [item["id"] for item in window["items"]] == [str(n) for n in range(101, 115)]
     (shown,) = [item for item in window["items"] if item["event"]]
-    assert shown["id"] == "106" and shown["body_truncated"]
-    assert (
-        shown["body"].startswith("[redacted]\n€")
-        and len(shown["body"].encode()) <= 8192
+    assert shown["id"] == "106" and shown["body"] == long_body.replace(
+        "credential", "[redacted]"
     )
-    assert len(calls) == len(set(calls)) == len(responses)
-    assert len(calls) <= (8 if inline else 5)
 
 
 @pytest.mark.parametrize("event_id", [4, 21])
@@ -951,7 +963,7 @@ def test_github_review_and_check_summary(request_detail, monkeypatch, event_id):
     ]
     responses = {
         "pulls/9": (parent, {}),
-        f"pulls/9/reviews/{event_id}": (rows[event_id - 1], {}),
+        "pulls/9/reviews?per_page=100&page=1": (rows, {}),
         "pulls/9/reviews?per_page=20": (rows, {}),
         "pulls/9/reviews?per_page=1": (
             [rows[0]],
@@ -995,9 +1007,7 @@ def test_github_review_and_check_summary(request_detail, monkeypatch, event_id):
         "truncated": True,
     }
     items = context["conversation"]["items"]
-    assert [item["id"] for item in items] == (
-        ["2", "3", "4", "5", "6"] if event_id == 4 else ["21"]
-    )
+    assert [item["id"] for item in items] == [str(n) for n in range(1, 22)]
     assert [item["id"] for item in items if item["event"]] == [str(event_id)]
     assert len(calls) == 5
 
@@ -1039,7 +1049,7 @@ def test_github_partial_detail_preserves_parent(request_detail, monkeypatch):
         "pulls/9": (parent, {}),
         "pulls/9/reviews?per_page=20": ([dict(fixture["review"], state={})], {}),
         "pulls/9/reviews?per_page=1": ([fixture["review"]], {}),
-        "issues/9/comments?per_page=5&page=1": ([{"id": True}, {}], {}),
+        "issues/9/comments?per_page=100&page=1": ([{"id": True}, {}], {}),
     }
 
     def get(path, accept=None, environ=None):
@@ -1060,9 +1070,73 @@ def test_github_partial_detail_preserves_parent(request_detail, monkeypatch):
         and context["conversation"] is None
     )
     assert context["problems"] == {
-        "event": "missing",
         "checks": "rate_limit",
         "reviews": "upstream",
         "conversation": "upstream",
     }
     assert "private" not in response.text
+
+
+def test_github_over_ceiling_never_returns_a_prefix(request_detail, monkeypatch):
+    fixture = _fixture("github")["issue"]
+    fixture["body"] = "Prefix should not appear. " + "🙂" * 524288
+    _github_responses(monkeypatch, {"issues/7": (fixture, {})})
+    response = request_detail("github", "issue_opened", f"{_GH}/issues/7")
+    assert response.status_code == 413
+    assert response.json()["code"] == "detail_too_large"
+    assert response.json()["detail"] is None
+    assert "Prefix should not appear" not in response.text
+
+
+def test_linear_rejects_oversized_raw_response(request_detail, monkeypatch):
+    monkeypatch.setenv("LINEAR_API_KEY", "fixture-only-key")
+
+    class Connection:
+        def __init__(self, host, timeout):
+            pass
+
+        def request(self, *args):
+            pass
+
+        def getresponse(self):
+            class Response(io.BytesIO):
+                status = 200
+
+                def read(self, size=-1):
+                    assert size == 8 * 1024**2 + 1
+                    return b" " * size
+
+            return Response()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(linear, "HTTPSConnection", Connection)
+    response = request_detail(
+        "linear", "comment", f"{_LINEAR}#comment-123", scope="ENG"
+    )
+    assert response.status_code == 413
+    assert response.json()["code"] == "detail_too_large"
+    assert response.json()["detail"] is None
+
+
+def test_tasks_context_delivers_full_stored_detail(request_detail, monkeypatch):
+    snapshot = _tasks_context()
+    snapshot["ticket"]["body"] = "🙂" * 4097
+    snapshot["comments"] = [
+        {
+            "id": str(n),
+            "author": {"name": "fixture", "login": None},
+            "body": "é" * 4097 if n == 501 else str(n),
+            "created_at": _AT,
+            "event": False,
+        }
+        for n in range(1, 502)
+    ]
+    _stub_tasks(monkeypatch, (200, snapshot))
+    response = request_detail(
+        "neenmachine", "ticket_status_changed", _TICKET_URL, external_id="task_event:27"
+    )
+    assert response.status_code == 200
+    assert response.json()["detail"]["ticket"]["body"] == snapshot["ticket"]["body"]
+    assert response.json()["detail"]["comments"] == snapshot["comments"]

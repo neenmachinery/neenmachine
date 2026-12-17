@@ -11,9 +11,9 @@
       "cycle": {"name": null, "number": 4},
       "description": "**Steps:** open the list",
       "url": "https://linear.app/example/issue/ENG-12/fix-the-preview",
-      "comments": {"nodes": [
-        {"user": {"displayName": "Example contributor"}, "createdAt": "2026-12-01T03:00:00Z", "body": "I can reproduce this."},
-        {"user": null, "createdAt": "2026-12-01T02:00:00Z", "body": "<em>Untrusted text</em>"}
+      "comments": {"pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": [
+        {"id": "first", "user": {"displayName": "Example contributor"}, "createdAt": "2026-12-01T03:00:00Z", "body": "I can reproduce this."},
+        {"id": "second", "user": null, "createdAt": "2026-12-01T02:00:00Z", "body": "<em>Untrusted text</em>"}
       ]}
     }
   }

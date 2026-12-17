@@ -426,7 +426,7 @@ async function checkOrganize(page, phone) {
   assert(await done.evaluate(node => document.activeElement === node && node.matches(':focus-visible')), 'organize keeps visible keyboard focus')
   await page.mouse.move(0, 0)
   const failures = []
-  await compareStyles(done, 'selected organize', { backgroundColor: 'var(--color-selected)', textDecorationLine: 'underline',
+  await compareStyles(done, 'selected organize', { borderTopColor: 'var(--color-fg)', textDecorationLine: 'underline',
     outlineStyle: 'solid', outlineWidth: '2px', outlineColor: 'var(--color-fg)' }, failures)
   assert.deepEqual(failures, [])
   const selected = await target(done, true)

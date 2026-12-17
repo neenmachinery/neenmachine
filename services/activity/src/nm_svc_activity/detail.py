@@ -3,12 +3,13 @@ import logging
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from threading import Lock
 from time import monotonic
 from urllib.parse import unquote
 
+from nm_core.detail_limits import DetailBudget, DetailTooLarge
 from nm_core.github import GitHub, GitHubError
 
 from . import linear, ticket_context
@@ -58,18 +59,22 @@ def _items(value):
 def _text(value, line_limit=None, *, byte_limit=_TEXT_BYTES):
     if not isinstance(value, str):
         return None, False
-    for name in _TOKEN_NAMES:
-        if token := os.environ.get(name, "").strip():
-            value = value.replace(token, "[redacted]")
+    value = _redact(value)
     data = value.encode("utf-8", errors="replace")
     text = data[:byte_limit].decode("utf-8", errors="ignore")
     truncated = len(data) > byte_limit
     if line_limit is not None:
         lines = text.splitlines(keepends=True)
         if len(lines) > line_limit:
-            text = "".join(lines[:line_limit])
-            truncated = True
+            text, truncated = "".join(lines[:line_limit]), True
     return text, truncated
+
+
+def _redact(value):
+    for name in _TOKEN_NAMES:
+        if token := os.environ.get(name, "").strip():
+            value = value.replace(token, "[redacted]")
+    return value
 
 
 def _string(record, *path):
@@ -91,9 +96,20 @@ def _labels(nodes):
     ]
 
 
-def _body(record, key="body", *, byte_limit=_TEXT_BYTES):
-    text, truncated = _text(record.get(key), byte_limit=byte_limit)
-    return {key: text, f"{key}_truncated": truncated}
+def _authored(record, key, budget, *, item=False):
+    value = record.get(key)
+    if value is not None:
+        if not isinstance(value, str):
+            raise ValueError("invalid authored text")
+        redacted = _redact(value)
+        budget.add(
+            max((value, redacted), key=lambda text: len(text.encode("utf-8"))),
+            item=item,
+        )
+        value = redacted
+    elif item:
+        budget.add(None, item=True)
+    return value
 
 
 def _pull_files(github, scope, number, pr):
@@ -161,7 +177,6 @@ def _item_route(target, number, anchor, item_id):
     }[anchor]
 
 
-_CONTEXT_ITEMS = 5
 _CHECK_LIMIT = 100
 _GITHUB_TIME = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
 
@@ -185,7 +200,11 @@ def _github_problem(exc):
 def _section(read, *args):
     try:
         return read(*args), None
-    except (GitHubError, KeyError, TypeError, ValueError) as exc:
+    except GitHubError as exc:
+        if exc.kind in ("page_cap", "payload_cap"):
+            raise DetailTooLarge from None
+        return None, _github_problem(exc)
+    except (KeyError, TypeError, ValueError) as exc:
         return None, _github_problem(exc)
 
 
@@ -254,7 +273,6 @@ def _item(row, *, review=False):
         "author": _string(row, "user", "login"),
         "created_at": stamp,
         "state": state.lower() if review else None,
-        **_body(row, byte_limit=8 * 1024),
     }
 
 
@@ -274,99 +292,24 @@ def _reviews(github, scope, number):
     }
 
 
-def _window(rows, offset, total, event=None, review=False):
-    items = [_item(row, review=review) for row in rows]
-    ids = [item["id"] for item in items]
-    if len(set(ids)) != len(ids):
-        raise ValueError("duplicate GitHub conversation id")
-    if event and event["id"] not in ids:
-        return _event_only(event)
-    if event:
-        idx = ids.index(event["id"])
-        items[idx] = event
-        start = max(0, min(idx - 2, len(items) - _CONTEXT_ITEMS))
-    else:
-        start = max(0, len(items) - _CONTEXT_ITEMS)
-    shown = items[start : start + _CONTEXT_ITEMS]
-    return {
-        "items": [
-            dict(item, event=event is not None and item["id"] == event["id"])
-            for item in shown
-        ],
-        "truncated_before": offset + start > 0,
-        "truncated_after": total is None or offset + start + len(shown) < total,
-    }
-
-
-def _event_only(event):
-    return {
-        "items": [dict(event, event=True)],
-        "truncated_before": True,
-        "truncated_after": True,
-    }
-
-
-def _comment_window(github, scope, number, inline, total, event):
-    if total == 0 and event is None:
-        return _window([], 0, 0)
-    route = ("pulls" if inline else "issues", number, "comments")
-    page = max(1, ((total or 1) - 1) // _CONTEXT_ITEMS + 1)
-    if event and (total is None or total > _CONTEXT_ITEMS):
-        # Since filters on update time, not position. Treat the count only as a hint.
-        stamp = event["created_at"] or ""
-        if total is None or not stamp:
-            return _event_only(event)
-        since = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ") - timedelta(seconds=1)
-        probe, headers = github.repo_json_with_headers(
-            scope,
-            *route,
-            per_page=1,
-            since=since.isoformat(timespec="seconds") + "Z",
+def _conversation(github, scope, number, anchor, item_id, budget):
+    review = anchor == "pullrequestreview-"
+    route = (
+        ("pulls", number, "reviews")
+        if review
+        else ("pulls" if anchor == "discussion_r" else "issues", number, "comments")
+    )
+    items = {}
+    for row in github.repo_items(scope, *route):
+        item = _item(row, review=review)
+        identity = item["id"]
+        if identity in items:
+            raise ValueError("duplicate GitHub conversation item")
+        item.update(
+            body=_authored(row, "body", budget, item=True), event=identity == item_id
         )
-        link = headers.get(b"link", b"")
-        last = re.search(
-            rb'[?&]page=([1-9][0-9]{0,11})(?=[&>])[^>]*>;\s*rel="last"', link
-        )
-        tail = (
-            int(last[1])
-            if last
-            else len(_items(probe))
-            if b'rel="next"' not in link
-            else 0
-        )
-        if not 0 < tail <= total:
-            return _event_only(event)
-        page = (total - tail) // _CONTEXT_ITEMS + 1
-
-    def read(n):
-        return _items(github.repo_json(scope, *route, per_page=_CONTEXT_ITEMS, page=n))[
-            :_CONTEXT_ITEMS
-        ]
-
-    rows = read(page)
-    offset = (page - 1) * _CONTEXT_ITEMS
-    if event:
-        index = next(
-            (
-                i
-                for i, row in enumerate(rows)
-                if str(_record(row).get("id")) == event["id"]
-            ),
-            None,
-        )
-        if index is None:
-            return _event_only(event)
-        if index < 2 and page > 1:
-            rows = read(page - 1) + rows
-            offset -= _CONTEXT_ITEMS
-        elif (
-            index + 2 >= len(rows) and total is not None and offset + len(rows) < total
-        ):
-            rows += read(page + 1)
-    elif len(rows) < _CONTEXT_ITEMS and page > 1:
-        rows = read(page - 1) + rows
-        offset -= _CONTEXT_ITEMS
-    return _window(rows, offset, total, event)
+        items[identity] = item
+    return {"items": list(items.values())}
 
 
 def _discussion(github, scope, kind, path, url):
@@ -388,29 +331,9 @@ def _discussion(github, scope, kind, path, url):
     # Issues and pulls can share the Issues API, but an issue event must not masquerade as a PR.
     if not pr and "pull_request" in parent:
         raise ValueError("unexpected pull request")
-    review_event = anchor == "pullrequestreview-"
-    inline = anchor == "discussion_r"
+    budget = DetailBudget()
+    body = _authored(parent, "body", budget)
     problems = {}
-    event = None
-    if anchor:
-
-        def exact():
-            row = _record(github.repo_json(scope, *_item_route(*found)))
-            item = _item(row, review=review_event)
-            # The comment-by-id routes are repo-wide; verify the parent before showing the body.
-            if item["id"] != item_id or (
-                not review_event
-                and (
-                    not isinstance(row.get("html_url"), str)
-                    or row["html_url"].lower() != url.lower()
-                )
-            ):
-                raise ValueError("incorrect GitHub event item")
-            return item
-
-        event, error = _section(exact)
-        if error:
-            problems["event"] = error
     checks = reviews = conversation = None
     files = {"files": None, "files_truncated": False}
     with ThreadPoolExecutor(5) as pool:
@@ -425,10 +348,17 @@ def _discussion(github, scope, kind, path, url):
             reads["files"] = pool.submit(
                 _section, _pull_files, github, scope, number, parent
             )
-        if not review_event:
-            count = _count(parent, "review_comments" if inline else "comments")
+        empty = not anchor and _count(parent, "comments") == 0
+        if not empty:
             reads["conversation"] = pool.submit(
-                _section, _comment_window, github, scope, number, inline, count, event
+                _section,
+                _conversation,
+                github,
+                scope,
+                number,
+                anchor,
+                item_id,
+                budget,
             )
         data = {}
         for name, future in reads.items():
@@ -448,19 +378,7 @@ def _discussion(github, scope, kind, path, url):
             total=total,
             truncated=total is None or total > min(len(rows), _ITEM_LIMIT),
         )
-    if review_event and data.get("reviews") is not None:
-        # shortcut: review lists have no timestamp filter; use the first page, or the exact review alone.
-        conversation, error = _section(
-            _window, rows[:_ITEM_LIMIT], 0, reviews["total"], event, True
-        )
-        if error:
-            problems["conversation"] = error
-    elif review_event:
-        problems["conversation"] = problems["reviews"]
-    else:
-        conversation = data["conversation"]
-    if conversation is None and event:
-        conversation = _event_only(event)
+    conversation = {"items": []} if empty else data["conversation"]
     return {
         "type": "github_pr" if with_files else "github_parent",
         "context": {
@@ -473,7 +391,7 @@ def _discussion(github, scope, kind, path, url):
         if pr and (parent.get("merged") is True or _string(parent, "merged_at"))
         else state,
         "author": _string(parent, "user", "login"),
-        **_body(parent, byte_limit=16 * 1024),
+        "body": body,
         "checks": checks,
         "reviews": reviews,
         "conversation": conversation,
@@ -516,7 +434,9 @@ def _push(github, scope, path, url):
                 "sha": _string(row, "sha"),
                 "author": _string(row, "author", "login")
                 or _string(commit, "author", "name"),
-                **_body(commit, "message"),
+                **dict(
+                    zip(("message", "message_truncated"), _text(commit.get("message")))
+                ),
             }
         )
     return {
@@ -575,7 +495,7 @@ def _github(event, repo_root):
             "tag": _text(tag)[0],
             "name": _string(release, "name"),
             "url": url,
-            **_body(release),
+            "body": _authored(release, "body", DetailBudget()),
         }
     return _discussion(github, scope, kind, path, url)
 
@@ -591,6 +511,7 @@ def _linear(event):
     if issue is None:
         return None
     comments = _items(_record(issue["comments"])["nodes"])
+    budget = DetailBudget()
     issue_url = _string(issue, "url")
     if not issue_url or not re.fullmatch(r"https://linear\.app/[^\s\\?#]+", issue_url):
         issue_url = url.partition("#")[0]
@@ -606,14 +527,14 @@ def _linear(event):
         "cycle": _string(issue, "cycle", "name"),
         "cycle_number": _count(issue.get("cycle") or {}, "number"),
         "url": issue_url,
-        **_body(issue, "description"),
+        "description": _authored(issue, "description", budget),
         "comments": [
             {
                 "author": _string(comment, "user", "displayName"),
                 "created_at": _string(comment, "createdAt"),
-                **_body(_record(comment)),
+                "body": _authored(_record(comment), "body", budget, item=True),
             }
-            for comment in comments[:5]
+            for comment in comments
         ],
     }
 
@@ -671,7 +592,18 @@ def resolve(event: dict, repo_root: Path) -> tuple[int, dict]:
 def _refresh(event: dict, repo_root: Path) -> tuple[int, dict]:
     """Fetch and cache a preview; a failure keeps any cached entry."""
     # Concurrent misses for one id may each fetch; the last success wins.
-    status, payload = _fetch(event, repo_root)
+    try:
+        status, payload = _fetch(event, repo_root)
+    except DetailTooLarge:
+        _LOG.warning(
+            "activity detail exceeded a safety limit for event %s", event["id"]
+        )
+        return 413, {
+            "event": _public_event(event),
+            "detail": None,
+            "error": "Content is too large to display safely.",
+            "code": "detail_too_large",
+        }
     if status == 200:
         now = monotonic()
         with _cache_lock:
@@ -758,6 +690,8 @@ def _fetch(event: dict, repo_root: Path) -> tuple[int, dict]:
     except linear.Unavailable:
         return 503, dict(payload, error="Linear rate limit reached or API key rejected")
     except GitHubError as exc:
+        if exc.kind in ("page_cap", "payload_cap"):
+            raise DetailTooLarge from None
         if exc.kind == "allowlist":
             return 403, dict(payload, error="GitHub repository is not allowlisted")
         if exc.kind == "rate_limit":

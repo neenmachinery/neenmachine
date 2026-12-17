@@ -5,6 +5,13 @@ from datetime import UTC, datetime, timedelta
 from http.client import HTTPException, HTTPSConnection
 from itertools import chain
 
+from nm_core.detail_limits import (
+    CONVERSATION_ITEMS,
+    UPSTREAM_BYTES,
+    DetailBudget,
+    DetailTooLarge,
+)
+
 from .model import Event, NotConfigured, utc_timestamp
 
 _LOG = logging.getLogger("nm_core.activity.linear")
@@ -69,13 +76,14 @@ query ActivityHistory($issue: String!, $after: String!) {{
 
 
 _DETAIL = """
-query ActivityIssueDetail($issue: String!) {
+query ActivityIssueDetail($issue: String!, $after: String) {
     issue(id: $issue) {
         identifier title state { name } assignee { displayName } priority
         labels(first: 50) { nodes { name } }
         project { name } cycle { name number } description url
-        comments(first: 5, orderBy: createdAt) {
-            nodes { user { displayName } createdAt body }
+        comments(first: 100, after: $after, orderBy: createdAt) {
+            nodes { id user { displayName } createdAt body }
+            pageInfo { hasNextPage endCursor }
         }
     }
 }
@@ -114,7 +122,9 @@ def _query(conn, key, query, **variables):
         {"Authorization": key, "Content-Type": "application/json"},
     )
     with conn.getresponse() as response:
-        status, body = response.status, response.read()
+        status, body = response.status, response.read(UPSTREAM_BYTES + 1)
+    if len(body) > UPSTREAM_BYTES:
+        raise DetailTooLarge
     try:
         payload = json.loads(body)
     except ValueError, RecursionError:
@@ -325,10 +335,36 @@ def issue_detail(identifier: str) -> dict | None:
         raise NotConfigured
     conn = HTTPSConnection("api.linear.app", timeout=10)
     try:
-        issue = _query(conn, key, _DETAIL, issue=identifier)["issue"]
-        if issue is not None and not isinstance(issue, dict):
-            raise TypeError
-        return issue
+        cursor = None
+        seen = set()
+        ids = set()
+        comments = []
+        budget = DetailBudget()
+        parent = None
+        for _ in range(CONVERSATION_ITEMS // 100):
+            issue = _query(conn, key, _DETAIL, issue=identifier, after=cursor)["issue"]
+            if issue is None and parent is None:
+                return None
+            if not isinstance(issue, dict):
+                raise TypeError
+            if parent is None:
+                parent = issue
+                budget.add(issue["description"])
+            page = issue["comments"]
+            for comment in page["nodes"]:
+                identity = comment["id"]
+                if not isinstance(identity, str) or identity in ids:
+                    raise ValueError("invalid Linear comment identity")
+                ids.add(identity)
+                budget.add(comment["body"], item=True)
+                comments.append(comment)
+            cursor = _next(page)
+            if cursor is None:
+                return {**parent, "comments": {"nodes": comments}}
+            if not isinstance(cursor, str) or cursor in seen:
+                raise ValueError("invalid Linear continuation cursor")
+            seen.add(cursor)
+        raise DetailTooLarge
     except (
         OSError,
         HTTPException,
