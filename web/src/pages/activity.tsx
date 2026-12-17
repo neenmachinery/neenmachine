@@ -3,13 +3,13 @@ import { type KeyboardEvent as KeyEvent, type ReactNode, useEffect, useId, useMe
 import { type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, Link, useLoaderData } from 'react-router'
 import { ListDetail, ListMore } from '../ListDetail'
 import { highlightStyle, languageOf } from '../Code'
-import { Markdown } from '../Markdown'
+import { CodeBlock, Markdown } from '../Markdown'
 import type { DiffLine } from '../highlight'
 import { textWorker, usePrefetchTextWorker, useTextWorker } from '../textWorker'
 import type { MarkdownProps } from '../Markdown'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
-import { Button, buttonStyle, type ChoiceOption, Glyph as FileGlyph, PageHeader, Popover, SearchField, Select, metaStyle, Facts as ContentFacts } from '../ui'
+import { Button, buttonStyle, type ChoiceOption, Glyph as FileGlyph, PageHeader, Popover, SearchField, Select, metaStyle, Facts as ContentFacts, ReadingHeading, readingStyle, StatusBadge } from '../ui'
 import { kindOfName } from './artifactsApi'
 import { isArcRef, isComment, priorities as ticketPriorities, statuses, type Comment, type Status, type Ticket } from './tasksApi'
 import { statusName } from './tasksFilters'
@@ -376,7 +376,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
         (response.ok && body.event?.source === 'neenmachine' && ticketKinds.has(body.event.kind) && body.detail?.type !== 'neenmachine_ticket')) throw new Error('unexpected ticket context')
       if (['github_parent', 'github_pr'].includes(body.detail?.type) && !isGitHubParent(body.detail, body.event)) throw new Error('unexpected GitHub context')
       if (controller.signal.aborted) return
-      if (response.ok) details.set(id, body)
+      if (response.ok && !body.error) details.set(id, body)
       setReply({ ...body, status: response.status })
     }).catch(() => {
       if (!controller.signal.aborted) setReply('failed')
@@ -401,18 +401,16 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
   const gitObject = event?.source === 'github' && href ? /^https:\/\/github\.com\/[^/]+\/[^/]+\/(pull|issues)\/[1-9]\d*(?:#.*)?$/.exec(href)?.[1] : null
   const gitName = gitObject === 'pull' ? 'pull request' : 'issue'
   const title = gitDetail ? `#${gitDetail.context.number} ${gitDetail.context.title}` : event?.title
-  const retry = <button type="button" className="min-h-target-coarse bg-transparent px-[.35rem] py-3 text-muted [font:inherit] underline decoration-line-strong underline-offset-[.2em] cursor-pointer touch-manipulation hover:enabled:text-fg hover:enabled:decoration-current active:enabled:text-fg disabled:no-underline disabled:cursor-progress" aria-disabled={retrying || undefined} onClick={() => {
-    if (retrying) return
-    if (ticketEvent) setRetrying(true)
-    else setReply('loading')
+  const retry = <Button className="ghost max-[700px]:h-target-coarse" busy={retrying} onClick={() => {
+    setRetrying(true)
     setAttempt(attempt + 1)
-  }}>retry</button>
+  }}>{retrying ? 'retrying…' : 'retry'}</Button>
   const kindLine = event && <p className="mx-0 mt-0 mb-[8px] flex items-center gap-[8px] font-mono text-[12px]/[18px] font-medium text-muted min-[701px]:min-h-[28px] min-[701px]:mt-[-34px] min-[701px]:pr-[36px]"><Glyph source={event.source} kind={event.kind} />{label(event.kind)}</p>
   const fileId = artifact && typeof reply === 'object' && !reply.error && reply.status !== 404 && reply.detail?.type === 'neenmachine' && reply.detail.artifact_id
   // The shared summary supplies the destination once it knows the file's current folder.
   const openArtifact = artifact && typeof event.url === 'string' && /^\/artifacts\/[0-9a-f]{32}$/.test(event.url)
     ? <p><Link data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={event.url}>open in artifacts</Link></p> : null
-  return <article className="event-detail wrap-anywhere [&_.button:not([role=tab])]:mt-2" aria-busy={reply === 'loading' || retrying}>
+  return <Surface busy={reply === 'loading' || retrying}>
     {kindLine}
     {parent || artifact ? <p>{title}</p> : <h2>{title ?? 'activity event'}</h2>}
     {gitDetail && event?.title !== title && event?.title !== gitDetail.context.title && <p className="mt-1 mb-0 text-muted">{event?.title}</p>}
@@ -452,7 +450,18 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
         repo: event?.source === 'github' ? event.scope ?? undefined : undefined, event: id, itemUrl: href ?? undefined,
       }} />
       : <p className="text-muted">no details for this event.</p>}
+  </Surface>
+}
+
+function Surface({ busy, children }: { busy: boolean; children: ReactNode }) {
+  // File diffs can use the full panel width without changing the measure of reading content.
+  return <article className="event-detail min-w-0 wrap-anywhere [&_.button:not([role=tab])]:mt-2" aria-busy={busy}>
+    {children}
   </article>
+}
+
+function FullBleed({ children }: { children: ReactNode }) {
+  return <div className="-mx-4 min-[701px]:-mx-7">{children}</div>
 }
 
 function TicketParent({ detail: { ticket, change, comments }, link }: { detail: TicketContext; link: ReactNode }) {
@@ -470,20 +479,20 @@ function TicketParent({ detail: { ticket, change, comments }, link }: { detail: 
         : <>status changed to {statusName(change.after)}</>}</p>
     </section>}
     <section className="mt-6">
-      <h3 className="mx-0 mt-7 mb-2 text-[1rem]">description</h3>
+      <ReadingHeading as="h3">description</ReadingHeading>
       <TicketDescription body={ticket.body} />
     </section>
     <section className="mt-6">
-      <h3 className="mx-0 mt-7 mb-2 text-[1rem]">comments</h3>
+      <ReadingHeading as="h3">comments</ReadingHeading>
       {comments.length === 0 && <p className="text-muted">no comments yet.</p>}
-      {comments.map(comment => <TicketComment key={comment.id} comment={comment} className={comment.event ? 'bg-selected px-4 py-3 [&>:last-child]:mb-0' : undefined}
-        label={comment.event ? 'event comment' : undefined}>
-      </TicketComment>)}
+      {comments.length > 0 && <ol className={streamStyle}>{comments.map(comment => <li key={comment.id}>
+        <TicketComment comment={comment} className={streamEntry(comment.event)} label={comment.event ? 'event comment' : undefined} />
+      </li>)}</ol>}
     </section>
   </div>
 }
 
-function Facts({ rows }: { rows: [string, ReactNode][] }) {
+function StatRow({ rows }: { rows: [string, ReactNode][] }) {
   const shown = rows.filter(([, value]) => value !== null && value !== undefined && value !== false && value !== '')
   return <ContentFacts rows={shown} />
 }
@@ -495,22 +504,19 @@ function when(text: Text) {
 
 type Context = Omit<MarkdownProps, 'text'>
 
-function BodyText({ text, empty, markdown }: { text: Text; empty: string; markdown: Context }) {
-  return <>
-    {text ? <Markdown text={text} {...markdown} /> : <p className="text-muted">{empty}</p>}
-  </>
+function Prose({ text, empty, markdown }: { text: Text; empty: string; markdown: Context }) {
+  return text ? <Markdown text={text} {...markdown} /> : <p className={`${readingStyle} text-muted`}>{empty}</p>
 }
 
 // The worker splits the patch and highlights each line (see diffLines); until it answers, or when it
 // cannot, the patch shows as plain text.
 function Diff({ filename, patch, language }: { filename: Text; patch: string; language?: string }) {
   const lines = useTextWorker<DiffLine[]>((done) => textWorker.diff(patch, language, done), patch, language)
-  return <pre className="diff mt-[.4rem] mb-0 mx-0 py-[.6rem] px-0 bg-hover rounded-control font-mono text-[12px]/[18px] whitespace-pre-wrap wrap-anywhere [tab-size:4] [&>code]:block [&>code]:text-[1em] [&>code>span]:block [&>code>span]:px-[.8rem]" tabIndex={0}
-    role="region" aria-label={`${filename ?? 'unnamed file'} diff`}>
-    <code>{lines ? lines.map(({ kind, text, html }, n) => <span key={n} className={`${kind}${kind === 'add' ? ' bg-[color-mix(in_srgb,var(--color-added)_14%,transparent)]' : kind === 'del' ? ' bg-[color-mix(in_srgb,var(--color-deleted)_14%,transparent)]' : kind === 'hunk' ? ' text-muted' : ''}`}>
+  return <CodeBlock className="diff px-0! focus-visible:-outline-offset-2 [&>code>span]:block [&>code>span]:px-4" role="region" label={`${filename ?? 'unnamed file'} diff`}>
+    <code>{lines ? lines.map(({ kind, text, html }, n) => <span key={n} className={`${kind ?? 'context'}${kind === 'add' ? ' text-code-added bg-[color-mix(in_srgb,var(--color-code-added)_14%,transparent)]' : kind === 'del' ? ' text-code-deleted bg-[color-mix(in_srgb,var(--color-code-deleted)_14%,transparent)]' : kind === 'hunk' ? ' text-[color:color-mix(in_srgb,var(--color-code-dim),var(--color-code-fg)_32%)]' : ''}`}>
       {html ? <>{text[0]}<span className={highlightStyle} dangerouslySetInnerHTML={{ __html: html }} /></> : text || ' '}
     </span>) : <span>{patch}</span>}</code>
-  </pre>
+  </CodeBlock>
 }
 
 const binary = /\.(png|jpe?g|gif|webp|avif|heic|ico|bmp|tiff?|pdf|zip|gz|tgz|bz2|xz|7z|jar|woff2?|ttf|otf|eot|mp3|mp4|m4a|mov|webm|wav|ogg|flac|wasm|so|dylib|dll|exe|bin|db|sqlite3?|pyc)$/i
@@ -528,6 +534,9 @@ function Counts({ file }: { file: PrFile }) {
 }
 
 const priorities = ['none', 'urgent', 'high', 'medium', 'low']
+const reviewTone = (state: string) => state === 'approved' ? 'good' : state === 'changes_requested' ? 'bad' : 'neutral'
+const streamStyle = 'm-0 list-none border-l border-line-strong pl-3 [&>li+li]:mt-2'
+const streamEntry = (event?: boolean) => event ? 'border border-line-strong bg-selected px-3 py-2 [&>:last-child]:mb-0' : 'border-t border-line-soft pt-2'
 const external = { target: '_blank', rel: 'noreferrer noopener' }
 
 // The PR panel's view, from `?tab=`; anything else is the description.
@@ -554,14 +563,14 @@ function PrDetail({ detail, markdown }: { detail: Extract<Detail, { type: 'githu
   return <>
     <div role="tablist" className="sticky top-(--sticky-bar) z-1 mt-2 mb-0 box-border flex h-(--pr-tabs-height) gap-[4px] border-b border-line-soft bg-canvas py-[6px]" aria-label="pull request" onKeyDown={onKeyDown}>
       {prTabs.map(name => <Button key={name} ref={button => { buttons.current[name] = button }}  role="tab"
-        id={`${id}-${name}`} className="ghost" compact aria-selected={name === tab} aria-controls={name === tab ? `${id}-panel` : undefined}
+        id={`${id}-${name}`} className="ghost max-[700px]:h-target-coarse" aria-selected={name === tab} aria-controls={name === tab ? `${id}-panel` : undefined}
         tabIndex={name === tab ? 0 : -1} onClick={() => name !== tab && show(name, false)}>
         {name === 'files' ? <>files <span className="text-muted">{detail.files_truncated ? `${files}+` : detail.files === null ? null : files}</span></> : name}
       </Button>)}
     </div>
     <div role="tabpanel" tabIndex={0} id={`${id}-panel`} aria-labelledby={`${id}-${tab}`}>
       {tab === 'description' ? <>
-        <Facts rows={[
+        <StatRow rows={[
           ['branch', detail.head && detail.base && <code>{detail.head} → {detail.base}</code>],
           ['opened', when(detail.created_at)], ['merged', when(detail.merged_at)],
           ['closed', !detail.merged_at && when(detail.closed_at)], ['labels', detail.labels.join(', ')],
@@ -570,22 +579,22 @@ function PrDetail({ detail, markdown }: { detail: Extract<Detail, { type: 'githu
       </> : detail.files === null ? <p className="text-muted">files are unavailable. {problem(detail, 'files')}</p> : <>
         {files === 0 && <p className="text-muted">no changed files.</p>}
         {files > 3 && <ul className="mt-4 mx-0 mb-0 list-none rounded-control border border-line-soft p-0 text-[12px]" aria-label="changed files">{detail.files.map((file, n) => <li key={n} className="not-first:border-t not-first:border-line-soft">
-          <a className="flex min-h-[28px] items-center gap-[12px] px-[10px] no-underline focus-visible:outline-offset-[-2px] hover:bg-hover active:bg-selected active:text-fg active:duration-0 pointer-coarse:min-h-(--spacing-target-coarse)" href={`#${id}-file-${n}`} onClick={event => {
+          <a className="flex min-h-target-pointer items-center gap-[12px] px-[10px] no-underline focus-visible:outline-offset-[-2px] hover:bg-hover active:bg-selected active:text-fg active:duration-0 pointer-coarse:min-h-target-coarse" href={`#${id}-file-${n}`} onClick={event => {
             event.preventDefault()
             const section = document.getElementById(`${id}-file-${n}`)
             section?.scrollIntoView({ block: 'start' })
             section?.focus({ preventScroll: true })
           }}><span className="min-w-0 flex-1 wrap-anywhere text-left font-mono text-[12px]/[18px]">{file.filename ?? 'unnamed file'}</span><Counts file={file} /></a>
         </li>)}</ul>}
-        {detail.files.map((file, n) => <section key={n} id={`${id}-file-${n}`} tabIndex={-1} className="diff-file mt-[1.25rem] focus:outline-none">
-          <p className={`${metaStyle} mt-[.35rem] mb-0 mx-0 text-[12px]`}>
-            <code className="filename text-fg wrap-anywhere">{file.previous_filename && <>{file.previous_filename} → </>}{file.filename ?? 'unnamed file'}</code>
-            {file.status && <span>{file.status}</span>}
+        <FullBleed>{detail.files.map((file, n) => <section key={n} id={`${id}-file-${n}`} tabIndex={-1} className="diff-file mt-5 focus-visible:focus-indicator focus-visible:-outline-offset-2">
+          <h3 className="m-0 flex flex-wrap items-center gap-x-3 gap-y-1 border-y border-line-strong bg-toolbar px-4 py-2 font-mono text-[12px]/[18px] font-normal">
+            <code className="min-w-0 wrap-anywhere">{file.previous_filename && <>{file.previous_filename} → </>}{file.filename ?? 'unnamed file'}</code>
+            {file.status && <span className="text-muted">{file.status}</span>}
             <Counts file={file} />
-          </p>
-          {file.patch ? <Diff filename={file.filename} patch={file.patch} language={languageOf(file.filename)} /> : <p className="text-muted">{noPatch(file)}</p>}
-          {file.patch_truncated && <p className="text-muted">diff cut at 300 lines.</p>}
-        </section>)}
+          </h3>
+          {file.patch ? <Diff filename={file.filename} patch={file.patch} language={languageOf(file.filename)} /> : <p className="m-0 px-4 py-2 text-muted">{noPatch(file)}</p>}
+          {file.patch_truncated && <p className="m-0 px-4 py-2 text-muted">diff cut at 300 lines.</p>}
+        </section>)}</FullBleed>
         {(detail.files_truncated || detail.files.some(file => file.patch_truncated || !file.patch)) && <p>
           {detail.files_truncated && 'showing the first 20 files. '}open the pull request to see the full diff.
         </p>}
@@ -598,7 +607,10 @@ function Uploaded({ id, fallbackLink }: { id: string; fallbackLink: ReactNode })
   const [module, setModule] = useState(preview)
   useEffect(() => void (module === undefined && loadPreview().then(setModule, () => setModule(null))), [module])
   if (module === null) return <>{fallbackLink}<p role="alert">cannot load the preview. reload the page.</p></>
-  return module ? <module.ArtifactSummary id={id} head={fallbackLink} /> : <>{fallbackLink}<p className="text-muted" role="status">loading preview…</p></>
+  // Standalone previews have bounded code/table regions. Here the Activity panel owns scroll.
+  return module ? <div className="[&_.preview_:is(pre,[role=region])]:max-h-none [&_.preview_:is(pre,[role=region])]:overflow-visible">
+    <module.ArtifactSummary id={id} head={fallbackLink} />
+  </div> : <>{fallbackLink}<p className="text-muted" role="status">loading preview…</p></>
 }
 
 function problem(detail: GitHubParent, section: keyof GitHubParent['problems']) {
@@ -612,35 +624,42 @@ function GitHubContext({ detail, markdown }: { detail: GitHubParent; markdown: C
   const parentMarkdown = { ...markdown, itemUrl: context.url }
   return <div className="mt-6 wrap-anywhere">
     <section className="mt-6">
-      <h3 className="mx-0 mt-7 mb-2 text-[1rem]">description</h3>
-      <BodyText text={detail.body} empty="no description." markdown={parentMarkdown} />
+      <ReadingHeading as="h3">description</ReadingHeading>
+      <Prose text={detail.body} empty="no description." markdown={parentMarkdown} />
     </section>
     {context.type === 'pr' && <section className="mt-6">
-      <h3 className="mx-0 mt-7 mb-2 text-[1rem]">checks and reviews</h3>
-      <Facts rows={[
-        ['checks', checks ? checks.total === 0 ? 'no check runs.' : <>
-          {checks.passed} passed · {checks.pending} pending · {checks.failed} failed{checks.other > 0 && ` · ${checks.other} neutral or skipped`}
-          {checks.truncated && <> · showing {checks.passed + checks.pending + checks.failed + checks.other} of {checks.total}</>}
-        </> : <>checks unavailable. {problem(detail, 'checks')}</>],
-        ['reviews', reviews ? reviews.total === 0 ? 'no reviews yet.' : <>
-          {reviews.approved} approved · {reviews.changes_requested} changes requested · {reviews.commented} commented
-          {reviews.dismissed > 0 && ` · ${reviews.dismissed} dismissed`}
-          {reviews.truncated && <> · based on at most the first 20 reviews{reviews.total !== null && ` of ${reviews.total}`}. {problem(detail, 'review_count')}</>}
-        </> : <>reviews unavailable. {problem(detail, 'reviews')}</>],
+      <ReadingHeading as="h3">checks and reviews</ReadingHeading>
+      <StatRow rows={[
+        ['checks', checks ? checks.total === 0 ? 'no check runs.' : <div className="flex flex-wrap gap-1">
+          <StatusBadge tone="good">{checks.passed} passed</StatusBadge>
+          <StatusBadge tone="warn">{checks.pending} pending</StatusBadge>
+          <StatusBadge tone="bad">{checks.failed} failed</StatusBadge>
+          {checks.other > 0 && <StatusBadge>{checks.other} neutral or skipped</StatusBadge>}
+          {checks.truncated && <span className="w-full text-muted">showing {checks.passed + checks.pending + checks.failed + checks.other} of {checks.total}</span>}
+        </div> : <>checks unavailable. {problem(detail, 'checks')}</>],
+        ['reviews', reviews ? reviews.total === 0 ? 'no reviews yet.' : <div className="flex flex-wrap gap-1">
+          <StatusBadge tone="good">{reviews.approved} approved</StatusBadge>
+          <StatusBadge tone="bad">{reviews.changes_requested} changes requested</StatusBadge>
+          <StatusBadge>{reviews.commented} commented</StatusBadge>
+          {reviews.dismissed > 0 && <StatusBadge>{reviews.dismissed} dismissed</StatusBadge>}
+          {reviews.truncated && <span className="w-full text-muted">based on at most the first 20 reviews{reviews.total !== null && ` of ${reviews.total}`}. {problem(detail, 'review_count')}</span>}
+        </div> : <>reviews unavailable. {problem(detail, 'reviews')}</>],
       ]} />
     </section>}
     <section className="mt-6">
-      <h3 className="mx-0 mt-7 mb-2 text-[1rem]">{reviewEvent ? 'reviews' : markdown.itemUrl?.includes('#discussion_r') ? 'inline comments' : 'comments'}</h3>
+      <ReadingHeading as="h3">{reviewEvent ? 'reviews' : markdown.itemUrl?.includes('#discussion_r') ? 'inline comments' : 'comments'}</ReadingHeading>
       {(conversation === null || problem(detail, 'conversation')) && <p className="text-muted">conversation unavailable. {problem(detail, 'conversation')}</p>}
       {conversation?.items.length === 0 && <p className="text-muted">{reviewEvent ? 'no reviews to show.' : 'no comments yet.'}</p>}
-      {conversation?.items.map(item => <article key={item.id} className={item.event ? 'mt-4 border border-line-strong bg-selected p-3 [&>:last-child]:mb-0' : 'mt-4 border-t border-line-soft pt-3'}>
-        <p className={`${metaStyle} mt-[.35rem] mb-0 mx-0 text-[12px]`}>
-          {item.event && <strong>{reviewEvent ? 'event review' : 'event comment'}</strong>}
-          <span>{item.author ?? 'unknown author'}</span>{item.created_at && <Time iso={item.created_at} />}
-          {item.state && <span className={`inline-block rounded-control border border-current px-2 py-[.1rem] text-[12px] font-medium ${item.state === 'approved' ? 'text-positive' : item.state === 'changes_requested' ? 'text-danger' : item.state === 'commented' || item.state === 'dismissed' ? 'text-muted' : ''}`}>{item.state.replaceAll('_', ' ')}</span>}
-        </p>
-        <BodyText text={item.body} empty="no text." markdown={item.event ? markdown : parentMarkdown} />
-      </article>)}
+      {!!conversation?.items.length && <ol className={streamStyle}>{conversation.items.map(item => <li key={item.id}>
+        <article className={streamEntry(item.event)}>
+          <p className={`${metaStyle} mt-[.35rem] mb-0 mx-0 text-[12px]`}>
+            {item.event && <strong>{reviewEvent ? 'event review' : 'event comment'}</strong>}
+            <span>{item.author ?? 'unknown author'}</span>{item.created_at && <Time iso={item.created_at} />}
+            {item.state && <StatusBadge tone={reviewTone(item.state)}>{item.state.replaceAll('_', ' ')}</StatusBadge>}
+          </p>
+          <Prose text={item.body} empty="no text." markdown={item.event ? markdown : parentMarkdown} />
+        </article>
+      </li>)}</ol>}
     </section>
   </div>
 }
@@ -659,25 +678,25 @@ function DetailView({ detail, markdown }: { detail: Detail; markdown: Context })
       </li>)}</ul>
       {detail.commits_truncated && <p className="text-muted">some commits are not shown. open on GitHub for the full range.</p>}
     </>
-    case 'github_create': return <Facts rows={[['ref', detail.ref && <code>{detail.ref}</code>]]} />
+    case 'github_create': return <StatRow rows={[['ref', detail.ref && <code>{detail.ref}</code>]]} />
     case 'github_release': return <>
-      <Facts rows={[['tag', detail.tag && <code>{detail.tag}</code>], ['name', detail.name]]} />
-      <BodyText text={detail.body} empty="no release notes." markdown={markdown} />
+      <StatRow rows={[['tag', detail.tag && <code>{detail.tag}</code>], ['name', detail.name]]} />
+      <Prose text={detail.body} empty="no release notes." markdown={markdown} />
     </>
     case 'linear_issue': return <>
-      <Facts rows={[
+      <StatRow rows={[
         ['issue', detail.identifier], ['title', detail.title], ['state', detail.state], ['assignee', detail.assignee ?? 'unassigned'],
         ['priority', detail.priority !== null && (priorities[detail.priority] ?? detail.priority)], ['labels', detail.labels.join(', ')],
         ['project', detail.project], ['cycle', detail.cycle ?? (detail.cycle_number !== null && `cycle ${detail.cycle_number}`)],
       ]} />
-      <BodyText text={detail.description} empty="no description." markdown={markdown} />
-      {detail.comments.length > 0 && <h3 className="mx-0 mt-7 mb-2 text-[1rem]">comments</h3>}
+      <Prose text={detail.description} empty="no description." markdown={markdown} />
+      {detail.comments.length > 0 && <ReadingHeading as="h3">comments</ReadingHeading>}
       {detail.comments.map((comment, n) => <section key={n} className="mt-4 border-t border-line-soft pt-3">
         <p className={`${metaStyle} mt-[.35rem] mb-0 mx-0 text-[12px]`}><span>{comment.author ?? 'someone'}</span>{when(comment.created_at)}</p>
-        <BodyText text={comment.body} empty="no text." markdown={markdown} />
+        <Prose text={comment.body} empty="no text." markdown={markdown} />
       </section>)}
     </>
-    case 'neenmachine': return <Facts rows={[
+    case 'neenmachine': return <StatRow rows={[
       ['service', detail.service], ['revision', detail.revision && <code>{detail.revision}</code>],
       ['error', detail.run_error], ['free disk', detail.disk_free_pct !== null && `${detail.disk_free_pct}%`],
     ]} />
@@ -817,6 +836,7 @@ export function Component() {
   return <main className="activity mx-auto box-border flex h-full w-full max-w-data flex-col px-[48px] pt-6 max-[900px]:px-5 max-[700px]:pt-3 [&>.list-detail]:min-h-0 [&>.list-detail]:flex-1
     [&>.list-detail>.list-column]:h-full [&>.list-detail>.list-column]:overflow-auto
     [&_.list-column]:[--group-label-height:44px] [&_.rows>.row]:min-h-[47px] [&_.rows>.row]:grid-cols-[minmax(0,1fr)] [&_.rows>.row:nth-child(odd):not([data-current],[data-picked])]:bg-stripe [@media(hover:hover)_and_(pointer:fine)]:[&_.rows>.row:not([data-current],[data-picked]):hover]:bg-hover [&_.rows>.row>[data-id]]:min-h-[47px] [&_.rows>.row>[data-id]]:min-w-0 [&_.rows>.row>[data-id]]:py-2
+    [--pr-tabs-height:calc(var(--spacing-target-pointer)+13px)] pointer-coarse:[--pr-tabs-height:calc(var(--spacing-target-coarse)+13px)] max-[700px]:[--pr-tabs-height:calc(var(--spacing-target-coarse)+13px)]
     [&_.detail-panel:has([role=tablist])]:[--sticky-tabs:var(--pr-tabs-height)]">
     <title>activity · neenmachine</title>
     <PageHeader title="Activity" description="Events from connected sources." action={

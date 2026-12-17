@@ -18,14 +18,20 @@ const markdown = [
   '```mermaid\nflowchart LR\n  Input[Snapshot metadata] --> Validate[Validate object digest]\n  Validate --> Publish[Publish versioned snapshot]\n```',
 ].join('\n\n')
 const title = 'Retain existing snapshot readers while migrating publication metadata to the new archive service'
+const activityTime = '2026-11-26T14:30:00Z'
 const prUrl = 'https://github.com/example/archive/pull/247'
-const event = { id: 247, source: 'github', kind: 'pr_opened', title, url: prUrl, scope: 'example/archive', actor: 'release-maintainer', occurred_at: now }
+const event = { id: 247, source: 'github', kind: 'pr_opened', title, url: prUrl, scope: 'example/archive', actor: 'release-maintainer', occurred_at: activityTime }
 const pr = {
   type: 'github_pr', context: { type: 'pr', number: 247, title, url: prUrl }, state: 'open', author: event.actor,
-  body: markdown, checks: null, reviews: null, conversation: null, problems: {},
-  head: `refs/heads/archive/snapshot-${digest}`, base: 'main', created_at: now, merged_at: null, closed_at: null, labels: ['data migration'],
+  body: markdown,
+  checks: { total: 5, passed: 3, failed: 1, pending: 1, other: 0, truncated: false },
+  reviews: { total: 2, approved: 1, changes_requested: 0, commented: 1, dismissed: 0, truncated: false },
+  conversation: { items: Array.from({ length: 12 }, (_, i) => ({ id: `review-${i}`, author: 'release-maintainer', created_at: activityTime,
+    state: i === 11 ? 'approved' : null, event: i === 11, body: `Snapshot validation note ${i + 1}: continue to serve existing archive manifest readers.` })) },
+  problems: {},
+  head: `refs/heads/archive/snapshot-${digest}`, base: 'main', created_at: activityTime, merged_at: null, closed_at: null, labels: ['data migration'],
   files: [file, 'services/archive/reader.ts', 'services/archive/writer.ts', 'services/archive/index.ts'].map(filename => ({
-    filename, status: 'modified', additions: 1, deletions: 0, patch: `@@ -10,0 +11 @@\n+${line}`, patch_truncated: false,
+    filename, status: 'modified', additions: 1, deletions: 1, patch: `@@ -10,1 +10,1 @@\n-export const manifestLocation = null;\n+${line}\n // Keep existing readers working.`, patch_truncated: false,
   })), files_truncated: false,
 }
 const activity = {
@@ -159,18 +165,35 @@ const detailEvent = (kind, detail, extra = {}) => {
   const item = { ...event, kind, ...extra }
   return { ...activity, '/activity/api/events': { events: [item], next: null }, '/activity/api/events/247/detail': { event: item, detail, error: null } }
 }
+const activityPreview = `${Array.from({ length: 96 }, (_, i) => `// Snapshot reader validation ${i + 1}`).join('\n')}\n${line}`
 const activityTicketUrl = '/tasks?view=tickets&project=ARC&id=ARC-247'
-const ticketComment = { id: uid(13), author, body: markdown, created_at: now, event: true }
+const ticketComment = { id: uid(13), author, body: markdown, created_at: activityTime, event: true }
 const operational = { type: 'neenmachine', revision: digest, run_error: `cannot read ${file}`, service: service.name, disk_free_pct: null, artifact_id: null }
 
 
+const issueUrl = 'https://github.com/example/archive/issues/247'
+const activityArtifact = { ...artifacts[0], size: activityPreview.length, created_at: activityTime }
+const activityFilesFallback = { ...pr, files: [
+  { ...pr.files[0], patch_truncated: true },
+  { filename: 'docs/snapshot.png', status: 'added', additions: 0, deletions: 0, patch: null, patch_truncated: false },
+  { filename: 'services/archive/generated.ts', status: 'modified', additions: 320, deletions: 0, patch: null, patch_truncated: false },
+] }
+const activityReply = (status, error) => ({ ...activity, '/activity/api/events/247/detail': { status, json: { event, detail: null, error } } })
+
 const fixtures = [
-  { label: 'activity-pr-description', path: '/activity?id=247', responses: activity, sentinel: 'article table', split: 'ordinary', content: [...cells, line], wideShot: true },
-  { label: 'activity-pr-files', path: '/activity?id=247&tab=files', responses: activity, sentinel: '.diff', split: 'ordinary', content: [file, line], wideShot: true },
+  { label: 'activity-pr-description', path: '/activity?id=247', responses: activity, sentinel: 'article table', split: 'ordinary', content: [...cells, line, 'Snapshot validation note 12', '1 approved'], wideShot: true },
+  { label: 'activity-pr-files', path: '/activity?id=247&tab=files', responses: activity, sentinel: '.diff', split: 'ordinary', content: [file, line], targets: ['[role=tab]', '[aria-label="changed files"] a'], wideShot: true },
   { label: 'activity-operational', path: '/activity?id=247', responses: detailEvent('service_up', operational, { source: 'neenmachine', url: null }), sentinel: '.detail-panel article h2' },
-  { label: 'activity-issue-comment', path: '/activity?id=247', responses: detailEvent('issue_comment', { ...pr, type: 'github_parent', context: { ...pr.context, type: 'issue' }, conversation: { items: [{ state: null, id: 'comment', author: row.id, created_at: now, body: markdown, event: true, kind: 'issue_comment', url: null }] } }), sentinel: '.detail-panel article .markdown table' },
+  { label: 'activity-issue-comment', path: '/activity?id=247', responses: detailEvent('issue_comment', { ...pr, type: 'github_parent', context: { ...pr.context, type: 'issue', url: issueUrl }, conversation: { items: [{ state: null, id: 'comment', author: row.id, created_at: activityTime, body: markdown, event: true, kind: 'issue_comment', url: null }] } }, { url: `${issueUrl}#issuecomment-1` }), sentinel: '.detail-panel article .markdown table' },
   { label: 'activity-ticket-comment', path: '/activity?id=247', responses: detailEvent('ticket_commented', { type: 'neenmachine_ticket', url: activityTicketUrl, ticket, change: { type: 'comment', comment_id: ticketComment.id }, comments: [ticketComment] }, { source: 'neenmachine', url: activityTicketUrl }), sentinel: '.detail-panel .markdown table', content: [line] },
-  { label: 'activity-artifact', path: '/activity?id=247', responses: { ...artifactResponses, ...detailEvent('artifact_uploaded', { ...operational, artifact_id: artifacts[0].id }, { source: 'neenmachine', url: `/artifacts/${artifacts[0].id}` }) }, sentinel: '.detail-panel .preview' },
+  { label: 'activity-artifact', path: '/activity?id=247', responses: { ...artifactResponses, ...detailEvent('artifact_uploaded', { ...operational, artifact_id: artifacts[0].id }, { source: 'neenmachine', url: `/artifacts/${artifacts[0].id}` }), [`/artifacts/api/files/${artifacts[0].id}`]: activityArtifact, [activityArtifact.raw_url]: { contentType: 'text/plain', body: activityPreview } }, sentinel: '.detail-panel .preview pre', content: [line] },
+  { label: 'activity-files-fallback', path: '/activity?id=247&tab=files', responses: detailEvent('pr_opened', activityFilesFallback), sentinel: '.diff', content: ['diff cut at 300 lines.', 'binary file.', 'diff too large to show.', 'open the pull request to see the full diff.'] },
+  { label: 'activity-no-files', path: '/activity?id=247&tab=files', responses: detailEvent('pr_opened', { ...pr, files: [] }), sentinel: '.detail-panel [role=tabpanel]', content: ['no changed files.'] },
+  { label: 'activity-empty-description', path: '/activity?id=247', responses: detailEvent('pr_opened', { ...pr, body: null, checks: { ...pr.checks, total: 0 }, reviews: { ...pr.reviews, total: 0 }, conversation: { items: [] } }), sentinel: '.detail-panel [role=tabpanel]', content: ['no description.', 'no check runs.', 'no reviews yet.', 'no comments yet.'] },
+  { label: 'activity-files-error', path: '/activity?id=247&tab=files', responses: detailEvent('pr_opened', { ...pr, files: null, problems: { files: 'rate_limit' } }), sentinel: '.detail-panel [role=tabpanel]', content: ['files are unavailable. GitHub rate limit reached.'] },
+  { label: 'activity-detail-loading', path: '/activity?id=247', hold: '/activity/api/events/247/detail', responses: activity, sentinel: '.detail-panel [role=status]', content: ['loading details…'] },
+  { label: 'activity-missing-parent', path: '/activity?id=247', responses: activityReply(404, 'GitHub object not found'), sentinel: '.detail-panel h3', content: ['pull request unavailable', 'open pull request on GitHub'] },
+  { label: 'activity-upstream-error', path: '/activity?id=247', responses: activityReply(502, 'GitHub did not return this object'), sentinel: '.detail-panel [role=alert]', content: ['details are unavailable: github did not return this object.', 'retry'] },
   { label: 'activity-list', path: '/activity', responses: activity, sentinel: '.list-column .row', content: [title] },
   { label: 'home-services', path: '/', responses: home, sentinel: '.list-column .row', content: [service.name] },
   { label: 'home-service-detail', path: '/?id=archive-maintenance', responses: home, sentinel: '.detail-panel h2', split: 'ordinary' },
@@ -281,6 +304,17 @@ async function inspect(page, fixture, viewport, engine) {
       overflow: getComputedStyle(el).overflowX, client: el.clientWidth, scroll: el.scrollWidth,
       text: el.textContent?.trim().replace(/\s+/g, ' ').slice(0, 100),
     })
+    if (fixture.label.startsWith('activity-') && document.querySelector('.activity .detail-panel')) {
+      const panel = document.querySelector('.activity .detail-panel')
+      for (const el of [panel, ...elements.filter(el => panel.contains(el) && el !== panel)]) {
+        const before = el.scrollTop
+        el.scrollTop = el.scrollHeight
+        if ((el !== panel && el.scrollTop > before) || (el === panel && fixture.label === 'activity-artifact' && el.scrollTop === before)) {
+          findings.push({ assertion: 'only the Activity detail column can scroll vertically', ...evidence(el), clientHeight: el.clientHeight, scrollHeight: el.scrollHeight, moved: el.scrollTop - before })
+        }
+        el.scrollTop = before
+      }
+    }
     for (const el of boxes) {
       if (el.scrollWidth > el.clientWidth) findings.push({ assertion: 'no horizontal overflow', ...evidence(el) })
       for (const left of [10000, -10000]) {
@@ -390,7 +424,9 @@ export async function assertRouteWidths(browser, engine, base) {
   const directory = process.env.SWEEP_WIDTH_SCREENSHOTS
   if (directory) await mkdir(directory, { recursive: true })
   let cases = 0
-  for (const fixture of fixtures) for (const viewport of viewports) for (const colorScheme of directory ? ['light', 'dark'] : ['light']) {
+  const selected = fixtures.filter(fixture => !process.env.SWEEP_WIDTH_PREFIX || fixture.label.startsWith(process.env.SWEEP_WIDTH_PREFIX))
+  assert.ok(selected.length, 'width fixture selection must not be empty')
+  for (const fixture of selected) for (const viewport of viewports) for (const colorScheme of directory ? ['light', 'dark'] : ['light']) {
     const label = `${engine} ${viewport.width}x${viewport.height} ${colorScheme} ${fixture.label} ${fixture.path}`
     const mobile = viewport.width === 390
     const context = await browser.newContext({ viewport, colorScheme, hasTouch: mobile, isMobile: mobile, serviceWorkers: 'block', reducedMotion: 'reduce' })
@@ -437,6 +473,16 @@ export async function assertRouteWidths(browser, engine, base) {
       await fixture.setup?.(page)
       if (fixture.settled) await page.locator(fixture.settled).first().waitFor({ timeout: 3500 })
       if (fixture.label === 'reader-notes') assert(await page.locator('.page-note-text').evaluate(el => el.scrollHeight === el.clientHeight), 'note line 13 must not be clamped')
+      if (directory) {
+        await page.evaluate(() => document.fonts.ready)
+        if (fixture.label.startsWith('activity-') && viewport.width === 1920) {
+          const geometry = await page.evaluate(() => Object.fromEntries(['.activity', '.list-column', '.detail-panel', '.preview pre', '.diff'].flatMap(selector => {
+            const node = document.querySelector(selector)
+            return node ? [[selector, { width: node.clientWidth, height: node.clientHeight, scrollWidth: node.scrollWidth, scrollHeight: node.scrollHeight }]] : []
+          })))
+          console.log(`geometry ${label} ${JSON.stringify(geometry)}`)
+        }
+      }
       if (directory && (viewport.width !== 1920 || fixture.wideShot)) {
         await page.screenshot({ path: join(directory, `${engine}-${viewport.width}-${colorScheme}-${fixture.label}.png`), animations: 'disabled', timeout: 5000 })
       }
