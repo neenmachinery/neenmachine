@@ -172,6 +172,11 @@
     :is(.row:not([data-current], [data-picked]), .list-row:not([aria-current])):hover { background-color: var(--color-hover); }
   }
   ::selection { background: var(--color-fg); color: var(--color-canvas); }
+  /* Native controls (checkbox, radio, range, progress) and taps follow the theme, not the browser accent. */
+  :root { accent-color: var(--color-fg); -webkit-tap-highlight-color: transparent; }
+  ::placeholder { color: var(--color-muted); opacity: 1; }
+  /* Autofill keeps the field's surface and ink instead of the browser's tinted fill. */
+  :-webkit-autofill { -webkit-text-fill-color: var(--color-fg); caret-color: var(--color-fg); box-shadow: inset 0 0 0 100vmax var(--color-canvas); }
   :focus-visible:not([data-ui], [data-primitive]) { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: var(--focus-ring-offset); }
   a { color: inherit; text-underline-offset: .2em; }
   p, li { text-wrap: pretty; }
@@ -239,6 +244,28 @@
   }
   :is(button, a.button):not(:disabled, [aria-disabled="true"], [data-disabled]):is(:active, :focus-visible, [aria-pressed="true"], [aria-selected="true"], [data-popup-open]) {
     border-color: var(--color-fg);
+  }
+
+  /* One scrollbar everywhere (the page, the rail, lists, panes, code, overlays, the board editor): square and monochrome.
+     The thumb is 6px inside a 10px grab strip, fills the strip on hover and turns ink while dragged; the track shows the
+     surface under it. Chromium ignores the ::-webkit-scrollbar family on any element with scrollbar-width or
+     scrollbar-color, so the standard properties apply only where the family is unsupported. Forced colors keep the
+     system scrollbar. */
+  @media (forced-colors: none) {
+    @supports not selector(::-webkit-scrollbar) {
+      * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--color-muted) 55%, transparent) transparent; }
+    }
+    ::-webkit-scrollbar { width: 10px; height: 10px; background: transparent; }
+    ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+    ::-webkit-scrollbar-thumb {
+      min-width: 32px;
+      min-height: 32px;
+      border: 2px solid transparent;
+      border-radius: 0;
+      background: color-mix(in srgb, var(--color-muted) 55%, transparent) padding-box;
+    }
+    ::-webkit-scrollbar-thumb:hover { border-width: 0; background-color: var(--color-muted); }
+    ::-webkit-scrollbar-thumb:active { border-width: 0; background-color: var(--color-fg); }
   }
 }
 

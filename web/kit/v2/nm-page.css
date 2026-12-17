@@ -140,10 +140,21 @@ output { font: 600 14.5px/1.4 var(--structure-font, var(--sans)); font-variant-n
 /* a readout line under a drawing gets room above it */
 .panel svg + p { margin-top: 0.75rem; }
 
-/* sideways scrollers keep a visible thin scrollbar, so a cut-off line reads as "scroll", not "truncated" */
-.katex-display::-webkit-scrollbar, pre::-webkit-scrollbar, .scroll::-webkit-scrollbar, table.text::-webkit-scrollbar { height: 6px; }
-.katex-display::-webkit-scrollbar-thumb, pre::-webkit-scrollbar-thumb, .scroll::-webkit-scrollbar-thumb, table.text::-webkit-scrollbar-thumb { background: var(--muted); border-radius: 3px; }
-.katex-display::-webkit-scrollbar-track, pre::-webkit-scrollbar-track, .scroll::-webkit-scrollbar-track, table.text::-webkit-scrollbar-track { background: transparent; }
+/* scrollbars (the page and every scroller): square, monochrome, always visible, so a cut-off line reads as "scroll", not
+   "truncated". the thumb is 6px inside a 10px grab strip, fills it on hover and turns ink while dragged. Chromium ignores
+   ::-webkit-scrollbar on an element with scrollbar-width or scrollbar-color, so those apply only where it is unsupported.
+   forced colors keep the system scrollbar. */
+html { -webkit-tap-highlight-color: transparent; }
+@media (forced-colors: none) {
+  @supports not selector(::-webkit-scrollbar) {
+    * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted) 55%, transparent) transparent; }
+  }
+  ::-webkit-scrollbar { width: 10px; height: 10px; background: transparent; }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-thumb { min-width: 32px; min-height: 32px; border: 2px solid transparent; border-radius: 0; background: color-mix(in srgb, var(--muted) 55%, transparent) padding-box; }
+  ::-webkit-scrollbar-thumb:hover { border-width: 0; background-color: var(--muted); }
+  ::-webkit-scrollbar-thumb:active { border-width: 0; background-color: var(--ink); }
+}
 
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 
