@@ -17,6 +17,7 @@ ids, and message bodies) never appear in a repr, an exception, a log line, or th
 
 `python -m nm_svc_agent.imessage check` and `subscriptions` are GET-only: their
 client cannot send. `subscribe PUBLIC_URL` creates the one webhook subscription.
+`share-contact-card` shares the line's contact card into the direct chat once.
 
 Fixture assumptions. The Linq docs and the old homelab consumer do not settle these
 (`imessage/linq-api-facts.md`, section 10). The tests use them as fixtures; the
@@ -110,6 +111,7 @@ CHAT_ACTIONS = {
     "read": ("POST", "read"),
     "typing": ("POST", "typing"),
     "typing_stop": ("DELETE", "typing"),
+    "share_contact_card": ("POST", "share_contact_card"),
 }
 
 ENABLED_ENV = "NM_AGENT_IMESSAGE_ENABLED"
@@ -744,10 +746,11 @@ class Linq:
                 raise
 
     def chat_action(self, action: str, chat_id: str) -> None:
-        """One best-effort chat cosmetic (`CHAT_ACTIONS`): a read receipt, or typing
-        start or stop. One attempt within COSMETIC_SECONDS; any 2xx is success. A
-        failure raises LinqError (a 429 carries its Retry-After) and the caller
-        decides on a retry. Send-capable clients only, like `send_text`."""
+        """One best-effort chat action (`CHAT_ACTIONS`): a read receipt, typing
+        start or stop, or the operator's contact card share. One attempt within
+        COSMETIC_SECONDS; any 2xx is success. A failure raises LinqError (a 429
+        carries its Retry-After) and the caller decides on a retry. Send-capable
+        clients only, like `send_text`."""
         if not self._allow_send:
             raise SendDisabled("this client is GET-only")
         if not _is_uuid(chat_id):
@@ -2064,12 +2067,7 @@ def check(config: Config, client: Linq, out=sys.stdout) -> int:
     try:
         numbers = client.list_phone_numbers()
         say("line_on_account", "yes" if config.line in numbers else "no")
-        chats = client.list_chats()
-        direct = [
-            c
-            for c in (direct_chat(r, config.line, config.allowlist) for r in chats)
-            if c
-        ]
+        chats, direct = _direct_chats(config, client)
         say("chats", len(chats))
         say("direct_chats", len(direct))
         if len(direct) != 1:
@@ -2096,6 +2094,36 @@ def check(config: Config, client: Linq, out=sys.stdout) -> int:
     except LinqError as error:
         say("error", f"{error.reason} status={error.status} code={error.code}")
         return 1
+
+
+def _direct_chats(config: Config, client: Linq) -> tuple[list[dict], list[str]]:
+    """Every chat with the allowed sender, and the ids of the direct ones."""
+    chats = client.list_chats()
+    found = (direct_chat(r, config.line, config.allowlist) for r in chats)
+    return chats, [c for c in found if c]
+
+
+def share_contact_card(config: Config, client: Linq, out=sys.stdout) -> int:
+    """Share the line's contact card (configured in Linq) into the one direct chat.
+
+    One request, never retried; a rerun shares again (Linq shows the prompt at
+    most once a day). Prints only the outcome, never an id, number, or card field.
+    """
+    try:
+        _, direct = _direct_chats(config, client)
+        if len(direct) != 1:
+            print(f"error: expected one direct chat, found {len(direct)}", file=out)
+            return 1
+        client.chat_action("share_contact_card", direct[0])
+    except LinqError as error:
+        print(
+            f"error: {error.reason} status={error.status} code={error.code}", file=out
+        )
+        if error.code == 2012:
+            print("the line has no active contact card; set it up in Linq", file=out)
+        return 1
+    print("contact card shared", file=out)
+    return 0
 
 
 def webhook_target(public_url: str) -> str:
@@ -2225,7 +2253,10 @@ def write_env_value(path: Path, name: str, value: str) -> None:
         raise
 
 
-USAGE = "usage: python -m nm_svc_agent.imessage check | subscriptions | subscribe PUBLIC_URL"
+USAGE = (
+    "usage: python -m nm_svc_agent.imessage"
+    " check | subscriptions | subscribe PUBLIC_URL | share-contact-card"
+)
 
 
 def main(
@@ -2236,7 +2267,7 @@ def main(
     env_file=None,
 ) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if argv not in (["check"], ["subscriptions"]) and not (
+    if argv not in (["check"], ["subscriptions"], ["share-contact-card"]) and not (
         len(argv) == 2 and argv[0] == "subscribe"
     ):
         print(USAGE, file=out)
@@ -2258,6 +2289,8 @@ def main(
             raise ValueError("env_file is required with an injected environment")
         client = Linq(config, transport=transport)
         return subscribe(config, client, argv[1], Path(env_file), out)
+    if argv[0] == "share-contact-card":
+        return share_contact_card(config, Linq(config, transport=transport), out)
     client = Linq(config, transport=transport, allow_send=False)
     if argv[0] == "subscriptions":
         return subscriptions(client, out)

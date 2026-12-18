@@ -2046,3 +2046,49 @@ def test_shutdown_stops_typing(monkeypatch, caplog):
         leaks(caplog.text)
 
     asyncio.run(within(check()))
+
+
+def share_transport(chats, share=(204, b"")):
+    """A Linq fake for `share-contact-card`: the chat list, then the share answer."""
+    calls = []
+
+    def transport(method, target, body, headers, **bound):
+        calls.append((method, target, body))
+        if method == "GET":
+            return 200, {}, json.dumps({"chats": chats, "next_cursor": None}).encode()
+        status, payload = share
+        data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        return status, {}, data
+
+    return transport, calls
+
+
+def test_share_contact_card_posts_once_to_the_direct_chat():
+    transport, calls = share_transport([chat(), chat(is_group=True)])
+    out = io.StringIO()
+    assert imessage.main(["share-contact-card"], ENV, transport, out) == 0
+    posts = [call for call in calls if call[0] != "GET"]
+    assert posts == [("POST", f"/api/partner/v3/chats/{CHAT}/share_contact_card", None)]
+    assert out.getvalue() == "contact card shared\n"
+    leaks(out.getvalue())
+
+
+def test_share_contact_card_fails_without_one_chat_or_a_card():
+    transport, calls = share_transport([])
+    out = io.StringIO()
+    assert imessage.main(["share-contact-card"], ENV, transport, out) == 1
+    assert out.getvalue() == "error: expected one direct chat, found 0\n"
+    assert {call[0] for call in calls} == {"GET"}
+    transport, calls = share_transport([chat()], (404, error(404, 2012)))
+    out = io.StringIO()
+    assert imessage.main(["share-contact-card"], ENV, transport, out) == 1
+    assert out.getvalue().startswith("error: not_found status=404 code=2012\n")
+    assert sum(call[0] == "POST" for call in calls) == 1
+    leaks(out.getvalue())
+
+
+def test_get_only_client_cannot_share_the_contact_card():
+    fake = Fake((204, b""))
+    with pytest.raises(SendDisabled):
+        fake.client(allow_send=False).chat_action("share_contact_card", CHAT)
+    assert fake.calls == []
