@@ -3721,9 +3721,7 @@ def test_turn_without_reply_or_requested_stop_gets_one_failure_notice(
                 assert outbound() == [
                     {"event_id": item.id, "channel": "imessage", "payload": notice}
                 ], "one text notice"
-            assert rows("SELECT state FROM main_thread_events") == [
-                {"state": "failed"}
-            ]
+            assert rows("SELECT state FROM main_thread_events") == [{"state": "failed"}]
             assert (await main.checkpoint())["block"] is None
 
     run_peer(tmp_path, test, StopPeer)
