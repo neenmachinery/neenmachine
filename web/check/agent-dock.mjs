@@ -33,7 +33,7 @@ try {
               writes.push(route.request().postDataJSON())
               return route.fulfill({ status: 202, json: { event_id: 'delivery', state: 'accepted', position: 0, reason: null } })
             }
-            if (pathname === '/agent/api/main') return route.fulfill({ json: { conversation_id: 'main', messages: [], queue: [], active: null, approvals: [], warnings: [], has_older: false, status: { state: 'ready' }, last_event_id: 0 } })
+            if (pathname === '/agent/api/main') return route.fulfill({ json: { conversation_id: 'main', messages: [], queue: [], active: null, warnings: [], has_older: false, status: { state: 'ready' }, last_event_id: 0 } })
             if (pathname === '/agent/api/accounts') return route.fulfill({ json: { accounts: [], providers: [], resident_conversation_id: 'main' } })
             if (pathname.startsWith('/agent/api/') && pathname !== '/agent/api/status') throw new Error(`unexpected agent route ${pathname}`)
             return route.fulfill({ json: { engine: 'ready', items: [], events: [], sources: [], services: [], checked_at: '2026-12-17T00:00:00Z', next: null, storage: null, error: null } })

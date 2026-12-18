@@ -35,7 +35,7 @@ const fixtures = [
   {
     label: 'agent', path: '/agent', sentinel: (page) => page.getByRole('heading', { name: 'main agent' }),
     responses: {
-      '/agent/api/main': { conversation_id: 'main', messages: [], queue: [], active: null, approvals: [], warnings: [], status: { state: 'ready' }, has_older: false, last_event_id: 0 },
+      '/agent/api/main': { conversation_id: 'main', messages: [], queue: [], active: null, warnings: [], status: { state: 'ready' }, has_older: false, last_event_id: 0 },
       '/agent/api/accounts': { resident_conversation_id: 'main', accounts: [], providers: [] },
       '/agent/api/main/events': { contentType: 'text/event-stream', body: ': fixture\n\n' },
     },

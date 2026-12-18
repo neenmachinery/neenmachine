@@ -24,7 +24,7 @@ const file = { id: '3'.repeat(32), name: 'overlay.bin', kind: 'other', mime: 'ap
 const fixtures = {
   '/agent/api/status': { engine: 'ready' },
   '/agent/api/accounts': { resident_conversation_id: 'main', accounts: [], providers: [] },
-  '/agent/api/main': { conversation_id: 'main', messages: [], queue: [], active: null, approvals: [], warnings: [], status: { state: 'ready' }, has_older: false, last_event_id: 0 },
+  '/agent/api/main': { conversation_id: 'main', messages: [], queue: [], active: null, warnings: [], status: { state: 'ready' }, has_older: false, last_event_id: 0 },
   '/api/services': { checked_at: now, revision: 'fixture', error: null, storage: null, services: [] },
   '/activity/api/sources': {
     sources: [{ name: 'github', status: 'failed', last_polled_at: now, last_success_at: null, error: 'fixture failure' },

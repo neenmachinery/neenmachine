@@ -21,7 +21,7 @@ const project = { id: '1'.repeat(32), key: 'UX', name: 'ux', description: '', ar
   doc_count: 0, arc_count: 0, created_at: now, updated_at: now, created_by: { name: 'ux', login: null }, updated_by: { name: 'ux', login: null } }
 const ticket = (n) => ({ id: n.toString(16).padStart(32, '0'), key: `UX-${n}`, number: n, title: `ux ticket ${n}`, status: 'todo', priority: 'none',
   labels: [], comment_count: 0, version: 1, created_at: now, updated_at: now, project: { id: project.id, key: 'UX', name: 'ux' }, arc: null, body: '', comments: [] })
-const conversation = { id: 'c1', title: 'ux conversation', preview: 'hi', updated_at: now, created_at: now, archived_at: null, running: false, pending_approvals: 0 }
+const conversation = { id: 'c1', title: 'ux conversation', preview: 'hi', updated_at: now, created_at: now, archived_at: null, running: false }
 const entry = { id: 'e1', root_type: 'file', root_id: 'f1', name: 'ux trashed.txt', kind: 'text', deleted_at: now, path: [], folders: 0, files: 1, size: 3 }
 const published = { id: 'ux-page', title: 'ux page', url: new URL('/ux-page.html', base).href, updated_at: now, size: 128, file_count: 1, version: 1, subtitle: null,
   kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, source_ticket: null, cover_url: null, last_opened_at: null, done_at: null, progress: null, series: null }
@@ -48,8 +48,8 @@ const pages = [
     responses: {
       '/agent/api/status': { engine: 'ready', approval_mode: 'auto', zeta_revision: '0', protocol_version: '1.2', capabilities: [], last_reconnect_at: now, degraded_cause: null,
         resident: { controllers: 1, controller_limit: 1, sessions: 1, session_limit: 1 }, limits: { rate: { used: 0, limit: 20 }, daily: { requests: 0, request_limit: 200, tokens: 0, token_limit: 1000000, reset_at: now, blocked: false } } },
-      '/agent/api/approvals': { approvals: [] }, '/agent/api/conversations': { conversations: [conversation] },
-      '/agent/api/conversations/c1': { ...conversation, messages: [], approvals: [], last_event_id: 0 }, '/agent/api/accounts': { revision: 1, accounts: [], resident_conversation_id: null, providers: [] },
+      '/agent/api/conversations': { conversations: [conversation] },
+      '/agent/api/conversations/c1': { ...conversation, messages: [], last_event_id: 0 }, '/agent/api/accounts': { revision: 1, accounts: [], resident_conversation_id: null, providers: [] },
     },
     empty: { '/agent/api/conversations': { conversations: [] } },
     first: (page) => page.locator('[data-id="c1"]'), panel: true },

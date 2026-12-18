@@ -50,7 +50,6 @@ const uploadEvent = kind => ({ id: kind === 'image' ? 1 : 2, source: 'neenmachin
 const fixtures = {
   '/agent/api/status': { engine: 'ready', host_context: false },
   '/agent/api/accounts': { revision: 1, accounts: [], providers: [], resident_conversation_id: null },
-  '/agent/api/approvals': { approvals: [] },
   '/agent/api/conversations': { conversations: [] },
   '/api/services': services,
   '/api/machines': { machines: healthFixture() },

@@ -1,6 +1,5 @@
 """Deny-by-default tool contracts. Not wired to MCP until the cutover."""
 
-import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -43,7 +42,6 @@ class Route:
     query: str = ""
     variants: tuple[tuple[str, str], ...] = ()
     permanent: bool = False
-    undo: str | None = None
 
 
 # fmt: off
@@ -74,8 +72,8 @@ ALLOWLIST = (
     Route("ticket.comment.create", WRITE, "tasks", "POST", "/tickets/{key}/comments", "Add a ticket comment.", policy="comment", read_after="ticket.comments"),
     Route("ticket.update", WRITE, "tasks", "PATCH", "/tickets/{key}", "Update a ticket at its version.", policy="ticket_patch", read_after="ticket.get"),
     Route("artifact.trash", WRITE, "artifacts", "DELETE", "/files/{id}", "Move an artifact to recoverable trash.", policy="trash", read_after="artifact_trash.list", reversible=True, restore="artifact.restore", variants=(("folders", "/folders/{id}"),)),
-    Route("artifact.restore", WRITE, "artifacts", "POST", "/trash/{id}/restore", "Restore a trashed artifact.", read_after="artifact_trash.list", undo="Move the restored item back to trash."),
-    Route("board.apply", WRITE, "board", "POST", "/boards/{board_id}/apply", "Apply board operations.", policy="apply", read_after="board.scene", undo="Undo this batch in board history."),
+    Route("artifact.restore", WRITE, "artifacts", "POST", "/trash/{id}/restore", "Restore a trashed artifact.", read_after="artifact_trash.list"),
+    Route("board.apply", WRITE, "board", "POST", "/boards/{board_id}/apply", "Apply board operations.", policy="apply", read_after="board.scene"),
     Route("board.undo", WRITE, "board", "POST", "/boards/{board_id}/operations/{operation_id}/undo", "Undo a board operation.", policy="undo", read_after="board.history"),
     Route("page.publish", WRITE, "artifacts", "POST", "/pages/from-artifact", "Publish from an artifact or folder.", policy="publish", read_after="pages.list", variants=(("folder", "/pages/from-folder"),)),
     Route("page.update", WRITE, "artifacts", "PUT", "/pages/{id}/from-artifact", "Replace a page at its current version.", policy="replace", read_after="page.get", variants=(("folder", "/pages/{id}/from-folder"),)),
@@ -522,8 +520,7 @@ class _Call:
 class ValidatedWrite:
     name: str
     read_after: str
-    digest: str
-    preview: dict
+    summary: str  # the audit row's summary
     _call: _Call
     _owner: object
 
@@ -758,7 +755,7 @@ class Registry:
             preflight = f"/boards/{path_args['board_id']}/presence"
             self._check_preflight(row, "POST", preflight, "/boards/{board_id}/presence")
             if policy == "apply":
-                args["summary"] = "Apply approved board operations"
+                args["summary"] = "Apply agent board operations"
         if policy == "send":
             # Validate the complete wire body before any relay enrollment/renewal request.
             args["id"] = "0" * 32
@@ -804,49 +801,8 @@ class Registry:
 
     def prepare_write(self, name, params):
         row, call = self._prepare(name, params, WRITE)
-        digest = hashlib.sha256(
-            json.dumps([name, params], sort_keys=True, separators=(",", ":")).encode()
-        ).hexdigest()
-        fields = dict(params)
-        target_field = next(
-            (k for k in ("page_id", "to", "id", "key", "project_key") if k in fields),
-            None,
-        )
-        target = fields.pop(target_field, name)
-        kind = {"project_key": "project", "to": "relay address"}.get(
-            target_field, name.split(".")[0]
-        )
-        if row.policy == "publish":
-            kind = "page source"
-        elif row.restore:
-            kind = "folder" if params["kind"] == "folders" else "artifact"
-        elif name == "artifact.restore":
-            kind = "trash entry"
-        undo = row.undo or (
-            f"Run {row.restore} to restore the item." if row.restore else None
-        )
-        preview = {
-            "action": f"{row.description.rstrip('.')} ({name})",
-            "target": {"kind": kind, "id": target, "label": target},
-            "body": fields.pop("body", None)
-            if row.policy in {"comment", "send"}
-            else None,
-            "changes": [
-                {
-                    "field": k,
-                    "before": None,
-                    "after": v
-                    if isinstance(v, str)
-                    else json.dumps(v, ensure_ascii=False, sort_keys=True),
-                }
-                for k, v in fields.items()
-            ]
-            or None,
-            "reversible": bool(undo),
-            "undo": undo,
-            "read_after": row.read_after,
-        }
-        return ValidatedWrite(name, row.read_after, digest, preview, call, self)
+        summary = f"{row.description.rstrip('.')} ({name})"
+        return ValidatedWrite(name, row.read_after, summary, call, self)
 
     def execute_write(self, validated, operation_id):
         if type(validated) is not ValidatedWrite or validated._owner is not self:

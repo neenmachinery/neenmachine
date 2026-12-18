@@ -38,7 +38,9 @@ class AccountPeer(MainPeer):
                 },
             )
         if method == "session_settings":
-            return {"result": {"model": self.model, "approval_mode": "ask"}}
+            return {
+                "result": {"model": self.model, "approval_mode": self.approval_mode}
+            }
         if method == "model_catalog":
             providers = {
                 "gpt-5.6-luna": "codex",
@@ -47,11 +49,17 @@ class AccountPeer(MainPeer):
             }
             return {"result": {"models": list(providers), "providers": providers}}
         if method == "set_settings":
-            assert not self.running_turn and set(params) == {"session_id", "model"}
+            assert not self.running_turn and set(params) == {
+                "session_id",
+                "model",
+                "approval_mode",
+            }
             if not self.login:
                 return {"error": {"code": -32000, "message": "Log in first"}}
-            self.model = params["model"]
-            return {"result": {"model": self.model, "approval_mode": "ask"}}
+            self.model, self.approval_mode = params["model"], params["approval_mode"]
+            return {
+                "result": {"model": self.model, "approval_mode": self.approval_mode}
+            }
         if method == "account_switch":
             if self.running_turn:
                 self.busy_at_switch = True

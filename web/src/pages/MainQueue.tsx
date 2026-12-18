@@ -8,12 +8,12 @@ const channelLabel = { web: 'web', imessage: 'imessage' } as const
 const stateLabel = { running: 'running', dispatching: 'starting', queued: 'queued' } as const
 
 // The first candidate that is on the page and visible takes focus.
-export function land(...candidates: (Element | null | undefined)[]) {
+function land(...candidates: (Element | null | undefined)[]) {
   const target = candidates.find((el): el is HTMLElement => el instanceof HTMLElement && el.isConnected && el.getClientRects().length > 0)
   if (target) focusLanding(target)
 }
 // After React applies the write's state, so a removed row is gone and the next one is in place.
-export const afterRender = (run: () => void) => requestAnimationFrame(() => requestAnimationFrame(run))
+const afterRender = (run: () => void) => requestAnimationFrame(() => requestAnimationFrame(run))
 
 function Row({ item, thread, act }: { item: QueueItem; thread: MainThread; act: (item: QueueItem, action: 'cancel' | 'stop') => void }) {
   const busy = thread.queueBusy.has(item.event_id)

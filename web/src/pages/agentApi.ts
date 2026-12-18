@@ -11,7 +11,7 @@ export function plainPreview(text: string) {
 export type Engine = 'ready' | 'connecting' | 'unavailable'
 export type EngineStatus = { engine: Engine; reason?: string }
 
-export type Tool = { call_id: string; name: string; status: 'running' | 'done' | 'error'; summary: string; approval_id?: string | null }
+export type Tool = { call_id: string; name: string; status: 'running' | 'done' | 'error'; summary: string }
 const contextKinds = ['ticket', 'artifact', 'page', 'board', 'activity'] as const
 export type ContextRef = { kind: typeof contextKinds[number]; id: string }
 export type ContextLabel = ContextRef & { label: string }
@@ -23,14 +23,6 @@ export type Message = {
 export type Conversation = {
   id: string; title: string; running: boolean; updated_at: string; archived_at: string | null
 }
-const approvalStates = ['pending', 'approved', 'denied', 'expired', 'engine_restarted', 'stale'] as const
-export type Approval = {
-  id: string; conversation_id: string; call_id: string; action: string
-  target: { kind: string; id: string; label: string }
-  changes: { field: string; before: string | null; after: string }[] | null
-  body: string | null; reversible: boolean; undo: string | null; state: typeof approvalStates[number]
-}
-export type Decision = 'approve' | 'deny'
 
 const text = (value: unknown): value is string => typeof value === 'string'
 const isEngine = (value: unknown): value is Engine => value === 'ready' || value === 'connecting' || value === 'unavailable'

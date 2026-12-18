@@ -1,6 +1,6 @@
 import { readJson } from '../api'
 import { agentFrames } from './agentSse'
-import type { Approval, ContextRef, Conversation, Decision, Message, Tool } from './agentApi'
+import type { ContextRef, Conversation, Message, Tool } from './agentApi'
 
 const api = '/agent/api'
 
@@ -17,16 +17,16 @@ export type RunnerStatus = { state: 'ready' } | { state: 'blocked'; cause: strin
 export type Warning = { id: string; metric: string; day: string; percent: number }
 export type MainSnapshot = QueueState & {
   conversation_id: string; last_event_id: number; messages: Message[]; has_older: boolean
-  approvals: Approval[]; warnings: Warning[]; status: RunnerStatus; stopped_from_web?: Ended
+  warnings: Warning[]; status: RunnerStatus; stopped_from_web?: Ended
 }
 export type Receipt = { event_id: string; state: 'accepted' | 'refused'; position: number | null; reason?: string | null }
 export type SearchHit = { message_id: string; role: Message['role']; snippet: { text: string; hit: boolean }[] }
 export type LegacyRow = Conversation & { preview: string }
-export type LegacySnapshot = Conversation & { messages: Message[]; approvals: Approval[] }
+export type LegacySnapshot = Conversation & { messages: Message[] }
 
 export type MainEvent = { type: 'message'; message: Message } | { type: 'delta'; key: string; text: string }
   | { type: 'tool'; tool: Tool } | ({ type: 'queue' } & QueueState) | { type: 'runner_status'; status: RunnerStatus }
-  | { type: 'approval'; approval: Approval } | { type: 'usage_warning'; warning: Warning }
+  | { type: 'usage_warning'; warning: Warning }
 
 // D7 groups the runner's block causes. An unknown cause is treated as configuration: the page cannot promise a retry.
 const transport = ['stream_interrupted', 'socket_unavailable', 'engine_unavailable']
@@ -47,10 +47,6 @@ const isMessage = (body: any): body is Message => text(body?.id) && text(body.te
   && ['user', 'assistant', 'tool', 'notice'].includes(body.role) && (body.tool === null || isTool(body.tool))
   && nullableText(body.delivery_id) && [null, 'sent', 'delivery_unknown'].includes(body.state)
   && (body.context == null || (text(body.context.kind) && text(body.context.id) && text(body.context.label)))
-const isApproval = (body: any): body is Approval => [body?.id, body?.conversation_id, body?.call_id, body?.action,
-  body?.target?.kind, body?.target?.id, body?.target?.label].every(text) && text(body.state)
-  && nullableText(body.body) && typeof body.reversible === 'boolean' && nullableText(body.undo)
-  && (body.changes === null || list(body.changes, (row) => text(row?.field) && nullableText(row.before) && text(row.after)))
 const isItem = (body: any): body is QueueItem => text(body?.event_id) && ['web', 'imessage'].includes(body.channel)
   && ['queued', 'dispatching', 'running'].includes(body.state) && (body.position === null || count(body.position))
   && text(body.preview) && text(body.sent_at) && typeof body.abort_requested === 'boolean'
@@ -101,7 +97,7 @@ function post<T>(path: string, status: number, valid: (body: any) => boolean, bo
 
 export const readMain = (signal: AbortSignal) => get<MainSnapshot>('/main', signal, (body) => text(body?.conversation_id)
   && count(body.last_event_id) && list(body.messages, isMessage) && typeof body.has_older === 'boolean'
-  && list(body.approvals, isApproval) && list(body.warnings, isWarning) && isStatus(body.status) && isQueue(body))
+  && list(body.warnings, isWarning) && isStatus(body.status) && isQueue(body))
 
 export const sendMain = (body: { text: string; delivery_id: string; context?: ContextRef }) =>
   post<Receipt>('/main/messages', 202, (result) => text(result?.event_id) && ['accepted', 'refused'].includes(result.state)
@@ -119,13 +115,10 @@ export async function searchMain(q: string, signal: AbortSignal) {
   return results
 }
 
-export const decideApproval = (id: string, decision: Decision) =>
-  post<Approval>(`/approvals/${encodeURIComponent(id)}/${decision}`, 200, (body) => isApproval(body) && body.id === id)
-
 export const readHistory = (signal: AbortSignal) => get<{ conversations: LegacyRow[] }>('/history', signal,
   (body) => list(body?.conversations, (row) => isConversation(row) && text(row.preview))).then(({ conversations }) => conversations)
 export const readLegacy = (id: string, signal: AbortSignal) => get<LegacySnapshot>(`/history/${encodeURIComponent(id)}`, signal,
-  (body) => body?.id === id && isConversation(body) && list(body.messages, isMessage) && list(body.approvals, isApproval))
+  (body) => body?.id === id && isConversation(body) && list(body.messages, isMessage))
 
 function decode(type: string, body: any): MainEvent | undefined {
   if (type === 'message' && isMessage(body)) return { type, message: body }
@@ -133,9 +126,8 @@ function decode(type: string, body: any): MainEvent | undefined {
   if (type === 'tool' && isTool(body)) return { type, tool: body }
   if (type === 'queue' && isQueue(body)) return { type, queue: body.queue, active: body.active, ended: body.ended ?? null }
   if (type === 'runner_status' && isStatus(body)) return { type, status: body }
-  if (type === 'approval' && isApproval(body)) return { type, approval: body }
   if (type === 'usage_warning' && isWarning(body)) return { type, warning: body }
-  // `audit` and the engine `status` kind carry nothing this page shows; D7 state comes from `runner_status`.
+  // The engine `status` kind carries nothing this page shows; D7 state comes from `runner_status`.
 }
 
 export class StreamGone extends Error {}

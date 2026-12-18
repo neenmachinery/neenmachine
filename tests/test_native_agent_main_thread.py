@@ -146,14 +146,12 @@ def test_channels_share_main_and_outbound_replay_keeps_original_owner():
             external_message_id="event",
             text="web input",
             sent_at=datetime(2026, 1, 1, 1, tzinfo=timezone(timedelta(hours=1))),
-            authority="interactive",
             presentation=Presentation(format="markdown", verbosity="normal"),
         )
         imessage = replace(
             web,
             channel="imessage",
             text="text input",
-            authority="read_only",
             presentation=Presentation(
                 format="plain_text", verbosity="short", max_chunk_chars=600
             ),
@@ -169,13 +167,12 @@ def test_channels_share_main_and_outbound_replay_keeps_original_owner():
         assert w.conversation_id == i.conversation_id == main.conversation_id
         assert w.state == i.state == "accepted"
         stored = rows(
-            "SELECT channel, text, authority, sent_at FROM main_thread_events ORDER BY channel"
+            "SELECT channel, text, sent_at FROM main_thread_events ORDER BY channel"
         )
         assert stored == [
             {
                 "channel": event.channel,
                 "text": event.text,
-                "authority": event.authority,
                 "sent_at": datetime(2026, 1, 1, tzinfo=UTC).isoformat(
                     timespec="microseconds"
                 ),
@@ -294,7 +291,6 @@ def inbound(id, *, stamp=0, channel="web", route="owner"):
         external_message_id=str(id),
         text=f"input {id}",
         sent_at=datetime(2026, 1, 1, tzinfo=UTC) + timedelta(seconds=stamp),
-        authority="interactive" if channel == "web" else "read_only",
         presentation=Presentation(format="markdown", verbosity="normal"),
     )
 
@@ -385,10 +381,7 @@ def test_atomic_admission_receipts_and_event_warnings(monkeypatch):
         )
         assert (
             await asyncio.gather(
-                *(
-                    main.enqueue(replace(event, text="changed", authority="read_only"))
-                    for event in events
-                )
+                *(main.enqueue(replace(event, text="changed")) for event in events)
             )
             == receipts
         )

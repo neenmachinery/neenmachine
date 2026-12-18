@@ -35,9 +35,6 @@ const longTranscript = () => {
   return rows
 }
 const item = (event_id, channel, state, position, preview, extra) => ({ event_id, channel, state, position, preview, sent_at: now, abort_requested: false, ...extra })
-const approval = { id: 'ap-1', conversation_id: 'main', call_id: 'call-ap', action: 'update ticket',
-  target: { kind: 'ticket', id: 'NM-1', label: 'NM-1 · rotate the nightly logs' }, changes: [{ field: 'status', before: 'todo', after: 'done' }],
-  body: null, reversible: true, undo: 'set the status back to todo.', state: 'pending' }
 const legacyRows = [
   { id: 'old-1', title: 'deploy review from last week with a long title that must wrap on a phone screen', running: false, updated_at: '2026-12-10T12:00:00Z', archived_at: null, preview: 'the deploy is **green**.' },
   { id: 'old-2', title: 'backup follow-up', running: false, updated_at: '2026-12-01T12:00:00Z', archived_at: '2026-12-02T12:00:00Z', preview: '' },
@@ -47,13 +44,13 @@ let fx
 function reset(change = {}) {
   for (const feed of fx?.feeds ?? []) feed.destroy()
   fx = { cursor: 40, log: [], feeds: new Set(), opens: [], writes: [], sends: [], sendPlan: [],
-    messages: longTranscript(), approvals: [approval], warnings: [], status: { state: 'ready' }, has_older: true,
+    messages: longTranscript(), warnings: [], status: { state: 'ready' }, has_older: true,
     active: item('e-run', 'imessage', 'running', null, 'check the backup status and text me the result'),
     queue: [item('e-web', 'web', 'queued', 1, 'summarize the open NM tickets'), item('e-im', 'imessage', 'queued', 2, `is the build green? ${'longword'.repeat(20)}`)],
     ...change }
 }
 const snapshot = () => ({ conversation_id: 'main', last_event_id: fx.cursor, messages: fx.messages, has_older: fx.has_older, stopped_from_web: fx.stopped_from_web,
-  approvals: fx.approvals, warnings: fx.warnings, status: fx.status, queue: fx.queue, active: fx.active })
+  warnings: fx.warnings, status: fx.status, queue: fx.queue, active: fx.active })
 function emit(type, data) {
   const event = { id: ++fx.cursor, type, data }
   fx.log.push(event)
@@ -111,17 +108,10 @@ async function api(req, res, url) {
     return reply({}, 202)
   }
   if (path === '/main/search') return reply({ results: [{ message_id: 'a-1', role: 'assistant', snippet: [{ text: 'answer 1: the ', hit: false }, { text: 'deploy', hit: true }, { text: ' is green.', hit: false }] }] })
-  if (path === '/approvals') return reply({ approvals: fx.approvals.filter((row) => row.state === 'pending') })
-  if ((match = path.match(/^\/approvals\/([^/]+)\/(approve|deny)$/)) && req.method === 'POST') {
-    const decided = { ...fx.approvals.find((row) => row.id === match[1]), state: match[2] === 'approve' ? 'approved' : 'denied' }
-    fx.approvals = fx.approvals.map((row) => row.id === decided.id ? decided : row)
-    emit('approval', decided)
-    return reply(decided)
-  }
   if (path === '/history') return reply({ conversations: legacyRows })
   if ((match = path.match(/^\/history\/([^/]+)$/))) {
     const row = legacyRows.find((r) => r.id === match[1])
-    return row ? reply({ ...row, messages: longTranscript().slice(0, 12), approvals: [] }) : reply({ error: 'not_found' }, 404)
+    return row ? reply({ ...row, messages: longTranscript().slice(0, 12) }) : reply({ error: 'not_found' }, 404)
   }
   if (path === '/status') return reply({ engine: 'ready', host_context: false })
   if (path === '/accounts') return reply({ resident_conversation_id: null, accounts: [], providers: [] })
@@ -179,9 +169,9 @@ async function focusIs(page, pattern, what) {
   assert.match(await focused(page), pattern, what)
 }
 
-// The phone folds the queue and approvals into a summary row: open it before using them.
+// The phone folds the queue into a summary row: open it before using it.
 async function expand(page) {
-  const summary = page.locator('aside[aria-label="queue and approvals"] button[aria-expanded="false"]')
+  const summary = page.locator('aside[aria-label="queue"] button[aria-expanded="false"]')
   if (await summary.count()) await summary.click()
 }
 const transcriptHeight = (page) => page.locator('.agent-history').evaluate((el) => el.clientHeight)
@@ -245,11 +235,11 @@ async function scenarios(browser, origin, viewport) {
   }
   const announced = (page, text) => page.waitForFunction((t) => [...document.querySelectorAll('aside [role=status]')].some((el) => el.textContent.startsWith(t)), text)
 
-  await step('ready: header, no new action, long transcript, queue, approvals', async (page) => {
+  await step('ready: header, no new action, long transcript, queue', async (page) => {
     assert.equal(await page.getByRole('button', { name: /new/i }).count(), 0, 'no "new conversation" action')
     if (phone) {
-      // The summary row names the running turn, the waiting messages and the waiting approval above the fold.
-      await page.getByRole('button', { name: /running 1 · waiting 2 · 1 approval/ }).waitFor()
+      // The summary row names the running turn and the waiting messages above the fold.
+      await page.getByRole('button', { name: /running 1 · waiting 2/ }).waitFor()
       assert.equal(await page.getByText('showing the newest 200 messages').count(), 0, 'the phone hides the newest-200 line')
       await expand(page)
     } else await page.getByText('showing the newest 200 messages').waitFor()
@@ -257,14 +247,14 @@ async function scenarios(browser, origin, viewport) {
     assert.equal(await page.getByRole('button', { name: 'cancel queued web message 1' }).count(), 1)
     assert.equal(await page.getByRole('button', { name: 'cancel queued imessage message 2' }).count(), 1)
     assert.equal(await page.getByRole('status').first().getAttribute('aria-live'), 'polite')
-    // Keyboard path: composer, then the queue (stop, cancel, cancel), then the approval tray.
+    // Keyboard path: composer, then the queue (stop, cancel, cancel).
     await page.getByLabel('message to the main agent').focus()
     const order = []
-    for (const name of ['stop running imessage turn', 'cancel queued web message 1', 'cancel queued imessage message 2', 'approve once']) {
+    for (const name of ['stop running imessage turn', 'cancel queued web message 1', 'cancel queued imessage message 2']) {
       await tabUntil(page, name)
       order.push(name)
     }
-    assert.equal(order.length, 4)
+    assert.equal(order.length, 3)
   })
 
   await step('cancel a queued message from web (Q5): focus moves on, one polite line', async (page) => {
@@ -452,26 +442,8 @@ async function scenarios(browser, origin, viewport) {
     })
   }
 
-  await step('approve from the tray: focus moves to the next card, then the heading', async (page) => {
-    fx.approvals = [approval, { ...approval, id: 'ap-2', call_id: 'call-ap2', action: 'close ticket' }]
-    await page.reload()
-    await page.getByText('final answer').waitFor()
-    await expand(page)
-    const tray = page.getByRole('region', { name: 'pending approvals' })
-    await tray.getByRole('button', { name: 'approve once' }).first().click()
-    await page.getByText('· 1 pending').waitFor()
-    await focusIs(page, /^div approval: close ticket/, 'focus on the next card itself, not its decision buttons')
-    await announced(page, 'approved')
-    await tray.getByRole('button', { name: 'deny' }).click()
-    await page.getByText('· 0 pending').waitFor()
-    await focusIs(page, /^h2 approvals/, 'no card left: focus on the approvals heading')
-    assert.deepEqual(fx.writes, ['POST /agent/api/approvals/ap-1/approve', 'POST /agent/api/approvals/ap-2/deny'])
-  })
-
   // M-A: one deliberate key press is one write. A second Enter (30, 120, 250 ms later) or a held Enter lands on the next
-  // card or row itself, where Enter does nothing.
-  const third = { ...approval, id: 'ap-3', call_id: 'call-ap3', action: 'delete page' }
-  const twoMore = [{ ...approval, id: 'ap-2', call_id: 'call-ap2', action: 'close ticket' }, third]
+  // row itself, where Enter does nothing.
   const keyCases = [...[30, 120, 250].map((gap) => [`double Enter ${gap} ms`, async (page) => {
     await page.keyboard.press('Enter')
     await page.waitForTimeout(gap)
@@ -481,18 +453,6 @@ async function scenarios(browser, origin, viewport) {
     await page.keyboard.up('Enter')
   }]]
   for (const [name, keys] of keyCases) {
-    await step(`${name} on "approve once": one write`, async (page) => {
-      fx.approvals = [approval, ...twoMore]
-      await page.reload()
-      await page.getByText('final answer').waitFor()
-      await expand(page)
-      await page.getByRole('region', { name: 'pending approvals' }).getByRole('button', { name: 'approve once' }).first().focus()
-      await keys(page)
-      await focusIs(page, /^div approval: close ticket/, 'focus on the next card itself')
-      await page.waitForTimeout(600)
-      assert.deepEqual(fx.writes, ['POST /agent/api/approvals/ap-1/approve'], `${name}: one approval`)
-      assert.equal(await ringShown(page), true, 'a keyboard landing shows the focus ring')
-    })
     await step(`${name} on "cancel": one write`, async (page) => {
       await expand(page)
       await page.getByRole('button', { name: 'cancel queued web message 1' }).focus()
@@ -503,21 +463,6 @@ async function scenarios(browser, origin, viewport) {
       assert.equal(await ringShown(page), true, 'a keyboard landing shows the focus ring')
     })
   }
-
-  await step('a decision on an inline transcript card keeps the reader\'s place', async (page) => {
-    fx.messages = [...fx.messages, message('tool-ap', 'tool', '', { tool: { call_id: 'call-ap', name: 'tickets.update', status: 'running', summary: '', approval_id: 'ap-1' } })]
-    fx.approvals = [approval, ...twoMore]
-    await page.reload()
-    await page.getByText('final answer').waitFor()
-    const inline = page.locator('.agent-history').getByRole('button', { name: 'approve once' })
-    await inline.waitFor()
-    await inline.focus()
-    await page.keyboard.press('Enter')
-    while (!fx.writes.length) await page.waitForTimeout(50)
-    await page.waitForTimeout(300)
-    assert.equal(await page.evaluate(() => !!document.activeElement?.closest('[aria-label="pending approvals"], aside')), false, 'focus does not jump to the tray')
-    assert.deepEqual(fx.writes, ['POST /agent/api/approvals/ap-1/approve'])
-  })
 
   await step('stopping: one "stopping…" label, accessible name matches it', async (page) => {
     fx.stopDelay = 3000
@@ -531,13 +476,12 @@ async function scenarios(browser, origin, viewport) {
 
   if (phone) await step('empty thread: the phone summary is not a toggle', async (page) => {
     fx.messages = []
-    fx.approvals = []
     fx.active = null
     fx.queue = []
     await page.reload()
     await page.getByText('no messages yet').waitFor()
     await page.getByText('idle · waiting 0').waitFor()
-    assert.equal(await page.locator('aside[aria-label="queue and approvals"] button[aria-expanded]').count(), 0, 'no show/hide toggle with nothing to show')
+    assert.equal(await page.locator('aside[aria-label="queue"] button[aria-expanded]').count(), 0, 'no show/hide toggle with nothing to show')
   })
   else await step('the newest-200 line keeps 8 px above the transcript', async (page) => {
     const gap = await page.evaluate(() => document.querySelector('.agent-history').getBoundingClientRect().top
@@ -663,7 +607,7 @@ try {
       empty: async () => {},
       'load-error': async () => {},
     }
-    const before = { empty: { messages: [], approvals: [], active: null, queue: [] }, 'load-error': { broken: true } }
+    const before = { empty: { messages: [], active: null, queue: [] }, 'load-error': { broken: true } }
     try {
       for (const width of [1440, 390]) for (const [name, run] of Object.entries(states)) {
         reset(before[name])

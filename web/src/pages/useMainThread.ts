@@ -1,20 +1,20 @@
 // Snapshot, live events and writes of the one main thread (NM-248).
 import { useEffect, useReducer, useRef, useState } from 'react'
-import type { Approval, ContextRef, Decision, Message, Tool } from './agentApi'
+import type { ContextRef, Message, Tool } from './agentApi'
 import {
-  blockKind, cancelQueued, decideApproval, type Ended, limitReached, MainRefusal, type MainEvent, type MainSnapshot, type QueueItem,
+  blockKind, cancelQueued, type Ended, limitReached, MainRefusal, type MainEvent, type MainSnapshot, type QueueItem,
   type QueueState, readMain, type RunnerStatus, sendMain, stopRunning, StreamGone, type Warning, watchMain,
 } from './agentMainApi'
 
 type State = {
   conversationId?: string; messages: Message[]; tools: Tool[]; partial?: { id: string; text: string }
-  approvals: Approval[]; queue: QueueItem[]; active: QueueItem | null; warnings: Warning[]; status: RunnerStatus
+  queue: QueueItem[]; active: QueueItem | null; warnings: Warning[]; status: RunnerStatus
   hasOlder: boolean; stoppedFromWeb?: Ended
   // The last turn a stop ended, for one polite line; a new object each time, so the same preview is said again.
   stopped?: { preview: string }
 }
 type Action = { snapshot: MainSnapshot } | { event: MainEvent } | { dismissStop: true } | { cancelled: string }
-const initial: State = { messages: [], tools: [], approvals: [], queue: [], active: null, warnings: [], status: { state: 'ready' }, hasOlder: false }
+const initial: State = { messages: [], tools: [], queue: [], active: null, warnings: [], status: { state: 'ready' }, hasOlder: false }
 
 const upsert = <T,>(rows: T[], item: T, same: (row: T) => boolean) =>
   rows.some(same) ? rows.map((row) => same(row) ? item : row) : [...rows, item]
@@ -50,7 +50,6 @@ function apply(state: State, event: MainEvent): State {
     }
     case 'queue': return settleQueue(state, event)
     case 'runner_status': return { ...state, status: event.status }
-    case 'approval': return { ...state, approvals: upsert(state.approvals, event.approval, (row) => row.id === event.approval.id) }
     case 'usage_warning': return { ...state, warnings: upsert(state.warnings, event.warning, (row) => row.id === event.warning.id) }
   }
 }
@@ -62,7 +61,7 @@ function reduce(state: State, action: Action): State {
   if ('event' in action) return apply(state, action.event)
   const { snapshot } = action
   const running = !!snapshot.active
-  return { ...state, conversationId: snapshot.conversation_id, messages: snapshot.messages, approvals: snapshot.approvals,
+  return { ...state, conversationId: snapshot.conversation_id, messages: snapshot.messages,
     queue: snapshot.queue, active: snapshot.active, warnings: snapshot.warnings, status: snapshot.status, stoppedFromWeb: snapshot.stopped_from_web, hasOlder: snapshot.has_older,
     partial: running && !snapshot.messages.some(({ id }) => id === state.partial?.id) ? state.partial : undefined,
     tools: running ? state.tools.filter((tool) => !snapshot.messages.some((row) => row.tool?.call_id === tool.call_id)) : [] }
@@ -83,8 +82,6 @@ const queueErrorText = (cause: unknown, action: 'cancel' | 'stop') => !(cause in
   : cause.code === 'not_running' ? 'that turn already ended.'
   : cause.status === 429 ? 'too many requests. wait a moment, then try again.'
   : `${action} refused (${cause.code || cause.status}).`
-const decisionErrorText = (cause: unknown) => !(cause instanceof MainRefusal) ? 'decision not confirmed. check the approval before retrying.'
-  : `decision refused (${cause.code || cause.status}).`
 
 const refusal = (reason: string | null | undefined) => reason === 'daily_event_limit' || reason === 'tree_budget_exhausted'
   ? `${limitReached(reason)}; resets at 00:00 UTC. send again after the reset.` : `not accepted (${reason ?? 'refused'}).`
@@ -154,14 +151,10 @@ export function useMainThread(enabled: boolean) {
   const [state, dispatch] = useReducer(reduce, initial)
   const [link, setLink] = useState<Link>('connecting')
   const [loadError, setLoadError] = useState('')
-  // A lost decision may have landed: read the approvals again, without replacing the live thread state.
-  const reloadApprovals = useRef<() => void>(() => {})
   const delivery = useDelivery()
   const [queueBusy, setQueueBusy] = useState<ReadonlySet<string>>(new Set())
   const [queueError, setQueueError] = useState('')
-  const [approvalBusy, setApprovalBusy] = useState<Set<string>>(new Set())
-  const [approvalError, setApprovalError] = useState('')
-  // One polite line that confirms a queue or approval write; the row it names is gone by then.
+  // One polite line that confirms a queue write; the row it names is gone by then.
   const [announcement, setAnnouncement] = useState('')
 
   useEffect(() => {
@@ -195,9 +188,6 @@ export function useMainThread(enabled: boolean) {
         delay = Math.min(delay * 2, 15_000)
       }
     }
-    reloadApprovals.current = () => void readMain(stop.signal).then((snapshot) => {
-      if (!stop.signal.aborted) snapshot.approvals.forEach((approval) => dispatch({ event: { type: 'approval', approval } }))
-    }, () => {})
     void connect()
     return () => { stop.abort(); clearTimeout(retry) }
   }, [enabled])
@@ -234,37 +224,8 @@ export function useMainThread(enabled: boolean) {
     }
   }
 
-  const pending = state.approvals.filter((row) => row.state === 'pending')
-  // The shape of the legacy approvals owner, so the unchanged ApprovalCard renders main-thread approvals.
-  const approvals = {
-    pending, settled: new Map(state.approvals.filter((row) => row.state !== 'pending').map((row) => [row.id, row])),
-    busy: approvalBusy, error: approvalError, readError: '',
-    receive: (approval: Approval) => dispatch({ event: { type: 'approval', approval } }),
-    refresh: () => reloadApprovals.current(),
-    // True when the server confirmed the decision.
-    async decide(approval: Approval, decision: Decision) {
-      const key = `approval:${approval.id}`
-      if (approval.state !== 'pending' || inFlight.current.has(key)) return false
-      inFlight.current.add(key)
-      setApprovalBusy((rows) => new Set(rows).add(approval.id))
-      setApprovalError('')
-      try {
-        dispatch({ event: { type: 'approval', approval: await decideApproval(approval.id, decision) } })
-        setAnnouncement(decision === 'approve' ? 'approved' : 'denied')
-        return true
-      } catch (cause) {
-        setApprovalError(decisionErrorText(cause))
-        reloadApprovals.current()
-        return false
-      } finally {
-        inFlight.current.delete(key)
-        setApprovalBusy((rows) => { const next = new Set(rows); next.delete(approval.id); return next })
-      }
-    },
-  }
-
   return {
-    ...state, kind: blockKind(state.status), link, loadError, delivery, approvals, announcement,
+    ...state, kind: blockKind(state.status), link, loadError, delivery, announcement,
     queueBusy, queueError, cancel: (item: QueueItem) => queueAction(item, 'cancel'), stop: (item: QueueItem) => queueAction(item, 'stop'),
     dismissStopNotice: () => dispatch({ dismissStop: true }),
   }

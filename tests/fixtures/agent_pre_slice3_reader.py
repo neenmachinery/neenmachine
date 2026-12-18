@@ -480,7 +480,7 @@ class Approvals:
         return self.resolve(db, id, "stale") if result == "stale" else (None, [])
 
 
-def check_rollback(conversation, main, settled):
+def check_rollback(conversation, main):
     db = _Database()
     db.initialize()
     db.reserve_events()
@@ -493,12 +493,12 @@ def check_rollback(conversation, main, settled):
         ("legacy-before", "approved"),
         ("legacy-migrated", "approved"),
     ]
-    assert [(v["id"], v["state"]) for v in db.detail(main)["approvals"]] == [
-        (settled, "denied")
+    # The main thread has no approvals; its write audit rows carry no approval id.
+    assert db.detail(main)["approvals"] == []
+    assert [(r["type"], r["approval_id"]) for r in db.audit(main)] == [
+        ("dispatched", None),
+        ("result", None),
     ]
-    assert [
-        (r["type"], r["result"]) for r in db.audit(main) if r["approval_id"] == settled
-    ] == [("proposal", None), ("decision", None), ("result", "not_run")]
 
     msg = message(
         "msg-rollback", "user", "legacy transcript", delivery_id="delivery-rollback"

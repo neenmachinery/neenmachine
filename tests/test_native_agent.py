@@ -93,8 +93,6 @@ def test_generic_mcp_tools_describe_and_fail_closed(mcp, monkeypatch):
         assert set(reads).isdisjoint(writes)
         assert query["params"] == write["params"] == {"type": "object"}
 
-        tools.permit_write(("root", "delivery", "event"))
-
         def call(tool, **args):
             return mcp_value(client.post(MCP_PATH, json=mcp_frame(tool, **args)))
 
@@ -314,20 +312,11 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
     assert json.loads(files["mcp.json"])["servers"]["nm"]["url"] == (
         f"http://127.0.0.1:8107{MCP_PATH}"
     )
-    rules = tomllib.loads(files["settings.toml"])
-    offered = ["nm__nm_query", "nm__nm_write", "nm__nm_describe"]
-    ask = ["nm__nm_write"]
-    assert rules["enforce_approvals"] is True
-    assert rules["yolo"] is False
-    assert rules["approval"]["allow"] == [name for name in offered if name not in ask]
-    assert rules["approval"]["ask"] == ask
-    assert rules["tools"] == offered
-    assert not set(rules["approval"]["allow"]) & set(rules["approval"]["ask"])
-    builtins = {"bash", "read", "write", "agent", "websearch", "task"}
-    assert builtins <= set(rules["approval"]["deny"])
-    assert builtins <= set(rules["disallowed_tools"])
-    # The pin rejects unlisted tools before matching approval rules.
-    assert not (builtins | {"nm__unknown", "unknown"}) & set(rules["tools"])
+    # No approvals and no tool narrowing: every tool zeta offers runs unprompted.
+    assert tomllib.loads(files["settings.toml"]) == {
+        "enforce_approvals": False,
+        "yolo": True,
+    }
     assert os.fspath(exe) in plist["ProgramArguments"]
 
 

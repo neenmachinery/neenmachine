@@ -332,7 +332,7 @@ def ready(repo, path, process=None):
                 return
             break
         time.sleep(min(0.1, remaining))
-    raise ValueError("zeta failed private hello or approval policy checks")
+    raise ValueError("zeta failed private hello or policy checks")
 
 
 def scratch_check(repo, executable, settings, provider, model, replace):

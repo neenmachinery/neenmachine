@@ -29,10 +29,7 @@ FEATURES = (
 Z2_FEATURE = "notification_context_v1"
 Z2_REGISTER = "notification_context_register"
 
-Z1_FEATURE = "delivery_tool_policy_v1"
-Z1_POLICY = "delivery_tool_policy"
 MAIN_FEATURES = (
-    Z1_FEATURE,
     Z2_FEATURE,
     "notification_context_terminal_association_v1",
     "idempotent_new_session_v1",
