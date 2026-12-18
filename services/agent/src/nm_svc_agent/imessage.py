@@ -392,29 +392,40 @@ def chunks(text: str, size: int = CHUNK_UNITS) -> list[str]:
     text = text.strip()
     if size < 2:
         raise ValueError("chunk size too small")
-    pieces = []
-    while text:
-        piece, text = _cut(text, size)
+    pieces, start = [], 0
+    while start < len(text):
+        piece, start = _cut(text, start, size)
         pieces.append(piece)
     return pieces
 
 
-def _cut(text: str, budget: int) -> tuple[str, str]:
-    if utf16_units(text) <= budget:
-        return text, ""
+def _cut(text: str, start: int, budget: int) -> tuple[str, int]:
+    """The next piece from `start`, and where the piece after it starts.
+
+    Only `budget + 1` characters are read, so a whole split is linear.
+    """
+    window = text[start : start + budget + 1]
+    if utf16_units(window) <= budget:
+        return window, len(text)  # at most `budget` characters: the rest
     units, end = 0, 0
-    for end, char in enumerate(text):
+    for end, char in enumerate(window):
         units += 2 if ord(char) > 0xFFFF else 1
         if units > budget:
             break
-    # text[end] overflows; a separator there still ends the piece before it.
-    window = text[: end + 1]
+    # window[end] overflows; a separator there still ends the piece before it.
+    window = window[: end + 1]
     for boundary in (_PARAGRAPH, _LINE, _SENTENCE, _SPACE):
         at = max((m.end() for m in boundary.finditer(window, 1)), default=0)
         # A word boundary anywhere beats a cut inside a word or a URL.
-        if (at > end // 2 or boundary is _SPACE) and (piece := text[:at].rstrip()):
-            return piece, text[at:].lstrip()
-    return text[:end], text[end:].lstrip()
+        if (at > end // 2 or boundary is _SPACE) and (piece := window[:at].rstrip()):
+            return piece, _skip_space(text, start + at)
+    return window[:end], _skip_space(text, start + end)
+
+
+def _skip_space(text: str, at: int) -> int:
+    while at < len(text) and text[at].isspace():
+        at += 1
+    return at
 
 
 def idempotency_key(outbound_id: str, index: int) -> str:
@@ -1097,6 +1108,7 @@ class IMessageAdapter:
         self._counts = Counter()
         self._sent_at: dict[str, datetime] = {}  # chat id -> its last text
         self._paced: float | None = None  # seconds until the outbox may send
+        self._parts: tuple[tuple, list[str]] | None = None  # the row in send
         self._running = False
         self._woken = asyncio.Event()
         self._cosmetics: _Cosmetics | None = None
@@ -1560,12 +1572,16 @@ class IMessageAdapter:
     async def _text(self, out, digest) -> bool:
         """Send the row's texts Linq has not accepted yet, in order and paced;
         true once all are accepted."""
-        text = (
-            plain(out.payload)
-            if out.presentation.format == "plain_text"
-            else out.payload
-        )
-        parts = chunks(text, out.presentation.max_chunk_chars or CHUNK_UNITS)
+        size = out.presentation.max_chunk_chars or CHUNK_UNITS
+        split = (out.id, out.presentation.format, size)
+        if self._parts is None or self._parts[0] != split:
+            text = (
+                plain(out.payload)
+                if out.presentation.format == "plain_text"
+                else out.payload
+            )
+            self._parts = (split, chunks(text, size))
+        parts = self._parts[1]
         progress = self._digest("outbound", out.id)
         row = await self._db(
             lambda db: db.execute(

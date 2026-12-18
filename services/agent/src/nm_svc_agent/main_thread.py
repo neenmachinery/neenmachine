@@ -1294,11 +1294,7 @@ def _texted_replies(turn):
     (zeta's tool_timing_v1 `started_at`), so a replay or a restart projects
     the same rows; a call without timing never opens the gap.
     """
-    count, following = len(turn.replies), {}
-    for step in turn.steps:
-        if isinstance(step, Call):
-            for index in range(len(following), min(step.replies_before, count)):
-                following[index] = step
+    count, following = len(turn.replies), _following_calls(turn)
     sent, first, last = set(), True, None
     for index in range(count):
         call = following.get(index)
@@ -1312,6 +1308,16 @@ def _texted_replies(turn):
             last = at
         first = False
     return sent
+
+
+def _following_calls(turn):
+    """Reply index -> the first tool call that follows that reply in the turn."""
+    count, following = len(turn.replies), {}
+    for step in turn.steps:
+        if isinstance(step, Call):
+            for index in range(len(following), min(step.replies_before, count)):
+                following[index] = step
+    return following
 
 
 def step_id(session, call_id):
