@@ -1523,7 +1523,18 @@ def subscribe(config: Config, client: Linq, public_url: str, env_file, out=sys.s
     if not isinstance(secret, str) or parse_secret(secret)[0] != "set":
         print(f"error: created {shown} without a valid signing secret", file=out)
         return 1
-    write_env_value(env_file, SECRET_ENV, secret)
+    try:
+        write_env_value(env_file, SECRET_ENV, secret)
+    except OSError as error:
+        # The secret exists only in Linq's answer: it cannot be recovered, and a
+        # rerun refuses the existing target. Never print the secret itself.
+        print(
+            f"error: created {shown} but could not save its signing secret to "
+            f"{env_file} ({type(error).__name__}); delete that subscription in "
+            "Linq, then run subscribe again",
+            file=sys.stderr,
+        )
+        return 1
     print(f"created {shown}; signing secret saved to {env_file}", file=out)
     return 0
 

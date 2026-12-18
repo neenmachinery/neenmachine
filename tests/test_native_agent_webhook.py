@@ -379,7 +379,7 @@ def subscription(**changes):
     } | changes
 
 
-def test_subscribe_saves_the_secret_to_env_and_never_prints_it(tmp_path):
+def test_subscribe_saves_the_secret_to_env_and_never_prints_it(tmp_path, capsys):
     env = tmp_path / ".env"
     env.write_text(f"A=1\nLINQ_WEBHOOK_SECRET=old\n# note\n{SECRET_ENV} = older\n")
     os.chmod(env, 0o644)
@@ -407,6 +407,22 @@ def test_subscribe_saves_the_secret_to_env_and_never_prints_it(tmp_path):
     }
     assert fake.calls[1][1] == "/api/partner/v3/webhook-subscriptions"
     assert list(tmp_path.iterdir()) == [env]  # no temporary file left
+
+    # The .env write fails after Linq created the subscription: name it so the
+    # operator can delete it and rerun, exit nonzero, never print the secret.
+    fake = Fake((200, {"subscriptions": []}), (200, created))
+    missing = tmp_path / "missing" / ".env"
+    code = imessage.main(
+        ["subscribe", "https://example.invalid/"],
+        environ=ENV,
+        transport=fake,
+        out=out,
+        env_file=missing,
+    )
+    error = capsys.readouterr().err
+    assert code == 1 and not missing.parent.exists()
+    assert "sub_1" in error and "webhooks/linq" in error and "delete" in error
+    assert SECRET.removeprefix("whsec_") not in error + out.getvalue()
 
 
 def test_subscribe_retries_without_the_number_filter_on_2006(tmp_path):

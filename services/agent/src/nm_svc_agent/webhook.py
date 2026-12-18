@@ -33,7 +33,10 @@ MAX_BODY = 64 * 1024
 MAX_HEAD = 16 * 1024  # request line and headers together
 MAX_ID, MAX_TIMESTAMP, MAX_SIGNATURE = 256, 20, 2048
 TOLERANCE_SECONDS = 300
-READ_SECONDS = 5  # the head, then the body: a slow client is cut off
+READ_SECONDS = 5  # the head: a slow client is cut off
+# The body comes over loopback from the Tailscale proxy: 64 KiB needs far less, and
+# a short deadline keeps slow senders from holding the slots.
+BODY_SECONDS = 1
 LINGER_SECONDS = 1
 CONCURRENCY = 8
 KEEP = timedelta(hours=24)
@@ -147,6 +150,7 @@ class Webhooks:
         self._counts = Counter()
         self._last_at = None
         self._slots = asyncio.Semaphore(CONCURRENCY)
+        self._listener = "starting"
 
     def __repr__(self):
         return "Webhooks(<redacted>)"
@@ -158,6 +162,7 @@ class Webhooks:
     def status(self) -> dict:
         return {
             "webhook_secret": self._secret()[0],
+            "webhook_listener": self._listener,
             "webhook_last_at": self._last_at,
             "webhook_counts": {
                 key: min(value, COUNT_CAP)
@@ -165,8 +170,19 @@ class Webhooks:
             },
         }
 
-    async def serve(self, host: str, port: int) -> asyncio.Server:
-        return await asyncio.start_server(self._connection, host, port, limit=MAX_HEAD)
+    async def serve(self, host: str, port: int) -> asyncio.Server | None:
+        """The listener, or None when the port cannot be bound: webhooks are only a
+        fast path, so the poll and the web channel keep running without them."""
+        try:
+            server = await asyncio.start_server(
+                self._connection, host, port, limit=MAX_HEAD
+            )
+        except OSError as error:
+            self._listener = "bind_failed"
+            _LOG.error("linq webhook listener bind_failed errno=%s", error.errno)
+            return None
+        self._listener = "listening"
+        return server
 
     async def _connection(self, reader, writer):
         # One request per connection. A broken or slow client only ends its own.
@@ -232,7 +248,7 @@ class Webhooks:
         ):
             return "unauthorized"
         try:
-            body = await asyncio.wait_for(reader.readexactly(int(length)), READ_SECONDS)
+            body = await asyncio.wait_for(reader.readexactly(int(length)), BODY_SECONDS)
         except TimeoutError:
             return "timeout"
         except asyncio.IncompleteReadError:

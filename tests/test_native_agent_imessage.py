@@ -1497,6 +1497,7 @@ def test_lifespan_does_not_construct_client_when_off_or_unconfigured(
                         "retry_at": None,
                         "counts": {},
                         "webhook_secret": "unset",
+                        "webhook_listener": "listening",
                         "webhook_last_at": None,
                         "webhook_counts": {},
                     }
@@ -1510,6 +1511,27 @@ def test_lifespan_does_not_construct_client_when_off_or_unconfigured(
                     writer.close()
                     # It is not the app: the app does not serve the webhook path.
                     assert (await client.post("/webhooks/linq")).status_code == 404
+
+    asyncio.run(within(check()))
+
+
+def test_lifespan_keeps_the_api_when_the_webhook_port_is_taken(mounted_agent):
+    async def check():
+        app = mounted_agent.app
+        with socket.socket() as taken:
+            taken.bind(("127.0.0.1", int(os.environ[WEBHOOK_PORT_ENV])))
+            taken.listen()
+            async with (
+                app.router.lifespan_context(app),
+                httpx2.AsyncClient(
+                    transport=httpx2.ASGITransport(app=app), base_url="http://test"
+                ) as client,
+            ):
+                assert (await client.get("/agent/healthz")).status_code == 200
+                reply = await client.get("/agent/api/status")
+                channel = reply.json()["channels"]["imessage"]
+                assert channel["webhook_listener"] == "bind_failed"
+                assert channel["state"] == "disabled"
 
     asyncio.run(within(check()))
 

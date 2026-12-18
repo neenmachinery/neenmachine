@@ -31,6 +31,7 @@ async def lifespan(app):
     app.state.main_thread = service
     # The Linq webhook listener: its own loopback port, never behind Caddy. It
     # always binds, so the public ingress has a target even with the channel off.
+    # A failed bind (None) leaves the API and the backstop poll running.
     webhooks = await service.imessage.webhooks.serve(LOOPBACK, webhook_port(os.environ))
     stop = asyncio.Event()
     task = asyncio.create_task(service.run(stop))
@@ -38,12 +39,14 @@ async def lifespan(app):
     try:
         yield
     finally:
-        webhooks.close()
-        webhooks.close_clients()
+        if webhooks is not None:
+            webhooks.close()
+            webhooks.close_clients()
         stop.set()
         channel.cancel()
         await asyncio.gather(task, channel, return_exceptions=True)
-        await webhooks.wait_closed()
+        if webhooks is not None:
+            await webhooks.wait_closed()
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None, redirect_slashes=False)
