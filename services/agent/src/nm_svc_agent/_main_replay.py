@@ -354,7 +354,7 @@ def tool_identity(part):
     return call["id"], call["name"]
 
 
-def _tool_status(result):
+def tool_status(result):
     """A tool result's terminal status; image blocks must be metadata stubs."""
     blocks = result.get("content_blocks") or []
     if (
@@ -461,7 +461,7 @@ def _steps(rows):
             or (call_id not in calls and not truncated)
         ):
             raise ThreadInvariant("unmatched history tool result")
-        status = _tool_status(result)  # a skipped result is still validated
+        status = tool_status(result)  # a skipped result is still validated
         if call_id in calls:
             ended[call_id] = (status, result)
     return tuple(

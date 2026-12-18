@@ -8,7 +8,6 @@ that something was removed.
 
 import os
 import re
-from functools import cache
 from urllib.parse import quote
 
 from nm_core.config import load_env
@@ -66,8 +65,9 @@ _SECRETS = (
 )
 # E.164 (the iMessage handle rule), then North American 10-digit forms with a
 # valid area code and exchange, optionally after +1 or 1. A number starts after
-# a non-word character or a JSON escape (`\n+1...` in encoded arguments).
-_START = r"(?:(?<=\\[nrtbf])|(?<![\w+]))"
+# a non-word character or a JSON escape (`\n+1...` or `\u000b+1...` in encoded
+# arguments).
+_START = r"(?:(?<=\\[nrtbf])|(?<=\\u[0-9a-fA-F]{4})|(?<![\w+]))"
 _PHONES = re.compile(
     _START + r"\+[1-9][0-9]{7,14}(?![0-9])"
     r"|" + _START + r"(?:\+?1[-. ]?)?(?:\([2-9][0-9]{2}\)[-. ]?|[2-9][0-9]{2}[-. ]?)"
@@ -75,16 +75,20 @@ _PHONES = re.compile(
 )
 
 
-@cache
-def _dotenv():
-    """The service `.env` values the process environment lacks, read once.
+# This service's private values, read once by `load()` at startup.
+_private = ()
+
+
+def load():
+    """Read the private values once: the process environment, then the service
+    `.env` for keys the process lacks (as `load_env` fills them).
 
     Never exported into `os.environ`, so no child process inherits them.
     """
-    process = dict(os.environ)
-    settings = dict(process)
+    global _private
+    settings = dict(os.environ)
     load_env(REPO_ROOT, environ=settings)
-    return {k: v for k, v in settings.items() if k not in process}
+    _private = _private_values(settings)
 
 
 def _forms(value):
@@ -114,12 +118,9 @@ def _private_values(environ):
 def redact(text, environ=None):
     """Remove secrets, private values, and phone numbers from display text.
 
-    By default the private values come from the process environment, then
-    the service `.env` for keys the process lacks (as `load_env` fills them).
+    By default the private values are the ones `load()` read at startup.
     """
-    values = _private_values(
-        {**_dotenv(), **os.environ} if environ is None else environ
-    )
+    values = _private if environ is None else _private_values(environ)
     if values:
         exact = "|".join(map(re.escape, values))
         text = re.sub(exact, REDACTED, text, flags=re.IGNORECASE)

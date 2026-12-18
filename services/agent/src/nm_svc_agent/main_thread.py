@@ -960,14 +960,17 @@ class MainThread:
 
         await self._db(write, write=True)
 
-    async def project(self, session, cursor, turns, next_cursor):
+    async def project(self, session, cursor, turns, next_cursor, observed=None):
+        """Commit replayed turns; `observed` maps a step row id to the timing
+        this process observed live (`ObservedSteps.timings`)."""
+
         def write(db):
             row = db.execute("""SELECT r.cursor,c.zeta_session FROM main_thread_runner r
                 JOIN main_thread m USING(singleton) JOIN conversations c ON c.id=m.conversation_id""").fetchone()
             if tuple(row) != (cursor, session):
                 raise ThreadInvariant("stale replay checkpoint")
             for turn in turns:
-                _project_turn(db, self.conversation_id, session, turn)
+                _project_turn(db, self.conversation_id, session, turn, observed or {})
             db.execute(
                 "UPDATE main_thread_runner SET cursor=?,phase='subscribed'",
                 (next_cursor,),
@@ -1105,7 +1108,7 @@ def _failure_reply(db, conversation, event, channel, notice, reason):
     _transition(db, event, "failed", reason)
 
 
-def _project_turn(db, conversation, session, turn):
+def _project_turn(db, conversation, session, turn, observed):
     event = None
     if turn.delivery_id:
         event = db.execute(
@@ -1129,7 +1132,7 @@ def _project_turn(db, conversation, session, turn):
             db, conversation, message(id, "user", event["text"], delivery_id=delivery)
         )
         if limit := turn.usage_limit:
-            _project_steps(db, conversation, session, turn.steps)
+            _project_steps(db, conversation, session, turn.steps, observed)
             if (
                 limit.alternative
                 and not event["retry"]
@@ -1205,7 +1208,7 @@ def _project_turn(db, conversation, session, turn):
     ):
         notice = ("main-stop-notice", STOP_NOTICE)
     for index, (source_id, text) in enumerate(turn.replies):
-        _project_steps(db, conversation, session, turn.steps, index)
+        _project_steps(db, conversation, session, turn.steps, observed, index)
         id = key("main-reply", session, source_id)
         _project_message(db, conversation, message(id, "assistant", text))
         if wake:
@@ -1214,7 +1217,7 @@ def _project_turn(db, conversation, session, turn):
             )
         if texted and not notice:
             _record_outbound(db, owner, id, text)
-    _project_steps(db, conversation, session, turn.steps, len(turn.replies))
+    _project_steps(db, conversation, session, turn.steps, observed, len(turn.replies))
     if notice:
         _record_outbound(db, owner, key(notice[0], event["id"]), notice[1])
     if event:
@@ -1241,22 +1244,23 @@ def _project_turn(db, conversation, session, turn):
         _transition(db, event["id"], state, turn.terminal)
 
 
-def _tool_id(session, call_id):
+def step_id(session, call_id):
     return key("main-tool", session, call_id)
 
 
 def tool_message(session, call_id, name, status, **fields):
     """A tool step, keyed by its zeta call so replay and live views upsert it."""
-    id = _tool_id(session, call_id)
+    id = step_id(session, call_id)
     tool = {"call_id": id, "name": name, "status": status, **fields}
     return message(id, "tool", "", tool=tool)
 
 
-def _project_steps(db, conversation, session, steps, position=None):
+def _project_steps(db, conversation, session, steps, observed, position=None):
     """Write the steps before reply `position` (all when None), each once.
 
     Steps stay in the web transcript; they are never texted. The row and its
-    redacted detail are written together, first write wins.
+    redacted detail are written together, first write wins. A row takes the
+    timing in `observed` (by row id) when this process saw its live frames.
     """
     for call in steps:
         if position is not None and call.replies_before != position:
@@ -1264,7 +1268,7 @@ def _project_steps(db, conversation, session, steps, position=None):
         # A step's views are redacted, and the redactor can change between
         # replays: only an existing row's role and conversation must match,
         # and its views are never built again.
-        id = _tool_id(session, call.call_id)
+        id = step_id(session, call.call_id)
         row = db.execute(
             "SELECT conversation_id,role FROM messages WHERE id=?", (id,)
         ).fetchone()
@@ -1273,7 +1277,11 @@ def _project_steps(db, conversation, session, steps, position=None):
                 raise ThreadInvariant("conflicting transcript replay")
             continue
         value = tool_message(
-            session, call.call_id, call.name, call.status, **view(call)
+            session,
+            call.call_id,
+            call.name,
+            call.status,
+            **view(call, observed.get(id)),
         )
         _Database._put(db, conversation, value)
         db.execute(

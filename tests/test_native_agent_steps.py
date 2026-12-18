@@ -7,9 +7,15 @@ from contextlib import closing
 
 import pytest
 from nm_core.db import connect, transaction
+from nm_svc_agent import redaction
 from nm_svc_agent.conversations import message
-from nm_svc_agent.main_thread import MainThread, _project_message, _project_steps
-from nm_svc_agent.redaction import MARGIN, _dotenv, bounded, redact
+from nm_svc_agent.main_thread import (
+    MainThread,
+    _project_message,
+    _project_steps,
+    step_id,
+)
+from nm_svc_agent.redaction import MARGIN, bounded, redact
 from nm_svc_agent.steps import LINE, Call, args_line, detail
 from test_native_agent_main_api import mounted, within
 from test_native_agent_main_thread import legacy_conversation, rows
@@ -76,13 +82,14 @@ def test_redact_removes_each_secret_and_private_value(text, kept):
         # Right after a JSON escape, as in encoded arguments and JSON results.
         ('"list:\\n+14165550199\\n(416) 555-0198"', '"list:\\n[phone]\\n[phone]"'),
         ("x\\t416-555-0197\\r+14165550196", "x\\t[phone]\\r[phone]"),
+        ('"a\\u000b+14165550195"', '"a\\u000b[phone]"'),
     ],
 )
 def test_redact_phone_numbers(text, redacted):
     assert redact(text, {}) == redacted
 
 
-def test_redact_reads_the_service_env_without_exporting_it(tmp_path, monkeypatch):
+def test_redact_reads_the_service_env_once_without_exporting_it(tmp_path, monkeypatch):
     """GH_TOKEN lives only in `.env`; the process environment still wins."""
     (tmp_path / ".env").write_text(
         "GH_TOKEN=fake-dotenv-token\nLINQ_FROM_NUMBER=+15555550103\n"
@@ -90,11 +97,11 @@ def test_redact_reads_the_service_env_without_exporting_it(tmp_path, monkeypatch
     monkeypatch.setenv("NM_HOME", str(tmp_path))
     monkeypatch.delenv("GH_TOKEN", raising=False)
     monkeypatch.setenv("LINQ_FROM_NUMBER", "+15555550104")
-    _dotenv.cache_clear()
-    try:
-        out = redact("gh fake-dotenv-token id_15555550104 id_15555550103")
-    finally:
-        _dotenv.cache_clear()
+    monkeypatch.setattr(redaction, "_private", ())
+    redaction.load()
+    # Read once: a later `.env` edit, even an invalid one, changes nothing.
+    (tmp_path / ".env").write_text("not an assignment\n")
+    out = redact("gh fake-dotenv-token id_15555550104 id_15555550103")
     assert out == "gh [redacted] id_[redacted] id_15555550103"
     assert "GH_TOKEN" not in os.environ
 
@@ -125,6 +132,7 @@ def call(arguments, result=None):
 
 def test_replay_ignores_a_redactor_change(monkeypatch):
     """First write wins: a later replay with another redaction never raises."""
+    monkeypatch.setattr(redaction, "_private", ())
 
     async def check():
         main = await MainThread.open()
@@ -132,8 +140,9 @@ def test_replay_ignores_a_redactor_change(monkeypatch):
         step = call({"command": "echo private-value-1"})
         for value in ("", "private-value-1"):
             monkeypatch.setenv("GH_TOKEN", value)
+            redaction.load()
             with closing(connect("agent")) as db, transaction(db, write=True):
-                _project_steps(db, conversation, "root", (step,))
+                _project_steps(db, conversation, "root", (step,), {})
         stored = rows(
             "SELECT m.tool,d.detail FROM messages m JOIN message_detail d ON d.message_id=m.id"
         )
@@ -180,7 +189,7 @@ def test_step_detail_is_main_thread_steps_only():
             },
         )
         with closing(connect("agent")) as db, transaction(db, write=True):
-            _project_steps(db, conversation, "root", (step,))
+            _project_steps(db, conversation, "root", (step,), {})
             _project_message(db, conversation, message("user-1", "user", "hi"))
         tool = rows("SELECT id FROM messages WHERE role='tool'")[0]["id"]
         legacy_conversation("Old", value=message("legacy-tool", "tool", ""))
@@ -195,5 +204,41 @@ def test_step_detail_is_main_thread_steps_only():
                 response = await within(client.get(f"/agent/api/main/steps/{missing}"))
                 assert response.status_code == 404, missing
                 assert response.json()["code"] == "not_found"
+
+    asyncio.run(check())
+
+
+def test_live_step_replays_after_last_event_id_and_details_from_memory():
+    """A running call answers the steps endpoint from its live frames, and a
+    resumed SSE stream replays the new fields."""
+
+    async def check():
+        _, service, client, _ = await mounted()
+        cursor = (await service.snapshot())["last_event_id"]
+        call = {"id": "c1", "name": "bash", "arguments": {"command": "ls /w"}}
+        result = {
+            "tool_call_id": "c1",
+            "content": "ok",
+            "is_error": False,
+            "structured_content": {"exit_code": 0, "stdout": "a\n", "stderr": ""},
+        }
+        start = {"event": "tool_start", "tool_call": call}
+        await service.runner._publish_live("root", "s-1", start)
+        id = step_id("root", "c1")
+        async with client:
+            running = await within(client.get(f"/agent/api/main/steps/{id}"))
+            assert running.status_code == 200
+            assert running.json() == {"args": {"text": "ls /w", "truncated": False}}
+            end = start | {"event": "tool_end", "tool_result": result}
+            await service.runner._publish_live("root", "s-1", end)
+            ended = await within(client.get(f"/agent/api/main/steps/{id}"))
+            assert ended.json()["result"]["stdout"] == "a\n"
+        resumed = service.events(cursor + 1)  # as after Last-Event-ID: cursor + 1
+        frame = await within(anext(resumed))
+        assert frame.split("\n")[:2] == [f"id: {cursor + 2}", "event: tool"]
+        tool = json.loads(frame.split("\n")[2].removeprefix("data: "))
+        assert tool["call_id"] == id and tool["status"] == "done"
+        assert (tool["args"], tool["result"], tool["exit_code"]) == ("ls /w", "a", 0)
+        assert isinstance(tool["started_at"], str) and tool["duration_ms"] >= 0
 
     asyncio.run(check())

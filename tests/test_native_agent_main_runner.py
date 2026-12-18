@@ -1096,14 +1096,14 @@ def test_main_runner_terminal_commit_and_next_claim(tmp_path, monkeypatch, fault
             assert release.wait(5)
             project_turn(*args)
 
-        async def project_terminal(session, cursor, turns, next_cursor):
+        async def project_terminal(session, cursor, turns, next_cursor, observed):
             if not turns:
-                return await project(session, cursor, turns, next_cursor)
+                return await project(session, cursor, turns, next_cursor, observed)
             if fault == "cancel-before":
                 await cancel_here()
             if fault == "before":
                 raise sqlite3.OperationalError("projection unavailable")
-            await project(session, cursor, turns, next_cursor)
+            await project(session, cursor, turns, next_cursor, observed)
             if fault == "success-cancel":
                 await cancel_here()
             if fault == "after":
@@ -3051,12 +3051,8 @@ def test_live_reply_view_is_increments_and_skips_nested_tools(tmp_path):
             key("main-delta", "root", "stream-1")
         }
         tools = [view["tool"] for kind, view in views if kind == "tool"]
-        assert tools == [
-            {
-                "call_id": key("main-tool", "root", "c1"),
-                "name": "bash",
-                "status": "running",
-            }
+        assert [(t["call_id"], t["name"], t["status"]) for t in tools] == [
+            (key("main-tool", "root", "c1"), "bash", "running")
         ], "nested code-mode and child tool frames publish no card"
         views.clear()
         long = "ab" * (DELTA_CHARS // 2) + "z"  # DELTA_CHARS + 1
@@ -3613,3 +3609,78 @@ def test_turn_ownership_table(tmp_path, shape):
         assert await replay(peer, path, main) == first
 
     run_peer(tmp_path, check_replay, OwnershipPeer)
+
+
+def live_tool(event, call_id, arguments, result=None):
+    call = {"id": call_id, "name": "bash", "arguments": arguments}
+    frame = {"event": event, "tool_call": call}
+    return frame | ({"tool_result": result} if event == "tool_end" else {})
+
+
+def test_live_tool_frames_carry_row_fields_and_observed_timing(tmp_path):
+    """tool_start then tool_end publish the committed row's redacted fields;
+    the row keeps the observed timing only when this process saw both."""
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        views = []
+
+        async def publish(_, kind, view):
+            views.append((kind, view))
+
+        runner = runner_for(main, path, publish=publish)
+        arguments = {"command": "curl -s ?token=abc123 tel:212-555-0123"}
+        ended = tool_result("c1", structured_content=bash_out(0, "hi\n"))
+        result = ended["tool_result"]
+        for frame in (
+            live_tool("tool_start", "c1", arguments),
+            live_tool("tool_start", "c1", arguments) | {"code_parent_id": "code-1"},
+            live_tool("tool_end", "c1", arguments, result)
+            | {"agent_instance_id": "root:1"},
+            live_tool("tool_end", "c1", arguments, result),
+        ):
+            await within(runner._publish_live("root", "stream-1", frame))
+        start, end = [view["tool"] for kind, view in views if kind == "tool"]
+        line = "curl -s ?token=[redacted] tel:[phone]"
+        assert start["status"] == "running" and start["args"] == line
+        assert start["result"] is None and start["duration_ms"] is None
+        assert isinstance(start["started_at"], str)
+        assert end["status"] == "done" and end["args"] == line
+        assert (end["result"], end["exit_code"]) == ("hi", 0)
+        assert end["started_at"] == start["started_at"] and end["duration_ms"] >= 0
+
+        peer.history.extend(
+            [
+                *main_wake("w1")[:-2],
+                tool_use("c1", arguments=arguments),
+                ended,
+                *main_wake("w1")[-2:],
+            ]
+        )
+        await runner.run(until_idle())
+        stored = json.loads(
+            rows("SELECT tool FROM messages WHERE role='tool'")[0]["tool"]
+        )
+        assert {k: stored[k] for k in end} == end, "the row keeps the live fields"
+        assert runner.steps.detail(end["call_id"]) is None, "cleared on commit"
+
+        # A restart between the start and the commit: no observed timing.
+        await within(
+            runner._publish_live("root", "stream-1", live_tool("tool_start", "c2", {}))
+        )
+        restarted = runner_for(main, path)
+        peer.history.extend(
+            [
+                *main_wake("w2")[:-2],
+                tool_use("c2"),
+                tool_result("c2"),
+                *main_wake("w2")[-2:],
+            ]
+        )
+        await restarted.run(until_idle())
+        second = rows("SELECT tool FROM messages WHERE role='tool' ORDER BY rowid")[1]
+        second = json.loads(second["tool"])
+        assert (second["started_at"], second["duration_ms"]) == (None, None)
+
+    run_peer(tmp_path, test, MainPeer)

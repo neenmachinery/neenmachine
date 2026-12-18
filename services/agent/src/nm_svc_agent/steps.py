@@ -8,8 +8,11 @@ encrypted content, image bytes, or spill path is ever kept.
 
 import json
 import re
+import time
+from collections import OrderedDict
 from dataclasses import dataclass
 
+from .conversations import now
 from .redaction import bounded
 
 # Tool steps per turn: zeta bounds each field; this bounds the transcript.
@@ -35,7 +38,7 @@ class Call:
     name: str
     arguments: dict
     arguments_truncated: bool
-    status: str  # "done" | "error"; a canceled call is "error" for now
+    status: str  # "running" | "done" | "error"; a canceled call is "error" for now
     result: dict | None
 
 
@@ -95,8 +98,11 @@ def result_line(result):
     return _line(result.get("content") or "")
 
 
-def view(call):
-    """The small fields of a step row: snapshot, SSE, and `messages.tool`."""
+def view(call, observed=None):
+    """The small fields of a step row: snapshot, SSE, and `messages.tool`.
+
+    `observed` is the timing of `ObservedSteps`; without it the timing is null.
+    """
     bash = _bash(call.result) if call.result else None
     return {
         "args": args_line(call.arguments),
@@ -104,6 +110,7 @@ def view(call):
         "exit_code": bash["exit_code"] if bash else None,
         "started_at": None,
         "duration_ms": None,
+        **(observed or {}),
         "detail": True,
     }
 
@@ -166,3 +173,58 @@ def _result_detail(result):
     if isinstance(bash.get("cwd_after"), str):
         value["cwd_after"] = _fit(bash["cwd_after"], CWD_BYTES)[0]
     return value
+
+
+class ObservedSteps:
+    """The live tool frames this process saw, newest MAX_STEP_ROWS steps.
+
+    For each step row id it keeps the redacted detail (the steps endpoint
+    answers a running or uncommitted call from it) and the observed timing:
+    the receive time of `tool_start` and `tool_end`. A row commits with that
+    timing only when this process saw both frames; after a restart or a
+    missed frame it stays null. Delete the timing part when zeta's durable
+    tool timing (tool_timing_v1) is pinned.
+    """
+
+    def __init__(self):
+        self._steps = OrderedDict()
+
+    def observe(self, id, call):
+        """The view fields of a live frame; `call.status` "running" is a start."""
+        clock = time.monotonic()
+        step = self._steps.pop(id, None) or {
+            "started_at": None,
+            "clock": None,
+            "duration_ms": None,
+        }
+        if call.status == "running":
+            if step["clock"] is None:  # a rejoin repeats the start
+                step.update(started_at=now(), clock=clock)
+        elif step["clock"] is not None and step["duration_ms"] is None:
+            step["duration_ms"] = max(0, round((clock - step["clock"]) * 1000))
+        step["detail"] = detail(call)
+        self._steps[id] = step
+        while len(self._steps) > MAX_STEP_ROWS:
+            self._steps.popitem(last=False)
+        return view(call, self._timing(step))
+
+    @staticmethod
+    def _timing(step):
+        return {"started_at": step["started_at"], "duration_ms": step["duration_ms"]}
+
+    def detail(self, id):
+        """The detail JSON of a step seen live and not yet committed, or None."""
+        step = self._steps.get(id)
+        return step and step["detail"]
+
+    def timings(self):
+        """Row id -> timing of each step whose start and end were both seen."""
+        return {
+            id: self._timing(step)
+            for id, step in self._steps.items()
+            if step["duration_ms"] is not None
+        }
+
+    def committed(self, ids):
+        for id in ids:
+            self._steps.pop(id, None)
