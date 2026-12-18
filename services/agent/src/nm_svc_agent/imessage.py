@@ -1,19 +1,20 @@
 """Linq iMessage channel for the main thread: text transport (NM-7 S5A-1) and the
 poll adapter (S5A-2).
 
-Dormant: no module imports this file, and nothing here reads the environment at
-import. Nothing starts `IMessageAdapter.run`, and it returns at once unless
-NM_AGENT_IMESSAGE_ENABLED is exactly `true` and every secret parses.
+Nothing here reads the environment at import. `IMessageAdapter.run` returns at
+once unless NM_AGENT_IMESSAGE_ENABLED is exactly `true` and every secret parses.
 
-The transport only makes outbound HTTPS requests to one fixed Linq host. It has no
-listener, no webhook, and no call that provisions or changes a number. It handles
-text only, for exactly one allowlisted direct sender.
+The transport only makes outbound HTTPS requests to one fixed Linq host, and no
+call provisions or changes a number. A verified Linq webhook (`webhook.py`) only
+wakes the poll; message content always comes from the API. It handles text only,
+for exactly one allowlisted direct sender.
 
 Private values (the API key, the line number, the allowed sender, chat ids, message
 ids, and message bodies) never appear in a repr, an exception, a log line, or the
 `check` output. Logs carry metadata only; use `sender_digest` to correlate a sender.
 
-`python -m nm_svc_agent.imessage check` is GET-only: its client cannot send.
+`python -m nm_svc_agent.imessage check` and `subscriptions` are GET-only: their
+client cannot send. `subscribe PUBLIC_URL` creates the one webhook subscription.
 
 Fixture assumptions. The Linq docs and the old homelab consumer do not settle these
 (`imessage/linq-api-facts.md`, section 10). The tests use them as fixtures; the
@@ -57,10 +58,12 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from http.client import HTTPException, HTTPSConnection
+from pathlib import Path
 from threading import Event
 from typing import Literal
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 
+from nm_core.agent import LINQ_WEBHOOK_PATH
 from nm_core.db import connect, transaction
 
 from .main_thread import (
@@ -70,6 +73,7 @@ from .main_thread import (
     ThreadInvariant,
     _receipt,
 )
+from .webhook import SECRET_ENV, WAKE_EVENT, Webhooks, parse_secret
 from .zeta_client import Unavailable
 
 LINQ_HOST = "api.linqapp.com"
@@ -88,6 +92,7 @@ MAX_TEXT_UNITS = 10_000
 CHUNK_UNITS = 1800
 CHUNK_CAP = 8
 TRUNCATED = "[reply truncated: too long for one text]"
+WEBHOOK_VERSION = "2026-02-03"
 
 ENABLED_ENV = "NM_AGENT_IMESSAGE_ENABLED"
 API_KEY_ENV = "LINQ_API_KEY"
@@ -560,6 +565,26 @@ class Linq:
             raise LinqError("malformed")
         return message["id"]
 
+    def list_webhook_subscriptions(self) -> list[dict]:
+        """Every webhook subscription of the account (GET only)."""
+        data = self._request("GET", "webhook_subscriptions", "/webhook-subscriptions")
+        items = data.get("subscriptions")
+        if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+            raise LinqError("malformed")
+        return items
+
+    def create_webhook_subscription(self, body: dict) -> dict:
+        """Create one subscription. Never retried: a lost answer must not make two."""
+        if not self._allow_send:
+            raise SendDisabled("this client is GET-only")
+        return self._request(
+            "POST",
+            "webhook_subscriptions",
+            "/webhook-subscriptions",
+            payload=body,
+            retries=0,
+        )
+
     def _pages(self, endpoint, path, query, cap, stop=None):
         """Read up to `cap` pages; return the records and whether the read finished
         (no next page, or `stop` held for a page)."""
@@ -582,7 +607,9 @@ class Linq:
             query = {**query, "cursor": cursor}
         return records, False
 
-    def _request(self, method, endpoint, path, *, query=None, payload=None) -> dict:
+    def _request(
+        self, method, endpoint, path, *, query=None, payload=None, retries=RETRIES
+    ) -> dict:
         if method != "GET" and not self._allow_send:
             raise SendDisabled("this client is GET-only")
         target = API_PREFIX + path + (f"?{urlencode(query)}" if query else "")
@@ -595,7 +622,7 @@ class Linq:
         if payload is not None:
             headers["Content-Type"] = "application/json"
             body = json.dumps(payload, ensure_ascii=False).encode()
-        for attempt in range(RETRIES + 1):
+        for attempt in range(retries + 1):
             if self._closed.is_set():
                 raise LinqError("closed")
             try:
@@ -618,7 +645,7 @@ class Linq:
                 attempt,
             )
             delay = _retry_delay(error, attempt)
-            if delay is None or attempt == RETRIES:
+            if delay is None or attempt == retries:
                 raise error
             if self._sleep is time.sleep:
                 self._closed.wait(delay)
@@ -698,7 +725,8 @@ def _retry_delay(error: LinqError, attempt: int) -> float | None:
 # keyed digests of chat and message ids, never the ids, numbers, or text: the
 # core tables are the only store of those.
 
-POLL_SECONDS = 30
+POLL_SECONDS = 300  # the backstop: a verified webhook wakes the poll at once
+WAKE_FOLLOW_UP_SECONDS = 15  # one more poll after a wake: the list API can lag
 OUTBOX_SECONDS = 2
 BACKOFF_FLOOR, BACKOFF_CEILING = 30, 300
 HOUR_LIMIT, DAY_LIMIT = 30, 50
@@ -889,6 +917,9 @@ class IMessageAdapter:
         self._direct_chats: frozenset[str] | None = None
         self._last_success = None
         self._counts = Counter()
+        self._running = False
+        self._woken = asyncio.Event()
+        self.webhooks = Webhooks(self.wake, environ=environ, now=now)
 
     def __repr__(self):
         return f"IMessageAdapter(state={self._state})"
@@ -905,7 +936,17 @@ class IMessageAdapter:
                 key: min(self._counts[key], _STATUS_COUNT_CAP)
                 for key in sorted(_COUNT_KEYS & self._counts.keys())
             },
+            **self.webhooks.status(),
         }
+
+    def wake(self) -> bool:
+        """Poll now and once more WAKE_FOLLOW_UP_SECONDS later; false when not running.
+
+        Wakes coalesce: any number during a poll cause at most one more poll."""
+        if not self._running:
+            return False
+        self._woken.set()
+        return True
 
     def configure(self) -> bool:
         """Parse the settings; true only when enabled and every secret parses."""
@@ -931,20 +972,38 @@ class IMessageAdapter:
         if not self.configure():
             _LOG.info("imessage adapter disabled reason=%s", self._reason)
             return
+        self._running = True
+        stopped = asyncio.create_task(stop.wait())
         try:
             loop = asyncio.get_running_loop()
-            next_poll = loop.time()
+            next_poll, follow_up = loop.time(), None
             while not stop.is_set():
+                if self._woken.is_set():
+                    self._woken.clear()
+                    next_poll = loop.time()
+                    follow_up = next_poll + WAKE_FOLLOW_UP_SECONDS
                 if loop.time() >= next_poll:
                     await self._guard(self.poll)
-                    next_poll = loop.time() + POLL_SECONDS
+                    now = loop.time()
+                    next_poll = now + POLL_SECONDS
+                    if follow_up is not None and follow_up <= now:
+                        follow_up = None
+                    elif follow_up is not None:
+                        next_poll = min(next_poll, follow_up)
                 await self._guard(self.drain)
                 wait = max(0, min(OUTBOX_SECONDS, next_poll - loop.time()))
+                woken = asyncio.create_task(self._woken.wait())
                 try:
-                    await asyncio.wait_for(stop.wait(), wait)
-                except TimeoutError:
-                    pass
+                    await asyncio.wait(
+                        {stopped, woken},
+                        timeout=wait,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                finally:
+                    woken.cancel()
         finally:
+            self._running = False
+            stopped.cancel()
             self._linq.close()
             self._linq = self._config = None
             self._state, self._reason = "disabled", None
@@ -1383,22 +1442,159 @@ def check(config: Config, client: Linq, out=sys.stdout) -> int:
         return 1
 
 
-def main(argv=None, environ=None, transport: Transport = _https, out=sys.stdout) -> int:
+def webhook_target(public_url: str) -> str:
+    """The subscription target: the https origin, LINQ_WEBHOOK_PATH, and the version."""
+    url = urlsplit(public_url)
+    if url.scheme != "https" or not url.hostname or url.query or url.fragment:
+        raise ValueError("PUBLIC_URL must be an https URL without a query")
+    path = url.path.rstrip("/")
+    if not path.endswith(LINQ_WEBHOOK_PATH):
+        path += LINQ_WEBHOOK_PATH
+    return f"https://{url.netloc}{path}?version={WEBHOOK_VERSION}"
+
+
+def subscriptions(client: Linq, out=sys.stdout) -> int:
+    """GET-only: print each subscription's id, target, and events; never a secret."""
+    try:
+        items = client.list_webhook_subscriptions()
+    except LinqError as error:
+        print(
+            f"error: {error.reason} status={error.status} code={error.code}", file=out
+        )
+        return 1
+    for item in items:
+        events = item.get("subscribed_events")
+        events = ",".join(map(str, events)) if isinstance(events, list) else "?"
+        print(
+            f"{_shown(item.get('id'))} {_shown(item.get('target_url'))} {events}",
+            file=out,
+        )
+    print(f"subscriptions: {len(items)}", file=out)
+    return 0
+
+
+def subscribe(config: Config, client: Linq, public_url: str, env_file, out=sys.stdout):
+    """Create the message.received subscription and save its signing secret to
+    `env_file` as LINQ_WEBHOOK_SECRET. Refuses a target that already has one."""
+    try:
+        target = webhook_target(public_url)
+    except ValueError as error:
+        print(f"error: {error}", file=out)
+        return 2
+    body = {
+        "target_url": target,
+        "subscribed_events": [WAKE_EVENT],
+        "phone_numbers": [config.line],
+    }
+    try:
+        existing = [
+            item
+            for item in client.list_webhook_subscriptions()
+            if item.get("target_url") == target
+        ]
+        if existing:
+            print(
+                f"error: subscription {_shown(existing[0].get('id'))} already "
+                "targets this URL; nothing changed",
+                file=out,
+            )
+            return 1
+        try:
+            created = client.create_webhook_subscription(body)
+        except LinqError as error:
+            # Some plans refuse the number filter (403, code 2006) even for the
+            # account's own line. Subscribe to every number; the sender
+            # allowlist still applies to what the poll admits.
+            if (error.status, error.code) != (403, 2006):
+                raise
+            print(
+                "number filter refused (Linq 2006); subscribing to all numbers",
+                file=out,
+            )
+            del body["phone_numbers"]
+            created = client.create_webhook_subscription(body)
+    except LinqError as error:
+        print(
+            f"error: {error.reason} status={error.status} code={error.code}", file=out
+        )
+        return 1
+    secret = created.get("signing_secret")
+    shown = f"subscription {_shown(created.get('id'))} -> {_shown(created.get('target_url'))}"
+    if not isinstance(secret, str) or parse_secret(secret)[0] != "set":
+        print(f"error: created {shown} without a valid signing secret", file=out)
+        return 1
+    write_env_value(env_file, SECRET_ENV, secret)
+    print(f"created {shown}; signing secret saved to {env_file}", file=out)
+    return 0
+
+
+def _shown(value) -> str:
+    """A short printable value from a Linq answer, or `?`."""
+    if isinstance(value, str) and 0 < len(value) <= 512 and value.isprintable():
+        return value
+    return "?"
+
+
+def write_env_value(path: Path, name: str, value: str) -> None:
+    """Set `name=value` in a .env atomically (mode 0600), replacing any old line."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        lines = []
+    assignment = re.compile(rf"\s*(?:export\s+)?{re.escape(name)}\s*=")
+    kept = [line for line in lines if not assignment.match(line)]
+    text = "\n".join([*kept, f"{name}={value}"]) + "\n"
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+USAGE = "usage: python -m nm_svc_agent.imessage check | subscriptions | subscribe PUBLIC_URL"
+
+
+def main(
+    argv=None,
+    environ=None,
+    transport: Transport = _https,
+    out=sys.stdout,
+    env_file=None,
+) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if argv != ["check"]:
-        print("usage: python -m nm_svc_agent.imessage check", file=out)
+    if argv not in (["check"], ["subscriptions"]) and not (
+        len(argv) == 2 and argv[0] == "subscribe"
+    ):
+        print(USAGE, file=out)
         return 2
     if environ is None:
         from nm_core.config import CHECKOUT, load_env
 
         environ = dict(os.environ)
         load_env(CHECKOUT, environ=environ)
+        home = environ.get("NM_HOME")
+        env_file = env_file or (Path(home).expanduser() if home else CHECKOUT) / ".env"
     try:
         config = Config.from_env(environ)
     except ConfigError as error:
         print(f"error: {error}", file=out)
         return 1
-    return check(config, Linq(config, transport=transport, allow_send=False), out)
+    if argv[0] == "subscribe":
+        if env_file is None:
+            raise ValueError("env_file is required with an injected environment")
+        client = Linq(config, transport=transport)
+        return subscribe(config, client, argv[1], Path(env_file), out)
+    client = Linq(config, transport=transport, allow_send=False)
+    if argv[0] == "subscriptions":
+        return subscriptions(client, out)
+    return check(config, client, out)
 
 
 if __name__ == "__main__":

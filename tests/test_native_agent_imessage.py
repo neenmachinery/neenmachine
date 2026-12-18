@@ -2,6 +2,8 @@ import asyncio
 import io
 import json
 import logging
+import os
+import socket
 import traceback
 from datetime import UTC, datetime, timedelta
 from threading import Event
@@ -9,6 +11,7 @@ from uuid import uuid4
 
 import httpx2
 import pytest
+from nm_core.agent import WEBHOOK_PORT_ENV
 from nm_svc_agent import imessage
 from nm_svc_agent.imessage import (
     Config,
@@ -28,6 +31,7 @@ from nm_svc_agent.imessage import (
 )
 from nm_svc_agent.main_service import MainThreadService
 from nm_svc_agent.main_thread import MainThread, ReplayTurn
+from nm_svc_agent.webhook import SECRET_ENV
 from nm_svc_agent.zeta_client import Unavailable
 from test_native_agent_main_thread import bind_fixture, rows
 from test_native_agent_main_thread import inbound as web_event
@@ -1456,8 +1460,11 @@ def mounted_agent(monkeypatch):
     service_open = MainThreadService.open
     monkeypatch.setattr(MainThreadService, "open", open_service)
     monkeypatch.setattr(MainThreadService, "run", service_run)
-    for key in ENV:
+    for key in (*ENV, SECRET_ENV):
         monkeypatch.delenv(key, raising=False)
+    with socket.socket() as probe:  # never the live default listener port
+        probe.bind(("127.0.0.1", 0))
+        monkeypatch.setenv(WEBHOOK_PORT_ENV, str(probe.getsockname()[1]))
     return agent
 
 
@@ -1489,7 +1496,20 @@ def test_lifespan_does_not_construct_client_when_off_or_unconfigured(
                         "last_success_at": None,
                         "retry_at": None,
                         "counts": {},
+                        "webhook_secret": "unset",
+                        "webhook_last_at": None,
+                        "webhook_counts": {},
                     }
+                    # The webhook listener binds even with the channel off.
+                    port = int(os.environ[WEBHOOK_PORT_ENV])
+                    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                    writer.write(
+                        b"POST /webhooks/linq HTTP/1.1\r\nContent-Length: 0\r\n\r\n"
+                    )
+                    assert (await within(reader.read())).startswith(b"HTTP/1.1 503 ")
+                    writer.close()
+                    # It is not the app: the app does not serve the webhook path.
+                    assert (await client.post("/webhooks/linq")).status_code == 404
 
     asyncio.run(within(check()))
 
