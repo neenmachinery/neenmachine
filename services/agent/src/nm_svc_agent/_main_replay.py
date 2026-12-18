@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 
 from .main_thread import ReplayTurn, ThreadInvariant
+from .steps import MAX_STEP_ROWS, Call
 
 ASSOCIATED = "notification_context_associated"
 # zeta 6074db7 HISTORY_GROUP_TRUNCATED (server/handlers/history_projection.py:70)
@@ -171,7 +172,7 @@ class Owner:
     starts: tuple = ()  # the wake's own turn_start rows
     cards: tuple = ()  # every notification card in the part
     replies: tuple[tuple[str, str], ...] = ()
-    tools: tuple[tuple[int, str, str, str], ...] = ()  # ReplayTurn.tools
+    steps: tuple[Call, ...] = ()  # ReplayTurn.steps
 
 
 def classify_segment(segment, turn_id, active, idle):
@@ -284,13 +285,13 @@ def _next_opener(segment, opened, turn_id, active, steered):
 
 def _delivery_owner(rows, opened, interrupted):
     _transcript(rows[:opened])  # validate rows ahead of the input
-    replies, tools = _transcript(rows[opened:])
+    replies, steps = _transcript(rows[opened:])
     return Owner(
         "interrupted" if interrupted else "delivery",
         rows[opened]["delivery_id"],
         cards=_cards(rows),
         replies=replies,
-        tools=tools,
+        steps=steps,
     )
 
 
@@ -309,14 +310,14 @@ def _wake_owner(segment, turn_id):
         return Owner("empty", cards=_cards(segment))
     opened = own[0] if own else (starts[-1][0] if starts else 0)
     _transcript(segment[:opened])
-    replies, tools = _transcript(segment[opened:])
+    replies, steps = _transcript(segment[opened:])
     return Owner(
         "wake",
         turn_id=turn_id,
         starts=tuple(segment[i] for i in own),
         cards=_cards(segment),
         replies=replies,
-        tools=tools,
+        steps=steps,
     )
 
 
@@ -329,10 +330,6 @@ def _start_id(row):
     if not isinstance(data, dict) or not isinstance(data.get("turn_id"), str):
         raise ThreadInvariant("invalid durable wake identity")
     return data["turn_id"]
-
-
-# Tool rows per turn: zeta bounds each field; this bounds the transcript.
-MAX_TOOL_ROWS = 256
 
 
 def _bounded(value, limit):
@@ -397,13 +394,13 @@ def _reply_text(row):
 
 
 def _transcript(rows):
-    """Replies and bounded tool rows of one part, in history order (D6)."""
+    """Replies and bounded tool steps of one part, in history order (D6)."""
     replies = tuple(
         (row["id"], text)
         for row in rows
         if row.get("role") == "assistant" and (text := _reply_text(row))
     )
-    return replies, _tools(rows)
+    return replies, _steps(rows)
 
 
 def _approval_carrier(row, carriers, seen):
@@ -431,8 +428,8 @@ def _approval_carrier(row, carriers, seen):
     )
 
 
-def _tools(rows):
-    """(replies before, call id, name, status) per call, at most MAX_TOOL_ROWS.
+def _steps(rows):
+    """One Call per top-level tool call, in history order, at most MAX_STEP_ROWS.
 
     A call without a result in its part ended with the turn: it failed. A
     well-formed result whose call is unknown, after a truncation marker
@@ -453,7 +450,7 @@ def _tools(rows):
                     call_id, name = tool_identity(part)
                     if call_id in calls:
                         raise ThreadInvariant("duplicate history tool call")
-                    calls[call_id] = (before, name)
+                    calls[call_id] = (before, name, part["tool_call"])
                     seen[call_id] = part["tool_call"]
         if (result := row.get("tool_result")) is None:
             continue
@@ -466,12 +463,18 @@ def _tools(rows):
             raise ThreadInvariant("unmatched history tool result")
         status = _tool_status(result)  # a skipped result is still validated
         if call_id in calls:
-            ended[call_id] = status
-    tools = tuple(
-        (index, call_id, name, ended.get(call_id, "error"))
-        for call_id, (index, name) in calls.items()
+            ended[call_id] = (status, result)
+    return tuple(
+        Call(
+            before,
+            call_id,
+            name,
+            call.get("arguments", {}),
+            call.get("arguments_truncated", False),
+            *ended.get(call_id, ("error", None)),
+        )
+        for call_id, (before, name, call) in list(calls.items())[:MAX_STEP_ROWS]
     )
-    return tools[:MAX_TOOL_ROWS]
 
 
 def _segments(rows, active, idle):
@@ -563,7 +566,7 @@ def completed_turns(session, rows, cursor, live, active, idle):
                 "interrupted",
                 owner.delivery_id,
                 owner.replies,
-                tools=owner.tools,
+                steps=owner.steps,
             )
             cursor_after = part[-1]["id"]
         else:
@@ -574,7 +577,7 @@ def completed_turns(session, rows, cursor, live, active, idle):
                 owner.delivery_id,
                 owner.replies,
                 _turn_associations(session, owner, proofs, ambiguous) if wake else (),
-                owner.tools,
+                owner.steps,
             )
             cursor_after = end["id"]
         if past_cursor or turn.associations:

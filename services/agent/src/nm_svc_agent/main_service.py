@@ -383,6 +383,18 @@ class MainThreadService:
         conversation = self.thread.conversation_id
         return await self.thread._db(lambda db: _search(db, conversation, q))
 
+    async def step_detail(self, message_id):
+        """A main-thread step's redacted detail, or None for any other row."""
+        conversation = self.thread.conversation_id
+        row = await self.thread._db(
+            lambda db: db.execute(
+                """SELECT d.detail FROM message_detail d JOIN messages m ON m.id=d.message_id
+                WHERE d.message_id=? AND m.conversation_id=?""",
+                (message_id, conversation),
+            ).fetchone()
+        )
+        return json.loads(row[0]) if row else None
+
     async def history(self):
         """Legacy conversations, read-only. The main conversation is never listed."""
         db = _Database()

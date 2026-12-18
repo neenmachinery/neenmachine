@@ -1,0 +1,162 @@
+"""Tool steps: redaction of every stored and streamed string, and the detail API."""
+
+import asyncio
+import json
+from contextlib import closing
+
+import pytest
+from nm_core.db import connect, transaction
+from nm_svc_agent.conversations import message
+from nm_svc_agent.main_thread import MainThread, _project_message, _project_steps
+from nm_svc_agent.redaction import MARGIN, bounded, redact
+from nm_svc_agent.steps import LINE, Call, args_line, detail
+from test_native_agent_main_api import mounted, within
+from test_native_agent_main_thread import legacy_conversation, rows
+
+# Obviously fake private values, in the shapes the manifest secrets take.
+ENV = {
+    "LINQ_API_KEY": "linq-fake-key-0123456789",
+    "LINQ_FROM_NUMBER": "+1 (555) 000-0001",
+    "NM_AGENT_IMESSAGE_ALLOWED_SENDERS": "555-000-0002, Sender@Example.test",
+    "GH_TOKEN": "fake-gh-token-value",
+}
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----", ""),
+        ("key sk-" + "a" * 20, "key "),
+        ("ghp_" + "a" * 24, ""),
+        ("github_pat_" + "a" * 24, ""),
+        ("xoxb-" + "a" * 12, ""),
+        ("AKIA" + "A" * 16, ""),
+        ("AIza" + "a" * 32, ""),
+        ("glpat-" + "a" * 20, ""),
+        ("Authorization: Bearer abcdefghij", "Authorization: "),
+        ("curl -H 'bearer abcdefghij'", "curl -H 'bearer "),
+        ("https://user:pass@host/x", "https://"),
+        ("/x?token=abc&b=1", "/x?token="),
+        ("run --password hunter22", "run --password "),
+        ('DB_PASSWORD="hunter22"', "DB_PASSWORD="),
+        # Exact private values: raw, normalized, any case.
+        ("key linq-fake-key-0123456789", "key "),
+        ("from +1 (555) 000-0001", "from "),
+        ("line +15550000001", "line "),
+        ("sender 555-000-0002", "sender "),
+        ("sender +15550000002", "sender "),
+        ("mail SENDER@example.test", "mail "),
+        ("gh fake-gh-token-value", "gh "),
+    ],
+)
+def test_redact_removes_each_secret_and_private_value(text, kept):
+    out = redact(text, ENV)
+    assert out.startswith(kept) and "[redacted]" in out, out
+    assert not any(v in out for v in ("aaaa", "AAAA", "hunter22", "abcdefghij"))
+
+
+@pytest.mark.parametrize(
+    "number", ["+15550000000", "+442071838750", "(212) 555-0123", "212-555-0123"]
+)
+def test_redact_phone_numbers(number):
+    assert redact(f"call {number} now", {}) == "call [phone] now"
+
+
+def test_redact_keeps_ordinary_text():
+    text = "ts 1734567890 sha 3f2a5550123456 short=abc other@example.test"
+    assert redact(text, {"GH_TOKEN": "abc", "LINQ_API_KEY": ""}) == text
+
+
+def test_secrets_crossing_the_cut_and_the_window_edge_stay_redacted():
+    token = "ghp_" + "b" * 30
+    crossing = args_line({"command": "x" * (LINE - 5) + " " + token})
+    assert crossing.endswith("…") and "ghp_" not in crossing and "bbb" not in crossing
+    # A long key shrinks to one marker; the text after it moves into the
+    # kept part, so a token split at the first window's edge must not leak.
+    key = (
+        "-----BEGIN RSA PRIVATE KEY-----" + "A" * 2100 + "-----END RSA PRIVATE KEY-----"
+    )
+    filler = "y" * (LINE + MARGIN - 9 - len(key)) + " "
+    kept, cut = bounded(key + filler + token + " tail", LINE)
+    assert "ghp_" not in kept and "bbb" not in kept, kept
+    assert kept.endswith(" [redacted] tail") and not cut
+
+
+def call(arguments, result=None):
+    return Call(0, "c1", "bash", arguments, False, "done", result)
+
+
+def test_replay_ignores_a_redactor_change(monkeypatch):
+    """First write wins: a later replay with another redaction never raises."""
+
+    async def check():
+        main = await MainThread.open()
+        conversation = main.conversation_id
+        step = call({"command": "echo private-value-1"})
+        for value in ("", "private-value-1"):
+            monkeypatch.setenv("GH_TOKEN", value)
+            with closing(connect("agent")) as db, transaction(db, write=True):
+                _project_steps(db, conversation, "root", (step,))
+        stored = rows(
+            "SELECT m.tool,d.detail FROM messages m JOIN message_detail d ON d.message_id=m.id"
+        )
+        assert len(stored) == 1
+        assert json.loads(stored[0]["tool"])["args"] == "echo private-value-1"
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            user = message(json.loads(stored[0]["tool"])["call_id"], "user", "x")
+            with pytest.raises(ValueError, match="conflicting transcript replay"):
+                _project_message(db, conversation, user)
+
+    asyncio.run(check())
+
+
+def test_detail_never_keeps_spill_paths_and_stays_bounded():
+    note = (
+        "head\n\n[output truncated: 9 bytes total; full output saved to "
+        "/home/u/spill/a b.txt. Read it with read using offset/limit.]\n\n"
+    )
+    value = json.loads(
+        detail(
+            call(
+                {"command": "\x01" * 16000, "cwd": "/w"},
+                {"content": note, "is_error": False, "content_blocks": []},
+            )
+        )
+    )
+    assert (
+        "spill" not in json.dumps(value) and "[path omitted]" in value["result"]["text"]
+    )
+    assert len(json.dumps(value, ensure_ascii=False).encode()) <= 48 * 1024
+    assert value["args"]["truncated"]
+
+
+def test_step_detail_is_main_thread_steps_only():
+    async def check():
+        main, _, client, _ = await mounted()
+        conversation = main.conversation_id
+        step = call(
+            {"command": "ls"},
+            {
+                "content": "ok",
+                "is_error": False,
+                "structured_content": {"exit_code": 0, "stdout": "a\n", "stderr": ""},
+            },
+        )
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            _project_steps(db, conversation, "root", (step,))
+            _project_message(db, conversation, message("user-1", "user", "hi"))
+        tool = rows("SELECT id FROM messages WHERE role='tool'")[0]["id"]
+        legacy_conversation("Old", value=message("legacy-tool", "tool", ""))
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            db.execute("INSERT INTO message_detail VALUES ('legacy-tool','{}')")
+        async with client:
+            found = await within(client.get(f"/agent/api/main/steps/{tool}"))
+            assert found.status_code == 200
+            assert found.json()["args"] == {"text": "ls", "truncated": False}
+            assert found.json()["result"]["stdout"] == "a\n"
+            for missing in ("user-1", "legacy-tool", "nope"):
+                response = await within(client.get(f"/agent/api/main/steps/{missing}"))
+                assert response.status_code == 404, missing
+                assert response.json()["code"] == "not_found"
+
+    asyncio.run(check())

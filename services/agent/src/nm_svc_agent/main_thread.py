@@ -22,6 +22,7 @@ from nm_core.db import BUSY_TIMEOUT, DatabaseBusy, connect, transaction
 
 from .context import MAX_BYTES, invalid, too_large
 from .conversations import _Database, insert_conversation, key, message, now
+from .steps import Call, detail, view
 
 INTERRUPT_NOTICE = "interrupted; please send it again"
 STOP_NOTICE = "stopped from web"
@@ -109,8 +110,8 @@ class ReplayTurn:
     delivery_id: str | None
     replies: tuple[tuple[str, str], ...]
     associations: tuple[tuple[str, str, str, str], ...] = ()
-    # (replies before it, call_id, name, "done" | "error"), in history order.
-    tools: tuple[tuple[int, str, str, str], ...] = ()
+    # Top-level tool calls in history order.
+    steps: tuple[Call, ...] = ()
     usage_limit: UsageLimit | None = None
 
 
@@ -1079,10 +1080,7 @@ def _project_turn(db, conversation, session, turn):
             db, conversation, message(id, "user", event["text"], delivery_id=delivery)
         )
         if limit := turn.usage_limit:
-            for _, call_id, name, status in turn.tools:
-                _project_tools(
-                    db, conversation, session, ((0, call_id, name, status),), 0
-                )
+            _project_steps(db, conversation, session, turn.steps)
             if (
                 limit.alternative
                 and not event["retry"]
@@ -1158,7 +1156,7 @@ def _project_turn(db, conversation, session, turn):
     ):
         notice = ("main-stop-notice", STOP_NOTICE)
     for index, (source_id, text) in enumerate(turn.replies):
-        _project_tools(db, conversation, session, turn.tools, index)
+        _project_steps(db, conversation, session, turn.steps, index)
         id = key("main-reply", session, source_id)
         _project_message(db, conversation, message(id, "assistant", text))
         if wake:
@@ -1167,7 +1165,7 @@ def _project_turn(db, conversation, session, turn):
             )
         if texted and not notice:
             _record_outbound(db, owner, id, text)
-    _project_tools(db, conversation, session, turn.tools, len(turn.replies))
+    _project_steps(db, conversation, session, turn.steps, len(turn.replies))
     if notice:
         _record_outbound(db, owner, key(notice[0], event["id"]), notice[1])
     if event:
@@ -1194,40 +1192,48 @@ def _project_turn(db, conversation, session, turn):
         _transition(db, event["id"], state, turn.terminal)
 
 
-def tool_message(session, call_id, name, status):
-    """A tool card, keyed by its zeta call so replay and live views upsert it."""
+def tool_message(session, call_id, name, status, **fields):
+    """A tool step, keyed by its zeta call so replay and live views upsert it."""
     id = key("main-tool", session, call_id)
-    summary = {"running": "Running", "done": "Complete", "error": "Failed"}[status]
-    tool = {
-        "call_id": id,
-        "name": name,
-        "status": status,
-        "summary": summary,
-    }
+    tool = {"call_id": id, "name": name, "status": status, **fields}
     return message(id, "tool", "", tool=tool)
 
 
-def _project_tools(db, conversation, session, tools, position):
-    # Tool cards stay in the web transcript; they are never texted.
-    for before, call_id, name, status in tools:
-        if before == position:
-            _project_message(
-                db, conversation, tool_message(session, call_id, name, status)
+def _project_steps(db, conversation, session, steps, position=None):
+    """Write the steps before reply `position` (all when None), each once.
+
+    Steps stay in the web transcript; they are never texted. The row and its
+    redacted detail are written together, first write wins.
+    """
+    for call in steps:
+        if position is None or call.replies_before == position:
+            value = tool_message(
+                session, call.call_id, call.name, call.status, **view(call)
             )
+            if _project_message(db, conversation, value):
+                db.execute(
+                    "INSERT OR IGNORE INTO message_detail VALUES (?,?)",
+                    (value["id"], detail(call)),
+                )
 
 
 def _project_message(db, conversation, value):
+    """Insert a replayed row once; True when this call wrote it.
+
+    A step's text and payload are redacted views, which can change with the
+    redactor between replays: only its role and conversation must match.
+    """
     row = db.execute(
         "SELECT conversation_id,role,text,delivery_id FROM messages WHERE id=?",
         (value["id"],),
     ).fetchone()
     if row:
-        if tuple(row) != (
-            conversation,
-            value["role"],
-            value["text"],
-            value["delivery_id"],
-        ):
+        stored = tuple(row)
+        replayed = (conversation, value["role"], value["text"], value["delivery_id"])
+        if value["role"] == "tool":
+            stored, replayed = stored[:2], replayed[:2]
+        if stored != replayed:
             raise ThreadInvariant("conflicting transcript replay")
-        return
+        return False
     _Database._put(db, conversation, value)
+    return True

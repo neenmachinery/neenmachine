@@ -165,6 +165,14 @@ async def search(
     return {"results": await service(request).search(q)}
 
 
+@router.get("/main/steps/{message_id}")
+async def step_detail(message_id: Id, request: Request):
+    detail = await service(request).step_detail(message_id)
+    if detail is None:
+        raise Problem(404, "not_found", "Step not found.")
+    return detail
+
+
 @router.get("/history")
 async def history(request: Request):
     return {"conversations": await service(request).history()}
