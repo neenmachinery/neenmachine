@@ -103,6 +103,9 @@ _VIEWS = {
     # from the assistant, or a queue frame without `active`, clears the partial.
     "delta": lambda value: {"message_key": value["message_key"], "text": value["text"]},
     "tool": lambda value: value["tool"],
+    # A reasoning block's text, keyed by the id its committed row takes; it
+    # extends the block's text, or replaces it when `replace`.
+    "reasoning": lambda value: value,
     "usage_warning": lambda value: value,
 }
 

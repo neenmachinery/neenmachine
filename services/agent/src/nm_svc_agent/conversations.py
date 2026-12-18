@@ -41,6 +41,18 @@ def message(id, role, text, *, delivery_id=None, state=None, tool=None, context=
     }
 
 
+def step_fields(role, stored):
+    """The API fields of a row's stored `tool` JSON: a tool step's `tool`, a
+    reasoning row's `reasoning` ({provider_summary, clipped}), else none."""
+    value = json.loads(stored) if stored else None
+    if role == "reasoning":
+        return {"tool": None, "reasoning": value}
+    # Rows from before approvals were removed also carry an approval_id.
+    if value:
+        value = {k: v for k, v in value.items() if k != "approval_id"}
+    return {"tool": value, "reasoning": None}
+
+
 def context_label(snapshot):
     if snapshot:
         return {k: snapshot["data"][k] for k in ("kind", "id")} | {
@@ -227,12 +239,7 @@ class _Database:
     def _message(row):
         value = dict(row)
         del value["conversation_id"]
-        # Rows from before approvals were removed also carry an approval_id.
-        value["tool"] = (
-            {k: v for k, v in json.loads(value["tool"]).items() if k != "approval_id"}
-            if value["tool"]
-            else None
-        )
+        value |= step_fields(value["role"], value["tool"])
         channel, sender = value.pop("channel"), value.pop("sender")
         if channel is not None:
             value["source"] = {"channel": channel, "sender": sender}

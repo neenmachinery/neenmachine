@@ -1,21 +1,24 @@
-"""Tool steps of the main thread: one-line view fields and the redacted detail.
+"""Steps of the main thread: tool calls and reasoning, as rows and live views.
 
-Both views come from one zeta call and its result (history decides, D6). Every
-string goes through `redaction.bounded` first, so storage and SSE frames never
-hold an unredacted value. Only named fields are read: no thinking signature,
-encrypted content, image bytes, or spill path is ever kept.
+Both views come from one zeta call and its result, or one thinking part (history
+decides, D6). Every string goes through `redaction.bounded` first, so storage
+and SSE frames never hold an unredacted value. Only named fields are read: no
+thinking signature, encrypted content, redacted thinking data, image bytes, or
+spill path is ever kept.
 """
 
 import json
+import os
 import re
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
 
-from .conversations import now
+from .conversations import key, now
 from .redaction import bounded
 
-# Tool steps per turn: zeta bounds each field; this bounds the transcript.
+# Steps per turn, tool calls and reasoning together: zeta bounds each field;
+# this bounds the transcript.
 MAX_STEP_ROWS = 256
 LINE = 200  # characters of a one-line field, before "…"
 ARGS_BYTES = 16 * 1024
@@ -40,6 +43,15 @@ class Call:
     arguments_truncated: bool
     status: str  # "running" | "done" | "error" | "canceled"
     result: dict | None
+
+
+@dataclass(frozen=True, slots=True)
+class Reasoning:
+    """One nonblank thinking part of a turn: its text, not its signature."""
+
+    replies_before: int
+    ordinal: int  # nonblank thinking parts before it in the turn
+    text: str
 
 
 def _fit(text, limit):
@@ -228,3 +240,152 @@ class ObservedSteps:
     def committed(self, ids):
         for id in ids:
             self._steps.pop(id, None)
+
+
+PREVIEW = 280  # characters of a reasoning row's preview, before "…"
+# The live text of one reasoning block; the redactor reads a bounded window.
+LIVE_CHARS = 4 * FIELD_BYTES
+# zeta's provider of the main thread (see MainThreadRunner._sync_settings).
+PROVIDER_ENV = "NM_AGENT_PROVIDER"
+# Frames that end a run of thinking deltas: another content block starts, the
+# message commits or restarts, or the provider segment or turn ends.
+_RUN_ENDS = {
+    "assistant_delta",
+    "assistant_message",
+    "assistant_reset",
+    "tool_start",
+    "tool_end",
+    "turn_start",
+    "agent_end",
+    "error",
+    "turn_aborted",
+}
+_LAST_WORD = re.compile(r"\S*\Z")
+
+
+def reasoning_id(session, turn, ordinal):
+    """A reasoning row's id, the same for its live view and its committed row:
+    the served turn and the part's ordinal among the turn's nonblank thinking."""
+    return key("main-reasoning", session, turn, ordinal)
+
+
+def provider_summary():
+    """Whether the reasoning text is a provider summary (Codex) of hidden
+    reasoning, not the model's own text (Claude thinking)."""
+    return os.environ.get(PROVIDER_ENV, "codex") == "codex"
+
+
+def thinking_text(part):
+    """The text of one thinking part or block; nothing else of it is read."""
+    text = part.get("text") if isinstance(part, dict) else None
+    return text if isinstance(text, str) and text.strip() else ""
+
+
+def reasoning_view(text):
+    """A reasoning row's preview text and its `tool` JSON fields."""
+    kept, cut = bounded(text.strip(), PREVIEW)
+    preview = kept.rstrip() + "…" if cut else kept
+    return preview, {"provider_summary": provider_summary(), "clipped": cut}
+
+
+def reasoning_detail(text):
+    """The redacted full reasoning text, at most FIELD_BYTES."""
+    value = {"text": _fit(text.strip(), FIELD_BYTES)[0]}
+    return json.dumps(value | {"provider_summary": provider_summary()})
+
+
+class LiveReasoning:
+    """The live views of the running turn's reasoning, one block per run of
+    `kind: "thinking"` deltas.
+
+    A block takes the id its committed row gets (`reasoning_id`): zeta streams
+    each thinking block as one run, and history keeps it as one part, so the
+    n-th nonblank run of a turn is its n-th nonblank part. Each
+    `assistant_message` and each join count again from committed content, so
+    a run that never became a part (a reset attempt) shifts no later id.
+    Without a known turn id (a join during a delivery's first segment) no view
+    is sent; the committed rows still come.
+
+    A view is {id, text, replace, provider_summary}: `text` extends what was
+    sent for the block, or replaces it when `replace` (a redaction or a reset
+    changed earlier text). The whole text is redacted each time, and while a
+    run streams its last word is held back, so a secret is never sent before
+    the redactor sees all of it. Only `type` and `text` of a block are read.
+    """
+
+    def __init__(self):
+        self._turn = None
+        self.join(None, 0)
+
+    def join(self, turn, base):
+        """Start at a (re)join or a new turn. `base` counts the turn's committed
+        nonblank parts; zeta resends the streaming message's runs merged."""
+        if turn is None or turn != self._turn:
+            self._shown = {}  # block id -> redacted text sent
+        self._turn, self._base, self._runs, self._run = turn, base, 0, None
+
+    def observe(self, session, frame):
+        """The views to send for one top-level live frame, in order."""
+        event = frame.get("event")
+        if event == "assistant_delta" and frame.get("kind") == "thinking":
+            delta = frame.get("delta")
+            if isinstance(delta, str):
+                run = self._run = self._run or {"id": None, "raw": "", "stable": 0}
+                run["raw"] = (run["raw"] + delta)[:LIVE_CHARS]
+                return self._show(session, hold=True)
+            return []
+        if event not in _RUN_ENDS:
+            return []
+        views = self._show(session, hold=False) if self._run else []
+        self._run = None
+        if event == "turn_start":
+            data = frame.get("data")
+            turn = data.get("turn_id") if isinstance(data, dict) else None
+            if isinstance(turn, str) and turn != self._turn:
+                self.join(turn, 0)
+        elif event == "assistant_message":
+            message = frame.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            blocks = content if isinstance(content, list) else ()
+            self._base += sum(
+                1
+                for block in blocks
+                if isinstance(block, dict)
+                and block.get("type") == "thinking"
+                and thinking_text(block)
+            )
+            self._runs = 0
+        elif event == "assistant_reset":
+            self._runs = 0  # the next attempt's runs take the same ids
+        return views
+
+    def _show(self, session, hold):
+        run = self._run
+        stable = run["raw"]
+        if hold:
+            stable = stable[: _LAST_WORD.search(stable).start()]
+            if len(stable) == run["stable"]:
+                return []
+        run["stable"] = len(stable)
+        if not stable.strip() or self._turn is None:
+            return []
+        if run["id"] is None:
+            ordinal = self._base + self._runs
+            if ordinal >= MAX_STEP_ROWS:
+                return []
+            run["id"] = reasoning_id(session, self._turn, ordinal)
+            self._runs += 1
+        text = _fit(stable.strip(), FIELD_BYTES)[0]
+        sent = self._shown.get(run["id"], "")
+        if text == sent:
+            return []
+        self._shown[run["id"]] = text
+        replace = not text.startswith(sent)
+        return [
+            {
+                "id": run["id"],
+                "text": text if replace else text[len(sent) :],
+                "replace": replace,
+                "provider_summary": provider_summary(),
+            }
+        ]
