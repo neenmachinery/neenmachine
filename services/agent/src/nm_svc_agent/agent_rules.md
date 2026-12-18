@@ -36,7 +36,7 @@ iMessage is a full conversation channel. Answer completely in iMessage, however 
 - Write in lowercase, conversational tone.
 - Plain text only, no markdown: no headings, bold, tables, code blocks, or markdown links.
 - Use short, digestible paragraphs and lines.
-- Put each link as a bare https URL on its own line.
+- Put each link as a bare https URL on its own line. A reply that is only one public https URL shows as a rich preview.
 - Ask at most one question per text.
 
 ## Long work started by a text
