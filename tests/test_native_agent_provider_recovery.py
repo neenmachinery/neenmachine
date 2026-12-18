@@ -1,17 +1,16 @@
 """Resident provider sync and usage recovery over the pinned socket interface."""
 
 import asyncio
-from datetime import UTC, datetime, timedelta
 
 import pytest
 from nm_core.agent import ABORT_EXPECTED
-from nm_svc_agent import zeta_client
 from nm_svc_agent.main_thread import MainThread
 from test_native_agent_main_api import mounted
 from test_native_agent_main_runner import (
     MainPeer,
     StopPeer,
     aborts,
+    delivery_rows,
     ended_turn,
     main_wake,
     open_root,
@@ -290,7 +289,7 @@ def test_usage_retry_survives_lost_send_ack(tmp_path):
 
 
 class HoldPeer(StopPeer, AccountPeer):
-    """zeta c54509e: a subscription limit holds the turn until its reset.
+    """zeta: a subscription limit holds a delivery's turn until its reset.
 
     The first send holds; a later send (the retry) completes at once unless
     `hold_all` is set. `joined` is set by each history join after a send.
@@ -387,108 +386,27 @@ def test_held_usage_limit_is_aborted_then_recovered(
     run_peer(tmp_path, check, HoldPeer)
 
 
-@pytest.mark.parametrize("negotiated", [False, True], ids=["pin", "conditional"])
-def test_held_wake_turn_is_stopped_and_the_queue_moves_on(tmp_path, negotiated):
-    """A held notification turn has no owner: stop it once, post no reply."""
-
-    class WakeHoldPeer(HoldPeer):
-        def apply(self, method, params):
-            if method == "send":
-                return MainPeer.apply(self, method, params)
-            return super().apply(method, params)
-
-    async def check(peer, path):
-        if negotiated:
-            peer.optional = [ABORT_EXPECTED]
-        main = await MainThread.open()
-        await open_root(peer, path, main)
-        peer.joined.clear()
-        peer.history.extend(main_wake("wake")[:-2])  # open: no reply, no end
-        peer.running_turn = True
-        peer.on_abort = lambda: peer.history.extend(ended_turn("wake", "user_stop"))
-        item = await main.enqueue(inbound("next", channel="imessage"))
-        task = asyncio.create_task(
-            runner_for(await MainThread.open(), path).run(until_idle())
-        )
-        try:
-            await within(peer.joined.wait())
-            await peer.push(
-                "turn_start",
-                data={"turn": 1, "cause": [{"kind": "task_exited"}], "turn_id": "wake"},
-            )
-            await peer.push(
-                "account_limit",
-                data={
-                    "account": "codex:default",
-                    "alternative": "codex:other",
-                    "action": "switch",
-                    "reset_local": "dec 21 01:00 est",
-                },
-            )
-            await asyncio.wait({task}, timeout=5)
-            assert aborts(peer) == [{"scope": "foreground"}], (
-                "a held wake turn must be stopped once, unconditionally"
-            )
-            await within(task)
-        finally:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        assert not [m for m, _ in peer.calls if m == "account_switch"]
-        assert peer.sends == [item.delivery_id]
-        assert outbound() == [
-            {"event_id": item.id, "channel": "imessage", "payload": "input next"}
-        ]
-        assert (await main.checkpoint())["block"] is None
-
-    run_peer(tmp_path, check, WakeHoldPeer)
-
-
-class Clock(datetime):
-    """zeta_client's clock in these tests: a fixed time the peer moves."""
-
-    at = datetime(2026, 12, 21, 6, 0, 0, 123456, UTC)
-
-    @classmethod
-    def now(cls, tz=None):
-        return cls.at
-
-
-def stamp(moment):
-    return moment.isoformat().replace("+00:00", "Z")
-
-
-class RescheduledWakePeer(HoldPeer):
-    """zeta c54509e: an aborted notification turn is rescheduled (control.py
-    _schedule_background_wake). The retry starts with a new turn id, makes a
-    new provider request on the limited account, and holds again. zeta
-    classifies each attempt again: `limit(attempt)` names its account and
-    resets_at. `after_abort(attempt)` runs before the retry, to move the clock.
-    """
-
-    CAP = 6  # attempts the fake allows, so a looping runner still ends
+class LimitedWakePeer(HoldPeer):
+    """zeta cca40da (ZETA-534): a notification turn on a limited account does
+    not hold. It ends at once with account_limit and error subscription_limit,
+    and its notifications stay pending until the reset."""
 
     def __init__(self):
         super().__init__()
-        self.limit = lambda attempt: ("codex:default", "2026-12-22T06:00:00Z")
-        self.after_abort = lambda attempt: None
-        self.attempts = 0
-        self.on_abort = lambda: self.history.extend(
-            ended_turn(f"wake{self.attempts}", "user_stop")
-        )
+        self.read_all = asyncio.Event()  # a replay read the whole history
 
     def apply(self, method, params):
         if method == "send":
             return MainPeer.apply(self, method, params)
-        return super().apply(method, params)
+        result = super().apply(method, params)
+        if method.startswith("session_history") and not result["result"].get(
+            "next_before"
+        ):
+            self.read_all.set()
+        return result
 
-    def open_wake(self):
-        self.attempts += 1
-        self.history.extend(main_wake(f"wake{self.attempts}")[:-2])  # no end
-        self.running_turn = True
-
-    async def push_held(self):
-        turn = f"wake{self.attempts}"
-        account, resets_at = self.limit(self.attempts)
+    async def limited_wake(self, turn):
+        """The live frames of a limited wake; the history already holds its end."""
         await self.push(
             "turn_start",
             data={"turn": 1, "cause": [{"kind": "task_exited"}], "turn_id": turn},
@@ -496,114 +414,117 @@ class RescheduledWakePeer(HoldPeer):
         await self.push(
             "account_limit",
             data={
-                "account": account,
-                "resets_at": resets_at,
-                "window_minutes": 300,
-                "reset_local": "dec 21 01:00 est",
-                "action": "switch",
+                "account": "codex:default",
                 "alternative": "codex:other",
+                "action": "switch",
+                "reset_local": "dec 21 01:00 est",
             },
         )
-
-    async def end_aborted(self, event="turn_aborted"):
-        await super().end_aborted(event)
-        if self.attempts < self.CAP:
-            self.after_abort(self.attempts)
-            self.open_wake()
-            await self.push_held()
-
-
-def moving_reset(delay):
-    """zeta's reset from the current time: Anthropic's long 429 uses
-    now + retry_after, an extra-usage 400 without a reset header now + 300 s.
-    The clock moves between attempts, so each resets_at has new microseconds.
-    """
-
-    def limit(attempt):
-        Clock.at += timedelta(microseconds=7919 * attempt)
-        return "anthropic:default", stamp(Clock.at + timedelta(seconds=delay))
-
-    return limit
-
-
-def reset_passes(attempt):
-    if attempt == 1:  # the first stored reset passes before the retry
-        Clock.at += timedelta(hours=2)
-
-
-EPISODES = {
-    # name: (limit, after_abort, expected aborts)
-    "stable": (lambda attempt: ("codex:default", "2026-12-21T07:00:00Z"), None, 1),
-    "extra_usage": (moving_reset(300), None, 1),
-    "retry_after": (moving_reset(1800), None, 1),
-    "reset_passed": (
-        lambda attempt: ("codex:default", stamp(Clock.at + timedelta(hours=1))),
-        reset_passes,
-        2,
-    ),
-    "other_account": (
-        lambda attempt: (
-            "codex:default" if attempt == 1 else "codex:other",
-            "2026-12-21T07:00:00Z",
-        ),
-        None,
-        2,
-    ),
-}
+        # The runner reads account_limit before the error arrives.
+        await asyncio.sleep(0.1)
+        assert aborts(self) == [], "zeta ends a limited wake by itself"
+        await self.push(
+            "error",
+            error={"code": "subscription_limit", "message": "usage limit"},
+        )
 
 
 @pytest.mark.parametrize("negotiated", [False, True], ids=["pin", "conditional"])
-@pytest.mark.parametrize("episode", list(EPISODES))
-def test_held_wake_is_stopped_once_per_limit_episode(
-    tmp_path, monkeypatch, negotiated, episode
-):
-    """A rescheduled wake that holds on the same account is not stopped again.
-
-    It holds until the reset stored at the abort, even when zeta builds each
-    attempt's reset from the current time; the queue waits for it instead of
-    looping abort and provider retry. A passed reset or another account is a
-    new episode.
-    """
-    limit, after_abort, expected = EPISODES[episode]
-    monkeypatch.setattr(zeta_client, "datetime", Clock)
-    monkeypatch.setattr(Clock, "at", Clock.at)
+def test_limited_wake_ends_without_abort_or_reply(tmp_path, negotiated):
+    """A limited wake turn has no owner: no abort, no switch, no reply, and the
+    queued event is sent next instead of waiting for the reset."""
 
     async def check(peer, path):
         if negotiated:
             peer.optional = [ABORT_EXPECTED]
-        peer.limit = limit
-        if after_abort:
-            peer.after_abort = after_abort
         main = await MainThread.open()
         await open_root(peer, path, main)
-        peer.joined.clear()
-        peer.open_wake()
+        peer.read_all.clear()
+        peer.history.extend(main_wake("wake")[:-2])  # open: no reply, no end
+        peer.running_turn = True
         item = await main.enqueue(inbound("next", channel="imessage"))
         task = asyncio.create_task(
             runner_for(await MainThread.open(), path).run(until_idle())
         )
         try:
-            await within(peer.joined.wait())
-            await peer.push_held()
-            # A looping runner aborts each held retry at once; give it time.
-            await asyncio.wait({task}, timeout=1)
-            assert len(aborts(peer)) == expected, "one abort per limit episode"
-            assert peer.attempts == expected + 1, "bounded provider attempts"
-            assert not peer.sends, "the queue waits for the held wake"
-            # The reset: the held wake finishes and the queue moves on.
-            peer.history.extend(ended_turn(f"wake{peer.attempts}", "completed"))
+            await within(peer.read_all.wait())
+            peer.read_all.clear()
+            peer.history.extend(ended_turn("wake", "error"))
             peer.running_turn = False
-            await peer.push("agent_end")
+            await peer.limited_wake("wake")
             await within(task)
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+        assert peer.read_all.is_set(), "the error ends the wake; replay reads it"
+        assert aborts(peer) == []
+        assert not [m for m, _ in peer.calls if m == "account_switch"]
         assert peer.sends == [item.delivery_id]
         assert outbound() == [
             {"event_id": item.id, "channel": "imessage", "payload": "input next"}
-        ]
+        ], "no reply for the wake, one for the event"
+        assert (await main.checkpoint())["block"] is None
 
-    run_peer(tmp_path, check, RescheduledWakePeer)
+    run_peer(tmp_path, check, LimitedWakePeer)
+
+
+def test_limited_wake_before_a_running_delivery_aborts_only_its_hold(tmp_path):
+    """A send queued behind a limited wake: the wake's limit names no delivery,
+    so the one conditional abort is for the delivery's own held turn."""
+
+    async def check(peer, path):
+        peer.optional = [ABORT_EXPECTED]
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        peer.read_all.clear()
+        item = await main.enqueue(inbound("queued", channel="imessage"))
+        await main.claim_next()
+        turn = f"delivery-{item.delivery_id}"
+        peer.delivered.add(item.delivery_id)
+        peer.running_turn = True
+        peer.history.extend(main_wake("wake")[:-2])  # open: no reply, no end
+        peer.on_abort = lambda: peer.history.extend(ended_turn(turn, "user_stop"))
+        task = asyncio.create_task(
+            runner_for(await MainThread.open(), path).run(until_idle())
+        )
+        try:
+            await within(peer.read_all.wait())
+            peer.read_all.clear()
+            peer.history.extend(
+                [*ended_turn("wake", "error"), *delivery_rows(turn, item.delivery_id)]
+            )
+            await peer.limited_wake("wake")
+            await within(peer.read_all.wait())
+            assert aborts(peer) == [], "the wake's limit aborts nothing"
+            await peer.push("user_message", delivery_id=item.delivery_id, mode="send")
+            await peer.push(
+                "turn_start", data={"turn": 2, "cause": None, "turn_id": turn}
+            )
+            await peer.push(
+                "account_limit",
+                data={
+                    "account": "codex:default",
+                    "action": "accounts",
+                    "reset_local": "dec 21 01:00 est",
+                },
+            )
+            await within(task)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        assert aborts(peer) == [
+            {"scope": "foreground", "expected_delivery_id": item.delivery_id}
+        ], "one abort, for the delivery's held turn"
+        assert outbound() == [
+            {
+                "event_id": item.id,
+                "channel": "imessage",
+                "payload": "out of usage until dec 21 01:00 est",
+            }
+        ]
+        assert (await main.checkpoint())["block"] is None
+
+    run_peer(tmp_path, check, LimitedWakePeer)
 
 
 @pytest.mark.parametrize("requester", ["web", "imessage"])
