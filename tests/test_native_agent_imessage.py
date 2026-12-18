@@ -26,11 +26,13 @@ from nm_svc_agent.imessage import (
     idempotency_key,
     inbound,
     parse_time,
+    plain,
     sender_digest,
     utf16_units,
 )
 from nm_svc_agent.main_service import MainThreadService
 from nm_svc_agent.main_thread import MainThread, ReplayTurn
+from nm_svc_agent.steps import Call
 from nm_svc_agent.webhook import SECRET_ENV
 from nm_svc_agent.zeta_client import Unavailable
 from test_native_agent_main_thread import bind_fixture, rows
@@ -295,34 +297,59 @@ def test_classify(text, kind):
     assert classify(text) == kind
 
 
-def test_chunks_boundaries_prefix_and_cap():
+def test_chunks_split_at_boundaries_and_never_cut_text():
     assert chunks("  ") == []
     exact = "a" * 1800
     assert chunks(exact) == [exact]
     paragraphs = "\n\n".join(["word " * 200] * 4)
     split = chunks(paragraphs)
-    assert len(split) == 4
-    assert [c.split(" ", 1)[0] for c in split] == ["1/4", "2/4", "3/4", "4/4"]
-    assert all(utf16_units(c) <= 1800 for c in split)
-    assert split[0].endswith("word") and "\n\n" not in split[0]
+    assert len(split) == 4 and all(c == ("word " * 200).strip() for c in split)
     assert chunks(paragraphs) == split
 
-    hard = chunks("x" * 1801)
-    assert [utf16_units(c) for c in hard] == [1800, 9]
-    assert "".join(c.split(" ", 1)[1] for c in hard) == "x" * 1801
+    sentences = "One sentence here. " * 200  # no line breaks: cut after a sentence
+    split = chunks(sentences)
+    assert all(c.endswith("here.") and utf16_units(c) <= 1800 for c in split)
+    assert " ".join(split) == sentences.strip()
+
+    # A URL is never cut while a word boundary exists, even early in the text.
+    url = "https://example.com/" + "a" * 1780
+    assert chunks("see " + url + " ok") == ["see", url, "ok"]
+
+    hard = chunks("x" * 1801)  # one word longer than a text: the only hard cut
+    assert [utf16_units(c) for c in hard] == [1800, 1]
 
     emoji = "\U0001f600" * 1000
     split = chunks(emoji)
     assert all(utf16_units(c) <= 1800 for c in split)
-    assert "".join(c.split(" ", 1)[1] for c in split) == emoji
+    assert "".join(split) == emoji
 
-    huge = chunks("y " * 20000)
-    assert len(huge) == 8
-    assert huge[-1] == f"8/8 {imessage.TRUNCATED}"
-    assert all(c.startswith(f"{i}/8 ") for i, c in enumerate(huge, 1))
-    assert all(utf16_units(c) <= 1800 for c in huge)
-    seven = chunks("z" * (1796 * 7))
-    assert len(seven) == 7 and imessage.TRUNCATED not in seven[-1]
+    huge = chunks("y " * 20000)  # no cap and no truncation notice
+    assert len(huge) == 23 and all(utf16_units(c) <= 1800 for c in huge)
+    assert " ".join(huge) == ("y " * 20000).strip()
+
+
+@pytest.mark.parametrize(
+    ("text", "cleaned"),
+    [
+        ("**a** [b](https://x)", "a b https://x"),
+        ("## Plan\nstep one", "Plan\nstep one"),
+        ("```python\nprint(1)\n```", "print(1)"),
+        ("__bold__ and **more** \U0001f600", "bold and more \U0001f600"),
+        ("**see https://x.y/a__b__c**.", "see https://x.y/a__b__c."),
+        ("https://x.y/**a**/q and snake__case__name", None),
+        (
+            "[wiki](https://en.wikipedia.org/wiki/A_(b))",
+            "wiki https://en.wikipedia.org/wiki/A_(b)",
+        ),
+        (
+            "# not a heading inside: a#b, 2 ** 3, x__y",
+            "not a heading inside: a#b, 2 ** 3, x__y",
+        ),
+        ("Keep Case. \U0001f468\u200d\U0001f469 stays", None),
+    ],
+)
+def test_plain_strips_markdown_residue_and_keeps_urls(text, cleaned):
+    assert plain(text) == (text if cleaned is None else cleaned)
 
 
 def test_idempotency_key_and_sender_digest():
@@ -334,7 +361,7 @@ def test_idempotency_key_and_sender_digest():
     )
     assert "outbound-1" not in key and len(key) <= 255
     assert len(idempotency_key("o" * 5000, 7)) <= 255
-    for bad in (("", 0), ("o", -1), ("o", 100), ("o", True)):
+    for bad in (("", 0), ("o", -1), ("o", True)):
         with pytest.raises(ValueError):
             idempotency_key(*bad)
     digest = sender_digest(SENDER, b"k" * 32)
@@ -1169,14 +1196,18 @@ async def reply(
     return turn.id
 
 
-def test_outbound_chunks_and_a_lost_ack_resends_the_same_keys():
+async def text_event(adapter, linq, clock, n=1):
+    clock.advance(minutes=1)
+    linq.inbound(n, at=clock())
+    await adapter.poll()
+    return rows("SELECT id FROM main_thread_events ORDER BY seq")[-1]["id"]
+
+
+def test_outbound_parts_are_paced_and_a_lost_ack_sends_nothing_again():
     async def check():
         main, _service, adapter, linq, clock = await setup()
-        clock.advance(minutes=1)
-        linq.inbound(1, at=clock())
-        await adapter.poll()
-        event = rows("SELECT id FROM main_thread_events")[0]["id"]
-        long = "word " * 500  # 2,500 units: two chunks
+        event = await text_event(adapter, linq, clock)
+        long = "word " * 500  # 2,500 units: two texts
         await reply(main, event, long)
         acked = []
         ack = main.ack_outbound
@@ -1186,15 +1217,121 @@ def test_outbound_chunks_and_a_lost_ack_resends_the_same_keys():
 
         main.ack_outbound = lose
         await adapter.drain()
-        first = list(linq.posts)
-        assert len(first) == 2 and [t[:4] for t in linq.texts()] == ["1/2 ", "2/2 "]
+        assert len(linq.posts) == 1  # the second text waits for its pace
+        clock.advance(seconds=2)
+        await adapter.drain()
+        assert len(linq.posts) == 1
+        clock.advance(seconds=1)
+        await adapter.drain()
+        assert linq.texts() == chunks(long) and len(acked) == 1
         main.ack_outbound = ack
-        await adapter.drain()
-        assert linq.posts == first + first  # the same keys: Linq keeps one text each
-        assert len(linq.sent) == 2
-        await adapter.drain()
-        assert len(linq.posts) == 4 and await main.next_outbound("imessage") is None
+        await adapter.drain()  # the stored progress: no text is sent again
+        assert len(linq.posts) == 2 and await main.next_outbound("imessage") is None
+        assert rows("SELECT * FROM imessage_progress") == []
         assert adapter.status()["counts"]["outbound_sent"] == 2
+
+    asyncio.run(within(check()))
+
+
+def test_a_long_reply_is_sent_whole_in_order_paced_and_resumes_after_restart():
+    async def check():
+        main, service, adapter, linq, clock = await setup()
+        event = await text_event(adapter, linq, clock)
+        paragraph = "**Note** see [the page](https://example.com/p?q=1). " * 8
+        long = "\n\n".join(f"{n} {paragraph}" for n in range(48))
+        assert len(long) > 20_000
+        await reply(main, event, long)
+        expected = chunks(plain(long))
+        assert len(expected) > 10 and "**" not in "".join(expected)
+
+        async def drain_until(adapter, count):
+            while len(linq.posts) < count:
+                before = len(linq.posts)
+                await adapter.drain()
+                assert len(linq.posts) - before <= 1  # at most one text per 3 s
+                clock.advance(seconds=3)
+
+        await drain_until(adapter, 5)
+        # A restart mid-sequence goes on with the sixth text.
+        restarted = IMessageAdapter(
+            service, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
+        )
+        await restarted.poll()
+        await drain_until(restarted, len(expected))
+        await restarted.drain()
+        assert await main.next_outbound("imessage") is None
+        assert len(linq.posts) == len(set(linq.posts)) == len(expected)
+        assert linq.texts() == expected
+        assert " ".join(" ".join(expected).split()) == " ".join(plain(long).split())
+        assert "truncated" not in "".join(linq.texts())
+
+    asyncio.run(within(check()))
+
+
+def test_a_rate_limited_send_waits_for_retry_after():
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        await reply(main, await text_event(adapter, linq, clock), "answer")
+        linq.fail = [(429, error(429, 1007, retry_after=45))]
+        await adapter.drain()
+        assert linq.posts == [] and not linq.fail
+        clock.advance(seconds=44)
+        await adapter.drain()
+        assert linq.posts == []
+        clock.advance(seconds=1)
+        await adapter.drain()
+        assert linq.texts() == ["answer"]
+
+    asyncio.run(within(check()))
+
+
+def tool_call(n, replies_before, at):
+    stamp = at.isoformat()
+    result = {"content": "ok", "started_at": stamp, "ended_at": stamp}
+    return Call(replies_before, f"call-{n}", "bash", {}, False, "done", result)
+
+
+@pytest.mark.parametrize(
+    ("minutes", "texted"),
+    [
+        ((0, 2, 4), ["interim 0", "final"]),
+        ((0, 2, 11), ["interim 0", "interim 2", "final"]),
+        ((0, 10, 12), ["interim 0", "interim 1", "final"]),
+    ],
+)
+def test_a_texted_turn_texts_one_interim_reply_unless_ten_minutes_passed(
+    minutes, texted
+):
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        event = await text_event(adapter, linq, clock)
+        delivery = rows(
+            "SELECT delivery_id FROM main_thread_events WHERE id=?", (event,)
+        )[0]["delivery_id"]
+        replies = tuple((f"r{n}", f"interim {n}") for n in range(3)) + (
+            ("r3", "final"),
+        )
+        steps = tuple(
+            tool_call(n, n + 1, clock() + timedelta(minutes=m))
+            for n, m in enumerate(minutes)
+        )
+        turn = ReplayTurn("t", "completed", delivery, replies, steps=steps)
+        await main.claim_next()
+        await main.transition(event, "running")
+        await main.project("root", None, [turn], turn.id)
+        outbound = rows("SELECT id,payload FROM main_thread_outbound ORDER BY seq")
+        assert [row["payload"] for row in outbound] == texted
+        web = rows("SELECT text FROM messages WHERE role='assistant' ORDER BY rowid")
+        assert [row["text"] for row in web] == [text for _, text in replies]
+        # A replay of the same turn decides the same way: no new or lost rows.
+        await main.project("root", turn.id, [turn], turn.id)
+        assert rows("SELECT id,payload FROM main_thread_outbound ORDER BY seq") == (
+            outbound
+        )
+        for _ in texted:
+            await adapter.drain()
+            clock.advance(seconds=3)
+        assert linq.texts() == texted
 
     asyncio.run(within(check()))
 
