@@ -26,6 +26,7 @@ from .steps import Call, detail, view
 
 INTERRUPT_NOTICE = "interrupted; please send it again"
 STOP_NOTICE = "stopped from web"
+FAILURE_NOTICE = "could not complete this request; please try again"
 # Terminal reasons of a stop: a cancel before send or an explicit abort.
 STOP_REASONS = ("cancelled_before_send", "user_stop")
 
@@ -1221,17 +1222,6 @@ def _project_turn(db, conversation, session, turn, observed):
     if notice:
         _record_outbound(db, owner, key(notice[0], event["id"]), notice[1])
     if event:
-        if turn.terminal == "error" and not turn.replies:
-            # A disconnected client may miss the live-only account_limit hint.
-            _failure_reply(
-                db,
-                conversation,
-                event["id"],
-                channel,
-                "could not complete this request; please try again",
-                "error",
-            )
-            return
         state = {
             "completed": "completed",
             "user_stop": "cancelled",
@@ -1241,6 +1231,20 @@ def _project_turn(db, conversation, session, turn, observed):
         }.get(turn.terminal)
         if state is None:
             raise ThreadInvariant("unknown delivery outcome")
+        requested = turn.terminal == "user_stop" and _stop_requester(db, event["id"])
+        if not (turn.replies or notice or requested):
+            # Every accepted event ends with one reply or notice on its channel:
+            # zeta can end a turn with no text, or as user_stop with nobody
+            # asking. A disconnected client may also miss account_limit.
+            _failure_reply(
+                db,
+                conversation,
+                event["id"],
+                channel,
+                FAILURE_NOTICE,
+                "no_reply" if turn.terminal == "completed" else turn.terminal,
+            )
+            return
         _transition(db, event["id"], state, turn.terminal)
 
 

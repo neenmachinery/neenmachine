@@ -3684,3 +3684,46 @@ def test_live_tool_frames_carry_row_fields_and_observed_timing(tmp_path):
         assert (second["started_at"], second["duration_ms"]) == (None, None)
 
     run_peer(tmp_path, test, MainPeer)
+
+
+@pytest.mark.parametrize("channel", ["web", "imessage"])
+@pytest.mark.parametrize("reason", ["user_stop", "disconnect", "error", "completed"])
+def test_turn_without_reply_or_requested_stop_gets_one_failure_notice(
+    tmp_path, channel, reason
+):
+    """A turn that ends with no reply and no stop request is never silent.
+
+    Live 2026-12-18: zeta ended a web turn as user_stop with nobody asking,
+    and the event closed with no reply on any channel.
+    """
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        item = await main.enqueue(inbound("quiet", channel=channel))
+        await main.claim_next()
+        turn = f"delivery-{item.delivery_id}"
+        peer.delivered.add(item.delivery_id)
+        peer.history.extend(
+            [*delivery_rows(turn, item.delivery_id), *ended_turn(turn, reason)]
+        )
+        for _ in range(2):  # a restart replays the same terminal once
+            runner = runner_for(await MainThread.open(), path)
+            await asyncio.wait_for(runner.run(until_idle()), 10)
+            await assert_runner_closed(peer, runner)
+            notice = "could not complete this request; please try again"
+            replies = rows("SELECT text FROM messages WHERE role='assistant'")
+            if channel == "web":
+                assert replies == [{"text": notice}], "one web notice"
+                assert outbound() == []
+            else:
+                assert replies == []
+                assert outbound() == [
+                    {"event_id": item.id, "channel": "imessage", "payload": notice}
+                ], "one text notice"
+            assert rows("SELECT state FROM main_thread_events") == [
+                {"state": "failed"}
+            ]
+            assert (await main.checkpoint())["block"] is None
+
+    run_peer(tmp_path, test, StopPeer)
