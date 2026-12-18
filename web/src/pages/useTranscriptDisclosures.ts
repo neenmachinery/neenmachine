@@ -1,10 +1,15 @@
-// NM-254: the one owner of the transcript's disclosures. A live row becomes a committed row, a reply splits a live group,
-// and older rows join the first group: each can give a disclosure a new node. So openness, focus, and the focused row's
-// place in the view are kept by stable disclosure ids, not by nodes:
+// NM-254: the one owner of the transcript's disclosures and of where the view rests. A live row becomes a committed row,
+// a reply splits a live group, and older rows join the first group: each can give a disclosure a new node. So openness and
+// focus are kept by stable disclosure ids, not by nodes:
 //   group: its member call ids (open while any member is marked), step: `step:<call_id>`,
 //   full output: `full:<call_id>`, a code block in it: `full:<call_id>:<part>`.
 // Every disclosure starts closed. Each focusable node carries its id in `data-disclosure`.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+//
+// The view's place, one rule (`settle`): it pins to the bottom only when the transcript content changes (`content`: new rows
+// or reply text; `rendered`: a reply's parsed body, which lands after its text) or the scroll box itself resizes (composer, dock, window), each while the view was at the bottom. Every
+// other change in size (a toggle, a step detail that loads, a live result line in a row) never pins: the anchor keeps its
+// top. The anchor is the focused element while it is in the view, else the first row in the view.
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type UIEvent } from 'react'
 
 export type Disclosures = {
   isOpen: (id: string) => boolean
@@ -13,10 +18,6 @@ export type Disclosures = {
   groupOpen: (members: readonly string[]) => boolean
   setGroupOpen: (members: readonly string[], open: boolean) => void
 }
-// Keeps the focused row where it is in the view. After the list changes size, `settle` moves the view back by however far
-// the row moved (`keep`; not when the view follows the bottom) and takes its place again. `scrolled` moves the place with
-// the reader's scroll only: a layout change that lands before the next resize is still the row moving.
-export type FocusAnchor = { settle: (box: HTMLElement, keep: boolean) => void; scrolled: (box: HTMLElement) => void }
 
 export const disclosureId = {
   group: (members: readonly string[]) => `group:${members.join(' ')}`,
@@ -24,7 +25,7 @@ export const disclosureId = {
   full: (callId: string) => `full:${callId}`,
   code: (callId: string, part: string) => `full:${callId}:${part}`,
 }
-const mark = (member: string) => `group:${member}`
+const memberMark = (member: string) => `group:${member}`
 
 // Where focus goes back to, best first: the focused disclosure, then each disclosure that holds it (a code block's full
 // output, its step, its group).
@@ -42,14 +43,58 @@ function find(list: HTMLElement, ids: readonly string[]) {
   for (const id of ids) {
     const first = members(id)?.[0]
     const node = nodes.find((el) => first ? members(el.dataset.disclosure!)?.includes(first) : el.dataset.disclosure === id)
-    if (node) return node.matches('summary, [tabindex]') ? node : node.querySelector<HTMLElement>('[tabindex="0"]') ?? undefined
+    const focusable = node?.matches('summary, [tabindex]') ? node : node?.querySelector<HTMLElement>('[tabindex="0"]')
+    if (focusable) return focusable
   }
 }
 
-const top = (el: Element, box: HTMLElement) => el.getBoundingClientRect().top - box.getBoundingClientRect().top
+// An anchor: a node, how to find its row again when the node is replaced, and its top and height in the view.
+type Mark = { node: HTMLElement; disclosure?: string; row?: string; top: number; height: number }
+type Place = { focus?: Mark; row?: Mark; scroll: number }
+const followDistance = 48
 
-// `list` is the transcript's list, rendered while `shown`; its parent is the scroller.
-export function useTranscriptDisclosures(groups: readonly (readonly string[])[], list: RefObject<HTMLOListElement | null>, shown: boolean) {
+function mark(node: HTMLElement, box: HTMLElement): Mark {
+  const rect = node.getBoundingClientRect()
+  return { node, disclosure: node.querySelector<HTMLElement>(':scope > details > summary')?.dataset.disclosure, row: node.dataset.row,
+    top: rect.top - box.getBoundingClientRect().top, height: rect.height }
+}
+const outside = (at: Mark, box: HTMLElement) => at.top >= box.clientHeight || at.top + at.height <= 0
+// The first row in the view: a row that starts in it, or a step that does inside the row that covers its top.
+function firstRow(box: HTMLElement, list: HTMLElement) {
+  for (const row of list.children) {
+    const at = mark(row as HTMLElement, box)
+    if (at.top + at.height <= 0) continue
+    if (at.top >= 0) return at
+    for (const step of row.querySelectorAll<HTMLElement>('li')) {
+      const inner = mark(step, box)
+      if (inner.top >= box.clientHeight) break
+      if (inner.top >= 0) return inner
+    }
+    return at
+  }
+}
+function measure(box: HTMLElement, list: HTMLElement): Place {
+  const active = document.activeElement
+  const focus = active instanceof HTMLElement && list.contains(active) ? mark(active, box) : undefined
+  return { focus: focus && !outside(focus, box) ? focus : undefined, row: firstRow(box, list), scroll: box.scrollTop }
+}
+// The anchor's node now: the focused node (a restored focus is its new node), else the row, found again by its id.
+function anchorNode(place: Place, list: HTMLElement) {
+  const focused = place.focus && (place.focus.node.isConnected ? place.focus.node : document.activeElement)
+  if (focused instanceof HTMLElement && focused === document.activeElement && list.contains(focused)) return { at: place.focus!, node: focused }
+  const row = place.row
+  if (!row) return
+  const node = row.node.isConnected ? row.node
+    : row.disclosure ? find(list, [row.disclosure])?.closest('li')
+    : row.row ? list.querySelector<HTMLElement>(`[data-row="${CSS.escape(row.row)}"]`) : undefined
+  return node ? { at: row, node } : undefined
+}
+
+// `content` changes when rows arrive or the streamed reply grows; `live` is whether live rows are still pending. The list
+// is rendered while `shown`; it carries `data-row` on each message row.
+export function useTranscriptDisclosures(groups: readonly (readonly string[])[], content: number, live: boolean, shown: boolean) {
+  const list = useRef<HTMLOListElement>(null)
+  const scroll = useRef<HTMLDivElement>(null)
   const [open, setOpenIds] = useState<ReadonlySet<string>>(() => new Set())
   const change = useCallback((ids: readonly string[], value: boolean) => setOpenIds((current) => {
     const changed = ids.filter((id) => current.has(id) !== value)
@@ -64,29 +109,53 @@ export function useTranscriptDisclosures(groups: readonly (readonly string[])[],
   const disclosures = useMemo<Disclosures>(() => ({
     isOpen: (id) => open.has(id),
     setOpen: (id, value) => change([id], value),
-    groupOpen: (members) => members.some((member) => open.has(mark(member))),
-    setGroupOpen: (members, value) => change(members.map(mark), value),
+    groupOpen: (members) => members.some((member) => open.has(memberMark(member))),
+    setGroupOpen: (members, value) => change(members.map(memberMark), value),
   }), [open, change])
 
   // A step that joins an open group (a later live call, an older row) belongs to it.
-  const joining = groups.filter((members) => members.some((member) => open.has(mark(member))))
-    .flatMap((members) => members.filter((member) => !open.has(mark(member))).map(mark))
+  const joining = groups.filter((members) => members.some((member) => open.has(memberMark(member))))
+    .flatMap((members) => members.filter((member) => !open.has(memberMark(member))).map(memberMark))
   useEffect(() => { if (joining.length) change(joining, true) })
 
-  // The focused disclosure: its id, its node, and where its top should be in the view at the view's scroll position.
-  const focus = useRef<{ ids: string[]; node: HTMLElement; top: number; scroll: number }>(undefined)
+  // The focused disclosure, by id and node, to give focus back when its node is replaced.
+  const focus = useRef<{ ids: string[]; node: HTMLElement }>(undefined)
   const restoring = useRef(false)
+  const place = useRef<Place>(undefined)
+  const follow = useRef(true)
+  const measuredBottom = useRef(0)
+  const [showJump, setShowJump] = useState(false)
+
+  // The rule (see the top of this file). `pin`: content changed or the box resized, while the view was at the bottom.
+  const settle = useCallback((pin: boolean) => {
+    const box = scroll.current
+    const rows = list.current
+    if (!box || !rows) return
+    const bottom = () => Math.max(0, box.scrollHeight - box.clientHeight)
+    const anchor = !pin && place.current && anchorNode(place.current, rows)
+    if (pin) box.scrollTop = bottom()
+    else if (anchor) {
+      const delta = anchor.node.getBoundingClientRect().top - box.getBoundingClientRect().top - anchor.at.top
+      if (Math.abs(delta) >= 1) box.scrollTop += delta
+    }
+    place.current = measure(box, rows)
+    measuredBottom.current = bottom()
+    follow.current = measuredBottom.current - box.scrollTop <= followDistance
+    setShowJump(!follow.current)
+  }, [])
+
   useEffect(() => {
     const rows = list.current
     if (!rows) return
     const box = rows.parentElement!
     const focusin = (event: FocusEvent) => {
       const target = event.target as HTMLElement
-      // A restored focus keeps what it stands for and the place it had: the next resize moves the view back to it.
+      // A restored focus keeps what it stands for and the place it had.
       if (restoring.current && focus.current) focus.current.node = target
       else {
         const ids = chain(target)
-        focus.current = ids.length ? { ids, node: target, top: top(target, box), scroll: box.scrollTop } : undefined
+        focus.current = ids.length ? { ids, node: target } : undefined
+        place.current = measure(box, rows)
       }
     }
     // Focus that leaves the list while its node stays is the reader moving on; a removed node is a row swap.
@@ -102,9 +171,10 @@ export function useTranscriptDisclosures(groups: readonly (readonly string[])[],
       rows.removeEventListener('focusin', focusin)
       rows.removeEventListener('focusout', focusout)
     }
-  }, [list, shown])
+  }, [shown])
 
-  // After each commit: a focused disclosure whose node was replaced gets focus back on its new node.
+  // After each commit: a focused disclosure whose node was replaced gets focus back on its new node. When no node stands
+  // for it and no live row is pending, it is gone: forget it, so focus never jumps to it later.
   useLayoutEffect(() => {
     const rows = list.current
     const last = focus.current
@@ -112,26 +182,51 @@ export function useTranscriptDisclosures(groups: readonly (readonly string[])[],
     const active = document.activeElement
     if (active && active !== document.body && active.isConnected) return
     const node = find(rows, last.ids)
-    if (!node) return
+    if (!node) {
+      if (!live) focus.current = undefined
+      return
+    }
     restoring.current = true
     try { node.focus({ preventScroll: true }) } finally { restoring.current = false }
   })
 
-  const anchor = useMemo<FocusAnchor>(() => ({
-    settle: (box, keep) => {
-      const last = focus.current
-      if (!last || document.activeElement !== last.node) return
-      const delta = top(last.node, box) - last.top
-      if (keep && Math.abs(delta) >= 1) box.scrollTop += delta
-      Object.assign(last, { top: top(last.node, box), scroll: box.scrollTop })
-    },
-    scrolled: (box) => {
-      const last = focus.current
-      if (!last) return
-      last.top -= box.scrollTop - last.scroll
-      last.scroll = box.scrollTop
-    },
-  }), [])
+  // After the restore above: new content pins or keeps the anchor.
+  const rendered = useCallback(() => settle(follow.current), [settle])
+  useLayoutEffect(rendered, [content, rendered])
 
-  return { disclosures, anchor }
+  useLayoutEffect(() => {
+    const box = scroll.current
+    if (!box || !list.current) return
+    const observer = new ResizeObserver((entries) => settle(follow.current && entries.some((entry) => entry.target === box)))
+    observer.observe(box)
+    observer.observe(list.current)
+    return () => observer.disconnect()
+  }, [shown, settle])
+
+  function onScroll(event: UIEvent<HTMLDivElement>) {
+    const box = event.currentTarget
+    // Measure against the old bottom: growth is not a scroll away from the latest reply.
+    const previous = Math.min(measuredBottom.current, box.scrollHeight - box.clientHeight)
+    follow.current = previous - box.scrollTop <= followDistance
+    setShowJump(!follow.current)
+    // The anchors move with the reader's scroll only: a layout change that lands before the next resize is still the
+    // anchor moving. One that leaves the view is no anchor: the focused element gives way to the first row in the view.
+    const at = place.current
+    if (!at || !list.current) return
+    const moved = box.scrollTop - at.scroll
+    at.scroll = box.scrollTop
+    for (const anchor of [at.focus, at.row]) if (anchor) anchor.top -= moved
+    if (at.focus && outside(at.focus, box)) at.focus = undefined
+    if (!at.row || outside(at.row, box)) at.row = firstRow(box, list.current)
+  }
+
+  function jumpToBottom() {
+    const box = scroll.current!
+    follow.current = true
+    box.focus({ preventScroll: true })
+    box.scrollTop = box.scrollHeight
+    setShowJump(false)
+  }
+
+  return { disclosures, list, scroll, showJump: shown && showJump, onScroll, jumpToBottom, rendered }
 }

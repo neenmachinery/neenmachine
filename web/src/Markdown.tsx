@@ -13,14 +13,19 @@ import { textWorker, useAgentMarkdown, useTextWorker } from './textWorker'
 // `repo` (owner/name) is the GitHub repository the text belongs to: it links @user, #123, owner/repo#123
 // and commit shas, and resolves relative links and images. `event` is the activity event the text comes
 // from: images on auth-gated hosts load through its image proxy. `itemUrl` is the original page.
-export type MarkdownProps = { text: string; repo?: string; event?: number | string; itemUrl?: string; agent?: boolean; streaming?: boolean }
+export type MarkdownProps = {
+  text: string; repo?: string; event?: number | string; itemUrl?: string; agent?: boolean; streaming?: boolean
+  // Called after a parsed body is in the DOM: the parse lands later than the text.
+  onRender?: () => void
+}
 
 // The parse runs in the text worker with a deadline (see textWorker.ts); a body it cannot finish shows as text.
-export function Markdown({ text, repo, event, itemUrl, agent, streaming = false }: MarkdownProps) {
+export function Markdown({ text, repo, event, itemUrl, agent, streaming = false, onRender }: MarkdownProps) {
   const documentTree = useTextWorker<Hast>(agent ? undefined : (done) => textWorker.parse(text, { repo, event }, done), text, repo, event, agent)
   const transcriptTree = useAgentMarkdown(agent ? text : undefined, streaming)
   const tree = agent ? transcriptTree : documentTree
   const content = useMemo(() => tree && renderTree(tree, { itemUrl, agent }), [tree, itemUrl, agent])
+  useLayoutEffect(() => { if (tree !== undefined) onRender?.() }, [tree, onRender])
   // One wrapper in every state, so the body never remounts (an opened <details> stays open).
   return <div className={`${proseStyle} ${agent ? '[&>:first-child]:mt-0! [&>:last-child]:mb-0!' : 'mt-[1.25rem] [.comment_&]:mt-[.4rem] [.tasks-preview_&]:mt-[.75rem] [.preview_&]:mt-0'}`} aria-busy={agent ? undefined : tree === undefined}>
     {!agent && tree === undefined && <p className="text-muted markdown-loading m-0! transition-[visibility] transition-discrete duration-0 delay-300 starting:invisible">loading…</p>}
