@@ -6,8 +6,8 @@ once unless NM_AGENT_IMESSAGE_ENABLED is exactly `true` and every secret parses.
 
 The transport only makes outbound HTTPS requests to one fixed Linq host, and no
 call provisions or changes a number. A verified Linq webhook (`webhook.py`) only
-wakes the poll; message content always comes from the API. It handles text only,
-for exactly one allowlisted direct sender.
+wakes the poll; message content always comes from the API. It handles text, and
+inbound media saved by `inbox.py`, for exactly one allowlisted direct sender.
 
 Private values (the API key, the line number, the allowed sender, chat ids, message
 ids, and message bodies) never appear in a repr, an exception, a log line, or the
@@ -66,6 +66,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from nm_core.agent import LINQ_WEBHOOK_PATH
 from nm_core.db import connect, transaction
 
+from . import inbox
 from .main_thread import (
     STOP_REASONS,
     ChannelEvent,
@@ -201,7 +202,8 @@ class Inbound:
     created_at: datetime
     sent_at: datetime | None
     text: str
-    kind: Literal["text", "attachment_only", "empty"]
+    kind: Literal["text", "media", "attachment_only", "empty"]
+    media: tuple[inbox.Media, ...] = ()
 
     def __repr__(self):
         return f"Inbound(kind={self.kind}, <redacted>)"
@@ -337,19 +339,28 @@ def inbound(record: object, chat_id: str, allowlist: frozenset[str]) -> Inbound 
         parts = []
     if not isinstance(parts, list):
         return None
-    texts, other = [], False
+    texts, media, other = [], [], False
     for part in parts:
         if not isinstance(part, dict) or not isinstance(part.get("type"), str):
             return None
-        if part["type"] != "text":
+        if part["type"] == "media":
+            media.append(inbox.media(part))
+        elif part["type"] != "text":
             other = True
         elif isinstance(part.get("value"), str):
             texts.append(part["value"])
         else:
             return None
     text = "\n".join(texts).replace("\r\n", "\n").replace("\r", "\n").strip()
-    kind = "text" if text else "attachment_only" if other else "empty"
-    return Inbound(message_id, chat_id, sender, created_at, sent_at, text, kind)
+    if text:
+        kind = "text"
+    elif any(item.mime_type for item in media):
+        kind = "media"
+    else:
+        kind = "attachment_only" if other or media else "empty"
+    return Inbound(
+        message_id, chat_id, sender, created_at, sent_at, text, kind, tuple(media)
+    )
 
 
 def classify(text: str) -> Literal["carrier_stop", "conversational_stop", "text"]:
@@ -1092,8 +1103,11 @@ class IMessageAdapter:
         transport: Transport = _https,
         sleep: Callable[[float], None] = time.sleep,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        media_opener: Callable = inbox.CdnResponse,
     ):
         self.service = service
+        self._media_opener = media_opener
+        self._pruned_at: datetime | None = None
         self._environ = environ
         self._transport = transport
         self._sleep = sleep
@@ -1188,6 +1202,7 @@ class IMessageAdapter:
                     elif follow_up is not None:
                         next_poll = min(next_poll, follow_up)
                 await self._guard(self.drain)
+                await self._guard(self.prune)
                 try:
                     await self.typing()
                 except Exception as exc:  # noqa: BLE001 - cosmetics never back off
@@ -1421,12 +1436,19 @@ class IMessageAdapter:
             self._counts["limited"] += 1
             await self._limit_notice(chat, digest, sender)
             return
+        text = message.text
+        if message.media:
+            # The digest names the directory, so a re-poll reuses saved files.
+            lines = await self._blocking(
+                inbox.save, message.media, digest, opener=self._media_opener
+            )
+            text = "\n".join([text or "(no text)", *lines])
         event = ChannelEvent(
             channel="imessage",
             external_thread=chat,
             external_message_id=message.message_id,
             sent_at=message.sent_at or message.created_at,
-            text=message.text,
+            text=text,
             presentation=PRESENTATION,
         )
         try:
@@ -1656,12 +1678,24 @@ class IMessageAdapter:
             :32
         ]
 
+    async def prune(self) -> None:
+        """Delete inbox media older than inbox.KEEP; at most once an hour."""
+        now = self._now()
+        if self._pruned_at and now - self._pruned_at < timedelta(hours=1):
+            return
+        self._pruned_at = now
+        await self._blocking(inbox.prune, now)
+
     async def _db(self, operation, write=False):
         def run():
             with closing(connect("agent")) as db, transaction(db, write=write):
                 return operation(db)
 
-        task = asyncio.create_task(asyncio.to_thread(run))
+        return await self._blocking(run)
+
+    async def _blocking(self, function, *args, **kwargs):
+        """Run in a worker thread; on cancel, join the bounded worker first."""
+        task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
         try:
             return await asyncio.shield(task)
         except asyncio.CancelledError:
