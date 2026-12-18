@@ -99,8 +99,12 @@ def _forms(value):
 def _private_values(environ):
     # Imported here: imessage imports the main thread, which projects steps.
     from .imessage import API_KEY_ENV, LINE_ENV, SENDERS_ENV, normalize_handle
+    from .webhook import SECRET_ENV
 
-    raw = [environ.get(name, "") for name in (API_KEY_ENV, LINE_ENV, "GH_TOKEN")]
+    raw = [
+        environ.get(name, "")
+        for name in (API_KEY_ENV, LINE_ENV, SECRET_ENV, "GH_TOKEN")
+    ]
     raw += environ.get(SENDERS_ENV, "").split(",")
     values = set()
     for value in raw:

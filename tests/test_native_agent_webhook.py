@@ -1,0 +1,484 @@
+import asyncio
+import base64
+import hashlib
+import hmac
+import io
+import json
+import logging
+import os
+import stat
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from nm_svc_agent import imessage, webhook
+from nm_svc_agent.webhook import SECRET_ENV, Webhooks
+from test_native_agent_imessage import (
+    ENV,
+    LINE,
+    Fake,
+    FakeLinq,
+    events,
+    setup,
+    within,
+)
+from test_native_agent_main_thread import rows
+
+KEY = b"SENTINEL-webhook-signing-key-0123"
+SECRET = "whsec_" + base64.b64encode(KEY).decode()
+NOW = datetime(2026, 12, 17, 12, tzinfo=UTC)
+PATH = "/webhooks/linq?version=2026-02-03"
+RECEIVED = json.dumps({"event_type": "message.received", "data": {"id": "x"}}).encode()
+
+
+def signed(body=RECEIVED, *, id="msg_1", at=NOW, key=KEY, extra=()):
+    stamp = str(int(at.timestamp()))
+    digest = hmac.new(key, f"{id}.{stamp}.".encode() + body, hashlib.sha256).digest()
+    candidates = [*extra, "v1," + base64.b64encode(digest).decode()]
+    return {
+        "webhook-id": id,
+        "webhook-timestamp": stamp,
+        "webhook-signature": " ".join(candidates),
+    }
+
+
+def request(method="POST", path=PATH, headers=None, body=RECEIVED, *, length=True):
+    head = [f"{method} {path} HTTP/1.1", "Host: 127.0.0.1"]
+    if length:
+        head.append(f"Content-Length: {len(body)}")
+    head += [f"{k}: {v}" for k, v in (headers or {}).items()]
+    return ("\r\n".join(head) + "\r\n\r\n").encode() + body
+
+
+async def send(port, raw):
+    """Send raw bytes; return the status code (None when closed without a reply)
+    and the reply body."""
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    try:
+        writer.write(raw)
+        await writer.drain()
+        try:
+            reply = await within(reader.read())
+        except ConnectionResetError:  # closed with our bytes unread
+            reply = b""
+    finally:
+        writer.close()
+    if not reply:
+        return None, b""
+    head, _, body = reply.partition(b"\r\n\r\n")
+    return int(head.split(b" ")[1]), body
+
+
+def receipts():
+    if not rows("SELECT name FROM sqlite_master WHERE name='linq_webhook_receipts'"):
+        return 0
+    return len(rows("SELECT * FROM linq_webhook_receipts"))
+
+
+class Listener:
+    """A Webhooks listener on an ephemeral loopback port with a recording wake."""
+
+    def __init__(self, environ=None, awake=True):
+        self.wakes = 0
+        self.awake = awake
+        environ = {SECRET_ENV: SECRET} if environ is None else environ
+        self.hooks = Webhooks(self._wake, environ=environ, now=lambda: NOW)
+
+    def _wake(self):
+        self.wakes += 1
+        return self.awake
+
+    async def __aenter__(self):
+        self.server = await self.hooks.serve("127.0.0.1", 0)
+        self.port = self.server.sockets[0].getsockname()[1]
+        return self
+
+    async def __aexit__(self, *exc):
+        self.server.close()
+        self.server.close_clients()
+        await within(self.server.wait_closed())
+
+
+def test_valid_webhook_wakes_once_and_a_replay_is_acked_without_wake(caplog):
+    caplog.set_level(logging.DEBUG, logger="nm_core")
+
+    async def check():
+        async with Listener() as listener:
+            # A wrong candidate first: any matching `v1,` signature verifies.
+            headers = signed(extra=["v1,AAAA", "v2,ignored"])
+            assert await send(listener.port, request(headers=headers)) == (200, b"ok")
+            assert listener.wakes == 1 and receipts() == 1
+            assert await send(listener.port, request(headers=headers)) == (200, b"ok")
+            assert listener.wakes == 1 and receipts() == 1
+            # The prefix is optional.
+            bare = Listener({SECRET_ENV: SECRET.removeprefix("whsec_")})
+            async with bare:
+                reply = await send(bare.port, request(headers=signed(id="msg_2")))
+                assert reply == (200, b"ok") and bare.wakes == 1
+            return listener.hooks.status()
+
+    status = asyncio.run(within(check()))
+    assert status["webhook_secret"] == "set"
+    assert status["webhook_last_at"] == NOW.isoformat()
+    assert status["webhook_counts"] == {"accepted": 1, "replayed": 1}
+    for text in (
+        json.dumps(status),
+        caplog.text,
+        json.dumps(rows("SELECT * FROM linq_webhook_receipts")),
+    ):
+        assert SECRET.removeprefix("whsec_") not in text and "msg_1" not in text
+
+
+BIG = webhook.MAX_BODY + 1
+
+
+@pytest.mark.parametrize(
+    ("raw", "code"),
+    [
+        (request(path="/webhooks/other", headers=signed()), 404),
+        (request(path="/agent/api/status", headers=signed()), 404),
+        (request("GET", body=b"", headers=signed()), 405),
+        (request(headers=signed(), length=False), 411),
+        (
+            request(headers={**signed(), "Transfer-Encoding": "chunked"}, length=False),
+            400,
+        ),
+        (request(headers={**signed(), "Content-Length": "12"}), 400),  # repeated
+        (request(headers={"Content-Length": "-1"}, length=False), 400),
+        (b"garbage\r\n\r\n", 400),
+        # Decided on the header alone: the body is never sent.
+        (request(headers={**signed(), "Content-Length": str(BIG)}, length=False), 413),
+        (
+            request(headers={k: v for k, v in signed().items() if k != "webhook-id"}),
+            401,
+        ),
+        (
+            request(
+                headers={k: v for k, v in signed().items() if k != "webhook-timestamp"}
+            ),
+            401,
+        ),
+        (
+            request(
+                headers={k: v for k, v in signed().items() if k != "webhook-signature"}
+            ),
+            401,
+        ),
+        (request(headers=signed(at=NOW - timedelta(seconds=301))), 401),
+        (request(headers=signed(at=NOW + timedelta(seconds=301))), 401),
+        (request(headers=signed(key=b"another key")), 401),
+        (request(headers=signed(id="x" * 257)), 401),
+        (request(headers={**signed(), "webhook-signature": "v1," + "A" * 2048}), 401),
+        (request(body=RECEIVED + b" ", headers=signed()), 401),  # body changed
+    ],
+)
+def test_rejections_wake_nothing_and_record_nothing(raw, code):
+    async def check():
+        async with Listener() as listener:
+            status, body = await send(listener.port, raw)
+            assert status == code
+            assert b"msg_1" not in body and len(body) < 40
+            assert listener.wakes == 0 and receipts() == 0
+            assert sum(listener.hooks.status()["webhook_counts"].values()) == 1
+
+    asyncio.run(within(check()))
+
+
+def test_inside_the_tolerance_is_accepted():
+    async def check():
+        async with Listener() as listener:
+            for n, delta in enumerate((-300, 300)):
+                headers = signed(id=f"m{n}", at=NOW + timedelta(seconds=delta))
+                assert (await send(listener.port, request(headers=headers)))[0] == 200
+            assert listener.wakes == 2
+
+    asyncio.run(within(check()))
+
+
+@pytest.mark.parametrize(
+    ("value", "state"),
+    [
+        (None, "unset"),
+        ("", "unset"),
+        ("whsec_not*base64", "invalid"),
+        ("whsec_", "invalid"),
+    ],
+)
+def test_unset_or_invalid_secret_is_503(value, state):
+    async def check():
+        async with Listener({} if value is None else {SECRET_ENV: value}) as listener:
+            assert (await send(listener.port, request(headers=signed())))[0] == 503
+            assert listener.wakes == 0 and receipts() == 0
+            status = listener.hooks.status()
+            assert status["webhook_secret"] == state
+            assert status["webhook_counts"] == {"secret_unset": 1}
+
+    asyncio.run(within(check()))
+
+
+def test_other_events_and_a_disabled_channel_are_recorded_without_wake():
+    async def check():
+        async with Listener() as listener:
+            other = json.dumps({"event_type": "reaction.added"}).encode()
+            reply = await send(
+                listener.port, request(body=other, headers=signed(other))
+            )
+            assert reply == (200, b"ok") and listener.wakes == 0 and receipts() == 1
+        async with Listener(awake=False) as off:
+            headers = signed(id="msg_2")
+            assert (await send(off.port, request(headers=headers)))[0] == 200
+            assert receipts() == 2  # recorded; the stopped channel wakes nothing
+
+    asyncio.run(within(check()))
+
+
+def test_receipt_failure_is_500_and_old_receipts_are_pruned(monkeypatch):
+    async def check():
+        async with Listener() as listener:
+            original = webhook._record
+
+            def broken(*args):
+                raise OSError("disk")
+
+            monkeypatch.setattr(webhook, "_record", broken)
+            assert (await send(listener.port, request(headers=signed())))[0] == 500
+            assert listener.wakes == 0
+            monkeypatch.setattr(webhook, "_record", original)
+            await asyncio.to_thread(original, "old", NOW - timedelta(hours=25))
+            assert (await send(listener.port, request(headers=signed())))[0] == 200
+            assert listener.wakes == 1
+            assert [
+                r["webhook_digest"] for r in rows("SELECT * FROM linq_webhook_receipts")
+            ] == [hashlib.sha256(b"msg_1").hexdigest()]
+
+    asyncio.run(within(check()))
+
+
+def test_slow_and_excess_clients_are_cut_off(monkeypatch):
+    monkeypatch.setattr(webhook, "READ_SECONDS", 0.2)
+
+    async def check():
+        async with Listener() as listener:
+            assert await send(listener.port, b"POST /webhooks/linq HTTP/1.1\r\n") == (
+                None,
+                b"",
+            )
+            idle = [
+                await asyncio.open_connection("127.0.0.1", listener.port)
+                for _ in range(webhook.CONCURRENCY)
+            ]
+            try:
+                while not listener.hooks._slots.locked():
+                    await asyncio.sleep(0.01)
+                # Refused unread: the 503 can be lost to the reset.
+                status, _ = await send(listener.port, request(headers=signed()))
+                assert status in (503, None)
+            finally:
+                for _, writer in idle:
+                    writer.close()
+            counts = listener.hooks.status()["webhook_counts"]
+            assert counts["busy"] == 1 and counts["timeout"] >= 1
+            assert listener.wakes == 0
+
+    asyncio.run(within(check()))
+
+
+class CountingLinq(FakeLinq):
+    def __init__(self):
+        super().__init__()
+        self.chat_reads = 0
+        self.gate = None
+
+    def __call__(self, method, target, body, headers):
+        if method == "GET" and target.split("?")[0].endswith("/chats"):
+            self.chat_reads += 1
+            if self.gate is not None:
+                assert self.gate.wait(5)
+        return super().__call__(method, target, body, headers)
+
+
+async def wait_for(condition):
+    while not condition():
+        await asyncio.sleep(0.01)
+
+
+def test_webhook_wake_and_backstop_poll_admit_the_message_once(monkeypatch):
+    monkeypatch.setattr(imessage, "WAKE_FOLLOW_UP_SECONDS", 0.1)
+    monkeypatch.setattr(imessage, "POLL_SECONDS", 0.3)
+    environ = {**ENV, SECRET_ENV: SECRET}
+
+    async def check():
+        linq = CountingLinq()
+        _main, _service, adapter, linq, clock = await setup(linq, environ=environ)
+        await adapter.poll()  # the first enable sets the floor
+        assert adapter.wake() is False  # not running: nothing to wake
+        stop = asyncio.Event()
+        task = asyncio.create_task(adapter.run(stop))
+        server = await adapter.webhooks.serve("127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            await wait_for(lambda: linq.chat_reads >= 2)  # the startup poll
+            clock.advance(minutes=1)
+            linq.inbound(1, at=clock())
+            reads = linq.chat_reads
+            headers = signed(at=clock())
+            assert (await send(port, request(headers=headers)))[0] == 200
+            await wait_for(lambda: events())
+            # the follow-up poll and backstop polls read the same record again
+            await wait_for(lambda: linq.chat_reads >= reads + 4)
+            assert (await send(port, request(headers=headers)))[0] == 200  # replay
+        finally:
+            stop.set()
+            server.close()
+            await within(task)
+            await within(server.wait_closed())
+        assert len(events()) == 1
+        assert len(rows("SELECT * FROM imessage_admission")) == 1
+        status = adapter.status()
+        assert status["counts"] == {"accepted": 1}
+        assert status["webhook_counts"] == {"accepted": 1, "replayed": 1}
+
+    asyncio.run(within(check()))
+
+
+def test_wakes_during_a_poll_coalesce_into_one_more_poll(monkeypatch):
+    from threading import Event
+
+    monkeypatch.setattr(imessage, "WAKE_FOLLOW_UP_SECONDS", 60)
+    monkeypatch.setattr(imessage, "POLL_SECONDS", 60)
+
+    async def check():
+        linq = CountingLinq()
+        _main, _service, adapter, linq, _clock = await setup(linq)
+        reads = linq.chat_reads
+        linq.gate = Event()
+        stop = asyncio.Event()
+        task = asyncio.create_task(adapter.run(stop))
+        try:
+            await wait_for(lambda: linq.chat_reads == reads + 1)  # held in a poll
+            assert all([adapter.wake(), adapter.wake(), adapter.wake()])
+            linq.gate.set()
+            await wait_for(lambda: linq.chat_reads == reads + 2)
+            await asyncio.sleep(0.3)
+            assert linq.chat_reads == reads + 2
+        finally:
+            linq.gate.set()
+            stop.set()
+            await within(task)
+
+    asyncio.run(within(check()))
+
+
+# The operator CLI: only the fake transport, never the network.
+
+
+def subscription(**changes):
+    return {
+        "id": "sub_1",
+        "target_url": "https://example.invalid/webhooks/linq?version=2026-02-03",
+        "subscribed_events": ["message.received"],
+    } | changes
+
+
+def test_subscribe_saves_the_secret_to_env_and_never_prints_it(tmp_path, capsys):
+    env = tmp_path / ".env"
+    env.write_text(f"A=1\nLINQ_WEBHOOK_SECRET=old\n# note\n{SECRET_ENV} = older\n")
+    os.chmod(env, 0o644)
+    created = subscription(signing_secret=SECRET)
+    fake = Fake((200, {"subscriptions": []}), (200, created))
+    out = io.StringIO()
+    code = imessage.main(
+        ["subscribe", "https://example.invalid/"],
+        environ=ENV,
+        transport=fake,
+        out=out,
+        env_file=env,
+    )
+    assert code == 0, out.getvalue()
+    assert env.read_text() == f"A=1\n# note\n{SECRET_ENV}={SECRET}\n"
+    assert stat.S_IMODE(env.stat().st_mode) == 0o600
+    assert SECRET.removeprefix("whsec_") not in out.getvalue()
+    assert "sub_1" in out.getvalue()
+    assert [call[0] for call in fake.calls] == ["GET", "POST"]
+    body = json.loads(fake.calls[1][2])
+    assert body == {
+        "target_url": "https://example.invalid/webhooks/linq?version=2026-02-03",
+        "subscribed_events": ["message.received"],
+        "phone_numbers": [LINE],
+    }
+    assert fake.calls[1][1] == "/api/partner/v3/webhook-subscriptions"
+    assert list(tmp_path.iterdir()) == [env]  # no temporary file left
+
+    # The .env write fails after Linq created the subscription: name it so the
+    # operator can delete it and rerun, exit nonzero, never print the secret.
+    fake = Fake((200, {"subscriptions": []}), (200, created))
+    missing = tmp_path / "missing" / ".env"
+    code = imessage.main(
+        ["subscribe", "https://example.invalid/"],
+        environ=ENV,
+        transport=fake,
+        out=out,
+        env_file=missing,
+    )
+    error = capsys.readouterr().err
+    assert code == 1 and not missing.parent.exists()
+    assert "sub_1" in error and "webhooks/linq" in error and "delete" in error
+    assert SECRET.removeprefix("whsec_") not in error + out.getvalue()
+
+
+def test_subscribe_retries_without_the_number_filter_on_2006(tmp_path):
+    env = tmp_path / ".env"
+    fake = Fake(
+        (200, {"subscriptions": [subscription(target_url="https://other.invalid/x")]}),
+        (403, {"error": {"code": 2006}}),
+        (200, subscription(signing_secret=SECRET)),
+    )
+    out = io.StringIO()
+    assert (
+        imessage.main(
+            ["subscribe", "https://example.invalid/webhooks/linq"],
+            environ=ENV,
+            transport=fake,
+            out=out,
+            env_file=env,
+        )
+        == 0
+    )
+    first, second = (json.loads(call[2]) for call in fake.calls[1:])
+    assert first["phone_numbers"] == [LINE] and "phone_numbers" not in second
+    assert env.read_text() == f"{SECRET_ENV}={SECRET}\n"
+
+
+@pytest.mark.parametrize(
+    ("url", "responses"),
+    [
+        ("http://example.invalid/", ()),
+        ("https://example.invalid/?a=1", ()),
+        ("example.invalid", ()),
+        ("https://example.invalid", ((200, {"subscriptions": [subscription()]}),)),
+        # a 5xx create is never retried, and nothing is written
+        ("https://example.invalid", ((200, {"subscriptions": []}), (500, {}))),
+        # no valid signing secret in the answer
+        (
+            "https://example.invalid",
+            ((200, {"subscriptions": []}), (200, subscription(signing_secret="*"))),
+        ),
+    ],
+)
+def test_subscribe_refusals_write_nothing(tmp_path, url, responses):
+    env = tmp_path / ".env"
+    fake = Fake(*responses)
+    out = io.StringIO()
+    code = imessage.main(
+        ["subscribe", url], environ=ENV, transport=fake, out=out, env_file=env
+    )
+    assert code != 0 and not env.exists() and not fake.responses
+
+
+def test_subscriptions_is_get_only_and_prints_no_secret():
+    fake = Fake((200, {"subscriptions": [subscription(signing_secret=SECRET)]}))
+    out = io.StringIO()
+    assert imessage.main(["subscriptions"], environ=ENV, transport=fake, out=out) == 0
+    assert [call[0] for call in fake.calls] == ["GET"]
+    assert "sub_1" in out.getvalue() and "message.received" in out.getvalue()
+    assert SECRET not in out.getvalue()
+    assert imessage.main(["subscribe"], environ=ENV, transport=fake, out=out) == 2
