@@ -317,6 +317,7 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
     assert tomllib.loads(files["settings.toml"]) == {
         "enforce_approvals": False,
         "yolo": True,
+        "anthropic": {"oauth_compat": True},
     }
     assert os.fspath(exe) in plist["ProgramArguments"]
 
