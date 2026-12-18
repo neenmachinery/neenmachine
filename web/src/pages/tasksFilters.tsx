@@ -154,7 +154,7 @@ export function TaskViewSwitcher({ filters }: { filters: Filters }) {
         nextAction.current = null
       }
     }}>
-      <ViewMenu.Trigger data-primitive="" ref={trigger} className="choice-trigger relative flex items-center justify-between gap-[6px] box-border min-h-target-pointer min-w-target-pointer [@media(max-width:700px),(any-pointer:coarse)]:min-h-(--spacing-target-coarse) [@media(max-width:700px),(any-pointer:coarse)]:min-w-(--spacing-target-coarse) px-[9px] py-[6px] rounded-control text-inherit bg-transparent font-mono text-[13px]/[20px] cursor-default touch-manipulation focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset) data-disabled:text-muted data-disabled:cursor-not-allowed not-data-disabled:active:underline [@media(max-width:700px)]:flex-none" data-task-view-trigger="">
+      <ViewMenu.Trigger data-primitive="" ref={trigger} className="choice-trigger relative flex items-center justify-between gap-[6px] box-border min-h-target-pointer min-w-target-pointer [@media(max-width:700px),(any-pointer:coarse)]:min-h-(--spacing-target-coarse) [@media(max-width:700px),(any-pointer:coarse)]:min-w-(--spacing-target-coarse) px-[9px] py-[6px] rounded-control text-inherit bg-transparent font-mono text-xs cursor-default touch-manipulation focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset) data-disabled:text-muted data-disabled:cursor-not-allowed not-data-disabled:active:underline [@media(max-width:700px)]:flex-none" data-task-view-trigger="">
         <span>{label ? <><span data-primitive="" className="choice-trigger-label text-muted [@media(max-width:700px)]:sr-only">view:</span> {label}</> : <span data-primitive="" className="choice-trigger-label text-muted">ticket views</span>}</span>
         <svg data-primitive="" className="choice-caret flex shrink-0 text-muted fill-current" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m5 6 3 3 3-3" /></svg>
       </ViewMenu.Trigger>
@@ -219,7 +219,7 @@ function ViewDialog({ action, close }: { action: ViewAction; close: () => void }
           aria-invalid={write.error && !current ? true : undefined} aria-describedby={write.error ? 'tasks-view-error' : undefined}
           onChange={event => { setName(event.target.value); if (write.error && !current) write.reset() }} />
       </label>}
-      {write.error && <p className="form-error m-0 text-[12px] text-danger empty:hidden" id="tasks-view-error" role="alert">{failure(write.error)}
+      {write.error && <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" id="tasks-view-error" role="alert">{failure(write.error)}
         {current && <> current name: “{current.name}” (version {current.version}). reopen the action to use the current version.</>}
       </p>}
       <div className="actions flex flex-wrap items-center gap-1.5 dialog-actions mt-2.5">

@@ -72,11 +72,11 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           })
           const [h, a] = await Promise.all([title.boundingBox(), action.boundingBox()])
           check(`${engine} ${width} PageHeader`, () => {
-            const size = width === 390 ? 22 : 28
+            const size = width === 390 ? 21 : 26
             const target = width === 390 ? 44 : 40
             assert.match(type[0], /Ioskeley Mono/)
             assert.equal(type[1], size)
-            assert.equal(type[2], width === 390 ? 24 : 30)
+            assert.equal(type[2], width === 390 ? 23 : 28)
             assert.ok(Math.abs(type[3] + size * 0.01) < 0.001, `tracking is ${type[3]}px`)
             assert.ok(a.width >= target && a.height >= target && a.x >= h.x + h.width && a.x + a.width <= width)
             assert.ok(Math.abs(h.y + h.height / 2 - a.y - a.height / 2) <= 1, 'action centers on the first title line')

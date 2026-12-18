@@ -122,7 +122,7 @@ export function TasksTrash({ filters }: { filters: Filters }) {
   else content = [...projects].map(([id, rows]) => <section key={id} aria-labelledby={`trash-${id}`}>
     <h2 className="m-0 mt-6 bg-toolbar px-4 py-3 font-mono text-sm font-semibold wrap-anywhere" id={`trash-${id}`}>{rows[0].project.name} <span className="text-muted">{rows[0].project.key}</span></h2>
     {[...groupBy(rows, row => row.root_type)].map(([type, batches]) => <section key={type} aria-labelledby={`trash-${id}-${type}`}>
-      <h3 className="m-0 px-4 py-2 font-mono text-xs text-muted" id={`trash-${id}-${type}`}>{plural(batches.length, type)}</h3>
+      <h3 className="m-0 px-4 py-2 font-mono text-2xs/[15px] text-muted" id={`trash-${id}-${type}`}>{plural(batches.length, type)}</h3>
       <ul>{batches.map(batch => <TrashRow key={batch.id} batch={batch} result={results[batch.id]}
         restore={() => void restore(batch)} openProject={() => openProject(batch)} />)}</ul>
     </section>)}

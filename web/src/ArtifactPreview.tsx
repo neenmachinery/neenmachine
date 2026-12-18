@@ -22,7 +22,7 @@ const textCap = 1_000_000
 export function ArtifactHead({ artifact }: { artifact: Artifact }) {
   return (
     <>
-      <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-[12px]/[18px] font-medium text-muted"><Glyph name={artifact.kind} />{kindLabel(artifact)}</p>
+      <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-2xs font-medium text-muted"><Glyph name={artifact.kind} />{kindLabel(artifact)}</p>
       <h2 className="wrap-anywhere">{artifact.name}</h2>
     </>
   )
@@ -30,7 +30,7 @@ export function ArtifactHead({ artifact }: { artifact: Artifact }) {
 
 export function ArtifactMeta({ artifact }: { artifact: Artifact }) {
   return (
-    <p className={`${metaStyle} m-0 font-mono text-[12px]/[18px] [.event-detail_&]:mt-[.35rem]`}>
+    <p className={`${metaStyle} m-0 font-mono text-2xs [.event-detail_&]:mt-[.35rem]`}>
       <span>{artifact.mime}</span>
       <span>{size(artifact.size)}</span>
       <Time iso={artifact.created_at} />
@@ -45,7 +45,7 @@ export function Where({ artifact }: { artifact: Artifact }) {
   const query = useQuery({ ...listingQuery(useQueryClient(), folder ?? '', '', false, 0, 1), enabled: !!folder && !given })
   const path = given ?? (folder ? query.data?.path : [])
   return (
-    <p className={`${metaStyle} flex [&>span]:min-w-0 [&>span]:wrap-anywhere pointer-coarse:min-h-target-coarse pointer-coarse:items-center pointer-coarse:[&>span]:leading-(--spacing-target-coarse) pointer-coarse:[&_a]:py-[15px] mb-0 mx-0 mt-[2px] pointer-coarse:mt-0 text-[12px] [.event-detail_&]:mt-[.35rem]`}>
+    <p className={`${metaStyle} flex [&>span]:min-w-0 [&>span]:wrap-anywhere pointer-coarse:min-h-target-coarse pointer-coarse:items-center pointer-coarse:[&>span]:leading-(--spacing-target-coarse) pointer-coarse:[&_a]:py-[15px] mb-0 mx-0 mt-[2px] pointer-coarse:mt-0 text-(length:--text-2xs) [.event-detail_&]:mt-[.35rem]`}>
       <span title={path && ['artifacts', ...path.map(({ name }) => name)].join(' / ')}>in <Link to="/artifacts">artifacts</Link>{path?.map(({ id, name }) => <Fragment key={id}> / <Link to={folderUrl(id)}><bdi>{name}</bdi></Link></Fragment>)}</span>
     </p>
   )

@@ -53,7 +53,7 @@ function AttachedFile({ file }: { file: Attachment }) {
     {inline.includes(file.mime) && <Link to={`/artifacts/${id}`} className="block max-w-full">
       <img className="block h-auto max-h-[480px] max-w-full rounded-control" src={`/artifacts/api/files/${id}/raw`} alt={file.name} loading="lazy" />
     </Link>}
-    <figcaption className="font-mono text-[13px]/[20px] text-muted wrap-anywhere">
+    <figcaption className="font-mono text-xs text-muted wrap-anywhere">
       <Link to={`/artifacts/${id}`}>{file.name}</Link> · {size(file.size)}
     </figcaption>
   </figure>
@@ -108,11 +108,11 @@ export function AgentTranscript({ view, sending, read }: { view: TranscriptView;
         </li>
         return <li className="agent-user grid min-w-0 max-w-[min(82%,38rem)] justify-items-end gap-[4px] self-end wrap-anywhere" key={message.id} data-row={message.id}>
           <span className="sr-only">You</span>
-          {message.context && <span className="m-0 inline-block rounded-control bg-hover px-2 py-0.5 font-mono text-[12px]/[18px] text-muted">{message.context.label}</span>}
+          {message.context && <span className="m-0 inline-block rounded-control bg-hover px-2 py-0.5 font-mono text-2xs text-muted">{message.context.label}</span>}
           {message.text && <p className={`agent-user-text m-0 whitespace-pre-wrap bg-selected px-4 py-2.5 ${readingStyle}`}>{message.text}</p>}
         </li>
       })}
-      {thinking && <li className="-mt-[14px] min-w-0 font-mono text-[13px]/[20px] text-muted [&>div]:flex [&>div]:min-h-[30px] [&>div]:items-center [&>div]:gap-[6px]"><div role="status"><span className="agent-spinner size-[13px] flex-none rounded-[50%] border border-(--color-line-control) border-t-fg motion-safe:animate-spin motion-safe:[animation-duration:750ms] motion-reduce:border-fg" aria-hidden="true" />Thinking…</div></li>}
+      {thinking && <li className="-mt-[14px] min-w-0 font-mono text-xs text-muted [&>div]:flex [&>div]:min-h-[30px] [&>div]:items-center [&>div]:gap-[6px]"><div role="status"><span className="agent-spinner size-[13px] flex-none rounded-[50%] border border-(--color-line-control) border-t-fg motion-safe:animate-spin motion-safe:[animation-duration:750ms] motion-reduce:border-fg" aria-hidden="true" />Thinking…</div></li>}
     </ol> : !loaded && <div className="m-auto px-gutter text-center"><StateMessage message="loading main thread…" /></div>}
   </div>{showJump && <IconButton className="absolute start-1/2 bottom-[8px] z-1 -translate-x-1/2 bg-toolbar [&>.glyph]:rotate-180" aria-label="Jump to bottom" title="Jump to bottom" onClick={jumpToBottom}><Glyph name="up" /></IconButton>}</div>
 }

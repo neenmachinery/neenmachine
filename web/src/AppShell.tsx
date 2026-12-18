@@ -130,7 +130,7 @@ function ShellIcon({ path }: { path: string }) {
 
 function NavItem({ path, name, observe, onClick }: NavPage & { onClick?: (event: MouseEvent<HTMLAnchorElement>) => void }) {
   return <NavLink {...useIntent(observe)} to={path} data-primitive="" data-ui="list-row" end={path === '/'} viewTransition onClick={onClick}
-    className={`${focusStyle} flex min-h-[42px] min-w-target-pointer touch-manipulation items-center gap-[11px] px-3 font-mono text-[13px]/[20px] text-muted no-underline aria-[current=page]:bg-selected aria-[current=page]:font-medium aria-[current=page]:text-fg forced-colors:aria-[current=page]:underline [@media(hover:hover)_and_(pointer:fine)]:hover:not-aria-[current=page]:bg-hover [@media(max-width:700px)]:min-h-target-coarse pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`}>
+    className={`${focusStyle} flex min-h-[42px] min-w-target-pointer touch-manipulation items-center gap-[11px] px-3 font-mono text-xs text-muted no-underline aria-[current=page]:bg-selected aria-[current=page]:font-medium aria-[current=page]:text-fg forced-colors:aria-[current=page]:underline [@media(hover:hover)_and_(pointer:fine)]:hover:not-aria-[current=page]:bg-hover [@media(max-width:700px)]:min-h-target-coarse pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`}>
     <ShellIcon path={navPaths[path]} />{name}
   </NavLink>
 }
@@ -293,7 +293,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
         [@media(max-width:700px)]:[.app:has(.artifacts-browser[data-detail],.relay_.list-detail.open)>&]:invisible
         [@media(max-width:700px)]:z-(--layer-top-bar) [@media(max-width:700px)]:pt-[env(safe-area-inset-top)]">
         <div className="sidebar-top flex min-h-target-pointer shrink-0 items-center [@media(width>700px)]:mr-[-8px] [@media(width>700px)]:pl-2 [@media(max-width:700px)]:h-[60px] [@media(max-width:700px)]:pr-[max(10px,env(safe-area-inset-right))] [@media(max-width:700px)]:pl-[max(20px,env(safe-area-inset-left))]">
-          <LinkButton {...brandIntent} to="/" aria-label="neenmachine" end aria-current={false} className="brand flex shrink-0 items-center gap-[11px] px-0! font-mono text-[15px]/[20px] font-medium tracking-[-.035em] no-underline [@media(max-width:700px)]:min-h-target-coarse" viewTransition>
+          <LinkButton {...brandIntent} to="/" aria-label="neenmachine" end aria-current={false} className="brand flex shrink-0 items-center gap-[11px] px-0! font-mono text-base/[19px] font-medium tracking-[-.035em] no-underline [@media(max-width:700px)]:min-h-target-coarse" viewTransition>
             <span className="grid size-[30px] shrink-0 place-items-center bg-fg text-canvas"><ShellIcon path="M5 17V7l7 7V7m7 0v10" /></span>
             neenmachine
           </LinkButton>
@@ -316,7 +316,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
         <div className="relative mt-auto flex flex-wrap items-center gap-[8px] [@media(max-width:700px)]:hidden">
           <Shortcuts />
           {desktop && agentTrigger}
-          {revision && <small className="revision w-full px-3 wrap-anywhere font-mono text-[12px]/[18px] text-muted tabular-nums [&>code]:text-[length:1em]" title="deployed git revision">deployed <code>{revision}</code></small>}
+          {revision && <small className="revision w-full px-3 wrap-anywhere font-mono text-2xs text-muted tabular-nums [&>code]:text-[length:1em]" title="deployed git revision">deployed <code>{revision}</code></small>}
         </div>
         <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={sidebarMin} max={() => 360} column={() => sidebar.current} />
       </aside>
@@ -356,7 +356,7 @@ function Shortcuts() {
           if (!visible.length) return null
           return (
             <Fragment key={group}>
-              <h3 className="shortcuts-group mt-3 mb-1.5 text-[11px] font-medium text-muted">{group}</h3>
+              <h3 className="shortcuts-group mt-3 mb-1.5 text-(length:--text-2xs) font-medium text-muted">{group}</h3>
               <dl className="shortcuts m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 [&_div]:contents [&_dt]:flex [&_dt]:flex-wrap [&_dt]:gap-1 [&_dd]:text-fg">
                 {visible.map((shortcut) => (
                   <div key={shortcut.what}><dt><Caps shortcut={shortcut} /></dt><dd>{shortcut.what}</dd></div>
@@ -482,7 +482,7 @@ function PaletteSearch({ pages, pick, cancel }: { pages: NavPage[]; pick: (value
     <Combobox label="page or search text" value="" options={options} onValueChange={pick} query={text} onQueryChange={setText}
       placeholder="go to a page or search…" inline />
     <div className="palette-footer flex items-center justify-between gap-1.5 border-t border-line-soft px-3 py-1.5 [&_.dialog-close]:ml-auto">
-      <p className="palette-foot flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-muted [.dialog_&]:m-0 [&>span]:inline-flex [&>span]:items-center [&>span]:gap-1 pointer-coarse:hidden" aria-hidden="true">
+      <p className="palette-foot flex flex-wrap gap-x-4 gap-y-1 text-(length:--text-2xs) text-muted [.dialog_&]:m-0 [&>span]:inline-flex [&>span]:items-center [&>span]:gap-1 pointer-coarse:hidden" aria-hidden="true">
         {Object.values(shortcuts['menus and the palette']).map((shortcut) => <span key={shortcut.what}><Caps shortcut={shortcut} /> {shortcut.what}</span>)}
       </p>
       {cancel}

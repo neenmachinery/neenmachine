@@ -171,7 +171,7 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
         </div>
         {file ? <section ref={previewPanel} className="finder-preview detail-panel flex-1 min-w-0 border-l-0 overflow-auto" aria-label="preview"><div className="panel-body px-7 pt-5 pb-10 [&>.event-kind:first-child]:mt-0 [&>.event-kind:first-child]:pr-0">{preview}</div></section> : overview?.(!!closed && items.some(({ id }) => id === closed.id))}
       </div>
-      <nav className="finder-path flex max-h-[40dvh] shrink-0 flex-wrap items-center gap-[2px] min-h-[var(--spacing-control)] px-[calc(var(--spacing-gutter)-6px)] overflow-y-auto bg-toolbar font-mono text-[12px]/[18px] wrap-anywhere" aria-label="path">
+      <nav className="finder-path flex max-h-[40dvh] shrink-0 flex-wrap items-center gap-[2px] min-h-[var(--spacing-control)] px-[calc(var(--spacing-gutter)-6px)] overflow-y-auto bg-toolbar font-mono text-2xs wrap-anywhere" aria-label="path">
         {crumbs.map((crumb, level) => (
           <span key={crumb.id} className="finder-crumb inline-flex min-w-0 max-w-full items-center text-muted [&>.glyph]:size-[12px] [&>.glyph]:shrink-0 [&>a]:min-w-0 [&>a]:flex [&>a]:min-h-target-pointer [&>a]:items-center [&>a]:px-[6px] pointer-coarse:[&>a]:min-h-target-coarse [&>a]:text-inherit [&>a[aria-current]]:text-fg">
             {level > 0 && <Glyph name="chevron" />}
@@ -227,9 +227,9 @@ function Column({ folder, name, current, revision, selected, focused, last, more
   }, [key, folder])
   return (
     <div className="finder-col flex flex-col flex-none w-[var(--browser-w)] min-w-0 border-r border-line-soft has-[+.finder-col]:w-[216px] has-[+.finder-col]:bg-canvas">
-      {(!local && error) ? <p className="finder-note m-0 px-[12px] py-[8px] text-muted text-[12px]" role="alert">cannot load this folder.</p>
-        : listing == null ? <p className="finder-note m-0 px-[12px] py-[8px] text-muted text-[12px]" role="status">{listing === null ? 'folder not found.' : 'loading…'}</p>
-        : !rows.length && <p className="finder-note m-0 px-[12px] py-[8px] text-muted text-[12px]">empty folder</p>}
+      {(!local && error) ? <p className="finder-note m-0 px-[12px] py-[8px] text-muted text-(length:--text-2xs)" role="alert">cannot load this folder.</p>
+        : listing == null ? <p className="finder-note m-0 px-[12px] py-[8px] text-muted text-(length:--text-2xs)" role="status">{listing === null ? 'folder not found.' : 'loading…'}</p>
+        : !rows.length && <p className="finder-note m-0 px-[12px] py-[8px] text-muted text-(length:--text-2xs)">empty folder</p>}
       <div ref={(node) => { box.current = node; columnRef(node) }} className="finder-rows flex-1 min-h-0 p-[4px] overflow-y-auto focus-visible:-outline-offset-2 focus-visible:has-[>.finder-row.focused]:outline-none focus-visible:[&>.focused]:outline-2 focus-visible:[&>.focused]:outline-fg focus-visible:[&>.focused]:-outline-offset-2 focus:[&>[aria-selected=true]]:font-medium" data-current={last || undefined} role="listbox" aria-label={name} aria-activedescendant={activeId} tabIndex={0}
         // A key that moves focus here (Tab, an arrow) shows the selected row; a press keeps the rows under the pointer.
         onFocus={(event) => { if (activeId && !landing && event.currentTarget.matches(':focus-visible')) document.getElementById(activeId)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }}
@@ -237,10 +237,10 @@ function Column({ folder, name, current, revision, selected, focused, last, more
         {rows.map((row, index) => {
           const name = row.folder ? row.folder.name : row.file.name
           return <div key={row.id} id={`${id}-${index}`} role="option" aria-selected={index === active} title={name}
-            className={`finder-row flex items-center gap-[10px] min-h-[47px] px-3 py-2 font-mono text-[16px]/[1.35] cursor-default select-none [&>.glyph]:flex-none [&>.glyph]:text-muted [&>*]:pointer-events-none ${over === row.id ? 'drop bg-[color-mix(in_srgb,var(--color-fg)_24%,transparent)]' : 'aria-selected:bg-selected odd:[&:not([aria-selected=true])]:bg-stripe [@media(hover:hover)_and_(pointer:fine)]:[&:not([aria-selected=true])]:hover:bg-hover'}${index === shown && index !== active ? ' focused' : ''}`} {...rowProps(row)}>
+            className={`finder-row flex items-center gap-[10px] min-h-[47px] px-3 py-2 font-mono text-md/[1.35] cursor-default select-none [&>.glyph]:flex-none [&>.glyph]:text-muted [&>*]:pointer-events-none ${over === row.id ? 'drop bg-[color-mix(in_srgb,var(--color-fg)_24%,transparent)]' : 'aria-selected:bg-selected odd:[&:not([aria-selected=true])]:bg-stripe [@media(hover:hover)_and_(pointer:fine)]:[&:not([aria-selected=true])]:hover:bg-hover'}${index === shown && index !== active ? ' focused' : ''}`} {...rowProps(row)}>
             <Glyph name={row.folder ? 'folder' : row.file.kind} />
             <span className="finder-name flex-1 min-w-0 wrap-anywhere">{name}</span>
-            {row.folder ? <Glyph name="chevron" /> : <span className="finder-size flex-none font-mono font-normal text-[12px]/[18px] text-muted">{size(row.file.size)}</span>}
+            {row.folder ? <Glyph name="chevron" /> : <span className="finder-size flex-none font-mono font-normal text-2xs text-muted">{size(row.file.size)}</span>}
           </div>
         })}
         {more}

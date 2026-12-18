@@ -39,14 +39,14 @@ function EngineFacts({ details, engine }: { details?: Partial<EngineDetails>; en
   const { rate, daily } = limits ?? {}
   return <>
     <section className="border-t border-line-soft py-[12px] [&_p]:my-[6px]">
-      <h3 className="mx-0 mt-0 mb-[6px] text-[13px]">Local guardrails</h3>
+      <h3 className="mx-0 mt-0 mb-[6px] text-(length:--text-xs)">Local guardrails</h3>
       <dl className="m-0 grid gap-[10px]">
         <Limit label="Daily messages" used={daily?.requests} max={daily?.request_limit} />
         <Limit label="Daily tokens" used={daily?.tokens} max={daily?.token_limit} />
         <Limit label="Burst rate" used={rate?.used} max={rate?.limit} suffix=" this minute" />
       </dl>
-      {daily && <p className="text-[12px]/normal text-muted">Daily reset · <time dateTime={daily.reset_at}>{utc.format(new Date(daily.reset_at))}</time></p>}
-      {daily?.blocked && <Note tone="warn" className="my-2! text-[13px]/[20px]!">daily ceiling reached. send again after the reset.</Note>}
+      {daily && <p className="text-2xs/normal text-muted">Daily reset · <time dateTime={daily.reset_at}>{utc.format(new Date(daily.reset_at))}</time></p>}
+      {daily?.blocked && <Note tone="warn" className="my-2! text-xs!">daily ceiling reached. send again after the reset.</Note>}
     </section>
     <details className="border-t border-line-soft py-[12px] [&_p]:my-[6px] [&_dt]:text-muted">
       <summary className="flex min-h-target-pointer cursor-pointer list-none items-center gap-[6px] font-medium pointer-coarse:min-h-target-coarse [&::-webkit-details-marker]:hidden [&>.glyph]:size-[13px] [&>.glyph]:flex-none [details[open]>&>.glyph]:rotate-90 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph]:transition-transform motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph]:duration-150 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph]:ease-out"><Glyph name="chevron" /> Engine diagnostics <StatusBadge>{engine ?? 'checking'}</StatusBadge></summary>
@@ -66,10 +66,10 @@ function Usage({ usage }: { usage: Account['usage'] }) {
     {usage.snapshot && [...usage.snapshot.windows, ...usage.snapshot.model_windows].map((window) => <div className="agent-limit grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-[8px] gap-y-[4px]" key={window.kind}>
       <span>{windowLabel(window.window_minutes, window.kind)}</span><strong>{window.used_percent}% used</strong>
       <div className="col-span-full"><Meter value={window.used_percent} warn={80} danger={95} label={windowLabel(window.window_minutes, window.kind)} /></div>
-      {window.resets_at && <span className="col-span-full text-[12px]/normal text-muted">Resets <AgentTime at={window.resets_at} /></span>}
+      {window.resets_at && <span className="col-span-full text-2xs/normal text-muted">Resets <AgentTime at={window.resets_at} /></span>}
     </div>)}
-    <div className="text-[12px]/normal text-muted">{usage.freshness === 'now' ? 'Usage up to date' : usage.freshness === 'stale' ? 'Usage stale' : 'Usage unknown'}{usage.snapshot && <> · updated <AgentTime at={usage.snapshot.captured_at} /></>}</div>
-    {usage.error && <div className="text-[12px]/normal text-muted">latest usage refresh failed; showing last known usage if available.</div>}
+    <div className="text-2xs/normal text-muted">{usage.freshness === 'now' ? 'Usage up to date' : usage.freshness === 'stale' ? 'Usage stale' : 'Usage unknown'}{usage.snapshot && <> · updated <AgentTime at={usage.snapshot.captured_at} /></>}</div>
+    {usage.error && <div className="text-2xs/normal text-muted">latest usage refresh failed; showing last known usage if available.</div>}
   </div>
 }
 
@@ -139,24 +139,24 @@ export function AgentAccounts({ thread }: { thread: MainThread }) {
     <Button ref={button} className="ghost flex-none px-[2px]" aria-haspopup="dialog"
       aria-label={usageLabel ? `accounts and limits: ${usageLabel}` : 'accounts and limits'} title="accounts and limits"
       onClick={(event) => openDialog(event, () => setOpen(true))}>
-      {provider ? <span className="agent-usage-pill inline-flex items-center gap-[5px] whitespace-nowrap rounded-control bg-canvas px-[7px] py-[3px] text-[12px]/normal tabular-nums">{provider}
+      {provider ? <span className="agent-usage-pill inline-flex items-center gap-[5px] whitespace-nowrap rounded-control bg-canvas px-[7px] py-[3px] text-2xs/normal tabular-nums">{provider}
         {percent !== undefined && <span className="w-7 [&>span]:h-1" aria-hidden="true"><Meter value={percent} warn={80} danger={95} label="usage" /></span>}<span>{percent === undefined ? '—' : `${percent}%`}</span>
       </span> : <Glyph name="account" />}
     </Button>
     <Dialog open={open} onOpenChange={(next) => {
       setOpen(next)
       if (!next) { confirm(undefined); setFault(''); setNotice('') }
-    }} title="accounts and limits" className="agent-settings [box-shadow:none] [&>.dialog-title]:pe-[48px] [&>.dialog-title]:text-[17px] [&>.dialog-title]:capitalize" initialFocus="title"
+    }} title="accounts and limits" className="agent-settings [box-shadow:none] [&>.dialog-title]:pe-[48px] [&>.dialog-title]:text-(length:--text-lg) [&>.dialog-title]:capitalize" initialFocus="title"
       finalFocus={() => (button.current?.getClientRects().length ? button.current : false) ?? false}
       closeLabel="Close" closeIcon={<Icon name="close" />} busy={busy || login.busy}>
       {(close) => <>
         <div className="absolute end-[max(4px,env(safe-area-inset-right))] top-[4px]">{close}</div>
         <section className="border-t border-line-soft py-[12px] [&_p]:my-[6px]">
-          <div className="flex items-baseline justify-between gap-[8px]"><h3 className="mx-0 mt-0 mb-[6px] text-[13px]" ref={accountsHeading} tabIndex={-1}>accounts</h3><Button disabled={locked || !accounts?.accounts.length || !!confirmation} busy={busy && !confirmation} onClick={() => void change('usage/refresh')}>refresh usage</Button></div>
+          <div className="flex items-baseline justify-between gap-[8px]"><h3 className="mx-0 mt-0 mb-[6px] text-(length:--text-xs)" ref={accountsHeading} tabIndex={-1}>accounts</h3><Button disabled={locked || !accounts?.accounts.length || !!confirmation} busy={busy && !confirmation} onClick={() => void change('usage/refresh')}>refresh usage</Button></div>
           {accountsError ? <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[6px]"><p role="alert" className="m-0 wrap-anywhere text-[color:color-mix(in_srgb,var(--color-fg)_70%,var(--color-danger))]">could not read accounts.</p><Button onClick={checkAccounts}>retry list</Button></div>
             : !accounts ? <p role="status">loading accounts…</p> : !accounts.accounts.length ? <p>no accounts. sign in below.</p>
-            : !current && <p className="text-[12px]/normal text-muted">current account is shown when the main thread is connected.</p>}
-          {locked && <p className="text-[12px]/normal text-muted">wait for the main thread to be idle to switch, remove, or refresh accounts.</p>}
+            : !current && <p className="text-2xs/normal text-muted">current account is shown when the main thread is connected.</p>}
+          {locked && <p className="text-2xs/normal text-muted">wait for the main thread to be idle to switch, remove, or refresh accounts.</p>}
           {accounts?.accounts.map((account) => {
             const provider = accountProvider[account.id.split(':', 1)[0]] ?? ''
             const providerId = accounts.providers.find((item) => item.id === provider)?.id
@@ -164,7 +164,7 @@ export function AgentAccounts({ thread }: { thread: MainThread }) {
             const rowActions = { disabled: locked || busy || !!confirmation }
             return <div key={account.id} className="py-[10px] data-featured:rounded-panel data-featured:bg-canvas data-featured:px-[12px] [&+&]:border-t [&+&]:border-line-soft" data-featured={account.id === summary?.id || undefined}>
               <strong>{account.label}</strong>
-              <div className="text-[12px]/normal text-muted">{provider}{isCurrent && ' · active'}{account.default && ' · default'} · {account.available ? 'available' : 'unavailable'}</div>
+              <div className="text-2xs/normal text-muted">{provider}{isCurrent && ' · active'}{account.default && ' · default'} · {account.available ? 'available' : 'unavailable'}</div>
               <Usage usage={account.usage} />
               <div className="flex flex-wrap items-baseline gap-[6px]">
                 {account.available && !isCurrent && <Button {...rowActions} aria-label={`switch to ${account.label}`} onClick={() => {

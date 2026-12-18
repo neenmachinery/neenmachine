@@ -41,13 +41,13 @@ function More({ left, more, loadMore }: { left: number | null; more: string; loa
 }
 
 function Cell({ iso }: { iso: string }) {
-  return <span className="cell wrap-anywhere text-end text-[12px] text-muted time [@container(max-width:300px)]:hidden w-[5.5rem] [@media(min-width:701px)]:[@container(max-width:700px)]:[.list-detail.open_&]:block [@media(min-width:701px)]:[@container(max-width:520px)]:[.list-detail.open_&]:hidden"><Ago iso={iso} /></span>
+  return <span className="cell wrap-anywhere text-end text-(length:--text-2xs) text-muted time [@container(max-width:300px)]:hidden w-[5.5rem] [@media(min-width:701px)]:[@container(max-width:700px)]:[.list-detail.open_&]:block [@media(min-width:701px)]:[@container(max-width:520px)]:[.list-detail.open_&]:hidden"><Ago iso={iso} /></span>
 }
 
 function GroupBar({ name, count, controls }: { name: string; count: number; controls?: ReactNode }) {
   return <div data-task-group="" className="sticky top-0 z-[2] flex min-h-[50px] flex-wrap items-center justify-between gap-x-2 bg-toolbar px-[16px] font-mono max-[700px]:px-[11px]">
     <h2 className="m-0 flex min-h-9 items-center gap-2 font-mono text-sm font-semibold capitalize">
-      {name}<span className="text-xs font-normal text-muted normal-case tabular-nums">{count} shown</span>
+      {name}<span className="text-2xs/[15px] font-normal text-muted normal-case tabular-nums">{count} shown</span>
     </h2>
     {controls && <div className="ml-auto [&_button]:capitalize">{controls}</div>}
   </div>
@@ -62,10 +62,10 @@ export function Projects({ data, path, q, filterControl, backFocus, onCreated, o
   return (
     <ListDetail items={rows} backLabel="back to projects" backFocus={backFocus}
       renderGroupHeader={(_, rows) => <GroupBar name="Projects" count={rows.length} controls={filterControl} />}
-      title={({ project }) => <><span className="tasks-key font-mono text-[12px]/[18px] shrink-0 text-muted font-normal">{project.key}</span><span className="row-title min-w-0 py-2 font-mono text-sm/[1.45] whitespace-normal wrap-anywhere">{project.name}</span></>}
+      title={({ project }) => <><span className="tasks-key font-mono text-2xs shrink-0 text-muted font-normal">{project.key}</span><span className="row-title min-w-0 py-2 font-mono text-sm/[1.45] whitespace-normal wrap-anywhere">{project.name}</span></>}
       meta={({ project }) => <>
         {project.archived && <span className="cell mr-2"><StatusBadge>archived</StatusBadge></span>}
-        <span className="cell wrap-anywhere text-end text-[12px] text-muted tasks-count w-[4.5rem] [@container(max-width:360px)]:w-auto [@container(max-width:360px)]:pr-(--spacing-gutter) [@container(max-width:360px)]:[&+.time]:hidden">{project.open_ticket_count} open</span>
+        <span className="cell wrap-anywhere text-end text-(length:--text-2xs) text-muted tasks-count w-[4.5rem] [@container(max-width:360px)]:w-auto [@container(max-width:360px)]:pr-(--spacing-gutter) [@container(max-width:360px)]:[&+.time]:hidden">{project.open_ticket_count} open</span>
         <Cell iso={project.updated_at} />
       </>}
       href={({ project }) => `/tasks?view=tickets&project=${encodeURIComponent(project.key)}`}
@@ -94,20 +94,20 @@ export function Tickets({ path, filters, projects, arcs, anchor, filterControl, 
   }, [paging.items])
   const filtered = filters.arc || filters.status.length || filters.priority.length || filters.labels.some(validLabel) || filters.q
   // Keep each ticket one hit target; the title moves below key and priority on narrow lists.
-  return (<div ref={box} className={`tasks-tickets contents [&_.list-detail]:grid-rows-[minmax(0,1fr)_auto] [&_.list-column]:[grid-area:1/1] [&_.list-bulk]:static [&_.list-bulk]:[grid-area:2/1] [&_.list-bulk_.button]:min-w-target-pointer [&_.list-detail]:border [&_.list-detail]:border-line-strong [&_.list-bulk]:border-t [&_.list-bulk]:border-line-strong [&_.list-bulk]:bg-toolbar [&_.list-bulk]:pb-[max(6px,env(safe-area-inset-bottom))] [&_.list-select-mode]:border [&_.list-select-mode]:border-line-control max-[350px]:[&_.list-bulk:not([data-idle])]:gap-1 max-[350px]:[&_.list-bulk:not([data-idle])]:px-1.5 max-[350px]:[&_.list-bulk:not([data-idle])]:text-xs max-[350px]:[&_.list-bulk:not([data-idle])_.button]:px-[5px] [@media(max-width:700px),(pointer:coarse)]:[&_.list-column]:[-webkit-touch-callout:none] [@media(max-width:700px),(pointer:coarse)]:[&_.list-column]:[-webkit-tap-highlight-color:transparent] [@media(min-width:1101px)]:[&_.detail-panel]:[grid-row:1/3] [@media(max-width:1100px)]:[&_.list-detail.open>.detail-panel]:[grid-row:1/3]
+  return (<div ref={box} className={`tasks-tickets contents [&_.list-detail]:grid-rows-[minmax(0,1fr)_auto] [&_.list-column]:[grid-area:1/1] [&_.list-bulk]:static [&_.list-bulk]:[grid-area:2/1] [&_.list-bulk_.button]:min-w-target-pointer [&_.list-detail]:border [&_.list-detail]:border-line-strong [&_.list-bulk]:border-t [&_.list-bulk]:border-line-strong [&_.list-bulk]:bg-toolbar [&_.list-bulk]:pb-[max(6px,env(safe-area-inset-bottom))] [&_.list-select-mode]:border [&_.list-select-mode]:border-line-control max-[350px]:[&_.list-bulk:not([data-idle])]:gap-1 max-[350px]:[&_.list-bulk:not([data-idle])]:px-1.5 max-[350px]:[&_.list-bulk:not([data-idle])]:text-2xs/[15px] max-[350px]:[&_.list-bulk:not([data-idle])_.button]:px-[5px] [@media(max-width:700px),(pointer:coarse)]:[&_.list-column]:[-webkit-touch-callout:none] [@media(max-width:700px),(pointer:coarse)]:[&_.list-column]:[-webkit-tap-highlight-color:transparent] [@media(min-width:1101px)]:[&_.detail-panel]:[grid-row:1/3] [@media(max-width:1100px)]:[&_.list-detail.open>.detail-panel]:[grid-row:1/3]
     [&_.row]:grid-cols-1 [&_.row>[data-id]]:box-border [&_.row>[data-id]]:grid [&_.row>[data-id]]:grid-cols-[104px_minmax(0,1fr)_108px] [&_.row>[data-id]]:gap-x-[16px] [&_.row>[data-id]]:py-[12.5px]
     [@container(max-width:600px)]:[&_.row>[data-id]]:grid-cols-[auto_1fr] [@container(max-width:600px)]:[&_.row>[data-id]]:gap-y-1 [@container(max-width:600px)]:[&_.row>[data-id]]:px-[11px] [@container(max-width:600px)]:[&_.row>[data-id]>span[aria-hidden=true]:first-child]:w-[11px]`}>
     <ListDetail items={rows} backLabel="back to tickets" backFocus={backFocus} group={({ ticket }) => statusName(ticket.queueStatus)}
       renderGroupHeader={(name, rows, first) => <>
         <GroupBar name={name || (filters.view === 'history' ? 'History' : filters.view === 'active' ? 'Active' : 'Tickets')} count={rows.length} controls={first && filterControl} />
-        {first && rows.length > 0 && <div aria-hidden="true" className="grid h-[41px] grid-cols-[104px_minmax(0,1fr)_108px] items-center gap-x-[16px] border-b border-line-strong px-[16px] font-mono text-xs text-muted [@container(max-width:600px)]:hidden">
+        {first && rows.length > 0 && <div aria-hidden="true" className="grid h-[41px] grid-cols-[104px_minmax(0,1fr)_108px] items-center gap-x-[16px] border-b border-line-strong px-[16px] font-mono text-2xs/[15px] text-muted [@container(max-width:600px)]:hidden">
           <span>Key</span><span>Title</span><span>Priority</span>
         </div>}
       </>}
       selectionMode="multiple" openOnClick bulkActions={(keys) => <TicketBulk keys={keys} rows={paging.items} />}
       title={({ ticket }) => <>
-        <span className="tasks-key font-mono text-[12px] text-muted tabular-nums">{ticket.key}</span>
-        <span className="row-title min-w-0 font-mono text-sm/[1.45] whitespace-normal wrap-anywhere [@container(max-width:600px)]:col-span-full [@container(max-width:600px)]:row-start-2">{ticket.title}{ticket.status !== ticket.queueStatus && <span className="ml-2 font-mono text-xs text-muted"><StatusBadge>{statusName(ticket.status)}</StatusBadge></span>}</span>
+        <span className="tasks-key font-mono text-(length:--text-2xs) text-muted tabular-nums">{ticket.key}</span>
+        <span className="row-title min-w-0 font-mono text-sm/[1.45] whitespace-normal wrap-anywhere [@container(max-width:600px)]:col-span-full [@container(max-width:600px)]:row-start-2">{ticket.title}{ticket.status !== ticket.queueStatus && <span className="ml-2 font-mono text-2xs/[15px] text-muted"><StatusBadge>{statusName(ticket.status)}</StatusBadge></span>}</span>
         <span aria-hidden="true" className="flex items-center">
           <StatusBadge tone={ticket.priority === 'urgent' ? 'bad' : ticket.priority === 'high' ? 'warn' : 'neutral'}>
             <span className="tasks-priority">{ticket.priority === 'none' ? 'no priority' : ticket.priority}</span>

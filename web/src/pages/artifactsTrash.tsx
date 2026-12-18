@@ -82,8 +82,8 @@ export function Trash() {
             group={(row) => (row.restored ? 'restored' : 'in trash')}
             title={(row) => <><Glyph name={row.entry.root_type === 'folder' ? 'folder' : row.entry.kind ?? 'file'} />
               <span className="flex min-w-0 flex-1 flex-col"><span className="row-title wrap-anywhere">{row.restored?.name ?? row.entry.name}</span>
-                {row.restored ? <span className="row-note wrap-anywhere text-muted text-[12px] font-normal">restored to {placeOf(row.restored)}{row.restored.renamed_from ? ` as ${row.restored.name}` : ''}</span>
-                  : <span className="row-where wrap-anywhere block text-muted text-[12px] font-normal">{where(row.entry)}</span>}</span></>}
+                {row.restored ? <span className="row-note wrap-anywhere text-muted text-(length:--text-2xs) font-normal">restored to {placeOf(row.restored)}{row.restored.renamed_from ? ` as ${row.restored.name}` : ''}</span>
+                  : <span className="row-where wrap-anywhere block text-muted text-(length:--text-2xs) font-normal">{where(row.entry)}</span>}</span></>}
             meta={(row) => <>
               <span className={artifactKind}>{type(row.entry)}</span>
               <When iso={row.entry.deleted_at} />
@@ -167,7 +167,7 @@ function PurgeDialog({ entry, onClose, onPurged }: { entry: TrashEntry; onClose:
   return <Dialog open title={`delete ${entry.name} permanently?`} intent="danger" busy={busy} onOpenChange={onClose}
     description={`${entry.root_type === 'folder' ? `${contents(entry)}. ` : ''}this cannot be undone.${entry.root_type === 'folder' || entry.kind === 'html' ? ' published pages keep their own copy.' : ''}`}>
     {(cancel, complete) => <>
-      {error && <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{error}</p>}
+      {error && <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{error}</p>}
       <div className="actions flex flex-wrap items-center gap-1.5 dialog-actions mt-2.5">{cancel}
         <Button className="danger" busy={busy} disabled={!online} onClick={async () => {
           setBusy(true)

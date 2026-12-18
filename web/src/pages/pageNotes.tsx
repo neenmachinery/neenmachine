@@ -47,7 +47,7 @@ export function PageNotes({ page, beside, viewing, here, opener, onClose }: {
     event.stopPropagation()
     close()
   }}>
-    <header className="flex h-[40px] flex-none items-center justify-between gap-[8px] border-b border-line-soft bg-toolbar pr-[8px] pl-[12px]"><h2 id="page-notes-title" className="m-0 text-[13px]/[18px]">notes</h2>
+    <header className="flex h-[40px] flex-none items-center justify-between gap-[8px] border-b border-line-soft bg-toolbar pr-[8px] pl-[12px]"><h2 id="page-notes-title" className="m-0 text-xs">notes</h2>
       <Button className="ghost" title="close notes (esc)" onClick={close}>close</Button></header>
     <Notes {...notes} autoFocus />
   </section>
@@ -163,12 +163,12 @@ function Composer({ page, viewing, here, field, caret, autoFocus, online, add }:
     setAnchor(here())
     setKeep({ section: true, media: true })
   }
-  const chip = (part: 'section' | 'media', label: string) => <button type="button" className="min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-w-full wrap-anywhere border border-line-strong px-[6px] py-[2px] bg-stripe hover:bg-hover aria-pressed:border-fg font-mono text-[12px]/[18px] text-muted cursor-pointer touch-manipulation aria-pressed:bg-selected aria-pressed:text-fg aria-[pressed=false]:line-through focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-1" aria-pressed={keep[part]}
+  const chip = (part: 'section' | 'media', label: string) => <button type="button" className="min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-w-full wrap-anywhere border border-line-strong px-[6px] py-[2px] bg-stripe hover:bg-hover aria-pressed:border-fg font-mono text-2xs text-muted cursor-pointer touch-manipulation aria-pressed:bg-selected aria-pressed:text-fg aria-[pressed=false]:line-through focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-1" aria-pressed={keep[part]}
     title={keep[part] ? 'press to leave this out of the note' : 'press to add this to the note'}
     onClick={() => setKeep(keep => ({ ...keep, [part]: !keep[part] }))}>{label}</button>
   return <form className="page-notes-compose grid gap-[6px]" onSubmit={event => { event.preventDefault(); save() }}>
     <label className="sr-only" htmlFor="page-note-text">add a note</label>
-    <textarea ref={field} id="page-note-text" data-primitive="" className="input box-border w-full min-h-[72px] font-mono text-[15px]/[24px] [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] resize-y rounded-control px-2 py-2 focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-1" rows={3} placeholder="add a note" autoFocus={autoFocus} value={draft.text}
+    <textarea ref={field} id="page-note-text" data-primitive="" className="input box-border w-full min-h-[72px] font-mono text-base [@media(max-width:700px)]:text-input-touch pointer-coarse:text-input-touch resize-y rounded-control px-2 py-2 focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-1" rows={3} placeholder="add a note" autoFocus={autoFocus} value={draft.text}
       aria-describedby="page-note-help" aria-invalid={over || undefined}
       onChange={event => setNoteDraft(page.id, { text: event.currentTarget.value, error: draft.error })}
       onKeyDown={event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !composing(event)) {
@@ -176,16 +176,16 @@ function Composer({ page, viewing, here, field, caret, autoFocus, online, add }:
         // A held key saves once.
         if (!event.repeat) save()
       } }} />
-    <div className="flex flex-wrap gap-[4px] font-mono text-[12px]/[18px]" role="group" aria-label="the note is about">
+    <div className="flex flex-wrap gap-[4px] font-mono text-2xs" role="group" aria-label="the note is about">
       {anchor.section && chip('section', `section ${anchor.section}`)}
       {anchor.media && chip('media', `${anchor.media.id} @ ${clock(anchor.media.t)}`)}
       {!anchor.section && !anchor.media && <span className="text-muted">whole page</span>}
     </div>
-    {viewing !== undefined && <p className="text-[12px] text-fg">you are viewing v{viewing}. notes go on the current version, v{page.version}.</p>}
-    {draft.error && <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{draft.error}</p>}
+    {viewing !== undefined && <p className="text-(length:--text-2xs) text-fg">you are viewing v{viewing}. notes go on the current version, v{page.version}.</p>}
+    {draft.error && <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{draft.error}</p>}
     {!online && <p className="text-muted" role="status">{notesOffline}</p>}
     <div className="flex items-center justify-between gap-[8px]">
-      <span id="page-note-help" className={`font-mono text-[12px]/[18px] tabular-nums ${over ? 'form-error text-danger' : 'text-muted'}`}>
+      <span id="page-note-help" className={`font-mono text-2xs tabular-nums ${over ? 'form-error text-danger' : 'text-muted'}`}>
         {count >= warnFrom ? `${count.toLocaleString()} / ${maxNote.toLocaleString()}${over ? ': too long to save' : ''}` : hint()}</span>
       <Button ref={actsOnOnePress} type="submit" className="primary" disabled={unsendable}>save</Button>
     </div>
@@ -210,7 +210,7 @@ function Note({ note, online, pending, failure, write, onLeave }: {
   const anchor = anchorLine(note)
   return <li ref={row} className={`page-note grid grid-cols-[minmax(0,1fr)] gap-[3px] border-t border-line-soft bg-stripe py-[10px] last:border-b [&_.button:focus-visible]:-outline-offset-2 ${note.pending ? 'opacity-60' : ''} ${resolved ? '[&_.page-note-text]:text-muted' : ''}`}
     aria-busy={note.pending || pending || undefined}>
-    <p className="page-note-meta flex flex-wrap gap-x-[.35em] text-muted font-mono text-[12px]/[18px] min-h-[1.5em] tabular-nums wrap-anywhere [&>:not(.page-note-author,.page-note-anchor)]:flex-none">
+    <p className="page-note-meta flex flex-wrap gap-x-[.35em] text-muted font-mono text-2xs min-h-[1.5em] tabular-nums wrap-anywhere [&>:not(.page-note-author,.page-note-anchor)]:flex-none">
       {!note.pending && note.author && <span className="page-note-author flex-[0_1_auto] min-w-0 wrap-anywhere" title={note.author}>{note.author}</span>}
       {!note.pending && <span>{note.author ? '· ' : ''}#{note.id}</span>}
       <span className="page-note-anchor min-w-0 wrap-anywhere" title={anchor}>{note.pending ? '' : '· '}{anchor}</span>
@@ -273,7 +273,7 @@ function NoteActions({ note, online, pending, failed, write }: { note: ShownNote
     </Button>
     <Button ref={ask} compact className="ghost danger" busy={pending} disabled={!online} aria-label={`delete note ${note.id}…`}
       onClick={() => setAsk(true)}>delete…</Button>
-    {resolved && (version || resolver) && <span className="flex gap-[.3em] min-w-0 ms-auto text-muted font-mono text-[12px]/[18px] whitespace-nowrap" title={[version, resolver].filter(Boolean).join(' ')}>
+    {resolved && (version || resolver) && <span className="flex gap-[.3em] min-w-0 ms-auto text-muted font-mono text-2xs whitespace-nowrap" title={[version, resolver].filter(Boolean).join(' ')}>
       {version && <span className="flex-none">{version}</span>}
       {resolver && <span className="truncate">{version && ' '}{resolver}</span>}
     </span>}

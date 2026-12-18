@@ -35,7 +35,7 @@ async function checkMeta(rows, rowWidth, label) {
   const failures = []
   for (const noteId of [999, 1234]) {
     const row = rows.filter({ hasText: `reader note ${noteId}` })
-    for (const fontSize of [12, 15, 18]) {
+    for (const fontSize of [11, 14, 17]) {
       const result = await row.evaluate((row, { noteId, rowWidth, fontSize }) => {
         const meta = row.querySelector('.page-note-meta')
         const [author, anchor] = meta.querySelectorAll('.page-note-author, .page-note-anchor')
@@ -65,11 +65,11 @@ async function checkMeta(rows, rowWidth, label) {
           meta.style.removeProperty('font-size')
         }
       }, { noteId, rowWidth, fontSize })
-      const name = `${label} meta ${rowWidth}px ${fontSize / 12 * 100}% #${noteId}`
+      const name = `${label} meta ${rowWidth}px ${Math.round(fontSize / 11 * 100)}% #${noteId}`
       console.log(`${name}: ${JSON.stringify(result)}`)
       if (result.overlaps.length) failures.push(`${name}: meta items must not overlap (${result.overlaps.join(', ')})`)
       if (result.clipped.length) failures.push(`${name}: protected items must be fully visible (${result.clipped.join(', ')})`)
-      if (result.rowWidth !== rowWidth || result.authorWidth <= 0 || (fontSize === 12 && result.authorWidth < result.eightCh)) {
+      if (result.rowWidth !== rowWidth || result.authorWidth <= 0 || (fontSize === 11 && result.authorWidth < result.eightCh)) {
         failures.push(`${name}: wrong row width or author is too narrow`)
       }
     }
@@ -122,7 +122,7 @@ async function round(browser, width, colorScheme, gap, label) {
       return !sheet || !sheet.hasAttribute('data-starting-style') && sheet.getAnimations().length === 0
     })
     const metaFontSize = await rows.locator('.page-note-meta').evaluateAll(items => [...new Set(items.map(item => getComputedStyle(item).fontSize))])
-    await page.addStyleTag({ content: '.page-note .page-note-meta { font-size: 15px; }' }) // 125% of the default 12px.
+    await page.addStyleTag({ content: '.page-note .page-note-meta { font-size: 14px; }' }) // about 125% of the default 11px.
     const timeLabels = () => rows.locator('.page-note-meta time').allTextContents()
     assert.deepEqual(await timeLabels(), ['just now', '58 min ago', '58 min ago', 'just now'])
     const before = await geometry(rows)
@@ -235,8 +235,8 @@ async function round(browser, width, colorScheme, gap, label) {
     }
     console.log(`${label}: meta ${metaFontSize}, resolution ${resolutionFontSize}, short author fits ${shortAuthorFits}, clipped resolve scrollTop ${touch ? 'desktop only' : `${scrollBefore} -> ${scrollAfter}`}`)
     assert.deepEqual({ metaFontSize, resolutionFontSize, shortAuthorFits, scrollAfter },
-      { metaFontSize: ['12px'], resolutionFontSize: ['12px'], shortAuthorFits: true, scrollAfter: scrollBefore },
-      'match main’s 12px type, keep the full short author, and do not scroll on a clipped resolve')
+      { metaFontSize: ['11px'], resolutionFontSize: ['11px'], shortAuthorFits: true, scrollAfter: scrollBefore },
+      'match the 11px meta type, keep the full short author, and do not scroll on a clipped resolve')
     console.log(`${label}: PASS (resolve and reopen)`)
   } finally {
     await page.close()

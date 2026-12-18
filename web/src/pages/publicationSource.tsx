@@ -141,7 +141,7 @@ function ArtifactSearch({ source, onSource }: { source?: Crumb; onSource: (sourc
       }}
       onClear={field.selected && (() => send({ type: 'clear' }))} />
     {/* An open list shows the failure and its retry as a row, so it never covers them here. */}
-    {failed ? !field.open && <><p role="alert" className="form-error m-0 text-[12px] text-danger empty:hidden">{field.error}</p><Button onMouseDown={event => event.preventDefault()} onClick={event => {
+    {failed ? !field.open && <><p role="alert" className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden">{field.error}</p><Button onMouseDown={event => event.preventDefault()} onClick={event => {
       // The field keeps focus and its query (a press does not blur it; a keyboard retry returns to it).
       event.currentTarget.parentElement?.querySelector('input')?.focus()
       again()
@@ -183,7 +183,7 @@ function FolderBrowser({ source, onSource }: { source?: Crumb; onSource: (source
           : <button type="button" onClick={() => setFolder(crumb.id)}><bdi>{crumb.name}</bdi></button>}
       </span>)}
     </nav>
-    {query.isError ? <><p role="alert" className="form-error m-0 text-[12px] text-danger empty:hidden">{failure(query.error)}</p><Button onClick={() => void query.refetch()}>retry sources</Button></>
+    {query.isError ? <><p role="alert" className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden">{failure(query.error)}</p><Button onClick={() => void query.refetch()}>retry sources</Button></>
       : query.isPending ? <p role="status">{query.isPaused ? 'offline. reconnect to browse sources.' : 'loading sources…'}</p>
       : data === null && <p role="status">this folder no longer exists.</p>}
     {here && <div className="actions flex flex-wrap items-center gap-1.5">

@@ -119,9 +119,9 @@ export function AgentLogin({ login, canPaste, providers, enabled }: {
 }) {
   const { attempt, pending, error, busy, start, callback, cancel } = login
   return <section className="border-t border-line-soft py-[12px] [&_p]:my-[6px]">
-    <h3 className="mx-0 mt-0 mb-[6px] text-[13px]">sign in</h3>
-    {!canPaste && <p className="text-[12px]/normal text-muted">open sign-in in a browser on the agent host, or run <code>bin/nm agent-login &lt;provider&gt;</code> there.</p>}
-    {canPaste && !pending && <p className="text-[12px]/normal text-muted">open sign-in, then paste the URL your browser shows.</p>}
+    <h3 className="mx-0 mt-0 mb-[6px] text-(length:--text-xs)">sign in</h3>
+    {!canPaste && <p className="text-2xs/normal text-muted">open sign-in in a browser on the agent host, or run <code>bin/nm agent-login &lt;provider&gt;</code> there.</p>}
+    {canPaste && !pending && <p className="text-2xs/normal text-muted">open sign-in, then paste the URL your browser shows.</p>}
     {pending ? <>
       <p role="status">{attempt?.submitted ? `finishing ${pending} sign-in…` : `waiting for ${pending} sign-in…`}</p>
       {canPaste && !attempt?.submitted && <form className="my-[8px] grid justify-items-start gap-[6px]" autoComplete="off" onSubmit={callback}>
@@ -136,7 +136,7 @@ export function AgentLogin({ login, canPaste, providers, enabled }: {
     </div>}
     {attempt?.state === 'succeeded' && <p role="status">signed in to {attempt.provider}.</p>}
     {attempt?.state === 'cancelled' && <p role="status">sign-in cancelled.</p>}
-    {attempt?.state === 'failed' && !error && <Note tone="danger" role="alert" className="my-2! text-[13px]/[20px]!">sign-in failed. start again or use the host command.</Note>}
-    {error && <Note tone="danger" role="alert" className="my-2! text-[13px]/[20px]!">{error}</Note>}
+    {attempt?.state === 'failed' && !error && <Note tone="danger" role="alert" className="my-2! text-xs!">sign-in failed. start again or use the host command.</Note>}
+    {error && <Note tone="danger" role="alert" className="my-2! text-xs!">{error}</Note>}
   </section>
 }

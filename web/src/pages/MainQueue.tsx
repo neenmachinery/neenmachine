@@ -25,11 +25,11 @@ function Row({ item, thread, act }: { item: QueueItem; thread: MainThread; act: 
   return <li tabIndex={-1} aria-label={`${state} ${who} message: ${item.preview.slice(0, 80)}`}
     className="flex min-w-0 items-start gap-x-3 px-3 py-2 outline-none odd:bg-stripe focus-visible:focus-indicator focus-visible:-outline-offset-2 max-[700px]:flex-wrap" data-event={item.event_id}>
     <div className="grid min-w-0 flex-1 gap-1">
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 font-mono text-[12px]/[18px] text-muted">
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 font-mono text-2xs text-muted">
         <StatusBadge>{who}</StatusBadge>
         <span className="tabular-nums">{state}</span>
       </div>
-      <p className="m-0 line-clamp-2 whitespace-pre-wrap font-mono text-[13px]/[20px] wrap-anywhere">{item.preview}</p>
+      <p className="m-0 line-clamp-2 whitespace-pre-wrap font-mono text-xs wrap-anywhere">{item.preview}</p>
     </div>
     {/* Separate controls: cancel removes a message before it starts; stop ends the running turn (any channel). */}
     {started ? <Button className="shrink-0" busy={busy} disabled={stopping}
@@ -54,9 +54,9 @@ export function MainQueue({ thread, collapsed, fallback }: { thread: MainThread;
   }
   return <section ref={section} className="mx-auto box-border grid w-full max-w-[46rem] flex-none gap-2 px-gutter pt-2" aria-label="queue">
     {/* First, so the phone shows it right below the summary row. */}
-    {queueError && <Note tone="danger" className="my-0! max-w-none! text-[13px]/[20px]!"><p className="m-0" role="alert">{queueError}</p></Note>}
+    {queueError && <Note tone="danger" className="my-0! max-w-none! text-xs!"><p className="m-0" role="alert">{queueError}</p></Note>}
     {!collapsed && <>
-      <h2 ref={heading} tabIndex={-1} className="m-0 flex flex-wrap items-baseline gap-x-2 font-mono text-[13px]/[20px] font-normal text-muted outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
+      <h2 ref={heading} tabIndex={-1} className="m-0 flex flex-wrap items-baseline gap-x-2 font-mono text-xs font-normal text-muted outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
         queue {conversationId && <span className="tabular-nums">{active ? 'running 1' : 'idle'} · waiting {waiting.length}</span>}
       </h2>
       {(active || waiting.length > 0) && <ol className="m-0 grid list-none border border-line-soft p-0" role="list">
@@ -64,7 +64,7 @@ export function MainQueue({ thread, collapsed, fallback }: { thread: MainThread;
         {waiting.map((item) => <Row key={item.event_id} item={item} thread={thread} act={act} />)}
       </ol>}
     </>}
-    {stoppedFromWeb && <Note tone="warn" className="my-0! max-w-none! text-[13px]/[20px]!">
+    {stoppedFromWeb && <Note tone="warn" className="my-0! max-w-none! text-xs!">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
         <p className="m-0" role="status">stopped the imessage turn. no partial reply was sent.</p>
         <Button onClick={() => { thread.dismissStopNotice(); afterRender(() => land(heading.current, fallback())) }}>dismiss</Button>

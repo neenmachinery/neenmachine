@@ -105,20 +105,20 @@ const kitCss = readFileSync(new URL('../kit/v2/nm-page.css', import.meta.url), '
 const syntax = { keyword: 'keyword', string: 'string', number: 'number', title: 'function', type: 'type', comment: 'comment',
   operator: 'operator', attr: 'attribute', addition: 'added', deletion: 'deleted', params: 'fg' }
 const probes = `
-  <h1>overview</h1><h2>services</h2><header class="content-header"><h1 class="m-0 text-[20px]/[26px]">tickets</h1></header>
+  <h1>overview</h1><h2>services</h2><header class="content-header"><h1 class="m-0 text-xl">tickets</h1></header>
   <div class="markdown"><h3>checks</h3><h4>setup</h4><h5>status</h5><h6>report</h6>
-    <p class="text-[15px]/[1.6]">Run <code>status</code> before reopening the workspace.</p><ul><li class="text-[15px]/[1.6]">check the backup first</li></ul>
+    <p class="text-base/[1.6]">Run <code>status</code> before reopening the workspace.</p><ul><li class="text-base/[1.6]">check the backup first</li></ul>
     <table><tr><th>revision</th></tr></table></div>
-  <p class="agent-user-text text-[15px]/[1.6]">Check service health.</p>
-  <div class="agent-assistant"><div class="markdown text-[15px]/[1.6]"><p>The agent is ready.</p><div class="agent-markdown-plain">All checks passed.</div></div></div>
+  <p class="agent-user-text text-base/[1.6]">Check service health.</p>
+  <div class="agent-assistant"><div class="markdown text-base/[1.6]"><p>The agent is ready.</p><div class="agent-markdown-plain">All checks passed.</div></div></div>
   <pre id="syntax"><code class="hljs">${Object.keys(syntax).map(name => `<span class="hljs-${name}">${name}</span>`).join(' ')}</code></pre>
-  <p class="page-note-text text-[15px]/[1.6]">The proof skips a step.</p><p class="lede font-mono text-[15px]/[24px]">Review the active services.</p>
-  <label for="visual-input">search</label><input class="input rounded-control font-mono text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]" id="visual-input" value="service">
-  <textarea class="input rounded-control font-mono text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">follow-up checklist</textarea>
-  <div class="agent-compose"><textarea class="input rounded-control font-mono text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">check the backup</textarea></div>
-  <div class="page-notes-compose"><textarea class="input rounded-control font-mono text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]">add a note</textarea></div>
-  <input class="board-title-input input rounded-control font-mono text-[15px]/[24px] [@media(max-width:700px)]:text-[16px]/[24px]" value="ux board">
-  <span id="visual-primary"></span><span class="font-mono text-[12px]/[18px] text-muted" id="visual-key">UX-1</span><time>${now}</time>
+  <p class="page-note-text text-base/[1.6]">The proof skips a step.</p><p class="lede font-mono text-base">Review the active services.</p>
+  <label for="visual-input">search</label><input class="input rounded-control font-mono text-base [@media(max-width:700px)]:text-input-touch" id="visual-input" value="service">
+  <textarea class="input rounded-control font-mono text-base [@media(max-width:700px)]:text-input-touch">follow-up checklist</textarea>
+  <div class="agent-compose"><textarea class="input rounded-control font-mono text-base [@media(max-width:700px)]:text-input-touch">check the backup</textarea></div>
+  <div class="page-notes-compose"><textarea class="input rounded-control font-mono text-base [@media(max-width:700px)]:text-input-touch">add a note</textarea></div>
+  <input class="board-title-input input rounded-control font-mono text-base [@media(max-width:700px)]:text-input-touch" value="ux board">
+  <span id="visual-primary"></span><span class="font-mono text-2xs text-muted" id="visual-key">UX-1</span><time>${now}</time>
   <i class="agent-spinner rounded-[50%]"></i><span class="board-connection before:mr-[5px] before:mb-px before:inline-block before:size-[6px] before:rounded-[50%] before:bg-positive">live</span>
   <button class="viewer-nav">next</button>
   <div class="board-canvas"><div class="excalidraw"><div class="App-menu_top"><div class="App-toolbar">toolbar</div></div></div></div>`
@@ -213,12 +213,12 @@ async function check(page, colorScheme, phone) {
   console.log(`${colorScheme} rendered kit code contrast: ${kitContrast.toFixed(2)}:1`)
   console.log(`${colorScheme} rendered code contrast: ${JSON.stringify(codeRatios)}`)
   for (const selector of ['.markdown p', '.markdown li', '.agent-assistant > .markdown', '.agent-markdown-plain', '.agent-user-text', '.page-note-text'])
-    await addProbe(`#visual ${selector}`, ['Ioskeley Mono', '15px', '24px'])
-  await addProbe('#visual .lede', ['Ioskeley Mono', '15px', '24px'])
-  await addProbe('#visual :is(.input, .choice-input)', ['Ioskeley Mono', phone ? '16px' : '15px', '24px'])
-  for (const [selector, size, leading] of [['#visual > h1', 20, 26], ['#visual > h2', 18, 24], ['#visual .content-header h1', 20, 26]])
+    await addProbe(`#visual ${selector}`, ['Ioskeley Mono', '14px', '22.4px'])
+  await addProbe('#visual .lede', ['Ioskeley Mono', '14px', '22px'])
+  await addProbe('#visual :is(.input, .choice-input)', ['Ioskeley Mono', phone ? '16px' : '14px', phone ? '24px' : '22px'])
+  for (const [selector, size, leading] of [['#visual > h1', 19, 25], ['#visual > h2', 17, 23], ['#visual .content-header h1', 19, 25]])
     await addProbe(selector, ['Ioskeley Mono', `${size}px`, `${leading}px`])
-  for (const [selector, size, leading] of [['.sidebar nav a', 13, 20], ['#visual .button', 13, 20], ['#visual label, #visual th', 12, 18], ['#visual code', 13, 18], ['.revision, #visual-key, #visual time', 12, 18]])
+  for (const [selector, size, leading] of [['.sidebar nav a', 12, 18], ['#visual .button', 12, 18], ['#visual label, #visual th', 11, 17], ['#visual code', 12, 18], ['.revision, #visual-key, #visual time', 11, 17]])
     await addProbe(selector, ['Ioskeley Mono', `${size}px`, `${leading}px`])
   const numerals = await page.locator('.revision, #visual :is(time, code, #visual-key)').evaluateAll(els => els.map(el => getComputedStyle(el).fontVariantNumeric))
   assert(numerals.every(value => value === 'tabular-nums'), 'tabular numerals in keys and metadata')
@@ -782,7 +782,7 @@ for (const engine of process.env.SWEEP_BROWSER === 'chromium' ? [chromium] : [ch
         await page.getByRole('link', { name: /Relay typography proof/ }).click()
         const relayBody = page.getByRole('region', { name: 'message history' }).getByText(relayMessage.body, { exact: true })
         await relayBody.waitFor()
-        await assertTypography(relayBody, ['Ioskeley Mono', '15px', '24px'])
+        await assertTypography(relayBody, ['Ioskeley Mono', '14px', '22.4px'])
         // Load route-owned styles through Vite's route chunks rather than copying CSS into the probes.
         const lazySheets = []
         for (const [path, sheet] of [['/board/fixture', 'board']]) {

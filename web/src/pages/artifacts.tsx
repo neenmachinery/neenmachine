@@ -42,12 +42,12 @@ export const artifactWorkspace = [
   'min-[701px]:[&>.list-detail.open>.detail-panel]:border-line-soft min-[701px]:[&_.resize-handle]:hidden',
 ].join(' ')
 export const artifactStatus = 'artifact-status m-0 px-[var(--spacing-gutter)] py-[8px]'
-export const artifactKind = 'cell kind font-mono text-[12px]/[18px] text-muted w-[4.5rem] [@media(max-width:700px)]:hidden [@container(max-width:600px)]:hidden'
+export const artifactKind = 'cell kind font-mono text-2xs text-muted w-[4.5rem] [@media(max-width:700px)]:hidden [@container(max-width:600px)]:hidden'
 
 // Quiet, collapsed curl help for sending files from another machine. `copy` is the command as plain text.
 export function Curl({ copy, children }: { copy: string; children: ReactNode }) {
   return (
-    <details className="curl mt-[12px] text-muted text-[12px] [&:not([open])>:not(summary)]:hidden">
+    <details className="curl mt-[12px] text-muted text-(length:--text-2xs) [&:not([open])>:not(summary)]:hidden">
       <summary className="w-fit cursor-pointer pointer-coarse:py-[calc((var(--spacing-target-coarse)-1lh)/2)]">use curl</summary>
       <CurlRecipe copy={copy}>{children}</CurlRecipe>
     </details>
@@ -67,12 +67,12 @@ export function When({ iso }: { iso: string }) {
   const at = new Date(iso)
   const now = new Date()
   const text = at.toDateString() === now.toDateString() ? clock.format(at) : at.getFullYear() === now.getFullYear() ? day.format(at) : dayYear.format(at)
-  return <time className="cell wrap-anywhere text-end text-[12px] text-muted time [@container(max-width:300px)]:hidden w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:pl-2" dateTime={iso} title={new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short' }).format(at)}>{text}</time>
+  return <time className="cell wrap-anywhere text-end text-(length:--text-2xs) text-muted time [@container(max-width:300px)]:hidden w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:pl-2" dateTime={iso} title={new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short' }).format(at)}>{text}</time>
 }
 
 // Keep the current label's room first. Fold parents as a group when their full labels won't fit.
 export function Crumbs({ path, current }: { path: Crumb[]; current?: ReactNode }) {
-  return <span className="crumbs -ml-[6px] flex min-w-0 max-w-full flex-1 flex-wrap items-center gap-[2px] font-mono text-[13px]/[18px] wrap-anywhere [.page-title_&]:flex-[0_1_auto] [&_:is(a,[aria-current])]:px-[6px] [&_:is(a,[aria-current])]:py-[2px] [&_a]:inline-flex [&_a]:items-center [&_a]:min-h-target-pointer pointer-coarse:[&_a]:min-h-target-coarse [&_a]:text-muted [&_a]:no-underline [&_a]:hover:bg-hover [&_a]:hover:text-fg [&_a]:focus-visible:-outline-offset-2 [&_[aria-current]]:text-fg">
+  return <span className="crumbs -ml-[6px] flex min-w-0 max-w-full flex-1 flex-wrap items-center gap-[2px] font-mono text-xs wrap-anywhere [.page-title_&]:flex-[0_1_auto] [&_:is(a,[aria-current])]:px-[6px] [&_:is(a,[aria-current])]:py-[2px] [&_a]:inline-flex [&_a]:items-center [&_a]:min-h-target-pointer pointer-coarse:[&_a]:min-h-target-coarse [&_a]:text-muted [&_a]:no-underline [&_a]:hover:bg-hover [&_a]:hover:text-fg [&_a]:focus-visible:-outline-offset-2 [&_[aria-current]]:text-fg">
     <Link to="/artifacts" aria-current={!path.length && !current ? 'page' : undefined}>artifacts</Link>
     {path.map((crumb, i) => <span key={crumb.id} className="crumb flex min-w-0 max-w-full items-center gap-[2px] [&>.glyph]:size-[12px] [&>.glyph]:shrink-0 [&>.glyph]:text-muted">
       <Glyph name="chevron" />
@@ -268,14 +268,14 @@ function Browser() {
     ? [...folderCount + items.length ? ['↑ and ↓ to browse'] : [], ...current ? ['← for the parent column'] : [], ...ringed ? ['space for a full preview'] : []]
     : ['↑ and ↓ to browse', 'enter to open']
   const overview = (ringed = false) => <aside className="artifact-overview flex-1 min-w-0 overflow-auto px-7 py-6 border-l border-line-soft [.finder-main>&]:border-l-0 [@media(max-width:700px)]:hidden" aria-label="folder overview">
-    <h2 className="m-0 text-[18px]/[24px] wrap-anywhere">{current?.name ?? 'artifacts'}</h2>
-    <p className="mt-2 mb-0 font-mono text-[12px]/[18px]">{count(folderCount, 'folder', 'folders')} · {q ? count(total, 'match', 'matches') : count(total, 'file', 'files')}</p>
-    {!q && <p className="mt-1 mb-0 font-mono text-[12px]/[18px] text-muted">{size(items.reduce((bytes, file) => bytes + file.size, 0))} in {items.length === total ? 'this folder' : 'loaded files'}</p>}
-    {!q && items.length > 0 && <><h3 className="mt-7 mb-2 font-mono text-[12px]/[18px] text-muted">recent uploads</h3><ul className="m-0 p-0 list-none">{items.slice(0, 3).map((file) => <li key={file.id} className="wrap-anywhere odd:bg-stripe">
-      <Link className="flex box-border min-h-target-pointer items-center px-3 py-1.5 font-mono text-[16px]/[1.35] text-fg no-underline hover:bg-hover pointer-coarse:min-h-target-coarse focus-visible:-outline-offset-2" to={selectIn(folder, file.id)}>{file.name}</Link></li>)}</ul></>}
+    <h2 className="m-0 text-lg wrap-anywhere">{current?.name ?? 'artifacts'}</h2>
+    <p className="mt-2 mb-0 font-mono text-2xs">{count(folderCount, 'folder', 'folders')} · {q ? count(total, 'match', 'matches') : count(total, 'file', 'files')}</p>
+    {!q && <p className="mt-1 mb-0 font-mono text-2xs text-muted">{size(items.reduce((bytes, file) => bytes + file.size, 0))} in {items.length === total ? 'this folder' : 'loaded files'}</p>}
+    {!q && items.length > 0 && <><h3 className="mt-7 mb-2 font-mono text-2xs text-muted">recent uploads</h3><ul className="m-0 p-0 list-none">{items.slice(0, 3).map((file) => <li key={file.id} className="wrap-anywhere odd:bg-stripe">
+      <Link className="flex box-border min-h-target-pointer items-center px-3 py-1.5 font-mono text-md/[1.35] text-fg no-underline hover:bg-hover pointer-coarse:min-h-target-coarse focus-visible:-outline-offset-2" to={selectIn(folder, file.id)}>{file.name}</Link></li>)}</ul></>}
     {/* The keys that work in the view on screen: Finder columns rename with enter, as in macOS Finder; the list opens
         with it. A touch screen has no keys to name. */}
-    {!matchMedia('(hover: none)').matches && hints(ringed).length > 0 && <p className="mt-6 mb-0 font-mono text-[12px]/[18px] text-muted">open a folder or file with one click. use {new Intl.ListFormat('en').format(hints(ringed))}.</p>}
+    {!matchMedia('(hover: none)').matches && hints(ringed).length > 0 && <p className="mt-6 mb-0 font-mono text-2xs text-muted">open a folder or file with one click. use {new Intl.ListFormat('en').format(hints(ringed))}.</p>}
   </aside>
   if (listing === null) return <ArtifactRouteError message="this folder does not exist. it was deleted, or the link is wrong." />
 
@@ -283,7 +283,7 @@ function Browser() {
     <main className={`artifacts mx-auto box-border flex h-full w-full max-w-data flex-col px-[48px] pt-6 max-[1172px]:px-5 max-[700px]:pt-3 [container:artifacts/inline-size] [&_.list-detail]:flex-1 [&_.list-detail]:min-h-0 [&_.list-column]:h-full [&_.list-column]:overflow-auto [&_.event-kind_.glyph]:text-muted [&_.form-error:not(:empty)]:mt-2 ${artifactBrowser} [@media(max-width:700px)]:data-detail:[&>:not(.artifact-workspace)]:invisible [@media(max-width:700px)]:data-detail:[&_.list-column]:invisible`} data-detail={!!selected || undefined}>
       <title>{`${current ? current.name : 'artifacts'} · neenmachine`}</title>
       <PageHeader title="Artifacts" description="Browse files and folders." action={
-        <Button className="primary artifact-upload max-[700px]:min-h-target-coarse max-[700px]:px-2.5 max-[700px]:text-[12px] [@media(max-width:359px)]:w-[var(--spacing-control)] [@media(max-width:359px)]:p-0 [@media(max-width:359px)]:[&>.label]:hidden" disabled={!canUpload} aria-label="upload" title="upload" onClick={() => picker.current?.click()}>
+        <Button className="primary artifact-upload max-[700px]:min-h-target-coarse max-[700px]:px-2.5 max-[700px]:text-(length:--text-2xs) [@media(max-width:359px)]:w-[var(--spacing-control)] [@media(max-width:359px)]:p-0 [@media(max-width:359px)]:[&>.label]:hidden" disabled={!canUpload} aria-label="upload" title="upload" onClick={() => picker.current?.click()}>
           <Glyph name="upload" /><span className="label">upload</span>
         </Button>
       } />
@@ -305,7 +305,7 @@ function Browser() {
           resultTarget={() => document.querySelector<HTMLElement>('.list-column [tabindex="0"], .finder-rows[data-current]:has([role="option"])')}>
           <fieldset className="m-0 flex flex-wrap border-0 p-0">
             <legend className="sr-only">search in</legend>
-            {[false, true].map(all => <label key={String(all)} className="relative flex min-h-(--spacing-row) cursor-pointer items-center px-2 font-mono text-[13px] text-muted has-checked:text-fg has-checked:underline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-fg -outline-offset-2 forced-colors:has-[:focus-visible]:outline-[Highlight]">
+            {[false, true].map(all => <label key={String(all)} className="relative flex min-h-(--spacing-row) cursor-pointer items-center px-2 font-mono text-(length:--text-xs) text-muted has-checked:text-fg has-checked:underline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-fg -outline-offset-2 forced-colors:has-[:focus-visible]:outline-[Highlight]">
               <input className="absolute inset-0 m-0 size-full cursor-inherit opacity-0" type="radio" name="artifact-scope" checked={everywhere === all} onChange={() => setEverywhere(all)} />
               {all ? 'everywhere' : current ? 'this folder' : 'top level'}
             </label>)}
@@ -344,7 +344,7 @@ function Browser() {
       {limits.isError && online && <p className={artifactStatus} role="status">upload unavailable. <Button onClick={() => void limits.refetch()}>retry upload setup</Button></p>}
 
       {hasUploads && <ul className="uploads flex-none max-h-[30%] overflow-auto grid gap-[4px] m-0 py-[4px] px-[var(--spacing-gutter)] list-none" aria-label="uploads to this folder">
-        {uploads.filter((upload) => upload.folder === folder).map(({ id, file, state, progress, message }) => <li key={id} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-2 text-[13px] odd:bg-stripe">
+        {uploads.filter((upload) => upload.folder === folder).map(({ id, file, state, progress, message }) => <li key={id} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-2 text-(length:--text-xs) odd:bg-stripe">
           <span className="upload-name min-w-0 flex-1 wrap-anywhere">{file.name}</span>
           {(state === 'queued' || state === 'sending') && <progress className="flex-[0_1_8rem] min-w-0 h-[.6rem] accent-positive bg-selected [&::-webkit-progress-bar]:bg-selected [&::-webkit-progress-value]:bg-positive [&::-moz-progress-bar]:bg-positive" max={1} value={state === 'queued' ? 0 : progress} aria-label={`${file.name} upload`} />}
           <StatusBadge tone={state === 'refused' ? 'bad' : 'neutral'} role="status">{message ?? (state === 'queued' ? 'queued' : progress === undefined ? 'uploading…' : `${Math.floor(progress * 100)}%`)}</StatusBadge>
@@ -369,19 +369,19 @@ function Browser() {
           }, bulkActions: () => <Button disabled={!online} onClick={() => setBatch([...selection.values()])}>move selected</Button> } : { selectionMode: 'single' as const })}
           prefetchItem={prefetchItem}
           group={(row) => (row.folder ? 'folders' : data.q ? (data.everywhere ? 'matches everywhere' : 'matches') : 'files')}
-          renderGroupHeader={(name, rows) => <h2 className="group-label sticky top-0 z-[2] m-0 flex h-(--group-label-height) items-center gap-2 bg-toolbar px-4 font-mono text-[14px]/[20px] font-semibold capitalize">{name} <span className="text-[12px] font-normal text-muted tabular-nums">{rows.length}</span></h2>}
+          renderGroupHeader={(name, rows) => <h2 className="group-label sticky top-0 z-[2] m-0 flex h-(--group-label-height) items-center gap-2 bg-toolbar px-4 font-mono text-sm font-semibold capitalize">{name} <span className="text-(length:--text-2xs) font-normal text-muted tabular-nums">{rows.length}</span></h2>}
           title={(row) => row.folder
-            ? <><Glyph name="folder" /><span className="row-title min-w-0 wrap-anywhere font-mono text-[16px]/[1.35]">{row.folder.name}</span><Glyph name="chevron" /></>
-            : <><Glyph name={row.file.kind} /><span className="flex min-w-0 flex-1 flex-col"><span className="row-title min-w-0 wrap-anywhere font-mono text-[16px]/[1.35]">{row.file.name}</span>
+            ? <><Glyph name="folder" /><span className="row-title min-w-0 wrap-anywhere font-mono text-md/[1.35]">{row.folder.name}</span><Glyph name="chevron" /></>
+            : <><Glyph name={row.file.kind} /><span className="flex min-w-0 flex-1 flex-col"><span className="row-title min-w-0 wrap-anywhere font-mono text-md/[1.35]">{row.file.name}</span>
               {/* Where a narrow list has no room for the "where" column, the folder goes under the name. */}
-              {data.everywhere && <span className="row-where wrap-anywhere hidden text-muted text-[12px] font-normal [@container(max-width:680px)]:block">{where(row.file)}</span>}</span></>}
+              {data.everywhere && <span className="row-where wrap-anywhere hidden text-muted text-(length:--text-2xs) font-normal [@container(max-width:680px)]:block">{where(row.file)}</span>}</span></>}
           meta={(row) => row.folder ? <>
-            <span className={`${artifactKind} invisible`} /><span className="cell wrap-anywhere text-end font-mono text-[12px]/[18px] text-muted size w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:empty:hidden" /><When iso={row.folder.created_at} />
+            <span className={`${artifactKind} invisible`} /><span className="cell wrap-anywhere text-end font-mono text-2xs text-muted size w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:empty:hidden" /><When iso={row.folder.created_at} />
           </> : <>
             {/* Cut from the start, so the nearest folder stays in view. */}
-            {data.everywhere && <span className="cell wrap-anywhere text-end font-mono text-[12px]/[18px] text-muted where w-[12rem] pr-[12px] text-right [@media(max-width:700px)]:hidden [@container(max-width:680px)]:hidden" title={where(row.file)}>{where(row.file)}</span>}
+            {data.everywhere && <span className="cell wrap-anywhere text-end font-mono text-2xs text-muted where w-[12rem] pr-[12px] text-right [@media(max-width:700px)]:hidden [@container(max-width:680px)]:hidden" title={where(row.file)}>{where(row.file)}</span>}
             <span className={artifactKind}>{kindLabel(row.file)}</span>
-            <span className="cell wrap-anywhere text-end font-mono text-[12px]/[18px] text-muted size w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:pl-2 [@media(max-width:700px)]:empty:hidden">{size(row.file.size)}</span>
+            <span className="cell wrap-anywhere text-end font-mono text-2xs text-muted size w-[5.5rem] [@media(max-width:700px)]:w-auto [@media(max-width:700px)]:pl-2 [@media(max-width:700px)]:empty:hidden">{size(row.file.size)}</span>
             <When iso={row.file.created_at} />
           </>}
           href={(row) => (row.folder ? folderUrl(row.folder.id) : `/artifacts/${row.file.id}`)}
@@ -421,7 +421,7 @@ function Browser() {
 
       {folderCommand && <RenameFolderDialog key={folderCommand.folder.id} folder={folderCommand.folder} onClose={() => setFolderCommand(null)} />}
       {publishFolder && <Publication command={{ action: 'publish', kind: 'folder', source: publishFolder }} onClose={() => setPublishFolder(undefined)} />}
-      {dragging && <div className="drop-target fixed inset-[12px] z-20 grid place-items-center pointer-events-none border border-dashed border-fg rounded-control bg-[color-mix(in_srgb,var(--color-canvas)_88%,transparent)] text-fg text-[15px]" aria-hidden="true">drop to upload{current ? ` into ${current.name}` : ''}</div>}
+      {dragging && <div className="drop-target fixed inset-[12px] z-20 grid place-items-center pointer-events-none border border-dashed border-fg rounded-control bg-[color-mix(in_srgb,var(--color-canvas)_88%,transparent)] text-fg text-(length:--text-base)" aria-hidden="true">drop to upload{current ? ` into ${current.name}` : ''}</div>}
     </main>
   )
 }
@@ -445,9 +445,9 @@ function NewFolder({ parent, onCreated, disabled }: { parent: string; onCreated:
         setBusy(false)
       }
     }}>
-      <label className="text-muted text-[12px]" htmlFor="new-folder-name">folder name</label>
+      <label className="text-muted text-(length:--text-2xs)" htmlFor="new-folder-name">folder name</label>
       <NameInput id="new-folder-name" invalid={!!error} describedBy="new-folder-error" />
-      <p id="new-folder-error" className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{error}</p>
+      <p id="new-folder-error" className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{error}</p>
       <Button compact type="submit" className="primary" busy={busy} disabled={disabled}>{busy ? 'creating…' : 'create folder'}</Button>
     </form>
   )
@@ -463,7 +463,7 @@ function NameInput({ id, defaultValue, invalid, describedBy, label, readOnly }: 
       <NameField id={id}  name="name" aria-label={label} defaultValue={defaultValue} required maxLength={nameLimit} readOnly={readOnly}
         autoComplete="off" spellCheck={false} aria-invalid={invalid || undefined} aria-describedby={describedBy}
         onFocus={(event) => defaultValue && event.target.select()} onInput={(event) => setLength(event.currentTarget.value.length)} />
-      {length >= nameLimit && <p className="text-muted name-limit [.artifacts_&]:m-0 [.artifacts_&]:text-[12px] [.artifacts_&]:basis-full" role="status">{nameLimit} characters is the limit.</p>}
+      {length >= nameLimit && <p className="text-muted name-limit [.artifacts_&]:m-0 [.artifacts_&]:text-(length:--text-2xs) [.artifacts_&]:basis-full" role="status">{nameLimit} characters is the limit.</p>}
     </>
   )
 }
@@ -495,7 +495,7 @@ function RenameFolderDialog({ folder, onClose }: { folder: Crumb; onClose: () =>
       }
     }}>
       <NameInput label="folder name" defaultValue={renameDrafts.get(folder.id) ?? folder.name} invalid={!!error} readOnly={busy} />
-      {error && <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{error}</p>}
+      {error && <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{error}</p>}
       <div className="actions flex flex-wrap items-center gap-1.5 dialog-actions mt-2.5">
         {cancel}
         <Button type="submit" className="primary" busy={busy} failed={!!error} disabled={!online}>{busy ? 'saving…' : 'save'}</Button>
