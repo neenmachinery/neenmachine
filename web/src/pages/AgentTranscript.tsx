@@ -1,71 +1,33 @@
-import { useLayoutEffect, useRef, useState, type UIEvent } from 'react'
-import { Markdown, MarkdownCopy, codeSurface } from '../Markdown'
-import { Glyph, IconButton, Note, readingStyle, StateMessage, StatusBadge } from '../ui'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type UIEvent } from 'react'
+import { Markdown, MarkdownCopy } from '../Markdown'
+import { Glyph, IconButton, Note, readingStyle, StateMessage } from '../ui'
 import { type Message, type Tool } from './agentApi'
-import { toolWords } from './agentTools'
+import { ActivityGroup, type DetailCache, type Disclosures, type ReadStep } from './AgentSteps'
 type Row = { type: 'message'; message: Message } | { type: 'tools'; key: string; tools: Tool[] }
 
 function groupRows(messages: Message[], tools: Tool[]) {
   const rows: Row[] = []
   let activity: Extract<Row, { type: 'tools' }> | undefined
-  let turn = 'initial'
+  // One group per run of steps between other rows, keyed by the row before it, so a live step and its committed row share it.
+  let after = 'initial'
   const add = (tool: Tool) => {
     if (!activity) {
-      activity = { type: 'tools', key: `tool:${turn}`, tools: [] }
+      activity = { type: 'tools', key: `tool:${after}`, tools: [] }
       rows.push(activity)
     }
     activity.tools.push(tool)
   }
   for (const message of messages) {
-    if (message.role === 'user') {
-      turn = message.id
+    if (message.tool) add(message.tool)
+    else {
+      rows.push({ type: 'message', message })
+      after = message.id
       activity = undefined
     }
-    if (message.tool) add(message.tool)
-    else rows.push({ type: 'message', message })
   }
   // A live call can outlast the arrival of a later committed call.
   tools.forEach(add)
   return rows
-}
-
-const sourceList = new Intl.ListFormat('en', { style: 'long', type: 'conjunction' })
-
-function toolGroupLabel(
-  steps: { words: ReturnType<typeof toolWords> }[],
-  active: { words: ReturnType<typeof toolWords> }[],
-  failed: number,
-) {
-  if (active.length) {
-    const verbs = [...new Set(active.map(({ words }) => words[0]))]
-    return `${sourceList.format(verbs.map((verb, i) => i ? verb.toLowerCase() : verb))}…`
-  }
-  if (failed) return `${failed} failed`
-  if (steps.length === 1) return steps[0].words[1]
-  const sources = steps.flatMap(({ words }) => words[2] ? [words[2]] : [])
-  return sources.length === steps.length ? `Checked ${sourceList.format([...new Set(sources)])}` : 'Completed work'
-}
-
-function ToolGroup({ tools }: { tools: Tool[] }) {
-  const steps = tools.map(tool => ({ tool, words: toolWords(tool.name) }))
-  const failed = tools.filter(tool => tool.status === 'error').length
-  const active = steps.filter(({ tool }) => tool.status === 'running')
-  const label = toolGroupLabel(steps, active, failed)
-  return <li className="agent-tool-group -mt-[14px] min-w-0 font-mono text-[13px]/[20px] text-muted"><details>
-    <summary className="flex min-h-target-pointer w-fit max-w-full cursor-pointer list-none items-center gap-[6px] px-[4px] pointer-coarse:min-h-target-coarse hover:bg-hover hover:text-fg [&::-webkit-details-marker]:hidden [&>.glyph:last-child]:size-[13px] [&>.glyph:last-child]:flex-none [details[open]>&>.glyph:last-child]:rotate-90 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph:last-child]:transition-transform motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph:last-child]:duration-150 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:[&:hover:not(:focus-visible)>.glyph:last-child]:ease-out">
-      {active.length > 0 ? <span className="agent-spinner size-[13px] flex-none rounded-[50%] border border-(--color-line-control) border-t-fg motion-safe:animate-spin motion-safe:[animation-duration:750ms] motion-reduce:border-fg" aria-hidden="true" />
-        : failed ? <span className="font-medium text-danger" aria-hidden="true">!</span> : <span className="agent-step-done flex text-positive"><Glyph name="done" /></span>}
-      <span className="min-w-0 wrap-anywhere" title={label}>{label}</span>
-      <span className="flex-none tabular-nums">· {tools.length} {tools.length === 1 ? 'step' : 'steps'}</span>
-      <Glyph name="chevron" />
-    </summary>
-    <ol className={`${codeSurface} my-1 list-none px-3 py-0.5 [&>li+li]:border-t [&>li+li]:border-code-line`} role="list">{steps.map(({ tool, words }) => <li key={tool.call_id} className="tool-step">
-      <div className="flex items-baseline justify-between gap-[8px] py-0.5">
-        <span>{tool.status === 'running' ? `${words[0]}…` : tool.status === 'error' ? words[0] : words[1]}</span>
-        <StatusBadge tone={tool.status === 'error' ? 'bad' : 'neutral'}>{tool.status === 'error' ? 'failed' : tool.status}</StatusBadge>
-      </div>
-    </li>)}</ol>
-  </details></li>
 }
 
 const followDistance = 48
@@ -120,8 +82,23 @@ export type TranscriptView = {
   messages: Message[]; tools: Tool[]; partial?: { id: string; text: string }; running: boolean; loaded: boolean
 }
 
-export function AgentTranscript({ view, sending }: { view: TranscriptView; sending: boolean }) {
+// Which disclosures are open, by row id. Everything starts closed; the state outlives a row's live-to-committed swap.
+function useDisclosures(): Disclosures {
+  const [open, setOpenIds] = useState<ReadonlySet<string>>(() => new Set())
+  const setOpen = useCallback((id: string, value: boolean) => setOpenIds((ids) => {
+    if (ids.has(id) === value) return ids
+    const next = new Set(ids)
+    if (value) next.add(id)
+    else next.delete(id)
+    return next
+  }), [])
+  return useMemo(() => ({ isOpen: (id: string) => open.has(id), setOpen }), [open, setOpen])
+}
+
+export function AgentTranscript({ view, sending, readStep }: { view: TranscriptView; sending: boolean; readStep?: ReadStep }) {
   const { messages, tools, partial, running, loaded } = view
+  const disclosures = useDisclosures()
+  const [cache] = useState<DetailCache>(() => new Map())
   const rows = groupRows(messages, tools)
   const tail = rows.at(-1)
   const thinking = !partial && (running || sending) && tail?.type === 'message'
@@ -135,7 +112,7 @@ export function AgentTranscript({ view, sending }: { view: TranscriptView; sendi
     onScroll={onScroll}>
     {hasRows ? <ol className="mx-auto my-0 box-border flex w-full max-w-[46rem] flex-none list-none flex-col gap-[26px] px-gutter pt-[28px] pb-[44px] [.agent-dock_&]:gap-[18px] [.agent-dock_&]:pt-[18px] [.agent-dock_&]:pb-[28px] [@media(max-width:700px)]:gap-[20px] [@media(max-width:700px)]:pt-[18px] [@media(max-width:700px)]:pb-[28px]" role="list" ref={list}>
       {rows.map((row) => {
-        if (row.type === 'tools') return <ToolGroup key={row.key} tools={row.tools} />
+        if (row.type === 'tools') return <ActivityGroup key={row.key} id={row.key} tools={row.tools} read={readStep} cache={cache} disclosures={disclosures} />
         const { message } = row
         if (message.role === 'assistant') {
           const streaming = message.id === partial?.id

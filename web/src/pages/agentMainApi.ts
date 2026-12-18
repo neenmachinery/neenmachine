@@ -1,6 +1,6 @@
 import { readJson } from '../api'
 import { agentFrames } from './agentSse'
-import type { ContextRef, Conversation, Message, Tool } from './agentApi'
+import type { ContextRef, Conversation, Message, StepDetail, Tool } from './agentApi'
 
 const api = '/agent/api'
 
@@ -41,8 +41,15 @@ const text = (value: unknown): value is string => typeof value === 'string'
 const nullableText = (value: unknown) => value === null || text(value)
 const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 const list = <T,>(value: unknown, valid: (row: any) => boolean): value is T[] => Array.isArray(value) && value.every(valid)
+const absentOr = (value: unknown, valid: (value: unknown) => boolean) => value == null || valid(value)
+const flag = (value: unknown) => typeof value === 'boolean'
 const isTool = (body: any): body is Tool => text(body?.call_id) && text(body.name)
-  && ['running', 'done', 'error'].includes(body.status)
+  && ['running', 'done', 'error', 'canceled'].includes(body.status) && absentOr(body.args, text) && absentOr(body.result, text)
+  && absentOr(body.exit_code, Number.isSafeInteger) && absentOr(body.started_at, text) && absentOr(body.duration_ms, count)
+  && absentOr(body.detail, flag)
+const isStepDetail = (body: any): body is StepDetail => text(body?.args?.text) && flag(body.args.truncated)
+  && (body.result === undefined || (text(body.result?.text) && flag(body.result.truncated) && absentOr(body.result.exit_code, Number.isSafeInteger)
+    && absentOr(body.result.stdout, text) && absentOr(body.result.stderr, text) && absentOr(body.result.cwd_after, text) && count(body.result.images)))
 const isMessage = (body: any): body is Message => text(body?.id) && text(body.text)
   && ['user', 'assistant', 'tool', 'notice'].includes(body.role) && (body.tool === null || isTool(body.tool))
   && nullableText(body.delivery_id) && [null, 'sent', 'delivery_unknown'].includes(body.state)
@@ -114,6 +121,8 @@ export async function searchMain(q: string, signal: AbortSignal) {
       && list(row.snippet, (part) => text(part?.text) && typeof part.hit === 'boolean')))
   return results
 }
+
+export const readStep = (id: string, signal: AbortSignal) => get<StepDetail>(`/main/steps/${encodeURIComponent(id)}`, signal, isStepDetail)
 
 export const readHistory = (signal: AbortSignal) => get<{ conversations: LegacyRow[] }>('/history', signal,
   (body) => list(body?.conversations, (row) => isConversation(row) && text(row.preview))).then(({ conversations }) => conversations)

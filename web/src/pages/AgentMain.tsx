@@ -6,7 +6,7 @@ import { useAgentPageContext } from '../AgentContextRef'
 import { useUrlParams } from '../urlParams'
 import { AgentAccounts } from './AgentAccounts'
 import { AgentHistory } from './AgentHistory'
-import { type BlockKind, limitReached, type SearchHit, searchMain, type Warning } from './agentMainApi'
+import { type BlockKind, limitReached, readStep, type SearchHit, searchMain, type Warning } from './agentMainApi'
 import { MainQueue } from './MainQueue'
 import { AgentTranscript } from './AgentTranscript'
 import { useResidentThread } from './MainThreadOwner'
@@ -210,7 +210,7 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
             ? <StateMessage role="alert" message={`${thread.loadError} retrying…`} />
             : empty ? <StateMessage message="no messages yet. write below or text the agent." />
             : <AgentTranscript view={{ messages: thread.messages, tools: thread.tools, partial: thread.partial, running: !!active,
-              loaded: conversation }} sending={!!thread.delivery.outgoing} />}
+              loaded: conversation }} sending={!!thread.delivery.outgoing} readStep={readStep} />}
         </div>
         <div className="min-w-0 [main_&]:min-[1100px]:col-start-1 [main_&]:min-[1100px]:row-start-2"><Composer thread={thread} field={field} compact={compact} /></div>
         <aside className="grid min-h-0 min-w-0 content-start gap-3 overflow-y-auto overscroll-contain pb-3 max-h-[28dvh] [main_&]:min-[1100px]:max-h-none [main_&]:min-[1100px]:col-start-2 [main_&]:min-[1100px]:row-span-2 [main_&]:min-[1100px]:row-start-1 [main_&]:min-[1100px]:border-s [main_&]:min-[1100px]:border-line-soft [main_&]:min-[1100px]:pt-2 max-[700px]:pb-1" aria-label="queue">

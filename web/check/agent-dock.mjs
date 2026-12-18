@@ -5,6 +5,20 @@ import { chromium, webkit } from 'playwright'
 import { preview } from 'vite'
 
 const writes = []
+// NM-254: one turn with steps, and the step detail the dock fetches when one opens.
+const step = (call_id, status, args, result, duration_ms) => ({ id: call_id, role: 'tool', text: '', state: null, delivery_id: null,
+  tool: { call_id, name: 'bash', status, args, result, exit_code: status === 'done' ? 0 : 1, started_at: null, duration_ms, detail: true } })
+const messages = [
+  { id: 'u-1', role: 'user', text: 'check the repo', state: 'sent', delivery_id: 'd-1', tool: null },
+  step('step-ok', 'done', 'git status --short', 'M web/src/pages/AgentSteps.tsx', 1200),
+  step('step-long', 'error', 'z'.repeat(5000), 'boom', 80),
+  { id: 'a-1', role: 'assistant', text: 'one change.', state: null, delivery_id: null, tool: null },
+]
+const detail = { args: { text: 'z'.repeat(5000), truncated: false }, result: { text: '', truncated: false, exit_code: 1, stdout: '', stderr: Array.from({ length: 60 }, (_, n) => `line ${n} ${'q'.repeat(n % 7 ? 2 : 400)}`).join('\n'), cwd_after: null, images: 0 } }
+// No element of the dock scrolls sideways; a visually hidden (1 px) element is not shown.
+const overflow = (dock) => dock.evaluate((root) => [root, ...root.querySelectorAll('*')].filter((el) => el.getBoundingClientRect().width > 1 && !el.closest('.sr-only')
+  && (/^(auto|scroll|hidden|clip)$/.test(getComputedStyle(el).overflowX) || el.matches('pre')) && el.scrollWidth > el.clientWidth)
+  .map((el) => `${el.localName}.${[...el.classList].slice(0, 2).join('.')} ${el.clientWidth}<${el.scrollWidth}`))
 let streams = 0
 const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: 0 }, plugins: [{
   name: 'dock-fixture', configurePreviewServer(server) {
@@ -33,7 +47,8 @@ try {
               writes.push(route.request().postDataJSON())
               return route.fulfill({ status: 202, json: { event_id: 'delivery', state: 'accepted', position: 0, reason: null } })
             }
-            if (pathname === '/agent/api/main') return route.fulfill({ json: { conversation_id: 'main', messages: [], queue: [], active: null, warnings: [], has_older: false, status: { state: 'ready' }, last_event_id: 0 } })
+            if (pathname.startsWith('/agent/api/main/steps/')) return route.fulfill({ json: detail })
+            if (pathname === '/agent/api/main') return route.fulfill({ json: { conversation_id: 'main', messages, queue: [], active: null, warnings: [], has_older: false, status: { state: 'ready' }, last_event_id: 0 } })
             if (pathname === '/agent/api/accounts') return route.fulfill({ json: { accounts: [], providers: [], resident_conversation_id: 'main' } })
             if (pathname.startsWith('/agent/api/') && pathname !== '/agent/api/status') throw new Error(`unexpected agent route ${pathname}`)
             return route.fulfill({ json: { engine: 'ready', items: [], events: [], sources: [], services: [], checked_at: '2026-12-17T00:00:00Z', next: null, storage: null, error: null } })
@@ -47,6 +62,17 @@ try {
           await composer.fill('one resident draft')
           assert.equal(await dock.getByRole('button', { name: /new conversation|switch conversation/i }).count(), 0)
           if (!touch) await dock.getByRole('separator', { name: 'resize agent dock' }).waitFor()
+          // Steps in the dock: closed by default; opened, a long argument and its full output wrap.
+          const group = dock.locator('.agent-tool-group')
+          assert.equal(await group.locator('details[open]').count(), 0)
+          assert.match(await group.locator('summary').first().innerText(), /2 steps · 1 failed · 1\.3s/)
+          await group.locator('summary').first().click()
+          const long = group.locator('.agent-step').nth(1)
+          await long.locator('summary').first().click()
+          await long.getByText('full output').click()
+          await long.locator('pre[tabindex="0"]').nth(1).waitFor()
+          assert.deepEqual(await overflow(dock), [], 'no sideways scroll in the dock')
+          await composer.focus()
           await composer.press('Escape')
           await dock.waitFor({ state: 'hidden' })
           await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'agent dock')

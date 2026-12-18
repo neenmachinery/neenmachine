@@ -1,0 +1,190 @@
+// NM-254: the tool calls of a turn, as one activity group of step rows. Every disclosure starts closed; the
+// transcript owns which ones are open (by row id), so a live upsert or the live-to-committed swap keeps them.
+import { useEffect, useState, type ReactNode } from 'react'
+import { CodeBlock, codeSurface } from '../Markdown'
+import { Button, Glyph } from '../ui'
+import type { StepDetail, Tool, ToolStatus } from './agentApi'
+
+export type ReadStep = (id: string, signal: AbortSignal) => Promise<StepDetail>
+export type Disclosures = { isOpen: (id: string) => boolean; setOpen: (id: string, open: boolean) => void }
+// Fetched details by step and status: opening fetches once, and once more after a running step ends.
+export type DetailCache = Map<string, StepDetail>
+
+const summaryStyle = `box-border flex min-h-target-pointer w-full cursor-pointer list-none items-start gap-[6px] px-[4px] py-[10px]
+  pointer-coarse:min-h-target-coarse pointer-coarse:py-[12px] outline-none focus-visible:focus-indicator hover:bg-hover hover:text-fg
+  [&::-webkit-details-marker]:hidden [&>.glyph:last-child]:mt-[3px] [&>.glyph:last-child]:size-[13px] [&>.glyph:last-child]:flex-none
+  [details[open]>&>.glyph:last-child]:rotate-90`
+const markStyle = 'mt-[3px] flex size-[13px] flex-none items-center justify-center'
+const spinner = <span className="agent-spinner size-[13px] flex-none rounded-[50%] border border-(--color-line-control) border-t-fg motion-safe:animate-spin motion-safe:[animation-duration:750ms] motion-reduce:border-fg" aria-hidden="true" />
+const statusWord: Record<ToolStatus, string> = { running: 'running', done: 'done', error: 'failed', canceled: 'canceled' }
+
+function Mark({ status }: { status: ToolStatus }) {
+  if (status === 'running') return <span className={markStyle}>{spinner}</span>
+  if (status === 'error') return <span className={`${markStyle} font-medium text-danger`} aria-hidden="true">!</span>
+  return <span className={`${markStyle} [&>.glyph]:size-[13px]`}><Glyph name={status === 'done' ? 'done' : 'stop'} /></span>
+}
+
+export function duration(ms: number) {
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`
+  const s = Math.floor(ms / 1000)
+  return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`
+}
+const elapsed = (s: number) => s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`
+
+// A running step's time since `started_at`, in whole seconds, once a second. Not a live region.
+function Elapsed({ since }: { since: string }) {
+  const start = Date.parse(since)
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  return <>{elapsed(Math.max(0, Math.floor((now - start) / 1000)))}</>
+}
+
+function Time({ tool }: { tool: Tool }) {
+  if (tool.status === 'running') return tool.started_at && Number.isFinite(Date.parse(tool.started_at))
+    ? <span className="flex-none tabular-nums"><Elapsed since={tool.started_at} /></span> : null
+  return tool.duration_ms != null ? <span className="flex-none tabular-nums">{duration(tool.duration_ms)}</span> : null
+}
+
+// The first lines of a text, at most a few hundred characters; `clipped` when the full text is longer.
+const previewLines = 6
+const previewChars = 400
+function preview(text: string) {
+  let kept = text.split('\n', previewLines).join('\n')
+  if (kept.length > previewChars) kept = kept.slice(0, previewChars)
+  return { text: kept, clipped: kept.length < text.length }
+}
+
+const label = 'm-0 text-[12px]/[18px] text-muted'
+const previewStyle = `${codeSurface} m-0 whitespace-pre-wrap px-[.8rem] py-[.4rem]`
+const fullStyle = 'max-h-[24rem] overflow-y-auto'
+
+type Part = { name: string; text: string }
+// The parts of a detail, in reading order: arguments, then the result (bash: its streams).
+function parts(detail: StepDetail): Part[] {
+  const found: Part[] = [{ name: 'arguments', text: detail.args.text }]
+  const result = detail.result
+  if (!result) return found
+  if (result.stdout != null || result.stderr != null) {
+    if (result.stdout) found.push({ name: 'stdout', text: result.stdout })
+    if (result.stderr) found.push({ name: 'stderr', text: result.stderr })
+    if (!result.stdout && !result.stderr && result.text) found.push({ name: 'result', text: result.text })
+  } else if (result.text) found.push({ name: 'result', text: result.text })
+  return found
+}
+
+function StepBody({ tool, detail, failed, retry, disclosures }: {
+  tool: Tool; detail?: StepDetail; failed: boolean; retry: () => void; disclosures: Disclosures
+}) {
+  if (failed) return <p className={`${label} flex flex-wrap items-center gap-x-2`}>could not load this step.<Button compact onClick={retry}>retry</Button></p>
+  if (!detail) return <p className={label}>loading…</p>
+  const shown = parts(detail)
+  const result = detail.result
+  const clipped = shown.some((part) => preview(part.text).clipped)
+  const full = `full:${tool.call_id}`
+  const facts = [
+    result?.exit_code != null && `exit ${result.exit_code}`,
+    result?.cwd_after && `cwd ${result.cwd_after}`,
+    result?.images ? `${result.images} ${result.images === 1 ? 'image' : 'images'}` : '',
+  ].filter(Boolean)
+  return <div className="grid min-w-0 gap-2">
+    {shown.map((part) => <div className="grid min-w-0 gap-1" key={part.name}>
+      <p className={label}>{part.name}</p>
+      <pre className={previewStyle}>{preview(part.text).text}</pre>
+    </div>)}
+    {!result ? <p className={label}>{tool.status === 'running' ? 'no result yet.' : 'no result.'}</p>
+      : shown.length === 1 && <p className={label}>no output.</p>}
+    {facts.length > 0 && <p className={`${label} wrap-anywhere`}>{facts.join(' · ')}</p>}
+    {(detail.args.truncated || result?.truncated) && <p className={label}>the text was cut before it was stored.</p>}
+    {clipped && <details className="min-w-0" open={disclosures.isOpen(full)} onToggle={(event) => disclosures.setOpen(full, event.currentTarget.open)}>
+      <summary className={`${summaryStyle} w-fit! py-0! items-center!`}><span>full output</span><Glyph name="chevron" /></summary>
+      {disclosures.isOpen(full) && <div className="grid min-w-0 gap-2 pt-1">{shown.map((part) => <div className="grid min-w-0 gap-1" key={part.name}>
+        <p className={label}>{part.name}</p>
+        <CodeBlock className={fullStyle} label={`${tool.name} ${part.name}`}>{part.text}</CodeBlock>
+      </div>)}</div>}
+    </details>}
+  </div>
+}
+
+function useDetail(tool: Tool, open: boolean, read: ReadStep, cache: DetailCache) {
+  const key = `${tool.call_id}:${tool.status}`
+  const [, setLoaded] = useState(0)
+  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const detail = cache.get(key)
+  useEffect(() => {
+    if (!open || cache.has(key)) return
+    const ctrl = new AbortController()
+    setFailed(false)
+    read(tool.call_id, ctrl.signal).then((value) => {
+      cache.set(key, value)
+      setLoaded((n) => n + 1)
+    }, () => { if (!ctrl.signal.aborted) setFailed(true) })
+    return () => ctrl.abort()
+  }, [open, key, attempt, read, cache, tool.call_id])
+  return { detail, failed, retry: () => setAttempt((n) => n + 1) }
+}
+
+function StepSummary({ tool, children }: { tool: Tool; children?: ReactNode }) {
+  const word = statusWord[tool.status]
+  const visibleWord = tool.status === 'error' || tool.status === 'canceled'
+  return <>
+    <Mark status={tool.status} />
+    <span className="line-clamp-2 min-w-0 flex-1 wrap-anywhere">
+      <span className="text-fg">{tool.name}</span>{tool.args != null && <span>({tool.args})</span>}
+      {visibleWord ? <span className={tool.status === 'error' ? 'text-danger' : ''}> {word}</span> : <span className="sr-only"> {word}</span>}
+      {tool.result && <span> {tool.result}</span>}
+    </span>
+    <Time tool={tool} />
+    {children}
+  </>
+}
+
+function Step({ tool, read, cache, disclosures }: { tool: Tool; read?: ReadStep; cache: DetailCache; disclosures: Disclosures }) {
+  const id = `step:${tool.call_id}`
+  const open = disclosures.isOpen(id)
+  const { detail, failed, retry } = useDetail(tool, open && !!read && !!tool.detail, read ?? noRead, cache)
+  if (!read || !tool.detail) return <li className="agent-step box-border flex min-h-target-pointer items-start gap-[6px] px-[4px] py-[10px] pointer-coarse:min-h-target-coarse pointer-coarse:py-[12px]">
+    <StepSummary tool={tool} />
+  </li>
+  return <li className="agent-step min-w-0"><details className="min-w-0" open={open} onToggle={(event) => disclosures.setOpen(id, event.currentTarget.open)}>
+    <summary className={summaryStyle}><StepSummary tool={tool}><Glyph name="chevron" /></StepSummary></summary>
+    {open && <div className="min-w-0 pb-3 ps-[23px] pe-[4px]"><StepBody tool={tool} detail={detail} failed={failed} retry={retry} disclosures={disclosures} /></div>}
+  </details></li>
+}
+const noRead: ReadStep = () => Promise.reject(new Error('no step detail'))
+
+function groupLabel(tools: Tool[]) {
+  const running = tools.filter((tool) => tool.status === 'running')
+  const count = `${tools.length} ${tools.length === 1 ? 'step' : 'steps'}`
+  if (running.length) return `running ${[...new Set(running.map((tool) => tool.name))].join(', ')}… · ${count}`
+  const failed = tools.filter((tool) => tool.status === 'error').length
+  const canceled = tools.filter((tool) => tool.status === 'canceled').length
+  const timed = tools.filter((tool) => tool.duration_ms != null)
+  return [count, failed && `${failed} failed`, canceled && `${canceled} canceled`,
+    timed.length > 0 && duration(timed.reduce((sum, tool) => sum + tool.duration_ms!, 0))].filter(Boolean).join(' · ')
+}
+
+export function ActivityGroup({ id, tools, read, cache, disclosures }: {
+  id: string; tools: Tool[]; read?: ReadStep; cache: DetailCache; disclosures: Disclosures
+}) {
+  const open = disclosures.isOpen(id)
+  const status: ToolStatus = tools.some((tool) => tool.status === 'running') ? 'running'
+    : tools.some((tool) => tool.status === 'error') ? 'error' : 'done'
+  const text = groupLabel(tools)
+  // A closed running group still shows how long its oldest running step has run.
+  const since = tools.find((tool) => tool.status === 'running' && tool.started_at && Number.isFinite(Date.parse(tool.started_at)))?.started_at
+  return <li className="agent-tool-group -mt-[14px] min-w-0 font-mono text-[13px]/[20px] text-muted"><details open={open} onToggle={(event) => disclosures.setOpen(id, event.currentTarget.open)}>
+    <summary className={`${summaryStyle} w-fit! max-w-full`}>
+      <Mark status={status} />
+      <span className="min-w-0 wrap-anywhere tabular-nums">{text}{since && <> · <Elapsed since={since} /></>}</span>
+      <Glyph name="chevron" />
+    </summary>
+    {/* A closed group renders no steps: a 256-step turn costs nothing until it is opened. */}
+    {open && <ol className="m-0 list-none border-s border-line-soft ps-2 [&>li+li]:border-t [&>li+li]:border-line-soft" role="list">
+      {tools.map((tool) => <Step key={tool.call_id} tool={tool} read={read} cache={cache} disclosures={disclosures} />)}
+    </ol>}
+  </details></li>
+}
