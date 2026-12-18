@@ -563,6 +563,10 @@ class MainThreadRunner:
         self._idle_write = asyncio.Lock()
         self._live_turn = None
         self._live_wake = False
+        # (account, resets_at) of the live turn's account_limit, and of the
+        # last held wake this runner stopped: one key, replaced per episode.
+        self._live_episode = None
+        self._wake_abort_episode = None
         self._usage_limits = {}
         self.steps = ObservedSteps()
         # A restricted new root retires its operation id once per process, so
@@ -853,6 +857,7 @@ class MainThreadRunner:
         if event == "turn_start":
             turn = data.get("turn_id") if isinstance(data, dict) else None
             self._live_turn = turn if isinstance(turn, str) else None
+            self._live_episode = None
             # A notification wake has a cause and no owning delivery.
             self._live_wake = (
                 not isinstance(data, dict) or data.get("cause") is not None
@@ -860,7 +865,12 @@ class MainThreadRunner:
         elif event in ("agent_end", "error", "turn_aborted"):
             self._live_turn = None
             self._live_wake = False
+            self._live_episode = None
         elif event == "account_limit" and self._live_turn and isinstance(data, dict):
+            self._live_episode = tuple(
+                value if isinstance(value, str) else None
+                for value in (data.get("account"), data.get("resets_at"))
+            )
             reset = data.get("reset_local")
             notice = "out of usage"
             if isinstance(reset, str) and reset.isprintable() and 0 < len(reset) <= 80:
@@ -1454,18 +1464,21 @@ class MainThreadRunner:
             raise Unavailable("invalid abort reply")
 
     async def _abort_held_unowned(self, client):
-        """Stop a held turn that no event owns, once per turn.
+        """Stop a held turn that no event owns, once per limit episode.
 
         A wake turn has no delivery to name, so the abort is unconditional;
         the live turn_start and its account_limit are the proof, and a
         terminal clears it. No event owns the turn, so no reply is posted.
-        Residual race as in _abort_if_proven: the turn can end and another
-        start before zeta handles the abort.
+        zeta reschedules an aborted wake, and the retry holds again with a new
+        turn id on the same limit: keyed by the limit's (account, resets_at),
+        that retry is left to hold until the reset or an account switch, so
+        the queue waits instead of looping abort and retry. Residual race as
+        in _abort_if_proven: the turn can end and another start before zeta
+        handles the abort.
         """
-        turn = self._live_turn
-        if ("turn", turn) in self._aborts_sent:
+        if self._live_episode == self._wake_abort_episode:
             return
-        self._aborts_sent.add(("turn", turn))
+        self._wake_abort_episode = self._live_episode
         _LOG.warning("main thread stopping a held turn no event owns")
         result = await client.call("abort", scope="foreground")
         if type(result.get("aborted")) is not bool or "skipped" in result:

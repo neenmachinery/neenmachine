@@ -1132,7 +1132,9 @@ def _project_turn(db, conversation, session, turn, observed):
         _project_message(
             db, conversation, message(id, "user", event["text"], delivery_id=delivery)
         )
-        if limit := turn.usage_limit:
+        if (limit := turn.usage_limit) and not turn.replies:
+            # A limit that hits after the turn already replied falls through:
+            # that text is the event's one reply, with no retry and no notice.
             _project_steps(db, conversation, session, turn.steps, observed)
             requester = _stop_requester(db, event["id"])
             if requester:
@@ -1242,6 +1244,10 @@ def _project_turn(db, conversation, session, turn, observed):
         if state is None:
             raise ThreadInvariant("unknown delivery outcome")
         requested = turn.terminal == "user_stop" and _stop_requester(db, event["id"])
+        if turn.usage_limit and not requested:
+            state, reason = "failed", "account_limit"
+        else:
+            reason = turn.terminal
         if not (turn.replies or notice or requested):
             # Every accepted event ends with one reply or notice on its channel:
             # zeta can end a turn with no text, or as user_stop with nobody
@@ -1255,7 +1261,7 @@ def _project_turn(db, conversation, session, turn, observed):
                 "no_reply" if turn.terminal == "completed" else turn.terminal,
             )
             return
-        _transition(db, event["id"], state, turn.terminal)
+        _transition(db, event["id"], state, reason)
 
 
 def step_id(session, call_id):

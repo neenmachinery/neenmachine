@@ -29,6 +29,7 @@ class AccountPeer(MainPeer):
         self.login = True
         self.account = "codex:default"
         self.limits = []
+        self.limit_text = None
         self.limited_frames = []
         self.busy_at_switch = None
 
@@ -87,8 +88,12 @@ class AccountPeer(MainPeer):
             alternative = self.limits.pop(0)
             turn = self.history[-1]["data"]["turn_id"]
             self.history[-1]["data"]["reason"] = "error"
-            # Model text from the failed attempt must not become a reply.
-            self.history[-2]["content"][0]["text"] = "failed attempt text"
+            # A rejected request writes no text; `limit_text` is a reply from
+            # an earlier request of the same turn.
+            if self.limit_text:
+                self.history[-2]["content"][0]["text"] = self.limit_text
+            else:
+                del self.history[-2]
             self.limited_frames = [
                 ("turn_start", {"turn_id": turn, "cause": None}),
                 (
@@ -195,6 +200,33 @@ def test_usage_limit_recovers_with_one_origin_reply(tmp_path, limits, notice):
                 "SELECT text FROM messages WHERE role='assistant' ORDER BY rowid"
             )
         ] == (["input second"] if notice else ["input first", "input second"])
+
+    run_peer(tmp_path, check, AccountPeer)
+
+
+@pytest.mark.parametrize("alternative", [None, "codex:other"])
+@pytest.mark.parametrize("channel", ["imessage", "web"])
+def test_usage_limit_after_a_reply_keeps_that_reply(tmp_path, alternative, channel):
+    """A limit in a later request of a turn: its text is the one reply."""
+
+    async def check(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        item = await main.enqueue(inbound("first", channel=channel))
+        peer.limits = [alternative]
+        peer.limit_text = "earlier answer"
+        await runner_for(main, path).run(until_idle())
+        assert peer.sends == [item.delivery_id], "no retry after a reply"
+        assert not [m for m, _ in peer.calls if m == "account_switch"]
+        assert [
+            r["text"] for r in rows("SELECT text FROM messages WHERE role='assistant'")
+        ] == ["earlier answer"]
+        assert outbound() == (
+            [{"event_id": item.id, "channel": channel, "payload": "earlier answer"}]
+            if channel == "imessage"
+            else []
+        )
+        assert (await main.ended(item.id))["reason"] == "account_limit"
 
     run_peer(tmp_path, check, AccountPeer)
 
@@ -407,6 +439,103 @@ def test_held_wake_turn_is_stopped_and_the_queue_moves_on(tmp_path, negotiated):
         assert (await main.checkpoint())["block"] is None
 
     run_peer(tmp_path, check, WakeHoldPeer)
+
+
+class RescheduledWakePeer(HoldPeer):
+    """zeta c54509e: an aborted notification turn is rescheduled (control.py
+    _schedule_background_wake). The retry starts with a new turn id, makes a
+    new provider request on the limited account, and holds again. `resets`
+    names each attempt's limit episode; the last one repeats.
+    """
+
+    CAP = 6  # attempts the fake allows, so a looping runner still ends
+
+    def __init__(self):
+        super().__init__()
+        self.resets = ["2026-12-21T06:00:00Z"]
+        self.attempts = 0
+        self.on_abort = lambda: self.history.extend(
+            ended_turn(f"wake{self.attempts}", "user_stop")
+        )
+
+    def apply(self, method, params):
+        if method == "send":
+            return MainPeer.apply(self, method, params)
+        return super().apply(method, params)
+
+    def open_wake(self):
+        self.attempts += 1
+        self.history.extend(main_wake(f"wake{self.attempts}")[:-2])  # no end
+        self.running_turn = True
+
+    async def push_held(self):
+        turn = f"wake{self.attempts}"
+        await self.push(
+            "turn_start",
+            data={"turn": 1, "cause": [{"kind": "task_exited"}], "turn_id": turn},
+        )
+        await self.push(
+            "account_limit",
+            data={
+                "account": "codex:default",
+                "resets_at": self.resets[min(self.attempts, len(self.resets)) - 1],
+                "window_minutes": 300,
+                "reset_local": "dec 21 01:00 est",
+                "action": "switch",
+                "alternative": "codex:other",
+            },
+        )
+
+    async def end_aborted(self, event="turn_aborted"):
+        await super().end_aborted(event)
+        if self.attempts < self.CAP:
+            self.open_wake()
+            await self.push_held()
+
+
+@pytest.mark.parametrize("negotiated", [False, True], ids=["pin", "conditional"])
+@pytest.mark.parametrize("episodes", [1, 2])
+def test_held_wake_is_stopped_once_per_limit_episode(tmp_path, negotiated, episodes):
+    """A rescheduled wake that holds on the same limit is not stopped again.
+
+    It holds until the reset; the queue waits for it instead of looping
+    abort and provider retry.
+    """
+
+    async def check(peer, path):
+        if negotiated:
+            peer.optional = [ABORT_EXPECTED]
+        peer.resets = [f"2026-12-2{n}T06:00:00Z" for n in range(1, episodes + 1)]
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        peer.joined.clear()
+        peer.open_wake()
+        item = await main.enqueue(inbound("next", channel="imessage"))
+        task = asyncio.create_task(
+            runner_for(await MainThread.open(), path).run(until_idle())
+        )
+        try:
+            await within(peer.joined.wait())
+            await peer.push_held()
+            # A looping runner aborts each held retry at once; give it time.
+            await asyncio.wait({task}, timeout=1)
+            assert len(aborts(peer)) == episodes, "one abort per limit episode"
+            assert peer.attempts == episodes + 1, "bounded provider attempts"
+            assert not peer.sends, "the queue waits for the held wake"
+            # The reset: the held wake finishes and the queue moves on.
+            peer.history.extend(ended_turn(f"wake{peer.attempts}", "completed"))
+            peer.running_turn = False
+            await peer.push("agent_end")
+            await within(task)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        assert peer.sends == [item.delivery_id]
+        assert outbound() == [
+            {"event_id": item.id, "channel": "imessage", "payload": "input next"}
+        ]
+
+    run_peer(tmp_path, check, RescheduledWakePeer)
 
 
 @pytest.mark.parametrize("requester", ["web", "imessage"])
