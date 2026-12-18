@@ -3129,6 +3129,10 @@ def approval_carrier(call_id):
     ]
 
 
+def pretty(arguments):
+    return json.dumps(arguments, ensure_ascii=False, indent=2)
+
+
 IMAGE_STUB = {"type": "image", "mimeType": "image/png", "size": 9, "data_omitted": True}
 
 
@@ -3271,9 +3275,14 @@ OWNERSHIP = {
             tool_use(
                 "c4",
                 "nm__nm_query",
-                {"resource": "tickets.list", "params": {"status": "open"}},
+                {
+                    "resource": "tickets.list",
+                    "params": {"status": "open", "note": "call:\n+14165550199"},
+                },
             ),
-            tool_result("c4", content='{"phone":"+15550000000"}'),
+            tool_result(
+                "c4", content='{"phone":"+15555550100","body":"owner:\\n+14165550196"}'
+            ),
             tool_use("c5", "read", {"path": "/w/p.png"}),
             tool_result("c5", content="", blocks=[IMAGE_STUB]),
             tool_use("c6", arguments={"command": "sleep 99"}),
@@ -3312,14 +3321,33 @@ OWNERSHIP = {
             ("false", "boom: token=[redacted]", 1),
             ("/w/a.txt", "line one", None),
             (
-                'resource="tickets.list", params={"status":"open"}',
-                '{"phone":"[phone]"}',
+                (
+                    'resource="tickets.list", '
+                    'params={"status":"open","note":"call:\\n[phone]"}'
+                ),
+                '{"phone":"[phone]","body":"owner:\\n[phone]"}',
                 None,
             ),
             ("/w/p.png", "", None),
             ("sleep 99", "tool execution canceled", None),
             ("/w/big", "wrote", None),
             ('resource="tickets.list"', "carried", None),
+        ],
+        # The stored detail keeps every argument; a lone subject stays bare.
+        "details": [
+            pretty({"command": "ls -la\necho hi", "timeout": 9}),
+            "false",
+            pretty({"path": "/w/a.txt", "offset": 1}),
+            pretty(
+                {
+                    "resource": "tickets.list",
+                    "params": {"status": "open", "note": "call:\n[phone]"},
+                }
+            ),
+            "/w/p.png",
+            "sleep 99",
+            pretty({"path": "/w/big", "content": "a"}),
+            pretty({"resource": "tickets.list"}),
         ],
     },
     "delivery+image-stub": {
@@ -3495,8 +3523,11 @@ def test_turn_ownership_table(tmp_path, shape):
                 tool["args"],
                 tool["result"],
                 tool["exit_code"],
+                json.loads(detail)["args"]["text"],
             )
-            for tool in (json.loads(step["tool"]) for step in cards)
+            for tool, detail in (
+                (json.loads(step["tool"]), step["detail"]) for step in cards
+            )
         ]
 
     async def replay(peer, path, main):
@@ -3528,7 +3559,9 @@ def test_turn_ownership_table(tmp_path, shape):
             [] if invalid else row.get("tools", [])
         ), "bounded tool cards in history order; none from a malformed segment"
         if "steps" in row:
-            assert [tool[2:] for tool in tools] == row["steps"], "redacted step lines"
+            assert [tool[2:5] for tool in tools] == row["steps"], "redacted step lines"
+        if "details" in row:
+            assert [tool[5] for tool in tools] == row["details"], "stored step details"
         assert checkpoint["block"] == ("reconciliation_invalid" if invalid else None), (
             "only an impossible shape blocks the queue"
         )

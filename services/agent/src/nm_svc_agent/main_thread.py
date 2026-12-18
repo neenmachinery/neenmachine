@@ -1192,9 +1192,13 @@ def _project_turn(db, conversation, session, turn):
         _transition(db, event["id"], state, turn.terminal)
 
 
+def _tool_id(session, call_id):
+    return key("main-tool", session, call_id)
+
+
 def tool_message(session, call_id, name, status, **fields):
     """A tool step, keyed by its zeta call so replay and live views upsert it."""
-    id = key("main-tool", session, call_id)
+    id = _tool_id(session, call_id)
     tool = {"call_id": id, "name": name, "status": status, **fields}
     return message(id, "tool", "", tool=tool)
 
@@ -1206,23 +1210,30 @@ def _project_steps(db, conversation, session, steps, position=None):
     redacted detail are written together, first write wins.
     """
     for call in steps:
-        if position is None or call.replies_before == position:
-            value = tool_message(
-                session, call.call_id, call.name, call.status, **view(call)
-            )
-            if _project_message(db, conversation, value):
-                db.execute(
-                    "INSERT OR IGNORE INTO message_detail VALUES (?,?)",
-                    (value["id"], detail(call)),
-                )
+        if position is not None and call.replies_before != position:
+            continue
+        # A step's views are redacted, and the redactor can change between
+        # replays: only an existing row's role and conversation must match,
+        # and its views are never built again.
+        id = _tool_id(session, call.call_id)
+        row = db.execute(
+            "SELECT conversation_id,role FROM messages WHERE id=?", (id,)
+        ).fetchone()
+        if row:
+            if tuple(row) != (conversation, "tool"):
+                raise ThreadInvariant("conflicting transcript replay")
+            continue
+        value = tool_message(
+            session, call.call_id, call.name, call.status, **view(call)
+        )
+        _Database._put(db, conversation, value)
+        db.execute(
+            "INSERT OR IGNORE INTO message_detail VALUES (?,?)", (id, detail(call))
+        )
 
 
 def _project_message(db, conversation, value):
-    """Insert a replayed row once; True when this call wrote it.
-
-    A step's text and payload are redacted views, which can change with the
-    redactor between replays: only its role and conversation must match.
-    """
+    """Insert a replayed row once; a replay must match the stored row."""
     row = db.execute(
         "SELECT conversation_id,role,text,delivery_id FROM messages WHERE id=?",
         (value["id"],),
@@ -1230,10 +1241,7 @@ def _project_message(db, conversation, value):
     if row:
         stored = tuple(row)
         replayed = (conversation, value["role"], value["text"], value["delivery_id"])
-        if value["role"] == "tool":
-            stored, replayed = stored[:2], replayed[:2]
         if stored != replayed:
             raise ThreadInvariant("conflicting transcript replay")
-        return False
+        return
     _Database._put(db, conversation, value)
-    return True

@@ -110,11 +110,13 @@ def view(call):
 
 def detail(call):
     """The redacted full detail of a step, at most DETAIL_BYTES of JSON."""
+    # The bare subject only when it is the whole call: an edit's strings or a
+    # write's content must stay in the detail (first write wins).
     subject = _subject(call.arguments)
     text = (
-        json.dumps(call.arguments, ensure_ascii=False, indent=2)
-        if subject is None
-        else subject
+        subject
+        if subject is not None and len(call.arguments) == 1
+        else json.dumps(call.arguments, ensure_ascii=False, indent=2)
     )
     args, cut = _fit(text, ARGS_BYTES)
     value = {"args": {"text": args, "truncated": cut or call.arguments_truncated}}

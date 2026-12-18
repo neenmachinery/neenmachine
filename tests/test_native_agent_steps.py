@@ -2,13 +2,14 @@
 
 import asyncio
 import json
+import os
 from contextlib import closing
 
 import pytest
 from nm_core.db import connect, transaction
 from nm_svc_agent.conversations import message
 from nm_svc_agent.main_thread import MainThread, _project_message, _project_steps
-from nm_svc_agent.redaction import MARGIN, bounded, redact
+from nm_svc_agent.redaction import MARGIN, _dotenv, bounded, redact
 from nm_svc_agent.steps import LINE, Call, args_line, detail
 from test_native_agent_main_api import mounted, within
 from test_native_agent_main_thread import legacy_conversation, rows
@@ -16,8 +17,8 @@ from test_native_agent_main_thread import legacy_conversation, rows
 # Obviously fake private values, in the shapes the manifest secrets take.
 ENV = {
     "LINQ_API_KEY": "linq-fake-key-0123456789",
-    "LINQ_FROM_NUMBER": "+1 (555) 000-0001",
-    "NM_AGENT_IMESSAGE_ALLOWED_SENDERS": "555-000-0002, Sender@Example.test",
+    "LINQ_FROM_NUMBER": "+1 (555) 555-0101",
+    "NM_AGENT_IMESSAGE_ALLOWED_SENDERS": "555-555-0102, Sender@Example.test",
     "GH_TOKEN": "fake-gh-token-value",
 }
 
@@ -41,11 +42,16 @@ ENV = {
         ('DB_PASSWORD="hunter22"', "DB_PASSWORD="),
         # Exact private values: raw, normalized, any case.
         ("key linq-fake-key-0123456789", "key "),
-        ("from +1 (555) 000-0001", "from "),
-        ("line +15550000001", "line "),
-        ("sender 555-000-0002", "sender "),
-        ("sender +15550000002", "sender "),
+        ("from +1 (555) 555-0101", "from "),
+        ("line +15555550101", "line "),
+        ("sender 555-555-0102", "sender "),
+        ("sender +15555550102", "sender "),
         ("mail SENDER@example.test", "mail "),
+        # URL-encoded, digits-only, and national forms (as Linq queries send them).
+        ("/chats?from=%2B15555550101", "/chats?from="),
+        ("id_15555550102", "id_"),
+        ("national 5555550101", "national "),
+        ("mail sender%40example.test", "mail "),
         ("gh fake-gh-token-value", "gh "),
     ],
 )
@@ -56,10 +62,41 @@ def test_redact_removes_each_secret_and_private_value(text, kept):
 
 
 @pytest.mark.parametrize(
-    "number", ["+15550000000", "+442071838750", "(212) 555-0123", "212-555-0123"]
+    ("text", "redacted"),
+    [
+        (f"call {number} now", "call [phone] now")
+        for number in (
+            "+15555550100",
+            "+442079460123",
+            "(212) 555-0123",
+            "212-555-0123",
+        )
+    ]
+    + [
+        # Right after a JSON escape, as in encoded arguments and JSON results.
+        ('"list:\\n+14165550199\\n(416) 555-0198"', '"list:\\n[phone]\\n[phone]"'),
+        ("x\\t416-555-0197\\r+14165550196", "x\\t[phone]\\r[phone]"),
+    ],
 )
-def test_redact_phone_numbers(number):
-    assert redact(f"call {number} now", {}) == "call [phone] now"
+def test_redact_phone_numbers(text, redacted):
+    assert redact(text, {}) == redacted
+
+
+def test_redact_reads_the_service_env_without_exporting_it(tmp_path, monkeypatch):
+    """GH_TOKEN lives only in `.env`; the process environment still wins."""
+    (tmp_path / ".env").write_text(
+        "GH_TOKEN=fake-dotenv-token\nLINQ_FROM_NUMBER=+15555550103\n"
+    )
+    monkeypatch.setenv("NM_HOME", str(tmp_path))
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.setenv("LINQ_FROM_NUMBER", "+15555550104")
+    _dotenv.cache_clear()
+    try:
+        out = redact("gh fake-dotenv-token id_15555550104 id_15555550103")
+    finally:
+        _dotenv.cache_clear()
+    assert out == "gh [redacted] id_[redacted] id_15555550103"
+    assert "GH_TOKEN" not in os.environ
 
 
 def test_redact_keeps_ordinary_text():
