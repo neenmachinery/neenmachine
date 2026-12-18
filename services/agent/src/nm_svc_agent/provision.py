@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sys
+from importlib.resources import files
 from pathlib import Path
 
 from nm_core.manifest import LOOPBACK
@@ -15,6 +16,7 @@ def settings(port):
     # No approvals: every tool zeta offers runs without a prompt. Home `yolo`
     # is the "allow" default; zeta's built-in hard denials still apply.
     # Anthropic rejects subscription OAuth requests without zeta's compat mode.
+    # AGENTS.md replaces zeta's seeded home identity with the channel rules.
     return {
         "settings.toml": (
             "enforce_approvals = false\nyolo = true\n\n[anthropic]\noauth_compat = true\n"
@@ -29,6 +31,7 @@ def settings(port):
                 }
             }
         ),
+        "AGENTS.md": files(__package__).joinpath("agent_rules.md").read_text("utf-8"),
     }
 
 

@@ -310,6 +310,9 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
         timeout=5,
     )
     files = json.loads(rendered.stdout)
+    assert files.keys() == {"settings.toml", "mcp.json", "AGENTS.md"}
+    rules = REPO_ROOT / "services/agent/src/nm_svc_agent/agent_rules.md"
+    assert files["AGENTS.md"] == rules.read_text("utf-8")
     assert json.loads(files["mcp.json"])["servers"]["nm"]["url"] == (
         f"http://127.0.0.1:8107{MCP_PATH}"
     )
