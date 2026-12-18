@@ -1,12 +1,13 @@
 """The agent HTTP service. The inbox owns one resident zeta session."""
 
 import asyncio
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
-from nm_core.agent import socket_path
+from nm_core.agent import WEBHOOK_PORT_ENV, socket_path, webhook_port
 from nm_core.config import data_dir
-from nm_core.manifest import discover
+from nm_core.manifest import LOOPBACK, discover
 from nm_core.web import REPO_ROOT, install_guard
 
 from . import redaction
@@ -15,6 +16,7 @@ from .main_api import router
 from .main_service import MainThreadService
 from .main_thread import MainThread
 from .tools import MCP_PATH, Tools
+from .webhook import SECRET_ENV
 
 
 @asynccontextmanager
@@ -27,15 +29,24 @@ async def lifespan(app):
         thread, socket_path(data_dir()), tools=tools, revision=revision
     )
     app.state.main_thread = service
+    # The Linq webhook listener: its own loopback port, never behind Caddy. It
+    # always binds, so the public ingress has a target even with the channel off.
+    # A failed bind (None) leaves the API and the backstop poll running.
+    webhooks = await service.imessage.webhooks.serve(LOOPBACK, webhook_port(os.environ))
     stop = asyncio.Event()
     task = asyncio.create_task(service.run(stop))
     channel = asyncio.create_task(service.imessage.run(stop))
     try:
         yield
     finally:
+        if webhooks is not None:
+            webhooks.close()
+            webhooks.close_clients()
         stop.set()
         channel.cancel()
         await asyncio.gather(task, channel, return_exceptions=True)
+        if webhooks is not None:
+            await webhooks.wait_closed()
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None, redirect_slashes=False)
@@ -51,6 +62,8 @@ install_guard(
             API_KEY_ENV,
             LINE_ENV,
             SENDERS_ENV,
+            SECRET_ENV,
+            WEBHOOK_PORT_ENV,
         }
     ),
 )
