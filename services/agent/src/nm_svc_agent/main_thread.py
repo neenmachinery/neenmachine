@@ -151,6 +151,19 @@ class ReplayTurn:
     usage_limit: UsageLimit | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class Interim:
+    """A running texted turn: when its next interim reply can be decided (D3).
+
+    `first`: no interim reply is decided yet, so the next one is texted.
+    `due`: else the earliest call start that can open INTERIM_GAP, or None
+    when the call of the last texted interim reply has no timing yet.
+    """
+
+    first: bool
+    due: datetime | None
+
+
 class ThreadInvariant(ValueError):
     pass
 
@@ -1044,8 +1057,12 @@ class MainThread:
 
         await self._db(write, write=True)
 
-    async def project(self, session, cursor, turns, next_cursor):
-        """Commit replayed turns."""
+    async def project(self, session, cursor, turns, next_cursor, running=None):
+        """Commit replayed turns, and text the running turn's decided interim
+        replies (`running`: its open tail as a ReplayTurn, terminal "running").
+
+        Returns the running turn's Interim, or None when no texted turn runs.
+        """
 
         def write(db):
             row = db.execute("""SELECT r.cursor,c.zeta_session FROM main_thread_runner r
@@ -1058,8 +1075,9 @@ class MainThread:
                 "UPDATE main_thread_runner SET cursor=?,phase='subscribed'",
                 (next_cursor,),
             )
+            return running and _project_running(db, session, running)
 
-        await self._db(write, write=True)
+        return await self._db(write, write=True)
 
 
 def _active(db):
@@ -1126,7 +1144,8 @@ def _stop_requester(db, event):
     return row[0] if row else None
 
 
-def _notification_source(db, session, wake, associations):
+def _wake_sources(db, session, wake, associations):
+    """The accepted causes this wake can own, or () when it owns none. Reads only."""
     sources = []
     for notification, cause, kind, work in associations:
         row = db.execute(
@@ -1152,13 +1171,18 @@ def _notification_source(db, session, wake, associations):
             ),
         ).fetchone()
         if not row:
-            return NotificationSource()
+            return ()
         sources.append(row)
-    if not sources:
-        return NotificationSource()
     if len({(r["channel"], r["external_thread"]) for r in sources}) != 1:
-        return NotificationSource()
+        return ()
     if len({r["id"] for r in sources}) != len(sources):
+        return ()
+    return tuple(sources)
+
+
+def _notification_source(db, session, wake, associations):
+    sources = _wake_sources(db, session, wake, associations)
+    if not sources:
         return NotificationSource()
     for notification, cause, _, _ in associations:
         db.execute(
@@ -1302,7 +1326,7 @@ def _project_turn(db, conversation, session, turn):
         and _stop_requester(db, event["id"]) == "web"
     ):
         notice = ("main-stop-notice", STOP_NOTICE)
-    sent = _texted_replies(turn) if texted else ()
+    sent = _texted_replies(turn)[0] if texted else ()
     media = _turn_media(db, event["id"], turn) if event else ()
 
     def attach(position):
@@ -1404,7 +1428,7 @@ def _attach_receipt(result):
         return None
 
 
-def _texted_replies(turn):
+def _texted_replies(turn, *, running=False):
     """The indexes of a texted turn's replies that go to its chat (D3).
 
     An interim reply is one a tool call follows in the turn; the final reply
@@ -1414,12 +1438,23 @@ def _texted_replies(turn):
     followed the last texted interim reply. Only durable history decides
     (zeta's tool_timing_v1 `started_at`), so a replay or a restart projects
     the same rows; a call without timing never opens the gap.
+
+    While the turn runs, only final decisions count: the open tail (a reply
+    no call follows yet) is undecided. Every other call has a durable result
+    (a later reply needs the next assistant message, which zeta writes after
+    every result), and a result's timing never changes, except for the
+    running last call, after which no reply follows yet. History only grows,
+    so each index decided while running is in the ended turn's set.
+    Returns (indexes, Interim of what the running turn can decide next).
     """
-    count, following = len(turn.replies), _following_calls(turn)
+    following = _following_calls(turn)
+    # While running, only replies a call follows can be decided: none is final.
+    count = len(following) if running else len(turn.replies)
+    final = None if running else count - 1
     sent, first, last = set(), True, None
     for index in range(count):
         call = following.get(index)
-        if call is None or index == count - 1:
+        if call is None or index == final:
             sent.add(index)
             continue
         started = timing(call)["started_at"]
@@ -1428,7 +1463,48 @@ def _texted_replies(turn):
             sent.add(index)
             last = at
         first = False
-    return sent
+    return sent, Interim(first, last and last + INTERIM_GAP)
+
+
+def _project_running(db, session, turn):
+    """Text the decided interim replies of a running texted turn now (D3).
+
+    The same outbound ids and payloads as _project_turn writes at the end, so
+    the end, a replay, or a restart finds each row and adds none; the web
+    transcript waits for the end. A reply texted here stays texted even when
+    the turn later ends with a notice. Returns the turn's Interim, or None
+    when the open tail is no running texted turn.
+    """
+    if turn.delivery_id:
+        event = db.execute(
+            """SELECT e.id,e.state,e.channel,r.delivery_id AS retry
+            FROM main_thread_events e LEFT JOIN main_thread_usage_retries r ON r.event_id=e.id
+            WHERE e.delivery_id=? OR r.delivery_id=?""",
+            (turn.delivery_id, turn.delivery_id),
+        ).fetchone()
+        if (
+            not event
+            or event["state"] != "running"
+            or (event["retry"] and turn.delivery_id != event["retry"])
+            or db.execute(
+                "SELECT 1 FROM main_thread_aborts WHERE event_id=?", (event["id"],)
+            ).fetchone()
+        ):
+            return None  # a stop's partial replies stay web-only
+        owner, channel = event["id"], event["channel"]
+    else:
+        wake = key("main-wake", session, turn.id)
+        sources = _wake_sources(db, session, wake, turn.associations)
+        if not sources:
+            return None
+        owner, channel = min(r["event_id"] for r in sources), sources[0]["channel"]
+    if channel == "web":
+        return None
+    sent, interim = _texted_replies(turn, running=True)
+    for index in sorted(sent):
+        source_id, text = turn.replies[index]
+        _record_outbound(db, owner, key("main-reply", session, source_id), text)
+    return interim
 
 
 def _following_calls(turn):

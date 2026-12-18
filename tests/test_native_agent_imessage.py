@@ -6,6 +6,7 @@ import os
 import socket
 import traceback
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from threading import Event
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -1612,6 +1613,100 @@ def test_a_texted_turn_texts_one_interim_reply_unless_ten_minutes_passed(
             await adapter.drain()
             clock.advance(seconds=3)
         assert linq.texts() == texted
+
+    asyncio.run(within(check()))
+
+
+def test_a_running_texted_turn_texts_interim_replies_as_soon_as_decided():
+    """NM-257 S3b: the same D3 decision while the turn runs, one row each."""
+
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        event = await text_event(adapter, linq, clock)
+        delivery = rows(
+            "SELECT delivery_id FROM main_thread_events WHERE id=?", (event,)
+        )[0]["delivery_id"]
+        await main.claim_next()
+        await main.transition(event, "running")
+        await adapter.typing()
+        await cosmetics(adapter)
+        assert linq.actions == [READ, TYPING]
+        start = clock()
+
+        def call(n, minutes, ended=True):
+            done = tool_call(n, n + 1, start + timedelta(minutes=minutes))
+            return done if ended else replace(done, status="running", result=None)
+
+        async def running(replies, steps, cursor=None):
+            turn = ReplayTurn(None, "running", delivery, replies, steps=steps)
+            return await main.project("root", cursor, [], cursor, turn)
+
+        def texted():
+            return [
+                r["payload"] for r in rows("SELECT payload FROM main_thread_outbound")
+            ]
+
+        replies = tuple((f"r{n}", f"interim {n}") for n in range(5))
+        # The open tail (no call follows r0 yet) is undecided.
+        assert await running(replies[:1], ()) == main_thread.Interim(True, None)
+        assert texted() == []
+        # Its call runs: the first interim reply is texted at once.
+        interim = await running(replies[:1], (call(0, 0, ended=False),))
+        assert texted() == ["interim 0"] and interim.due is None
+        # Three interim replies within 10 min: only the first is texted.
+        steps = (call(0, 0), call(1, 2), call(2, 4))
+        interim = await running(replies[:3], steps)
+        assert texted() == ["interim 0"]
+        assert interim == main_thread.Interim(False, start + timedelta(minutes=10))
+        # Its typing goes on after the interim text went out (S1).
+        await adapter.drain()
+        await adapter.typing()
+        await cosmetics(adapter)
+        assert linq.texts()[-1] == "interim 0"
+        assert linq.actions == [READ, TYPING, TYPING]
+        # A call still running cannot open the gap: undecided, not refused.
+        await running(replies[:4], (*steps, call(3, 11, ended=False)))
+        assert texted() == ["interim 0"]
+        # Past 10 min: that interim reply is texted while the turn runs.
+        steps = (*steps, call(3, 11))
+        await running(replies[:4], steps)
+        assert texted() == ["interim 0", "interim 3"]
+        before = rows("SELECT * FROM main_thread_outbound ORDER BY seq")
+        await running(replies[:4], steps)  # a restart's replay: the same rows
+        assert rows("SELECT * FROM main_thread_outbound ORDER BY seq") == before
+        # A web stop pending on the event: a now decidable interim stays web-only.
+        await main.cancel(event, channel="web", expect="running")
+        assert await running(replies[:5], (*steps, call(4, 22))) is None
+        assert rows("SELECT * FROM main_thread_outbound ORDER BY seq") == before
+        # The end adds the final reply only; the web transcript has every one.
+        end = ReplayTurn("t", "completed", delivery, replies, steps=steps)
+        await main.project("root", None, [end], end.id)
+        assert texted() == ["interim 0", "interim 3", "interim 4"]
+        assert sorted(main_thread._texted_replies(end)[0]) == [0, 3, 4]
+        await main.project("root", end.id, [end], end.id)
+        assert texted() == ["interim 0", "interim 3", "interim 4"]
+        web = rows("SELECT text FROM messages WHERE role='assistant' ORDER BY rowid")
+        assert [row["text"] for row in web] == [text for _, text in replies]
+
+    asyncio.run(within(check()))
+
+
+def test_a_running_web_turn_texts_nothing():
+    async def check():
+        main, _service, _adapter, _linq, _clock = await setup()
+        item = await main.enqueue(web_event(1))
+        await main.claim_next()
+        await main.transition(item.id, "running")
+        turn = ReplayTurn(
+            None,
+            "running",
+            item.delivery_id,
+            (("r0", "looking"),),
+            steps=(tool_call(0, 1, datetime(2026, 1, 1, tzinfo=UTC)),),
+        )
+        assert await main.project("root", None, [], None, turn) is None
+        assert rows("SELECT * FROM main_thread_outbound") == []
+        assert rows("SELECT * FROM messages WHERE role='assistant'") == []
 
     asyncio.run(within(check()))
 

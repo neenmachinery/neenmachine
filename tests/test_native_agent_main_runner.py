@@ -6,6 +6,7 @@ import json
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
+from datetime import datetime
 from threading import Event
 from uuid import uuid4
 
@@ -1107,14 +1108,14 @@ def test_main_runner_terminal_commit_and_next_claim(tmp_path, monkeypatch, fault
             assert release.wait(5)
             project_turn(*args)
 
-        async def project_terminal(session, cursor, turns, next_cursor):
+        async def project_terminal(session, cursor, turns, next_cursor, running):
             if not turns:
-                return await project(session, cursor, turns, next_cursor)
+                return await project(session, cursor, turns, next_cursor, running)
             if fault == "cancel-before":
                 await cancel_here()
             if fault == "before":
                 raise sqlite3.OperationalError("projection unavailable")
-            await project(session, cursor, turns, next_cursor)
+            await project(session, cursor, turns, next_cursor, running)
             if fault == "success-cancel":
                 await cancel_here()
             if fault == "after":
@@ -4105,3 +4106,155 @@ def test_transient_history_unavailable_keeps_the_controller(tmp_path, monkeypatc
         assert peer.sends == [item.delivery_id]
 
     run_peer(tmp_path, test, FlakyPeer)
+
+
+def say(id, text):
+    return {"id": id, "role": "assistant", "content": [{"type": "text", "text": text}]}
+
+
+async def signaled(event):
+    try:
+        await asyncio.wait_for(event.wait(), 5)
+    except TimeoutError:
+        return False
+    return True
+
+
+def attach(main, path, waiting):
+    """Run a runner until idle; `waiting` is set each time it waits for a turn."""
+    runner = runner_for(main, path)
+    wait = runner._wait_for_turn
+
+    async def wait_for_turn(*args):
+        waiting.set()
+        await wait(*args)
+
+    runner._wait_for_turn = wait_for_turn
+    return asyncio.create_task(runner.run(until_idle()))
+
+
+def test_a_running_text_turn_texts_its_first_interim_reply_before_the_end(tmp_path):
+    """NM-257 S3b: the preamble before a call is texted while the turn runs.
+
+    The live tool_start makes the runner read durable history again; a
+    restart mid-turn, the end, and a later replay keep exactly those rows.
+    """
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        item = await main.enqueue(inbound("long", channel="imessage"))
+        await main.claim_next()
+        turn = f"delivery-{item.delivery_id}"
+        peer.delivered.add(item.delivery_id)
+        peer.running_turn = True
+        peer.history.extend(delivery_rows(turn, item.delivery_id))
+        waiting = asyncio.Event()
+        interim = {"event_id": item.id, "channel": "imessage", "payload": "looking"}
+        task = attach(main, path, waiting)
+        try:
+            await asyncio.wait_for(waiting.wait(), 10)
+            assert outbound() == []
+            peer.history.extend([say("pre", "looking"), tool_use("c1")])
+            waiting.clear()
+            await peer.push("assistant_delta", kind="assistant", delta="looking")
+            await peer.push(
+                "tool_start",
+                tool_call={"id": "c1", "name": "bash", "arguments": {}},
+                started_at=START,
+            )
+            assert await signaled(waiting), "the call start makes it read history"
+            assert outbound() == [interim], "texted before the turn ends"
+            assert (await main.active()).id == item.id
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        waiting.clear()
+        task = attach(main, path, waiting)  # a restart mid-turn: same rows
+        try:
+            await asyncio.wait_for(waiting.wait(), 10)
+            assert outbound() == [interim]
+            peer.history.extend(
+                [tool_result("c1", **TIMED), say("final", "done"), main_end(turn)]
+            )
+            peer.running_turn = False
+            await peer.push("agent_end")
+            await asyncio.wait_for(task, 10)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        final = interim | {"payload": "done"}
+        assert outbound() == [interim, final], "the end adds only the final reply"
+        assert (await main.ended(item.id))["reason"] == "completed"
+        await asyncio.wait_for(runner_for(main, path).run(until_idle()), 10)
+        assert outbound() == [interim, final], "a replay adds nothing"
+        web = rows("SELECT text FROM messages WHERE role='assistant' ORDER BY rowid")
+        assert [row["text"] for row in web] == ["looking", "done"]
+
+    run_peer(tmp_path, test, StopPeer)
+
+
+def test_interim_due_reads_history_only_when_a_text_can_be_decided():
+    runner = runner_for(None, None)
+    reply = {"event": "assistant_delta", "kind": "assistant", "delta": "x"}
+    start = live_tool("tool_start", "c1", {}) | {"started_at": START}
+    later = "2026-12-18T10:10:00.000000+00:00"
+    ended = "2026-12-18T10:10:01.000000+00:00"
+
+    def end(started):
+        result = tool_result("c1", started_at=started, ended_at=ended)
+        return live_tool("tool_end", "c1", {}, result["tool_result"])
+
+    assert not runner._interim_due(reply) and not runner._replied
+    runner._interim = main_thread.Interim(True, None)
+    assert not runner._interim_due(start), "no reply streamed yet"
+    assert not runner._interim_due(reply | {"agent_instance_id": "root:1"})
+    assert not runner._interim_due(reply) and runner._replied
+    assert runner._interim_due(start), "the first interim: its call started"
+    due = datetime.fromisoformat(START) + main_thread.INTERIM_GAP
+    runner._interim = main_thread.Interim(False, due)
+    assert not runner._interim_due(start | {"started_at": later})
+    assert not runner._interim_due(end(START)), "inside the gap"
+    assert runner._interim_due(end(later)), "past the gap"
+    runner._interim = main_thread.Interim(False, None)
+    assert runner._interim_due(end(START)), "the last texted call's timing is unknown"
+
+
+def test_a_running_wake_of_a_text_texts_its_first_interim_reply(tmp_path):
+    """A completion turn of text-started work texts its preamble mid-turn too."""
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        runner = runner_for(main, path)
+        item = await main.enqueue(inbound("work", channel="imessage"))
+        await main.cancel(item.id, channel="web", expect="queued")
+        work = {"kind": "child_run", "id": "root:1"}
+        cause = await runner.register_cause(item.id, work=work, context={"data": None})
+        wake = main_wake("w1", [{"work": work, "correlation_key": cause}])
+        peer.running_turn = True
+        peer.history.extend([*wake[:-2], say("pre", "checking"), tool_use("c1")])
+        waiting = asyncio.Event()
+        task = attach(main, path, waiting)
+        try:
+            await asyncio.wait_for(waiting.wait(), 10)
+            interim = {
+                "event_id": item.id,
+                "channel": "imessage",
+                "payload": "checking",
+            }
+            assert outbound() == [interim], "texted while the wake runs"
+            assert wake_rows() == [], "ownership is claimed at the end"
+            peer.history.extend(
+                [tool_result("c1", **TIMED), say("final", "done"), main_end("w1")]
+            )
+            peer.running_turn = False
+            await peer.push("agent_end")
+            await asyncio.wait_for(task, 10)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        assert outbound() == [interim, interim | {"payload": "done"}]
+        assert wake_rows() == [{"event_id": item.id}]
+
+    run_peer(tmp_path, test, StopPeer)
