@@ -1,15 +1,22 @@
 """NM-257 S4: inbound iMessage media. Fakes only: no Linq, no CDN, no network."""
 
 import asyncio
+import hashlib
+import io
 import logging
 import os
 import stat
+import subprocess
+import threading
+import time
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from nm_core.config import data_dir
-from nm_svc_agent import imessage, inbox
+from nm_svc_agent import imessage, inbox, transcribe
 from nm_svc_agent.imessage import IMessageAdapter, inbound
+from nm_svc_agent.transcribe import Transcriber
 from test_native_agent_imessage import (
     CHAT,
     ENV,
@@ -146,25 +153,240 @@ def test_image_only_message_becomes_an_event_with_a_private_file():
     asyncio.run(within(check()))
 
 
-def test_voice_note_is_stored_and_marked_not_transcribed():
+VOICE = PHOTO.replace("SENTINEL-NAME.jpg", "v.m4a")
+SPOKEN = "SENTINEL-SPOKEN buy milk"
+
+
+class Seconds:
+    """A monotonic fake clock."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+class Engine:
+    """A fake speech engine: the segments it yields, or an error to raise."""
+
+    def __init__(self, segments=(SPOKEN,), seconds=42.0, heard=None, error=None):
+        self.segments_, self.seconds, self.error = segments, seconds, error
+        self.heard = seconds if heard is None else heard
+        self.loads, self.paths = 0, []
+
+    def load(self, directory):
+        self.loads += 1
+        return self
+
+    def segments(self, path):
+        self.paths.append(path)
+        if self.error:
+            raise self.error
+        return self.seconds, self.heard, iter(self.segments_)
+
+
+def weights(tmp_path):
+    directory = tmp_path / "weights"
+    directory.mkdir(exist_ok=True)
+    for name in transcribe.FILES:
+        (directory / name).write_bytes(b"")
+    return directory
+
+
+def transcriber(tmp_path, engine, clock=time.monotonic):
+    """The real Transcriber; its child process runs `local` in this process."""
+
+    def run(directory, path):
+        return transcribe.local(directory, path, load=engine.load, clock=clock)
+
+    return Transcriber(directory=weights(tmp_path), run=run, clock=clock)
+
+
+async def voice_event(tmp_path, engine):
+    cdn = CDN(**{"a1/v.m4a": (200, b"m4a" * 100)})
+    _, _, adapter, linq, clock = await setup(cdn)
+    adapter._transcriber = transcriber(tmp_path, engine)
+    linq.inbound(
+        1,
+        "listen",
+        at=clock(),
+        parts=[{"type": "text", "value": "listen"}, part(VOICE, "audio/mp4", 300)],
+    )
+    linq.inbound(2, "next one", at=clock() + timedelta(seconds=1))
+    await adapter.poll()
+    assert adapter.status()["state"] == "ready"
+    texts = [e["text"] for e in events()]
+    assert texts[1] == "next one"
+    head, line = texts[0].split("\n")
+    assert head == "listen"
+    return line, data_dir() / "agent" / "inbox"
+
+
+def test_voice_note_line_carries_the_local_transcript(tmp_path):
+    engine = Engine(segments=(" SENTINEL-SPOKEN \n buy", " milk "))
+
     async def check():
-        voice = PHOTO.replace("SENTINEL-NAME.jpg", "v.m4a")
-        cdn = CDN(**{"a1/v.m4a": (200, b"m4a" * 100)})
-        _, _, adapter, linq, clock = await setup(cdn)
-        linq.inbound(
-            1,
-            "listen",
-            at=clock(),
-            parts=[{"type": "text", "value": "listen"}, part(voice, "audio/mp4", 300)],
-        )
-        await adapter.poll()
-        text = events()[0]["text"]
-        assert text.startswith(
-            "listen\n[attachment 1: audio/mp4 voice note, not yet transcribed, 1 KB, path "
-        )
-        assert text.endswith("/1.m4a]")
+        line, root = await voice_event(tmp_path, engine)
+        [folder] = list(root.iterdir())
+        path = folder / "1.m4a"
+        assert line == f"[voice note 1: 0:42, 1 KB, path {path}, transcript: {SPOKEN}]"
+        assert engine.paths == [path] and mode(path) == 0o600
 
     asyncio.run(within(check()))
+
+
+@pytest.mark.parametrize("error", [RuntimeError("decoder"), MemoryError()])
+def test_a_failed_transcription_keeps_the_path_and_the_event(tmp_path, error):
+    async def check():
+        line, root = await voice_event(tmp_path, Engine(error=error))
+        [folder] = list(root.iterdir())
+        assert line == (
+            f"[voice note 1: audio/mp4, 1 KB, path {folder / '1.m4a'}, "
+            "transcript unavailable]"
+        )
+
+    asyncio.run(within(check()))
+
+
+def test_a_slow_transcription_stops_at_twice_the_audio_plus_30s(tmp_path):
+    clock = Seconds()
+
+    def slow():  # each segment takes 31 s of a 20 s note: 2 * 20 + 30 = 70 s
+        for text in ("one", "two", "three"):
+            clock.now += 31
+            yield text
+
+    engine = Engine(seconds=20.0)
+    engine.segments_ = slow()
+    assert transcriber(tmp_path, engine, clock).transcribe(tmp_path / "1.m4a") is None
+    fast = Engine(seconds=20.0)
+    result = transcriber(tmp_path, fast, clock).transcribe(tmp_path / "1.m4a")
+    assert result == transcribe.Transcript(SPOKEN, 20.0, 20.0)
+
+
+def test_a_child_past_the_hard_limit_is_a_timeout(tmp_path):
+    def hung(directory, path):
+        raise subprocess.TimeoutExpired("python", transcribe.HARD_SECONDS)
+
+    speech = Transcriber(directory=weights(tmp_path), run=hung)
+    assert speech.transcribe(tmp_path / "1.m4a") is None
+
+
+def test_missing_weights_never_start_a_child(tmp_path):
+    calls = []
+    missing = Transcriber(directory=tmp_path / "none", run=lambda *a: calls.append(a))
+    assert missing.transcribe(tmp_path / "1.m4a") is None and calls == []
+
+
+def test_long_and_silent_notes_say_so():
+    path = Path("/inbox/x/1.m4a")
+    long = transcribe.Transcript("hello", 432.4, 300.0)
+    assert inbox._voice_line(1, "audio/mp4", 2048, path, long) == (
+        f"[voice note 1: 7:12, 2 KB, path {path}, transcript of the first 5:00: hello]"
+    )
+    silent = transcribe.Transcript("", 3.0, 3.0)
+    assert inbox._voice_line(1, "audio/mp4", 2048, path, silent).endswith(
+        "transcript: (no speech heard)]"
+    )
+
+
+def test_later_notes_of_a_message_skip_transcription_after_the_deadline(tmp_path):
+    clock = Seconds()
+    calls = []
+
+    def slow(path):
+        calls.append(path)
+        clock.now += inbox.TRANSCRIBE_DEADLINE_SECONDS
+        return transcribe.Transcript("hi", 1.0, 1.0)
+
+    cdn = CDN(**{"a1/v.m4a": (200, b"m4a" * 100)})
+    voice = inbox.media(part(VOICE, "audio/mp4", 300))
+    lines = inbox.save(
+        [voice, voice],
+        "d" * 32,
+        inbox=tmp_path,
+        opener=cdn,
+        clock=clock,
+        transcribe=slow,
+    )
+    assert len(calls) == 1
+    assert lines[0].endswith("transcript: hi]")
+    assert lines[1].endswith("transcript unavailable]")
+
+
+def test_one_transcription_at_a_time(tmp_path):
+    entered, release = threading.Event(), threading.Event()
+    running, peak = [0], [0]
+    lock = threading.Lock()
+
+    class Blocking(Engine):
+        def segments(self, path):
+            with lock:
+                running[0] += 1
+                peak[0] = max(peak[0], running[0])
+            entered.set()
+            assert release.wait(10)
+            with lock:
+                running[0] -= 1
+            return 1.0, 1.0, iter(("hi",))
+
+    engine = Blocking()
+    speech = transcriber(tmp_path, engine)
+    threads = [
+        threading.Thread(target=speech.transcribe, args=(tmp_path / "1.m4a",))
+        for _ in range(3)
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        assert entered.wait(10)
+        time.sleep(0.2)  # time for the others to enter, were they not serialized
+        assert peak[0] == 1
+    finally:
+        release.set()
+        for thread in threads:
+            thread.join(10)
+    assert peak[0] == 1 and engine.loads == 3  # each note loads its own model
+
+
+def test_logs_carry_no_transcript_path_or_id(tmp_path, caplog):
+    caplog.set_level(logging.DEBUG)
+
+    asyncio.run(within(voice_event(tmp_path, Engine())))
+    failing = transcriber(tmp_path, Engine(error=RuntimeError(f"{SPOKEN} {tmp_path}")))
+    assert failing.transcribe(tmp_path / "1.m4a") is None
+    assert "voice note transcription outcome=ok audio_seconds=42" in caplog.text
+    assert "outcome=failed error=RuntimeError" in caplog.text
+    for secret in ("SENTINEL", "m4a", str(tmp_path), "milk", CHAT, SENDER):
+        assert secret not in caplog.text
+
+
+def test_fetch_keeps_only_files_that_match_the_pin(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        transcribe, "FILES", {"a.txt": (3, hashlib.sha256(b"abc").hexdigest())}
+    )
+    served = {}
+
+    def opener(url, timeout):
+        served[url] = True
+        return io.BytesIO(body)
+
+    body = b"abd"
+    with pytest.raises(ValueError, match="sha256"):
+        transcribe.fetch(tmp_path, opener=opener)
+    assert list(tmp_path.iterdir()) == []
+    body = b"abcd"
+    with pytest.raises(ValueError, match="larger"):
+        transcribe.fetch(tmp_path, opener=opener)
+    body = b"abc"
+    transcribe.fetch(tmp_path, opener=opener)
+    assert (tmp_path / "a.txt").read_bytes() == b"abc"
+    assert list(served) == [
+        f"https://huggingface.co/{transcribe.REPO}/resolve/{transcribe.REVISION}/a.txt"
+    ]
+    body = b"bad"
+    transcribe.fetch(tmp_path, opener=opener)  # a verified file is kept
 
 
 @pytest.mark.parametrize(
