@@ -113,7 +113,9 @@ class Outbound:
     presentation: Presentation
     media: Media | None = None
     reaction: str | None = None  # a tapback type, sent to `reply_to`
-    reply_to: str | None = None  # the event's external message id
+    reply_to: str | None = (
+        None  # the event's external message id, when threaded or a tapback
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,8 +181,8 @@ class ThreadInvariant(ValueError):
     pass
 
 
-class ReactRefused(Exception):
-    """reply.react has no text to land on (`MainThread.add_reaction`)."""
+class ReplyRefused(Exception):
+    """reply.thread or reply.react has no text to land on (`_reply_target`)."""
 
     def __init__(self, code: Literal["no_active_event", "not_texted", "no_message"]):
         super().__init__(code)
@@ -255,6 +257,11 @@ _SCHEMA = (
         event_id TEXT NOT NULL REFERENCES main_thread_events(id),
         artifact_id TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL,
         size INTEGER NOT NULL
+    )""",
+    # reply.thread marks: every outbound row of a marked event is sent as a
+    # reply to the event's own external message.
+    """CREATE TABLE IF NOT EXISTS main_thread_threaded (
+        event_id TEXT PRIMARY KEY REFERENCES main_thread_events(id)
     )""",
     # reply.react rows, bound like main_thread_media.
     """CREATE TABLE IF NOT EXISTS main_thread_reactions (
@@ -563,6 +570,27 @@ def _record_outbound(
         raise ValueError("Unknown source event.")
 
 
+def _reply_target(db, event_id) -> str:
+    """The Linq message id a reply to `event_id` lands on, read in the caller's
+    write transaction so the "still active" check and its insert are one step.
+
+    Raises ReplyRefused unless the event is active, came by iMessage, and a text
+    (not a sender's tapback, whose id names no Linq message) started it.
+    """
+    row = db.execute(
+        """SELECT channel,external_message_id FROM main_thread_events
+        WHERE id=? AND state IN ('dispatching','running')""",
+        (event_id,),
+    ).fetchone()
+    if row is None:
+        raise ReplyRefused("no_active_event")
+    if row[0] != "imessage":
+        raise ReplyRefused("not_texted")
+    if not row[1] or row[1].startswith(EVENT_PREFIX):
+        raise ReplyRefused("no_message")
+    return row[1]
+
+
 def _next_outbound(channel):
     with closing(connect("agent")) as db, transaction(db):
         row = db.execute(
@@ -571,10 +599,13 @@ def _next_outbound(channel):
                       coalesce(w.verbosity,e.verbosity) AS verbosity,
                       coalesce(w.max_chunk_chars,e.max_chunk_chars) AS max_chunk_chars,
                       m.id AS media,m.artifact_id,m.name,m.mime,m.size,
-                      r.reaction,e.external_message_id
+                      r.reaction,
+                      CASE WHEN r.id IS NOT NULL OR t.event_id IS NOT NULL
+                      THEN e.external_message_id END AS reply_to
                FROM main_thread_outbound o JOIN main_thread_events e ON e.id=o.event_id
                LEFT JOIN main_thread_media m ON m.id=o.media_id
                LEFT JOIN main_thread_reactions r ON r.id=o.reaction_id
+               LEFT JOIN main_thread_threaded t ON t.event_id=o.event_id
                LEFT JOIN main_thread_reply_wakes rw ON rw.reply_id=o.id
                LEFT JOIN main_thread_wakes w ON w.id=rw.wake_id
                WHERE o.channel=? AND o.acknowledged_at IS NULL ORDER BY o.seq LIMIT 1""",
@@ -591,7 +622,7 @@ def _next_outbound(channel):
             ),
             Media(*row[7:12]) if row["media"] else None,
             row["reaction"],
-            row["external_message_id"] if row["reaction"] else None,
+            row["reply_to"],
         )
 
 
@@ -898,26 +929,26 @@ class MainThread:
 
         return await self._db(write, write=True)
 
-    async def add_reaction(self, event_id, reaction) -> str:
-        """Bind one tapback to `event_id` while it is still active; its id.
+    async def thread_replies(self, event_id) -> None:
+        """Mark `event_id` so its replies are sent as a reply to its own
+        message; repeating it succeeds. Raises ReplyRefused like add_reaction."""
 
-        Raises ReactRefused unless the event is an active iMessage event that a
-        text started: a tapback event names no message to react to.
-        """
+        def write(db):
+            _reply_target(db, event_id)
+            db.execute(
+                "INSERT OR IGNORE INTO main_thread_threaded(event_id) VALUES(?)",
+                (event_id,),
+            )
+
+        return await self._db(write, write=True)
+
+    async def add_reaction(self, event_id, reaction) -> str:
+        """Bind one tapback to `event_id`; its id. Raises ReplyRefused unless
+        the event is an active iMessage event that a text started."""
         id = uuid4().hex
 
         def write(db):
-            row = db.execute(
-                """SELECT channel,external_message_id FROM main_thread_events
-                WHERE id=? AND state IN ('dispatching','running')""",
-                (event_id,),
-            ).fetchone()
-            if row is None:
-                raise ReactRefused("no_active_event")
-            if row[0] != "imessage":
-                raise ReactRefused("not_texted")
-            if not row[1] or row[1].startswith(EVENT_PREFIX):
-                raise ReactRefused("no_message")
+            _reply_target(db, event_id)
             db.execute(
                 "INSERT INTO main_thread_reactions(id,event_id,reaction) VALUES(?,?,?)",
                 (id, event_id, reaction),
