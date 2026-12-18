@@ -10,11 +10,11 @@ spill path is ever kept.
 import json
 import os
 import re
-import time
 from collections import OrderedDict
 from dataclasses import dataclass
+from datetime import datetime
 
-from .conversations import key, now
+from .conversations import key
 from .redaction import MARGIN, bounded, stable_prefix
 
 # Steps per turn, tool calls and reasoning together: zeta bounds each field;
@@ -43,6 +43,7 @@ class Call:
     arguments_truncated: bool
     status: str  # "running" | "done" | "error" | "canceled"
     result: dict | None
+    started_at: str | None = None  # a live tool_start's (tool_timing_v1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,19 +111,37 @@ def result_line(result):
     return _line(result.get("content") or "")
 
 
-def view(call, observed=None):
-    """The small fields of a step row: snapshot, SSE, and `messages.tool`.
+def _instant(value):
+    try:
+        return datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
 
-    `observed` is the timing of `ObservedSteps`; without it the timing is null.
+
+def timing(call):
+    """`started_at` and `duration_ms` from zeta's tool_timing_v1 fields.
+
+    A result has both or neither (zeta writes them; no clock here). Without
+    them (written before the home advanced, denied or never started, crash
+    recovery) the duration is null; a running call keeps its start.
     """
+    result = call.result or {}
+    start, end = _instant(result.get("started_at")), _instant(result.get("ended_at"))
+    if start and end and start.utcoffset() is not None and end.utcoffset() is not None:
+        duration = round((end - start).total_seconds() * 1000)
+        return {"started_at": result["started_at"], "duration_ms": max(0, duration)}
+    started = call.started_at if _instant(call.started_at) else None
+    return {"started_at": started, "duration_ms": None}
+
+
+def view(call):
+    """The small fields of a step row: snapshot, SSE, and `messages.tool`."""
     bash = _bash(call.result) if call.result else None
     return {
         "args": args_line(call.arguments),
         "result": result_line(call.result),
         "exit_code": bash["exit_code"] if bash else None,
-        "started_at": None,
-        "duration_ms": None,
-        **(observed or {}),
+        **timing(call),
         "detail": True,
     }
 
@@ -188,54 +207,24 @@ def _result_detail(result):
 
 
 class ObservedSteps:
-    """The live tool frames this process saw, newest MAX_STEP_ROWS steps.
-
-    For each step row id it keeps the redacted detail (the steps endpoint
-    answers a running or uncommitted call from it) and the observed timing:
-    the receive time of `tool_start` and `tool_end`. A row commits with that
-    timing only when this process saw both frames; after a restart or a
-    missed frame it stays null. Delete the timing part when zeta's durable
-    tool timing (tool_timing_v1) is pinned.
-    """
+    """The redacted detail of the live tool frames this process saw, newest
+    MAX_STEP_ROWS steps: the steps endpoint answers a running or uncommitted
+    call from it."""
 
     def __init__(self):
         self._steps = OrderedDict()
 
     def observe(self, id, call):
         """The view fields of a live frame; `call.status` "running" is a start."""
-        clock = time.monotonic()
-        step = self._steps.pop(id, None) or {
-            "started_at": None,
-            "clock": None,
-            "duration_ms": None,
-        }
-        if call.status == "running":
-            if step["clock"] is None:  # a rejoin repeats the start
-                step.update(started_at=now(), clock=clock)
-        elif step["clock"] is not None and step["duration_ms"] is None:
-            step["duration_ms"] = max(0, round((clock - step["clock"]) * 1000))
-        step["detail"] = detail(call)
-        self._steps[id] = step
+        self._steps.pop(id, None)
+        self._steps[id] = detail(call)
         while len(self._steps) > MAX_STEP_ROWS:
             self._steps.popitem(last=False)
-        return view(call, self._timing(step))
-
-    @staticmethod
-    def _timing(step):
-        return {"started_at": step["started_at"], "duration_ms": step["duration_ms"]}
+        return view(call)
 
     def detail(self, id):
         """The detail JSON of a step seen live and not yet committed, or None."""
-        step = self._steps.get(id)
-        return step and step["detail"]
-
-    def timings(self):
-        """Row id -> timing of each step whose start and end were both seen."""
-        return {
-            id: self._timing(step)
-            for id, step in self._steps.items()
-            if step["duration_ms"] is not None
-        }
+        return self._steps.get(id)
 
     def committed(self, ids):
         for id in ids:

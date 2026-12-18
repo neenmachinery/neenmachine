@@ -976,9 +976,8 @@ class MainThread:
 
         await self._db(write, write=True)
 
-    async def project(self, session, cursor, turns, next_cursor, observed=None):
-        """Commit replayed turns; `observed` maps a step row id to the timing
-        this process observed live (`ObservedSteps.timings`)."""
+    async def project(self, session, cursor, turns, next_cursor):
+        """Commit replayed turns."""
 
         def write(db):
             row = db.execute("""SELECT r.cursor,c.zeta_session FROM main_thread_runner r
@@ -986,7 +985,7 @@ class MainThread:
             if tuple(row) != (cursor, session):
                 raise ThreadInvariant("stale replay checkpoint")
             for turn in turns:
-                _project_turn(db, self.conversation_id, session, turn, observed or {})
+                _project_turn(db, self.conversation_id, session, turn)
             db.execute(
                 "UPDATE main_thread_runner SET cursor=?,phase='subscribed'",
                 (next_cursor,),
@@ -1124,7 +1123,7 @@ def _failure_reply(db, conversation, event, channel, notice, reason):
     _transition(db, event, "failed", reason)
 
 
-def _project_turn(db, conversation, session, turn, observed):
+def _project_turn(db, conversation, session, turn):
     event = None
     if turn.delivery_id:
         event = db.execute(
@@ -1150,7 +1149,7 @@ def _project_turn(db, conversation, session, turn, observed):
         if (limit := turn.usage_limit) and not turn.replies:
             # A limit that hits after the turn already replied falls through:
             # that text is the event's one reply, with no retry and no notice.
-            _project_steps(db, conversation, session, turn, observed)
+            _project_steps(db, conversation, session, turn)
             requester = _stop_requester(db, event["id"])
             if requester:
                 # A requested stop wins over the limit: one text, not two. An
@@ -1236,7 +1235,7 @@ def _project_turn(db, conversation, session, turn, observed):
     ):
         notice = ("main-stop-notice", STOP_NOTICE)
     for index, (source_id, text) in enumerate(turn.replies):
-        _project_steps(db, conversation, session, turn, observed, index)
+        _project_steps(db, conversation, session, turn, index)
         id = key("main-reply", session, source_id)
         _project_message(db, conversation, message(id, "assistant", text))
         if wake:
@@ -1245,7 +1244,7 @@ def _project_turn(db, conversation, session, turn, observed):
             )
         if texted and not notice:
             _record_outbound(db, owner, id, text)
-    _project_steps(db, conversation, session, turn, observed, len(turn.replies))
+    _project_steps(db, conversation, session, turn, len(turn.replies))
     if notice:
         _record_outbound(db, owner, key(notice[0], event["id"]), notice[1])
     if event:
@@ -1290,12 +1289,12 @@ def tool_message(session, call_id, name, status, **fields):
     return message(id, "tool", "", tool=tool)
 
 
-def _project_steps(db, conversation, session, turn, observed, position=None):
+def _project_steps(db, conversation, session, turn, position=None):
     """Write the turn's steps before reply `position` (all when None), each once.
 
     Steps stay in the web transcript; they are never texted. A row and its
-    redacted detail are written together, first write wins. A tool row takes
-    the timing in `observed` (by row id) when this process saw its live frames.
+    redacted detail are written together, first write wins. A tool row's
+    timing is zeta's (tool_timing_v1, in its history result).
     """
     for step in turn.steps:
         if position is not None and step.replies_before != position:
@@ -1319,7 +1318,7 @@ def _project_steps(db, conversation, session, turn, observed, position=None):
             value = message(id, role, preview, tool=fields)
             stored = reasoning_detail(step.text)
         else:
-            fields = view(step, observed.get(id))
+            fields = view(step)
             value = tool_message(
                 session, step.call_id, step.name, step.status, **fields
             )

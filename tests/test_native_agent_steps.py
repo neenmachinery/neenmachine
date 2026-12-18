@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 from contextlib import closing
+from dataclasses import replace
 
 import pytest
 from nm_core.db import connect, transaction
@@ -28,6 +29,7 @@ from nm_svc_agent.steps import (
     args_line,
     detail,
     reasoning_id,
+    timing,
 )
 from test_native_agent_main_api import mounted, within
 from test_native_agent_main_thread import legacy_conversation, rows
@@ -146,6 +148,39 @@ def turn(*steps):
     return ReplayTurn("t1", "completed", None, (), steps=steps)
 
 
+STARTED = "2026-12-18T10:00:00.000000+00:00"
+
+
+@pytest.mark.parametrize(
+    ("result", "started", "expected"),
+    [
+        (
+            {"started_at": STARTED, "ended_at": "2026-12-18T10:00:02.5+00:00"},
+            None,
+            (STARTED, 2500),
+        ),
+        (
+            {"started_at": STARTED, "ended_at": "2026-12-18T09:59:59+00:00"},
+            None,
+            (STARTED, 0),
+        ),
+        (
+            {"started_at": STARTED, "ended_at": "2026-12-18T10:00:01"},
+            None,
+            (None, None),
+        ),
+        ({"started_at": STARTED, "ended_at": "soon"}, STARTED, (STARTED, None)),
+        ({"started_at": STARTED}, None, (None, None)),
+        (None, STARTED, (STARTED, None)),
+        (None, 12, (None, None)),
+    ],
+)
+def test_timing_is_zeta_tool_timing_or_null(result, started, expected):
+    """Only zeta's tool_timing_v1 fields give timing; anything else is null."""
+    found = timing(replace(call({}, result), started_at=started))
+    assert (found["started_at"], found["duration_ms"]) == expected
+
+
 def test_replay_ignores_a_redactor_change(monkeypatch):
     """First write wins: a later replay with another redaction never raises."""
     monkeypatch.setattr(redaction, "_private", ())
@@ -158,7 +193,7 @@ def test_replay_ignores_a_redactor_change(monkeypatch):
             monkeypatch.setenv("GH_TOKEN", value)
             redaction.load()
             with closing(connect("agent")) as db, transaction(db, write=True):
-                _project_steps(db, conversation, "root", turn(step), {})
+                _project_steps(db, conversation, "root", turn(step))
         stored = rows(
             "SELECT m.tool,d.detail FROM messages m JOIN message_detail d ON d.message_id=m.id"
         )
@@ -205,7 +240,7 @@ def test_step_detail_is_main_thread_steps_only():
             },
         )
         with closing(connect("agent")) as db, transaction(db, write=True):
-            _project_steps(db, conversation, "root", turn(step), {})
+            _project_steps(db, conversation, "root", turn(step))
             _project_message(db, conversation, message("user-1", "user", "hi"))
         tool = rows("SELECT id FROM messages WHERE role='tool'")[0]["id"]
         legacy_conversation("Old", value=message("legacy-tool", "tool", ""))
@@ -237,8 +272,10 @@ def test_live_step_replays_after_last_event_id_and_details_from_memory():
             "content": "ok",
             "is_error": False,
             "structured_content": {"exit_code": 0, "stdout": "a\n", "stderr": ""},
+            "started_at": STARTED,
+            "ended_at": "2026-12-18T10:00:00.400000+00:00",
         }
-        start = {"event": "tool_start", "tool_call": call}
+        start = {"event": "tool_start", "tool_call": call, "started_at": STARTED}
         await service.runner._publish_live("root", "s-1", start)
         id = step_id("root", "c1")
         async with client:
@@ -255,7 +292,7 @@ def test_live_step_replays_after_last_event_id_and_details_from_memory():
         tool = json.loads(frame.split("\n")[2].removeprefix("data: "))
         assert tool["call_id"] == id and tool["status"] == "done"
         assert (tool["args"], tool["result"], tool["exit_code"]) == ("ls /w", "a", 0)
-        assert isinstance(tool["started_at"], str) and tool["duration_ms"] >= 0
+        assert (tool["started_at"], tool["duration_ms"]) == (STARTED, 400)
 
     asyncio.run(check())
 
@@ -440,7 +477,7 @@ def test_reasoning_rows_are_shaped_for_the_api_and_stay_out_of_search(monkeypatc
         conversation = main.conversation_id
         step = Reasoning(0, 0, text)
         with closing(connect("agent")) as db, transaction(db, write=True):
-            _project_steps(db, conversation, "root", turn(step), {})
+            _project_steps(db, conversation, "root", turn(step))
         id = reasoning_id("root", "t1", 0)
         (row,) = [m for m in (await service.snapshot())["messages"] if m["id"] == id]
         assert row["role"] == "reasoning" and row["tool"] is None

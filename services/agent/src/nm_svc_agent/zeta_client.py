@@ -19,6 +19,7 @@ from nm_core.agent import (
     FEATURES,
     MAIN_FEATURES,
     TOKEN_LIMIT,
+    TOOL_TIMING,
     Z2_REGISTER,
     workspace_path,
 )
@@ -436,6 +437,14 @@ async def negotiate(client):
     info = await client.call(
         "hello", protocol_version="1.2", features=(*required, ABORT_EXPECTED)
     )
+    upgrade = info.get("storage_upgrade")
+    if isinstance(upgrade, dict) and TOOL_TIMING in (
+        upgrade.get("unavailable_features") or ()
+    ):
+        raise Unavailable(
+            "engine home needs a storage-format advance for tool timing",
+            "protocol_mismatch",
+        )
     client.check_hello(info, required)
     methods = info["capabilities"].get("requests")
     if (
@@ -621,7 +630,8 @@ class MainThreadRunner:
             self._live_associations.clear()
             return await self._run_bound(client, stop)
         except Unavailable as exc:
-            _LOG.warning("main thread blocked cause=%s", exc.cause)
+            # Unavailable messages are fixed strings: they name the gate.
+            _LOG.warning("main thread blocked cause=%s: %s", exc.cause, exc)
             await self.thread.block(exc.cause)
         except Rejected as exc:
             _LOG.warning("main thread blocked cause=engine_rejected code=%s", exc.code)
@@ -1111,9 +1121,7 @@ class MainThreadRunner:
                 # A held limit ends as user_stop: _abort_if_proven stopped it.
                 turn = replace(turn, usage_limit=self._usage_limits.get(turn.id))
             turns.append(turn)
-        await self.thread.project(
-            session, cursor, turns, next_cursor, self.steps.timings()
-        )
+        await self.thread.project(session, cursor, turns, next_cursor)
         for turn in turns:
             self._usage_limits.pop(turn.id, None)
             self.steps.committed(
@@ -1545,6 +1553,7 @@ class MainThreadRunner:
             call.get("arguments_truncated", False),
             status,
             result,
+            frame.get("started_at"),
         )
         fields = self.steps.observe(step_id(session, call_id), step)
         await self._publish_view(
