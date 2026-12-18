@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
+from nm_core.agent import WEBHOOK_HTTPS
 from nm_core.backup import latest_backup
 from nm_core.config import data_dir as service_data_dir
 from nm_core.config import load_env, read_env
@@ -21,7 +22,7 @@ from nm_core.pages import isolation_headers, pages_origins
 from . import agent_status
 from .ports import GATEWAY_HTTPS, PAGES_HTTPS, gateway_port, listener_ports
 from .render import service_args
-from .serve import ServePlan, serve_command, serve_plan
+from .serve import ServeMapping, ServePlan, serve_command, serve_plan
 
 
 def _read_json(*command: str) -> dict:
@@ -38,9 +39,10 @@ def _loopback(address: str) -> bool:
 
 # Tailscale Serve terminates HTTPS in its root-owned network extension, which
 # netstat names `io.tailscale.ipn` (process names are cut at 16 characters).
-# Allow its Serve HTTPS listeners on reserved ports; check mappings separately.
+# Allow its Serve and Funnel HTTPS listeners on reserved ports; check mappings
+# separately.
 SERVE_PROCESS = "io.tailscale.ipn"
-SERVE_HTTPS = {GATEWAY_HTTPS, PAGES_HTTPS}
+SERVE_HTTPS = {GATEWAY_HTTPS, PAGES_HTTPS, WEBHOOK_HTTPS}
 # One macOS `netstat -anv -p tcp` LISTEN row: local `<host>.<port>`, then the
 # `process:pid` column when present (an unparsed process is still checked).
 _LISTEN_ROW = re.compile(
@@ -112,24 +114,44 @@ def _serve_host(plan: ServePlan) -> str:
     return plan.pages_origin.removeprefix("https://").rsplit(":", 1)[0]
 
 
-def _matches_serve(status: dict, plan: ServePlan, port: int, target: str) -> bool:
-    suffix = f":{port}"
+def _matches_funnel(status: dict, plan: ServePlan | None) -> bool:
+    """Funnel is exactly the plan's public mappings: none without the agent."""
+    public = {
+        f"{_serve_host(plan)}:{mapping.https}": True
+        for mapping in (plan.mappings() if plan is not None else ())
+        if mapping.funnel
+    }
+    enabled = _funnel_enabled(status)  # also validates every flag
+    if not public:
+        return not enabled
+    return status.get("AllowFunnel") == public and not any(
+        _funnel_enabled(child) for child in status.get("Foreground", {}).values()
+    )
+
+
+def _matches_serve(status: dict, plan: ServePlan, mapping: ServeMapping) -> bool:
+    suffix = f":{mapping.https}"
     try:
         web = {
             address: server
             for address, server in status.get("Web", {}).items()
             if address.endswith(suffix)
         }
-        return status.get("TCP", {}).get(str(port)) == {"HTTPS": True} and web == {
-            _serve_host(plan) + suffix: {"Handlers": {"/": {"Proxy": target}}}
-        }
+        return status.get("TCP", {}).get(str(mapping.https)) == {"HTTPS": True} and (
+            web
+            == {
+                _serve_host(plan) + suffix: {
+                    "Handlers": {mapping.path: {"Proxy": mapping.target}}
+                }
+            }
+        )
     except AttributeError, TypeError:
         return False
 
 
 def unexpected_serve(status: dict, plan: ServePlan) -> list[str]:
     """Name each Serve entry beyond the plan's HTTPS mappings, without hosts."""
-    ports = {str(port) for _, port, _ in plan.mappings()}
+    ports = {str(mapping.https) for mapping in plan.mappings()}
     offenders = [
         f"TCP {port}{' forward' if 'TCPForward' in handler else ''}"
         for port, handler in status.get("TCP", {}).items()
@@ -324,8 +346,16 @@ def doctor(
 
     try:
         status = _read_json(*serve_command(env, "status", "--json"))
+        public = plan is not None and plan.webhook is not None
         report(
-            "Serve status", not _funnel_enabled(status), "Funnel off", "Funnel enabled"
+            "Serve status",
+            _matches_funnel(status, plan),
+            f"Funnel only on HTTPS {WEBHOOK_HTTPS} (agent webhook)"
+            if public
+            else "Funnel off",
+            f"Funnel missing or not only on HTTPS {WEBHOOK_HTTPS} (agent webhook)"
+            if public
+            else "Funnel enabled",
         )
     except (
         OSError,
@@ -338,10 +368,10 @@ def doctor(
         report("Serve status", False, "", "could not verify Funnel status")
     else:
         if plan is not None:
-            for name, port, target in plan.mappings():
+            for mapping in plan.mappings():
                 report(
-                    f"Serve HTTPS {port} ({name})",
-                    _matches_serve(status, plan, port, target),
+                    f"Serve HTTPS {mapping.https} ({mapping.name})",
+                    _matches_serve(status, plan, mapping),
                     "exact target",
                     "missing or unexpected HTTPS origin, route, or target",
                 )
@@ -355,6 +385,11 @@ def doctor(
                 "expected mappings only",
                 f"unexpected: {', '.join(extra)}; run bin/nm expose to restore the expected mappings",
             )
+
+    if "agent" in manifests:
+        # Written by the Linq subscription, which needs the Funnel first.
+        secret = "present" if env.get("LINQ_WEBHOOK_SECRET") else "missing"
+        print(f"agent LINQ_WEBHOOK_SECRET: {secret} (informational)")
 
     try:
         inspect_job = job_inspector()
