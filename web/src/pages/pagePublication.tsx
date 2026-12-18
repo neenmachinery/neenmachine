@@ -21,9 +21,9 @@ type Command = { action: 'publish'; kind?: never } | { action: 'publish'; kind: 
 const sourceKinds = [{ value: 'upload', label: 'upload file' }, { value: 'artifact', label: 'artifact' }, { value: 'folder', label: 'folder' }]
 
 function PublishLimits() {
-  return <details className="text-muted [&>summary]:w-fit [&>summary]:content-center [&>summary]:cursor-pointer [&_p]:text-[15px]/[1.6]">
+  return <details className="text-muted [&>summary]:w-fit [&>summary]:content-center [&>summary]:cursor-pointer [&_p]:text-base/[1.6]">
     <summary>publishing limits</summary>
-    <pre className="my-2 border p-3 whitespace-pre-wrap wrap-anywhere font-mono text-[13px]/[1.6]"><code>{'page.zip / folder\n├── index.html  (required)\n└── assets/     (use relative paths)'}</code></pre>
+    <pre className="my-2 border p-3 whitespace-pre-wrap wrap-anywhere font-mono text-xs/[1.6]"><code>{'page.zip / folder\n├── index.html  (required)\n└── assets/     (use relative paths)'}</code></pre>
     <p>you can also publish a standalone HTML file.</p>
     <p>no authored <code>&lt;base&gt;</code>, direct workers (including module workers), forms, popups, persistent storage, or server router fallback.</p>
     <p>external loads are limited to scripts and styles from cdn.jsdelivr.net, unpkg.com, cdnjs.cloudflare.com, and esm.sh.</p>
@@ -39,7 +39,7 @@ const publicationDialog = `publication wrap-anywhere [&_.choice-trigger]:mb-[10p
       [&_.choice-fieldset_legend]:absolute [&_.choice-fieldset_legend]:size-px [&_.choice-fieldset_legend]:overflow-hidden [&_.choice-fieldset_legend]:[clip-path:inset(50%)] [&_.choice-fieldset_legend]:whitespace-nowrap
       [&_.form-error]:mt-[8px] [&_.form-error]:mb-[12px] [&_.form-error>:last-child]:mb-0 [&_:is(.button:not([data-primitive]),.input,summary)]:min-h-(--spacing-target-coarse) [&_:is(.button:not([data-primitive]),.input,summary)]:min-w-(--spacing-target-coarse)
       [@media(min-width:701px)]:mt-[min(12vh,96px)] [@media(max-width:700px)]:[&_form>.actions>.button]:flex-[1_1_auto] [@media(max-width:700px)]:[&_form>.actions>.button]:whitespace-nowrap [@media(max-width:700px)]:[&_form>.actions>.button.primary]:basis-full
-      [@media(max-width:700px)]:[&_:is(.input,.choice-input)]:text-[16px] pointer-coarse:[&_:is(.input,.choice-input)]:text-[16px]`
+      [@media(max-width:700px)]:[&_:is(.input,.choice-input)]:text-input-touch pointer-coarse:[&_:is(.input,.choice-input)]:text-input-touch`
 
 export function RevokePublication({ page, onClose, onRevoked }: {
   page: PublishedPage; onClose: () => void; onRevoked: () => void
@@ -56,7 +56,7 @@ export function RevokePublication({ page, onClose, onRevoked }: {
       write.mutate({ revoke: page }, { onSuccess: () => complete(onRevoked) })
     }}>
       {!online && <Note role="status" className="my-2">{pagesOffline}</Note>}
-      {write.error && <p ref={errorRef} tabIndex={-1} className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{write.error.message}</p>}
+      {write.error && <p ref={errorRef} tabIndex={-1} className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{write.error.message}</p>}
       <div className="actions flex flex-wrap items-center gap-1.5">{cancel}<Button type="submit" className="danger" busy={write.isPending} failed={write.isError}
         disabled={!online || blocked}>{write.isPending ? 'revoking…' : 'revoke page'}</Button></div>
     </form>}
@@ -175,7 +175,7 @@ export function Publication({ command, onClose, onSaved }: {
         notice.success(`${replace ? 'page replaced. the published link is unchanged.' : 'page published.'}${note ? ` ${note}` : ''}`)
       }))}>
         {!online && <Note role="status" className="my-2">{pagesOffline}</Note>}
-        {missing && <p ref={missingRef} id={`${id}-missing`} aria-labelledby={`${id}-missing`} tabIndex={-1} className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">this page is no longer published. the replacement draft was not saved to the server.</p>}
+        {missing && <p ref={missingRef} id={`${id}-missing`} aria-labelledby={`${id}-missing`} tabIndex={-1} className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">this page is no longer published. the replacement draft was not saved to the server.</p>}
         {stale ? <div>
           <p>draft saved <Time iso={new Date(draft.savedAt).toISOString()} />. its server version differs from the current page.</p>
           <p>draft source: <strong>{draft.name}</strong>. current published page: <strong>{server?.title ?? replace?.title}</strong>.</p>
@@ -193,7 +193,7 @@ export function Publication({ command, onClose, onSaved }: {
             edit({ step: 1, name: next?.name ?? '' })
           }} /> : <PublicationSource key={generation} kind={draft.kind} source={draft.source ? { id: draft.source, name: draft.name } : undefined}
             onSource={(chosen, ready = true) => { write.reset(); setSourceNamed(ready); edit({ source: chosen?.id ?? '', name: chosen?.name ?? '' }) }} />)}
-          {step === 1 && sourceError && <p ref={sourceErrorRef} tabIndex={-1} className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{sentence(write.error?.message ?? '')} choose a different {draft.kind === 'folder' ? 'folder' : 'file'}.</p>}
+          {step === 1 && sourceError && <p ref={sourceErrorRef} tabIndex={-1} className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{sentence(write.error?.message ?? '')} choose a different {draft.kind === 'folder' ? 'folder' : 'file'}.</p>}
           {step === 2 && <>
             <p className="publication-file border border-code-line bg-code-bg px-3 py-2 text-code-fg"><span className="text-muted">from </span><strong><code>{draft.name}</code></strong></p>
             <label><span>title <span className="text-muted">(optional)</span></span><Input ref={titleField}  name="title" autoComplete="off" enterKeyHint="go" value={draft.title}
@@ -205,7 +205,7 @@ export function Publication({ command, onClose, onSaved }: {
         </fieldset>}
         {step === 1 && !stale && <PublishLimits />}
         {/* The write error sits in the dialog's error row, just above the buttons, so they do not move. */}
-        {errorRow && <div ref={errorRowRef} tabIndex={-1} className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert" aria-labelledby={`${id}-error ${id}-server`}>
+        {errorRow && <div ref={errorRowRef} tabIndex={-1} className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert" aria-labelledby={`${id}-error ${id}-server`}>
           <p id={`${id}-error`}>{sentence(unknown ? 'status unknown. check published pages before retrying.' : conflict ? `server conflict: ${write.error?.message}` : write.error?.message ?? '')} your draft is kept.</p>
           {uncertainServer ? <Button ref={refreshRef} compact busy={query.isFetching} onClick={() => void query.refetch()}>retry page refresh</Button> : (conflict || unknown) && <p id={`${id}-server`}>{server ? <>current published page: {server.title}, updated <Time iso={server.updated_at} />.</>
             : 'the publication list shows server content, not this draft.'}</p>}

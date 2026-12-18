@@ -170,19 +170,19 @@ export function ArcForm({ arc, project, busy, error, formRef, onSubmit, onCancel
   return <form ref={formRef ?? writes.form} className="form gap-[16px] mt-[4px] [&>h2]:m-0 [&_:is(.button,.input,select)]:min-h-(--spacing-target-coarse) [&_:is(.button,.input,select)]:min-w-(--spacing-target-coarse)" onSubmit={submit} onKeyDown={submitKey}>
     {!arc && <h2>new arc in {project.key}</h2>}
     <DraftReview draft={draft} /><fieldset className="grid gap-[16px] min-w-0 border-0 p-0 m-0" disabled={pending || !!draft.stale}>
-    <div className="grid min-w-0 gap-1.5"><label className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted" htmlFor="arc-title">title</label>
+    <div className="grid min-w-0 gap-1.5"><label className="flex justify-between gap-4 font-mono text-2xs font-medium text-muted" htmlFor="arc-title">title</label>
       <NameField id="arc-title" name="title" required maxLength={200} value={draft.values.title} onChange={draft.input} autoFocus autoComplete="off" /></div>
-    <div className="grid min-w-0 gap-1.5"><label className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted" htmlFor="arc-status">status</label>
-      <select id="arc-status" className="box-border h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) appearance-none rounded-control border border-line-control bg-canvas bg-no-repeat bg-position-[right_8px_center] [background-image:url(data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='10'%20height='10'%20viewBox='0%200%2010%2010'%3E%3Cpath%20d='M2%203.5%205%206.5%208%203.5'%20fill='none'%20stroke='%23888'%20stroke-width='1.4'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E)] pl-[8px] pr-[26px] cursor-pointer font-mono text-[13px]/[20px] text-fg [&>option]:bg-canvas [&>option]:text-fg focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="status" value={draft.values.status} onChange={draft.input} autoComplete="off">
+    <div className="grid min-w-0 gap-1.5"><label className="flex justify-between gap-4 font-mono text-2xs font-medium text-muted" htmlFor="arc-status">status</label>
+      <select id="arc-status" className="box-border h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) appearance-none rounded-control border border-line-control bg-canvas bg-no-repeat bg-position-[right_8px_center] [background-image:url(data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='10'%20height='10'%20viewBox='0%200%2010%2010'%3E%3Cpath%20d='M2%203.5%205%206.5%208%203.5'%20fill='none'%20stroke='%23888'%20stroke-width='1.4'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E)] pl-[8px] pr-[26px] cursor-pointer font-mono text-xs text-fg [&>option]:bg-canvas [&>option]:text-fg focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="status" value={draft.values.status} onChange={draft.input} autoComplete="off">
         {arcStatuses.map((status) => <option key={status} value={status}>{statusName(status)}</option>)}
       </select></div>
-    <div className="grid min-w-0 gap-1.5"><div className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted"><label htmlFor="arc-description">description <span className="text-muted font-normal">markdown</span></label>
-      <span className="flex gap-[2px] [&_.button]:h-(--spacing-target-coarse) [&_.button]:px-[6px] [&_.button]:text-xs pointer-coarse:[&_.button]:px-[12px] pointer-coarse:[&_.button]:text-[15px]"><Button compact type="button" className="ghost" aria-pressed={!preview} onClick={() => setPreview(false)}>write</Button>
+    <div className="grid min-w-0 gap-1.5"><div className="flex justify-between gap-4 font-mono text-2xs font-medium text-muted"><label htmlFor="arc-description">description <span className="text-muted font-normal">markdown</span></label>
+      <span className="flex gap-[2px] [&_.button]:h-(--spacing-target-coarse) [&_.button]:px-[6px] [&_.button]:text-2xs/[15px] pointer-coarse:[&_.button]:px-[12px] pointer-coarse:[&_.button]:text-(length:--text-base)"><Button compact type="button" className="ghost" aria-pressed={!preview} onClick={() => setPreview(false)}>write</Button>
         <Button compact type="button" className="ghost" aria-pressed={preview} onClick={() => setPreview(true)}>preview</Button></span></div>
-      <textarea id="arc-description" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-mono text-[15px]/[24px] text-fg placeholder:text-muted [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="description" rows={10} maxLength={20_000} value={description} onChange={draft.input} hidden={preview} />
+      <textarea id="arc-description" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-mono text-base text-fg placeholder:text-muted [@media(max-width:700px)]:text-input-touch pointer-coarse:text-input-touch focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="description" rows={10} maxLength={20_000} value={description} onChange={draft.input} hidden={preview} />
       {preview && (description ? <div className="min-h-[8rem] px-[12px] border border-line-control rounded-control"><Markdown text={description} /></div> : <p className="text-muted mt-[1.25rem] mb-0 mx-0">nothing to preview.</p>)}</div>
     </fieldset>
-    <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{error ?? writes.error}</p>
+    <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{error ?? writes.error}</p>
     <div className="flex items-center gap-3"><Button type="submit" className="primary" busy={pending} disabled={!!draft.stale}>{pending ? 'saving…' : arc ? 'save' : 'create arc'}</Button>
       {onCancel && !draft.stale && <Button compact type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}</div>
   </form>
@@ -216,7 +216,7 @@ export function DeleteProject({ project, onClose, onDeleted, onChanged }: { proj
     </Note>}>
     {(cancel, complete) => <>
       {changed && <Note tone="warn" className="my-3!" role="alert">this project changed since you opened it. check the counts again.</Note>}
-      {error && <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{error}</p>}
+      {error && <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{error}</p>}
       <div className="actions flex flex-wrap items-center gap-1.5 gap-[6px] mt-[16px] mb-0 mx-0 tasks-commands gap-y-[max(6px,calc(var(--spacing-target-pointer)-var(--spacing-control)))] [&_.button]:relative [&_.button]:after:absolute [&_.button]:after:inset-x-0 [&_.button]:after:inset-y-[min(0px,calc((var(--spacing-control)-var(--spacing-target-pointer))/2-1px))] [@media(any-pointer:coarse)]:[&_.button]:min-h-target-coarse">
         {cancel}
         <Button className="danger" busy={busy} onClick={() => void remove(complete)}>{busy ? 'moving…' : `move ${project.key} to trash`}</Button>
@@ -256,22 +256,22 @@ export function ProjectForm({ project, busy, error, formRef, onSubmit, onCancel,
       <DraftReview draft={draft} /><fieldset className="grid gap-[16px] min-w-0 border-0 p-0 m-0" disabled={pending || !!draft.stale}>
       {!project && (
         <div className="grid min-w-0 gap-1.5">
-          <label className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted" htmlFor="project-key">key</label>
+          <label className="flex justify-between gap-4 font-mono text-2xs font-medium text-muted" htmlFor="project-key">key</label>
           <Input id="project-key" name="key" required pattern="[A-Za-z][A-Za-z0-9]{1,9}" maxLength={10} autoFocus autoComplete="off" spellCheck={false}
             value={draft.values.key} autoCapitalize="characters" aria-describedby="project-key-hint" onChange={event => draft.change({ key: event.currentTarget.value.toUpperCase() })} />
-          <p id="project-key-hint" className="text-muted m-0 text-xs">2–10 letters or digits, starting with a letter. tickets are named with it (NM-12). it cannot change later.</p>
+          <p id="project-key-hint" className="text-muted m-0 text-2xs/[15px]">2–10 letters or digits, starting with a letter. tickets are named with it (NM-12). it cannot change later.</p>
         </div>
       )}
       <div className="grid min-w-0 gap-1.5">
-        <label className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted" htmlFor="project-name">name</label>
+        <label className="flex justify-between gap-4 font-mono text-2xs font-medium text-muted" htmlFor="project-name">name</label>
         <NameField id="project-name" name="name" required maxLength={200} value={draft.values.name} onChange={draft.input} autoFocus={!!project} autoComplete="off" />
       </div>
       <div className="grid min-w-0 gap-1.5">
-        <label className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted" htmlFor="project-description">description <span className="text-muted font-normal">markdown</span></label>
-        <textarea id="project-description" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-mono text-[15px]/[24px] text-fg placeholder:text-muted [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="description" rows={5} maxLength={20_000} value={draft.values.description} onChange={draft.input} />
+        <label className="flex justify-between gap-4 font-mono text-2xs font-medium text-muted" htmlFor="project-description">description <span className="text-muted font-normal">markdown</span></label>
+        <textarea id="project-description" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-mono text-base text-fg placeholder:text-muted [@media(max-width:700px)]:text-input-touch pointer-coarse:text-input-touch focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="description" rows={5} maxLength={20_000} value={draft.values.description} onChange={draft.input} />
       </div>
       </fieldset>
-      <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{error ?? writes.error}</p>
+      <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{error ?? writes.error}</p>
       <div className="flex items-center gap-3">
         <Button type="submit" className="primary" busy={pending} disabled={!!draft.stale}>{pending ? 'saving…' : project ? 'save' : 'create project'}</Button>
         {onCancel && !draft.stale && <Button compact type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}
@@ -347,57 +347,57 @@ export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, 
       <DraftReview draft={draft} /><fieldset className="grid gap-[16px] min-w-0 border-0 p-0 m-0" disabled={pending || !!draft.stale}>
       {projects && (
         <div className="grid min-w-0 gap-1.5">
-          <label className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted" htmlFor="ticket-project">project</label>
-          <select id="ticket-project" className="box-border h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) appearance-none rounded-control border border-line-control bg-canvas bg-no-repeat bg-position-[right_8px_center] [background-image:url(data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='10'%20height='10'%20viewBox='0%200%2010%2010'%3E%3Cpath%20d='M2%203.5%205%206.5%208%203.5'%20fill='none'%20stroke='%23888'%20stroke-width='1.4'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E)] pl-[8px] pr-[26px] cursor-pointer font-mono text-[13px]/[20px] text-fg [&>option]:bg-canvas [&>option]:text-fg focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="project" value={chosenProject} autoComplete="off" onChange={(event) => { draft.change({ project: event.target.value, arc_id: '' }) }}>
+          <label className="flex justify-between gap-4 font-mono text-2xs font-medium text-muted" htmlFor="ticket-project">project</label>
+          <select id="ticket-project" className="box-border h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) appearance-none rounded-control border border-line-control bg-canvas bg-no-repeat bg-position-[right_8px_center] [background-image:url(data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='10'%20height='10'%20viewBox='0%200%2010%2010'%3E%3Cpath%20d='M2%203.5%205%206.5%208%203.5'%20fill='none'%20stroke='%23888'%20stroke-width='1.4'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E)] pl-[8px] pr-[26px] cursor-pointer font-mono text-xs text-fg [&>option]:bg-canvas [&>option]:text-fg focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="project" value={chosenProject} autoComplete="off" onChange={(event) => { draft.change({ project: event.target.value, arc_id: '' }) }}>
             {!projects.some(item => item.key === chosenProject) && <option value={chosenProject} disabled>{chosenProject} (unavailable)</option>}
             {projects.map(({ key, name }) => <option key={key} value={key}>{name} ({key})</option>)}
           </select>
         </div>
       )}
       <div className="grid min-w-0 gap-1.5">
-        <label className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted" htmlFor="ticket-arc">arc</label>
-        <select id="ticket-arc" className="box-border h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) appearance-none rounded-control border border-line-control bg-canvas bg-no-repeat bg-position-[right_8px_center] [background-image:url(data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='10'%20height='10'%20viewBox='0%200%2010%2010'%3E%3Cpath%20d='M2%203.5%205%206.5%208%203.5'%20fill='none'%20stroke='%23888'%20stroke-width='1.4'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E)] pl-[8px] pr-[26px] cursor-pointer font-mono text-[13px]/[20px] text-fg [&>option]:bg-canvas [&>option]:text-fg focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="arc_id" value={chosenArc} onChange={draft.input} autoComplete="off">
+        <label className="flex justify-between gap-4 font-mono text-2xs font-medium text-muted" htmlFor="ticket-arc">arc</label>
+        <select id="ticket-arc" className="box-border h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) appearance-none rounded-control border border-line-control bg-canvas bg-no-repeat bg-position-[right_8px_center] [background-image:url(data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='10'%20height='10'%20viewBox='0%200%2010%2010'%3E%3Cpath%20d='M2%203.5%205%206.5%208%203.5'%20fill='none'%20stroke='%23888'%20stroke-width='1.4'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E)] pl-[8px] pr-[26px] cursor-pointer font-mono text-xs text-fg [&>option]:bg-canvas [&>option]:text-fg focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="arc_id" value={chosenArc} onChange={draft.input} autoComplete="off">
           <option value="">unassigned</option>
           {ticket?.arc && !listedArcs.some(({ id }) => id === ticket.arc?.id) && <option value={ticket.arc.id}>{ticket.arc.title} ({statusName(ticket.arc.status)})</option>}
           {chosenArc && chosenArc !== ticket?.arc?.id && !listedArcs.some(item => item.id === chosenArc) && <option value={chosenArc} onChange={draft.input}>saved arc ({chosenArc})</option>}
           {listedArcs.map((item) => <option key={item.id} value={item.id}>{item.title} ({statusName(item.status)})</option>)}
         </select>
-        {(arcError || !Array.isArray(availableArcs)) && <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{arcError || (availableArcs as { error: string }).error}</p>}
+        {(arcError || !Array.isArray(availableArcs)) && <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{arcError || (availableArcs as { error: string }).error}</p>}
       </div>
       <div className="grid min-w-0 gap-1.5">
-        <label className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted" htmlFor="ticket-title">title</label>
+        <label className="flex justify-between gap-4 font-mono text-2xs font-medium text-muted" htmlFor="ticket-title">title</label>
         <NameField id="ticket-title" name="title" required maxLength={200} value={draft.values.title} onChange={draft.input} autoFocus autoComplete="off" />
       </div>
       <div className="grid grid-cols-3 gap-4 [@media(max-width:700px)]:grid-cols-1 grid-cols-2">
         <div className="grid min-w-0 gap-1.5">
-          <label className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted" htmlFor="ticket-status">status</label>
-          <select id="ticket-status" className="box-border h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) appearance-none rounded-control border border-line-control bg-canvas bg-no-repeat bg-position-[right_8px_center] [background-image:url(data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='10'%20height='10'%20viewBox='0%200%2010%2010'%3E%3Cpath%20d='M2%203.5%205%206.5%208%203.5'%20fill='none'%20stroke='%23888'%20stroke-width='1.4'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E)] pl-[8px] pr-[26px] cursor-pointer font-mono text-[13px]/[20px] text-fg [&>option]:bg-canvas [&>option]:text-fg focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="status" value={draft.values.status} onChange={draft.input}>
+          <label className="flex justify-between gap-4 font-mono text-2xs font-medium text-muted" htmlFor="ticket-status">status</label>
+          <select id="ticket-status" className="box-border h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) appearance-none rounded-control border border-line-control bg-canvas bg-no-repeat bg-position-[right_8px_center] [background-image:url(data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='10'%20height='10'%20viewBox='0%200%2010%2010'%3E%3Cpath%20d='M2%203.5%205%206.5%208%203.5'%20fill='none'%20stroke='%23888'%20stroke-width='1.4'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E)] pl-[8px] pr-[26px] cursor-pointer font-mono text-xs text-fg [&>option]:bg-canvas [&>option]:text-fg focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="status" value={draft.values.status} onChange={draft.input}>
             {statuses.map((status) => <option key={status} value={status}>{statusName(status)}</option>)}
           </select>
         </div>
         <div className="grid min-w-0 gap-1.5">
-          <label className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted" htmlFor="ticket-priority">priority</label>
-          <select id="ticket-priority" className="box-border h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) appearance-none rounded-control border border-line-control bg-canvas bg-no-repeat bg-position-[right_8px_center] [background-image:url(data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='10'%20height='10'%20viewBox='0%200%2010%2010'%3E%3Cpath%20d='M2%203.5%205%206.5%208%203.5'%20fill='none'%20stroke='%23888'%20stroke-width='1.4'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E)] pl-[8px] pr-[26px] cursor-pointer font-mono text-[13px]/[20px] text-fg [&>option]:bg-canvas [&>option]:text-fg focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="priority" value={draft.values.priority} onChange={draft.input}>
+          <label className="flex justify-between gap-4 font-mono text-2xs font-medium text-muted" htmlFor="ticket-priority">priority</label>
+          <select id="ticket-priority" className="box-border h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) appearance-none rounded-control border border-line-control bg-canvas bg-no-repeat bg-position-[right_8px_center] [background-image:url(data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='10'%20height='10'%20viewBox='0%200%2010%2010'%3E%3Cpath%20d='M2%203.5%205%206.5%208%203.5'%20fill='none'%20stroke='%23888'%20stroke-width='1.4'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E)] pl-[8px] pr-[26px] cursor-pointer font-mono text-xs text-fg [&>option]:bg-canvas [&>option]:text-fg focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="priority" value={draft.values.priority} onChange={draft.input}>
             {priorities.map((priority) => <option key={priority} value={priority}>{priority}</option>)}
           </select>
         </div>
       </div>
       <div className="grid min-w-0 gap-1.5">
-        <label className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted" htmlFor="ticket-body">description <span className="text-muted font-normal">markdown</span></label>
-        <textarea id="ticket-body" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-mono text-[15px]/[24px] text-fg placeholder:text-muted [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="body" rows={8} value={draft.values.body} onChange={draft.input} />
+        <label className="flex justify-between gap-4 font-mono text-2xs font-medium text-muted" htmlFor="ticket-body">description <span className="text-muted font-normal">markdown</span></label>
+        <textarea id="ticket-body" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-mono text-base text-fg placeholder:text-muted [@media(max-width:700px)]:text-input-touch pointer-coarse:text-input-touch focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="body" rows={8} value={draft.values.body} onChange={draft.input} />
       </div>
       <div className="grid min-w-0 gap-1.5">
-        <label className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted" htmlFor="ticket-labels">labels</label>
+        <label className="flex justify-between gap-4 font-mono text-2xs font-medium text-muted" htmlFor="ticket-labels">labels</label>
         <Input id="ticket-labels" name="labels" value={draft.values.labels} onChange={draft.input} autoComplete="off" spellCheck={false} aria-describedby="ticket-labels-hint" />
-        <p id="ticket-labels-hint" className="text-muted m-0 text-xs">comma separated. lowercase letters, digits, - and _. at most 20.</p>
+        <p id="ticket-labels-hint" className="text-muted m-0 text-2xs/[15px]">comma separated. lowercase letters, digits, - and _. at most 20.</p>
       </div>
       <div className="grid min-w-0 gap-1.5">
-        <label className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted" htmlFor="ticket-links">links</label>
-        <textarea id="ticket-links" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-mono text-[15px]/[24px] text-fg placeholder:text-muted [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="links" rows={2} value={draft.values.links} onChange={draft.input} spellCheck={false} aria-describedby="ticket-links-hint" />
-        <p id="ticket-links-hint" className="text-muted m-0 text-xs">one per line: an https:// URL or a /path, then an optional title.</p>
+        <label className="flex justify-between gap-4 font-mono text-2xs font-medium text-muted" htmlFor="ticket-links">links</label>
+        <textarea id="ticket-links" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-mono text-base text-fg placeholder:text-muted [@media(max-width:700px)]:text-input-touch pointer-coarse:text-input-touch focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="links" rows={2} value={draft.values.links} onChange={draft.input} spellCheck={false} aria-describedby="ticket-links-hint" />
+        <p id="ticket-links-hint" className="text-muted m-0 text-2xs/[15px]">one per line: an https:// URL or a /path, then an optional title.</p>
       </div>
       </fieldset>
-      <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{error ?? writes.error}</p>
+      <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{error ?? writes.error}</p>
       <div className="flex items-center gap-3">
         <Button type="submit" className="primary" busy={pending} disabled={gone || !!draft.stale || !chosenProject || !!projects && !projects.some(item => item.key === chosenProject)}>{pending ? 'saving…' : ticket ? 'save' : 'create ticket'}</Button>
         {onCancel && !draft.stale && <Button compact type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}
@@ -436,23 +436,23 @@ export function DocForm({ doc, project, busy, error, formRef, onSubmit, onCancel
       {!doc && <h2>new doc in {project}</h2>}
       <DraftReview draft={draft} /><fieldset className="grid gap-[16px] min-w-0 border-0 p-0 m-0" disabled={pending || !!draft.stale}>
       <div className="grid min-w-0 gap-1.5">
-        <label className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted" htmlFor="doc-title">title</label>
+        <label className="flex justify-between gap-4 font-mono text-2xs font-medium text-muted" htmlFor="doc-title">title</label>
         <NameField id="doc-title" name="title" required maxLength={200} value={draft.values.title} onChange={draft.input} autoFocus autoComplete="off" />
       </div>
       <div className="grid min-w-0 gap-1.5">
-        <div className="flex justify-between gap-4 font-mono text-[12px]/[18px] font-medium text-muted">
+        <div className="flex justify-between gap-4 font-mono text-2xs font-medium text-muted">
           <label htmlFor="doc-body">body <span className="text-muted font-normal">markdown</span></label>
-          <span className="flex gap-[2px] [&_.button]:h-(--spacing-target-coarse) [&_.button]:px-[6px] [&_.button]:text-xs pointer-coarse:[&_.button]:px-[12px] pointer-coarse:[&_.button]:text-[15px]">
+          <span className="flex gap-[2px] [&_.button]:h-(--spacing-target-coarse) [&_.button]:px-[6px] [&_.button]:text-2xs/[15px] pointer-coarse:[&_.button]:px-[12px] pointer-coarse:[&_.button]:text-(length:--text-base)">
             <Button compact type="button" className="ghost" aria-pressed={!preview} onClick={() => setPreview(false)}>write</Button>
             <Button compact type="button" className="ghost" aria-pressed={preview} onClick={() => setPreview(true)}>preview</Button>
           </span>
         </div>
         {/* Hidden, not removed, so the draft and its undo history stay. */}
-        <textarea id="doc-body" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-mono text-[15px]/[24px] text-fg placeholder:text-muted [@media(max-width:700px)]:text-[16px] pointer-coarse:text-[16px] focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="body" rows={14} value={body} onChange={draft.input} hidden={preview} />
+        <textarea id="doc-body" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-mono text-base text-fg placeholder:text-muted [@media(max-width:700px)]:text-input-touch pointer-coarse:text-input-touch focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="body" rows={14} value={body} onChange={draft.input} hidden={preview} />
         {preview && (body ? <div className="min-h-[8rem] px-[12px] border border-line-control rounded-control"><Markdown text={body} /></div> : <p className="text-muted mt-[1.25rem] mb-0 mx-0">nothing to preview.</p>)}
       </div>
       </fieldset>
-      <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{error ?? writes.error}</p>
+      <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{error ?? writes.error}</p>
       <div className="flex items-center gap-3">
         <Button type="submit" className="primary" busy={pending} disabled={!!draft.stale}>{pending ? 'saving…' : doc ? 'save' : 'create doc'}</Button>
         {onCancel && !draft.stale && <Button compact type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}

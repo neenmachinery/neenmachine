@@ -134,7 +134,7 @@ function Mermaid({ code, auto }: { code: string; auto: boolean }) {
 // Keep native table elements, order and headers; the container is the detail panel, not the viewport.
 export function ContentTable({ className = '', stickyHead, ...props }: ComponentProps<'table'> & { stickyHead?: boolean }) {
   return <div className="@container min-w-0 [--wide-table:initial]">
-    <table {...props} className={`w-full table-fixed border-collapse font-mono text-[13.5px]/[1.45]
+    <table {...props} className={`w-full table-fixed border-collapse font-mono text-sm/[1.45]
       [&>:is(thead,tbody,tfoot)>tr>:is(th,td)]:wrap-anywhere [&>:is(thead,tbody,tfoot)>tr>:is(th,td)]:align-top
       [&>:is(thead,tbody,tfoot)>tr>:is(th,td)]:px-[min(1.5%,.75rem)] [&>:is(thead,tbody,tfoot)>tr>:is(th,td)]:py-[.55rem]
       [&>thead>tr>th]:bg-toolbar [&>thead>tr>th]:[font:inherit] [&>thead>tr>th]:font-medium
@@ -149,8 +149,8 @@ export function ContentTable({ className = '', stickyHead, ...props }: Component
   </div>
 }
 
-export const codeSurface = 'min-w-0 wrap-anywhere border border-code-line bg-code-bg text-code-fg font-mono text-[12px]/[18px] [tab-size:4]'
-const codeBar = 'min-w-0 border-b border-code-line bg-code-bar px-[.8rem] py-1.5 text-[12px]/[18px] wrap-anywhere'
+export const codeSurface = 'min-w-0 wrap-anywhere border border-code-line bg-code-bg text-code-fg font-mono text-2xs [tab-size:4]'
+const codeBar = 'min-w-0 border-b border-code-line bg-code-bar px-[.8rem] py-1.5 text-2xs wrap-anywhere'
 
 // Keep code keyboard-focusable for selection; previews may bound its height, never its lines.
 export function CodeBlock({ children, className = '', bounded, label = 'code block', role, ref }: Pick<ComponentProps<'pre'>, 'role' | 'ref'> & {
@@ -177,7 +177,7 @@ export function DiffBlock({ patch, language, label }: { patch: string; language?
 
 export function Terminal({ lines }: { lines: readonly { text: string; kind?: 'prompt' | 'output' | 'good' | 'bad' }[] }) {
   const tone = { prompt: 'text-code-prompt', output: codeDim, good: codeAdded, bad: 'text-code-deleted' }
-  return <CodeBlock label="terminal output" className="text-[13.5px]/[1.6]!"><code>{lines.map(({ text, kind = 'output' }, index) => <span key={index} className={tone[kind]}>{index > 0 && '\n'}{text}</span>)}</code></CodeBlock>
+  return <CodeBlock label="terminal output" className="text-sm/[1.6]!"><code>{lines.map(({ text, kind = 'output' }, index) => <span key={index} className={tone[kind]}>{index > 0 && '\n'}{text}</span>)}</code></CodeBlock>
 }
 
 export function MarkdownCopy({ source, label }: { source: string; label: string }) {
@@ -195,7 +195,7 @@ export function MarkdownCopy({ source, label }: { source: string; label: string 
     }
     timer.current = setTimeout(() => setStatus(''), 2500)
   }
-  return <span className="agent-copy inline-flex items-center text-[12px] text-muted">
+  return <span className="agent-copy inline-flex items-center text-(length:--text-2xs) text-muted">
     <Button className="ghost min-w-target-pointer" aria-label={label} onClick={() => void copy()}>Copy</Button>
     <span className="agent-copy-status wrap-anywhere" role="status">{status}</span>
   </span>
@@ -206,7 +206,7 @@ const previewBounds = '[.preview_&]:max-h-[70vh] [.preview_&]:overflow-y-auto'
 function renderSourceCode(source: string, { properties, html }: Hast, agent?: boolean) {
   const language = (properties?.className as string[] | undefined)?.find(name => name.startsWith('language-'))?.slice(9)
   const bar = !!language || agent
-  const block = <CodeBlock className={`${previewBounds} ${bar ? 'border-0!' : 'mb-3!'} ${agent ? 'text-[12.5px]/[1.55]!' : ''}`}>{html ? <code className={highlightStyle} dangerouslySetInnerHTML={{ __html: html }} /> : <code>{source}</code>}</CodeBlock>
+  const block = <CodeBlock className={`${previewBounds} ${bar ? 'border-0!' : 'mb-3!'} ${agent ? 'text-xs/[1.55]!' : ''}`}>{html ? <code className={highlightStyle} dangerouslySetInnerHTML={{ __html: html }} /> : <code>{source}</code>}</CodeBlock>
   if (!bar) return block
   return <div className={`${agent ? 'agent-code' : ''} mb-3 min-w-0 border border-code-line`}>
     <div className={`${codeBar} ${agent ? 'agent-code-bar flex items-center justify-between gap-2 py-0! pr-1!' : ''}`}><span className="min-w-0">{language || 'code'}</span>{agent && <MarkdownCopy source={source} label="Copy code" />}</div>

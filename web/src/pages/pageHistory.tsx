@@ -131,7 +131,7 @@ function DeleteVersion({ page, version, onClose, finalFocus }: {
         onError: error => { if (isGone(error) && !deleted.current) done(complete, `version ${version} was already deleted.`) },
       })
     }}>
-      {remove.error && !gone && <p className="form-error m-0 text-[12px] text-danger empty:hidden" role="alert">{sentence(remove.error.message)}</p>}
+      {remove.error && !gone && <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{sentence(remove.error.message)}</p>}
       <div className="actions flex flex-wrap items-center gap-1.5">{cancel}<Button tabIndex={0} type="submit" className="danger" busy={remove.isPending} failed={remove.isError} disabled={!online}>
         {remove.isPending ? 'deleting…' : 'delete version'}</Button></div>
     </form>}

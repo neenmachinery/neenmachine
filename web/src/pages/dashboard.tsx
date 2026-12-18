@@ -22,7 +22,7 @@ function ServiceStatus({ state }: { state: string }) {
 
 // The row's last-run cell: a failed job wins; otherwise the most recent run of any job.
 function LastRun({ schedule }: { schedule: Job[] }) {
-  const cell = 'cell min-w-0 text-left font-mono text-[12px]/[18px] text-muted tabular-nums'
+  const cell = 'cell min-w-0 text-left font-mono text-2xs text-muted tabular-nums'
   if (schedule.length === 0) return null
   const bad = schedule.find(failed)
   if (bad) return <span className={cell}><Link className="run-issues relative inline-block pointer-events-auto align-middle box-border min-h-target-pointer min-w-target-pointer [@media(max-width:700px),(any-pointer:coarse)]:min-h-target-coarse max-w-[min(100%,20vw)] px-[3px] py-0 m-0 border-0 bg-transparent [font:inherit] leading-[18px] content-center overflow-hidden text-ellipsis text-danger underline decoration-current underline-offset-[.2em] cursor-pointer touch-manipulation focus-visible:outline-offset-[-2px]" to="/activity?kind=operational"
@@ -42,7 +42,7 @@ function NextRun({ schedule }: { schedule: Job[] }) {
 function JobFacts({ job }: { job: Job }) {
   return (
     <section>
-      <h3 className="mt-6 mb-0 mx-0 font-mono text-[12px]/[18px] text-muted">{job.name}</h3>
+      <h3 className="mt-6 mb-0 mx-0 font-mono text-2xs text-muted">{job.name}</h3>
       <Facts className="mt-2! mb-4!" rows={[
         ['cron', <code>{job.cron}</code>],
         ['last run', job.last_run_at ? <><Time iso={job.last_run_at} /><span className={failed(job) ? 'text-danger' : 'text-muted'}> · {job.status}</span></>
@@ -107,11 +107,11 @@ export function Component() {
           renderGroupHeader={() => <h2 className={groupHeading}>Services</h2>}
           title={({ name, route, schedule }) => <span className="grid w-full min-w-0 grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] items-center gap-x-3 gap-y-1 font-mono text-sm [@container(max-width:300px)]:grid-cols-1">
             <span className="row-title inline-flex min-w-0 items-center gap-3 font-semibold wrap-anywhere"><Glyph name={serviceGlyph[name] ?? 'terminal'} />{name}</span>
-            <span className="text-xs text-muted wrap-anywhere">{route}</span>
-            {schedule.length > 0 && !schedule.some(failed) && <span className="col-span-full pl-7 text-xs"><LastRun schedule={schedule} /> <NextRun schedule={schedule} /></span>}
+            <span className="text-2xs/[15px] text-muted wrap-anywhere">{route}</span>
+            {schedule.length > 0 && !schedule.some(failed) && <span className="col-span-full pl-7 text-2xs/[15px]"><LastRun schedule={schedule} /> <NextRun schedule={schedule} /></span>}
           </span>}
           meta={({ schedule, health }) => <>
-            {schedule.some(failed) && <span className="flex flex-wrap items-center gap-x-2 font-mono text-xs"><LastRun schedule={schedule} /><NextRun schedule={schedule} /></span>}
+            {schedule.some(failed) && <span className="flex flex-wrap items-center gap-x-2 font-mono text-2xs/[15px]"><LastRun schedule={schedule} /><NextRun schedule={schedule} /></span>}
             <span><ServiceStatus state={health.state} /></span>
           </>}
           href={({ route }) => route}
@@ -128,12 +128,12 @@ export function Component() {
           <h2 className={groupHeading} id="home-storage">Storage</h2>
           {data && <>
             {data.storage.data || data.storage.artifacts ? <div className="mt-3"><StatGrid rows={storageVolumes(data.storage).map(([label, disk]) => [label, disk ? <>
-              {size(disk.free)} <span className="text-xs text-muted">free</span>
-              <span className="block pb-2 text-xs text-muted">{size(disk.total)} total</span>
+              {size(disk.free)} <span className="text-2xs/[15px] text-muted">free</span>
+              <span className="block pb-2 text-2xs/[15px] text-muted">{size(disk.total)} total</span>
               <Meter label={`${label} used`} value={disk.total - disk.free} max={disk.total} />
             </> : <span className="text-sm text-muted">unavailable</span>])} /></div>
               : <p className="m-0 px-4 pt-3 text-sm text-muted">storage unavailable</p>}
-            <p className="mb-0 mt-3 px-4 text-xs text-muted">Snapshot: {data.checked_at ? <Time iso={data.checked_at} /> : 'unavailable'}</p>
+            <p className="mb-0 mt-3 px-4 text-2xs/[15px] text-muted">Snapshot: {data.checked_at ? <Time iso={data.checked_at} /> : 'unavailable'}</p>
           </>}
         </section>
       </div>

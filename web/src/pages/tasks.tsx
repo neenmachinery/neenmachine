@@ -233,7 +233,7 @@ function TaskWorkspace({ data }: { data: Extract<Awaited<ReturnType<typeof loade
       <TasksHeader noun={view !== 'docs' || (current && !missing) ? noun : undefined} opener={createOpener}
         onCreate={() => void setUrlParams(selectRow(params, NEW), { push: true })} />
       <div className="flex min-h-[43px] shrink-0 items-center justify-end">
-        <span className="inline-flex min-w-0 items-center gap-[4px] text-xs [&>.button]:flex-none [@media(max-width:700px)]:flex-1 [@media(max-width:700px)]:justify-end" role="status">
+        <span className="inline-flex min-w-0 items-center gap-[4px] text-2xs/[15px] [&>.button]:flex-none [@media(max-width:700px)]:flex-1 [@media(max-width:700px)]:justify-end" role="status">
           {changes.paused && <span className="min-w-0 truncate text-muted">updates paused</span>}
           {changes.paused === 'failed' && <Button ref={keepFocus} type="button" className="ghost" onClick={() => void changes.retry()}>retry</Button>}
           {tickets && changes.updates > 0 && <Button ref={keepFocus} type="button" onClick={showUpdates}>{plural(changes.updates, 'update')}</Button>}

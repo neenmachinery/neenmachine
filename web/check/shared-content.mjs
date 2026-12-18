@@ -100,7 +100,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           for (const section of ['reading', 'agent']) {
             const markdown = page.locator(`#${section} .markdown`)
             const paragraph = markdown.locator('p').first()
-            assert.deepEqual(await paragraph.evaluate(el => { const css = getComputedStyle(el); return [css.fontSize, css.lineHeight, Math.abs(parseFloat(css.maxWidth) - 675) < 1, css.fontFamily.includes('Ioskeley')] }), ['15px', '24px', true, true])
+            assert.deepEqual(await paragraph.evaluate(el => { const css = getComputedStyle(el); return [css.fontSize, css.lineHeight, Math.abs(parseFloat(css.maxWidth) - 630) < 1, css.fontFamily.includes('Ioskeley')] }), ['14px', '22.4px', true, true])
             assert.equal(await markdown.getByRole('heading', { name: 'Retained snapshots' }).textContent(), '## Retained snapshots')
             const link = markdown.getByRole('link', { name: 'format reference' })
             assert.equal(await link.getAttribute('target'), '_blank')

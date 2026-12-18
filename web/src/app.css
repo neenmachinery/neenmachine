@@ -30,9 +30,32 @@
   --container-reading: 75ch;
   --color-*: initial;
   --font-*: initial;
+  --text-*: initial;
   --radius-*: initial;
   --shadow-*: initial;
   --font-mono: 'Ioskeley Mono', monospace;
+  /* The one type scale: size and default line height. 11px is the floor. Phone and coarse-pointer fields stay at
+     16px so iOS does not zoom on focus. */
+  --text-2xs: 11px;
+  --text-2xs--line-height: 17px;
+  --text-xs: 12px;
+  --text-xs--line-height: 18px;
+  --text-sm: 13px;
+  --text-sm--line-height: 19px;
+  --text-base: 14px;
+  --text-base--line-height: 22px;
+  --text-md: 15px;
+  --text-md--line-height: 21px;
+  --text-input-touch: 16px;
+  --text-input-touch--line-height: 24px;
+  --text-lg: 17px;
+  --text-lg--line-height: 23px;
+  --text-xl: 19px;
+  --text-xl--line-height: 25px;
+  --text-2xl: 21px;
+  --text-2xl--line-height: 23px;
+  --text-title: 26px;
+  --text-title--line-height: 28px;
   --radius-control: 0;
   --radius-panel: 0;
   --radius-float: 0;
@@ -110,7 +133,7 @@
     --layer-dialog: 24;
     --layer-popup: 30;
     --layer-notice: 40;
-    font: 100%/24px var(--font-mono);
+    font: 100%/var(--text-base--line-height) var(--font-mono);
     color: var(--color-fg);
     background: var(--color-canvas);
     -webkit-font-smoothing: antialiased;
@@ -160,7 +183,7 @@
 
   @media (forced-colors: active) { :root { --focus-ring-color: Highlight; } }
 
-  body { font-size: 15px; margin: 0; overscroll-behavior: none; }
+  body { font-size: var(--text-base); margin: 0; overscroll-behavior: none; }
   @media (max-width: 700px) { :root { --spacing-gutter: 16px; } }
   @media (pointer: coarse) { :root { --spacing-control: var(--spacing-target-coarse); } }
   @media (max-width: 700px), (any-pointer: coarse) { :root { --spacing-row: var(--spacing-target-coarse); } }
@@ -180,14 +203,14 @@
   :focus-visible:not([data-ui], [data-primitive]) { outline: var(--focus-ring-width) solid var(--focus-ring-color); outline-offset: var(--focus-ring-offset); }
   a { color: inherit; text-underline-offset: .2em; }
   p, li { text-wrap: pretty; }
-  code, kbd { font: 13px/18px var(--font-mono); font-variant-numeric: tabular-nums; }
+  code, kbd { font: var(--text-xs)/var(--text-xs--line-height) var(--font-mono); font-variant-numeric: tabular-nums; }
   kbd { background: var(--color-stripe); border: 1px solid var(--color-line-strong); border-bottom-width: 2px; padding: .05em .35em; }
-  label, legend, th { font: 12px/18px var(--font-mono); }
-  time { font: 12px/18px var(--font-mono); font-variant-numeric: tabular-nums; }
+  label, legend, th { font: var(--text-2xs)/var(--text-2xs--line-height) var(--font-mono); }
+  time { font: var(--text-2xs)/var(--text-2xs--line-height) var(--font-mono); font-variant-numeric: tabular-nums; }
   h1, h2, h3, h4, h5, h6 { font-weight: 400; }
   h1, h2 { text-wrap: balance; }
-  h1 { margin: 0 0 .35rem; font-size: 20px; line-height: 26px; letter-spacing: -.01em; }
-  h2 { margin: 2rem 0 .75rem; font-size: 18px; line-height: 24px; }
+  h1 { margin: 0 0 .35rem; font-size: var(--text-xl); line-height: var(--text-xl--line-height); letter-spacing: -.01em; }
+  h2 { margin: 2rem 0 .75rem; font-size: var(--text-lg); line-height: var(--text-lg--line-height); }
   /* Fact lists: muted labels; `.facts` lays them out. */
   dt { color: var(--color-muted); }
   dd { margin: 0; }
