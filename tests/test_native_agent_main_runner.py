@@ -6,6 +6,7 @@ import json
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
+from functools import partial
 from threading import Event
 from uuid import uuid4
 
@@ -2004,11 +2005,9 @@ def test_hold_delays_the_claim_and_its_timer_rechecks(tmp_path):
         def hold(queued):
             # Hold the first queued event 0.3 s from its first check, however
             # often the runner rechecks in between.
-            if not queued:
-                return 0
             seen.append([item["preview"] for item in queued])
             until.append(until[0] if until else clock() + 0.3)
-            return max(0, until[0] - clock())
+            return max(0, until[0] - clock()), False
 
         runner = runner_for(main, path, hold=hold)
         peer.on_send = lambda _: sent.set()
@@ -2022,6 +2021,48 @@ def test_hold_delays_the_claim_and_its_timer_rechecks(tmp_path):
             await asyncio.wait_for(sent.wait(), 10)  # the timer woke the recheck
             assert peer.sends == [receipt.delivery_id]
             assert clock() >= until[0] and seen[-1] == ["input held"]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await assert_runner_closed(peer, runner)
+
+    run_peer(tmp_path, test, MainPeer)
+
+
+def test_a_held_text_is_sent_with_its_follow_up_as_one_delivery(tmp_path):
+    """A7: a follow-up enqueued during the hold ends it and joins the held
+    text: one send that shows both texts, and nothing else is sent."""
+
+    async def test(peer, path):
+        await open_root(peer, path, await MainThread.open())
+        main = await MainThread.open()
+        sent = asyncio.Event()
+
+        def hold(queued):
+            return (30, True) if len(queued) == 1 else (0, True)
+
+        runner = runner_for(main, path, hold=hold)
+        peer.on_send = lambda _: sent.set()
+        task = asyncio.create_task(runner.run(asyncio.Event()))
+        try:
+            await asyncio.wait_for(runner.attached.wait(), 10)
+            text = partial(inbound, channel="imessage")
+            first = await asyncio.wait_for(runner.enqueue(text("one")), 10)
+            await asyncio.sleep(0.1)
+            assert peer.sends == []
+            second = await asyncio.wait_for(runner.enqueue(text("two", stamp=1)), 10)
+            await asyncio.wait_for(sent.wait(), 10)
+            await asyncio.sleep(0.1)
+            assert peer.sends == [first.delivery_id]
+            send = next(p for m, p in peer.calls if m == "send")
+            assert send["text"].splitlines() == [
+                "[2026-01-01T00:00:00.000000+00:00] input one",
+                "[2026-01-01T00:00:01.000000+00:00] input two",
+            ]
+            assert peer.envelopes[0]["data"]["joined"] == [
+                {"event_id": second.id, "sent_at": "2026-01-01T00:00:01.000000+00:00"}
+            ]
+            assert (await main.queue())["queue"] == []
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)

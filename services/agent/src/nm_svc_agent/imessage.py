@@ -1300,6 +1300,10 @@ class IMessageAdapter:
         # poll, so a typing hint that arrives while a poll runs still counts.
         self._typing_chats: frozenset[str] = frozenset()
         self._holds: dict[str, datetime] = {}  # event id -> its first hold
+        self._polls = 0  # polls started
+        # A typing stop ends the hold only after this poll: a text sent with
+        # the stop must be admitted first, to join the held text's turn.
+        self._release_after: int | None = None
         self.webhooks = Webhooks(
             {
                 WAKE_EVENT: lambda _data: self.wake(),
@@ -1349,15 +1353,18 @@ class IMessageAdapter:
         if started:
             self._counts["typing_started"] += 1
             self._sender_typing = self._now()
+            self._release_after = None
         else:
+            # Poll first: the stop can come with a text not yet admitted.
             self._counts["typing_stopped"] += 1
-            self._sender_typing = None
-            self.service.runner.wake.set()  # a held event goes now
+            self._release_after = self._polls + 1
+            self.wake()
         return True
 
-    def dispatch_hold(self, queued: list[dict]) -> float:
+    def dispatch_hold(self, queued: list[dict]) -> tuple[float, bool]:
         """Seconds the main thread should wait before it dispatches the first of
-        `queued` (dispatch order); 0 to go now.
+        `queued` (dispatch order), 0 to go now, and whether that head was held:
+        a held head takes the texts queued behind it into its turn.
 
         Waits only while the head is an iMessage text sent within HOLD_RECENT,
         the sender started typing after it (a start older than the text is the
@@ -1369,23 +1376,24 @@ class IMessageAdapter:
         self._holds = {
             event: at for event, at in self._holds.items() if now - at < HOLD_RECENT
         }
+        if not queued or queued[0]["channel"] != "imessage":
+            return 0, False
+        head = queued[0]["event_id"]
+        held = head in self._holds
         typing = self._sender_typing
-        if (
-            len(queued) != 1
-            or queued[0]["channel"] != "imessage"
-            or typing is None
-            or now - typing >= SENDER_TYPING_TTL
-        ):
-            return 0
-        head = queued[0]
-        sent = datetime.fromisoformat(head["sent_at"])
+        if len(queued) != 1 or typing is None:
+            return 0, held
+        sent = datetime.fromisoformat(queued[0]["sent_at"])
         if typing < sent or now - sent >= HOLD_RECENT:
-            return 0
-        first = self._holds.setdefault(head["event_id"], now)
-        if first == now:
+            return 0, held
+        first = self._holds.get(head, now)
+        left = (min(first + HOLD_MAX, typing + SENDER_TYPING_TTL) - now).total_seconds()
+        if left <= 0:
+            return 0, held
+        if not held:
+            self._holds[head] = now
             self._counts["typing_held"] += 1
-        left = min(first + HOLD_MAX, typing + SENDER_TYPING_TTL) - now
-        return max(0.0, left.total_seconds())
+        return left, True
 
     def configure(self) -> bool:
         """Parse the settings; true only when enabled and every secret parses."""
@@ -1404,6 +1412,7 @@ class IMessageAdapter:
         self._sender_typing = None
         self._typing_chats = frozenset()
         self._holds = {}
+        self._release_after = None
         self._key = None
         self._enabled_at = _iso(self._now())
         self._direct_chats = None
@@ -1500,7 +1509,18 @@ class IMessageAdapter:
     # inbound
 
     async def poll(self) -> None:
-        """One pass over every direct chat of the line and the allowed sender."""
+        """One pass over every direct chat of the line and the allowed sender.
+        A typing stop releases a held text after the first poll it wakes."""
+        self._polls += 1
+        number = self._polls
+        try:
+            await self._poll()
+        finally:
+            if self._release_after is not None and number >= self._release_after:
+                self._release_after = self._sender_typing = None
+                self.service.runner.wake.set()
+
+    async def _poll(self) -> None:
         if self._retry_at and self._now() < self._retry_at:
             return
         await self._open()
@@ -1704,8 +1724,24 @@ class IMessageAdapter:
         self._cosmetics.put(chat, "read")
         state = await thread.queue()
         waiting = next((i for i in state["queue"] if i["event_id"] == receipt.id), None)
-        if waiting and (waiting["position"] > 1 or state["active"] is not None):
+        if (
+            waiting
+            and (waiting["position"] > 1 or state["active"] is not None)
+            and not await self._joins_held(state, receipt.id)
+        ):
             await self._notice(chat, digest, "queued")
+
+    async def _joins_held(self, state, event_id) -> bool:
+        """True when `event_id` joins the turn of a held text: nothing runs
+        before it, so it is not queued behind current work."""
+        if (
+            state["active"] is not None
+            or state["queue"][0]["event_id"] not in self._holds
+        ):
+            return False
+        return event_id in await self.service.thread.join_run(
+            state["queue"][0]["event_id"]
+        )
 
     async def _stop(self, chat) -> bool:
         """Stop this chat's events. The core refuses any other thread's or web event."""

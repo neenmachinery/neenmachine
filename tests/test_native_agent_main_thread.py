@@ -484,3 +484,96 @@ def test_stop_scope_queue_read_and_web_stop_notice():
         assert (await main.queue())["active"] is None
 
     asyncio.run(asyncio.wait_for(check(), 10))
+
+
+def test_joined_texts_are_one_turn_through_stop_restart_and_replay():
+    """A7: a held text claimed with the texts queued behind it is one turn: one
+    delivery and reply, each text its own message and receipt, one stop for all,
+    and a restart resumes the same joined set."""
+
+    async def check():
+        main = await MainThread.open()
+        await bind_fixture(main)
+        head = await main.enqueue(inbound("head", channel="imessage"))
+        follow = await main.enqueue(inbound("follow", stamp=1, channel="imessage"))
+        web = await main.enqueue(inbound("web", stamp=2))
+        later = await main.enqueue(inbound("later", stamp=3, channel="imessage"))
+        assert await main.join_run(head.id) == [follow.id]  # a web event ends it
+        claimed = await main.claim_next(join=head.id)
+        assert [event for event, _ in claimed.joined] == [follow.id]
+        assert claimed.delivery_id == head.delivery_id
+        assert claimed.text.splitlines() == [
+            "[2026-01-01T00:00:00.000000+00:00] input head",
+            "[2026-01-01T00:00:01.000000+00:00] input follow",
+        ]
+        queue = await main.queue()
+        assert queue["active"]["event_id"] == head.id
+        assert [item["event_id"] for item in queue["queue"]] == [web.id, later.id]
+
+        # A restart reads the same turn; a second claim joins nothing new.
+        main = await MainThread.open()
+        assert await main.active() == claimed
+        assert await main.claim_next(join=head.id) == claimed
+        # A joined text cannot be cancelled alone; stopping it stops the turn.
+        with pytest.raises(StopRefused):
+            await main.cancel(
+                follow.id, channel="imessage", external_thread="owner", expect="queued"
+            )
+        await main.transition(head.id, "running")
+        assert await main.cancel(
+            follow.id, channel="imessage", external_thread="owner", expect="running"
+        )
+        assert await main.abort_requested(head.id)
+        turn = ReplayTurn("t1", "user_stop", head.delivery_id, (("r", "partial"),))
+        await main.project("root", None, [turn], "c1")
+        for event in (head, follow):
+            assert await main.ended(event.id) == {
+                "event_id": event.id,
+                "channel": "imessage",
+                "reason": "user_stop",
+                "requested_by": "imessage",
+            }
+        assert rows("SELECT role,text FROM messages ORDER BY rowid")[:2] == [
+            {"role": "user", "text": "input head"},
+            {"role": "user", "text": "input follow"},
+        ]
+        assert [r["event_id"] for r in rows("SELECT * FROM main_thread_outbound")] == [
+            head.id
+        ]
+        # Each text keeps its receipt.
+        assert await main.enqueue(inbound("follow", stamp=1, channel="imessage")) == (
+            follow
+        )
+        # The next claim is the web event alone: it was never joined.
+        assert (await main.claim_next(join=web.id)).joined == ()
+
+    asyncio.run(asyncio.wait_for(check(), 10))
+
+
+def test_joined_texts_complete_with_one_reply_and_unheld_claims_join_nothing():
+    async def check():
+        main = await MainThread.open()
+        await bind_fixture(main)
+        head = await main.enqueue(inbound("head", channel="imessage"))
+        await main.enqueue(inbound("follow", stamp=1, channel="imessage"))
+        other = await main.enqueue(
+            inbound("other", stamp=2, channel="imessage", route="other")
+        )
+        await main.claim_next(join=head.id)
+        await main.transition(head.id, "running")
+        turn = ReplayTurn("t1", "completed", head.delivery_id, (("r", "answer"),))
+        await main.project("root", None, [turn], "c1")
+        assert rows("SELECT state FROM main_thread_events ORDER BY seq") == [
+            {"state": "completed"},
+            {"state": "completed"},
+            {"state": "queued"},  # another chat is never joined
+        ]
+        outbound = rows("SELECT event_id,payload FROM main_thread_outbound")
+        assert outbound == [{"event_id": head.id, "payload": "answer"}]
+        # Without a held head, a claim takes one event.
+        later = await main.enqueue(inbound("later", stamp=3, channel="imessage"))
+        assert (await main.claim_next()).joined == ()
+        assert (await main.queue())["queue"][0]["event_id"] == later.id
+        assert (await main.active()).id == other.id
+
+    asyncio.run(asyncio.wait_for(check(), 10))

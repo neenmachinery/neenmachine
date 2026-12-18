@@ -7,11 +7,13 @@ import json
 import logging
 import os
 import stat
+import threading
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from nm_svc_agent import imessage, webhook
+from nm_svc_agent.main_thread import host_context
 from nm_svc_agent.webhook import SECRET_ENV, Webhooks
 from test_native_agent_imessage import (
     CHAT,
@@ -551,6 +553,9 @@ def test_subscriptions_is_get_only_and_prints_no_secret():
 # from dispatch, bounded per event. Fake clock; the adapter runs for real.
 
 
+STATES = "SELECT state FROM main_thread_events ORDER BY seq"
+
+
 def typing(kind, chat_id=CHAT):
     return json.dumps(
         {"event_type": f"chat.typing_indicator.{kind}", "data": {"chat_id": chat_id}}
@@ -572,6 +577,7 @@ class Typing:
             linq, environ=environ
         )
         await self.adapter.poll()  # the first enable sets the floor
+        self.service.runner._hold = self.adapter.dispatch_hold  # this adapter
         self.stop = asyncio.Event()
         reads = linq.chat_reads
         self.task = asyncio.create_task(self.adapter.run(self.stop))
@@ -600,6 +606,12 @@ class Typing:
     async def hold(self):
         return self.adapter.dispatch_hold((await self.main.queue())["queue"])
 
+    async def claim(self):
+        """The runner's claim: its hold check, then claim_next."""
+        wait, join = await self.service.runner._held_back()
+        assert not wait
+        return await self.main.claim_next(join=join)
+
     def advance(self, seconds):
         self.clock.advance(seconds=seconds)
 
@@ -610,15 +622,15 @@ def test_typing_holds_a_just_sent_text_at_most_the_bound(monkeypatch, caplog):
     async def check():
         async with Typing(monkeypatch) as t:
             await t.text(1)
-            assert await t.hold() == 0  # nobody typing: go at once
+            assert await t.hold() == (0, False)  # nobody typing: go at once
             t.advance(1)
             await t.post(typing("started"))
-            assert await t.hold() == 20
+            assert await t.hold() == (20, True)
             t.advance(10)
             await t.post(typing("started"))  # a refresh does not extend the bound
-            assert await t.hold() == 10
+            assert await t.hold() == (10, True)
             t.advance(10)
-            assert await t.hold() == 0  # held 20 s in total: go
+            assert await t.hold() == (0, True)  # held 20 s in total: go
             return t.adapter.status()
 
     status = asyncio.run(within(check()))
@@ -628,35 +640,86 @@ def test_typing_holds_a_just_sent_text_at_most_the_bound(monkeypatch, caplog):
     assert CHAT not in caplog.text and CHAT not in json.dumps(status)
 
 
-def test_typing_stop_releases_the_held_text_at_once(monkeypatch):
+def test_a_follow_up_during_the_hold_joins_the_held_turn(monkeypatch):
+    """The held text and the follow-up the sender typed are one turn: one
+    delivery that shows both texts in order, and no "queued" notice."""
+
     async def check():
         async with Typing(monkeypatch) as t:
             await t.text(1)
             t.advance(1)
             await t.post(typing("started"))
-            assert await t.hold() == 20
-            t.service.runner.wake.clear()
-            await t.post(typing("stopped"))
-            assert t.service.runner.wake.is_set()  # the runner rechecks now
-            assert await t.hold() == 0
-            assert t.adapter.status()["counts"]["typing_stopped"] == 1
+            first = await t.hold()
+            t.advance(5)
+            await t.text(2)
+            assert "notice_queued" not in t.adapter.status()["counts"]
+            assert first == (20, True)
+            assert await t.hold() == (0, True)  # the follow-up ends the wait
+            head, second = rows(
+                "SELECT id,sent_at FROM main_thread_events ORDER BY seq"
+            )
+            delivery = await t.claim()
+            assert delivery.id == head["id"]
+            assert delivery.joined == ((second["id"], second["sent_at"]),)
+            assert delivery.text == (
+                f"[{head['sent_at']}] text 1\n[{second['sent_at']}] text 2"
+            )
+            assert host_context(delivery)["data"]["joined"] == [
+                {"event_id": second["id"], "sent_at": second["sent_at"]}
+            ]
+            assert [e["state"] for e in events()] == ["dispatching", "joined"]
+            assert (await t.main.queue())["queue"] == []
+            assert rows("SELECT event_id,head_id FROM main_thread_joins") == [
+                {"event_id": second["id"], "head_id": head["id"]}
+            ]
 
     asyncio.run(within(check()))
 
 
-def test_a_follow_up_text_joins_the_queue_and_ends_the_wait(monkeypatch):
+def test_a_follow_up_after_the_claim_is_its_own_turn(monkeypatch):
     async def check():
         async with Typing(monkeypatch) as t:
             await t.text(1)
             t.advance(1)
             await t.post(typing("started"))
-            assert await t.hold() == 20
-            t.advance(5)
+            assert await t.hold() == (20, True)
+            t.advance(20)
+            first = await t.claim()  # held the whole bound: it goes alone
+            assert first.joined == () and first.text == "text 1"
             await t.text(2)
-            queue = (await t.main.queue())["queue"]
-            assert [item["preview"] for item in queue] == ["text 1", "text 2"]
-            assert await t.hold() == 0
-            assert [event["text"] for event in events()] == ["text 1", "text 2"]
+            assert t.adapter.status()["counts"]["notice_queued"] == 1
+            assert [e["state"] for e in events()] == ["dispatching", "queued"]
+
+    asyncio.run(within(check()))
+
+
+def test_a_typing_stop_releases_the_hold_after_the_poll_it_wakes(monkeypatch):
+    """Linq may send the stop with the follow-up text: the poll the stop wakes
+    admits that text before the hold ends, so it still joins."""
+
+    async def check():
+        async with Typing(monkeypatch) as t:
+            await t.text(1)
+            t.advance(1)
+            await t.post(typing("started"))
+            assert await t.hold() == (20, True)
+            t.service.runner.wake.clear()
+            reads = t.linq.chat_reads
+            t.linq.gate = threading.Event()  # hold the woken poll at its chat read
+            t.linq.inbound(2, "text 2", at=t.clock())  # not admitted yet
+            await t.post(typing("stopped"))
+            await wait_for(lambda: t.linq.chat_reads > reads)
+            assert await t.hold() == (20, True)  # still held while the poll runs
+            assert not t.service.runner.wake.is_set()
+            t.linq.gate.set()
+            await wait_for(t.service.runner.wake.is_set)  # released after it
+            assert len(events()) == 2
+            assert await t.hold() == (0, True)
+            assert [e["state"] for e in events()] == ["queued", "queued"]
+            assert (await t.claim()).joined != ()
+            assert [e["state"] for e in events()] == ["dispatching", "joined"]
+            assert t.adapter.status()["counts"]["typing_stopped"] == 1
+            assert t.adapter._sender_typing is None
 
     asyncio.run(within(check()))
 
@@ -667,14 +730,14 @@ def test_typing_expires_and_older_typing_is_ignored(monkeypatch):
             await t.post(typing("started"))  # typing of the text itself
             t.advance(2)
             await t.text(1)
-            assert await t.hold() == 0
+            assert await t.hold() == (0, False)
             t.advance(1)
             await t.post(typing("started"))
             t.advance(25)
             # held first only now: the 30 s typing expiry ends it before 20 s
-            assert await t.hold() == 5
+            assert await t.hold() == (5, True)
             t.advance(5)
-            assert await t.hold() == 0
+            assert await t.hold() == (0, True)
 
     asyncio.run(within(check()))
 
@@ -691,15 +754,19 @@ def test_web_events_never_wait_and_other_chats_are_ignored(monkeypatch):
                 json.dumps({"event_type": "chat.typing_indicator.started"}).encode()
             )
             await t.post(typing("started", chat_id=["not", "a", "chat"]))
-            assert await t.hold() == 0
+            assert await t.hold() == (0, False)
             assert t.adapter.status()["counts"]["typing_ignored"] == 3
             await t.post(typing("started"))
-            assert await t.hold() == 20
+            assert await t.hold() == (20, True)
             web = replace(web_event(1), sent_at=t.clock())
             assert (await t.main.enqueue(web)).state == "accepted"
-            assert await t.hold() == 0  # a queued web event is never held back
+            assert await t.hold() == (0, True)  # a queued web event ends the wait
+            # ... and never joins the held text's turn
+            assert (await t.claim()).joined == ()
+            assert [e["state"] for e in rows(STATES)] == ["dispatching", "queued"]
             # a web event at the head never waits either
-            assert t.adapter.dispatch_hold([{"channel": "web", "sent_at": "x"}]) == 0
+            head = {"channel": "web", "sent_at": "x", "event_id": "w"}
+            assert t.adapter.dispatch_hold([head]) == (0, False)
 
     asyncio.run(within(check()))
 
