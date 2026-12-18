@@ -44,7 +44,7 @@ from .main_thread import (
     step_id,
     tool_message,
 )
-from .steps import Call, ObservedSteps
+from .steps import Call, LiveReasoning, ObservedSteps, Reasoning
 
 _LOG = logging.getLogger(__name__)
 # e30673e08 model_catalog exposes membership, but not provider defaults.
@@ -562,8 +562,11 @@ class MainThreadRunner:
         self._conditional_abort = False
         self._idle_write = asyncio.Lock()
         self._live_turn = None
+        # (delivery id, turn id) of the last proven foreground delivery turn.
+        self._delivery_turn = None
         self._usage_limits = {}
         self.steps = ObservedSteps()
+        self.reasoning = LiveReasoning()
         # A restricted new root retires its operation id once per process, so
         # retries after the block reuse one root instead of creating one each.
         self._retired_restricted = False
@@ -1086,9 +1089,20 @@ class MainThreadRunner:
         self._track_foreground(
             None, active, replay=_replay_foreground(active, owner, idle)
         )
+        # The open tail's committed thinking: the live reasoning ids go on from it.
+        turn = {"wake": owner.turn_id, "delivery": self._live_turn}.get(owner.kind)
+        self.reasoning.join(
+            None if idle else turn,
+            sum(isinstance(step, Reasoning) for step in owner.steps),
+        )
         await self._deny_approvals(client, session, active, frames)
         turns = []
         for turn, _ in completed:
+            if turn.terminal == "interrupted" and (
+                self._delivery_turn and self._delivery_turn[0] == turn.delivery_id
+            ):
+                # Its live reasoning ids used the served turn id: so do its rows.
+                turn = replace(turn, id=self._delivery_turn[1])
             if (
                 active
                 and turn.delivery_id == active.delivery_id
@@ -1102,7 +1116,9 @@ class MainThreadRunner:
         )
         for turn in turns:
             self._usage_limits.pop(turn.id, None)
-            self.steps.committed(step_id(session, c.call_id) for c in turn.steps)
+            self.steps.committed(
+                step_id(session, c.call_id) for c in turn.steps if isinstance(c, Call)
+            )
         await self._publish_committed()
         return stream, idle
 
@@ -1391,6 +1407,11 @@ class MainThreadRunner:
                 self._abort_proof = None
             elif self._abort_proof == "echo":
                 self._abort_proof = "proven"
+                # history has no turn_start of a delivery turn: an interrupted
+                # one keys its reasoning rows by this id, as its live views did.
+                turn = data.get("turn_id")
+                if isinstance(turn, str):
+                    self._delivery_turn = (active.delivery_id, turn)
                 return True
         elif event in ("agent_end", "error", "turn_aborted"):
             self._abort_proof = None
@@ -1454,13 +1475,25 @@ class MainThreadRunner:
         ) or not client.events.empty()
 
     async def _publish_live(self, session, stream, frame):
-        """Ephemeral views of a running turn (D6); history decides the rows."""
+        """Ephemeral views of a running turn (D6); history decides the rows.
+
+        A reasoning view goes first: a frame that ends a run of thinking sends
+        the run's last text before the step or reply that follows it.
+        """
+        if self._publish is None:
+            return
+        if (
+            frame.get("code_parent_id") is None
+            and frame.get("agent_instance_id") is None
+        ):
+            for view in self.reasoning.observe(session, frame):
+                await self._publish_view("reasoning", view)
         live = {
             "assistant_delta": self._live_delta,
             "tool_start": self._live_tool,
             "tool_end": self._live_tool,
         }.get(frame["event"])
-        if self._publish is not None and live is not None:
+        if live is not None:
             await live(session, stream, frame)
 
     async def _live_delta(self, session, stream, frame):

@@ -26,11 +26,21 @@ export type StepDetail = {
 const contextKinds = ['ticket', 'artifact', 'page', 'board', 'activity'] as const
 export type ContextRef = { kind: typeof contextKinds[number]; id: string }
 export type ContextLabel = ContextRef & { label: string }
+// A reasoning row's fields. Codex reasoning is the provider's summary of hidden reasoning; `clipped`: the row text is a
+// preview, and the full text comes from the steps endpoint.
+export type ReasoningFields = { provider_summary: boolean; clipped: boolean }
+// GET /agent/api/main/steps/{id} of a reasoning row: the redacted full text.
+export type ReasoningDetail = { text: string; provider_summary: boolean }
 export type Message = {
-  id: string; role: 'user' | 'assistant' | 'tool' | 'notice'; text: string
+  id: string; role: 'user' | 'assistant' | 'tool' | 'reasoning' | 'notice'; text: string
   context?: ContextLabel | null
   delivery_id: string | null; state: 'sent' | 'delivery_unknown' | null; tool: Tool | null
+  reasoning?: ReasoningFields | null
 }
+// One step of a turn's activity: a tool call, or a reasoning block. Its id is its row id, the same live and committed.
+// A live reasoning block holds all of its text so far; a committed one holds its preview.
+export type Reasoning = { id: string; text: string; summary: boolean; clipped: boolean; live: boolean }
+export type Step = { kind: 'tool'; id: string; tool: Tool } | { kind: 'reasoning'; id: string; reasoning: Reasoning }
 export type Conversation = {
   id: string; title: string; running: boolean; updated_at: string; archived_at: string | null
 }

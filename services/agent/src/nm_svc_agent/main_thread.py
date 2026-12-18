@@ -21,8 +21,23 @@ from nm_core.agent import EVENT_LIMIT, TOKEN_LIMIT
 from nm_core.db import BUSY_TIMEOUT, DatabaseBusy, connect, transaction
 
 from .context import MAX_BYTES, invalid, too_large
-from .conversations import _Database, insert_conversation, key, message, now
-from .steps import Call, detail, view
+from .conversations import (
+    _Database,
+    insert_conversation,
+    key,
+    message,
+    now,
+    step_fields,
+)
+from .steps import (
+    Call,
+    Reasoning,
+    detail,
+    reasoning_detail,
+    reasoning_id,
+    reasoning_view,
+    view,
+)
 
 INTERRUPT_NOTICE = "interrupted; please send it again"
 STOP_NOTICE = "stopped from web"
@@ -111,8 +126,8 @@ class ReplayTurn:
     delivery_id: str | None
     replies: tuple[tuple[str, str], ...]
     associations: tuple[tuple[str, str, str, str], ...] = ()
-    # Top-level tool calls in history order.
-    steps: tuple[Call, ...] = ()
+    # Top-level tool calls and nonblank thinking parts, in history order.
+    steps: tuple[Call | Reasoning, ...] = ()
     usage_limit: UsageLimit | None = None
 
 
@@ -746,7 +761,7 @@ class MainThread:
 
         def read(db):
             messages = [
-                dict(row) | {"tool": row["tool"] and json.loads(row["tool"])}
+                dict(row) | step_fields(row["role"], row["tool"])
                 for row in db.execute(
                     """SELECT rowid AS seq,id,role,text,created_at,delivery_id,tool
                     FROM messages WHERE conversation_id=? AND rowid>?
@@ -1135,7 +1150,7 @@ def _project_turn(db, conversation, session, turn, observed):
         if (limit := turn.usage_limit) and not turn.replies:
             # A limit that hits after the turn already replied falls through:
             # that text is the event's one reply, with no retry and no notice.
-            _project_steps(db, conversation, session, turn.steps, observed)
+            _project_steps(db, conversation, session, turn, observed)
             requester = _stop_requester(db, event["id"])
             if requester:
                 # A requested stop wins over the limit: one text, not two. An
@@ -1221,7 +1236,7 @@ def _project_turn(db, conversation, session, turn, observed):
     ):
         notice = ("main-stop-notice", STOP_NOTICE)
     for index, (source_id, text) in enumerate(turn.replies):
-        _project_steps(db, conversation, session, turn.steps, observed, index)
+        _project_steps(db, conversation, session, turn, observed, index)
         id = key("main-reply", session, source_id)
         _project_message(db, conversation, message(id, "assistant", text))
         if wake:
@@ -1230,7 +1245,7 @@ def _project_turn(db, conversation, session, turn, observed):
             )
         if texted and not notice:
             _record_outbound(db, owner, id, text)
-    _project_steps(db, conversation, session, turn.steps, observed, len(turn.replies))
+    _project_steps(db, conversation, session, turn, observed, len(turn.replies))
     if notice:
         _record_outbound(db, owner, key(notice[0], event["id"]), notice[1])
     if event:
@@ -1275,38 +1290,42 @@ def tool_message(session, call_id, name, status, **fields):
     return message(id, "tool", "", tool=tool)
 
 
-def _project_steps(db, conversation, session, steps, observed, position=None):
-    """Write the steps before reply `position` (all when None), each once.
+def _project_steps(db, conversation, session, turn, observed, position=None):
+    """Write the turn's steps before reply `position` (all when None), each once.
 
-    Steps stay in the web transcript; they are never texted. The row and its
-    redacted detail are written together, first write wins. A row takes the
-    timing in `observed` (by row id) when this process saw its live frames.
+    Steps stay in the web transcript; they are never texted. A row and its
+    redacted detail are written together, first write wins. A tool row takes
+    the timing in `observed` (by row id) when this process saw its live frames.
     """
-    for call in steps:
-        if position is not None and call.replies_before != position:
+    for step in turn.steps:
+        if position is not None and step.replies_before != position:
             continue
+        if isinstance(step, Reasoning):
+            id, role = reasoning_id(session, turn.id, step.ordinal), "reasoning"
+        else:
+            id, role = step_id(session, step.call_id), "tool"
         # A step's views are redacted, and the redactor can change between
         # replays: only an existing row's role and conversation must match,
         # and its views are never built again.
-        id = step_id(session, call.call_id)
         row = db.execute(
             "SELECT conversation_id,role FROM messages WHERE id=?", (id,)
         ).fetchone()
         if row:
-            if tuple(row) != (conversation, "tool"):
+            if tuple(row) != (conversation, role):
                 raise ThreadInvariant("conflicting transcript replay")
             continue
-        value = tool_message(
-            session,
-            call.call_id,
-            call.name,
-            call.status,
-            **view(call, observed.get(id)),
-        )
+        if role == "reasoning":
+            preview, fields = reasoning_view(step.text)
+            value = message(id, role, preview, tool=fields)
+            stored = reasoning_detail(step.text)
+        else:
+            fields = view(step, observed.get(id))
+            value = tool_message(
+                session, step.call_id, step.name, step.status, **fields
+            )
+            stored = detail(step)
         _Database._put(db, conversation, value)
-        db.execute(
-            "INSERT OR IGNORE INTO message_detail VALUES (?,?)", (id, detail(call))
-        )
+        db.execute("INSERT OR IGNORE INTO message_detail VALUES (?,?)", (id, stored))
 
 
 def _project_message(db, conversation, value):

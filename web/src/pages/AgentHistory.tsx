@@ -38,7 +38,7 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
       <span className="ms-auto font-mono text-[12px]/[18px] text-muted">read-only</span>
     </div>
     {error ? <StateMessage role="alert" message="cannot load this conversation." action={<Button onClick={retry}>retry</Button>} />
-      : <AgentTranscript view={{ messages: value?.messages ?? [], tools: [], running: false, loaded: !!value }}
+      : <AgentTranscript view={{ messages: value?.messages ?? [], live: [], running: false, loaded: !!value }}
         sending={false} />}
   </section>
 }

@@ -1,60 +1,77 @@
 import { useState } from 'react'
 import { Markdown, MarkdownCopy } from '../Markdown'
 import { Glyph, IconButton, Note, readingStyle, StateMessage } from '../ui'
-import { type Message, type Tool } from './agentApi'
-import { ActivityGroup, type DetailCache, type ReadStep } from './AgentSteps'
+import { type Message, type Step } from './agentApi'
+import { ActivityGroup, detailCache, type Readers } from './AgentSteps'
 import { useTranscriptDisclosures } from './useTranscriptDisclosures'
-type Row = { type: 'message'; message: Message } | { type: 'tools'; key: string; tools: Tool[] }
+type Row = { type: 'message'; message: Message } | { type: 'steps'; key: string; steps: Step[] }
 
-function groupRows(messages: Message[], tools: Tool[]) {
+// A committed step row as a step; other rows are none.
+function stepOf(message: Message): Step | undefined {
+  if (message.tool) return { kind: 'tool', id: message.id, tool: message.tool }
+  if (message.role !== 'reasoning') return
+  const fields = message.reasoning
+  return { kind: 'reasoning', id: message.id, reasoning: { id: message.id, text: message.text, summary: !!fields?.provider_summary,
+    clipped: !!fields?.clipped, live: false } }
+}
+
+function groupRows(messages: Message[], live: Step[]) {
   const rows: Row[] = []
-  let activity: Extract<Row, { type: 'tools' }> | undefined
-  // One group per run of steps between other rows, keyed by its first step: call ids are the same live and committed,
+  let activity: Extract<Row, { type: 'steps' }> | undefined
+  // One group per run of steps between other rows, keyed by its first step: step ids are the same live and committed,
   // so the group keeps its node when the turn's user row is committed before it. A reply that splits it, or older rows
   // that join it, give it new nodes; `useTranscriptDisclosures` keeps openness and focus by id across that.
-  const add = (tool: Tool) => {
+  const add = (step: Step) => {
     if (!activity) {
-      activity = { type: 'tools', key: `tool:${tool.call_id}`, tools: [] }
+      activity = { type: 'steps', key: `step:${step.id}`, steps: [] }
       rows.push(activity)
     }
-    activity.tools.push(tool)
+    activity.steps.push(step)
   }
   for (const message of messages) {
-    if (message.tool) add(message.tool)
+    const step = stepOf(message)
+    if (step) add(step)
     else {
       rows.push({ type: 'message', message })
       activity = undefined
     }
   }
-  // A live call can outlast the arrival of a later committed call.
-  tools.forEach(add)
+  // A live step can outlast the arrival of a later committed step.
+  live.forEach(add)
   return rows
 }
 
 export type TranscriptView = {
-  messages: Message[]; tools: Tool[]; partial?: { id: string; text: string }; running: boolean; loaded: boolean
+  messages: Message[]; live: Step[]; partial?: { id: string; text: string }; running: boolean; loaded: boolean
 }
 
-export function AgentTranscript({ view, sending, readStep }: { view: TranscriptView; sending: boolean; readStep?: ReadStep }) {
-  const { messages, tools, partial, running, loaded } = view
-  const [cache] = useState<DetailCache>(() => new Map())
-  const rows = groupRows(messages, tools)
+export function AgentTranscript({ view, sending, read }: { view: TranscriptView; sending: boolean; read?: Readers }) {
+  const { messages, live, partial, running, loaded } = view
+  const [cache] = useState(detailCache)
+  const rows = groupRows(messages, live)
   const tail = rows.at(-1)
+  // Until the turn shows reasoning, a step, or reply text.
   const thinking = !partial && (running || sending) && tail?.type === 'message'
     && tail.message.role === 'user'
+  // The block that streams now: live reasoning that is the running turn's latest row.
+  const last = tail?.type === 'steps' ? tail.steps.at(-1) : undefined
+  const streaming = running && !partial && last?.kind === 'reasoning' && last.reasoning.live ? last.id : undefined
   if (partial) rows.push({ type: 'message', message: { ...partial, role: 'assistant', state: null, tool: null, delivery_id: null } })
 
   const hasRows = rows.length > 0
-  const groups = rows.flatMap((row) => row.type === 'tools' ? [row.tools.map((tool) => tool.call_id)] : [])
-  // New rows or reply text (and each reply's parsed body, `rendered`): the only changes in the list that may pin the view.
-  const content = messages.length + tools.length + (partial?.text.length ?? 0) + (thinking ? 1 : 0)
-  const { disclosures, list, scroll, showJump, onScroll, jumpToBottom, rendered } = useTranscriptDisclosures(groups, content, tools.length > 0, hasRows)
+  const groups = rows.flatMap((row) => row.type === 'steps' ? [row.steps.map((step) => step.id)] : [])
+  // New rows, reply text, or streamed reasoning (and each reply's parsed body, `rendered`): the only changes in the list
+  // that may pin the view. A key, not a sum: a commit that adds rows and removes live ones always changes it.
+  const streamed = live.reduce((sum, step) => sum + (step.kind === 'reasoning' ? step.reasoning.text.length : 0), 0)
+  const content = [messages.length, messages.at(-1)?.id, live.length, live.at(-1)?.id, streamed, partial?.id,
+    partial?.text.length, thinking].join(':')
+  const { disclosures, list, scroll, showJump, onScroll, jumpToBottom, rendered } = useTranscriptDisclosures(groups, content, live.length > 0, hasRows)
 
   return <div className="relative flex min-h-0 flex-1"><div className="agent-history relative flex min-h-0 flex-1 flex-col overflow-auto overscroll-contain [overflow-anchor:none] [scrollbar-gutter:stable] focus-visible:-outline-offset-[8px]" ref={scroll} role="region" aria-label="message history" tabIndex={0}
     onScroll={onScroll}>
     {hasRows ? <ol className="mx-auto my-0 box-border flex w-full max-w-[46rem] flex-none list-none flex-col gap-[26px] px-gutter pt-[28px] pb-[44px] [.agent-dock_&]:gap-[18px] [.agent-dock_&]:pt-[18px] [.agent-dock_&]:pb-[28px] [@media(max-width:700px)]:gap-[20px] [@media(max-width:700px)]:pt-[18px] [@media(max-width:700px)]:pb-[28px]" role="list" ref={list}>
       {rows.map((row) => {
-        if (row.type === 'tools') return <ActivityGroup key={row.key} tools={row.tools} read={readStep} cache={cache} disclosures={disclosures} />
+        if (row.type === 'steps') return <ActivityGroup key={row.key} steps={row.steps} streaming={streaming} read={read} cache={cache} disclosures={disclosures} />
         const { message } = row
         if (message.role === 'assistant') {
           const streaming = message.id === partial?.id

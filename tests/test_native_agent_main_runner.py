@@ -16,7 +16,7 @@ from nm_svc_agent import main_thread, zeta_client
 from nm_svc_agent.context import ContextError
 from nm_svc_agent.conversations import key
 from nm_svc_agent.main_thread import MainThread, Presentation
-from nm_svc_agent.steps import MAX_STEP_ROWS
+from nm_svc_agent.steps import MAX_STEP_ROWS, reasoning_id
 from nm_svc_agent.zeta_client import (
     DELTA_CHARS,
     Client,
@@ -3110,6 +3110,31 @@ def tool_result(call, *, is_error=False, blocks=(), content="output", **extra):
     }
 
 
+def thinking(text):
+    """A history thinking part as zeta projects it (no signature)."""
+    return {"type": "thinking", "text": text, "body": text}
+
+
+# Values a provider attaches to reasoning that must never be stored or sent.
+SECRET_MARKS = (
+    "SIGNATURE-not-for-storage",
+    "REDACTED-THINKING-not-for-storage",
+    "ENCRYPTED-not-for-storage",
+)
+
+
+def dump_database():
+    """Every value of every table, for a search that must find nothing."""
+    with closing(connect("agent")) as db:
+        tables = [
+            row[0]
+            for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        ]
+        return repr(
+            [[tuple(row) for row in db.execute(f'SELECT * FROM "{t}"')] for t in tables]
+        )
+
+
 def bash_out(code, stdout, stderr=""):
     return {
         "exit_code": code,
@@ -3354,6 +3379,62 @@ OWNERSHIP = {
             pretty({"resource": "tickets.list"}),
         ],
     },
+    # NM-254 S4: a Claude-shaped part (thinking, then the call it led to) and
+    # a Codex-shaped one (a summary body, an empty text part). Only nonblank
+    # thinking text becomes a row; no signature, encrypted content, or
+    # redacted thinking data is stored, and the text turn still sends only
+    # its reply (see the outbound assertion).
+    "delivery+reasoning": {
+        "inside": [
+            {
+                "id": "think-claude",
+                "role": "assistant",
+                "content": [
+                    thinking("I should list the files.\ntoken=abc123 first.")
+                    | {"signature": SECRET_MARKS[0]},
+                    {"type": "redacted_thinking", "data": SECRET_MARKS[1]},
+                    {"type": "thinking", "text": "", "signature": SECRET_MARKS[0]},
+                    tool_use("c1", arguments={"command": "ls"})["content"][0],
+                ],
+            },
+            tool_result("c1"),
+            {
+                "id": "think-codex",
+                "role": "assistant",
+                "content": [
+                    thinking("**Listing files**\n\nCall +14165550199 later.")
+                    | {"encrypted_content": SECRET_MARKS[2]},
+                    thinking(" \n "),
+                    {"type": "text", "text": ""},
+                ],
+            },
+        ],
+        "tools": [("bash", "done")],
+        "reasoning": [
+            ("I should list the files.\ntoken=[redacted] first.", 0),
+            ("**Listing files**\n\nCall [phone] later.", 1),
+        ],
+        "order": ["reasoning", "tool", "reasoning", "assistant", "assistant"],
+    },
+    "delivery+reasoning-bounded": {
+        "inside": [
+            row
+            for i in range(MAX_STEP_ROWS // 2 + 10)
+            for row in (
+                {
+                    "id": f"think-{i}",
+                    "role": "assistant",
+                    "content": [
+                        thinking(f"step {i}"),
+                        tool_use(f"c{i}")["content"][0],
+                    ],
+                },
+                tool_result(f"c{i}"),
+            )
+        ],
+        "tools": [("bash", "done")] * (MAX_STEP_ROWS // 2),
+        "reasoning": [(f"step {i}", i) for i in range(MAX_STEP_ROWS // 2)],
+    },
     "delivery+image-stub": {
         "inside": [tool_use("c1", "read"), tool_result("c1", blocks=[IMAGE_STUB])],
         "tools": [("read", "done")],
@@ -3534,6 +3615,22 @@ def test_turn_ownership_table(tmp_path, shape):
             )
         ]
 
+    def reasoning_rows():
+        return [
+            (r["text"], r["tool"], json.loads(r["detail"]), r["id"])
+            for r in rows(
+                """SELECT m.id,m.text,m.tool,d.detail FROM messages m
+                JOIN message_detail d ON d.message_id=m.id
+                WHERE m.role='reasoning' ORDER BY m.rowid"""
+            )
+        ]
+
+    def order():
+        return [
+            r["role"]
+            for r in rows("SELECT role FROM messages WHERE role!='user' ORDER BY rowid")
+        ]
+
     async def replay(peer, path, main):
         await asyncio.wait_for(
             runner_for(await MainThread.open(), path).run(until_idle()), 10
@@ -3549,6 +3646,8 @@ def test_turn_ownership_table(tmp_path, shape):
             interrupted(),
             transcript(),
             tool_cards(),
+            reasoning_rows(),
+            order(),
         )
 
     async def check_replay(peer, path):
@@ -3558,7 +3657,10 @@ def test_turn_ownership_table(tmp_path, shape):
         shaped = await main.enqueue(inbound("shaped", channel=channel))
         later = await main.enqueue(inbound("later", stamp=1))
         first = await replay(peer, path, main)
-        events, outbound, wake_rows, checkpoint, sends, terminals, text, tools = first
+        events, outbound, wake_rows, checkpoint, sends, terminals, text, tools = first[
+            :8
+        ]
+        thoughts, roles = first[8:]
         assert [tool[:2] for tool in tools] == (
             [] if invalid else row.get("tools", [])
         ), "bounded tool cards in history order; none from a malformed segment"
@@ -3566,6 +3668,24 @@ def test_turn_ownership_table(tmp_path, shape):
             assert [tool[2:5] for tool in tools] == row["steps"], "redacted step lines"
         if "details" in row:
             assert [tool[5] for tool in tools] == row["details"], "stored step details"
+        turn = f"delivery-{shaped.delivery_id}"
+        assert [
+            (text, json.loads(fields), detail, id)
+            for text, fields, detail, id in thoughts
+        ] == [
+            (
+                text,
+                {"provider_summary": True, "clipped": False},
+                {"text": text, "provider_summary": True},
+                reasoning_id("root", turn, ordinal),
+            )
+            for text, ordinal in ([] if invalid else row.get("reasoning", []))
+        ], "redacted reasoning rows keyed by turn and ordinal"
+        if "order" in row:
+            assert roles == row["order"], "reasoning before the call it led to"
+        if "reasoning" in row:
+            stored = dump_database()
+            assert not [mark for mark in SECRET_MARKS if mark in stored]
         assert checkpoint["block"] == ("reconciliation_invalid" if invalid else None), (
             "only an impossible shape blocks the queue"
         )
@@ -3682,6 +3802,200 @@ def test_live_tool_frames_carry_row_fields_and_observed_timing(tmp_path):
         second = rows("SELECT tool FROM messages WHERE role='tool' ORDER BY rowid")[1]
         second = json.loads(second["tool"])
         assert (second["started_at"], second["duration_ms"]) == (None, None)
+
+    run_peer(tmp_path, test, MainPeer)
+
+
+def live_frames(frames):
+    """Wire-shaped live frames of one top-level turn."""
+    shaped = []
+    for frame in frames:
+        if isinstance(frame, str):  # a thinking delta
+            frame = {"event": "assistant_delta", "kind": "thinking", "delta": frame}
+        shaped.append(frame)
+    return shaped
+
+
+def reasoning_text(views, id):
+    """A block's text as the web builds it from its frames."""
+    text = ""
+    for view in views:
+        if view["id"] == id:
+            text = view["text"] if view["replace"] else text + view["text"]
+    return text
+
+
+def test_live_reasoning_takes_its_committed_row_id(tmp_path, monkeypatch):
+    """Each run of thinking deltas is one block keyed by the turn and its
+    ordinal: the committed row has the same id and text, so the web swaps it
+    in place. Text is redacted whole and a word is sent only once complete;
+    no signature reaches a frame or the database."""
+    monkeypatch.setenv("NM_AGENT_PROVIDER", "claude")
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        views = []
+
+        async def publish(_, kind, view):
+            views.append((kind, view))
+
+        runner = runner_for(main, path, publish=publish)
+        first = "Check the files first: token=abc123 and +14165550199 then run ls."
+        call = {"id": "c1", "name": "bash", "arguments": {"command": "ls"}}
+        start = {"event": "turn_start", "data": {"turn": 1, "turn_id": "w1"}}
+        frames = live_frames(
+            [
+                start,
+                "Check the fil",
+                "es first: tok",
+                "en=abc123 and +1416",
+                "5550199 then",
+                " run ls.",
+                {
+                    "event": "assistant_message",
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            thinking(first) | {"signature": SECRET_MARKS[0]},
+                            {"type": "redacted_thinking", "data": SECRET_MARKS[1]},
+                            {"type": "tool_use", "tool_call": call},
+                        ],
+                    },
+                },
+                {"event": "tool_start", "tool_call": call},
+                {"event": "tool_end", "tool_call": call, "tool_result": None},
+                start | {"data": {"turn": 2, "turn_id": "w1"}},
+                "Now ",
+                "reply.",
+                {"event": "assistant_delta", "kind": "assistant", "delta": "done"},
+                {"event": "agent_end"},
+            ]
+        )
+        for frame in frames:
+            await within(runner._publish_live("root", "stream-1", frame))
+        live = [view for kind, view in views if kind == "reasoning"]
+        ids = list(dict.fromkeys(view["id"] for view in live))
+        assert ids == [reasoning_id("root", "w1", 0), reasoning_id("root", "w1", 1)]
+        texts = [reasoning_text(live, id) for id in ids]
+        assert texts == [
+            "Check the files first: token=[redacted] and [phone] then run ls.",
+            "Now reply.",
+        ]
+        sent = repr(live)
+        assert not [part for part in ("abc", "1416", "tok ") if part in sent], (
+            "a word is sent only when the redactor can see all of it"
+        )
+        assert {view["provider_summary"] for view in live} == {False}
+        kinds = [kind for kind, _ in views]
+        assert kinds.index("tool") > max(
+            i for i, (kind, view) in enumerate(views) if view.get("id") == ids[0]
+        ), "a run's last text goes before the step it led to"
+
+        peer.history.extend(
+            [
+                *main_wake("w1")[:-2],
+                {
+                    "id": "think-1",
+                    "role": "assistant",
+                    "content": [
+                        thinking(first),
+                        {"type": "tool_use", "tool_call": call},
+                    ],
+                },
+                tool_result("c1"),
+                {
+                    "id": "think-2",
+                    "role": "assistant",
+                    "content": [
+                        thinking("Now reply."),
+                        {"type": "text", "text": "done"},
+                    ],
+                },
+                main_end("w1"),
+            ]
+        )
+        views.clear()
+        await runner.run(until_idle())
+        committed = [
+            view
+            for kind, view in views
+            if kind == "message" and view["role"] == "reasoning"
+        ]
+        assert [(view["id"], view["text"]) for view in committed] == list(
+            zip(ids, texts)
+        ), "the committed row replaces the live block: same id, same text"
+        assert {view["tool"] is None for view in committed} == {True}
+        assert [view["reasoning"] for view in committed] == [
+            {"provider_summary": False, "clipped": False}
+        ] * 2
+        assert not [m for m in SECRET_MARKS if m in sent + repr(views)]
+        assert not [m for m in SECRET_MARKS if m in dump_database()]
+
+    run_peer(tmp_path, test, MainPeer)
+
+
+def test_interrupted_reasoning_takes_its_live_row_id(tmp_path, monkeypatch):
+    """History has no turn_start of a delivery turn, so an interrupted part
+    knows only its delivery. Its reasoning rows still take the served turn id
+    the live views used (proven from the echo and the turn_start), so the web
+    swaps the open block in place instead of showing it twice."""
+    monkeypatch.setenv("NM_AGENT_PROVIDER", "claude")
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        views = []
+
+        async def publish(_, kind, view):
+            views.append((kind, view))
+
+        item = await main.enqueue(inbound("think"))
+        await main.claim_next()
+        active = await main.active()
+        runner = runner_for(main, path, publish=publish)
+        text = "Let me look at the files first."
+        frames = live_frames(
+            [
+                {"event": "user_message", "delivery_id": item.delivery_id},
+                {
+                    "event": "turn_start",
+                    "data": {"turn": 1, "cause": None, "turn_id": "t-live"},
+                },
+                "Let me look ",
+                "at the files first.",
+                {
+                    "event": "assistant_message",
+                    "message": {"role": "assistant", "content": [thinking(text)]},
+                },
+            ]
+        )
+        for frame in frames:
+            runner._track_foreground(frame, active)
+            await within(runner._publish_live("root", "stream-1", frame))
+        live = [view for kind, view in views if kind == "reasoning"]
+        assert {view["id"] for view in live} == {reasoning_id("root", "t-live", 0)}
+
+        # zeta stops without a terminal: the idle open tail is interrupted.
+        peer.delivered.add(item.delivery_id)
+        turn = f"delivery-{item.delivery_id}"
+        peer.history.extend(
+            [
+                *delivery_rows(turn, item.delivery_id),
+                {"id": "think-1", "role": "assistant", "content": [thinking(text)]},
+            ]
+        )
+        views.clear()
+        await runner.run(until_idle())
+        assert (await main.ended(item.id))["reason"] == "interrupted"
+        committed = [
+            (view["id"], view["text"])
+            for kind, view in views
+            if kind == "message" and view["role"] == "reasoning"
+        ]
+        assert committed == [(reasoning_id("root", "t-live", 0), text)], (
+            "the interrupted row takes the live block's id"
+        )
 
     run_peer(tmp_path, test, MainPeer)
 

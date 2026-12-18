@@ -1,6 +1,6 @@
 import { readJson } from '../api'
 import { agentFrames } from './agentSse'
-import type { ContextRef, Conversation, Message, StepDetail, Tool } from './agentApi'
+import type { ContextRef, Conversation, Message, ReasoningDetail, StepDetail, Tool } from './agentApi'
 
 const api = '/agent/api'
 
@@ -24,9 +24,11 @@ export type SearchHit = { message_id: string; role: Message['role']; snippet: { 
 export type LegacyRow = Conversation & { preview: string }
 export type LegacySnapshot = Conversation & { messages: Message[] }
 
+// A live reasoning block: `text` extends it, or replaces it when `replace`.
+export type ReasoningFrame = { id: string; text: string; replace: boolean; provider_summary: boolean }
 export type MainEvent = { type: 'message'; message: Message } | { type: 'delta'; key: string; text: string }
-  | { type: 'tool'; tool: Tool } | ({ type: 'queue' } & QueueState) | { type: 'runner_status'; status: RunnerStatus }
-  | { type: 'usage_warning'; warning: Warning }
+  | { type: 'tool'; tool: Tool } | { type: 'reasoning'; reasoning: ReasoningFrame } | ({ type: 'queue' } & QueueState)
+  | { type: 'runner_status'; status: RunnerStatus } | { type: 'usage_warning'; warning: Warning }
 
 // D7 groups the runner's block causes. An unknown cause is treated as configuration: the page cannot promise a retry.
 const transport = ['stream_interrupted', 'socket_unavailable', 'engine_unavailable']
@@ -50,8 +52,10 @@ const isTool = (body: any): body is Tool => text(body?.call_id) && text(body.nam
 const isStepDetail = (body: any): body is StepDetail => text(body?.args?.text) && flag(body.args.truncated)
   && (body.result === undefined || (text(body.result?.text) && flag(body.result.truncated) && absentOr(body.result.exit_code, Number.isSafeInteger)
     && absentOr(body.result.stdout, text) && absentOr(body.result.stderr, text) && absentOr(body.result.cwd_after, text) && count(body.result.images)))
+const isReasoningDetail = (body: any): body is ReasoningDetail => text(body?.text) && flag(body.provider_summary)
 const isMessage = (body: any): body is Message => text(body?.id) && text(body.text)
-  && ['user', 'assistant', 'tool', 'notice'].includes(body.role) && (body.tool === null || isTool(body.tool))
+  && ['user', 'assistant', 'tool', 'reasoning', 'notice'].includes(body.role) && (body.tool === null || isTool(body.tool))
+  && absentOr(body.reasoning, (value: any) => flag(value?.provider_summary) && flag(value.clipped))
   && nullableText(body.delivery_id) && [null, 'sent', 'delivery_unknown'].includes(body.state)
   && (body.context == null || (text(body.context.kind) && text(body.context.id) && text(body.context.label)))
 const isItem = (body: any): body is QueueItem => text(body?.event_id) && ['web', 'imessage'].includes(body.channel)
@@ -123,6 +127,8 @@ export async function searchMain(q: string, signal: AbortSignal) {
 }
 
 export const readStep = (id: string, signal: AbortSignal) => get<StepDetail>(`/main/steps/${encodeURIComponent(id)}`, signal, isStepDetail)
+export const readReasoning = (id: string, signal: AbortSignal) =>
+  get<ReasoningDetail>(`/main/steps/${encodeURIComponent(id)}`, signal, isReasoningDetail)
 
 export const readHistory = (signal: AbortSignal) => get<{ conversations: LegacyRow[] }>('/history', signal,
   (body) => list(body?.conversations, (row) => isConversation(row) && text(row.preview))).then(({ conversations }) => conversations)
@@ -133,6 +139,9 @@ function decode(type: string, body: any): MainEvent | undefined {
   if (type === 'message' && isMessage(body)) return { type, message: body }
   if (type === 'delta' && text(body?.message_key) && text(body.text)) return { type, key: body.message_key, text: body.text }
   if (type === 'tool' && isTool(body)) return { type, tool: body }
+  if (type === 'reasoning' && text(body?.id) && text(body.text) && flag(body.replace) && flag(body.provider_summary)) {
+    return { type, reasoning: body }
+  }
   if (type === 'queue' && isQueue(body)) return { type, queue: body.queue, active: body.active, ended: body.ended ?? null }
   if (type === 'runner_status' && isStatus(body)) return { type, status: body }
   if (type === 'usage_warning' && isWarning(body)) return { type, warning: body }

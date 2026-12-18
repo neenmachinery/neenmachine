@@ -3,6 +3,9 @@
 import asyncio
 import json
 import os
+import re
+import subprocess
+import sys
 from contextlib import closing
 
 import pytest
@@ -11,12 +14,21 @@ from nm_svc_agent import redaction
 from nm_svc_agent.conversations import message
 from nm_svc_agent.main_thread import (
     MainThread,
+    ReplayTurn,
     _project_message,
     _project_steps,
     step_id,
 )
 from nm_svc_agent.redaction import MARGIN, bounded, redact
-from nm_svc_agent.steps import LINE, Call, args_line, detail
+from nm_svc_agent.steps import (
+    LINE,
+    Call,
+    LiveReasoning,
+    Reasoning,
+    args_line,
+    detail,
+    reasoning_id,
+)
 from test_native_agent_main_api import mounted, within
 from test_native_agent_main_thread import legacy_conversation, rows
 
@@ -130,6 +142,10 @@ def call(arguments, result=None):
     return Call(0, "c1", "bash", arguments, False, "done", result)
 
 
+def turn(*steps):
+    return ReplayTurn("t1", "completed", None, (), steps=steps)
+
+
 def test_replay_ignores_a_redactor_change(monkeypatch):
     """First write wins: a later replay with another redaction never raises."""
     monkeypatch.setattr(redaction, "_private", ())
@@ -142,7 +158,7 @@ def test_replay_ignores_a_redactor_change(monkeypatch):
             monkeypatch.setenv("GH_TOKEN", value)
             redaction.load()
             with closing(connect("agent")) as db, transaction(db, write=True):
-                _project_steps(db, conversation, "root", (step,), {})
+                _project_steps(db, conversation, "root", turn(step), {})
         stored = rows(
             "SELECT m.tool,d.detail FROM messages m JOIN message_detail d ON d.message_id=m.id"
         )
@@ -189,7 +205,7 @@ def test_step_detail_is_main_thread_steps_only():
             },
         )
         with closing(connect("agent")) as db, transaction(db, write=True):
-            _project_steps(db, conversation, "root", (step,), {})
+            _project_steps(db, conversation, "root", turn(step), {})
             _project_message(db, conversation, message("user-1", "user", "hi"))
         tool = rows("SELECT id FROM messages WHERE role='tool'")[0]["id"]
         legacy_conversation("Old", value=message("legacy-tool", "tool", ""))
@@ -267,5 +283,196 @@ def test_step_detail_survives_a_commit_during_the_database_read():
             response = await within(client.get(f"/agent/api/main/steps/{id}"))
             assert response.status_code == 200, "a racing commit is not a 404"
             assert response.json() == {"args": {"text": "ls /w", "truncated": False}}
+
+    asyncio.run(check())
+
+
+def thinking(delta):
+    return {"event": "assistant_delta", "kind": "thinking", "delta": delta}
+
+
+def observe(live, *frames):
+    return [view for frame in frames for view in live.observe("root", frame)]
+
+
+START = {"event": "turn_start", "data": {"turn": 1, "turn_id": "t1"}}
+
+
+def test_live_reasoning_rejoin_reset_and_recount():
+    """A rejoin resends the streaming message's runs merged: only new text is
+    sent. A reset attempt replaces its block. Each committed message recounts,
+    so a blank run or an unknown turn never shifts a later id."""
+    live = LiveReasoning()
+    first = reasoning_id("root", "t1", 0)
+    assert observe(live, thinking("before any turn ")) == [], "no turn id: no view"
+    sent = observe(live, START, thinking("one two "), thinking("three"))
+    assert [(v["id"], v["text"], v["replace"]) for v in sent] == [
+        (first, "one two", True)
+    ], "the last word waits; a block's first view replaces"
+    # A join while the run streams: zeta resends the run merged.
+    live.join("t1", 0)
+    again = observe(live, thinking("one two three four "))
+    assert [(v["id"], v["text"], v["replace"]) for v in again] == [
+        (first, " three four", False)
+    ], "no repeated text after a rejoin"
+    # The attempt fails: the retry's run takes the same id and replaces it.
+    retry = observe(live, {"event": "assistant_reset"}, thinking("fresh start "))
+    assert [(v["id"], v["text"], v["replace"]) for v in retry][-1] == (
+        first,
+        "fresh start",
+        True,
+    )
+    # Blank thinking is no part and takes no ordinal; the message recounts.
+    blank = observe(
+        live,
+        {"event": "tool_start"},
+        thinking("  \n "),
+        {
+            "event": "assistant_message",
+            "message": {
+                "content": [
+                    {"type": "thinking", "text": "fresh start", "signature": "s"},
+                    {"type": "thinking", "text": " "},
+                ]
+            },
+        },
+        thinking("next block"),
+        {"event": "agent_end"},
+    )
+    assert {v["id"] for v in blank} == {reasoning_id("root", "t1", 1)}
+    assert "".join(v["text"] for v in blank) == "next block"
+    # A join counts the open tail's committed parts.
+    live.join("t1", 5)
+    joined = observe(live, thinking("later "))
+    assert [v["id"] for v in joined] == [reasoning_id("root", "t1", 5)]
+    # A new turn starts at ordinal 0 again.
+    other = observe(live, {**START, "data": {"turn_id": "t2"}}, thinking("t2 "))
+    assert [v["id"] for v in other] == [reasoning_id("root", "t2", 0)]
+
+
+TOKEN = "ghp_" + "Zq9" * 12
+
+
+def digits(secret):
+    """Each group of a phone number's digits, as the redactor must hide it."""
+    return re.findall(r"[0-9]{2,}", secret)
+
+
+def words(secret):
+    """Every 4-character piece of a secret value."""
+    return {secret[i : i + 4] for i in range(len(secret) - 3)}
+
+
+@pytest.mark.parametrize(
+    ("secret", "fragments"),
+    [
+        ("+14165550123", digits("+14165550123")),
+        ("+1 416 555 0123", ["+1", "416", "555", "0123"]),
+        ("416-555-0123", ["416", "555", "0123"]),
+        ("416.555.0123", ["416", "555", "0123"]),
+        ("(416) 555-0123", ["416", "555", "0123"]),
+        ("+1 (416) 555-0123", ["+1", "416", "555", "0123"]),
+        # A run of phone characters longer than the look-back.
+        ("416 555 0123" + " 7" * 50, ["416", "555", "0123"]),
+        # The configured line and sender, in the forms their values take.
+        ("+1 (555) 555-0101", ["+1", "555", "0101"]),
+        ("+15555550101", digits("+15555550101")),
+        ("555-555-0102", ["555", "0102"]),
+        ("%2B15555550101", [*digits("%2B15555550101"), "%2B1"]),
+        ("Sender%40Example.test", words("Sender%40Example.test")),
+        ("linq-fake-key-0123456789", words("linq-fake-key-0123456789")),
+        (TOKEN, words(TOKEN)),
+        ('--password "multi secret phrase"', words("multi secret phrase")),
+    ],
+)
+def test_live_reasoning_never_sends_part_of_a_secret(monkeypatch, secret, fragments):
+    """However the deltas split a secret, no frame, and no text the web builds
+    from the frames (append, or replace), ever holds a piece of it."""
+    monkeypatch.setattr(redaction, "_private", redaction._private_values(ENV))
+    text = f"call {secret} now, then stop."
+    splits = [list(text)] + [[text[:k], text[k:]] for k in range(1, len(text))]
+    for deltas in splits:
+        live = LiveReasoning()
+        built = ""
+        frames = [START, *map(thinking, deltas), {"event": "agent_end"}]
+        for view in observe(live, *frames):
+            built = view["text"] if view["replace"] else built + view["text"]
+            leaked = [f for f in fragments if f in view["text"] or f in built]
+            assert not leaked, (deltas, view, built)
+        assert built == redact(text), "the whole text arrives, redacted"
+
+
+def test_live_reasoning_stays_linear_on_a_long_word():
+    """A long unbroken run, then more deltas: each delta costs one pass. A
+    quadratic scan takes minutes here; the child process is killed at 10 s.
+    The text stays under the kept size, so every delta is scanned."""
+    code = """if True:
+        from nm_svc_agent.steps import LiveReasoning
+        live = LiveReasoning()
+        live.observe("root", {"event": "turn_start", "data": {"turn_id": "t1"}})
+        for delta in ["x" * 9000, *[" word"] * 200]:
+            live.observe(
+                "root",
+                {"event": "assistant_delta", "kind": "thinking", "delta": delta},
+            )
+    """
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=10)
+
+
+def test_live_reasoning_replaces_when_a_secret_completes_late():
+    """A redaction that changes text already sent replaces the block."""
+    live = LiveReasoning()
+    observe(live, START)
+    one = observe(live, thinking("-----BEGIN RSA PRIVATE KEY----- AAAA "))
+    assert one and "AAAA" not in repr(one)
+    views = observe(live, thinking("BBBB -----END RSA PRIVATE KEY----- ok "))
+    assert views and "BBBB" not in repr(views)
+
+
+def test_reasoning_rows_are_shaped_for_the_api_and_stay_out_of_search(monkeypatch):
+    """A reasoning row: preview text, `reasoning` fields, no `tool`; the full
+    redacted text through the steps endpoint; never in the search index."""
+    monkeypatch.setenv("NM_AGENT_PROVIDER", "codex")
+    text = "zebra " * 100 + "token=abc123"
+
+    async def check():
+        main, service, client, _ = await mounted()
+        conversation = main.conversation_id
+        step = Reasoning(0, 0, text)
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            _project_steps(db, conversation, "root", turn(step), {})
+        id = reasoning_id("root", "t1", 0)
+        (row,) = [m for m in (await service.snapshot())["messages"] if m["id"] == id]
+        assert row["role"] == "reasoning" and row["tool"] is None
+        assert row["reasoning"] == {"provider_summary": True, "clipped": True}
+        assert row["text"] == ("zebra " * 46).rstrip() + "…", "cut at a space"
+        async with client:
+            found = await within(client.get(f"/agent/api/main/steps/{id}"))
+            assert found.json() == {
+                "text": "zebra " * 100 + "token=[redacted]",
+                "provider_summary": True,
+            }
+            hits = await within(client.get("/agent/api/main/search?q=zebra"))
+            assert hits.json() == {"results": []}, "reasoning stays out of search"
+
+    asyncio.run(check())
+
+
+def test_live_reasoning_frames_resume_after_last_event_id():
+    async def check():
+        _, service, _, _ = await mounted()
+        cursor = (await service.snapshot())["last_event_id"]
+        for frame in (START, thinking("first words "), {"event": "agent_end"}):
+            await service.runner._publish_live("root", "s-1", frame)
+        resumed = service.events(cursor)
+        frame = await within(anext(resumed))
+        assert frame.split("\n")[1] == "event: reasoning"
+        view = json.loads(frame.split("\n")[2].removeprefix("data: "))
+        assert view == {
+            "id": reasoning_id("root", "t1", 0),
+            "text": "first words",
+            "replace": True,
+            "provider_summary": True,
+        }
 
     asyncio.run(check())

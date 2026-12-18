@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 
 from .main_thread import ReplayTurn, ThreadInvariant
-from .steps import MAX_STEP_ROWS, Call
+from .steps import MAX_STEP_ROWS, Call, Reasoning, thinking_text
 
 ASSOCIATED = "notification_context_associated"
 # zeta 6074db7 HISTORY_GROUP_TRUNCATED (server/handlers/history_projection.py:70)
@@ -172,7 +172,7 @@ class Owner:
     starts: tuple = ()  # the wake's own turn_start rows
     cards: tuple = ()  # every notification card in the part
     replies: tuple[tuple[str, str], ...] = ()
-    steps: tuple[Call, ...] = ()  # ReplayTurn.steps
+    steps: tuple[Call | Reasoning, ...] = ()  # ReplayTurn.steps
 
 
 def classify_segment(segment, turn_id, active, idle):
@@ -431,14 +431,17 @@ def _approval_carrier(row, carriers, seen):
 
 
 def _steps(rows):
-    """One Call per top-level tool call, in history order, at most MAX_STEP_ROWS.
+    """The part's steps in history order, at most MAX_STEP_ROWS: one Call per
+    top-level tool call and one Reasoning per nonblank thinking part.
 
     A call without a result in its part ended with the turn: it failed. A
     well-formed result whose call is unknown, after a truncation marker
     earlier in the same part, lost its call to the marker: it is skipped,
-    not a card. Without such a marker it is invalid.
+    not a card. Without such a marker it is invalid. A thinking part gives
+    only its text: an empty one (encrypted-only, or redacted by the provider)
+    is no step.
     """
-    calls, ended, before, truncated = {}, {}, 0, False
+    order, calls, ended, before, truncated, thoughts = [], {}, {}, 0, False, 0
     seen = {}
     carriers = {row["id"] for row in rows if row.get("event") == "approval_request"}
     for row in rows:
@@ -446,13 +449,21 @@ def _steps(rows):
         if _approval_carrier(row, carriers, seen):
             continue
         if row.get("role") == "assistant":
+            # Thinking comes before the reply text it led to; a call after it.
+            replied = before
             before += bool(_reply_text(row))
             for part in row["content"]:
-                if part["type"] == "tool_use":
+                if part["type"] == "text" and part["text"]:
+                    replied = before
+                elif part["type"] == "thinking" and (text := thinking_text(part)):
+                    order.append(Reasoning(replied, thoughts, text))
+                    thoughts += 1
+                elif part["type"] == "tool_use":
                     call_id, name = tool_identity(part)
                     if call_id in calls:
                         raise ThreadInvariant("duplicate history tool call")
                     calls[call_id] = (before, name, part["tool_call"])
+                    order.append(call_id)
                     seen[call_id] = part["tool_call"]
         if (result := row.get("tool_result")) is None:
             continue
@@ -466,17 +477,21 @@ def _steps(rows):
         status = tool_status(result)  # a skipped result is still validated
         if call_id in calls:
             ended[call_id] = (status, result)
-    return tuple(
-        Call(
+
+    def step(item):
+        if isinstance(item, Reasoning):
+            return item
+        before, name, call = calls[item]
+        return Call(
             before,
-            call_id,
+            item,
             name,
             call.get("arguments", {}),
             call.get("arguments_truncated", False),
-            *ended.get(call_id, ("error", None)),
+            *ended.get(item, ("error", None)),
         )
-        for call_id, (before, name, call) in list(calls.items())[:MAX_STEP_ROWS]
-    )
+
+    return tuple(map(step, order[:MAX_STEP_ROWS]))
 
 
 def _segments(rows, active, idle):

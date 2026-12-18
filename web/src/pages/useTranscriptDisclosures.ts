@@ -1,12 +1,13 @@
 // NM-254: the one owner of the transcript's disclosures and of where the view rests. A live row becomes a committed row,
 // a reply splits a live group, and older rows join the first group: each can give a disclosure a new node. So openness and
-// focus are kept by stable disclosure ids, not by nodes:
-//   group: its member call ids (open while any member is marked), step: `step:<call_id>`,
-//   full output: `full:<call_id>`, a code block in it: `full:<call_id>:<part>`.
+// focus are kept by stable disclosure ids, not by nodes. A step is a tool call or a reasoning block; its id is its row id,
+// the same live and committed (a call's id from its zeta call, a reasoning block's from its turn and ordinal):
+//   group: its member step ids (open while any member is marked), step: `step:<id>`,
+//   full output or full reasoning: `full:<id>`, a code block in it: `full:<id>:<part>`.
 // Every disclosure starts closed. Each focusable node carries its id in `data-disclosure`.
 //
 // The view's place, one rule (`settle`): it pins to the bottom only when the transcript content changes (`content`: new rows
-// or reply text; `rendered`: a reply's parsed body, which lands after its text) or the scroll box itself resizes (composer,
+// or streamed reply and reasoning text; `rendered`: a reply's parsed body, which lands after its text) or the scroll box itself resizes (composer,
 // dock, window), each while the view was at the bottom. Every other change in size (a toggle, a step detail that loads, a
 // live result line in a row) never pins: the anchor keeps its top. The anchor is the focused element while it is in the
 // view, else the first row in the view.
@@ -66,7 +67,7 @@ function firstRow(box: HTMLElement, list: HTMLElement) {
     const at = mark(row as HTMLElement, box)
     if (at.top + at.height <= 0) continue
     if (at.top >= 0) return at
-    for (const step of row.querySelectorAll<HTMLElement>('li')) {
+    for (const step of row.querySelectorAll<HTMLElement>(':scope li.agent-step')) {
       const inner = mark(step, box)
       if (inner.top >= box.clientHeight) break
       if (inner.top >= 0) return inner
@@ -92,9 +93,9 @@ function anchorNode(place: Place, box: HTMLElement, list: HTMLElement) {
   return node ? { at: row, node } : undefined
 }
 
-// `content` changes when rows arrive or the streamed reply grows; `live` is whether live rows are still pending. The list
+// `content` changes when rows arrive or streamed text grows; `live` is whether live rows are still pending. The list
 // is rendered while `shown`; it carries `data-row` on each message row.
-export function useTranscriptDisclosures(groups: readonly (readonly string[])[], content: number, live: boolean, shown: boolean) {
+export function useTranscriptDisclosures(groups: readonly (readonly string[])[], content: string, live: boolean, shown: boolean) {
   const list = useRef<HTMLOListElement>(null)
   const scroll = useRef<HTMLDivElement>(null)
   const [open, setOpenIds] = useState<ReadonlySet<string>>(() => new Set())
