@@ -41,7 +41,20 @@ const stepTurn = () => [
   ...Array.from({ length: 256 }, (_, n) => stepRow(stepTool(`many-${n}`, 'nm__nm_query', 'done', { args: `resource="tickets.get", params={"id":"NM-${n}"}`, result: `NM-${n}`, duration_ms: 15 }))),
   message('a-many', 'assistant', 'done: **256** tickets read.'),
 ]
+// NM-254 S4: a turn with reasoning around a call. Claude thinking (the model's own text, cut to a preview) and a Codex
+// summary (short, `summary` next to the label). The row id is the same live and committed; the steps endpoint answers by it.
+const reasoningRow = (id, text, provider_summary, clipped) => message(id, 'reasoning', text, { reasoning: { provider_summary, clipped } })
+const claudeThought = `I should list the files first. **not bold** <b>not markup</b> ${'reasoning '.repeat(30)}${'r'.repeat(3000)} done.`
+const reasoningTurn = () => [
+  message('u-think', 'user', 'think, then list the files', { delivery_id: 'd-think', state: 'sent' }),
+  reasoningRow('r-claude', `${claudeThought.slice(0, 280)}…`, false, true),
+  stepRow(stepTool('think-ls', 'bash', 'done', { args: 'ls', result: 'a.txt', exit_code: 0, duration_ms: 500 })),
+  reasoningRow('r-codex', 'Two files; report them.', true, false),
+  message('a-think', 'assistant', 'listed **two** files.'),
+]
 const stepDetails = {
+  'r-claude': { text: claudeThought, provider_summary: false },
+  'think-ls': { args: { text: 'ls', truncated: false }, result: { text: 'a.txt', truncated: false, exit_code: 0, stdout: 'a.txt\n', stderr: '', cwd_after: null, images: 0 } },
   'step-ok': { args: { text: 'git status --short', truncated: false }, result: { text: '', truncated: false, exit_code: 0, stdout: 'M web/src/pages/AgentSteps.tsx\n', stderr: '', cwd_after: '/w/repo', images: 0 } },
   'step-fail': { args: { text: 'false', truncated: false }, result: { text: '', truncated: false, exit_code: 1, stdout: '', stderr: `boom: exit status 1\n${manyLines}`, cwd_after: null, images: 0 } },
   'step-cancel': { args: { text: 'sleep 99', truncated: false }, result: { text: 'tool execution canceled', truncated: false, exit_code: null, stdout: null, stderr: null, cwd_after: null, images: 0 } },
@@ -55,7 +68,7 @@ const longTranscript = () => {
     if (n % 4 === 0) rows.push(toolRow(n))
     rows.push(message(`a-${n}`, 'assistant', n % 5 === 0 ? `| column | value |\n|---|---|\n| long | ${'x'.repeat(160)} |\n\n\`\`\`\n${'code '.repeat(60)}\n\`\`\`` : `answer ${n}: the deploy is **green**.`))
   }
-  rows.push(...stepTurn())
+  rows.push(...stepTurn(), ...reasoningTurn())
   rows.push(message('u-final', 'user', 'anything else?', { delivery_id: 'd-final', state: 'sent' }), message('a-final', 'assistant', 'final answer: nothing else.'))
   rows.push(message('notice-1', 'notice', 'the account reached its limit. choose another account, then send again.'))
   return rows
@@ -244,7 +257,13 @@ async function openSteps(page) {
     }
   }
   await page.locator('.agent-tool-group').filter({ hasText: '256 steps' }).locator('summary').first().click()
+  const thought = reasoningGroup(page)
+  await thought.locator('summary').first().click()
+  await thought.locator('.agent-step').first().locator('summary').first().click()
+  await thought.getByText('full reasoning').click()
+  await thought.getByRole('region', { name: 'full reasoning' }).getByText(/done\.$/).waitFor()
 }
+const reasoningGroup = (page) => page.locator('.agent-tool-group').filter({ hasText: '3 steps · 0.5s' })
 
 async function open(browser, viewport, colorScheme, origin) {
   const mobile = viewport.width < 700
@@ -435,6 +454,82 @@ async function scenarios(browser, origin, viewport) {
     await steps.nth(3).getByText('full output').click()
     await steps.nth(3).locator('pre[tabindex="0"]').first().waitFor()
     assert.ok(await phantom(page) <= 1, `no blank scroll space with steps open (${await phantom(page)} px)`)
+  })
+
+  await step('reasoning: closed, label and preview, plain full text in a closed disclosure, fetched once', async (page) => {
+    const group = reasoningGroup(page)
+    await group.locator('summary').first().click()
+    const steps = group.locator('.agent-step')
+    await steps.nth(2).waitFor()
+    assert.equal(await steps.locator('details[open]').count(), 0, 'every reasoning block starts closed')
+    const name = (n) => steps.nth(n).locator('summary > .sr-only').first().textContent()
+    const shown = (n) => steps.nth(n).locator('summary > [aria-hidden="true"].line-clamp-2').first().textContent()
+    assert.equal(await name(0), `reasoning, ${claudeThought.slice(0, 80)}…`, 'short name: label and cut preview')
+    assert.ok((await shown(0)).startsWith('reasoning I should list the files first.'), 'Claude thinking has no summary word')
+    assert.equal(await name(2), 'reasoning, summary, Two files; report them.')
+    assert.equal(await shown(2), 'reasoning summary Two files; report them.')
+    for (const n of [0, 2]) {
+      const height = await steps.nth(n).locator('summary').first().evaluate((el) => el.getBoundingClientRect().height)
+      assert.ok(height >= (phone ? 44 : 40), `reasoning ${n} summary is a ${phone ? 44 : 40} px target (${height})`)
+    }
+    const claude = steps.nth(0)
+    await claude.locator('summary').first().focus()
+    await page.keyboard.press('Enter')
+    await claude.getByText('full reasoning').waitFor()
+    assert.ok(await ringShown(page), 'the reasoning summary shows the focus ring')
+    assert.equal(await claude.locator('details details').getAttribute('open'), null, 'full reasoning starts closed')
+    assert.deepEqual(fx.stepReads, [], 'the preview needs no fetch')
+    const full = claude.locator('details details > summary')
+    await full.focus()
+    await page.keyboard.press('Enter')
+    const text = claude.getByRole('region', { name: 'full reasoning' })
+    await text.getByText(/done\.$/).waitFor()
+    assert.equal(await text.textContent(), claudeThought, 'the whole text, plain')
+    assert.equal(await claude.locator('strong, b, a').count(), 0, 'never Markdown or HTML')
+    await page.keyboard.press('Enter')
+    await page.keyboard.press('Enter')
+    await text.waitFor()
+    assert.deepEqual(fx.stepReads, ['r-claude'], 'one fetch')
+    await steps.nth(2).locator('summary').first().click()
+    await steps.nth(2).locator('summary ~ div > p', { hasText: /^Two files; report them\.$/ }).waitFor()
+    assert.equal(await steps.nth(2).getByText('full reasoning').count(), 0, 'a short block has no full reasoning')
+    assert.ok(await phantom(page) <= 1, `no blank scroll space with reasoning open (${await phantom(page)} px)`)
+  })
+
+  await step('live reasoning streams closed; the commit keeps it open and focused, one row', async (page) => {
+    const id = 'r-live'
+    emit('message', message('u-live-r', 'user', 'think about it', { delivery_id: 'd-live-r', state: 'sent' }))
+    await page.getByText('Thinking…').waitFor()
+    emit('reasoning', { id, text: 'Let me look ', replace: false, provider_summary: false })
+    const group = page.locator('.agent-tool-group').last()
+    await group.filter({ hasText: 'reasoning… · 1 step' }).waitFor()
+    assert.equal(await page.getByText('Thinking…').count(), 0, 'no Thinking… line once reasoning shows')
+    assert.equal(await group.locator('details').first().getAttribute('open'), null, 'the group stays closed while it streams')
+    await group.locator('summary').first().click()
+    const live = group.locator('.agent-step').first()
+    assert.equal(await live.locator('details').first().getAttribute('open'), null, 'the block stays closed while it streams')
+    await live.locator('summary').first().focus()
+    await page.keyboard.press('Enter')
+    await live.locator('summary ~ div > p', { hasText: /^Let me look$/ }).waitFor()
+    const rest = `at the files. ${'more '.repeat(80)}end.`
+    emit('reasoning', { id, text: rest, replace: false, provider_summary: false })
+    await live.getByText('full reasoning').waitFor()
+    await live.locator('details details > summary').focus()
+    await page.keyboard.press('Enter')
+    const whole = `Let me look ${rest}`
+    await live.getByRole('region', { name: 'full reasoning' }).getByText(whole, { exact: true }).waitFor()
+    assert.deepEqual(fx.stepReads, [], 'a live block shows its own text')
+    stepDetails[id] = { text: whole, provider_summary: false }
+    emit('message', reasoningRow(id, `${whole.slice(0, 280)}…`, false, true))
+    await page.waitForTimeout(300)
+    await live.getByRole('region', { name: 'full reasoning' }).getByText(whole, { exact: true }).waitFor()
+    assert.equal(await page.locator('.agent-step').count(), 1, 'the committed row replaces the live one')
+    assert.equal(await live.locator('details').first().getAttribute('open'), '', 'the commit keeps the block open')
+    assert.equal(await live.locator('details details').getAttribute('open'), '', 'and its full reasoning')
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'full reasoning', 'focus stays on full reasoning')
+    assert.ok(await ringShown(page), 'with its ring')
+    assert.deepEqual(fx.stepReads, [id], 'the committed full text is read once')
+    delete stepDetails[id]
   })
 
   await step('a 256-step turn opens at once', async (page) => {
@@ -972,6 +1067,14 @@ try {
         await group.locator('summary').first().click()
         for (const n of [0, 1, 3]) await group.locator('.agent-step').nth(n).locator('summary').first().click()
         await group.locator('.agent-step').nth(3).getByText('full output').waitFor()
+        await group.evaluate((el) => el.scrollIntoView({ block: 'start' }))
+      },
+      reasoning: async (page) => {
+        const group = reasoningGroup(page)
+        await group.locator('summary').first().click()
+        for (const n of [0, 2]) await group.locator('.agent-step').nth(n).locator('summary').first().click()
+        await group.getByText('full reasoning').click()
+        await group.getByRole('region', { name: 'full reasoning' }).waitFor()
         await group.evaluate((el) => el.scrollIntoView({ block: 'start' }))
       },
       empty: async () => {},

@@ -8,8 +8,13 @@ const writes = []
 // NM-254: one turn with steps, and the step detail the dock fetches when one opens.
 const step = (call_id, status, args, result, duration_ms) => ({ id: call_id, role: 'tool', text: '', state: null, delivery_id: null,
   tool: { call_id, name: 'bash', status, args, result, exit_code: status === 'done' ? 0 : 1, started_at: null, duration_ms, detail: true } })
+// NM-254 S4: a reasoning row with a cut preview; its full text comes from the steps endpoint.
+const thought = `I should check the repo first. ${'v'.repeat(4000)} then report.`
+const reasoning = { id: 'r-1', role: 'reasoning', text: `I should check the repo first. ${'v'.repeat(240)}…`, state: null, delivery_id: null, tool: null,
+  reasoning: { provider_summary: true, clipped: true } }
 const messages = [
   { id: 'u-1', role: 'user', text: 'check the repo', state: 'sent', delivery_id: 'd-1', tool: null },
+  reasoning,
   step('step-ok', 'done', 'git status --short', 'M web/src/pages/AgentSteps.tsx', 1200),
   step('step-long', 'error', 'z'.repeat(5000), 'boom', 80),
   step('step-big', 'done', 'w'.repeat(5000), 'ok', 20),
@@ -53,6 +58,7 @@ try {
               writes.push(route.request().postDataJSON())
               return route.fulfill({ status: 202, json: { event_id: 'delivery', state: 'accepted', position: 0, reason: null } })
             }
+            if (pathname === '/agent/api/main/steps/r-1') return route.fulfill({ json: { text: thought, provider_summary: true } })
             if (pathname.startsWith('/agent/api/main/steps/')) return route.fulfill({ json: detail })
             if (pathname === '/agent/api/main') return route.fulfill({ json: { conversation_id: 'main', messages, queue: [], active: null, warnings: [], has_older: false, status: { state: 'ready' }, last_event_id: 0 } })
             if (pathname === '/agent/api/accounts') return route.fulfill({ json: { accounts: [], providers: [], resident_conversation_id: 'main' } })
@@ -71,11 +77,19 @@ try {
           // Steps in the dock: closed by default; opened, a long argument and its full output wrap.
           const group = dock.locator('.agent-tool-group')
           assert.equal(await group.locator('details[open]').count(), 0)
-          assert.match(await group.locator('summary').first().innerText(), /3 steps · 1 failed · 1\.3s/)
+          assert.match(await group.locator('summary').first().innerText(), /4 steps · 1 failed · 1\.3s/)
           await group.locator('summary').first().click()
-          await group.locator('.agent-step').nth(2).waitFor()
+          await group.locator('.agent-step').nth(3).waitFor()
+          // Reasoning: closed; opened, a preview and a closed "full reasoning" whose long unbroken text wraps.
+          const thinking = group.locator('.agent-step').first()
+          assert.equal(await thinking.locator('details[open]').count(), 0, 'reasoning starts closed')
+          assert.match(await thinking.locator('summary > .line-clamp-2').first().textContent(), /^reasoning summary I should check/)
+          await thinking.locator('summary').first().click()
+          await thinking.getByText('full reasoning').click()
+          await thinking.getByRole('region', { name: 'full reasoning' }).getByText(/then report\.$/).waitFor()
+          assert.deepEqual(await overflow(dock), [], 'no sideways scroll with reasoning open')
           assert.ok(await phantom(dock) <= 1, `no blank scroll space past the rows (${await phantom(dock)} px)`)
-          const long = group.locator('.agent-step').nth(1)
+          const long = group.locator('.agent-step').nth(2)
           await long.locator('summary').first().click()
           await long.getByText('full output').click()
           await long.locator('pre[tabindex="0"]').nth(1).waitFor()
