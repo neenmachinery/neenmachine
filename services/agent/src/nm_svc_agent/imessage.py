@@ -67,6 +67,7 @@ from nm_core.agent import LINQ_WEBHOOK_PATH
 from nm_core.db import connect, transaction
 
 from .main_thread import (
+    STOP_REASONS,
     ChannelEvent,
     Presentation,
     StopRefused,
@@ -93,6 +94,13 @@ CHUNK_UNITS = 1800
 CHUNK_CAP = 8
 TRUNCATED = "[reply truncated: too long for one text]"
 WEBHOOK_VERSION = "2026-02-03"
+COSMETIC_SECONDS = 3  # one read receipt or typing request, whole
+# action -> (method, chat path leaf). 2xx with no body (Linq answers 204).
+CHAT_ACTIONS = {
+    "read": ("POST", "read"),
+    "typing": ("POST", "typing"),
+    "typing_stop": ("DELETE", "typing"),
+}
 
 ENABLED_ENV = "NM_AGENT_IMESSAGE_ENABLED"
 API_KEY_ENV = "LINQ_API_KEY"
@@ -407,23 +415,28 @@ def _is_uuid(value) -> bool:
     return isinstance(value, str) and _UUID.fullmatch(value) is not None
 
 
-def _https(method, target, body, headers, *, clock=time.monotonic):
-    """One request within REQUEST_DEADLINE.
+def _https(
+    method, target, body, headers, *, deadline=REQUEST_DEADLINE, clock=time.monotonic
+):
+    """One request within `deadline` seconds.
 
     Each socket operation waits at most the time left (and at most
     TIMEOUT_SECONDS), so a slow trickle cannot stretch the read past the deadline.
     Name resolution is not bounded by it.
     """
-    deadline = clock() + REQUEST_DEADLINE
+    end = clock() + deadline
 
     def left():
-        remaining = deadline - clock()
+        remaining = end - clock()
         if remaining <= 0:
             raise TimeoutError("linq request deadline")
         return min(TIMEOUT_SECONDS, remaining)
 
     connection = HTTPSConnection(
-        LINQ_HOST, 443, timeout=TIMEOUT_SECONDS, context=ssl.create_default_context()
+        LINQ_HOST,
+        443,
+        timeout=min(TIMEOUT_SECONDS, deadline),
+        context=ssl.create_default_context(),
     )
     try:
         connection.connect()
@@ -565,6 +578,24 @@ class Linq:
             raise LinqError("malformed")
         return message["id"]
 
+    def chat_action(self, action: str, chat_id: str) -> None:
+        """One best-effort chat cosmetic (`CHAT_ACTIONS`): a read receipt, or typing
+        start or stop. One attempt within COSMETIC_SECONDS; the caller decides on a
+        429 retry. Send-capable clients only, like `send_text`."""
+        if not self._allow_send:
+            raise SendDisabled("this client is GET-only")
+        if not _is_uuid(chat_id):
+            raise ValueError("chat id must be a UUID")
+        method, leaf = CHAT_ACTIONS[action]
+        self._request(
+            method,
+            action,
+            f"/chats/{quote(chat_id, safe='')}/{leaf}",
+            retries=0,
+            deadline=COSMETIC_SECONDS,
+            answer=False,
+        )
+
     def list_webhook_subscriptions(self) -> list[dict]:
         """Every webhook subscription of the account (GET only)."""
         data = self._request("GET", "webhook_subscriptions", "/webhook-subscriptions")
@@ -608,8 +639,19 @@ class Linq:
         return records, False
 
     def _request(
-        self, method, endpoint, path, *, query=None, payload=None, retries=RETRIES
+        self,
+        method,
+        endpoint,
+        path,
+        *,
+        query=None,
+        payload=None,
+        retries=RETRIES,
+        deadline=None,
+        answer=True,
     ) -> dict:
+        """One call with retries. `deadline` overrides the transport's whole-request
+        bound; `answer=False` accepts any 2xx without reading a JSON body."""
         if method != "GET" and not self._allow_send:
             raise SendDisabled("this client is GET-only")
         target = API_PREFIX + path + (f"?{urlencode(query)}" if query else "")
@@ -626,15 +668,16 @@ class Linq:
             if self._closed.is_set():
                 raise LinqError("closed")
             try:
+                bound = {} if deadline is None else {"deadline": deadline}
                 status, response_headers, data = self._transport(
-                    method, target, body, headers
+                    method, target, body, headers, **bound
                 )
             except OSError, HTTPException:
                 error = LinqError("network")
             else:
                 if 200 <= status < 300:
                     _LOG.debug("linq %s %s status=%s", method, endpoint, status)
-                    return _json_object(data)
+                    return _json_object(data) if answer else {}
                 error = _error(status, response_headers, data)
             _LOG.warning(
                 "linq %s %s failed reason=%s status=%s attempt=%s",
@@ -730,6 +773,8 @@ WAKE_FOLLOW_UP_SECONDS = 15  # one more poll after a wake: the list API can lag
 OUTBOX_SECONDS = 2
 BACKOFF_FLOOR, BACKOFF_CEILING = 30, 300
 HOUR_LIMIT, DAY_LIMIT = 30, 50
+TYPING_REFRESH = timedelta(seconds=60)  # Linq shows typing for about 85-90 s
+COSMETIC_QUEUE = 16
 MAX_INBOUND_UNITS = 8000
 PRESENTATION = Presentation(
     format="plain_text", verbosity="short", max_chunk_chars=CHUNK_UNITS
@@ -776,6 +821,9 @@ _REASONS = {
 _COUNT_KEYS = {
     "accepted",
     "carrier_stops",
+    "cosmetic_dropped",
+    "cosmetic_failed",
+    "cosmetic_sent",
     "dropped",
     "gaps",
     "limited",
@@ -878,6 +926,106 @@ def _reserve_limit_notice(db, message, sender, now):
     )
 
 
+def _typing_view(db):
+    """The active text turn, if any: its event id, chat, newest outbound seq (0
+    when none), and whether an outbound row still waits to be texted."""
+    row = db.execute(
+        """SELECT e.id,e.external_thread,coalesce(max(o.seq),0) AS seq,
+            count(o.seq) FILTER (WHERE o.acknowledged_at IS NULL) AS pending
+        FROM main_thread_events e LEFT JOIN main_thread_outbound o ON o.event_id=e.id
+        WHERE e.state IN ('dispatching','running') AND e.channel='imessage'
+        GROUP BY e.id"""
+    ).fetchone()
+    return None if row is None else tuple(row)
+
+
+def _typing_end(db, event):
+    """How a turn that showed typing ended: its newest outbound seq, and whether
+    a stop ended it."""
+    row = db.execute(
+        """SELECT (SELECT coalesce(max(seq),0) FROM main_thread_outbound
+            WHERE event_id=?),
+            EXISTS(SELECT 1 FROM main_thread_terminals WHERE event_id=? AND reason IN
+            ({}))""".format(",".join("?" * len(STOP_REASONS))),
+        (event, event, *STOP_REASONS),
+    ).fetchone()
+    return row[0], bool(row[1])
+
+
+@dataclass
+class _Typing:
+    event: str
+    chat: str
+    posted_at: datetime
+    seq: int  # the turn's newest outbound seq when typing was last started
+
+
+class _Cosmetics:
+    """Best-effort read receipts and typing for one adapter run.
+
+    One task sends them in order from a queue of at most COSMETIC_QUEUE items,
+    coalesced per chat: a newer typing action replaces a waiting one. A failure
+    is only counted; nothing here touches event state, the watermark, or backoff.
+    """
+
+    def __init__(self, counts: Counter):
+        self._counts = counts
+        self._pending: dict[tuple[str, str], str] = {}
+        self._ready = asyncio.Event()
+
+    def put(self, chat: str, action: str) -> None:
+        key = (chat, "read" if action == "read" else "typing")
+        if key not in self._pending and len(self._pending) >= COSMETIC_QUEUE:
+            self._counts["cosmetic_dropped"] += 1
+            return
+        self._pending[key] = action
+        self._ready.set()
+
+    async def run(self, linq: Linq) -> None:
+        """Send until cancelled."""
+        while True:
+            await self._ready.wait()
+            await self.drain(linq)
+
+    async def drain(self, linq: Linq) -> None:
+        """Send every waiting action, oldest first."""
+        while self._pending:
+            key = next(iter(self._pending))
+            await send_cosmetic(linq, self._pending.pop(key), key[0], self._counts)
+        self._ready.clear()
+
+
+async def send_cosmetic(linq: Linq, action: str, chat: str, counts: Counter) -> None:
+    """One chat action; a 429 with Retry-After gets one more try. Never raises
+    except on cancellation."""
+    for attempt in range(2):
+        task = asyncio.create_task(asyncio.to_thread(linq.chat_action, action, chat))
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # Join the worker: COSMETIC_SECONDS bounds it.
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+        except LinqError as error:
+            wait = error.retry_after
+            if (
+                attempt == 0
+                and error.reason == "rate_limited"
+                and wait is not None
+                and 0 <= wait <= MAX_RETRY_AFTER_SECONDS
+            ):
+                await asyncio.sleep(wait)
+                continue
+            _LOG.warning("imessage %s failed reason=%s", action, error.reason)
+        except Exception as error:  # noqa: BLE001 - cosmetics never fail the channel
+            _LOG.warning("imessage %s failed error=%s", action, type(error).__name__)
+        else:
+            counts["cosmetic_sent"] += 1
+            return
+        counts["cosmetic_failed"] += 1
+        return
+
+
 class _Halt(Exception):
     """Stop this chat's pass at the current message; keep the watermark before it."""
 
@@ -919,6 +1067,8 @@ class IMessageAdapter:
         self._counts = Counter()
         self._running = False
         self._woken = asyncio.Event()
+        self._cosmetics: _Cosmetics | None = None
+        self._typing: _Typing | None = None
         self.webhooks = Webhooks(self.wake, environ=environ, now=now)
 
     def __repr__(self):
@@ -960,6 +1110,8 @@ class IMessageAdapter:
             return False
         self._config = config
         self._linq = Linq(config, transport=self._transport, sleep=self._sleep)
+        self._cosmetics = _Cosmetics(self._counts)
+        self._typing = None
         self._key = None
         self._enabled_at = _iso(self._now())
         self._direct_chats = None
@@ -974,6 +1126,7 @@ class IMessageAdapter:
             return
         self._running = True
         stopped = asyncio.create_task(stop.wait())
+        cosmetics = asyncio.create_task(self._cosmetics.run(self._linq))
         try:
             loop = asyncio.get_running_loop()
             next_poll, follow_up = loop.time(), None
@@ -991,6 +1144,11 @@ class IMessageAdapter:
                     elif follow_up is not None:
                         next_poll = min(next_poll, follow_up)
                 await self._guard(self.drain)
+                try:
+                    await self.typing()
+                except Exception as exc:  # noqa: BLE001 - cosmetics never back off
+                    _LOG.warning("imessage typing failed error=%s", type(exc).__name__)
+                    self._counts["cosmetic_failed"] += 1
                 wait = max(0, min(OUTBOX_SECONDS, next_poll - loop.time()))
                 woken = asyncio.create_task(self._woken.wait())
                 try:
@@ -1004,6 +1162,13 @@ class IMessageAdapter:
         finally:
             self._running = False
             stopped.cancel()
+            cosmetics.cancel()
+            await asyncio.gather(cosmetics, return_exceptions=True)
+            if self._typing is not None:
+                await send_cosmetic(
+                    self._linq, "typing_stop", self._typing.chat, self._counts
+                )
+                self._typing = None
             self._linq.close()
             self._linq = self._config = None
             self._state, self._reason = "disabled", None
@@ -1219,6 +1384,7 @@ class IMessageAdapter:
             await self._limit_notice(chat, digest, sender)
             return
         self._counts["accepted"] += 1
+        self._cosmetics.put(chat, "read")
         state = await thread.queue()
         waiting = next((i for i in state["queue"] if i["event_id"] == receipt.id), None)
         if waiting and (waiting["position"] > 1 or state["active"] is not None):
@@ -1336,6 +1502,33 @@ class IMessageAdapter:
                 _LOG.info("imessage reply dropped reason=carrier_opt_out")
                 self._counts["dropped"] += 1
             await thread.ack_outbound("imessage", out.id)
+
+    async def typing(self) -> None:
+        """Show typing while a text turn is active (not while it only waits).
+
+        Start it when the turn becomes active; start it again every TYPING_REFRESH,
+        and after a text of the turn went out (a sent text clears it), while no
+        text of the turn waits to be sent. Stop it when the turn ends without a
+        text since the last start, or was stopped."""
+        if self._cosmetics is None or self._direct_chats is None:
+            return
+        thread = self.service.thread
+        view = await thread._db(_typing_view)
+        shown = self._typing
+        if shown is not None and (view is None or view[0] != shown.event):
+            seq, stopped = await thread._db(lambda db: _typing_end(db, shown.event))
+            if stopped or seq <= shown.seq:
+                self._cosmetics.put(shown.chat, "typing_stop")
+            self._typing = shown = None
+        if view is None:
+            return
+        event, chat, seq, pending = view
+        if chat not in self._direct_chats or pending:
+            return
+        now = self._now()
+        if shown is None or seq > shown.seq or now - shown.posted_at >= TYPING_REFRESH:
+            self._cosmetics.put(chat, "typing")
+            self._typing = _Typing(event, chat, now, seq)
 
     # state
 

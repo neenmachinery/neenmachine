@@ -13,6 +13,7 @@ import pytest
 from nm_svc_agent import imessage, webhook
 from nm_svc_agent.webhook import SECRET_ENV, Webhooks
 from test_native_agent_imessage import (
+    CHAT,
     ENV,
     LINE,
     Fake,
@@ -288,12 +289,12 @@ class CountingLinq(FakeLinq):
         self.chat_reads = 0
         self.gate = None
 
-    def __call__(self, method, target, body, headers):
+    def __call__(self, method, target, body, headers, **bound):
         if method == "GET" and target.split("?")[0].endswith("/chats"):
             self.chat_reads += 1
             if self.gate is not None:
                 assert self.gate.wait(5)
-        return super().__call__(method, target, body, headers)
+        return super().__call__(method, target, body, headers, **bound)
 
 
 async def wait_for(condition):
@@ -334,7 +335,9 @@ def test_webhook_wake_and_backstop_poll_admit_the_message_once(monkeypatch):
         assert len(events()) == 1
         assert len(rows("SELECT * FROM imessage_admission")) == 1
         status = adapter.status()
-        assert status["counts"] == {"accepted": 1}
+        # One read receipt for the one accepted text, despite the repeated reads.
+        assert status["counts"] == {"accepted": 1, "cosmetic_sent": 1}
+        assert linq.actions == [("POST", CHAT, "read")]
         assert status["webhook_counts"] == {"accepted": 1, "replayed": 1}
 
     asyncio.run(within(check()))
