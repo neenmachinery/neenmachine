@@ -751,6 +751,8 @@ def test_a_follow_up_after_the_claim_is_its_own_turn(monkeypatch):
             first = await t.claim()  # held the whole bound: it goes alone
             assert first.joined == () and first.text == "text 1"
             await t.text(2)
+            # The notice goes out after the event row commits.
+            await wait_for(lambda: t.adapter.status()["counts"].get("notice_queued"))
             assert t.adapter.status()["counts"]["notice_queued"] == 1
             assert [e["state"] for e in events()] == ["dispatching", "queued"]
 
