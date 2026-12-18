@@ -1134,11 +1134,21 @@ def _project_turn(db, conversation, session, turn, observed):
         )
         if limit := turn.usage_limit:
             _project_steps(db, conversation, session, turn.steps, observed)
-            if (
-                limit.alternative
-                and not event["retry"]
-                and not _stop_requester(db, event["id"])
-            ):
+            requester = _stop_requester(db, event["id"])
+            if requester:
+                # A requested stop wins over the limit: one text, not two. An
+                # iMessage stop was confirmed when it was asked; a web stop of a
+                # text event sends the usual stop notice.
+                if requester == "web" and event["channel"] != "web":
+                    _record_outbound(
+                        db,
+                        event["id"],
+                        key("main-stop-notice", event["id"]),
+                        STOP_NOTICE,
+                    )
+                _transition(db, event["id"], "cancelled", "user_stop")
+                return
+            if limit.alternative and not event["retry"]:
                 # Cursor and successor delivery identity commit together. Neither a
                 # socket loss nor a lost send acknowledgement can create a third attempt.
                 db.execute(

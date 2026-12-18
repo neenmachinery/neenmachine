@@ -425,13 +425,13 @@ def test_activate_refuses_storage_before_provision(tmp_path, monkeypatch, raw, e
     assert (manifest.read_bytes() if manifest.exists() else None) == raw
 
 
-@pytest.mark.parametrize("kind", ["absent", "empty", "epoch17"])
+@pytest.mark.parametrize("kind", ["absent", "empty", "epoch18"])
 def test_activate_allows_new_or_current_storage(tmp_path, monkeypatch, kind):
     data = tmp_path / "data"
     home = data / "agent/zeta"
     if kind != "absent":
         home.mkdir(parents=True)
-    if kind == "epoch17":
+    if kind == "epoch18":
         (home / "storage-format.json").write_bytes(b'{"writer_epoch":18}\n')
 
     class ReachedInstall(Exception):

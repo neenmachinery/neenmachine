@@ -562,6 +562,7 @@ class MainThreadRunner:
         self._conditional_abort = False
         self._idle_write = asyncio.Lock()
         self._live_turn = None
+        self._live_wake = False
         self._usage_limits = {}
         self.steps = ObservedSteps()
         # A restricted new root retires its operation id once per process, so
@@ -722,6 +723,7 @@ class MainThreadRunner:
     async def _run_bound(self, client, stop):
         """Serve one attachment; True when the main thread moved to a new root."""
         self._live_turn = None
+        self._live_wake = False
         session, restricted = await self._create_or_resume(client, attach_tools=True)
         self._client = client
         settings_synced = False
@@ -851,8 +853,13 @@ class MainThreadRunner:
         if event == "turn_start":
             turn = data.get("turn_id") if isinstance(data, dict) else None
             self._live_turn = turn if isinstance(turn, str) else None
+            # A notification wake has a cause and no owning delivery.
+            self._live_wake = (
+                not isinstance(data, dict) or data.get("cause") is not None
+            )
         elif event in ("agent_end", "error", "turn_aborted"):
             self._live_turn = None
+            self._live_wake = False
         elif event == "account_limit" and self._live_turn and isinstance(data, dict):
             reset = data.get("reset_local")
             notice = "out of usage"
@@ -1402,7 +1409,7 @@ class MainThreadRunner:
         return self._live_turn is not None and self._live_turn in self._usage_limits
 
     async def _abort_if_proven(self, client, active):
-        """Send one foreground abort per attachment for a requested stop.
+        """Send one foreground abort per delivery for a requested stop.
 
         With ABORT_EXPECTED negotiated, the abort names the active delivery
         after its send ack (state running): zeta checks ownership and cancels
@@ -1416,6 +1423,9 @@ class MainThreadRunner:
         notification turn, and zeta schedules one follow-up for it. Children,
         tasks, and the reply route are unchanged. Session scope is never used.
         """
+        if self._held() and (active is None or self._live_wake):
+            await self._abort_held_unowned(client)
+            return
         if (
             active is None
             or not (
@@ -1423,11 +1433,13 @@ class MainThreadRunner:
                 if self._conditional_abort
                 else self._abort_proof == "proven"
             )
-            or active.id in self._aborts_sent
+            or active.delivery_id in self._aborts_sent
             or not (self._held() or await self.thread.abort_requested(active.id))
         ):
             return
-        self._aborts_sent.add(active.id)
+        # Per delivery: a usage retry keeps the event with a new delivery, and
+        # a retry that holds again needs its own abort.
+        self._aborts_sent.add(active.delivery_id)
         condition = (
             {"expected_delivery_id": active.delivery_id}
             if self._conditional_abort
@@ -1439,6 +1451,24 @@ class MainThreadRunner:
             "skipped" in result
             and (aborted or result["skipped"] not in ("no_turn", "other_turn"))
         ):
+            raise Unavailable("invalid abort reply")
+
+    async def _abort_held_unowned(self, client):
+        """Stop a held turn that no event owns, once per turn.
+
+        A wake turn has no delivery to name, so the abort is unconditional;
+        the live turn_start and its account_limit are the proof, and a
+        terminal clears it. No event owns the turn, so no reply is posted.
+        Residual race as in _abort_if_proven: the turn can end and another
+        start before zeta handles the abort.
+        """
+        turn = self._live_turn
+        if ("turn", turn) in self._aborts_sent:
+            return
+        self._aborts_sent.add(("turn", turn))
+        _LOG.warning("main thread stopping a held turn no event owns")
+        result = await client.call("abort", scope="foreground")
+        if type(result.get("aborted")) is not bool or "skipped" in result:
             raise Unavailable("invalid abort reply")
 
     def _frame_queued(self, client):

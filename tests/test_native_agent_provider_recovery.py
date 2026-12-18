@@ -9,8 +9,11 @@ from test_native_agent_main_api import mounted
 from test_native_agent_main_runner import (
     MainPeer,
     StopPeer,
+    aborts,
     ended_turn,
+    main_wake,
     open_root,
+    outbound,
     run_peer,
     runner_for,
     until_idle,
@@ -255,33 +258,181 @@ def test_usage_retry_survives_lost_send_ack(tmp_path):
 class HoldPeer(StopPeer, AccountPeer):
     """zeta c54509e: a subscription limit holds the turn until its reset.
 
-    The first send holds; a later send (the retry) completes at once.
+    The first send holds; a later send (the retry) completes at once unless
+    `hold_all` is set. `joined` is set by each history join after a send.
     """
 
+    def __init__(self):
+        super().__init__()
+        self.hold_all = False
+        self.joined = asyncio.Event()
+
     def apply(self, method, params):
-        if method == "send" and self.sends:
+        if method == "send":
+            self.joined.clear()
+        if method == "session_history_and_subscribe":
+            self.joined.set()
+        if method == "send" and self.sends and not self.hold_all:
             return MainPeer.apply(self, method, params)
         return super().apply(method, params)
 
 
 @pytest.mark.parametrize("negotiated", [False, True], ids=["pin", "conditional"])
-@pytest.mark.parametrize("alternative", [None, "anthropic:other"])
-def test_held_usage_limit_is_aborted_then_recovered(tmp_path, negotiated, alternative):
+@pytest.mark.parametrize(
+    ("alternative", "retry_held"),
+    [(None, False), ("anthropic:other", False), ("anthropic:other", True)],
+    ids=["notice", "retry", "retry-held"],
+)
+def test_held_usage_limit_is_aborted_then_recovered(
+    tmp_path, negotiated, alternative, retry_held
+):
     """A held turn never blocks the queue: abort it, then retry or notify once."""
 
     async def check(peer, path):
         if negotiated:
             peer.optional = [ABORT_EXPECTED]
         peer.account = "anthropic:default"
+        peer.hold_all = retry_held
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        item = await main.enqueue(inbound("held", channel="imessage"))
+        peer.on_abort = lambda: peer.history.extend(
+            ended_turn(f"delivery-{peer.sends[-1]}", "user_stop")
+        )
+        limits = [
+            ("anthropic:default", alternative, "dec 21 01:00 est"),
+            ("anthropic:other", "anthropic:default", "dec 22 02:00 est"),
+        ]
+        runner = runner_for(await MainThread.open(), path)
+        task = asyncio.create_task(runner.run(until_idle()))
+        try:
+            for attempt in range(1 + retry_held):
+                while len(peer.sends) <= attempt:
+                    await within(peer.sent.wait())
+                    peer.sent.clear()
+                await within(peer.joined.wait())
+                delivery = peer.sends[-1]
+                account, other, reset = limits[attempt]
+                await peer.push("user_message", delivery_id=delivery, mode="send")
+                await peer.push(
+                    "turn_start",
+                    data={
+                        "turn": attempt + 1,
+                        "cause": None,
+                        "turn_id": f"delivery-{delivery}",
+                    },
+                )
+                await peer.push(
+                    "account_limit",
+                    data={
+                        "account": account,
+                        "alternative": other,
+                        "action": "switch" if other else "accounts",
+                        "reset_local": reset,
+                    },
+                )
+            await within(task)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        assert [m for m, _ in peer.calls].count("abort") == 1 + retry_held
+        switches = [p["account"] for m, p in peer.calls if m == "account_switch"]
+        assert switches == ([alternative] if alternative else [])
+        assert len(peer.sends) == 1 + bool(alternative)
+        out = await main.next_outbound("imessage")
+        assert out.event_id == item.id
+        assert out.payload == (
+            "input held"
+            if alternative and not retry_held
+            else f"out of usage until {limits[retry_held][2]}"
+        )
+        await main.ack_outbound("imessage", out.id)
+        assert await main.next_outbound("imessage") is None
+        assert (await main.checkpoint())["block"] is None
+
+    run_peer(tmp_path, check, HoldPeer)
+
+
+@pytest.mark.parametrize("negotiated", [False, True], ids=["pin", "conditional"])
+def test_held_wake_turn_is_stopped_and_the_queue_moves_on(tmp_path, negotiated):
+    """A held notification turn has no owner: stop it once, post no reply."""
+
+    class WakeHoldPeer(HoldPeer):
+        def apply(self, method, params):
+            if method == "send":
+                return MainPeer.apply(self, method, params)
+            return super().apply(method, params)
+
+    async def check(peer, path):
+        if negotiated:
+            peer.optional = [ABORT_EXPECTED]
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        peer.joined.clear()
+        peer.history.extend(main_wake("wake")[:-2])  # open: no reply, no end
+        peer.running_turn = True
+        peer.on_abort = lambda: peer.history.extend(ended_turn("wake", "user_stop"))
+        item = await main.enqueue(inbound("next", channel="imessage"))
+        task = asyncio.create_task(
+            runner_for(await MainThread.open(), path).run(until_idle())
+        )
+        try:
+            await within(peer.joined.wait())
+            await peer.push(
+                "turn_start",
+                data={"turn": 1, "cause": [{"kind": "task_exited"}], "turn_id": "wake"},
+            )
+            await peer.push(
+                "account_limit",
+                data={
+                    "account": "codex:default",
+                    "alternative": "codex:other",
+                    "action": "switch",
+                    "reset_local": "dec 21 01:00 est",
+                },
+            )
+            await asyncio.wait({task}, timeout=5)
+            assert aborts(peer) == [{"scope": "foreground"}], (
+                "a held wake turn must be stopped once, unconditionally"
+            )
+            await within(task)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        assert not [m for m, _ in peer.calls if m == "account_switch"]
+        assert peer.sends == [item.delivery_id]
+        assert outbound() == [
+            {"event_id": item.id, "channel": "imessage", "payload": "input next"}
+        ]
+        assert (await main.checkpoint())["block"] is None
+
+    run_peer(tmp_path, check, WakeHoldPeer)
+
+
+@pytest.mark.parametrize("requester", ["web", "imessage"])
+def test_requested_stop_of_a_held_turn_wins_over_the_limit(tmp_path, requester):
+    """A stop asked during a hold ends the event with one text, not two."""
+
+    async def check(peer, path):
+        peer.account = "anthropic:default"
         main = await MainThread.open()
         await open_root(peer, path, main)
         item = await main.enqueue(inbound("held", channel="imessage"))
         turn = f"delivery-{item.delivery_id}"
-        peer.on_abort = lambda: peer.history.extend(ended_turn(turn, "user_stop"))
-        runner = runner_for(await MainThread.open(), path)
-        task = asyncio.create_task(runner.run(until_idle()))
+        aborted = asyncio.Event()
+
+        def on_abort():
+            peer.history.extend(ended_turn(turn, "user_stop"))
+            aborted.set()
+
+        peer.on_abort = on_abort
+        peer.abort_end = asyncio.Event()
+        task = asyncio.create_task(
+            runner_for(await MainThread.open(), path).run(until_idle())
+        )
         try:
             await within(peer.sent.wait())
+            await within(peer.joined.wait())
             await peer.push("user_message", delivery_id=item.delivery_id, mode="send")
             await peer.push(
                 "turn_start", data={"turn": 1, "cause": None, "turn_id": turn}
@@ -290,26 +441,27 @@ def test_held_usage_limit_is_aborted_then_recovered(tmp_path, negotiated, altern
                 "account_limit",
                 data={
                     "account": "anthropic:default",
-                    "alternative": alternative,
-                    "action": "switch" if alternative else "accounts",
+                    "alternative": "anthropic:other",
+                    "action": "switch",
                     "reset_local": "dec 21 01:00 est",
                 },
             )
+            await within(aborted.wait())
+            # The stop arrives while the held turn is ending.
+            assert await main.cancel(
+                item.id, channel=requester, external_thread="owner", expect="running"
+            )
+            peer.abort_end.set()
             await within(task)
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-        assert [m for m, _ in peer.calls].count("abort") == 1
-        switches = [p["account"] for m, p in peer.calls if m == "account_switch"]
-        assert switches == ([alternative] if alternative else [])
-        assert len(peer.sends) == 1 + bool(alternative)
-        out = await main.next_outbound("imessage")
-        assert out.event_id == item.id
-        assert out.payload == (
-            "input held" if alternative else "out of usage until dec 21 01:00 est"
+        assert len(peer.sends) == 1
+        assert not [m for m, _ in peer.calls if m == "account_switch"]
+        # iMessage confirms its own stop when asked; a web stop texts one notice.
+        assert [r["payload"] for r in outbound()] == (
+            ["stopped from web"] if requester == "web" else []
         )
-        await main.ack_outbound("imessage", out.id)
-        assert await main.next_outbound("imessage") is None
-        assert (await main.checkpoint())["block"] is None
+        assert (await main.ended(item.id))["requested_by"] == requester
 
     run_peer(tmp_path, check, HoldPeer)
