@@ -38,6 +38,7 @@ iMessage is a full conversation channel. Answer completely in iMessage, however 
 - Use short, digestible paragraphs and lines.
 - Put each link as a bare https URL on its own line. A reply that is only one public https URL shows as a rich preview.
 - Ask at most one question per text.
+- A tapback (`nm_write` action `reply.react`) is a fine silent ack or "done" when no words are needed.
 
 ## Long work started by a text
 

@@ -4,7 +4,8 @@ A dedicated loopback listener serves exactly `POST LINQ_WEBHOOK_PATH`. It checks
 the Standard Webhooks signature, records the webhook id durably, answers 200, and
 then wakes the iMessage poll. It never reads a message from the payload: the poll
 reads every message from the Linq API, so webhook and poll dedupe by construction.
-Only `event_type` is read from the body.
+Only `event_type` is read from the body, and for a `reaction.added` the
+`data.message_id` it is on: a hint of which message the poll reads from the API.
 
 Rejections are counted by reason and never logged one by one (internet noise).
 Responses are short constant strings and never echo input. The secret never
@@ -40,8 +41,9 @@ BODY_SECONDS = 1
 LINGER_SECONDS = 1
 CONCURRENCY = 8
 KEEP = timedelta(hours=24)
-# A new text wakes the inbound read; a failed send wakes the delivery check.
-WAKE_EVENTS = ("message.received", "message.failed")
+# A new text wakes the inbound read, a failed send the delivery check, and a
+# tapback the read of the message it is on.
+WAKE_EVENTS = ("message.received", "message.failed", "reaction.added")
 COUNT_CAP = 2**31 - 1
 
 _LOG = logging.getLogger("nm_core.agent.webhook")
@@ -135,12 +137,12 @@ def _record(digest: str, now: datetime) -> bool:
 
 
 class Webhooks:
-    """Decide one webhook request and keep the counts. `wake(event_type)` starts a
-    poll and returns false when the channel is disabled (the webhook is still recorded)."""
+    """Decide one webhook request and keep the counts. `wake(event_type, hint)`
+    starts a poll and returns false when the channel is disabled (the webhook is still recorded)."""
 
     def __init__(
         self,
-        wake: Callable[[str], bool],
+        wake: Callable[[str, str | None], bool],
         *,
         environ: Mapping[str, str] | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -265,10 +267,10 @@ class Webhooks:
         self._last_at = now.isoformat()
         if not new:
             return "replayed"
-        event = _event_type(body)
+        event, hint = _event(body)
         if event not in WAKE_EVENTS:
             return "ignored"
-        woke = self._wake(event)
+        woke = self._wake(event, hint if event == "reaction.added" else None)
         _LOG.info("linq webhook accepted woke=%s", "yes" if woke else "no")
         return "accepted"
 
@@ -300,12 +302,17 @@ def _parse_head(head: bytes):
     return method, target.split("?", 1)[0], headers
 
 
-def _event_type(body: bytes):
+def _event(body: bytes):
+    """The event type, and the message id a reaction is on (a hint), or None."""
     try:
         value = json.loads(body)
     except ValueError, RecursionError:
-        return None
-    return value.get("event_type") if isinstance(value, dict) else None
+        return None, None
+    if not isinstance(value, dict):
+        return None, None
+    data = value.get("data")
+    hint = data.get("message_id") if isinstance(data, dict) else None
+    return value.get("event_type"), hint if isinstance(hint, str) else None
 
 
 def _response(status: int, text: str) -> bytes:

@@ -80,13 +80,15 @@ class Listener:
 
     def __init__(self, environ=None, awake=True):
         self.wakes = 0
+        self.hints = []
         self.awake = awake
         environ = {SECRET_ENV: SECRET} if environ is None else environ
         self.hooks = Webhooks(self._wake, environ=environ, now=lambda: NOW)
 
-    def _wake(self, event):
-        assert event in ("message.received", "message.failed")
+    def _wake(self, event, message_id):
+        assert event in ("message.received", "message.failed", "reaction.added")
         self.wakes += 1
+        self.hints.append(message_id)
         return self.awake
 
     async def __aenter__(self):
@@ -220,20 +222,38 @@ def test_unset_or_invalid_secret_is_503(value, state):
 def test_other_events_and_a_disabled_channel_are_recorded_without_wake():
     async def check():
         async with Listener() as listener:
-            other = json.dumps({"event_type": "reaction.added"}).encode()
-            reply = await send(
-                listener.port, request(body=other, headers=signed(other))
-            )
-            assert reply == (200, b"ok") and listener.wakes == 0 and receipts() == 1
+            for n, event in enumerate(("message.read", "reaction.removed")):
+                other = json.dumps({"event_type": event}).encode()
+                headers = signed(other, id=f"msg_o{n}")
+                reply = await send(listener.port, request(body=other, headers=headers))
+                assert reply == (200, b"ok") and listener.wakes == 0
+            assert receipts() == 2
             # A failed send wakes the poll too: it checks recent delivery status.
             failed = json.dumps({"event_type": "message.failed"}).encode()
             headers = signed(failed, id="msg_failed")
             reply = await send(listener.port, request(body=failed, headers=headers))
             assert reply == (200, b"ok") and listener.wakes == 1
+            assert listener.hints == [None] and receipts() == 3
         async with Listener(awake=False) as off:
             headers = signed(id="msg_2")
             assert (await send(off.port, request(headers=headers)))[0] == 200
-            assert receipts() == 3  # recorded; the stopped channel wakes nothing
+            assert receipts() == 4  # recorded; the stopped channel wakes nothing
+
+    asyncio.run(within(check()))
+
+
+def test_a_reaction_wakes_with_only_the_message_id_as_a_hint():
+    async def check():
+        async with Listener() as listener:
+            message_id = "feedbeef-1111-4222-8333-444455556666"
+            for n, data in enumerate(({"message_id": message_id}, {"message_id": 7})):
+                body = json.dumps(
+                    {"event_type": "reaction.added", "data": data | {"x": "y"}}
+                ).encode()
+                headers = signed(body, id=f"msg_r{n}")
+                reply = await send(listener.port, request(body=body, headers=headers))
+                assert reply == (200, b"ok")
+            assert listener.hints == [message_id, None]
 
     asyncio.run(within(check()))
 
@@ -411,7 +431,7 @@ def test_subscribe_saves_the_secret_to_env_and_never_prints_it(tmp_path, capsys)
     body = json.loads(fake.calls[1][2])
     assert body == {
         "target_url": "https://example.invalid/webhooks/linq?version=2026-02-03",
-        "subscribed_events": ["message.received", "message.failed"],
+        "subscribed_events": ["message.received", "message.failed", "reaction.added"],
         "phone_numbers": [LINE],
     }
     assert fake.calls[1][1] == "/api/partner/v3/webhook-subscriptions"
