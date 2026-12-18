@@ -547,10 +547,19 @@ class MainThreadRunner:
     must apply a repeated (kind, data["id"]) as an upsert, not a new effect.
     A fresh runner republishes committed messages and the latest status, not
     outbound deliveries. A failed publication interrupts this wake.
+
+    The optional `hold` takes the queued events in dispatch order and returns
+    how many seconds to wait before claiming the next one (0 to go now). The
+    runner rechecks at that time or at the next local wake; it never holds an
+    event that is already dispatching or running.
     """
 
-    def __init__(self, thread, path, *, tools=None, revision=None, publish=None):
+    def __init__(
+        self, thread, path, *, tools=None, revision=None, publish=None, hold=None
+    ):
         self.thread = thread
+        self._hold = hold
+        self._hold_timer = None
         self.path = path
         self._client = None
         self.last_reconnect_at = None
@@ -1178,6 +1187,9 @@ class MainThreadRunner:
         current = await self.thread.active()
         if current and outcome != "unknown":
             raise ThreadInvariant("idle delivery has no durable terminal")
+        if not current and await self._held_back():
+            await self.thread.ready()
+            return False
         event = current or await self.thread.claim_next()
         if event is None:
             await self.thread.ready()
@@ -1201,6 +1213,25 @@ class MainThreadRunner:
                 await self._send(client, session, event, envelope)
         await self.thread.ready()
         await self._publish_committed()
+        return True
+
+    async def _held_back(self):
+        """True when `hold` asks to wait (a timer wakes the controller then), or
+        when the queue it saw was empty: an event enqueued after that read wakes
+        the controller, so `hold` always sees an event before its claim."""
+        if self._hold is None:
+            return False
+        if self._hold_timer is not None:
+            self._hold_timer.cancel()
+            self._hold_timer = None
+        queued = (await self.thread.queue())["queue"]
+        if not queued:
+            return True
+        delay = self._hold(queued)
+        if delay <= 0:
+            return False
+        loop = asyncio.get_running_loop()
+        self._hold_timer = loop.call_later(delay, self.wake.set)
         return True
 
     async def _switch_retry(self, client, session, event):

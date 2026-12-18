@@ -1991,6 +1991,45 @@ def test_idle_wait_wakes_on_local_input_and_server_frames(tmp_path):
     run_peer(tmp_path, test, MainPeer)
 
 
+def test_hold_delays_the_claim_and_its_timer_rechecks(tmp_path):
+    """A7: the runner asks `hold` before each claim and never sends while held."""
+
+    async def test(peer, path):
+        await open_root(peer, path, await MainThread.open())
+        main = await MainThread.open()
+        seen, until = [], []
+        sent = asyncio.Event()
+        clock = asyncio.get_running_loop().time
+
+        def hold(queued):
+            # Hold the first queued event 0.3 s from its first check, however
+            # often the runner rechecks in between.
+            if not queued:
+                return 0
+            seen.append([item["preview"] for item in queued])
+            until.append(until[0] if until else clock() + 0.3)
+            return max(0, until[0] - clock())
+
+        runner = runner_for(main, path, hold=hold)
+        peer.on_send = lambda _: sent.set()
+        task = asyncio.create_task(runner.run(asyncio.Event()))
+        try:
+            await asyncio.wait_for(runner.attached.wait(), 10)
+            receipt = await asyncio.wait_for(runner.enqueue(inbound("held")), 10)
+            await asyncio.sleep(0.1)
+            assert peer.sends == [] and seen[-1] == ["input held"]
+            assert (await main.queue())["queue"][0]["state"] == "queued"
+            await asyncio.wait_for(sent.wait(), 10)  # the timer woke the recheck
+            assert peer.sends == [receipt.delivery_id]
+            assert clock() >= until[0] and seen[-1] == ["input held"]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await assert_runner_closed(peer, runner)
+
+    run_peer(tmp_path, test, MainPeer)
+
+
 @pytest.mark.parametrize("fault", RPC_FAULTS)
 def test_main_runner_durable_block_commit(tmp_path, monkeypatch, fault):
 

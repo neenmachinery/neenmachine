@@ -6,7 +6,8 @@ once unless NM_AGENT_IMESSAGE_ENABLED is exactly `true` and every secret parses.
 
 The transport only makes outbound HTTPS requests to one fixed Linq host, and no
 call provisions or changes a number. A verified Linq webhook (`webhook.py`) only
-wakes the poll; message content always comes from the API. It handles text, and
+wakes the poll or marks the sender as typing; message content always comes from
+the API. It handles text, and
 inbound media saved by `inbox.py`, for exactly one allowlisted direct sender.
 
 Private values (the API key, the line number, the allowed sender, chat ids, message
@@ -667,6 +668,17 @@ class Linq:
             retries=0,
         )
 
+    def update_webhook_subscription(self, subscription_id: str, body: dict) -> dict:
+        """Change one subscription in place (PUT); its signing secret stays."""
+        if not self._allow_send:
+            raise SendDisabled("this client is GET-only")
+        return self._request(
+            "PUT",
+            "webhook_subscriptions",
+            f"/webhook-subscriptions/{quote(subscription_id, safe='')}",
+            payload=body,
+        )
+
     def _pages(self, endpoint, path, query, cap, stop=None):
         """Read up to `cap` pages; return the records and whether the read finished
         (no next page, or `stop` held for a page)."""
@@ -820,6 +832,14 @@ RUNAWAY_SPACING_SECONDS = 30
 BACKOFF_FLOOR, BACKOFF_CEILING = 30, 300
 HOUR_LIMIT, DAY_LIMIT = 30, 50
 TYPING_REFRESH = timedelta(seconds=60)  # Linq shows typing for about 85-90 s
+# The sender's own typing (webhook) holds a just-sent text back from dispatch so
+# a follow-up can join the queue first. A hint only: at worst it adds HOLD_MAX.
+TYPING_STARTED = "chat.typing_indicator.started"
+TYPING_STOPPED = "chat.typing_indicator.stopped"
+SUBSCRIBED_EVENTS = (WAKE_EVENT, TYPING_STARTED, TYPING_STOPPED)
+SENDER_TYPING_TTL = timedelta(seconds=30)  # a start without refresh expires
+HOLD_RECENT = timedelta(seconds=30)  # only a text sent this recently is held
+HOLD_MAX = timedelta(seconds=20)  # the most one event is ever held, in total
 COSMETIC_QUEUE = 16
 MAX_INBOUND_UNITS = 8000
 PRESENTATION = Presentation(
@@ -875,6 +895,10 @@ _COUNT_KEYS = {
     "limited",
     "outbound_sent",
     "refused",
+    "typing_held",
+    "typing_ignored",
+    "typing_started",
+    "typing_stopped",
     *(f"notice_{kind}" for kind in NOTICES),
 }
 _STATUS_COUNT_CAP = 2**31 - 1
@@ -1127,7 +1151,20 @@ class IMessageAdapter:
         self._woken = asyncio.Event()
         self._cosmetics: _Cosmetics | None = None
         self._typing: _Typing | None = None
-        self.webhooks = Webhooks(self.wake, environ=environ, now=now)
+        self._sender_typing: datetime | None = None  # last verified start
+        # The last discovered direct chats: unlike _direct_chats, kept during a
+        # poll, so a typing hint that arrives while a poll runs still counts.
+        self._typing_chats: frozenset[str] = frozenset()
+        self._holds: dict[str, datetime] = {}  # event id -> its first hold
+        self.webhooks = Webhooks(
+            {
+                WAKE_EVENT: lambda _data: self.wake(),
+                TYPING_STARTED: lambda data: self._typing_hint(data, True),
+                TYPING_STOPPED: lambda data: self._typing_hint(data, False),
+            },
+            environ=environ,
+            now=now,
+        )
 
     def __repr__(self):
         return f"IMessageAdapter(state={self._state})"
@@ -1156,6 +1193,56 @@ class IMessageAdapter:
         self._woken.set()
         return True
 
+    def _typing_hint(self, data: dict | None, started: bool) -> bool:
+        """A verified typing webhook. Only `data.chat_id` is read, and only to
+        compare it with the polled direct chats of the allowed sender: it is
+        never logged, stored, or sent. A typing hint for any other chat, or
+        while the adapter is not running, is ignored."""
+        chat = data.get("chat_id") if data is not None else None
+        if not (self._running and isinstance(chat, str) and chat in self._typing_chats):
+            self._counts["typing_ignored"] += 1
+            return False
+        if started:
+            self._counts["typing_started"] += 1
+            self._sender_typing = self._now()
+        else:
+            self._counts["typing_stopped"] += 1
+            self._sender_typing = None
+            self.service.runner.wake.set()  # a held event goes now
+        return True
+
+    def dispatch_hold(self, queued: list[dict]) -> float:
+        """Seconds the main thread should wait before it dispatches the first of
+        `queued` (dispatch order); 0 to go now.
+
+        Waits only while the head is an iMessage text sent within HOLD_RECENT,
+        the sender started typing after it (a start older than the text is the
+        typing of that text) and within SENDER_TYPING_TTL, and nothing else is
+        queued: a follow-up text or any web event ends the wait. One event is
+        held at most HOLD_MAX in total, across rechecks.
+        """
+        now = self._now()
+        self._holds = {
+            event: at for event, at in self._holds.items() if now - at < HOLD_RECENT
+        }
+        typing = self._sender_typing
+        if (
+            len(queued) != 1
+            or queued[0]["channel"] != "imessage"
+            or typing is None
+            or now - typing >= SENDER_TYPING_TTL
+        ):
+            return 0
+        head = queued[0]
+        sent = datetime.fromisoformat(head["sent_at"])
+        if typing < sent or now - sent >= HOLD_RECENT:
+            return 0
+        first = self._holds.setdefault(head["event_id"], now)
+        if first == now:
+            self._counts["typing_held"] += 1
+        left = min(first + HOLD_MAX, typing + SENDER_TYPING_TTL) - now
+        return max(0.0, left.total_seconds())
+
     def configure(self) -> bool:
         """Parse the settings; true only when enabled and every secret parses."""
         environ = os.environ if self._environ is None else self._environ
@@ -1170,6 +1257,9 @@ class IMessageAdapter:
         self._linq = Linq(config, transport=self._transport, sleep=self._sleep)
         self._cosmetics = _Cosmetics(self._counts)
         self._typing = None
+        self._sender_typing = None
+        self._typing_chats = frozenset()
+        self._holds = {}
         self._key = None
         self._enabled_at = _iso(self._now())
         self._direct_chats = None
@@ -1286,7 +1376,7 @@ class IMessageAdapter:
                 if chat
             }
         )
-        self._direct_chats = frozenset(chats)
+        self._direct_chats = self._typing_chats = frozenset(chats)
         problem = None
         for chat in chats:
             try:
@@ -1814,8 +1904,10 @@ def subscriptions(client: Linq, out=sys.stdout) -> int:
 
 
 def subscribe(config: Config, client: Linq, public_url: str, env_file, out=sys.stdout):
-    """Create the message.received subscription and save its signing secret to
-    `env_file` as LINQ_WEBHOOK_SECRET. Refuses a target that already has one."""
+    """Create the subscription for SUBSCRIBED_EVENTS and save its signing secret
+    to `env_file` as LINQ_WEBHOOK_SECRET. When one already targets this URL, add
+    any missing event to it in place (its secret and the .env stay as they are);
+    rerun after a release that handles a new event type."""
     try:
         target = webhook_target(public_url)
     except ValueError as error:
@@ -1823,7 +1915,7 @@ def subscribe(config: Config, client: Linq, public_url: str, env_file, out=sys.s
         return 2
     body = {
         "target_url": target,
-        "subscribed_events": [WAKE_EVENT],
+        "subscribed_events": list(SUBSCRIBED_EVENTS),
         "phone_numbers": [config.line],
     }
     try:
@@ -1833,12 +1925,7 @@ def subscribe(config: Config, client: Linq, public_url: str, env_file, out=sys.s
             if item.get("target_url") == target
         ]
         if existing:
-            print(
-                f"error: subscription {_shown(existing[0].get('id'))} already "
-                "targets this URL; nothing changed",
-                file=out,
-            )
-            return 1
+            return _add_events(client, existing[0], out)
         try:
             created = client.create_webhook_subscription(body)
         except LinqError as error:
@@ -1876,6 +1963,23 @@ def subscribe(config: Config, client: Linq, public_url: str, env_file, out=sys.s
         )
         return 1
     print(f"created {shown}; signing secret saved to {env_file}", file=out)
+    return 0
+
+
+def _add_events(client: Linq, item: dict, out) -> int:
+    shown = _shown(item.get("id"))
+    events = item.get("subscribed_events")
+    if not isinstance(item.get("id"), str) or not isinstance(events, list):
+        print(f"error: subscription {shown} is malformed; nothing changed", file=out)
+        return 1
+    missing = [event for event in SUBSCRIBED_EVENTS if event not in events]
+    if not missing:
+        print(f"subscription {shown} is up to date; nothing changed", file=out)
+        return 0
+    client.update_webhook_subscription(
+        item["id"], {"subscribed_events": [*events, *missing]}
+    )
+    print(f"subscription {shown}: added {','.join(missing)}", file=out)
     return 0
 
 
