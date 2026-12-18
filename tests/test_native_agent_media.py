@@ -66,6 +66,7 @@ class MediaLinq(FakeLinq):
         self.clock = clock
         self.log = []  # ("text", value) | ("create", id) | ("put", id) | ...
         self.put_fail = []  # statuses for the next PUTs
+        self.put_down = False  # every PUT fails on the network
         self.media_fail = []  # statuses for the next media sends
 
     def __call__(self, method, target, body, headers, deadline=None, host=None):
@@ -74,6 +75,8 @@ class MediaLinq(FakeLinq):
             assert (method, host) == ("PUT", UPLOAD_HOST)
             assert "Authorization" not in headers and SIGNATURE in target
             assert headers == {"Content-Type": "image/png", "Content-Length": "72"}
+            if self.put_down:
+                raise OSError("unreachable")
             if self.put_fail:
                 return self.put_fail.pop(0), {}, b""
             self.log.append(("put", path.rsplit("/", 1)[-1], body))
@@ -368,6 +371,26 @@ def test_an_expired_upload_is_created_again_and_the_unsent_one_deleted(artifacts
     asyncio.run(within(check()))
 
 
+def test_a_refused_upload_url_is_created_again_before_it_expires(artifacts):
+    async def check():
+        clock = Clock()
+        linq = MediaLinq(clock)
+        main, service, adapter, _, _ = await setup(linq, clock)
+        event = await text_event(adapter, linq, clock)
+        await running(main, event)
+        value = await attach(service, artifact_id=media_artifact(artifacts))
+        await project(main, event, (("r1", "done"),), (attach_call(1, 0, value),))
+        linq.put_fail = [403]
+        await drain(adapter, clock, times=1)
+        first = linq.log[0][1]
+        clock.advance(minutes=1)  # past the backoff, long before the URL expires
+        await drain(adapter, clock)
+        assert linq.steps() == ["create", "delete", "create", "put", "media", "text"]
+        assert linq.log[1] == ("delete", first) and linq.log[2][1] != first
+
+    asyncio.run(within(check()))
+
+
 def test_a_web_turn_shows_the_file_and_sends_nothing_to_linq(artifacts):
     async def check():
         clock = Clock()
@@ -400,5 +423,33 @@ def test_an_attach_whose_result_was_lost_follows_the_last_reply(artifacts):
         await project(main, event, (("r1", "a"), ("r2", "b")), (lost,))
         outbound = rows("SELECT payload FROM main_thread_outbound ORDER BY seq")
         assert [o["payload"] for o in outbound] == ["a", "b", "attached shot.png"]
+
+    asyncio.run(within(check()))
+
+
+def test_a_file_that_keeps_failing_is_dropped_and_the_next_reply_goes_out(artifacts):
+    async def check():
+        clock = Clock()
+        linq = MediaLinq(clock)
+        main, service, adapter, _, _ = await setup(linq, clock)
+        event = await text_event(adapter, linq, clock)
+        await running(main, event)
+        value = await attach(service, artifact_id=media_artifact(artifacts))
+        await project(main, event, (("r1", "after"),), (attach_call(1, 0, value),))
+        linq.put_down = True
+        for _ in range(12):  # each pass is past the chat backoff (at most 5 min)
+            await drain(adapter, clock, times=1)
+            clock.advance(minutes=6)
+        assert ("text", "after") in linq.log, "a failing file blocks the outbox"
+        assert "media" not in linq.steps()
+        assert await main.next_outbound("imessage") is None
+        assert rows("SELECT * FROM imessage_media") == []
+        # Every attachment created for it is deleted from Linq.
+        clock.advance(minutes=10)
+        await drain(adapter, clock, times=2)
+        created = {entry[1] for entry in linq.log if entry[0] == "create"}
+        deleted = {entry[1] for entry in linq.log if entry[0] == "delete"}
+        assert created and created == deleted
+        assert rows("SELECT * FROM imessage_attachment_trash") == []
 
     asyncio.run(within(check()))

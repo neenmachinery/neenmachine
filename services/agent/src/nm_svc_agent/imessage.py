@@ -97,6 +97,11 @@ CHUNK_UNITS = 1800
 WEBHOOK_VERSION = "2026-02-03"
 COSMETIC_SECONDS = 3  # one read receipt or typing request, whole
 UPLOAD_SECONDS = 300  # one attachment PUT, up to 25 MB, whole
+SEND_SIZE = 256 * 1024  # a request body goes out in pieces, each within TIMEOUT_SECONDS
+# A file that failed this many times (a transient error, each after the chat
+# backoff of 30 s doubling to 5 min: about 25 min in all) is dropped, so it
+# cannot block the outbox.
+MEDIA_ATTEMPTS = 8
 UPLOAD_MARGIN = timedelta(minutes=1)  # a presigned URL this close to expiry is renewed
 # A send answer can come before Linq delivered the file: keep it this long.
 DELETE_AFTER_SEND = timedelta(minutes=10)
@@ -478,7 +483,8 @@ def _https(
 
     Each socket operation waits at most the time left (and at most
     TIMEOUT_SECONDS), so a slow trickle cannot stretch the read past the deadline.
-    Name resolution is not bounded by it.
+    The body is sent in SEND_SIZE pieces, each one such operation, so a large
+    upload can use the whole deadline. Name resolution is not bounded by it.
     """
     end = clock() + deadline
 
@@ -498,7 +504,12 @@ def _https(
         connection.connect()
         sock = connection.sock  # the response reads through this socket
         sock.settimeout(left())
-        connection.request(method, target, body=body, headers=dict(headers))
+        headers = dict(headers)
+        if body:
+            if not any(k.lower() == "content-length" for k in headers):
+                headers["Content-Length"] = str(len(body))
+            body = _pieces(body, sock, left)
+        connection.request(method, target, body=body, headers=headers)
         sock.settimeout(left())
         response = connection.getresponse()
         data = bytearray()
@@ -512,6 +523,12 @@ def _https(
         return response.status, headers, bytes(data)
     finally:
         connection.close()
+
+
+def _pieces(body, sock, left):
+    for start in range(0, len(body), SEND_SIZE):
+        sock.settimeout(left())
+        yield body[start : start + SEND_SIZE]
 
 
 @dataclass(frozen=True)
@@ -1015,13 +1032,16 @@ _ADAPTER_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS imessage_progress (
         outbound TEXT PRIMARY KEY, sent_parts INTEGER NOT NULL
     )""",
-    # The Linq attachment of an unacknowledged media row and how far it got
-    # (`created`, `uploaded`, `sent`): a restart after the upload sends it
-    # without a second upload. Deleted after the ack.
+    # The Linq attachment of an unacknowledged media row, how far it got
+    # (`created`, `uploaded`, `sent`; both null before a create), and its
+    # failed attempts: a restart after the upload sends it without a second
+    # upload. Deleted after the ack.
     """CREATE TABLE IF NOT EXISTS imessage_media (
-        outbound TEXT PRIMARY KEY, attachment_id TEXT NOT NULL, phase TEXT NOT NULL
+        outbound TEXT PRIMARY KEY, attachment_id TEXT, phase TEXT,
+        failures INTEGER NOT NULL DEFAULT 0
     )""",
-    # Sent attachments to delete from Linq after DELETE_AFTER_SEND.
+    # Attachments to delete from Linq after DELETE_AFTER_SEND: sent ones, and
+    # ones of a row that ended unsent (dropped or stopped).
     """CREATE TABLE IF NOT EXISTS imessage_attachment_trash (
         attachment_id TEXT PRIMARY KEY, delete_after TEXT NOT NULL
     )""",
@@ -1708,7 +1728,16 @@ class IMessageAdapter:
             self._uploads.pop(out.id, None)
 
             def forget(db, row=progress):
+                later = _iso(self._now() + DELETE_AFTER_SEND)
                 db.execute("DELETE FROM imessage_progress WHERE outbound=?", (row,))
+                # An attachment of a row that ended unsent goes to the trash
+                # too; a sent one is there already with its own time.
+                db.execute(
+                    """INSERT OR IGNORE INTO imessage_attachment_trash
+                    SELECT attachment_id,? FROM imessage_media
+                    WHERE outbound=? AND attachment_id IS NOT NULL""",
+                    (later, row),
+                )
                 db.execute("DELETE FROM imessage_media WHERE outbound=?", (row,))
 
             await self._db(forget, True)
@@ -1759,88 +1788,122 @@ class IMessageAdapter:
         return True
 
     async def _media(self, out, digest) -> bool:
-        """Send the row's file by Linq pre-upload; true once it is sent.
+        """Send the row's file by Linq pre-upload; true once it is sent or dropped.
 
         Create the attachment, PUT its bytes, then send it with the row's
         idempotency key. The phase is stored after each step, so a restart
         after the upload sends without uploading again. A created upload that
         expired, or one this process no longer holds, is created again (the
         unsent attachment is deleted). DELETE_AFTER_SEND after the send, the
-        attachment is deleted from Linq. A file Linq refuses, or a trashed artifact, is
-        dropped so it cannot block the outbox.
+        attachment is deleted from Linq. A file Linq refuses, a trashed
+        artifact, or a file that failed MEDIA_ATTEMPTS times is dropped so it
+        cannot block the outbox.
         """
         progress = self._digest("outbound", out.id)
         row = await self._db(
             lambda db: db.execute(
-                "SELECT attachment_id,phase FROM imessage_media WHERE outbound=?",
+                "SELECT attachment_id,phase,failures FROM imessage_media WHERE outbound=?",
                 (progress,),
             ).fetchone()
         )
-        attachment, phase = tuple(row) if row else (None, None)
-
-        def store(db, attachment, phase):
-            db.execute(
-                """INSERT INTO imessage_media VALUES (?,?,?) ON CONFLICT(outbound)
-                DO UPDATE SET attachment_id=excluded.attachment_id,phase=excluded.phase""",
-                (progress, attachment, phase),
-            )
-
+        attachment, phase, failures = tuple(row) if row else (None, None, 0)
         held = self._uploads.get(out.id)
         if phase in (None, "created") and (
             held is None or self._now() >= held[0].expires_at - UPLOAD_MARGIN
         ):
-            if attachment:
-                await self._drop_attachment(attachment)
-            try:
-                data = await asyncio.to_thread(media.content, out.media.artifact_id)
-            except OSError, HTTPException:
-                await self._chat_backoff(digest)
-                return False
-            if data is None:
-                return self._drop_media("artifact_gone")
-            name = media.outbound_name(out.media.name)
-            try:
-                upload = await self._call(
-                    self._linq.create_attachment, name, out.media.mime, len(data)
-                )
-            except LinqError as error:
-                return await self._media_failed(error, digest)
-            held = self._uploads[out.id] = (upload, data)
-            attachment, phase = upload.attachment_id, "created"
-            await self._db(lambda db: store(db, attachment, phase), True)
-        if phase == "created":
-            try:
-                await self._call(self._linq.upload_attachment, *held)
-            except LinqError as error:
-                if error.status == 403:  # the presigned URL expired or broke
-                    self._uploads.pop(out.id, None)
-                return await self._media_failed(error, digest)
-            self._uploads.pop(out.id, None)
-            phase = "uploaded"
-            await self._db(lambda db: store(db, attachment, phase), True)
-        if phase == "uploaded":
-            last = self._sent_at.get(out.external_thread)
-            spacing = SEND_SPACING_SECONDS
-            if last and (wait := (last - self._now()).total_seconds() + spacing) > 0:
-                self._paced = wait
-                return False
-            key = idempotency_key(out.id, 0)
-            try:
-                await self._call(
-                    self._linq.send_media, out.external_thread, attachment, key
-                )
-            except LinqError as error:
-                return await self._media_failed(error, digest)
-            self._sent_at[out.external_thread] = self._now()
+            phase = "create"
+        step = {
+            "create": self._ensure_upload,
+            "created": self._put,
+            "uploaded": self._send_media,
+            "sent": self._was_sent,  # its ack did not hold: ack it again
+        }[phase]
+        try:
+            return await step(out, progress, attachment)
+        except LinqError as error:
+            failed = error
+        except OSError, HTTPException:  # the artifact could not be read
+            failed = None
+        if failed is not None and failed.reason in UNDELIVERABLE:
+            return self._drop_media(failed.reason)
+        if failures + 1 >= MEDIA_ATTEMPTS:
+            return self._drop_media("failed_attempts")
+        await self._db(
+            lambda db: db.execute(
+                """INSERT INTO imessage_media(outbound,failures) VALUES (?,1)
+                ON CONFLICT(outbound) DO UPDATE SET failures=failures+1""",
+                (progress,),
+            ),
+            True,
+        )
+        if failed is not None:
+            self._degrade(f"linq_{failed.reason}")
+        limited = failed is not None and failed.reason == "rate_limited"
+        await self._chat_backoff(digest, (limited and failed.retry_after) or 0)
+        return False
 
-            def sent(db):
-                store(db, attachment, "sent")
-                db.execute(
-                    "INSERT OR IGNORE INTO imessage_attachment_trash VALUES (?,?)",
-                    (attachment, _iso(self._now() + DELETE_AFTER_SEND)),
-                )
+    async def _was_sent(self, out, progress, attachment) -> bool:
+        return True
 
-            await self._db(sent, True)
+    async def _store_media(self, progress, attachment, phase):
+        await self._db(
+            lambda db: db.execute(
+                """INSERT INTO imessage_media(outbound,attachment_id,phase)
+                VALUES (?,?,?) ON CONFLICT(outbound)
+                DO UPDATE SET attachment_id=excluded.attachment_id,phase=excluded.phase""",
+                (progress, attachment, phase),
+            ),
+            True,
+        )
+
+    async def _ensure_upload(self, out, progress, attachment) -> bool:
+        """Create the attachment (again, deleting an unsent one), then PUT it."""
+        if attachment:
+            await self._drop_attachment(attachment)
+        data = await asyncio.to_thread(media.content, out.media.artifact_id)
+        if data is None:
+            return self._drop_media("artifact_gone")
+        name = media.outbound_name(out.media.name)
+        upload = await self._call(
+            self._linq.create_attachment, name, out.media.mime, len(data)
+        )
+        self._uploads[out.id] = (upload, data)
+        await self._store_media(progress, upload.attachment_id, "created")
+        return await self._put(out, progress, upload.attachment_id)
+
+    async def _put(self, out, progress, attachment) -> bool:
+        """PUT the held bytes to the presigned URL, then send."""
+        try:
+            await self._call(self._linq.upload_attachment, *self._uploads[out.id])
+        except LinqError as error:
+            if error.status == 403:  # the presigned URL expired or broke
+                self._uploads.pop(out.id, None)
+            raise
+        self._uploads.pop(out.id, None)
+        await self._store_media(progress, attachment, "uploaded")
+        return await self._send_media(out, progress, attachment)
+
+    async def _send_media(self, out, progress, attachment) -> bool:
+        """Send the uploaded attachment, paced; trash it for DELETE_AFTER_SEND."""
+        last = self._sent_at.get(out.external_thread)
+        spacing = SEND_SPACING_SECONDS
+        if last and (wait := (last - self._now()).total_seconds() + spacing) > 0:
+            self._paced = wait
+            return False
+        key = idempotency_key(out.id, 0)
+        await self._call(self._linq.send_media, out.external_thread, attachment, key)
+        self._sent_at[out.external_thread] = self._now()
+
+        def sent(db):
+            db.execute(
+                "UPDATE imessage_media SET phase='sent' WHERE outbound=?", (progress,)
+            )
+            db.execute(
+                "INSERT OR IGNORE INTO imessage_attachment_trash VALUES (?,?)",
+                (attachment, _iso(self._now() + DELETE_AFTER_SEND)),
+            )
+
+        await self._db(sent, True)
         return True
 
     async def _sweep_attachments(self) -> None:
@@ -1883,16 +1946,6 @@ class IMessageAdapter:
             _LOG.warning("imessage attachment delete failed reason=%s", error.reason)
             self._counts["media_delete_failed"] += 1
             return False
-
-    async def _media_failed(self, error, digest) -> bool:
-        """True (the row is done) when Linq will never take the file; else back
-        the chat off and keep the row."""
-        if error.reason in UNDELIVERABLE:
-            return self._drop_media(error.reason)
-        self._degrade(f"linq_{error.reason}")
-        limited = error.reason == "rate_limited" and error.retry_after
-        await self._chat_backoff(digest, limited or 0)
-        return False
 
     def _drop_media(self, reason) -> bool:
         _LOG.warning("imessage media dropped reason=%s", reason)

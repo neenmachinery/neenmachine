@@ -814,6 +814,38 @@ def test_https_transport_uses_the_fixed_host_and_bounds_reads(monkeypatch):
     assert len(data) == imessage.MAX_BODY_BYTES + 1
 
 
+def test_an_upload_body_goes_out_in_pieces_within_the_upload_deadline(monkeypatch):
+    # Each piece takes 15 s: the body takes far longer than one socket
+    # operation may, but each piece is its own operation within the deadline.
+    opened, clock, sent = [], [0.0], []
+    base = connection_class(opened, [b"{}"])
+
+    class Connection(base):
+        def request(self, method, target, *, body, headers):
+            sent.append(headers)
+            for piece in body:
+                sent.append(len(piece))
+                clock.append(clock[-1] + 15)
+
+    monkeypatch.setattr(imessage, "HTTPSConnection", Connection)
+    body = b"x" * (3 * imessage.SEND_SIZE + 1)
+    status, _, _ = imessage._https(
+        "PUT",
+        "/up",
+        body,
+        {"Content-Type": "image/png"},
+        deadline=imessage.UPLOAD_SECONDS,
+        clock=lambda: clock[-1],
+        host="uploads.example.test",
+    )
+    assert status == 200
+    assert sent[0] == {"Content-Type": "image/png", "Content-Length": str(len(body))}
+    assert sent[1:] == [imessage.SEND_SIZE] * 3 + [1]
+    timeouts = [entry[1] for entry in opened if entry[0] == "timeout"]
+    assert all(value <= imessage.TIMEOUT_SECONDS for value in timeouts)
+    assert clock[-1] > imessage.TIMEOUT_SECONDS
+
+
 def test_https_transport_has_a_whole_request_deadline(monkeypatch):
     # A trickle of one byte per read, each 25 s apart: every read stays under the
     # per-operation timeout, but the whole request ends at the deadline.
