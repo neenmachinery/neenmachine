@@ -121,11 +121,16 @@ def test_new_root_with_a_tool_restriction_blocks_instead_of_binding(tmp_path):
     async def check(peer, path):
         peer.home_restricted = "tools"
         main = await MainThread.open()
-        await main.enqueue(inbound("first"))
+        first = await main.enqueue(inbound("first"))
         await runner_for(main, path).run(until_idle())
         checkpoint = await main.checkpoint()
         assert checkpoint["block"] == "session_tools_restricted"
         assert checkpoint["session_id"] is None
         assert not peer.sends
+        peer.home_restricted = False  # the home policy is fixed
+        await runner_for(main, path).run(until_idle())
+        checkpoint = await main.checkpoint()
+        assert checkpoint["block"] is None and checkpoint["session_id"] == "root"
+        assert peer.sends == [first.delivery_id]
 
     run_peer(tmp_path, check, ToolPolicyPeer)

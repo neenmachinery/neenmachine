@@ -661,6 +661,17 @@ class MainThread:
 
         await self._db(write, write=True)
 
+    async def retire_operation(self, operation_id):
+        """Use a new root operation id once a created root was refused unbound."""
+        await self._db(
+            lambda db: db.execute(
+                """UPDATE main_thread_runner SET operation_id=? WHERE operation_id=?
+                AND (SELECT zeta_session FROM conversations WHERE id=?) IS NULL""",
+                (uuid4().hex, operation_id, self.conversation_id),
+            ),
+            write=True,
+        )
+
     async def unbind_idle(self, session):
         """Release an idle root so the next attachment creates a fresh one.
 

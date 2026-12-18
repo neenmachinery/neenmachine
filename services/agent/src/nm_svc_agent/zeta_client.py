@@ -919,6 +919,8 @@ class MainThreadRunner:
         if not session:
             if restricted:
                 # A new root inherits the home policy; it must offer every tool.
+                # The next attempt, after a fix, must not get this root again.
+                await self.thread.retire_operation(operation)
                 raise Unavailable(
                     "new root lacks the full toolset", "session_tools_restricted"
                 )
