@@ -45,7 +45,7 @@ from .main_thread import (
     step_id,
     tool_message,
 )
-from .steps import Call, LiveReasoning, ObservedSteps, Reasoning
+from .steps import Call, LiveReasoning, ObservedSteps, Reasoning, _instant
 
 _LOG = logging.getLogger(__name__)
 # e30673e08 model_catalog exposes membership, but not provider defaults.
@@ -574,6 +574,10 @@ class MainThreadRunner:
         # (delivery id, turn id) of the last proven foreground delivery turn.
         self._delivery_turn = None
         self._usage_limits = {}
+        # The running texted turn's Interim (D3) from the last replay, and
+        # whether a top-level reply streamed since: see _interim_due.
+        self._interim = None
+        self._replied = False
         self.steps = ObservedSteps()
         self.reasoning = LiveReasoning()
         # A restricted new root retires its operation id once per process, so
@@ -1081,7 +1085,7 @@ class MainThreadRunner:
             raise
         cursor = (await self.thread.checkpoint())["cursor"]
         active = await self.thread.active()
-        completed, next_cursor, _, owner = completed_turns(
+        completed, next_cursor, running, owner = completed_turns(
             session,
             rows,
             cursor,
@@ -1121,7 +1125,10 @@ class MainThreadRunner:
                 # A held limit ends as user_stop: _abort_if_proven stopped it.
                 turn = replace(turn, usage_limit=self._usage_limits.get(turn.id))
             turns.append(turn)
-        await self.thread.project(session, cursor, turns, next_cursor)
+        self._interim = await self.thread.project(
+            session, cursor, turns, next_cursor, running
+        )
+        self._replied = False
         for turn in turns:
             self._usage_limits.pop(turn.id, None)
             self.steps.committed(
@@ -1560,6 +1567,34 @@ class MainThreadRunner:
             "tool", tool_message(session, call_id, name, status, **fields)
         )
 
+    def _interim_due(self, frame):
+        """True when replay can now text a running texted turn's interim reply.
+
+        Replay decides from durable history (main_thread._texted_replies);
+        this live frame only says when to read it. A top-level reply streamed
+        since the last replay, then a call starts (zeta commits the reply and
+        its call before the call runs) while no interim is decided, or a call
+        ends at or after Interim.due (its timing is then in history).
+        """
+        if (
+            self._interim is None
+            or frame.get("code_parent_id") is not None
+            or frame.get("agent_instance_id") is not None
+        ):
+            return False
+        event = frame["event"]
+        if event == "assistant_delta" and frame.get("kind") == "assistant":
+            self._replied = True
+        if not self._replied or event not in ("tool_start", "tool_end"):
+            return False
+        if self._interim.first:
+            return True
+        started = _instant(frame.get("started_at"))
+        due = self._interim.due
+        if event != "tool_end" or due is None:
+            return event == "tool_end"
+        return bool(started and started.utcoffset() is not None and started >= due)
+
     async def _wait_for_turn(self, client, session, stream, old_stream, active):
         seq = 0
         # Frames that arrived after the join go through the tracker before
@@ -1579,7 +1614,7 @@ class MainThreadRunner:
             event = frame["event"]
             proven = self._track_foreground(frame, active)
             await self._publish_live(session, stream, frame)
-            if event == WINDOW_CHANGED:
+            if event == WINDOW_CHANGED or self._interim_due(frame):
                 return  # Publish from ordered durable history, even mid-turn.
             # Replay denies an approval request (_deny_approvals).
             if event in ("agent_end", "error", "turn_aborted", "approval_request"):
