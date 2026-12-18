@@ -48,7 +48,7 @@ def _fit(text, limit):
 
 def _line(text):
     """The first nonblank line, redacted, at most LINE characters plus "…"."""
-    text = text.lstrip("\r\n\t ")
+    text = _SPILL.sub(r"\1[path omitted]", text.lstrip("\r\n\t "))
     kept, cut = bounded(text, LINE)
     line, newline, _ = kept.partition("\n")
     line = line.rstrip("\r")
