@@ -78,6 +78,7 @@ from .main_thread import (
     ThreadInvariant,
     _receipt,
 )
+from .transcribe import Transcriber
 from .webhook import SECRET_ENV, WAKE_EVENT, Webhooks, parse_secret
 from .zeta_client import Unavailable
 
@@ -1267,9 +1268,11 @@ class IMessageAdapter:
         sleep: Callable[[float], None] = time.sleep,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         media_opener: Callable = inbox.CdnResponse,
+        transcriber: Transcriber | None = None,
     ):
         self.service = service
         self._media_opener = media_opener
+        self._transcriber = transcriber or Transcriber()
         self._pruned_at: datetime | None = None
         self._environ = environ
         self._transport = transport
@@ -1671,7 +1674,11 @@ class IMessageAdapter:
         if message.media:
             # The digest names the directory, so a re-poll reuses saved files.
             lines = await self._blocking(
-                inbox.save, message.media, digest, opener=self._media_opener
+                inbox.save,
+                message.media,
+                digest,
+                opener=self._media_opener,
+                transcribe=self._transcriber.transcribe,
             )
             text = "\n".join([text or "(no text)", *lines])
         event = ChannelEvent(

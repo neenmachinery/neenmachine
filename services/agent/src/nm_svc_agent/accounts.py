@@ -4,6 +4,8 @@ import re
 from datetime import datetime
 from urllib.parse import parse_qs, urlsplit
 
+from . import redaction
+
 CALLBACK = "login_callback_submit_v1"
 AUTHORIZE = {"claude": "claude.ai", "codex": "auth.openai.com"}
 LOGIN_ERRORS = {
@@ -15,6 +17,24 @@ LOGIN_ERRORS = {
     "login_failed": "Sign-in failed.",
 }
 ACCOUNT_ID = r"(?:anthropic|codex):[a-z0-9_-]{1,32}"
+
+
+def limit_notice(data):
+    """The text for an `account_limit`: a reset only when zeta knows one.
+
+    Without `reset_known`, `reset_local` is only zeta's next check time. The
+    provider's own hint (`detail`, one printable line) is shown redacted.
+    """
+    reset = data.get("reset_local")
+    if data.get("reset_known") is True:
+        if isinstance(reset, str) and reset.isprintable() and 0 < len(reset) <= 80:
+            return f"out of usage until {reset}"
+        return "out of usage"
+    notice = "out of usage; the provider gave no reset time"
+    detail = data.get("detail")
+    if isinstance(detail, str) and detail.isprintable() and 0 < len(detail) <= 300:
+        notice += f" ({redaction.bounded(detail, 300)[0]})"
+    return notice
 
 
 def timestamp(value):
