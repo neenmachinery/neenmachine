@@ -1,7 +1,9 @@
 import { useState } from 'react'
+import { Link } from 'react-router'
 import { Markdown, MarkdownCopy } from '../Markdown'
+import { size } from '../size'
 import { Glyph, IconButton, Note, readingStyle, StateMessage } from '../ui'
-import { type Message, type Step } from './agentApi'
+import { type Attachment, type Message, type Step } from './agentApi'
 import { ActivityGroup, detailCache, type Readers } from './AgentSteps'
 import { useTranscriptDisclosures } from './useTranscriptDisclosures'
 type Row = { type: 'message'; message: Message } | { type: 'steps'; key: string; steps: Step[] }
@@ -41,6 +43,22 @@ function groupRows(messages: Message[], live: Step[]) {
   return rows
 }
 
+// Image types every supported browser draws inline; any other file is a link.
+const inline = ['image/jpeg', 'image/png', 'image/gif', 'image/webp']
+
+// A file the agent attached to its reply: the artifact inline or as a link.
+function AttachedFile({ file }: { file: Attachment }) {
+  const id = encodeURIComponent(file.artifact_id)
+  return <figure className="m-0 grid justify-items-start gap-[6px]">
+    {inline.includes(file.mime) && <Link to={`/artifacts/${id}`} className="block max-w-full">
+      <img className="block h-auto max-h-[480px] max-w-full rounded-control" src={`/artifacts/api/files/${id}/raw`} alt={file.name} loading="lazy" />
+    </Link>}
+    <figcaption className="font-mono text-[13px]/[20px] text-muted wrap-anywhere">
+      <Link to={`/artifacts/${id}`}>{file.name}</Link> · {size(file.size)}
+    </figcaption>
+  </figure>
+}
+
 export type TranscriptView = {
   messages: Message[]; live: Step[]; partial?: { id: string; text: string }; running: boolean; loaded: boolean
 }
@@ -73,6 +91,10 @@ export function AgentTranscript({ view, sending, read }: { view: TranscriptView;
       {rows.map((row) => {
         if (row.type === 'steps') return <ActivityGroup key={row.key} steps={row.steps} streaming={streaming} read={read} cache={cache} disclosures={disclosures} />
         const { message } = row
+        if (message.role === 'assistant' && message.attachment) return <li className="agent-assistant min-w-0" key={message.id} data-row={message.id}>
+          <span className="sr-only">Assistant attached</span>
+          <AttachedFile file={message.attachment} />
+        </li>
         if (message.role === 'assistant') {
           const streaming = message.id === partial?.id
           return <li className="agent-assistant group w-full min-w-0" key={message.id} data-row={message.id}>

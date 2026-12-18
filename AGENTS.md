@@ -86,6 +86,7 @@ tests and checks that start Caddy use `nm_platform.scratch.scratch_gateway`: it 
 - after `bin/nm expose` adds the Funnel, run `uv run python -m nm_svc_agent.imessage subscribe <url>` from deploy with the public 8443 webhook URL. it creates the Linq subscription and writes `LINQ_WEBHOOK_SECRET` to the deploy `.env` without printing it; restart the agent to load it. `uv run python -m nm_svc_agent.imessage subscriptions` lists subscriptions and is GET-only.
 - `/agent/api/status` shows `channels.imessage`; `bin/nm status` and `bin/nm doctor` report the channel state for information only. channel degradation does not affect `/agent/healthz` or block web input.
 - the separate operator check `uv run python -m nm_svc_agent.imessage check` is GET-only, even with the enable flag set. it contacts Linq, so do not run it as an offline check. stopping a queued text turn sends no stop confirmation. limit notices are best-effort and capped at one per sender per rolling hour.
+- the agent attaches a file to its reply with the `nm_write` action `reply.attach` (`artifact_id`, or a `path` under `$NM_DATA_DIR/agent`, at most 25 MB, images, PDF, CSV, text, vCard, or iCalendar). every attachment becomes an artifact that `/agent` shows. for a text turn it is uploaded to Linq (pre-upload, never a public URL), sent after the replies before it, and deleted from Linq storage 10 minutes after the send. a rollback below this release texts each pending attachment as its `attached <name>` line and keeps the artifacts; this is not a floor.
 
 ## operations
 

@@ -36,7 +36,10 @@ export type Message = {
   context?: ContextLabel | null
   delivery_id: string | null; state: 'sent' | 'delivery_unknown' | null; tool: Tool | null
   reasoning?: ReasoningFields | null
+  // A reply.attach row: the artifact the agent attached to its reply.
+  attachment?: Attachment
 }
+export type Attachment = { artifact_id: string; name: string; mime: string; size: number }
 // One step of a turn's activity: a tool call, or a reasoning block. Its id is its row id, the same live and committed.
 // A live reasoning block holds all of its text so far; a committed one holds its preview.
 export type Reasoning = { id: string; text: string; summary: boolean; clipped: boolean; live: boolean }
