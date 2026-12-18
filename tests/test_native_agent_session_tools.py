@@ -134,3 +134,59 @@ def test_new_root_with_a_tool_restriction_blocks_instead_of_binding(tmp_path):
         assert peer.sends == [first.delivery_id]
 
     run_peer(tmp_path, check, ToolPolicyPeer)
+
+
+def test_restricted_new_root_retries_reuse_one_root(tmp_path):
+    async def check(peer, path):
+        peer.home_restricted = "tools"
+        main = await MainThread.open()
+        await main.enqueue(inbound("first"))
+        runner = runner_for(main, path)
+        for _ in range(4):  # the service retries the same runner after each block
+            await runner.run(until_idle())
+            assert (await main.checkpoint())["block"] == "session_tools_restricted"
+        # One retirement: two roots at most, then every retry is a duplicate.
+        assert len(peer.operations) <= 2
+        assert peer.create_duplicates[-2:] == [True, True]
+        assert not peer.sends
+
+    run_peer(tmp_path, check, ToolPolicyPeer)
+
+
+def test_restricted_new_root_retries_slowly():
+    from nm_svc_agent.main_service import SLOW
+
+    assert "session_tools_restricted" in SLOW
+
+
+def test_unbind_idle_refuses_an_active_event_and_resets_the_replay_state():
+    import asyncio
+    from contextlib import closing
+
+    from nm_core.db import connect
+    from test_native_agent_main_thread import bind_fixture
+
+    async def check():
+        main = await MainThread.open()
+        await bind_fixture(main)
+        event = await main.enqueue(inbound("first"))
+        assert (await main.claim_next()).id == event.id
+        await main.transition(event.id, "running")
+        before = await main.checkpoint()
+        assert not await main.unbind_idle("root")
+        assert await main.checkpoint() == before
+        await main.transition(event.id, "failed", "test")
+        with closing(connect("agent")) as db, db:
+            db.execute(
+                "UPDATE main_thread_runner SET cursor=7,phase='subscribed',"
+                "budget_window='{}'"
+            )
+        assert await main.unbind_idle("root")
+        checkpoint = await main.checkpoint()
+        assert checkpoint["session_id"] is None
+        assert checkpoint["operation_id"] != before["operation_id"]
+        assert rows("SELECT cursor,phase,budget_window FROM main_thread_runner") == [
+            {"cursor": None, "phase": "absent", "budget_window": None}
+        ]
+
+    asyncio.run(asyncio.wait_for(check(), 10))

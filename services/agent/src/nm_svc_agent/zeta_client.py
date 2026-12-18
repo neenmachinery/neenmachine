@@ -544,6 +544,9 @@ class MainThreadRunner:
         self._idle_write = asyncio.Lock()
         self._live_turn = None
         self._usage_limits = {}
+        # A restricted new root retires its operation id once per process, so
+        # retries after the block reuse one root instead of creating one each.
+        self._retired_restricted = False
 
     def connection_status(self):
         client = self._client
@@ -919,7 +922,9 @@ class MainThreadRunner:
             if restricted:
                 # A new root inherits the home policy; it must offer every tool.
                 # The next attempt, after a fix, must not get this root again.
-                await self.thread.retire_operation(operation)
+                if not self._retired_restricted:
+                    self._retired_restricted = True
+                    await self.thread.retire_operation(operation)
                 raise Unavailable(
                     "new root lacks the full toolset", "session_tools_restricted"
                 )

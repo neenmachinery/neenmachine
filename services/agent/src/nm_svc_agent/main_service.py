@@ -53,6 +53,7 @@ SLOW = (
     "z1_policy_mismatch",
     "tree_budget_exhausted",
     "reconciliation_invalid",
+    "session_tools_restricted",
 )
 LIMITS = ("tree_budget_exhausted", "daily_event_limit")
 ACCOUNT_DISCONNECTED = (
