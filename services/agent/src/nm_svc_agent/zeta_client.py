@@ -26,7 +26,7 @@ from nm_core.agent import (
 from nm_core.config import data_dir
 from nm_core.db import DatabaseBusy
 
-from . import accounts, audit, context
+from . import accounts, audit, context, media
 from ._main_replay import (
     ASSOCIATED,
     association_items,
@@ -714,9 +714,14 @@ class MainThreadRunner:
             )
 
         await self.thread._db(row("dispatched", validated.summary), write=True)
+        if isinstance(validated, media.Attach):
+            effect = partial(self._reply_attach, validated, active)
+        else:
+            effect = partial(
+                asyncio.to_thread, self.tools.registry.execute_write, validated
+            )
         return await audit.execute(
-            self.tools.registry,
-            validated,
+            effect,
             lambda result: self.thread._db(
                 row(
                     "result", audit.result_summary(result, validated.read_after), result
@@ -724,6 +729,28 @@ class MainThreadRunner:
                 write=True,
             ),
         )
+
+    async def _reply_attach(self, validated, active):
+        """reply.attach: store the file as an artifact and bind it to the active
+        event. Its turn's projection shows and, for a text, sends it."""
+        if active is None:
+            return {"error": "no_active_event"}
+        try:
+            fields = await asyncio.to_thread(media.store, validated.params)
+        except media.Refused as exc:
+            if exc.code == "outcome_unknown":
+                return {"error": exc.code, "read_after": validated.read_after}
+            return {"error": exc.code}
+        item = await self.thread.add_media(active.id, fields)
+        if item is None:
+            return {"error": "no_active_event"}
+        return {
+            "id": item.id,
+            "artifact_id": item.artifact_id,
+            "name": item.name,
+            "mime": item.mime,
+            "size": item.size,
+        }
 
     async def _publish_view(self, kind, value):
         try:
