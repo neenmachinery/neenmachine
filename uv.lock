@@ -268,7 +268,6 @@ dependencies = [
     { name = "neenmachine-service-activity" },
     { name = "neenmachine-service-artifacts" },
     { name = "neenmachine-service-board" },
-    { name = "neenmachine-service-relay" },
     { name = "neenmachine-service-tasks" },
 ]
 
@@ -278,7 +277,6 @@ requires-dist = [
     { name = "neenmachine-service-activity", editable = "services/activity" },
     { name = "neenmachine-service-artifacts", editable = "services/artifacts" },
     { name = "neenmachine-service-board", editable = "services/board" },
-    { name = "neenmachine-service-relay", editable = "services/relay" },
     { name = "neenmachine-service-tasks", editable = "services/tasks" },
 ]
 

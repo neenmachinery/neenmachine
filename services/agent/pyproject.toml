@@ -7,7 +7,6 @@ dependencies = [
     "neenmachine-service-activity",
     "neenmachine-service-artifacts",
     "neenmachine-service-board",
-    "neenmachine-service-relay",
     "neenmachine-service-tasks",
 ]
 
@@ -20,7 +19,6 @@ neenmachine-core = { workspace = true }
 neenmachine-service-activity = { workspace = true }
 neenmachine-service-artifacts = { workspace = true }
 neenmachine-service-board = { workspace = true }
-neenmachine-service-relay = { workspace = true }
 neenmachine-service-tasks = { workspace = true }
 
 [tool.uv.build-backend]
