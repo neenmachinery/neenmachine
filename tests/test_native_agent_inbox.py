@@ -257,6 +257,17 @@ def test_caps_are_enforced_while_reading(tmp_path, monkeypatch):
     assert two.calls[-1] == "/attachments/p1/a1/x.jpg"
 
 
+def test_a_body_shorter_than_its_content_length_is_not_saved(tmp_path):
+    # The peer closes early: read returns b"" after 3,000 of 5,000 bytes.
+    url = "https://cdn.linqapp.com/attachments/p1/a1/x.jpg"
+    cdn = CDN(**{"a1/x.jpg": (200, b"x" * 3000, {"content-length": "5000"})})
+    lines = inbox.save(
+        [inbox.media(part(url, size=None))], "a" * 32, inbox=tmp_path, opener=cdn
+    )
+    assert lines == ["[attachment 1: image/jpeg, could not be saved]"]
+    assert list((tmp_path / ("a" * 32)).iterdir()) == []  # no file, no .part
+
+
 def test_each_download_has_a_deadline(tmp_path):
     ticks = iter(range(0, 10_000, 30))
     url = "https://cdn.linqapp.com/attachments/p1/a1/x.jpg"

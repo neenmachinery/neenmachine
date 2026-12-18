@@ -162,13 +162,15 @@ def _download(url, path: Path, cap: int, opener, clock, limit: float) -> int:
             length = response.header("content-length") or ""
             if length.isdigit() and int(length) > cap:
                 raise _Failed("too_large")
-            return _write(response, path, cap)
+            return _write(
+                response, path, cap, int(length) if length.isdigit() else None
+            )
         finally:
             response.close()
     raise _Failed("redirects")
 
 
-def _write(response, path: Path, cap: int) -> int:
+def _write(response, path: Path, cap: int, length: int | None) -> int:
     partial = path.with_name(path.name + ".part")
     fd = os.open(partial, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
     written = 0
@@ -180,6 +182,9 @@ def _write(response, path: Path, cap: int) -> int:
                 if written > cap:
                     raise _Failed("too_large")
                 out.write(piece)
+        # A peer that closes early ends the read with b"" and no error.
+        if length is not None and written != length:
+            raise _Failed("truncated")
         os.replace(partial, path)
     except BaseException:
         partial.unlink(missing_ok=True)
@@ -196,6 +201,44 @@ def _size(n: int) -> str:
     if n >= 1024 * 1024:
         return f"{n / (1024 * 1024):.1f} MB"
     return f"{max(1, -(-n // 1024))} KB"
+
+
+def _save_one(item: Media, n: int, directory: Path, budget: int, opener, clock, limit):
+    """Save one part; return its event line, outcome, and size (None if not saved)."""
+    if item.mime_type is None:
+        return f"[attachment {n}: unsupported type, not saved]", "unsupported", None
+    voice = " voice note" if item.mime_type.startswith("audio/") else ""
+    cap = min(FILE_CAP, budget)
+    try:
+        directory.parent.parent.mkdir(parents=True, exist_ok=True)
+        _private_dir(directory.parent)
+        _private_dir(directory)
+        path = directory / f"{n}.{TYPES[item.mime_type]}"
+        if path.is_file() and not path.is_symlink():
+            size, outcome = path.stat().st_size, "reused"  # saved in an earlier pass
+        else:
+            if item.url is None:
+                raise _Failed("no_url")
+            # size_bytes is only an upper-bound precheck: Linq may convert the file.
+            if cap <= 0 or (item.size_bytes or 0) > cap:
+                raise _Failed("too_large")
+            size, outcome = (
+                _download(item.url, path, cap, opener, clock, limit),
+                "saved",
+            )
+    except (_Failed, OSError, HTTPException, ValueError) as exc:
+        reason = str(exc) if isinstance(exc, _Failed) else type(exc).__name__
+        _LOG.warning("inbox media failed type=%s reason=%s", item.mime_type, reason)
+        return (
+            f"[attachment {n}: {item.mime_type}{voice}, could not be saved]",
+            "failed",
+            None,
+        )
+    note = ", not yet transcribed" if voice else ""
+    line = (
+        f"[attachment {n}: {item.mime_type}{voice}{note}, {_size(size)}, path {path}]"
+    )
+    return line, outcome, size
 
 
 def save(
@@ -215,46 +258,16 @@ def save(
     inbox = root() if inbox is None else inbox
     lines, used, outcomes, sizes = [], 0, [], []
     limit = clock() + MESSAGE_DEADLINE_SECONDS
-    directory = None
+    directory = inbox / digest
     for n, item in enumerate(items[:MAX_FILES], 1):
-        if item.mime_type is None:
-            lines.append(f"[attachment {n}: unsupported type, not saved]")
-            outcomes.append("unsupported")
-            continue
-        voice = " voice note" if item.mime_type.startswith("audio/") else ""
-        cap = min(FILE_CAP, MESSAGE_CAP - used)
-        try:
-            if directory is None:
-                inbox.parent.mkdir(parents=True, exist_ok=True)
-                _private_dir(inbox)
-                directory = inbox / digest
-                _private_dir(directory)
-            path = directory / f"{n}.{TYPES[item.mime_type]}"
-            if path.is_file() and not path.is_symlink():
-                size = path.stat().st_size  # saved in an earlier pass
-                outcomes.append("reused")
-            else:
-                if item.url is None:
-                    raise _Failed("no_url")
-                if cap <= 0 or (item.size_bytes or 0) > cap:
-                    raise _Failed("too_large")
-                size = _download(item.url, path, cap, opener, clock, limit)
-                outcomes.append("saved")
-        except (_Failed, OSError, HTTPException, ValueError) as exc:
-            reason = str(exc) if isinstance(exc, _Failed) else type(exc).__name__
-            _LOG.warning("inbox media failed type=%s reason=%s", item.mime_type, reason)
-            lines.append(
-                f"[attachment {n}: {item.mime_type}{voice}, could not be saved]"
-            )
-            outcomes.append("failed")
-            continue
-        used += size
-        sizes.append(size)
-        note = ", not yet transcribed" if voice else ""
-        lines.append(
-            f"[attachment {n}: {item.mime_type}{voice}{note}, {_size(size)}, "
-            f"path {path}]"
+        line, outcome, size = _save_one(
+            item, n, directory, MESSAGE_CAP - used, opener, clock, limit
         )
+        lines.append(line)
+        outcomes.append(outcome)
+        if size is not None:
+            used += size
+            sizes.append(size)
     if len(items) > MAX_FILES:
         lines.append(f"[{len(items) - MAX_FILES} more attachments not saved]")
     _LOG.info(
@@ -273,17 +286,24 @@ def prune(now: datetime, *, inbox: Path | None = None) -> int:
     """Delete message directories last changed more than KEEP before `now`."""
     inbox = root() if inbox is None else inbox
     cutoff = (now - KEEP).timestamp()
-    removed = 0
+    removed = failed = 0
     try:
         entries = list(os.scandir(inbox))
     except FileNotFoundError:
         return 0
+    except OSError as exc:
+        _LOG.warning("inbox prune failed reason=%s", type(exc).__name__)
+        return 0
     for entry in entries:
         if not _DIGEST.fullmatch(entry.name) or not entry.is_dir(follow_symlinks=False):
             continue
-        if entry.stat(follow_symlinks=False).st_mtime < cutoff:
-            shutil.rmtree(entry.path)
-            removed += 1
-    if removed:
-        _LOG.info("inbox pruned directories=%s", removed)
+        try:
+            if entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                shutil.rmtree(entry.path)
+                removed += 1
+        except OSError as exc:  # logged here so poll is never backed off by prune
+            failed += 1
+            _LOG.warning("inbox prune failed reason=%s", type(exc).__name__)
+    if removed or failed:
+        _LOG.info("inbox pruned directories=%s failed=%s", removed, failed)
     return removed
