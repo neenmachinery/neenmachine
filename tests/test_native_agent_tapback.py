@@ -7,7 +7,7 @@ import logging
 
 import pytest
 from nm_svc_agent import tapback
-from nm_svc_agent.imessage import IMessageAdapter
+from nm_svc_agent.imessage import RETRIES, IMessageAdapter
 from nm_svc_agent.registry import RegistryError
 from nm_svc_agent.steps import Call
 from test_native_agent_imessage import (
@@ -41,6 +41,7 @@ class TapLinq(FakeLinq):
         super().__init__()
         self.reactions = []  # (message id, body) of each reaction POST
         self.reads = []  # message ids read by id
+        self.read_fail = []  # queued (status, payload) answers for reads by id
 
     def ours(self, id, text, at, reactions=()):
         record = message(
@@ -65,6 +66,9 @@ class TapLinq(FakeLinq):
                 answer = {"message": "Reaction processed", "status": "accepted"}
                 return 200, {}, json.dumps(answer).encode()
             self.reads.append(id)
+            if self.read_fail:
+                status, payload = self.read_fail.pop(0)
+                return status, {}, json.dumps(payload).encode()
             return 200, {}, json.dumps(self.record(id)).encode()
         return super().__call__(method, target, body, headers, deadline)
 
@@ -268,13 +272,64 @@ def test_a_webhook_hint_reads_a_tapback_on_an_older_text():
         assert [e["text"] for e in tap_events()] == [
             '[tapback: love on your message: "done"]'
         ]
-        # A react on a tapback event has no text to land on: dropped, not sent.
+        # A react on a tapback event has no text to land on: refused at once,
+        # so the model replies in words instead.
         event = rows("SELECT id FROM main_thread_events ORDER BY seq")[-1]["id"]
         await running(main, event)
-        value = await react(service)
-        await project(main, event, (), (react_call(1, 0, value),))
+        assert await react(service) == {"error": "no_message"}
+        assert rows("SELECT * FROM main_thread_reactions") == []
         await drain(adapter, clock)
         assert linq.reactions == []
         assert await main.next_outbound("imessage") is None
+
+    asyncio.run(within(check()))
+
+
+def test_a_failed_hint_read_waits_for_the_next_poll_and_overflow_is_counted():
+    async def check():
+        clock = Clock()
+        linq = TapLinq()
+        _main, _service, adapter, _, _ = await setup(linq, clock)
+        clock.advance(hours=5)
+        linq.ours(OURS, "done", ENABLED_AT.replace(hour=1), [reaction(SENDER, "love")])
+        adapter._running = True
+        adapter.wake(OURS)
+        linq.read_fail += [(503, {})] * (RETRIES + 1)
+        await adapter.poll()
+        assert tap_events() == []
+        await adapter.poll()
+        assert linq.reads == [OURS] * (RETRIES + 2)
+        assert len(tap_events()) == 1
+        # A gone message is not read again.
+        gone = "0a0a0a0a-1111-4222-8333-000000000002"
+        adapter.wake(gone)
+        linq.read_fail.append((404, {"error": {"code": 1}}))
+        await adapter.poll()
+        await adapter.poll()
+        assert linq.reads.count(gone) == 1
+        # Past HINTS waiting ids, a hint is dropped and counted.
+        adapter._running = True
+        for n in range(17):
+            adapter.wake(f"0a0a0a0a-1111-4222-8333-{n:012d}")
+        assert adapter.status()["counts"]["hints_dropped"] == 1
+
+    asyncio.run(within(check()))
+
+
+def test_a_tapback_under_a_carrier_opt_out_starts_no_turn():
+    async def check():
+        clock = Clock()
+        linq = TapLinq()
+        _main, _service, adapter, _, _ = await setup(linq, clock)
+        clock.advance(minutes=1)
+        linq.inbound(1, "STOP", at=clock())
+        await adapter.poll()
+        clock.advance(minutes=1)
+        linq.ours(OURS, QUESTION, clock(), [reaction(SENDER, "like")])
+        await adapter.poll()
+        assert rows("SELECT latest_stop_at IS NOT NULL AS stop FROM imessage_sync") == [
+            {"stop": 1}
+        ]
+        assert tap_events() == []
 
     asyncio.run(within(check()))

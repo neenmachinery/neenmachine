@@ -41,7 +41,7 @@ from .steps import (
     timing,
     view,
 )
-from .tapback import REACT
+from .tapback import EVENT_PREFIX, REACT
 
 INTERRUPT_NOTICE = "interrupted; please send it again"
 STOP_NOTICE = "stopped from web"
@@ -164,6 +164,14 @@ class ReplayTurn:
 
 class ThreadInvariant(ValueError):
     pass
+
+
+class ReactRefused(Exception):
+    """reply.react has no text to land on (`MainThread.add_reaction`)."""
+
+    def __init__(self, code: Literal["no_active_event", "not_texted", "no_message"]):
+        super().__init__(code)
+        self.code = code
 
 
 class StopRefused(Exception):
@@ -877,19 +885,31 @@ class MainThread:
 
         return await self._db(write, write=True)
 
-    async def add_reaction(self, event_id, reaction) -> str | None:
-        """Bind one tapback to `event_id` while it is still active; its id, else
-        None."""
+    async def add_reaction(self, event_id, reaction) -> str:
+        """Bind one tapback to `event_id` while it is still active; its id.
+
+        Raises ReactRefused unless the event is an active iMessage event that a
+        text started: a tapback event names no message to react to.
+        """
         id = uuid4().hex
 
         def write(db):
-            inserted = db.execute(
-                """INSERT INTO main_thread_reactions(id,event_id,reaction)
-                SELECT ?,id,? FROM main_thread_events
+            row = db.execute(
+                """SELECT channel,external_message_id FROM main_thread_events
                 WHERE id=? AND state IN ('dispatching','running')""",
-                (id, reaction, event_id),
+                (event_id,),
+            ).fetchone()
+            if row is None:
+                raise ReactRefused("no_active_event")
+            if row[0] != "imessage":
+                raise ReactRefused("not_texted")
+            if not row[1] or row[1].startswith(EVENT_PREFIX):
+                raise ReactRefused("no_message")
+            db.execute(
+                "INSERT INTO main_thread_reactions(id,event_id,reaction) VALUES(?,?,?)",
+                (id, event_id, reaction),
             )
-            return id if inserted.rowcount else None
+            return id
 
         return await self._db(write, write=True)
 

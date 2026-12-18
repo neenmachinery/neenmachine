@@ -39,6 +39,7 @@ from ._main_replay import (
 )
 from .conversations import key, now
 from .main_thread import (
+    ReactRefused,
     ThreadInvariant,
     UsageLimit,
     host_context,
@@ -759,11 +760,10 @@ class MainThreadRunner:
         projection sends it to the text that started the event."""
         if active is None:
             return {"error": "no_active_event"}
-        if active.channel != "imessage":
-            return {"error": "not_texted"}
-        item = await self.thread.add_reaction(active.id, validated.params.reaction)
-        if item is None:
-            return {"error": "no_active_event"}
+        try:
+            item = await self.thread.add_reaction(active.id, validated.params.reaction)
+        except ReactRefused as exc:
+            return {"error": exc.code}
         return {"id": item, "reaction": validated.params.reaction}
 
     async def _publish_view(self, kind, value):

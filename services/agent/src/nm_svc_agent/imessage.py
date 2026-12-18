@@ -448,14 +448,18 @@ def tapbacks(record: object, chat_id: str, allowlist: frozenset[str]) -> list[Ta
             sender, is_me = _handle_of(reaction.get("handle"))
             if is_me is True or sender is None or sender not in allowlist:
                 continue
-            kind = reaction.get("type")
-            emoji = reaction.get("custom_emoji")
-            if kind == "custom" and isinstance(emoji, str) and 0 < len(emoji) <= 16:
-                kind = emoji
-            elif kind not in TAPBACK_TYPES:
-                continue
-            found.append(Tapback(message_id, sender, kind, snippet, index))
+            if kind := _tapback_kind(reaction):
+                found.append(Tapback(message_id, sender, kind, snippet, index))
     return found
+
+
+def _tapback_kind(reaction: dict) -> str | None:
+    """A built-in tapback type, an emoji tapback's emoji, else None (stickers,
+    image tapbacks, anything unknown)."""
+    kind, emoji = reaction.get("type"), reaction.get("custom_emoji")
+    if kind == "custom" and isinstance(emoji, str) and 0 < len(emoji) <= 16:
+        return emoji
+    return kind if kind in TAPBACK_TYPES else None
 
 
 def plain(text: str) -> str:
@@ -1095,6 +1099,7 @@ _COUNT_KEYS = {
     "cosmetic_sent",
     "dropped",
     "gaps",
+    "hints_dropped",
     "limited",
     "media_delete_failed",
     "outbound_sent",
@@ -1398,10 +1403,17 @@ class IMessageAdapter:
         older text is outside the poll's window. The id is only a hint."""
         if not self._running:
             return False
-        if _is_uuid(message_id) and len(self._hints) < HINTS:
-            self._hints[message_id] = None
+        if _is_uuid(message_id):
+            self._hint(message_id)
         self._woken.set()
         return True
+
+    def _hint(self, message_id):
+        """Queue one message id to read, at most HINTS waiting; count a drop."""
+        if message_id in self._hints or len(self._hints) < HINTS:
+            self._hints[message_id] = None
+        else:
+            self._counts["hints_dropped"] += 1
 
     def configure(self) -> bool:
         """Parse the settings; true only when enabled and every secret parses."""
@@ -1696,19 +1708,20 @@ class IMessageAdapter:
 
         The record comes from the API and must be in a verified direct chat.
         The webhook proves the tapback is new, so the enable floor does not
-        apply. A failed read is dropped: the poll window still covers recent
-        texts."""
-        problem = None
+        apply. A message that is gone is dropped; after any other failed read
+        the id waits for the next poll, and so do the ids after it."""
         while self._hints:
             message_id = next(iter(self._hints))
             del self._hints[message_id]
             try:
                 record = await self._call(self._linq.get_message, message_id)
             except LinqError as error:
-                _LOG.warning("imessage hint dropped reason=%s", error.reason)
-                if error.reason != "not_found":
-                    problem = f"linq_{error.reason}"
-                continue
+                if error.reason == "not_found":
+                    _LOG.warning("imessage hint dropped reason=not_found")
+                    continue
+                _LOG.warning("imessage hint deferred reason=%s", error.reason)
+                self._hint(message_id)
+                return f"linq_{error.reason}"
             chat = record.get("chat_id")
             if chat not in self._direct_chats:
                 continue
@@ -1716,18 +1729,31 @@ class IMessageAdapter:
                 for tap in tapbacks(record, chat, self._config.allowlist):
                     await self._tapback(chat, tap)
             except _Halt:
-                self._hints[message_id] = None  # read it again next poll
+                self._hint(message_id)  # read it again next poll
                 raise
-        return problem
+        return None
 
     async def _tapback(self, chat, tap):
-        """Admit the sender's tapback once, like a text, with host-written text."""
+        """Admit the sender's tapback once, like a text, with host-written text.
+
+        Like a text, it starts no turn while the chat is under a carrier opt-out.
+        """
         digest = self._digest("tapback", tap.key)
         if await self._decided(chat, digest):
             return
+        thread = self._digest("chat", chat)
+        sync = await self._db(lambda db: _sync(db, thread, self._enabled_at), True)
+        if sync["latest_stop_at"] is not None:
+            return
         now = self._now()
         message = Inbound(
-            f"tapback-{digest}", chat, tap.sender, now, None, tap.text(), "text"
+            f"{tapback.EVENT_PREFIX}{digest}",
+            chat,
+            tap.sender,
+            now,
+            None,
+            tap.text(),
+            "text",
         )
         await self._admit(chat, digest, message)
 

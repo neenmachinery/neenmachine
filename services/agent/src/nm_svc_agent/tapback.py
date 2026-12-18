@@ -16,11 +16,14 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from .registry import RegistryError
 
 REACT = "reply.react"
+# The external message id of an event a sender's tapback started: it names no
+# Linq message, so there is no text to react to.
+EVENT_PREFIX = "tapback-"
 # The built-in iMessage tapbacks (Linq `POST /v3/messages/{id}/reactions`).
 TYPES = ("love", "like", "dislike", "laugh", "emphasize", "question")
 DESCRIPTION = (
     "React with an iMessage tapback to the text you are answering now. Only for "
-    "an event that came by text. A tapback alone is a fine silent ack or 'done'."
+    "an event that came as a text, not as a tapback. A tapback alone is a fine silent ack or 'done'."
 )
 SCHEMA = {
     "type": "object",

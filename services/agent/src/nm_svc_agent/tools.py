@@ -100,6 +100,7 @@ def failure(code, name=None, *, issues=(), read_after=None):
             "conflict": "The target has changed.",
             "no_active_event": "Only while answering an event: no event is active.",
             "not_texted": "React only to an event that came by text.",
+            "no_message": "This event has no text to react to; reply in words.",
             "path_refused": "Attach a regular file under the agent workspace or data directory, not a secret.",
             "too_large": "The file is over 25 MB.",
             "unsupported_type": "Attach a JPEG, PNG, GIF, HEIC, WebP, PDF, CSV, text, vCard, or iCalendar file.",
