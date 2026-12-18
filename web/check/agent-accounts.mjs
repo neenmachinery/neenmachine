@@ -51,13 +51,13 @@ async function verify(browser, name, width, colorScheme) {
     limits: { rate: { used: 3, limit: 20 }, daily: { requests: 200, request_limit: 200, tokens: 184200, token_limit: 1000000, reset_at: now, blocked: true } } }
   const accounts = () => [
     ...(!removed ? [{ id: 'codex:main', label: 'primary', available: true, current: !selected, default: true, usage: { freshness: 'now',
-      snapshot: { captured_at: now, windows: [{ kind: 'primary', used_percent: 22, window_minutes: 10080, resets_at: now }] } } }] : []),
+      snapshot: { captured_at: now, windows: [{ kind: 'primary', used_percent: 22, window_minutes: 10080, resets_at: now }], model_windows: [] } } }] : []),
     { id: 'codex:backup', label, available: true, current: selected, default: false,
       usage: { freshness: refreshed ? 'stale' : 'usage unknown', ...(refreshed && { error: 'fixture' }), snapshot: null } },
     { id: 'anthropic:work', label: 'work', available: true, current: false, default: false, usage: { freshness: 'now', snapshot: { captured_at: now, windows: [
       { kind: 'five_hour', used_percent: 80, window_minutes: 300, resets_at: now },
       { kind: 'seven_day', used_percent: 95, window_minutes: 10080, resets_at: now },
-    ] } } },
+    ], model_windows: [{ kind: 'seven_day_sonnet', used_percent: 100, window_minutes: 10080, resets_at: now }] } } },
   ]
   await context.route('https://login.example.invalid/**', (route) => route.fulfill({ body: 'mock provider' }))
   await context.route(/\/api\/(?!main\/events)/, (route) => {
@@ -143,8 +143,9 @@ async function verify(browser, name, width, colorScheme) {
     await dialog.getByText('7-day usage window', { exact: true }).first().waitFor()
     assert.doesNotMatch(await dialog.innerText(), /168 hr/)
     const meters = dialog.locator('[role=meter]')
+    await dialog.getByText('Sonnet 7-day usage window', { exact: true }).waitFor()
     for (const [i, percent, token] of [[0, 22, '--color-positive'], [1, 80, '--color-orange'], [2, 95, '--color-danger'],
-      [3, 100, '--color-danger'], [4, 18.42, '--color-positive'], [5, 15, '--color-positive']]) {
+      [3, 100, '--color-danger'], [4, 100, '--color-danger'], [5, 18.42, '--color-positive'], [6, 15, '--color-positive']]) {
       await checkMeter(meters.nth(i), percent, token)
     }
     const diagnostics = dialog.locator('summary').filter({ hasText: 'Engine diagnostics' })

@@ -61,6 +61,8 @@ WINDOW_LIMITS = {
 WINDOW_WARNINGS = (70, 90)
 # Largest live reply increment per view frame (one frame).
 DELTA_CHARS = 8000
+# zeta's hold for a limit whose reset it cannot read (extra-usage 400).
+UNKNOWN_RESET = timedelta(seconds=300)
 
 
 def _require_budget_metrics(snapshot, limits):
@@ -88,6 +90,13 @@ def _utc_timestamp(value):
     ):
         raise ValueError
     return datetime.fromisoformat(value)
+
+
+def _reset_time(value):
+    try:
+        return _utc_timestamp(value)
+    except ValueError:
+        return None
 
 
 def _window_snapshot(value, session):
@@ -420,6 +429,17 @@ class Client:
             pass
 
 
+# Seconds between joins after a retryable state_unavailable, before a block.
+HISTORY_RETRY_DELAYS = (0.5, 1, 2)
+
+
+def _history_gap(exc):
+    return exc.code == -32005 and exc.data == {
+        "code": "state_unavailable",
+        "retryable": True,
+    }
+
+
 async def negotiate(client):
     required = (*FEATURES, *MAIN_FEATURES)
     info = await client.call(
@@ -551,6 +571,11 @@ class MainThreadRunner:
         self._conditional_abort = False
         self._idle_write = asyncio.Lock()
         self._live_turn = None
+        self._live_wake = False
+        # (account, reset time) of the live turn's account_limit, and per
+        # account the reset of the held wake this runner last stopped.
+        self._live_episode = None
+        self._wake_abort_until = {}
         self._usage_limits = {}
         self.steps = ObservedSteps()
         self.reasoning = LiveReasoning()
@@ -712,6 +737,7 @@ class MainThreadRunner:
     async def _run_bound(self, client, stop):
         """Serve one attachment; True when the main thread moved to a new root."""
         self._live_turn = None
+        self._live_wake = False
         session, restricted = await self._create_or_resume(client, attach_tools=True)
         self._client = client
         settings_synced = False
@@ -841,9 +867,21 @@ class MainThreadRunner:
         if event == "turn_start":
             turn = data.get("turn_id") if isinstance(data, dict) else None
             self._live_turn = turn if isinstance(turn, str) else None
+            self._live_episode = None
+            # A notification wake has a cause and no owning delivery.
+            self._live_wake = (
+                not isinstance(data, dict) or data.get("cause") is not None
+            )
         elif event in ("agent_end", "error", "turn_aborted"):
             self._live_turn = None
+            self._live_wake = False
+            self._live_episode = None
         elif event == "account_limit" and self._live_turn and isinstance(data, dict):
+            account = data.get("account")
+            self._live_episode = (
+                account if isinstance(account, str) else None,
+                _reset_time(data.get("resets_at")),
+            )
             reset = data.get("reset_local")
             notice = "out of usage"
             if isinstance(reset, str) and reset.isprintable() and 0 < len(reset) <= 80:
@@ -1021,18 +1059,33 @@ class MainThreadRunner:
             raise ThreadInvariant("confirmed delivery disappeared")
         return active, outcome
 
+    @staticmethod
+    async def _join(client, session):
+        """Join history; retry a refused join on this connection first.
+
+        A dropped controller can end the running turn, so a retryable read gap
+        before any subscription exists is retried here. A gap after the join
+        blocks as before: a second join would replace the live stream.
+        """
+        for delay in HISTORY_RETRY_DELAYS:
+            try:
+                return await client.call(
+                    "session_history_and_subscribe", session_id=session
+                )
+            except Rejected as exc:
+                if not _history_gap(exc):
+                    raise
+                _LOG.warning("main thread history unavailable; retrying the join")
+                await asyncio.sleep(delay)
+        return await client.call("session_history_and_subscribe", session_id=session)
+
     async def _replay(self, client, session, old_stream):
         try:
-            joined = await client.call(
-                "session_history_and_subscribe", session_id=session
-            )
+            joined = await self._join(client, session)
             stream, idle, frames = _replay_status(joined, old_stream)
             rows = await self._history(client, session, joined)
         except Rejected as exc:
-            if exc.code == -32005 and exc.data == {
-                "code": "state_unavailable",
-                "retryable": True,
-            }:
+            if _history_gap(exc):
                 raise Unavailable(
                     "active history unavailable", "history_state_unavailable"
                 ) from None
@@ -1069,8 +1122,9 @@ class MainThreadRunner:
             if (
                 active
                 and turn.delivery_id == active.delivery_id
-                and turn.terminal == "error"
+                and turn.terminal in ("error", "user_stop")
             ):
+                # A held limit ends as user_stop: _abort_if_proven stopped it.
                 turn = replace(turn, usage_limit=self._usage_limits.get(turn.id))
             turns.append(turn)
         await self.thread.project(
@@ -1374,8 +1428,17 @@ class MainThreadRunner:
             self._abort_proof = None
         return False
 
+    def _held(self):
+        """True while the live turn holds on a subscription limit.
+
+        zeta holds a limited turn until the reset instead of ending it, and an
+        account switch needs an idle session: the runner stops the turn like
+        a requested stop, then replay retries once or sends the notice.
+        """
+        return self._live_turn is not None and self._live_turn in self._usage_limits
+
     async def _abort_if_proven(self, client, active):
-        """Send one foreground abort per attachment for a requested stop.
+        """Send one foreground abort per delivery for a requested stop.
 
         With ABORT_EXPECTED negotiated, the abort names the active delivery
         after its send ack (state running): zeta checks ownership and cancels
@@ -1389,6 +1452,9 @@ class MainThreadRunner:
         notification turn, and zeta schedules one follow-up for it. Children,
         tasks, and the reply route are unchanged. Session scope is never used.
         """
+        if self._held() and (active is None or self._live_wake):
+            await self._abort_held_unowned(client)
+            return
         if (
             active is None
             or not (
@@ -1396,11 +1462,13 @@ class MainThreadRunner:
                 if self._conditional_abort
                 else self._abort_proof == "proven"
             )
-            or active.id in self._aborts_sent
-            or not await self.thread.abort_requested(active.id)
+            or active.delivery_id in self._aborts_sent
+            or not (self._held() or await self.thread.abort_requested(active.id))
         ):
             return
-        self._aborts_sent.add(active.id)
+        # Per delivery: a usage retry keeps the event with a new delivery, and
+        # a retry that holds again needs its own abort.
+        self._aborts_sent.add(active.delivery_id)
         condition = (
             {"expected_delivery_id": active.delivery_id}
             if self._conditional_abort
@@ -1412,6 +1480,37 @@ class MainThreadRunner:
             "skipped" in result
             and (aborted or result["skipped"] not in ("no_turn", "other_turn"))
         ):
+            raise Unavailable("invalid abort reply")
+
+    async def _abort_held_unowned(self, client):
+        """Stop a held turn that no event owns, once per limit episode.
+
+        A wake turn has no delivery to name, so the abort is unconditional;
+        the live turn_start and its account_limit are the proof, and a
+        terminal clears it. No event owns the turn, so no reply is posted.
+        zeta reschedules an aborted wake, and the retry holds again with a new
+        turn id on the same account. zeta classifies each attempt again, and
+        some Anthropic limits take the reset from the current time, so the
+        retry's resets_at moves. An episode is therefore per account: after
+        one abort, a held wake on that account is left to hold until the
+        reset stored at that abort has passed (an account switch names a new
+        account), so the queue waits instead of looping abort and retry. The
+        stored reset is never extended by a later attempt. A missing or past
+        reset uses zeta's own unknown-reset delay. Residual race as in
+        _abort_if_proven: the turn can end and another start before zeta
+        handles the abort.
+        """
+        account, reset = self._live_episode or (None, None)
+        current = datetime.now(UTC)
+        until = self._wake_abort_until.get(account)
+        if until is not None and current < until:
+            return
+        if reset is None or reset <= current:
+            reset = current + UNKNOWN_RESET
+        self._wake_abort_until[account] = reset
+        _LOG.warning("main thread stopping a held turn no event owns")
+        result = await client.call("abort", scope="foreground")
+        if type(result.get("aborted")) is not bool or "skipped" in result:
             raise Unavailable("invalid abort reply")
 
     def _frame_queued(self, client):
@@ -1520,5 +1619,5 @@ class MainThreadRunner:
             # Replay denies an approval request (_deny_approvals).
             if event in ("agent_end", "error", "turn_aborted", "approval_request"):
                 return
-            if proven and drained:
+            if (proven or event == "account_limit") and drained:
                 await self._abort_if_proven(client, active)
