@@ -6,8 +6,9 @@ import json
 import logging
 
 import pytest
-from nm_svc_agent import reply_thread
+from nm_svc_agent import reply_thread, tapback
 from nm_svc_agent.imessage import IMessageAdapter, chunks, inbound
+from nm_svc_agent.main_thread import ReplyRefused
 from nm_svc_agent.registry import RegistryError
 from test_native_agent_imessage import (
     CHAT,
@@ -174,6 +175,29 @@ def test_reply_thread_result_and_refusals():
         with pytest.raises(RegistryError) as raised:
             reply_thread.prepare({"message_id": CHAT})
         assert raised.value.code == "invalid_params"
+
+    asyncio.run(within(check()))
+
+
+def test_reply_thread_on_a_tapback_event_or_an_inactive_event_is_refused():
+    async def check():
+        linq = ThreadLinq()
+        main, service, adapter, *_ = await setup(linq)
+        # A sender's tapback started this event: its id names no Linq message.
+        tap = await main.enqueue(
+            web_event(f"{tapback.EVENT_PREFIX}d1", channel="imessage", route=CHAT)
+        )
+        queued = await main.enqueue(web_event("q", channel="imessage", route=CHAT))
+        await running(main, tap.id)
+        assert await thread(service) == {"error": "no_message"}
+        await reply(main, tap.id, "words")
+        await adapter.drain()
+        assert [b.get("reply_to") for b in linq.bodies] == [None]
+        # Only the active event can be marked, checked in the write itself.
+        with pytest.raises(ReplyRefused) as raised:
+            await main.thread_replies(queued.id)
+        assert raised.value.code == "no_active_event"
+        assert rows("SELECT * FROM main_thread_threaded") == []
 
     asyncio.run(within(check()))
 

@@ -7,7 +7,7 @@ import secrets
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
-from . import media, reply_thread
+from . import media, reply_thread, tapback
 from .registry import (
     ALLOWLIST,
     MAX_BODY,
@@ -23,7 +23,11 @@ MCP_PATH = "/agent/api/mcp"
 NM_QUERY, NM_WRITE, NM_DESCRIBE = "nm_query", "nm_write", "nm_describe"
 # The nm_write actions this process answers itself, by name: each module has
 # `prepare`, `DESCRIPTION`, and `SCHEMA`.
-HOST_ACTIONS = {media.ATTACH: media, reply_thread.THREAD: reply_thread}
+HOST_ACTIONS = {
+    media.ATTACH: media,
+    reply_thread.THREAD: reply_thread,
+    tapback.REACT: tapback,
+}
 
 
 def definitions():
@@ -100,6 +104,7 @@ def failure(code, name=None, *, issues=(), read_after=None):
             "conflict": "The target has changed.",
             "no_active_event": "Only while answering an event: no event is active.",
             "not_texted": "Only for an event that came by text.",
+            "no_message": "A tapback started this event, not a text; reply in words.",
             "path_refused": "Attach a regular file under the agent workspace or data directory, not a secret.",
             "too_large": "The file is over 25 MB.",
             "unsupported_type": "Attach a JPEG, PNG, GIF, HEIC, WebP, PDF, CSV, text, vCard, or iCalendar file.",

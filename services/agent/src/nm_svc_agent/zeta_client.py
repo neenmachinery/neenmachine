@@ -26,7 +26,7 @@ from nm_core.agent import (
 from nm_core.config import data_dir
 from nm_core.db import DatabaseBusy
 
-from . import accounts, audit, context, media, reply_thread
+from . import accounts, audit, context, media, reply_thread, tapback
 from ._main_replay import (
     ASSOCIATED,
     association_items,
@@ -39,13 +39,14 @@ from ._main_replay import (
 )
 from .conversations import key, now
 from .main_thread import (
+    ReplyRefused,
     ThreadInvariant,
     UsageLimit,
     host_context,
     step_id,
     tool_message,
 )
-from .steps import Call, LiveReasoning, ObservedSteps, Reasoning
+from .steps import Call, LiveReasoning, ObservedSteps, Reasoning, _instant
 
 _LOG = logging.getLogger(__name__)
 # e30673e08 model_catalog exposes membership, but not provider defaults.
@@ -574,6 +575,10 @@ class MainThreadRunner:
         # (delivery id, turn id) of the last proven foreground delivery turn.
         self._delivery_turn = None
         self._usage_limits = {}
+        # The running texted turn's Interim (D3) from the last replay, and
+        # whether a top-level reply streamed since: see _interim_due.
+        self._interim = None
+        self._replied = False
         self.steps = ObservedSteps()
         self.reasoning = LiveReasoning()
         # A restricted new root retires its operation id once per process, so
@@ -718,6 +723,8 @@ class MainThreadRunner:
             effect = partial(self._reply_attach, validated, active)
         elif isinstance(validated, reply_thread.Thread):
             effect = partial(self._reply_thread, active)
+        elif isinstance(validated, tapback.React):
+            effect = partial(self._reply_react, validated, active)
         else:
             effect = partial(
                 asyncio.to_thread, self.tools.registry.execute_write, validated
@@ -754,16 +761,36 @@ class MainThreadRunner:
             "size": item.size,
         }
 
+    async def _reply_target(self, active, write):
+        """Run one reply-target write (`reply.thread`, `reply.react`) on the
+        active event; a ReplyRefused is the tool's error."""
+        if active is None:
+            return {"error": "no_active_event"}
+        try:
+            return await write(active.id)
+        except ReplyRefused as exc:
+            return {"error": exc.code}
+
     async def _reply_thread(self, active):
         """reply.thread: mark the active texted event so its texts go as an
         iMessage reply to the text that started it."""
-        if active is None:
-            return {"error": "no_active_event"}
-        if active.channel != "imessage":
-            return {"error": "not_texted"}
-        if not await self.thread.thread_replies(active.id):
-            return {"error": "no_active_event"}
-        return {"threaded": True}
+
+        async def write(event_id):
+            await self.thread.thread_replies(event_id)
+            return {"threaded": True}
+
+        return await self._reply_target(active, write)
+
+    async def _reply_react(self, validated, active):
+        """reply.react: bind a tapback to the active texted event. Its turn's
+        projection sends it to the text that started the event."""
+        reaction = validated.params.reaction
+
+        async def write(event_id):
+            item = await self.thread.add_reaction(event_id, reaction)
+            return {"id": item, "reaction": reaction}
+
+        return await self._reply_target(active, write)
 
     async def _publish_view(self, kind, value):
         try:
@@ -1119,7 +1146,7 @@ class MainThreadRunner:
             raise
         cursor = (await self.thread.checkpoint())["cursor"]
         active = await self.thread.active()
-        completed, next_cursor, _, owner = completed_turns(
+        completed, next_cursor, running, owner = completed_turns(
             session,
             rows,
             cursor,
@@ -1159,7 +1186,10 @@ class MainThreadRunner:
                 # A held limit ends as user_stop: _abort_if_proven stopped it.
                 turn = replace(turn, usage_limit=self._usage_limits.get(turn.id))
             turns.append(turn)
-        await self.thread.project(session, cursor, turns, next_cursor)
+        self._interim = await self.thread.project(
+            session, cursor, turns, next_cursor, running
+        )
+        self._replied = False
         for turn in turns:
             self._usage_limits.pop(turn.id, None)
             self.steps.committed(
@@ -1598,6 +1628,37 @@ class MainThreadRunner:
             "tool", tool_message(session, call_id, name, status, **fields)
         )
 
+    def _interim_due(self, frame):
+        """True when replay can now text a running texted turn's interim reply.
+
+        Replay decides from durable history (main_thread._texted_replies);
+        this live frame only says when to read it. A top-level reply streamed
+        since the last replay, then a call starts (zeta commits the reply and
+        its call before the call runs) while no interim is decided, or a call
+        ends at or after Interim.due (its timing is then in history).
+        """
+        if (
+            self._interim is None
+            or frame.get("code_parent_id") is not None
+            or frame.get("agent_instance_id") is not None
+        ):
+            return False
+        event = frame["event"]
+        if event == "assistant_delta" and frame.get("kind") == "assistant":
+            self._replied = True
+        if not self._replied or event not in ("tool_start", "tool_end"):
+            return False
+        if self._interim.first:
+            return True
+        result = frame.get("tool_result")  # tool_timing_v1: timing is in the result
+        started = _instant(
+            result.get("started_at") if isinstance(result, dict) else None
+        )
+        due = self._interim.due
+        if event != "tool_end" or due is None:
+            return event == "tool_end"
+        return bool(started and started.utcoffset() is not None and started >= due)
+
     async def _wait_for_turn(self, client, session, stream, old_stream, active):
         seq = 0
         # Frames that arrived after the join go through the tracker before
@@ -1617,7 +1678,7 @@ class MainThreadRunner:
             event = frame["event"]
             proven = self._track_foreground(frame, active)
             await self._publish_live(session, stream, frame)
-            if event == WINDOW_CHANGED:
+            if event == WINDOW_CHANGED or self._interim_due(frame):
                 return  # Publish from ordered durable history, even mid-turn.
             # Replay denies an approval request (_deny_approvals).
             if event in ("agent_end", "error", "turn_aborted", "approval_request"):
