@@ -63,7 +63,8 @@ def test_expose_and_unexpose_use_only_tailscale_serve(fake_serve, monkeypatch, c
     assert cli.main() == 0
     output = capsys.readouterr().out
     assert "Host-wide Serve reset removed all mappings together" in output
-    assert "bin/nm expose restores both" in output
+    assert "public agent webhook Funnel (8443)" in output
+    assert "bin/nm expose restores them" in output
     assert "Serve configured on the tailnet: gateway (443), pages (10000)" in output
 
     monkeypatch.setenv("NM_PAGES_ORIGIN", "https://node.example.invalid:10000")
@@ -87,6 +88,85 @@ def test_expose_and_unexpose_use_only_tailscale_serve(fake_serve, monkeypatch, c
             (custom, 10000, 8181),
         ]
     ]
+
+
+def test_expose_adds_only_the_agent_webhook_funnel(fake_serve, monkeypatch, capsys):
+    monkeypatch.setenv("NM_TAILSCALE", "/example/Tailscale")
+    monkeypatch.delenv("NM_AGENT_WEBHOOK_PORT", raising=False)
+    monkeypatch.setattr(
+        cli,
+        "discover",
+        lambda repo: [
+            Manifest("agent", "/agent", 8107, repo),
+            Manifest("artifacts", "/artifacts", 8102, repo),
+        ],
+    )
+    assert cli.main() == 0
+    exe = "/example/Tailscale"
+    assert fake_serve.call_args_list == [
+        call([exe, "serve", "reset"], check=True),
+        call(
+            [exe, "serve", "--bg", "--https=443", "http://127.0.0.1:8080"], check=True
+        ),
+        call(
+            [exe, "serve", "--bg", "--https=10000", "http://127.0.0.1:8081"], check=True
+        ),
+        call(
+            [
+                exe,
+                "funnel",
+                "--bg",
+                "--https=8443",
+                "--set-path=/webhooks/linq",
+                "http://127.0.0.1:8082/webhooks/linq",
+            ],
+            check=True,
+        ),
+    ]
+    output = capsys.readouterr().out
+    assert "Funnel configured publicly: agent webhook (8443, /webhooks/linq only)" in (
+        output
+    )
+
+    fake_serve.reset_mock()
+
+    def run(command, **_):
+        if "funnel" in command:
+            raise CalledProcessError(1, command)
+
+    fake_serve.side_effect = run
+    assert cli.main() == 1
+    err = capsys.readouterr().err
+    assert "Funnel HTTPS 8443 /webhooks/linq (agent webhook)" in err
+    assert "check Serve status before retrying" in err
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("8080", "NM_AGENT_WEBHOOK_PORT conflicts with NM_GATEWAY_PORT"),
+        ("8081", "NM_AGENT_WEBHOOK_PORT conflicts with NM_PAGES_PORT"),
+        ("8443", "NM_AGENT_WEBHOOK_PORT conflicts with Serve webhook Funnel HTTPS"),
+        ("8102", "artifacts service port conflicts with NM_AGENT_WEBHOOK_PORT"),
+        ("0", "NM_AGENT_WEBHOOK_PORT must be a port number"),
+    ],
+)
+def test_expose_preflights_the_webhook_port(
+    fake_serve, monkeypatch, capsys, value, message
+):
+    monkeypatch.delenv("NM_CADDY_ADMIN_PORT")
+    monkeypatch.setenv("NM_AGENT_WEBHOOK_PORT", value)
+    monkeypatch.setattr(
+        cli,
+        "discover",
+        lambda repo: [
+            Manifest("agent", "/agent", 8107, repo),
+            Manifest("artifacts", "/artifacts", 8102, repo),
+        ],
+    )
+    assert cli.main() == 1
+    assert message in capsys.readouterr().err
+    fake_serve.assert_not_called()
 
 
 @pytest.mark.parametrize(

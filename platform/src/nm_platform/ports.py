@@ -3,6 +3,7 @@
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
+from nm_core.agent import WEBHOOK_HTTPS, WEBHOOK_PORT_ENV, webhook_port
 from nm_core.manifest import Manifest
 
 GATEWAY_HTTPS = 443
@@ -36,6 +37,7 @@ def admin_port(env: Mapping[str, str]) -> int | None:
 class ListenerPorts:
     admin: int | None
     pages: int | None
+    webhook: int | None
     reserved: set[int]
 
 
@@ -49,14 +51,18 @@ def listener_ports(
         if "artifacts" in services
         else None
     )
+    webhook = webhook_port(env) if "agent" in services else None
     owners = {
         GATEWAY_HTTPS: "Serve gateway HTTPS",
         PAGES_HTTPS: "Serve pages HTTPS",
     }
+    if webhook is not None:
+        owners[WEBHOOK_HTTPS] = "Serve webhook Funnel HTTPS"
     for name, port in [
         ("NM_GATEWAY_PORT", gateway),
         ("NM_CADDY_ADMIN_PORT", admin),
         ("NM_PAGES_PORT", pages),
+        (WEBHOOK_PORT_ENV, webhook),
         *((f"{name} service port", port) for name, port in services.items()),
     ]:
         if port is None:
@@ -64,4 +70,4 @@ def listener_ports(
         if port in owners:
             raise ValueError(f"{name} conflicts with {owners[port]} ({port})")
         owners[port] = name
-    return ListenerPorts(admin, pages, set(owners))
+    return ListenerPorts(admin, pages, webhook, set(owners))
