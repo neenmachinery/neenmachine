@@ -7,6 +7,7 @@ import secrets
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
+from . import media
 from .registry import (
     ALLOWLIST,
     MAX_BODY,
@@ -36,7 +37,8 @@ def definitions():
                             row.name
                             for row in ALLOWLIST
                             if kind is None or row.kind is kind
-                        ],
+                        ]
+                        + ([media.ATTACH] if kind is not QUERY else []),
                     },
                 }
                 | ({"params": {"type": "object"}} if kind else {}),
@@ -78,7 +80,9 @@ def selection(tool, args):
 
 def failure(code, name=None, *, issues=(), read_after=None):
     kind = (
-        next((row.kind for row in ALLOWLIST if row.name == name), None)
+        WRITE
+        if name == media.ATTACH
+        else next((row.kind for row in ALLOWLIST if row.name == name), None)
         if type(name) is str
         else None
     )
@@ -91,6 +95,11 @@ def failure(code, name=None, *, issues=(), read_after=None):
             "wrong_tool": "This name is not available through that tool.",
             "outcome_unknown": "The action may have run.",
             "conflict": "The target has changed.",
+            "no_active_event": "Attach only while answering an event: no event is active.",
+            "path_refused": "Attach a regular file under the agent workspace or data directory, not a secret.",
+            "too_large": "The file is over 25 MB.",
+            "unsupported_type": "Attach a JPEG, PNG, GIF, HEIC, WebP, PDF, CSV, text, vCard, or iCalendar file.",
+            "upload_failed": "The file could not be stored as an artifact.",
         }.get(code, code.replace("_", " ").capitalize() + "."),
     }
     if kind:
@@ -191,7 +200,11 @@ class Tools:
                 args = params.get("arguments")
                 name, values = selection(kind, args)
                 if kind == NM_WRITE:
-                    validated = self.registry.prepare_write(name, values)
+                    validated = (
+                        media.prepare(values)
+                        if name == media.ATTACH
+                        else self.registry.prepare_write(name, values)
+                    )
                     value = (
                         await self.mutate(validated, headers)
                         if self.mutate
@@ -209,6 +222,13 @@ class Tools:
                         value = await asyncio.to_thread(
                             self.registry.query, name, values
                         )
+                elif name == media.ATTACH:
+                    value = {
+                        "name": name,
+                        "kind": WRITE.value,
+                        "description": media.DESCRIPTION,
+                        "params_schema": media.SCHEMA,
+                    }
                 else:
                     value = self.registry.describe(name)
                 if isinstance(value, dict) and isinstance(value.get("error"), str):
