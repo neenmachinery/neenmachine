@@ -13,10 +13,10 @@ import pytest
 from nm_core.agent import FEATURES, MAIN_FEATURES
 from nm_core.db import connect
 from nm_svc_agent import main_thread, zeta_client
-from nm_svc_agent._main_replay import MAX_TOOL_ROWS
 from nm_svc_agent.context import ContextError
 from nm_svc_agent.conversations import key
 from nm_svc_agent.main_thread import MainThread, Presentation
+from nm_svc_agent.steps import MAX_STEP_ROWS
 from nm_svc_agent.zeta_client import (
     DELTA_CHARS,
     Client,
@@ -3048,7 +3048,6 @@ def test_live_reply_view_is_increments_and_skips_nested_tools(tmp_path):
                 "call_id": key("main-tool", "root", "c1"),
                 "name": "bash",
                 "status": "running",
-                "summary": "Running",
             }
         ], "nested code-mode and child tool frames publish no card"
         views.clear()
@@ -3075,8 +3074,13 @@ def card(id):
     return {"id": id, "role": "system", "notification": {"kind": "task_exited"}}
 
 
-def tool_use(call, name="bash"):
-    call = {"id": call, "name": name, "arguments": {}, "arguments_truncated": False}
+def tool_use(call, name="bash", arguments=None, truncated=False):
+    call = {
+        "id": call,
+        "name": name,
+        "arguments": arguments or {},
+        "arguments_truncated": truncated,
+    }
     return {
         "id": f"use-{call['id']}",
         "role": "assistant",
@@ -3085,13 +3089,14 @@ def tool_use(call, name="bash"):
     }
 
 
-def tool_result(call, *, is_error=False, blocks=()):
+def tool_result(call, *, is_error=False, blocks=(), content="output", **extra):
     result = {
         "tool_call_id": call,
-        "content": "output",
+        "content": content,
         "is_error": is_error,
         "content_blocks": list(blocks),
         "structured_content": None,
+        **extra,
     }
     return {
         "id": f"result-{call}",
@@ -3099,6 +3104,33 @@ def tool_result(call, *, is_error=False, blocks=()):
         "content": [],
         "tool_result": result,
     }
+
+
+def bash_out(code, stdout, stderr=""):
+    return {
+        "exit_code": code,
+        "stdout": stdout,
+        "stderr": stderr,
+        "stdout_truncated": False,
+        "stderr_truncated": False,
+        "cwd_after": "/w",
+    }
+
+
+def approval_carrier(call_id):
+    """A call and the synthetic row that re-carried it for an approval."""
+    use = tool_use(call_id, "nm__nm_query", {"resource": "tickets.list"})
+    carrier = f"carrier-{call_id}"
+    frame = {"request_id": call_id, "tool_call": use["content"][0]["tool_call"]}
+    return [
+        use,
+        use | {"id": carrier},
+        {"id": carrier, "role": "system", "event": "approval_request", **frame},
+    ]
+
+
+def pretty(arguments):
+    return json.dumps(arguments, ensure_ascii=False, indent=2)
 
 
 IMAGE_STUB = {"type": "image", "mimeType": "image/png", "size": 9, "data_omitted": True}
@@ -3226,6 +3258,98 @@ OWNERSHIP = {
         ],
         "tools": [("bash", "done"), ("nm__nm_query", "error"), ("bash", "error")],
     },
+    # NM-254 S1: each step keeps its redacted arguments and result line; the
+    # text turn still sends only its reply (see the outbound assertion).
+    "delivery+steps": {
+        "inside": [
+            tool_use("c1", arguments={"command": "ls -la\necho hi", "timeout": 9}),
+            tool_result("c1", structured_content=bash_out(0, "\n  file-a\nfile-b")),
+            tool_use("c2", arguments={"command": "false"}),
+            tool_result(
+                "c2",
+                is_error=True,
+                structured_content=bash_out(1, "", "boom: token=fake-secret\nmore"),
+            ),
+            tool_use("c3", "read", {"path": "/w/a.txt", "offset": 1}),
+            tool_result("c3", content="line one\nline two"),
+            tool_use(
+                "c4",
+                "nm__nm_query",
+                {
+                    "resource": "tickets.list",
+                    "params": {"status": "open", "note": "call:\n+14165550199"},
+                },
+            ),
+            tool_result(
+                "c4", content='{"phone":"+15555550100","body":"owner:\\n+14165550196"}'
+            ),
+            tool_use("c5", "read", {"path": "/w/p.png"}),
+            tool_result("c5", content="", blocks=[IMAGE_STUB]),
+            tool_use("c6", arguments={"command": "sleep 99"}),
+            tool_result(
+                "c6",
+                is_error=True,
+                is_canceled=True,
+                content="tool execution canceled",
+            ),
+            tool_use("c7", "write", {"path": "/w/big", "content": "a"}, True),
+            tool_result("c7", content="wrote"),
+            *approval_carrier("c8"),
+            tool_result("c8", content="carried"),
+            {
+                "id": "use-gone",
+                "role": "system",
+                "content": [
+                    {"type": "text", "text": "[history group too large; truncated]"}
+                ],
+                "tool_result": None,
+            },
+            tool_result("gone"),
+        ],
+        "tools": [
+            ("bash", "done"),
+            ("bash", "error"),
+            ("read", "done"),
+            ("nm__nm_query", "done"),
+            ("read", "done"),
+            ("bash", "error"),  # canceled shows as error until the web knows it
+            ("write", "done"),
+            ("nm__nm_query", "done"),
+        ],
+        "steps": [
+            ("ls -la⏎echo hi", "file-a", 0),
+            ("false", "boom: token=[redacted]", 1),
+            ("/w/a.txt", "line one", None),
+            (
+                (
+                    'resource="tickets.list", '
+                    'params={"status":"open","note":"call:\\n[phone]"}'
+                ),
+                '{"phone":"[phone]","body":"owner:\\n[phone]"}',
+                None,
+            ),
+            ("/w/p.png", "", None),
+            ("sleep 99", "tool execution canceled", None),
+            ("/w/big", "wrote", None),
+            ('resource="tickets.list"', "carried", None),
+        ],
+        # The stored detail keeps every argument; a lone subject stays bare.
+        "details": [
+            pretty({"command": "ls -la\necho hi", "timeout": 9}),
+            "false",
+            pretty({"path": "/w/a.txt", "offset": 1}),
+            pretty(
+                {
+                    "resource": "tickets.list",
+                    "params": {"status": "open", "note": "call:\n[phone]"},
+                }
+            ),
+            "/w/p.png",
+            "sleep 99",
+            pretty({"path": "/w/big", "content": "a"}),
+            pretty({"resource": "tickets.list"}),
+        ],
+    },
     "delivery+image-stub": {
         "inside": [tool_use("c1", "read"), tool_result("c1", blocks=[IMAGE_STUB])],
         "tools": [("read", "done")],
@@ -3233,10 +3357,10 @@ OWNERSHIP = {
     "delivery+tools-bounded": {
         "inside": [
             row
-            for i in range(MAX_TOOL_ROWS + 44)
+            for i in range(MAX_STEP_ROWS + 44)
             for row in (tool_use(f"c{i}"), tool_result(f"c{i}"))
         ],
-        "tools": [("bash", "done")] * MAX_TOOL_ROWS,
+        "tools": [("bash", "done")] * MAX_STEP_ROWS,
     },
     # Malformed fidelity rows fail closed: no partial projection.
     "tool-call-without-name": {
@@ -3386,10 +3510,24 @@ def test_turn_ownership_table(tmp_path, shape):
         ]
 
     def tool_cards():
-        cards = rows("SELECT tool FROM messages WHERE role='tool' ORDER BY rowid")
+        cards = rows(
+            """SELECT m.tool,d.detail FROM messages m
+            LEFT JOIN message_detail d ON d.message_id=m.id
+            WHERE m.role='tool' ORDER BY m.rowid"""
+        )
+        assert all(step["detail"] for step in cards), "every step has its detail"
         return [
-            (tool["name"], tool["status"])
-            for tool in (json.loads(card["tool"]) for card in cards)
+            (
+                tool["name"],
+                tool["status"],
+                tool["args"],
+                tool["result"],
+                tool["exit_code"],
+                json.loads(detail)["args"]["text"],
+            )
+            for tool, detail in (
+                (json.loads(step["tool"]), step["detail"]) for step in cards
+            )
         ]
 
     async def replay(peer, path, main):
@@ -3417,9 +3555,13 @@ def test_turn_ownership_table(tmp_path, shape):
         later = await main.enqueue(inbound("later", stamp=1))
         first = await replay(peer, path, main)
         events, outbound, wake_rows, checkpoint, sends, terminals, text, tools = first
-        assert tools == ([] if invalid else row.get("tools", [])), (
-            "bounded tool cards in history order; none from a malformed segment"
-        )
+        assert [tool[:2] for tool in tools] == (
+            [] if invalid else row.get("tools", [])
+        ), "bounded tool cards in history order; none from a malformed segment"
+        if "steps" in row:
+            assert [tool[2:5] for tool in tools] == row["steps"], "redacted step lines"
+        if "details" in row:
+            assert [tool[5] for tool in tools] == row["details"], "stored step details"
         assert checkpoint["block"] == ("reconciliation_invalid" if invalid else None), (
             "only an impossible shape blocks the queue"
         )

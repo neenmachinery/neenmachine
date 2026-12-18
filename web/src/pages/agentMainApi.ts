@@ -42,7 +42,7 @@ const nullableText = (value: unknown) => value === null || text(value)
 const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 const list = <T,>(value: unknown, valid: (row: any) => boolean): value is T[] => Array.isArray(value) && value.every(valid)
 const isTool = (body: any): body is Tool => text(body?.call_id) && text(body.name)
-  && ['running', 'done', 'error'].includes(body.status) && text(body.summary)
+  && ['running', 'done', 'error'].includes(body.status)
 const isMessage = (body: any): body is Message => text(body?.id) && text(body.text)
   && ['user', 'assistant', 'tool', 'notice'].includes(body.role) && (body.tool === null || isTool(body.tool))
   && nullableText(body.delivery_id) && [null, 'sent', 'delivery_unknown'].includes(body.state)
