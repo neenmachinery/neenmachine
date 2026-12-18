@@ -1856,14 +1856,23 @@ class IMessageAdapter:
             ]
         )
         for attachment in due:
-            if await self._drop_attachment(attachment):
-                await self._db(
-                    lambda db, row=attachment: db.execute(
+            # A failed delete is tried again DELETE_AFTER_SEND later.
+            later = None if await self._drop_attachment(attachment) else self._now()
+            await self._db(
+                lambda db, row=attachment, later=later: (
+                    db.execute(
                         "DELETE FROM imessage_attachment_trash WHERE attachment_id=?",
                         (row,),
-                    ),
-                    True,
-                )
+                    )
+                    if later is None
+                    else db.execute(
+                        """UPDATE imessage_attachment_trash SET delete_after=?
+                    WHERE attachment_id=?""",
+                        (_iso(later + DELETE_AFTER_SEND), row),
+                    )
+                ),
+                True,
+            )
 
     async def _drop_attachment(self, attachment) -> bool:
         """Delete a Linq attachment; a failure is logged and returns False."""
