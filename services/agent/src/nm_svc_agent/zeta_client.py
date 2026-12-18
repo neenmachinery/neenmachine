@@ -26,7 +26,7 @@ from nm_core.agent import (
 from nm_core.config import data_dir
 from nm_core.db import DatabaseBusy
 
-from . import accounts, audit, context, media
+from . import accounts, audit, context, media, tapback
 from ._main_replay import (
     ASSOCIATED,
     association_items,
@@ -39,6 +39,7 @@ from ._main_replay import (
 )
 from .conversations import key, now
 from .main_thread import (
+    ReactRefused,
     ThreadInvariant,
     UsageLimit,
     host_context,
@@ -720,6 +721,8 @@ class MainThreadRunner:
         await self.thread._db(row("dispatched", validated.summary), write=True)
         if isinstance(validated, media.Attach):
             effect = partial(self._reply_attach, validated, active)
+        elif isinstance(validated, tapback.React):
+            effect = partial(self._reply_react, validated, active)
         else:
             effect = partial(
                 asyncio.to_thread, self.tools.registry.execute_write, validated
@@ -755,6 +758,17 @@ class MainThreadRunner:
             "mime": item.mime,
             "size": item.size,
         }
+
+    async def _reply_react(self, validated, active):
+        """reply.react: bind a tapback to the active texted event. Its turn's
+        projection sends it to the text that started the event."""
+        if active is None:
+            return {"error": "no_active_event"}
+        try:
+            item = await self.thread.add_reaction(active.id, validated.params.reaction)
+        except ReactRefused as exc:
+            return {"error": exc.code}
+        return {"id": item, "reaction": validated.params.reaction}
 
     async def _publish_view(self, kind, value):
         try:

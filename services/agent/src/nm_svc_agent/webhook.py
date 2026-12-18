@@ -4,7 +4,8 @@ A dedicated loopback listener serves exactly `POST LINQ_WEBHOOK_PATH`. It checks
 the Standard Webhooks signature, records the webhook id durably, answers 200, and
 then wakes the iMessage poll. It never reads a message from the payload: the poll
 reads every message from the Linq API, so webhook and poll dedupe by construction.
-Only `event_type` is read from the body.
+Only `event_type` is read from the body, and for a `reaction.added` the
+`data.message_id` it is on: a hint of which message the poll reads from the API.
 
 Rejections are counted by reason and never logged one by one (internet noise).
 Responses are short constant strings and never echo input. The secret never
@@ -41,6 +42,7 @@ LINGER_SECONDS = 1
 CONCURRENCY = 8
 KEEP = timedelta(hours=24)
 WAKE_EVENT = "message.received"
+REACTION_EVENT = "reaction.added"
 COUNT_CAP = 2**31 - 1
 
 _LOG = logging.getLogger("nm_core.agent.webhook")
@@ -139,7 +141,7 @@ class Webhooks:
 
     def __init__(
         self,
-        wake: Callable[[], bool],
+        wake: Callable[..., bool],
         *,
         environ: Mapping[str, str] | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -264,9 +266,13 @@ class Webhooks:
         self._last_at = now.isoformat()
         if not new:
             return "replayed"
-        if _event_type(body) != WAKE_EVENT:
+        event_type, hint = _event(body)
+        if event_type == WAKE_EVENT:
+            woke = self._wake()
+        elif event_type == REACTION_EVENT:
+            woke = self._wake(hint)
+        else:
             return "ignored"
-        woke = self._wake()
         _LOG.info("linq webhook accepted woke=%s", "yes" if woke else "no")
         return "accepted"
 
@@ -298,12 +304,17 @@ def _parse_head(head: bytes):
     return method, target.split("?", 1)[0], headers
 
 
-def _event_type(body: bytes):
+def _event(body: bytes):
+    """The event type, and the message id a reaction is on (a hint), or None."""
     try:
         value = json.loads(body)
     except ValueError, RecursionError:
-        return None
-    return value.get("event_type") if isinstance(value, dict) else None
+        return None, None
+    if not isinstance(value, dict):
+        return None, None
+    data = value.get("data")
+    hint = data.get("message_id") if isinstance(data, dict) else None
+    return value.get("event_type"), hint if isinstance(hint, str) else None
 
 
 def _response(status: int, text: str) -> bytes:
