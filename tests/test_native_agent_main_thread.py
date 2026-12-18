@@ -452,6 +452,7 @@ def test_stop_scope_queue_read_and_web_stop_notice():
             "preview": "input text",
             "sent_at": "2026-01-01T00:00:00.000000+00:00",
             "abort_requested": True,
+            "tapback": False,
         }
         assert [(i["event_id"], i["position"]) for i in snapshot["queue"]] == [
             (web.id, 1),

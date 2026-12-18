@@ -41,6 +41,7 @@ from .steps import (
     timing,
     view,
 )
+from .tapback import EVENT_PREFIX, REACT
 
 INTERRUPT_NOTICE = "interrupted; please send it again"
 STOP_NOTICE = "stopped from web"
@@ -96,13 +97,23 @@ class Media:
 
 
 @dataclass(frozen=True, slots=True)
+class Reaction:
+    """One reply.react of an event: a tapback on the event's own external message."""
+
+    id: str
+    type: str
+
+
+@dataclass(frozen=True, slots=True)
 class Outbound:
     id: str
     event_id: str
     external_thread: str
-    payload: str  # a media row's payload is its transcript text
+    payload: str  # a media or reaction row's payload is its transcript text
     presentation: Presentation
     media: Media | None = None
+    reaction: str | None = None  # a tapback type, sent to `reply_to`
+    reply_to: str | None = None  # the event's external message id
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,8 +164,29 @@ class ReplayTurn:
     usage_limit: UsageLimit | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class Interim:
+    """A running texted turn: when its next interim reply can be decided (D3).
+
+    `first`: no interim reply is decided yet, so the next one is texted.
+    `due`: else the earliest call start that can open INTERIM_GAP, or None
+    when the call of the last texted interim reply has no timing yet.
+    """
+
+    first: bool
+    due: datetime | None
+
+
 class ThreadInvariant(ValueError):
     pass
+
+
+class ReactRefused(Exception):
+    """reply.react has no text to land on (`MainThread.add_reaction`)."""
+
+    def __init__(self, code: Literal["no_active_event", "not_texted", "no_message"]):
+        super().__init__(code)
+        self.code = code
 
 
 class StopRefused(Exception):
@@ -226,6 +258,13 @@ _SCHEMA = (
         artifact_id TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL,
         size INTEGER NOT NULL
     )""",
+    # reply.react rows, bound like main_thread_media.
+    """CREATE TABLE IF NOT EXISTS main_thread_reactions (
+        seq INTEGER PRIMARY KEY,
+        id TEXT NOT NULL UNIQUE,
+        event_id TEXT NOT NULL REFERENCES main_thread_events(id),
+        reaction TEXT NOT NULL
+    )""",
     """CREATE INDEX IF NOT EXISTS main_thread_outbox
         ON main_thread_outbound(channel,seq) WHERE acknowledged_at IS NULL""",
     """CREATE UNIQUE INDEX IF NOT EXISTS main_thread_active ON main_thread_events((1))
@@ -293,7 +332,7 @@ def _open():
             ("main_thread_causes", ("expected_source", "owned_source", "owned_wake")),
             ("main_thread_terminals", ("requested_by",)),
             ("main_thread_aborts", ("requested_by",)),
-            ("main_thread_outbound", ("media_id",)),
+            ("main_thread_outbound", ("media_id", "reaction_id")),
         ):
             existing = {
                 row["name"] for row in db.execute(f"PRAGMA table_info({table})")
@@ -516,18 +555,21 @@ def _write_receipt(db, event, route, received, reason):
     )
 
 
-def _record_outbound(db, event_id, outbound_id, payload, media_id=None):
+def _record_outbound(
+    db, event_id, outbound_id, payload, media_id=None, reaction_id=None
+):
     if row := db.execute(
-        "SELECT event_id,payload,media_id FROM main_thread_outbound WHERE id=?",
+        """SELECT event_id,payload,media_id,reaction_id FROM main_thread_outbound
+        WHERE id=?""",
         (outbound_id,),
     ).fetchone():
-        if tuple(row) != (event_id, payload, media_id):
+        if tuple(row) != (event_id, payload, media_id, reaction_id):
             raise ValueError("Outbound ID already belongs to a different reply.")
         return
     inserted = db.execute(
-        """INSERT INTO main_thread_outbound(id,event_id,channel,payload,media_id)
-           SELECT ?,id,channel,?,? FROM main_thread_events WHERE id=?""",
-        (outbound_id, payload, media_id, event_id),
+        """INSERT INTO main_thread_outbound(id,event_id,channel,payload,media_id,
+           reaction_id) SELECT ?,id,channel,?,?,? FROM main_thread_events WHERE id=?""",
+        (outbound_id, payload, media_id, reaction_id, event_id),
     )
     if not inserted.rowcount:
         raise ValueError("Unknown source event.")
@@ -540,9 +582,11 @@ def _next_outbound(channel):
                       coalesce(w.format,e.format) AS format,
                       coalesce(w.verbosity,e.verbosity) AS verbosity,
                       coalesce(w.max_chunk_chars,e.max_chunk_chars) AS max_chunk_chars,
-                      m.id AS media,m.artifact_id,m.name,m.mime,m.size
+                      m.id AS media,m.artifact_id,m.name,m.mime,m.size,
+                      r.reaction,e.external_message_id
                FROM main_thread_outbound o JOIN main_thread_events e ON e.id=o.event_id
                LEFT JOIN main_thread_media m ON m.id=o.media_id
+               LEFT JOIN main_thread_reactions r ON r.id=o.reaction_id
                LEFT JOIN main_thread_reply_wakes rw ON rw.reply_id=o.id
                LEFT JOIN main_thread_wakes w ON w.id=rw.wake_id
                WHERE o.channel=? AND o.acknowledged_at IS NULL ORDER BY o.seq LIMIT 1""",
@@ -557,7 +601,9 @@ def _next_outbound(channel):
                 verbosity=row["verbosity"],
                 max_chunk_chars=row["max_chunk_chars"],
             ),
-            Media(*row[7:]) if row["media"] else None,
+            Media(*row[7:12]) if row["media"] else None,
+            row["reaction"],
+            row["external_message_id"] if row["reaction"] else None,
         )
 
 
@@ -864,6 +910,34 @@ class MainThread:
 
         return await self._db(write, write=True)
 
+    async def add_reaction(self, event_id, reaction) -> str:
+        """Bind one tapback to `event_id` while it is still active; its id.
+
+        Raises ReactRefused unless the event is an active iMessage event that a
+        text started: a tapback event names no message to react to.
+        """
+        id = uuid4().hex
+
+        def write(db):
+            row = db.execute(
+                """SELECT channel,external_message_id FROM main_thread_events
+                WHERE id=? AND state IN ('dispatching','running')""",
+                (event_id,),
+            ).fetchone()
+            if row is None:
+                raise ReactRefused("no_active_event")
+            if row[0] != "imessage":
+                raise ReactRefused("not_texted")
+            if not row[1] or row[1].startswith(EVENT_PREFIX):
+                raise ReactRefused("no_message")
+            db.execute(
+                "INSERT INTO main_thread_reactions(id,event_id,reaction) VALUES(?,?,?)",
+                (id, event_id, reaction),
+            )
+            return id
+
+        return await self._db(write, write=True)
+
     async def claim_next(self, *, join=None):
         """Claim the head of the queue. When the head is `join` (a held text),
         the texts of its chat queued right behind it join its turn: one
@@ -938,17 +1012,22 @@ class MainThread:
         def read(db):
             items = [
                 dict(row)
-                for row in db.execute("""SELECT e.id AS event_id,e.channel,e.state,
+                for row in db.execute(
+                    """SELECT e.id AS event_id,e.channel,e.state,
                     substr(e.text,1,120) AS preview,e.sent_at,
-                    a.event_id IS NOT NULL AS abort_requested
+                    a.event_id IS NOT NULL AS abort_requested,
+                    substr(e.external_message_id,1,?)=? AS tapback
                 FROM main_thread_events e LEFT JOIN main_thread_aborts a ON a.event_id=e.id
                 WHERE e.state IN ('queued','dispatching','running')
-                ORDER BY e.state='queued',e.sent_at,e.seq""")
+                ORDER BY e.state='queued',e.sent_at,e.seq""",
+                    (len(EVENT_PREFIX), EVENT_PREFIX),
+                )
             ]
             active = None
             queued = []
             for item in items:
                 item["abort_requested"] = bool(item["abort_requested"])
+                item["tapback"] = bool(item["tapback"])
                 if item["state"] == "queued":
                     item["position"] = len(queued) + 1
                     queued.append(item)
@@ -1057,8 +1136,12 @@ class MainThread:
 
         await self._db(write, write=True)
 
-    async def project(self, session, cursor, turns, next_cursor):
-        """Commit replayed turns."""
+    async def project(self, session, cursor, turns, next_cursor, running=None):
+        """Commit replayed turns, and text the running turn's decided interim
+        replies (`running`: its open tail as a ReplayTurn, terminal "running").
+
+        Returns the running turn's Interim, or None when no texted turn runs.
+        """
 
         def write(db):
             row = db.execute("""SELECT r.cursor,c.zeta_session FROM main_thread_runner r
@@ -1071,8 +1154,9 @@ class MainThread:
                 "UPDATE main_thread_runner SET cursor=?,phase='subscribed'",
                 (next_cursor,),
             )
+            return running and _project_running(db, session, running)
 
-        await self._db(write, write=True)
+        return await self._db(write, write=True)
 
 
 def _active(db):
@@ -1112,19 +1196,30 @@ def _joined(db, head):
 
 def _join_run(db, head):
     """The queued texts of `head`'s chat right behind it in dispatch order, up
-    to the first other event: a web event or another chat is never joined."""
+    to the first other event: a web event, another chat, or a tapback is never
+    joined, and a tapback head joins nothing."""
     route = db.execute(
-        "SELECT channel,external_thread FROM main_thread_events WHERE id=?", (head,)
+        "SELECT channel,external_thread,external_message_id FROM main_thread_events"
+        " WHERE id=?",
+        (head,),
     ).fetchone()
     run = []
-    if route is None or route["channel"] != "imessage":
+    if (
+        route is None
+        or route["channel"] != "imessage"
+        or route["external_message_id"].startswith(EVENT_PREFIX)
+    ):
         return run
     for row in db.execute(
-        """SELECT id,channel,external_thread FROM main_thread_events
-        WHERE state='queued' AND id<>? ORDER BY sent_at,seq""",
+        """SELECT id,channel,external_thread,external_message_id
+        FROM main_thread_events WHERE state='queued' AND id<>? ORDER BY sent_at,seq""",
         (head,),
     ):
-        if tuple(row)[1:] != tuple(route):
+        same_chat = (row["channel"], row["external_thread"]) == (
+            route["channel"],
+            route["external_thread"],
+        )
+        if not same_chat or row["external_message_id"].startswith(EVENT_PREFIX):
             break
         run.append(row["id"])
     return run
@@ -1203,7 +1298,8 @@ def _stop_requester(db, event):
     return row[0] if row else None
 
 
-def _notification_source(db, session, wake, associations):
+def _wake_sources(db, session, wake, associations):
+    """The accepted causes this wake can own, or () when it owns none. Reads only."""
     sources = []
     for notification, cause, kind, work in associations:
         row = db.execute(
@@ -1229,13 +1325,18 @@ def _notification_source(db, session, wake, associations):
             ),
         ).fetchone()
         if not row:
-            return NotificationSource()
+            return ()
         sources.append(row)
-    if not sources:
-        return NotificationSource()
     if len({(r["channel"], r["external_thread"]) for r in sources}) != 1:
-        return NotificationSource()
+        return ()
     if len({r["id"] for r in sources}) != len(sources):
+        return ()
+    return tuple(sources)
+
+
+def _notification_source(db, session, wake, associations):
+    sources = _wake_sources(db, session, wake, associations)
+    if not sources:
         return NotificationSource()
     for notification, cause, _, _ in associations:
         db.execute(
@@ -1383,14 +1484,22 @@ def _project_turn(db, conversation, session, turn):
         and _stop_requester(db, event["id"]) == "web"
     ):
         notice = ("main-stop-notice", STOP_NOTICE)
-    sent = _texted_replies(turn) if texted else ()
+    sent = _texted_replies(turn)[0] if texted else ()
     media = _turn_media(db, event["id"], turn) if event else ()
 
     def attach(position):
-        # The event's files after the steps before reply `position`: the web
-        # shows each; a texted event sends it after the replies before it.
+        # The event's files and tapbacks after the steps before reply
+        # `position`: the web shows each; a texted event sends it after the
+        # replies before it.
         for before, item in media:
             if before != position:
+                continue
+            if isinstance(item, Reaction):
+                id = key("main-reaction", item.id)
+                text = f"tapback {item.type}"
+                _project_message(db, conversation, message(id, "assistant", text))
+                if texted and not notice:
+                    _record_outbound(db, owner, id, text, reaction_id=item.id)
                 continue
             id = key("main-media", item.id)
             text = f"attached {item.name}"
@@ -1449,16 +1558,24 @@ def _project_turn(db, conversation, session, turn):
 
 
 def _turn_media(db, event_id, turn):
-    """(replies before it, Media) of each attach of the event, in turn order.
+    """(replies before it, Media or Reaction) of each attach and tapback of the
+    event, in turn order.
 
-    A reply.attach call whose result names the media id places it after the
-    replies before that call. An attach no call names (its result was lost)
-    follows the turn's last reply.
+    A reply.attach or reply.react call whose result names the row id places it
+    after the replies before that call. A row no call names (its result was
+    lost) follows the turn's last reply.
     """
     rows = {
         row["id"]: Media(*row)
         for row in db.execute(
             """SELECT id,artifact_id,name,mime,size FROM main_thread_media
+            WHERE event_id=? ORDER BY seq""",
+            (event_id,),
+        )
+    } | {
+        row["id"]: Reaction(*row)
+        for row in db.execute(
+            """SELECT id,reaction FROM main_thread_reactions
             WHERE event_id=? ORDER BY seq""",
             (event_id,),
         )
@@ -1468,7 +1585,7 @@ def _turn_media(db, event_id, turn):
         if (
             isinstance(step, Call)
             and step.name in _WRITE_TOOLS
-            and step.arguments.get("action") == ATTACH
+            and step.arguments.get("action") in (ATTACH, REACT)
             and (item := rows.pop(_attach_receipt(step.result), None))
         ):
             placed.append((min(step.replies_before, count), item))
@@ -1476,7 +1593,8 @@ def _turn_media(db, event_id, turn):
 
 
 def _attach_receipt(result):
-    """The media id a reply.attach result names (`tools`: {ok, receipt}), if any."""
+    """The row id a reply.attach or reply.react result names (`tools`: {ok,
+    receipt}), if any."""
     try:
         value = json.loads((result or {}).get("content") or "")
         id = value["receipt"]["id"] if value.get("ok") is True else None
@@ -1485,7 +1603,7 @@ def _attach_receipt(result):
         return None
 
 
-def _texted_replies(turn):
+def _texted_replies(turn, *, running=False):
     """The indexes of a texted turn's replies that go to its chat (D3).
 
     An interim reply is one a tool call follows in the turn; the final reply
@@ -1495,12 +1613,23 @@ def _texted_replies(turn):
     followed the last texted interim reply. Only durable history decides
     (zeta's tool_timing_v1 `started_at`), so a replay or a restart projects
     the same rows; a call without timing never opens the gap.
+
+    While the turn runs, only final decisions count: the open tail (a reply
+    no call follows yet) is undecided. Every other call has a durable result
+    (a later reply needs the next assistant message, which zeta writes after
+    every result), and a result's timing never changes, except for the
+    running last call, after which no reply follows yet. History only grows,
+    so each index decided while running is in the ended turn's set.
+    Returns (indexes, Interim of what the running turn can decide next).
     """
-    count, following = len(turn.replies), _following_calls(turn)
+    following = _following_calls(turn)
+    # While running, only replies a call follows can be decided: none is final.
+    count = len(following) if running else len(turn.replies)
+    final = None if running else count - 1
     sent, first, last = set(), True, None
     for index in range(count):
         call = following.get(index)
-        if call is None or index == count - 1:
+        if call is None or index == final:
             sent.add(index)
             continue
         started = timing(call)["started_at"]
@@ -1509,7 +1638,48 @@ def _texted_replies(turn):
             sent.add(index)
             last = at
         first = False
-    return sent
+    return sent, Interim(first, last and last + INTERIM_GAP)
+
+
+def _project_running(db, session, turn):
+    """Text the decided interim replies of a running texted turn now (D3).
+
+    The same outbound ids and payloads as _project_turn writes at the end, so
+    the end, a replay, or a restart finds each row and adds none; the web
+    transcript waits for the end. A reply texted here stays texted even when
+    the turn later ends with a notice. Returns the turn's Interim, or None
+    when the open tail is no running texted turn.
+    """
+    if turn.delivery_id:
+        event = db.execute(
+            """SELECT e.id,e.state,e.channel,r.delivery_id AS retry
+            FROM main_thread_events e LEFT JOIN main_thread_usage_retries r ON r.event_id=e.id
+            WHERE e.delivery_id=? OR r.delivery_id=?""",
+            (turn.delivery_id, turn.delivery_id),
+        ).fetchone()
+        if (
+            not event
+            or event["state"] != "running"
+            or (event["retry"] and turn.delivery_id != event["retry"])
+            or db.execute(
+                "SELECT 1 FROM main_thread_aborts WHERE event_id=?", (event["id"],)
+            ).fetchone()
+        ):
+            return None  # a stop's partial replies stay web-only
+        owner, channel = event["id"], event["channel"]
+    else:
+        wake = key("main-wake", session, turn.id)
+        sources = _wake_sources(db, session, wake, turn.associations)
+        if not sources:
+            return None
+        owner, channel = min(r["event_id"] for r in sources), sources[0]["channel"]
+    if channel == "web":
+        return None
+    sent, interim = _texted_replies(turn, running=True)
+    for index in sorted(sent):
+        source_id, text = turn.replies[index]
+        _record_outbound(db, owner, key("main-reply", session, source_id), text)
+    return interim
 
 
 def _following_calls(turn):

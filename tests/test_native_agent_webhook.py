@@ -84,16 +84,24 @@ class Listener:
 
     def __init__(self, environ=None, awake=True):
         self.wakes = 0
+        self.reactions = []
         self.awake = awake
         environ = {SECRET_ENV: SECRET} if environ is None else environ
         self.hooks = Webhooks(
-            {"message.received": lambda _data: self._wake()},
+            {
+                "message.received": lambda _data: self._wake(),
+                "reaction.added": self._react,
+            },
             environ=environ,
             now=lambda: NOW,
         )
 
     def _wake(self):
         self.wakes += 1
+        return self.awake
+
+    def _react(self, data):
+        self.reactions.append(data)
         return self.awake
 
     async def __aenter__(self):
@@ -227,15 +235,34 @@ def test_unset_or_invalid_secret_is_503(value, state):
 def test_other_events_and_a_disabled_channel_are_recorded_without_wake():
     async def check():
         async with Listener() as listener:
-            other = json.dumps({"event_type": "reaction.added"}).encode()
-            reply = await send(
-                listener.port, request(body=other, headers=signed(other))
-            )
-            assert reply == (200, b"ok") and listener.wakes == 0 and receipts() == 1
+            for n, event in enumerate(("message.read", "reaction.removed")):
+                other = json.dumps({"event_type": event}).encode()
+                headers = signed(other, id=f"msg_o{n}")
+                reply = await send(listener.port, request(body=other, headers=headers))
+                assert reply == (200, b"ok") and listener.wakes == 0
+            assert receipts() == 2
         async with Listener(awake=False) as off:
             headers = signed(id="msg_2")
             assert (await send(off.port, request(headers=headers)))[0] == 200
-            assert receipts() == 2  # recorded; the stopped channel wakes nothing
+            assert receipts() == 3  # recorded; the stopped channel wakes nothing
+
+    asyncio.run(within(check()))
+
+
+def test_a_reaction_hands_only_its_data_object_to_its_handler():
+    async def check():
+        async with Listener() as listener:
+            message_id = "feedbeef-1111-4222-8333-444455556666"
+            datas = ({"message_id": message_id}, {"message_id": 7})
+            for n, data in enumerate(datas):
+                body = json.dumps(
+                    {"event_type": "reaction.added", "data": data | {"x": "y"}}
+                ).encode()
+                headers = signed(body, id=f"msg_r{n}")
+                reply = await send(listener.port, request(body=body, headers=headers))
+                assert reply == (200, b"ok")
+            assert listener.reactions == [d | {"x": "y"} for d in datas]
+            assert listener.wakes == 0
 
     asyncio.run(within(check()))
 
@@ -415,6 +442,7 @@ def test_subscribe_saves_the_secret_to_env_and_never_prints_it(tmp_path, capsys)
         "target_url": "https://example.invalid/webhooks/linq?version=2026-02-03",
         "subscribed_events": [
             "message.received",
+            "reaction.added",
             "chat.typing_indicator.started",
             "chat.typing_indicator.stopped",
         ],
@@ -518,12 +546,13 @@ def test_subscribe_again_adds_missing_events_in_place(tmp_path):
     assert json.loads(fake.calls[1][2]) == {
         "subscribed_events": [
             "message.received",
+            "reaction.added",
             "chat.typing_indicator.started",
             "chat.typing_indicator.stopped",
         ]
     }
     assert env.read_text() == f"{SECRET_ENV}={SECRET}\n"  # the secret stays
-    assert "added chat.typing_indicator.started" in out.getvalue()
+    assert "added reaction.added,chat.typing_indicator.started" in out.getvalue()
 
     # Up to date: nothing is sent, and a rerun is not an error.
     full = subscription(subscribed_events=list(imessage.SUBSCRIBED_EVENTS))
@@ -672,6 +701,41 @@ def test_a_follow_up_during_the_hold_joins_the_held_turn(monkeypatch):
             assert rows("SELECT event_id,head_id FROM main_thread_joins") == [
                 {"event_id": second["id"], "head_id": head["id"]}
             ]
+
+    asyncio.run(within(check()))
+
+
+def test_a_tapback_never_holds_and_is_never_joined(monkeypatch):
+    """Only the sender's texts hold or join: a tapback queued during a hold ends
+    the wait and stays its own event after the held turn, and a tapback head is
+    neither held nor joins the texts behind it."""
+
+    async def check():
+        async with Typing(monkeypatch) as t:
+            await t.text(1)
+            t.advance(1)
+            await t.post(typing("started"))
+            assert await t.hold() == (20, True)
+            thread = events()[0]["external_thread"]
+            tap = await t.main.enqueue(
+                replace(
+                    web_event("tap", stamp=0),
+                    channel="imessage",
+                    external_thread=thread,
+                    external_message_id="tapback-1",
+                    sent_at=t.clock(),
+                )
+            )
+            assert await t.hold() == (0, True)  # the tapback ends the wait
+            assert (await t.claim()).joined == ()
+            assert [e["state"] for e in events()] == ["dispatching", "queued"]
+            t.advance(1)
+            await t.text(3)  # a text behind the tapback
+            await t.post(typing("started"))
+            queued = (await t.main.queue())["queue"]
+            assert len(queued) == 2 and queued[0]["event_id"] == tap.id
+            assert t.adapter.dispatch_hold(queued[:1]) == (0, False)
+            assert await t.main.join_run(tap.id) == []
 
     asyncio.run(within(check()))
 

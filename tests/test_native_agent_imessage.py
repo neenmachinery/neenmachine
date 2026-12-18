@@ -5,6 +5,7 @@ import logging
 import os
 import socket
 import traceback
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from threading import Event
 from uuid import uuid4
@@ -27,6 +28,7 @@ from nm_svc_agent.imessage import (
     inbound,
     parse_time,
     plain,
+    preview_link,
     sender_digest,
     utf16_units,
 )
@@ -525,6 +527,79 @@ def test_send_text_body_and_result():
     assert headers["Content-Type"] == "application/json"
 
 
+def test_send_link_body_and_validation():
+    fake = Fake((200, {"chat_id": CHAT, "message": {"id": MESSAGE}}))
+    key = idempotency_key("outbound-1", 0)
+    url = "https://example.com/a?b=1"
+    assert fake.client().send_link(CHAT, url, key) == MESSAGE
+    ((_, _, body, _),) = fake.calls
+    assert json.loads(body) == {
+        "message": {"parts": [{"type": "link", "value": url}], "idempotency_key": key}
+    }
+    for bad in ("https://host.tail0.ts.net/x", "see https://example.com", "http://a.b"):
+        with pytest.raises(ValueError):
+            fake.client().send_link(CHAT, bad, key)
+    assert len(fake.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://example.com",
+        "  https://example.com/path?q=1#frag\n",
+        "https://sub.example.co.uk/x",
+        "https://8.8.8.8/x",
+        "https://example.com./x",
+    ],
+)
+def test_preview_link_accepts_one_public_https_url(text):
+    assert preview_link(text) == text.strip()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "see https://example.com",
+        "https://example.com\nhttps://example.org",
+        "https://example.com and more",
+        "http://example.com",
+        "https://user:pw@example.com",
+        "https://user@example.com",
+        "https://example.com:8443/x",
+        "https://example.com:443/x",
+        "https://example.com:bad/x",
+        "https://machine.tail0.ts.net/p/1",
+        "https://machine.tail0.ts.net:10000/p/1",
+        "https://localhost/x",
+        "https://app.localhost/x",
+        "https://printer.local/",
+        "https://svc.internal/",
+        "https://nas.lan/",
+        "https://router.home.arpa/",
+        "https://intranet/",
+        "https://127.0.0.1/",
+        "https://10.0.0.5/",
+        "https://192.168.1.2/",
+        "https://169.254.1.1/",
+        "https://100.64.0.1/",
+        "https://127.1/",
+        "https://[::1]/",
+        "https://[fe80::1]/",
+        "https://[fd00::1]/",
+        "https://foo.ts.net\\.example.com/",
+        "https://127.0.0.1\\.example.com/",
+        "https://foo.ts.net%2e/",
+        "https://example.com:/",
+        "https:///path",
+        "https://bücher.example/",
+        "https://example.com/" + "a" * 2048,
+        "",
+    ],
+)
+def test_preview_link_refuses_anything_not_one_public_url(text):
+    assert preview_link(text) is None
+
+
 def test_send_text_validates_before_any_call():
     fake = Fake()
     client = fake.client()
@@ -931,6 +1006,7 @@ class FakeLinq:
         self.chats = [chat()]
         self.messages = {CHAT: []}
         self.sent = {}  # idempotency key -> (chat, text); Linq keeps the first
+        self.types = {}  # idempotency key -> part type
         self.posts = []  # every accepted POST, including idempotent repeats
         self.fail = []  # queued (status, payload) answers for the next calls
         self.actions = []  # (method, chat, leaf) of each read receipt or typing call
@@ -988,6 +1064,7 @@ class FakeLinq:
         key = sent["idempotency_key"]
         self.posts.append(key)
         self.sent.setdefault(key, (chat_id, sent["parts"][0]["value"]))
+        self.types.setdefault(key, sent["parts"][0]["type"])
         reply = {"chat_id": chat_id, "message": {"id": MESSAGE}}
         return 200, {}, json.dumps(reply).encode()
 
@@ -1300,6 +1377,62 @@ def test_a_long_reply_is_sent_whole_in_order_paced_and_resumes_after_restart():
     asyncio.run(within(check()))
 
 
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        ("https://example.com/story", "link"),
+        ("read this: https://example.com/story", "text"),
+        ("https://machine.tail0.ts.net/p/abc", "text"),
+        ("https://127.0.0.1:8080/x", "text"),
+    ],
+)
+def test_a_lone_public_link_reply_is_sent_as_a_link_part(text, kind):
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        await reply(main, await text_event(adapter, linq, clock), text)
+        await adapter.drain()
+        key = idempotency_key(rows("SELECT id FROM main_thread_outbound")[-1]["id"], 0)
+        assert linq.posts == [key] and linq.types == {key: kind}
+        assert linq.texts() == [text]
+        assert await main.next_outbound("imessage") is None
+
+    asyncio.run(within(check()))
+
+
+def test_a_refused_link_part_falls_back_once_to_text_across_restart(caplog):
+    caplog.set_level(logging.DEBUG)
+    url = "https://example.com/SENTINEL-URL"
+
+    async def check():
+        main, service, adapter, linq, clock = await setup()
+        await reply(main, await text_event(adapter, linq, clock), url)
+        key = idempotency_key(rows("SELECT id FROM main_thread_outbound")[-1]["id"], 0)
+        # Linq refuses the link part; the text fallback then fails retryably.
+        linq.fail = [(400, error(400, 1004)), (401, error(401, 1001))]
+        await adapter.drain()
+        assert linq.posts == [] and not linq.fail
+        # After a restart the link part is refused again and the fallback text
+        # reuses its derived key, so Linq keeps exactly one text.
+        restarted = IMessageAdapter(
+            service, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
+        )
+        clock.advance(hours=1)
+        await restarted.poll()
+        linq.fail = [(400, error(400, 1004))]
+        await restarted.drain()
+        assert linq.posts == [f"{key}-text"]
+        assert linq.types == {f"{key}-text": "text"} and linq.texts() == [url]
+        assert restarted.status()["counts"]["link_refused"] == 1
+        assert await main.next_outbound("imessage") is None
+        # A lost ack replays the same keys: still one text.
+        linq.fail = [(400, error(400, 1004))]
+        await restarted._send(CHAT, url, key)
+        assert linq.posts == [f"{key}-text"] * 2 and len(linq.sent) == 1
+        assert "SENTINEL-URL" not in caplog.text and "example.com" not in caplog.text
+
+    asyncio.run(within(check()))
+
+
 def test_a_rate_limited_send_waits_for_retry_after():
     async def check():
         main, _service, adapter, linq, clock = await setup()
@@ -1364,6 +1497,100 @@ def test_a_texted_turn_texts_one_interim_reply_unless_ten_minutes_passed(
             await adapter.drain()
             clock.advance(seconds=3)
         assert linq.texts() == texted
+
+    asyncio.run(within(check()))
+
+
+def test_a_running_texted_turn_texts_interim_replies_as_soon_as_decided():
+    """NM-257 S3b: the same D3 decision while the turn runs, one row each."""
+
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        event = await text_event(adapter, linq, clock)
+        delivery = rows(
+            "SELECT delivery_id FROM main_thread_events WHERE id=?", (event,)
+        )[0]["delivery_id"]
+        await main.claim_next()
+        await main.transition(event, "running")
+        await adapter.typing()
+        await cosmetics(adapter)
+        assert linq.actions == [READ, TYPING]
+        start = clock()
+
+        def call(n, minutes, ended=True):
+            done = tool_call(n, n + 1, start + timedelta(minutes=minutes))
+            return done if ended else replace(done, status="running", result=None)
+
+        async def running(replies, steps, cursor=None):
+            turn = ReplayTurn(None, "running", delivery, replies, steps=steps)
+            return await main.project("root", cursor, [], cursor, turn)
+
+        def texted():
+            return [
+                r["payload"] for r in rows("SELECT payload FROM main_thread_outbound")
+            ]
+
+        replies = tuple((f"r{n}", f"interim {n}") for n in range(5))
+        # The open tail (no call follows r0 yet) is undecided.
+        assert await running(replies[:1], ()) == main_thread.Interim(True, None)
+        assert texted() == []
+        # Its call runs: the first interim reply is texted at once.
+        interim = await running(replies[:1], (call(0, 0, ended=False),))
+        assert texted() == ["interim 0"] and interim.due is None
+        # Three interim replies within 10 min: only the first is texted.
+        steps = (call(0, 0), call(1, 2), call(2, 4))
+        interim = await running(replies[:3], steps)
+        assert texted() == ["interim 0"]
+        assert interim == main_thread.Interim(False, start + timedelta(minutes=10))
+        # Its typing goes on after the interim text went out (S1).
+        await adapter.drain()
+        await adapter.typing()
+        await cosmetics(adapter)
+        assert linq.texts()[-1] == "interim 0"
+        assert linq.actions == [READ, TYPING, TYPING]
+        # A call still running cannot open the gap: undecided, not refused.
+        await running(replies[:4], (*steps, call(3, 11, ended=False)))
+        assert texted() == ["interim 0"]
+        # Past 10 min: that interim reply is texted while the turn runs.
+        steps = (*steps, call(3, 11))
+        await running(replies[:4], steps)
+        assert texted() == ["interim 0", "interim 3"]
+        before = rows("SELECT * FROM main_thread_outbound ORDER BY seq")
+        await running(replies[:4], steps)  # a restart's replay: the same rows
+        assert rows("SELECT * FROM main_thread_outbound ORDER BY seq") == before
+        # A web stop pending on the event: a now decidable interim stays web-only.
+        await main.cancel(event, channel="web", expect="running")
+        assert await running(replies[:5], (*steps, call(4, 22))) is None
+        assert rows("SELECT * FROM main_thread_outbound ORDER BY seq") == before
+        # The end adds the final reply only; the web transcript has every one.
+        end = ReplayTurn("t", "completed", delivery, replies, steps=steps)
+        await main.project("root", None, [end], end.id)
+        assert texted() == ["interim 0", "interim 3", "interim 4"]
+        assert sorted(main_thread._texted_replies(end)[0]) == [0, 3, 4]
+        await main.project("root", end.id, [end], end.id)
+        assert texted() == ["interim 0", "interim 3", "interim 4"]
+        web = rows("SELECT text FROM messages WHERE role='assistant' ORDER BY rowid")
+        assert [row["text"] for row in web] == [text for _, text in replies]
+
+    asyncio.run(within(check()))
+
+
+def test_a_running_web_turn_texts_nothing():
+    async def check():
+        main, _service, _adapter, _linq, _clock = await setup()
+        item = await main.enqueue(web_event(1))
+        await main.claim_next()
+        await main.transition(item.id, "running")
+        turn = ReplayTurn(
+            None,
+            "running",
+            item.delivery_id,
+            (("r0", "looking"),),
+            steps=(tool_call(0, 1, datetime(2026, 1, 1, tzinfo=UTC)),),
+        )
+        assert await main.project("root", None, [], None, turn) is None
+        assert rows("SELECT * FROM main_thread_outbound") == []
+        assert rows("SELECT * FROM messages WHERE role='assistant'") == []
 
     asyncio.run(within(check()))
 

@@ -7,7 +7,7 @@ import secrets
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
-from . import media
+from . import media, tapback
 from .registry import (
     ALLOWLIST,
     MAX_BODY,
@@ -21,6 +21,9 @@ from .registry import (
 
 MCP_PATH = "/agent/api/mcp"
 NM_QUERY, NM_WRITE, NM_DESCRIBE = "nm_query", "nm_write", "nm_describe"
+# The nm_write actions this process answers itself, by name: each module has
+# `prepare`, `DESCRIPTION`, and `SCHEMA`.
+HOST_ACTIONS = {media.ATTACH: media, tapback.REACT: tapback}
 
 
 def definitions():
@@ -38,7 +41,7 @@ def definitions():
                             for row in ALLOWLIST
                             if kind is None or row.kind is kind
                         ]
-                        + ([media.ATTACH] if kind is not QUERY else []),
+                        + (list(HOST_ACTIONS) if kind is not QUERY else []),
                     },
                 }
                 | ({"params": {"type": "object"}} if kind else {}),
@@ -81,7 +84,7 @@ def selection(tool, args):
 def failure(code, name=None, *, issues=(), read_after=None):
     kind = (
         WRITE
-        if name == media.ATTACH
+        if name in HOST_ACTIONS
         else next((row.kind for row in ALLOWLIST if row.name == name), None)
         if type(name) is str
         else None
@@ -95,7 +98,9 @@ def failure(code, name=None, *, issues=(), read_after=None):
             "wrong_tool": "This name is not available through that tool.",
             "outcome_unknown": "The action may have run.",
             "conflict": "The target has changed.",
-            "no_active_event": "Attach only while answering an event: no event is active.",
+            "no_active_event": "Only while answering an event: no event is active.",
+            "not_texted": "React only to an event that came by text.",
+            "no_message": "This event has no text to react to; reply in words.",
             "path_refused": "Attach a regular file under the agent workspace or data directory, not a secret.",
             "too_large": "The file is over 25 MB.",
             "unsupported_type": "Attach a JPEG, PNG, GIF, HEIC, WebP, PDF, CSV, text, vCard, or iCalendar file.",
@@ -201,8 +206,8 @@ class Tools:
                 name, values = selection(kind, args)
                 if kind == NM_WRITE:
                     validated = (
-                        media.prepare(values)
-                        if name == media.ATTACH
+                        HOST_ACTIONS[name].prepare(values)
+                        if name in HOST_ACTIONS
                         else self.registry.prepare_write(name, values)
                     )
                     value = (
@@ -222,12 +227,12 @@ class Tools:
                         value = await asyncio.to_thread(
                             self.registry.query, name, values
                         )
-                elif name == media.ATTACH:
+                elif name in HOST_ACTIONS:
                     value = {
                         "name": name,
                         "kind": WRITE.value,
-                        "description": media.DESCRIPTION,
-                        "params_schema": media.SCHEMA,
+                        "description": HOST_ACTIONS[name].DESCRIPTION,
+                        "params_schema": HOST_ACTIONS[name].SCHEMA,
                     }
                 else:
                     value = self.registry.describe(name)
