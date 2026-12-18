@@ -171,6 +171,12 @@ async function overflow(page) {
   })
 }
 
+// NM-254: blank scroll space past the last row (a visually hidden word laid out past a clipped line), in px.
+const phantom = (page) => page.locator('.agent-history').evaluate((el) => {
+  const list = el.querySelector(':scope > ol')
+  return el.scrollHeight - Math.max(el.clientHeight, Math.ceil(list.offsetTop + list.offsetHeight))
+})
+
 const focusName = (page) => page.evaluate(() => {
   const el = document.activeElement
   return `${el?.localName} ${el?.getAttribute('aria-label') ?? el?.textContent?.trim().slice(0, 40) ?? ''}`
@@ -371,13 +377,21 @@ async function scenarios(browser, origin, viewport) {
     await page.keyboard.press('Enter')
     const steps = group.locator('.agent-step')
     await steps.nth(4).waitFor()
+    assert.ok(await phantom(page) <= 1, `opening a group adds no blank scroll space (${await phantom(page)} px)`)
     assert.ok(await ringShown(page), 'the group summary shows the focus ring')
     assert.equal(await steps.locator('details[open]').count(), 0, 'every step starts closed')
     const ok = steps.nth(0).locator('summary').first()
-    // The accessible name is the summary text: name, args, status word, result, duration.
-    assert.match(await ok.textContent(), /^bash\(git status --short\) done M web\/src\/pages\/AgentSteps\.tsx1\.2s$/)
-    assert.match(await steps.nth(1).innerText(), /bash\(false\) failed boom/)
-    assert.match(await steps.nth(2).innerText(), /bash\(sleep 99\) canceled/)
+    // The accessible name: name, status word, duration, then the cut argument and result. The visible line is hidden from it.
+    const name = (n) => steps.nth(n).locator('summary > .sr-only').first().textContent()
+    const shown = (n) => steps.nth(n).locator('summary > [aria-hidden="true"].line-clamp-2').first().textContent()
+    assert.equal(await name(0), 'bash, done, 1.2s, git status --short, M web/src/pages/AgentSteps.tsx')
+    assert.equal(await shown(0), 'bash(git status --short) M web/src/pages/AgentSteps.tsx')
+    assert.equal(await name(1), 'bash, failed, <0.1s, false, boom: exit status 1')
+    assert.equal(await shown(1), 'bash(false) failed boom: exit status 1')
+    // A result that only says "canceled" is not shown again after the status word.
+    assert.equal(await name(2), 'bash, canceled, 3.0s, sleep 99')
+    assert.equal(await shown(2), 'bash(sleep 99) canceled')
+    assert.equal(await name(3), `read, done, <0.1s, ${'x'.repeat(80)}…, line 1: ok`)
     assert.equal(await steps.nth(1).locator('.text-danger').count(), 2, 'danger tone only on the failed glyph and word')
     for (const n of [0, 1, 2, 3, 4]) {
       const height = await steps.nth(n).locator('summary').first().evaluate((el) => el.getBoundingClientRect().height)
@@ -399,19 +413,23 @@ async function scenarios(browser, origin, viewport) {
     await full.waitFor()
     assert.equal(await full.getAttribute('open'), null, 'full output starts closed')
     const preview = await steps.nth(1).locator('pre:not([tabindex])', { hasText: 'boom' }).textContent()
-    assert.ok(preview.length <= 400 && preview.startsWith('boom: exit status 1'), `bounded preview (${preview.length})`)
+    assert.ok(preview.length <= 400 && preview.startsWith('boom: exit status 1') && preview.endsWith('…'), `bounded preview with a cut marker (${preview.length})`)
+    assert.equal(await full.locator('summary').innerText(), 'full output · 81 lines')
     await full.locator('summary').focus()
     await page.keyboard.press('Enter')
     const block = full.locator('pre[tabindex="0"]', { hasText: 'boom' })
     await block.focus()
-    for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowDown')
-    await page.waitForFunction(() => document.activeElement?.scrollTop > 0)
+    assert.equal(await full.locator('pre[tabindex="0"]').count(), 1, 'the full output has only the clipped stderr, not the short arguments')
+    // WebKit can drop the first key presses after a programmatic focus: press until the block moves (at most 2 s).
+    for (let end = Date.now() + 2000; Date.now() < end && !(await block.evaluate((el) => el.scrollTop > 0));) await page.keyboard.press('ArrowDown')
+    assert.ok(await block.evaluate((el) => document.activeElement === el && el.scrollTop > 0), 'ArrowDown scrolls the focused full output')
     assert.equal(await block.evaluate((el) => getComputedStyle(el).overflowX === 'hidden' || el.scrollWidth <= el.clientWidth), true)
     // A 5,000-character unbroken argument wraps in the summary, the preview, and the full output.
     await steps.nth(3).locator('summary').first().click()
     await steps.nth(3).getByText('the text was cut before it was stored.').waitFor()
     await steps.nth(3).getByText('full output').click()
     await steps.nth(3).locator('pre[tabindex="0"]').first().waitFor()
+    assert.ok(await phantom(page) <= 1, `no blank scroll space with steps open (${await phantom(page)} px)`)
   })
 
   await step('a 256-step turn opens at once', async (page) => {
@@ -419,7 +437,9 @@ async function scenarios(browser, origin, viewport) {
     const started = Date.now()
     await group.locator('summary').first().click()
     await group.locator('.agent-step').nth(255).waitFor()
-    assert.ok(Date.now() - started < 2000, `256 steps rendered in ${Date.now() - started} ms`)
+    const ms = Date.now() - started
+    assert.ok(ms < 2000, `256 steps rendered in ${ms} ms`)
+    console.log(`  256 steps rendered in ${ms} ms`)
   })
 
   await step('a live step ticks; the end frame and its commit keep it open and focused', async (page) => {
@@ -432,7 +452,7 @@ async function scenarios(browser, origin, viewport) {
     const live = group.locator('.agent-step').first()
     const summary = live.locator('summary').first()
     const first = await summary.textContent()
-    assert.match(first, /^bash\(sleep 9\) running\d+s$/)
+    assert.match(await summary.locator('.sr-only').textContent(), /^bash, running, \d+s, sleep 9$/)
     await page.waitForFunction((text) => document.querySelector('.agent-tool-group:last-of-type .agent-step summary')?.textContent !== text, first, { timeout: 3000 })
     await summary.focus()
     await page.keyboard.press('Enter')
@@ -441,13 +461,46 @@ async function scenarios(browser, origin, viewport) {
     const done = stepTool('live-1', 'bash', 'done', { args: 'sleep 9', result: 'slept', exit_code: 0, started_at: started, duration_ms: 9000 })
     emit('tool', done)
     await live.locator('pre', { hasText: 'slept' }).waitFor()
-    await live.getByText('9.0s').waitFor()
+    await live.locator('summary .tabular-nums', { hasText: '9.0s' }).waitFor()
     emit('message', stepRow(done))
     await page.waitForTimeout(300)
     assert.equal(await live.locator('details').first().getAttribute('open'), '', 'the commit keeps the step open')
-    assert.equal(await page.evaluate(() => document.activeElement?.closest('.agent-step')?.textContent.startsWith('bash(sleep 9)')), true, 'focus stays on the step')
+    assert.equal(await page.evaluate(() => document.activeElement?.closest('.agent-step')?.textContent.startsWith('bash, done')), true, 'focus stays on the step')
     assert.equal(await group.locator('.agent-step').count(), 1, 'the committed row replaces the live one')
     assert.deepEqual(fx.stepReads, ['live-1', 'live-1'], 'one fetch while running, one after it ended')
+  })
+
+  await step('a commit of the user row, a step, a reply, a step keeps both groups and steps open, focus kept', async (page) => {
+    const started = new Date(Date.now() - 5000).toISOString()
+    const live = (id) => stepTool(id, 'bash', 'running', { args: `echo ${id}`, started_at: started })
+    const done = (id) => stepTool(id, 'bash', 'done', { args: `echo ${id}`, result: id, exit_code: 0, started_at: started, duration_ms: 2000 })
+    fx.liveSteps = Object.fromEntries(['live-a', 'live-b'].map((id) => [id, { args: { text: `echo ${id}`, truncated: false } }]))
+    emit('tool', live('live-a'))
+    emit('tool', live('live-b'))
+    const group = page.locator('.agent-tool-group').last()
+    await group.filter({ hasText: /· 2 steps/ }).waitFor()
+    await group.locator('summary').first().click()
+    const stepOf = (id) => page.locator('.agent-step').filter({ hasText: `echo ${id}` })
+    for (const id of ['live-a', 'live-b']) {
+      await stepOf(id).locator('summary').first().click()
+      await stepOf(id).getByText('no result yet.').waitFor()
+    }
+    await stepOf('live-a').locator('summary').first().focus()
+    // The real commit order: the turn's user row first, then its rows one by one.
+    emit('message', message('u-live', 'user', 'echo both', { delivery_id: 'd-live', state: 'sent' }))
+    emit('message', stepRow(done('live-a')))
+    emit('message', message('a-between', 'assistant', 'between the steps'))
+    emit('message', stepRow(done('live-b')))
+    await page.getByText('between the steps').waitFor()
+    await page.waitForTimeout(300)
+    for (const id of ['live-a', 'live-b']) {
+      const owner = page.locator('.agent-tool-group').filter({ has: stepOf(id) })
+      assert.equal(await owner.count(), 1, `${id} is in one group`)
+      assert.equal(await owner.locator('details').first().getAttribute('open'), '', `the group of ${id} stays open`)
+      assert.equal(await stepOf(id).locator('details').first().getAttribute('open'), '', `${id} stays open`)
+    }
+    assert.equal(await page.locator('.agent-tool-group').filter({ has: stepOf('live-a') }).filter({ has: stepOf('live-b') }).count(), 0, 'the reply splits the group')
+    assert.equal(await page.evaluate(() => document.activeElement?.matches('.agent-step summary') && document.activeElement.textContent.includes('echo live-a')), true, 'focus stays on the step summary')
   })
 
   await step('steps survive an SSE disconnect (Last-Event-ID) and a reload', async (page) => {
@@ -653,7 +706,8 @@ async function scenarios(browser, origin, viewport) {
     // A row from before NM-254 shows its stored name and status, no args, and does not open.
     await page.locator('.agent-tool-group summary').first().click()
     const legacy = page.locator('.agent-step').first()
-    assert.equal(await legacy.textContent(), 'tickets.list done')
+    assert.equal(await legacy.locator('.sr-only').textContent(), 'tickets.list, done')
+    assert.equal(await legacy.locator('[aria-hidden="true"].line-clamp-2').textContent(), 'tickets.list')
     assert.equal(await legacy.locator('details').count(), 0)
     assert.equal(await page.getByRole('button', { name: /^(new|send)/ }).count(), 0)
     assert.deepEqual(await overflow(page), [], 'legacy detail overflow')

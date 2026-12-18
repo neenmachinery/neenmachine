@@ -12,6 +12,7 @@ const messages = [
   { id: 'u-1', role: 'user', text: 'check the repo', state: 'sent', delivery_id: 'd-1', tool: null },
   step('step-ok', 'done', 'git status --short', 'M web/src/pages/AgentSteps.tsx', 1200),
   step('step-long', 'error', 'z'.repeat(5000), 'boom', 80),
+  step('step-big', 'done', 'w'.repeat(5000), 'ok', 20),
   { id: 'a-1', role: 'assistant', text: 'one change.', state: null, delivery_id: null, tool: null },
 ]
 const detail = { args: { text: 'z'.repeat(5000), truncated: false }, result: { text: '', truncated: false, exit_code: 1, stdout: '', stderr: Array.from({ length: 60 }, (_, n) => `line ${n} ${'q'.repeat(n % 7 ? 2 : 400)}`).join('\n'), cwd_after: null, images: 0 } }
@@ -19,6 +20,11 @@ const detail = { args: { text: 'z'.repeat(5000), truncated: false }, result: { t
 const overflow = (dock) => dock.evaluate((root) => [root, ...root.querySelectorAll('*')].filter((el) => el.getBoundingClientRect().width > 1 && !el.closest('.sr-only')
   && (/^(auto|scroll|hidden|clip)$/.test(getComputedStyle(el).overflowX) || el.matches('pre')) && el.scrollWidth > el.clientWidth)
   .map((el) => `${el.localName}.${[...el.classList].slice(0, 2).join('.')} ${el.clientWidth}<${el.scrollWidth}`))
+// NM-254: the scroller grows only by its rows; nothing (a visually hidden status word) reaches past the last one.
+const phantom = (dock) => dock.locator('.agent-history').evaluate((el) => {
+  const list = el.querySelector(':scope > ol')
+  return el.scrollHeight - Math.max(el.clientHeight, Math.ceil(list.offsetTop + list.offsetHeight))
+})
 let streams = 0
 const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: 0 }, plugins: [{
   name: 'dock-fixture', configurePreviewServer(server) {
@@ -65,13 +71,16 @@ try {
           // Steps in the dock: closed by default; opened, a long argument and its full output wrap.
           const group = dock.locator('.agent-tool-group')
           assert.equal(await group.locator('details[open]').count(), 0)
-          assert.match(await group.locator('summary').first().innerText(), /2 steps · 1 failed · 1\.3s/)
+          assert.match(await group.locator('summary').first().innerText(), /3 steps · 1 failed · 1\.3s/)
           await group.locator('summary').first().click()
+          await group.locator('.agent-step').nth(2).waitFor()
+          assert.ok(await phantom(dock) <= 1, `no blank scroll space past the rows (${await phantom(dock)} px)`)
           const long = group.locator('.agent-step').nth(1)
           await long.locator('summary').first().click()
           await long.getByText('full output').click()
           await long.locator('pre[tabindex="0"]').nth(1).waitFor()
           assert.deepEqual(await overflow(dock), [], 'no sideways scroll in the dock')
+          assert.ok(await phantom(dock) <= 1, `no blank scroll space with a step open (${await phantom(dock)} px)`)
           await composer.focus()
           await composer.press('Escape')
           await dock.waitFor({ state: 'hidden' })

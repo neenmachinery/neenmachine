@@ -8,11 +8,11 @@ type Row = { type: 'message'; message: Message } | { type: 'tools'; key: string;
 function groupRows(messages: Message[], tools: Tool[]) {
   const rows: Row[] = []
   let activity: Extract<Row, { type: 'tools' }> | undefined
-  // One group per run of steps between other rows, keyed by the row before it, so a live step and its committed row share it.
-  let after = 'initial'
+  // One group per run of steps between other rows, keyed by its first step: call ids are the same live and committed,
+  // so the group keeps its node (and focus) when the turn's user row is committed before it.
   const add = (tool: Tool) => {
     if (!activity) {
-      activity = { type: 'tools', key: `tool:${after}`, tools: [] }
+      activity = { type: 'tools', key: `tool:${tool.call_id}`, tools: [] }
       rows.push(activity)
     }
     activity.tools.push(tool)
@@ -21,7 +21,6 @@ function groupRows(messages: Message[], tools: Tool[]) {
     if (message.tool) add(message.tool)
     else {
       rows.push({ type: 'message', message })
-      after = message.id
       activity = undefined
     }
   }
@@ -32,10 +31,13 @@ function groupRows(messages: Message[], tools: Tool[]) {
 
 const followDistance = 48
 
-function useScrollFollow(hasRows: boolean) {
+// Follows the bottom while the view is there, for new content only: a disclosure the user opens (and what it loads) grows
+// the list in place. `content` changes when rows arrive or the streamed reply grows.
+function useScrollFollow(hasRows: boolean, content: number) {
   const scroll = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLOListElement>(null)
   const follow = useRef(true)
+  const hold = useRef(false)
   const measuredBottom = useRef(0)
   const [showJump, setShowJump] = useState(false)
 
@@ -45,7 +47,7 @@ function useScrollFollow(hasRows: boolean) {
     const resize = () => {
       const bottom = Math.max(0, box.scrollHeight - box.clientHeight)
       // Measure against the old bottom: growth is not a scroll away from the latest reply.
-      if (follow.current) {
+      if (follow.current && !hold.current) {
         box.scrollTop = bottom
       }
       measuredBottom.current = bottom
@@ -56,8 +58,17 @@ function useScrollFollow(hasRows: boolean) {
     const observer = new ResizeObserver(resize)
     observer.observe(box)
     observer.observe(list.current)
-    return () => observer.disconnect()
+    // A click on a summary (also Enter or Space) is a user toggle.
+    const toggle = (event: MouseEvent) => { if ((event.target as Element).closest('summary')) hold.current = true }
+    const rows = list.current
+    rows.addEventListener('click', toggle, true)
+    return () => {
+      observer.disconnect()
+      rows.removeEventListener('click', toggle, true)
+    }
   }, [hasRows])
+  // Runs before the observer sees the new size.
+  useLayoutEffect(() => { hold.current = false }, [content])
 
   function onScroll(event: UIEvent<HTMLDivElement>) {
     const box = event.currentTarget
@@ -70,6 +81,7 @@ function useScrollFollow(hasRows: boolean) {
   function jumpToBottom() {
     const box = scroll.current!
     follow.current = true
+    hold.current = false
     box.focus({ preventScroll: true })
     box.scrollTop = box.scrollHeight
     setShowJump(false)
@@ -82,14 +94,17 @@ export type TranscriptView = {
   messages: Message[]; tools: Tool[]; partial?: { id: string; text: string }; running: boolean; loaded: boolean
 }
 
-// Which disclosures are open, by row id. Everything starts closed; the state outlives a row's live-to-committed swap.
+// Which disclosures are open, by call id. Everything starts closed; the state outlives a row's live-to-committed swap.
 function useDisclosures(): Disclosures {
   const [open, setOpenIds] = useState<ReadonlySet<string>>(() => new Set())
-  const setOpen = useCallback((id: string, value: boolean) => setOpenIds((ids) => {
-    if (ids.has(id) === value) return ids
+  const setOpen = useCallback((change: string | readonly string[], value: boolean) => setOpenIds((ids) => {
+    const changed = (typeof change === 'string' ? [change] : change).filter((id) => ids.has(id) !== value)
+    if (!changed.length) return ids
     const next = new Set(ids)
-    if (value) next.add(id)
-    else next.delete(id)
+    for (const id of changed) {
+      if (value) next.add(id)
+      else next.delete(id)
+    }
     return next
   }), [])
   return useMemo(() => ({ isOpen: (id: string) => open.has(id), setOpen }), [open, setOpen])
@@ -106,13 +121,14 @@ export function AgentTranscript({ view, sending, readStep }: { view: TranscriptV
   if (partial) rows.push({ type: 'message', message: { ...partial, role: 'assistant', state: null, tool: null, delivery_id: null } })
 
   const hasRows = rows.length > 0
-  const { scroll, list, showJump, onScroll, jumpToBottom } = useScrollFollow(hasRows)
+  const content = messages.length + tools.length + (partial?.text.length ?? 0) + (thinking ? 1 : 0)
+  const { scroll, list, showJump, onScroll, jumpToBottom } = useScrollFollow(hasRows, content)
 
   return <div className="relative flex min-h-0 flex-1"><div className="agent-history relative flex min-h-0 flex-1 flex-col overflow-auto overscroll-contain [overflow-anchor:none] [scrollbar-gutter:stable] focus-visible:-outline-offset-[8px]" ref={scroll} role="region" aria-label="message history" tabIndex={0}
     onScroll={onScroll}>
     {hasRows ? <ol className="mx-auto my-0 box-border flex w-full max-w-[46rem] flex-none list-none flex-col gap-[26px] px-gutter pt-[28px] pb-[44px] [.agent-dock_&]:gap-[18px] [.agent-dock_&]:pt-[18px] [.agent-dock_&]:pb-[28px] [@media(max-width:700px)]:gap-[20px] [@media(max-width:700px)]:pt-[18px] [@media(max-width:700px)]:pb-[28px]" role="list" ref={list}>
       {rows.map((row) => {
-        if (row.type === 'tools') return <ActivityGroup key={row.key} id={row.key} tools={row.tools} read={readStep} cache={cache} disclosures={disclosures} />
+        if (row.type === 'tools') return <ActivityGroup key={row.key} tools={row.tools} read={readStep} cache={cache} disclosures={disclosures} />
         const { message } = row
         if (message.role === 'assistant') {
           const streaming = message.id === partial?.id
