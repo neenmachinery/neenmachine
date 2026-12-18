@@ -11,9 +11,10 @@ type Read<T> = (id: string, signal: AbortSignal) => Promise<T>
 // The steps endpoint, read as a tool call's detail or a reasoning block's full text.
 export type Readers = { step: Read<StepDetail>; reasoning: Read<ReasoningDetail> }
 // Fetched details: a step's by id and status (opening fetches once, and once more after a running step ends), a committed
-// reasoning block's full text by id.
-export type DetailCache = { steps: Map<string, StepDetail>; reasoning: Map<string, ReasoningDetail> }
-export const detailCache = (): DetailCache => ({ steps: new Map(), reasoning: new Map() })
+// reasoning block's full text by id. `shown`: a live block's full text as last shown, kept on screen when its row commits
+// until the read answers.
+export type DetailCache = { steps: Map<string, StepDetail>; reasoning: Map<string, ReasoningDetail>; shown: Map<string, string> }
+export const detailCache = (): DetailCache => ({ steps: new Map(), reasoning: new Map(), shown: new Map() })
 
 const summaryStyle = `relative box-border flex min-h-target-pointer w-full cursor-pointer list-none items-start gap-[6px] px-[4px] py-[10px]
   pointer-coarse:min-h-target-coarse pointer-coarse:py-[12px] outline-none focus-visible:focus-indicator hover:bg-hover hover:text-fg
@@ -197,23 +198,32 @@ function Step({ tool, read, cache, disclosures }: { tool: Tool; read?: Readers; 
   </details></li>
 }
 
-// A reasoning block's preview, by the server's rule for its row (`steps.reasoning_view`): the first 280 characters,
-// then the cut marker. A committed row's text is that preview already.
+// A reasoning block's preview, by the server's rule for its row (`steps.reasoning_view`): the first 280 characters (code
+// points), cut back to the last space, tab, or newline in their last 20 when there is one, then the cut marker. A
+// committed row's text is that preview already.
 const reasoningChars = 280
+const reasoningWord = 20
 function reasoningPreview(reasoning: Reasoning) {
   if (!reasoning.live) return { text: reasoning.text, clipped: reasoning.clipped }
-  const body = reasoning.text.trim()
-  const clipped = body.length > reasoningChars
-  return { text: clipped ? `${body.slice(0, reasoningChars).trimEnd()}…` : body, clipped }
+  const chars = Array.from(reasoning.text.trim())
+  if (chars.length <= reasoningChars) return { text: chars.join(''), clipped: false }
+  const kept = chars.slice(0, reasoningChars)
+  const space = Math.max(...[' ', '\t', '\n'].map((c) => kept.lastIndexOf(c)))
+  const end = space >= reasoningChars - reasoningWord && space > 0 ? space : reasoningChars
+  return { text: `${kept.slice(0, end).join('').trimEnd()}…`, clipped: true }
 }
-const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
+// The one-line label and the accessible name: one line, without the `**` pairs of a Codex summary's bold title.
+const oneLine = (text: string) => text.replace(/\*\*(.+?)\*\*/g, '$1').replace(/\s+/g, ' ').trim()
 const fullTextStyle = `${readingStyle} m-0 max-h-[24rem] overflow-y-auto whitespace-pre-wrap text-muted outline-none focus-visible:focus-indicator`
 
-// The full text: a live block's own, a committed block's read once it opens.
+// The full text: a live block's own, a committed block's read once it opens. When a live block commits, its text stays
+// until the read answers, so the region keeps its node, height, scroll offset, and focus.
 function FullReasoning({ reasoning, read, cache }: { reasoning: Reasoning; read?: Readers; cache: DetailCache }) {
   const loaded = useLoaded(cache.reasoning, reasoning.id, reasoning.id, reasoning.live ? undefined : read?.reasoning)
-  const text = reasoning.live ? reasoning.text.trim() : loaded.value?.text
-  if (loaded.failed) return <p className={`${label} flex flex-wrap items-center gap-x-2`}>could not load the reasoning.<Button onClick={(event) => {
+  if (reasoning.live) cache.shown.set(reasoning.id, reasoning.text.trim())
+  else if (loaded.value) cache.shown.delete(reasoning.id)
+  const text = reasoning.live ? reasoning.text.trim() : loaded.value?.text ?? cache.shown.get(reasoning.id)
+  if (loaded.failed && text == null) return <p className={`${label} flex flex-wrap items-center gap-x-2`}>could not load the reasoning.<Button onClick={(event) => {
     event.currentTarget.closest('details')?.querySelector('summary')?.focus()
     loaded.retry()
   }}>retry</Button></p>
@@ -235,7 +245,8 @@ function ReasoningStep({ reasoning, streaming, read, cache, disclosures }: {
       <span className="sr-only">reasoning{reasoning.summary && ', summary'}{line && `, ${cut(line)}`}</span>
       <span className={`${markStyle} [&>.glyph]:size-[13px]`}>{streaming ? spinner : <Glyph name="more" />}</span>
       <span className="line-clamp-2 min-w-0 flex-1 wrap-anywhere" aria-hidden="true">
-        <span className="text-fg">reasoning</span>{reasoning.summary && <span> summary</span>}{line && <span> {line}</span>}
+        {/* Open, the body below shows the preview: the label alone. */}
+        <span className="text-fg">reasoning</span>{reasoning.summary && <span> summary</span>}{line && !open && <span> {line}</span>}
       </span>
       <Glyph name="chevron" />
     </summary>

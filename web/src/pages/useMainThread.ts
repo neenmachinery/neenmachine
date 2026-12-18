@@ -14,7 +14,7 @@ type State = {
   // The last turn a stop ended, for one polite line; a new object each time, so the same preview is said again.
   stopped?: { preview: string }
 }
-type Action = { snapshot: MainSnapshot } | { event: MainEvent } | { dismissStop: true } | { cancelled: string }
+type Action = { snapshot: MainSnapshot } | { event: MainEvent } | { dismissStop: true } | { cancelled: string } | { settled: true }
 const initial: State = { messages: [], live: [], queue: [], active: null, warnings: [], status: { state: 'ready' }, hasOlder: false }
 
 const upsert = <T,>(rows: T[], item: T, same: (row: T) => boolean) =>
@@ -27,7 +27,8 @@ function settleQueue(state: State, next: QueueState): State {
   const running = !!next.active
   const stoppedItem = ended?.reason === 'user_stop'
     ? [state.active, ...state.queue].find((row) => row?.event_id === ended.event_id) : undefined
-  // A step's commit can arrive after the queue says its turn ended: ended steps and reasoning stay until it replaces them.
+  // A step's commit can arrive after the queue says its turn ended: ended steps and reasoning stay until it replaces them
+  // (reasoning at most until the idle settle in `useMainThread`).
   return { ...state, queue: next.queue, active: next.active, stoppedFromWeb: stopped,
     stopped: stoppedItem ? { preview: stoppedItem.preview } : state.stopped,
     partial: running ? state.partial : undefined,
@@ -71,6 +72,7 @@ function apply(state: State, event: MainEvent): State {
 
 function reduce(state: State, action: Action): State {
   if ('dismissStop' in action) return { ...state, stoppedFromWeb: undefined }
+  if ('settled' in action) return state.active ? state : { ...state, live: state.live.filter((step) => step.kind !== 'reasoning') }
   // A confirmed cancel: the item is gone even before the stream's queue event (which may be late while reconnecting).
   if ('cancelled' in action) return { ...state, queue: state.queue.filter((item) => item.event_id !== action.cancelled) }
   if ('event' in action) return apply(state, action.event)
@@ -162,6 +164,7 @@ function useDelivery() {
   }
 }
 
+const settleGrace = 2_000
 export function useMainThread(enabled: boolean) {
   const [state, dispatch] = useReducer(reduce, initial)
   const [link, setLink] = useState<Link>('connecting')
@@ -206,6 +209,15 @@ export function useMainThread(enabled: boolean) {
     void connect()
     return () => { stop.abort(); clearTimeout(retry) }
   }, [enabled])
+
+  // Live reasoning whose commit never comes (an interrupted turn keys its rows by its delivery; the step cap can leave a
+  // block out) goes once the queue is idle and no row has arrived for a moment. A normal commit replaces it well before.
+  const idleReasoning = !state.active && state.live.some((step) => step.kind === 'reasoning')
+  useEffect(() => {
+    if (!idleReasoning) return
+    const timer = setTimeout(() => dispatch({ settled: true }), settleGrace)
+    return () => clearTimeout(timer)
+  }, [idleReasoning, state.live])
 
   // Writes in flight, read synchronously: a second key press before the next render must not send a second write.
   const inFlight = useRef(new Set<string>())
