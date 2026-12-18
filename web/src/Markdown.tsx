@@ -105,7 +105,12 @@ function Mermaid({ code, auto }: { code: string; auto: boolean }) {
       const { default: mermaid } = await import('mermaid')
       mermaid.initialize(mermaidConfig(dark))
       await mermaid.parse(code)
-      const drawn = await mermaid.render(`mermaid-${++mermaidCount}`, code)
+      // Mermaid lays out in a scratch element; in the body it would make the page scroll for a few frames, and the
+      // page scrollbar would narrow the whole app. A fixed, clipped, hidden host keeps the scratch out of the page.
+      const host = document.body.appendChild(document.createElement('div'))
+      host.style.cssText = 'position:fixed;top:0;left:0;right:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none'
+      let drawn
+      try { drawn = await mermaid.render(`mermaid-${++mermaidCount}`, code, host) } finally { host.remove() }
       if (live) setSvg(drawn.svg)
     }).catch(() => live && setFailed(true))
     return () => { live = false }
