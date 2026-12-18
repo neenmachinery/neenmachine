@@ -5,13 +5,15 @@ import logging
 import os
 import socket
 import traceback
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from threading import Event
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import httpx2
 import pytest
 from nm_core.agent import WEBHOOK_PORT_ENV
+from nm_core.db import connect, transaction
 from nm_svc_agent import imessage, main_thread
 from nm_svc_agent.imessage import (
     Config,
@@ -935,6 +937,9 @@ class FakeLinq:
         self.fail = []  # queued (status, payload) answers for the next calls
         self.actions = []  # (method, chat, leaf) of each read receipt or typing call
         self.action_errors = []  # queued exceptions or (status, payload, headers)
+        self.ids = {}  # idempotency key -> the Linq message id of its send
+        self.status = {}  # Linq message id -> delivery_status (default delivered)
+        self.checks = []  # the message id of each status GET
 
     def inbound(self, n, text=BODY, *, at, chat_id=CHAT, **changes):
         record = (
@@ -974,6 +979,11 @@ class FakeLinq:
                 {},
                 json.dumps({"chats": self.chats, "next_cursor": None}).encode(),
             )
+        if method == "GET" and path.startswith("/messages/"):
+            id = path.rsplit("/", 1)[1]
+            self.checks.append(id)
+            status = self.status.get(id, "delivered")
+            return 200, {}, json.dumps({"id": id, "delivery_status": status}).encode()
         chat_id = path.split("/")[2]
         if method == "GET":
             newest = sorted(
@@ -988,7 +998,8 @@ class FakeLinq:
         key = sent["idempotency_key"]
         self.posts.append(key)
         self.sent.setdefault(key, (chat_id, sent["parts"][0]["value"]))
-        reply = {"chat_id": chat_id, "message": {"id": MESSAGE}}
+        self.ids.setdefault(key, str(uuid5(NAMESPACE_URL, key)))
+        reply = {"chat_id": chat_id, "message": {"id": self.ids[key]}}
         return 200, {}, json.dumps(reply).encode()
 
 
@@ -1317,6 +1328,166 @@ def test_a_rate_limited_send_waits_for_retry_after():
     asyncio.run(within(check()))
 
 
+# NM-257 A5: a failed send is retried once, then noted in the web transcript.
+
+
+def notices():
+    return [r["text"] for r in rows("SELECT text FROM messages WHERE role='notice'")]
+
+
+def live_notices(service):
+    return [
+        data["text"]
+        for _, kind, data in service._frames
+        if kind == "message" and data["role"] == "notice"
+    ]
+
+
+def test_a_failed_text_is_retried_once_with_a_new_key_then_noted_once(caplog):
+    caplog.set_level(logging.DEBUG, logger="nm_core")
+
+    async def check():
+        main, service, adapter, linq, clock = await setup()
+        await reply(main, await text_event(adapter, linq, clock), BODY)
+        await adapter.drain()
+        first = linq.posts[-1]
+        linq.status[linq.ids[first]] = "failed"
+        clock.advance(minutes=1)
+        await adapter.poll()  # a message.failed wake: GET the status
+        assert linq.checks == [linq.ids[first]]
+        # A restart before the retry goes out sends it once, with a new key.
+        restarted = IMessageAdapter(
+            service, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
+        )
+        await restarted.poll()
+        await restarted.drain()
+        assert linq.texts() == [BODY, BODY] and len(set(linq.posts)) == 2
+        retry = linq.posts[-1]
+        assert retry != first
+        outbound = rows("SELECT id FROM main_thread_outbound")[-1]["id"]
+        assert retry == idempotency_key(f"retry-{outbound}", 0)
+        # A lost record of the retry sends it again with the same key: Linq
+        # makes no second text, and nothing reserves a third send.
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            db.execute("UPDATE imessage_delivery SET message_id=NULL")
+        clock.advance(seconds=3)
+        await restarted.drain()
+        assert linq.posts == [first, retry, retry] and linq.texts() == [BODY, BODY]
+        await restarted.drain()
+        assert notices() == []
+        # The retry fails too: one host notice, live and in the transcript.
+        linq.status[linq.ids[retry]] = "failed"
+        clock.advance(minutes=1)
+        await restarted.poll()
+        expected = [f"imessage delivery failed: {BODY}"]
+        assert notices() == expected and live_notices(service) == expected
+        for _ in range(3):
+            clock.advance(minutes=2)
+            await restarted.poll()
+            await restarted.drain()
+        assert notices() == expected and len(linq.posts) == 3
+        assert rows("SELECT * FROM imessage_delivery") == []
+        counts = restarted.status()["counts"]
+        assert counts["delivery_failed"] == 1 and counts["delivery_noted"] == 1
+        assert adapter.status()["counts"]["delivery_failed"] == 1
+        assert counts["delivery_retried"] >= 1
+        return json.dumps(counts), [*linq.ids.values(), *linq.posts]
+
+    status, ids = asyncio.run(within(check()))
+    leaks(status, caplog.text)
+    assert "imessage delivery failed attempt=" in caplog.text
+    for value in ids:  # no Linq message id or idempotency key in a log line
+        assert value not in caplog.text and value not in status
+
+
+def test_a_delivered_text_needs_nothing_and_checks_stay_bounded():
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        turn = await reply(main, await text_event(adapter, linq, clock), "answer")
+        await adapter.drain()
+        clock.advance(minutes=1)
+        await adapter.poll()
+        assert len(linq.checks) == 1 and linq.texts() == ["answer"]
+        assert rows("SELECT * FROM imessage_delivery") == []
+        # A part that stays `sent` (an SMS fallback) is checked at most once a
+        # minute, and only for its 30 minute window.
+        event = await text_event(adapter, linq, clock, 2)
+        await reply(main, event, "second", cursor=turn)
+        clock.advance(seconds=3)
+        await adapter.drain()
+        linq.status[linq.ids[linq.posts[-1]]] = "sent"
+        checks = len(linq.checks)
+        for _ in range(4):
+            await adapter.poll()  # wakes within the same minute
+        assert len(linq.checks) == checks + 1
+        for _ in range(40):
+            clock.advance(minutes=1)
+            await adapter.poll()
+        assert len(linq.checks) - checks <= 31
+        assert rows("SELECT * FROM imessage_delivery") == []
+        assert notices() == [] and linq.texts() == ["answer", "second"]
+
+    asyncio.run(within(check()))
+
+
+def test_a_status_pass_makes_a_bounded_number_of_gets():
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        event = await text_event(adapter, linq, clock)
+        await reply(main, event, "word " * 500 * 12)  # 12 texts
+        for _ in range(12):
+            await adapter.drain()
+            clock.advance(seconds=3)
+        assert len(linq.posts) == 12
+        for key in linq.posts:
+            linq.status[linq.ids[key]] = "sent"
+        clock.advance(minutes=1)
+        await adapter.poll()
+        assert len(linq.checks) == 10
+        assert imessage.STATUS_CHECKS == 10
+
+    asyncio.run(within(check()))
+
+
+def test_every_dropped_reply_is_noted_once_on_the_web():
+    async def check():
+        main, service, adapter, linq, clock = await setup()
+        # Linq refuses the text for good (the carrier opt-out code).
+        turn = await reply(main, await text_event(adapter, linq, clock), "refused")
+        linq.fail = [(403, error(403, 2024))]
+        await adapter.drain()
+        assert await main.next_outbound("imessage") is None
+        assert notices() == ["imessage delivery failed: refused"]
+        # A reply to a chat that is not the verified direct chat.
+        clock.advance(minutes=1)
+        other = await main.enqueue(web_event(8, channel="imessage", route=OTHER_CHAT))
+        await reply(main, other.id, "elsewhere", cursor=turn)
+        await adapter.drain()
+        await adapter.drain()
+        assert await main.next_outbound("imessage") is None
+        assert notices() == [
+            "imessage delivery failed: refused",
+            "imessage delivery failed: elsewhere",
+        ]
+        assert live_notices(service) == notices()
+        assert adapter.status()["counts"]["delivery_noted"] == 2
+
+    asyncio.run(within(check()))
+
+
+def test_a_long_reply_is_noted_without_its_whole_text():
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        await reply(main, await text_event(adapter, linq, clock), "x " * 400)
+        linq.fail = [(404, error(404, 2001))]
+        await adapter.drain()
+        (text,) = notices()
+        assert text.startswith("imessage delivery failed: x x") and text.endswith("…")
+        assert len(text) < 120
+
+    asyncio.run(within(check()))
+
+
 def tool_call(n, replies_before, at):
     stamp = at.isoformat()
     result = {"content": "ok", "started_at": stamp, "ended_at": stamp}
@@ -1476,6 +1647,7 @@ def test_attachment_long_text_and_carrier_stop():
         await adapter.drain()
         assert "after STOP" not in linq.texts()
         assert await main.next_outbound("imessage") is None
+        assert notices() == ["imessage delivery failed: after STOP"]
         # A later normal text ends the opt-out.
         linq.inbound(4, "hello again", at=clock())
         await adapter.poll()

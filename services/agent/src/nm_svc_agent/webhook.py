@@ -40,7 +40,8 @@ BODY_SECONDS = 1
 LINGER_SECONDS = 1
 CONCURRENCY = 8
 KEEP = timedelta(hours=24)
-WAKE_EVENT = "message.received"
+# A new text wakes the inbound read; a failed send wakes the delivery check.
+WAKE_EVENTS = ("message.received", "message.failed")
 COUNT_CAP = 2**31 - 1
 
 _LOG = logging.getLogger("nm_core.agent.webhook")
@@ -264,7 +265,7 @@ class Webhooks:
         self._last_at = now.isoformat()
         if not new:
             return "replayed"
-        if _event_type(body) != WAKE_EVENT:
+        if _event_type(body) not in WAKE_EVENTS:
             return "ignored"
         woke = self._wake()
         _LOG.info("linq webhook accepted woke=%s", "yes" if woke else "no")

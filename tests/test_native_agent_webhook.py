@@ -224,10 +224,15 @@ def test_other_events_and_a_disabled_channel_are_recorded_without_wake():
                 listener.port, request(body=other, headers=signed(other))
             )
             assert reply == (200, b"ok") and listener.wakes == 0 and receipts() == 1
+            # A failed send wakes the poll too: it checks recent delivery status.
+            failed = json.dumps({"event_type": "message.failed"}).encode()
+            headers = signed(failed, id="msg_failed")
+            reply = await send(listener.port, request(body=failed, headers=headers))
+            assert reply == (200, b"ok") and listener.wakes == 1
         async with Listener(awake=False) as off:
             headers = signed(id="msg_2")
             assert (await send(off.port, request(headers=headers)))[0] == 200
-            assert receipts() == 2  # recorded; the stopped channel wakes nothing
+            assert receipts() == 3  # recorded; the stopped channel wakes nothing
 
     asyncio.run(within(check()))
 
@@ -405,7 +410,7 @@ def test_subscribe_saves_the_secret_to_env_and_never_prints_it(tmp_path, capsys)
     body = json.loads(fake.calls[1][2])
     assert body == {
         "target_url": "https://example.invalid/webhooks/linq?version=2026-02-03",
-        "subscribed_events": ["message.received"],
+        "subscribed_events": ["message.received", "message.failed"],
         "phone_numbers": [LINE],
     }
     assert fake.calls[1][1] == "/api/partner/v3/webhook-subscriptions"
