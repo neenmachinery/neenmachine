@@ -82,39 +82,6 @@ ALLOWLIST = (
 
 # fmt: on
 
-
-@dataclass(frozen=True)
-class Local:
-    """A query answered in this process, never over loopback HTTP, so its data
-    has no route on the gateway. `handler` is `module:function`, imported on the
-    first call and called without arguments; its result is the tool result.
-    `shown` replaces the result in step rows: the transcript keeps no value."""
-
-    name: str
-    description: str
-    handler: str
-    shown: str
-    kind: Kind = QUERY
-
-
-LOCAL = (
-    Local(
-        "location.current",
-        "Read the user's current location from the Find My share with the iMessage line: age_s, lat and lon (3 decimals), locality and address when known, or none with a reason.",
-        "nm_svc_agent.location:current",
-        "read location",
-    ),
-)
-CATALOG = (*ALLOWLIST, *LOCAL)
-# Tool name -> the text step rows show instead of its result.
-SHOWN = MappingProxyType({row.name: row.shown for row in LOCAL})
-_LOCAL_SCHEMA = {
-    "type": "object",
-    "properties": {},
-    "required": [],
-    "additionalProperties": False,
-}
-
 # Relative to each service's fixed /api prefix. Services without profiles cannot register.
 PERMANENT = frozenset(
     {
@@ -528,20 +495,11 @@ class ValidatedWrite:
 
 
 class Registry:
-    def __init__(self, manifests, rows=ALLOWLIST, local=LOCAL):
+    def __init__(self, manifests, rows=ALLOWLIST):
         self._manifests = dict(manifests)
         self._routes = {}
         self._entries = {}
         used = set()
-        for row in local:
-            if (
-                row.name in self._entries
-                or not re.fullmatch(r"[a-z_]+(?:\.[a-z_]+)+", row.name)
-                or row.kind is not QUERY
-                or not row.shown
-            ):
-                raise ValueError("duplicate or invalid local resource")
-            self._entries[row.name] = (row, None)
         for row in rows:
             if row.name in self._entries or not re.fullmatch(
                 r"[a-z_]+(?:\.[a-z_]+)+", row.name
@@ -605,9 +563,7 @@ class Registry:
             if contracts.keys() != expected:
                 raise ValueError("unexpected variants")
             self._entries[row.name] = (row, contracts)
-        for row, contracts in self._entries.values():
-            if contracts is None:
-                continue
+        for row, _ in self._entries.values():
             if row.kind is WRITE and not self.is_query(row.read_after):
                 raise ValueError("expected allowlisted read-after")
             if row.method == "DELETE" and not self.is_write(row.restore):
@@ -639,16 +595,13 @@ class Registry:
 
     def describe(self, name):
         row, contracts = self._lookup(name)
-        schema = (
-            _LOCAL_SCHEMA
-            if contracts is None
-            else next(iter(contracts.values())).schema
-        )
         return {
             "name": name,
             "kind": row.kind.value,
             "description": row.description,
-            "params_schema": json.loads(json.dumps(schema)),
+            "params_schema": json.loads(
+                json.dumps(next(iter(contracts.values())).schema)
+            ),
         }
 
     def _prepare(self, name, params, kind):
@@ -801,18 +754,6 @@ class Registry:
             raise ValueError("preflight route mismatch")
 
     def query(self, name, params):
-        row, contracts = self._lookup(name, QUERY)
-        if contracts is None:
-            if type(params) is not dict:
-                raise RegistryError("invalid_params", name)
-            if params:
-                raise RegistryError(
-                    "invalid_params",
-                    name,
-                    [{"path": "params", "message": "Remove fields not in the schema."}],
-                )
-            module, function = row.handler.split(":")
-            return _cap(getattr(import_module(module), function)())
         row, call = self._prepare(name, params, QUERY)
         return self._execute(row, call)
 

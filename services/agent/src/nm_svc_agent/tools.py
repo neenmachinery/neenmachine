@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 
 from . import media
 from .registry import (
-    CATALOG,
+    ALLOWLIST,
     MAX_BODY,
     MAX_RESULT_TEXT,
     QUERY,
@@ -35,7 +35,7 @@ def definitions():
                         "type": "string",
                         "enum": [
                             row.name
-                            for row in CATALOG
+                            for row in ALLOWLIST
                             if kind is None or row.kind is kind
                         ]
                         + ([media.ATTACH] if kind is not QUERY else []),
@@ -82,7 +82,7 @@ def failure(code, name=None, *, issues=(), read_after=None):
     kind = (
         WRITE
         if name == media.ATTACH
-        else next((row.kind for row in CATALOG if row.name == name), None)
+        else next((row.kind for row in ALLOWLIST if row.name == name), None)
         if type(name) is str
         else None
     )
