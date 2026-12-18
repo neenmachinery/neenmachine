@@ -26,6 +26,7 @@ from .steps import Call, detail, view
 
 INTERRUPT_NOTICE = "interrupted; please send it again"
 STOP_NOTICE = "stopped from web"
+FAILURE_NOTICE = "could not complete this request; please try again"
 # Terminal reasons of a stop: a cancel before send or an explicit abort.
 STOP_REASONS = ("cancelled_before_send", "user_stop")
 
@@ -1131,13 +1132,25 @@ def _project_turn(db, conversation, session, turn, observed):
         _project_message(
             db, conversation, message(id, "user", event["text"], delivery_id=delivery)
         )
-        if limit := turn.usage_limit:
+        if (limit := turn.usage_limit) and not turn.replies:
+            # A limit that hits after the turn already replied falls through:
+            # that text is the event's one reply, with no retry and no notice.
             _project_steps(db, conversation, session, turn.steps, observed)
-            if (
-                limit.alternative
-                and not event["retry"]
-                and not _stop_requester(db, event["id"])
-            ):
+            requester = _stop_requester(db, event["id"])
+            if requester:
+                # A requested stop wins over the limit: one text, not two. An
+                # iMessage stop was confirmed when it was asked; a web stop of a
+                # text event sends the usual stop notice.
+                if requester == "web" and event["channel"] != "web":
+                    _record_outbound(
+                        db,
+                        event["id"],
+                        key("main-stop-notice", event["id"]),
+                        STOP_NOTICE,
+                    )
+                _transition(db, event["id"], "cancelled", "user_stop")
+                return
+            if limit.alternative and not event["retry"]:
                 # Cursor and successor delivery identity commit together. Neither a
                 # socket loss nor a lost send acknowledgement can create a third attempt.
                 db.execute(
@@ -1221,17 +1234,6 @@ def _project_turn(db, conversation, session, turn, observed):
     if notice:
         _record_outbound(db, owner, key(notice[0], event["id"]), notice[1])
     if event:
-        if turn.terminal == "error" and not turn.replies:
-            # A disconnected client may miss the live-only account_limit hint.
-            _failure_reply(
-                db,
-                conversation,
-                event["id"],
-                channel,
-                "could not complete this request; please try again",
-                "error",
-            )
-            return
         state = {
             "completed": "completed",
             "user_stop": "cancelled",
@@ -1241,7 +1243,25 @@ def _project_turn(db, conversation, session, turn, observed):
         }.get(turn.terminal)
         if state is None:
             raise ThreadInvariant("unknown delivery outcome")
-        _transition(db, event["id"], state, turn.terminal)
+        requested = turn.terminal == "user_stop" and _stop_requester(db, event["id"])
+        if turn.usage_limit and not requested:
+            state, reason = "failed", "account_limit"
+        else:
+            reason = turn.terminal
+        if not (turn.replies or notice or requested):
+            # Every accepted event ends with one reply or notice on its channel:
+            # zeta can end a turn with no text, or as user_stop with nobody
+            # asking. A disconnected client may also miss account_limit.
+            _failure_reply(
+                db,
+                conversation,
+                event["id"],
+                channel,
+                FAILURE_NOTICE,
+                "no_reply" if turn.terminal == "completed" else turn.terminal,
+            )
+            return
+        _transition(db, event["id"], state, reason)
 
 
 def step_id(session, call_id):

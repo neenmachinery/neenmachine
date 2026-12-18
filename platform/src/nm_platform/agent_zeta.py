@@ -123,7 +123,7 @@ def _environment(data):
 
 
 # Storage writer epoch for zeta.rev. A pin that changes it must review rollout.
-STORAGE_EPOCH = 17
+STORAGE_EPOCH = 18
 _STORAGE_HINT = "keep agent stopped and inspect or restore the complete zeta home"
 
 
@@ -180,15 +180,15 @@ def _check_storage(repo, home):
         if first_entry is None:
             return
         raise ValueError(f"missing {manifest} in a nonempty home; {_STORAGE_HINT}")
-    if epoch == 16:
+    if epoch == STORAGE_EPOCH - 1:
         executable = _pinned_release(repo) / ".venv/bin/zeta"
         raise ValueError(
-            f"{home} is at epoch 16; stop agent and agent-zeta with bin/nm down agent, "
+            f"{home} is at epoch {epoch}; stop agent and agent-zeta with bin/nm down agent, "
             "verify a full owner-only backup, and verify the exact pinned release. "
             "If absent, provision and verify that exact release offline first. "
             "With both jobs stopped, run offline:\n"
             f"env {shlex.quote(f'ZETA_HOME={home}')} {shlex.quote(str(executable))} "
-            "storage-format advance --expected-epoch 16 --target-epoch 17"
+            f"storage-format advance --expected-epoch {epoch} --target-epoch {STORAGE_EPOCH}"
         )
     if epoch != STORAGE_EPOCH:
         raise ValueError(

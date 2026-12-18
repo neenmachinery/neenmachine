@@ -522,9 +522,13 @@ def test_approval_carrier_reconciles_and_next_event_dispatches(tmp_path):
         assert (await main.checkpoint())["block"] is None
         assert peer.sends == [web.delivery_id, queued.delivery_id]
         assert rows("SELECT id,state FROM main_thread_events ORDER BY seq") == [
-            {"id": web.id, "state": "cancelled"},
+            {"id": web.id, "state": "failed"},
             {"id": queued.id, "state": "completed"},
         ]
+        # The lost turn ended with no reply: its channel gets one notice.
+        assert rows("SELECT text FROM messages WHERE role='assistant' ORDER BY rowid")[
+            0
+        ] == {"text": "could not complete this request; please try again"}
 
     run_peer(tmp_path, test, CarrierPeer)
 
