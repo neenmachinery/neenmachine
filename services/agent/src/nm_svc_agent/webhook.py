@@ -41,8 +41,9 @@ BODY_SECONDS = 1
 LINGER_SECONDS = 1
 CONCURRENCY = 8
 KEEP = timedelta(hours=24)
-WAKE_EVENT = "message.received"
-REACTION_EVENT = "reaction.added"
+# A new text wakes the inbound read, a failed send the delivery check, and a
+# tapback the read of the message it is on.
+WAKE_EVENTS = ("message.received", "message.failed", "reaction.added")
 COUNT_CAP = 2**31 - 1
 
 _LOG = logging.getLogger("nm_core.agent.webhook")
@@ -136,12 +137,12 @@ def _record(digest: str, now: datetime) -> bool:
 
 
 class Webhooks:
-    """Decide one webhook request and keep the counts. `wake` starts a poll and
-    returns false when the channel is disabled (the webhook is still recorded)."""
+    """Decide one webhook request and keep the counts. `wake(event_type, hint)`
+    starts a poll and returns false when the channel is disabled (the webhook is still recorded)."""
 
     def __init__(
         self,
-        wake: Callable[..., bool],
+        wake: Callable[[str, str | None], bool],
         *,
         environ: Mapping[str, str] | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -266,13 +267,10 @@ class Webhooks:
         self._last_at = now.isoformat()
         if not new:
             return "replayed"
-        event_type, hint = _event(body)
-        if event_type == WAKE_EVENT:
-            woke = self._wake()
-        elif event_type == REACTION_EVENT:
-            woke = self._wake(hint)
-        else:
+        event, hint = _event(body)
+        if event not in WAKE_EVENTS:
             return "ignored"
+        woke = self._wake(event, hint if event == "reaction.added" else None)
         _LOG.info("linq webhook accepted woke=%s", "yes" if woke else "no")
         return "accepted"
 

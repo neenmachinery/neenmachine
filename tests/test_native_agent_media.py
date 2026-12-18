@@ -19,6 +19,7 @@ from test_native_agent_imessage import (
     SECRETS,
     Clock,
     FakeLinq,
+    notices,
     setup,
     text_event,
     within,
@@ -442,6 +443,7 @@ def test_a_file_that_keeps_failing_is_dropped_and_the_next_reply_goes_out(artifa
             clock.advance(minutes=6)
         assert ("text", "after") in linq.log, "a failing file blocks the outbox"
         assert "media" not in linq.steps()
+        assert notices() == ["imessage delivery failed: attached shot.png"]
         assert await main.next_outbound("imessage") is None
         assert rows("SELECT * FROM imessage_media") == []
         # Every attachment created for it is deleted from Linq.
@@ -451,5 +453,58 @@ def test_a_file_that_keeps_failing_is_dropped_and_the_next_reply_goes_out(artifa
         deleted = {entry[1] for entry in linq.log if entry[0] == "delete"}
         assert created and created == deleted
         assert rows("SELECT * FROM imessage_attachment_trash") == []
+
+    asyncio.run(within(check()))
+
+
+def test_a_failed_file_is_sent_once_more_while_linq_holds_it(artifacts):
+    async def check():
+        clock = Clock()
+        linq = MediaLinq(clock)
+        main, service, adapter, _, _ = await setup(linq, clock)
+        event = await text_event(adapter, linq, clock)
+        await running(main, event)
+        value = await attach(service, artifact_id=media_artifact(artifacts))
+        await project(main, event, (), (attach_call(1, 0, value),))
+        await drain(adapter, clock)
+        assert linq.steps().count("media") == 1
+        linq.status[CHAT] = "failed"  # MediaLinq answers every media send with CHAT
+        clock.advance(minutes=1)
+        await adapter.poll()
+        await drain(adapter, clock)
+        # The same attachment again, under a new key; the upload is not repeated.
+        assert linq.steps().count("media") == 2 and linq.steps().count("put") == 1
+        assert notices() == []
+        clock.advance(minutes=1)
+        await adapter.poll()  # failed again: noted once, never a third send
+        await drain(adapter, clock)
+        assert linq.steps().count("media") == 2
+        assert notices() == ["imessage delivery failed: attached shot.png"]
+        # The retry keeps the file for its own DELETE_AFTER_SEND, then deletes it.
+        clock.advance(minutes=10)
+        await drain(adapter, clock, times=2)
+        assert linq.steps().count("delete") == 1
+
+    asyncio.run(within(check()))
+
+
+def test_a_failed_file_linq_no_longer_holds_is_noted_without_a_retry(artifacts):
+    async def check():
+        clock = Clock()
+        linq = MediaLinq(clock)
+        main, service, adapter, _, _ = await setup(linq, clock)
+        event = await text_event(adapter, linq, clock)
+        await running(main, event)
+        value = await attach(service, artifact_id=media_artifact(artifacts))
+        await project(main, event, (), (attach_call(1, 0, value),))
+        await drain(adapter, clock)
+        clock.advance(minutes=11)
+        await drain(adapter, clock, times=1)  # the attachment is deleted from Linq
+        assert linq.steps().count("delete") == 1
+        linq.status[CHAT] = "failed"
+        await adapter.poll()
+        await drain(adapter, clock)
+        assert linq.steps().count("media") == 1
+        assert notices() == ["imessage delivery failed: attached shot.png"]
 
     asyncio.run(within(check()))

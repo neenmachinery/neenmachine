@@ -85,7 +85,8 @@ class Listener:
         environ = {SECRET_ENV: SECRET} if environ is None else environ
         self.hooks = Webhooks(self._wake, environ=environ, now=lambda: NOW)
 
-    def _wake(self, message_id=None):
+    def _wake(self, event, message_id):
+        assert event in ("message.received", "message.failed", "reaction.added")
         self.wakes += 1
         self.hints.append(message_id)
         return self.awake
@@ -227,10 +228,16 @@ def test_other_events_and_a_disabled_channel_are_recorded_without_wake():
                 reply = await send(listener.port, request(body=other, headers=headers))
                 assert reply == (200, b"ok") and listener.wakes == 0
             assert receipts() == 2
+            # A failed send wakes the poll too: it checks recent delivery status.
+            failed = json.dumps({"event_type": "message.failed"}).encode()
+            headers = signed(failed, id="msg_failed")
+            reply = await send(listener.port, request(body=failed, headers=headers))
+            assert reply == (200, b"ok") and listener.wakes == 1
+            assert listener.hints == [None] and receipts() == 3
         async with Listener(awake=False) as off:
             headers = signed(id="msg_2")
             assert (await send(off.port, request(headers=headers)))[0] == 200
-            assert receipts() == 3  # recorded; the stopped channel wakes nothing
+            assert receipts() == 4  # recorded; the stopped channel wakes nothing
 
     asyncio.run(within(check()))
 
@@ -330,7 +337,7 @@ def test_webhook_wake_and_backstop_poll_admit_the_message_once(monkeypatch):
         linq = CountingLinq()
         _main, _service, adapter, linq, clock = await setup(linq, environ=environ)
         await adapter.poll()  # the first enable sets the floor
-        assert adapter.wake() is False  # not running: nothing to wake
+        assert adapter.wake("message.received") is False  # not running: nothing to wake
         stop = asyncio.Event()
         task = asyncio.create_task(adapter.run(stop))
         server = await adapter.webhooks.serve("127.0.0.1", 0)
@@ -377,7 +384,7 @@ def test_wakes_during_a_poll_coalesce_into_one_more_poll(monkeypatch):
         task = asyncio.create_task(adapter.run(stop))
         try:
             await wait_for(lambda: linq.chat_reads == reads + 1)  # held in a poll
-            assert all([adapter.wake(), adapter.wake(), adapter.wake()])
+            assert all(adapter.wake("message.received") for _ in range(3))
             linq.gate.set()
             await wait_for(lambda: linq.chat_reads == reads + 2)
             await asyncio.sleep(0.3)
@@ -424,7 +431,7 @@ def test_subscribe_saves_the_secret_to_env_and_never_prints_it(tmp_path, capsys)
     body = json.loads(fake.calls[1][2])
     assert body == {
         "target_url": "https://example.invalid/webhooks/linq?version=2026-02-03",
-        "subscribed_events": ["message.received", "reaction.added"],
+        "subscribed_events": ["message.received", "message.failed", "reaction.added"],
         "phone_numbers": [LINE],
     }
     assert fake.calls[1][1] == "/api/partner/v3/webhook-subscriptions"

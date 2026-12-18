@@ -591,10 +591,11 @@ def _reply_target(db, event_id) -> str:
     return row[1]
 
 
-def _next_outbound(channel):
+def _outbound(where, params):
+    """One outbound row with the presentation it was texted with, or None."""
     with closing(connect("agent")) as db, transaction(db):
         row = db.execute(
-            """SELECT o.id,o.event_id,e.external_thread,o.payload,
+            f"""SELECT o.id,o.event_id,e.external_thread,o.payload,
                       coalesce(w.format,e.format) AS format,
                       coalesce(w.verbosity,e.verbosity) AS verbosity,
                       coalesce(w.max_chunk_chars,e.max_chunk_chars) AS max_chunk_chars,
@@ -608,8 +609,8 @@ def _next_outbound(channel):
                LEFT JOIN main_thread_threaded t ON t.event_id=o.event_id
                LEFT JOIN main_thread_reply_wakes rw ON rw.reply_id=o.id
                LEFT JOIN main_thread_wakes w ON w.id=rw.wake_id
-               WHERE o.channel=? AND o.acknowledged_at IS NULL ORDER BY o.seq LIMIT 1""",
-            (channel,),
+               WHERE {where} ORDER BY o.seq LIMIT 1""",
+            params,
         ).fetchone()
         if row is None:
             return None
@@ -624,6 +625,10 @@ def _next_outbound(channel):
             row["reaction"],
             row["reply_to"],
         )
+
+
+def _next_outbound(channel):
+    return _outbound("o.channel=? AND o.acknowledged_at IS NULL", (channel,))
 
 
 def _ack_outbound(channel, outbound_id):
@@ -712,6 +717,12 @@ class MainThread:
         A channel's single consumer uses the ID for send idempotency across retries.
         """
         return await asyncio.to_thread(_next_outbound, channel)
+
+    async def outbound(self, channel: Channel, outbound_id: str) -> Outbound | None:
+        """Read one of the channel's replies, acknowledged or not (a resend)."""
+        return await asyncio.to_thread(
+            _outbound, "o.channel=? AND o.id=?", (channel, outbound_id)
+        )
 
     async def ack_outbound(self, channel: Channel, outbound_id: str) -> bool:
         """Acknowledge after external acceptance; repeated owner acks succeed."""
