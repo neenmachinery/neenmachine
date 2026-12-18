@@ -715,7 +715,7 @@ class MainThreadRunner:
 
         await self.thread._db(row("dispatched", validated.summary), write=True)
         if isinstance(validated, media.Attach):
-            effect = partial(self._attach, validated, active)
+            effect = partial(self._reply_attach, validated, active)
         else:
             effect = partial(
                 asyncio.to_thread, self.tools.registry.execute_write, validated
@@ -730,7 +730,7 @@ class MainThreadRunner:
             ),
         )
 
-    async def _attach(self, validated, active):
+    async def _reply_attach(self, validated, active):
         """reply.attach: store the file as an artifact and bind it to the active
         event. Its turn's projection shows and, for a text, sends it."""
         if active is None:

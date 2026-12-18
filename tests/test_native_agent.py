@@ -89,7 +89,7 @@ def test_generic_mcp_tools_describe_and_fail_closed(mcp, monkeypatch):
             entry["inputSchema"]["properties"] for entry in definitions
         ]
         reads, writes = query["resource"]["enum"], write["action"]["enum"]
-        assert len(reads) == 22 and len(writes) == 11
+        assert len(reads) == 22 and len(writes) == 12 and "reply.attach" in writes
         assert set(describe["name"]["enum"]) == set(reads) | set(writes)
         assert set(reads).isdisjoint(writes)
         assert query["params"] == write["params"] == {"type": "object"}
