@@ -26,7 +26,7 @@ from nm_core.agent import (
 from nm_core.config import data_dir
 from nm_core.db import DatabaseBusy
 
-from . import accounts, audit, context, media
+from . import accounts, audit, context, media, reply_thread
 from ._main_replay import (
     ASSOCIATED,
     association_items,
@@ -716,6 +716,8 @@ class MainThreadRunner:
         await self.thread._db(row("dispatched", validated.summary), write=True)
         if isinstance(validated, media.Attach):
             effect = partial(self._reply_attach, validated, active)
+        elif isinstance(validated, reply_thread.Thread):
+            effect = partial(self._reply_thread, active)
         else:
             effect = partial(
                 asyncio.to_thread, self.tools.registry.execute_write, validated
@@ -751,6 +753,17 @@ class MainThreadRunner:
             "mime": item.mime,
             "size": item.size,
         }
+
+    async def _reply_thread(self, active):
+        """reply.thread: mark the active texted event so its texts go as an
+        iMessage reply to the text that started it."""
+        if active is None:
+            return {"error": "no_active_event"}
+        if active.channel != "imessage":
+            return {"error": "not_texted"}
+        if not await self.thread.thread_replies(active.id):
+            return {"error": "no_active_event"}
+        return {"threaded": True}
 
     async def _publish_view(self, kind, value):
         try:

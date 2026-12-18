@@ -103,6 +103,7 @@ class Outbound:
     payload: str  # a media row's payload is its transcript text
     presentation: Presentation
     media: Media | None = None
+    reply_to: str | None = None  # the event's external message id when threaded
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,6 +224,11 @@ _SCHEMA = (
         event_id TEXT NOT NULL REFERENCES main_thread_events(id),
         artifact_id TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL,
         size INTEGER NOT NULL
+    )""",
+    # reply.thread marks: every outbound row of a marked event is sent as a
+    # reply to the event's own external message.
+    """CREATE TABLE IF NOT EXISTS main_thread_threaded (
+        event_id TEXT PRIMARY KEY REFERENCES main_thread_events(id)
     )""",
     """CREATE INDEX IF NOT EXISTS main_thread_outbox
         ON main_thread_outbound(channel,seq) WHERE acknowledged_at IS NULL""",
@@ -528,9 +534,12 @@ def _next_outbound(channel):
                       coalesce(w.format,e.format) AS format,
                       coalesce(w.verbosity,e.verbosity) AS verbosity,
                       coalesce(w.max_chunk_chars,e.max_chunk_chars) AS max_chunk_chars,
-                      m.id AS media,m.artifact_id,m.name,m.mime,m.size
+                      m.id AS media,m.artifact_id,m.name,m.mime,m.size,
+                      CASE WHEN t.event_id IS NOT NULL THEN e.external_message_id
+                      END AS reply_to
                FROM main_thread_outbound o JOIN main_thread_events e ON e.id=o.event_id
                LEFT JOIN main_thread_media m ON m.id=o.media_id
+               LEFT JOIN main_thread_threaded t ON t.event_id=o.event_id
                LEFT JOIN main_thread_reply_wakes rw ON rw.reply_id=o.id
                LEFT JOIN main_thread_wakes w ON w.id=rw.wake_id
                WHERE o.channel=? AND o.acknowledged_at IS NULL ORDER BY o.seq LIMIT 1""",
@@ -545,7 +554,8 @@ def _next_outbound(channel):
                 verbosity=row["verbosity"],
                 max_chunk_chars=row["max_chunk_chars"],
             ),
-            Media(*row[7:]) if row["media"] else None,
+            Media(*row[7:12]) if row["media"] else None,
+            row["reply_to"],
         )
 
 
@@ -849,6 +859,25 @@ class MainThread:
                 ),
             )
             return media if inserted.rowcount else None
+
+        return await self._db(write, write=True)
+
+    async def thread_replies(self, event_id) -> bool:
+        """Mark `event_id` while it is still active so its replies are sent
+        as a reply to its own message; repeating it succeeds."""
+
+        def write(db):
+            db.execute(
+                """INSERT OR IGNORE INTO main_thread_threaded(event_id)
+                SELECT id FROM main_thread_events
+                WHERE id=? AND state IN ('dispatching','running')""",
+                (event_id,),
+            )
+            return bool(
+                db.execute(
+                    "SELECT 1 FROM main_thread_threaded WHERE event_id=?", (event_id,)
+                ).fetchone()
+            )
 
         return await self._db(write, write=True)
 

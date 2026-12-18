@@ -8,7 +8,8 @@ The transport only makes outbound HTTPS requests to one fixed Linq host (and the
 presigned upload URL Linq returns for an outbound attachment, without the API key),
 and no call provisions or changes a number. A verified Linq webhook (`webhook.py`)
 only wakes the poll; message content always comes from the API. It handles text,
-inbound media saved by `inbox.py`, and reply.attach files sent by pre-upload, for
+inbound media saved by `inbox.py`, reply.attach files sent by pre-upload, and
+iMessage replies both ways (reply.thread out; a reply in names its target), for
 exactly one allowlisted direct sender.
 
 Private values (the API key, the line number, the allowed sender, chat ids, message
@@ -96,6 +97,7 @@ MESSAGE_PAGES = 5
 POLL_OVERLAP = timedelta(minutes=15)
 MAX_TEXT_UNITS = 10_000
 CHUNK_UNITS = 1800
+REPLY_SNIPPET_CHARS = 120  # of the replied-to text quoted in an event
 WEBHOOK_VERSION = "2026-02-03"
 COSMETIC_SECONDS = 3  # one read receipt or typing request, whole
 UPLOAD_SECONDS = 300  # one attachment PUT, up to 25 MB, whole
@@ -218,6 +220,7 @@ class Inbound:
     text: str
     kind: Literal["text", "media", "attachment_only", "empty"]
     media: tuple[inbox.Media, ...] = ()
+    reply_to: str | None = None  # the Linq message id it replies to
 
     def __repr__(self):
         return f"Inbound(kind={self.kind}, <redacted>)"
@@ -372,9 +375,45 @@ def inbound(record: object, chat_id: str, allowlist: frozenset[str]) -> Inbound 
         kind = "media"
     else:
         kind = "attachment_only" if other or media else "empty"
+    reply = record.get("reply_to")
+    reply = reply.get("message_id") if isinstance(reply, dict) else None
     return Inbound(
-        message_id, chat_id, sender, created_at, sent_at, text, kind, tuple(media)
+        message_id,
+        chat_id,
+        sender,
+        created_at,
+        sent_at,
+        text,
+        kind,
+        tuple(media),
+        reply if _is_uuid(reply) and reply != message_id else None,
     )
+
+
+def reply_context(record: object, chat_id: str) -> str | None:
+    """The host line for a reply to `record`, a message of this chat; else None.
+
+    It says whose message it was (`is_from_me` exactly True is the line's own)
+    and quotes the start of its text, or names a message with no text.
+    """
+    if not isinstance(record, dict) or record.get("chat_id") != chat_id:
+        return None
+    mine = record.get("is_from_me")
+    parts = record.get("parts")
+    if not isinstance(mine, bool) or not isinstance(parts, list) or not parts:
+        return None
+    texts = [
+        part["value"]
+        for part in parts
+        if isinstance(part, dict)
+        and part.get("type") == "text"
+        and isinstance(part.get("value"), str)
+    ]
+    snippet = _SPACE.sub(" ", " ".join(texts)).strip()[:REPLY_SNIPPET_CHARS]
+    whose = "your" if mine else "my"
+    if not snippet:
+        return f"[in reply to {whose} message without text]"
+    return f'[in reply to {whose} message: "{snippet}"]'
 
 
 def classify(text: str) -> Literal["carrier_stop", "conversational_stop", "text"]:
@@ -639,10 +678,13 @@ class Linq:
         )
         return Messages(tuple(unique), complete, order)
 
-    def send_text(self, chat_id: str, text: str, key: str) -> str:
+    def send_text(
+        self, chat_id: str, text: str, key: str, reply_to: str | None = None
+    ) -> str:
         """Send one text to an existing chat; return the Linq message id.
 
         Retries reuse the same idempotency key, so a resend never makes a second text.
+        `reply_to` (a message id of the chat) sends it as an iMessage reply to it.
         """
         if not self._allow_send:
             raise SendDisabled("this client is GET-only")
@@ -650,9 +692,11 @@ class Linq:
             raise ValueError("chat id must be a UUID")
         if not isinstance(text, str) or not 1 <= utf16_units(text) <= MAX_TEXT_UNITS:
             raise ValueError("text length out of range")
-        return self._send_part(chat_id, {"type": "text", "value": text}, key)
+        return self._send_part(chat_id, {"type": "text", "value": text}, key, reply_to)
 
-    def send_media(self, chat_id: str, attachment_id: str, key: str) -> str:
+    def send_media(
+        self, chat_id: str, attachment_id: str, key: str, reply_to: str | None = None
+    ) -> str:
         """Send one pre-uploaded attachment to an existing chat; return the Linq
         message id. Like `send_text`, a retry reuses the key."""
         if not self._allow_send:
@@ -660,13 +704,17 @@ class Linq:
         if not _is_uuid(chat_id) or not _is_uuid(attachment_id):
             raise ValueError("chat and attachment ids must be UUIDs")
         return self._send_part(
-            chat_id, {"type": "media", "attachment_id": attachment_id}, key
+            chat_id, {"type": "media", "attachment_id": attachment_id}, key, reply_to
         )
 
-    def _send_part(self, chat_id: str, part: dict, key: str) -> str:
+    def _send_part(self, chat_id: str, part: dict, key: str, reply_to=None) -> str:
         if not isinstance(key, str) or not _CURSOR.fullmatch(key) or len(key) > 255:
             raise ValueError("invalid idempotency key")
+        if reply_to is not None and not _is_uuid(reply_to):
+            raise ValueError("reply_to must be a UUID")
         body = {"message": {"parts": [part], "idempotency_key": key}}
+        if reply_to is not None:
+            body["message"]["reply_to"] = {"message_id": reply_to}
         data = self._request(
             "POST", "send", f"/chats/{quote(chat_id, safe='')}/messages", payload=body
         )
@@ -773,6 +821,16 @@ class Linq:
             raise LinqError("network") from None
         if not 200 <= status < 300:
             raise _error(status, response_headers, data)
+
+    def get_message(self, message_id: str) -> dict:
+        """One message record by id, with its reactions."""
+        if not _is_uuid(message_id):
+            raise ValueError("message id must be a UUID")
+        data = self._request("GET", "message", f"/messages/{quote(message_id)}")
+        record = data.get("message", data)
+        if not isinstance(record, dict) or record.get("id") != message_id:
+            raise LinqError("malformed")
+        return record
 
     def list_webhook_subscriptions(self) -> list[dict]:
         """Every webhook subscription of the account (GET only)."""
@@ -1592,6 +1650,8 @@ class IMessageAdapter:
                 transcribe=self._transcriber.transcribe,
             )
             text = "\n".join([text or "(no text)", *lines])
+        if message.reply_to and (line := await self._reply_line(chat, message)):
+            text = f"{line}\n{text}"
         event = ChannelEvent(
             channel="imessage",
             external_thread=chat,
@@ -1617,6 +1677,19 @@ class IMessageAdapter:
         waiting = next((i for i in state["queue"] if i["event_id"] == receipt.id), None)
         if waiting and (waiting["position"] > 1 or state["active"] is not None):
             await self._notice(chat, digest, "queued")
+
+    async def _reply_line(self, chat, message) -> str | None:
+        """The context line for a reply, read from Linq by id (GET only); None
+        when the target cannot be read or is not a message of this chat."""
+        try:
+            record = await self._call(self._linq.get_message, message.reply_to)
+        except (LinqError, ValueError) as error:
+            _LOG.info(
+                "imessage reply target unresolved reason=%s",
+                getattr(error, "reason", "invalid"),
+            )
+            return None
+        return reply_context(record, chat)
 
     async def _stop(self, chat) -> bool:
         """Stop this chat's events. The core refuses any other thread's or web event."""
@@ -1672,13 +1745,13 @@ class IMessageAdapter:
             True,
         )
 
-    async def _send(self, chat, text, key) -> LinqError | None:
+    async def _send(self, chat, text, key, reply_to=None) -> LinqError | None:
         """Send one text; return a retryable failure, else None.
 
         An undeliverable text counts as done (dropped) so it cannot block the
         channel."""
         try:
-            await self._call(self._linq.send_text, chat, text, key)
+            await self._call(self._linq.send_text, chat, text, key, reply_to)
             self._sent_at[chat] = self._now()
         except LinqError as error:
             if error.reason in UNDELIVERABLE:
@@ -1783,7 +1856,9 @@ class IMessageAdapter:
                 self._paced = wait
                 return False
             key = idempotency_key(out.id, index)
-            if error := await self._send(out.external_thread, parts[index], key):
+            if error := await self._send(
+                out.external_thread, parts[index], key, out.reply_to
+            ):
                 limited = error.reason == "rate_limited" and error.retry_after
                 await self._chat_backoff(digest, limited or 0)
                 return False
@@ -1901,7 +1976,9 @@ class IMessageAdapter:
             self._paced = wait
             return False
         key = idempotency_key(out.id, 0)
-        await self._call(self._linq.send_media, out.external_thread, attachment, key)
+        await self._call(
+            self._linq.send_media, out.external_thread, attachment, key, out.reply_to
+        )
         self._sent_at[out.external_thread] = self._now()
 
         def sent(db):
