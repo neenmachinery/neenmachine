@@ -298,12 +298,12 @@ def test_agent_login_uses_pinned_executable_and_private_environment(
     home = data / "agent/zeta"
     home.mkdir(parents=True, mode=0o700)
     manifest = home / "storage-format.json"
-    manifest.write_bytes(b'{"writer_epoch":16}\n')
-    with pytest.raises(ValueError, match="is at epoch 16"):
+    manifest.write_bytes(b'{"writer_epoch":17}\n')
+    with pytest.raises(ValueError, match="is at epoch 17"):
         agent_zeta.login(tmp_path, data, provider, account)
     assert calls == []
     assert not (data / "agent/accounts").exists()
-    manifest.write_bytes(b'{"writer_epoch":17}\n')
+    manifest.write_bytes(b'{"writer_epoch":18}\n')
     assert agent_zeta.login(tmp_path, data, provider, account) == 7
     env = {
         "HOME": str(data / "agent/home"),
@@ -365,22 +365,22 @@ def test_agent_relay_enroll_reads_token_in_zeta_at_the_gateway_origin(
 @pytest.mark.parametrize(
     ("raw", "error"),
     [
-        (b'{"writer_epoch":16}\n', "is at epoch 16"),
-        (b'{"writer_epoch":15}', "unexpected epoch"),
-        (b'{"writer_epoch":18}', "unexpected epoch"),
+        (b'{"writer_epoch":17}\n', "is at epoch 17"),
+        (b'{"writer_epoch":16}', "unexpected epoch"),
+        (b'{"writer_epoch":19}', "unexpected epoch"),
         (b'{"writer_epoch":-1}', "invalid"),
-        (b'{"writer_epoch":17.0}', "invalid"),
-        (b'{"writer_epoch":"17"}', "invalid"),
+        (b'{"writer_epoch":18.0}', "invalid"),
+        (b'{"writer_epoch":"18"}', "invalid"),
         (b'{"writer_epoch":true}', "invalid"),
         (b'{"writer_epoch":NaN}', "invalid"),
-        (b'{"writer_epoch":16,"writer_epoch":17}', "invalid"),
-        (b'{"writer_epoch":17,"unknown":0}', "invalid"),
-        (b'{"writer_epoch":17}{}', "invalid"),
-        (b' {"writer_epoch":17}', "invalid"),
+        (b'{"writer_epoch":17,"writer_epoch":18}', "invalid"),
+        (b'{"writer_epoch":18,"unknown":0}', "invalid"),
+        (b'{"writer_epoch":18}{}', "invalid"),
+        (b' {"writer_epoch":18}', "invalid"),
         (b"\xff", "invalid"),
         (b"[]", "invalid"),
         (b"[" * 3000, "invalid"),
-        (b'{"writer_epoch":17}' + b" " * 4096, "invalid"),
+        (b'{"writer_epoch":18}' + b" " * 4096, "invalid"),
         (None, "missing"),
     ],
 )
@@ -412,15 +412,15 @@ def test_activate_refuses_storage_before_provision(tmp_path, monkeypatch, raw, e
             8100,
             None,
         )
-    if error == "is at epoch 16":
+    if error == "is at epoch 17":
         executable = repo / ".cache/zeta-releases" / pin / ".venv/bin/zeta"
         assert str(exc.value) == (
-            f"{home} is at epoch 16; stop agent and agent-zeta with bin/nm down agent, "
+            f"{home} is at epoch 17; stop agent and agent-zeta with bin/nm down agent, "
             "verify a full owner-only backup, and verify the exact pinned release. "
             "If absent, provision and verify that exact release offline first. "
             "With both jobs stopped, run offline:\n"
             f"env 'ZETA_HOME={home}' '{executable}' storage-format advance "
-            "--expected-epoch 16 --target-epoch 17"
+            "--expected-epoch 17 --target-epoch 18"
         )
     assert (manifest.read_bytes() if manifest.exists() else None) == raw
 
@@ -432,7 +432,7 @@ def test_activate_allows_new_or_current_storage(tmp_path, monkeypatch, kind):
     if kind != "absent":
         home.mkdir(parents=True)
     if kind == "epoch17":
-        (home / "storage-format.json").write_bytes(b'{"writer_epoch":17}\n')
+        (home / "storage-format.json").write_bytes(b'{"writer_epoch":18}\n')
 
     class ReachedInstall(Exception):
         pass
@@ -461,7 +461,7 @@ def test_activate_refuses_unsafe_storage_input(tmp_path, kind):
     data = tmp_path / "data"
     home = data / "agent/zeta"
     outside = tmp_path / "outside"
-    outside.write_bytes(b'{"writer_epoch":17}\n')
+    outside.write_bytes(b'{"writer_epoch":18}\n')
     manifest = home / "storage-format.json"
     if kind == "parent-link":
         data.symlink_to(tmp_path / "missing")
@@ -488,7 +488,7 @@ def test_activate_refuses_unsafe_storage_input(tmp_path, kind):
             8100,
             None,
         )
-    assert outside.read_bytes() == b'{"writer_epoch":17}\n'
+    assert outside.read_bytes() == b'{"writer_epoch":18}\n'
 
 
 def test_scratch_probe_requires_main_thread_features(tmp_path):
