@@ -8,7 +8,8 @@ The transport only makes outbound HTTPS requests to one fixed Linq host (and the
 presigned upload URL Linq returns for an outbound attachment, without the API key),
 and no call provisions or changes a number. A verified Linq webhook (`webhook.py`)
 only wakes the poll; message content always comes from the API. It handles text,
-inbound media saved by `inbox.py`, and reply.attach files sent by pre-upload, for
+inbound media saved by `inbox.py`, reply.attach files sent by pre-upload, and
+tapbacks both ways (reply.react out; the sender's tapbacks on our texts in), for
 exactly one allowlisted direct sender.
 
 Private values (the API key, the line number, the allowed sender, chat ids, message
@@ -69,7 +70,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from nm_core.agent import LINQ_WEBHOOK_PATH
 from nm_core.db import connect, transaction
 
-from . import inbox, media
+from . import inbox, media, tapback
 from .main_thread import (
     STOP_REASONS,
     ChannelEvent,
@@ -78,7 +79,7 @@ from .main_thread import (
     ThreadInvariant,
     _receipt,
 )
-from .webhook import SECRET_ENV, WAKE_EVENT, Webhooks, parse_secret
+from .webhook import REACTION_EVENT, SECRET_ENV, WAKE_EVENT, Webhooks, parse_secret
 from .zeta_client import Unavailable
 
 LINQ_HOST = "api.linqapp.com"
@@ -96,6 +97,9 @@ POLL_OVERLAP = timedelta(minutes=15)
 MAX_TEXT_UNITS = 10_000
 CHUNK_UNITS = 1800
 WEBHOOK_VERSION = "2026-02-03"
+TAPBACK_TYPES = frozenset(tapback.TYPES)
+SNIPPET_CHARS = 80  # of our text quoted in a tapback event
+HINTS = 16  # message ids a reaction webhook asks the next poll to read
 COSMETIC_SECONDS = 3  # one read receipt or typing request, whole
 UPLOAD_SECONDS = 300  # one attachment PUT, up to 25 MB, whole
 SEND_SIZE = 256 * 1024  # a request body goes out in pieces, each within TIMEOUT_SECONDS
@@ -384,6 +388,73 @@ def classify(text: str) -> Literal["carrier_stop", "conversational_stop", "text"
     if value.casefold() in _CONVERSATIONAL_STOP:
         return "conversational_stop"
     return "text"
+
+
+@dataclass(frozen=True, repr=False)
+class Tapback:
+    """The allowed sender's tapback on a text our line sent, read from the API.
+
+    `kind` is a built-in type or the custom emoji; `key` is stable for one
+    tapback (the message, the part, and the kind), so a webhook-woken read and
+    a poll make one event, and a changed tapback makes a new one.
+    """
+
+    message_id: str
+    sender: str
+    kind: str
+    snippet: str
+    part: int = 0
+
+    @property
+    def key(self) -> str:
+        return f"{self.message_id}\0{self.part}\0{self.kind}"
+
+    def __repr__(self):
+        return f"Tapback(part={self.part}, <redacted>)"
+
+    def text(self) -> str:
+        """The event text the host writes for the tapback."""
+        return f'[tapback: {self.kind} on your message: "{self.snippet}"]'
+
+
+def tapbacks(record: object, chat_id: str, allowlist: frozenset[str]) -> list[Tapback]:
+    """The allowed sender's tapbacks on a text our line sent; [] to refuse.
+
+    Only `parts[].reactions[]` of a message with `is_from_me` exactly True in
+    this chat count, from a handle in the allowlist that is not us. Built-in
+    tapbacks and emoji tapbacks count; stickers and image tapbacks do not. A
+    removed tapback is simply gone from the record, so removals are ignored.
+    """
+    if not isinstance(record, dict) or record.get("is_from_me") is not True:
+        return []
+    message_id = record.get("id")
+    if not _is_uuid(message_id) or record.get("chat_id") != chat_id:
+        return []
+    parts = record.get("parts")
+    if not isinstance(parts, list):
+        return []
+    found = []
+    for index, part in enumerate(parts):
+        if not isinstance(part, dict) or part.get("type") != "text":
+            continue
+        value, reactions = part.get("value"), part.get("reactions")
+        if not isinstance(value, str) or not isinstance(reactions, list):
+            continue
+        snippet = _SPACE.sub(" ", value).strip()[:SNIPPET_CHARS]
+        for reaction in reactions:
+            if not isinstance(reaction, dict) or reaction.get("is_me") is not False:
+                continue
+            sender, is_me = _handle_of(reaction.get("handle"))
+            if is_me is True or sender is None or sender not in allowlist:
+                continue
+            kind = reaction.get("type")
+            emoji = reaction.get("custom_emoji")
+            if kind == "custom" and isinstance(emoji, str) and 0 < len(emoji) <= 16:
+                kind = emoji
+            elif kind not in TAPBACK_TYPES:
+                continue
+            found.append(Tapback(message_id, sender, kind, snippet, index))
+    return found
 
 
 def plain(text: str) -> str:
@@ -772,6 +843,31 @@ class Linq:
             raise LinqError("network") from None
         if not 200 <= status < 300:
             raise _error(status, response_headers, data)
+
+    def get_message(self, message_id: str) -> dict:
+        """One message record by id, with its reactions."""
+        if not _is_uuid(message_id):
+            raise ValueError("message id must be a UUID")
+        data = self._request("GET", "message", f"/messages/{quote(message_id)}")
+        record = data.get("message", data)
+        if not isinstance(record, dict) or record.get("id") != message_id:
+            raise LinqError("malformed")
+        return record
+
+    def react(self, message_id: str, reaction: str) -> None:
+        """Add one built-in tapback to a message. Linq has no idempotency key
+        for it, but adding the tapback a message already has changes nothing,
+        so a retry or a resend after a restart is harmless."""
+        if not self._allow_send:
+            raise SendDisabled("this client is GET-only")
+        if not _is_uuid(message_id) or reaction not in TAPBACK_TYPES:
+            raise ValueError("invalid reaction")
+        self._request(
+            "POST",
+            "reactions",
+            f"/messages/{quote(message_id)}/reactions",
+            payload={"operation": "add", "type": reaction},
+        )
 
     def list_webhook_subscriptions(self) -> list[dict]:
         """Every webhook subscription of the account (GET only)."""
@@ -1269,6 +1365,7 @@ class IMessageAdapter:
         self._woken = asyncio.Event()
         self._cosmetics: _Cosmetics | None = None
         self._typing: _Typing | None = None
+        self._hints: dict[str, None] = {}  # message ids to read for a tapback
         self.webhooks = Webhooks(self.wake, environ=environ, now=now)
 
     def __repr__(self):
@@ -1289,12 +1386,17 @@ class IMessageAdapter:
             **self.webhooks.status(),
         }
 
-    def wake(self) -> bool:
+    def wake(self, message_id: str | None = None) -> bool:
         """Poll now and once more WAKE_FOLLOW_UP_SECONDS later; false when not running.
 
-        Wakes coalesce: any number during a poll cause at most one more poll."""
+        Wakes coalesce: any number during a poll cause at most one more poll.
+        A reaction webhook names the message it is on: the next poll reads that
+        message from the API (at most HINTS waiting), since a tapback on an
+        older text is outside the poll's window. The id is only a hint."""
         if not self._running:
             return False
+        if _is_uuid(message_id) and len(self._hints) < HINTS:
+            self._hints[message_id] = None
         self._woken.set()
         return True
 
@@ -1438,6 +1540,13 @@ class IMessageAdapter:
                 if not halt.linq:
                     self._backoff(halt.reason)  # the engine: stop every chat
                     break
+        else:
+            try:
+                problem = await self._read_hints() or problem
+            except _Halt as halt:
+                problem = halt.reason
+                if not halt.linq:
+                    self._backoff(halt.reason)
         if problem is None:
             self._ok()
         else:
@@ -1473,6 +1582,9 @@ class IMessageAdapter:
             for record in read.records:
                 await self._decide(chat, thread, record, floor)
                 created = parse_time(record.get("created_at"))
+                if created is not None and created >= floor:
+                    for tap in tapbacks(record, chat, self._config.allowlist):
+                        await self._tapback(chat, tap)
                 if created is not None:
                     key = (
                         min(now, created),
@@ -1523,15 +1635,7 @@ class IMessageAdapter:
         ):
             return  # not from the sender, or before this enable
         digest = self._digest("message", message.message_id)
-        notice = await self._db(
-            lambda db: db.execute(
-                "SELECT kind,sent_at FROM imessage_notices WHERE external_message_id=?",
-                (digest,),
-            ).fetchone()
-        )
-        if notice is not None:
-            if notice["sent_at"] is None and notice["kind"] != "limit":
-                await self._send_notice(chat, digest, notice["kind"])
+        if await self._decided(chat, digest):
             return
         kind = classify(message.text) if message.kind == "text" else message.kind
         stamp = _iso(message.created_at)
@@ -1567,6 +1671,62 @@ class IMessageAdapter:
             await self._notice(chat, digest, "too_long")
         else:
             await self._admit(chat, digest, message)
+
+    async def _decided(self, chat, digest) -> bool:
+        """True when a notice already decided the message (sent again if lost)."""
+        notice = await self._db(
+            lambda db: db.execute(
+                "SELECT kind,sent_at FROM imessage_notices WHERE external_message_id=?",
+                (digest,),
+            ).fetchone()
+        )
+        if (
+            notice is not None
+            and notice["sent_at"] is None
+            and notice["kind"] != "limit"
+        ):
+            await self._send_notice(chat, digest, notice["kind"])
+        return notice is not None
+
+    async def _read_hints(self):
+        """Read each message a reaction webhook named; a problem reason or None.
+
+        The record comes from the API and must be in a verified direct chat.
+        The webhook proves the tapback is new, so the enable floor does not
+        apply. A failed read is dropped: the poll window still covers recent
+        texts."""
+        problem = None
+        while self._hints:
+            message_id = next(iter(self._hints))
+            del self._hints[message_id]
+            try:
+                record = await self._call(self._linq.get_message, message_id)
+            except LinqError as error:
+                _LOG.warning("imessage hint dropped reason=%s", error.reason)
+                if error.reason != "not_found":
+                    problem = f"linq_{error.reason}"
+                continue
+            chat = record.get("chat_id")
+            if chat not in self._direct_chats:
+                continue
+            try:
+                for tap in tapbacks(record, chat, self._config.allowlist):
+                    await self._tapback(chat, tap)
+            except _Halt:
+                self._hints[message_id] = None  # read it again next poll
+                raise
+        return problem
+
+    async def _tapback(self, chat, tap):
+        """Admit the sender's tapback once, like a text, with host-written text."""
+        digest = self._digest("tapback", tap.key)
+        if await self._decided(chat, digest):
+            return
+        now = self._now()
+        message = Inbound(
+            f"tapback-{digest}", chat, tap.sender, now, None, tap.text(), "text"
+        )
+        await self._admit(chat, digest, message)
 
     async def _admit(self, chat, digest, message):
         route = ("imessage", chat, message.message_id)
@@ -1718,7 +1878,13 @@ class IMessageAdapter:
                 _LOG.warning("imessage reply dropped reason=unverified_chat")
                 self._counts["dropped"] += 1
             elif sync["latest_stop_at"] is None:
-                send = self._media if out.media else self._text
+                send = (
+                    self._react
+                    if out.reaction
+                    else self._media
+                    if out.media
+                    else self._text
+                )
                 if not await send(out, digest):
                     return
                 self._counts["outbound_sent"] += 1
@@ -1788,6 +1954,54 @@ class IMessageAdapter:
                 ),
                 True,
             )
+        return True
+
+    async def _react(self, out, digest) -> bool:
+        """Send the row's tapback to the text that started its event, paced;
+        true once Linq accepted it or it was dropped. The accept is stored, so
+        a restart before the ack sends nothing again."""
+        progress = self._digest("outbound", out.id)
+        if await self._db(
+            lambda db: db.execute(
+                "SELECT 1 FROM imessage_progress WHERE outbound=?", (progress,)
+            ).fetchone()
+        ):
+            return True
+        if not _is_uuid(out.reply_to):
+            # The event did not start with a text (a tapback event).
+            _LOG.warning("imessage tapback dropped reason=no_message")
+            self._counts["dropped"] += 1
+            return True
+        last = self._sent_at.get(out.external_thread)
+        if (
+            last
+            and (wait := (last - self._now()).total_seconds() + SEND_SPACING_SECONDS)
+            > 0
+        ):
+            self._paced = wait
+            return False
+        try:
+            await self._call(self._linq.react, out.reply_to, out.reaction)
+        except LinqError as error:
+            if error.reason in UNDELIVERABLE:
+                _LOG.warning("imessage tapback dropped reason=%s", error.reason)
+                self._counts["dropped"] += 1
+                return True
+            self._degrade(f"linq_{error.reason}")
+            limited = error.reason == "rate_limited" and error.retry_after
+            await self._chat_backoff(digest, limited or 0)
+            return False
+        except ValueError:
+            _LOG.warning("imessage tapback dropped reason=invalid")
+            self._counts["dropped"] += 1
+            return True
+        self._sent_at[out.external_thread] = self._now()
+        await self._db(
+            lambda db: db.execute(
+                "INSERT OR IGNORE INTO imessage_progress VALUES (?,1)", (progress,)
+            ),
+            True,
+        )
         return True
 
     async def _media(self, out, digest) -> bool:
@@ -2158,8 +2372,9 @@ def subscriptions(client: Linq, out=sys.stdout) -> int:
 
 
 def subscribe(config: Config, client: Linq, public_url: str, env_file, out=sys.stdout):
-    """Create the message.received subscription and save its signing secret to
-    `env_file` as LINQ_WEBHOOK_SECRET. Refuses a target that already has one."""
+    """Create the message.received and reaction.added subscription and save its
+    signing secret to `env_file` as LINQ_WEBHOOK_SECRET. Refuses a target that
+    already has one."""
     try:
         target = webhook_target(public_url)
     except ValueError as error:
@@ -2167,7 +2382,7 @@ def subscribe(config: Config, client: Linq, public_url: str, env_file, out=sys.s
         return 2
     body = {
         "target_url": target,
-        "subscribed_events": [WAKE_EVENT],
+        "subscribed_events": [WAKE_EVENT, REACTION_EVENT],
         "phone_numbers": [config.line],
     }
     try:

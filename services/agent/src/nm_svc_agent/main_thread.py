@@ -41,6 +41,7 @@ from .steps import (
     timing,
     view,
 )
+from .tapback import REACT
 
 INTERRUPT_NOTICE = "interrupted; please send it again"
 STOP_NOTICE = "stopped from web"
@@ -96,13 +97,23 @@ class Media:
 
 
 @dataclass(frozen=True, slots=True)
+class Reaction:
+    """One reply.react of an event: a tapback on the event's own external message."""
+
+    id: str
+    type: str
+
+
+@dataclass(frozen=True, slots=True)
 class Outbound:
     id: str
     event_id: str
     external_thread: str
-    payload: str  # a media row's payload is its transcript text
+    payload: str  # a media or reaction row's payload is its transcript text
     presentation: Presentation
     media: Media | None = None
+    reaction: str | None = None  # a tapback type, sent to `reply_to`
+    reply_to: str | None = None  # the event's external message id
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,6 +235,13 @@ _SCHEMA = (
         artifact_id TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL,
         size INTEGER NOT NULL
     )""",
+    # reply.react rows, bound like main_thread_media.
+    """CREATE TABLE IF NOT EXISTS main_thread_reactions (
+        seq INTEGER PRIMARY KEY,
+        id TEXT NOT NULL UNIQUE,
+        event_id TEXT NOT NULL REFERENCES main_thread_events(id),
+        reaction TEXT NOT NULL
+    )""",
     """CREATE INDEX IF NOT EXISTS main_thread_outbox
         ON main_thread_outbound(channel,seq) WHERE acknowledged_at IS NULL""",
     """CREATE UNIQUE INDEX IF NOT EXISTS main_thread_active ON main_thread_events((1))
@@ -285,7 +303,7 @@ def _open():
             ("main_thread_causes", ("expected_source", "owned_source", "owned_wake")),
             ("main_thread_terminals", ("requested_by",)),
             ("main_thread_aborts", ("requested_by",)),
-            ("main_thread_outbound", ("media_id",)),
+            ("main_thread_outbound", ("media_id", "reaction_id")),
         ):
             existing = {
                 row["name"] for row in db.execute(f"PRAGMA table_info({table})")
@@ -504,18 +522,21 @@ def _write_receipt(db, event, route, received, reason):
     )
 
 
-def _record_outbound(db, event_id, outbound_id, payload, media_id=None):
+def _record_outbound(
+    db, event_id, outbound_id, payload, media_id=None, reaction_id=None
+):
     if row := db.execute(
-        "SELECT event_id,payload,media_id FROM main_thread_outbound WHERE id=?",
+        """SELECT event_id,payload,media_id,reaction_id FROM main_thread_outbound
+        WHERE id=?""",
         (outbound_id,),
     ).fetchone():
-        if tuple(row) != (event_id, payload, media_id):
+        if tuple(row) != (event_id, payload, media_id, reaction_id):
             raise ValueError("Outbound ID already belongs to a different reply.")
         return
     inserted = db.execute(
-        """INSERT INTO main_thread_outbound(id,event_id,channel,payload,media_id)
-           SELECT ?,id,channel,?,? FROM main_thread_events WHERE id=?""",
-        (outbound_id, payload, media_id, event_id),
+        """INSERT INTO main_thread_outbound(id,event_id,channel,payload,media_id,
+           reaction_id) SELECT ?,id,channel,?,?,? FROM main_thread_events WHERE id=?""",
+        (outbound_id, payload, media_id, reaction_id, event_id),
     )
     if not inserted.rowcount:
         raise ValueError("Unknown source event.")
@@ -528,9 +549,11 @@ def _next_outbound(channel):
                       coalesce(w.format,e.format) AS format,
                       coalesce(w.verbosity,e.verbosity) AS verbosity,
                       coalesce(w.max_chunk_chars,e.max_chunk_chars) AS max_chunk_chars,
-                      m.id AS media,m.artifact_id,m.name,m.mime,m.size
+                      m.id AS media,m.artifact_id,m.name,m.mime,m.size,
+                      r.reaction,e.external_message_id
                FROM main_thread_outbound o JOIN main_thread_events e ON e.id=o.event_id
                LEFT JOIN main_thread_media m ON m.id=o.media_id
+               LEFT JOIN main_thread_reactions r ON r.id=o.reaction_id
                LEFT JOIN main_thread_reply_wakes rw ON rw.reply_id=o.id
                LEFT JOIN main_thread_wakes w ON w.id=rw.wake_id
                WHERE o.channel=? AND o.acknowledged_at IS NULL ORDER BY o.seq LIMIT 1""",
@@ -545,7 +568,9 @@ def _next_outbound(channel):
                 verbosity=row["verbosity"],
                 max_chunk_chars=row["max_chunk_chars"],
             ),
-            Media(*row[7:]) if row["media"] else None,
+            Media(*row[7:12]) if row["media"] else None,
+            row["reaction"],
+            row["external_message_id"] if row["reaction"] else None,
         )
 
 
@@ -849,6 +874,22 @@ class MainThread:
                 ),
             )
             return media if inserted.rowcount else None
+
+        return await self._db(write, write=True)
+
+    async def add_reaction(self, event_id, reaction) -> str | None:
+        """Bind one tapback to `event_id` while it is still active; its id, else
+        None."""
+        id = uuid4().hex
+
+        def write(db):
+            inserted = db.execute(
+                """INSERT INTO main_thread_reactions(id,event_id,reaction)
+                SELECT ?,id,? FROM main_thread_events
+                WHERE id=? AND state IN ('dispatching','running')""",
+                (id, reaction, event_id),
+            )
+            return id if inserted.rowcount else None
 
         return await self._db(write, write=True)
 
@@ -1295,10 +1336,18 @@ def _project_turn(db, conversation, session, turn):
     media = _turn_media(db, event["id"], turn) if event else ()
 
     def attach(position):
-        # The event's files after the steps before reply `position`: the web
-        # shows each; a texted event sends it after the replies before it.
+        # The event's files and tapbacks after the steps before reply
+        # `position`: the web shows each; a texted event sends it after the
+        # replies before it.
         for before, item in media:
             if before != position:
+                continue
+            if isinstance(item, Reaction):
+                id = key("main-reaction", item.id)
+                text = f"tapback {item.type}"
+                _project_message(db, conversation, message(id, "assistant", text))
+                if texted and not notice:
+                    _record_outbound(db, owner, id, text, reaction_id=item.id)
                 continue
             id = key("main-media", item.id)
             text = f"attached {item.name}"
@@ -1357,16 +1406,24 @@ def _project_turn(db, conversation, session, turn):
 
 
 def _turn_media(db, event_id, turn):
-    """(replies before it, Media) of each attach of the event, in turn order.
+    """(replies before it, Media or Reaction) of each attach and tapback of the
+    event, in turn order.
 
-    A reply.attach call whose result names the media id places it after the
-    replies before that call. An attach no call names (its result was lost)
-    follows the turn's last reply.
+    A reply.attach or reply.react call whose result names the row id places it
+    after the replies before that call. A row no call names (its result was
+    lost) follows the turn's last reply.
     """
     rows = {
         row["id"]: Media(*row)
         for row in db.execute(
             """SELECT id,artifact_id,name,mime,size FROM main_thread_media
+            WHERE event_id=? ORDER BY seq""",
+            (event_id,),
+        )
+    } | {
+        row["id"]: Reaction(*row)
+        for row in db.execute(
+            """SELECT id,reaction FROM main_thread_reactions
             WHERE event_id=? ORDER BY seq""",
             (event_id,),
         )
@@ -1376,7 +1433,7 @@ def _turn_media(db, event_id, turn):
         if (
             isinstance(step, Call)
             and step.name in _WRITE_TOOLS
-            and step.arguments.get("action") == ATTACH
+            and step.arguments.get("action") in (ATTACH, REACT)
             and (item := rows.pop(_attach_receipt(step.result), None))
         ):
             placed.append((min(step.replies_before, count), item))
@@ -1384,7 +1441,8 @@ def _turn_media(db, event_id, turn):
 
 
 def _attach_receipt(result):
-    """The media id a reply.attach result names (`tools`: {ok, receipt}), if any."""
+    """The row id a reply.attach or reply.react result names (`tools`: {ok,
+    receipt}), if any."""
     try:
         value = json.loads((result or {}).get("content") or "")
         id = value["receipt"]["id"] if value.get("ok") is True else None
