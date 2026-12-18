@@ -90,8 +90,6 @@ MESSAGE_PAGES = 5
 POLL_OVERLAP = timedelta(minutes=15)
 MAX_TEXT_UNITS = 10_000
 CHUNK_UNITS = 1800
-CHUNK_CAP = 8
-TRUNCATED = "[reply truncated: too long for one text]"
 WEBHOOK_VERSION = "2026-02-03"
 
 ENABLED_ENV = "NM_AGENT_IMESSAGE_ENABLED"
@@ -112,6 +110,15 @@ _RFC3339 = re.compile(
 _CARRIER_WORDS = frozenset({"STOP", "UNSUBSCRIBE", "OPTOUT", "CANCEL", "END", "QUIT"})
 _CARRIER_OPT_OUT = re.compile(r"opt[ -]?out", re.IGNORECASE)
 _CONVERSATIONAL_STOP = frozenset({"stop", "cancel", "nvm stop"})
+_PARAGRAPH = re.compile(r"\n[ \t]*\n\s*")
+_LINE = re.compile(r"\n\s*")
+_SENTENCE = re.compile(r"[.!?][)\]\"'\u2019\u201d]*\s+")
+_SPACE = re.compile(r"\s+")
+_FENCE = re.compile(r"[ \t]*(?:```|~~~)")
+_HEADING = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+")
+_LINK = re.compile(r"\[([^\]\n]+)\]\((https?://[^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)")
+_URL = re.compile(r"https?://\S*?(?=[*_.,;:!?)\]'\"]*(?:\s|\Z))")
+_BOLD = re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*|(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)")
 
 Transport = Callable[
     [str, str, bytes | None, Mapping[str, str]], tuple[int, Mapping[str, str], bytes]
@@ -347,29 +354,41 @@ def classify(text: str) -> Literal["carrier_stop", "conversational_stop", "text"
     return "text"
 
 
-def chunks(text: str, size: int = CHUNK_UNITS, cap: int = CHUNK_CAP) -> list[str]:
-    """Split a reply deterministically into at most `cap` texts of `size` UTF-16 units.
+def plain(text: str) -> str:
+    """Strip markdown residue from a plain_text reply, deterministically.
 
-    Cut at a paragraph, then a line, then a word boundary, else hard (never inside
-    a surrogate pair). More than one chunk gets an `i/n ` prefix, counted in `size`.
-    Over `cap`, the last chunk is the truncation notice.
+    Code-fence lines go; a leading `#` heading marker, and paired `**` and `__`
+    bold markers outside a URL, are removed; `[text](url)` becomes `text url`.
+    Every other character, URLs included, stays as it is.
+    """
+    lines = [_HEADING.sub("", line) for line in text.split("\n")]
+    lines = [line for line in lines if not _FENCE.match(line)]
+    text = _LINK.sub(r"\1 \2", "\n".join(lines))
+    urls = [match.span() for match in _URL.finditer(text)]
+
+    def unbold(match):
+        start, end = match.span()
+        inside = any(a <= start < b or a < end <= b for a, b in urls)
+        return match.group(0) if inside else match.group(1) or match.group(2)
+
+    return _BOLD.sub(unbold, text)
+
+
+def chunks(text: str, size: int = CHUNK_UNITS) -> list[str]:
+    """Split a reply deterministically into texts of at most `size` UTF-16 units.
+
+    Nothing is cut off: a long reply is many plain texts, sent in order. Cut at
+    a paragraph, then a line, then a sentence, then a word boundary, else hard:
+    only a single word longer than `size` is cut, never inside a surrogate pair.
     """
     text = text.strip()
-    if not text:
-        return []
-    if utf16_units(text) <= size:
-        return [text]
-    budget = size - utf16_units(f"{cap}/{cap} ")
-    if budget < 1 or cap < 2:
+    if size < 2:
         raise ValueError("chunk size too small")
-    pieces, rest = [], text
-    while rest and len(pieces) < cap:
-        piece, rest = _cut(rest, budget)
+    pieces = []
+    while text:
+        piece, text = _cut(text, size)
         pieces.append(piece)
-    if rest:
-        pieces[cap - 1] = TRUNCATED
-    count = len(pieces)
-    return [f"{index}/{count} {piece}" for index, piece in enumerate(pieces, 1)]
+    return pieces
 
 
 def _cut(text: str, budget: int) -> tuple[str, str]:
@@ -380,20 +399,21 @@ def _cut(text: str, budget: int) -> tuple[str, str]:
         units += 2 if ord(char) > 0xFFFF else 1
         if units > budget:
             break
-    window = text[: max(end, 1)]
-    for separator in ("\n\n", "\n", " "):
-        at = window.rfind(separator)
-        piece = window[:at].rstrip() if at > len(window) // 2 else ""
-        if piece:
+    # text[end] overflows; a separator there still ends the piece before it.
+    window = text[: end + 1]
+    for boundary in (_PARAGRAPH, _LINE, _SENTENCE, _SPACE):
+        at = max((m.end() for m in boundary.finditer(window, 1)), default=0)
+        # A word boundary anywhere beats a cut inside a word or a URL.
+        if (at > end // 2 or boundary is _SPACE) and (piece := text[:at].rstrip()):
             return piece, text[at:].lstrip()
-    return window, text[len(window) :].lstrip()
+    return text[:end], text[end:].lstrip()
 
 
 def idempotency_key(outbound_id: str, index: int) -> str:
-    """A stable Linq key for one chunk of one outbound reply (no raw id inside)."""
+    """A stable Linq key for one part of one outbound reply (no raw id inside)."""
     if not isinstance(outbound_id, str) or not outbound_id:
         raise ValueError("outbound id required")
-    if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < 100:
+    if not isinstance(index, int) or isinstance(index, bool) or index < 0:
         raise ValueError("chunk index out of range")
     return f"nm-agent-{hashlib.sha256(outbound_id.encode()).hexdigest()[:40]}-{index}"
 
@@ -728,6 +748,13 @@ def _retry_delay(error: LinqError, attempt: int) -> float | None:
 POLL_SECONDS = 300  # the backstop: a verified webhook wakes the poll at once
 WAKE_FOLLOW_UP_SECONDS = 15  # one more poll after a wake: the list API can lag
 OUTBOX_SECONDS = 2
+# Linq allows 30 texts per 60 s per sender-recipient pair (429, code 1007).
+# One text per 3 s per chat is at most 20 per 60 s: a third of the limit spare
+# for notices and a restart. A reply is never cut: a runaway one past
+# RUNAWAY_PARTS texts (180,000 units) is still sent whole, one text per 30 s.
+SEND_SPACING_SECONDS = 3
+RUNAWAY_PARTS = 100
+RUNAWAY_SPACING_SECONDS = 30
 BACKOFF_FLOOR, BACKOFF_CEILING = 30, 300
 HOUR_LIMIT, DAY_LIMIT = 30, 50
 MAX_INBOUND_UNITS = 8000
@@ -808,6 +835,11 @@ _ADAPTER_SCHEMA = (
     )""",
     """CREATE TABLE IF NOT EXISTS imessage_notices (
         external_message_id TEXT PRIMARY KEY, kind TEXT NOT NULL, sent_at TEXT
+    )""",
+    # How many texts of an unacknowledged outbound reply Linq accepted, so a
+    # restart goes on with the next one; deleted after the ack.
+    """CREATE TABLE IF NOT EXISTS imessage_progress (
+        outbound TEXT PRIMARY KEY, sent_parts INTEGER NOT NULL
     )""",
 )
 
@@ -917,6 +949,8 @@ class IMessageAdapter:
         self._direct_chats: frozenset[str] | None = None
         self._last_success = None
         self._counts = Counter()
+        self._sent_at: dict[str, datetime] = {}  # chat id -> its last text
+        self._paced: float | None = None  # seconds until the outbox may send
         self._running = False
         self._woken = asyncio.Event()
         self.webhooks = Webhooks(self.wake, environ=environ, now=now)
@@ -991,7 +1025,14 @@ class IMessageAdapter:
                     elif follow_up is not None:
                         next_poll = min(next_poll, follow_up)
                 await self._guard(self.drain)
-                wait = max(0, min(OUTBOX_SECONDS, next_poll - loop.time()))
+                wait = max(
+                    0,
+                    min(
+                        OUTBOX_SECONDS,
+                        next_poll - loop.time(),
+                        self._paced or OUTBOX_SECONDS,
+                    ),
+                )
                 woken = asyncio.create_task(self._woken.wait())
                 try:
                     await asyncio.wait(
@@ -1268,7 +1309,7 @@ class IMessageAdapter:
         if text is not None:
             key = idempotency_key(f"notice-{digest}", 0)
             if failed := await self._send(chat, text, key):
-                raise _Halt(failed, linq=True)
+                raise _Halt(f"linq_{failed.reason}", linq=True)
             self._counts[f"notice_{kind}"] += 1
         await self._db(
             lambda db: db.execute(
@@ -1278,31 +1319,36 @@ class IMessageAdapter:
             True,
         )
 
-    async def _send(self, chat, text, key) -> str | None:
-        """Send one text; return the reason of a retryable failure, else None.
+    async def _send(self, chat, text, key) -> LinqError | None:
+        """Send one text; return a retryable failure, else None.
 
         An undeliverable text counts as done (dropped) so it cannot block the
         channel."""
         try:
             await self._call(self._linq.send_text, chat, text, key)
+            self._sent_at[chat] = self._now()
         except LinqError as error:
             if error.reason in UNDELIVERABLE:
                 _LOG.warning("imessage text dropped reason=%s", error.reason)
                 self._counts["dropped"] += 1
                 return None
             self._degrade(f"linq_{error.reason}")
-            return f"linq_{error.reason}"
+            return error
         except ValueError:
             _LOG.warning("imessage text dropped reason=invalid")
             self._counts["dropped"] += 1
         return None
 
     async def drain(self) -> None:
-        """Text every unacknowledged outbound row, oldest first.
+        """Text every unacknowledged outbound row, oldest first, paced per chat.
 
-        Each chunk keeps a stable idempotency key, so after a lost ack the resend
-        makes no second text. The ack follows only after every chunk is accepted.
+        A row is one or more texts (`chunks`), each with a stable idempotency
+        key; the count Linq accepted is stored, so a restart or a lost ack goes
+        on with the next text and makes no second one. The ack follows only
+        after every text is accepted. A text that must wait for its pace ends
+        the drain and sets `_paced`.
         """
+        self._paced = None
         if self._retry_at and self._now() < self._retry_at:
             return
         if self._direct_chats is None:
@@ -1325,17 +1371,62 @@ class IMessageAdapter:
                 _LOG.warning("imessage reply dropped reason=unverified_chat")
                 self._counts["dropped"] += 1
             elif sync["latest_stop_at"] is None:
-                size = out.presentation.max_chunk_chars or CHUNK_UNITS
-                for index, text in enumerate(chunks(out.payload, size)):
-                    key = idempotency_key(out.id, index)
-                    if await self._send(out.external_thread, text, key):
-                        await self._chat_backoff(digest)
-                        return
+                if not await self._text(out, digest):
+                    return
                 self._counts["outbound_sent"] += 1
             else:
                 _LOG.info("imessage reply dropped reason=carrier_opt_out")
                 self._counts["dropped"] += 1
-            await thread.ack_outbound("imessage", out.id)
+            if not await thread.ack_outbound("imessage", out.id):
+                continue
+            progress = self._digest("outbound", out.id)
+            await self._db(
+                lambda db, row=progress: db.execute(
+                    "DELETE FROM imessage_progress WHERE outbound=?", (row,)
+                ),
+                True,
+            )
+
+    async def _text(self, out, digest) -> bool:
+        """Send the row's texts Linq has not accepted yet, in order and paced;
+        true once all are accepted."""
+        text = (
+            plain(out.payload)
+            if out.presentation.format == "plain_text"
+            else out.payload
+        )
+        parts = chunks(text, out.presentation.max_chunk_chars or CHUNK_UNITS)
+        progress = self._digest("outbound", out.id)
+        row = await self._db(
+            lambda db: db.execute(
+                "SELECT sent_parts FROM imessage_progress WHERE outbound=?",
+                (progress,),
+            ).fetchone()
+        )
+        for index in range(row[0] if row else 0, len(parts)):
+            spacing = (
+                SEND_SPACING_SECONDS
+                if index < RUNAWAY_PARTS
+                else RUNAWAY_SPACING_SECONDS
+            )
+            last = self._sent_at.get(out.external_thread)
+            if last and (wait := (last - self._now()).total_seconds() + spacing) > 0:
+                self._paced = wait
+                return False
+            key = idempotency_key(out.id, index)
+            if error := await self._send(out.external_thread, parts[index], key):
+                limited = error.reason == "rate_limited" and error.retry_after
+                await self._chat_backoff(digest, limited or 0)
+                return False
+            await self._db(
+                lambda db, sent=index + 1: db.execute(
+                    """INSERT INTO imessage_progress VALUES (?,?) ON CONFLICT(outbound)
+                    DO UPDATE SET sent_parts=max(sent_parts,excluded.sent_parts)""",
+                    (progress, sent),
+                ),
+                True,
+            )
+        return True
 
     # state
 
@@ -1365,14 +1456,17 @@ class IMessageAdapter:
             await asyncio.gather(task, return_exceptions=True)
             raise
 
-    async def _chat_backoff(self, thread):
+    async def _chat_backoff(self, thread, retry_after=0):
+        """Back the chat off, at least `retry_after` seconds (Linq's 429)."""
+
         def write(db):
             row = db.execute(
                 "SELECT retry_delay_seconds FROM imessage_sync WHERE external_thread=?",
                 (thread,),
             ).fetchone()
-            delay = min(
-                max(BACKOFF_FLOOR, 2 * ((row and row[0]) or 0)), BACKOFF_CEILING
+            delay = max(
+                min(max(BACKOFF_FLOOR, 2 * ((row and row[0]) or 0)), BACKOFF_CEILING),
+                retry_after,
             )
             db.execute(
                 """UPDATE imessage_sync SET retry_at=?,retry_delay_seconds=?

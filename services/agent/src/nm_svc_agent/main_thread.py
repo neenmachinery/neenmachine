@@ -36,6 +36,7 @@ from .steps import (
     reasoning_detail,
     reasoning_id,
     reasoning_view,
+    timing,
     view,
 )
 
@@ -46,6 +47,9 @@ FAILURE_NOTICE = "could not complete this request; please try again"
 STOP_REASONS = ("cancelled_before_send", "user_stop")
 
 Channel = Literal["web", "imessage"]
+# D3: a texted turn texts its first interim reply; a later one only this long
+# after the last interim text of the turn. Every reply stays on web.
+INTERIM_GAP = timedelta(minutes=10)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1234,6 +1238,7 @@ def _project_turn(db, conversation, session, turn):
         and _stop_requester(db, event["id"]) == "web"
     ):
         notice = ("main-stop-notice", STOP_NOTICE)
+    sent = _texted_replies(turn) if texted else ()
     for index, (source_id, text) in enumerate(turn.replies):
         _project_steps(db, conversation, session, turn, index)
         id = key("main-reply", session, source_id)
@@ -1242,7 +1247,7 @@ def _project_turn(db, conversation, session, turn):
             db.execute(
                 "INSERT OR IGNORE INTO main_thread_reply_wakes VALUES (?,?)", (id, wake)
             )
-        if texted and not notice:
+        if texted and not notice and index in sent:
             _record_outbound(db, owner, id, text)
     _project_steps(db, conversation, session, turn, len(turn.replies))
     if notice:
@@ -1276,6 +1281,37 @@ def _project_turn(db, conversation, session, turn):
             )
             return
         _transition(db, event["id"], state, reason)
+
+
+def _texted_replies(turn):
+    """The indexes of a texted turn's replies that go to its chat (D3).
+
+    An interim reply is one a tool call follows in the turn; the final reply
+    is the last. The final reply, and a reply no call follows, is always
+    texted; the first interim reply too. A later interim reply is texted only
+    when its next call started at least INTERIM_GAP after the call that
+    followed the last texted interim reply. Only durable history decides
+    (zeta's tool_timing_v1 `started_at`), so a replay or a restart projects
+    the same rows; a call without timing never opens the gap.
+    """
+    count, following = len(turn.replies), {}
+    for step in turn.steps:
+        if isinstance(step, Call):
+            for index in range(len(following), min(step.replies_before, count)):
+                following[index] = step
+    sent, first, last = set(), True, None
+    for index in range(count):
+        call = following.get(index)
+        if call is None or index == count - 1:
+            sent.add(index)
+            continue
+        started = timing(call)["started_at"]
+        at = datetime.fromisoformat(started) if started else None
+        if first or (at and last and at - last >= INTERIM_GAP):
+            sent.add(index)
+            last = at
+        first = False
+    return sent
 
 
 def step_id(session, call_id):
