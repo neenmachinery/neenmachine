@@ -4197,8 +4197,14 @@ def test_a_running_text_turn_texts_its_first_interim_reply_before_the_end(tmp_pa
 def test_interim_due_reads_history_only_when_a_text_can_be_decided():
     runner = runner_for(None, None)
     reply = {"event": "assistant_delta", "kind": "assistant", "delta": "x"}
-    start = {"event": "tool_start", "started_at": START}
+    start = live_tool("tool_start", "c1", {}) | {"started_at": START}
     later = "2026-12-18T10:10:00.000000+00:00"
+    ended = "2026-12-18T10:10:01.000000+00:00"
+
+    def end(started):
+        result = tool_result("c1", started_at=started, ended_at=ended)
+        return live_tool("tool_end", "c1", {}, result["tool_result"])
+
     assert not runner._interim_due(reply) and not runner._replied
     runner._interim = main_thread.Interim(True, None)
     assert not runner._interim_due(start), "no reply streamed yet"
@@ -4207,12 +4213,11 @@ def test_interim_due_reads_history_only_when_a_text_can_be_decided():
     assert runner._interim_due(start), "the first interim: its call started"
     due = datetime.fromisoformat(START) + main_thread.INTERIM_GAP
     runner._interim = main_thread.Interim(False, due)
-    end = {"event": "tool_end", "started_at": START}
     assert not runner._interim_due(start | {"started_at": later})
-    assert not runner._interim_due(end), "inside the gap"
-    assert runner._interim_due(end | {"started_at": later}), "past the gap"
+    assert not runner._interim_due(end(START)), "inside the gap"
+    assert runner._interim_due(end(later)), "past the gap"
     runner._interim = main_thread.Interim(False, None)
-    assert runner._interim_due(end), "the last texted call's timing is unknown"
+    assert runner._interim_due(end(START)), "the last texted call's timing is unknown"
 
 
 def test_a_running_wake_of_a_text_texts_its_first_interim_reply(tmp_path):

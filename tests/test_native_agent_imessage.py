@@ -1426,6 +1426,10 @@ def test_a_running_texted_turn_texts_interim_replies_as_soon_as_decided():
         before = rows("SELECT * FROM main_thread_outbound ORDER BY seq")
         await running(replies[:4], steps)  # a restart's replay: the same rows
         assert rows("SELECT * FROM main_thread_outbound ORDER BY seq") == before
+        # A web stop pending on the event: a now decidable interim stays web-only.
+        await main.cancel(event, channel="web", expect="running")
+        assert await running(replies[:5], (*steps, call(4, 22))) is None
+        assert rows("SELECT * FROM main_thread_outbound ORDER BY seq") == before
         # The end adds the final reply only; the web transcript has every one.
         end = ReplayTurn("t", "completed", delivery, replies, steps=steps)
         await main.project("root", None, [end], end.id)

@@ -1614,7 +1614,10 @@ class MainThreadRunner:
             return False
         if self._interim.first:
             return True
-        started = _instant(frame.get("started_at"))
+        result = frame.get("tool_result")  # tool_timing_v1: timing is in the result
+        started = _instant(
+            result.get("started_at") if isinstance(result, dict) else None
+        )
         due = self._interim.due
         if event != "tool_end" or due is None:
             return event == "tool_end"

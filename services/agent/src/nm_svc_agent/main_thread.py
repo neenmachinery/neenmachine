@@ -1429,9 +1429,11 @@ def _texted_replies(turn, *, running=False):
     the same rows; a call without timing never opens the gap.
 
     While the turn runs, only final decisions count: the open tail (a reply
-    no call follows yet) is undecided, and so is every reply after one whose
-    decision needs a timing a running call does not have yet. History only
-    grows, so each index decided while running is in the ended turn's set.
+    no call follows yet) is undecided. Every other call has a durable result
+    (a later reply needs the next assistant message, which zeta writes after
+    every result), and a result's timing never changes, except for the
+    running last call, after which no reply follows yet. History only grows,
+    so each index decided while running is in the ended turn's set.
     Returns (indexes, Interim of what the running turn can decide next).
     """
     following = _following_calls(turn)
@@ -1449,8 +1451,6 @@ def _texted_replies(turn, *, running=False):
         if first or (at and last and at - last >= INTERIM_GAP):
             sent.add(index)
             last = at
-        elif running and not (at and last):
-            break
         first = False
     return sent, Interim(first, last and last + INTERIM_GAP)
 
