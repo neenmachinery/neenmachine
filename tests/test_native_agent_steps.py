@@ -3,6 +3,9 @@
 import asyncio
 import json
 import os
+import re
+import threading
+import time
 from contextlib import closing
 
 import pytest
@@ -19,7 +22,6 @@ from nm_svc_agent.main_thread import (
 from nm_svc_agent.redaction import MARGIN, bounded, redact
 from nm_svc_agent.steps import (
     LINE,
-    PREVIEW,
     Call,
     LiveReasoning,
     Reasoning,
@@ -305,8 +307,8 @@ def test_live_reasoning_rejoin_reset_and_recount():
     assert observe(live, thinking("before any turn ")) == [], "no turn id: no view"
     sent = observe(live, START, thinking("one two "), thinking("three"))
     assert [(v["id"], v["text"], v["replace"]) for v in sent] == [
-        (first, "one two", False)
-    ], "the last word waits"
+        (first, "one two", True)
+    ], "the last word waits; a block's first view replaces"
     # A join while the run streams: zeta resends the run merged.
     live.join("t1", 0)
     again = observe(live, thinking("one two three four "))
@@ -348,6 +350,73 @@ def test_live_reasoning_rejoin_reset_and_recount():
     assert [v["id"] for v in other] == [reasoning_id("root", "t2", 0)]
 
 
+TOKEN = "ghp_" + "Zq9" * 12
+
+
+def digits(secret):
+    """Each group of a phone number's digits, as the redactor must hide it."""
+    return re.findall(r"[0-9]{2,}", secret)
+
+
+def words(secret):
+    """Every 4-character piece of a secret value."""
+    return {secret[i : i + 4] for i in range(len(secret) - 3)}
+
+
+@pytest.mark.parametrize(
+    ("secret", "fragments"),
+    [
+        ("+14165550123", digits("+14165550123")),
+        ("+1 416 555 0123", ["+1", "416", "555", "0123"]),
+        ("416-555-0123", ["416", "555", "0123"]),
+        ("416.555.0123", ["416", "555", "0123"]),
+        ("(416) 555-0123", ["416", "555", "0123"]),
+        ("+1 (416) 555-0123", ["+1", "416", "555", "0123"]),
+        # The configured line and sender, in the forms their values take.
+        ("+1 (555) 555-0101", ["+1", "555", "0101"]),
+        ("+15555550101", digits("+15555550101")),
+        ("555-555-0102", ["555", "0102"]),
+        ("%2B15555550101", [*digits("%2B15555550101"), "%2B1"]),
+        ("Sender%40Example.test", words("Sender%40Example.test")),
+        ("linq-fake-key-0123456789", words("linq-fake-key-0123456789")),
+        (TOKEN, words(TOKEN)),
+        ('--password "multi secret phrase"', words("multi secret phrase")),
+    ],
+)
+def test_live_reasoning_never_sends_part_of_a_secret(monkeypatch, secret, fragments):
+    """However the deltas split a secret, no frame, and no text the web builds
+    from the frames (append, or replace), ever holds a piece of it."""
+    monkeypatch.setattr(redaction, "_private", redaction._private_values(ENV))
+    text = f"call {secret} now, then stop."
+    splits = [list(text)] + [[text[:k], text[k:]] for k in range(1, len(text))]
+    for deltas in splits:
+        live = LiveReasoning()
+        built = ""
+        frames = [START, *map(thinking, deltas), {"event": "agent_end"}]
+        for view in observe(live, *frames):
+            built = view["text"] if view["replace"] else built + view["text"]
+            leaked = [f for f in fragments if f in view["text"] or f in built]
+            assert not leaked, (deltas, view, built)
+        assert built == redact(text), "the whole text arrives, redacted"
+
+
+def test_live_reasoning_stays_linear_on_a_long_word():
+    """A long unbroken run, then more deltas: each delta costs one pass."""
+    done = threading.Event()
+
+    def stream():
+        live = LiveReasoning()
+        observe(live, START, thinking("x" * 31000))
+        for _ in range(200):
+            observe(live, thinking(" word"))
+        done.set()
+
+    started = time.monotonic()
+    threading.Thread(target=stream, daemon=True).start()
+    assert done.wait(10), "the deltas never finished"
+    assert time.monotonic() - started < 1
+
+
 def test_live_reasoning_replaces_when_a_secret_completes_late():
     """A redaction that changes text already sent replaces the block."""
     live = LiveReasoning()
@@ -374,7 +443,7 @@ def test_reasoning_rows_are_shaped_for_the_api_and_stay_out_of_search(monkeypatc
         (row,) = [m for m in (await service.snapshot())["messages"] if m["id"] == id]
         assert row["role"] == "reasoning" and row["tool"] is None
         assert row["reasoning"] == {"provider_summary": True, "clipped": True}
-        assert row["text"] == ("zebra " * 47)[:PREVIEW].rstrip() + "…"
+        assert row["text"] == ("zebra " * 46).rstrip() + "…", "cut at a space"
         async with client:
             found = await within(client.get(f"/agent/api/main/steps/{id}"))
             assert found.json() == {
@@ -400,7 +469,7 @@ def test_live_reasoning_frames_resume_after_last_event_id():
         assert view == {
             "id": reasoning_id("root", "t1", 0),
             "text": "first words",
-            "replace": False,
+            "replace": True,
             "provider_summary": True,
         }
 

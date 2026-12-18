@@ -15,7 +15,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 
 from .conversations import key, now
-from .redaction import bounded
+from .redaction import bounded, stable_prefix
 
 # Steps per turn, tool calls and reasoning together: zeta bounds each field;
 # this bounds the transcript.
@@ -243,6 +243,7 @@ class ObservedSteps:
 
 
 PREVIEW = 280  # characters of a reasoning row's preview, before "…"
+PREVIEW_WORD = 20  # a cut preview ends at a space in its last characters
 # The live text of one reasoning block; the redactor reads a bounded window.
 LIVE_CHARS = 4 * FIELD_BYTES
 # zeta's provider of the main thread (see MainThreadRunner._sync_settings).
@@ -260,7 +261,6 @@ _RUN_ENDS = {
     "error",
     "turn_aborted",
 }
-_LAST_WORD = re.compile(r"\S*\Z")
 
 
 def reasoning_id(session, turn, ordinal):
@@ -284,14 +284,29 @@ def thinking_text(part):
 def reasoning_view(text):
     """A reasoning row's preview text and its `tool` JSON fields."""
     kept, cut = bounded(text.strip(), PREVIEW)
-    preview = kept.rstrip() + "…" if cut else kept
-    return preview, {"provider_summary": provider_summary(), "clipped": cut}
+    if cut:  # at the last space near the end, when there is one
+        space = max(kept.rfind(c, len(kept) - PREVIEW_WORD) for c in " \t\n")
+        kept = (kept[:space] if space > 0 else kept).rstrip() + "…"
+    return kept, {"provider_summary": provider_summary(), "clipped": cut}
 
 
 def reasoning_detail(text):
     """The redacted full reasoning text, at most FIELD_BYTES."""
     value = {"text": _fit(text.strip(), FIELD_BYTES)[0]}
     return json.dumps(value | {"provider_summary": provider_summary()})
+
+
+def _nonblank_thinking(message):
+    """How many nonblank thinking blocks a live `assistant_message` holds."""
+    content = message.get("content") if isinstance(message, dict) else None
+    blocks = content if isinstance(content, list) else ()
+    return sum(
+        1
+        for block in blocks
+        if isinstance(block, dict)
+        and block.get("type") == "thinking"
+        and thinking_text(block)
+    )
 
 
 class LiveReasoning:
@@ -308,9 +323,10 @@ class LiveReasoning:
 
     A view is {id, text, replace, provider_summary}: `text` extends what was
     sent for the block, or replaces it when `replace` (a redaction or a reset
-    changed earlier text). The whole text is redacted each time, and while a
-    run streams its last word is held back, so a secret is never sent before
-    the redactor sees all of it. Only `type` and `text` of a block are read.
+    changed earlier text). The whole text is redacted each time; while a run
+    streams, only its `redaction.stable_prefix` is, so no part of a secret is
+    sent before the redactor sees all of it. Only `type` and `text` of a block
+    are read.
     """
 
     def __init__(self):
@@ -344,16 +360,7 @@ class LiveReasoning:
             if isinstance(turn, str) and turn != self._turn:
                 self.join(turn, 0)
         elif event == "assistant_message":
-            message = frame.get("message")
-            content = message.get("content") if isinstance(message, dict) else None
-            blocks = content if isinstance(content, list) else ()
-            self._base += sum(
-                1
-                for block in blocks
-                if isinstance(block, dict)
-                and block.get("type") == "thinking"
-                and thinking_text(block)
-            )
+            self._base += _nonblank_thinking(frame.get("message"))
             self._runs = 0
         elif event == "assistant_reset":
             self._runs = 0  # the next attempt's runs take the same ids
@@ -361,11 +368,9 @@ class LiveReasoning:
 
     def _show(self, session, hold):
         run = self._run
-        stable = run["raw"]
-        if hold:
-            stable = stable[: _LAST_WORD.search(stable).start()]
-            if len(stable) == run["stable"]:
-                return []
+        stable = stable_prefix(run["raw"]) if hold else run["raw"]
+        if hold and len(stable) == run["stable"]:
+            return []
         run["stable"] = len(stable)
         if not stable.strip() or self._turn is None:
             return []
@@ -379,8 +384,10 @@ class LiveReasoning:
         sent = self._shown.get(run["id"], "")
         if text == sent:
             return []
+        # The first view of a block replaces: a reloaded page can keep text that
+        # an earlier process sent for it.
+        replace = run["id"] not in self._shown or not text.startswith(sent)
         self._shown[run["id"]] = text
-        replace = not text.startswith(sent)
         return [
             {
                 "id": run["id"],
