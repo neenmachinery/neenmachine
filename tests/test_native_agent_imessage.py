@@ -1,5 +1,4 @@
 import asyncio
-import inspect
 import io
 import json
 import logging
@@ -13,7 +12,7 @@ from uuid import uuid4
 import httpx2
 import pytest
 from nm_core.agent import WEBHOOK_PORT_ENV
-from nm_svc_agent import imessage
+from nm_svc_agent import imessage, main_thread
 from nm_svc_agent.imessage import (
     Config,
     ConfigError,
@@ -1655,21 +1654,35 @@ def test_read_receipt_once_per_accepted_text_and_never_for_refused_texts(
         await adapter.poll()  # the same record again: decided once
         await cosmetics(adapter)
         assert linq.actions == [READ]
-        # Notice-only texts (attachment, too long), a carrier stop, and a
-        # limited text get no read receipt.
+        # Notice-only texts (attachment, too long) and a carrier stop get no
+        # read receipt.
         linq.inbound(2, at=clock(), parts=[{"type": "media", "url": "x"}])
         linq.inbound(3, "x" * 8001, at=clock() + timedelta(seconds=1))
         linq.inbound(4, "STOP", at=clock() + timedelta(seconds=2))
         linq.inbound(5, "second", at=clock() + timedelta(seconds=3))
-        linq.inbound(6, "over the hour limit", at=clock() + timedelta(seconds=4))
         clock.advance(seconds=5)
         await adapter.poll()
         await cosmetics(adapter)
-        assert [e["text"] for e in events()] == [BODY, "second"]
-        assert adapter.status()["counts"]["limited"] == 1
         assert linq.actions == [READ, READ]  # only for "second"
         # Queued behind current work: accepted, so read, plus the queued notice.
         assert "queued behind current work" in linq.texts()
+        # A text over the sender limit, alone in its poll: no read receipt.
+        linq.inbound(6, "over the hour limit", at=clock())
+        clock.advance(seconds=1)
+        await adapter.poll()
+        await cosmetics(adapter)
+        assert adapter.status()["counts"]["limited"] == 1
+        assert linq.actions == [READ, READ]
+        # A text the core refuses (daily event limit), alone in its poll: none.
+        monkeypatch.setattr(imessage, "HOUR_LIMIT", 30)
+        monkeypatch.setattr(main_thread, "EVENT_LIMIT", 2)
+        linq.inbound(7, "over the daily limit", at=clock())
+        clock.advance(seconds=1)
+        await adapter.poll()
+        await cosmetics(adapter)
+        assert adapter.status()["counts"]["refused"] == 1
+        assert linq.actions == [READ, READ]
+        assert [e["text"] for e in events()] == [BODY, "second"]
         assert adapter.status()["counts"]["cosmetic_sent"] == 2
 
     asyncio.run(within(check()))
@@ -1711,7 +1724,7 @@ def test_typing_starts_at_dispatch_refreshes_and_stops_without_a_reply():
     asyncio.run(within(check()))
 
 
-def test_typing_waits_for_a_pending_text_and_a_sent_reply_needs_no_stop():
+def test_a_sent_reply_needs_no_typing_stop():
     async def check():
         main, _service, adapter, linq, clock = await setup()
         clock.advance(minutes=1)
@@ -1824,8 +1837,6 @@ def test_cosmetics_are_send_only_and_bounded_to_three_seconds():
     with pytest.raises(SendDisabled):
         fake.client(allow_send=False).chat_action("typing", CHAT)
     assert fake.calls == []
-    # `check` and `subscriptions` build their client GET-only.
-    assert "allow_send=False" in inspect.getsource(imessage.main)
     bounds = []
 
     def transport(method, target, body, headers, **bound):

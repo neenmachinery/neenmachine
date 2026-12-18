@@ -580,21 +580,30 @@ class Linq:
 
     def chat_action(self, action: str, chat_id: str) -> None:
         """One best-effort chat cosmetic (`CHAT_ACTIONS`): a read receipt, or typing
-        start or stop. One attempt within COSMETIC_SECONDS; the caller decides on a
-        429 retry. Send-capable clients only, like `send_text`."""
+        start or stop. One attempt within COSMETIC_SECONDS; any 2xx is success. A
+        failure raises LinqError (a 429 carries its Retry-After) and the caller
+        decides on a retry. Send-capable clients only, like `send_text`."""
         if not self._allow_send:
             raise SendDisabled("this client is GET-only")
         if not _is_uuid(chat_id):
             raise ValueError("chat id must be a UUID")
+        if self._closed.is_set():
+            raise LinqError("closed")
         method, leaf = CHAT_ACTIONS[action]
-        self._request(
-            method,
-            action,
-            f"/chats/{quote(chat_id, safe='')}/{leaf}",
-            retries=0,
-            deadline=COSMETIC_SECONDS,
-            answer=False,
-        )
+        target = f"{API_PREFIX}/chats/{quote(chat_id, safe='')}/{leaf}"
+        headers = {
+            "Authorization": f"Bearer {self._config.api_key}",
+            "Accept": "application/json",
+            "User-Agent": "neenmachine-agent",
+        }
+        try:
+            status, response_headers, data = self._transport(
+                method, target, None, headers, deadline=COSMETIC_SECONDS
+            )
+        except OSError, HTTPException:
+            raise LinqError("network") from None
+        if not 200 <= status < 300:
+            raise _error(status, response_headers, data)
 
     def list_webhook_subscriptions(self) -> list[dict]:
         """Every webhook subscription of the account (GET only)."""
@@ -639,19 +648,8 @@ class Linq:
         return records, False
 
     def _request(
-        self,
-        method,
-        endpoint,
-        path,
-        *,
-        query=None,
-        payload=None,
-        retries=RETRIES,
-        deadline=None,
-        answer=True,
+        self, method, endpoint, path, *, query=None, payload=None, retries=RETRIES
     ) -> dict:
-        """One call with retries. `deadline` overrides the transport's whole-request
-        bound; `answer=False` accepts any 2xx without reading a JSON body."""
         if method != "GET" and not self._allow_send:
             raise SendDisabled("this client is GET-only")
         target = API_PREFIX + path + (f"?{urlencode(query)}" if query else "")
@@ -668,16 +666,15 @@ class Linq:
             if self._closed.is_set():
                 raise LinqError("closed")
             try:
-                bound = {} if deadline is None else {"deadline": deadline}
                 status, response_headers, data = self._transport(
-                    method, target, body, headers, **bound
+                    method, target, body, headers
                 )
             except OSError, HTTPException:
                 error = LinqError("network")
             else:
                 if 200 <= status < 300:
                     _LOG.debug("linq %s %s status=%s", method, endpoint, status)
-                    return _json_object(data) if answer else {}
+                    return _json_object(data)
                 error = _error(status, response_headers, data)
             _LOG.warning(
                 "linq %s %s failed reason=%s status=%s attempt=%s",
@@ -927,11 +924,10 @@ def _reserve_limit_notice(db, message, sender, now):
 
 
 def _typing_view(db):
-    """The active text turn, if any: its event id, chat, newest outbound seq (0
-    when none), and whether an outbound row still waits to be texted."""
+    """The active text turn, if any: its event id, chat, and newest outbound seq
+    (0 when none)."""
     row = db.execute(
-        """SELECT e.id,e.external_thread,coalesce(max(o.seq),0) AS seq,
-            count(o.seq) FILTER (WHERE o.acknowledged_at IS NULL) AS pending
+        """SELECT e.id,e.external_thread,coalesce(max(o.seq),0) AS seq
         FROM main_thread_events e LEFT JOIN main_thread_outbound o ON o.event_id=e.id
         WHERE e.state IN ('dispatching','running') AND e.channel='imessage'
         GROUP BY e.id"""
@@ -995,10 +991,12 @@ class _Cosmetics:
         self._ready.clear()
 
 
-async def send_cosmetic(linq: Linq, action: str, chat: str, counts: Counter) -> None:
-    """One chat action; a 429 with Retry-After gets one more try. Never raises
-    except on cancellation."""
-    for attempt in range(2):
+async def send_cosmetic(
+    linq: Linq, action: str, chat: str, counts: Counter, *, retry: bool = True
+) -> None:
+    """One chat action; with `retry`, a 429 with Retry-After gets one more try.
+    Never raises except on cancellation."""
+    for attempt in range(2 if retry else 1):
         task = asyncio.create_task(asyncio.to_thread(linq.chat_action, action, chat))
         try:
             await asyncio.shield(task)
@@ -1165,8 +1163,14 @@ class IMessageAdapter:
             cosmetics.cancel()
             await asyncio.gather(cosmetics, return_exceptions=True)
             if self._typing is not None:
+                # One try, no 429 wait: shutdown must not sleep, and Linq drops
+                # typing on its own after about 90 s.
                 await send_cosmetic(
-                    self._linq, "typing_stop", self._typing.chat, self._counts
+                    self._linq,
+                    "typing_stop",
+                    self._typing.chat,
+                    self._counts,
+                    retry=False,
                 )
                 self._typing = None
             self._linq.close()
@@ -1507,8 +1511,7 @@ class IMessageAdapter:
         """Show typing while a text turn is active (not while it only waits).
 
         Start it when the turn becomes active; start it again every TYPING_REFRESH,
-        and after a text of the turn went out (a sent text clears it), while no
-        text of the turn waits to be sent. Stop it when the turn ends without a
+        and after a text of the turn went out (a sent text clears it). Stop it when the turn ends without a
         text since the last start, or was stopped."""
         if self._cosmetics is None or self._direct_chats is None:
             return
@@ -1522,8 +1525,8 @@ class IMessageAdapter:
             self._typing = shown = None
         if view is None:
             return
-        event, chat, seq, pending = view
-        if chat not in self._direct_chats or pending:
+        event, chat, seq = view
+        if chat not in self._direct_chats:
             return
         now = self._now()
         if shown is None or seq > shown.seq or now - shown.posted_at >= TYPING_REFRESH:
