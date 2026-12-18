@@ -3,10 +3,13 @@
 import asyncio
 
 import pytest
+from nm_core.agent import ABORT_EXPECTED
 from nm_svc_agent.main_thread import MainThread
 from test_native_agent_main_api import mounted
 from test_native_agent_main_runner import (
     MainPeer,
+    StopPeer,
+    ended_turn,
     open_root,
     run_peer,
     runner_for,
@@ -247,3 +250,66 @@ def test_usage_retry_survives_lost_send_ack(tmp_path):
             return super().apply(method, params)
 
     run_peer(tmp_path, check, LostAckPeer)
+
+
+class HoldPeer(StopPeer, AccountPeer):
+    """zeta c54509e: a subscription limit holds the turn until its reset.
+
+    The first send holds; a later send (the retry) completes at once.
+    """
+
+    def apply(self, method, params):
+        if method == "send" and self.sends:
+            return MainPeer.apply(self, method, params)
+        return super().apply(method, params)
+
+
+@pytest.mark.parametrize("negotiated", [False, True], ids=["pin", "conditional"])
+@pytest.mark.parametrize("alternative", [None, "anthropic:other"])
+def test_held_usage_limit_is_aborted_then_recovered(tmp_path, negotiated, alternative):
+    """A held turn never blocks the queue: abort it, then retry or notify once."""
+
+    async def check(peer, path):
+        if negotiated:
+            peer.optional = [ABORT_EXPECTED]
+        peer.account = "anthropic:default"
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        item = await main.enqueue(inbound("held", channel="imessage"))
+        turn = f"delivery-{item.delivery_id}"
+        peer.on_abort = lambda: peer.history.extend(ended_turn(turn, "user_stop"))
+        runner = runner_for(await MainThread.open(), path)
+        task = asyncio.create_task(runner.run(until_idle()))
+        try:
+            await within(peer.sent.wait())
+            await peer.push("user_message", delivery_id=item.delivery_id, mode="send")
+            await peer.push(
+                "turn_start", data={"turn": 1, "cause": None, "turn_id": turn}
+            )
+            await peer.push(
+                "account_limit",
+                data={
+                    "account": "anthropic:default",
+                    "alternative": alternative,
+                    "action": "switch" if alternative else "accounts",
+                    "reset_local": "dec 21 01:00 est",
+                },
+            )
+            await within(task)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        assert [m for m, _ in peer.calls].count("abort") == 1
+        switches = [p["account"] for m, p in peer.calls if m == "account_switch"]
+        assert switches == ([alternative] if alternative else [])
+        assert len(peer.sends) == 1 + bool(alternative)
+        out = await main.next_outbound("imessage")
+        assert out.event_id == item.id
+        assert out.payload == (
+            "input held" if alternative else "out of usage until dec 21 01:00 est"
+        )
+        await main.ack_outbound("imessage", out.id)
+        assert await main.next_outbound("imessage") is None
+        assert (await main.checkpoint())["block"] is None
+
+    run_peer(tmp_path, check, HoldPeer)

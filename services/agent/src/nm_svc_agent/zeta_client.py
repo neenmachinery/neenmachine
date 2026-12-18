@@ -1062,8 +1062,9 @@ class MainThreadRunner:
             if (
                 active
                 and turn.delivery_id == active.delivery_id
-                and turn.terminal == "error"
+                and turn.terminal in ("error", "user_stop")
             ):
+                # A held limit ends as user_stop: _abort_if_proven stopped it.
                 turn = replace(turn, usage_limit=self._usage_limits.get(turn.id))
             turns.append(turn)
         await self.thread.project(
@@ -1365,6 +1366,15 @@ class MainThreadRunner:
             self._abort_proof = None
         return False
 
+    def _held(self):
+        """True while the live turn holds on a subscription limit.
+
+        zeta holds a limited turn until the reset instead of ending it, and an
+        account switch needs an idle session: the runner stops the turn like
+        a requested stop, then replay retries once or sends the notice.
+        """
+        return self._live_turn is not None and self._live_turn in self._usage_limits
+
     async def _abort_if_proven(self, client, active):
         """Send one foreground abort per attachment for a requested stop.
 
@@ -1388,7 +1398,7 @@ class MainThreadRunner:
                 else self._abort_proof == "proven"
             )
             or active.id in self._aborts_sent
-            or not await self.thread.abort_requested(active.id)
+            or not (self._held() or await self.thread.abort_requested(active.id))
         ):
             return
         self._aborts_sent.add(active.id)
@@ -1499,5 +1509,5 @@ class MainThreadRunner:
             # Replay denies an approval request (_deny_approvals).
             if event in ("agent_end", "error", "turn_aborted", "approval_request"):
                 return
-            if proven and drained:
+            if (proven or event == "account_limit") and drained:
                 await self._abort_if_proven(client, active)
