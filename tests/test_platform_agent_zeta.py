@@ -88,7 +88,11 @@ def test_first_deploy_without_service_installed(monkeypatch):
             assert kwargs["cwd"] == repo
             commands.append(args[4:])
             if args[4:] == ["settings", "8100"]:
-                result = {"settings.toml": "settings", "mcp.json": "mcp"}
+                result = {
+                    "settings.toml": "settings",
+                    "mcp.json": "mcp",
+                    "AGENTS.md": "rules",
+                }
             else:
                 assert args[4:] == ["probe", str(socket)]
                 result = True
@@ -127,6 +131,7 @@ def test_first_deploy_without_service_installed(monkeypatch):
         ]
         assert commands == [["settings", "8100"], ["probe", str(socket)]]
         assert (data / "agent/zeta/settings.toml").read_text() == "settings"
+        assert (data / "agent/zeta/AGENTS.md").read_text() == "rules"
         assert current.resolve() == executable.parents[2]
 
 
