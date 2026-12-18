@@ -14,8 +14,11 @@ from .zeta_client import Rejected, Unavailable, probe
 def settings(port):
     # No approvals: every tool zeta offers runs without a prompt. Home `yolo`
     # is the "allow" default; zeta's built-in hard denials still apply.
+    # Anthropic rejects subscription OAuth requests without zeta's compat mode.
     return {
-        "settings.toml": "enforce_approvals = false\nyolo = true\n",
+        "settings.toml": (
+            "enforce_approvals = false\nyolo = true\n\n[anthropic]\noauth_compat = true\n"
+        ),
         "mcp.json": json.dumps(
             {
                 "servers": {
