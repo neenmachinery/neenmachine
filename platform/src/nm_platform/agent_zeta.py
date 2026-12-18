@@ -123,7 +123,7 @@ def _environment(data):
 
 
 # Storage writer epoch for zeta.rev. A pin that changes it must review rollout.
-STORAGE_EPOCH = 18
+STORAGE_EPOCH = 19
 _STORAGE_HINT = "keep agent stopped and inspect or restore the complete zeta home"
 
 
