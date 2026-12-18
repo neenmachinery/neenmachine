@@ -654,3 +654,115 @@ def test_agent_doctor_requires_main_features_and_two_controller_cap():
     assert "imessage: unknown" in after and "private sentinel" not in after
     status["capabilities"].remove("idempotent_new_session_v1")
     assert dict(agent_status.checks(status, pin))["required capabilities"] is False
+
+
+def funnel_status():
+    """`serve status --json` after expose with the agent: Funnel with set-path."""
+    status = serve_status()
+    status["TCP"]["8443"] = {"HTTPS": True}
+    status["Web"][f"{HOST}:8443"] = {
+        "Handlers": {"/webhooks/linq": {"Proxy": "http://127.0.0.1:8082/webhooks/linq"}}
+    }
+    status["AllowFunnel"] = {f"{HOST}:8443": True}
+    return status
+
+
+@pytest.mark.parametrize(
+    ("drift", "diagnostic"),
+    [
+        (None, "Serve status: Funnel only on HTTPS 8443 (agent webhook)"),
+        ("funnel on 443", "Serve status: Funnel missing or not only on HTTPS 8443"),
+        ("funnel on 10000", "Serve status: Funnel missing or not only on HTTPS 8443"),
+        ("funnel extra key", "Serve status: Funnel missing or not only on HTTPS 8443"),
+        ("funnel foreground", "Serve status: Funnel missing or not only on HTTPS 8443"),
+        ("missing funnel", "Serve status: Funnel missing or not only on HTTPS 8443"),
+        ("missing mapping", "Serve HTTPS 8443 (agent webhook): missing or unexpected"),
+        ("extra path", "Serve HTTPS 8443 (agent webhook): missing or unexpected"),
+        ("root path", "Serve HTTPS 8443 (agent webhook): missing or unexpected"),
+        ("wrong target", "Serve HTTPS 8443 (agent webhook): missing or unexpected"),
+        ("wrong path", "Serve HTTPS 8443 (agent webhook): missing or unexpected"),
+        ("TCP forward", "Serve entries: unexpected: TCP 8443 forward"),
+        ("exposed webhook", "TCP listeners: not loopback: pid 6 python3.14 *:8082"),
+    ],
+)
+def test_doctor_allows_only_the_webhook_funnel(
+    drift, diagnostic, monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setenv("NM_GITHUB_REPOS", "")
+    monkeypatch.delenv("NM_AGENT_WEBHOOK_PORT", raising=False)
+    monkeypatch.delenv("LINQ_WEBHOOK_SECRET", raising=False)
+    env = tmp_path / ".env"
+    env.write_text(serve_env(monkeypatch) + "LINQ_WEBHOOK_SECRET=dummy-secret\n")
+    env.chmod(0o600)
+    artifacts = artifacts_fixture(tmp_path)
+    service = tmp_path / "services/agent"
+    service.mkdir(parents=True)
+    (service / "service.toml").write_text(
+        'name = "agent"\nroute = "/agent"\nport = 8107\n'
+    )
+    agent = next(m for m in cli.discover(tmp_path) if m.name == "agent")
+    config = tmp_path / "Caddyfile"
+    args = ["caddy", "run", "--config", str(config), "--adapter", "caddyfile"]
+    (tmp_path / "caddy.plist").write_bytes(plistlib.dumps({"ProgramArguments": args}))
+    for manifest in (artifacts, agent):
+        (tmp_path / f"{manifest.name}.plist").write_bytes(
+            plistlib.dumps({"ProgramArguments": service_args(tmp_path, manifest)})
+        )
+    status = funnel_status()
+    funnel, web = status["AllowFunnel"], status["Web"]
+    handlers = web[f"{HOST}:8443"]["Handlers"]
+    if drift == "funnel on 443":
+        funnel[f"{HOST}:443"] = True
+    elif drift == "funnel on 10000":
+        funnel[f"{HOST}:10000"] = True
+    elif drift == "funnel extra key":
+        funnel[f"{HOST}:443"] = False
+    elif drift == "funnel foreground":
+        status["Foreground"] = {"session": {"AllowFunnel": {f"{HOST}:8443": True}}}
+    elif drift == "missing funnel":
+        del status["AllowFunnel"]
+    elif drift == "missing mapping":
+        del status["TCP"]["8443"], web[f"{HOST}:8443"]
+    elif drift == "extra path":
+        handlers["/other"] = {"Proxy": "http://127.0.0.1:8082/other"}
+    elif drift == "root path":
+        handlers["/"] = {"Proxy": "http://127.0.0.1:8080"}
+    elif drift == "wrong target":
+        handlers["/webhooks/linq"]["Proxy"] = "http://127.0.0.1:8080/webhooks/linq"
+    elif drift == "wrong path":
+        handlers["/webhooks/linq"]["Proxy"] = "http://127.0.0.1:8082"
+    elif drift == "TCP forward":
+        status["TCP"]["8443"]["TCPForward"] = "127.0.0.1:8082"
+    tailscale = "io.tailscale.ipn:2498"
+    table = NETSTAT_HEADER + "\n".join(
+        (
+            netstat_row("tcp4", "127.0.0.1.8080", "caddy:1"),
+            netstat_row("tcp6", "*.8443", tailscale),
+            netstat_row(
+                "tcp4",
+                "*.8082" if drift == "exposed webhook" else "127.0.0.1.8082",
+                "python3.14:6",
+            ),
+        )
+    )
+    monkeypatch.setattr("nm_platform.doctor._listen_table", lambda: table)
+    monkeypatch.setattr(
+        "nm_platform.doctor._read_json",
+        lambda *args: adapted_caddy() if args[0] == "caddy" else status,
+    )
+    monkeypatch.setattr(
+        "nm_platform.doctor.latest_backup",
+        lambda *_: datetime.now(UTC) - timedelta(hours=1),
+    )
+    result = cli.doctor(
+        tmp_path,
+        tmp_path,
+        {"artifacts": artifacts, "agent": agent},
+        config,
+        lambda: lambda name: (tmp_path / f"{name}.plist", "running"),
+    )
+    output = capsys.readouterr().out
+    assert diagnostic in output
+    assert result == (0 if drift is None else 1), output
+    assert "agent LINQ_WEBHOOK_SECRET: present (informational)" in output
+    assert "dummy-secret" not in output
