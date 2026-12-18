@@ -4,8 +4,8 @@ import asyncio
 import json
 import os
 import re
-import threading
-import time
+import subprocess
+import sys
 from contextlib import closing
 
 import pytest
@@ -373,7 +373,7 @@ def words(secret):
         ("(416) 555-0123", ["416", "555", "0123"]),
         ("+1 (416) 555-0123", ["+1", "416", "555", "0123"]),
         # A run of phone characters longer than the look-back.
-        ("7 " * 60 + "416 555 0123", ["416", "555", "0123"]),
+        ("416 555 0123" + " 7" * 50, ["416", "555", "0123"]),
         # The configured line and sender, in the forms their values take.
         ("+1 (555) 555-0101", ["+1", "555", "0101"]),
         ("+15555550101", digits("+15555550101")),
@@ -403,20 +403,20 @@ def test_live_reasoning_never_sends_part_of_a_secret(monkeypatch, secret, fragme
 
 
 def test_live_reasoning_stays_linear_on_a_long_word():
-    """A long unbroken run, then more deltas: each delta costs one pass."""
-    done = threading.Event()
-
-    def stream():
+    """A long unbroken run, then more deltas: each delta costs one pass. A
+    quadratic scan takes minutes here; the child process is killed at 10 s.
+    The text stays under the kept size, so every delta is scanned."""
+    code = """if True:
+        from nm_svc_agent.steps import LiveReasoning
         live = LiveReasoning()
-        observe(live, START, thinking("x" * 31000))
-        for _ in range(200):
-            observe(live, thinking(" word"))
-        done.set()
-
-    started = time.monotonic()
-    threading.Thread(target=stream, daemon=True).start()
-    assert done.wait(10), "the deltas never finished"
-    assert time.monotonic() - started < 1
+        live.observe("root", {"event": "turn_start", "data": {"turn_id": "t1"}})
+        for delta in ["x" * 9000, *[" word"] * 200]:
+            live.observe(
+                "root",
+                {"event": "assistant_delta", "kind": "thinking", "delta": delta},
+            )
+    """
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=10)
 
 
 def test_live_reasoning_replaces_when_a_secret_completes_late():

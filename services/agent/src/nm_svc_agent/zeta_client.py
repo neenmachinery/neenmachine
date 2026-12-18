@@ -572,6 +572,8 @@ class MainThreadRunner:
         self._idle_write = asyncio.Lock()
         self._live_turn = None
         self._live_wake = False
+        # (delivery id, turn id) of the last proven foreground delivery turn.
+        self._delivery_turn = None
         # (account, reset time) of the live turn's account_limit, and per
         # account the reset of the held wake this runner last stopped.
         self._live_episode = None
@@ -1119,6 +1121,11 @@ class MainThreadRunner:
         await self._deny_approvals(client, session, active, frames)
         turns = []
         for turn, _ in completed:
+            if turn.terminal == "interrupted" and (
+                self._delivery_turn and self._delivery_turn[0] == turn.delivery_id
+            ):
+                # Its live reasoning ids used the served turn id: so do its rows.
+                turn = replace(turn, id=self._delivery_turn[1])
             if (
                 active
                 and turn.delivery_id == active.delivery_id
@@ -1423,6 +1430,11 @@ class MainThreadRunner:
                 self._abort_proof = None
             elif self._abort_proof == "echo":
                 self._abort_proof = "proven"
+                # history has no turn_start of a delivery turn: an interrupted
+                # one keys its reasoning rows by this id, as its live views did.
+                turn = data.get("turn_id")
+                if isinstance(turn, str):
+                    self._delivery_turn = (active.delivery_id, turn)
                 return True
         elif event in ("agent_end", "error", "turn_aborted"):
             self._abort_proof = None

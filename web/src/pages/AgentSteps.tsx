@@ -254,7 +254,8 @@ function ReasoningStep({ reasoning, streaming, read, cache, disclosures }: {
       <p className={`${readingStyle} m-0 whitespace-pre-wrap text-muted`}>{preview.text}</p>
       {preview.clipped && <details className="min-w-0" open={disclosures.isOpen(full)} onToggle={(event) => disclosures.setOpen(full, event.currentTarget.open)}>
         <summary className={`${summaryStyle} w-fit! py-0! items-center!`} data-disclosure={full}><span>full reasoning</span><Glyph name="chevron" /></summary>
-        {disclosures.isOpen(full) && <div className="min-w-0 pt-1"><FullReasoning reasoning={reasoning} read={read} cache={cache} /></div>}
+        {/* flow-root: WebKit kept the old height here after a replace shortened the text. */}
+        {disclosures.isOpen(full) && <div className="flow-root min-w-0 pt-1"><FullReasoning reasoning={reasoning} read={read} cache={cache} /></div>}
       </details>}
     </div>}
   </details></li>

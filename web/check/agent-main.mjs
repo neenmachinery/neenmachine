@@ -767,8 +767,11 @@ async function scenarios(browser, origin, viewport) {
   }
   // NM-254 S4: a live block commits under its open full reasoning. Its text stays until the read answers: no `loading…`,
   // the region keeps its node, scroll offset, and focus, and the view neither moves nor goes stale for the next block.
-  for (const focusOn of ['region', 'summary']) for (const above of [0, 200]) {
-    views[`live reasoning commits with full reasoning open, focus on its ${focusOn}, ${above ? `${above} px above` : 'at'} the bottom`] = async (page) => {
+  // A stopped turn's rows take the live ids too (an interrupted one as well); its commit can come after the queue is idle,
+  // here 2.6 s later: the block stays, one row, open and focused.
+  const endings = [['region', 0], ['region', 200], ['summary', 0], ['summary', 200], ['summary', 0, 'stop'], ['region', 200, 'stop']]
+  for (const [focusOn, above, stop] of endings) {
+    views[`live reasoning commits${stop ? ' 2.6 s after a stop' : ''} with full reasoning open, focus on its ${focusOn}, ${above ? `${above} px above` : 'at'} the bottom`] = async (page) => {
       const id = 'r-swap'
       const whole = `Let me look at the files. ${'more '.repeat(600)}end.`
       emit('reasoning', { id, text: whole, replace: true, provider_summary: false })
@@ -788,8 +791,19 @@ async function scenarios(browser, origin, viewport) {
       if (above) await history(page).evaluate((box, dy) => { box.scrollTop -= dy }, above)
       await page.waitForTimeout(150)
       const focusTop = () => page.evaluate(() => document.activeElement.getBoundingClientRect().top - document.querySelector('.agent-history').getBoundingClientRect().top)
+      const where = `${focusOn}, ${above} px above the bottom${stop ? ', stopped' : ''}`
+      const blocks = () => group.locator('.agent-step').count()
+      if (stop) {
+        fx.active = null
+        emitQueue({ event_id: 'e-run', channel: 'web', reason: 'user_stop', requested_by: 'web' })
+        await page.waitForTimeout(300)
+      }
       const before = await focusTop()
-      const where = `${focusOn}, ${above} px above the bottom`
+      if (stop) {
+        await page.waitForTimeout(2300)
+        assert.equal(await blocks(), 1, `${where}: the live block stays until its commit`)
+        assert.ok(await target.evaluate((el) => el === document.activeElement), `${where}: focus stays before the commit`)
+      }
       // Any `loading…` from the commit to the read's answer counts.
       await page.evaluate(() => {
         window.sawLoading = false
@@ -808,6 +822,8 @@ async function scenarios(browser, origin, viewport) {
       assert.ok(await target.evaluate((el) => el === document.activeElement), `${where}: focus stays on the ${focusOn}`)
       const dy = (await focusTop()) - before
       assert.ok(Math.abs(dy) < 1, `${where}: the focused ${focusOn} moved ${dy} px`)
+      assert.equal(await blocks(), 1, `${where}: one block`)
+      if (stop) return delete stepDetails[id]
       // One more streamed block: followed only from the bottom.
       emit('reasoning', { id: 'r-next', text: 'Next I check the logs. ', replace: true, provider_summary: false })
       await group.locator('.agent-step').nth(1).waitFor()

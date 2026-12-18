@@ -3935,6 +3935,71 @@ def test_live_reasoning_takes_its_committed_row_id(tmp_path, monkeypatch):
     run_peer(tmp_path, test, MainPeer)
 
 
+def test_interrupted_reasoning_takes_its_live_row_id(tmp_path, monkeypatch):
+    """History has no turn_start of a delivery turn, so an interrupted part
+    knows only its delivery. Its reasoning rows still take the served turn id
+    the live views used (proven from the echo and the turn_start), so the web
+    swaps the open block in place instead of showing it twice."""
+    monkeypatch.setenv("NM_AGENT_PROVIDER", "claude")
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        views = []
+
+        async def publish(_, kind, view):
+            views.append((kind, view))
+
+        item = await main.enqueue(inbound("think"))
+        await main.claim_next()
+        active = await main.active()
+        runner = runner_for(main, path, publish=publish)
+        text = "Let me look at the files first."
+        frames = live_frames(
+            [
+                {"event": "user_message", "delivery_id": item.delivery_id},
+                {
+                    "event": "turn_start",
+                    "data": {"turn": 1, "cause": None, "turn_id": "t-live"},
+                },
+                "Let me look ",
+                "at the files first.",
+                {
+                    "event": "assistant_message",
+                    "message": {"role": "assistant", "content": [thinking(text)]},
+                },
+            ]
+        )
+        for frame in frames:
+            runner._track_foreground(frame, active)
+            await within(runner._publish_live("root", "stream-1", frame))
+        live = [view for kind, view in views if kind == "reasoning"]
+        assert {view["id"] for view in live} == {reasoning_id("root", "t-live", 0)}
+
+        # zeta stops without a terminal: the idle open tail is interrupted.
+        peer.delivered.add(item.delivery_id)
+        turn = f"delivery-{item.delivery_id}"
+        peer.history.extend(
+            [
+                *delivery_rows(turn, item.delivery_id),
+                {"id": "think-1", "role": "assistant", "content": [thinking(text)]},
+            ]
+        )
+        views.clear()
+        await runner.run(until_idle())
+        assert (await main.ended(item.id))["reason"] == "interrupted"
+        committed = [
+            (view["id"], view["text"])
+            for kind, view in views
+            if kind == "message" and view["role"] == "reasoning"
+        ]
+        assert committed == [(reasoning_id("root", "t-live", 0), text)], (
+            "the interrupted row takes the live block's id"
+        )
+
+    run_peer(tmp_path, test, MainPeer)
+
+
 @pytest.mark.parametrize("channel", ["web", "imessage"])
 @pytest.mark.parametrize("reason", ["user_stop", "disconnect", "error", "completed"])
 def test_turn_without_reply_or_requested_stop_gets_one_failure_notice(

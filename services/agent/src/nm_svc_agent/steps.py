@@ -15,7 +15,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 
 from .conversations import key, now
-from .redaction import bounded, stable_prefix
+from .redaction import MARGIN, bounded, stable_prefix
 
 # Steps per turn, tool calls and reasoning together: zeta bounds each field;
 # this bounds the transcript.
@@ -368,6 +368,10 @@ class LiveReasoning:
 
     def _show(self, session, hold):
         run = self._run
+        if hold and run["stable"] > FIELD_BYTES + MARGIN:
+            # The kept text is full, so a delta adds nothing to show: skip the
+            # redaction. The run's last frame (not held) redacts it all again.
+            return []
         stable = stable_prefix(run["raw"]) if hold else run["raw"]
         if hold and len(stable) == run["stable"]:
             return []
