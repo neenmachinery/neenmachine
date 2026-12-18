@@ -11,7 +11,7 @@ export function plainPreview(text: string) {
 export type Engine = 'ready' | 'connecting' | 'unavailable'
 export type EngineStatus = { engine: Engine; reason?: string }
 
-export type Tool = { call_id: string; name: string; status: 'running' | 'done' | 'error'; summary: string }
+export type Tool = { call_id: string; name: string; status: 'running' | 'done' | 'error' }
 const contextKinds = ['ticket', 'artifact', 'page', 'board', 'activity'] as const
 export type ContextRef = { kind: typeof contextKinds[number]; id: string }
 export type ContextLabel = ContextRef & { label: string }

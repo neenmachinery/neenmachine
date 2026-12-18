@@ -22,7 +22,7 @@ const now = '2026-12-17T12:00:00Z'
 
 // ---- fixture API -------------------------------------------------------------------------------------------------
 const message = (id, role, text, extra) => ({ id, role, text, state: null, tool: null, delivery_id: null, ...extra })
-const toolRow = (n, status = 'done') => message(`tool-${n}`, 'tool', '', { tool: { call_id: `call-${n}`, name: ['tickets.list', 'activity.list', 'artifact.get'][n % 3], status, summary: 'read complete' } })
+const toolRow = (n, status = 'done') => message(`tool-${n}`, 'tool', '', { tool: { call_id: `call-${n}`, name: ['tickets.list', 'activity.list', 'artifact.get'][n % 3], status } })
 const longTranscript = () => {
   const rows = []
   for (let n = 0; rows.length < 196; n++) {
@@ -314,7 +314,7 @@ async function scenarios(browser, origin, viewport) {
   await step('tool cards survive an SSE disconnect (Last-Event-ID) and a reload', async (page) => {
     const group = page.locator('.agent-tool-group').last()
     const before = await page.locator('.agent-tool-group').count()
-    emit('tool', { call_id: 'live-1', name: 'tickets.list', status: 'running', summary: '' })
+    emit('tool', { call_id: 'live-1', name: 'tickets.list', status: 'running' })
     await page.waitForFunction((n) => document.querySelectorAll('.agent-tool-group').length === n + 1, before)
     assert.match(await group.innerText(), /· 1 step/)
     // A frame the page does not show still moves the resume cursor.
@@ -322,11 +322,11 @@ async function scenarios(browser, origin, viewport) {
     const last = fx.cursor
     await new Promise((resolve) => setTimeout(resolve, 200))
     for (const feed of fx.feeds) feed.destroy()
-    emit('tool', { call_id: 'live-2', name: 'activity.list', status: 'running', summary: '' })
+    emit('tool', { call_id: 'live-2', name: 'activity.list', status: 'running' })
     await page.waitForFunction(() => /· 2 steps/.test([...document.querySelectorAll('.agent-tool-group')].at(-1)?.textContent ?? ''), null, { timeout: 8000 })
     assert.equal(fx.opens.at(-1), last, 'the reconnect resumes with the last frame id, shown or not')
     // Commit both calls, then reload: the snapshot carries them.
-    for (const call of ['live-1', 'live-2']) fx.messages = [...fx.messages, message(`m-${call}`, 'tool', '', { tool: { call_id: call, name: 'tickets.list', status: 'done', summary: 'ok' } })]
+    for (const call of ['live-1', 'live-2']) fx.messages = [...fx.messages, message(`m-${call}`, 'tool', '', { tool: { call_id: call, name: 'tickets.list', status: 'done' } })]
     await page.reload()
     await page.getByText('final answer').waitFor()
     assert.match(await group.innerText(), /· 2 steps/)

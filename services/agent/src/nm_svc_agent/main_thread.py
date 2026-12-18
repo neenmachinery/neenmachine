@@ -22,6 +22,7 @@ from nm_core.db import BUSY_TIMEOUT, DatabaseBusy, connect, transaction
 
 from .context import MAX_BYTES, invalid, too_large
 from .conversations import _Database, insert_conversation, key, message, now
+from .steps import Call, detail, view
 
 INTERRUPT_NOTICE = "interrupted; please send it again"
 STOP_NOTICE = "stopped from web"
@@ -109,8 +110,8 @@ class ReplayTurn:
     delivery_id: str | None
     replies: tuple[tuple[str, str], ...]
     associations: tuple[tuple[str, str, str, str], ...] = ()
-    # (replies before it, call_id, name, "done" | "error"), in history order.
-    tools: tuple[tuple[int, str, str, str], ...] = ()
+    # Top-level tool calls in history order.
+    steps: tuple[Call, ...] = ()
     usage_limit: UsageLimit | None = None
 
 
@@ -661,6 +662,55 @@ class MainThread:
 
         await self._db(write, write=True)
 
+    async def retire_operation(self, operation_id):
+        """Use a new root operation id once a created root was refused unbound."""
+        await self._db(
+            lambda db: db.execute(
+                """UPDATE main_thread_runner SET operation_id=? WHERE operation_id=?
+                AND (SELECT zeta_session FROM conversations WHERE id=?) IS NULL""",
+                (uuid4().hex, operation_id, self.conversation_id),
+            ),
+            write=True,
+        )
+
+    async def unbind_idle(self, session):
+        """Release an idle root so the next attachment creates a fresh one.
+
+        One transaction: the binding, the replay cursor, and the budget window
+        move to the next root, which new_session creates under a new operation
+        id (a crash before the bind retries the same idempotent creation).
+        Refuses, changing nothing, while an event is active or a cause of this
+        root can still route a reply; queued events go to the new root.
+        """
+
+        def write(db):
+            if _bound_session(db) != session or _active(db) is not None:
+                return False
+            at = datetime.now(UTC)
+            for state, expires, owned in db.execute(
+                """SELECT state,expires_at,owned_source FROM main_thread_causes
+                WHERE session_id=? AND state IN ('pending','accepted')""",
+                (session,),
+            ):
+                if state == "pending" or (
+                    owned is None
+                    and (expires is None or datetime.fromisoformat(expires) > at)
+                ):
+                    return False
+            db.execute(
+                """UPDATE conversations SET zeta_session=NULL WHERE id=?
+                AND zeta_session=?""",
+                (self.conversation_id, session),
+            )
+            db.execute(
+                """UPDATE main_thread_runner SET operation_id=?,cursor=NULL,
+                phase='absent',budget_window=NULL""",
+                (uuid4().hex,),
+            )
+            return True
+
+        return await self._db(write, write=True)
+
     async def block(self, reason):
         def write(db):
             active = _active(db)
@@ -1079,10 +1129,7 @@ def _project_turn(db, conversation, session, turn):
             db, conversation, message(id, "user", event["text"], delivery_id=delivery)
         )
         if limit := turn.usage_limit:
-            for _, call_id, name, status in turn.tools:
-                _project_tools(
-                    db, conversation, session, ((0, call_id, name, status),), 0
-                )
+            _project_steps(db, conversation, session, turn.steps)
             if (
                 limit.alternative
                 and not event["retry"]
@@ -1158,7 +1205,7 @@ def _project_turn(db, conversation, session, turn):
     ):
         notice = ("main-stop-notice", STOP_NOTICE)
     for index, (source_id, text) in enumerate(turn.replies):
-        _project_tools(db, conversation, session, turn.tools, index)
+        _project_steps(db, conversation, session, turn.steps, index)
         id = key("main-reply", session, source_id)
         _project_message(db, conversation, message(id, "assistant", text))
         if wake:
@@ -1167,7 +1214,7 @@ def _project_turn(db, conversation, session, turn):
             )
         if texted and not notice:
             _record_outbound(db, owner, id, text)
-    _project_tools(db, conversation, session, turn.tools, len(turn.replies))
+    _project_steps(db, conversation, session, turn.steps, len(turn.replies))
     if notice:
         _record_outbound(db, owner, key(notice[0], event["id"]), notice[1])
     if event:
@@ -1194,40 +1241,56 @@ def _project_turn(db, conversation, session, turn):
         _transition(db, event["id"], state, turn.terminal)
 
 
-def tool_message(session, call_id, name, status):
-    """A tool card, keyed by its zeta call so replay and live views upsert it."""
-    id = key("main-tool", session, call_id)
-    summary = {"running": "Running", "done": "Complete", "error": "Failed"}[status]
-    tool = {
-        "call_id": id,
-        "name": name,
-        "status": status,
-        "summary": summary,
-    }
+def _tool_id(session, call_id):
+    return key("main-tool", session, call_id)
+
+
+def tool_message(session, call_id, name, status, **fields):
+    """A tool step, keyed by its zeta call so replay and live views upsert it."""
+    id = _tool_id(session, call_id)
+    tool = {"call_id": id, "name": name, "status": status, **fields}
     return message(id, "tool", "", tool=tool)
 
 
-def _project_tools(db, conversation, session, tools, position):
-    # Tool cards stay in the web transcript; they are never texted.
-    for before, call_id, name, status in tools:
-        if before == position:
-            _project_message(
-                db, conversation, tool_message(session, call_id, name, status)
-            )
+def _project_steps(db, conversation, session, steps, position=None):
+    """Write the steps before reply `position` (all when None), each once.
+
+    Steps stay in the web transcript; they are never texted. The row and its
+    redacted detail are written together, first write wins.
+    """
+    for call in steps:
+        if position is not None and call.replies_before != position:
+            continue
+        # A step's views are redacted, and the redactor can change between
+        # replays: only an existing row's role and conversation must match,
+        # and its views are never built again.
+        id = _tool_id(session, call.call_id)
+        row = db.execute(
+            "SELECT conversation_id,role FROM messages WHERE id=?", (id,)
+        ).fetchone()
+        if row:
+            if tuple(row) != (conversation, "tool"):
+                raise ThreadInvariant("conflicting transcript replay")
+            continue
+        value = tool_message(
+            session, call.call_id, call.name, call.status, **view(call)
+        )
+        _Database._put(db, conversation, value)
+        db.execute(
+            "INSERT OR IGNORE INTO message_detail VALUES (?,?)", (id, detail(call))
+        )
 
 
 def _project_message(db, conversation, value):
+    """Insert a replayed row once; a replay must match the stored row."""
     row = db.execute(
         "SELECT conversation_id,role,text,delivery_id FROM messages WHERE id=?",
         (value["id"],),
     ).fetchone()
     if row:
-        if tuple(row) != (
-            conversation,
-            value["role"],
-            value["text"],
-            value["delivery_id"],
-        ):
+        stored = tuple(row)
+        replayed = (conversation, value["role"], value["text"], value["delivery_id"])
+        if stored != replayed:
             raise ThreadInvariant("conflicting transcript replay")
         return
     _Database._put(db, conversation, value)

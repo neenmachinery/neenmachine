@@ -20,7 +20,9 @@ from nm_core.agent import (
     MAIN_FEATURES,
     TOKEN_LIMIT,
     Z2_REGISTER,
+    workspace_path,
 )
+from nm_core.config import data_dir
 from nm_core.db import DatabaseBusy
 
 from . import accounts, audit, context
@@ -130,6 +132,20 @@ def _window_snapshot(value, session):
             "invalid tree budget snapshot", "budget_window_invalid"
         ) from None
     return snapshot
+
+
+def _lacks_full_toolset(metadata):
+    """Whether a root cannot offer every zeta tool, from its stored metadata.
+
+    zeta stores tool allow/deny lists at creation, and offers relay and inbox
+    only to a root that belongs to a project.
+    """
+    return (
+        not metadata.get("project_id")
+        or metadata.get("tool_allow") is not None
+        or bool(metadata.get("tool_deny"))
+        or bool(metadata.get("tool_allow_layers"))
+    )
 
 
 def _window_event(data, session):
@@ -565,48 +581,52 @@ class MainThreadRunner:
 
     async def run(self, stop):
         async with self.lock:
-            client = None
-            try:
-                await self._publish_committed()
-                client = await Client.connect(self.path)
-                self._conditional_abort = await negotiate(client)
-                self._live_associations.clear()
-                await self._run_bound(client, stop)
-            except Unavailable as exc:
-                _LOG.warning("main thread blocked cause=%s", exc.cause)
-                await self.thread.block(exc.cause)
-            except Rejected as exc:
-                _LOG.warning(
-                    "main thread blocked cause=engine_rejected code=%s", exc.code
-                )
-                await self.thread.block("engine_rejected")
-            except (
-                ValueError,
-                KeyError,
-                TypeError,
-                AttributeError,
-                DatabaseBusy,
-                sqlite3.Error,
-            ) as exc:
-                _LOG.warning(
-                    "main thread blocked cause=reconciliation_invalid %s",
-                    _block_detail(exc),
-                )
-                await self.thread.block("reconciliation_invalid")
-            finally:
-                self._client = None
-                self.attached.clear()
-                if self._getter:
-                    self._getter.cancel()
-                    self._getter = None
-                self._abort_proof = None
-                self._aborts_sent.clear()
-                self._conditional_abort = False
-                if self.tools:
-                    self.tools.end_main()
-                if client:
-                    await client.close()
             await self._publish_committed()
+            while await self._attach(stop):
+                pass  # Rebound: attach to the new root on a fresh controller.
+            await self._publish_committed()
+
+    async def _attach(self, stop):
+        """One controller connection; True when the main thread moved to a new root."""
+        client = None
+        try:
+            client = await Client.connect(self.path)
+            self._conditional_abort = await negotiate(client)
+            self._live_associations.clear()
+            return await self._run_bound(client, stop)
+        except Unavailable as exc:
+            _LOG.warning("main thread blocked cause=%s", exc.cause)
+            await self.thread.block(exc.cause)
+        except Rejected as exc:
+            _LOG.warning("main thread blocked cause=engine_rejected code=%s", exc.code)
+            await self.thread.block("engine_rejected")
+        except (
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            DatabaseBusy,
+            sqlite3.Error,
+        ) as exc:
+            _LOG.warning(
+                "main thread blocked cause=reconciliation_invalid %s",
+                _block_detail(exc),
+            )
+            await self.thread.block("reconciliation_invalid")
+        finally:
+            self._client = None
+            self.attached.clear()
+            if self._getter:
+                self._getter.cancel()
+                self._getter = None
+            self._abort_proof = None
+            self._aborts_sent.clear()
+            self._conditional_abort = False
+            if self.tools:
+                self.tools.end_main()
+            if client:
+                await client.close()
+        return False
 
     async def _publish_committed(self):
         if self._publish is None:
@@ -677,8 +697,9 @@ class MainThreadRunner:
             raise PublicationFailed("main-thread publication failed") from None
 
     async def _run_bound(self, client, stop):
+        """Serve one attachment; True when the main thread moved to a new root."""
         self._live_turn = None
-        session = await self._create_or_resume(client, attach_tools=True)
+        session, restricted = await self._create_or_resume(client, attach_tools=True)
         self._client = client
         settings_synced = False
         await self._on_local_wake(client, session)
@@ -692,6 +713,8 @@ class MainThreadRunner:
                 await self._wait_for_turn(client, session, stream, old_stream, active)
                 continue
             async with self._idle_write:
+                if restricted and await self._rebind(session):
+                    return True
                 if not settings_synced:
                     if not await self._sync_settings(client, session):
                         continue
@@ -709,7 +732,42 @@ class MainThreadRunner:
             if stop.is_set() or await self._wait_while_idle(
                 client, session, stream, old_stream, stop
             ):
-                return
+                return False
+
+    @staticmethod
+    async def _init_project(client):
+        # Idempotent: an existing project for the workspace is returned as is.
+        try:
+            result = await client.call(
+                "project_init", directory=str(workspace_path(data_dir()))
+            )
+        except Rejected as exc:
+            if exc.code != -32602:
+                raise
+            # For example inside_git_repository: the data dir must not be in Git.
+            reason = exc.data.get("reason") if isinstance(exc.data, dict) else None
+            if not isinstance(reason, str) or not re.fullmatch(r"[a-z_]{1,64}", reason):
+                reason = "unknown"
+            _LOG.warning("main thread project init refused: %s", reason)
+            raise Unavailable("project init refused", "project_init_refused") from None
+        if not isinstance(result.get("data", {}).get("project_id"), str):
+            raise ThreadInvariant("invalid project init result")
+
+    async def _rebind(self, session):
+        """Leave a root that cannot offer the full toolset.
+
+        zeta persists a session's tool lists and project at creation, and a
+        resume can only narrow the lists, so the main thread moves to a new
+        root once it is idle. Until then the old root keeps serving.
+        """
+        if not await self.thread.unbind_idle(session):
+            return False
+        _LOG.warning(
+            "main thread rebind: session %s lacks the full toolset; "
+            "creating a new root",
+            session,
+        )
+        return True
 
     async def _sync_settings(self, client, session):
         provider = os.environ.get("NM_AGENT_PROVIDER", "codex")
@@ -822,6 +880,7 @@ class MainThreadRunner:
                     or not 1 <= len(operation.encode()) <= 128
                 ):
                     raise ThreadInvariant("invalid root operation identity")
+                await self._init_project(client)
                 result = await client.call(
                     "new_session", operation_id=operation, **params
                 )
@@ -855,12 +914,20 @@ class MainThreadRunner:
         ):
             raise Unavailable("invalid root attachment", "root_attachment_invalid")
         snapshot = _window_snapshot(result, identity)
+        restricted = _lacks_full_toolset(result["session"])
         if not session:
+            if restricted:
+                # A new root inherits the home policy; it must offer every tool.
+                # The next attempt, after a fix, must not get this root again.
+                await self.thread.retire_operation(operation)
+                raise Unavailable(
+                    "new root lacks the full toolset", "session_tools_restricted"
+                )
             await self.thread.bind_session(operation, identity)
         await self.thread.observe_window(snapshot)
         if attach_tools and not session:
             client.observe_frame = lambda frame: self._observe_limit(identity, frame)
-        return identity
+        return identity, restricted
 
     async def enqueue(self, event):
         """Admit with fresh status from the bound root, sharing its controller.
@@ -894,10 +961,9 @@ class MainThreadRunner:
                 client = await Client.connect(self.path)
                 try:
                     self._conditional_abort = await negotiate(client)
-                    if (
-                        await self._create_or_resume(client, attach_tools=False)
-                        != session
-                    ):
+                    if (await self._create_or_resume(client, attach_tools=False))[
+                        0
+                    ] != session:
                         raise ThreadInvariant("admission session changed")
                     return await self._status_window(client, session)
                 finally:

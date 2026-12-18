@@ -94,6 +94,10 @@ class _Database:
                 CREATE TABLE IF NOT EXISTS message_context (
                     message_id TEXT PRIMARY KEY REFERENCES messages(id), snapshot TEXT NOT NULL
                 );
+                -- A step's redacted detail (JSON), read only when the step opens.
+                CREATE TABLE IF NOT EXISTS message_detail (
+                    message_id TEXT PRIMARY KEY REFERENCES messages(id), detail TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS event_ids (ceiling INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS channel_bindings (
                     channel TEXT NOT NULL, external_thread TEXT NOT NULL,
