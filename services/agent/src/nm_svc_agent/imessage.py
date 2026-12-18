@@ -4,10 +4,12 @@ poll adapter (S5A-2).
 Nothing here reads the environment at import. `IMessageAdapter.run` returns at
 once unless NM_AGENT_IMESSAGE_ENABLED is exactly `true` and every secret parses.
 
-The transport only makes outbound HTTPS requests to one fixed Linq host, and no
-call provisions or changes a number. A verified Linq webhook (`webhook.py`) only
-wakes the poll; message content always comes from the API. It handles text, and
-inbound media saved by `inbox.py`, for exactly one allowlisted direct sender.
+The transport only makes outbound HTTPS requests to one fixed Linq host (and the
+presigned upload URL Linq returns for an outbound attachment, without the API key),
+and no call provisions or changes a number. A verified Linq webhook (`webhook.py`)
+only wakes the poll; message content always comes from the API. It handles text,
+inbound media saved by `inbox.py`, and reply.attach files sent by pre-upload, for
+exactly one allowlisted direct sender.
 
 Private values (the API key, the line number, the allowed sender, chat ids, message
 ids, and message bodies) never appear in a repr, an exception, a log line, or the
@@ -15,6 +17,7 @@ ids, and message bodies) never appear in a repr, an exception, a log line, or th
 
 `python -m nm_svc_agent.imessage check` and `subscriptions` are GET-only: their
 client cannot send. `subscribe PUBLIC_URL` creates the one webhook subscription.
+`share-contact-card` shares the line's contact card into the direct chat once.
 
 Fixture assumptions. The Linq docs and the old homelab consumer do not settle these
 (`imessage/linq-api-facts.md`, section 10). The tests use them as fixtures; the
@@ -66,7 +69,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from nm_core.agent import LINQ_WEBHOOK_PATH
 from nm_core.db import connect, transaction
 
-from . import inbox
+from . import inbox, media
 from .main_thread import (
     STOP_REASONS,
     ChannelEvent,
@@ -94,11 +97,21 @@ MAX_TEXT_UNITS = 10_000
 CHUNK_UNITS = 1800
 WEBHOOK_VERSION = "2026-02-03"
 COSMETIC_SECONDS = 3  # one read receipt or typing request, whole
+UPLOAD_SECONDS = 300  # one attachment PUT, up to 25 MB, whole
+SEND_SIZE = 256 * 1024  # a request body goes out in pieces, each within TIMEOUT_SECONDS
+# A file that failed this many times (a transient error, each after the chat
+# backoff of 30 s doubling to 5 min: about 25 min in all) is dropped, so it
+# cannot block the outbox.
+MEDIA_ATTEMPTS = 8
+UPLOAD_MARGIN = timedelta(minutes=1)  # a presigned URL this close to expiry is renewed
+# A send answer can come before Linq delivered the file: keep it this long.
+DELETE_AFTER_SEND = timedelta(minutes=10)
 # action -> (method, chat path leaf). 2xx with no body (Linq answers 204).
 CHAT_ACTIONS = {
     "read": ("POST", "read"),
     "typing": ("POST", "typing"),
     "typing_stop": ("DELETE", "typing"),
+    "share_contact_card": ("POST", "share_contact_card"),
 }
 
 ENABLED_ENV = "NM_AGENT_IMESSAGE_ENABLED"
@@ -458,13 +471,22 @@ def _is_uuid(value) -> bool:
 
 
 def _https(
-    method, target, body, headers, *, deadline=REQUEST_DEADLINE, clock=time.monotonic
+    method,
+    target,
+    body,
+    headers,
+    *,
+    deadline=REQUEST_DEADLINE,
+    clock=time.monotonic,
+    host=LINQ_HOST,
 ):
-    """One request within `deadline` seconds.
+    """One request within `deadline` seconds, to Linq's API host unless `host`
+    names the presigned upload host of an attachment.
 
     Each socket operation waits at most the time left (and at most
     TIMEOUT_SECONDS), so a slow trickle cannot stretch the read past the deadline.
-    Name resolution is not bounded by it.
+    The body is sent in SEND_SIZE pieces, each one such operation, so a large
+    upload can use the whole deadline. Name resolution is not bounded by it.
     """
     end = clock() + deadline
 
@@ -475,7 +497,7 @@ def _https(
         return min(TIMEOUT_SECONDS, remaining)
 
     connection = HTTPSConnection(
-        LINQ_HOST,
+        host,
         443,
         timeout=min(TIMEOUT_SECONDS, deadline),
         context=ssl.create_default_context(),
@@ -484,7 +506,12 @@ def _https(
         connection.connect()
         sock = connection.sock  # the response reads through this socket
         sock.settimeout(left())
-        connection.request(method, target, body=body, headers=dict(headers))
+        headers = dict(headers)
+        if body:
+            if not any(k.lower() == "content-length" for k in headers):
+                headers["Content-Length"] = str(len(body))
+            body = _pieces(body, sock, left)
+        connection.request(method, target, body=body, headers=headers)
         sock.settimeout(left())
         response = connection.getresponse()
         data = bytearray()
@@ -498,6 +525,26 @@ def _https(
         return response.status, headers, bytes(data)
     finally:
         connection.close()
+
+
+def _pieces(body, sock, left):
+    for start in range(0, len(body), SEND_SIZE):
+        sock.settimeout(left())
+        yield body[start : start + SEND_SIZE]
+
+
+@dataclass(frozen=True)
+class Upload:
+    """A created attachment and its presigned upload, valid until `expires_at`.
+    The URL is a credential: it is never logged or stored."""
+
+    attachment_id: str
+    url: str
+    headers: Mapping[str, str]
+    expires_at: datetime
+
+    def __repr__(self):
+        return "Upload()"
 
 
 class Linq:
@@ -602,14 +649,23 @@ class Linq:
             raise ValueError("chat id must be a UUID")
         if not isinstance(text, str) or not 1 <= utf16_units(text) <= MAX_TEXT_UNITS:
             raise ValueError("text length out of range")
+        return self._send_part(chat_id, {"type": "text", "value": text}, key)
+
+    def send_media(self, chat_id: str, attachment_id: str, key: str) -> str:
+        """Send one pre-uploaded attachment to an existing chat; return the Linq
+        message id. Like `send_text`, a retry reuses the key."""
+        if not self._allow_send:
+            raise SendDisabled("this client is GET-only")
+        if not _is_uuid(chat_id) or not _is_uuid(attachment_id):
+            raise ValueError("chat and attachment ids must be UUIDs")
+        return self._send_part(
+            chat_id, {"type": "media", "attachment_id": attachment_id}, key
+        )
+
+    def _send_part(self, chat_id: str, part: dict, key: str) -> str:
         if not isinstance(key, str) or not _CURSOR.fullmatch(key) or len(key) > 255:
             raise ValueError("invalid idempotency key")
-        body = {
-            "message": {
-                "parts": [{"type": "text", "value": text}],
-                "idempotency_key": key,
-            }
-        }
+        body = {"message": {"parts": [part], "idempotency_key": key}}
         data = self._request(
             "POST", "send", f"/chats/{quote(chat_id, safe='')}/messages", payload=body
         )
@@ -620,11 +676,81 @@ class Linq:
             raise LinqError("malformed")
         return message["id"]
 
+    def create_attachment(self, filename: str, content_type: str, size: int) -> Upload:
+        """Pre-upload step 1: an attachment id and its presigned upload.
+
+        Not retried: a lost answer leaves an unused attachment, and the next
+        drain creates another."""
+        if not self._allow_send:
+            raise SendDisabled("this client is GET-only")
+        body = {"filename": filename, "content_type": content_type, "size_bytes": size}
+        data = self._request(
+            "POST", "attachments", "/attachments", payload=body, retries=0
+        )
+        url, headers = data.get("upload_url"), data.get("required_headers", {})
+        parts = urlsplit(url) if isinstance(url, str) else None
+        expires = parse_time(data.get("expires_at"))
+        if (
+            not _is_uuid(data.get("attachment_id"))
+            or parts is None
+            or parts.scheme != "https"
+            or not parts.hostname
+            or parts.username is not None
+            or parts.port not in (None, 443)
+            or not isinstance(headers, dict)
+            or len(headers) > 16
+            or not all(
+                isinstance(k, str) and isinstance(v, str) and len(k) + len(v) < 4096
+                for k, v in headers.items()
+            )
+            or expires is None
+        ):
+            raise LinqError("malformed")
+        return Upload(data["attachment_id"], url, headers, expires)
+
+    def upload_attachment(self, upload: Upload, data: bytes) -> None:
+        """Pre-upload step 2: PUT the bytes to the presigned URL with exactly its
+        required headers. No API key goes to that host. One attempt."""
+        if not self._allow_send:
+            raise SendDisabled("this client is GET-only")
+        if self._closed.is_set():
+            raise LinqError("closed")
+        parts = urlsplit(upload.url)
+        target = parts.path + (f"?{parts.query}" if parts.query else "")
+        try:
+            status, headers, body = self._transport(
+                "PUT",
+                target or "/",
+                data,
+                dict(upload.headers),
+                deadline=UPLOAD_SECONDS,
+                host=parts.hostname,
+            )
+        except OSError, HTTPException:
+            raise LinqError("network") from None
+        if not 200 <= status < 300:
+            raise _error(status, headers, body)
+
+    def delete_attachment(self, attachment_id: str) -> None:
+        """Delete an attachment from Linq's storage; gone already is done."""
+        if not self._allow_send:
+            raise SendDisabled("this client is GET-only")
+        if not _is_uuid(attachment_id):
+            raise ValueError("attachment id must be a UUID")
+        try:
+            self._request(
+                "DELETE", "attachments", f"/attachments/{quote(attachment_id)}"
+            )
+        except LinqError as error:
+            if error.reason != "not_found":
+                raise
+
     def chat_action(self, action: str, chat_id: str) -> None:
-        """One best-effort chat cosmetic (`CHAT_ACTIONS`): a read receipt, or typing
-        start or stop. One attempt within COSMETIC_SECONDS; any 2xx is success. A
-        failure raises LinqError (a 429 carries its Retry-After) and the caller
-        decides on a retry. Send-capable clients only, like `send_text`."""
+        """One best-effort chat action (`CHAT_ACTIONS`): a read receipt, typing
+        start or stop, or the operator's contact card share. One attempt within
+        COSMETIC_SECONDS; any 2xx is success. A failure raises LinqError (a 429
+        carries its Retry-After) and the caller decides on a retry. Send-capable
+        clients only, like `send_text`."""
         if not self._allow_send:
             raise SendDisabled("this client is GET-only")
         if not _is_uuid(chat_id):
@@ -716,7 +842,7 @@ class Linq:
             else:
                 if 200 <= status < 300:
                     _LOG.debug("linq %s %s status=%s", method, endpoint, status)
-                    return _json_object(data)
+                    return _json_object(data) if data or status != 204 else {}
                 error = _error(status, response_headers, data)
             _LOG.warning(
                 "linq %s %s failed reason=%s status=%s attempt=%s",
@@ -873,6 +999,7 @@ _COUNT_KEYS = {
     "dropped",
     "gaps",
     "limited",
+    "media_delete_failed",
     "outbound_sent",
     "refused",
     *(f"notice_{kind}" for kind in NOTICES),
@@ -907,6 +1034,19 @@ _ADAPTER_SCHEMA = (
     # restart goes on with the next one; deleted after the ack.
     """CREATE TABLE IF NOT EXISTS imessage_progress (
         outbound TEXT PRIMARY KEY, sent_parts INTEGER NOT NULL
+    )""",
+    # The Linq attachment of an unacknowledged media row, how far it got
+    # (`created`, `uploaded`, `sent`; both null before a create), and its
+    # failed attempts: a restart after the upload sends it without a second
+    # upload. Deleted after the ack.
+    """CREATE TABLE IF NOT EXISTS imessage_media (
+        outbound TEXT PRIMARY KEY, attachment_id TEXT, phase TEXT,
+        failures INTEGER NOT NULL DEFAULT 0
+    )""",
+    # Attachments to delete from Linq after DELETE_AFTER_SEND: sent ones, and
+    # ones of a row that ended unsent (dropped or stopped).
+    """CREATE TABLE IF NOT EXISTS imessage_attachment_trash (
+        attachment_id TEXT PRIMARY KEY, delete_after TEXT NOT NULL
     )""",
 )
 
@@ -1123,6 +1263,8 @@ class IMessageAdapter:
         self._sent_at: dict[str, datetime] = {}  # chat id -> its last text
         self._paced: float | None = None  # seconds until the outbox may send
         self._parts: tuple[tuple, list[str]] | None = None  # the row in send
+        # outbound id -> its created Upload and the bytes, until the PUT holds
+        self._uploads: dict[str, tuple[Upload, bytes]] = {}
         self._running = False
         self._woken = asyncio.Event()
         self._cosmetics: _Cosmetics | None = None
@@ -1557,6 +1699,7 @@ class IMessageAdapter:
             return
         if self._direct_chats is None:
             return  # a fresh discovery must succeed before sending
+        await self._sweep_attachments()
         thread = self.service.thread
         done = set()  # a row whose ack did not hold waits for the next drain
         while (out := await thread.next_outbound("imessage")) is not None:
@@ -1575,7 +1718,8 @@ class IMessageAdapter:
                 _LOG.warning("imessage reply dropped reason=unverified_chat")
                 self._counts["dropped"] += 1
             elif sync["latest_stop_at"] is None:
-                if not await self._text(out, digest):
+                send = self._media if out.media else self._text
+                if not await send(out, digest):
                     return
                 self._counts["outbound_sent"] += 1
             else:
@@ -1584,12 +1728,22 @@ class IMessageAdapter:
             if not await thread.ack_outbound("imessage", out.id):
                 continue
             progress = self._digest("outbound", out.id)
-            await self._db(
-                lambda db, row=progress: db.execute(
-                    "DELETE FROM imessage_progress WHERE outbound=?", (row,)
-                ),
-                True,
-            )
+            self._uploads.pop(out.id, None)
+
+            def forget(db, row=progress):
+                later = _iso(self._now() + DELETE_AFTER_SEND)
+                db.execute("DELETE FROM imessage_progress WHERE outbound=?", (row,))
+                # An attachment of a row that ended unsent goes to the trash
+                # too; a sent one is there already with its own time.
+                db.execute(
+                    """INSERT OR IGNORE INTO imessage_attachment_trash
+                    SELECT attachment_id,? FROM imessage_media
+                    WHERE outbound=? AND attachment_id IS NOT NULL""",
+                    (later, row),
+                )
+                db.execute("DELETE FROM imessage_media WHERE outbound=?", (row,))
+
+            await self._db(forget, True)
 
     async def _text(self, out, digest) -> bool:
         """Send the row's texts Linq has not accepted yet, in order and paced;
@@ -1634,6 +1788,171 @@ class IMessageAdapter:
                 ),
                 True,
             )
+        return True
+
+    async def _media(self, out, digest) -> bool:
+        """Send the row's file by Linq pre-upload; true once it is sent or dropped.
+
+        Create the attachment, PUT its bytes, then send it with the row's
+        idempotency key. The phase is stored after each step, so a restart
+        after the upload sends without uploading again. A created upload that
+        expired, or one this process no longer holds, is created again (the
+        unsent attachment is deleted). DELETE_AFTER_SEND after the send, the
+        attachment is deleted from Linq. A file Linq refuses, a trashed
+        artifact, or a file that failed MEDIA_ATTEMPTS times is dropped so it
+        cannot block the outbox.
+        """
+        progress = self._digest("outbound", out.id)
+        row = await self._db(
+            lambda db: db.execute(
+                "SELECT attachment_id,phase,failures FROM imessage_media WHERE outbound=?",
+                (progress,),
+            ).fetchone()
+        )
+        attachment, phase, failures = tuple(row) if row else (None, None, 0)
+        held = self._uploads.get(out.id)
+        if phase in (None, "created") and (
+            held is None or self._now() >= held[0].expires_at - UPLOAD_MARGIN
+        ):
+            phase = "create"
+        step = {
+            "create": self._ensure_upload,
+            "created": self._put,
+            "uploaded": self._send_media,
+            "sent": self._was_sent,  # its ack did not hold: ack it again
+        }[phase]
+        try:
+            return await step(out, progress, attachment)
+        except LinqError as error:
+            failed = error
+        except OSError, HTTPException:  # the artifact could not be read
+            failed = None
+        if failed is not None and failed.reason in UNDELIVERABLE:
+            return self._drop_media(failed.reason)
+        if failures + 1 >= MEDIA_ATTEMPTS:
+            return self._drop_media("failed_attempts")
+        await self._db(
+            lambda db: db.execute(
+                """INSERT INTO imessage_media(outbound,failures) VALUES (?,1)
+                ON CONFLICT(outbound) DO UPDATE SET failures=failures+1""",
+                (progress,),
+            ),
+            True,
+        )
+        if failed is not None:
+            self._degrade(f"linq_{failed.reason}")
+        limited = failed is not None and failed.reason == "rate_limited"
+        await self._chat_backoff(digest, (limited and failed.retry_after) or 0)
+        return False
+
+    async def _was_sent(self, out, progress, attachment) -> bool:
+        return True
+
+    async def _store_media(self, progress, attachment, phase):
+        await self._db(
+            lambda db: db.execute(
+                """INSERT INTO imessage_media(outbound,attachment_id,phase)
+                VALUES (?,?,?) ON CONFLICT(outbound)
+                DO UPDATE SET attachment_id=excluded.attachment_id,phase=excluded.phase""",
+                (progress, attachment, phase),
+            ),
+            True,
+        )
+
+    async def _ensure_upload(self, out, progress, attachment) -> bool:
+        """Create the attachment (again, deleting an unsent one), then PUT it."""
+        if attachment:
+            await self._drop_attachment(attachment)
+        data = await asyncio.to_thread(media.content, out.media.artifact_id)
+        if data is None:
+            return self._drop_media("artifact_gone")
+        name = media.outbound_name(out.media.name)
+        upload = await self._call(
+            self._linq.create_attachment, name, out.media.mime, len(data)
+        )
+        self._uploads[out.id] = (upload, data)
+        await self._store_media(progress, upload.attachment_id, "created")
+        return await self._put(out, progress, upload.attachment_id)
+
+    async def _put(self, out, progress, attachment) -> bool:
+        """PUT the held bytes to the presigned URL, then send."""
+        try:
+            await self._call(self._linq.upload_attachment, *self._uploads[out.id])
+        except LinqError as error:
+            if error.status == 403:  # the presigned URL expired or broke
+                self._uploads.pop(out.id, None)
+            raise
+        self._uploads.pop(out.id, None)
+        await self._store_media(progress, attachment, "uploaded")
+        return await self._send_media(out, progress, attachment)
+
+    async def _send_media(self, out, progress, attachment) -> bool:
+        """Send the uploaded attachment, paced; trash it for DELETE_AFTER_SEND."""
+        last = self._sent_at.get(out.external_thread)
+        spacing = SEND_SPACING_SECONDS
+        if last and (wait := (last - self._now()).total_seconds() + spacing) > 0:
+            self._paced = wait
+            return False
+        key = idempotency_key(out.id, 0)
+        await self._call(self._linq.send_media, out.external_thread, attachment, key)
+        self._sent_at[out.external_thread] = self._now()
+
+        def sent(db):
+            db.execute(
+                "UPDATE imessage_media SET phase='sent' WHERE outbound=?", (progress,)
+            )
+            db.execute(
+                "INSERT OR IGNORE INTO imessage_attachment_trash VALUES (?,?)",
+                (attachment, _iso(self._now() + DELETE_AFTER_SEND)),
+            )
+
+        await self._db(sent, True)
+        return True
+
+    async def _sweep_attachments(self) -> None:
+        """Delete sent attachments from Linq once DELETE_AFTER_SEND passed."""
+        due = await self._db(
+            lambda db: [
+                row[0]
+                for row in db.execute(
+                    """SELECT attachment_id FROM imessage_attachment_trash
+                    WHERE delete_after<=? ORDER BY delete_after LIMIT 4""",
+                    (_iso(self._now()),),
+                )
+            ]
+        )
+        for attachment in due:
+            # A failed delete is tried again DELETE_AFTER_SEND later.
+            later = None if await self._drop_attachment(attachment) else self._now()
+            await self._db(
+                lambda db, row=attachment, later=later: (
+                    db.execute(
+                        "DELETE FROM imessage_attachment_trash WHERE attachment_id=?",
+                        (row,),
+                    )
+                    if later is None
+                    else db.execute(
+                        """UPDATE imessage_attachment_trash SET delete_after=?
+                    WHERE attachment_id=?""",
+                        (_iso(later + DELETE_AFTER_SEND), row),
+                    )
+                ),
+                True,
+            )
+
+    async def _drop_attachment(self, attachment) -> bool:
+        """Delete a Linq attachment; a failure is logged and returns False."""
+        try:
+            await self._call(self._linq.delete_attachment, attachment)
+            return True
+        except LinqError as error:
+            _LOG.warning("imessage attachment delete failed reason=%s", error.reason)
+            self._counts["media_delete_failed"] += 1
+            return False
+
+    def _drop_media(self, reason) -> bool:
+        _LOG.warning("imessage media dropped reason=%s", reason)
+        self._counts["dropped"] += 1
         return True
 
     async def typing(self) -> None:
@@ -1748,12 +2067,7 @@ def check(config: Config, client: Linq, out=sys.stdout) -> int:
     try:
         numbers = client.list_phone_numbers()
         say("line_on_account", "yes" if config.line in numbers else "no")
-        chats = client.list_chats()
-        direct = [
-            c
-            for c in (direct_chat(r, config.line, config.allowlist) for r in chats)
-            if c
-        ]
+        chats, direct = _direct_chats(config, client)
         say("chats", len(chats))
         say("direct_chats", len(direct))
         if len(direct) != 1:
@@ -1780,6 +2094,36 @@ def check(config: Config, client: Linq, out=sys.stdout) -> int:
     except LinqError as error:
         say("error", f"{error.reason} status={error.status} code={error.code}")
         return 1
+
+
+def _direct_chats(config: Config, client: Linq) -> tuple[list[dict], list[str]]:
+    """Every chat with the allowed sender, and the ids of the direct ones."""
+    chats = client.list_chats()
+    found = (direct_chat(r, config.line, config.allowlist) for r in chats)
+    return chats, [c for c in found if c]
+
+
+def share_contact_card(config: Config, client: Linq, out=sys.stdout) -> int:
+    """Share the line's contact card (configured in Linq) into the one direct chat.
+
+    One request, never retried; a rerun shares again (Linq shows the prompt at
+    most once a day). Prints only the outcome, never an id, number, or card field.
+    """
+    try:
+        _, direct = _direct_chats(config, client)
+        if len(direct) != 1:
+            print(f"error: expected one direct chat, found {len(direct)}", file=out)
+            return 1
+        client.chat_action("share_contact_card", direct[0])
+    except LinqError as error:
+        print(
+            f"error: {error.reason} status={error.status} code={error.code}", file=out
+        )
+        if error.code == 2012:
+            print("the line has no active contact card; set it up in Linq", file=out)
+        return 1
+    print("contact card shared", file=out)
+    return 0
 
 
 def webhook_target(public_url: str) -> str:
@@ -1909,7 +2253,10 @@ def write_env_value(path: Path, name: str, value: str) -> None:
         raise
 
 
-USAGE = "usage: python -m nm_svc_agent.imessage check | subscriptions | subscribe PUBLIC_URL"
+USAGE = (
+    "usage: python -m nm_svc_agent.imessage"
+    " check | subscriptions | subscribe PUBLIC_URL | share-contact-card"
+)
 
 
 def main(
@@ -1920,7 +2267,7 @@ def main(
     env_file=None,
 ) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if argv not in (["check"], ["subscriptions"]) and not (
+    if argv not in (["check"], ["subscriptions"], ["share-contact-card"]) and not (
         len(argv) == 2 and argv[0] == "subscribe"
     ):
         print(USAGE, file=out)
@@ -1942,6 +2289,8 @@ def main(
             raise ValueError("env_file is required with an injected environment")
         client = Linq(config, transport=transport)
         return subscribe(config, client, argv[1], Path(env_file), out)
+    if argv[0] == "share-contact-card":
+        return share_contact_card(config, Linq(config, transport=transport), out)
     client = Linq(config, transport=transport, allow_send=False)
     if argv[0] == "subscriptions":
         return subscriptions(client, out)

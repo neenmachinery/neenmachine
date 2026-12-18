@@ -58,6 +58,7 @@ const isMessage = (body: any): body is Message => text(body?.id) && text(body.te
   && absentOr(body.reasoning, (value: any) => flag(value?.provider_summary) && flag(value.clipped))
   && nullableText(body.delivery_id) && [null, 'sent', 'delivery_unknown'].includes(body.state)
   && (body.context == null || (text(body.context.kind) && text(body.context.id) && text(body.context.label)))
+  && absentOr(body.attachment, (value: any) => text(value?.artifact_id) && text(value.name) && text(value.mime) && count(value.size))
 const isItem = (body: any): body is QueueItem => text(body?.event_id) && ['web', 'imessage'].includes(body.channel)
   && ['queued', 'dispatching', 'running'].includes(body.state) && (body.position === null || count(body.position))
   && text(body.preview) && text(body.sent_at) && typeof body.abort_requested === 'boolean'
