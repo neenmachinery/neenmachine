@@ -1622,10 +1622,10 @@ def test_a_failure_wake_checks_a_part_checked_moments_ago():
         await adapter.poll()  # the wake follow-up poll: still `sent`
         linq.status[sent] = "failed"
         clock.advance(seconds=20)
-        adapter.wake("message.received")
+        adapter.wake()
         await adapter.poll()
         assert linq.checks == [sent]  # an inbound wake keeps the recheck floor
-        adapter.wake("message.failed")
+        adapter._failed(None)
         await adapter.poll()
         assert linq.checks == [sent, sent]
         clock.advance(seconds=3)

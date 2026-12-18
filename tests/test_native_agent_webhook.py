@@ -7,10 +7,13 @@ import json
 import logging
 import os
 import stat
+import threading
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from nm_svc_agent import imessage, webhook
+from nm_svc_agent.main_thread import host_context
 from nm_svc_agent.webhook import SECRET_ENV, Webhooks
 from test_native_agent_imessage import (
     CHAT,
@@ -22,6 +25,7 @@ from test_native_agent_imessage import (
     setup,
     within,
 )
+from test_native_agent_main_thread import inbound as web_event
 from test_native_agent_main_thread import rows
 
 KEY = b"SENTINEL-webhook-signing-key-0123"
@@ -80,15 +84,30 @@ class Listener:
 
     def __init__(self, environ=None, awake=True):
         self.wakes = 0
-        self.hints = []
+        self.failed = []
+        self.reactions = []
         self.awake = awake
         environ = {SECRET_ENV: SECRET} if environ is None else environ
-        self.hooks = Webhooks(self._wake, environ=environ, now=lambda: NOW)
+        self.hooks = Webhooks(
+            {
+                "message.received": lambda _data: self._wake(),
+                "message.failed": self._failed,
+                "reaction.added": self._react,
+            },
+            environ=environ,
+            now=lambda: NOW,
+        )
 
-    def _wake(self, event, message_id):
-        assert event in ("message.received", "message.failed", "reaction.added")
+    def _wake(self):
         self.wakes += 1
-        self.hints.append(message_id)
+        return self.awake
+
+    def _failed(self, data):
+        self.failed.append(data)
+        return self._wake()
+
+    def _react(self, data):
+        self.reactions.append(data)
         return self.awake
 
     async def __aenter__(self):
@@ -233,7 +252,7 @@ def test_other_events_and_a_disabled_channel_are_recorded_without_wake():
             headers = signed(failed, id="msg_failed")
             reply = await send(listener.port, request(body=failed, headers=headers))
             assert reply == (200, b"ok") and listener.wakes == 1
-            assert listener.hints == [None] and receipts() == 3
+            assert listener.failed == [None] and receipts() == 3
         async with Listener(awake=False) as off:
             headers = signed(id="msg_2")
             assert (await send(off.port, request(headers=headers)))[0] == 200
@@ -242,18 +261,20 @@ def test_other_events_and_a_disabled_channel_are_recorded_without_wake():
     asyncio.run(within(check()))
 
 
-def test_a_reaction_wakes_with_only_the_message_id_as_a_hint():
+def test_a_reaction_hands_only_its_data_object_to_its_handler():
     async def check():
         async with Listener() as listener:
             message_id = "feedbeef-1111-4222-8333-444455556666"
-            for n, data in enumerate(({"message_id": message_id}, {"message_id": 7})):
+            datas = ({"message_id": message_id}, {"message_id": 7})
+            for n, data in enumerate(datas):
                 body = json.dumps(
                     {"event_type": "reaction.added", "data": data | {"x": "y"}}
                 ).encode()
                 headers = signed(body, id=f"msg_r{n}")
                 reply = await send(listener.port, request(body=body, headers=headers))
                 assert reply == (200, b"ok")
-            assert listener.hints == [message_id, None]
+            assert listener.reactions == [d | {"x": "y"} for d in datas]
+            assert listener.wakes == 0
 
     asyncio.run(within(check()))
 
@@ -337,7 +358,7 @@ def test_webhook_wake_and_backstop_poll_admit_the_message_once(monkeypatch):
         linq = CountingLinq()
         _main, _service, adapter, linq, clock = await setup(linq, environ=environ)
         await adapter.poll()  # the first enable sets the floor
-        assert adapter.wake("message.received") is False  # not running: nothing to wake
+        assert adapter.wake() is False  # not running: nothing to wake
         stop = asyncio.Event()
         task = asyncio.create_task(adapter.run(stop))
         server = await adapter.webhooks.serve("127.0.0.1", 0)
@@ -384,7 +405,7 @@ def test_wakes_during_a_poll_coalesce_into_one_more_poll(monkeypatch):
         task = asyncio.create_task(adapter.run(stop))
         try:
             await wait_for(lambda: linq.chat_reads == reads + 1)  # held in a poll
-            assert all(adapter.wake("message.received") for _ in range(3))
+            assert all(adapter.wake() for _ in range(3))
             linq.gate.set()
             await wait_for(lambda: linq.chat_reads == reads + 2)
             await asyncio.sleep(0.3)
@@ -431,7 +452,13 @@ def test_subscribe_saves_the_secret_to_env_and_never_prints_it(tmp_path, capsys)
     body = json.loads(fake.calls[1][2])
     assert body == {
         "target_url": "https://example.invalid/webhooks/linq?version=2026-02-03",
-        "subscribed_events": ["message.received", "message.failed", "reaction.added"],
+        "subscribed_events": [
+            "message.received",
+            "message.failed",
+            "reaction.added",
+            "chat.typing_indicator.started",
+            "chat.typing_indicator.stopped",
+        ],
         "phone_numbers": [LINE],
     }
     assert fake.calls[1][1] == "/api/partner/v3/webhook-subscriptions"
@@ -483,7 +510,16 @@ def test_subscribe_retries_without_the_number_filter_on_2006(tmp_path):
         ("http://example.invalid/", ()),
         ("https://example.invalid/?a=1", ()),
         ("example.invalid", ()),
-        ("https://example.invalid", ((200, {"subscriptions": [subscription()]}),)),
+        # an existing subscription for the URL that cannot be read
+        (
+            "https://example.invalid",
+            ((200, {"subscriptions": [subscription(subscribed_events=None)]}),),
+        ),
+        # adding events fails: nothing is written either
+        (
+            "https://example.invalid",
+            ((200, {"subscriptions": [subscription()]}), (400, {})),
+        ),
         # a 5xx create is never retried, and nothing is written
         ("https://example.invalid", ((200, {"subscriptions": []}), (500, {}))),
         # no valid signing secret in the answer
@@ -503,6 +539,52 @@ def test_subscribe_refusals_write_nothing(tmp_path, url, responses):
     assert code != 0 and not env.exists() and not fake.responses
 
 
+def test_subscribe_again_adds_missing_events_in_place(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text(f"{SECRET_ENV}={SECRET}\n")
+    fake = Fake((200, {"subscriptions": [subscription()]}), (200, subscription()))
+    out = io.StringIO()
+    code = imessage.main(
+        ["subscribe", "https://example.invalid"],
+        environ=ENV,
+        transport=fake,
+        out=out,
+        env_file=env,
+    )
+    assert code == 0, out.getvalue()
+    assert [call[:2] for call in fake.calls] == [
+        ("GET", "/api/partner/v3/webhook-subscriptions"),
+        ("PUT", "/api/partner/v3/webhook-subscriptions/sub_1"),
+    ]
+    assert json.loads(fake.calls[1][2]) == {
+        "subscribed_events": [
+            "message.received",
+            "message.failed",
+            "reaction.added",
+            "chat.typing_indicator.started",
+            "chat.typing_indicator.stopped",
+        ]
+    }
+    assert env.read_text() == f"{SECRET_ENV}={SECRET}\n"  # the secret stays
+    assert (
+        "added message.failed,reaction.added,chat.typing_indicator.started"
+        in out.getvalue()
+    )
+
+    # Up to date: nothing is sent, and a rerun is not an error.
+    full = subscription(subscribed_events=list(imessage.SUBSCRIBED_EVENTS))
+    fake = Fake((200, {"subscriptions": [full]}))
+    code = imessage.main(
+        ["subscribe", "https://example.invalid"],
+        environ=ENV,
+        transport=fake,
+        out=out,
+        env_file=env,
+    )
+    assert code == 0 and [call[0] for call in fake.calls] == ["GET"]
+    assert "up to date" in out.getvalue()
+
+
 def test_subscriptions_is_get_only_and_prints_no_secret():
     fake = Fake((200, {"subscriptions": [subscription(signing_secret=SECRET)]}))
     out = io.StringIO()
@@ -511,3 +593,273 @@ def test_subscriptions_is_get_only_and_prints_no_secret():
     assert "sub_1" in out.getvalue() and "message.received" in out.getvalue()
     assert SECRET not in out.getvalue()
     assert imessage.main(["subscribe"], environ=ENV, transport=fake, out=out) == 2
+
+
+# The sender's typing (A7): a verified hint that holds a just-sent text back
+# from dispatch, bounded per event. Fake clock; the adapter runs for real.
+
+
+STATES = "SELECT state FROM main_thread_events ORDER BY seq"
+
+
+def typing(kind, chat_id=CHAT):
+    return json.dumps(
+        {"event_type": f"chat.typing_indicator.{kind}", "data": {"chat_id": chat_id}}
+    ).encode()
+
+
+class Typing:
+    """A running adapter with its webhook listener and a fake clock."""
+
+    def __init__(self, monkeypatch):
+        monkeypatch.setattr(imessage, "WAKE_FOLLOW_UP_SECONDS", 60)
+        monkeypatch.setattr(imessage, "POLL_SECONDS", 60)
+        self.sent = 0
+
+    async def __aenter__(self):
+        linq = CountingLinq()
+        environ = {**ENV, SECRET_ENV: SECRET}
+        self.main, self.service, self.adapter, self.linq, self.clock = await setup(
+            linq, environ=environ
+        )
+        await self.adapter.poll()  # the first enable sets the floor
+        self.service.runner._hold = self.adapter.dispatch_hold  # this adapter
+        self.stop = asyncio.Event()
+        reads = linq.chat_reads
+        self.task = asyncio.create_task(self.adapter.run(self.stop))
+        self.server = await self.adapter.webhooks.serve("127.0.0.1", 0)
+        self.port = self.server.sockets[0].getsockname()[1]
+        await wait_for(lambda: linq.chat_reads > reads)  # the startup poll
+        self.clock.advance(minutes=1)
+        return self
+
+    async def __aexit__(self, *exc):
+        self.stop.set()
+        self.server.close()
+        await within(self.task)
+        await within(self.server.wait_closed())
+
+    async def post(self, body):
+        self.sent += 1
+        headers = signed(body, id=f"evt_{self.sent}", at=self.clock())
+        assert (await send(self.port, request(headers=headers, body=body)))[0] == 200
+
+    async def text(self, n):
+        self.linq.inbound(n, f"text {n}", at=self.clock())
+        assert self.adapter.wake()
+        await wait_for(lambda: len(events()) >= n)
+
+    async def hold(self):
+        return self.adapter.dispatch_hold((await self.main.queue())["queue"])
+
+    async def claim(self):
+        """The runner's claim: its hold check, then claim_next."""
+        wait, join = await self.service.runner._held_back()
+        assert not wait
+        return await self.main.claim_next(join=join)
+
+    def advance(self, seconds):
+        self.clock.advance(seconds=seconds)
+
+
+def test_typing_holds_a_just_sent_text_at_most_the_bound(monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG, logger="nm_core")
+
+    async def check():
+        async with Typing(monkeypatch) as t:
+            await t.text(1)
+            assert await t.hold() == (0, False)  # nobody typing: go at once
+            t.advance(1)
+            await t.post(typing("started"))
+            assert await t.hold() == (20, True)
+            t.advance(10)
+            await t.post(typing("started"))  # a refresh does not extend the bound
+            assert await t.hold() == (10, True)
+            t.advance(10)
+            assert await t.hold() == (0, True)  # held 20 s in total: go
+            return t.adapter.status()
+
+    status = asyncio.run(within(check()))
+    assert status["counts"]["typing_started"] == 2
+    assert status["counts"]["typing_held"] == 1
+    assert status["webhook_counts"]["accepted"] == 2  # the two typing hints
+    assert CHAT not in caplog.text and CHAT not in json.dumps(status)
+
+
+def test_a_follow_up_during_the_hold_joins_the_held_turn(monkeypatch):
+    """The held text and the follow-up the sender typed are one turn: one
+    delivery that shows both texts in order, and no "queued" notice."""
+
+    async def check():
+        async with Typing(monkeypatch) as t:
+            await t.text(1)
+            t.advance(1)
+            await t.post(typing("started"))
+            first = await t.hold()
+            t.advance(5)
+            await t.text(2)
+            assert "notice_queued" not in t.adapter.status()["counts"]
+            assert first == (20, True)
+            assert await t.hold() == (0, True)  # the follow-up ends the wait
+            head, second = rows(
+                "SELECT id,sent_at FROM main_thread_events ORDER BY seq"
+            )
+            delivery = await t.claim()
+            assert delivery.id == head["id"]
+            assert delivery.joined == ((second["id"], second["sent_at"]),)
+            assert delivery.text == (
+                f"[{head['sent_at']}] text 1\n[{second['sent_at']}] text 2"
+            )
+            assert host_context(delivery)["data"]["joined"] == [
+                {"event_id": second["id"], "sent_at": second["sent_at"]}
+            ]
+            assert [e["state"] for e in events()] == ["dispatching", "joined"]
+            assert (await t.main.queue())["queue"] == []
+            assert rows("SELECT event_id,head_id FROM main_thread_joins") == [
+                {"event_id": second["id"], "head_id": head["id"]}
+            ]
+
+    asyncio.run(within(check()))
+
+
+def test_a_tapback_never_holds_and_is_never_joined(monkeypatch):
+    """Only the sender's texts hold or join: a tapback queued during a hold ends
+    the wait and stays its own event after the held turn, and a tapback head is
+    neither held nor joins the texts behind it."""
+
+    async def check():
+        async with Typing(monkeypatch) as t:
+            await t.text(1)
+            t.advance(1)
+            await t.post(typing("started"))
+            assert await t.hold() == (20, True)
+            thread = events()[0]["external_thread"]
+            tap = await t.main.enqueue(
+                replace(
+                    web_event("tap", stamp=0),
+                    channel="imessage",
+                    external_thread=thread,
+                    external_message_id="tapback-1",
+                    sent_at=t.clock(),
+                )
+            )
+            assert await t.hold() == (0, True)  # the tapback ends the wait
+            assert (await t.claim()).joined == ()
+            assert [e["state"] for e in events()] == ["dispatching", "queued"]
+            t.advance(1)
+            await t.text(3)  # a text behind the tapback
+            await t.post(typing("started"))
+            queued = (await t.main.queue())["queue"]
+            assert len(queued) == 2 and queued[0]["event_id"] == tap.id
+            assert t.adapter.dispatch_hold(queued[:1]) == (0, False)
+            assert await t.main.join_run(tap.id) == []
+
+    asyncio.run(within(check()))
+
+
+def test_a_follow_up_after_the_claim_is_its_own_turn(monkeypatch):
+    async def check():
+        async with Typing(monkeypatch) as t:
+            await t.text(1)
+            t.advance(1)
+            await t.post(typing("started"))
+            assert await t.hold() == (20, True)
+            t.advance(20)
+            first = await t.claim()  # held the whole bound: it goes alone
+            assert first.joined == () and first.text == "text 1"
+            await t.text(2)
+            # The notice goes out after the event row commits.
+            await wait_for(lambda: t.adapter.status()["counts"].get("notice_queued"))
+            assert t.adapter.status()["counts"]["notice_queued"] == 1
+            assert [e["state"] for e in events()] == ["dispatching", "queued"]
+
+    asyncio.run(within(check()))
+
+
+def test_a_typing_stop_releases_the_hold_after_the_poll_it_wakes(monkeypatch):
+    """Linq may send the stop with the follow-up text: the poll the stop wakes
+    admits that text before the hold ends, so it still joins."""
+
+    async def check():
+        async with Typing(monkeypatch) as t:
+            await t.text(1)
+            t.advance(1)
+            await t.post(typing("started"))
+            assert await t.hold() == (20, True)
+            t.service.runner.wake.clear()
+            reads = t.linq.chat_reads
+            t.linq.gate = threading.Event()  # hold the woken poll at its chat read
+            t.linq.inbound(2, "text 2", at=t.clock())  # not admitted yet
+            await t.post(typing("stopped"))
+            await wait_for(lambda: t.linq.chat_reads > reads)
+            assert await t.hold() == (20, True)  # still held while the poll runs
+            assert not t.service.runner.wake.is_set()
+            t.linq.gate.set()
+            await wait_for(t.service.runner.wake.is_set)  # released after it
+            assert len(events()) == 2
+            assert await t.hold() == (0, True)
+            assert [e["state"] for e in events()] == ["queued", "queued"]
+            assert (await t.claim()).joined != ()
+            assert [e["state"] for e in events()] == ["dispatching", "joined"]
+            assert t.adapter.status()["counts"]["typing_stopped"] == 1
+            assert t.adapter._sender_typing is None
+
+    asyncio.run(within(check()))
+
+
+def test_typing_expires_and_older_typing_is_ignored(monkeypatch):
+    async def check():
+        async with Typing(monkeypatch) as t:
+            await t.post(typing("started"))  # typing of the text itself
+            t.advance(2)
+            await t.text(1)
+            assert await t.hold() == (0, False)
+            t.advance(1)
+            await t.post(typing("started"))
+            t.advance(25)
+            # held first only now: the 30 s typing expiry ends it before 20 s
+            assert await t.hold() == (5, True)
+            t.advance(5)
+            assert await t.hold() == (0, True)
+
+    asyncio.run(within(check()))
+
+
+def test_web_events_never_wait_and_other_chats_are_ignored(monkeypatch):
+    async def check():
+        async with Typing(monkeypatch) as t:
+            await t.text(1)
+            t.advance(1)
+            await t.post(
+                typing("started", chat_id="0ther000-1111-4222-8333-444455556666")
+            )
+            await t.post(
+                json.dumps({"event_type": "chat.typing_indicator.started"}).encode()
+            )
+            await t.post(typing("started", chat_id=["not", "a", "chat"]))
+            assert await t.hold() == (0, False)
+            assert t.adapter.status()["counts"]["typing_ignored"] == 3
+            await t.post(typing("started"))
+            assert await t.hold() == (20, True)
+            web = replace(web_event(1), sent_at=t.clock())
+            assert (await t.main.enqueue(web)).state == "accepted"
+            assert await t.hold() == (0, True)  # a queued web event ends the wait
+            # ... and never joins the held text's turn
+            assert (await t.claim()).joined == ()
+            assert [e["state"] for e in rows(STATES)] == ["dispatching", "queued"]
+            # a web event at the head never waits either
+            head = {"channel": "web", "sent_at": "x", "event_id": "w"}
+            assert t.adapter.dispatch_hold([head]) == (0, False)
+
+    asyncio.run(within(check()))
+
+
+def test_typing_hints_are_ignored_while_the_adapter_is_stopped():
+    async def check():
+        _main, _service, adapter, _linq, _clock = await setup()
+        assert adapter.webhooks._handlers  # wired
+        handled = adapter.webhooks._handlers[imessage.TYPING_STARTED]({"chat_id": CHAT})
+        assert handled is False and adapter.status()["counts"] == {"typing_ignored": 1}
+        assert set(adapter.webhooks._handlers) == set(imessage.SUBSCRIBED_EVENTS)
+
+    asyncio.run(within(check()))

@@ -131,6 +131,8 @@ class Delivery:
     max_chunk_chars: int
     context: str | None  # canonical JSON, byte-identical on every retry
     alternative: str | None = None
+    # (event id, sent_at) of the texts joined to this turn (claim_next), in order.
+    joined: tuple[tuple[str, str], ...] = ()
 
 
 # Every delivery has the same authority. The NOT NULL `authority` columns of
@@ -307,6 +309,12 @@ _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS main_thread_aborts (
         event_id TEXT PRIMARY KEY REFERENCES main_thread_events(id), requested_by TEXT
     )""",
+    # A text joined to a held head's turn at its claim (state 'joined'): it ends
+    # with the head, with the same terminal.
+    """CREATE TABLE IF NOT EXISTS main_thread_joins (
+        event_id TEXT PRIMARY KEY REFERENCES main_thread_events(id),
+        head_id TEXT NOT NULL REFERENCES main_thread_events(id)
+    )""",
 )
 
 
@@ -477,6 +485,10 @@ def host_context(delivery: Delivery) -> dict:
     }
     if delivery.context is not None:
         data["page_context"] = json.loads(delivery.context)
+    if delivery.joined:
+        data["joined"] = [
+            {"event_id": event, "sent_at": sent} for event, sent in delivery.joined
+        ]
     value = {"label": "channel event", "data": data}
     if len(_canonical(value)) > MAX_BYTES:
         raise too_large()
@@ -968,7 +980,11 @@ class MainThread:
 
         return await self._db(write, write=True)
 
-    async def claim_next(self):
+    async def claim_next(self, *, join=None):
+        """Claim the head of the queue. When the head is `join` (a held text),
+        the texts of its chat queued right behind it join its turn: one
+        delivery, recorded here, so a restart resumes the same set."""
+
         def write(db):
             if active := _active(db):
                 return active
@@ -976,12 +992,26 @@ class MainThread:
                 """UPDATE main_thread_events SET state='dispatching'
                 WHERE seq=(SELECT seq FROM main_thread_events WHERE state='queued'
                            ORDER BY sent_at,seq LIMIT 1) AND state='queued'
-                RETURNING """
-                + _DELIVERY
+                RETURNING id"""
             ).fetchone()
-            return Delivery(*row) if row else None
+            if row is None:
+                return None
+            if row[0] == join:
+                for event in _join_run(db, join):
+                    db.execute(
+                        "UPDATE main_thread_events SET state='joined' WHERE id=?",
+                        (event,),
+                    )
+                    db.execute(
+                        "INSERT INTO main_thread_joins VALUES (?,?)", (event, join)
+                    )
+            return _active(db)
 
         return await self._db(write, write=True)
+
+    async def join_run(self, head):
+        """The events that claim_next(join=head) would join now."""
+        return await self._db(lambda db: _join_run(db, head))
 
     async def cancel(self, event_id, *, channel, external_thread=None, expect):
         """Cancel a queued event or durably request an abort of the active one.
@@ -1012,15 +1042,9 @@ class MainThread:
                     raise StopRefused("not_queued")
                 _transition(db, event_id, "cancelled", "cancelled_before_send", channel)
                 return True
-            if row["state"] not in ("dispatching", "running"):
-                raise StopRefused("not_running")
-            db.execute(
-                """INSERT INTO main_thread_aborts(event_id,requested_by) VALUES (?,?)
-                ON CONFLICT(event_id) DO UPDATE SET requested_by='web'
-                WHERE excluded.requested_by='web'""",
-                (event_id, channel),
-            )
-            return True
+            # A joined text is part of its head's turn: stopping it stops that turn.
+            head = _head(db, event_id) if row["state"] == "joined" else event_id
+            return _abort(db, head, channel)
 
         return await self._db(write, write=True)
 
@@ -1030,17 +1054,22 @@ class MainThread:
         def read(db):
             items = [
                 dict(row)
-                for row in db.execute("""SELECT e.id AS event_id,e.channel,e.state,
+                for row in db.execute(
+                    """SELECT e.id AS event_id,e.channel,e.state,
                     substr(e.text,1,120) AS preview,e.sent_at,
-                    a.event_id IS NOT NULL AS abort_requested
+                    a.event_id IS NOT NULL AS abort_requested,
+                    substr(e.external_message_id,1,?)=? AS tapback
                 FROM main_thread_events e LEFT JOIN main_thread_aborts a ON a.event_id=e.id
                 WHERE e.state IN ('queued','dispatching','running')
-                ORDER BY e.state='queued',e.sent_at,e.seq""")
+                ORDER BY e.state='queued',e.sent_at,e.seq""",
+                    (len(EVENT_PREFIX), EVENT_PREFIX),
+                )
             ]
             active = None
             queued = []
             for item in items:
                 item["abort_requested"] = bool(item["abort_requested"])
+                item["tapback"] = bool(item["tapback"])
                 if item["state"] == "queued":
                     item["position"] = len(queued) + 1
                     queued.append(item)
@@ -1184,9 +1213,78 @@ def _active(db):
         "SELECT delivery_id,alternative FROM main_thread_usage_retries WHERE event_id=?",
         (event.id,),
     ).fetchone()
-    return (
-        replace(event, delivery_id=retry[0], alternative=retry[1]) if retry else event
+    if retry:
+        event = replace(event, delivery_id=retry[0], alternative=retry[1])
+    joined = _joined(db, event.id)
+    if not joined:
+        return event
+    # Each text on its own line with its send time: separate messages, in order.
+    texts = [(event.sent_at, event.text), *((r["sent_at"], r["text"]) for r in joined)]
+    return replace(
+        event,
+        text="\n".join(f"[{sent}] {text}" for sent, text in texts),
+        joined=tuple((r["id"], r["sent_at"]) for r in joined),
     )
+
+
+def _joined(db, head):
+    return db.execute(
+        """SELECT e.id,e.sent_at,e.text,e.delivery_id FROM main_thread_joins j
+        JOIN main_thread_events e ON e.id=j.event_id WHERE j.head_id=?
+        ORDER BY e.sent_at,e.seq""",
+        (head,),
+    ).fetchall()
+
+
+def _join_run(db, head):
+    """The queued texts of `head`'s chat right behind it in dispatch order, up
+    to the first other event: a web event, another chat, or a tapback is never
+    joined, and a tapback head joins nothing."""
+    route = db.execute(
+        "SELECT channel,external_thread,external_message_id FROM main_thread_events"
+        " WHERE id=?",
+        (head,),
+    ).fetchone()
+    run = []
+    if (
+        route is None
+        or route["channel"] != "imessage"
+        or route["external_message_id"].startswith(EVENT_PREFIX)
+    ):
+        return run
+    for row in db.execute(
+        """SELECT id,channel,external_thread,external_message_id
+        FROM main_thread_events WHERE state='queued' AND id<>? ORDER BY sent_at,seq""",
+        (head,),
+    ):
+        same_chat = (row["channel"], row["external_thread"]) == (
+            route["channel"],
+            route["external_thread"],
+        )
+        if not same_chat or row["external_message_id"].startswith(EVENT_PREFIX):
+            break
+        run.append(row["id"])
+    return run
+
+
+def _head(db, event):
+    return db.execute(
+        "SELECT head_id FROM main_thread_joins WHERE event_id=?", (event,)
+    ).fetchone()[0]
+
+
+def _abort(db, event, channel):
+    if db.execute(
+        "SELECT state FROM main_thread_events WHERE id=?", (event,)
+    ).fetchone()[0] not in ("dispatching", "running"):
+        raise StopRefused("not_running")
+    db.execute(
+        """INSERT INTO main_thread_aborts(event_id,requested_by) VALUES (?,?)
+        ON CONFLICT(event_id) DO UPDATE SET requested_by='web'
+        WHERE excluded.requested_by='web'""",
+        (event, channel),
+    )
+    return True
 
 
 def _transition(db, event, target, reason, requested_by=None):
@@ -1205,6 +1303,9 @@ def _transition(db, event, target, reason, requested_by=None):
         ("running", "completed"),
         ("running", "failed"),
         ("running", "cancelled"),
+        ("joined", "completed"),
+        ("joined", "failed"),
+        ("joined", "cancelled"),
     }
     if (
         not row
@@ -1225,6 +1326,9 @@ def _transition(db, event, target, reason, requested_by=None):
             (event, reason, requested_by if reason in STOP_REASONS else None),
         )
         db.execute("DELETE FROM main_thread_aborts WHERE event_id=?", (event,))
+        for joined in _joined(db, event):
+            # The joined texts end with their turn, the same way.
+            _transition(db, joined["id"], target, reason, requested_by)
 
 
 def _stop_requester(db, event):
@@ -1325,11 +1429,15 @@ def _project_turn(db, conversation, session, turn):
             "cancelled",
         ):
             raise ThreadInvariant("unconfirmed history delivery")
-        delivery = event["delivery_id"]
-        id = key("main-input", conversation, delivery)
-        _project_message(
-            db, conversation, message(id, "user", event["text"], delivery_id=delivery)
-        )
+        # The turn's texts, each as its own message: its head, then any joined.
+        for text, delivery in (
+            (event["text"], event["delivery_id"]),
+            *((r["text"], r["delivery_id"]) for r in _joined(db, event["id"])),
+        ):
+            id = key("main-input", conversation, delivery)
+            _project_message(
+                db, conversation, message(id, "user", text, delivery_id=delivery)
+            )
         if (limit := turn.usage_limit) and not turn.replies:
             # A limit that hits after the turn already replied falls through:
             # that text is the event's one reply, with no retry and no notice.

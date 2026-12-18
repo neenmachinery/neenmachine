@@ -204,7 +204,12 @@ class MainThreadService:
         self.revision = revision
         self.imessage = IMessageAdapter(self)
         self.runner = MainThreadRunner(
-            thread, path, tools=tools, revision=revision, publish=self._publish
+            thread,
+            path,
+            tools=tools,
+            revision=revision,
+            publish=self._publish,
+            hold=self.imessage.dispatch_hold,
         )
         self._rate = deque()
         self._submit_lock = asyncio.Lock()

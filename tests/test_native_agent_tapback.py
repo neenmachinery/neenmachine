@@ -236,7 +236,7 @@ def test_a_tapback_on_our_text_is_one_event_with_the_quoted_snippet(caplog):
         # Polls and a webhook hint for the same tapback make no second event.
         await adapter.poll()
         adapter._running = True
-        assert adapter.wake("reaction.added", OURS)
+        assert adapter._reaction({"message_id": OURS})
         await adapter.poll()
         assert linq.reads == [OURS]
         assert tap_events() == first
@@ -268,8 +268,8 @@ def test_a_webhook_hint_reads_a_tapback_on_an_older_text():
         await adapter.poll()
         assert tap_events() == []
         adapter._running = True
-        adapter.wake("reaction.added", OURS)
-        adapter.wake("reaction.added", "not-a-uuid")
+        adapter._reaction({"message_id": OURS})
+        adapter._reaction({"message_id": "not-a-uuid"})
         await adapter.poll()
         assert [e["text"] for e in tap_events()] == [
             '[tapback: love on your message: "done"]'
@@ -295,7 +295,7 @@ def test_a_failed_hint_read_waits_for_the_next_poll_and_overflow_is_counted():
         clock.advance(hours=5)
         linq.ours(OURS, "done", ENABLED_AT.replace(hour=1), [reaction(SENDER, "love")])
         adapter._running = True
-        adapter.wake("reaction.added", OURS)
+        adapter._reaction({"message_id": OURS})
         linq.read_fail += [(503, {})] * (RETRIES + 1)
         await adapter.poll()
         assert tap_events() == []
@@ -304,7 +304,7 @@ def test_a_failed_hint_read_waits_for_the_next_poll_and_overflow_is_counted():
         assert len(tap_events()) == 1
         # A gone message is not read again.
         gone = "0a0a0a0a-1111-4222-8333-000000000002"
-        adapter.wake("reaction.added", gone)
+        adapter._reaction({"message_id": gone})
         linq.read_fail.append((404, {"error": {"code": 1}}))
         await adapter.poll()
         await adapter.poll()
@@ -312,7 +312,7 @@ def test_a_failed_hint_read_waits_for_the_next_poll_and_overflow_is_counted():
         # Past HINTS waiting ids, a hint is dropped and counted.
         adapter._running = True
         for n in range(17):
-            adapter.wake("reaction.added", f"0a0a0a0a-1111-4222-8333-{n:012d}")
+            adapter._reaction({"message_id": f"0a0a0a0a-1111-4222-8333-{n:012d}"})
         assert adapter.status()["counts"]["hints_dropped"] == 1
 
     asyncio.run(within(check()))

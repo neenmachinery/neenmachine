@@ -2,10 +2,14 @@
 
 A dedicated loopback listener serves exactly `POST LINQ_WEBHOOK_PATH`. It checks
 the Standard Webhooks signature, records the webhook id durably, answers 200, and
-then wakes the iMessage poll. It never reads a message from the payload: the poll
-reads every message from the Linq API, so webhook and poll dedupe by construction.
-Only `event_type` is read from the body, and for a `reaction.added` the
-`data.message_id` it is on: a hint of which message the poll reads from the API.
+then hands the event to the handler for its `event_type` (a `message.received`
+wakes the iMessage poll, a `message.failed` also the delivery check, and a
+`reaction.added` also names the message it is on, a hint of which message the
+poll reads from the API). It never reads a message from
+the payload: the poll reads every message from the Linq API, so webhook and poll
+dedupe by construction. Only `event_type` and the `data` object passed to its
+handler are read from the body; an event type without a handler is acked and
+ignored.
 
 Rejections are counted by reason and never logged one by one (internet noise).
 Responses are short constant strings and never echo input. The secret never
@@ -41,9 +45,9 @@ BODY_SECONDS = 1
 LINGER_SECONDS = 1
 CONCURRENCY = 8
 KEEP = timedelta(hours=24)
-# A new text wakes the inbound read, a failed send the delivery check, and a
-# tapback the read of the message it is on.
-WAKE_EVENTS = ("message.received", "message.failed", "reaction.added")
+WAKE_EVENT = "message.received"
+MESSAGE_FAILED = "message.failed"
+REACTION_EVENT = "reaction.added"
 COUNT_CAP = 2**31 - 1
 
 _LOG = logging.getLogger("nm_core.agent.webhook")
@@ -137,17 +141,19 @@ def _record(digest: str, now: datetime) -> bool:
 
 
 class Webhooks:
-    """Decide one webhook request and keep the counts. `wake(event_type, hint)`
-    starts a poll and returns false when the channel is disabled (the webhook is still recorded)."""
+    """Decide one webhook request and keep the counts. `handlers` maps an event
+    type to a callable that takes the payload's `data` (a dict, else None) and
+    returns false when it did nothing, for example while the channel is disabled
+    (the webhook is still recorded)."""
 
     def __init__(
         self,
-        wake: Callable[[str, str | None], bool],
+        handlers: Mapping[str, Callable[[dict | None], bool]],
         *,
         environ: Mapping[str, str] | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ):
-        self._wake = wake
+        self._handlers = dict(handlers)
         self._environ = environ
         self._now = now
         self._counts = Counter()
@@ -267,11 +273,17 @@ class Webhooks:
         self._last_at = now.isoformat()
         if not new:
             return "replayed"
-        event, hint = _event(body)
-        if event not in WAKE_EVENTS:
+        event_type, data = _event(body)
+        handler = self._handlers.get(event_type)
+        if handler is None:
             return "ignored"
-        woke = self._wake(event, hint if event == "reaction.added" else None)
-        _LOG.info("linq webhook accepted woke=%s", "yes" if woke else "no")
+        handled = handler(data)
+        # The event type is one of the handler keys: a constant, never input.
+        _LOG.info(
+            "linq webhook accepted event=%s handled=%s",
+            event_type,
+            "yes" if handled else "no",
+        )
         return "accepted"
 
 
@@ -303,16 +315,18 @@ def _parse_head(head: bytes):
 
 
 def _event(body: bytes):
-    """The event type, and the message id a reaction is on (a hint), or None."""
+    """The event type and the `data` object (None when either is not as expected)."""
     try:
         value = json.loads(body)
     except ValueError, RecursionError:
         return None, None
     if not isinstance(value, dict):
         return None, None
-    data = value.get("data")
-    hint = data.get("message_id") if isinstance(data, dict) else None
-    return value.get("event_type"), hint if isinstance(hint, str) else None
+    event_type, data = value.get("event_type"), value.get("data")
+    return (
+        event_type if isinstance(event_type, str) else None,
+        data if isinstance(data, dict) else None,
+    )
 
 
 def _response(status: int, text: str) -> bytes:
