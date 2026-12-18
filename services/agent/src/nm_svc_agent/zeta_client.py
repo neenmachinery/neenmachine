@@ -26,7 +26,7 @@ from nm_core.agent import (
 from nm_core.config import data_dir
 from nm_core.db import DatabaseBusy
 
-from . import accounts, audit, context, media, tapback
+from . import accounts, audit, context, media, reply_thread, tapback
 from ._main_replay import (
     ASSOCIATED,
     association_items,
@@ -39,7 +39,7 @@ from ._main_replay import (
 )
 from .conversations import key, now
 from .main_thread import (
-    ReactRefused,
+    ReplyRefused,
     ThreadInvariant,
     UsageLimit,
     host_context,
@@ -732,6 +732,8 @@ class MainThreadRunner:
         await self.thread._db(row("dispatched", validated.summary), write=True)
         if isinstance(validated, media.Attach):
             effect = partial(self._reply_attach, validated, active)
+        elif isinstance(validated, reply_thread.Thread):
+            effect = partial(self._reply_thread, active)
         elif isinstance(validated, tapback.React):
             effect = partial(self._reply_react, validated, active)
         else:
@@ -770,16 +772,36 @@ class MainThreadRunner:
             "size": item.size,
         }
 
-    async def _reply_react(self, validated, active):
-        """reply.react: bind a tapback to the active texted event. Its turn's
-        projection sends it to the text that started the event."""
+    async def _reply_target(self, active, write):
+        """Run one reply-target write (`reply.thread`, `reply.react`) on the
+        active event; a ReplyRefused is the tool's error."""
         if active is None:
             return {"error": "no_active_event"}
         try:
-            item = await self.thread.add_reaction(active.id, validated.params.reaction)
-        except ReactRefused as exc:
+            return await write(active.id)
+        except ReplyRefused as exc:
             return {"error": exc.code}
-        return {"id": item, "reaction": validated.params.reaction}
+
+    async def _reply_thread(self, active):
+        """reply.thread: mark the active texted event so its texts go as an
+        iMessage reply to the text that started it."""
+
+        async def write(event_id):
+            await self.thread.thread_replies(event_id)
+            return {"threaded": True}
+
+        return await self._reply_target(active, write)
+
+    async def _reply_react(self, validated, active):
+        """reply.react: bind a tapback to the active texted event. Its turn's
+        projection sends it to the text that started the event."""
+        reaction = validated.params.reaction
+
+        async def write(event_id):
+            item = await self.thread.add_reaction(event_id, reaction)
+            return {"id": item, "reaction": reaction}
+
+        return await self._reply_target(active, write)
 
     async def _publish_view(self, kind, value):
         try:
