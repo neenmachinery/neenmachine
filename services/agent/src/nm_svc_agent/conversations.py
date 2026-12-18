@@ -53,6 +53,18 @@ def step_fields(role, stored):
     return {"tool": value, "reasoning": None}
 
 
+ATTACHMENT = ("artifact_id", "name", "mime", "size")
+
+
+def attachment_fields(value):
+    """Fold a row's joined message_attachment columns into `attachment`; a row
+    without one has none (the key is absent, as before attachments)."""
+    fields = {k: value.pop(k) for k in ATTACHMENT}
+    if fields["artifact_id"] is not None:
+        value["attachment"] = fields
+    return value
+
+
 def context_label(snapshot):
     if snapshot:
         return {k: snapshot["data"][k] for k in ("kind", "id")} | {
@@ -61,8 +73,10 @@ def context_label(snapshot):
     return None
 
 
-_MESSAGES = """SELECT m.*, mc.snapshot, i.channel, i.sender FROM messages m
+_MESSAGES = """SELECT m.*, mc.snapshot, i.channel, i.sender,
+    a.artifact_id, a.name, a.mime, a.size FROM messages m
     LEFT JOIN message_context mc ON mc.message_id=m.id
+    LEFT JOIN message_attachment a ON a.message_id=m.id
     LEFT JOIN channel_inbound i ON i.delivery_id=m.delivery_id AND i.conversation_id=m.conversation_id"""
 EVENT_BLOCK = 1 << 20
 
@@ -105,6 +119,12 @@ class _Database:
                 CREATE INDEX IF NOT EXISTS messages_conversation ON messages(conversation_id);
                 CREATE TABLE IF NOT EXISTS message_context (
                     message_id TEXT PRIMARY KEY REFERENCES messages(id), snapshot TEXT NOT NULL
+                );
+                -- A reply.attach row's artifact: the web shows it as a file.
+                CREATE TABLE IF NOT EXISTS message_attachment (
+                    message_id TEXT PRIMARY KEY REFERENCES messages(id),
+                    artifact_id TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL,
+                    size INTEGER NOT NULL
                 );
                 -- A step's redacted detail (JSON), read only when the step opens.
                 CREATE TABLE IF NOT EXISTS message_detail (
@@ -245,7 +265,7 @@ class _Database:
             value["source"] = {"channel": channel, "sender": sender}
         snapshot = value.pop("snapshot")
         value["context"] = context_label(json.loads(snapshot)) if snapshot else None
-        return value
+        return attachment_fields(value)
 
     @staticmethod
     def audit(id):

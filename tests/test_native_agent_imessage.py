@@ -814,6 +814,38 @@ def test_https_transport_uses_the_fixed_host_and_bounds_reads(monkeypatch):
     assert len(data) == imessage.MAX_BODY_BYTES + 1
 
 
+def test_an_upload_body_goes_out_in_pieces_within_the_upload_deadline(monkeypatch):
+    # Each piece takes 15 s: the body takes far longer than one socket
+    # operation may, but each piece is its own operation within the deadline.
+    opened, clock, sent = [], [0.0], []
+    base = connection_class(opened, [b"{}"])
+
+    class Connection(base):
+        def request(self, method, target, *, body, headers):
+            sent.append(headers)
+            for piece in body:
+                sent.append(len(piece))
+                clock.append(clock[-1] + 15)
+
+    monkeypatch.setattr(imessage, "HTTPSConnection", Connection)
+    body = b"x" * (3 * imessage.SEND_SIZE + 1)
+    status, _, _ = imessage._https(
+        "PUT",
+        "/up",
+        body,
+        {"Content-Type": "image/png"},
+        deadline=imessage.UPLOAD_SECONDS,
+        clock=lambda: clock[-1],
+        host="uploads.example.test",
+    )
+    assert status == 200
+    assert sent[0] == {"Content-Type": "image/png", "Content-Length": str(len(body))}
+    assert sent[1:] == [imessage.SEND_SIZE] * 3 + [1]
+    timeouts = [entry[1] for entry in opened if entry[0] == "timeout"]
+    assert all(value <= imessage.TIMEOUT_SECONDS for value in timeouts)
+    assert clock[-1] > imessage.TIMEOUT_SECONDS
+
+
 def test_https_transport_has_a_whole_request_deadline(monkeypatch):
     # A trickle of one byte per read, each 25 s apart: every read stays under the
     # per-operation timeout, but the whole request ends at the deadline.
@@ -2014,3 +2046,49 @@ def test_shutdown_stops_typing(monkeypatch, caplog):
         leaks(caplog.text)
 
     asyncio.run(within(check()))
+
+
+def share_transport(chats, share=(204, b"")):
+    """A Linq fake for `share-contact-card`: the chat list, then the share answer."""
+    calls = []
+
+    def transport(method, target, body, headers, **bound):
+        calls.append((method, target, body))
+        if method == "GET":
+            return 200, {}, json.dumps({"chats": chats, "next_cursor": None}).encode()
+        status, payload = share
+        data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        return status, {}, data
+
+    return transport, calls
+
+
+def test_share_contact_card_posts_once_to_the_direct_chat():
+    transport, calls = share_transport([chat(), chat(is_group=True)])
+    out = io.StringIO()
+    assert imessage.main(["share-contact-card"], ENV, transport, out) == 0
+    posts = [call for call in calls if call[0] != "GET"]
+    assert posts == [("POST", f"/api/partner/v3/chats/{CHAT}/share_contact_card", None)]
+    assert out.getvalue() == "contact card shared\n"
+    leaks(out.getvalue())
+
+
+def test_share_contact_card_fails_without_one_chat_or_a_card():
+    transport, calls = share_transport([])
+    out = io.StringIO()
+    assert imessage.main(["share-contact-card"], ENV, transport, out) == 1
+    assert out.getvalue() == "error: expected one direct chat, found 0\n"
+    assert {call[0] for call in calls} == {"GET"}
+    transport, calls = share_transport([chat()], (404, error(404, 2012)))
+    out = io.StringIO()
+    assert imessage.main(["share-contact-card"], ENV, transport, out) == 1
+    assert out.getvalue().startswith("error: not_found status=404 code=2012\n")
+    assert sum(call[0] == "POST" for call in calls) == 1
+    leaks(out.getvalue())
+
+
+def test_get_only_client_cannot_share_the_contact_card():
+    fake = Fake((204, b""))
+    with pytest.raises(SendDisabled):
+        fake.client(allow_send=False).chat_action("share_contact_card", CHAT)
+    assert fake.calls == []

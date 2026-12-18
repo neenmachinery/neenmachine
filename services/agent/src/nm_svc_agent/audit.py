@@ -4,8 +4,6 @@ A write's `dispatched` row commits before its effect; a `dispatched` row
 without a `result` row is an action whose outcome is unknown.
 """
 
-import asyncio
-
 # approval_id and decision are legacy columns: rows from before approvals were
 # removed keep them, and new rows leave them NULL.
 AUDIT_TABLE = """
@@ -90,11 +88,12 @@ def result_summary(result, read_after):
     return "Action finished"
 
 
-async def execute(registry, validated, settle):
-    """The dispatched row commits before this call; a lost result is unknown."""
+async def execute(effect, settle):
+    """Await `effect()`, the write. The dispatched row commits before this call;
+    a lost result is unknown."""
     result = "unknown"
     try:
-        value = await asyncio.to_thread(registry.execute_write, validated)
+        value = await effect()
         code = value.get("error") if isinstance(value, dict) else None
         result = RESULTS.get(code, "failed")
         return value
