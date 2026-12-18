@@ -242,3 +242,30 @@ def test_live_step_replays_after_last_event_id_and_details_from_memory():
         assert isinstance(tool["started_at"], str) and tool["duration_ms"] >= 0
 
     asyncio.run(check())
+
+
+def test_step_detail_survives_a_commit_during_the_database_read():
+    """A turn's commit clears the live map: a read that races it still answers."""
+
+    async def check():
+        _, service, client, _ = await mounted()
+        call = {"id": "c1", "name": "bash", "arguments": {"command": "ls /w"}}
+        start = {"event": "tool_start", "tool_call": call}
+        await service.runner._publish_live("root", "s-1", start)
+        id = step_id("root", "c1")
+        read = service.thread._db
+
+        async def commit_after_read(query):
+            # The row is not written yet when the query runs; the commit lands
+            # right after and clears the live map.
+            found = await read(query)
+            service.runner.steps.committed([id])
+            return found
+
+        service.thread._db = commit_after_read
+        async with client:
+            response = await within(client.get(f"/agent/api/main/steps/{id}"))
+            assert response.status_code == 200, "a racing commit is not a 404"
+            assert response.json() == {"args": {"text": "ls /w", "truncated": False}}
+
+    asyncio.run(check())

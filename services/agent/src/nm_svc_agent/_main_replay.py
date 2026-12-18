@@ -372,7 +372,9 @@ def tool_status(result):
         )
     ):
         raise ThreadInvariant("invalid history tool result")
-    return "error" if result["is_error"] or result.get("is_canceled") else "done"
+    if result.get("is_canceled"):
+        return "canceled"
+    return "error" if result["is_error"] else "done"
 
 
 def _truncated(row):

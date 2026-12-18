@@ -38,7 +38,7 @@ class Call:
     name: str
     arguments: dict
     arguments_truncated: bool
-    status: str  # "running" | "done" | "error"; a canceled call is "error" for now
+    status: str  # "running" | "done" | "error" | "canceled"
     result: dict | None
 
 

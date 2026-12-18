@@ -391,6 +391,9 @@ class MainThreadService:
         runner's live frames.
         """
         conversation = self.thread.conversation_id
+        # Read the live map first: the commit clears it, so a later read can
+        # miss a call that committed while the database was read.
+        live = self.runner.steps.detail(message_id)
         row = await self.thread._db(
             lambda db: db.execute(
                 """SELECT d.detail FROM message_detail d JOIN messages m ON m.id=d.message_id
@@ -398,7 +401,7 @@ class MainThreadService:
                 (message_id, conversation),
             ).fetchone()
         )
-        found = row[0] if row else self.runner.steps.detail(message_id)
+        found = row[0] if row else live
         return json.loads(found) if found else None
 
     async def history(self):
