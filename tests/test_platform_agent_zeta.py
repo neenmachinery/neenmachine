@@ -321,6 +321,50 @@ def test_agent_login_uses_pinned_executable_and_private_environment(
     assert Path(env["ZETA_ACCOUNT_HOME"]).stat().st_mode & 0o777 == 0o700
 
 
+def test_agent_relay_enroll_reads_token_in_zeta_at_the_gateway_origin(
+    tmp_path, monkeypatch
+):
+    executable = _release(tmp_path, "a")
+    release = executable.parents[2]
+    (tmp_path / "zeta.rev").write_text(release.name)
+    (release.parent.parent / "zeta").symlink_to(release)
+    monkeypatch.setattr(agent_zeta, "_verify_release", lambda *_: None)
+    data = tmp_path / "data"
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append((args, kwargs))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(agent_zeta.subprocess, "run", run)
+    with pytest.raises(ValueError, match="NM_PAGES_ORIGIN"):
+        agent_zeta.relay_enroll(tmp_path, data, "nm-agent", "https://host:443")
+    assert calls == []
+    origin = "https://Machine.example.ts.net:10000"
+    assert agent_zeta.relay_enroll(tmp_path, data, "nm-agent", origin) == 0
+    env = {
+        "HOME": str(data / "agent/home"),
+        "PATH": "/usr/bin:/bin",
+        "ZETA_HOME": str(data / "agent/zeta"),
+        "ZETA_ACCOUNT_HOME": str(data / "agent/accounts"),
+    }
+    # No token argument and no captured stdin: zeta prompts, hidden, or reads one line.
+    assert calls == [
+        (
+            [
+                str(executable),
+                "relay",
+                "enroll",
+                "--server",
+                "https://machine.example.ts.net",
+                "--machine",
+                "nm-agent",
+            ],
+            {"check": False, "env": env, "cwd": env["HOME"]},
+        )
+    ]
+
+
 @pytest.mark.parametrize(
     ("raw", "error"),
     [

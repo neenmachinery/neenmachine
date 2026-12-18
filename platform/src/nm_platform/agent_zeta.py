@@ -14,6 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from nm_core.agent import ACCOUNT_PROVIDERS, socket_path
+from nm_core.pages import pages_origins
 
 from .render import agent_plist
 
@@ -197,6 +198,29 @@ def _check_storage(repo, home):
 
 
 def login(repo, data, provider, account):
+    executable, env = _private_zeta(repo, data)
+    args = [str(executable), "login", ACCOUNT_PROVIDERS[provider]]
+    if account is not None:
+        args += ["--account=" + account]
+    return subprocess.run(args, check=False, cwd=env["HOME"], env=env).returncode
+
+
+def relay_enroll(repo, data, machine, origin):
+    """Enroll the private zeta home in relay at the gateway origin.
+
+    zeta reads the one-use token from a hidden prompt or one stdin line and
+    writes only $ZETA_HOME/secrets/relay.json (0600); the token is never an
+    argument and is never printed.
+    """
+    _, gateway = pages_origins(origin)
+    executable, env = _private_zeta(repo, data)
+    args = [str(executable), "relay", "enroll", "--server", gateway]
+    args += ["--machine", machine]
+    return subprocess.run(args, check=False, cwd=env["HOME"], env=env).returncode
+
+
+def _private_zeta(repo, data):
+    """The verified pinned executable and the private environment it runs in."""
     release = _pinned_release(repo)
     root = release.parent
     current = repo / ".cache/zeta"
@@ -216,10 +240,7 @@ def login(repo, data, provider, account):
     _check_storage(repo, Path(env["ZETA_HOME"]))
     for name in ("ZETA_HOME", "ZETA_ACCOUNT_HOME", "HOME"):
         private(Path(env[name]))
-    args = [str(executable), "login", ACCOUNT_PROVIDERS[provider]]
-    if account is not None:
-        args += ["--account=" + account]
-    return subprocess.run(args, check=False, cwd=env["HOME"], env=env).returncode
+    return executable, env
 
 
 def launch(executable, data, provider, model):

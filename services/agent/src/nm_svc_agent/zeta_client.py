@@ -642,7 +642,7 @@ class MainThreadRunner:
         session = (await self.thread.checkpoint())["session_id"]
         active = await self.thread.active()
         delivery = active.delivery_id if active else "unowned"
-        id = uuid4().hex  # also the relay.send operation id
+        id = uuid4().hex
         scope = (self.thread.conversation_id, session, delivery)
 
         def row(kind, summary, result=None):
@@ -661,7 +661,6 @@ class MainThreadRunner:
         return await audit.execute(
             self.tools.registry,
             validated,
-            id,
             lambda result: self.thread._db(
                 row(
                     "result", audit.result_summary(result, validated.read_after), result

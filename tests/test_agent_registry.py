@@ -6,7 +6,6 @@ import sys
 from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -14,7 +13,7 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute, iter_route_contexts
 from nm_core.manifest import discover
 from nm_svc_agent import registry as reg
-from nm_svc_agent import relay
+from nm_svc_agent import upstream
 from pydantic import BaseModel
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,8 +42,6 @@ CASES = [
     ("board.scene", "board", "GET", "/boards/{board_id}/scene", {"board_id": "board"}, "/boards/board/scene", None),
     ("board.history", "board", "GET", "/boards/{board_id}/history", {"board_id": "board", "before": 5}, "/boards/board/history?limit=20&before=5", None),
     ("artifact_trash.list", "artifacts", "GET", "/trash", {}, "/trash?limit=20", None),
-    ("relay.addresses", "relay", "GET", "/addresses", {"cursor": "machine/project/agent"}, "/addresses?limit=20&cursor=machine%2Fproject%2Fagent", None),
-    ("relay.inbox", "relay", "GET", "/stream", {}, "/stream", None),
     ("activity.list", "activity", "GET", "/events", {"before": "7"}, "/events?limit=20&before=7", None),
     ("activity.get", "activity", "GET", "/events/{id}/detail", {"id": "7"}, "/events/7/detail", None),
     ("ticket.comment.create", "tasks", "POST", "/tickets/{key}/comments", {"key": "NM-231", "body": "comment"}, "/tickets/NM-231/comments", {"body": "comment"}),
@@ -58,7 +55,6 @@ CASES = [
     ("page.publish", "artifacts", "POST", "/pages/from-folder", {"id": "folder", "source": "folder", "title": "Page"}, "/pages/from-folder", {"folder_id": "folder", "title": "Page"}),
     ("page.update", "artifacts", "PUT", "/pages/{id}/from-artifact", {"id": "file", "page_id": "page", "source": "artifact", "version": 2}, "/pages/page/from-artifact", {"artifact_id": "file"}),
     ("page.update", "artifacts", "PUT", "/pages/{id}/from-folder", {"id": "folder", "page_id": "page", "source": "folder", "version": 2, "note": "note"}, "/pages/page/from-folder", {"folder_id": "folder", "note": "note"}),
-    ("relay.send", "relay", "POST", "/send", {"to": "machine/project/agent", "kind": "info", "title": "Hi", "body": "Hello"}, "/send", {"to": "machine/project/agent", "kind": "info", "title": "Hi", "body": "Hello", "id": OP}),
     ("ticket.create", "tasks", "POST", "/projects/{project_key}/tickets", {"project_key": "NM", "title": "  Ticket "}, "/projects/NM/tickets", {"title": "Ticket"}),
     ("arc.create", "tasks", "POST", "/projects/{project_key}/arcs", {"project_key": "NM", "title": "Arc"}, "/projects/NM/arcs", {"title": "Arc"}),
     ("doc.create", "tasks", "POST", "/projects/{project_key}/docs", {"project_key": "NM", "title": "Doc"}, "/projects/NM/docs", {"title": "Doc"}),
@@ -73,7 +69,7 @@ def manifests():
 
 @pytest.fixture(scope="module")
 def registry(manifests):
-    return reg.Registry(manifests, SimpleNamespace(token=lambda: "stored-bearer"))
+    return reg.Registry(manifests)
 
 
 @pytest.fixture
@@ -81,7 +77,7 @@ def wire(monkeypatch):
     def blocked(*args, **kwargs):
         pytest.fail("unexpected real upstream connection")
 
-    monkeypatch.setattr(relay, "HTTPConnection", blocked)
+    monkeypatch.setattr(upstream, "HTTPConnection", blocked)
     monkeypatch.setattr(reg, "HTTPConnection", blocked)
 
     def response(manifest, method, path, *args, **kwargs):
@@ -114,9 +110,9 @@ def test_exact_allowlist_matrix(registry):
         for path in (r.path, *(path for _, path in r.variants))
     }
     assert actual == {case[:4] for case in CASES}
-    assert sum(registry.is_query(r.name) for r in reg.ALLOWLIST) == 23
-    assert sum(registry.is_write(r.name) for r in reg.ALLOWLIST) == 12
-    assert len(actual) == len(CASES) == 38
+    assert sum(registry.is_query(r.name) for r in reg.ALLOWLIST) == 21
+    assert sum(registry.is_write(r.name) for r in reg.ALLOWLIST) == 11
+    assert len(actual) == len(CASES) == 35
     for service in reg.PROFILES:
         routes = reg._routes(service)
         for _, s, method, path in actual:
@@ -175,7 +171,7 @@ def test_wire_and_closed_params(
     value = action(name, params)
     if not is_read:
         request.assert_not_called()
-        value = registry.execute_write(value, OP)
+        value = registry.execute_write(value)
     if name == "artifact.text":
         get.assert_called_once_with(manifests[service], path, 7)
         request.assert_not_called()
@@ -194,13 +190,8 @@ def test_wire_and_closed_params(
         method,
         path,
         body,
-        "stored-bearer" if service == "relay" else None,
     )
-    assert request.call_args.kwargs == {
-        "author": not is_read,
-        "inbox": name == "relay.inbox",
-        "strict_result": True,
-    }
+    assert request.call_args.kwargs == {"author": not is_read}
     expected = {"id": "receipt"}
     if name == "pages.list":
         expected = {"pages": [{"id": "1"}, {"id": "2"}], "next_offset": 3}
@@ -238,8 +229,6 @@ PERMANENT = [
     ("artifacts", "/pages/{id}"),
     ("board", "/trash/{board_id}"),
     ("artifacts", "/page-notes/{n}"),
-    ("relay", "/admin/enrollment-tokens/{id}"),
-    ("relay", "/admin/machines/{id}"),
 ]
 
 
@@ -261,13 +250,13 @@ def test_permanent_route_cannot_be_registered(manifests, service, path):
         restore="artifact.restore",
     )
     with pytest.raises(ValueError, match="permanent route"):
-        reg.Registry(manifests, None, (*reg.ALLOWLIST, row))
+        reg.Registry(manifests, (*reg.ALLOWLIST, row))
 
 
 def test_unlisted_routes_have_no_authority(registry, wire):
     allowed = {(s, method, f"/{s}/api{p}") for _, s, method, p, *_ in CASES}
     denied = set()
-    for service in (*reg.PROFILES, "agent", "dashboard"):
+    for service in (*reg.PROFILES, "relay", "agent", "dashboard"):
         mod = import_module(f"nm_svc_{service}.app")
         app = mod.api if service == "artifacts" else mod.app
         for r in iter_route_contexts(app.routes):
@@ -320,12 +309,12 @@ def test_construction_fails_closed(manifests, monkeypatch):
         (replace(row, permanent=True),),
     ]:
         with pytest.raises(ValueError):
-            reg.Registry(manifests, None, rows)
+            reg.Registry(manifests, rows)
     with pytest.raises(ValueError):
-        reg.Registry({}, None, (row,))
+        reg.Registry({}, (row,))
     trash = next(r for r in reg.ALLOWLIST if r.name == "artifact.trash")
     with pytest.raises(ValueError, match="authority"):
-        reg.Registry(manifests, None, (replace(trash, reversible=False),))
+        reg.Registry(manifests, (replace(trash, reversible=False),))
 
     app = FastAPI()
 
@@ -357,7 +346,6 @@ def test_construction_fails_closed(manifests, monkeypatch):
         with pytest.raises(ValueError, match=error):
             reg.Registry(
                 manifests,
-                None,
                 (
                     replace(
                         row,
@@ -408,8 +396,6 @@ def test_raw_json_rejects_lossy_inputs(raw):
         ("boards.list", {"limit": "2"}),
         ("activity.list", {"before": str(2**63)}),
         ("activity.list", {"kind": "nonsense"}),
-        ("relay.addresses", {"cursor": "bad"}),
-        ("relay.inbox", {"after": 1}),
         ("ticket.comment.create", {"key": "NM-1", "body": "x" * 4001}),
         ("ticket.update", {"key": "NM-1", "version": 1}),
         ("ticket.update", {"key": "NM-1", "version": True, "title": "x"}),
@@ -446,10 +432,6 @@ def test_raw_json_rejects_lossy_inputs(raw):
             },
         ),
         ("board.undo", {"id": "x", "operation_id": "../undo"}),
-        (
-            "relay.send",
-            {"to": "machine/../agent", "kind": "info", "title": "x", "body": "x"},
-        ),
     ],
 )
 def test_boundary_values_rejected_before_transport(registry, wire, name, params):
@@ -483,7 +465,7 @@ sqlite3.connect = forbidden
 FastAPI.__call__ = forbidden
 Router.lifespan = forbidden
 from nm_svc_agent.registry import Registry, PROFILES
-Registry({m.name: m for m in discover(Path.cwd())}, None)
+Registry({m.name: m for m in discover(Path.cwd())})
 assert not (scratch / "data").exists()
 assert all(f"nm_svc_{s}.app" in sys.modules for s in PROFILES)
 assert not {"nm_svc_agent.app", "nm_svc_dashboard.app"} & sys.modules.keys()
@@ -564,25 +546,17 @@ def test_projection_and_result_caps(registry, wire):
     }
 
 
-def test_version_guard_and_operation_id(registry, wire):
+def test_version_guard(registry, wire):
     request, get = wire
     request.side_effect = [(200, {"version": 3})]
     data = {"id": "file", "page_id": "page", "source": "artifact", "version": 2}
     prepared = registry.prepare_write("page.update", data)
     data["version"] = 3
-    assert registry.execute_write(prepared, OP) == {
+    assert registry.execute_write(prepared) == {
         "error": "conflict",
         "read_after": "page.get",
     }
     request.assert_called_once()
-    request.reset_mock()
-    send = registry.prepare_write(
-        "relay.send",
-        {"to": "machine/project/agent", "kind": "info", "title": "Hi", "body": "Hi"},
-    )
-    with pytest.raises(reg.RegistryError, match="^invalid_params$"):
-        registry.execute_write(send, "not-a-server-id")
-    request.assert_not_called()
     get.assert_not_called()
 
 
@@ -632,41 +606,21 @@ def test_artifact_range_transport(
 
 
 def test_json_transport_cap_and_author(monkeypatch, registry):
-    conn, response = _http(monkeypatch, relay, 200)
-    response.read.return_value = b" " * (relay.MAX_UPSTREAM + 1)
+    conn, response = _http(monkeypatch, upstream, 200)
+    response.read.return_value = b" " * (upstream.MAX_UPSTREAM + 1)
     assert registry.query("tickets.list", {}) == {"error": "result_too_large"}
-    response.read.assert_called_once_with(relay.MAX_UPSTREAM + 1)
+    response.read.assert_called_once_with(upstream.MAX_UPSTREAM + 1)
     conn.request.assert_called_once_with("GET", "/tasks/api/tickets?limit=20", None, {})
     conn.request.reset_mock()
     response.read.return_value = b'{"id":"receipt","author":"hidden"}'
     prepared = registry.prepare_write(
-        "relay.send",
-        {"to": "machine/project/agent", "kind": "info", "title": "Hi", "body": "Hi"},
+        "ticket.comment.create", {"key": "NM-1", "body": "Hi"}
     )
-    assert registry.execute_write(prepared, OP) == {"id": "receipt"}
+    assert registry.execute_write(prepared) == {"id": "receipt"}
     method, path, body, headers = conn.request.call_args.args
-    assert (method, path) == ("POST", "/relay/api/send")
+    assert (method, path) == ("POST", "/tasks/api/tickets/NM-1/comments")
     assert headers == {
-        "Authorization": "Bearer stored-bearer",
         "Content-Type": "application/json",
         "X-Neenmachine-Author": "agent",
     }
-    assert json.loads(body)["id"] == OP
-
-
-@pytest.mark.parametrize("ticks,count", [([0] * 11, 10), ([0, 0, 1, 2], 2)])
-def test_relay_stream_uses_bearer_and_bounded_collection(
-    monkeypatch, registry, ticks, count
-):
-    conn, response = _http(monkeypatch, relay, 200)
-    response.readline.return_value = (
-        b'data: {"id":"1","body":"hi","sender":"identity","token":"secret"}\n'
-    )
-    monkeypatch.setattr(relay, "time", SimpleNamespace(monotonic=iter(ticks).__next__))
-    assert registry.query("relay.inbox", {}) == {
-        "messages": [{"id": "1", "body": "hi"}] * count
-    }
-    assert response.readline.call_count == count
-    conn.request.assert_called_once_with(
-        "GET", "/relay/api/stream", None, {"Authorization": "Bearer stored-bearer"}
-    )
+    assert json.loads(body) == {"body": "Hi"}

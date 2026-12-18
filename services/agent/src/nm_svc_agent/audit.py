@@ -22,7 +22,6 @@ RESULTS = {
     "conflict": "stale",
     "outcome_unknown": "unknown",
     "result_too_large": "unknown",
-    "not_enrolled": "not_enrolled",
 }
 
 
@@ -91,11 +90,11 @@ def result_summary(result, read_after):
     return "Action finished"
 
 
-async def execute(registry, validated, id, settle):
+async def execute(registry, validated, settle):
     """The dispatched row commits before this call; a lost result is unknown."""
     result = "unknown"
     try:
-        value = await asyncio.to_thread(registry.execute_write, validated, id)
+        value = await asyncio.to_thread(registry.execute_write, validated)
         code = value.get("error") if isinstance(value, dict) else None
         result = RESULTS.get(code, "failed")
         return value

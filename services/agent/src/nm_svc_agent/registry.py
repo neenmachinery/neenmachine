@@ -15,7 +15,7 @@ from fastapi.routing import APIRoute, RouteContext, iter_route_contexts
 from nm_core.manifest import LOOPBACK
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
-from .relay import UpstreamTooLarge, request
+from .upstream import UpstreamTooLarge, request
 
 
 class Kind(StrEnum):
@@ -65,8 +65,6 @@ ALLOWLIST = (
     Route("board.scene", QUERY, "board", "GET", "/boards/{board_id}/scene", "Read a board scene."),
     Route("board.history", QUERY, "board", "GET", "/boards/{board_id}/history", "Read board history.", query="limit before"),
     Route("artifact_trash.list", QUERY, "artifacts", "GET", "/trash", "List recoverable artifacts.", query="q limit offset"),
-    Route("relay.addresses", QUERY, "relay", "GET", "/addresses", "List relay addresses.", policy="addresses"),
-    Route("relay.inbox", QUERY, "relay", "GET", "/stream", "Read the agent's relay inbox.", policy="inbox"),
     Route("activity.list", QUERY, "activity", "GET", "/events", "List activity events.", policy="activity", query="source kind q limit before"),
     Route("activity.get", QUERY, "activity", "GET", "/events/{id}/detail", "Show activity detail."),
     Route("ticket.comment.create", WRITE, "tasks", "POST", "/tickets/{key}/comments", "Add a ticket comment.", policy="comment", read_after="ticket.comments"),
@@ -77,7 +75,6 @@ ALLOWLIST = (
     Route("board.undo", WRITE, "board", "POST", "/boards/{board_id}/operations/{operation_id}/undo", "Undo a board operation.", policy="undo", read_after="board.history"),
     Route("page.publish", WRITE, "artifacts", "POST", "/pages/from-artifact", "Publish from an artifact or folder.", policy="publish", read_after="pages.list", variants=(("folder", "/pages/from-folder"),)),
     Route("page.update", WRITE, "artifacts", "PUT", "/pages/{id}/from-artifact", "Replace a page at its current version.", policy="replace", read_after="page.get", variants=(("folder", "/pages/{id}/from-folder"),)),
-    Route("relay.send", WRITE, "relay", "POST", "/send", "Send a relay message.", policy="send", read_after="relay.addresses"),
     Route("ticket.create", WRITE, "tasks", "POST", "/projects/{project_key}/tickets", "Create a ticket in a project.", read_after="ticket.get"),
     Route("arc.create", WRITE, "tasks", "POST", "/projects/{project_key}/arcs", "Create an arc in a project.", read_after="arc.get"),
     Route("doc.create", WRITE, "tasks", "POST", "/projects/{project_key}/docs", "Create a doc in a project.", read_after="doc.get"),
@@ -95,8 +92,6 @@ PERMANENT = frozenset(
         ("artifacts", "/pages/{id}"),
         ("artifacts", "/page-notes/{n}"),
         ("board", "/trash/{board_id}"),
-        ("relay", "/admin/enrollment-tokens/{id}"),
-        ("relay", "/admin/machines/{id}"),
     }
 )
 
@@ -127,12 +122,6 @@ PROFILES = MappingProxyType(
                 + " events event detail source body text content description summary occurred_at next_before"
             ).split()
         ),
-        "relay": frozenset(
-            (
-                _COMMON
-                + " addresses address messages body from to in_reply_to next_cursor unread"
-            ).split()
-        ),
     }
 )
 
@@ -144,8 +133,6 @@ _POLICIES = frozenset(
         "range",
         "search",
         "pages",
-        "addresses",
-        "inbox",
         "activity",
         "comment",
         "ticket_patch",
@@ -154,7 +141,6 @@ _POLICIES = frozenset(
         "undo",
         "publish",
         "replace",
-        "send",
     ]
 )
 MAX_BODY = 32_768
@@ -221,17 +207,6 @@ class _PolicyBoardUndo(_PolicyTarget):
     operation_id: Id
 
 
-class _PolicyRelaySend(_PolicyInput):
-    to: Annotated[
-        str,
-        Field(pattern=r"^[a-z0-9-]{1,32}/[A-Za-z0-9_.-]{1,128}/[A-Za-z0-9_-]{1,32}$"),
-    ]
-    kind: Literal["bug_report", "change_request", "question", "info", "reply"]
-    title: Title
-    body: Text
-    in_reply_to: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")] | None = None
-
-
 _MODELS = MappingProxyType(
     {
         "trash": _PolicyArtifactTrash,
@@ -239,7 +214,6 @@ _MODELS = MappingProxyType(
         "undo": _PolicyBoardUndo,
         "publish": _PolicyPagePublish,
         "replace": _PolicyPageUpdate,
-        "send": _PolicyRelaySend,
     }
 )
 
@@ -475,17 +449,12 @@ def _contract(row, route):
         properties = props
         if row.policy in {"publish", "replace"} and not model:
             raise ValueError("expected page JSON body")
-        if row.policy == "send":
-            model = import_module("nm_svc_relay.app").Send
     elif row.policy == "range":
         _merge(properties, {"offset": _OFFSET.json_schema()})
         required.add("offset")
-    elif row.policy in {"pages", "addresses"}:
+    elif row.policy == "pages":
         _merge(properties, {"limit": _LIMIT.json_schema() | {"default": 20}})
-        if row.policy == "pages":
-            _merge(properties, {"offset": _OFFSET.json_schema()})
-        else:
-            _merge(properties, {"cursor": _SEARCH.json_schema()})
+        _merge(properties, {"offset": _OFFSET.json_schema()})
     elif row.policy in {"ticket_patch", "comment"}:
         properties["body"] |= {"maxLength": 4000}
         if row.policy == "comment":
@@ -526,9 +495,8 @@ class ValidatedWrite:
 
 
 class Registry:
-    def __init__(self, manifests, relay, rows=ALLOWLIST):
+    def __init__(self, manifests, rows=ALLOWLIST):
         self._manifests = dict(manifests)
-        self._relay = relay
         self._routes = {}
         self._entries = {}
         used = set()
@@ -724,15 +692,8 @@ class Registry:
         )
         if policy in {"range", "pages"}:
             offset = _OFFSET.validate_python(args.pop("offset", 0), strict=True)
-        if policy in {"pages", "addresses"}:
+        if policy == "pages":
             limit = _LIMIT.validate_python(args.pop("limit", 20), strict=True)
-        if policy == "addresses":
-            query["limit"] = limit
-            if "cursor" in args:
-                cursor = _SEARCH.validate_python(args.pop("cursor"), strict=True)
-                if not import_module("nm_svc_relay.app").canonical_address(cursor):
-                    raise ValueError
-                query["cursor"] = cursor
         if policy == "ticket_cursor" and "cursor" in query:
             model = import_module("nm_svc_tasks.model")
             try:
@@ -756,9 +717,6 @@ class Registry:
             self._check_preflight(row, "POST", preflight, "/boards/{board_id}/presence")
             if policy == "apply":
                 args["summary"] = "Apply agent board operations"
-        if policy == "send":
-            # Validate the complete wire body before any relay enrollment/renewal request.
-            args["id"] = "0" * 32
         body = None
         if contract.model:
             adapter = (
@@ -804,35 +762,22 @@ class Registry:
         summary = f"{row.description.rstrip('.')} ({name})"
         return ValidatedWrite(name, row.read_after, summary, call, self)
 
-    def execute_write(self, validated, operation_id):
+    def execute_write(self, validated):
         if type(validated) is not ValidatedWrite or validated._owner is not self:
             raise RegistryError("invalid_params")
         row, _ = self._lookup(validated.name, WRITE)
-        return self._execute(row, validated._call, operation_id)
+        return self._execute(row, validated._call)
 
-    def _execute(self, row, call, operation_id=None):
+    def _execute(self, row, call):
         manifest = self._manifests[row.service]
         write = row.kind is WRITE
         policy = row.policy
         payload = json.loads(call.body) if call.body is not None else None
-        if policy == "send":
-            if type(operation_id) is not str or not re.fullmatch(
-                r"[0-9a-f]{32}", operation_id
-            ):
-                raise RegistryError("invalid_params")
-            payload["id"] = operation_id
-        bearer = None
         try:
             if policy == "range":
                 return _cap(_read_range(manifest, call.path, call.offset))
-            if row.service == "relay":
-                bearer = self._relay.token()
-                if bearer is None:
-                    return {"error": "not_enrolled"}
             if policy == "replace":
-                status, current = request(
-                    manifest, "GET", call.preflight, strict_result=True
-                )
+                status, current = request(manifest, "GET", call.preflight)
                 if status != 200:
                     return _failure(row, status)
                 # PUT does not support atomic compare-and-set.
@@ -848,7 +793,6 @@ class Registry:
                     call.preflight,
                     {"status": row.description.rstrip(".")},
                     author=True,
-                    strict_result=True,
                 )
                 presence_id = (
                     presence.get("presence_id") if isinstance(presence, dict) else None
@@ -861,10 +805,7 @@ class Registry:
                 row.method,
                 call.path,
                 payload,
-                bearer,
                 author=write,
-                inbox=policy == "inbox",
-                strict_result=True,
             )
         except UpstreamTooLarge:
             result = {"error": "result_too_large"}

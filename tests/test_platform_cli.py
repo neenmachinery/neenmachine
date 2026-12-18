@@ -402,16 +402,16 @@ def test_only_the_deploy_checkout_changes_live_state(
 
     def subprocess_run(argv, **kwargs):
         live.append(argv[0])
-        if command == "agent-relay-enroll":
-            assert kwargs["input"] == "test-enrollment-token"
-            assert kwargs["input"] not in argv
         return Mock(returncode=0)
 
     monkeypatch.setattr(cli.subprocess, "run", subprocess_run)
     monkeypatch.setattr(cli.agent_zeta, "login", lambda *_: live.append("login"))
+    monkeypatch.setattr(
+        cli.agent_zeta, "relay_enroll", lambda *_: live.append("relay_enroll")
+    )
     extra = {
         "agent-login": ["codex"],
-        "agent-relay-enroll": ["test-enrollment-token"],
+        "agent-relay-enroll": ["--machine", "neenmachine-agent"],
     }.get(command, [])
     monkeypatch.setattr(sys, "argv", ["nm", command, *extra])
 
