@@ -222,13 +222,21 @@ class MainPeer:
                     assert params["session_id"] == "root" and self.operations
                 assert params["session_tree_budget"] == TEST_BUDGET
                 result = {
-                    "session": {"session_id": "root"},
+                    "session": {
+                        "session_id": "root",
+                        "project_id": "p_main",
+                        "tool_allow": None,
+                        "tool_deny": [],
+                    },
                     "session_tree_budget_window": budget_snapshot(
                         self.tokens, day=self.day
                     ),
                 }
                 if method == "new_session":
                     result["duplicate"] = self.create_duplicates[-1]
+            case "project_init":
+                assert set(params) == {"directory"}
+                result = {"data": {"project_id": "p_main", "created": False}}
             case "status":
                 assert params == {"session_id": "root"}
                 result = {
