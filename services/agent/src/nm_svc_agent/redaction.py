@@ -183,7 +183,7 @@ def _phone_start(text, cut):
         return cut
     if start == 0 or text[start - 1] not in _PHONE_CHARS:
         return start  # the whole run
-    while crossing := _crossing(text, start):
+    while (crossing := _crossing(text, start)) is not None:
         start = crossing
     return start
 
@@ -213,13 +213,16 @@ def _quote_start(text, cut):
 
 
 def _private_start(text, cut):
-    """Before a tail that is the start of a private value (a raw value can hold
-    spaces)."""
+    """Before a private value that crosses the cut and may still be completing
+    (a raw value can hold spaces)."""
     tail = text[max(0, cut - _LOOK_BACK) : cut].lower()
     start = cut
     for value in map(str.lower, _private):
         for size in range(min(len(value) - 1, len(tail)), 0, -1):
-            if tail.endswith(value[:size]):
+            rest = value[size:]
+            if tail.endswith(value[:size]) and rest.startswith(
+                text[cut : cut + len(rest)].lower()
+            ):
                 start = min(start, cut - size)
                 break
     return start
