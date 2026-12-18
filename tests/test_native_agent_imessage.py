@@ -938,7 +938,9 @@ class FakeLinq:
         self.actions = []  # (method, chat, leaf) of each read receipt or typing call
         self.action_errors = []  # queued exceptions or (status, payload, headers)
         self.ids = {}  # idempotency key -> the Linq message id of its send
-        self.status = {}  # Linq message id -> delivery_status (default delivered)
+        # Linq message id -> delivery_status (default delivered), or a
+        # (status, payload) error answer for every GET of it
+        self.status = {}
         self.checks = []  # the message id of each status GET
 
     def inbound(self, n, text=BODY, *, at, chat_id=CHAT, **changes):
@@ -983,6 +985,8 @@ class FakeLinq:
             id = path.rsplit("/", 1)[1]
             self.checks.append(id)
             status = self.status.get(id, "delivered")
+            if isinstance(status, tuple):
+                return status[0], {}, json.dumps(status[1]).encode()
             return 200, {}, json.dumps({"id": id, "delivery_status": status}).encode()
         chat_id = path.split("/")[2]
         if method == "GET":
@@ -1444,7 +1448,80 @@ def test_a_status_pass_makes_a_bounded_number_of_gets():
         clock.advance(minutes=1)
         await adapter.poll()
         assert len(linq.checks) == 10
-        assert imessage.STATUS_CHECKS == 10
+
+    asyncio.run(within(check()))
+
+
+def test_a_part_linq_cannot_find_does_not_block_newer_checks():
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        turn = await reply(main, await text_event(adapter, linq, clock), "first")
+        await adapter.drain()
+        first = linq.ids[linq.posts[-1]]
+        linq.status[first] = (404, error(404, 2002))  # gone for good
+        event = await text_event(adapter, linq, clock, 2)
+        await reply(main, event, "second", cursor=turn)
+        await adapter.drain()
+        second = linq.ids[linq.posts[-1]]
+        linq.status[second] = "failed"
+        clock.advance(minutes=1)
+        await adapter.poll()
+        assert second in linq.checks, "the 404 part blocked the newer one"
+        clock.advance(seconds=3)
+        await adapter.drain()
+        assert linq.texts() == ["first", "second", "second"]
+        # The missing part waits its recheck time like any quiet part.
+        checks = linq.checks.count(first)
+        await adapter.poll()
+        assert linq.checks.count(first) == checks
+
+    asyncio.run(within(check()))
+
+
+def test_a_failure_wake_checks_a_part_checked_moments_ago():
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        await reply(main, await text_event(adapter, linq, clock), "answer")
+        await adapter.drain()
+        sent = linq.ids[linq.posts[-1]]
+        linq.status[sent] = "sent"
+        clock.advance(seconds=15)
+        await adapter.poll()  # the wake follow-up poll: still `sent`
+        linq.status[sent] = "failed"
+        clock.advance(seconds=20)
+        adapter.wake("message.received")
+        await adapter.poll()
+        assert linq.checks == [sent]  # an inbound wake keeps the recheck floor
+        adapter.wake("message.failed")
+        await adapter.poll()
+        assert linq.checks == [sent, sent]
+        clock.advance(seconds=3)
+        await adapter.drain()
+        assert linq.texts() == ["answer", "answer"]
+
+    asyncio.run(within(check()))
+
+
+def test_a_refused_text_is_noted_even_when_a_restart_lost_its_ack():
+    async def check():
+        main, service, adapter, linq, clock = await setup()
+        await reply(main, await text_event(adapter, linq, clock), "refused")
+        linq.fail = [(403, error(403, 2024))]
+
+        async def lose(channel, outbound_id):
+            raise RuntimeError("stopped before the ack")
+
+        main.ack_outbound = lose
+        with pytest.raises(RuntimeError):
+            await adapter.drain()
+        del main.ack_outbound
+        restarted = IMessageAdapter(
+            service, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
+        )
+        await restarted.poll()
+        await restarted.drain()
+        assert await main.next_outbound("imessage") is None and linq.texts() == []
+        assert notices() == ["imessage delivery failed: refused"]
 
     asyncio.run(within(check()))
 

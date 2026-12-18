@@ -135,12 +135,12 @@ def _record(digest: str, now: datetime) -> bool:
 
 
 class Webhooks:
-    """Decide one webhook request and keep the counts. `wake` starts a poll and
-    returns false when the channel is disabled (the webhook is still recorded)."""
+    """Decide one webhook request and keep the counts. `wake(event_type)` starts a
+    poll and returns false when the channel is disabled (the webhook is still recorded)."""
 
     def __init__(
         self,
-        wake: Callable[[], bool],
+        wake: Callable[[str], bool],
         *,
         environ: Mapping[str, str] | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -265,9 +265,10 @@ class Webhooks:
         self._last_at = now.isoformat()
         if not new:
             return "replayed"
-        if _event_type(body) not in WAKE_EVENTS:
+        event = _event_type(body)
+        if event not in WAKE_EVENTS:
             return "ignored"
-        woke = self._wake()
+        woke = self._wake(event)
         _LOG.info("linq webhook accepted woke=%s", "yes" if woke else "no")
         return "accepted"
 

@@ -972,6 +972,9 @@ DELIVERY_WINDOW = timedelta(minutes=30)
 STATUS_RECHECK = timedelta(seconds=60)
 STATUS_CHECKS = 10
 DELIVERED = frozenset({"delivered", "received", "read"})
+# A status GET that fails for this part alone (Linq lost the message, or its
+# answer does not parse): the part waits its recheck; other errors end the pass.
+CHECK_GONE = frozenset({"not_found", "malformed", "too_large", "invalid"})
 DELIVERY_NOTICE = "imessage delivery failed: {}"
 NOTICE_PREVIEW = 80
 HOUR_LIMIT, DAY_LIMIT = 30, 50
@@ -1323,6 +1326,7 @@ class IMessageAdapter:
         self._uploads: dict[str, tuple[Upload, bytes]] = {}
         self._running = False
         self._woken = asyncio.Event()
+        self._failed_wake = False  # the next status pass ignores STATUS_RECHECK
         self._cosmetics: _Cosmetics | None = None
         self._typing: _Typing | None = None
         self.webhooks = Webhooks(self.wake, environ=environ, now=now)
@@ -1345,10 +1349,14 @@ class IMessageAdapter:
             **self.webhooks.status(),
         }
 
-    def wake(self) -> bool:
+    def wake(self, event: str) -> bool:
         """Poll now and once more WAKE_FOLLOW_UP_SECONDS later; false when not running.
 
-        Wakes coalesce: any number during a poll cause at most one more poll."""
+        Wakes coalesce: any number during a poll cause at most one more poll.
+        A `message.failed` wake also makes the next status pass check parts
+        checked less than STATUS_RECHECK ago."""
+        if event == "message.failed":
+            self._failed_wake = True
         if not self._running:
             return False
         self._woken.set()
@@ -1789,6 +1797,8 @@ class IMessageAdapter:
                     return
                 if outcome == "sent":
                     self._counts["outbound_sent"] += 1
+                # "noted": `_text` noted a refused text before its progress,
+                # the one note that holds across a restart.
             else:
                 _LOG.info("imessage reply dropped reason=carrier_opt_out")
                 self._counts["dropped"] += 1
@@ -1831,8 +1841,9 @@ class IMessageAdapter:
     async def _text(self, out, digest) -> str | None:
         """Send the row's texts Linq has not accepted yet, in order and paced.
 
-        "sent" once all are accepted, "dropped" when Linq refused any for good,
-        None while one must wait."""
+        "sent" once all are accepted, "noted" when Linq refused any for good
+        (noted before its progress is stored, so a restart that finds every
+        part done made the note already), None while one must wait."""
         parts = self._parts_of(out)
         progress = self._digest("outbound", out.id)
         row = await self._db(
@@ -1870,7 +1881,7 @@ class IMessageAdapter:
                     _track(db, out.id, part, sent, None, self._now())
 
             await self._db(store, True)
-        return "dropped" if dropped else "sent"
+        return "noted" if dropped else "sent"
 
     async def _media(self, out, digest) -> str | None:
         """Send the row's file by Linq pre-upload: "sent", "dropped", or None
@@ -2052,8 +2063,12 @@ class IMessageAdapter:
         """GET the status of recently sent parts, at most STATUS_CHECKS per pass.
 
         Delivered parts and parts past DELIVERY_WINDOW are done. A failed part
-        reserves its one retry (`drain` sends it); a failed retry is noted."""
+        reserves its one retry (`drain` sends it); a failed retry is noted. A
+        check error for one part ends the pass unless it is that part's own
+        (CHECK_GONE): then the part waits its recheck and the pass goes on."""
         now = self._now()
+        floor = now if self._failed_wake else now - STATUS_RECHECK
+        self._failed_wake = False
 
         def due(db):
             db.execute(
@@ -2065,20 +2080,23 @@ class IMessageAdapter:
                 """SELECT outbound,part,message_id,attempt FROM imessage_delivery
                 WHERE message_id IS NOT NULL AND coalesce(checked_at,'')<=?
                 ORDER BY coalesce(checked_at,''),sent_at LIMIT ?""",
-                (_iso(now - STATUS_RECHECK), STATUS_CHECKS),
+                (_iso(floor), STATUS_CHECKS),
             ).fetchall()
 
         where = "outbound=? AND part=? AND message_id=?"
         for outbound, part, message, attempt in await self._db(due, True):
+            row = (outbound, part, message)
             try:
                 status = await self._call(self._linq.delivery_status, message)
             except (LinqError, ValueError) as error:
                 reason = getattr(error, "reason", "invalid")
                 _LOG.warning("imessage delivery check failed reason=%s", reason)
                 self._counts["delivery_check_failed"] += 1
-                return  # the next pass checks again
-            self._counts["delivery_checked"] += 1
-            row = (outbound, part, message)
+                if reason not in CHECK_GONE:
+                    return  # the next pass checks again
+                status = None
+            else:
+                self._counts["delivery_checked"] += 1
             if status in DELIVERED:
                 await self._db(
                     lambda db, row=row: db.execute(
@@ -2122,37 +2140,15 @@ class IMessageAdapter:
         )
         for outbound, part, attachment, sent_at in due:
             out = await self.service.thread.outbound("imessage", outbound)
-            safe = (
-                out is not None
-                and self._now() < datetime.fromisoformat(sent_at) + DELIVERY_WINDOW
-                and out.external_thread in self._direct_chats
-            )
-            if safe:
-                chat = self._digest("chat", out.external_thread)
-                sync = await self._db(
-                    lambda db, chat=chat: _sync(db, chat, self._enabled_at), True
-                )
-                if sync["retry_at"] and self._now() < datetime.fromisoformat(
-                    sync["retry_at"]
-                ):
-                    return False
-                safe = sync["latest_stop_at"] is None
-            if safe and attachment is not None:
-                # A file is sent again only while Linq still holds it.
-                safe = await self._db(
-                    lambda db, a=attachment: (
-                        db.execute(
-                            "SELECT 1 FROM imessage_attachment_trash WHERE attachment_id=?",
-                            (a,),
-                        ).fetchone()
-                        is not None
-                    )
-                )
-            if not safe:
+            plan = await self._retry_plan(out, sent_at, attachment)
+            if plan == "wait":
+                return False
+            if plan == "give_up":
                 await self._give_up(outbound, part)
                 continue
             if self._wait_pace(out.external_thread, SEND_SPACING_SECONDS):
                 return False
+            chat = self._digest("chat", out.external_thread)
             if (sent := await self._resend(out, part, attachment, chat)) is None:
                 return False
             self._counts["delivery_retried"] += 1
@@ -2174,6 +2170,31 @@ class IMessageAdapter:
 
             await self._db(track, True)
         return True
+
+    async def _retry_plan(self, out, sent_at, attachment) -> str:
+        """Plan one reserved retry: "send", "wait" for a chat backoff, or "give_up"."""
+        if (
+            out is None
+            or self._now() >= datetime.fromisoformat(sent_at) + DELIVERY_WINDOW
+            or out.external_thread not in self._direct_chats
+        ):
+            return "give_up"
+        chat = self._digest("chat", out.external_thread)
+        sync = await self._db(lambda db: _sync(db, chat, self._enabled_at), True)
+        if sync["retry_at"] and self._now() < datetime.fromisoformat(sync["retry_at"]):
+            return "wait"
+        if sync["latest_stop_at"] is not None:
+            return "give_up"
+        if attachment is None:
+            return "send"
+        # A file is sent again only while Linq still holds it.
+        held = await self._db(
+            lambda db: db.execute(
+                "SELECT 1 FROM imessage_attachment_trash WHERE attachment_id=?",
+                (attachment,),
+            ).fetchone()
+        )
+        return "send" if held else "give_up"
 
     async def _resend(self, out, part, attachment, chat) -> str | bool | None:
         """Send one part again with its retry key: the new Linq message id, False
