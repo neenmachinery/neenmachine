@@ -1,5 +1,6 @@
 import logging
 import os
+import sys
 
 import pytest
 
@@ -17,6 +18,11 @@ def _isolated_state(monkeypatch, tmp_path_factory):
     monkeypatch.setenv("NM_HOME", str(state))
     monkeypatch.setenv("NM_LOG_DIR", str(state / "logs"))
     monkeypatch.setenv("NM_DATA_DIR", str(state / "data"))
+    # The agent's redactor caches private values at app startup; a lifespan in
+    # one test must not leak them into the next test on the same worker.
+    redaction = sys.modules.get("nm_svc_agent.redaction")
+    if redaction is not None:
+        monkeypatch.setattr(redaction, "_private", ())
     yield
     root = logging.getLogger("nm_core")
     for handler in root.handlers[:]:
