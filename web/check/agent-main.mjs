@@ -93,6 +93,10 @@ async function api(req, res, url) {
   let match
   if (path === '/main') return fx.broken ? reply({ error: 'boom' }, 500) : reply(snapshot())
   if (path === '/main/events') {
+    if (fx.gone) {
+      fx.gone = false
+      return reply({ code: 'gone', detail: 'event cursor expired' }, 410)
+    }
     const after = Number(req.headers['last-event-id'] ?? 0)
     fx.opens.push(after)
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' }).write(': ready\n\n')
@@ -279,8 +283,8 @@ async function scenarios(browser, origin, viewport) {
   const engine = browser.browserType().name()
   const phone = viewport.width < 700
   const label = (name) => `${engine} ${viewport.width} ${name}`
-  const step = async (name, run) => {
-    reset()
+  const step = async (name, run, fixture) => {
+    reset(fixture)
     const { context, page, errors } = await open(browser, viewport, 'light', origin)
     try {
       await run(page)
@@ -452,7 +456,7 @@ async function scenarios(browser, origin, viewport) {
     const live = group.locator('.agent-step').first()
     const summary = live.locator('summary').first()
     const first = await summary.textContent()
-    assert.match(await summary.locator('.sr-only').textContent(), /^bash, running, \d+s, sleep 9$/)
+    assert.equal(await summary.locator('.sr-only').textContent(), 'bash, running, sleep 9', 'the ticking time is not spoken')
     await page.waitForFunction((text) => document.querySelector('.agent-tool-group:last-of-type .agent-step summary')?.textContent !== text, first, { timeout: 3000 })
     await summary.focus()
     await page.keyboard.press('Enter')
@@ -470,38 +474,112 @@ async function scenarios(browser, origin, viewport) {
     assert.deepEqual(fx.stepReads, ['live-1', 'live-1'], 'one fetch while running, one after it ended')
   })
 
-  await step('a commit of the user row, a step, a reply, a step keeps both groups and steps open, focus kept', async (page) => {
-    const started = new Date(Date.now() - 5000).toISOString()
-    const live = (id) => stepTool(id, 'bash', 'running', { args: `echo ${id}`, started_at: started })
-    const done = (id) => stepTool(id, 'bash', 'done', { args: `echo ${id}`, result: id, exit_code: 0, started_at: started, duration_ms: 2000 })
-    fx.liveSteps = Object.fromEntries(['live-a', 'live-b'].map((id) => [id, { args: { text: `echo ${id}`, truncated: false } }]))
-    emit('tool', live('live-a'))
-    emit('tool', live('live-b'))
-    const group = page.locator('.agent-tool-group').last()
-    await group.filter({ hasText: /· 2 steps/ }).waitFor()
-    await group.locator('summary').first().click()
-    const stepOf = (id) => page.locator('.agent-step').filter({ hasText: `echo ${id}` })
-    for (const id of ['live-a', 'live-b']) {
-      await stepOf(id).locator('summary').first().click()
-      await stepOf(id).getByText('no result yet.').waitFor()
-    }
-    await stepOf('live-a').locator('summary').first().focus()
-    // The real commit order: the turn's user row first, then its rows one by one.
-    emit('message', message('u-live', 'user', 'echo both', { delivery_id: 'd-live', state: 'sent' }))
-    emit('message', stepRow(done('live-a')))
-    emit('message', message('a-between', 'assistant', 'between the steps'))
-    emit('message', stepRow(done('live-b')))
-    await page.getByText('between the steps').waitFor()
-    await page.waitForTimeout(300)
-    for (const id of ['live-a', 'live-b']) {
-      const owner = page.locator('.agent-tool-group').filter({ has: stepOf(id) })
-      assert.equal(await owner.count(), 1, `${id} is in one group`)
-      assert.equal(await owner.locator('details').first().getAttribute('open'), '', `the group of ${id} stays open`)
-      assert.equal(await stepOf(id).locator('details').first().getAttribute('open'), '', `${id} stays open`)
-    }
-    assert.equal(await page.locator('.agent-tool-group').filter({ has: stepOf('live-a') }).filter({ has: stepOf('live-b') }).count(), 0, 'the reply splits the group')
-    assert.equal(await page.evaluate(() => document.activeElement?.matches('.agent-step summary') && document.activeElement.textContent.includes('echo live-a')), true, 'focus stays on the step summary')
+  // NM-254: a disclosure's node can be replaced (a live row commits, a reply splits a live group, older rows join the first
+  // group). For every commit order and every focus place: open state, keyboard focus and its ring, and the focused row's
+  // place in the view are kept, and each step is one row.
+  const settledAt = new Date(Date.now() - 5000).toISOString()
+  const stepA = (status) => stepTool('live-a', 'bash', status, { args: 'echo live-a', started_at: settledAt, ...(status === 'done' && { result: 'live-a', exit_code: 0, duration_ms: 2000 }) })
+  const stepB = (status) => stepTool('live-b', 'bash', status, { args: 'echo live-b', started_at: settledAt, ...(status === 'done' && { result: 'live-b', exit_code: 0, duration_ms: 2000 }) })
+  const userRow = message('u-live', 'user', 'echo both', { delivery_id: 'd-live', state: 'sent' })
+  const reply = message('a-between', 'assistant', 'between the steps')
+  // Rows after the steps, so the view can rest away from the bottom (it does not follow there).
+  const after = [...longTranscript().slice(0, 40), message('a-final', 'assistant', 'final answer: nothing else.')]
+  const orders = {
+    'user row + steps': { live: true, commit: [userRow, stepRow(stepA('done')), stepRow(stepB('done'))], landed: 'echo both' },
+    'user row + A + reply + B': { live: true, commit: [userRow, stepRow(stepA('done')), reply, stepRow(stepB('done'))], landed: 'between the steps' },
+    'older rows before the first group': {
+      fixture: { messages: [stepRow(stepA('done')), stepRow(stepB('done')), ...after] },
+      older: [message('u-older', 'user', 'older question', { delivery_id: 'd-older', state: 'sent' }), stepRow(stepTool('live-x', 'bash', 'done', { args: 'echo live-x', duration_ms: 10 }))],
+      landed: 'older question',
+    },
+  }
+  const stepOf = (page, id) => page.locator('.agent-step').filter({ hasText: `echo ${id}` })
+  const places = {
+    'group summary': (page) => page.locator('.agent-tool-group').filter({ has: stepOf(page, 'live-a') }).locator('summary').first(),
+    'step A summary': (page) => stepOf(page, 'live-a').locator('summary').first(),
+    'step B summary': (page) => stepOf(page, 'live-b').locator('summary').first(),
+    "B's full output summary": (page) => stepOf(page, 'live-b').locator('summary', { hasText: 'full output' }),
+    "B's code block": (page) => stepOf(page, 'live-b').locator('pre[aria-label="bash arguments"]'),
+  }
+  // Where focus is: the kind of disclosure, the steps it belongs to (a group: all of its steps), its ring, its top in the view.
+  const focusFacts = (page) => page.evaluate(() => {
+    const el = document.activeElement
+    const box = document.querySelector('.agent-history')
+    const args = (root) => [...root.querySelectorAll('.agent-step summary')].map((s) => s.textContent.match(/echo (live-\w)/)?.[1]).filter(Boolean)
+    const kind = el?.matches('.agent-tool-group > details > summary') ? 'group' : el?.matches('.agent-step > details > summary') ? 'step'
+      : el?.matches('pre') ? el.getAttribute('aria-label') : el?.textContent.startsWith('full output') ? 'full output' : el?.localName
+    const owner = kind === 'group' ? el.closest('.agent-tool-group') : el?.closest('.agent-step')
+    return { kind, steps: owner ? args(owner) : [], ring: el?.matches(':focus-visible') ?? false,
+      top: Math.round((el.getBoundingClientRect().top - box.getBoundingClientRect().top) * 10) / 10 }
   })
+  const openFacts = (page) => page.evaluate(() => ['live-a', 'live-b'].map((id) => {
+    const step = [...document.querySelectorAll('.agent-step')].filter((el) => el.querySelector('summary')?.textContent.includes(`echo ${id}`))
+    const details = step[0]?.closest('.agent-tool-group').querySelector('details')
+    const full = step[0]?.querySelector('summary ~ div details')
+    return { id, rows: step.length, group: details?.open ?? false, step: step[0]?.querySelector('details')?.open ?? false, full: full ? full.open : null }
+  }))
+  for (const [order, plan] of Object.entries(orders)) for (const [place, target] of Object.entries(places)) {
+    await step(`${order}, focus on ${place}: open, focus, ring and place kept`, async (page) => {
+      fx.liveSteps = { 'live-a': { args: { text: 'echo live-a', truncated: false } }, 'live-b': { args: { text: manyLines, truncated: false } }, 'live-x': { args: { text: 'echo live-x', truncated: false } } }
+      if (plan.live) {
+        emit('tool', stepA('running'))
+        emit('tool', stepB('running'))
+      }
+      const group = page.locator('.agent-tool-group').filter({ has: page.locator('summary', { hasText: /(^|· )2 steps/ }) }).last()
+      await group.waitFor()
+      await group.locator('summary').first().click()
+      for (const id of ['live-a', 'live-b']) {
+        await stepOf(page, id).locator('summary').first().click()
+        await stepOf(page, id).locator('pre').first().waitFor()
+      }
+      await stepOf(page, 'live-b').locator('summary', { hasText: 'full output' }).click()
+      await stepOf(page, 'live-b').locator('pre[aria-label="bash arguments"]').waitFor()
+      // Keyboard focus (the browser's own, ring included): Tab from the group summary to the target, or back to the group
+      // summary from step A. WebKit tabs to summaries with Option. Then a resting place away from the bottom, where the view
+      // would follow new rows instead.
+      const tab = engine === 'webkit' ? 'Alt+Tab' : 'Tab'
+      const isTarget = () => target(page).evaluate((el) => el === document.activeElement)
+      if (place === 'group summary') {
+        await places['step A summary'](page).focus()
+        await page.keyboard.press(`Shift+${tab}`)
+      } else {
+        await places['group summary'](page).focus()
+        for (let n = 0; n < 6 && !(await isTarget()); n++) await page.keyboard.press(tab)
+      }
+      assert.ok(await isTarget(), `${order} / ${place}: Tab reaches the target`)
+      await page.locator('.agent-history').evaluate((box) => {
+        const el = document.activeElement
+        const at = box.scrollTop + el.getBoundingClientRect().top - box.getBoundingClientRect().top
+        const bottom = box.scrollHeight - box.clientHeight
+        box.scrollTop = Math.max(0, Math.min(at - box.clientHeight / 3, bottom - 120))
+      })
+      await page.waitForTimeout(150)
+      const before = await focusFacts(page)
+      assert.ok(before.ring, `${order} / ${place}: keyboard focus shows its ring before the commit`)
+      if (plan.live) for (const row of plan.commit) emit('message', row)
+      else {
+        // The cursor expired: the page reads a fresh snapshot whose window starts earlier.
+        fx.messages = [...plan.older, ...fx.messages]
+        fx.gone = true
+        for (const feed of fx.feeds) feed.destroy()
+      }
+      await page.getByText(plan.landed, { exact: true }).waitFor({ timeout: 8000 })
+      if (plan.live) await stepOf(page, 'live-b').locator('summary .sr-only', { hasText: 'bash, done' }).waitFor()
+      await page.waitForTimeout(300)
+      const now = await focusFacts(page)
+      for (const facts of await openFacts(page)) {
+        assert.deepEqual(facts, { id: facts.id, rows: 1, group: true, step: true, full: facts.id === 'live-b' ? true : null }, `${order} / ${place}: open state of ${facts.id}`)
+      }
+      if (plan.landed === 'between the steps') {
+        assert.equal(await page.locator('.agent-tool-group').filter({ has: stepOf(page, 'live-a') }).filter({ has: stepOf(page, 'live-b') }).count(), 0, 'the reply splits the group')
+      }
+      // A group is the same disclosure while it holds the first step it held.
+      assert.equal(now.kind, before.kind, `${order} / ${place}: focus on the same kind of disclosure`)
+      assert.ok(now.kind === 'group' ? now.steps.includes(before.steps[0]) : now.steps.join() === before.steps.join(), `${order} / ${place}: focus on ${now.steps} (was ${before.steps})`)
+      assert.ok(now.ring, `${order} / ${place}: the focus ring stays`)
+      assert.ok(Math.abs(now.top - before.top) <= 2, `${order} / ${place}: focused top ${before.top} -> ${now.top}`)
+    }, plan.fixture)
+  }
 
   await step('steps survive an SSE disconnect (Last-Event-ID) and a reload', async (page) => {
     const group = page.locator('.agent-tool-group').last()

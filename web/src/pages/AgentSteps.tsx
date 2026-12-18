@@ -1,12 +1,12 @@
-// NM-254: the tool calls of a turn, as one activity group of step rows. Every disclosure starts closed; the
-// transcript owns which ones are open (by call id), so a live upsert or the live-to-committed swap keeps them.
+// NM-254: the tool calls of a turn, as one activity group of step rows. Which disclosures are open, and where focus goes
+// when a row's node is replaced, belong to the transcript (`useTranscriptDisclosures`): each summary names its id.
 import { useEffect, useState, type ReactNode } from 'react'
 import { CodeBlock, codeSurface } from '../Markdown'
 import { Button, Glyph } from '../ui'
 import type { StepDetail, Tool, ToolStatus } from './agentApi'
+import { disclosureId, type Disclosures } from './useTranscriptDisclosures'
 
 export type ReadStep = (id: string, signal: AbortSignal) => Promise<StepDetail>
-export type Disclosures = { isOpen: (id: string) => boolean; setOpen: (ids: string | readonly string[], open: boolean) => void }
 // Fetched details by step and status: opening fetches once, and once more after a running step ends.
 export type DetailCache = Map<string, StepDetail>
 
@@ -43,8 +43,10 @@ function Elapsed({ since }: { since: string }) {
   return <>{elapsed(Math.max(0, Math.floor((now - start) / 1000)))}</>
 }
 
-// `spoken`: the time inside an accessible name, after a comma.
+// `spoken`: the time inside an accessible name, after a comma. A running step's ticking time is not spoken: a name that
+// changes every second is read again by some screen readers.
 function Time({ tool, spoken }: { tool: Tool; spoken?: boolean }) {
+  if (spoken && tool.status === 'running') return null
   const value = tool.status === 'running'
     ? tool.started_at && Number.isFinite(Date.parse(tool.started_at)) && <Elapsed since={tool.started_at} />
     : tool.duration_ms != null && duration(tool.duration_ms)
@@ -117,7 +119,7 @@ function StepBody({ tool, detail, failed, retry, disclosures }: {
   const shown = parts(detail)
   // The full output repeats only the parts the preview cut.
   const clipped = shown.filter((part) => preview(part.text).clipped)
-  const full = `full:${tool.call_id}`
+  const full = disclosureId.full(tool.call_id)
   return <div className="grid min-w-0 gap-2">
     {shown.map((part) => <div className="grid min-w-0 gap-1" key={part.name}>
       <p className={label}>{part.name}</p>
@@ -125,8 +127,8 @@ function StepBody({ tool, detail, failed, retry, disclosures }: {
     </div>)}
     <StepFacts tool={tool} detail={detail} outputs={shown.length - 1} />
     {clipped.length > 0 && <details className="min-w-0" open={disclosures.isOpen(full)} onToggle={(event) => disclosures.setOpen(full, event.currentTarget.open)}>
-      <summary className={`${summaryStyle} w-fit! py-0! items-center!`}><span>full output · {size(clipped)}</span><Glyph name="chevron" /></summary>
-      {disclosures.isOpen(full) && <div className="grid min-w-0 gap-2 pt-1">{clipped.map((part) => <div className="grid min-w-0 gap-1" key={part.name}>
+      <summary className={`${summaryStyle} w-fit! py-0! items-center!`} data-disclosure={full}><span>full output · {size(clipped)}</span><Glyph name="chevron" /></summary>
+      {disclosures.isOpen(full) && <div className="grid min-w-0 gap-2 pt-1">{clipped.map((part) => <div className="grid min-w-0 gap-1" key={part.name} data-disclosure={disclosureId.code(tool.call_id, part.name)}>
         <p className={label}>{part.name}</p>
         <CodeBlock className={fullStyle} label={`${tool.name} ${part.name}`}>{part.text}</CodeBlock>
       </div>)}</div>}
@@ -178,14 +180,14 @@ function StepSummary({ tool, children }: { tool: Tool; children?: ReactNode }) {
 }
 
 function Step({ tool, read, cache, disclosures }: { tool: Tool; read?: ReadStep; cache: DetailCache; disclosures: Disclosures }) {
-  const id = `step:${tool.call_id}`
+  const id = disclosureId.step(tool.call_id)
   const open = disclosures.isOpen(id)
   const { detail, failed, retry } = useDetail(tool, open && !!read && !!tool.detail, read ?? noRead, cache)
   if (!read || !tool.detail) return <li className="agent-step relative box-border flex min-h-target-pointer items-start gap-[6px] px-[4px] py-[10px] pointer-coarse:min-h-target-coarse pointer-coarse:py-[12px]">
     <StepSummary tool={tool} />
   </li>
   return <li className="agent-step min-w-0"><details className="min-w-0" open={open} onToggle={(event) => disclosures.setOpen(id, event.currentTarget.open)}>
-    <summary className={summaryStyle}><StepSummary tool={tool}><Glyph name="chevron" /></StepSummary></summary>
+    <summary className={summaryStyle} data-disclosure={id}><StepSummary tool={tool}><Glyph name="chevron" /></StepSummary></summary>
     {open && <div className="min-w-0 pt-[6px] pb-3 ps-[23px] pe-[4px]"><StepBody tool={tool} detail={detail} failed={failed} retry={retry} disclosures={disclosures} /></div>}
   </details></li>
 }
@@ -208,24 +210,19 @@ function groupStatus(tools: Tool[]): ToolStatus {
   return tools.some((tool) => tool.status === 'done') ? 'done' : 'canceled'
 }
 
-// A group is open while any of its steps is marked open-in-group, so it stays open when a commit gives it another
-// shape (a reply between two steps splits one live group in two). Opening or closing it marks all its steps.
 export function ActivityGroup({ tools, read, cache, disclosures }: {
   tools: Tool[]; read?: ReadStep; cache: DetailCache; disclosures: Disclosures
 }) {
-  const members = tools.map((tool) => `group:${tool.call_id}`)
-  const open = members.some(disclosures.isOpen)
-  const unmarked = open ? members.filter((id) => !disclosures.isOpen(id)) : []
-  // A step that joins an open group belongs to it.
-  useEffect(() => { if (unmarked.length) disclosures.setOpen(unmarked, true) })
+  const members = tools.map((tool) => tool.call_id)
+  const open = disclosures.groupOpen(members)
   const status = groupStatus(tools)
   const text = groupLabel(tools)
   // A closed running group still shows how long its oldest running step has run.
   const since = tools.find((tool) => tool.status === 'running' && tool.started_at && Number.isFinite(Date.parse(tool.started_at)))?.started_at
-  return <li className="agent-tool-group -mt-[14px] min-w-0 font-mono text-[13px]/[20px] text-muted"><details open={open} onToggle={(event) => disclosures.setOpen(members, event.currentTarget.open)}>
-    <summary className={`${summaryStyle} w-fit! max-w-full`}>
+  return <li className="agent-tool-group -mt-[14px] min-w-0 font-mono text-[13px]/[20px] text-muted"><details open={open} onToggle={(event) => disclosures.setGroupOpen(members, event.currentTarget.open)}>
+    <summary className={`${summaryStyle} w-fit! max-w-full`} data-disclosure={disclosureId.group(members)}>
       <Mark status={status} />
-      <span className="min-w-0 wrap-anywhere tabular-nums">{text}{since && <> · <Elapsed since={since} /></>}</span>
+      <span className="min-w-0 wrap-anywhere tabular-nums">{text}{since && <span aria-hidden="true"> · <Elapsed since={since} /></span>}</span>
       <Glyph name="chevron" />
     </summary>
     {/* A closed group renders no steps: a 256-step turn costs nothing until it is opened. */}
