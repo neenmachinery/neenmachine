@@ -3316,7 +3316,7 @@ OWNERSHIP = {
             ("read", "done"),
             ("nm__nm_query", "done"),
             ("read", "done"),
-            ("bash", "error"),  # canceled shows as error until the web knows it
+            ("bash", "canceled"),
             ("write", "done"),
             ("nm__nm_query", "done"),
         ],

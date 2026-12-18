@@ -11,7 +11,18 @@ export function plainPreview(text: string) {
 export type Engine = 'ready' | 'connecting' | 'unavailable'
 export type EngineStatus = { engine: Engine; reason?: string }
 
-export type Tool = { call_id: string; name: string; status: 'running' | 'done' | 'error' }
+export type ToolStatus = 'running' | 'done' | 'error' | 'canceled'
+// One tool call. A row from before NM-254 has only `call_id`, `name`, and `status`: it shows its stored name, no args.
+export type Tool = {
+  call_id: string; name: string; status: ToolStatus
+  args?: string | null; result?: string | null; exit_code?: number | null
+  started_at?: string | null; duration_ms?: number | null; detail?: boolean
+}
+// GET /agent/api/main/steps/{id}: the redacted full text of one step; `result` is absent while it runs.
+export type StepDetail = {
+  args: { text: string; truncated: boolean }
+  result?: { text: string; truncated: boolean; exit_code: number | null; stdout: string | null; stderr: string | null; cwd_after: string | null; images: number }
+}
 const contextKinds = ['ticket', 'artifact', 'page', 'board', 'activity'] as const
 export type ContextRef = { kind: typeof contextKinds[number]; id: string }
 export type ContextLabel = ContextRef & { label: string }
