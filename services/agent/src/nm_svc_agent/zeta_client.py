@@ -581,56 +581,52 @@ class MainThreadRunner:
 
     async def run(self, stop):
         async with self.lock:
-            client = None
-            try:
-                await self._publish_committed()
-                while True:
-                    client = await Client.connect(self.path)
-                    self._conditional_abort = await negotiate(client)
-                    self._live_associations.clear()
-                    if not await self._run_bound(client, stop):
-                        break
-                    # Rebound: attach to the new root on a fresh controller.
-                    self._client = None
-                    if self.tools:
-                        self.tools.end_main()
-                    await client.close()
-                    client = None
-            except Unavailable as exc:
-                _LOG.warning("main thread blocked cause=%s", exc.cause)
-                await self.thread.block(exc.cause)
-            except Rejected as exc:
-                _LOG.warning(
-                    "main thread blocked cause=engine_rejected code=%s", exc.code
-                )
-                await self.thread.block("engine_rejected")
-            except (
-                ValueError,
-                KeyError,
-                TypeError,
-                AttributeError,
-                DatabaseBusy,
-                sqlite3.Error,
-            ) as exc:
-                _LOG.warning(
-                    "main thread blocked cause=reconciliation_invalid %s",
-                    _block_detail(exc),
-                )
-                await self.thread.block("reconciliation_invalid")
-            finally:
-                self._client = None
-                self.attached.clear()
-                if self._getter:
-                    self._getter.cancel()
-                    self._getter = None
-                self._abort_proof = None
-                self._aborts_sent.clear()
-                self._conditional_abort = False
-                if self.tools:
-                    self.tools.end_main()
-                if client:
-                    await client.close()
             await self._publish_committed()
+            while await self._attach(stop):
+                pass  # Rebound: attach to the new root on a fresh controller.
+            await self._publish_committed()
+
+    async def _attach(self, stop):
+        """One controller connection; True when the main thread moved to a new root."""
+        client = None
+        try:
+            client = await Client.connect(self.path)
+            self._conditional_abort = await negotiate(client)
+            self._live_associations.clear()
+            return await self._run_bound(client, stop)
+        except Unavailable as exc:
+            _LOG.warning("main thread blocked cause=%s", exc.cause)
+            await self.thread.block(exc.cause)
+        except Rejected as exc:
+            _LOG.warning("main thread blocked cause=engine_rejected code=%s", exc.code)
+            await self.thread.block("engine_rejected")
+        except (
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            DatabaseBusy,
+            sqlite3.Error,
+        ) as exc:
+            _LOG.warning(
+                "main thread blocked cause=reconciliation_invalid %s",
+                _block_detail(exc),
+            )
+            await self.thread.block("reconciliation_invalid")
+        finally:
+            self._client = None
+            self.attached.clear()
+            if self._getter:
+                self._getter.cancel()
+                self._getter = None
+            self._abort_proof = None
+            self._aborts_sent.clear()
+            self._conditional_abort = False
+            if self.tools:
+                self.tools.end_main()
+            if client:
+                await client.close()
+        return False
 
     async def _publish_committed(self):
         if self._publish is None:
