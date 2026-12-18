@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from nm_core.agent import ACCOUNT_PROVIDERS, socket_path
+from nm_core.agent import ACCOUNT_PROVIDERS, socket_path, workspace_path
 
 from .render import agent_plist
 
@@ -227,7 +227,7 @@ def launch(executable, data, provider, model):
     if len(os.fsencode(socket)) >= 104:
         raise ValueError("NM_DATA_DIR is too long for the agent Unix socket")
     env = _environment(data)
-    cwd = data / "agent" / "workspace"
+    cwd = workspace_path(data)
     args = [
         str(executable),
         "serve",

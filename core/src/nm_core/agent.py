@@ -7,6 +7,11 @@ def socket_path(data):
     return data / "agent" / "s" / "z"
 
 
+def workspace_path(data):
+    """zeta serve's cwd; registered as the main thread's zeta project."""
+    return data / "agent" / "workspace"
+
+
 FEATURES = (
     "session_mcp_bindings",
     "delivery_id",
@@ -38,6 +43,7 @@ MAIN_FEATURES = (
     "abort_scope",
     "send_host_context",  # send_host_context: the channel envelope (D4)
     "session_history_fidelity",  # tool rows and cards from history (D6)
+    "project_init_v1",  # a project root: relay and inbox need one
 )
 ABORT_EXPECTED = "abort_expected_delivery"
 EVENT_LIMIT = 200

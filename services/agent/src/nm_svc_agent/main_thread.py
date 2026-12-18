@@ -662,6 +662,55 @@ class MainThread:
 
         await self._db(write, write=True)
 
+    async def retire_operation(self, operation_id):
+        """Use a new root operation id once a created root was refused unbound."""
+        await self._db(
+            lambda db: db.execute(
+                """UPDATE main_thread_runner SET operation_id=? WHERE operation_id=?
+                AND (SELECT zeta_session FROM conversations WHERE id=?) IS NULL""",
+                (uuid4().hex, operation_id, self.conversation_id),
+            ),
+            write=True,
+        )
+
+    async def unbind_idle(self, session):
+        """Release an idle root so the next attachment creates a fresh one.
+
+        One transaction: the binding, the replay cursor, and the budget window
+        move to the next root, which new_session creates under a new operation
+        id (a crash before the bind retries the same idempotent creation).
+        Refuses, changing nothing, while an event is active or a cause of this
+        root can still route a reply; queued events go to the new root.
+        """
+
+        def write(db):
+            if _bound_session(db) != session or _active(db) is not None:
+                return False
+            at = datetime.now(UTC)
+            for state, expires, owned in db.execute(
+                """SELECT state,expires_at,owned_source FROM main_thread_causes
+                WHERE session_id=? AND state IN ('pending','accepted')""",
+                (session,),
+            ):
+                if state == "pending" or (
+                    owned is None
+                    and (expires is None or datetime.fromisoformat(expires) > at)
+                ):
+                    return False
+            db.execute(
+                """UPDATE conversations SET zeta_session=NULL WHERE id=?
+                AND zeta_session=?""",
+                (self.conversation_id, session),
+            )
+            db.execute(
+                """UPDATE main_thread_runner SET operation_id=?,cursor=NULL,
+                phase='absent',budget_window=NULL""",
+                (uuid4().hex,),
+            )
+            return True
+
+        return await self._db(write, write=True)
+
     async def block(self, reason):
         def write(db):
             active = _active(db)
