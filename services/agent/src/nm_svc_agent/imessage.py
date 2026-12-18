@@ -130,6 +130,8 @@ _E164 = re.compile(r"\+[1-9][0-9]{7,14}")
 _EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 _API_KEY = re.compile(r"[\x21-\x7e]{1,4096}")
 _CURSOR = re.compile(r"[\x21-\x7e]{1,512}")
+# A link host as every URL parser reads it: no port, userinfo, or escapes.
+_NETLOC = re.compile(r"[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\]")
 _TRACE = re.compile(r"[0-9a-fA-F]{32}")
 _RFC3339 = re.compile(
     r"(\d{4}-\d{2}-\d{2})[Tt](\d{2}:\d{2}:\d{2})(?:\.(\d+))?([Zz]|[+-]\d{2}:\d{2})"
@@ -470,12 +472,12 @@ def preview_link(text: str) -> str | None:
         return None
     try:
         parts = urlsplit(url)
-        port = parts.port
     except ValueError:
         return None
-    host = (parts.hostname or "").rstrip(".")
-    if len(url) > MAX_LINK_CHARS or port is not None or "@" in parts.netloc:
+    # `\` and `%` in the authority make fetchers see another host than urlsplit.
+    if len(url) > MAX_LINK_CHARS or not _NETLOC.fullmatch(parts.netloc):
         return None
+    host = (parts.hostname or "").rstrip(".")
     try:
         return url if ipaddress.ip_address(host).is_global else None
     except ValueError:
