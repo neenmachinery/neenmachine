@@ -11,11 +11,12 @@ import json
 import os
 import re
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from .conversations import key
 from .redaction import MARGIN, bounded, stable_prefix
+from .registry import SHOWN
 
 # Steps per turn, tool calls and reasoning together: zeta bounds each field;
 # this bounds the transcript.
@@ -30,6 +31,8 @@ _SUBJECTS = ("command", "cmd", "path", "url", "pattern", "query")
 _ENGINE_CUT = re.compile(r"\.\.\. \[truncated: [0-9]+ bytes\]\Z")
 # zeta tools/_results.py:249-257: the note names a local spill file.
 _SPILL = re.compile(r"(output saved to ).+?(?=(?: \([^)\n]*\))?\. Read it with read)")
+# The MCP query tool, bare and as zeta names it under the "nm" server.
+_QUERY_TOOLS = frozenset({"nm_query", "nm__nm_query"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,8 +137,19 @@ def timing(call):
     return {"started_at": started, "duration_ms": None}
 
 
+def _shown(call):
+    """A query of a private resource (location) keeps only its timing and the
+    resource's fixed text: no value of it reaches a row, a detail, or SSE."""
+    resource = call.arguments.get("resource")
+    if call.name not in _QUERY_TOOLS or resource not in SHOWN or call.result is None:
+        return call
+    timing = {k: v for k, v in call.result.items() if k in ("started_at", "ended_at")}
+    return replace(call, result=timing | {"content": SHOWN[resource]})
+
+
 def view(call):
     """The small fields of a step row: snapshot, SSE, and `messages.tool`."""
+    call = _shown(call)
     bash = _bash(call.result) if call.result else None
     return {
         "args": args_line(call.arguments),
@@ -148,6 +162,7 @@ def view(call):
 
 def detail(call):
     """The redacted full detail of a step, at most DETAIL_BYTES of JSON."""
+    call = _shown(call)
     # The bare subject only when it is the whole call: an edit's strings or a
     # write's content must stay in the detail (first write wins).
     subject = _subject(call.arguments)

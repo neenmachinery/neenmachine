@@ -89,7 +89,7 @@ def test_generic_mcp_tools_describe_and_fail_closed(mcp, monkeypatch):
             entry["inputSchema"]["properties"] for entry in definitions
         ]
         reads, writes = query["resource"]["enum"], write["action"]["enum"]
-        assert len(reads) == 21 and len(writes) == 11
+        assert len(reads) == 22 and len(writes) == 11
         assert set(describe["name"]["enum"]) == set(reads) | set(writes)
         assert set(reads).isdisjoint(writes)
         assert query["params"] == write["params"] == {"type": "object"}
@@ -310,6 +310,9 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
         timeout=5,
     )
     files = json.loads(rendered.stdout)
+    assert files.keys() == {"settings.toml", "mcp.json", "AGENTS.md"}
+    rules = REPO_ROOT / "services/agent/src/nm_svc_agent/agent_rules.md"
+    assert files["AGENTS.md"] == rules.read_text("utf-8")
     assert json.loads(files["mcp.json"])["servers"]["nm"]["url"] == (
         f"http://127.0.0.1:8107{MCP_PATH}"
     )

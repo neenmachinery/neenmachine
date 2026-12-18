@@ -104,7 +104,7 @@ def _service(repo, step, value, *, timeout):
     else:
         valid = (
             isinstance(result, dict)
-            and result.keys() == {"settings.toml", "mcp.json"}
+            and result.keys() == {"settings.toml", "mcp.json", "AGENTS.md"}
             and all(isinstance(value, str) for value in result.values())
         )
     if not valid:
