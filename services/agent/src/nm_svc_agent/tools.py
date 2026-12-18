@@ -8,7 +8,7 @@ from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
 from .registry import (
-    CATALOG,
+    ALLOWLIST,
     MAX_BODY,
     MAX_RESULT_TEXT,
     QUERY,
@@ -34,7 +34,7 @@ def definitions():
                         "type": "string",
                         "enum": [
                             row.name
-                            for row in CATALOG
+                            for row in ALLOWLIST
                             if kind is None or row.kind is kind
                         ],
                     },
@@ -78,7 +78,7 @@ def selection(tool, args):
 
 def failure(code, name=None, *, issues=(), read_after=None):
     kind = (
-        next((row.kind for row in CATALOG if row.name == name), None)
+        next((row.kind for row in ALLOWLIST if row.name == name), None)
         if type(name) is str
         else None
     )
