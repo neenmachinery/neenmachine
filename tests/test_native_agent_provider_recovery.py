@@ -1,9 +1,11 @@
 """Resident provider sync and usage recovery over the pinned socket interface."""
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from nm_core.agent import ABORT_EXPECTED
+from nm_svc_agent import zeta_client
 from nm_svc_agent.main_thread import MainThread
 from test_native_agent_main_api import mounted
 from test_native_agent_main_runner import (
@@ -441,18 +443,34 @@ def test_held_wake_turn_is_stopped_and_the_queue_moves_on(tmp_path, negotiated):
     run_peer(tmp_path, check, WakeHoldPeer)
 
 
+class Clock(datetime):
+    """zeta_client's clock in these tests: a fixed time the peer moves."""
+
+    at = datetime(2026, 12, 21, 6, 0, 0, 123456, UTC)
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls.at
+
+
+def stamp(moment):
+    return moment.isoformat().replace("+00:00", "Z")
+
+
 class RescheduledWakePeer(HoldPeer):
     """zeta c54509e: an aborted notification turn is rescheduled (control.py
     _schedule_background_wake). The retry starts with a new turn id, makes a
-    new provider request on the limited account, and holds again. `resets`
-    names each attempt's limit episode; the last one repeats.
+    new provider request on the limited account, and holds again. zeta
+    classifies each attempt again: `limit(attempt)` names its account and
+    resets_at. `after_abort(attempt)` runs before the retry, to move the clock.
     """
 
     CAP = 6  # attempts the fake allows, so a looping runner still ends
 
     def __init__(self):
         super().__init__()
-        self.resets = ["2026-12-21T06:00:00Z"]
+        self.limit = lambda attempt: ("codex:default", "2026-12-22T06:00:00Z")
+        self.after_abort = lambda attempt: None
         self.attempts = 0
         self.on_abort = lambda: self.history.extend(
             ended_turn(f"wake{self.attempts}", "user_stop")
@@ -470,6 +488,7 @@ class RescheduledWakePeer(HoldPeer):
 
     async def push_held(self):
         turn = f"wake{self.attempts}"
+        account, resets_at = self.limit(self.attempts)
         await self.push(
             "turn_start",
             data={"turn": 1, "cause": [{"kind": "task_exited"}], "turn_id": turn},
@@ -477,8 +496,8 @@ class RescheduledWakePeer(HoldPeer):
         await self.push(
             "account_limit",
             data={
-                "account": "codex:default",
-                "resets_at": self.resets[min(self.attempts, len(self.resets)) - 1],
+                "account": account,
+                "resets_at": resets_at,
                 "window_minutes": 300,
                 "reset_local": "dec 21 01:00 est",
                 "action": "switch",
@@ -489,23 +508,72 @@ class RescheduledWakePeer(HoldPeer):
     async def end_aborted(self, event="turn_aborted"):
         await super().end_aborted(event)
         if self.attempts < self.CAP:
+            self.after_abort(self.attempts)
             self.open_wake()
             await self.push_held()
 
 
-@pytest.mark.parametrize("negotiated", [False, True], ids=["pin", "conditional"])
-@pytest.mark.parametrize("episodes", [1, 2])
-def test_held_wake_is_stopped_once_per_limit_episode(tmp_path, negotiated, episodes):
-    """A rescheduled wake that holds on the same limit is not stopped again.
-
-    It holds until the reset; the queue waits for it instead of looping
-    abort and provider retry.
+def moving_reset(delay):
+    """zeta's reset from the current time: Anthropic's long 429 uses
+    now + retry_after, an extra-usage 400 without a reset header now + 300 s.
+    The clock moves between attempts, so each resets_at has new microseconds.
     """
+
+    def limit(attempt):
+        Clock.at += timedelta(microseconds=7919 * attempt)
+        return "anthropic:default", stamp(Clock.at + timedelta(seconds=delay))
+
+    return limit
+
+
+def reset_passes(attempt):
+    if attempt == 1:  # the first stored reset passes before the retry
+        Clock.at += timedelta(hours=2)
+
+
+EPISODES = {
+    # name: (limit, after_abort, expected aborts)
+    "stable": (lambda attempt: ("codex:default", "2026-12-21T07:00:00Z"), None, 1),
+    "extra_usage": (moving_reset(300), None, 1),
+    "retry_after": (moving_reset(1800), None, 1),
+    "reset_passed": (
+        lambda attempt: ("codex:default", stamp(Clock.at + timedelta(hours=1))),
+        reset_passes,
+        2,
+    ),
+    "other_account": (
+        lambda attempt: (
+            "codex:default" if attempt == 1 else "codex:other",
+            "2026-12-21T07:00:00Z",
+        ),
+        None,
+        2,
+    ),
+}
+
+
+@pytest.mark.parametrize("negotiated", [False, True], ids=["pin", "conditional"])
+@pytest.mark.parametrize("episode", list(EPISODES))
+def test_held_wake_is_stopped_once_per_limit_episode(
+    tmp_path, monkeypatch, negotiated, episode
+):
+    """A rescheduled wake that holds on the same account is not stopped again.
+
+    It holds until the reset stored at the abort, even when zeta builds each
+    attempt's reset from the current time; the queue waits for it instead of
+    looping abort and provider retry. A passed reset or another account is a
+    new episode.
+    """
+    limit, after_abort, expected = EPISODES[episode]
+    monkeypatch.setattr(zeta_client, "datetime", Clock)
+    monkeypatch.setattr(Clock, "at", Clock.at)
 
     async def check(peer, path):
         if negotiated:
             peer.optional = [ABORT_EXPECTED]
-        peer.resets = [f"2026-12-2{n}T06:00:00Z" for n in range(1, episodes + 1)]
+        peer.limit = limit
+        if after_abort:
+            peer.after_abort = after_abort
         main = await MainThread.open()
         await open_root(peer, path, main)
         peer.joined.clear()
@@ -519,8 +587,8 @@ def test_held_wake_is_stopped_once_per_limit_episode(tmp_path, negotiated, episo
             await peer.push_held()
             # A looping runner aborts each held retry at once; give it time.
             await asyncio.wait({task}, timeout=1)
-            assert len(aborts(peer)) == episodes, "one abort per limit episode"
-            assert peer.attempts == episodes + 1, "bounded provider attempts"
+            assert len(aborts(peer)) == expected, "one abort per limit episode"
+            assert peer.attempts == expected + 1, "bounded provider attempts"
             assert not peer.sends, "the queue waits for the held wake"
             # The reset: the held wake finishes and the queue moves on.
             peer.history.extend(ended_turn(f"wake{peer.attempts}", "completed"))

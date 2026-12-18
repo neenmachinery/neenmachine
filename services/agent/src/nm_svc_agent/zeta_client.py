@@ -61,6 +61,8 @@ WINDOW_LIMITS = {
 WINDOW_WARNINGS = (70, 90)
 # Largest live reply increment per view frame (one frame).
 DELTA_CHARS = 8000
+# zeta's hold for a limit whose reset it cannot read (extra-usage 400).
+UNKNOWN_RESET = timedelta(seconds=300)
 
 
 def _require_budget_metrics(snapshot, limits):
@@ -88,6 +90,13 @@ def _utc_timestamp(value):
     ):
         raise ValueError
     return datetime.fromisoformat(value)
+
+
+def _reset_time(value):
+    try:
+        return _utc_timestamp(value)
+    except ValueError:
+        return None
 
 
 def _window_snapshot(value, session):
@@ -563,10 +572,10 @@ class MainThreadRunner:
         self._idle_write = asyncio.Lock()
         self._live_turn = None
         self._live_wake = False
-        # (account, resets_at) of the live turn's account_limit, and of the
-        # last held wake this runner stopped: one key, replaced per episode.
+        # (account, reset time) of the live turn's account_limit, and per
+        # account the reset of the held wake this runner last stopped.
         self._live_episode = None
-        self._wake_abort_episode = None
+        self._wake_abort_until = {}
         self._usage_limits = {}
         self.steps = ObservedSteps()
         # A restricted new root retires its operation id once per process, so
@@ -867,9 +876,10 @@ class MainThreadRunner:
             self._live_wake = False
             self._live_episode = None
         elif event == "account_limit" and self._live_turn and isinstance(data, dict):
-            self._live_episode = tuple(
-                value if isinstance(value, str) else None
-                for value in (data.get("account"), data.get("resets_at"))
+            account = data.get("account")
+            self._live_episode = (
+                account if isinstance(account, str) else None,
+                _reset_time(data.get("resets_at")),
             )
             reset = data.get("reset_local")
             notice = "out of usage"
@@ -1470,15 +1480,25 @@ class MainThreadRunner:
         the live turn_start and its account_limit are the proof, and a
         terminal clears it. No event owns the turn, so no reply is posted.
         zeta reschedules an aborted wake, and the retry holds again with a new
-        turn id on the same limit: keyed by the limit's (account, resets_at),
-        that retry is left to hold until the reset or an account switch, so
-        the queue waits instead of looping abort and retry. Residual race as
-        in _abort_if_proven: the turn can end and another start before zeta
+        turn id on the same account. zeta classifies each attempt again, and
+        some Anthropic limits take the reset from the current time, so the
+        retry's resets_at moves. An episode is therefore per account: after
+        one abort, a held wake on that account is left to hold until the
+        reset stored at that abort has passed (an account switch names a new
+        account), so the queue waits instead of looping abort and retry. The
+        stored reset is never extended by a later attempt. A missing or past
+        reset uses zeta's own unknown-reset delay. Residual race as in
+        _abort_if_proven: the turn can end and another start before zeta
         handles the abort.
         """
-        if self._live_episode == self._wake_abort_episode:
+        account, reset = self._live_episode or (None, None)
+        current = datetime.now(UTC)
+        until = self._wake_abort_until.get(account)
+        if until is not None and current < until:
             return
-        self._wake_abort_episode = self._live_episode
+        if reset is None or reset <= current:
+            reset = current + UNKNOWN_RESET
+        self._wake_abort_until[account] = reset
         _LOG.warning("main thread stopping a held turn no event owns")
         result = await client.call("abort", scope="foreground")
         if type(result.get("aborted")) is not bool or "skipped" in result:
