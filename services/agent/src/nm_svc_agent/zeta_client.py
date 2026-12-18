@@ -553,6 +553,9 @@ class MainThreadRunner:
         self._live_turn = None
         self._usage_limits = {}
         self.steps = ObservedSteps()
+        # A restricted new root retires its operation id once per process, so
+        # retries after the block reuse one root instead of creating one each.
+        self._retired_restricted = False
 
     def connection_status(self):
         client = self._client
@@ -671,7 +674,7 @@ class MainThreadRunner:
         session = (await self.thread.checkpoint())["session_id"]
         active = await self.thread.active()
         delivery = active.delivery_id if active else "unowned"
-        id = uuid4().hex  # also the relay.send operation id
+        id = uuid4().hex
         scope = (self.thread.conversation_id, session, delivery)
 
         def row(kind, summary, result=None):
@@ -690,7 +693,6 @@ class MainThreadRunner:
         return await audit.execute(
             self.tools.registry,
             validated,
-            id,
             lambda result: self.thread._db(
                 row(
                     "result", audit.result_summary(result, validated.read_after), result
@@ -929,7 +931,9 @@ class MainThreadRunner:
             if restricted:
                 # A new root inherits the home policy; it must offer every tool.
                 # The next attempt, after a fix, must not get this root again.
-                await self.thread.retire_operation(operation)
+                if not self._retired_restricted:
+                    self._retired_restricted = True
+                    await self.thread.retire_operation(operation)
                 raise Unavailable(
                     "new root lacks the full toolset", "session_tools_restricted"
                 )

@@ -132,13 +132,16 @@ def harness(monkeypatch):
             raise ValueError
         return valid
 
-    def execute(validated, id):
+    def execute(validated):
         assert validated is valid
-        # The dispatched row commits before the effect.
-        assert rows(
-            "SELECT type FROM audit_events WHERE id=?", (id + ":dispatched",)
-        ) == [{"type": "dispatched"}]
-        calls.append(id)
+        # The dispatched row commits before the effect, and has no result yet.
+        dispatched = rows(
+            """SELECT d.id FROM audit_events d WHERE d.type='dispatched'
+            AND NOT EXISTS (SELECT 1 FROM audit_events r
+                WHERE r.id=substr(d.id,1,length(d.id)-11)||':result')"""
+        )
+        assert len(dispatched) == 1
+        calls.append(dispatched[0]["id"].removesuffix(":dispatched"))
         return {"done": True}
 
     monkeypatch.setattr(tools.registry, "prepare_write", prepare)
@@ -284,10 +287,10 @@ def test_mutation_dispatch_never_repeats_after_uncertainty(
             original = tools.registry.execute_write
             loop = asyncio.get_running_loop()
 
-            def external(value, operation):
+            def external(value):
                 if fault == "before":
                     raise OSError("before effect")
-                result = original(value, operation)
+                result = original(value)
                 if fault == "after":
                     raise OSError("ack lost")
                 if fault == "suspend":

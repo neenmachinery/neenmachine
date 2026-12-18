@@ -25,8 +25,6 @@ export const toolVerbs = {
   'board.scene': ['Reading board', 'Read board', 'boards'],
   'board.history': ['Reading board history', 'Read board history', 'board history'],
   'artifact_trash.list': ['Checking artifact trash', 'Checked artifact trash', 'artifact trash'],
-  'relay.addresses': ['Listing relay addresses', 'Listed relay addresses', 'relay addresses'],
-  'relay.inbox': ['Reading relay inbox', 'Read relay inbox', 'relay inbox'],
   'activity.list': ['Checking activity', 'Checked activity', 'activity'],
   'activity.get': ['Reading activity details', 'Read activity details', 'activity'],
   'ticket.comment.create': ['Adding comment', 'Added comment'],
@@ -37,7 +35,6 @@ export const toolVerbs = {
   'board.undo': ['Undoing board change', 'Undid board change'],
   'page.publish': ['Publishing page', 'Published page'],
   'page.update': ['Updating page', 'Updated page'],
-  'relay.send': ['Sending relay message', 'Sent relay message'],
 } as const satisfies Record<string, readonly [running: string, done: string, source?: string]>
 
 export function toolWords(name: string): readonly [running: string, done: string, source?: string] {
