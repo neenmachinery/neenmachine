@@ -238,3 +238,25 @@ def test_send_text_carries_only_a_uuid_reply_target():
     assert fake.calls == []
     assert client.send_text(CHAT, "hi", "k1", OURS) == sent
     assert json.loads(fake.calls[0][2])["message"]["reply_to"] == {"message_id": OURS}
+
+
+def test_a_retried_threaded_text_stays_threaded():
+    async def check():
+        linq = ThreadLinq()
+        main, service, adapter, _, clock = await setup(linq)
+        event = await texted(adapter, linq, clock, 1, "one")
+        await running(main, event["id"])
+        assert await thread(service) == {"threaded": True}
+        await reply(main, event["id"], "answer")
+        await adapter.drain()
+        sent = linq.ids[linq.posts[-1]]
+        linq.records[sent] = {"id": sent, "delivery_status": "failed"}
+        clock.advance(minutes=1)
+        await adapter.poll()
+        await adapter.drain()
+        assert [b["parts"][0]["value"] for b in linq.bodies] == ["answer", "answer"]
+        first, retry = linq.bodies
+        assert retry["idempotency_key"] != first["idempotency_key"]
+        assert retry["reply_to"] == first["reply_to"] is not None
+
+    asyncio.run(within(check()))

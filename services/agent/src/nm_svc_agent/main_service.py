@@ -23,7 +23,13 @@ from nm_core.agent import ACCOUNT_PROVIDERS
 from nm_core.db import DatabaseBusy
 
 from . import accounts, context
-from .conversations import _MESSAGES, EVENT_BLOCK, _Database, snippet_parts
+from .conversations import (
+    _MESSAGES,
+    EVENT_BLOCK,
+    _Database,
+    message,
+    snippet_parts,
+)
 from .imessage import IMessageAdapter
 from .main_thread import (
     ChannelEvent,
@@ -276,6 +282,24 @@ class MainThreadService:
         receipt = await self.runner.enqueue(event)
         self._nudge()
         return receipt
+
+    async def note(self, id, text) -> bool:
+        """Add one host notice row to the main transcript and show it live.
+
+        True when the row is new; a repeat with the same id adds nothing."""
+        conversation = self.thread.conversation_id
+        value = message(id, "notice", text)
+
+        def write(db):
+            if db.execute("SELECT 1 FROM messages WHERE id=?", (id,)).fetchone():
+                return False
+            _Database._put(db, conversation, value)
+            return True
+
+        if not await self.thread._db(write, write=True):
+            return False
+        await self._publish(conversation, "message", value)
+        return True
 
     async def submit_web(self, text, delivery_id, actor, context_ref) -> dict:
         """Admit one web message; the same delivery id returns the same receipt."""

@@ -65,6 +65,8 @@ class TapLinq(FakeLinq):
                 self.reactions.append((id, json.loads(body)))
                 answer = {"message": "Reaction processed", "status": "accepted"}
                 return 200, {}, json.dumps(answer).encode()
+            if id in self.ids.values():  # a sent text: its delivery status GET
+                return super().__call__(method, target, body, headers, deadline)
             self.reads.append(id)
             if self.read_fail:
                 status, payload = self.read_fail.pop(0)

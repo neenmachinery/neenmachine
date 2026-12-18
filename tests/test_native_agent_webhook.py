@@ -84,12 +84,14 @@ class Listener:
 
     def __init__(self, environ=None, awake=True):
         self.wakes = 0
+        self.failed = []
         self.reactions = []
         self.awake = awake
         environ = {SECRET_ENV: SECRET} if environ is None else environ
         self.hooks = Webhooks(
             {
                 "message.received": lambda _data: self._wake(),
+                "message.failed": self._failed,
                 "reaction.added": self._react,
             },
             environ=environ,
@@ -99,6 +101,10 @@ class Listener:
     def _wake(self):
         self.wakes += 1
         return self.awake
+
+    def _failed(self, data):
+        self.failed.append(data)
+        return self._wake()
 
     def _react(self, data):
         self.reactions.append(data)
@@ -241,10 +247,16 @@ def test_other_events_and_a_disabled_channel_are_recorded_without_wake():
                 reply = await send(listener.port, request(body=other, headers=headers))
                 assert reply == (200, b"ok") and listener.wakes == 0
             assert receipts() == 2
+            # A failed send wakes the poll too: it checks recent delivery status.
+            failed = json.dumps({"event_type": "message.failed"}).encode()
+            headers = signed(failed, id="msg_failed")
+            reply = await send(listener.port, request(body=failed, headers=headers))
+            assert reply == (200, b"ok") and listener.wakes == 1
+            assert listener.failed == [None] and receipts() == 3
         async with Listener(awake=False) as off:
             headers = signed(id="msg_2")
             assert (await send(off.port, request(headers=headers)))[0] == 200
-            assert receipts() == 3  # recorded; the stopped channel wakes nothing
+            assert receipts() == 4  # recorded; the stopped channel wakes nothing
 
     asyncio.run(within(check()))
 
@@ -393,7 +405,7 @@ def test_wakes_during_a_poll_coalesce_into_one_more_poll(monkeypatch):
         task = asyncio.create_task(adapter.run(stop))
         try:
             await wait_for(lambda: linq.chat_reads == reads + 1)  # held in a poll
-            assert all([adapter.wake(), adapter.wake(), adapter.wake()])
+            assert all(adapter.wake() for _ in range(3))
             linq.gate.set()
             await wait_for(lambda: linq.chat_reads == reads + 2)
             await asyncio.sleep(0.3)
@@ -442,6 +454,7 @@ def test_subscribe_saves_the_secret_to_env_and_never_prints_it(tmp_path, capsys)
         "target_url": "https://example.invalid/webhooks/linq?version=2026-02-03",
         "subscribed_events": [
             "message.received",
+            "message.failed",
             "reaction.added",
             "chat.typing_indicator.started",
             "chat.typing_indicator.stopped",
@@ -546,13 +559,17 @@ def test_subscribe_again_adds_missing_events_in_place(tmp_path):
     assert json.loads(fake.calls[1][2]) == {
         "subscribed_events": [
             "message.received",
+            "message.failed",
             "reaction.added",
             "chat.typing_indicator.started",
             "chat.typing_indicator.stopped",
         ]
     }
     assert env.read_text() == f"{SECRET_ENV}={SECRET}\n"  # the secret stays
-    assert "added reaction.added,chat.typing_indicator.started" in out.getvalue()
+    assert (
+        "added message.failed,reaction.added,chat.typing_indicator.started"
+        in out.getvalue()
+    )
 
     # Up to date: nothing is sent, and a rerun is not an error.
     full = subscription(subscribed_events=list(imessage.SUBSCRIBED_EVENTS))

@@ -3,8 +3,9 @@
 A dedicated loopback listener serves exactly `POST LINQ_WEBHOOK_PATH`. It checks
 the Standard Webhooks signature, records the webhook id durably, answers 200, and
 then hands the event to the handler for its `event_type` (a `message.received`
-wakes the iMessage poll; a `reaction.added` also names the message it is on, a
-hint of which message the poll reads from the API). It never reads a message from
+wakes the iMessage poll, a `message.failed` also the delivery check, and a
+`reaction.added` also names the message it is on, a hint of which message the
+poll reads from the API). It never reads a message from
 the payload: the poll reads every message from the Linq API, so webhook and poll
 dedupe by construction. Only `event_type` and the `data` object passed to its
 handler are read from the body; an event type without a handler is acked and
@@ -45,6 +46,7 @@ LINGER_SECONDS = 1
 CONCURRENCY = 8
 KEEP = timedelta(hours=24)
 WAKE_EVENT = "message.received"
+MESSAGE_FAILED = "message.failed"
 REACTION_EVENT = "reaction.added"
 COUNT_CAP = 2**31 - 1
 
