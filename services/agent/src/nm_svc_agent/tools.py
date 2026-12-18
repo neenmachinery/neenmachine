@@ -17,7 +17,6 @@ from .registry import (
     RegistryError,
     decode_params,
 )
-from .relay import Relay
 
 MCP_PATH = "/agent/api/mcp"
 NM_QUERY, NM_WRITE, NM_DESCRIBE = "nm_query", "nm_write", "nm_describe"
@@ -90,7 +89,6 @@ def failure(code, name=None, *, issues=(), read_after=None):
             "unknown_resource": "Choose a name from the resource or describe enum.",
             "unknown_action": "Choose a name from the action enum.",
             "wrong_tool": "This name is not available through that tool.",
-            "not_enrolled": "Enroll the agent's relay participant on the host.",
             "outcome_unknown": "The action may have run.",
             "conflict": "The target has changed.",
         }.get(code, code.replace("_", " ").capitalize() + "."),
@@ -123,8 +121,7 @@ class Tools:
         self.binding = None
         self.mutate = None
         self.read_slots = asyncio.Semaphore(4)
-        self.relay = Relay(manifests.get("relay"))
-        self.registry = Registry(manifests, self.relay)
+        self.registry = Registry(manifests)
 
     def begin_main(self, conversation, mutate):
         self.mutate = mutate

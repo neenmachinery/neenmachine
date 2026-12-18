@@ -17,7 +17,8 @@ from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT
 from nm_platform.agent_zeta import NAME, launch
 from nm_platform.render import agent_plist
-from nm_svc_agent import context, relay
+from nm_svc_agent import context
+from nm_svc_agent import upstream as transport
 from nm_svc_agent.tools import MCP_PATH, Tools
 
 
@@ -70,7 +71,7 @@ def mcp_value(response):
 def test_generic_mcp_tools_describe_and_fail_closed(mcp, monkeypatch):
     tools, app = mcp
     upstream = MagicMock(side_effect=AssertionError("validation opened a connection"))
-    monkeypatch.setattr(relay, "HTTPConnection", upstream)
+    monkeypatch.setattr(transport, "HTTPConnection", upstream)
     headers = bind(tools, "test")[0]["headers"]
     with TestClient(app, headers=headers) as client:
         listed = client.post(
@@ -88,7 +89,7 @@ def test_generic_mcp_tools_describe_and_fail_closed(mcp, monkeypatch):
             entry["inputSchema"]["properties"] for entry in definitions
         ]
         reads, writes = query["resource"]["enum"], write["action"]["enum"]
-        assert len(reads) == 23 and len(writes) == 12
+        assert len(reads) == 21 and len(writes) == 11
         assert set(describe["name"]["enum"]) == set(reads) | set(writes)
         assert set(reads).isdisjoint(writes)
         assert query["params"] == write["params"] == {"type": "object"}
@@ -194,7 +195,7 @@ def call_task_tool(monkeypatch):
         connection = MagicMock()
         connection.request.side_effect = request
         monkeypatch.setattr(
-            "nm_svc_agent.relay.HTTPConnection", lambda *a, **kw: connection
+            "nm_svc_agent.upstream.HTTPConnection", lambda *a, **kw: connection
         )
         tools = Tools({m.name: m for m in discover(REPO_ROOT)})
         app = FastAPI()
@@ -318,16 +319,6 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
         "yolo": True,
     }
     assert os.fspath(exe) in plist["ProgramArguments"]
-
-
-def test_relay_enrollment_keeps_bearer_private(monkeypatch):
-    secret = "b" * 43
-    monkeypatch.setattr(relay, "request", lambda *args: (201, {"bearer": secret}))
-    relay.enroll("a" * 43, None)
-    assert relay.relay_file().stat().st_mode & 0o777 == 0o600
-    assert relay.load_bearer() == secret
-    relay.relay_file().chmod(0o644)
-    assert relay.load_bearer() is None
 
 
 @pytest.mark.parametrize(

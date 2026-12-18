@@ -27,15 +27,13 @@ async def lifespan(app):
     app.state.main_thread = service
     stop = asyncio.Event()
     task = asyncio.create_task(service.run(stop))
-    relay = asyncio.create_task(tools.relay.maintain())
     channel = asyncio.create_task(service.imessage.run(stop))
     try:
         yield
     finally:
         stop.set()
         channel.cancel()
-        relay.cancel()
-        await asyncio.gather(task, relay, channel, return_exceptions=True)
+        await asyncio.gather(task, channel, return_exceptions=True)
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None, redirect_slashes=False)
