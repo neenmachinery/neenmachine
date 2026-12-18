@@ -31,7 +31,7 @@ from .render import (
     service_plist,
 )
 from .scaffold import create, next_port, register
-from .serve import expose, unexpose
+from .serve import expose, gateway_origin, unexpose
 
 REPO = Path(__file__).resolve().parents[3]
 # Default-deny: every other command may change live state and runs only from DEPLOY.
@@ -248,7 +248,7 @@ def run(args: argparse.Namespace) -> int | None:
             REPO,
             local_path(data_dir(), home),
             args.machine,
-            os.environ.get("NM_PAGES_ORIGIN", ""),
+            gateway_origin(os.environ),
         )
 
     if args.command == "unexpose":

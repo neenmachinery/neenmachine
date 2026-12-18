@@ -37,6 +37,20 @@ def serve_plan(manifests: Mapping[str, Manifest], env: Mapping[str, str]) -> Ser
     return ServePlan(origin, gateway, ports.pages)
 
 
+def gateway_origin(env: Mapping[str, str]) -> str:
+    """The tailnet origin of the Caddy gateway: Serve's HTTPS 443 mapping.
+
+    Serve shares one host on two ports; NM_PAGES_ORIGIN names that host with
+    the pages port, so the gateway is the same host on GATEWAY_HTTPS.
+    """
+    pages, _ = pages_origins(env.get("NM_PAGES_ORIGIN", ""))
+    host = pages.removeprefix("https://").rsplit(":", 1)[0]
+    # 443 is the https default port, which an origin omits.
+    return (
+        f"https://{host}" if GATEWAY_HTTPS == 443 else f"https://{host}:{GATEWAY_HTTPS}"
+    )
+
+
 def serve_command(env: Mapping[str, str], *args: str) -> list[str]:
     return [env.get("NM_TAILSCALE") or TAILSCALE, "serve", *args]
 

@@ -337,11 +337,8 @@ def test_agent_relay_enroll_reads_token_in_zeta_at_the_gateway_origin(
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(agent_zeta.subprocess, "run", run)
-    with pytest.raises(ValueError, match="NM_PAGES_ORIGIN"):
-        agent_zeta.relay_enroll(tmp_path, data, "nm-agent", "https://host:443")
-    assert calls == []
-    origin = "https://Machine.example.ts.net:10000"
-    assert agent_zeta.relay_enroll(tmp_path, data, "nm-agent", origin) == 0
+    gateway = "https://machine.example.ts.net"
+    assert agent_zeta.relay_enroll(tmp_path, data, "nm-agent", gateway) == 0
     env = {
         "HOME": str(data / "agent/home"),
         "PATH": "/usr/bin:/bin",
@@ -506,3 +503,12 @@ def test_scratch_probe_requires_main_thread_features(tmp_path):
         assert error.value.cause == "protocol_mismatch"
 
     run_peer(tmp_path, check)
+
+
+def test_relay_server_is_the_gateway_origin_not_the_pages_listener():
+    from nm_platform.serve import gateway_origin
+
+    pages = {"NM_PAGES_ORIGIN": "https://Machine.example.ts.net:10000"}
+    assert gateway_origin(pages) == "https://machine.example.ts.net"
+    with pytest.raises(ValueError, match="NM_PAGES_ORIGIN"):
+        gateway_origin({})

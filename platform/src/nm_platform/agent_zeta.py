@@ -14,7 +14,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from nm_core.agent import ACCOUNT_PROVIDERS, socket_path
-from nm_core.pages import pages_origins
 
 from .render import agent_plist
 
@@ -205,14 +204,13 @@ def login(repo, data, provider, account):
     return subprocess.run(args, check=False, cwd=env["HOME"], env=env).returncode
 
 
-def relay_enroll(repo, data, machine, origin):
+def relay_enroll(repo, data, machine, gateway):
     """Enroll the private zeta home in relay at the gateway origin.
 
     zeta reads the one-use token from a hidden prompt or one stdin line and
     writes only $ZETA_HOME/secrets/relay.json (0600); the token is never an
     argument and is never printed.
     """
-    _, gateway = pages_origins(origin)
     executable, env = _private_zeta(repo, data)
     args = [str(executable), "relay", "enroll", "--server", gateway]
     args += ["--machine", machine]

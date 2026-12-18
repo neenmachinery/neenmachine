@@ -407,7 +407,9 @@ def test_only_the_deploy_checkout_changes_live_state(
     monkeypatch.setattr(cli.subprocess, "run", subprocess_run)
     monkeypatch.setattr(cli.agent_zeta, "login", lambda *_: live.append("login"))
     monkeypatch.setattr(
-        cli.agent_zeta, "relay_enroll", lambda *_: live.append("relay_enroll")
+        cli.agent_zeta,
+        "relay_enroll",
+        lambda _repo, _data, machine, gateway: live.append(("relay", machine, gateway)),
     )
     extra = {
         "agent-login": ["codex"],
@@ -419,6 +421,10 @@ def test_only_the_deploy_checkout_changes_live_state(
 
     if repo == deploy:
         assert live, f"nm {command} must run from the deploy checkout"
+        if command == "agent-relay-enroll":
+            # The relay is on the gateway (Serve 443), not the :10000 pages listener.
+            gateway = "https://node.example.invalid"
+            assert live == [("relay", "neenmachine-agent", gateway)]
     else:
         assert live == [], f"nm {command} changed live state from {repo}"
         assert str(deploy) in capsys.readouterr().err, "the error names the deploy path"
