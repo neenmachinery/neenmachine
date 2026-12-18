@@ -35,12 +35,15 @@ from urllib.parse import urljoin, urlsplit
 
 from nm_core.config import data_dir
 
+from .transcribe import Transcript
+
 CDN_HOST = "cdn.linqapp.com"
 FILE_CAP = 25 * 1024 * 1024
 MESSAGE_CAP = 50 * 1024 * 1024
 MAX_FILES = 10  # media parts saved per message; the rest get one line
 DEADLINE_SECONDS = 120  # one whole download, redirects included
 MESSAGE_DEADLINE_SECONDS = 240  # every download of one message
+TRANSCRIBE_DEADLINE_SECONDS = 600  # later voice notes of one message start by then
 TIMEOUT_SECONDS = 20  # one socket operation
 MAX_REDIRECTS = 3
 READ_SIZE = 64 * 1024
@@ -204,7 +207,9 @@ def _size(n: int) -> str:
 
 
 def _save_one(item: Media, n: int, directory: Path, budget: int, opener, clock, limit):
-    """Save one part; return its event line, outcome, and size (None if not saved)."""
+    """Save one part; return its event line, outcome, and size (None if not saved).
+
+    A saved voice note's line is replaced by `_voice_line` after every download."""
     if item.mime_type is None:
         return f"[attachment {n}: unsupported type, not saved]", "unsupported", None
     voice = " voice note" if item.mime_type.startswith("audio/") else ""
@@ -234,11 +239,30 @@ def _save_one(item: Media, n: int, directory: Path, budget: int, opener, clock, 
             "failed",
             None,
         )
-    note = ", not yet transcribed" if voice else ""
-    line = (
-        f"[attachment {n}: {item.mime_type}{voice}{note}, {_size(size)}, path {path}]"
+    return (
+        f"[attachment {n}: {item.mime_type}, {_size(size)}, path {path}]",
+        outcome,
+        size,
     )
-    return line, outcome, size
+
+
+def _clock_time(seconds: float) -> str:
+    seconds = round(seconds)
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def _voice_line(n, mime, size, path, transcript: Transcript | None) -> str:
+    head = f"[voice note {n}: "
+    if transcript is None:
+        return f"{head}{mime}, {_size(size)}, path {path}, transcript unavailable]"
+    heard = "transcript"
+    if transcript.heard + 1 < transcript.seconds:
+        heard = f"transcript of the first {_clock_time(transcript.heard)}"
+    text = transcript.text or "(no speech heard)"
+    return (
+        f"{head}{_clock_time(transcript.seconds)}, {_size(size)}, path {path}, "
+        f"{heard}: {text}]"
+    )
 
 
 def save(
@@ -248,15 +272,18 @@ def save(
     inbox: Path | None = None,
     opener: Callable = CdnResponse,
     clock: Callable[[], float] = time.monotonic,
+    transcribe: Callable[[Path], Transcript | None] = lambda path: None,
 ) -> list[str]:
     """Save a message's media and return one event line per part.
 
     Never raises for one part: a failed or refused part gets a line saying it could
-    not be saved, so the message's text and later parts are kept."""
+    not be saved, so the message's text and later parts are kept. Saved voice notes
+    are transcribed after every download, so a slow transcription never shortens
+    a later download's deadline; a failed one still keeps the saved path."""
     if not _DIGEST.fullmatch(digest):
         raise ValueError("digest")
     inbox = root() if inbox is None else inbox
-    lines, used, outcomes, sizes = [], 0, [], []
+    lines, used, outcomes, sizes, voices = [], 0, [], [], []
     limit = clock() + MESSAGE_DEADLINE_SECONDS
     directory = inbox / digest
     for n, item in enumerate(items[:MAX_FILES], 1):
@@ -268,6 +295,13 @@ def save(
         if size is not None:
             used += size
             sizes.append(size)
+            if item.mime_type.startswith("audio/"):
+                voices.append((n, item.mime_type, size))
+    limit = clock() + TRANSCRIBE_DEADLINE_SECONDS
+    for n, mime, size in voices:
+        path = directory / f"{n}.{TYPES[mime]}"
+        transcript = transcribe(path) if clock() < limit else None
+        lines[n - 1] = _voice_line(n, mime, size, path, transcript)
     if len(items) > MAX_FILES:
         lines.append(f"[{len(items) - MAX_FILES} more attachments not saved]")
     _LOG.info(

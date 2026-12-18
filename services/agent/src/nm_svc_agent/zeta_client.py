@@ -898,10 +898,6 @@ class MainThreadRunner:
         elif event in ("agent_end", "error", "turn_aborted"):
             self._live_turn = None
         elif event == "account_limit" and self._live_turn and isinstance(data, dict):
-            reset = data.get("reset_local")
-            notice = "out of usage"
-            if isinstance(reset, str) and reset.isprintable() and 0 < len(reset) <= 80:
-                notice += f" until {reset}"
             alternative = data.get("alternative")
             if (
                 not isinstance(alternative, str)
@@ -910,7 +906,9 @@ class MainThreadRunner:
                 or data.get("action") == "none"
             ):
                 alternative = None
-            self._usage_limits[self._live_turn] = UsageLimit(notice, alternative)
+            self._usage_limits[self._live_turn] = UsageLimit(
+                accounts.limit_notice(data), alternative
+            )
 
     async def _on_local_wake(self, client, session):
         self.wake.clear()
