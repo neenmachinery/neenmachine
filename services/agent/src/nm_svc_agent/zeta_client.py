@@ -420,6 +420,17 @@ class Client:
             pass
 
 
+# Seconds between joins after a retryable state_unavailable, before a block.
+HISTORY_RETRY_DELAYS = (0.5, 1, 2)
+
+
+def _history_gap(exc):
+    return exc.code == -32005 and exc.data == {
+        "code": "state_unavailable",
+        "retryable": True,
+    }
+
+
 async def negotiate(client):
     required = (*FEATURES, *MAIN_FEATURES)
     info = await client.call(
@@ -1020,18 +1031,33 @@ class MainThreadRunner:
             raise ThreadInvariant("confirmed delivery disappeared")
         return active, outcome
 
+    @staticmethod
+    async def _join(client, session):
+        """Join history; retry a refused join on this connection first.
+
+        A dropped controller can end the running turn, so a retryable read gap
+        before any subscription exists is retried here. A gap after the join
+        blocks as before: a second join would replace the live stream.
+        """
+        for delay in HISTORY_RETRY_DELAYS:
+            try:
+                return await client.call(
+                    "session_history_and_subscribe", session_id=session
+                )
+            except Rejected as exc:
+                if not _history_gap(exc):
+                    raise
+                _LOG.warning("main thread history unavailable; retrying the join")
+                await asyncio.sleep(delay)
+        return await client.call("session_history_and_subscribe", session_id=session)
+
     async def _replay(self, client, session, old_stream):
         try:
-            joined = await client.call(
-                "session_history_and_subscribe", session_id=session
-            )
+            joined = await self._join(client, session)
             stream, idle, frames = _replay_status(joined, old_stream)
             rows = await self._history(client, session, joined)
         except Rejected as exc:
-            if exc.code == -32005 and exc.data == {
-                "code": "state_unavailable",
-                "retryable": True,
-            }:
+            if _history_gap(exc):
                 raise Unavailable(
                     "active history unavailable", "history_state_unavailable"
                 ) from None

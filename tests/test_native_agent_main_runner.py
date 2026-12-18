@@ -3725,3 +3725,41 @@ def test_turn_without_reply_or_requested_stop_gets_one_failure_notice(
             assert (await main.checkpoint())["block"] is None
 
     run_peer(tmp_path, test, StopPeer)
+
+
+def test_transient_history_unavailable_keeps_the_controller(tmp_path, monkeypatch):
+    """Live 2026-12-18: one retryable state_unavailable on the join dropped the
+    controller in the middle of a turn. Retry the join on the same connection."""
+    monkeypatch.setattr(zeta_client, "HISTORY_RETRY_DELAYS", (0, 0), raising=False)
+
+    class FlakyPeer(MainPeer):
+        def __init__(self):
+            super().__init__()
+            self.flaky = 0
+
+        def apply(self, method, params):
+            if method == "session_history_and_subscribe" and self.flaky:
+                self.flaky -= 1
+                return {
+                    "error": {
+                        "code": -32005,
+                        "message": "state unavailable",
+                        "data": {"code": "state_unavailable", "retryable": True},
+                    }
+                }
+            return super().apply(method, params)
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        hellos = [m for m, _ in peer.calls].count("hello")
+        peer.flaky = 2
+        item = await main.enqueue(inbound("steady"))
+        runner = runner_for(await MainThread.open(), path)
+        await asyncio.wait_for(runner.run(until_idle()), 10)
+        await assert_runner_closed(peer, runner)
+        assert [m for m, _ in peer.calls].count("hello") == hellos + 1
+        assert (await main.checkpoint())["block"] is None
+        assert peer.sends == [item.delivery_id]
+
+    run_peer(tmp_path, test, FlakyPeer)
