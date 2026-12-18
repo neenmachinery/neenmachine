@@ -31,6 +31,7 @@ class AccountPeer(MainPeer):
         self.account = "codex:default"
         self.limits = []
         self.limit_text = None
+        self.limit_fields = {"reset_known": True}
         self.limited_frames = []
         self.busy_at_switch = None
 
@@ -104,6 +105,7 @@ class AccountPeer(MainPeer):
                         "alternative": alternative,
                         "action": "switch" if alternative else "accounts",
                         "reset_local": "dec 22 09:30 pst",
+                        **self.limit_fields,
                     },
                 ),
                 ("error", {}),
@@ -232,6 +234,57 @@ def test_usage_limit_after_a_reply_keeps_that_reply(tmp_path, alternative, chann
     run_peer(tmp_path, check, AccountPeer)
 
 
+@pytest.mark.parametrize(
+    ("fields", "notice"),
+    [
+        (
+            {"reset_known": True, "detail": "ignored with a known reset"},
+            "out of usage until dec 22 09:30 pst",
+        ),
+        ({"reset_known": False}, "out of usage; the provider gave no reset time"),
+        (
+            {
+                "reset_known": False,
+                "detail": "You're out of extra usage. Add more at "
+                "claude.ai/settings/usage?token=abc123 and keep going.",
+            },
+            (
+                "out of usage; the provider gave no reset time (You're out of extra "
+                "usage. Add more at claude.ai/settings/usage?token=[redacted] and "
+                "keep going.)"
+            ),
+        ),
+        (
+            {"reset_known": False, "detail": "x" * 301},
+            "out of usage; the provider gave no reset time",
+        ),
+        (
+            {"reset_known": False, "detail": "two\nlines"},
+            "out of usage; the provider gave no reset time",
+        ),
+        ({}, "out of usage; the provider gave no reset time"),
+    ],
+    ids=["known", "unknown", "detail", "long-detail", "multiline-detail", "absent"],
+)
+def test_usage_limit_notice_names_a_reset_only_when_known(tmp_path, fields, notice):
+    """zeta 0642b1e (ZETA-537): without a known reset, `reset_local` is only
+    zeta's next check time; the notice must not present it as a reset."""
+
+    async def check(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        item = await main.enqueue(inbound("first", channel="imessage"))
+        peer.limits = [None]
+        peer.limit_fields = fields
+        await runner_for(main, path).run(until_idle())
+        assert outbound() == [
+            {"event_id": item.id, "channel": "imessage", "payload": notice}
+        ]
+        assert (await main.ended(item.id))["reason"] == "account_limit"
+
+    run_peer(tmp_path, check, AccountPeer)
+
+
 def test_web_switch_uses_resident_controller(tmp_path):
     async def check(peer, path):
         _main, service, http, _ = await mounted(path)
@@ -310,6 +363,25 @@ class HoldPeer(StopPeer, AccountPeer):
         return super().apply(method, params)
 
 
+def held_record(delivery, account):
+    """zeta 0642b1e (ZETA-539): a stopped hold keeps one failed assistant row
+    per hold episode before its user_stop turn end (the `failed_turn` shape in
+    serve-protocol `session_history`). It has no content: it is no reply."""
+    return {
+        "id": f"held-{delivery}",
+        "role": "assistant",
+        "content": [],
+        "tool_result": None,
+        "failed_turn": {
+            "code": "subscription_limit",
+            "message": f"{account} · 2 held attempts, 2026-12-21 01:00–01:05 UTC, "
+            "stopped during the hold · You're out of extra usage. (req_011Test)",
+            "provider_error": True,
+        },
+    }
+
+
+@pytest.mark.parametrize("record", [False, True], ids=["bare", "held-record"])
 @pytest.mark.parametrize("negotiated", [False, True], ids=["pin", "conditional"])
 @pytest.mark.parametrize(
     ("alternative", "retry_held"),
@@ -317,9 +389,12 @@ class HoldPeer(StopPeer, AccountPeer):
     ids=["notice", "retry", "retry-held"],
 )
 def test_held_usage_limit_is_aborted_then_recovered(
-    tmp_path, negotiated, alternative, retry_held
+    tmp_path, negotiated, alternative, retry_held, record
 ):
-    """A held turn never blocks the queue: abort it, then retry or notify once."""
+    """A held turn never blocks the queue: abort it, then retry or notify once.
+
+    With the held-attempt record the outcome is the same: one text, and the
+    record is neither a reply nor a second notice."""
 
     async def check(peer, path):
         if negotiated:
@@ -329,13 +404,16 @@ def test_held_usage_limit_is_aborted_then_recovered(
         main = await MainThread.open()
         await open_root(peer, path, main)
         item = await main.enqueue(inbound("held", channel="imessage"))
-        peer.on_abort = lambda: peer.history.extend(
-            ended_turn(f"delivery-{peer.sends[-1]}", "user_stop")
-        )
         limits = [
             ("anthropic:default", alternative, "dec 21 01:00 est"),
             ("anthropic:other", "anthropic:default", "dec 22 02:00 est"),
         ]
+        peer.on_abort = lambda: peer.history.extend(
+            [
+                *([held_record(peer.sends[-1], peer.account)] if record else []),
+                *ended_turn(f"delivery-{peer.sends[-1]}", "user_stop"),
+            ]
+        )
         runner = runner_for(await MainThread.open(), path)
         task = asyncio.create_task(runner.run(until_idle()))
         try:
@@ -362,6 +440,7 @@ def test_held_usage_limit_is_aborted_then_recovered(
                         "alternative": other,
                         "action": "switch" if other else "accounts",
                         "reset_local": reset,
+                        "reset_known": True,
                     },
                 )
             await within(task)
@@ -382,6 +461,11 @@ def test_held_usage_limit_is_aborted_then_recovered(
         await main.ack_outbound("imessage", out.id)
         assert await main.next_outbound("imessage") is None
         assert (await main.checkpoint())["block"] is None
+        assert [
+            r["text"] for r in rows("SELECT text FROM messages WHERE role='assistant'")
+        ] == ([out.payload] if alternative and not retry_held else []), (
+            "the held record is not a reply"
+        )
 
     run_peer(tmp_path, check, HoldPeer)
 
@@ -418,6 +502,7 @@ class LimitedWakePeer(HoldPeer):
                 "alternative": "codex:other",
                 "action": "switch",
                 "reset_local": "dec 21 01:00 est",
+                "reset_known": True,
             },
         )
         # The runner reads account_limit before the error arrives.
@@ -506,6 +591,7 @@ def test_limited_wake_before_a_running_delivery_aborts_only_its_hold(tmp_path):
                     "account": "codex:default",
                     "action": "accounts",
                     "reset_local": "dec 21 01:00 est",
+                    "reset_known": True,
                 },
             )
             await within(task)
@@ -562,6 +648,7 @@ def test_requested_stop_of_a_held_turn_wins_over_the_limit(tmp_path, requester):
                     "alternative": "anthropic:other",
                     "action": "switch",
                     "reset_local": "dec 21 01:00 est",
+                    "reset_known": True,
                 },
             )
             await within(aborted.wait())
