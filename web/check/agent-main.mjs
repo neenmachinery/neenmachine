@@ -140,6 +140,7 @@ async function api(req, res, url) {
   if ((match = path.match(/^\/main\/steps\/([^/]+)$/))) {
     const id = decodeURIComponent(match[1])
     fx.stepReads.push(id)
+    if (fx.stepDelay) await new Promise((resolve) => setTimeout(resolve, fx.stepDelay))
     const live = fx.liveSteps?.[id]
     const found = live ?? stepDetails[id] ?? (id.startsWith('many-') ? { args: { text: id, truncated: false }, result: { text: 'ok', truncated: false, exit_code: null, stdout: null, stderr: null, cwd_after: null, images: 0 } } : undefined)
     return found ? reply(found) : reply({ code: 'not_found', detail: 'no such step' }, 404)
@@ -580,6 +581,89 @@ async function scenarios(browser, origin, viewport) {
       assert.ok(Math.abs(now.top - before.top) <= 2, `${order} / ${place}: focused top ${before.top} -> ${now.top}`)
     }, plan.fixture)
   }
+
+  // NM-254: where the view rests. It pins to the bottom only for new content or a resized box while at the bottom; any
+  // other growth (a toggle, a step detail that loads) keeps it, and the anchor is the focused row only while it is in view.
+  const history = (page) => page.locator('.agent-history')
+  const toBottom = async (page) => {
+    await history(page).evaluate((box) => { box.scrollTop = box.scrollHeight })
+    await page.waitForTimeout(150)
+  }
+  const gap = (page) => history(page).evaluate((box) => box.scrollHeight - box.clientHeight - box.scrollTop)
+  const topOf = (locator) => locator.evaluate((el) => el.getBoundingClientRect().top - document.querySelector('.agent-history').getBoundingClientRect().top)
+  const liveGroup = async (page) => {
+    fx.liveSteps = { 'live-a': { args: { text: 'echo live-a', truncated: false } }, 'live-b': { args: { text: manyLines, truncated: false } } }
+    emit('tool', stepA('running'))
+    emit('tool', stepB('running'))
+    const group = page.locator('.agent-tool-group').filter({ has: page.locator('summary', { hasText: /(^|· )2 steps/ }) }).last()
+    await group.waitFor()
+    await group.locator('summary').first().click()
+    await stepOf(page, 'live-b').waitFor()
+  }
+  const views = {
+    'at the bottom, opening the last step with a 150 ms read keeps its summary in place': async (page) => {
+      await liveGroup(page)
+      await toBottom(page)
+      const summary = stepOf(page, 'live-b').locator('summary').first()
+      const before = await topOf(summary)
+      fx.stepDelay = 150
+      await summary.click()
+      await stepOf(page, 'live-b').getByText('loading…').waitFor()
+      await stepOf(page, 'live-b').locator('pre').first().waitFor()
+      await page.waitForTimeout(300)
+      const now = await topOf(summary)
+      assert.ok(Math.abs(now - before) <= 2, `opened step summary top ${before} -> ${now}`)
+    },
+    'focused step B scrolled out of view: a commit above it keeps the rows in view': async (page) => {
+      await liveGroup(page)
+      await toBottom(page)
+      await stepOf(page, 'live-b').locator('summary').first().click()
+      await stepOf(page, 'live-b').locator('pre').first().waitFor()
+      // Scroll up until B is below the view, then take the first message row in the view as the reference.
+      const ref = await history(page).evaluate(async (box) => {
+        const b = [...document.querySelectorAll('.agent-step summary')].find((s) => s.textContent.includes('echo live-b'))
+        box.scrollTop -= b.getBoundingClientRect().bottom - box.getBoundingClientRect().top + 60
+        await new Promise((resolve) => setTimeout(resolve, 150))
+        const view = box.getBoundingClientRect()
+        const row = [...box.querySelectorAll('ol > li.agent-assistant, ol > li.agent-user')].find((li) => li.getBoundingClientRect().top >= view.top + 8)
+        return row.textContent.slice(0, 40)
+      })
+      const row = page.locator('ol > li').filter({ hasText: ref }).first()
+      assert.ok(await stepOf(page, 'live-b').locator('summary').first().evaluate((el) => el === document.activeElement), 'B keeps focus')
+      const before = await topOf(row)
+      for (const commit of [userRow, stepRow(stepA('done')), stepRow(stepB('done'))]) emit('message', commit)
+      await page.getByText('echo both', { exact: true }).waitFor()
+      await stepOf(page, 'live-b').locator('summary .sr-only', { hasText: 'bash, done' }).waitFor()
+      await page.waitForTimeout(300)
+      const now = await topOf(row)
+      assert.ok(Math.abs(now - before) <= 2, `row ${ref} in view: top ${before} -> ${now}`)
+    },
+    'at the bottom, a new live row and a new reply are followed': async (page) => {
+      await toBottom(page)
+      const groups = await page.locator('.agent-tool-group').count()
+      emit('tool', stepTool('live-new', 'bash', 'running', { args: 'echo new', started_at: settledAt }))
+      await page.waitForFunction((n) => document.querySelectorAll('.agent-tool-group').length === n + 1, groups)
+      await page.waitForTimeout(300)
+      assert.ok(await gap(page) <= 2, `${await gap(page)} px from the bottom after a new live row`)
+      emit('message', message('a-new', 'assistant', `a new reply\n\n${'with **many** lines\n\n'.repeat(12)}`))
+      await page.locator('.agent-assistant', { hasText: 'a new reply' }).locator('strong').last().waitFor()
+      await page.waitForTimeout(300)
+      assert.ok(await gap(page) <= 2, `${await gap(page)} px from the bottom after a new reply`)
+    },
+    'at the bottom, a growing composer and a smaller window keep the view at the bottom': async (page) => {
+      await toBottom(page)
+      const height = () => history(page).evaluate((el) => el.clientHeight)
+      const box = await height()
+      await page.getByLabel('message to the main agent').fill('one\ntwo\nthree\nfour\nfive\nsix')
+      await page.waitForTimeout(300)
+      assert.ok(await gap(page) <= 2, `${await gap(page)} px from the bottom after the composer grew (box ${box} -> ${await height()})`)
+      await page.setViewportSize({ width: viewport.width, height: viewport.height - 150 })
+      await page.waitForTimeout(300)
+      assert.ok(await height() < box, 'the box is smaller')
+      assert.ok(await gap(page) <= 2, `${await gap(page)} px from the bottom after the window shrank`)
+    },
+  }
+  for (const [name, run] of Object.entries(views)) await step(name, run)
 
   await step('steps survive an SSE disconnect (Last-Event-ID) and a reload', async (page) => {
     const group = page.locator('.agent-tool-group').last()
