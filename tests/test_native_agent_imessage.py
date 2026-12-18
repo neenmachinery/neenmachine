@@ -28,6 +28,7 @@ from nm_svc_agent.imessage import (
     inbound,
     parse_time,
     plain,
+    preview_link,
     sender_digest,
     utf16_units,
 )
@@ -526,6 +527,79 @@ def test_send_text_body_and_result():
     assert headers["Content-Type"] == "application/json"
 
 
+def test_send_link_body_and_validation():
+    fake = Fake((200, {"chat_id": CHAT, "message": {"id": MESSAGE}}))
+    key = idempotency_key("outbound-1", 0)
+    url = "https://example.com/a?b=1"
+    assert fake.client().send_link(CHAT, url, key) == MESSAGE
+    ((_, _, body, _),) = fake.calls
+    assert json.loads(body) == {
+        "message": {"parts": [{"type": "link", "value": url}], "idempotency_key": key}
+    }
+    for bad in ("https://host.tail0.ts.net/x", "see https://example.com", "http://a.b"):
+        with pytest.raises(ValueError):
+            fake.client().send_link(CHAT, bad, key)
+    assert len(fake.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://example.com",
+        "  https://example.com/path?q=1#frag\n",
+        "https://sub.example.co.uk/x",
+        "https://8.8.8.8/x",
+        "https://example.com./x",
+    ],
+)
+def test_preview_link_accepts_one_public_https_url(text):
+    assert preview_link(text) == text.strip()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "see https://example.com",
+        "https://example.com\nhttps://example.org",
+        "https://example.com and more",
+        "http://example.com",
+        "https://user:pw@example.com",
+        "https://user@example.com",
+        "https://example.com:8443/x",
+        "https://example.com:443/x",
+        "https://example.com:bad/x",
+        "https://machine.tail0.ts.net/p/1",
+        "https://machine.tail0.ts.net:10000/p/1",
+        "https://localhost/x",
+        "https://app.localhost/x",
+        "https://printer.local/",
+        "https://svc.internal/",
+        "https://nas.lan/",
+        "https://router.home.arpa/",
+        "https://intranet/",
+        "https://127.0.0.1/",
+        "https://10.0.0.5/",
+        "https://192.168.1.2/",
+        "https://169.254.1.1/",
+        "https://100.64.0.1/",
+        "https://127.1/",
+        "https://[::1]/",
+        "https://[fe80::1]/",
+        "https://[fd00::1]/",
+        "https://foo.ts.net\\.example.com/",
+        "https://127.0.0.1\\.example.com/",
+        "https://foo.ts.net%2e/",
+        "https://example.com:/",
+        "https:///path",
+        "https://bücher.example/",
+        "https://example.com/" + "a" * 2048,
+        "",
+    ],
+)
+def test_preview_link_refuses_anything_not_one_public_url(text):
+    assert preview_link(text) is None
+
+
 def test_send_text_validates_before_any_call():
     fake = Fake()
     client = fake.client()
@@ -932,6 +1006,7 @@ class FakeLinq:
         self.chats = [chat()]
         self.messages = {CHAT: []}
         self.sent = {}  # idempotency key -> (chat, text); Linq keeps the first
+        self.types = {}  # idempotency key -> part type
         self.posts = []  # every accepted POST, including idempotent repeats
         self.fail = []  # queued (status, payload) answers for the next calls
         self.actions = []  # (method, chat, leaf) of each read receipt or typing call
@@ -989,6 +1064,7 @@ class FakeLinq:
         key = sent["idempotency_key"]
         self.posts.append(key)
         self.sent.setdefault(key, (chat_id, sent["parts"][0]["value"]))
+        self.types.setdefault(key, sent["parts"][0]["type"])
         reply = {"chat_id": chat_id, "message": {"id": MESSAGE}}
         return 200, {}, json.dumps(reply).encode()
 
@@ -1297,6 +1373,62 @@ def test_a_long_reply_is_sent_whole_in_order_paced_and_resumes_after_restart():
         assert linq.texts() == expected
         assert " ".join(" ".join(expected).split()) == " ".join(plain(long).split())
         assert "truncated" not in "".join(linq.texts())
+
+    asyncio.run(within(check()))
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        ("https://example.com/story", "link"),
+        ("read this: https://example.com/story", "text"),
+        ("https://machine.tail0.ts.net/p/abc", "text"),
+        ("https://127.0.0.1:8080/x", "text"),
+    ],
+)
+def test_a_lone_public_link_reply_is_sent_as_a_link_part(text, kind):
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        await reply(main, await text_event(adapter, linq, clock), text)
+        await adapter.drain()
+        key = idempotency_key(rows("SELECT id FROM main_thread_outbound")[-1]["id"], 0)
+        assert linq.posts == [key] and linq.types == {key: kind}
+        assert linq.texts() == [text]
+        assert await main.next_outbound("imessage") is None
+
+    asyncio.run(within(check()))
+
+
+def test_a_refused_link_part_falls_back_once_to_text_across_restart(caplog):
+    caplog.set_level(logging.DEBUG)
+    url = "https://example.com/SENTINEL-URL"
+
+    async def check():
+        main, service, adapter, linq, clock = await setup()
+        await reply(main, await text_event(adapter, linq, clock), url)
+        key = idempotency_key(rows("SELECT id FROM main_thread_outbound")[-1]["id"], 0)
+        # Linq refuses the link part; the text fallback then fails retryably.
+        linq.fail = [(400, error(400, 1004)), (401, error(401, 1001))]
+        await adapter.drain()
+        assert linq.posts == [] and not linq.fail
+        # After a restart the link part is refused again and the fallback text
+        # reuses its derived key, so Linq keeps exactly one text.
+        restarted = IMessageAdapter(
+            service, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
+        )
+        clock.advance(hours=1)
+        await restarted.poll()
+        linq.fail = [(400, error(400, 1004))]
+        await restarted.drain()
+        assert linq.posts == [f"{key}-text"]
+        assert linq.types == {f"{key}-text": "text"} and linq.texts() == [url]
+        assert restarted.status()["counts"]["link_refused"] == 1
+        assert await main.next_outbound("imessage") is None
+        # A lost ack replays the same keys: still one text.
+        linq.fail = [(400, error(400, 1004))]
+        await restarted._send(CHAT, url, key)
+        assert linq.posts == [f"{key}-text"] * 2 and len(linq.sent) == 1
+        assert "SENTINEL-URL" not in caplog.text and "example.com" not in caplog.text
 
     asyncio.run(within(check()))
 

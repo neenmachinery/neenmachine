@@ -48,6 +48,7 @@ slice-6 no-send check must confirm each one before the channel is enabled:
 import asyncio
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -95,6 +96,9 @@ CHAT_PAGES = 10
 MESSAGE_PAGES = 5
 POLL_OVERLAP = timedelta(minutes=15)
 MAX_TEXT_UNITS = 10_000
+MAX_LINK_CHARS = 2048  # Linq's link part limit
+# Hosts Linq's preview fetcher cannot or must not reach: tailnet and local names.
+PRIVATE_SUFFIXES = (".ts.net", ".local", ".internal", ".lan", ".localhost", ".arpa")
 CHUNK_UNITS = 1800
 WEBHOOK_VERSION = "2026-02-03"
 COSMETIC_SECONDS = 3  # one read receipt or typing request, whole
@@ -126,6 +130,8 @@ _E164 = re.compile(r"\+[1-9][0-9]{7,14}")
 _EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 _API_KEY = re.compile(r"[\x21-\x7e]{1,4096}")
 _CURSOR = re.compile(r"[\x21-\x7e]{1,512}")
+# A link host as every URL parser reads it: no port, userinfo, or escapes.
+_NETLOC = re.compile(r"[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\]")
 _TRACE = re.compile(r"[0-9a-fA-F]{32}")
 _RFC3339 = re.compile(
     r"(\d{4}-\d{2}-\d{2})[Tt](\d{2}:\d{2}:\d{2})(?:\.(\d+))?([Zz]|[+-]\d{2}:\d{2})"
@@ -453,6 +459,40 @@ def _skip_space(text: str, at: int) -> int:
     return at
 
 
+def preview_link(text: str) -> str | None:
+    """The URL when a texted part is exactly one public https link, else None.
+
+    Such a part goes as a Linq link part, so iMessage shows a rich preview. Only
+    the text decides: no DNS lookup or fetch. A tailnet or local name, an IP
+    literal that is not global, a single-label or numeric host, userinfo, a
+    port, or a non-ASCII URL stays plain text.
+    """
+    url = text.strip() if isinstance(text, str) else ""
+    if not url.startswith("https://") or not _CURSOR.fullmatch(url):
+        return None
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    # `\` and `%` in the authority make fetchers see another host than urlsplit.
+    if len(url) > MAX_LINK_CHARS or not _NETLOC.fullmatch(parts.netloc):
+        return None
+    host = (parts.hostname or "").rstrip(".")
+    try:
+        return url if ipaddress.ip_address(host).is_global else None
+    except ValueError:
+        pass
+    labels = host.split(".")
+    if (
+        len(labels) < 2
+        or not all(labels)
+        or labels[-1].isdigit()
+        or f".{host}".endswith(PRIVATE_SUFFIXES)
+    ):
+        return None
+    return url
+
+
 def idempotency_key(outbound_id: str, index: int) -> str:
     """A stable Linq key for one part of one outbound reply (no raw id inside)."""
     if not isinstance(outbound_id, str) or not outbound_id:
@@ -651,6 +691,17 @@ class Linq:
         if not isinstance(text, str) or not 1 <= utf16_units(text) <= MAX_TEXT_UNITS:
             raise ValueError("text length out of range")
         return self._send_part(chat_id, {"type": "text", "value": text}, key)
+
+    def send_link(self, chat_id: str, url: str, key: str) -> str:
+        """Send one public https URL as a link part (a rich preview); return the
+        Linq message id. Like `send_text`, a retry reuses the key."""
+        if not self._allow_send:
+            raise SendDisabled("this client is GET-only")
+        if not _is_uuid(chat_id):
+            raise ValueError("chat id must be a UUID")
+        if preview_link(url) != url:
+            raise ValueError("not a public https link")
+        return self._send_part(chat_id, {"type": "link", "value": url}, key)
 
     def send_media(self, chat_id: str, attachment_id: str, key: str) -> str:
         """Send one pre-uploaded attachment to an existing chat; return the Linq
@@ -1000,6 +1051,7 @@ _COUNT_KEYS = {
     "dropped",
     "gaps",
     "limited",
+    "link_refused",
     "media_delete_failed",
     "outbound_sent",
     "refused",
@@ -1675,10 +1727,23 @@ class IMessageAdapter:
     async def _send(self, chat, text, key) -> LinqError | None:
         """Send one text; return a retryable failure, else None.
 
-        An undeliverable text counts as done (dropped) so it cannot block the
-        channel."""
+        A text that is one public https link goes as a link part (a rich
+        preview). If Linq refuses that part, the same text goes once as a text
+        part under a key derived from `key`, so a retry after a restart stays
+        one text. An undeliverable text counts as done (dropped) so it cannot
+        block the channel."""
         try:
-            await self._call(self._linq.send_text, chat, text, key)
+            if (url := preview_link(text)) is None:
+                await self._call(self._linq.send_text, chat, text, key)
+            else:
+                try:
+                    await self._call(self._linq.send_link, chat, url, key)
+                except LinqError as error:
+                    if error.reason != "rejected":
+                        raise
+                    _LOG.info("imessage link part refused code=%s", error.code)
+                    self._counts["link_refused"] += 1
+                    await self._call(self._linq.send_text, chat, text, f"{key}-text")
             self._sent_at[chat] = self._now()
         except LinqError as error:
             if error.reason in UNDELIVERABLE:
