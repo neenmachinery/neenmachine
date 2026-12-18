@@ -25,18 +25,18 @@ def timestamp(value):
         return None
 
 
-def usage(row):
-    snapshot = row.get("snapshot") or {}
-    captured = timestamp(snapshot.get("captured_at"))
+def _windows(rows, kinds):
     windows = []
-    for window in snapshot.get("windows", []):
+    for window in rows if isinstance(rows, list) else []:
+        if not isinstance(window, dict):
+            continue
         kind, percent = window.get("kind"), window.get("used_percent")
         minutes, resets = (
             window.get("window_minutes"),
             timestamp(window.get("resets_at")),
         )
         if (
-            kind in ("five_hour", "seven_day", "primary")
+            kind in kinds
             and type(percent) in (int, float)
             and 0 <= percent <= 100
             and type(minutes) is int
@@ -51,6 +51,12 @@ def usage(row):
                     "resets_at": resets,
                 }
             )
+    return windows
+
+
+def usage(row):
+    snapshot = row.get("snapshot") or {}
+    captured = timestamp(snapshot.get("captured_at"))
     freshness = row.get("freshness")
     return {
         "freshness": freshness
@@ -60,7 +66,13 @@ def usage(row):
             "version": 1,
             "captured_at": captured,
             "source": "usage_endpoint",
-            "windows": windows,
+            "windows": _windows(
+                snapshot.get("windows"), ("five_hour", "seven_day", "primary")
+            ),
+            # Per-model weekly windows: shown, never the whole account's limit.
+            "model_windows": _windows(
+                snapshot.get("model_windows"), ("seven_day_opus", "seven_day_sonnet")
+            ),
         }
         if captured and snapshot.get("source") == "usage_endpoint"
         else None,

@@ -17,7 +17,11 @@ const accountProvider: Record<string, string> = { anthropic: 'claude', codex: 'c
 const utc = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC', timeZoneName: 'short' })
 const count = (n: number) => n.toLocaleString()
 
-function windowLabel(minutes: number) {
+const modelLabel: Record<string, string> = { seven_day_opus: 'Opus', seven_day_sonnet: 'Sonnet' }
+
+function windowLabel(minutes: number, kind?: string): string {
+  const model = kind && modelLabel[kind]
+  if (model) return `${model} ${windowLabel(minutes)}`
   if (minutes >= 2880 && minutes % 1440 === 0) return `${minutes / 1440}-day usage window`
   if (minutes % 60 === 0) return `${minutes / 60}-hour usage window`
   return `${minutes}-minute usage window`
@@ -59,9 +63,9 @@ function EngineFacts({ details, engine }: { details?: Partial<EngineDetails>; en
 
 function Usage({ usage }: { usage: Account['usage'] }) {
   return <div className="my-[8px] grid gap-[8px] tabular-nums">
-    {usage.snapshot?.windows.map((window) => <div className="agent-limit grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-[8px] gap-y-[4px]" key={window.kind}>
-      <span>{windowLabel(window.window_minutes)}</span><strong>{window.used_percent}% used</strong>
-      <div className="col-span-full"><Meter value={window.used_percent} warn={80} danger={95} label={windowLabel(window.window_minutes)} /></div>
+    {usage.snapshot && [...usage.snapshot.windows, ...usage.snapshot.model_windows].map((window) => <div className="agent-limit grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-[8px] gap-y-[4px]" key={window.kind}>
+      <span>{windowLabel(window.window_minutes, window.kind)}</span><strong>{window.used_percent}% used</strong>
+      <div className="col-span-full"><Meter value={window.used_percent} warn={80} danger={95} label={windowLabel(window.window_minutes, window.kind)} /></div>
       {window.resets_at && <span className="col-span-full text-[12px]/normal text-muted">Resets <AgentTime at={window.resets_at} /></span>}
     </div>)}
     <div className="text-[12px]/normal text-muted">{usage.freshness === 'now' ? 'Usage up to date' : usage.freshness === 'stale' ? 'Usage stale' : 'Usage unknown'}{usage.snapshot && <> · updated <AgentTime at={usage.snapshot.captured_at} /></>}</div>

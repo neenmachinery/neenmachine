@@ -91,15 +91,17 @@ function write<T>(path: string, status: number, read: (response: Response) => Pr
 export type Provider = 'claude' | 'codex'
 export type Account = {
   id: string; label: string; available: boolean; current: boolean; default: boolean
-  usage: { freshness: string; error?: string | null; snapshot: { captured_at: string; windows: { kind: string; used_percent: number; window_minutes: number; resets_at: string | null }[] } | null }
+  usage: { freshness: string; error?: string | null; snapshot: { captured_at: string; windows: UsageWindow[]; model_windows: UsageWindow[] } | null }
 }
+type UsageWindow = { kind: string; used_percent: number; window_minutes: number; resets_at: string | null }
+const isWindow = (window: any) => text(window?.kind) && Number.isFinite(window.used_percent)
+  && Number.isFinite(window.window_minutes) && (window.resets_at === null || text(window.resets_at))
 export type Accounts = { login_callback?: boolean; resident_conversation_id: string | null; accounts: Account[]; providers: { id: Provider; credentials_present: boolean }[] }
 const isProvider = (value: unknown): value is Provider => value === 'claude' || value === 'codex'
 const isAccount = (row: any) => text(row?.id) && text(row.label) && typeof row.available === 'boolean'
   && typeof row.current === 'boolean' && typeof row.default === 'boolean' && text(row.usage?.freshness)
-  && (row.usage.snapshot === null || text(row.usage.snapshot?.captured_at) && Array.isArray(row.usage.snapshot.windows)
-    && row.usage.snapshot.windows.every((window: any) => text(window?.kind) && Number.isFinite(window.used_percent)
-      && Number.isFinite(window.window_minutes) && (window.resets_at === null || text(window.resets_at))))
+  && (row.usage.snapshot === null || text(row.usage.snapshot?.captured_at)
+    && [row.usage.snapshot.windows, row.usage.snapshot.model_windows].every((rows) => Array.isArray(rows) && rows.every(isWindow)))
 
 export function readAccounts(signal: AbortSignal) {
   return get<Accounts>('/accounts', signal, (body) => (body?.resident_conversation_id === null || text(body?.resident_conversation_id))
