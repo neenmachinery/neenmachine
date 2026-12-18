@@ -6,12 +6,14 @@ import { useAgentPageContext } from '../AgentContextRef'
 import { useUrlParams } from '../urlParams'
 import { AgentAccounts } from './AgentAccounts'
 import { AgentHistory } from './AgentHistory'
-import { type BlockKind, limitReached, readStep, type SearchHit, searchMain, type Warning } from './agentMainApi'
+import { type BlockKind, limitReached, readReasoning, readStep, type SearchHit, searchMain, type Warning } from './agentMainApi'
 import { MainQueue } from './MainQueue'
 import { AgentTranscript } from './AgentTranscript'
 import { useResidentThread } from './MainThreadOwner'
 import { type MainThread } from './useMainThread'
 
+// Step details and full reasoning, read when a row opens.
+const readers = { step: readStep, reasoning: readReasoning }
 const metricLabel = (metric: string) => metric === 'events' ? 'messages' : metric
 const cause = ({ status }: MainThread) => status.state === 'blocked' ? status.cause : ''
 const resetNote = (thread: MainThread) => `${limitReached(cause(thread))}; resets at 00:00 UTC`
@@ -178,7 +180,7 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   const badge = desktop || thread.kind === 'ready' ? shown.text : shown.text.replace(/ \(.*\)$|; resets.*$/, '')
   const q = query.trim().slice(0, 200)
   const conversation = !!thread.conversationId
-  const empty = conversation && !thread.messages.length && !thread.tools.length && !thread.partial
+  const empty = conversation && !thread.messages.length && !thread.live.length && !thread.partial
   // The phone folds the queue into one summary row.
   const waiting = queue.filter((item) => item.event_id !== active?.event_id).length
   // Nothing to expand: the summary is plain text, not a toggle.
@@ -209,8 +211,8 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
           {q ? <Search query={q} /> : thread.loadError && !conversation
             ? <StateMessage role="alert" message={`${thread.loadError} retrying…`} />
             : empty ? <StateMessage message="no messages yet. write below or text the agent." />
-            : <AgentTranscript view={{ messages: thread.messages, tools: thread.tools, partial: thread.partial, running: !!active,
-              loaded: conversation }} sending={!!thread.delivery.outgoing} readStep={readStep} />}
+            : <AgentTranscript view={{ messages: thread.messages, live: thread.live, partial: thread.partial, running: !!active,
+              loaded: conversation }} sending={!!thread.delivery.outgoing} read={readers} />}
         </div>
         <div className="min-w-0 [main_&]:min-[1100px]:col-start-1 [main_&]:min-[1100px]:row-start-2"><Composer thread={thread} field={field} compact={compact} /></div>
         <aside className="grid min-h-0 min-w-0 content-start gap-3 overflow-y-auto overscroll-contain pb-3 max-h-[28dvh] [main_&]:min-[1100px]:max-h-none [main_&]:min-[1100px]:col-start-2 [main_&]:min-[1100px]:row-span-2 [main_&]:min-[1100px]:row-start-1 [main_&]:min-[1100px]:border-s [main_&]:min-[1100px]:border-line-soft [main_&]:min-[1100px]:pt-2 max-[700px]:pb-1" aria-label="queue">

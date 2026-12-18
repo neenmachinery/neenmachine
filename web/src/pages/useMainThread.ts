@@ -1,20 +1,21 @@
 // Snapshot, live events and writes of the one main thread (NM-248).
 import { useEffect, useReducer, useRef, useState } from 'react'
-import type { ContextRef, Message, Tool } from './agentApi'
+import type { ContextRef, Message, Step } from './agentApi'
 import {
   blockKind, cancelQueued, type Ended, limitReached, MainRefusal, type MainEvent, type MainSnapshot, type QueueItem,
   type QueueState, readMain, type RunnerStatus, sendMain, stopRunning, StreamGone, type Warning, watchMain,
 } from './agentMainApi'
 
 type State = {
-  conversationId?: string; messages: Message[]; tools: Tool[]; partial?: { id: string; text: string }
+  // `live`: the running turn's steps (tool calls and reasoning) not committed yet, in arrival order.
+  conversationId?: string; messages: Message[]; live: Step[]; partial?: { id: string; text: string }
   queue: QueueItem[]; active: QueueItem | null; warnings: Warning[]; status: RunnerStatus
   hasOlder: boolean; stoppedFromWeb?: Ended
   // The last turn a stop ended, for one polite line; a new object each time, so the same preview is said again.
   stopped?: { preview: string }
 }
 type Action = { snapshot: MainSnapshot } | { event: MainEvent } | { dismissStop: true } | { cancelled: string }
-const initial: State = { messages: [], tools: [], queue: [], active: null, warnings: [], status: { state: 'ready' }, hasOlder: false }
+const initial: State = { messages: [], live: [], queue: [], active: null, warnings: [], status: { state: 'ready' }, hasOlder: false }
 
 const upsert = <T,>(rows: T[], item: T, same: (row: T) => boolean) =>
   rows.some(same) ? rows.map((row) => same(row) ? item : row) : [...rows, item]
@@ -26,10 +27,14 @@ function settleQueue(state: State, next: QueueState): State {
   const running = !!next.active
   const stoppedItem = ended?.reason === 'user_stop'
     ? [state.active, ...state.queue].find((row) => row?.event_id === ended.event_id) : undefined
+  // A step's commit can arrive after the queue says its turn ended: ended steps and reasoning stay until it replaces them.
   return { ...state, queue: next.queue, active: next.active, stoppedFromWeb: stopped,
     stopped: stoppedItem ? { preview: stoppedItem.preview } : state.stopped,
-    partial: running ? state.partial : undefined, tools: running ? state.tools : state.tools.filter((row) => row.status !== 'running') }
+    partial: running ? state.partial : undefined,
+    live: running ? state.live : state.live.filter((step) => step.kind !== 'tool' || step.tool.status !== 'running') }
 }
+
+const committed = (state: State, id: string) => state.messages.some((row) => row.id === id)
 
 function apply(state: State, event: MainEvent): State {
   switch (event.type) {
@@ -37,16 +42,26 @@ function apply(state: State, event: MainEvent): State {
       const { message } = event
       return { ...state, messages: upsert(state.messages, message, (row) => row.id === message.id),
         partial: message.role === 'assistant' ? undefined : state.partial,
-        tools: state.tools.filter((row) => row.call_id !== message.tool?.call_id) }
+        live: state.live.filter((step) => step.id !== message.id) }
     }
     case 'delta':
-      return state.messages.some(({ id }) => id === event.key) ? state
+      return committed(state, event.key) ? state
         : { ...state, partial: { id: event.key, text: (state.partial?.id === event.key ? state.partial.text : '') + event.text } }
     case 'tool': {
       const { tool } = event
-      const committed = state.messages.find((row) => row.tool?.call_id === tool.call_id)
-      if (committed) return { ...state, messages: state.messages.map((row) => row === committed ? { ...row, tool: { ...row.tool!, ...tool } } : row) }
-      return { ...state, tools: upsert(state.tools, { ...state.tools.find((row) => row.call_id === tool.call_id), ...tool }, (row) => row.call_id === tool.call_id) }
+      const row = state.messages.find((message) => message.tool?.call_id === tool.call_id)
+      if (row) return { ...state, messages: state.messages.map((message) => message === row ? { ...row, tool: { ...row.tool!, ...tool } } : message) }
+      const prior = state.live.find((step) => step.id === tool.call_id)
+      const merged = { ...(prior?.kind === 'tool' && prior.tool), ...tool }
+      return { ...state, live: upsert(state.live, { kind: 'tool', id: tool.call_id, tool: merged }, (step) => step.id === tool.call_id) }
+    }
+    case 'reasoning': {
+      const { id, text, replace, provider_summary } = event.reasoning
+      if (committed(state, id)) return state
+      const prior = state.live.find((step) => step.id === id)
+      const before = prior?.kind === 'reasoning' && !replace ? prior.reasoning.text : ''
+      const reasoning = { id, text: before + text, summary: provider_summary, clipped: false, live: true }
+      return { ...state, live: upsert(state.live, { kind: 'reasoning', id, reasoning }, (step) => step.id === id) }
     }
     case 'queue': return settleQueue(state, event)
     case 'runner_status': return { ...state, status: event.status }
@@ -64,7 +79,7 @@ function reduce(state: State, action: Action): State {
   return { ...state, conversationId: snapshot.conversation_id, messages: snapshot.messages,
     queue: snapshot.queue, active: snapshot.active, warnings: snapshot.warnings, status: snapshot.status, stoppedFromWeb: snapshot.stopped_from_web, hasOlder: snapshot.has_older,
     partial: running && !snapshot.messages.some(({ id }) => id === state.partial?.id) ? state.partial : undefined,
-    tools: running ? state.tools.filter((tool) => !snapshot.messages.some((row) => row.tool?.call_id === tool.call_id)) : [] }
+    live: running ? state.live.filter((step) => !snapshot.messages.some((row) => row.id === step.id)) : [] }
 }
 
 export type Link = 'connecting' | 'live' | 'reconnecting'

@@ -1,14 +1,19 @@
-// NM-254: the tool calls of a turn, as one activity group of step rows. Which disclosures are open, and where focus goes
-// when a row's node is replaced, belong to the transcript (`useTranscriptDisclosures`): each summary names its id.
+// NM-254: the steps of a turn (tool calls and reasoning), as one activity group of step rows. Which disclosures are open,
+// and where focus goes when a row's node is replaced, belong to the transcript (`useTranscriptDisclosures`): each summary
+// names its id.
 import { useEffect, useState, type ReactNode } from 'react'
 import { CodeBlock, codeSurface } from '../Markdown'
-import { Button, Glyph } from '../ui'
-import type { StepDetail, Tool, ToolStatus } from './agentApi'
+import { Button, Glyph, readingStyle } from '../ui'
+import type { Reasoning, ReasoningDetail, Step as StepRow, StepDetail, Tool, ToolStatus } from './agentApi'
 import { disclosureId, type Disclosures } from './useTranscriptDisclosures'
 
-export type ReadStep = (id: string, signal: AbortSignal) => Promise<StepDetail>
-// Fetched details by step and status: opening fetches once, and once more after a running step ends.
-export type DetailCache = Map<string, StepDetail>
+type Read<T> = (id: string, signal: AbortSignal) => Promise<T>
+// The steps endpoint, read as a tool call's detail or a reasoning block's full text.
+export type Readers = { step: Read<StepDetail>; reasoning: Read<ReasoningDetail> }
+// Fetched details: a step's by id and status (opening fetches once, and once more after a running step ends), a committed
+// reasoning block's full text by id.
+export type DetailCache = { steps: Map<string, StepDetail>; reasoning: Map<string, ReasoningDetail> }
+export const detailCache = (): DetailCache => ({ steps: new Map(), reasoning: new Map() })
 
 const summaryStyle = `relative box-border flex min-h-target-pointer w-full cursor-pointer list-none items-start gap-[6px] px-[4px] py-[10px]
   pointer-coarse:min-h-target-coarse pointer-coarse:py-[12px] outline-none focus-visible:focus-indicator hover:bg-hover hover:text-fg
@@ -136,24 +141,22 @@ function StepBody({ tool, detail, failed, retry, disclosures }: {
   </div>
 }
 
-function useDetail(tool: Tool, open: boolean, read: ReadStep, cache: DetailCache) {
-  const key = `${tool.call_id}:${tool.status}`
+// A cached read: `read` runs once per key while it is given (the row is open), and again on retry after a failure.
+function useLoaded<T>(cache: Map<string, T>, key: string, id: string, read?: Read<T>) {
   const [, setLoaded] = useState(0)
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
-  // When a running step ends, its running detail stays on screen until the final one arrives.
-  const detail = cache.get(key) ?? cache.get(`${tool.call_id}:running`)
   useEffect(() => {
-    if (!open || cache.has(key)) return
+    if (!read || cache.has(key)) return
     const ctrl = new AbortController()
     setFailed(false)
-    read(tool.call_id, ctrl.signal).then((value) => {
+    read(id, ctrl.signal).then((value) => {
       cache.set(key, value)
       setLoaded((n) => n + 1)
     }, () => { if (!ctrl.signal.aborted) setFailed(true) })
     return () => ctrl.abort()
-  }, [open, key, attempt, read, cache, tool.call_id])
-  return { detail, failed, retry: () => setAttempt((n) => n + 1) }
+  }, [key, attempt, read, cache, id])
+  return { value: cache.get(key), failed, retry: () => setAttempt((n) => n + 1) }
 }
 
 const cut = (text: string, max = 80) => text.length > max ? `${text.slice(0, max)}…` : text
@@ -179,24 +182,79 @@ function StepSummary({ tool, children }: { tool: Tool; children?: ReactNode }) {
   </>
 }
 
-function Step({ tool, read, cache, disclosures }: { tool: Tool; read?: ReadStep; cache: DetailCache; disclosures: Disclosures }) {
+function Step({ tool, read, cache, disclosures }: { tool: Tool; read?: Readers; cache: DetailCache; disclosures: Disclosures }) {
   const id = disclosureId.step(tool.call_id)
   const open = disclosures.isOpen(id)
-  const { detail, failed, retry } = useDetail(tool, open && !!read && !!tool.detail, read ?? noRead, cache)
+  const loaded = useLoaded(cache.steps, `${tool.call_id}:${tool.status}`, tool.call_id, open && tool.detail ? read?.step : undefined)
+  // When a running step ends, its running detail stays on screen until the final one arrives.
+  const detail = loaded.value ?? cache.steps.get(`${tool.call_id}:running`)
   if (!read || !tool.detail) return <li className="agent-step relative box-border flex min-h-target-pointer items-start gap-[6px] px-[4px] py-[10px] pointer-coarse:min-h-target-coarse pointer-coarse:py-[12px]">
     <StepSummary tool={tool} />
   </li>
   return <li className="agent-step min-w-0"><details className="min-w-0" open={open} onToggle={(event) => disclosures.setOpen(id, event.currentTarget.open)}>
     <summary className={summaryStyle} data-disclosure={id}><StepSummary tool={tool}><Glyph name="chevron" /></StepSummary></summary>
-    {open && <div className="min-w-0 pt-[6px] pb-3 ps-[23px] pe-[4px]"><StepBody tool={tool} detail={detail} failed={failed} retry={retry} disclosures={disclosures} /></div>}
+    {open && <div className="min-w-0 pt-[6px] pb-3 ps-[23px] pe-[4px]"><StepBody tool={tool} detail={detail} failed={loaded.failed} retry={loaded.retry} disclosures={disclosures} /></div>}
   </details></li>
 }
-const noRead: ReadStep = () => Promise.reject(new Error('no step detail'))
 
-function groupLabel(tools: Tool[]) {
+// A reasoning block's preview, by the server's rule for its row (`steps.reasoning_view`): the first 280 characters,
+// then the cut marker. A committed row's text is that preview already.
+const reasoningChars = 280
+function reasoningPreview(reasoning: Reasoning) {
+  if (!reasoning.live) return { text: reasoning.text, clipped: reasoning.clipped }
+  const body = reasoning.text.trim()
+  const clipped = body.length > reasoningChars
+  return { text: clipped ? `${body.slice(0, reasoningChars).trimEnd()}…` : body, clipped }
+}
+const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
+const fullTextStyle = `${readingStyle} m-0 max-h-[24rem] overflow-y-auto whitespace-pre-wrap text-muted outline-none focus-visible:focus-indicator`
+
+// The full text: a live block's own, a committed block's read once it opens.
+function FullReasoning({ reasoning, read, cache }: { reasoning: Reasoning; read?: Readers; cache: DetailCache }) {
+  const loaded = useLoaded(cache.reasoning, reasoning.id, reasoning.id, reasoning.live ? undefined : read?.reasoning)
+  const text = reasoning.live ? reasoning.text.trim() : loaded.value?.text
+  if (loaded.failed) return <p className={`${label} flex flex-wrap items-center gap-x-2`}>could not load the reasoning.<Button onClick={(event) => {
+    event.currentTarget.closest('details')?.querySelector('summary')?.focus()
+    loaded.retry()
+  }}>retry</Button></p>
+  if (text == null) return <p className={label}>loading…</p>
+  // Plain text, never Markdown: the model's text must not become links or markup. It scrolls with the keyboard.
+  return <div className={fullTextStyle} tabIndex={0} role="region" aria-label="full reasoning" data-disclosure={disclosureId.code(reasoning.id, 'text')}>{text}</div>
+}
+
+function ReasoningStep({ reasoning, streaming, read, cache, disclosures }: {
+  reasoning: Reasoning; streaming: boolean; read?: Readers; cache: DetailCache; disclosures: Disclosures
+}) {
+  const id = disclosureId.step(reasoning.id)
+  const full = disclosureId.full(reasoning.id)
+  const open = disclosures.isOpen(id)
+  const preview = reasoningPreview(reasoning)
+  const line = oneLine(preview.text)
+  return <li className="agent-step min-w-0"><details className="min-w-0" open={open} onToggle={(event) => disclosures.setOpen(id, event.currentTarget.open)}>
+    <summary className={summaryStyle} data-disclosure={id}>
+      <span className="sr-only">reasoning{reasoning.summary && ', summary'}{line && `, ${cut(line)}`}</span>
+      <span className={`${markStyle} [&>.glyph]:size-[13px]`}>{streaming ? spinner : <Glyph name="more" />}</span>
+      <span className="line-clamp-2 min-w-0 flex-1 wrap-anywhere" aria-hidden="true">
+        <span className="text-fg">reasoning</span>{reasoning.summary && <span> summary</span>}{line && <span> {line}</span>}
+      </span>
+      <Glyph name="chevron" />
+    </summary>
+    {open && <div className="grid min-w-0 gap-2 pt-[6px] pb-3 ps-[23px] pe-[4px]">
+      <p className={`${readingStyle} m-0 whitespace-pre-wrap text-muted`}>{preview.text}</p>
+      {preview.clipped && <details className="min-w-0" open={disclosures.isOpen(full)} onToggle={(event) => disclosures.setOpen(full, event.currentTarget.open)}>
+        <summary className={`${summaryStyle} w-fit! py-0! items-center!`} data-disclosure={full}><span>full reasoning</span><Glyph name="chevron" /></summary>
+        {disclosures.isOpen(full) && <div className="min-w-0 pt-1"><FullReasoning reasoning={reasoning} read={read} cache={cache} /></div>}
+      </details>}
+    </div>}
+  </details></li>
+}
+
+function groupLabel(steps: StepRow[], streaming: boolean) {
+  const tools = steps.flatMap((step) => step.kind === 'tool' ? [step.tool] : [])
   const running = tools.filter((tool) => tool.status === 'running')
-  const count = `${tools.length} ${tools.length === 1 ? 'step' : 'steps'}`
+  const count = `${steps.length} ${steps.length === 1 ? 'step' : 'steps'}`
   if (running.length) return `running ${[...new Set(running.map((tool) => tool.name))].join(', ')}… · ${count}`
+  if (streaming) return `reasoning… · ${count}`
   const failed = tools.filter((tool) => tool.status === 'error').length
   const canceled = tools.filter((tool) => tool.status === 'canceled').length
   const timed = tools.filter((tool) => tool.duration_ms != null)
@@ -204,21 +262,25 @@ function groupLabel(tools: Tool[]) {
     timed.length > 0 && duration(timed.reduce((sum, tool) => sum + tool.duration_ms!, 0))].filter(Boolean).join(' · ')
 }
 
-function groupStatus(tools: Tool[]): ToolStatus {
-  if (tools.some((tool) => tool.status === 'running')) return 'running'
+function groupStatus(steps: StepRow[], streaming: boolean): ToolStatus {
+  const tools = steps.flatMap((step) => step.kind === 'tool' ? [step.tool] : [])
+  if (streaming || tools.some((tool) => tool.status === 'running')) return 'running'
   if (tools.some((tool) => tool.status === 'error')) return 'error'
-  return tools.some((tool) => tool.status === 'done') ? 'done' : 'canceled'
+  return tools.length && tools.every((tool) => tool.status === 'canceled') ? 'canceled' : 'done'
 }
 
-export function ActivityGroup({ tools, read, cache, disclosures }: {
-  tools: Tool[]; read?: ReadStep; cache: DetailCache; disclosures: Disclosures
+// `streaming`: the id of the reasoning block that streams now, if any.
+export function ActivityGroup({ steps, streaming, read, cache, disclosures }: {
+  steps: StepRow[]; streaming?: string; read?: Readers; cache: DetailCache; disclosures: Disclosures
 }) {
-  const members = tools.map((tool) => tool.call_id)
+  const members = steps.map((step) => step.id)
   const open = disclosures.groupOpen(members)
-  const status = groupStatus(tools)
-  const text = groupLabel(tools)
+  const thinking = !!streaming && members.includes(streaming)
+  const status = groupStatus(steps, thinking)
+  const text = groupLabel(steps, thinking)
   // A closed running group still shows how long its oldest running step has run.
-  const since = tools.find((tool) => tool.status === 'running' && tool.started_at && Number.isFinite(Date.parse(tool.started_at)))?.started_at
+  const since = steps.find((step): step is Extract<StepRow, { kind: 'tool' }> => step.kind === 'tool' && step.tool.status === 'running'
+    && !!step.tool.started_at && Number.isFinite(Date.parse(step.tool.started_at)))?.tool.started_at
   return <li className="agent-tool-group -mt-[14px] min-w-0 font-mono text-[13px]/[20px] text-muted"><details open={open} onToggle={(event) => disclosures.setGroupOpen(members, event.currentTarget.open)}>
     <summary className={`${summaryStyle} w-fit! max-w-full`} data-disclosure={disclosureId.group(members)}>
       <Mark status={status} />
@@ -227,7 +289,9 @@ export function ActivityGroup({ tools, read, cache, disclosures }: {
     </summary>
     {/* A closed group renders no steps: a 256-step turn costs nothing until it is opened. */}
     {open && <ol className="m-0 list-none border-s border-line-soft ps-2 [&>li+li]:border-t [&>li+li]:border-line-soft" role="list">
-      {tools.map((tool) => <Step key={tool.call_id} tool={tool} read={read} cache={cache} disclosures={disclosures} />)}
+      {steps.map((step) => step.kind === 'tool'
+        ? <Step key={step.id} tool={step.tool} read={read} cache={cache} disclosures={disclosures} />
+        : <ReasoningStep key={step.id} reasoning={step.reasoning} streaming={step.id === streaming} read={read} cache={cache} disclosures={disclosures} />)}
     </ol>}
   </details></li>
 }
