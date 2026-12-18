@@ -384,7 +384,11 @@ class MainThreadService:
         return await self.thread._db(lambda db: _search(db, conversation, q))
 
     async def step_detail(self, message_id):
-        """A main-thread step's redacted detail, or None for any other row."""
+        """A main-thread step's redacted detail, or None for any other row.
+
+        A call that runs, or ended but has not committed, answers from the
+        runner's live frames.
+        """
         conversation = self.thread.conversation_id
         row = await self.thread._db(
             lambda db: db.execute(
@@ -393,7 +397,8 @@ class MainThreadService:
                 (message_id, conversation),
             ).fetchone()
         )
-        return json.loads(row[0]) if row else None
+        found = row[0] if row else self.runner.steps.detail(message_id)
+        return json.loads(found) if found else None
 
     async def history(self):
         """Legacy conversations, read-only. The main conversation is never listed."""

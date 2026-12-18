@@ -32,11 +32,19 @@ from ._main_replay import (
     completed_turns,
     notification_id,
     tool_identity,
+    tool_status,
     z2_context,
     z2_work,
 )
 from .conversations import key, now
-from .main_thread import ThreadInvariant, UsageLimit, host_context, tool_message
+from .main_thread import (
+    ThreadInvariant,
+    UsageLimit,
+    host_context,
+    step_id,
+    tool_message,
+)
+from .steps import Call, ObservedSteps
 
 _LOG = logging.getLogger(__name__)
 # e30673e08 model_catalog exposes membership, but not provider defaults.
@@ -544,6 +552,7 @@ class MainThreadRunner:
         self._idle_write = asyncio.Lock()
         self._live_turn = None
         self._usage_limits = {}
+        self.steps = ObservedSteps()
 
     def connection_status(self):
         client = self._client
@@ -1053,9 +1062,12 @@ class MainThreadRunner:
             ):
                 turn = replace(turn, usage_limit=self._usage_limits.get(turn.id))
             turns.append(turn)
-        await self.thread.project(session, cursor, turns, next_cursor)
+        await self.thread.project(
+            session, cursor, turns, next_cursor, self.steps.timings()
+        )
         for turn in turns:
             self._usage_limits.pop(turn.id, None)
+            self.steps.committed(step_id(session, c.call_id) for c in turn.steps)
         await self._publish_committed()
         return stream, idle
 
@@ -1423,8 +1435,11 @@ class MainThreadRunner:
             )
 
     async def _live_tool(self, session, _stream, frame):
-        # History holds only top-level tool_use: no committed row would ever
-        # replace a nested code-mode call's or a child's card.
+        """A running or ended step with the fields of its committed row.
+
+        History holds only top-level tool_use: no committed row would ever
+        replace a nested code-mode call's or a child's card.
+        """
         if (
             frame.get("code_parent_id") is not None
             or frame.get("agent_instance_id") is not None
@@ -1434,15 +1449,27 @@ class MainThreadRunner:
             call_id, name = tool_identity(frame)
         except ThreadInvariant:
             return  # history decides; a live view is only a hint
-        result = frame.get("tool_result")
-        status = (
-            "running"
-            if frame["event"] == "tool_start"
-            else "error"
-            if not isinstance(result, dict) or result.get("is_error") is not False
-            else "done"
+        status, result = "running", None
+        if frame["event"] == "tool_end":
+            result = frame.get("tool_result")
+            try:
+                status = tool_status(result)
+            except ThreadInvariant, AttributeError:
+                status, result = "error", None
+        call = frame["tool_call"]
+        step = Call(
+            0,
+            call_id,
+            name,
+            call.get("arguments", {}),
+            call.get("arguments_truncated", False),
+            status,
+            result,
         )
-        await self._publish_view("tool", tool_message(session, call_id, name, status))
+        fields = self.steps.observe(step_id(session, call_id), step)
+        await self._publish_view(
+            "tool", tool_message(session, call_id, name, status, **fields)
+        )
 
     async def _wait_for_turn(self, client, session, stream, old_stream, active):
         seq = 0

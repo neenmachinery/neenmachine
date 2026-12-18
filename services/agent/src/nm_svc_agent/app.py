@@ -9,6 +9,7 @@ from nm_core.config import data_dir
 from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT, install_guard
 
+from . import redaction
 from .imessage import API_KEY_ENV, ENABLED_ENV, LINE_ENV, SENDERS_ENV
 from .main_api import router
 from .main_service import MainThreadService
@@ -18,6 +19,7 @@ from .tools import MCP_PATH, Tools
 
 @asynccontextmanager
 async def lifespan(app):
+    await asyncio.to_thread(redaction.load)
     thread = await MainThread.open()
     tools = Tools({m.name: m for m in await asyncio.to_thread(discover, REPO_ROOT)})
     revision = (await asyncio.to_thread((REPO_ROOT / "zeta.rev").read_text)).strip()
