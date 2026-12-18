@@ -555,10 +555,12 @@ def _turn_associations(session, owner, proofs, ambiguous):
 def completed_turns(session, rows, cursor, live, active, idle):
     """Resolve association ownership branch-globally before projecting terminals.
 
-    Returns the turns to project, the new cursor, and the open tail's rows and
-    owner. An open-tail wake is not proof of a running turn: zeta can commit a
-    wake's turn_start and then abandon it. `active` and `idle` are as for
-    classify_segment.
+    Returns the turns to project, the new cursor, the running turn, and the
+    open tail's owner. An open-tail wake is not proof of a running turn: zeta
+    can commit a wake's turn_start and then abandon it. The running turn
+    (terminal "running") is the open tail of a busy session, a delivery or a
+    wake, or None: only its decided interim replies are texted while it runs.
+    `active` and `idle` are as for classify_segment.
     """
     proofs = _branch_associations(session, rows, live)
     *ended, last = _segments(rows, active, idle)
@@ -568,7 +570,7 @@ def completed_turns(session, rows, cursor, live, active, idle):
             if row["id"] in seen:
                 ambiguous.add(row["id"])
             seen.add(row["id"])
-    tail, tail_owner, _ = last
+    _, tail_owner, _ = last
     if tail_owner.kind == "interrupted":
         ended.append(last)
     # Only new foreground terminals need delivery/approval effects. Historical
@@ -602,4 +604,22 @@ def completed_turns(session, rows, cursor, live, active, idle):
         past_cursor |= any(row["id"] == cursor for row in part) or (
             cursor_after == cursor
         )
-    return turns, cursor_after, tail, tail_owner
+    running = None
+    if not idle and tail_owner.kind == "delivery":
+        running = ReplayTurn(
+            None,
+            "running",
+            tail_owner.delivery_id,
+            tail_owner.replies,
+            steps=tail_owner.steps,
+        )
+    elif not idle and tail_owner.kind == "wake" and tail_owner.turn_id:
+        running = ReplayTurn(
+            tail_owner.turn_id,
+            "running",
+            None,
+            tail_owner.replies,
+            _turn_associations(session, tail_owner, proofs, ambiguous),
+            tail_owner.steps,
+        )
+    return turns, cursor_after, running, tail_owner
