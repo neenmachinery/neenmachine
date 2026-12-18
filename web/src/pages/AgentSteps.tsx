@@ -1,7 +1,7 @@
 // NM-254: the steps of a turn (tool calls and reasoning), as one activity group of step rows. Which disclosures are open,
 // and where focus goes when a row's node is replaced, belong to the transcript (`useTranscriptDisclosures`): each summary
 // names its id.
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { CodeBlock, codeSurface } from '../Markdown'
 import { Button, Glyph, readingStyle } from '../ui'
 import type { Reasoning, ReasoningDetail, Step as StepRow, StepDetail, Tool, ToolStatus } from './agentApi'
@@ -223,13 +223,19 @@ function FullReasoning({ reasoning, read, cache }: { reasoning: Reasoning; read?
   if (reasoning.live) cache.shown.set(reasoning.id, reasoning.text.trim())
   else if (loaded.value) cache.shown.delete(reasoning.id)
   const text = reasoning.live ? reasoning.text.trim() : loaded.value?.text ?? cache.shown.get(reasoning.id)
+  // Text that changes other than by growing (a late redaction) gets a new region: when the old text had a scrollbar and
+  // the new one does not, WebKit lays it out again without the bar but keeps its old height around it. The new node takes
+  // focus back through its disclosure id.
+  const last = useRef({ text, generation: 0 })
+  if (text != null && last.current.text != null && !text.startsWith(last.current.text)) last.current.generation += 1
+  if (text != null) last.current.text = text
   if (loaded.failed && text == null) return <p className={`${label} flex flex-wrap items-center gap-x-2`}>could not load the reasoning.<Button onClick={(event) => {
     event.currentTarget.closest('details')?.querySelector('summary')?.focus()
     loaded.retry()
   }}>retry</Button></p>
   if (text == null) return <p className={label}>loading…</p>
   // Plain text, never Markdown: the model's text must not become links or markup. It scrolls with the keyboard.
-  return <div className={fullTextStyle} tabIndex={0} role="region" aria-label="full reasoning" data-disclosure={disclosureId.code(reasoning.id, 'text')}>{text}</div>
+  return <div key={last.current.generation} className={fullTextStyle} tabIndex={0} role="region" aria-label="full reasoning" data-disclosure={disclosureId.code(reasoning.id, 'text')}>{text}</div>
 }
 
 function ReasoningStep({ reasoning, streaming, read, cache, disclosures }: {
@@ -254,8 +260,7 @@ function ReasoningStep({ reasoning, streaming, read, cache, disclosures }: {
       <p className={`${readingStyle} m-0 whitespace-pre-wrap text-muted`}>{preview.text}</p>
       {preview.clipped && <details className="min-w-0" open={disclosures.isOpen(full)} onToggle={(event) => disclosures.setOpen(full, event.currentTarget.open)}>
         <summary className={`${summaryStyle} w-fit! py-0! items-center!`} data-disclosure={full}><span>full reasoning</span><Glyph name="chevron" /></summary>
-        {/* flow-root: WebKit kept the old height here after a replace shortened the text. */}
-        {disclosures.isOpen(full) && <div className="flow-root min-w-0 pt-1"><FullReasoning reasoning={reasoning} read={read} cache={cache} /></div>}
+        {disclosures.isOpen(full) && <div className="min-w-0 pt-1"><FullReasoning reasoning={reasoning} read={read} cache={cache} /></div>}
       </details>}
     </div>}
   </details></li>
