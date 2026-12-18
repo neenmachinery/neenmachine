@@ -12,7 +12,7 @@ from uuid import uuid4
 import httpx2
 import pytest
 from nm_core.agent import WEBHOOK_PORT_ENV
-from nm_svc_agent import imessage
+from nm_svc_agent import imessage, main_thread
 from nm_svc_agent.imessage import (
     Config,
     ConfigError,
@@ -901,6 +901,8 @@ class FakeLinq:
         self.sent = {}  # idempotency key -> (chat, text); Linq keeps the first
         self.posts = []  # every accepted POST, including idempotent repeats
         self.fail = []  # queued (status, payload) answers for the next calls
+        self.actions = []  # (method, chat, leaf) of each read receipt or typing call
+        self.action_errors = []  # queued exceptions or (status, payload, headers)
 
     def inbound(self, n, text=BODY, *, at, chat_id=CHAT, **changes):
         record = (
@@ -918,11 +920,22 @@ class FakeLinq:
     def texts(self):
         return [text for _, text in self.sent.values()]
 
-    def __call__(self, method, target, body, headers):
+    def __call__(self, method, target, body, headers, deadline=None):
         if self.fail:
             status, payload = self.fail.pop(0)
             return status, {}, json.dumps(payload).encode()
         path = target.split("?")[0].removeprefix("/api/partner/v3")
+        if path.endswith(("/read", "/typing")):
+            assert body is None and deadline == imessage.COSMETIC_SECONDS
+            _, _, chat_id, leaf = path.split("/")
+            self.actions.append((method, chat_id, leaf))
+            if self.action_errors:
+                answer = self.action_errors.pop(0)
+                if isinstance(answer, Exception):
+                    raise answer
+                status, payload, headers = answer
+                return status, headers, json.dumps(payload).encode()
+            return 204, {}, b""
         if method == "GET" and path == "/chats":
             return (
                 200,
@@ -1743,5 +1756,261 @@ def test_lifespan_cancels_inflight_poll_without_retry(mounted_agent, monkeypatch
             release.set()
         assert calls == ["GET"]
         assert app.state.main_thread.imessage.status()["state"] == "disabled"
+
+    asyncio.run(within(check()))
+
+
+# NM-257 S1: read receipt and typing, best effort.
+
+READ, TYPING, TYPING_STOP = (
+    ("POST", CHAT, "read"),
+    ("POST", CHAT, "typing"),
+    (
+        "DELETE",
+        CHAT,
+        "typing",
+    ),
+)
+
+
+async def cosmetics(adapter):
+    """Send every waiting read receipt and typing action now."""
+    await adapter._cosmetics.drain(adapter._linq)
+
+
+def test_read_receipt_once_per_accepted_text_and_never_for_refused_texts(
+    monkeypatch,
+):
+    monkeypatch.setattr(imessage, "HOUR_LIMIT", 2)
+
+    async def check():
+        _main, _service, adapter, linq, clock = await setup()
+        clock.advance(minutes=1)
+        linq.inbound(1, at=clock())
+        await adapter.poll()
+        await adapter.poll()  # the same record again: decided once
+        await cosmetics(adapter)
+        assert linq.actions == [READ]
+        # Notice-only texts (attachment, too long) and a carrier stop get no
+        # read receipt.
+        linq.inbound(2, at=clock(), parts=[{"type": "media", "url": "x"}])
+        linq.inbound(3, "x" * 8001, at=clock() + timedelta(seconds=1))
+        linq.inbound(4, "STOP", at=clock() + timedelta(seconds=2))
+        linq.inbound(5, "second", at=clock() + timedelta(seconds=3))
+        clock.advance(seconds=5)
+        await adapter.poll()
+        await cosmetics(adapter)
+        assert linq.actions == [READ, READ]  # only for "second"
+        # Queued behind current work: accepted, so read, plus the queued notice.
+        assert "queued behind current work" in linq.texts()
+        # A text over the sender limit, alone in its poll: no read receipt.
+        linq.inbound(6, "over the hour limit", at=clock())
+        clock.advance(seconds=1)
+        await adapter.poll()
+        await cosmetics(adapter)
+        assert adapter.status()["counts"]["limited"] == 1
+        assert linq.actions == [READ, READ]
+        # A text the core refuses (daily event limit), alone in its poll: none.
+        monkeypatch.setattr(imessage, "HOUR_LIMIT", 30)
+        monkeypatch.setattr(main_thread, "EVENT_LIMIT", 2)
+        linq.inbound(7, "over the daily limit", at=clock())
+        clock.advance(seconds=1)
+        await adapter.poll()
+        await cosmetics(adapter)
+        assert adapter.status()["counts"]["refused"] == 1
+        assert linq.actions == [READ, READ]
+        assert [e["text"] for e in events()] == [BODY, "second"]
+        assert adapter.status()["counts"]["cosmetic_sent"] == 2
+
+    asyncio.run(within(check()))
+
+
+def test_typing_starts_at_dispatch_refreshes_and_stops_without_a_reply():
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        web = await main.enqueue(web_event(1))
+        await main.claim_next()  # web work is running
+        clock.advance(minutes=1)
+        linq.inbound(1, at=clock())
+        await adapter.poll()
+        await adapter.typing()
+        await cosmetics(adapter)
+        assert linq.actions == [READ]  # queued: no typing yet
+        await main.transition(web.id, "running")
+        await main.transition(web.id, "completed", "completed")
+        event = await main.claim_next()  # dispatched: the active turn
+        await adapter.typing()
+        await adapter.typing()
+        await cosmetics(adapter)
+        assert linq.actions == [READ, TYPING]
+        clock.advance(seconds=59)
+        await adapter.typing()
+        await cosmetics(adapter)
+        assert linq.actions == [READ, TYPING]
+        clock.advance(seconds=1)
+        await adapter.typing()
+        await cosmetics(adapter)
+        assert linq.actions == [READ, TYPING, TYPING]
+        await main.transition(event.id, "running")
+        await main.transition(event.id, "failed", "engine_error")
+        await adapter.typing()
+        await adapter.typing()
+        await cosmetics(adapter)
+        assert linq.actions == [READ, TYPING, TYPING, TYPING_STOP]
+
+    asyncio.run(within(check()))
+
+
+def test_a_sent_reply_needs_no_typing_stop():
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        clock.advance(minutes=1)
+        linq.inbound(1, at=clock())
+        await adapter.poll()
+        event = await main.claim_next()
+        await adapter.typing()
+        await cosmetics(adapter)
+        assert linq.actions == [READ, TYPING]
+        # The final reply ends the turn; its text clears typing on Linq's side.
+        await reply(main, event.id, "answer")
+        clock.advance(minutes=2)
+        await adapter.drain()
+        await adapter.typing()
+        await cosmetics(adapter)
+        assert linq.texts() == ["answer"]
+        assert linq.actions == [READ, TYPING]
+
+    asyncio.run(within(check()))
+
+
+def test_a_stopped_turn_stops_typing():
+    async def check():
+        main, service, adapter, linq, clock = await setup()
+        clock.advance(minutes=1)
+        linq.inbound(1, at=clock())
+        await adapter.poll()
+        event = await main.claim_next()
+        await adapter.typing()
+        await cosmetics(adapter)
+        assert await service.abort(event.id, channel="web")
+        await reply(main, event.id, "partial", terminal="user_stop")
+        await adapter.drain()
+        await adapter.typing()
+        await cosmetics(adapter)
+        assert linq.texts() == ["stopped from web"]
+        assert linq.actions == [READ, TYPING, TYPING_STOP]
+
+    asyncio.run(within(check()))
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [(500, {"error": {"code": 1}}, {}), TimeoutError(), (429, {}, {})],
+    ids=["server_error", "timeout", "429_without_retry_after"],
+)
+def test_a_failed_cosmetic_changes_no_event_state_or_watermark(failure):
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        clock.advance(minutes=1)
+        linq.inbound(1, at=clock())
+        linq.action_errors = [failure, failure]
+        await adapter.poll()
+        await main.claim_next()
+        await adapter.typing()
+        before = (events(), rows("SELECT * FROM imessage_sync"), adapter.status())
+        await cosmetics(adapter)
+        after = (events(), rows("SELECT * FROM imessage_sync"), adapter.status())
+        assert linq.actions == [READ, TYPING]  # one attempt each, no retry
+        assert after[:2] == before[:2]
+        assert (after[2]["state"], after[2]["reason"]) == ("ready", None)
+        assert after[2]["retry_at"] is None
+        assert after[2]["counts"]["cosmetic_failed"] == 2
+        assert "cosmetic_sent" not in after[2]["counts"]
+
+    asyncio.run(within(check()))
+
+
+def test_a_429_with_retry_after_is_tried_once_more():
+    async def check():
+        _main, _service, adapter, linq, clock = await setup()
+        clock.advance(minutes=1)
+        linq.inbound(1, at=clock())
+        limited = (429, {}, {"retry-after": "0"})
+        linq.action_errors = [limited, limited, limited]
+        await adapter.poll()
+        await cosmetics(adapter)
+        assert linq.actions == [READ, READ]
+        assert adapter.status()["counts"]["cosmetic_failed"] == 1
+        linq.inbound(2, "again", at=clock())
+        await adapter.poll()
+        await cosmetics(adapter)
+        assert linq.actions == [READ, READ, READ, READ]
+        assert adapter.status()["counts"]["cosmetic_sent"] == 1
+
+    asyncio.run(within(check()))
+
+
+def test_the_queue_is_bounded_and_coalesces_typing_per_chat():
+    async def check():
+        _main, _service, adapter, linq, _clock = await setup()
+        queue = adapter._cosmetics
+        queue.put(CHAT, "typing")
+        queue.put(CHAT, "read")
+        queue.put(CHAT, "typing_stop")  # replaces the waiting start
+        for n in range(imessage.COSMETIC_QUEUE):
+            queue.put(f"c0ffee00-1111-4222-8333-{n:012d}", "read")
+        assert adapter.status()["counts"]["cosmetic_dropped"] == 2
+        await cosmetics(adapter)
+        assert linq.actions[:2] == [TYPING_STOP, READ]
+        assert len(linq.actions) == imessage.COSMETIC_QUEUE
+
+    asyncio.run(within(check()))
+
+
+def test_cosmetics_are_send_only_and_bounded_to_three_seconds():
+    fake = Fake((204, b""))
+    with pytest.raises(SendDisabled):
+        fake.client(allow_send=False).chat_action("read", CHAT)
+    with pytest.raises(SendDisabled):
+        fake.client(allow_send=False).chat_action("typing", CHAT)
+    assert fake.calls == []
+    bounds = []
+
+    def transport(method, target, body, headers, **bound):
+        bounds.append((method, target.split("/")[-1], bound))
+        return 204, {}, b""
+
+    client = Linq(config(), transport=transport)
+    for action in ("read", "typing", "typing_stop"):
+        client.chat_action(action, CHAT)
+    deadline = {"deadline": imessage.COSMETIC_SECONDS}
+    assert bounds == [
+        ("POST", "read", deadline),
+        ("POST", "typing", deadline),
+        ("DELETE", "typing", deadline),
+    ]
+
+
+def test_shutdown_stops_typing(monkeypatch, caplog):
+    monkeypatch.setattr(imessage, "OUTBOX_SECONDS", 0.01)
+    caplog.set_level(logging.DEBUG)
+
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        clock.advance(minutes=1)
+        linq.inbound(1, at=clock())
+        stop = asyncio.Event()
+        task = asyncio.create_task(adapter.run(stop))
+        try:
+            while not events():
+                await asyncio.sleep(0.01)
+            await main.claim_next()
+            while TYPING not in linq.actions:
+                await asyncio.sleep(0.01)
+        finally:
+            stop.set()
+            await within(task)
+        assert linq.actions == [READ, TYPING, TYPING_STOP]
+        leaks(caplog.text)
 
     asyncio.run(within(check()))
