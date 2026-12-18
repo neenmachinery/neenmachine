@@ -33,6 +33,9 @@ FEATURES = (
 
 Z2_FEATURE = "notification_context_v1"
 Z2_REGISTER = "notification_context_register"
+# Durable tool start and end times; zeta offers it only on a home at the
+# storage epoch that stores them (`bin/nm up agent` refuses an older home).
+TOOL_TIMING = "tool_timing_v1"
 
 MAIN_FEATURES = (
     Z2_FEATURE,
@@ -44,6 +47,7 @@ MAIN_FEATURES = (
     "send_host_context",  # send_host_context: the channel envelope (D4)
     "session_history_fidelity",  # tool rows and cards from history (D6)
     "project_init_v1",  # a project root: relay and inbox need one
+    TOOL_TIMING,  # tool durations in history and live frames
 )
 ABORT_EXPECTED = "abort_expected_delivery"
 EVENT_LIMIT = 200

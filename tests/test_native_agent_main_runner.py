@@ -481,9 +481,10 @@ async def open_root(peer, path, main):
         "policy",
         "mcp",
         "mcp-extra",
+        "storage-epoch",
     ],
 )
-def test_main_runner_blocks_without_deliveries(tmp_path, gate):
+def test_main_runner_blocks_without_deliveries(tmp_path, caplog, gate):
     class GatePeer(MainPeer):
         def apply(self, method, params):
             response = super().apply(method, params)
@@ -492,6 +493,14 @@ def test_main_runner_blocks_without_deliveries(tmp_path, gate):
                 caps = info["capabilities"]
                 if gate in MAIN_FEATURES:
                     caps["features"].remove(gate)
+                elif gate == "storage-epoch":  # a home below tool timing's epoch
+                    caps["features"].remove("tool_timing_v1")
+                    info["storage_upgrade"] = {
+                        "home_epoch": 18,
+                        "target_epoch": 19,
+                        "unavailable_features": ["tool_timing_v1"],
+                        "command": "zeta storage-format advance",
+                    }
                 elif gate.endswith("-missing"):
                     caps.pop(gate.split("-")[0])
                 elif gate.endswith("-malformed"):
@@ -531,6 +540,8 @@ def test_main_runner_blocks_without_deliveries(tmp_path, gate):
         assert not (dict(peer.calls).keys() - {"hello", "mcp_server_list"})
         assert not rows("SELECT * FROM main_thread_outbound")
         assert not rows("SELECT * FROM audit_events")
+        advance = "storage-format advance for tool timing" in caplog.text
+        assert advance == (gate == "storage-epoch"), "the log names the gate"
 
     run_peer(tmp_path, test, GatePeer)
 
@@ -1096,14 +1107,14 @@ def test_main_runner_terminal_commit_and_next_claim(tmp_path, monkeypatch, fault
             assert release.wait(5)
             project_turn(*args)
 
-        async def project_terminal(session, cursor, turns, next_cursor, observed):
+        async def project_terminal(session, cursor, turns, next_cursor):
             if not turns:
-                return await project(session, cursor, turns, next_cursor, observed)
+                return await project(session, cursor, turns, next_cursor)
             if fault == "cancel-before":
                 await cancel_here()
             if fault == "before":
                 raise sqlite3.OperationalError("projection unavailable")
-            await project(session, cursor, turns, next_cursor, observed)
+            await project(session, cursor, turns, next_cursor)
             if fault == "success-cancel":
                 await cancel_here()
             if fault == "after":
@@ -3737,9 +3748,14 @@ def live_tool(event, call_id, arguments, result=None):
     return frame | ({"tool_result": result} if event == "tool_end" else {})
 
 
-def test_live_tool_frames_carry_row_fields_and_observed_timing(tmp_path):
-    """tool_start then tool_end publish the committed row's redacted fields;
-    the row keeps the observed timing only when this process saw both."""
+START = "2026-12-18T10:00:00.000000+00:00"
+TIMED = {"started_at": START, "ended_at": "2026-12-18T10:00:01.250000+00:00"}
+
+
+def test_live_tool_frames_carry_row_fields_and_zeta_timing(tmp_path):
+    """tool_start then tool_end publish the committed row's redacted fields
+    and zeta's timing (tool_timing_v1); a restart between the start and the
+    commit keeps it, because the row takes it from history."""
 
     async def test(peer, path):
         main = await MainThread.open()
@@ -3751,11 +3767,12 @@ def test_live_tool_frames_carry_row_fields_and_observed_timing(tmp_path):
 
         runner = runner_for(main, path, publish=publish)
         arguments = {"command": "curl -s ?token=abc123 tel:212-555-0123"}
-        ended = tool_result("c1", structured_content=bash_out(0, "hi\n"))
+        ended = tool_result("c1", structured_content=bash_out(0, "hi\n"), **TIMED)
         result = ended["tool_result"]
+        started = live_tool("tool_start", "c1", arguments) | {"started_at": START}
         for frame in (
-            live_tool("tool_start", "c1", arguments),
-            live_tool("tool_start", "c1", arguments) | {"code_parent_id": "code-1"},
+            started,
+            started | {"code_parent_id": "code-1"},
             live_tool("tool_end", "c1", arguments, result)
             | {"agent_instance_id": "root:1"},
             live_tool("tool_end", "c1", arguments, result),
@@ -3764,11 +3781,11 @@ def test_live_tool_frames_carry_row_fields_and_observed_timing(tmp_path):
         start, end = [view["tool"] for kind, view in views if kind == "tool"]
         line = "curl -s ?token=[redacted] tel:[phone]"
         assert start["status"] == "running" and start["args"] == line
-        assert start["result"] is None and start["duration_ms"] is None
-        assert isinstance(start["started_at"], str)
+        assert (start["result"], start["started_at"]) == (None, START)
+        assert start["duration_ms"] is None
         assert end["status"] == "done" and end["args"] == line
         assert (end["result"], end["exit_code"]) == ("hi", 0)
-        assert end["started_at"] == start["started_at"] and end["duration_ms"] >= 0
+        assert (end["started_at"], end["duration_ms"]) == (START, 1250)
 
         peer.history.extend(
             [
@@ -3785,23 +3802,34 @@ def test_live_tool_frames_carry_row_fields_and_observed_timing(tmp_path):
         assert {k: stored[k] for k in end} == end, "the row keeps the live fields"
         assert runner.steps.detail(end["call_id"]) is None, "cleared on commit"
 
-        # A restart between the start and the commit: no observed timing.
+        # A restart between the start and the commit: zeta's timing still.
         await within(
-            runner._publish_live("root", "stream-1", live_tool("tool_start", "c2", {}))
+            runner._publish_live(
+                "root",
+                "stream-1",
+                live_tool("tool_start", "c2", {}) | {"started_at": START},
+            )
         )
         restarted = runner_for(main, path)
         peer.history.extend(
             [
                 *main_wake("w2")[:-2],
                 tool_use("c2"),
-                tool_result("c2"),
+                tool_result("c2", **TIMED),
+                tool_use("c3"),
+                tool_result("c3"),  # before the home advanced, or denied
                 *main_wake("w2")[-2:],
             ]
         )
         await restarted.run(until_idle())
-        second = rows("SELECT tool FROM messages WHERE role='tool' ORDER BY rowid")[1]
-        second = json.loads(second["tool"])
-        assert (second["started_at"], second["duration_ms"]) == (None, None)
+        second, third = [
+            json.loads(row["tool"])
+            for row in rows(
+                "SELECT tool FROM messages WHERE role='tool' ORDER BY rowid"
+            )[1:]
+        ]
+        assert (second["started_at"], second["duration_ms"]) == (START, 1250)
+        assert (third["started_at"], third["duration_ms"]) == (None, None)
 
     run_peer(tmp_path, test, MainPeer)
 
