@@ -7,6 +7,17 @@ def socket_path(data):
     return data / "agent" / "s" / "z"
 
 
+def zeta_environment(data):
+    """The private environment of the hosted zeta: its own home and account
+    store, never the operator's ~/.zeta."""
+    return {
+        "ZETA_HOME": str(data / "agent" / "zeta"),
+        "ZETA_ACCOUNT_HOME": str(data / "agent" / "accounts"),
+        "HOME": str(data / "agent" / "home"),
+        "PATH": "/usr/bin:/bin",
+    }
+
+
 def workspace_path(data):
     """zeta serve's cwd; registered as the main thread's zeta project."""
     return data / "agent" / "workspace"
