@@ -24,6 +24,7 @@ const unconfirmed = 'the change was not confirmed. reload the list before retryi
 const staleText = 'the server list changed since it loaded. reload it and check before you retry.'
 const restartText = 'a change reaches the main agent when the engine restarts (bin/nm up agent); new sessions use it at once.'
 const lockId = 'agent-tools-lock'
+const signInLockId = 'agent-tools-sign-in-lock'
 
 const lines = (value: string) => value.split('\n').map((line) => line.trim()).filter(Boolean)
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`
@@ -82,13 +83,15 @@ const broken = new Set(['failed', 'timed-out', 'malformed'])
 function Status({ server }: { server: McpServer }) {
   if (!server.enabled) return <StatusBadge subdued>disabled</StatusBadge>
   if (broken.has(server.status)) return <StatusBadge tone="bad">{server.status}</StatusBadge>
-  if (server.oauth && server.auth === 'unauthorized') return <StatusBadge tone="warn">signed out</StatusBadge>
+  // zeta's list does not read the credential store (it always reports `unauthorized`): say only that it signs in.
+  if (server.oauth) return <StatusBadge>oauth</StatusBadge>
   return <StatusBadge>{server.status}</StatusBadge>
 }
 
+// An OAuth row's listed tool count is not a fact (see Status); its `test` line gives the real one.
 function facts(server: McpServer) {
   return [server.reserved && 'managed, read-only', server.transport === 'streamable-http' ? 'http' : server.transport,
-    plural(server.tool_count, 'tool'), server.oauth && 'oauth'].filter(Boolean).join(' · ')
+    !server.oauth && plural(server.tool_count, 'tool'), server.oauth && (!server.enabled || broken.has(server.status)) && 'oauth'].filter(Boolean).join(' · ')
 }
 
 type Kind = 'command' | 'url'
@@ -242,11 +245,12 @@ function Row({ server, busy, locked, testing, tested, confirming, signIn, onTest
       <Button disabled={confirming} busy={testing || busy} aria-label={`test ${label}`} onClick={onTest}>test</Button>
       <Button disabled={confirming} {...hold} busy={hold.busy || testing} aria-label={`${server.enabled ? 'disable' : 'enable'} ${label}`} onClick={onEnable}>{server.enabled ? 'disable' : 'enable'}</Button>
       {/* zeta's list does not read the credential store, so `auth` cannot tell signed in from signed out: offer both. */}
-      {server.oauth && <Button disabled={confirming || (signIn.active && !own)} {...hold} busy={hold.busy || (own && (signIn.active || signIn.busy))} aria-label={`sign in to ${label}`} onClick={onSignIn}>sign in</Button>}
+      {server.oauth && <Button disabled={confirming || (signIn.active && !own)} {...hold} busy={hold.busy || (own && (signIn.active || signIn.busy))} aria-label={`sign in to ${label}`}
+        aria-describedby={hold['aria-describedby'] ?? (signIn.active && !own ? signInLockId : undefined)} onClick={onSignIn}>sign in</Button>}
       {server.oauth && <Button disabled={confirming || (own && signIn.active)} {...hold} busy={hold.busy || testing} aria-label={`sign out of ${label}`} onClick={onLogout}>sign out</Button>}
       <Button ref={remove} className="ghost agent-account-remove ms-auto" disabled={confirming} busy={busy || testing} aria-label={`remove ${label}`} onClick={onRemove}>remove</Button>
     </div>}
-    {own && <SignInPanel signIn={signIn} restartText={restartText} onRetry={onSignIn} />}
+    {own && <SignInPanel signIn={signIn} />}
     {confirming && <form className="grid gap-2 rounded-panel border border-line-soft p-[8px]" aria-label={`remove ${label}`}
       onSubmit={(event) => { event.preventDefault(); onConfirm() }}
       onKeyDown={(event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); onBack() } }}>
@@ -395,14 +399,15 @@ export function AgentTools({ onClose }: { onClose: () => void }) {
           locked={locked && writing?.target !== server.name} testing={testing.has(server.name)} tested={tests[server.name]} confirming={confirm === server.name}
           signIn={signIn} onSignIn={() => signIn.start(server.name, list.revision)}
           onTest={() => void test(server.name)}
-          onEnable={() => change(server.name, server.enabled ? 'disabled' : 'enabled', (revision) => enableMcp(revision, server.name, !server.enabled))}
-          onLogout={() => void write(server.name, quoted(server.name), (revision) => logoutMcp(revision, server.name), (result) => {
+          onEnable={() => { signIn.clear(server.name); change(server.name, server.enabled ? 'disabled' : 'enabled', (revision) => enableMcp(revision, server.name, !server.enabled)) }}
+          onLogout={() => { signIn.clear(server.name); void write(server.name, quoted(server.name), (revision) => logoutMcp(revision, server.name), (result) => {
             setList(result)
             forget(server.name)
             setOutcome({ about: quoted(server.name), tone: 'ok', text: 'signed out.' })
-          }).then((failed) => { if (failed) setOutcome(failed) })}
+          }).then((failed) => { if (failed) setOutcome(failed) }) }}
           onRemove={() => { setOutcome(undefined); setConfirm(server.name) }} onBack={() => setConfirm('')}
-          onConfirm={() => change(server.name, 'removed', (revision) => removeMcp(revision, server.name), () => setConfirm(''))} />)}</ol>}
+          onConfirm={() => { signIn.clear(server.name); change(server.name, 'removed', (revision) => removeMcp(revision, server.name), () => setConfirm('')) }} />)}</ol>}
+      {signIn.active && <span id={signInLockId} hidden>another sign-in is in progress.</span>}
     </div>
     {/* Below the list, so a report never moves the rows; it clears when the next change starts. */}
     <p ref={line} tabIndex={-1} role={outcome?.tone === 'danger' ? 'alert' : 'status'}

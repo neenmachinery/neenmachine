@@ -332,7 +332,7 @@ LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
 TERMINAL = frozenset({"succeeded", "failed", "cancelled", "expired", "ended"})
 
 START_FAILED = (
-    "sign-in could not start. check the server's url and oauth settings,"
+    "sign-in could not start. check the server’s url and oauth settings,"
     " then try again."
 )
 UNSUPPORTED = (
@@ -346,8 +346,8 @@ _CALLBACK = {
         "this address is from a different sign-in. paste the one from this attempt."
     ),
     "callback_url_invalid": (
-        "address not accepted. paste the full address from the browser's"
-        " address bar, even if the page did not load."
+        "address not accepted: paste the address the sign-in sent your browser"
+        " to. it starts with http://127.0.0.1."
     ),
 }
 
@@ -444,6 +444,9 @@ class McpSignIn:
             # check_hello keeps only the features it knows; read the reply.
             if MCP_AUTH_REMOTE not in info["capabilities"]["features"]:
                 raise Problem(409, "oauth_remote_unsupported", UNSUPPORTED)
+            # zeta's deadline starts before its reply: take the time first, so
+            # every zeta timeout counts as late and none counts early.
+            started = self._clock()
             try:
                 result = await rpc(
                     client,
@@ -468,7 +471,7 @@ class McpSignIn:
                 raise _unavailable() from None
             async with self._lock:
                 self._client, self._phase = client, "pending"
-                self._started = self._clock()
+                self._started = started
                 self._timer = asyncio.create_task(self._backstop(generation))
             handed = True
             return {

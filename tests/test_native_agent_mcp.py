@@ -254,6 +254,7 @@ class Zeta(Client):
         self.calls.append((method, params))
         reply = self.replies[method]
         reply = reply.pop(0) if isinstance(reply, list) else reply
+        reply = reply() if callable(reply) else reply
         if isinstance(reply, Exception):
             raise reply
         return reply
@@ -422,10 +423,18 @@ def test_a_start_that_does_not_reach_pending_is_a_plain_failure():
 )
 def test_a_late_failure_without_a_callback_is_expired(elapsed, submitted, outcome):
     async def scenario(flow):
+        # zeta's deadline starts before its start reply: discovery takes 5 s here.
+        pending = flow.replies["mcp_auth_start"]
+
+        def slow_start():
+            flow.now += 5
+            return pending
+
+        flow.set("mcp_auth_start", slow_start)
         await flow.start()
         if submitted:
             await flow.paste()
-        flow.now += elapsed
+        flow.now += elapsed - 5
         flow.set("mcp_auth_status", {"data": {"state": "failed"}})
         assert (await flow.status()).json() == {"name": "docs", "state": outcome}
 
