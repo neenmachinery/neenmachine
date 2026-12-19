@@ -8,6 +8,7 @@ import pytest
 from fastapi import FastAPI
 from nm_core.agent import FEATURES, MEMORY_FEATURES
 from nm_svc_agent import memory as memory_module
+from nm_svc_agent import zeta_view
 from nm_svc_agent.main_api import router
 from nm_svc_agent.memory import Memory, group, prompt_block
 from nm_svc_agent.zeta_client import Client, Rejected
@@ -77,7 +78,7 @@ class FakeZeta:
                 "capabilities": {"features": list(self.features)},
             }
         if method == "list_projects":
-            root = str(memory_module.workspace_path(memory_module.data_dir()))
+            root = str(zeta_view.workspace_path(zeta_view.data_dir()))
             return {"projects": [{"id": PROJECT, "roots": [root]}]}
         reply = self.replies[method]
         if isinstance(reply, Exception):
@@ -97,7 +98,7 @@ async def mounted(monkeypatch, zeta, runner=None):
     async def connect(path):
         return zeta
 
-    monkeypatch.setattr(memory_module.Client, "connect", connect)
+    monkeypatch.setattr(Client, "connect", connect)
     app = FastAPI()
     app.include_router(router)
     app.state.memory = Memory(None, runner)
