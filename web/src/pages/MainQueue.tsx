@@ -54,6 +54,7 @@ export function MainQueue({ thread, collapsed, hideHeading, fallback }: { thread
     if (!await thread.cancel(item)) return
     afterRender(() => land(next ? section.current?.querySelector(`[data-event="${CSS.escape(next)}"]`) : null, heading.current, fallback()))
   }
+  if (collapsed && !queueError && !stoppedFromWeb) return null
   return <section ref={section} className="mx-auto box-border grid w-full max-w-[46rem] flex-none gap-2 px-gutter pt-2" aria-label="queue">
     {/* First, so the phone shows it right below the summary row. */}
     {queueError && <Note tone="danger" className="my-0! max-w-none! text-xs!"><p className="m-0" role="alert">{queueError}</p></Note>}

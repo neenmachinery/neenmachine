@@ -248,11 +248,12 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   const q = query.trim().slice(0, 200)
   const conversation = !!thread.conversationId
   const empty = conversation && !thread.messages.length && !thread.live.length && !thread.partial
-  // The phone folds the queue into one summary row.
+  // The phone folds the queue into one summary row and keeps its slot while loaded so the composer does not shift.
   const waiting = queue.filter((item) => item.event_id !== active?.event_id).length
   // Nothing to expand: the summary is plain text, not a toggle.
   const idle = !!thread.conversationId && !active && !waiting
-  const showQueueAside = !!(active || waiting > 0 || thread.queueError || thread.stoppedFromWeb)
+  const phoneSummary = !desktop && !compact && conversation
+  const showQueueAside = !!(active || waiting > 0 || thread.queueError || thread.stoppedFromWeb || phoneSummary)
   const collapsed = !desktop && (!expanded || idle)
   const counts = `${active ? 'running 1' : 'idle'} · waiting ${waiting}`
   const Surface = compact ? 'section' : 'main'
@@ -291,10 +292,12 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
         </div>
         <div className="min-w-0 [main_&]:min-[1100px]:col-start-1 [main_&]:min-[1100px]:row-start-2"><Composer thread={thread} field={field} compact={compact} query={query} onQueryChange={setQuery} /></div>
         <aside className={!showQueueAside && !queueColumn ? 'sr-only' : 'grid min-h-0 min-w-0 content-start gap-3 overflow-y-auto overscroll-contain pb-3 max-h-[28dvh] [main_&]:min-[1100px]:max-h-none [main_&]:min-[1100px]:col-start-2 [main_&]:min-[1100px]:row-span-2 [main_&]:min-[1100px]:row-start-1 [main_&]:min-[1100px]:border-s [main_&]:min-[1100px]:border-line-soft [main_&]:min-[1100px]:pt-2 max-[700px]:pb-1'} aria-label="queue">
-          {!desktop && conversation && !idle && <div className="px-gutter"><Button ref={summaryRef} className="w-full justify-between! px-2! no-underline!" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
+          {!desktop && conversation && (idle
+            ? phoneSummary && <div className="px-gutter"><p ref={summaryRef} tabIndex={-1} className="m-0 flex min-h-target-coarse items-center px-2 font-mono text-xs text-muted tabular-nums outline-none focus-visible:focus-indicator">queue · idle</p></div>
+            : <div className="px-gutter"><Button ref={summaryRef} className="w-full justify-between! px-2! no-underline!" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
               <span className="min-w-0 text-start wrap-anywhere tabular-nums">queue · {counts}</span>
               <span className={`shrink-0 transition-transform duration-150 motion-reduce:transition-none ${expanded ? 'rotate-90' : ''}`} aria-hidden="true"><Glyph name="chevron" /></span>
-            </Button></div>}
+            </Button></div>)}
           {(showQueueAside || queueColumn) && <MainQueue thread={thread} collapsed={collapsed} hideHeading={!desktop} fallback={() => summary.current ?? field.current} />}
           <p className="sr-only" role="status" aria-live="polite">{thread.announcement}</p>
         </aside>

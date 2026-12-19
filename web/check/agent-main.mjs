@@ -1019,16 +1019,20 @@ async function scenarios(browser, origin, viewport) {
     assert.equal(await stop.getAttribute('data-failed'), null, 'new turn stop button does not inherit prior failure')
   })
 
-  if (phone) await step('empty thread: the phone summary is not a toggle', async (page) => {
+  if (phone) await step('empty thread: quiet idle summary holds the slot so the composer does not shift', async (page) => {
     fx.messages = []
     fx.active = null
     fx.queue = []
     await page.reload()
     await page.getByText('no messages yet').waitFor()
     assert.equal(await page.locator('aside[aria-label="queue"] button[aria-expanded]').count(), 0, 'no show/hide toggle with nothing to show')
-    // Nothing queued: no idle line; the composer and search are the last rows.
-    const queue = await page.locator('aside[aria-label="queue"]').evaluate((el) => el.getBoundingClientRect().height)
-    assert.ok(queue <= 1, `idle queue takes no room (${queue} px)`)
+    await page.locator('aside[aria-label="queue"]').getByText('queue · idle', { exact: true }).waitFor()
+    const composerTop = () => page.locator('form').evaluate((el) => el.getBoundingClientRect().top)
+    const idleTop = await composerTop()
+    fx.active = item('e-run-phone', 'web', 'running', null, 'start a turn')
+    emitQueue()
+    await page.getByRole('button', { name: 'stop running turn' }).waitFor()
+    assert.equal(await composerTop(), idleTop, 'composer top: idle vs running at 390')
   })
   else await step('newest-200 line describes the search field under the composer', async (page) => {
     const info = await page.evaluate(() => {
