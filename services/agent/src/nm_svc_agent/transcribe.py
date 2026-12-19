@@ -9,7 +9,8 @@ Each note runs in its own short-lived child process, one at a time: the model
 loads when a note arrives and all of its memory returns to the system when the
 child exits (CTranslate2 keeps about 400 MB after an in-process unload). The
 child stops itself at twice the heard audio plus 30 s, checked between segments,
-and the parent kills it at HARD_SECONDS whatever happens.
+and the parent kills it at HARD_SECONDS whatever happens, or at once when the
+caller's cancel event is set (shutdown).
 
 The weights are never in git or in a backup. An operator fetches them once, from
 the deploy checkout, into `$NM_DATA_DIR/agent/models/`:
@@ -65,7 +66,12 @@ MAX_SECONDS = 300  # transcribe at most the first five minutes of a note
 HARD_SECONDS = 2 * MAX_SECONDS + 90  # the kill backstop: bound plus load slack
 THREADS = 4  # of the host's ten cores
 TIMEOUT_EXIT = 3
+CANCEL_POLL_SECONDS = 0.2  # how often the parent checks the cancel event
 _LOG = logging.getLogger("nm_core.agent.transcribe")
+
+
+class Canceled(Exception):
+    """The caller canceled the note; its child was killed."""
 
 
 @dataclass(frozen=True)
@@ -139,21 +145,36 @@ def local(
     return Transcript(" ".join(p for p in parts if p), seconds, heard)
 
 
-def child(directory: Path, path: Path) -> Transcript:
-    """Run `local` in a fresh process; its memory is freed when it exits."""
-    done = subprocess.run(
+def child(directory: Path, path: Path, cancel: threading.Event) -> Transcript:
+    """Run `local` in a fresh process; its memory is freed when it exits.
+
+    Killed at HARD_SECONDS (TimeoutExpired) or once `cancel` is set (Canceled)."""
+    process = subprocess.Popen(
         [sys.executable, "-m", __name__, "run", str(directory), str(path)],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
-        timeout=HARD_SECONDS,
-        check=False,
     )
-    if done.returncode == TIMEOUT_EXIT:
+    deadline = time.monotonic() + HARD_SECONDS
+    try:
+        while True:
+            try:
+                out, _ = process.communicate(timeout=CANCEL_POLL_SECONDS)
+                break
+            except subprocess.TimeoutExpired:
+                if cancel.is_set():
+                    raise Canceled from None
+                if time.monotonic() > deadline:
+                    raise
+    finally:
+        if process.returncode is None:
+            process.kill()
+            process.communicate()
+    if process.returncode == TIMEOUT_EXIT:
         raise TimeoutError("transcription deadline")
-    if done.returncode:
-        raise RuntimeError(f"exit {done.returncode}")
-    return Transcript(**json.loads(done.stdout.splitlines()[-1]))  # the result line
+    if process.returncode:
+        raise RuntimeError(f"exit {process.returncode}")
+    return Transcript(**json.loads(out.splitlines()[-1]))  # the result line
 
 
 class Transcriber:
@@ -163,14 +184,18 @@ class Transcriber:
         self,
         *,
         directory: Path | None = None,
-        run: Callable[[Path, Path], Transcript] = child,
+        run: Callable[[Path, Path, threading.Event], Transcript] = child,
         clock: Callable[[], float] = time.monotonic,
     ):
         self._directory, self._run, self._clock = directory, run, clock
         self._lock = threading.Lock()
 
-    def transcribe(self, path: Path) -> Transcript | None:
-        """Blocking; call it off the event loop. None on any failure or timeout."""
+    def transcribe(
+        self, path: Path, cancel: threading.Event | None = None
+    ) -> Transcript | None:
+        """Blocking; call it off the event loop. None on any failure, timeout, or
+        cancel: setting `cancel` kills a running child and starts no new one."""
+        cancel = cancel or threading.Event()
         with self._lock:
             started = self._clock()
             outcome, result = "failed", None
@@ -179,11 +204,16 @@ class Transcriber:
                 if not all((directory / name).is_file() for name in FILES):
                     outcome = "no_model"
                     return None
-                result = self._run(directory, path)
+                if cancel.is_set():
+                    raise Canceled
+                result = self._run(directory, path, cancel)
                 outcome = "ok"
                 return result
             except TimeoutError, subprocess.TimeoutExpired:
                 outcome = "timeout"
+                return None
+            except Canceled:
+                outcome = "canceled"
                 return None
             except Exception as exc:  # noqa: BLE001 - a note never fails its event
                 outcome = f"failed error={type(exc).__name__}"

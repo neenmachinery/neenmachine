@@ -1,5 +1,6 @@
 """Provision and verify the independently pinned native-agent engine."""
 
+import fcntl
 import json
 import os
 import plistlib
@@ -10,6 +11,7 @@ import shutil
 import stat
 import subprocess
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -20,6 +22,9 @@ from .render import agent_plist
 NAME = "agent-zeta"
 REMOTE = "https://github.com/hwang2409/zeta"
 SHA = re.compile(r"[0-9a-f]{40}")
+# Provisioning owns these home files whole; in mcp.json it owns only `servers.nm`.
+CONFIG_FILES = ("settings.toml", "AGENTS.md")
+MCP_FILE = "mcp.json"
 
 
 def private(path):
@@ -104,8 +109,9 @@ def _service(repo, step, value, *, timeout):
     else:
         valid = (
             isinstance(result, dict)
-            and result.keys() == {"settings.toml", "mcp.json", "AGENTS.md"}
-            and all(isinstance(value, str) for value in result.values())
+            and result.keys() == {*CONFIG_FILES, "nm_mcp_server"}
+            and all(isinstance(result[name], str) for name in CONFIG_FILES)
+            and isinstance(result["nm_mcp_server"], dict)
         )
     if not valid:
         raise failure("returned an invalid result")
@@ -273,8 +279,46 @@ def prepare_state(args, env, settings, replace):
     ]:
         path = Path(path)
         private(path.parent if path == Path(args[3]) else path)
-    for name, value in settings.items():
-        replace(Path(env["ZETA_HOME"]) / name, value.encode())
+    home = Path(env["ZETA_HOME"])
+    with _mcp_lock(home):
+        _merge_mcp(home / MCP_FILE, settings["nm_mcp_server"], replace)
+    for name in CONFIG_FILES:
+        replace(home / name, settings[name].encode())
+
+
+@contextmanager
+def _mcp_lock(home):
+    # zeta's MCP management takes this exclusive flock for every mcp.json write.
+    with (home / f".{MCP_FILE}.lock").open("a+") as handle:
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ValueError("zeta mcp.json is busy; retry") from None
+                time.sleep(0.01)
+        yield
+
+
+def _merge_mcp(path, server, replace):
+    # Replace only the reserved `nm` server; every other key stays as written.
+    try:
+        current = path.read_bytes()
+    except FileNotFoundError:
+        document = {}
+    else:
+        try:
+            document = json.loads(current)
+        except ValueError, RecursionError:
+            document = None
+        if type(document) is not dict or type(document.get("servers", {})) is not dict:
+            raise ValueError(
+                f"{path} is not a valid MCP config object; fix it, then run bin/nm up agent"
+            )
+    document["servers"] = {**document.get("servers", {}), "nm": server}
+    replace(path, (json.dumps(document, indent=2) + "\n").encode())
 
 
 def _git(working, *args):
@@ -431,7 +475,7 @@ def _activate_job(
     if not agent.exists():
         private(agent)
     home = private(Path(env["ZETA_HOME"]))
-    files = [home / name for name in settings]
+    files = [home / name for name in (*CONFIG_FILES, MCP_FILE)]
     if any(p.is_symlink() for p in files):
         raise ValueError("zeta config files must not be symlinks")
     saved = {p: p.read_bytes() if p.exists() else None for p in files}
