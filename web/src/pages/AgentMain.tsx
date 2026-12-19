@@ -12,7 +12,7 @@ import { AgentRequests } from './AgentRequests'
 import { AgentWatchers } from './AgentWatchers'
 import { type BlockKind, limitReached, readReasoning, readStep, type SearchHit, searchMain, type Warning } from './agentMainApi'
 import { MainQueue } from './MainQueue'
-import { AgentTranscript } from './AgentTranscript'
+import { AgentTranscript, scrollColumn } from './AgentTranscript'
 import { useResidentThread } from './MainThreadOwner'
 import { type MainThread } from './useMainThread'
 
@@ -164,14 +164,15 @@ function Search({ query }: { query: string }) {
     return () => { clearTimeout(timer); ctrl.abort() }
   }, [query])
   const current = result?.q === query ? result : undefined
-  return <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable_both-edges]" role="region" aria-label="search results" tabIndex={0}>
-    <div className={stateColumn}>
+  // The transcript's column and gutter, so results keep the composer's edges.
+  return <div className="@container flex min-h-0 flex-1 flex-col"><div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable_both-edges]" role="region" aria-label="search results" tabIndex={0}>
+    <div className={`${scrollColumn} [&_.page-state]:max-w-none [&_.page-state]:px-0 [&_.page-state_p]:leading-(--text-base--line-height)!`}>
       {current?.error ? <StateMessage role="alert" message="cannot search the main thread." />
         : !current?.hits ? <StateMessage message="searching…" />
         : !current.hits.length ? <StateMessage message="no matching messages." />
         : <>
-          <p className="m-0 px-gutter pt-4 pb-2 font-mono text-2xs text-muted tabular-nums" role="status">{current.hits.length === 1 ? '1 message' : `${current.hits.length} messages`}</p>
-          <ol className="my-0 box-border grid w-full list-none gap-0 px-gutter pt-0 pb-3">{current.hits.map((hit) =>
+          <p className="m-0 pt-4 pb-2 font-mono text-2xs text-muted tabular-nums" role="status">{current.hits.length === 1 ? '1 message' : `${current.hits.length} messages`}</p>
+          <ol className="my-0 box-border grid w-full list-none gap-0 p-0 pb-3">{current.hits.map((hit) =>
             <li key={hit.message_id} className="grid gap-1 px-3 py-2 odd:bg-stripe">
               <span className="font-mono text-2xs text-muted">{hit.role === 'user' ? 'you' : hit.role}</span>
               <p className="m-0 whitespace-pre-wrap font-mono text-base wrap-anywhere">{hit.snippet.map(({ text, hit: match }, i) =>
@@ -179,7 +180,7 @@ function Search({ query }: { query: string }) {
             </li>)}</ol>
         </>}
     </div>
-  </div>
+  </div></div>
 }
 
 // A held Enter or Space repeats its keydown; on a queue control each repeat would act on whatever has focus
@@ -246,6 +247,7 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   const collapsed = !desktop && (!expanded || idle)
   const counts = `${active ? 'running 1' : 'idle'} · waiting ${waiting}`
   const Surface = compact ? 'section' : 'main'
+  const badge = <span className="[&>span]:leading-(--text-2xs--line-height)!"><StatusBadge tone={shown.tone} role="status" aria-live="polite">{shown.text}</StatusBadge></span>
   return <Surface onKeyDownCapture={ignoreHeldKeys} className={`agent-main mx-auto box-border flex min-h-0 h-full w-full max-w-data flex-col ${compact ? '' : 'px-12 pt-6 max-[900px]:px-5 max-[700px]:px-0 max-[700px]:pt-2 max-[700px]:[&_button]:min-h-target-coarse'}`}>
     {compact ? <header className="flex min-w-0 items-center gap-2 bg-toolbar px-gutter">
       <span className="me-auto font-mono text-base font-normal">main agent</span>
@@ -253,17 +255,18 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
       {dockControls}
     </header> : panel === 'memory' ? null : <><title>main agent · neenmachine</title>
     <div className="mb-2 shrink-0 max-[700px]:mb-1 max-[700px]:px-gutter [&_header_p]:leading-(--text-sm--line-height)!">
-      <PageHeader title="main agent" description={<span className="inline-flex flex-wrap items-baseline gap-x-2 text-sm">
-        <span className="max-[700px]:hidden">one thread for web and imessage.</span>{' '}
-        <span className="[&>span]:leading-(--text-2xs--line-height)!"><StatusBadge tone={shown.tone} role="status" aria-live="polite">{shown.text}</StatusBadge></span>
+      {/* The phone gives the badge the full width under the title row, so a long block reason does not wrap narrow. */}
+      <PageHeader title="main agent" description={desktop && <span className="inline-flex flex-wrap items-baseline gap-x-2 text-sm">
+        <span>one thread for web and imessage.</span>{' '}{badge}
       </span>} action={!panel && <div className="flex flex-wrap items-center gap-1">
-        <div className="inline-flex min-w-[8.5rem] justify-end"><AgentAccounts thread={thread} /></div>
+        <div className="inline-flex justify-end min-[701px]:min-w-[8.5rem]"><AgentAccounts thread={thread} /></div>
         {panelLinks ? panels.map(({ panel, label }) => <Link key={panel} to={`/agent?${panel}`} className={panelLink}
           ref={(el) => { if (el) openers.current.set(panel, el); else openers.current.delete(panel) }}>{label}</Link>)
           : <Menu label="agent panels" trigger={<IconButton ref={panelMenu} aria-label="agent panels" title="agent panels"><Glyph name="more" /></IconButton>}>
             {panels.map(({ panel, label }) => <button key={panel} type="button" onClick={() => navigate(`/agent?${panel}`)}>{label}</button>)}
           </Menu>}
       </div>} />
+      {!desktop && <div className="mt-1">{badge}</div>}
     </div></>}
     {panel === 'history' ? <AgentHistory onClose={close} /> : panel === 'memory' ? <AgentMemory onClose={close} />
       : panel === 'watchers' ? <AgentWatchers onClose={close} /> : panel === 'requests' ? <AgentRequests onClose={close} /> : <>

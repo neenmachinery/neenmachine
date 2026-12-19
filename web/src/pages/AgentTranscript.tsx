@@ -75,6 +75,11 @@ function MessageCopy({ source }: { source: string }) {
   </div>
 }
 
+// A centered column in a scroller with a stable scrollbar gutter on both edges, inside an `@container` as wide as the
+// composer's column. 100cqw - 100% is the gutter pair, whatever the engine draws (none for overlay scrollbars): the
+// column takes it off its width and padding, so its text edges match the composer's at every width.
+export const scrollColumn = 'mx-auto box-border w-full max-w-[calc(46rem_-_(100cqw_-_100%))] px-[calc(var(--spacing-gutter)_-_(100cqw_-_100%)_/_2)]'
+
 export type TranscriptView = {
   messages: Message[]; live: Step[]; partial?: { id: string; text: string }; running: boolean; loaded: boolean
 }
@@ -101,9 +106,9 @@ export function AgentTranscript({ view, sending, read }: { view: TranscriptView;
     partial?.text.length, thinking].join(':')
   const { disclosures, list, scroll, showJump, onScroll, jumpToBottom, rendered } = useTranscriptDisclosures(groups, content, live.length > 0, hasRows)
 
-  return <div className="relative flex min-h-0 flex-1"><div className="agent-history relative flex min-h-0 flex-1 flex-col overflow-auto overscroll-contain [overflow-anchor:none] [scrollbar-gutter:stable_both-edges] focus-visible:-outline-offset-[8px]" ref={scroll} role="region" aria-label="message history" tabIndex={0}
+  return <div className="@container relative flex min-h-0 flex-1"><div className="agent-history relative flex min-h-0 flex-1 flex-col overflow-auto overscroll-contain [overflow-anchor:none] [scrollbar-gutter:stable_both-edges] focus-visible:-outline-offset-[8px]" ref={scroll} role="region" aria-label="message history" tabIndex={0}
     onScroll={onScroll}>
-    {hasRows ? <ol className="mx-auto my-0 box-border flex w-full max-w-[46rem] flex-none list-none flex-col gap-[26px] px-gutter pt-[28px] pb-[44px] [.agent-dock_&]:gap-[18px] [.agent-dock_&]:pt-[18px] [.agent-dock_&]:pb-[28px] [@media(max-width:700px)]:gap-[20px] [@media(max-width:700px)]:pt-[18px] [@media(max-width:700px)]:pb-[28px]" role="list" ref={list}>
+    {hasRows ? <ol className={`${scrollColumn} my-0 flex flex-none list-none flex-col gap-[26px] pt-[28px] pb-[44px] [.agent-dock_&]:gap-[18px] [.agent-dock_&]:pt-[18px] [.agent-dock_&]:pb-[28px] [@media(max-width:700px)]:gap-[20px] [@media(max-width:700px)]:pt-[18px] [@media(max-width:700px)]:pb-[28px]`} role="list" ref={list}>
       {rows.map((row) => {
         if (row.type === 'steps') return <ActivityGroup key={row.key} steps={row.steps} streaming={streaming} read={read} cache={cache} disclosures={disclosures} />
         const { message } = row
