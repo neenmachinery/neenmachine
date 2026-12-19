@@ -52,6 +52,10 @@ _LOG = logging.getLogger(__name__)
 # e30673e08 model_catalog exposes membership, but not provider defaults.
 # Keep these in sync with the pin's zeta/models/catalog.py:DEFAULT_MODELS.
 DEFAULT_MODELS = {"claude": "claude-sonnet-4-6", "codex": "gpt-5.6-luna"}
+# The automatic memory updater uses the configured provider's account. zeta
+# defaults `[memory] model` to a codex model; these must be in the pin's
+# zeta/models/catalog.py:PROVIDER_MODELS for the same provider.
+MEMORY_MODELS = {"claude": "claude-haiku-4-5", "codex": "gpt-5.6-luna"}
 ENQUEUE_DEADLINE = 5
 WINDOW = "session_tree_budget_window"
 WINDOW_CHANGED = "session_tree_budget_window_changed"

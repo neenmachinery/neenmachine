@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import sys
 from importlib.resources import files
 from pathlib import Path
@@ -9,19 +10,23 @@ from pathlib import Path
 from nm_core.manifest import LOOPBACK
 
 from .tools import MCP_PATH
-from .zeta_client import Rejected, Unavailable, probe
+from .zeta_client import MEMORY_MODELS, Rejected, Unavailable, probe
 
 
 def settings(port):
     # No approvals: every tool zeta offers runs without a prompt. Home `yolo`
     # is the "allow" default; zeta's built-in hard denials still apply.
     # Anthropic rejects subscription OAuth requests without zeta's compat mode.
-    # Automatic memory saves to the hosted project's entry memory on this host.
+    # Automatic memory saves to the hosted project's entry memory on this host,
+    # with a model of the configured provider so it uses the same account.
     # AGENTS.md replaces zeta's seeded home identity with the channel rules.
+    provider = os.environ.get("NM_AGENT_PROVIDER", "codex")
+    if provider not in MEMORY_MODELS:
+        raise ValueError("NM_AGENT_PROVIDER must be codex or claude")
     return {
         "settings.toml": (
             "enforce_approvals = false\nyolo = true\n\n[anthropic]\noauth_compat = true\n"
-            "\n[memory]\nauto = true\n"
+            f'\n[memory]\nauto = true\nmodel = "{MEMORY_MODELS[provider]}"\n'
         ),
         # Activation merges this into mcp.json as `servers.nm` and keeps the rest.
         "nm_mcp_server": {
