@@ -3,7 +3,7 @@
 // focus are kept by stable disclosure ids, not by nodes. A step is a tool call or a reasoning block; its id is its row id,
 // the same live and committed (a call's id from its zeta call, a reasoning block's from its turn and ordinal):
 //   group: its member step ids (open while any member is marked), step: `step:<id>`,
-//   full output or full reasoning: `full:<id>`, a code block in it: `full:<id>:<part>`.
+//   a code block or reasoning body inside a step: `full:<id>:<part>`.
 // Every disclosure starts closed. Each focusable node carries its id in `data-disclosure`.
 //
 // The view's place, one rule (`settle`): it pins to the bottom only when the transcript content changes (`content`: new rows
@@ -24,13 +24,12 @@ export type Disclosures = {
 export const disclosureId = {
   group: (members: readonly string[]) => `group:${members.join(' ')}`,
   step: (callId: string) => `step:${callId}`,
-  full: (callId: string) => `full:${callId}`,
   code: (callId: string, part: string) => `full:${callId}:${part}`,
 }
 const memberMark = (member: string) => `group:${member}`
 
-// Where focus goes back to, best first: the focused disclosure, then each disclosure that holds it (a code block's full
-// output, its step, its group).
+// Where focus goes back to, best first: the focused disclosure, then each disclosure that holds it (a code block or
+// reasoning body, its step, its group).
 function chain(target: HTMLElement) {
   const ids = [target.closest<HTMLElement>('[data-disclosure]')?.dataset.disclosure]
   for (let details = target.closest('details'); details; details = details.parentElement!.closest('details')) {

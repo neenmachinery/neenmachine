@@ -36,6 +36,7 @@ const stepTurn = () => [
   stepRow(stepTool('step-cancel', 'bash', 'canceled', { args: 'sleep 99', result: 'tool execution canceled', duration_ms: 3000 })),
   stepRow(stepTool('step-long', 'read', 'done', { args: unbroken, result: 'line 1: ok', duration_ms: 40 })),
   stepRow(stepTool('step-query', 'nm__nm_query', 'done', { args: 'resource="tickets.list", params={"status":"open"}', result: '{"tickets":[]}' })),
+  stepRow(stepTool('step-auth', 'nm__nm_query', 'error', { args: 'resource="github.prs"', result: 'Authentication failed' })),
   message('a-steps', 'assistant', 'the repo has one change and the backup is **fresh**.'),
   message('u-many', 'user', 'list every ticket one by one', { delivery_id: 'd-many', state: 'sent' }),
   ...Array.from({ length: 256 }, (_, n) => stepRow(stepTool(`many-${n}`, 'nm__nm_query', 'done', { args: `resource="tickets.get", params={"id":"NM-${n}"}`, result: `NM-${n}`, duration_ms: 15 }))),
@@ -66,6 +67,7 @@ const stepDetails = {
   'step-cancel': { args: { text: 'sleep 99', truncated: false }, result: { text: 'tool execution canceled', truncated: false, exit_code: null, stdout: null, stderr: null, cwd_after: null, images: 0 } },
   'step-long': { args: { text: unbroken, truncated: true }, result: { text: manyLines, truncated: false, exit_code: null, stdout: null, stderr: null, cwd_after: null, images: 1 } },
   'step-query': { args: { text: '{\n  "resource": "tickets.list",\n  "params": {"status": "open"}\n}', truncated: false }, result: { text: '{"tickets":[]}', truncated: false, exit_code: null, stdout: null, stderr: null, cwd_after: null, images: 0 } },
+  'step-auth': { args: { text: '{\n  "resource": "github.prs"\n}', truncated: false }, result: { text: 'Authentication failed', truncated: false, exit_code: null, stdout: null, stderr: null, cwd_after: null, images: 0 } },
 }
 const longTranscript = () => {
   const rows = []
@@ -247,14 +249,14 @@ async function tabUntil(page, name, limit = 12) {
   throw new Error(`focus never reached "${name}" (at ${await focusName(page)})`)
 }
 
-const stepGroup = (page) => page.locator('.agent-tool-group').filter({ hasText: 'worked 4.3s · 5 tools · 1 failed · 1 canceled' })
+const stepGroup = (page) => page.locator('.agent-tool-group').filter({ hasText: 'worked 4.3s · 6 tools · 2 failed · 1 canceled' })
 // Opens the NM-254 turn: its group and every step (full output directly); then the 256-tool group (its steps closed) and reasoning.
 async function openSteps(page) {
   const group = stepGroup(page)
   await group.locator('summary').first().click()
   const steps = group.locator('.agent-step')
-  await steps.nth(4).waitFor()
-  for (let n = 0; n < 5; n++) {
+  await steps.nth(5).waitFor()
+  for (let n = 0; n < 6; n++) {
     await steps.nth(n).locator('summary').first().click()
     await steps.nth(n).locator('pre[tabindex="0"]').first().waitFor()
   }
@@ -404,7 +406,7 @@ async function scenarios(browser, origin, viewport) {
     await summary.focus()
     await page.keyboard.press('Enter')
     const steps = group.locator('.agent-step')
-    await steps.nth(4).waitFor()
+    await steps.nth(5).waitFor()
     assert.ok(await phantom(page) <= 1, `opening a group adds no blank scroll space (${await phantom(page)} px)`)
     assert.ok(await ringShown(page), 'the group summary shows the focus ring')
     assert.equal(await steps.locator('details[open]').count(), 0, 'every step starts closed')
@@ -422,12 +424,13 @@ async function scenarios(browser, origin, viewport) {
     assert.equal(await name(3), `read, done, ${'x'.repeat(80)}…, line 1: ok`)
     assert.equal(await name(4), 'nm_query, done, resource="tickets.list", params={"status":"open"}, {"tickets":[]}')
     assert.equal(await shown(4), 'nm_query resource="tickets.list", params={"status":"open"} → {"tickets":[]}')
+    assert.equal(await shown(5), 'nm_query resource="github.prs" · failed: Authentication failed')
     assert.equal(await steps.nth(1).locator('.text-danger').count(), 2, 'danger tone only on the failed glyph and word')
     assert.equal(await steps.nth(1).locator('summary svg.icon').count(), 1, 'failed status uses an icon glyph, not text !')
     // Group and step chevrons share the right edge.
     const chevronRight = (loc) => loc.locator('summary > svg.glyph').last().evaluate((el) => Math.round(el.getBoundingClientRect().right))
     assert.ok(Math.abs((await chevronRight(group)) - (await chevronRight(steps.nth(0)))) <= 2, 'group and step chevrons align on the right edge')
-    for (const n of [0, 1, 2, 3, 4]) {
+    for (const n of [0, 1, 2, 3, 4, 5]) {
       const height = await steps.nth(n).locator('summary').first().evaluate((el) => el.getBoundingClientRect().height)
       assert.ok(height >= (phone ? 44 : 40), `step ${n} summary is a ${phone ? 44 : 40} px target (${height})`)
     }
@@ -563,6 +566,11 @@ async function scenarios(browser, origin, viewport) {
     assert.equal(await summary.locator('.sr-only').textContent(), 'bash, running, sleep 9', 'the ticking time is not spoken')
     assert.equal(await summary.locator('[aria-hidden="true"].line-clamp-2').textContent(), 'bash sleep 9 · running', 'running step shows its status word')
     await page.waitForFunction((text) => document.querySelector('.agent-tool-group:last-of-type .agent-step summary')?.textContent !== text, first, { timeout: 3000 })
+    const [groupElapsed, stepElapsed] = await group.evaluate((el) => [
+      el.querySelector(':scope > details > summary .tabular-nums > span[aria-hidden="true"]')?.textContent?.replace(/^\s*·\s*/, '').trim() ?? '',
+      el.querySelector('.agent-step summary .tabular-nums')?.textContent?.trim() ?? '',
+    ])
+    assert.ok(groupElapsed && stepElapsed === groupElapsed, `group (${groupElapsed}) and step (${stepElapsed}) elapsed text match`)
     await summary.focus()
     await page.keyboard.press('Enter')
     await live.getByText('no result yet.').waitFor()
