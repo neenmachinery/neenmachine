@@ -93,8 +93,9 @@ const get = <T,>(path: string, signal: AbortSignal, valid: (body: any) => boolea
   call(path, { signal }, 10_000, (response) => readJson<T>(response, valid))
 
 // A 4xx, or a 503 with a code, is the server's answer. Anything else leaves the write unconfirmed and throws an Error.
-function post<T>(path: string, status: number, valid: (body: any) => boolean, body?: object, ms = 20_000) {
-  return call(path, { method: 'POST', ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) },
+function post<T>(path: string, status: number, valid: (body: any) => boolean, body?: object,
+  { method = 'POST', ms = 20_000 }: { method?: string; ms?: number } = {}) {
+  return call(path, { method, ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) },
     ms, async (response) => {
       if (response.status === status) return readJson<T>(response, valid)
       const error = await response.json().catch(() => null)
@@ -219,7 +220,53 @@ export const enableMcp = (revision: string, name: string, enabled: boolean) =>
 export const removeMcp = (revision: string, name: string) => post<McpWrite>(server(name, 'remove'), 200, isWrite, { revision })
 export const logoutMcp = (revision: string, name: string) => post<McpList>(server(name, 'logout'), 200, isList, { revision })
 export const testMcp = (revision: string, name: string) =>
-  post<{ status: string; tool_count: number }>(server(name, 'test'), 200, (body) => text(body?.status) && count(body.tool_count), { revision }, 320_000)
+  post<{ status: string; tool_count: number }>(server(name, 'test'), 200, (body) => text(body?.status) && count(body.tool_count), { revision }, { ms: 320_000 })
+
+// ---- watchers (NM-260): stored filters over the activity stream; a hit is handed to the agent as an event ----------
+export type WatcherFilter = { source: string; kinds: string[]; match: Record<string, string>; exclude: Record<string, string> }
+export type WatcherJudge = { question: string; threshold: number }
+export type WatcherSpec = { name: string; filter: WatcherFilter; judge: WatcherJudge | null }
+export type Watcher = WatcherSpec & {
+  id: number; enabled: boolean; created_by: 'agent' | 'operator'; version: number; created_at: string; updated_at: string
+}
+export type WatcherRow = Watcher & { last_hit_at: string | null; hits_24h: number }
+export const hitOutcomes = ['delivered', 'refused_admission', 'delivery_failed', 'judge_unavailable', 'judge_rejected', 'gap', 'suppressed_open', 'recovery_not_needed'] as const
+// `messages`: what the agent texted in the turn of the hit's main-thread event, when the server reports it.
+export type HitMessage = { id: string; created_at: string; acknowledged_at: string | null }
+export type WatchHit = {
+  id: number; watcher_id: number; watcher_version: number; activity_id: number; source: string; external_id: string
+  outcome: typeof hitOutcomes[number]; judge: Record<string, unknown> | null; detail: string | null; main_event_id: string | null; created_at: string
+  messages?: HitMessage[]
+  // The event's kind and title; null on a gap and on hits recorded before they were kept.
+  kind: string | null; title: string | null
+}
+export type DryRun = { checked: number; matched: { id: number; kind: string | null; title: string | null; occurred_at: string | null }[] }
+
+const rules = (value: any) => !!value && typeof value === 'object' && !Array.isArray(value) && Object.values(value).every(text)
+const isWatcher = (row: any): row is Watcher => count(row?.id) && text(row.name) && flag(row.enabled)
+  && ['agent', 'operator'].includes(row.created_by) && count(row.version) && text(row.created_at) && text(row.updated_at)
+  && text(row.filter?.source) && list(row.filter.kinds, text) && rules(row.filter.match) && rules(row.filter.exclude)
+  && (row.judge === null || (text(row.judge?.question) && typeof row.judge.threshold === 'number'))
+const isHit = (row: any): row is WatchHit => count(row?.id) && count(row.watcher_id) && count(row.watcher_version)
+  && count(row.activity_id) && text(row.source) && text(row.external_id) && hitOutcomes.includes(row.outcome)
+  && (row.judge === null || typeof row.judge === 'object') && nullableText(row.detail) && nullableText(row.main_event_id) && text(row.created_at)
+  && nullableText(row.kind) && nullableText(row.title) && (row.messages === undefined || list(row.messages, (m) => text(m?.id) && text(m.created_at) && nullableText(m.acknowledged_at)))
+
+export const readWatchers = (signal: AbortSignal) => get<{ watchers: WatcherRow[] }>('/watchers', signal,
+  (body) => list(body?.watchers, (row) => nullableText(row?.last_hit_at) && count(row.hits_24h) && isWatcher(row))).then(({ watchers }) => watchers)
+export const readWatcher = (id: number, signal: AbortSignal) => get<Watcher>(`/watchers/${id}`, signal, (body) => isWatcher(body) && body.id === id)
+export const readWatchHits = (id: number, before: number | null, signal: AbortSignal, limit = 50) =>
+  get<{ hits: WatchHit[]; next_before: number | null }>(`/watchers/${id}/hits?limit=${limit}${before ? `&before=${before}` : ''}`, signal,
+    (body) => list(body?.hits, isHit) && (body.next_before === null || count(body.next_before)))
+export const createWatcher = (spec: WatcherSpec) => post<Watcher>('/watchers', 201, isWatcher, spec)
+export const replaceWatcher = (id: number, version: number, spec: WatcherSpec) =>
+  post<Watcher>(`/watchers/${id}`, 200, isWatcher, { ...spec, version }, { method: 'PUT' })
+export const pauseWatcher = (id: number, version: number, paused: boolean) =>
+  post<Watcher>(`/watchers/${id}/pause`, 200, isWatcher, { version, paused })
+export const deleteWatcher = (id: number, version: number) =>
+  post<unknown>(`/watchers/${id}?version=${version}`, 200, (body) => body?.deleted === true, undefined, { method: 'DELETE' })
+export const testWatcher = (filter: WatcherFilter) => post<DryRun>('/watchers/test', 200, (body) => count(body?.checked)
+  && list(body.matched, (row) => count(row?.id) && nullableText(row.kind) && nullableText(row.title) && nullableText(row.occurred_at)), filter)
 
 // ---- memory review (NM-260 R12): what the hosted agent remembers --------------------------------------------------
 export type MemoryEntry = {

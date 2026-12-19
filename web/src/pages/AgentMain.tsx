@@ -8,6 +8,7 @@ import { AgentAccounts } from './AgentAccounts'
 import { AgentHistory } from './AgentHistory'
 import { AgentTools } from './AgentTools'
 import { AgentMemory } from './AgentMemory'
+import { AgentWatchers } from './AgentWatchers'
 import { type BlockKind, limitReached, readReasoning, readStep, type SearchHit, searchMain, type Warning } from './agentMainApi'
 import { MainQueue } from './MainQueue'
 import { AgentTranscript } from './AgentTranscript'
@@ -153,16 +154,17 @@ function ignoreHeldKeys(event: KeyboardEvent) {
     && event.target.closest('[data-event]')) event.preventDefault()
 }
 
-// The panels that replace the thread under the header, in header order. A wide screen shows each as a link; a narrower
-// one folds them into one menu so the title and status keep their line.
-type Panel = 'memory' | 'tools' | 'history'
+// The panels that replace the thread under the header, in header order. A wide header shows each as a link; a
+// narrower one folds them into one menu so the title keeps its line.
+type Panel = 'watchers' | 'memory' | 'tools' | 'history'
 const panels: { panel: Panel; label: string }[] = [
-  { panel: 'memory', label: 'memory' }, { panel: 'tools', label: 'tools' }, { panel: 'history', label: 'legacy history' }]
-// When the URL names more than one panel, the first here wins.
-const precedence: Panel[] = ['history', 'memory', 'tools']
-const wideQuery = () => window.matchMedia('(min-width: 1101px)')
-const onWideChange = (change: () => void) => {
-  const query = wideQuery()
+  { panel: 'watchers', label: 'watchers' }, { panel: 'memory', label: 'memory' },
+  { panel: 'tools', label: 'tools' }, { panel: 'history', label: 'legacy history' }]
+// Wide enough for the title on one line beside four panel links (memory, tools, watchers, legacy history) and an
+// account pill: measured to fit from 950 px; 1000 px keeps room for a longer account label.
+const linksQuery = () => window.matchMedia('(min-width: 1000px)')
+const onLinksChange = (change: () => void) => {
+  const query = linksQuery()
   query.addEventListener('change', change)
   return () => query.removeEventListener('change', change)
 }
@@ -176,10 +178,11 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   const thread = useResidentThread()
   const compact = !!dockControls
   const desktop = useDesktop() && !compact
-  const wide = useSyncExternalStore(onWideChange, () => wideQuery().matches) && desktop
+  const panelLinks = useSyncExternalStore(onLinksChange, () => linksQuery().matches) && desktop
   const params = useUrlParams()
   const navigate = useNavigate()
-  const panel = compact ? null : precedence.find((name) => params.has(name)) ?? null
+  // `?history` wins over `?memory`, then `?watchers`, then `?tools`.
+  const panel: Panel | null = compact ? null : (['history', 'memory', 'watchers', 'tools'] as const).find((name) => params.has(name)) ?? null
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState(false)
   const openers = useRef(new Map<Panel, HTMLAnchorElement>())
@@ -191,9 +194,9 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   // Closing a panel (its back button or browser Back) returns focus to what opened it: its link, or the menu.
   const shownPanel = useRef(panel)
   useEffect(() => {
-    if (!panel && shownPanel.current) (wide ? openers.current.get(shownPanel.current) : panelMenu.current)?.focus()
+    if (!panel && shownPanel.current) (panelLinks ? openers.current.get(shownPanel.current) : panelMenu.current)?.focus()
     shownPanel.current = panel
-  }, [panel, wide])
+  }, [panel, panelLinks])
   const close = () => navigate('/agent', { replace: true })
   const { active, queue } = thread
   const shown = status(thread)
@@ -218,7 +221,7 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
         <span className="max-[700px]:hidden">one thread for web and imessage.</span> <StatusBadge tone={shown.tone} role="status" aria-live="polite">{badge}</StatusBadge>
       </span>} action={!panel && <div className="flex flex-wrap items-center gap-1">
         <AgentAccounts thread={thread} />
-        {wide ? panels.map(({ panel, label }) => <Link key={panel} to={`/agent?${panel}`} className={panelLink}
+        {panelLinks ? panels.map(({ panel, label }) => <Link key={panel} to={`/agent?${panel}`} className={panelLink}
           ref={(el) => { if (el) openers.current.set(panel, el); else openers.current.delete(panel) }}>{label}</Link>)
           : <Menu label="agent panels" trigger={<IconButton ref={panelMenu} aria-label="agent panels" title="agent panels"><Glyph name="more" /></IconButton>}>
             {panels.map(({ panel, label }) => <button key={panel} type="button" onClick={() => navigate(`/agent?${panel}`)}>{label}</button>)}
@@ -226,7 +229,7 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
       </div>} />
     </div></>}
     {panel === 'history' ? <AgentHistory onClose={close} /> : panel === 'memory' ? <AgentMemory onClose={close} />
-      : panel === 'tools' ? <AgentTools onClose={close} /> : <>
+      : panel === 'watchers' ? <AgentWatchers onClose={close} /> : panel === 'tools' ? <AgentTools onClose={close} /> : <>
       {!compact && <div className="grid shrink-0 gap-2 bg-toolbar px-gutter py-1.5 [&_.search-field]:w-full [&_.search-field]:max-w-[26rem]">
         <SearchField label="search the main thread" placeholder="search the main thread" value={query} onChange={(value) => setQuery(value.slice(0, 200))} />
       </div>}

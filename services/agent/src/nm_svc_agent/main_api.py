@@ -7,9 +7,11 @@ conversations are read-only history.
 
 import asyncio
 import hashlib
+import json
 import re
+from functools import partial
 from typing import Annotated, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -26,7 +28,7 @@ from pydantic import (
     model_validator,
 )
 
-from . import mcp_servers, watchers
+from . import audit, mcp_servers, watchers
 from .accounts import ACCOUNT_ID
 from .context import ContextError, ContextRef
 from .main_service import MainThreadService
@@ -364,11 +366,22 @@ async def memory_prompt(request: Request):
 
 
 # Watchers: reads for the agent (registry `watch.*`) and the web view. The
-# agent writes through nm_write host actions (`watch_tools`).
+# agent writes through nm_write host actions (`watch_tools`); the operator
+# writes through the routes below, audited the same way with actor `operator`.
 WatcherId = Annotated[str, Path(pattern=r"^[1-9][0-9]{0,17}$")]
 HitLimit = Annotated[int, Query(ge=1, le=200)]
 HitBefore = Annotated[int | None, Query(ge=1, le=2**63 - 1)]
+Version = Annotated[int, Query(ge=1, le=2**63 - 1)]
 DRY_RUN = 50
+# A full watcher spec is under 8 KiB of characters; JSON escapes can grow it.
+MAX_WATCHER_BODY = 64 * 1024
+_STORE_STATUS = {
+    "invalid": 422,
+    "limit": 409,
+    "name_taken": 409,
+    "not_found": 404,
+    "conflict": 409,
+}
 
 
 def _page(rows, limit):
@@ -378,6 +391,77 @@ def _page(rows, limit):
     }
 
 
+async def _json(request: Request):
+    """The JSON body, refused before parsing when over MAX_WATCHER_BODY."""
+    size = request.headers.get("content-length", "")
+    if size and (not size.isdigit() or int(size) > MAX_WATCHER_BODY):
+        raise Problem(413, "too_large", "Request body is too large.")
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_WATCHER_BODY:
+            raise Problem(413, "too_large", "Request body is too large.")
+    try:
+        return json.loads(body)
+    except ValueError:
+        raise Problem(422, "invalid", "Invalid JSON.") from None
+
+
+class _Target(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    version: Annotated[int, Field(ge=1, le=2**63 - 1)]
+
+
+class _Replace(_Target, watchers.Spec):
+    pass
+
+
+class _Pause(_Target):
+    paused: bool
+
+
+def _validated(model, value):
+    try:
+        return model.model_validate(value)
+    except ValidationError as exc:
+        raise Problem(422, "invalid", watchers.refusal(exc)) from None
+
+
+async def _operator_write(request: Request, tool, summary, effect):
+    """Run one operator write on the watcher store with the agent writes'
+    audit shape: `dispatched` commits before the effect, `result` after."""
+    thread = service(request).thread
+    id = uuid4().hex
+    scope = (thread.conversation_id, "operator", "web")
+    revision = service(request).revision
+
+    def row(kind, text, result=None):
+        return lambda db: audit.record(
+            db,
+            id,
+            kind,
+            scope,
+            tool=tool,
+            summary=text,
+            revision=revision,
+            result=result,
+            actor="operator",
+        )
+
+    await thread._db(row("dispatched", summary), write=True)
+    result = "unknown"
+    try:
+        value = await asyncio.to_thread(effect)
+        result = "done"
+        return {"deleted": True} if value is None else value
+    except watchers.WatcherError as exc:
+        result = "stale" if exc.code == "conflict" else "failed"
+        raise Problem(_STORE_STATUS[exc.code], exc.code, str(exc)) from None
+    finally:
+        text = audit.result_summary(result, "the watcher")
+        await thread._db(row("result", text, result), write=True)
+
+
 @router.get("/watchers")
 async def watcher_list(
     limit: Annotated[
@@ -385,19 +469,28 @@ async def watcher_list(
     ] = watchers.MAX_WATCHERS,
     offset: Annotated[int, Query(ge=0, le=2**31 - 1)] = 0,
 ):
-    rows = await asyncio.to_thread(watchers.list_watchers)
+    """Watchers in id order, each with `last_hit_at` and `hits_24h`."""
+    rows = await asyncio.to_thread(watchers.list_watchers, stats=True)
     return {"watchers": rows[offset : offset + limit], "total": len(rows)}
+
+
+@router.post("/watchers", status_code=201)
+async def watcher_create(request: Request):
+    """The operator creates a watcher (`created_by=operator`)."""
+    spec = _validated(watchers.Spec, await _json(request))
+    return await _operator_write(
+        request,
+        "watch.create",
+        f"Create watcher {spec.name} (operator)",
+        partial(watchers.create, spec.model_dump(), created_by="operator"),
+    )
 
 
 @router.post("/watchers/test")
 async def watcher_test(request: Request):
     """Dry run: which of the last DRY_RUN activity events a filter (never the
-    judge) matches."""
-    try:
-        filter = watchers.Filter.model_validate(await request.json())
-    except ValueError as exc:
-        detail = exc.errors()[0]["msg"] if isinstance(exc, ValidationError) else ""
-        raise Problem(422, "invalid", detail or "Invalid filter.") from None
+    judge) matches, with their id, kind, title, and time."""
+    filter = _validated(watchers.Filter, await _json(request))
     activity = getattr(request.app.state, "activity", None)
     if activity is None:
         raise Problem(503, "unavailable", "No activity service.")
@@ -405,9 +498,17 @@ async def watcher_test(request: Request):
         events = await activity.latest(DRY_RUN)
     except ActivityUnavailable:
         raise Problem(503, "unavailable", "Activity is unavailable.") from None
+    # Off the event loop: each search is bounded by the pattern guard, not
+    # cancelable, and there can be hundreds of them.
+    matched = await asyncio.to_thread(
+        lambda: [e for e in events if watchers.matches(filter, e)]
+    )
     return {
         "checked": len(events),
-        "matched": [e["id"] for e in events if watchers.matches(filter, e)],
+        "matched": [
+            {k: e.get(k) for k in ("id", "kind", "title", "occurred_at")}
+            for e in matched
+        ],
     }
 
 
@@ -417,6 +518,43 @@ async def watcher_get(id: WatcherId):
         return await asyncio.to_thread(watchers.get, int(id))
     except watchers.WatcherError:
         raise Problem(404, "not_found", "Watcher not found.") from None
+
+
+@router.put("/watchers/{id}")
+async def watcher_replace(id: WatcherId, request: Request):
+    """The operator replaces name, filter, and judge at `version`."""
+    value = _validated(_Replace, await _json(request))
+    spec = value.model_dump(include={"name", "filter", "judge"})
+    return await _operator_write(
+        request,
+        "watch.update",
+        f"Update watcher {id} to {value.name} (operator)",
+        partial(watchers.update, int(id), value.version, spec),
+    )
+
+
+@router.post("/watchers/{id}/pause")
+async def watcher_pause(id: WatcherId, request: Request):
+    """The operator pauses (`paused: true`) or resumes a watcher at `version`."""
+    value = _validated(_Pause, await _json(request))
+    verb = "Pause" if value.paused else "Resume"
+    return await _operator_write(
+        request,
+        "watch.pause",
+        f"{verb} watcher {id} (operator)",
+        partial(watchers.pause, int(id), value.version, value.paused),
+    )
+
+
+@router.delete("/watchers/{id}")
+async def watcher_delete(id: WatcherId, version: Version, request: Request):
+    """The operator deletes a watcher at `version`; its hits stay."""
+    return await _operator_write(
+        request,
+        "watch.delete",
+        f"Delete watcher {id} (operator)",
+        partial(watchers.delete, int(id), version),
+    )
 
 
 @router.get("/watchers/{id}/hits")
