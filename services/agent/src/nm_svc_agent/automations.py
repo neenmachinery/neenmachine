@@ -52,7 +52,6 @@ _ALERTS_V1 = {
     "exclude": {"extra.failed_checks": "^backup$"},
 }
 _CI_V1 = {"source": "github", "kinds": ["ci_failed"]}
-_RECOVER = {"service_up": "service_down", "doctor_ok": "doctor_failed"}
 BUILTINS = (
     {"name": BRIEF, "filter": {"source": "schedule", "kinds": [BRIEF]}},
     {
@@ -62,7 +61,11 @@ BUILTINS = (
         "cooldown": {
             "minutes": COOLDOWN_MINUTES,
             "key": ["scope"],
-            "recover": _RECOVER | {"backup_ok": "backup_stale"},
+            "recover": {
+                "service_up": "service_down",
+                "doctor_ok": "doctor_failed",
+                "backup_ok": "backup_stale",
+            },
         },
         "replaces": _ALERTS_V1,
     },
