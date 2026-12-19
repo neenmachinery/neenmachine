@@ -128,7 +128,9 @@ def _poll_artifacts() -> list[Event]:
         # A partial burst would hide its older pages behind the newer ones next poll.
         _LOG.warning("skipping artifacts activity: could not read artifacts listing")
         return []
-    return events
+    # Pruning removes these; inserting them again would repeat them with new ids.
+    cutoff = store.retention_cutoff()
+    return [event for event in events if event.occurred_at >= cutoff]
 
 
 def _artifact_gone(conn: http.client.HTTPConnection, route: str, artifact_id: str):

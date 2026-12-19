@@ -218,6 +218,53 @@ def relay_enroll(repo, data, machine, gateway):
     return subprocess.run(args, check=False, cwd=env["HOME"], env=env).returncode
 
 
+MEMORY_PROFILE = "messaging"
+# zeta kinds that the messaging profile removes, mapped to the kept kinds.
+_PROFILE_KINDS = [
+    "--map-kind=brief=people",
+    "--map-kind=decisions=preferences",
+    "--map-kind=state=threads",
+    "--map-kind=backlog=commitments",
+    "--resolve-kind=changelog",
+]
+
+
+def memory_profile(repo, data, engine_state):
+    """Switch the hosted project's memory to the messaging profile once.
+
+    The engine must be stopped (`engine_state` is the agent-zeta launchd
+    state, None when not loaded) so no updater writes during the switch.
+    """
+    if engine_state is not None:
+        raise ValueError(
+            f"{NAME} is {engine_state}; stop it first with bin/nm down agent"
+        )
+    executable, env = _private_zeta(repo, data)
+
+    def zeta(*args):
+        result = subprocess.run(
+            [str(executable), "project", *args],
+            check=False,
+            cwd=env["HOME"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if result.returncode:
+            raise ValueError(f"zeta project {args[0]} failed: {result.stderr.strip()}")
+        return json.loads(result.stdout)
+
+    workspace = str(workspace_path(data))
+    project = zeta("discover", workspace)["project_id"]
+    if zeta("memory", project, "--json")["schema"]["profile"] == MEMORY_PROFILE:
+        print(f"agent memory profile: already {MEMORY_PROFILE}")
+        return 0
+    zeta("memory", project, "schema", "set-profile", MEMORY_PROFILE, *_PROFILE_KINDS)
+    print(f"agent memory profile: switched to {MEMORY_PROFILE}")
+    return 0
+
+
 def _private_zeta(repo, data):
     """The verified pinned executable and the private environment it runs in."""
     release = _pinned_release(repo)
@@ -257,7 +304,6 @@ def launch(executable, data, provider, model):
         str(cwd),
         "--provider",
         provider,
-        "--no-auto-memory",
     ]
     if model:
         args += ["--model", model]

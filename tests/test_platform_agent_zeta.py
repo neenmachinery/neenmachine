@@ -127,7 +127,6 @@ def test_first_deploy_without_service_installed(monkeypatch):
             str(data / "agent/workspace"),
             "--provider",
             "codex",
-            "--no-auto-memory",
         ]
         assert commands == [["settings", "8100"], ["probe", str(socket)]]
         assert (data / "agent/zeta/settings.toml").read_text() == "settings"
@@ -612,3 +611,48 @@ def test_relay_server_is_the_gateway_origin_not_the_pages_listener():
     assert gateway_origin(pages) == "https://machine.example.ts.net"
     with pytest.raises(ValueError, match="NM_PAGES_ORIGIN"):
         gateway_origin({})
+
+
+def test_memory_profile_refuses_running_engine_and_switches_once(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    executable = tmp_path / "zeta"
+    monkeypatch.setattr(
+        agent_zeta,
+        "_private_zeta",
+        lambda repo, d: (executable, agent_zeta._environment(d)),
+    )
+    profile = ["zeta"]
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args[2:])
+        if args[2] == "discover":
+            out = {"project_id": "p_1"}
+        elif "set-profile" in args:
+            profile[0] = args[6]
+            out = {}
+        else:
+            out = {"schema": {"profile": profile[0]}}
+        return SimpleNamespace(returncode=0, stdout=json.dumps(out), stderr="")
+
+    monkeypatch.setattr(agent_zeta.subprocess, "run", run)
+    with pytest.raises(ValueError, match="bin/nm down agent"):
+        agent_zeta.memory_profile(tmp_path, data, "running")
+    assert calls == []
+    assert agent_zeta.memory_profile(tmp_path, data, None) == 0
+    assert calls[-1] == [
+        "memory",
+        "p_1",
+        "schema",
+        "set-profile",
+        "messaging",
+        "--map-kind=brief=people",
+        "--map-kind=decisions=preferences",
+        "--map-kind=state=threads",
+        "--map-kind=backlog=commitments",
+        "--resolve-kind=changelog",
+    ]
+    calls.clear()
+    assert agent_zeta.memory_profile(tmp_path, data, None) == 0
+    assert all("set-profile" not in call for call in calls)
+    assert calls[0] == ["discover", str(data / "agent/workspace")]

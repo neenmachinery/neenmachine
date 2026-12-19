@@ -295,7 +295,6 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
         "/scratch/data/agent/workspace",
         "--provider",
         "codex",
-        "--no-auto-memory",
     ]
     assert plist["EnvironmentVariables"] == {
         "ZETA_HOME": "/scratch/data/agent/zeta",
@@ -320,6 +319,7 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
         "enforce_approvals": False,
         "yolo": True,
         "anthropic": {"oauth_compat": True},
+        "memory": {"auto": True},
     }
     assert os.fspath(exe) in plist["ProgramArguments"]
 

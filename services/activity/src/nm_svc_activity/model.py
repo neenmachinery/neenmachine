@@ -41,6 +41,17 @@ KINDS = {
 }
 
 
+# Sources that host producers write through `POST /api/events`; the pollers above
+# write directly and own their sources.
+INGEST_KINDS = {
+    "schedule": ("morning-brief",),
+    "agent": ("account_low",),
+    "relay": ("message_received",),
+    "webhook": ("webhook_received",),
+    "email": ("email_received",),
+}
+
+
 class NotConfigured(Exception):
     """A source has no credential or configuration yet."""
 
