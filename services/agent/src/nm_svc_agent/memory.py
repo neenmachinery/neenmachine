@@ -31,7 +31,7 @@ def _unavailable(retryable=True):
     return Problem(
         503,
         "engine_unavailable",
-        "The agent engine is unavailable.",
+        "the agent engine is unavailable.",
         metadata={"retryable": retryable},
     )
 
@@ -44,13 +44,13 @@ def refusal(exc: Rejected) -> Problem:
         return Problem(
             409,
             "memory_stale",
-            "Memory changed since this view was read. Read it again.",
+            "memory changed since this view was read. read it again.",
         )
     if exc.code == -32602 and reason == "secret_refused":
         return Problem(
             422,
             "secret_refused",
-            "zeta refused the change because it looks like a secret. Nothing was saved.",
+            "zeta refused the change because it looks like a secret. nothing was saved.",
         )
     if exc.code == -32602 and reason == "operation_rejected":
         return Problem(
@@ -62,14 +62,14 @@ def refusal(exc: Rejected) -> Problem:
         "project_not_found",
         "session_not_found",
     ):
-        return Problem(404, "not_found", "Memory item not found.")
+        return Problem(404, "not_found", "memory item not found.")
     if exc.code == -32602:
         return Problem(422, "invalid", "zeta refused this memory request.")
     if exc.code == -32004:
         return Problem(
             503,
             "memory_busy",
-            "Memory is busy. Try again.",
+            "memory is busy. try again.",
             metadata={"retryable": True},
         )
     return _unavailable(False)
@@ -223,7 +223,7 @@ class Memory:
                 raise Problem(
                     503,
                     "memory_unsupported",
-                    "This engine cannot show memory.",
+                    "this engine cannot show memory.",
                     metadata={"retryable": False},
                 )
             try:
@@ -244,7 +244,7 @@ class Memory:
                 raise Problem(
                     409,
                     "memory_format",
-                    "Memory is not in the entry format; run bin/nm agent-memory-profile.",
+                    "memory is not in the entry format; run bin/nm agent-memory-profile.",
                 )
             kinds, other = group(memory, rows)
             return {
@@ -339,7 +339,7 @@ class Memory:
         session = (await self.runner.thread.checkpoint())["session_id"]
         if session is None:
             raise Problem(
-                409, "session_unbound", "The main thread has no engine session yet."
+                409, "session_unbound", "the main thread has no engine session yet."
             )
         try:
             async with self.runner.idle_controller() as client:
@@ -374,7 +374,7 @@ class _Session:
             return await self.client.call(method, **params)
         except Rejected as exc:
             if missing and exc.code in (-32602, -32000):
-                raise Problem(404, "not_found", "Memory item not found.") from None
+                raise Problem(404, "not_found", "memory item not found.") from None
             raise refusal(exc) from None
         except Unavailable:
             raise _unavailable() from None
@@ -387,7 +387,7 @@ class _Session:
         for project in listing["projects"]:
             if roots.intersection(project.get("roots") or ()):
                 return project["id"]
-        raise Problem(409, "memory_no_project", "The agent has no memory project yet.")
+        raise Problem(409, "memory_no_project", "the agent has no memory project yet.")
 
     async def state_rows(self, project):
         rows, cursor = [], None

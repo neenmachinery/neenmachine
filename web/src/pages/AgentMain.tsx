@@ -1,5 +1,5 @@
 import { type KeyboardEvent, type RefObject, useEffect, useId, useRef, useState } from 'react'
-import { buttonStyle, Button, composing, Glyph, Note, PageHeader, SearchField, StateMessage, StatusBadge, useDesktop } from '../ui'
+import { buttonStyle, Button, composing, Glyph, IconButton, Menu, Note, PageHeader, SearchField, StateMessage, StatusBadge, useDesktop } from '../ui'
 import { Link, useNavigate } from 'react-router'
 import type { ReactNode } from 'react'
 import { useAgentPageContext } from '../AgentContextRef'
@@ -152,6 +152,12 @@ function ignoreHeldKeys(event: KeyboardEvent) {
     && event.target.closest('[data-event]')) event.preventDefault()
 }
 
+// The panels that replace the thread under the header, in header order. A desktop shows each as a link; a phone folds
+// them into one menu so the title keeps its line.
+type Panel = 'memory' | 'history'
+const panels: { panel: Panel; label: string }[] = [{ panel: 'memory', label: 'memory' }, { panel: 'history', label: 'legacy history' }]
+const panelLink = `button ${buttonStyle} h-target-pointer min-h-target-pointer pointer-coarse:h-target-coarse pointer-coarse:min-h-target-coarse`
+
 export function Component() {
   return <AgentMain />
 }
@@ -162,22 +168,23 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   const desktop = useDesktop() && !compact
   const params = useUrlParams()
   const navigate = useNavigate()
-  const history = !compact && params.has('history')
-  const memory = !compact && !history && params.has('memory')
+  // `?history` wins over `?memory`.
+  const panel: Panel | null = compact ? null : params.has('history') ? 'history' : params.has('memory') ? 'memory' : null
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState(false)
-  const historyButton = useRef<HTMLAnchorElement>(null)
-  const memoryButton = useRef<HTMLAnchorElement>(null)
+  const openers = useRef(new Map<Panel, HTMLAnchorElement>())
+  const panelMenu = useRef<HTMLButtonElement>(null)
   const ownField = useRef<HTMLTextAreaElement>(null)
   const field = fieldRef ?? ownField
   const summary = useRef<HTMLElement | null>(null)
   const summaryRef = (el: HTMLElement | null) => { summary.current = el }
-  // Closing a panel returns focus to the link that opened it.
-  const returning = useRef<'history' | 'memory'>(undefined)
+  // Closing a panel (its back button or browser Back) returns focus to what opened it: its link, or the phone's menu.
+  const shownPanel = useRef(panel)
   useEffect(() => {
-    if (!history && !memory && returning.current) (returning.current === 'history' ? historyButton : memoryButton).current?.focus()
-    returning.current = undefined
-  }, [history, memory])
+    if (!panel && shownPanel.current) (desktop ? openers.current.get(shownPanel.current) : panelMenu.current)?.focus()
+    shownPanel.current = panel
+  }, [panel, desktop])
+  const close = () => navigate('/agent', { replace: true })
   const { active, queue } = thread
   const shown = status(thread)
   // The phone header names the block without its cause or reset: the composer line right below says those once.
@@ -199,14 +206,16 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
     <div className="mb-2 shrink-0 max-[700px]:px-gutter">
       <PageHeader title="main agent" description={<span className="inline-flex flex-wrap items-baseline gap-x-2">
         <span className="max-[700px]:hidden">one thread for web and imessage.</span> <StatusBadge tone={shown.tone} role="status" aria-live="polite">{badge}</StatusBadge>
-      </span>} action={!history && !memory && <div className="flex flex-wrap items-center gap-1">
+      </span>} action={!panel && <div className="flex flex-wrap items-center gap-1">
         <AgentAccounts thread={thread} />
-        <Link ref={memoryButton} to="/agent?memory" className={buttonStyle}>memory</Link>
-        <Link ref={historyButton} to="/agent?history" className={buttonStyle}>legacy history</Link>
+        {desktop ? panels.map(({ panel, label }) => <Link key={panel} to={`/agent?${panel}`} className={panelLink}
+          ref={(el) => { if (el) openers.current.set(panel, el); else openers.current.delete(panel) }}>{label}</Link>)
+          : <Menu label="agent panels" trigger={<IconButton ref={panelMenu} aria-label="agent panels" title="agent panels"><Glyph name="more" /></IconButton>}>
+            {panels.map(({ panel, label }) => <button key={panel} type="button" onClick={() => navigate(`/agent?${panel}`)}>{label}</button>)}
+          </Menu>}
       </div>} />
     </div></>}
-    {history ? <AgentHistory onClose={() => { returning.current = 'history'; navigate('/agent', { replace: true }) }} />
-      : memory ? <AgentMemory onClose={() => { returning.current = 'memory'; navigate('/agent', { replace: true }) }} /> : <>
+    {panel === 'history' ? <AgentHistory onClose={close} /> : panel === 'memory' ? <AgentMemory onClose={close} /> : <>
       {!compact && <div className="grid shrink-0 gap-2 bg-toolbar px-gutter py-1.5 [&_.search-field]:w-full [&_.search-field]:max-w-[26rem]">
         <SearchField label="search the main thread" placeholder="search the main thread" value={query} onChange={(value) => setQuery(value.slice(0, 200))} />
       </div>}
