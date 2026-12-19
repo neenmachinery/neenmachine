@@ -157,6 +157,7 @@ Server = Annotated[str, Path(min_length=1, max_length=64)]
 MCP = "/mcp-servers"
 EntryId = Annotated[str, Path(pattern=f"^{ENTRY_ID}$")]
 VersionId = Annotated[str, Path(pattern=f"^{VERSION_ID}$")]
+CompactionLimit = Annotated[int, Query(ge=1, le=100)]
 MessageId = Annotated[str, Path(pattern=f"^{MESSAGE_ID}$")]
 Provider = Literal["claude", "codex"]
 
@@ -394,6 +395,11 @@ async def memory_change(body: MemoryChange, request: Request):
 @router.get("/memory/prompt")
 async def memory_prompt(request: Request):
     return await memory(request).prompt()
+
+
+@router.get("/memory/compactions")
+async def memory_compactions(request: Request, limit: CompactionLimit = 50):
+    return await memory(request).compactions(limit)
 
 
 def requests_view(request: Request) -> Requests:

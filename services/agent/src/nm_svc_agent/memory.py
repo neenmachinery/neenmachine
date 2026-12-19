@@ -9,6 +9,7 @@ Grouping: zeta's `state_memory` maps every messaging-profile kind to `legacy`
 entry view, whose rendered kinds name each entry id.
 """
 
+import asyncio
 import re
 import tomllib
 from contextlib import asynccontextmanager
@@ -16,7 +17,9 @@ from pathlib import Path
 
 from nm_core.agent import MEMORY_FEATURES, zeta_environment
 from nm_core.config import data_dir
+from nm_core.db import DatabaseBusy
 
+from .main_thread import list_compactions
 from .zeta_client import Problem, Rejected, Unavailable
 from .zeta_view import iso_ns as _iso
 from .zeta_view import open_controller
@@ -340,3 +343,10 @@ class Memory:
             "cap": PROMPT_CAP,
             "last_resume_at": self.runner.last_reconnect_at,
         }
+
+    async def compactions(self, limit: int = 50):
+        """Compaction history from agent.db, newest first, for the last 90 days."""
+        try:
+            return await asyncio.to_thread(list_compactions, limit)
+        except DatabaseBusy:
+            raise _unavailable(True) from None

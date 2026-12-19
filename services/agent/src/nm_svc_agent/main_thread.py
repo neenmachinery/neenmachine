@@ -309,7 +309,61 @@ _SCHEMA = (
         event_id TEXT PRIMARY KEY REFERENCES main_thread_events(id),
         head_id TEXT NOT NULL REFERENCES main_thread_events(id)
     )""",
+    # Live context compactions of the resident root session (NM-260 R1c).
+    # Metadata only; pruned to 90 days at startup and on insert.
+    """CREATE TABLE IF NOT EXISTS memory_compactions (
+        id INTEGER PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        started_at TEXT,
+        ended_at TEXT NOT NULL,
+        token_count INTEGER NULL,
+        turn INTEGER NULL
+    )""",
+    """CREATE INDEX IF NOT EXISTS memory_compactions_ended
+        ON memory_compactions(ended_at, id)""",
 )
+
+COMPACTION_RETENTION = timedelta(days=90)
+# Bounds stored compaction ints to non-negative values safe in SQLite and JS.
+MAX_COMPACTION_INT = 2**53 - 1
+
+
+def utc_now(at: datetime | None = None) -> str:
+    return (at or datetime.now(UTC)).astimezone(UTC).isoformat(timespec="microseconds")
+
+
+def _compaction_cutoff(at: datetime | None = None) -> str:
+    return utc_now((at or datetime.now(UTC)) - COMPACTION_RETENTION)
+
+
+def _bounded_compaction_int(value) -> int | None:
+    return value if type(value) is int and 0 <= value <= MAX_COMPACTION_INT else None
+
+
+def _prune_compactions(db, at: datetime | None = None) -> int:
+    return db.execute(
+        "DELETE FROM memory_compactions WHERE ended_at < ?",
+        (_compaction_cutoff(at),),
+    ).rowcount
+
+
+def list_compactions(limit: int = 50, *, at: datetime | None = None) -> dict:
+    """Compactions from the last 90 days newest first, with the 90-day total."""
+    cutoff = _compaction_cutoff(at)
+    with closing(connect("agent")) as db, transaction(db):
+        total = db.execute(
+            "SELECT COUNT(*) FROM memory_compactions WHERE ended_at >= ?",
+            (cutoff,),
+        ).fetchone()[0]
+        rows = db.execute(
+            """SELECT id, session_id, started_at, ended_at, token_count, turn
+            FROM memory_compactions
+            WHERE ended_at >= ?
+            ORDER BY ended_at DESC, id DESC
+            LIMIT ?""",
+            (cutoff, limit),
+        ).fetchall()
+    return {"items": [dict(row) for row in rows], "total_90d": total}
 
 
 # Routing state of the removed reply routing (causes, wakes, reply.thread,
@@ -416,6 +470,7 @@ def _migrate(db):
             "UPDATE conversations SET archived_at=? WHERE id<>? AND archived_at IS NULL",
             (now(), conversation_id),
         )
+        _prune_compactions(db)
         return conversation_id
 
 
@@ -965,6 +1020,39 @@ class MainThread:
     async def check_reply_to(self, event_id) -> None:
         """Raise ReplyRefused when `event_id` is no text a message can answer."""
         await self._db(lambda db: _reply_to(db, event_id))
+
+    async def record_compaction(
+        self,
+        session_id: str,
+        *,
+        started_at: str | None = None,
+        ended_at: str | None = None,
+        token_count=None,
+        turn=None,
+        at: datetime | None = None,
+    ) -> int:
+        """Record one compaction_end of the resident root and prune >90d rows."""
+        if not isinstance(session_id, str) or not session_id:
+            raise ValueError("Invalid compaction session_id.")
+        ended = at or datetime.now(UTC)
+        ended_str = (
+            ended_at if isinstance(ended_at, str) and ended_at else utc_now(ended)
+        )
+        started_str = started_at if isinstance(started_at, str) and started_at else None
+        tokens = _bounded_compaction_int(token_count)
+        turn_no = _bounded_compaction_int(turn)
+
+        def write(db):
+            _prune_compactions(db, ended)
+            cursor = db.execute(
+                """INSERT INTO memory_compactions
+                   (session_id, started_at, ended_at, token_count, turn)
+                   VALUES (?,?,?,?,?)""",
+                (session_id, started_str, ended_str, tokens, turn_no),
+            )
+            return cursor.lastrowid
+
+        return await self._db(write, write=True)
 
     async def _db(self, operation, *, write=False):
         def run():
