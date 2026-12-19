@@ -21,6 +21,8 @@ KINDS = {
         "push",
         "create",
         "release",
+        "ci_failed",
+        "ci_fixed",
     ),
     "linear": (
         "issue_created",
@@ -36,8 +38,23 @@ KINDS = {
         "service_up",
         "disk_low",
         "artifact_uploaded",
+        "doctor_failed",
+        "doctor_ok",
+        "backup_stale",
+        "backup_ok",
         *TASK_KINDS,
     ),
+}
+
+
+# Sources that host producers write through `POST /api/events`; the pollers above
+# write directly and own their sources.
+INGEST_KINDS = {
+    "schedule": ("morning-brief",),
+    "agent": ("account_low",),
+    "relay": ("message_received",),
+    "webhook": ("webhook_received",),
+    "email": ("email_received",),
 }
 
 

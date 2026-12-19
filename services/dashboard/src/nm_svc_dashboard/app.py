@@ -20,7 +20,7 @@ from nm_core.manifest import LOOPBACK, Manifest, ManifestError, discover, load_m
 from nm_core.scheduler import scheduled
 from nm_core.web import REPO_ROOT, REVISION, install_guard
 
-from . import machine_health
+from . import checks, machine_health
 
 PROBE_TIMEOUT = 1.0
 
@@ -33,6 +33,7 @@ def nightly_backup() -> None:
 async def lifespan(app: FastAPI):
     manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
     await asyncio.to_thread(machine_health.initialize)
+    await asyncio.to_thread(checks.initialize)
     async with scheduled(manifest):
         yield
 
@@ -162,6 +163,15 @@ async def api_services() -> dict:
         **await collect(),
         "storage": await asyncio.to_thread(storage),
         "revision": REVISION,
+    }
+
+
+@app.get("/api/checks")
+async def api_checks() -> dict:
+    """The newest doctor result (check names only) and newest complete backup time."""
+    return {
+        "doctor": await asyncio.to_thread(checks.doctor),
+        "backup": {"newest_at": await asyncio.to_thread(checks.newest_backup)},
     }
 
 

@@ -1,6 +1,8 @@
 """Manage this checkout's services in the current user's launchd GUI domain."""
 
 import argparse
+import io
+import json
 import os
 import plistlib
 import re
@@ -9,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import nullcontext, redirect_stdout
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -196,9 +199,19 @@ def parser() -> argparse.ArgumentParser:
         "agent-relay-enroll",
         help="enroll the agent's zeta in relay; reads the token from a hidden prompt or stdin",
     ).add_argument("--machine", required=True, help="machine slug")
+    commands.add_parser(
+        "agent-memory-profile",
+        help="switch the stopped agent's memory to the messaging profile",
+    )
     commands.add_parser("status")
     commands.add_parser("backup", help="back up service databases to NM_BACKUP_DIR")
-    commands.add_parser("doctor", help="check deployment trust and configuration")
+    commands.add_parser(
+        "doctor", help="check deployment trust and configuration"
+    ).add_argument(
+        "--json",
+        action="store_true",
+        help='print only {"failed": [names of failing checks]}',
+    )
     commands.add_parser(
         "expose", help="reset Serve and share gateway and pages on the tailnet"
     )
@@ -251,6 +264,12 @@ def run(args: argparse.Namespace) -> int | None:
             gateway_origin(os.environ),
         )
 
+    if args.command == "agent-memory-profile":
+        jobs = Jobs(local_path(home / "Library/LaunchAgents", home))
+        return agent_zeta.memory_profile(
+            REPO, local_path(data_dir(), home), jobs.inspect(agent_zeta.NAME)[1]
+        )
+
     if args.command == "unexpose":
         unexpose(os.environ)
         return
@@ -278,13 +297,22 @@ def run(args: argparse.Namespace) -> int | None:
         case "doctor":
             state_dir = local_path(REPO / ".nm", REPO)
             config = local_path(state_dir / "Caddyfile", state_dir)
-            return doctor(
-                REPO,
-                nm_home,
-                manifests,
-                config,
-                lambda: Jobs(local_path(home / "Library/LaunchAgents", home)).inspect,
-            )
+            failed: list[str] = []
+            # The names alone carry no values, paths, or hostnames; the details stay out.
+            with redirect_stdout(io.StringIO()) if args.json else nullcontext():
+                code = doctor(
+                    REPO,
+                    nm_home,
+                    manifests,
+                    config,
+                    lambda: (
+                        Jobs(local_path(home / "Library/LaunchAgents", home)).inspect
+                    ),
+                    failed,
+                )
+            if args.json:
+                print(json.dumps({"failed": failed}))
+            return code
         case "runs":
             _selected(args.service, manifests)
             _runs(manifests[args.service], args.limit, home)

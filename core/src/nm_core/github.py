@@ -334,6 +334,11 @@ class GitHub:
                 "rate_limit": "rate limited",
             }.get(exc.kind, "other")
 
+    @property
+    def repos(self) -> list[str]:
+        """The allowlisted repos (NM_GITHUB_REPOS), sorted."""
+        return sorted(self._allowed)
+
     def _repo(self, name: str) -> str:
         repo = _repository(name)
         if repo not in self._allowed:
@@ -439,9 +444,20 @@ class GitHub:
         return pulls
 
     def workflow_runs(
-        self, repo: str, *, head_sha: str | None = None, branch: str | None = None
+        self,
+        repo: str,
+        *,
+        head_sha: str | None = None,
+        branch: str | None = None,
+        event: str | None = None,
+        newest_only: bool = False,
     ) -> list[WorkflowRun]:
-        """Read Actions run outcomes by exact head SHA or branch, not required-check policy."""
+        """Read Actions run outcomes by exact head SHA or branch, not required-check policy.
+
+        Runs come newest first; `newest_only` reads just the first page (100 runs).
+        `event` keeps only runs of that trigger (for example `push`): the branch
+        filter matches any head branch of that name, including a fork's.
+        """
         repo = self._repo(repo)
         endpoint = f"repos/{repo}/actions/runs"
         if (
@@ -459,6 +475,10 @@ class GitHub:
             query = {"branch": branch}
         else:
             raise GitHubError("ref", "supply exactly one head SHA or branch")
+        if event is not None:
+            if not isinstance(event, str) or not re.fullmatch(r"[a-z_]{1,64}", event):
+                raise GitHubError("event", "invalid workflow event")
+            query["event"] = event
         runs = []
         for page in _pages(
             endpoint, query=query, items_key="workflow_runs", environ=self._env
@@ -474,6 +494,8 @@ class GitHub:
                         conclusion=_nullable(run, "conclusion", str),
                     )
                 )
+            if newest_only:
+                break
         return runs
 
     def poll_events(self, repo: str, cursor: str | None = None) -> EventPoll:

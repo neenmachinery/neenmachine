@@ -31,8 +31,9 @@ type Source = {
   error: string | null
 }
 type Sources = { sources: Source[]; kinds: Record<SourceName, string[]> }
+// Ingested events can come from any host source, not only the polled ones.
 type Activity = {
-  id: number; source: SourceName; kind: string; title: string; url: string | null
+  id: number; source: string; kind: string; title: string; url: string | null
   scope: string | null; actor: string | null; occurred_at: string
 }
 type EventPage = { events: Activity[]; next: string | null }
@@ -40,7 +41,7 @@ type EventPage = { events: Activity[]; next: string | null }
 const keyActivity = 'key'
 const operational = 'operational'
 const operationalSource = 'neenmachine'
-const operationalKinds = ['run_failed', 'service_down']
+const operationalKinds = ['run_failed', 'service_down', 'doctor_failed', 'backup_stale']
 
 const kindLabels: ReadonlyMap<string, string> = new Map(Object.entries({
   pr_opened: 'PR opened', pr_closed: 'PR closed', pr_merged: 'PR merged', pr_reopened: 'PR reopened',
@@ -48,6 +49,8 @@ const kindLabels: ReadonlyMap<string, string> = new Map(Object.entries({
   issue_assigned: 'issue assigned', issue_state: 'issue state changed', issue_closed: 'issue closed',
   comment: 'comment', push: 'push', create: 'branch or tag created', release: 'release', deploy: 'deploy',
   run_failed: 'run failed', service_down: 'service down', service_up: 'service recovered', disk_low: 'low disk space',
+  doctor_failed: 'doctor failed', doctor_ok: 'doctor passes', backup_stale: 'backup stale', backup_ok: 'backup current',
+  ci_failed: 'CI failed', ci_fixed: 'CI fixed',
   artifact_uploaded: 'artifact uploaded',
   ticket_created: 'ticket created', ticket_status_changed: 'ticket status changed',
   ticket_commented: 'ticket comment', project_deleted: 'project deleted',
@@ -63,6 +66,8 @@ const glyphs: Record<string, [Shape, string]> = {
   issue_assigned: ['person', 'text-muted'], issue_state: ['half', 'text-warning'], issue_closed: ['done', 'text-purple'],
   push: ['commit', 'text-muted'], create: ['commit', 'text-muted'], release: ['tag', 'text-muted'], deploy: ['up', 'text-positive'],
   run_failed: ['failed', 'text-danger'], service_down: ['down', 'text-danger'], service_up: ['up', 'text-positive'], disk_low: ['down', 'text-orange'],
+  doctor_failed: ['failed', 'text-danger'], doctor_ok: ['done', 'text-positive'], backup_stale: ['failed', 'text-danger'], backup_ok: ['done', 'text-positive'],
+  ci_failed: ['failed', 'text-danger'], ci_fixed: ['done', 'text-positive'],
   artifact_uploaded: ['file', 'text-muted'],
   ticket_created: ['circle', 'text-positive'], ticket_status_changed: ['half', 'text-warning'],
   ticket_commented: ['comment', 'text-muted'], project_deleted: ['failed', 'text-danger'],
@@ -85,7 +90,11 @@ const shapes: Record<Shape, ReactNode> = {
   dot: <circle cx="8" cy="8" r="2.5" fill="currentColor" />,
 }
 
-function Glyph({ source, kind, title }: { source: SourceName; kind: string; title?: string }) {
+const isSourceName = (source: string): source is SourceName => (sourceNames as readonly string[]).includes(source)
+
+function Glyph({ source, kind, title }: { source: string; kind: string; title?: string }) {
+  // A source without its own glyphs gets the neutral dot.
+  if (!isSourceName(source)) return <svg className="shrink-0 text-muted" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">{shapes.dot}</svg>
   // An uploaded file shows its type, with the artifacts list's glyphs.
   if (kind === 'artifact_uploaded' && title) return <FileGlyph name={kindOfName(displayTitle({ kind, title }))} />
   const [shape, tone] = source === 'linear' && kind === 'issue_closed' ? ['done', 'text-indigo'] as const : glyphs[kind] ?? ['dot', 'text-muted']
@@ -103,7 +112,7 @@ function loadEvents(query: string, signal: AbortSignal, before?: string): Promis
     readJson<EventPage>(response, body =>
       (body?.next === null || (typeof body?.next === 'string' && body.next.length > 0)) &&
       Array.isArray(body.events) && body.events.every((event: Activity) =>
-        Number.isInteger(event?.id) && sourceNames.includes(event.source) &&
+        Number.isInteger(event?.id) && typeof event.source === 'string' && event.source.length > 0 &&
         typeof event.title === 'string' && (event.url === null || typeof event.url === 'string') &&
         timestamp(event.occurred_at)),
     ),
@@ -425,7 +434,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     {!fileId && openArtifact}
     {gitDetail && <p className={`${metaStyle} mt-1 mb-0 mx-0 font-mono text-2xs`}><span>current {gitName}</span><span>{gitDetail.state}</span><span>{gitDetail.author ?? 'unknown author'}</span></p>}
     {!ticketEvent && event && href && <p className="mt-3 mb-0"><a className={`inline-flex min-h-target-pointer items-center font-mono text-xs text-fg underline decoration-line-strong underline-offset-[.2em] hover:decoration-current${gitObject ? ' pointer-coarse:min-h-target-coarse' : ''}`} href={gitObject ? href.split('#')[0] : href} target="_blank" rel="noreferrer noopener">
-      {gitObject ? `open ${gitName} on GitHub` : event.source === 'neenmachine' ? 'open' : `open on ${event.source}`}<span aria-hidden="true"> ↗</span>
+      {gitObject ? `open ${gitName} on GitHub` : event.source === 'github' || event.source === 'linear' ? `open on ${event.source}` : 'open'}<span aria-hidden="true"> ↗</span>
     </a></p>}
     {reply === 'loading' ? <p className="text-muted" role="status">{ticketEvent ? 'loading ticket context…' : 'loading details…'}</p>
       : typeof reply === 'object' && reply.status === 413 ? <p role="alert">content is too large to display safely.</p>
