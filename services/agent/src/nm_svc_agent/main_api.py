@@ -5,6 +5,7 @@ main conversation; legacy conversations are read-only history.
 """
 
 import hashlib
+import re
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -18,6 +19,7 @@ from .accounts import ACCOUNT_ID
 from .context import ContextError, ContextRef
 from .main_service import MainThreadService
 from .main_thread import StopRefused
+from .memory import ENTRY_ID, REVISION, VERSION_ID, Memory
 from .zeta_client import Problem
 
 API = "/agent/api"
@@ -114,7 +116,23 @@ class LoginCallback(BaseModel):
         return self
 
 
+class MemoryChange(BaseModel):
+    # accept and resolve name an entry; undo names a log version.
+    model_config = ConfigDict(extra="forbid")
+    op: Literal["accept", "resolve", "undo"]
+    revision: str = Field(pattern=f"^{REVISION}$")
+    target: str = Field(pattern=f"^{ENTRY_ID}$")
+
+    @model_validator(mode="after")
+    def target_kind(self):
+        if self.op == "undo" and not re.fullmatch(VERSION_ID, self.target):
+            raise ValueError("Undo names a memory version.")
+        return self
+
+
 Id = Annotated[str, Path(min_length=1, max_length=64)]
+EntryId = Annotated[str, Path(pattern=f"^{ENTRY_ID}$")]
+VersionId = Annotated[str, Path(pattern=f"^{VERSION_ID}$")]
 Provider = Literal["claude", "codex"]
 
 
@@ -241,3 +259,37 @@ async def login_callback(provider: Provider, body: LoginCallback, request: Reque
     return await service(request).login(
         "login_complete", provider, callback_url=body.callback_url
     )
+
+
+def memory(request: Request) -> Memory:
+    return request.app.state.memory
+
+
+@router.get("/memory")
+async def memory_overview(request: Request):
+    return await memory(request).overview()
+
+
+@router.get("/memory/entries/{entry_id}")
+async def memory_entry(entry_id: EntryId, request: Request):
+    return await memory(request).entry(entry_id)
+
+
+@router.get("/memory/log")
+async def memory_log(request: Request):
+    return await memory(request).log()
+
+
+@router.get("/memory/log/{version_id}")
+async def memory_version(version_id: VersionId, request: Request):
+    return await memory(request).version(version_id)
+
+
+@router.post("/memory/changes")
+async def memory_change(body: MemoryChange, request: Request):
+    return await memory(request).change(body.op, body.revision, body.target)
+
+
+@router.get("/memory/prompt")
+async def memory_prompt(request: Request):
+    return await memory(request).prompt()

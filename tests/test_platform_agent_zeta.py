@@ -656,3 +656,33 @@ def test_memory_profile_refuses_running_engine_and_switches_once(tmp_path, monke
     assert agent_zeta.memory_profile(tmp_path, data, None) == 0
     assert all("set-profile" not in call for call in calls)
     assert calls[0] == ["discover", str(data / "agent/workspace")]
+
+
+@pytest.mark.parametrize(
+    "fail",
+    ["timeout", "format-1"],
+)
+def test_memory_profile_failures_are_clean_errors(tmp_path, monkeypatch, fail):
+    # cli.main prints a ValueError as `nm: ...`; anything else is a traceback.
+    executable = tmp_path / "zeta"
+    monkeypatch.setattr(
+        agent_zeta,
+        "_private_zeta",
+        lambda repo, d: (executable, agent_zeta._environment(d)),
+    )
+
+    def run(args, **kwargs):
+        if args[2] == "discover":
+            return SimpleNamespace(
+                returncode=0, stdout=json.dumps({"project_id": "p_1"}), stderr=""
+            )
+        if fail == "timeout":
+            raise agent_zeta.subprocess.TimeoutExpired(args, 60)
+        # A format-1 project's memory view has `files`, no `schema`.
+        return SimpleNamespace(
+            returncode=0, stdout=json.dumps({"brief.md": ""}), stderr=""
+        )
+
+    monkeypatch.setattr(agent_zeta.subprocess, "run", run)
+    with pytest.raises(ValueError, match="timed out|format 1"):
+        agent_zeta.memory_profile(tmp_path, tmp_path / "data", None)
