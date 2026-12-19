@@ -1,0 +1,334 @@
+"""NM-262: the agent texts only through `message`; a silent text turn gets one
+host notice; host events queue through `enqueue_host_event`."""
+
+import asyncio
+import json
+import sqlite3
+from contextlib import closing
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from nm_core.db import connect
+from nm_svc_agent import main_thread, message_tool
+from nm_svc_agent.main_thread import MainThread, ReplayTurn
+from nm_svc_agent.steps import Call
+from test_native_agent_imessage import setup, text_event, within
+from test_native_agent_main_thread import inbound as web_event
+from test_native_agent_main_thread import rows
+from test_native_agent_media import runner_for_writes
+
+
+@pytest.fixture(autouse=True)
+def _enabled(monkeypatch):
+    monkeypatch.setenv("NM_AGENT_IMESSAGE_ENABLED", "true")
+
+
+async def send(service, text):
+    validated = message_tool.prepare({"text": text})
+    return await runner_for_writes(service)._mutate(validated, ["h"])
+
+
+def message_call(n, replies_before, value, *, is_error=False):
+    content = {"error": {"code": "x"}} if is_error else {"ok": True, "receipt": value}
+    return Call(
+        replies_before,
+        f"message-{n}",
+        "nm__message",
+        {"text": "x"},
+        is_error,
+        "error" if is_error else "done",
+        {"content": json.dumps(content)},
+    )
+
+
+def delivery(event_id):
+    return rows("SELECT delivery_id FROM main_thread_events WHERE id=?", (event_id,))[
+        0
+    ]["delivery_id"]
+
+
+async def run_turn(
+    main, event_id, replies, steps=(), terminal="completed", cursor=None
+):
+    if (await main.active()) is None:
+        await main.claim_next()
+    await main.transition(event_id, "running")
+    turn = ReplayTurn(
+        f"t-{event_id}", terminal, delivery(event_id), replies, steps=steps
+    )
+    await main.project("root", cursor, [turn], turn.id)
+    return turn
+
+
+def host_events():
+    return rows(
+        "SELECT external_message_id AS key,state,context FROM main_thread_events "
+        "WHERE channel='host' ORDER BY seq"
+    )
+
+
+def texted_rows():
+    return rows(
+        "SELECT text FROM messages WHERE role='assistant' AND state='sent' "
+        "ORDER BY rowid"
+    )
+
+
+async def drain(adapter, clock, times=4):
+    for _ in range(times):
+        await adapter.drain()
+        clock.advance(seconds=3)
+
+
+# message from each kind of turn
+
+
+def test_a_text_turn_texts_only_its_message_never_its_final_reply():
+    async def check():
+        main, service, adapter, linq, clock = await setup()
+        event = await text_event(adapter, linq, clock)
+        await main.claim_next()
+        await main.transition(event, "running")
+        value = await send(service, "the answer")
+        assert set(value) == {"id", "attachments"}
+        audit = rows("SELECT type,tool,result FROM audit_events ORDER BY rowid")
+        assert audit == [
+            {"type": "dispatched", "tool": "message", "result": None},
+            {"type": "result", "tool": "message", "result": "done"},
+        ]
+        steps = (message_call(1, 1, value),)
+        await run_turn(main, event, (("r1", "looking"), ("r2", "final")), steps)
+        assert rows("SELECT id,event_id FROM main_thread_messages") == [
+            {"id": value["id"], "event_id": event}
+        ]
+        assert rows("SELECT * FROM main_thread_outbound") == []
+        shown = rows(
+            "SELECT text,state FROM messages WHERE role='assistant' ORDER BY rowid"
+        )
+        assert shown == [
+            {"text": "looking", "state": None},
+            {"text": "the answer", "state": "sent"},
+            {"text": "final", "state": None},
+        ]
+        await drain(adapter, clock)
+        assert linq.texts() == ["the answer"]
+        assert await main.next_outbound("imessage") is None
+        assert host_events() == []
+
+    asyncio.run(within(check()))
+
+
+def test_a_wake_turn_message_is_one_row_and_one_send():
+    """The incident: background work started by a text finishes in a wake."""
+
+    async def check():
+        main, service, adapter, linq, clock = await setup()
+        event = await text_event(adapter, linq, clock)
+        await main.claim_next()
+        await main.transition(event, "running")
+        await send(service, "on it")
+        await run_turn(main, event, (("r", "started"),), ())
+        await drain(adapter, clock)
+        assert linq.texts() == ["on it"]
+        # The wake runs with no active event.
+        assert await main.active() is None
+        value = await send(service, "done: 3 files")
+        wake = ReplayTurn(
+            "w1", "completed", None, (("w", "finished"),), (message_call(1, 1, value),)
+        )
+        await main.project("root", f"t-{event}", [wake], "w1")
+        assert rows("SELECT event_id FROM main_thread_messages ORDER BY seq") == [
+            {"event_id": event},
+            {"event_id": None},
+        ]
+        assert [r["text"] for r in texted_rows()] == ["on it", "done: 3 files"]
+        await drain(adapter, clock)
+        assert linq.texts() == ["on it", "done: 3 files"]
+        assert await main.next_outbound("imessage") is None
+
+    asyncio.run(within(check()))
+
+
+@pytest.mark.parametrize("kind", ["web", "host"])
+def test_a_web_or_host_turn_message_is_one_row(kind):
+    async def check():
+        main, service, adapter, linq, clock = await setup()
+        if kind == "web":
+            item = await main.enqueue(web_event("w"))
+        else:
+            item = await main.enqueue_host_event("watcher", {"pr": 1}, "watch:1")
+        await main.claim_next()
+        await main.transition(item.id, "running")
+        value = await send(service, f"from {kind}")
+        await run_turn(main, item.id, (("r", "reply"),), (message_call(1, 1, value),))
+        assert rows("SELECT text,event_id FROM main_thread_messages") == [
+            {"text": f"from {kind}", "event_id": item.id}
+        ]
+        await drain(adapter, clock)
+        assert linq.texts() == [f"from {kind}"]
+        assert not [h for h in host_events() if h["key"].startswith("notice:")]
+
+    asyncio.run(within(check()))
+
+
+# the forgot-to-reply notice
+
+
+def test_a_silent_text_turn_queues_one_notice_across_replay_and_restart():
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        event = await text_event(adapter, linq, clock)
+        turn = await run_turn(main, event, (("r", "answered on the web only"),))
+        assert [(h["key"], h["state"]) for h in host_events()] == [
+            (f"notice:{event}", "queued")
+        ]
+        context = json.loads(host_events()[0]["context"])
+        assert context["kind"] == main_thread.NOTICE_KIND
+        assert context["payload"]["event_id"] == event
+        # A replay and a restart decide the same way: still one notice.
+        await main.project("root", turn.id, [turn], turn.id)
+        await main.project("root", turn.id, [turn], turn.id)
+        restarted = await MainThread.open()
+        await restarted.project("root", turn.id, [turn], turn.id)
+        assert len(host_events()) == 1
+        await drain(adapter, clock)
+        assert linq.texts() == [], "a notice is never texted"
+        # The notice runs as the next delivery; silent too: recorded, no loop.
+        notice = await main.claim_next()
+        assert (
+            notice.id
+            == rows("SELECT id FROM main_thread_events WHERE channel='host'")[0]["id"]
+        )
+        await run_turn(main, notice.id, (("n", "nothing to add"),), cursor=turn.id)
+        assert len(host_events()) == 1
+        assert rows("SELECT text FROM messages WHERE role='notice'") == [
+            {"text": "the reminder turn ended without a message; nothing was texted"}
+        ]
+        await drain(adapter, clock)
+        assert linq.texts() == []
+
+    asyncio.run(within(check()))
+
+
+def test_a_failed_message_call_still_gets_the_notice():
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        event = await text_event(adapter, linq, clock)
+        steps = (message_call(1, 0, None, is_error=True),)
+        await run_turn(main, event, (("r", "tried"),), steps, terminal="error")
+        assert [h["key"] for h in host_events()] == [f"notice:{event}"]
+
+    asyncio.run(within(check()))
+
+
+@pytest.mark.parametrize("terminal", ["user_stop", "interrupted"])
+def test_a_stopped_or_interrupted_text_turn_gets_no_notice(terminal):
+    async def check():
+        main, service, adapter, linq, clock = await setup()
+        event = await text_event(adapter, linq, clock)
+        await main.claim_next()
+        if terminal == "user_stop":
+            assert await service.abort(event, channel="web")
+        await run_turn(main, event, (("r", "partial"),), terminal=terminal)
+        assert host_events() == []
+
+    asyncio.run(within(check()))
+
+
+def test_joined_texts_get_one_notice_for_the_head():
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        head = await text_event(adapter, linq, clock, 1)
+        await text_event(adapter, linq, clock, 2)
+        await main.claim_next(join=head)
+        await run_turn(main, head, (("r", "web only"),))
+        assert [h["key"] for h in host_events()] == [f"notice:{head}"]
+
+    asyncio.run(within(check()))
+
+
+# enqueue_host_event
+
+
+def test_enqueue_host_event_dedupes_admits_and_runs_in_fifo(monkeypatch):
+    async def check():
+        main, *_ = await setup()
+        web = await main.enqueue(web_event("first"))
+        host = await main.enqueue_host_event("watcher", {"pr": 7}, "watch:7")
+        assert host.state == "accepted" and host.delivery_id
+        assert await main.enqueue_host_event("watcher", {"pr": 8}, "watch:7") == host
+        assert len(host_events()) == 1
+        # The queue runs in send order; a host event is sent when it is queued.
+        sent = datetime.now(UTC) + timedelta(seconds=1)
+        later = await main.enqueue(replace(web_event("later"), sent_at=sent))
+        claimed = []
+        for _ in range(3):
+            item = await main.claim_next()
+            claimed.append(item.id)
+            if item.id == host.id:
+                context = main_thread.host_context(item)
+            await main.transition(item.id, "running")
+            await main.transition(item.id, "completed", "completed")
+        assert claimed == [web.id, host.id, later.id]
+        assert context["data"]["host_event"] == {
+            "kind": "watcher",
+            "payload": {"pr": 7},
+        }
+        assert "reply" not in context["data"]
+        monkeypatch.setattr(main_thread, "EVENT_LIMIT", 3)
+        refused = await main.enqueue_host_event("watcher", {}, "watch:9")
+        assert (refused.state, refused.reason) == ("refused", "daily_event_limit")
+        assert len(host_events()) == 1
+        # A refusal writes nothing: the same key can be accepted later.
+        monkeypatch.setattr(main_thread, "EVENT_LIMIT", 10)
+        again = await main.enqueue_host_event("watcher", {}, "watch:9")
+        assert again.state == "accepted"
+
+    asyncio.run(within(check()))
+
+
+# schema
+
+
+def test_open_drops_the_removed_routing_tables():
+    async def check():
+        await MainThread.open()
+        with closing(connect("agent")) as db:
+            for table in main_thread._DROPPED:
+                db.execute(f"CREATE TABLE IF NOT EXISTS {table} (id TEXT)")
+                db.execute(f"INSERT INTO {table} VALUES ('old')")
+            db.commit()
+        await MainThread.open()
+        with closing(connect("agent")) as db:
+            for table in main_thread._DROPPED:
+                with pytest.raises(sqlite3.OperationalError, match="no such table"):
+                    db.execute(f"SELECT * FROM {table}")
+
+    asyncio.run(within(check()))
+
+
+# negotiation
+
+
+def test_the_runner_attaches_to_an_engine_without_notification_context(tmp_path):
+    from test_native_agent_main_runner import (
+        MainPeer,
+        open_root,
+        run_peer,
+        runner_for,
+        until_idle,
+    )
+
+    async def check(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        item = await main.enqueue(web_event("hello"))
+        await runner_for(main, path).run(until_idle())
+        hello = next(params for method, params in peer.calls if method == "hello")
+        assert not [f for f in hello["features"] if "notification_context" in f]
+        assert not [f for f in peer.extra_features if "notification_context" in f]
+        assert peer.sends == [item.delivery_id]
+        assert (await main.ended(item.id))["reason"] == "completed"
+
+    run_peer(tmp_path, check, MainPeer)
