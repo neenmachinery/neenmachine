@@ -176,9 +176,12 @@ class ThreadInvariant(ValueError):
 
 
 class ReplyRefused(Exception):
-    """reply.react has no text to land on (`_reply_target`)."""
+    """reply.react or a `message` reply_to has no text to land on."""
 
-    def __init__(self, code: Literal["no_active_event", "not_texted", "no_message"]):
+    def __init__(
+        self,
+        code: Literal["no_active_event", "not_texted", "no_message", "unknown_event"],
+    ):
         super().__init__(code)
         self.code = code
 
