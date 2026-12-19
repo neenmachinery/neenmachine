@@ -13,7 +13,7 @@ from nm_core.db import connect
 from nm_svc_agent import main_thread, message_tool
 from nm_svc_agent.main_thread import MainThread, ReplayTurn
 from nm_svc_agent.steps import Call
-from test_native_agent_imessage import setup, text_event, within
+from test_native_agent_imessage import FakeLinq, chat, setup, text_event, within
 from test_native_agent_main_thread import inbound as web_event
 from test_native_agent_main_thread import rows
 from test_native_agent_media import runner_for_writes
@@ -179,6 +179,27 @@ def test_a_web_or_host_turn_message_is_one_row(kind):
         await drain(adapter, clock)
         assert linq.texts() == [f"from {kind}"]
         assert not [h for h in host_events() if h["key"].startswith("notice:")]
+
+    asyncio.run(within(check()))
+
+
+def test_with_two_direct_chats_a_message_goes_to_the_newest_text_chat():
+    async def check():
+        other = "ffffffff-1111-4222-8333-444455556666"
+        linq = FakeLinq()
+        linq.chats.append(chat(id=other))
+        linq.messages[other] = []
+        main, service, adapter, _, clock = await setup(linq)
+        clock.advance(minutes=1)
+        linq.inbound(1, at=clock())
+        clock.advance(minutes=1)
+        linq.inbound(2, at=clock(), chat_id=other)
+        await adapter.poll()
+        assert await main.latest_text_chat() == other
+        await send(service, "to the newest chat")
+        await drain(adapter, clock)
+        sent = [c for c, text in linq.sent.values() if text == "to the newest chat"]
+        assert sent == [other]
 
     asyncio.run(within(check()))
 

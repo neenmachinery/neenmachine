@@ -864,6 +864,18 @@ class MainThread:
             return False
         return await asyncio.to_thread(_ack_outbound, outbound_id)
 
+    async def latest_text_chat(self) -> str | None:
+        """The chat of the newest iMessage event, or None."""
+
+        def read(db):
+            row = db.execute(
+                """SELECT external_thread FROM main_thread_events
+                WHERE channel='imessage' ORDER BY seq DESC LIMIT 1"""
+            ).fetchone()
+            return row[0] if row else None
+
+        return await self._db(read)
+
     async def enqueue_host_event(
         self, kind: str, payload: Mapping, dedupe_key: str
     ) -> Receipt:

@@ -2343,7 +2343,7 @@ class IMessageAdapter:
         thread = self.service.thread
         done = set()  # a row whose ack did not hold waits for the next drain
         while (
-            out := self._addressed(await thread.next_outbound("imessage"))
+            out := await self._addressed(await thread.next_outbound("imessage"))
         ) is not None:
             if out.id in done:
                 return
@@ -2400,16 +2400,19 @@ class IMessageAdapter:
 
             await self._db(forget, True)
 
-    def _addressed(self, out):
+    async def _addressed(self, out):
         """A `message` row has no chat: it goes to the one verified direct
-        chat. With none or several, it keeps no chat and the drain drops it
-        as unverified."""
+        chat. With several, it goes to the chat of the newest text event when
+        that chat is one of them. Otherwise it keeps no chat and the drain
+        drops it as unverified. The model never selects the chat."""
         if out is None or out.external_thread is not None:
             return out
-        chats = self._direct_chats or ()
-        return replace(
-            out, external_thread=next(iter(chats)) if len(chats) == 1 else ""
-        )
+        chats = self._direct_chats or frozenset()
+        chat = next(iter(chats)) if len(chats) == 1 else ""
+        if len(chats) > 1:
+            latest = await self.service.thread.latest_text_chat()
+            chat = latest if latest in chats else ""
+        return replace(out, external_thread=chat)
 
     def _parts_of(self, out) -> list[str]:
         """The row's texts, as `chunks` splits them for its presentation."""
@@ -2769,7 +2772,7 @@ class IMessageAdapter:
             ).fetchall()
         )
         for outbound, part, attachment, sent_at in due:
-            out = self._addressed(
+            out = await self._addressed(
                 await self.service.thread.outbound("imessage", outbound)
             )
             plan = await self._retry_plan(out, sent_at, attachment)
