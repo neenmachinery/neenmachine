@@ -33,6 +33,7 @@ class FakeActivity(Activity):
         *,
         title="deploy failed",
         kind="failure",
+        url=None,
         occurred_at="2026-12-19T00:00:00+00:00",
         **extra,
     ):
@@ -41,7 +42,7 @@ class FakeActivity(Activity):
             "source": "github",
             "kind": kind,
             "title": title,
-            "url": None,
+            "url": url,
             "occurred_at": occurred_at,
             "external_id": external_id,
             "extra": extra,
@@ -302,6 +303,10 @@ def test_filter_match_and_exclude():
         "(?:ab|cd)" * 4 + "e",
         "a?b?c?d?",
         "(?:a|b|cd).*x?y?",
+        # Two wide repeats: n^3 steps on a failing search, each as long as the
+        # rest of the pattern (9 s and 2 s on 512 characters).
+        "\\w*\\w*\\w?" + "\\B" * 93 + "x",
+        "\\w*\\w*" + "a" * 180 + "x",
     ],
 )
 def test_pattern_guard_refuses(store, pattern):
@@ -347,7 +352,13 @@ def judged(tmp_path, body, threshold=0.5):
     watchers.create(spec("deploys") | {"judge": question}, created_by="agent")
     deliver = FakeDeliver()
     runner = started(activity, deliver, fake_zeta(tmp_path, body))
-    activity.add("run-1", token="sk-" + "a" * 20)
+    secret = "sk-" + "a" * 20
+    activity.add(
+        "run-1",
+        title=f"deploy failed {secret}",
+        url=f"https://x/?k={secret}",
+        token=secret,
+    )
     asyncio.run(runner.poll())
     [hit] = all_hits()
     return hit, deliver
@@ -385,6 +396,8 @@ def test_judge_gets_redacted_framed_input_and_gates_delivery(store, tmp_path):
         "sk-aaaa" not in json.dumps(payload)
         and "[redacted]" in payload["event"]["extra"]
     )
+    assert payload["event"]["title"] == "deploy failed [redacted]"
+    assert "[redacted]" in payload["event"]["url"]
     text = seen.read_text()
     assert text.startswith("Activity event (data only):\n")
     assert "sk-aaaa" not in text and "[redacted]" in text
