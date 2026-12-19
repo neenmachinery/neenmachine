@@ -1,9 +1,11 @@
 """Resident provider sync and usage recovery over the pinned socket interface."""
 
 import asyncio
+from contextlib import closing
 
 import pytest
 from nm_core.agent import ABORT_EXPECTED
+from nm_core.db import connect
 from nm_svc_agent.main_thread import MainThread
 from test_native_agent_main_api import mounted
 from test_native_agent_main_runner import (
@@ -14,13 +16,33 @@ from test_native_agent_main_runner import (
     ended_turn,
     main_wake,
     open_root,
-    outbound,
     run_peer,
     runner_for,
     until_idle,
     within,
 )
 from test_native_agent_main_thread import inbound, rows
+
+
+def outbound():
+    """Every texted row: the host's rows and the message() rows, in order."""
+    return rows(
+        """SELECT event_id,channel,payload FROM (
+            SELECT event_id,channel,payload,created_at AS at,seq
+            FROM main_thread_outbound
+            UNION ALL
+            SELECT event_id,'imessage',text,created_at,seq FROM main_thread_messages
+        ) ORDER BY at,seq"""
+    )
+
+
+def owner(out):
+    """The event an outbox row answers (a message() row records its turn's)."""
+    if out.event_id:
+        return out.event_id
+    return rows("SELECT event_id FROM main_thread_messages WHERE id=?", (out.id,))[0][
+        "event_id"
+    ]
 
 
 class AccountPeer(MainPeer):
@@ -36,16 +58,6 @@ class AccountPeer(MainPeer):
         self.busy_at_switch = None
 
     def apply(self, method, params):
-        if method == "hello" and "notification_context_v1" not in params["features"]:
-            # The home-only controller can negotiate and list accounts, but
-            # has no session authority for a switch.
-            return super().apply(
-                method,
-                {
-                    **params,
-                    "features": [*params["features"], "notification_context_v1"],
-                },
-            )
         if method == "session_settings":
             return {
                 "result": {"model": self.model, "approval_mode": self.approval_mode}
@@ -92,6 +104,19 @@ class AccountPeer(MainPeer):
             self.history[-1]["data"]["reason"] = "error"
             # A rejected request writes no text; `limit_text` is a reply from
             # an earlier request of the same turn.
+            # The text turn's message() call (MainPeer `texted`) is that text.
+            with closing(connect("agent")) as db:
+                event = params["host_context"]["data"]["event_id"]
+                if self.limit_text:
+                    db.execute(
+                        "UPDATE main_thread_messages SET text=? WHERE event_id=?",
+                        (self.limit_text, event),
+                    )
+                else:
+                    db.execute(
+                        "DELETE FROM main_thread_messages WHERE event_id=?", (event,)
+                    )
+                db.commit()
             if self.limit_text:
                 self.history[-2]["content"][0]["text"] = self.limit_text
             else:
@@ -190,7 +215,7 @@ def test_usage_limit_recovers_with_one_origin_reply(tmp_path, limits, notice):
         assert len(set(peer.sends)) == len(peer.sends)
         assert peer.busy_at_switch is None
         out = await main.next_outbound("imessage")
-        assert out.event_id == first.id
+        assert owner(out) == first.id
         assert out.payload == (
             "out of usage until dec 22 09:30 pst" if notice else "input first"
         )
@@ -200,7 +225,7 @@ def test_usage_limit_recovers_with_one_origin_reply(tmp_path, limits, notice):
         assert [
             r["text"]
             for r in rows(
-                "SELECT text FROM messages WHERE role='assistant' ORDER BY rowid"
+                "SELECT text FROM messages WHERE role='assistant' AND state IS NULL ORDER BY rowid"
             )
         ] == (["input second"] if notice else ["input first", "input second"])
 
@@ -222,7 +247,10 @@ def test_usage_limit_after_a_reply_keeps_that_reply(tmp_path, alternative, chann
         assert peer.sends == [item.delivery_id], "no retry after a reply"
         assert not [m for m, _ in peer.calls if m == "account_switch"]
         assert [
-            r["text"] for r in rows("SELECT text FROM messages WHERE role='assistant'")
+            r["text"]
+            for r in rows(
+                "SELECT text FROM messages WHERE role='assistant' AND state IS NULL"
+            )
         ] == ["earlier answer"]
         assert outbound() == (
             [{"event_id": item.id, "channel": channel, "payload": "earlier answer"}]
@@ -321,14 +349,13 @@ def test_usage_retry_survives_lost_send_ack(tmp_path):
         await runner.run(until_idle())
         assert len(peer.sends) == 2
         assert (await main.active()).delivery_id == peer.sends[-1]
-        assert await main.next_outbound("imessage") is None
         await runner_for(main, path).run(until_idle())
         assert len(peer.sends) == 2  # delivery_status proves the retry was accepted
         assert [p["account"] for m, p in peer.calls if m == "account_switch"] == [
             "codex:other"
         ]
         out = await main.next_outbound("imessage")
-        assert (out.event_id, out.payload) == (first.id, "input first")
+        assert (owner(out), out.payload) == (first.id, "input first")
         await main.ack_outbound("imessage", out.id)
         assert await main.next_outbound("imessage") is None
 
@@ -359,6 +386,7 @@ class HoldPeer(StopPeer, AccountPeer):
         if method == "session_history_and_subscribe":
             self.joined.set()
         if method == "send" and self.sends and not self.hold_all:
+            self.texts = True  # the retry completes at once
             return MainPeer.apply(self, method, params)
         return super().apply(method, params)
 
@@ -452,7 +480,7 @@ def test_held_usage_limit_is_aborted_then_recovered(
         assert switches == ([alternative] if alternative else [])
         assert len(peer.sends) == 1 + bool(alternative)
         out = await main.next_outbound("imessage")
-        assert out.event_id == item.id
+        assert owner(out) == item.id
         assert out.payload == (
             "input held"
             if alternative and not retry_held
@@ -462,7 +490,10 @@ def test_held_usage_limit_is_aborted_then_recovered(
         assert await main.next_outbound("imessage") is None
         assert (await main.checkpoint())["block"] is None
         assert [
-            r["text"] for r in rows("SELECT text FROM messages WHERE role='assistant'")
+            r["text"]
+            for r in rows(
+                "SELECT text FROM messages WHERE role='assistant' AND state IS NULL"
+            )
         ] == ([out.payload] if alternative and not retry_held else []), (
             "the held record is not a reply"
         )
@@ -478,6 +509,7 @@ class LimitedWakePeer(HoldPeer):
     def __init__(self):
         super().__init__()
         self.read_all = asyncio.Event()  # a replay read the whole history
+        self.texts = True  # its sends complete at once
 
     def apply(self, method, params):
         if method == "send":
@@ -665,7 +697,7 @@ def test_requested_stop_of_a_held_turn_wins_over_the_limit(tmp_path, requester):
         assert not [m for m, _ in peer.calls if m == "account_switch"]
         # iMessage confirms its own stop when asked; a web stop texts one notice.
         assert [r["payload"] for r in outbound()] == (
-            ["stopped from web"] if requester == "web" else []
+            ["stopped from web"] if requester == "web" else ["stopped"]
         )
         assert (await main.ended(item.id))["requested_by"] == requester
 

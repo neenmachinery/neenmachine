@@ -84,6 +84,7 @@ class MainPeer:
         self.fault_hit = asyncio.Event()
         self.release = asyncio.Event()
         self.on_send = None
+        self.texts = True  # a sent text turn's model calls message()
         self.clients = 0
         self.closed = asyncio.Event()
         self.closed.set()
@@ -268,7 +269,7 @@ class MainPeer:
                 self.delivered.add(delivery)
                 self.sends.append(delivery)
                 turn = f"delivery-{delivery}"
-                if envelope["data"]["channel"] == "imessage":
+                if self.texts and envelope["data"]["channel"] == "imessage":
                     texted(params["text"], envelope["data"]["event_id"])
                 self.history.extend(
                     [
@@ -922,6 +923,7 @@ class StopPeer(MainPeer):
     def __init__(self):
         super().__init__()
         self.keep = 2  # rows of a held send: its acceptance and its input
+        self.texts = False  # a held turn has called nothing yet
         self.seq = 0
         self.on_abort = None
         self.abort_end = None  # an Event that holds turn_aborted until set
