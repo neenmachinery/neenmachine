@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from nm_core.agent import MCP_ENV_NAME, RESERVED_MCP_SERVER
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
+from pydantic_core import PydanticCustomError
 
 from .zeta_client import Client, Problem, Rejected, Unavailable
 
@@ -29,6 +30,12 @@ HEADER_REF = rf"(?:Bearer )?{ENV_REF}"
 # A test runs one bounded MCP connection; zeta's own deadline is 300 s.
 TEST_DEADLINE = 310
 
+URL_FORM = "the url needs http or https and a host."
+URL_SECRET = (
+    "the url cannot have a query, fragment, or user name;"
+    " put a token in a header reference."
+)
+
 Revision = Annotated[str, Field(pattern=f"^{REVISION}$")]
 Text = Annotated[
     str, Field(min_length=1, max_length=1024, pattern=r"^[^\x00-\x1f\x7f]+$")
@@ -38,6 +45,14 @@ EnvKey = Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")]
 HeaderKey = Annotated[str, Field(pattern=r"^[A-Za-z0-9-]{1,64}$")]
 EnvRef = Annotated[str, Field(pattern=f"^{ENV_REF}$")]
 HeaderRef = Annotated[str, Field(pattern=f"^{HEADER_REF}$")]
+
+
+# A shape refusal the API may show as is: fixed lowercase text, never the input.
+SHAPE = "mcp_shape"
+
+
+def _shape(text):
+    return PydanticCustomError(SHAPE, text)
 
 
 def reserved(name):
@@ -76,26 +91,27 @@ class AddServer(Revisioned):
     @model_validator(mode="after")
     def shape(self):
         if (self.command is None) == (self.url is None):
-            raise ValueError("Give a command or a URL.")
+            raise _shape("give a command or a url.")
         if self.command is not None and (self.headers or self.oauth):
-            raise ValueError("Headers and OAuth need an HTTP server.")
+            raise _shape("headers and oauth need an http server.")
         if self.url is not None:
             if self.args is not None:
-                raise ValueError("Arguments need a command.")
+                raise _shape("arguments need a command.")
             try:
                 url = urlsplit(self.url)
+                host = url.hostname
             except ValueError:
-                raise ValueError("Invalid URL.") from None
+                raise _shape(URL_FORM) from None
+            if url.scheme not in ("http", "https") or not host:
+                raise _shape(URL_FORM)
             # A credential in the URL would be a literal secret: use a header.
             if (
-                url.scheme not in ("http", "https")
-                or not url.hostname
-                or url.username is not None
+                url.username is not None
                 or url.password is not None
                 or url.query
                 or url.fragment
             ):
-                raise ValueError("Invalid URL.")
+                raise _shape(URL_SECRET)
         return self
 
     def mutation(self):
@@ -245,7 +261,20 @@ async def read(path):
 async def write(path, method, revision, mutation):
     """One compare-and-set write, then the list and how many sessions restart."""
     async with _controller(path) as client:
-        result = await rpc(client, method, revision=revision, mutation=mutation)
+        try:
+            result = await rpc(client, method, revision=revision, mutation=mutation)
+        except Problem as exc:
+            # zeta refuses a taken name as invalid params; say which, from the list.
+            name = mutation["name"]
+            if (
+                method == "mcp_server_add"
+                and exc.code == "invalid"
+                and any(s["name"] == name for s in (await _list(client))["servers"])
+            ):
+                raise Problem(
+                    409, "exists", f"a server named “{name}” exists."
+                ) from None
+            raise
         return {**await _list(client), "restart": restart(result)}
 
 

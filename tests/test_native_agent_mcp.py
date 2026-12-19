@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from contextlib import asynccontextmanager
 
 import httpx2
 import pytest
@@ -9,6 +10,7 @@ from fastapi import FastAPI
 from nm_platform import mcp_env
 from nm_svc_agent import mcp_servers
 from nm_svc_agent.main_api import router
+from nm_svc_agent.zeta_client import Problem, Rejected
 
 REVISION = "a" * 64
 SECRET = "sk-live-0123456789"
@@ -91,6 +93,52 @@ def test_literal_secret_values_are_refused(engine, server):
     assert response.status_code == 422
     assert SECRET not in response.text, "the refusal echoed the secret"
     assert not engine.writes
+
+
+@pytest.mark.parametrize(
+    ("url", "detail"),
+    [
+        (f"https://example.invalid/mcp?key={SECRET}", mcp_servers.URL_SECRET),
+        (f"https://example.invalid/mcp#{SECRET}", mcp_servers.URL_SECRET),
+        (f"https://user:{SECRET}@example.invalid/mcp", mcp_servers.URL_SECRET),
+        ("ftp://example.invalid/mcp", mcp_servers.URL_FORM),
+    ],
+    ids=["query", "fragment", "userinfo", "scheme"],
+)
+def test_a_bad_url_gets_its_reason(engine, url, detail):
+    response = post("/mcp-servers", {"revision": REVISION, "name": "x", "url": url})
+    assert (response.status_code, response.json()) == (
+        422,
+        {"code": "invalid", "detail": detail},
+    )
+    assert not engine.writes
+
+
+def test_a_taken_name_is_named_in_the_refusal(monkeypatch):
+    class Client:
+        async def call(self, method, deadline=None, **params):
+            if method == "mcp_server_add":
+                raise Rejected({"code": -32602})
+            item = {"name": "docs", "scope": "user"}
+            return {"revision": REVISION, "data": {"items": [item]}}
+
+    @asynccontextmanager
+    async def controller(_path):
+        yield Client()
+
+    monkeypatch.setattr(mcp_servers, "_controller", controller)
+    mutation = {"name": "docs", "command": "x", "scope": "user"}
+    with pytest.raises(Problem) as refused:
+        asyncio.run(mcp_servers.write("p", "mcp_server_add", REVISION, mutation))
+    assert (refused.value.status, refused.value.code, refused.value.detail) == (
+        409,
+        "exists",
+        "a server named “docs” exists.",
+    )
+    other = {**mutation, "name": "new"}
+    with pytest.raises(Problem) as refused:
+        asyncio.run(mcp_servers.write("p", "mcp_server_add", REVISION, other))
+    assert refused.value.code == "invalid"
 
 
 def test_add_forwards_references_with_the_revision_in_user_scope(engine):

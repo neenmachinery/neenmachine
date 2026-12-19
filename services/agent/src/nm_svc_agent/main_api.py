@@ -61,8 +61,12 @@ class MainRoute(APIRoute):
             try:
                 return await handler(request)
             except RequestValidationError as exc:
-                if any(e["loc"][:2] == ("body", "context") for e in exc.errors()):
+                errors = exc.errors()
+                if any(e["loc"][:2] == ("body", "context") for e in errors):
                     return _error(422, "context_invalid", "Invalid page context.")
+                shape = [e["msg"] for e in errors if e["type"] == mcp_servers.SHAPE]
+                if shape:
+                    return _error(422, "invalid", shape[0])
                 return _error(422, "invalid", "Invalid agent request.")
             except Problem as exc:
                 return _error(
