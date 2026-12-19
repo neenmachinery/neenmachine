@@ -203,14 +203,15 @@ function StepSummary({ tool, open = false, children }: { tool: Tool; open?: bool
   return <>
     <span className="sr-only">{name}, {word}<Time tool={tool} spoken />{args && `, ${cut(args)}`}{result && `, ${cut(result)}`}</span>
     <Mark status={tool.status} />
-    <span className="agent-step-summary flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1" aria-hidden="true">
+    <span className="agent-step-summary flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5" aria-hidden="true">
       <span className="line-clamp-2 min-w-0 max-w-full wrap-anywhere">
         {/* Open, the body below shows the full arguments and result: name and status alone. */}
         <span className="text-fg">{name}</span>{!open && args && <span> {args}</span>}
         {!open && !visibleWord && result && <span> → {result}</span>}
+        {visibleWord && ' · '}
       </span>
       {visibleWord && <span className="min-w-0 max-w-full wrap-anywhere">
-        {' · '}<span className={tool.status === 'error' ? 'text-danger' : ''}>{word}</span>{!open && result && <span>: {result}</span>}
+        <span className={tool.status === 'error' ? 'text-danger' : ''}>{word}</span>{!open && result && <span>: {result}</span>}
       </span>}
     </span>
     <span className="contents" aria-hidden="true"><Time tool={tool} /></span>
