@@ -41,7 +41,7 @@ type EventPage = { events: Activity[]; next: string | null }
 const keyActivity = 'key'
 const operational = 'operational'
 const operationalSource = 'neenmachine'
-const operationalKinds = ['run_failed', 'service_down']
+const operationalKinds = ['run_failed', 'service_down', 'doctor_failed', 'backup_stale']
 
 const kindLabels: ReadonlyMap<string, string> = new Map(Object.entries({
   pr_opened: 'PR opened', pr_closed: 'PR closed', pr_merged: 'PR merged', pr_reopened: 'PR reopened',
@@ -49,6 +49,8 @@ const kindLabels: ReadonlyMap<string, string> = new Map(Object.entries({
   issue_assigned: 'issue assigned', issue_state: 'issue state changed', issue_closed: 'issue closed',
   comment: 'comment', push: 'push', create: 'branch or tag created', release: 'release', deploy: 'deploy',
   run_failed: 'run failed', service_down: 'service down', service_up: 'service recovered', disk_low: 'low disk space',
+  doctor_failed: 'doctor failed', doctor_ok: 'doctor passes', backup_stale: 'backup stale', backup_ok: 'backup current',
+  ci_failed: 'CI failed', ci_fixed: 'CI fixed',
   artifact_uploaded: 'artifact uploaded',
   ticket_created: 'ticket created', ticket_status_changed: 'ticket status changed',
   ticket_commented: 'ticket comment', project_deleted: 'project deleted',
@@ -64,6 +66,8 @@ const glyphs: Record<string, [Shape, string]> = {
   issue_assigned: ['person', 'text-muted'], issue_state: ['half', 'text-warning'], issue_closed: ['done', 'text-purple'],
   push: ['commit', 'text-muted'], create: ['commit', 'text-muted'], release: ['tag', 'text-muted'], deploy: ['up', 'text-positive'],
   run_failed: ['failed', 'text-danger'], service_down: ['down', 'text-danger'], service_up: ['up', 'text-positive'], disk_low: ['down', 'text-orange'],
+  doctor_failed: ['failed', 'text-danger'], doctor_ok: ['done', 'text-positive'], backup_stale: ['failed', 'text-danger'], backup_ok: ['done', 'text-positive'],
+  ci_failed: ['failed', 'text-danger'], ci_fixed: ['done', 'text-positive'],
   artifact_uploaded: ['file', 'text-muted'],
   ticket_created: ['circle', 'text-positive'], ticket_status_changed: ['half', 'text-warning'],
   ticket_commented: ['comment', 'text-muted'], project_deleted: ['failed', 'text-danger'],

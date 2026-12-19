@@ -1,17 +1,23 @@
+import json
+import logging
 import re
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
 
 from nm_core.db import connect, transaction
-from nm_core.github import GitHub, GitHubError, user_events
+from nm_core.github import GitHub, GitHubError, WorkflowRun, user_events
 
 from .model import Event, utc_timestamp
 
+_LOG = logging.getLogger("nm_core.activity.github")
 _REPO_ROOT = Path(__file__).resolve().parents[4]
+_CI_BRANCH = "main"
+# Conclusions that decide a workflow's color; others (cancelled, skipped) do not.
+_RED = frozenset({"failure", "timed_out", "startup_failure"})
 # The events payload has no PR title, so each new PR costs one GET; cap them per poll.
 _TITLE_FETCHES = 20
 _TITLE_CHARS = 200
@@ -207,9 +213,83 @@ def _map_event(row: dict, pr_titles: _PullTitles) -> Event | None:
     )
 
 
+def _ci_colors(runs: list[WorkflowRun]) -> dict[str, tuple[str, int]]:
+    """Each workflow's (red or green, run id) from its newest decisive completed run."""
+    colors: dict[str, tuple[str, int]] = {}
+    for run in sorted(runs, key=lambda run: run.id, reverse=True):
+        if run.name in colors or run.status != "completed":
+            continue
+        if run.conclusion == "success":
+            colors[run.name] = ("green", run.id)
+        elif run.conclusion in _RED:
+            colors[run.name] = ("red", run.id)
+    return colors
+
+
+def _diff_ci(
+    repo: str, runs: list[WorkflowRun], previous: dict[str, str], now: str
+) -> tuple[list[Event], dict[str, str]]:
+    """Events for workflows whose color changed; a first observation is silent."""
+    events, state = [], dict(previous)
+    for name, (color, run_id) in sorted(_ci_colors(runs).items()):
+        old = previous.get(name)
+        state[name] = color
+        if old is None or old == color:
+            continue
+        kind = "ci_failed" if color == "red" else "ci_fixed"
+        verb = "failed" if color == "red" else "passes again"
+        events.append(
+            Event(
+                "github",
+                kind,
+                f"{name} {verb} on {_CI_BRANCH} in {repo.split('/')[1]}",
+                f"https://github.com/{repo}/actions/runs/{run_id}",
+                repo,
+                None,
+                now,
+                f"{kind}:{repo}:{run_id}:{now}",
+                {"workflow": name, "run_id": run_id},
+            )
+        )
+    return events, state
+
+
+def _poll_ci(previous: dict) -> tuple[list[Event], dict]:
+    """Main-branch CI edges for every allowlisted repo; a failed read keeps old state."""
+    try:
+        github = GitHub(_REPO_ROOT)
+    except GitHubError:
+        return [], previous
+    now = utc_timestamp(datetime.now(UTC))
+    events, state = [], {}
+    for repo in github.repos:
+        old = previous.get(repo, {})
+        try:
+            runs = github.workflow_runs(repo, branch=_CI_BRANCH, newest_only=True)
+        except GitHubError:
+            _LOG.warning("skipping CI activity for one repo: could not read runs")
+            state[repo] = old
+            continue
+        repo_events, state[repo] = _diff_ci(repo, runs, old, now)
+        events += repo_events
+    return events, state
+
+
+def _cursor(value: str | None) -> tuple[str | None, dict]:
+    """(events cursor, CI state); older code stored the bare events cursor."""
+    if value is None or not value.startswith("{"):
+        return value, {}
+    body = json.loads(value)
+    return body["events"], body["ci"]
+
+
 def poll(cursor: str | None) -> tuple[list[Event], str | None]:
-    rows, cursor = user_events(cursor)
+    events_cursor, ci = _cursor(cursor)
+    rows, events_cursor = user_events(events_cursor)
     with closing(connect("activity")) as db:
         titles = _PullTitles(db)
         events = [e for row in rows if (e := _map_event(row, titles)) is not None]
-    return events, cursor
+    ci_events, ci = _poll_ci(ci)
+    return events + ci_events, json.dumps(
+        {"events": events_cursor, "ci": ci}, separators=(",", ":")
+    )

@@ -295,7 +295,13 @@ def task_feed(tmp_path, monkeypatch):
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("NM_ACTIVITY_DISK_LOW_PERCENT", "0")
     monkeypatch.setattr(
-        neenmachine, "_dashboard", lambda: {"revision": "new", "services": []}
+        neenmachine,
+        "_dashboard",
+        lambda path: (
+            {"revision": "new", "services": []}
+            if path == "/api/services"
+            else {"doctor": None, "backup": {"newest_at": None}}
+        ),
     )
     monkeypatch.setattr(neenmachine, "_poll_artifacts", lambda: [_UPLOAD])
     monkeypatch.setattr(neenmachine, "_prune_artifacts", lambda: None)
