@@ -1,13 +1,18 @@
 // NM-277 + NM-280: what the hosted agent remembers. One searchable list grouped by real kind
 // with expandable details, inline edit (with pending-entry save-and-accept and CAS conflict recovery),
 // per-kind add, plus a secondary pipeline tab for recent updates and the current prompt block.
-import { type KeyboardEvent, type ReactNode, type RefObject, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useNavigate, useNavigationType } from 'react-router'
 import { Dialog, openDialog } from '../Dialog'
 import { Ago } from '../Time'
-import { Button, composing, focusLanding, Glyph, Meter, Note, PageHeader, SearchField, Segmented, StateMessage } from '../ui'
+import { Button, focusLanding, Glyph, Meter, Note, PageHeader, SearchField, Segmented, StateMessage } from '../ui'
 import { useUrlParams } from '../urlParams'
 import { useRead } from './AgentHistory'
+import {
+  actionButtonStyle, AddEntryForm, code, ConflictGoneRow, type EditingState, endSentence, failure,
+  forgetSavedDraft, fullQuote, InlineEditForm, inlineQuote, overviewErrorText, quote, rememberSummary,
+  seenSummaries, type StatusBanner, useMemoryEditor, type WriteError, writeErrorText,
+} from './AgentMemoryEdit'
 import {
   changeMemory, MainRefusal, type MemoryEntry, type MemoryEntryDetail, type MemoryOperation, type MemoryOverview,
   type MemoryPrompt, type MemorySource, type MemoryVersion, type MemoryVersionDetail, readMemory, readMemoryEntry,
@@ -20,155 +25,14 @@ const views: { value: View; label: string }[] = [
   { value: 'pipeline', label: 'pipeline' },
 ]
 
-const MAX_CONTENT_BYTES = 4 * 1024
-const MAX_SEEN_SUMMARIES = 500
 const DIFF_PREFETCH_LIMIT = 6
-
-const messagingDescriptions: Record<string, string> = {
-  people: 'Stable facts needed to identify or understand people.',
-  preferences: 'Stated likes, dislikes, communication preferences, and corrections.',
-  routines: 'Repeated schedules and habits.',
-  threads: 'Open conversation topics and follow-ups.',
-  commitments: 'Promises, requests, deadlines, and obligations until completed.',
-}
-
-// Bounded session cache of entry summaries so pipeline rows can name deleted entries by text.
-const seenSummaries = new Map<string, string>()
-
-function rememberSummary(id: string, summary: string) {
-  const cleaned = summary.trim()
-  if (!cleaned) return
-  seenSummaries.delete(id)
-  seenSummaries.set(id, cleaned)
-  while (seenSummaries.size > MAX_SEEN_SUMMARIES) {
-    const oldest = seenSummaries.keys().next().value
-    if (oldest === undefined) break
-    seenSummaries.delete(oldest)
-  }
-}
-
-const code = (error: unknown) => error instanceof MainRefusal ? error.code : ''
-const failure = (error: unknown, fallback: string) => error instanceof MainRefusal && error.code ? error.message : fallback
-const fullQuote = (text: string) => `“${text}”`
-const inlineQuote = (text: string) => `“${text.replace(/\s+/g, ' ').trim()}”`
-const quote = (text: string) => `“${text.length > 72 ? `${text.slice(0, 72)}…` : text}”`
-const endSentence = (quoted: string) => /[.!?…]”$/.test(quoted) ? quoted : `${quoted}.`
 const kib = (bytes: number) => `${(bytes / 1024).toFixed(1)} KiB`
-const normalizeContent = (text: string) => text.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
-const utf8Bytes = (text: string) => new TextEncoder().encode(text).length
-
-function validateDraft(draft: string): { ok: true; text: string } | { ok: false; error: string } {
-  const text = normalizeContent(draft)
-  if (!text.trim()) return { ok: false, error: 'memory text cannot be blank.' }
-  for (let i = 0; i < text.length; i++) {
-    const ch = text.charCodeAt(i)
-    if (ch < 32 && ch !== 10 && ch !== 9) {
-      return { ok: false, error: 'memory text contains unsupported control characters.' }
-    }
-  }
-  if (utf8Bytes(text) > MAX_CONTENT_BYTES) {
-    return { ok: false, error: 'memory text is too long (limit is 4,096 bytes). shorten it and try again.' }
-  }
-  return { ok: true, text }
-}
 
 const rowToggleStyle = `relative -mt-px flex min-h-target-pointer w-full scroll-mt-[60px] max-[700px]:scroll-mt-16 cursor-pointer items-start gap-2.5 border-line-soft bg-canvas px-gutter py-2.5 text-start font-mono text-fg outline-none touch-manipulation max-[700px]:min-h-target-coarse pointer-coarse:min-h-target-coarse [@media(hover:hover)_and_(pointer:fine)]:hover:z-[1] [@media(hover:hover)_and_(pointer:fine)]:hover:border-muted [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover focus-visible:z-[1] focus-visible:border-fg focus-visible:focus-indicator focus-visible:-outline-offset-2 aria-expanded:z-[1] aria-expanded:border-line-strong aria-expanded:bg-selected`
 
-const sectionHeaderStyle = 'sticky top-0 z-[2] flex min-w-0 items-center gap-x-3 gap-y-1 border-y border-line-strong bg-toolbar px-gutter py-1.5'
+const sectionHeaderStyle = 'sticky top-0 z-[2] flex min-w-0 items-center gap-x-3 gap-y-1 border-y border-line-strong bg-toolbar px-gutter py-2 max-[700px]:py-1.5'
 
-const editorTextareaStyle = 'box-border block w-full min-w-0 resize-y border border-line-strong bg-canvas px-2.5 py-2 font-mono text-base/[22px] text-fg outline-none placeholder:text-muted focus-visible:border-fg focus-visible:focus-indicator max-[700px]:text-input-touch pointer-coarse:text-input-touch'
-
-const actionButtonStyle = 'scroll-mt-[60px] max-[700px]:scroll-mt-16 max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse'
-
-type WriteError = { text: string; stale: boolean; reread: boolean }
-
-function overviewErrorText(error: unknown): { message: string; retryable: boolean } {
-  const refusal = code(error)
-  if (refusal === 'memory_unsupported') {
-    return {
-      message: 'memory review is not available on this agent engine. update the agent engine to a revision that supports memory review, then reload.',
-      retryable: false,
-    }
-  }
-  if (refusal === 'memory_format') {
-    return {
-      message: 'memory on this host is not set up for entries yet. stop the agent, run bin/nm agent-memory-profile from the deploy checkout, then start the agent again.',
-      retryable: true,
-    }
-  }
-  if (refusal === 'memory_no_project') {
-    return {
-      message: 'the agent has not started a memory workspace yet. send one message to the main agent, then retry.',
-      retryable: true,
-    }
-  }
-  if (refusal === 'engine_unavailable') {
-    return {
-      message: 'cannot reach the agent engine right now. check that the agent is running, then retry.',
-      retryable: true,
-    }
-  }
-  if (refusal === 'memory_busy') {
-    return {
-      message: 'memory is busy right now. wait a moment and retry.',
-      retryable: true,
-    }
-  }
-  if (error instanceof MainRefusal && error.code) {
-    return { message: `${error.message} try again in a moment.`, retryable: true }
-  }
-  return {
-    message: 'cannot load memory right now. the agent service returned an error; check that it is healthy and retry.',
-    retryable: true,
-  }
-}
-
-function writeErrorText(error: unknown): WriteError {
-  const refusal = code(error)
-  if (refusal === 'memory_stale') {
-    return {
-      stale: true,
-      reread: true,
-      text: 'memory changed since you opened it. read it again, then retry.',
-    }
-  }
-  if (refusal === 'secret_refused') {
-    return {
-      stale: false,
-      reread: false,
-      text: 'the engine refused this text because it looks like a secret. nothing was saved.',
-    }
-  }
-  if (refusal === 'content_blank') {
-    return { stale: false, reread: false, text: 'memory text cannot be blank.' }
-  }
-  if (refusal === 'content_too_long') {
-    return { stale: false, reread: false, text: 'memory text is too long (limit is 4,096 bytes). shorten it and try again.' }
-  }
-  if (refusal === 'invalid_kind') {
-    return { stale: false, reread: true, text: 'that memory kind is no longer available. read memory again and retry.' }
-  }
-  if (refusal === 'memory_rejected') {
-    return { stale: false, reread: true, text: 'this entry or change is no longer available. read memory again.' }
-  }
-  if (refusal === 'memory_busy') {
-    return { stale: false, reread: false, text: 'memory is busy right now. wait a moment and try again.' }
-  }
-  if (refusal === 'engine_unavailable') {
-    return { stale: false, reread: false, text: 'cannot reach the agent engine right now. nothing was saved.' }
-  }
-  if (refusal === 'invalid') {
-    return { stale: false, reread: false, text: 'the engine refused this change. check that the text is not blank and try again.' }
-  }
-  if (error instanceof MainRefusal && error.code) {
-    return { stale: false, reread: false, text: error.message }
-  }
-  return {
-    stale: false,
-    reread: true,
-    text: 'the change could not be confirmed. read memory again before retrying.',
-  }
-}
+const headerAddButtonStyle = 'ms-auto shrink-0 min-[701px]:-my-[5px] max-[700px]:h-target-coarse max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse pointer-coarse:my-0 pointer-coarse:h-target-coarse pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse'
 
 // Plain English for engine operation and version records (no `entry-`, `resolve (automatic) 1`, or hashes).
 function cleanReason(reason: string): string {
@@ -290,11 +154,17 @@ function extractNamesFromDiff(diff: string, version: MemoryVersion): [string, st
   return [...found.entries()]
 }
 
-function EntryName({ id, entriesById }: { id: string; entriesById: Map<string, MemoryEntry> }) {
+function EntryName({ id, entriesById, showDeletedTag = true }: {
+  id: string
+  entriesById: Map<string, MemoryEntry>
+  showDeletedTag?: boolean
+}) {
   const entry = entriesById.get(id)
   if (entry) return <>{inlineQuote(entry.summary)}</>
   const cached = seenSummaries.get(id)
-  if (cached) return <>{inlineQuote(cached)} <span className="text-muted">(deleted)</span></>
+  if (cached) {
+    return <>{inlineQuote(cached)}{showDeletedTag && <> <span className="text-muted">(deleted)</span></>}</>
+  }
   return <span className="text-muted">an entry that is no longer saved</span>
 }
 
@@ -302,14 +172,18 @@ function VersionEntries({ version, entriesById }: { version: MemoryVersion; entr
   const groups = versionChangeGroups(version)
   if (!groups.length) return null
   const multi = groups.length > 1
+  const isDeleteVersion = version.kind === 'entry-resolve'
   return <span className={multi ? 'grid gap-0.5 text-sm text-fg wrap-anywhere' : 'text-sm text-fg wrap-anywhere'}>
-    {groups.map((group) => <span key={group.label} className={multi ? 'block' : undefined}>
-      {multi && <span className="text-muted">{group.label}: </span>}
-      {group.ids.map((id, i) => <span key={id}>
-        {i > 0 && <span className="text-muted">{multi ? ', ' : ' · '}</span>}
-        <EntryName id={id} entriesById={entriesById} />
-      </span>)}
-    </span>)}
+    {groups.map((group) => {
+      const omitTag = isDeleteVersion || (multi && (group.label === 'deleted' || group.label === 'removed'))
+      return <span key={group.label} className={multi ? 'block' : undefined}>
+        {multi && <span className="text-muted">{group.label}: </span>}
+        {group.ids.map((id, i) => <span key={id}>
+          {i > 0 && <span className="text-muted">{multi ? ', ' : ' · '}</span>}
+          <EntryName id={id} entriesById={entriesById} showDeletedTag={!omitTag} />
+        </span>)}
+      </span>
+    })}
   </span>
 }
 
@@ -350,8 +224,6 @@ async function findDeletionVersion(entryId: string) {
   return found.version
 }
 
-type StatusBanner = { tone: 'good' | 'warn' | 'danger'; text: string; reread?: boolean }
-
 type InlineDeleted = {
   entryId: string
   summary: string
@@ -363,32 +235,6 @@ type InlineDeleted = {
 
 type DeleteTarget = { entry: MemoryEntry; kindKey: string; index: number }
 
-type EditingState = {
-  entryId: string
-  kindKey: string
-  kindName: string
-  index: number
-  draft: string
-  dirty: boolean
-  automatic: boolean
-  accepted: boolean
-  busy: false | 'save' | 'save-accept' | 'add-new'
-  error?: string
-  conflict?: {
-    phase: 'reloading' | 'stale' | 'gone'
-    wantAccept: boolean
-  }
-}
-
-type AddingState = {
-  kindKey: string
-  kindName: string
-  draft: string
-  busy: boolean
-  error?: string
-  stale?: 'reloading' | 'ready'
-}
-
 type DisplayKind = {
   key: string
   name: string
@@ -397,250 +243,95 @@ type DisplayKind = {
   addable: boolean
 }
 
-function ByteHint({ text }: { text: string }) {
-  const bytes = utf8Bytes(normalizeContent(text))
-  if (bytes < 3000) return null
-  return <span className={`font-mono text-xs tabular-nums ${bytes > MAX_CONTENT_BYTES ? 'text-danger' : 'text-muted'}`}>
-    {bytes.toLocaleString()} / {MAX_CONTENT_BYTES.toLocaleString()} bytes
-  </span>
-}
-
-function EntryDetail({ entry, detailAttempt, onBodyLoaded, focus }: {
+function ExpandedEntry({
+  detailId, entry, kindKey, kindName, index, stateLabel, busy, locked, detailAttempt, editing,
+  toggleRef, editButtonRef, onMountEditor, onStartEdit, onDraftChange, onSaveEdit, onRetryReload,
+  onCancelEdit, onAccept, onRequestDelete,
+}: {
+  detailId: string
   entry: MemoryEntry
+  kindKey: string
+  kindName: string
+  index: number
+  stateLabel: string
+  busy: boolean
+  locked: boolean
   detailAttempt: number
-  onBodyLoaded: (entryId: string, body: string) => void
-  focus: () => void
+  editing: EditingState | undefined
+  toggleRef: RefObject<HTMLButtonElement | null>
+  editButtonRef: RefObject<HTMLButtonElement | null>
+  onMountEditor: (mounted: boolean) => void
+  onStartEdit: (entry: MemoryEntry, kindKey: string, kindName: string, index: number, fullBody: string) => void
+  onDraftChange: (draft: string) => void
+  onSaveEdit: (acceptAfter: boolean) => void
+  onRetryReload: () => void
+  onCancelEdit: (editButtonRef: RefObject<HTMLButtonElement | null>, toggleRef: RefObject<HTMLButtonElement | null>) => void
+  onAccept: (entry: MemoryEntry, toggle: HTMLButtonElement | null) => void
+  onRequestDelete: (target: DeleteTarget) => void
 }) {
+  // Keyed on entry.id + detailAttempt: clears loaded body synchronously whenever the attempt changes (e.g. after save).
   const { value, error, retry, cause } = useRead<MemoryEntryDetail>(
     (signal) => readMemoryEntry(entry.id, signal),
     `${entry.id}-${detailAttempt}`,
   )
-  useEffect(() => {
-    if (value?.body) onBodyLoaded(entry.id, value.body)
-  }, [entry.id, value?.body, onBodyLoaded])
+  const isEditing = editing?.entryId === entry.id
+  const detailLoading = !value && !error
+  const canEdit = !!value && !value.truncated
+  const hasExtraBody = value ? ((value.body && value.body !== entry.summary) || value.truncated) : false
 
-  if (error) return <ReadFailure error={cause} what="entry details" retry={retry} focus={focus} />
-  if (!value) return <p className="m-0 text-sm text-muted">loading details…</p>
-  const hasExtraBody = (value.body && value.body !== entry.summary) || value.truncated
-  return <div className="grid gap-3">
-    {hasExtraBody && <div className="grid gap-1">
-      <h4 className="m-0 font-mono text-xs font-medium text-muted">full text</h4>
-      <p className="m-0 whitespace-pre-wrap font-mono text-base/[22px] text-fg wrap-anywhere">
-        {value.body}{value.truncated && <span className="text-muted"> (shortened by engine)</span>}
-      </p>
-    </div>}
-    <div className="grid gap-1">
-      <h4 className="m-0 font-mono text-xs font-medium text-muted">source</h4>
-      <Sources sources={value.sources} />
-    </div>
-    {!!value.versions.length && <div className="grid gap-1">
-      <h4 className="m-0 font-mono text-xs font-medium text-muted">history</h4>
-      <ol className="m-0 grid list-none gap-1 p-0 text-sm text-muted [&_time]:text-sm">
-        {value.versions.map((version) => <li key={version.version} className="wrap-anywhere">
-          <span className="text-fg">{versionHeadline(version)}</span>
-          {version.created_at && <> · <Ago iso={version.created_at} /></>}
-          {versionSummary(version) && (version.kind === 'update' || version.kind === 'entry-update') && <> · {versionSummary(version)}</>}
-        </li>)}
-      </ol>
-    </div>}
-  </div>
-}
-
-function InlineEditForm({ editing, onDraftChange, onSave, onCancel }: {
-  editing: EditingState
-  onDraftChange: (draft: string) => void
-  onSave: (acceptAfter: boolean) => void
-  onCancel: () => void
-}) {
-  const fieldId = useId()
-  const formRef = useRef<HTMLFormElement>(null)
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
-  const alertRef = useRef<HTMLParagraphElement>(null)
-  const pending = editing.automatic && !editing.accepted
-  const reloading = editing.conflict?.phase === 'reloading'
-  const stale = editing.conflict?.phase === 'stale'
-  const busy = !!editing.busy
-
-  useEffect(() => {
-    formRef.current?.scrollIntoView({ block: 'nearest' })
-    textareaRef.current?.focus({ preventScroll: true })
-  }, [editing.entryId])
-
-  useEffect(() => {
-    if (!stale) return
-    formRef.current?.scrollIntoView({ block: 'nearest' })
-    alertRef.current?.focus({ preventScroll: true })
-  }, [stale])
-
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key !== 'Escape' || composing(event) || event.defaultPrevented || busy) return
-    event.preventDefault()
-    event.stopPropagation()
-    onCancel()
-  }
-
-  return <form ref={formRef} className="grid scroll-mt-[60px] max-[700px]:scroll-mt-16 gap-2.5 border border-line-strong bg-canvas p-3" onKeyDown={onKeyDown}
-    onSubmit={(event) => { event.preventDefault(); onSave(pending && editing.conflict?.wantAccept === true) }}>
-    <div className="flex flex-wrap items-baseline justify-between gap-2">
-      <label htmlFor={fieldId} className="font-mono text-xs font-medium text-muted">edit memory text</label>
-      <ByteHint text={editing.draft} />
-    </div>
-    {reloading && <p role="status" className="m-0 font-mono text-sm text-orange wrap-anywhere">
-      memory changed since you opened it. reloading current memory…
-    </p>}
-    {stale && <p ref={alertRef} tabIndex={-1} role="alert"
-      className="m-0 font-mono text-sm text-orange outline-none wrap-anywhere focus:focus-indicator">
-      memory changed since you opened it. the refreshed entry is shown above, and your text is kept below.
-    </p>}
-    <textarea ref={textareaRef} id={fieldId} rows={3} className={editorTextareaStyle}
-      value={editing.draft} disabled={busy}
-      onChange={(event) => onDraftChange(event.target.value)} />
-    {pending && <p className="m-0 text-sm text-muted wrap-anywhere">
-      this entry was saved automatically. editing keeps it pending, so a later automatic update can still replace it. use “save and accept” to keep your edit.
-    </p>}
-    {editing.error && <p role="alert" className="m-0 font-mono text-sm text-danger wrap-anywhere">{editing.error}</p>}
-    <div className="flex flex-wrap items-center gap-2">
-      {pending ? <>
-        <Button className={`primary ${actionButtonStyle}`} busy={editing.busy === 'save-accept'}
-          disabled={reloading || editing.busy === 'save'}
-          onClick={() => onSave(true)}>
-          {editing.busy === 'save-accept' ? 'saving…' : stale && editing.conflict?.wantAccept ? 'save and accept again' : 'save and accept'}
-        </Button>
-        <Button className={actionButtonStyle} busy={editing.busy === 'save'}
-          disabled={reloading || editing.busy === 'save-accept'}
-          onClick={() => onSave(false)}>
-          {editing.busy === 'save' ? 'saving…' : stale && !editing.conflict?.wantAccept ? 'save again' : 'save'}
-        </Button>
-      </> : <Button type="submit" className={`primary ${actionButtonStyle}`} busy={editing.busy === 'save'} disabled={reloading}>
-        {editing.busy === 'save' ? 'saving…' : stale ? 'save again' : 'save'}
-      </Button>}
-      <Button className={`ghost ${actionButtonStyle}`} disabled={busy} onClick={onCancel}>cancel</Button>
-    </div>
-  </form>
-}
-
-function ConflictGoneRow({ editing, addableKinds, onDraftChange, onAddNew, onCancel }: {
-  editing: EditingState
-  addableKinds: { key: string; name: string }[]
-  onDraftChange: (draft: string) => void
-  onAddNew: (kindKey: string) => void
-  onCancel: () => void
-}) {
-  const fieldId = useId()
-  const kindId = useId()
-  const panelRef = useRef<HTMLDivElement>(null)
-  const initialKind = addableKinds.some((k) => k.key === editing.kindKey)
-    ? editing.kindKey
-    : (addableKinds[0]?.key ?? '')
-  const [targetKind, setTargetKind] = useState(initialKind)
-  const canPickKind = !addableKinds.some((k) => k.key === editing.kindKey) && addableKinds.length > 1
-  const busy = !!editing.busy
-  const reloading = editing.conflict?.phase === 'reloading'
-
-  useEffect(() => {
-    panelRef.current?.focus({ preventScroll: true })
-  }, [editing.entryId, editing.conflict?.phase])
-
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key !== 'Escape' || composing(event) || event.defaultPrevented || busy) return
-    event.preventDefault()
-    event.stopPropagation()
-    onCancel()
-  }
-
-  const chosenName = addableKinds.find((k) => k.key === targetKind)?.name ?? editing.kindName
-
-  return <li className="min-w-0">
-    <div ref={panelRef} tabIndex={-1} onKeyDown={onKeyDown}
-      className="relative z-[1] -mt-px grid scroll-mt-[60px] max-[700px]:scroll-mt-16 gap-2.5 border border-line-strong bg-stripe px-gutter py-3 outline-none focus:focus-indicator focus:-outline-offset-2">
-      <p role="alert" className="m-0 font-mono text-sm text-orange wrap-anywhere">
-        {reloading
-          ? 'memory changed since you opened it. reloading current memory…'
-          : 'memory changed since you opened it — this entry was changed or removed in the meantime. your text is kept below.'}
-      </p>
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <label htmlFor={fieldId} className="font-mono text-xs font-medium text-muted">your edited text</label>
-        <ByteHint text={editing.draft} />
-      </div>
-      <textarea id={fieldId} rows={3} className={editorTextareaStyle}
-        value={editing.draft} disabled={busy}
-        onChange={(event) => onDraftChange(event.target.value)} />
-      {canPickKind && <div className="flex flex-wrap items-center gap-2">
-        <label htmlFor={kindId} className="font-mono text-xs text-muted">add to kind</label>
-        <select id={kindId} value={targetKind} disabled={busy}
-          className="h-target-pointer border border-line-strong bg-canvas px-2 font-mono text-sm text-fg outline-none focus-visible:border-fg focus-visible:focus-indicator max-[700px]:h-target-coarse"
-          onChange={(event) => setTargetKind(event.target.value)}>
-          {addableKinds.map((kind) => <option key={kind.key} value={kind.key}>{kind.name}</option>)}
-        </select>
+  return <div id={detailId} className="grid gap-3 border-x border-b border-line-strong bg-stripe px-gutter py-3 ps-[calc(var(--spacing-gutter)+24px)]">
+    <p className="m-0 font-mono text-sm text-muted wrap-anywhere [&_time]:text-sm">
+      {stateLabel}{entry.updated_at && <> · updated <Ago iso={entry.updated_at} /></>}
+    </p>
+    {error ? <ReadFailure error={cause} what="entry details" retry={retry} focus={() => toggleRef.current?.focus()} />
+      : !value ? <p className="m-0 text-sm text-muted">loading details…</p>
+      : <div className="grid gap-3">
+        {hasExtraBody && <div className="grid gap-1">
+          <h4 className="m-0 font-mono text-xs font-medium text-muted">full text</h4>
+          <p className="m-0 whitespace-pre-wrap font-mono text-base/[22px] text-fg wrap-anywhere">
+            {value.body}{value.truncated && <span className="text-muted"> (shortened by engine)</span>}
+          </p>
+        </div>}
+        <div className="grid gap-1">
+          <h4 className="m-0 font-mono text-xs font-medium text-muted">source</h4>
+          <Sources sources={value.sources} />
+        </div>
+        {!!value.versions.length && <div className="grid gap-1">
+          <h4 className="m-0 font-mono text-xs font-medium text-muted">history</h4>
+          <ol className="m-0 grid list-none gap-1 p-0 text-sm text-muted [&_time]:text-sm">
+            {value.versions.map((version) => <li key={version.version} className="wrap-anywhere">
+              <span className="text-fg">{versionHeadline(version)}</span>
+              {version.created_at && <> · <Ago iso={version.created_at} /></>}
+              {versionSummary(version) && (version.kind === 'update' || version.kind === 'entry-update') && <> · {versionSummary(version)}</>}
+            </li>)}
+          </ol>
+        </div>}
       </div>}
-      {editing.error && <p role="alert" className="m-0 font-mono text-sm text-danger wrap-anywhere">{editing.error}</p>}
-      <div className="flex flex-wrap items-center gap-2">
-        {targetKind && <Button className={`primary ${actionButtonStyle}`} busy={editing.busy === 'add-new'} disabled={reloading}
-          onClick={() => onAddNew(targetKind)}>
-          {editing.busy === 'add-new' ? 'adding…' : canPickKind ? `add as new entry in ${chosenName}` : 'add as new entry'}
+    {isEditing ? <InlineEditForm editing={editing} onMountChange={onMountEditor} onDraftChange={onDraftChange}
+      onSave={onSaveEdit} onRetryReload={onRetryReload} onCancel={() => onCancelEdit(editButtonRef, toggleRef)} />
+      : <div className="flex flex-wrap items-center gap-2 pt-1">
+        <Button ref={editButtonRef} className={actionButtonStyle} disabled={locked || !canEdit}
+          aria-label={`edit ${quote(entry.summary)}`}
+          onClick={() => { if (value && !value.truncated) onStartEdit(entry, kindKey, kindName, index, value.body) }}>
+          {detailLoading ? 'loading…' : 'edit'}
+        </Button>
+        {entry.automatic && !entry.accepted && <Button className={actionButtonStyle} busy={busy} disabled={locked && !busy}
+          aria-label={`accept ${quote(entry.summary)}`} onClick={() => onAccept(entry, toggleRef.current)}>
+          {busy ? 'accepting…' : 'accept'}
         </Button>}
-        <Button className={`ghost ${actionButtonStyle}`} disabled={busy} onClick={onCancel}>cancel</Button>
-      </div>
-    </div>
-  </li>
-}
-
-function AddEntryForm({ adding, onDraftChange, onSubmit, onCancel }: {
-  adding: AddingState
-  onDraftChange: (draft: string) => void
-  onSubmit: () => void
-  onCancel: () => void
-}) {
-  const fieldId = useId()
-  const formRef = useRef<HTMLFormElement>(null)
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
-  const reloading = adding.stale === 'reloading'
-  const stale = adding.stale === 'ready'
-
-  useEffect(() => {
-    formRef.current?.scrollIntoView({ block: 'nearest' })
-    textareaRef.current?.focus({ preventScroll: true })
-  }, [adding.kindKey])
-
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key !== 'Escape' || composing(event) || event.defaultPrevented || adding.busy) return
-    event.preventDefault()
-    event.stopPropagation()
-    onCancel()
-  }
-
-  return <form ref={formRef} id={`memory-add-${adding.kindKey}`} onKeyDown={onKeyDown}
-    className="grid scroll-mt-[60px] max-[700px]:scroll-mt-16 gap-2.5 border-b border-line-strong bg-stripe px-gutter py-3"
-    onSubmit={(event) => { event.preventDefault(); onSubmit() }}>
-    <div className="flex flex-wrap items-baseline justify-between gap-2">
-      <label htmlFor={fieldId} className="font-mono text-xs font-medium text-fg">add to {adding.kindName}</label>
-      <ByteHint text={adding.draft} />
-    </div>
-    {reloading && <p role="status" className="m-0 font-mono text-sm text-orange wrap-anywhere">
-      memory changed since you opened it. reloading current memory…
-    </p>}
-    {stale && <p role="alert" className="m-0 font-mono text-sm text-orange wrap-anywhere">
-      memory changed since you opened it. your text is kept below — try adding again.
-    </p>}
-    <textarea ref={textareaRef} id={fieldId} rows={3} className={editorTextareaStyle}
-      placeholder="write a fact to remember"
-      value={adding.draft} disabled={adding.busy}
-      onChange={(event) => onDraftChange(event.target.value)} />
-    <p className="m-0 text-sm text-muted">saved manually as accepted.</p>
-    {adding.error && <p role="alert" className="m-0 font-mono text-sm text-danger wrap-anywhere">{adding.error}</p>}
-    <div className="flex flex-wrap items-center gap-2">
-      <Button type="submit" className={`primary ${actionButtonStyle}`} busy={adding.busy} disabled={reloading}>
-        {adding.busy ? 'adding…' : stale ? 'add again' : 'add'}
-      </Button>
-      <Button className={`ghost ${actionButtonStyle}`} disabled={adding.busy} onClick={onCancel}>cancel</Button>
-    </div>
-  </form>
+        <Button className={`danger ${actionButtonStyle}`} aria-haspopup="dialog" disabled={locked}
+          aria-label={`delete ${quote(entry.summary)}`}
+          onClick={(event) => openDialog(event, () => onRequestDelete({ entry, kindKey, index }))}>
+          delete
+        </Button>
+      </div>}
+  </div>
 }
 
 function EntryRow({
   entry, kindKey, kindName, index, busyId, expanded, detailAttempt, editing,
-  registerToggle, onToggleOpen, onBodyLoaded, onStartEdit, onDraftChange, onSaveEdit, onCancelEdit,
-  onAccept, onRequestDelete,
+  registerToggle, onToggleOpen, onMountEditor, onStartEdit, onDraftChange, onSaveEdit, onRetryReload,
+  onCancelEdit, onAccept, onRequestDelete,
 }: {
   entry: MemoryEntry
   kindKey: string
@@ -652,10 +343,11 @@ function EntryRow({
   editing: EditingState | undefined
   registerToggle: (id: string, el: HTMLButtonElement | null) => void
   onToggleOpen: (id: string) => void
-  onBodyLoaded: (entryId: string, body: string) => void
-  onStartEdit: (entry: MemoryEntry, kindKey: string, kindName: string, index: number, fullBody?: string) => void
+  onMountEditor: (mounted: boolean) => void
+  onStartEdit: (entry: MemoryEntry, kindKey: string, kindName: string, index: number, fullBody: string) => void
   onDraftChange: (draft: string) => void
   onSaveEdit: (acceptAfter: boolean) => void
+  onRetryReload: () => void
   onCancelEdit: (editButtonRef: RefObject<HTMLButtonElement | null>, toggleRef: RefObject<HTMLButtonElement | null>) => void
   onAccept: (entry: MemoryEntry, toggle: HTMLButtonElement | null) => void
   onRequestDelete: (target: DeleteTarget) => void
@@ -663,7 +355,6 @@ function EntryRow({
   const detailId = useId()
   const toggleRef = useRef<HTMLButtonElement>(null)
   const editButtonRef = useRef<HTMLButtonElement>(null)
-  const loadedBodyRef = useRef<string | undefined>(undefined)
   const isEditing = editing?.entryId === entry.id
   const open = expanded || isEditing
   const busy = busyId === entry.id
@@ -671,11 +362,6 @@ function EntryRow({
   const stateLabel = entry.automatic
     ? (entry.accepted ? 'saved automatically · accepted' : 'saved automatically · not yet accepted')
     : 'saved manually'
-
-  const handleBody = useCallback((id: string, body: string) => {
-    loadedBodyRef.current = body
-    onBodyLoaded(id, body)
-  }, [onBodyLoaded])
 
   return <li className="min-w-0">
     <button ref={(el) => { toggleRef.current = el; registerToggle(entry.id, el) }}
@@ -691,30 +377,11 @@ function EntryRow({
         new
       </span>}
     </button>
-    {open && <div id={detailId} className="grid gap-3 border-x border-b border-line-strong bg-stripe px-gutter py-3 ps-[calc(var(--spacing-gutter)+24px)]">
-      <p className="m-0 font-mono text-sm text-muted wrap-anywhere [&_time]:text-sm">
-        {stateLabel}{entry.updated_at && <> · updated <Ago iso={entry.updated_at} /></>}
-      </p>
-      <EntryDetail entry={entry} detailAttempt={detailAttempt} onBodyLoaded={handleBody} focus={() => toggleRef.current?.focus()} />
-      {isEditing ? <InlineEditForm editing={editing} onDraftChange={onDraftChange} onSave={onSaveEdit}
-        onCancel={() => onCancelEdit(editButtonRef, toggleRef)} />
-        : <div className="flex flex-wrap items-center gap-2 pt-1">
-          <Button ref={editButtonRef} className={actionButtonStyle} disabled={locked}
-            aria-label={`edit ${quote(entry.summary)}`}
-            onClick={() => onStartEdit(entry, kindKey, kindName, index, loadedBodyRef.current)}>
-            edit
-          </Button>
-          {entry.automatic && !entry.accepted && <Button className={actionButtonStyle} busy={busy} disabled={locked && !busy}
-            aria-label={`accept ${quote(entry.summary)}`} onClick={() => onAccept(entry, toggleRef.current)}>
-            {busy ? 'accepting…' : 'accept'}
-          </Button>}
-          <Button className={`danger ${actionButtonStyle}`} aria-haspopup="dialog" disabled={locked}
-            aria-label={`delete ${quote(entry.summary)}`}
-            onClick={(event) => openDialog(event, () => onRequestDelete({ entry, kindKey, index }))}>
-            delete
-          </Button>
-        </div>}
-    </div>}
+    {open && <ExpandedEntry detailId={detailId} entry={entry} kindKey={kindKey} kindName={kindName} index={index}
+      stateLabel={stateLabel} busy={busy} locked={locked} detailAttempt={detailAttempt} editing={editing}
+      toggleRef={toggleRef} editButtonRef={editButtonRef} onMountEditor={onMountEditor} onStartEdit={onStartEdit}
+      onDraftChange={onDraftChange} onSaveEdit={onSaveEdit} onRetryReload={onRetryReload}
+      onCancelEdit={onCancelEdit} onAccept={onAccept} onRequestDelete={onRequestDelete} />}
   </li>
 }
 
@@ -1051,7 +718,8 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
   const view: View = requested === 'pipeline' || requested === 'log' || requested === 'prompt' ? 'pipeline' : 'saved'
   const [attempt, setAttempt] = useState(0)
   const [detailAttempt, setDetailAttempt] = useState(0)
-  const reread = () => setAttempt((n) => n + 1)
+  const reread = useCallback(() => setAttempt((n) => n + 1), [])
+  const bumpDetailAttempt = useCallback(() => setDetailAttempt((n) => n + 1), [])
   const { value, latest: overview, error, retry, cause } = useRead<MemoryOverview>(readMemory, `memory-${attempt}`)
 
   const [query, setQuery] = useState('')
@@ -1062,8 +730,6 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
   const [inlineDeleted, setInlineDeleted] = useState<InlineDeleted>()
   const [deleting, setDeleting] = useState<DeleteTarget>()
   const [undoing, setUndoing] = useState<MemoryVersion>()
-  const [editing, setEditing] = useState<EditingState>()
-  const [adding, setAdding] = useState<AddingState>()
   const [updatesSettled, setUpdatesSettled] = useState(false)
   const markUpdatesSettled = useCallback(() => setUpdatesSettled(true), [])
 
@@ -1076,8 +742,6 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
   const pendingFocusEntryIdRef = useRef<string | null>(null)
   const prevViewRef = useRef<View>(view)
   const revisionRef = useRef<string | undefined>(undefined)
-  const pendingEditReloadRef = useRef<{ prevOverview: MemoryOverview | undefined; entryId: string; wantAccept: boolean } | null>(null)
-  const pendingAddReloadRef = useRef<{ prevOverview: MemoryOverview | undefined; kindKey: string } | null>(null)
 
   const noteRevision = (next: string) => { revisionRef.current = next }
   const currentRevision = () => revisionRef.current ?? overview?.revision
@@ -1097,11 +761,11 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
     else addButtonRefs.current.delete(key)
   }
 
-  const home = () => {
+  const home = useCallback(() => {
     const h1 = sectionRef.current?.querySelector('h1')
     if (h1) focusLanding(h1)
-  }
-  useEffect(home, [])
+  }, [])
+  useEffect(home, [home])
 
   // On history Back/Forward between saved and pipeline, land focus on the heading (WebKit otherwise falls to body).
   useEffect(() => {
@@ -1110,7 +774,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
       if (view === 'saved') setUpdatesSettled(false)
       if (navType === 'POP' && requested !== 'prompt') home()
     }
-  }, [view, navType, requested])
+  }, [view, navType, requested, home])
 
   useEffect(() => {
     if (status) statusRef.current?.focus({ preventScroll: true, focusVisible: true } as FocusOptions)
@@ -1142,29 +806,25 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
       const toggle = rowToggleRefs.current.get(pendingId)
       if (toggle) focusLanding(toggle)
     }
-    const editWait = pendingEditReloadRef.current
-    if (editWait && overview !== editWait.prevOverview) {
-      pendingEditReloadRef.current = null
-      const fresh = entriesById.get(editWait.entryId)
-      setEditing((current) => {
-        if (!current || current.entryId !== editWait.entryId) return current
-        if (fresh) {
-          return {
-            ...current,
-            automatic: fresh.automatic,
-            accepted: fresh.accepted,
-            conflict: { phase: 'stale', wantAccept: editWait.wantAccept },
-          }
-        }
-        return { ...current, conflict: { phase: 'gone', wantAccept: editWait.wantAccept } }
-      })
-    }
-    const addWait = pendingAddReloadRef.current
-    if (addWait && overview !== addWait.prevOverview) {
-      pendingAddReloadRef.current = null
-      setAdding((current) => current && current.kindKey === addWait.kindKey ? { ...current, stale: 'ready' } : current)
-    }
   }, [overview, entriesById, inlineDeleted])
+
+  const editor = useMemoryEditor({
+    overview,
+    overviewError: error,
+    overviewCause: cause,
+    entriesById,
+    currentRevision,
+    noteRevision,
+    reread,
+    bumpDetailAttempt,
+    setExpandedIds,
+    setStatus,
+    setAnnouncement,
+    pendingFocusEntryIdRef,
+    kindHeadingRefs,
+    addButtonRefs,
+    home,
+  })
 
   const total = useMemo(() => {
     if (!overview) return 0
@@ -1184,12 +844,8 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
     const legacyEntries = overview.other.filter((entry) => !entry.kind || entry.kind === 'legacy')
     const unknownEntries = overview.other.filter((entry) => !!entry.kind && entry.kind !== 'legacy')
     const base: DisplayKind[] = [
-      ...overview.kinds.map((kind) => ({
-        ...kind,
-        description: kind.description || messagingDescriptions[kind.key] || '',
-        addable: true,
-      })),
-      ...(legacyEntries.length > 0 || inlineDeleted?.kindKey === 'legacy' || editing?.kindKey === 'legacy'
+      ...overview.kinds.map((kind) => ({ ...kind, addable: true })),
+      ...(legacyEntries.length > 0 || inlineDeleted?.kindKey === 'legacy' || editor.editing?.kindKey === 'legacy'
         ? [{
           key: 'legacy',
           name: 'Legacy',
@@ -1197,7 +853,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
           entries: legacyEntries,
           addable: false,
         }] : []),
-      ...(unknownEntries.length > 0 || inlineDeleted?.kindKey === 'other' || editing?.kindKey === 'other'
+      ...(unknownEntries.length > 0 || inlineDeleted?.kindKey === 'other' || editor.editing?.kindKey === 'other'
         ? [{
           key: 'other',
           name: 'Other',
@@ -1215,8 +871,8 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
           return terms.every((term) => hay.includes(term))
         }),
       }))
-      .filter((kind) => kind.entries.length > 0 || inlineDeleted?.kindKey === kind.key || editing?.kindKey === kind.key || adding?.kindKey === kind.key)
-  }, [overview, terms, inlineDeleted, editing?.kindKey, adding?.kindKey])
+      .filter((kind) => kind.entries.length > 0 || inlineDeleted?.kindKey === kind.key || editor.editing?.kindKey === kind.key || editor.adding?.kindKey === kind.key)
+  }, [overview, terms, inlineDeleted, editor.editing?.kindKey, editor.adding?.kindKey])
 
   const matched = useMemo(() => groups.reduce((sum, kind) => sum + kind.entries.length, 0), [groups])
 
@@ -1227,198 +883,6 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
       else next.add(id)
       return next
     })
-  }
-
-  const onBodyLoaded = useCallback((entryId: string, body: string) => {
-    setEditing((current) => current && current.entryId === entryId && !current.dirty ? { ...current, draft: body } : current)
-  }, [])
-
-  const onStartEdit = (entry: MemoryEntry, kindKey: string, kindName: string, index: number, fullBody?: string) => {
-    setAdding(undefined)
-    setStatus(undefined)
-    setExpandedIds((current) => { const next = new Set(current); next.add(entry.id); return next })
-    setEditing({
-      entryId: entry.id,
-      kindKey,
-      kindName,
-      index,
-      draft: fullBody ?? entry.summary,
-      dirty: false,
-      automatic: entry.automatic,
-      accepted: entry.accepted,
-      busy: false,
-    })
-  }
-
-  const onCancelEdit = (editButtonRef?: RefObject<HTMLButtonElement | null>, toggleRef?: RefObject<HTMLButtonElement | null>) => {
-    const kindKey = editing?.kindKey
-    pendingEditReloadRef.current = null
-    setEditing(undefined)
-    requestAnimationFrame(() => {
-      if (editButtonRef?.current?.isConnected) focusLanding(editButtonRef.current)
-      else if (toggleRef?.current?.isConnected) focusLanding(toggleRef.current)
-      else if (kindKey && kindHeadingRefs.current.get(kindKey)?.isConnected) focusLanding(kindHeadingRefs.current.get(kindKey)!)
-      else home()
-    })
-  }
-
-  const onSaveEdit = async (acceptAfter: boolean) => {
-    const revision = currentRevision()
-    if (!editing || !revision || editing.busy) return
-    const checked = validateDraft(editing.draft)
-    if (!checked.ok) {
-      setEditing((current) => current ? { ...current, error: checked.error } : current)
-      return
-    }
-    const target = editing
-    setEditing({ ...target, busy: acceptAfter ? 'save-accept' : 'save', error: undefined })
-    setStatus(undefined)
-    try {
-      const updated = await changeMemory({ op: 'update', revision, target: target.entryId, content: checked.text })
-      noteRevision(updated.revision)
-      const nextEntryId = updated.entry_id ?? target.entryId
-      if (acceptAfter) {
-        try {
-          const accepted = await changeMemory({ op: 'accept', revision: updated.revision, target: nextEntryId })
-          noteRevision(accepted.revision)
-        } catch (err) {
-          rememberSummary(nextEntryId, checked.text)
-          setEditing(undefined)
-          setDetailAttempt((n) => n + 1)
-          reread()
-          const info = writeErrorText(err)
-          setStatus({
-            tone: info.stale ? 'warn' : 'danger',
-            text: info.stale
-              ? 'your edit was saved, but memory changed before it could be accepted. review the refreshed entry to accept it.'
-              : `your edit was saved, but accepting failed: ${info.text}`,
-            reread: !info.stale && info.reread,
-          })
-          return
-        }
-      }
-      rememberSummary(nextEntryId, checked.text)
-      if (nextEntryId !== target.entryId) {
-        setExpandedIds((current) => {
-          const next = new Set(current)
-          next.delete(target.entryId)
-          next.add(nextEntryId)
-          return next
-        })
-      }
-      pendingFocusEntryIdRef.current = nextEntryId
-      setEditing(undefined)
-      setDetailAttempt((n) => n + 1)
-      setAnnouncement(acceptAfter
-        ? `saved and accepted ${endSentence(quote(checked.text.trim()))}`
-        : `saved ${endSentence(quote(checked.text.trim()))}`)
-      reread()
-    } catch (err) {
-      const refusal = code(err)
-      if (refusal === 'memory_stale' || refusal === 'memory_rejected') {
-        pendingEditReloadRef.current = { prevOverview: overview, entryId: target.entryId, wantAccept: acceptAfter }
-        setEditing((current) => current && current.entryId === target.entryId
-          ? { ...current, busy: false, error: undefined, conflict: { phase: 'reloading', wantAccept: acceptAfter } }
-          : current)
-        setDetailAttempt((n) => n + 1)
-        reread()
-        return
-      }
-      setEditing((current) => current && current.entryId === target.entryId
-        ? { ...current, busy: false, error: writeErrorText(err).text }
-        : current)
-    }
-  }
-
-  const onAddFromGoneEdit = async (targetKindKey: string) => {
-    const revision = currentRevision()
-    if (!editing || !revision || editing.busy) return
-    const checked = validateDraft(editing.draft)
-    if (!checked.ok) {
-      setEditing((current) => current ? { ...current, error: checked.error } : current)
-      return
-    }
-    const target = editing
-    setEditing({ ...target, busy: 'add-new', error: undefined })
-    try {
-      const added = await changeMemory({ op: 'add', revision, kind: targetKindKey, content: checked.text })
-      noteRevision(added.revision)
-      if (added.entry_id) {
-        rememberSummary(added.entry_id, checked.text)
-        pendingFocusEntryIdRef.current = added.entry_id
-      }
-      setEditing(undefined)
-      setAnnouncement(`added ${endSentence(quote(checked.text.trim()))}`)
-      reread()
-    } catch (err) {
-      if (code(err) === 'memory_stale') {
-        pendingEditReloadRef.current = { prevOverview: overview, entryId: target.entryId, wantAccept: false }
-        setEditing((current) => current && current.entryId === target.entryId
-          ? { ...current, busy: false, error: undefined, conflict: { phase: 'reloading', wantAccept: false } }
-          : current)
-        reread()
-        return
-      }
-      setEditing((current) => current && current.entryId === target.entryId
-        ? { ...current, busy: false, error: writeErrorText(err).text }
-        : current)
-    }
-  }
-
-  const onToggleAdd = (kindKey: string, kindName: string) => {
-    if (adding?.kindKey === kindKey) {
-      pendingAddReloadRef.current = null
-      setAdding(undefined)
-      return
-    }
-    setEditing(undefined)
-    setStatus(undefined)
-    setAdding({ kindKey, kindName, draft: '', busy: false })
-  }
-
-  const onCancelAdd = () => {
-    const kindKey = adding?.kindKey
-    pendingAddReloadRef.current = null
-    setAdding(undefined)
-    if (kindKey) {
-      const opener = addButtonRefs.current.get(kindKey)
-      if (opener?.isConnected) focusLanding(opener)
-    }
-  }
-
-  const onSubmitAdd = async () => {
-    const revision = currentRevision()
-    if (!adding || !revision || adding.busy) return
-    const checked = validateDraft(adding.draft)
-    if (!checked.ok) {
-      setAdding((current) => current ? { ...current, error: checked.error } : current)
-      return
-    }
-    const target = adding
-    setAdding({ ...target, busy: true, error: undefined })
-    try {
-      const added = await changeMemory({ op: 'add', revision, kind: target.kindKey, content: checked.text })
-      noteRevision(added.revision)
-      if (added.entry_id) {
-        rememberSummary(added.entry_id, checked.text)
-        pendingFocusEntryIdRef.current = added.entry_id
-      }
-      setAdding(undefined)
-      setAnnouncement(`added ${endSentence(quote(checked.text.trim()))}`)
-      reread()
-    } catch (err) {
-      if (code(err) === 'memory_stale') {
-        pendingAddReloadRef.current = { prevOverview: overview, kindKey: target.kindKey }
-        setAdding((current) => current && current.kindKey === target.kindKey
-          ? { ...current, busy: false, error: undefined, stale: 'reloading' }
-          : current)
-        reread()
-        return
-      }
-      setAdding((current) => current && current.kindKey === target.kindKey
-        ? { ...current, busy: false, error: writeErrorText(err).text }
-        : current)
-    }
   }
 
   const onAccept = async (entry: MemoryEntry, toggle: HTMLButtonElement | null) => {
@@ -1484,10 +948,11 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
   }
 
   const showSearch = view === 'saved' && (total > 0 || !!trimmed)
-  const editingGone = editing && !entriesById.has(editing.entryId) && editing.conflict?.phase !== undefined ? editing : undefined
+  const showOverviewReadBanner = error && !!overview && !editor.editing?.reloadError && !editor.adding?.reloadError
+  const overviewReadError = showOverviewReadBanner ? overviewErrorText(cause) : undefined
 
   let body: ReactNode
-  if (error) {
+  if (error && !overview) {
     const info = overviewErrorText(cause)
     body = <StateMessage role="alert" message={info.message}
       action={info.retryable ? <Button onClick={() => { home(); retry() }}>retry</Button> : undefined} />
@@ -1515,29 +980,33 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
           ? 'nothing is saved yet. as you talk with the agent, it saves facts about you here on this host only.'
           : 'nothing is saved yet. saved facts stay on this host only.'}
       </Note>}
-      {trimmed && matched === 0 && !inlineDeleted && !editingGone && !adding ? <StateMessage message={`no saved entries match “${trimmed}”.`}
+      {trimmed && matched === 0 && !inlineDeleted && !editor.editingGone && !editor.adding ? <StateMessage message={`no saved entries match “${trimmed}”.`}
         action={<Button onClick={() => setQuery('')}>clear search</Button>} />
         : groups.map((kind) => {
           const deletedHere = inlineDeleted?.kindKey === kind.key ? inlineDeleted : undefined
-          const goneHere = editingGone?.kindKey === kind.key ? editingGone : undefined
-          const addingHere = adding?.kindKey === kind.key ? adding : undefined
+          const goneHere = editor.editingGone?.kindKey === kind.key ? editor.editingGone : undefined
+          const addingHere = editor.adding?.kindKey === kind.key ? editor.adding : undefined
           const rows: ReactNode[] = kind.entries.map((entry, idx) =>
             <EntryRow key={entry.id} entry={entry} kindKey={kind.key} kindName={kind.name} index={idx}
               busyId={busyId} expanded={expandedIds.has(entry.id)} detailAttempt={detailAttempt}
-              editing={editing?.entryId === entry.id ? editing : undefined}
-              registerToggle={registerToggle} onToggleOpen={toggleExpanded} onBodyLoaded={onBodyLoaded}
-              onStartEdit={onStartEdit}
-              onDraftChange={(draft) => setEditing((c) => c ? { ...c, draft, dirty: true, error: undefined } : c)}
-              onSaveEdit={(acceptAfter) => void onSaveEdit(acceptAfter)}
-              onCancelEdit={onCancelEdit}
+              editing={editor.editing?.entryId === entry.id ? editor.editing : undefined}
+              registerToggle={registerToggle} onToggleOpen={toggleExpanded}
+              onMountEditor={editor.setOpenEditorMounted}
+              onStartEdit={editor.onStartEdit}
+              onDraftChange={editor.onDraftChangeEdit}
+              onSaveEdit={(acceptAfter) => void editor.onSaveEdit(acceptAfter)}
+              onRetryReload={editor.onRetryEditReload}
+              onCancelEdit={editor.onCancelEdit}
               onAccept={(row, toggle) => void onAccept(row, toggle)}
               onRequestDelete={(target) => setDeleting(target)} />)
           if (goneHere) {
             rows.splice(Math.min(goneHere.index, rows.length), 0,
               <ConflictGoneRow key="__conflict_gone__" editing={goneHere} addableKinds={addableKinds}
-                onDraftChange={(draft) => setEditing((c) => c ? { ...c, draft, dirty: true, error: undefined } : c)}
-                onAddNew={(targetKindKey) => void onAddFromGoneEdit(targetKindKey)}
-                onCancel={() => onCancelEdit()} />)
+                onMountChange={editor.setOpenEditorMounted}
+                onDraftChange={editor.onDraftChangeEdit}
+                onAddNew={(targetKindKey) => void editor.onAddFromGoneEdit(targetKindKey)}
+                onRetryReload={editor.onRetryEditReload}
+                onCancel={() => editor.onCancelEdit()} />)
           }
           if (deletedHere) {
             rows.splice(Math.min(deletedHere.index, rows.length), 0,
@@ -1553,23 +1022,25 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
                 {kind.name} <span className="font-normal text-muted tabular-nums">{kind.entries.length}</span>
               </h2>
               {kind.description && <span className="min-w-0 text-xs text-muted wrap-anywhere max-[700px]:hidden">{kind.description}</span>}
-              {kind.addable && <Button ref={(el) => registerAddButton(kind.key, el)}
-                className="ms-auto shrink-0 max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse"
-                aria-expanded={!!addingHere}
+              {kind.addable && <Button compact ref={(el) => registerAddButton(kind.key, el)}
+                className={headerAddButtonStyle}
+                aria-pressed={!!addingHere}
                 aria-controls={addingHere ? `memory-add-${kind.key}` : undefined}
-                aria-label={addingHere ? `close add to ${kind.name}` : `add to ${kind.name}`}
-                disabled={!!busyId || !!editing?.busy || !!adding?.busy}
-                onClick={() => onToggleAdd(kind.key, kind.name)}>
-                {addingHere ? 'close' : 'add'}
+                aria-label={`add to ${kind.name}`}
+                disabled={!!addingHere || !!busyId || !!editor.editing?.busy || !!editor.adding?.busy}
+                onClick={() => editor.onOpenAdd(kind.key, kind.name)}>
+                add
               </Button>}
             </div>
             {kind.description && <p className="m-0 hidden border-b border-line-soft bg-stripe px-gutter py-1.5 text-xs text-muted wrap-anywhere max-[700px]:block">
               {kind.description}
             </p>}
             {addingHere && <AddEntryForm adding={addingHere}
-              onDraftChange={(draft) => setAdding((c) => c ? { ...c, draft, error: undefined } : c)}
-              onSubmit={() => void onSubmitAdd()}
-              onCancel={onCancelAdd} />}
+              onMountChange={editor.setOpenEditorMounted}
+              onDraftChange={editor.onDraftChangeAdd}
+              onSubmit={() => void editor.onSubmitAdd()}
+              onRetryReload={editor.onRetryAddReload}
+              onCancel={editor.onCancelAdd} />}
             {rows.length > 0 ? <ul className="m-0 list-none p-0">{rows}</ul>
               : !addingHere && <p className="m-0 px-gutter py-2.5 text-sm text-muted wrap-anywhere">nothing saved.</p>}
           </section>
@@ -1585,7 +1056,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
       <PageHeader title="memory" description="what the agent saves about you on this host."
         action={<Button className="max-[700px]:min-h-target-coarse" onClick={() => navigate('/agent')}>back to main agent</Button>} />
     </div>
-    {overview && !error && <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-line-soft bg-toolbar px-gutter py-1.5 max-[700px]:[&_.segmented_label>span]:hidden">
+    {overview && <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-line-soft bg-toolbar px-gutter py-1.5 max-[700px]:[&_.segmented_label>span]:hidden">
       <Segmented label="memory view" name="agent-memory-view" value={view} options={views} onChange={switchView} />
       {showSearch && <div className="flex min-w-0 flex-1 items-center justify-end gap-x-3 max-[700px]:min-w-[10rem] max-[700px]:has-[input:not(:placeholder-shown)]:basis-full">
         <div className="min-w-0 w-64 max-w-full max-[700px]:w-full [&_.search-field]:w-full">
@@ -1599,6 +1070,11 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
         {`${matched} of ${total} ${total === 1 ? 'entry' : 'entries'}`}
       </span>}
     </div>}
+    {overviewReadError && <p role="alert"
+      className="m-0 flex min-h-target-pointer shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-line-soft bg-stripe px-gutter py-1.5 font-mono text-sm text-danger">
+      <span className="min-w-0 wrap-anywhere">{overviewReadError.message}</span>
+      {overviewReadError.retryable && <Button className={actionButtonStyle} onClick={reread}>retry</Button>}
+    </p>}
     {status && <p ref={statusRef} tabIndex={-1} role={status.tone === 'danger' ? 'alert' : 'status'}
       className={`m-0 flex min-h-target-pointer shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-line-soft bg-stripe px-gutter py-1.5 font-mono text-sm outline-none focus:focus-indicator focus:-outline-offset-2 ${
         status.tone === 'danger' ? 'text-danger' : status.tone === 'warn' ? 'text-orange' : 'text-fg'}`}>
@@ -1630,6 +1106,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
         if (!target || !revision) return () => {}
         const { revision: nextRevision } = await changeMemory({ op: 'resolve', revision, target: target.entry.id })
         noteRevision(nextRevision)
+        forgetSavedDraft(target.entry.id)
         return () => {
           if (target.entry.summary) rememberSummary(target.entry.id, target.entry.summary)
           setStatus(undefined)

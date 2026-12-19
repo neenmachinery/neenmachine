@@ -128,6 +128,17 @@ class LoginCallback(BaseModel):
         return self
 
 
+# Per-op (target_pattern, kind_pattern, needs_content, error_message).
+_MEMORY_OP_FIELDS: dict[str, tuple[str | None, str | None, bool, str]] = {
+    "accept": (ENTRY_ID, None, False, "Accept and resolve require an entry target."),
+    "resolve": (ENTRY_ID, None, False, "Accept and resolve require an entry target."),
+    "undo": (VERSION_ID, None, False, "Undo names a memory version."),
+    "update": (ENTRY_ID, None, True, "Update requires an entry target and content."),
+    "add": (None, KIND_KEY, True, "Add requires a kind and content."),
+}
+_MEMORY_CONTENT_MAX_CHARS = 64 * 1024
+
+
 class MemoryChange(BaseModel):
     # accept, resolve, and update name an entry; undo names a log version;
     # add names a kind; add and update carry content.
@@ -136,41 +147,25 @@ class MemoryChange(BaseModel):
     revision: str = Field(pattern=f"^{REVISION}$")
     target: str | None = None
     kind: str | None = None
-    content: str | None = Field(default=None, repr=False)
+    content: str | None = Field(
+        default=None, max_length=_MEMORY_CONTENT_MAX_CHARS, repr=False
+    )
 
     @model_validator(mode="after")
     def fields_for_op(self):
-        if self.op in ("accept", "resolve"):
-            if (
-                self.target is None
-                or not re.fullmatch(ENTRY_ID, self.target)
-                or self.kind is not None
-                or self.content is not None
-            ):
-                raise ValueError("Accept and resolve require an entry target.")
-        elif self.op == "undo":
-            if (
-                self.target is None
-                or not re.fullmatch(VERSION_ID, self.target)
-                or self.kind is not None
-                or self.content is not None
-            ):
-                raise ValueError("Undo names a memory version.")
-        elif self.op == "update":
-            if (
-                self.target is None
-                or not re.fullmatch(ENTRY_ID, self.target)
-                or self.kind is not None
-                or self.content is None
-            ):
-                raise ValueError("Update requires an entry target and content.")
-        elif self.op == "add" and (
+        target_pat, kind_pat, needs_content, message = _MEMORY_OP_FIELDS[self.op]
+        target_ok = (
+            self.target is None
+            if target_pat is None
+            else self.target is not None and bool(re.fullmatch(target_pat, self.target))
+        )
+        kind_ok = (
             self.kind is None
-            or not re.fullmatch(KIND_KEY, self.kind)
-            or self.target is not None
-            or self.content is None
-        ):
-            raise ValueError("Add requires a kind and content.")
+            if kind_pat is None
+            else self.kind is not None and bool(re.fullmatch(kind_pat, self.kind))
+        )
+        if not (target_ok and kind_ok and (self.content is not None) is needs_content):
+            raise ValueError(message)
         return self
 
 

@@ -273,6 +273,33 @@ async def _created_entry_id(zeta, project, version_id):
     return None
 
 
+async def _allowed_kinds(zeta, project):
+    show = await zeta.call("project_show", project_id=project)
+    kinds = show["memory"].get("kinds")
+    if not isinstance(kinds, list):
+        raise Problem(
+            409,
+            "memory_format",
+            "memory is not in the entry format; run bin/nm agent-memory-profile.",
+        )
+    return {
+        item["key"]
+        for item in kinds
+        if isinstance(item, dict) and isinstance(item.get("key"), str)
+    }
+
+
+def _mutation(op, target, kind, text):
+    fields = {
+        "add": {"kind": kind, "content": text},
+        "update": {"target": target, "content": text},
+        "resolve": {"entry_ids": [target]},
+        "accept": {"target": target},
+        "undo": {"target": target},
+    }[op]
+    return {"format": 2, "op": op, **fields}
+
+
 class Memory:
     """The memory review seam: reads, CAS writes, and the prompt block."""
 
@@ -398,39 +425,13 @@ class Memory:
         text = validate_content(content) if op in ("add", "update") else None
         async with self._controller() as zeta:
             project = await zeta.project()
-            if op == "add":
-                show = await zeta.call("project_show", project_id=project)
-                kinds = show["memory"].get("kinds")
-                if not isinstance(kinds, list):
-                    raise Problem(
-                        409,
-                        "memory_format",
-                        "memory is not in the entry format; run bin/nm agent-memory-profile.",
-                    )
-                allowed = {
-                    item["key"]
-                    for item in kinds
-                    if isinstance(item, dict) and isinstance(item.get("key"), str)
-                }
-                if kind not in allowed:
-                    raise Problem(422, "invalid_kind", "unknown memory kind.")
-                mutation = {"format": 2, "op": "add", "kind": kind, "content": text}
-            elif op == "update":
-                mutation = {
-                    "format": 2,
-                    "op": "update",
-                    "target": target,
-                    "content": text,
-                }
-            elif op == "resolve":
-                mutation = {"format": 2, "op": "resolve", "entry_ids": [target]}
-            else:
-                mutation = {"format": 2, "op": op, "target": target}
+            if op == "add" and kind not in await _allowed_kinds(zeta, project):
+                raise Problem(422, "invalid_kind", "unknown memory kind.")
             result = await zeta.call(
                 "project_memory_update",
                 project_id=project,
                 revision=revision,
-                mutation=mutation,
+                mutation=_mutation(op, target, kind, text),
             )
             if not re.fullmatch(REVISION, result["revision"]):
                 raise ValueError("invalid memory revision")
