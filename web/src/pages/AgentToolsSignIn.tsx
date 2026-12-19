@@ -24,8 +24,6 @@ export function useMcpSignIn(refresh: () => void) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const writing = useRef(false)
-  // The provider tab this view opened, so cancel can close it.
-  const tab = useRef<Window | null>(null)
   const polled = live(attempt?.state) ? attempt!.name : undefined
 
   // A sign-in started in another tab, or before a reload, is shown on its row so it can be finished or cancelled.
@@ -84,7 +82,6 @@ export function useMcpSignIn(refresh: () => void) {
     if (!opened) { setAttempt({ name, state: 'idle' }); setError('allow pop-ups for this site, then sign in again.'); return }
     opened.opener = null
     try { opened.document.title = 'sign-in'; opened.document.body.textContent = 'opening sign-in…' } catch { /* not ours to write */ }
-    tab.current = opened
     setAttempt({ name, state: 'starting' })
     void run(async () => {
       try {
@@ -142,7 +139,6 @@ export function useMcpSignIn(refresh: () => void) {
         const { state } = await cancelMcpSignIn(name)
         setAttempt({ name, state })
         if (state === 'succeeded') refresh()
-        else tab.current?.close()
       } catch (cause) {
         if (cause instanceof MainRefusal && cause.code === 'sign_in_not_pending') { setAttempt({ name, state: 'ended' }); return }
         throw cause
