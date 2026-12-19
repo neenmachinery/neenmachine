@@ -1011,12 +1011,19 @@ async function scenarios(browser, origin, viewport) {
   await step('failed stop on one turn does not carry failed state to the next turn', async (page) => {
     const stop = page.getByRole('button', { name: 'stop running turn' })
     fx.active = null
-    await stop.click()
+    await stop.focus()
+    await page.keyboard.press('Enter')
     await page.waitForFunction(() => document.querySelector('button[aria-label="stop running turn"]')?.hasAttribute('data-failed'))
+    assert.equal(await stop.evaluate((el) => el === document.activeElement), true, 'failed stop keeps focus')
     fx.active = item('e-next', 'web', 'running', null, 'next turn')
     emitQueue()
     await page.waitForFunction(() => document.querySelector('button[aria-label="stop running turn"]')?.getAttribute('data-failed') === null)
     assert.equal(await stop.getAttribute('data-failed'), null, 'new turn stop button does not inherit prior failure')
+    assert.equal(await stop.evaluate((el) => el === document.activeElement), true, 'direct turn swap keeps focus on stop')
+    fx.active = null
+    emitQueue()
+    await stop.waitFor({ state: 'detached' })
+    await focusIs(page, /^textarea/, 'unmounting focused stop moves focus to composer')
   })
 
   if (phone) await step('empty thread: quiet idle summary holds the slot so the composer does not shift', async (page) => {

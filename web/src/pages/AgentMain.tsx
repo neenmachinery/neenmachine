@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type RefObject, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import { type KeyboardEvent, type RefObject, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { buttonStyle, Button, composing, focusLanding, Glyph, IconButton, Menu, Note, PageHeader, SearchField, StateMessage, StatusBadge, useDesktop } from '../ui'
 import { Link, useNavigate } from 'react-router'
 import type { ReactNode } from 'react'
@@ -101,6 +101,20 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
   // The turn whose stop write failed (keyed by event_id so a later turn never inherits it).
   const [stopFailedId, setStopFailedId] = useState<string | null>(null)
   const stopFailed = !!active && stopFailedId === active.event_id
+  // If the stop control unmounts while focused (turn ended), land focus on the composer instead of dropping to `body`.
+  const bindStop = useCallback((el: HTMLButtonElement | null) => {
+    if (!el) return
+    const release = actsOnOnePress(el)
+    return () => {
+      const hadFocus = document.activeElement === el
+      release?.()
+      if (hadFocus) queueMicrotask(() => {
+        if (field.current?.isConnected && (!document.activeElement || document.activeElement === document.body)) {
+          focusLanding(field.current)
+        }
+      })
+    }
+  }, [field])
   // Kept while a query is active, so the field does not move under the typing.
   const showOlderDesc = !compact && thread.hasOlder
   // The live region holds only this text; the error alert and the stop-retrying control sit beside it.
@@ -128,7 +142,7 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
             event.preventDefault()
             event.currentTarget.form?.requestSubmit()
           }} />
-        {active && <Button key={active.event_id} ref={actsOnOnePress} className="shrink-0" busy={stopBusy} disabled={stopping} failed={stopFailed}
+        {active && <Button ref={bindStop} className="shrink-0" busy={stopBusy} disabled={stopping} failed={stopFailed}
           aria-label={stopping ? 'stopping running turn' : 'stop running turn'}
           onClick={() => {
             const eventId = active.event_id
