@@ -255,7 +255,7 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
       <span className="me-auto font-mono text-base font-normal">main agent</span>
       <span className="[&>span]:leading-(--text-2xs--line-height)!"><StatusBadge tone={shown.tone}>{shown.text}</StatusBadge></span>
       {dockControls}
-    </header> : <><title>main agent · neenmachine</title>
+    </header> : panel === 'memory' ? null : <><title>main agent · neenmachine</title>
     <div className="mb-2 shrink-0 max-[700px]:mb-1 max-[700px]:px-gutter [&_header_p]:leading-(--text-sm--line-height)!">
       <PageHeader title="main agent" description={<span className="inline-flex flex-wrap items-baseline gap-x-2 text-sm">
         <span className="max-[700px]:hidden">one thread for web and imessage.</span>{' '}
