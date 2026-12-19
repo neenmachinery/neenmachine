@@ -90,7 +90,7 @@ def test_first_deploy_without_service_installed(monkeypatch):
             if args[4:] == ["settings", "8100"]:
                 result = {
                     "settings.toml": "settings",
-                    "mcp.json": "mcp",
+                    "nm_mcp_server": {"url": "managed"},
                     "AGENTS.md": "rules",
                 }
             else:
@@ -132,6 +132,9 @@ def test_first_deploy_without_service_installed(monkeypatch):
         assert commands == [["settings", "8100"], ["probe", str(socket)]]
         assert (data / "agent/zeta/settings.toml").read_text() == "settings"
         assert (data / "agent/zeta/AGENTS.md").read_text() == "rules"
+        assert json.loads((data / "agent/zeta/mcp.json").read_text()) == {
+            "servers": {"nm": {"url": "managed"}}
+        }
         assert current.resolve() == executable.parents[2]
 
 
@@ -247,6 +250,98 @@ def test_failed_readiness_only_restarts_same_release(
     assert jobs.running == (old if same_release else None)
     assert jobs.path.read_bytes() == previous
     assert current.resolve() == old.parents[2]
+
+
+MANAGED = {"nm_mcp_server": {"url": "new"}, "settings.toml": "s", "AGENTS.md": "a"}
+
+
+@pytest.fixture
+def short():
+    # macOS limits Unix socket paths to 103 bytes; pytest's tmp_path is longer.
+    with TemporaryDirectory(dir="/tmp") as directory:
+        yield Path(directory).resolve()
+
+
+def _scratch_home(tmp_path, mcp=None):
+    args, env = agent_zeta.launch(tmp_path / "zeta", tmp_path / "data", "codex", "")
+    home = Path(env["ZETA_HOME"])
+    if mcp is not None:
+        agent_zeta.private(home)
+        (home / "mcp.json").write_bytes(mcp)
+    return args, env, home / "mcp.json"
+
+
+def test_provisioning_replaces_only_the_nm_server(short):
+    user = {
+        "version": 2,
+        "servers": {
+            "linear": {"command": "linear-mcp", "env": {"KEY": "${LINEAR_API_KEY}"}},
+            "nm": {"url": "old", "enabled": False},
+            "docs": {"url": "https://example.invalid/mcp", "auth": {"type": "oauth"}},
+        },
+    }
+    args, env, mcp = _scratch_home(short, json.dumps(user).encode())
+    agent_zeta.prepare_state(args, env, MANAGED, Path.write_bytes)
+    assert json.loads(mcp.read_bytes()) == {
+        "version": 2,
+        "servers": {**user["servers"], "nm": {"url": "new"}},
+    }, "provisioning dropped or changed a user MCP server or key"
+    assert (mcp.parent / ".mcp.json.lock").exists()
+
+
+def test_provisioning_creates_mcp_config_when_missing(short):
+    args, env, mcp = _scratch_home(short)
+    agent_zeta.prepare_state(args, env, MANAGED, Path.write_bytes)
+    assert json.loads(mcp.read_bytes()) == {"servers": {"nm": {"url": "new"}}}
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [b"{not json", b"[]", b'{"servers": []}', b"\xff"],
+    ids=["syntax", "array", "servers-array", "not-utf8"],
+)
+def test_provisioning_refuses_malformed_mcp_config_unchanged(short, raw):
+    args, env, mcp = _scratch_home(short, raw)
+    with pytest.raises(ValueError, match="not a valid MCP config"):
+        agent_zeta.prepare_state(args, env, MANAGED, Path.write_bytes)
+    assert mcp.read_bytes() == raw, "malformed mcp.json was overwritten"
+    assert not (mcp.parent / "settings.toml").exists()
+
+
+def test_failed_activation_restores_exact_mcp_bytes(short, monkeypatch):
+    executable = _release(short, "a")
+    current = short / ".cache/zeta"
+    current.symlink_to(executable.parents[2])
+    jobs = FakeJobs(short / "agent.plist", executable)
+    data = short / "data"
+    previous = b'{ "servers" : {"extra": {"command": "x"}, "nm": {"url": "old"}} }'
+    _, _, mcp = _scratch_home(short, previous)
+    (mcp.parent / "storage-format.json").write_bytes(b'{"writer_epoch":19}\n')
+    monkeypatch.setattr(
+        agent_zeta, "install", lambda *_: (executable.parents[2], current, executable)
+    )
+    monkeypatch.setattr(agent_zeta, "scratch_check", lambda *_: None)
+    monkeypatch.setattr(agent_zeta, "_service", lambda *_, **__: MANAGED)
+    seen = []
+
+    def fail(_repo, _socket):
+        seen.append(json.loads(mcp.read_bytes())["servers"]["nm"])
+        raise ValueError("not ready")
+
+    monkeypatch.setattr(agent_zeta, "ready", fail)
+    with pytest.raises(ValueError, match="not ready"):
+        agent_zeta.activate(
+            short,
+            "uv",
+            jobs,
+            jobs.inspect(agent_zeta.NAME),
+            data,
+            short / "logs",
+            8100,
+            Path.write_bytes,
+        )
+    assert seen == [{"url": "new"}]
+    assert mcp.read_bytes() == previous
 
 
 def test_prune_keeps_current_previous_and_running_by_exact_sha(tmp_path, monkeypatch):
