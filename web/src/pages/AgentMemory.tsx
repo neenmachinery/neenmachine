@@ -251,7 +251,7 @@ const entryMatches = (entry: MemoryEntry, terms: string[]) => {
 }
 
 function ExpandedEntry({
-  detailId, entry, kindKey, kindName, index, stateLabel, busy, locked, overviewRevision, detailAttempt, editing,
+  detailId, entry, kindKey, kindName, index, stateLabel, busy, locked, keptForEdit, overviewRevision, detailAttempt, editing,
   toggleRef, editButtonRef, onMountEditor, onDetailBodyLoaded, onStartEdit, onDraftChange, onUseSavedText,
   onSaveEdit, onReadAgain, onRetryReload, onCancelEdit, onAccept, onRequestDelete,
 }: {
@@ -263,6 +263,7 @@ function ExpandedEntry({
   stateLabel: string
   busy: boolean
   locked: boolean
+  keptForEdit?: boolean
   overviewRevision: string
   detailAttempt: number
   editing: EditingState | undefined
@@ -300,6 +301,9 @@ function ExpandedEntry({
   }, [value, isEditing, editing?.busy, entry, onDetailBodyLoaded])
 
   return <div id={detailId} className="grid gap-3 border-x border-b border-line-strong bg-stripe px-gutter py-3 ps-[calc(var(--spacing-gutter)+24px)]">
+    {keptForEdit && <p className="m-0 font-mono text-xs text-muted wrap-anywhere">
+      shown because you are editing it
+    </p>}
     <p className="m-0 font-mono text-sm text-muted wrap-anywhere [&_time]:text-sm">
       {stateLabel}{entry.updated_at && <> · updated <Ago iso={entry.updated_at} /></>}
     </p>
@@ -398,9 +402,6 @@ function EntryRow({
     : 'saved manually'
 
   return <li className="min-w-0">
-    {keptForEdit && <p className="m-0 border-b border-line-soft bg-stripe px-gutter py-1 font-mono text-xs text-muted wrap-anywhere">
-      shown because you are editing it
-    </p>}
     <button ref={(el) => { toggleRef.current = el; registerToggle(entry.id, el) }}
       type="button" aria-expanded={open} aria-controls={open ? detailId : undefined}
       className={rowToggleStyle} onClick={() => {
@@ -418,7 +419,7 @@ function EntryRow({
       </span>}
     </button>
     {open && <ExpandedEntry detailId={detailId} entry={entry} kindKey={kindKey} kindName={kindName} index={index}
-      stateLabel={stateLabel} busy={busy} locked={locked} overviewRevision={overviewRevision} detailAttempt={detailAttempt}
+      stateLabel={stateLabel} busy={busy} locked={locked} keptForEdit={keptForEdit} overviewRevision={overviewRevision} detailAttempt={detailAttempt}
       editing={editing} toggleRef={toggleRef} editButtonRef={editButtonRef} onMountEditor={onMountEditor}
       onDetailBodyLoaded={onDetailBodyLoaded} onStartEdit={onStartEdit} onDraftChange={onDraftChange}
       onUseSavedText={onUseSavedText} onSaveEdit={onSaveEdit} onReadAgain={onReadAgain} onRetryReload={onRetryReload}
