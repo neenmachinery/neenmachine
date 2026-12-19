@@ -63,20 +63,20 @@ function AttachedFile({ file }: { file: Attachment }) {
 
 // Quiet copy icon over the reply's end padding: it takes no vertical space. A 28 px box with a 40/44 px hit area that
 // grows toward the text, never past the column's end (under the scrollbar).
-// Hover devices show it on row hover or keyboard focus; touch shows it always, muted. A failed copy surfaces via the
-// app toast (never covering reply text) and stays in the live region.
+// Hover devices show it on row hover or keyboard focus; touch shows it always, muted. A failed copy surfaces only via
+// the app toast (never covering reply text, announced once); the row live region keeps only the Copied confirmation.
 function MessageCopy({ source }: { source: string }) {
   const { status, copy } = useCopy(source)
   const copied = status === copiedStatus
   const failed = !!status && !copied
   useEffect(() => {
-    if (failed) notice.error(status)
+    if (failed) notice.error(status, { id: 'agent-copy-failed' })
   }, [failed, status])
   return <div className={`agent-copy absolute -top-[3px] end-0 z-1 flex items-center gap-1 ${failed ? '' : '[@media(hover:hover)_and_(pointer:fine)]:opacity-0'} group-hover:opacity-100 group-focus-within:opacity-100 motion-safe:transition-opacity motion-safe:duration-120 motion-safe:ease-out`}>
     <IconButton className="relative size-7! min-h-0! min-w-0! bg-canvas! before:absolute before:-inset-y-[7px] before:-start-[13px] before:-end-px before:content-[''] pointer-coarse:before:-inset-y-[9px] pointer-coarse:before:-start-[17px]" aria-label="Copy message" title={copied ? 'Copied' : 'Copy message'} failed={failed} onClick={() => void copy()}>
       <Glyph name={copied ? 'done' : 'series'} />
     </IconButton>
-    <span className="agent-copy-status sr-only" role="status">{status}</span>
+    <span className="agent-copy-status sr-only" role="status">{copied ? status : ''}</span>
   </div>
 }
 
