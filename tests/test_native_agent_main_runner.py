@@ -432,7 +432,7 @@ def main_wake(turn, items=None, *, count=1, start=True):
     return [*rows, main_reply(turn, turn), main_end(turn)]
 
 
-def run_peer(tmp_path, test, peer_factory=MainPeer):
+def run_peer(tmp_path, test, peer_factory=MainPeer, *, hang_guard=10):
     async def run():
         # CI's pytest tmp path can exceed the macOS socket length limit.
         path = tmp_path.parent.parent / f"z-{uuid4().hex[:8]}"
@@ -447,7 +447,7 @@ def run_peer(tmp_path, test, peer_factory=MainPeer):
         try:
             async with await asyncio.start_unix_server(handle, path / "s"):
                 try:
-                    async with asyncio.timeout(10):
+                    async with asyncio.timeout(hang_guard):
                         await test(peer, path / "s")
                 finally:
                     # A failed test can leave a client connected; the server
@@ -986,7 +986,10 @@ def test_main_runner_drains_100_fifo_one_active_with_exact_and_changed_duplicate
         assert len(rows("SELECT id FROM messages")) == 200
         assert not rows("SELECT id FROM main_thread_wakes")
 
-    run_peer(tmp_path, test, MainPeer)
+    # A hang guard only: the drain replays the whole history after each of the
+    # 100 turns (thousands of 2-row pages), 2 s here, over 10 s on a loaded CI
+    # worker.
+    run_peer(tmp_path, test, MainPeer, hang_guard=120)
 
 
 @pytest.mark.parametrize("case", ["delivery", "z2"])
@@ -1851,6 +1854,8 @@ def test_enqueue_never_waits_for_a_whole_run(tmp_path, monkeypatch, case):
         main = await MainThread.open()  # real admission, not the stub
         runner = runner_for(main, path)
         reached, release, stop = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        sent = asyncio.Event()
+        peer.on_send = lambda delivery: sent.set()
         call = Client.call
 
         async def gated(client, method, **params):
@@ -1891,6 +1896,9 @@ def test_enqueue_never_waits_for_a_whole_run(tmp_path, monkeypatch, case):
                 if case == "attach":
                     # One controller: the admission used the bound client.
                     assert [m for m, _ in peer.calls].count("hello") == 1
+                # A stop set before the runner handles the wake leaves the
+                # event queued for the next run; wait for its send instead.
+                await asyncio.wait_for(sent.wait(), 10)
             release.set()
             stop.set()
             await asyncio.wait_for(task, 10)
