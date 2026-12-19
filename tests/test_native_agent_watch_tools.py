@@ -207,7 +207,17 @@ def test_read_endpoints_page_hits_and_dry_run(store):
                 "/watchers/test",
                 json={"source": "github", "match": {"title": "deploy"}},
             )
-            assert response.json() == {"checked": 3, "matched": [7]}
+            assert response.json() == {
+                "checked": 3,
+                "matched": [
+                    {
+                        "id": 7,
+                        "kind": "failure",
+                        "title": "deploy failed",
+                        "occurred_at": None,
+                    }
+                ],
+            }
             response = await client.post(
                 "/watchers/test", json={"source": "github", "match": {"t": "(a*)*"}}
             )
@@ -236,3 +246,112 @@ def test_watch_queries_keep_rules_and_drop_unknown_fields(store, monkeypatch):
     assert value["filter"]["match"] == {"extra.repo": "^nm$"}
     assert value["filter"]["exclude"] == {"title": "draft"}
     assert value["created_by"] == "agent" and value["version"] == 1
+
+
+def test_operator_writes_validate_cas_own_and_audit(store):
+    """The web's watcher writes: strict bodies, created_by=operator,
+    compare-and-set on version, the body cap, and audit rows with actor
+    `operator` around each write."""
+
+    async def check():
+        main, _service, client, _ = await mounted()
+        async with client:
+            api = "/agent/api/watchers"
+
+            async def call(method, path="", **kwargs):
+                response = await within(client.request(method, api + path, **kwargs))
+                return response.status_code, response.json()
+
+            status, body = await call("POST", json=spec("mine", kinds=["push"]))
+            assert status == 201 and body["created_by"] == "operator"
+            assert body["version"] == 1 and body["enabled"]
+            id = body["id"]
+            # The owner and the version are the store's.
+            for extra in ({"created_by": "agent"}, {"version": 3}, {"urgent": True}):
+                status, body = await call("POST", json={**spec("x"), **extra})
+                assert (status, body["code"]) == (422, "invalid")
+            status, body = await call("POST", json=spec("x", match={"title": "(a+)+"}))
+            assert status == 422 and "repeat inside a repeat" in body["detail"]
+            status, body = await call(
+                "POST",
+                content=b"{" + b" " * (70 * 1024) + b"}",
+                headers={"content-type": "application/json"},
+            )
+            assert (status, body["code"]) == (413, "too_large")
+            assert (await call("POST", json=spec("mine")))[1]["code"] == "name_taken"
+            assert len(watchers.list_watchers()) == 1
+
+            replace = {**spec("renamed"), "judge": {"question": "q?", "threshold": 1}}
+            status, body = await call("PUT", f"/{id}", json={**replace, "version": 1})
+            assert status == 200 and body["version"] == 2 and body["name"] == "renamed"
+            assert body["created_by"] == "operator"
+            # A stale version changes nothing.
+            status, body = await call("PUT", f"/{id}", json={**spec("y"), "version": 1})
+            assert (status, body["code"]) == (409, "conflict")
+            status, body = await call(
+                "POST", f"/{id}/pause", json={"version": 1, "paused": True}
+            )
+            assert (status, body["code"]) == (409, "conflict")
+            status, body = await call(
+                "POST", f"/{id}/pause", json={"version": 2, "paused": True}
+            )
+            assert status == 200 and not body["enabled"] and body["version"] == 3
+            assert (await call("DELETE", f"/{id}", params={"version": 2}))[0] == 409
+            assert watchers.get(id)["name"] == "renamed"
+            status, body = await call("DELETE", f"/{id}", params={"version": 3})
+            assert (status, body) == (200, {"deleted": True})
+            assert (await call("DELETE", f"/{id}", params={"version": 3}))[0] == 404
+            assert watchers.list_watchers() == []
+
+        audit = await main._db(
+            lambda db: [
+                tuple(row)
+                for row in db.execute(
+                    "SELECT type, tool, result, actor FROM audit_events ORDER BY rowid"
+                )
+            ]
+        )
+        # Refused before the store (422, 413) writes no row; every store
+        # call writes a dispatched and a result row.
+        assert audit == [
+            ("dispatched", "watch.create", None, "operator"),
+            ("result", "watch.create", "done", "operator"),
+            ("dispatched", "watch.create", None, "operator"),
+            ("result", "watch.create", "failed", "operator"),
+            ("dispatched", "watch.update", None, "operator"),
+            ("result", "watch.update", "done", "operator"),
+            ("dispatched", "watch.update", None, "operator"),
+            ("result", "watch.update", "stale", "operator"),
+            ("dispatched", "watch.pause", None, "operator"),
+            ("result", "watch.pause", "stale", "operator"),
+            ("dispatched", "watch.pause", None, "operator"),
+            ("result", "watch.pause", "done", "operator"),
+            ("dispatched", "watch.delete", None, "operator"),
+            ("result", "watch.delete", "stale", "operator"),
+            ("dispatched", "watch.delete", None, "operator"),
+            ("result", "watch.delete", "done", "operator"),
+            ("dispatched", "watch.delete", None, "operator"),
+            ("result", "watch.delete", "failed", "operator"),
+        ]
+
+    asyncio.run(within(check()))
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", "/agent/api/watchers"),
+        ("PUT", "/agent/api/watchers/1"),
+        ("POST", "/agent/api/watchers/1/pause"),
+        ("DELETE", "/agent/api/watchers/1?version=1"),
+    ],
+)
+def test_operator_writes_refuse_cross_origin(method, path):
+    from nm_svc_agent.app import app
+    from test_trust import request_status
+
+    cross = [
+        ("origin", "https://elsewhere.example.invalid"),
+        ("sec-fetch-site", "cross-site"),
+    ]
+    assert request_status(app, method, path.split("?")[0], cross) == 403

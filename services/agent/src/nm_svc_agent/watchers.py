@@ -24,7 +24,7 @@ import re
 import re._constants as sre
 import re._parser as sre_parse
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
 from nm_core.db import connect, transaction
@@ -341,11 +341,32 @@ def get(id: int) -> dict:
         return _watcher(_get(db, id))
 
 
-def list_watchers(*, enabled_only=False) -> list[dict]:
+def list_watchers(*, enabled_only=False, stats=False) -> list[dict]:
+    """Watchers in id order. With `stats`, each also carries `last_hit_at`
+    (its newest hit, or None) and `hits_24h` (its hits in the last 24 hours)."""
     where = "WHERE enabled=1 " if enabled_only else ""
+    since = (datetime.now(UTC) - timedelta(days=1)).isoformat(timespec="milliseconds")
     with closing(connect("agent")) as db, transaction(db):
         rows = db.execute(f"SELECT * FROM watchers {where}ORDER BY id").fetchall()
-    return [_watcher(row) for row in rows]
+        counts = (
+            {
+                row["watcher_id"]: row
+                for row in db.execute(
+                    """SELECT watcher_id, max(created_at) AS last,
+                    sum(created_at >= ?) AS recent FROM watch_hits GROUP BY watcher_id""",
+                    (since,),
+                )
+            }
+            if stats
+            else {}
+        )
+    result = [_watcher(row) for row in rows]
+    if stats:
+        for watcher in result:
+            count = counts.get(watcher["id"])
+            watcher["last_hit_at"] = count["last"] if count else None
+            watcher["hits_24h"] = count["recent"] if count else 0
+    return result
 
 
 def _hit(row) -> dict:
