@@ -366,9 +366,7 @@ def _validated(model, value):
     try:
         return model.model_validate(value)
     except ValidationError as exc:
-        error = exc.errors()[0]
-        where = ".".join(map(str, error["loc"]))
-        raise Problem(422, "invalid", f"{where}: {error['msg']}") from None
+        raise Problem(422, "invalid", watchers.refusal(exc)) from None
 
 
 async def _operator_write(request: Request, tool, summary, effect):
@@ -434,11 +432,7 @@ async def watcher_create(request: Request):
 async def watcher_test(request: Request):
     """Dry run: which of the last DRY_RUN activity events a filter (never the
     judge) matches, with their id, kind, title, and time."""
-    try:
-        filter = watchers.Filter.model_validate(await _json(request))
-    except ValueError as exc:
-        detail = exc.errors()[0]["msg"] if isinstance(exc, ValidationError) else ""
-        raise Problem(422, "invalid", detail or "Invalid filter.") from None
+    filter = _validated(watchers.Filter, await _json(request))
     activity = getattr(request.app.state, "activity", None)
     if activity is None:
         raise Problem(503, "unavailable", "No activity service.")

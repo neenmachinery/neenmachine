@@ -74,6 +74,7 @@ _HITS = f"""CREATE TABLE IF NOT EXISTS watch_hits (
         source TEXT NOT NULL, external_id TEXT NOT NULL, judge_json TEXT,
         outcome TEXT NOT NULL CHECK (outcome IN ({",".join(f"'{o}'" for o in OUTCOMES)})),
         detail TEXT, main_event_id TEXT, created_at TEXT NOT NULL,
+        kind TEXT, title TEXT,
         UNIQUE(watcher_id, source, external_id)
     )"""
 
@@ -198,8 +199,12 @@ class Filter(BaseModel):
     exclude: Rules = {}
 
     def model_post_init(self, _context):
-        for pattern in (*self.match.values(), *self.exclude.values()):
-            _pattern(pattern)
+        for where, rules in (("match", self.match), ("exclude", self.exclude)):
+            for field, pattern in rules.items():
+                try:
+                    _pattern(pattern)
+                except ValueError as exc:
+                    raise ValueError(f"{where}.{field}: {exc}") from None
 
 
 class Judge(BaseModel):
@@ -248,13 +253,24 @@ class Spec(BaseModel):
     judge: Judge | None = None
 
 
+def refusal(exc: ValidationError) -> str:
+    """The first error as `path: reason` in lowercase, without pydantic's
+    `Value error, ` prefix. A pattern guard error names its rule
+    (`match.title: ...`), so its path continues the location's."""
+    error = exc.errors()[0]
+    where = ".".join(map(str, error["loc"]))
+    reason = error["msg"].removeprefix("Value error, ")
+    reason = reason[:1].lower() + reason[1:]
+    if error["type"] == "value_error":
+        return f"{where}.{reason}" if where else reason
+    return f"{where}: {reason}" if where else reason
+
+
 def parse_spec(value) -> Spec:
     try:
         return Spec.model_validate(value)
     except ValidationError as exc:
-        error = exc.errors()[0]
-        where = ".".join(map(str, error["loc"]))
-        raise WatcherError("invalid", f"{where}: {error['msg']}") from None
+        raise WatcherError("invalid", refusal(exc)) from None
 
 
 def _field(event, path):
@@ -296,6 +312,12 @@ def initialize():
     with closing(connect("agent")) as db, transaction(db, write=True):
         for statement in _SCHEMA:
             db.execute(statement)
+        # The event's kind and title, for the hit history (none on older rows
+        # and gaps). Added before a rebuild, which copies columns in order.
+        hit_columns = {row["name"] for row in db.execute("PRAGMA table_info(watch_hits)")}
+        for column in ("kind", "title"):
+            if column not in hit_columns:
+                db.execute(f"ALTER TABLE watch_hits ADD COLUMN {column} TEXT")
         _widen_outcomes(db)
         db.execute(_HITS_INDEX)
         columns = {row["name"] for row in db.execute("PRAGMA table_info(watchers)")}
@@ -424,31 +446,32 @@ def get(id: int) -> dict:
         return _watcher(_get(db, id))
 
 
+def _hit_stats(db) -> dict:
+    """Per watcher id: its newest hit time (`last`) and its hits in the last
+    24 hours (`recent`)."""
+    since = (datetime.now(UTC) - timedelta(days=1)).isoformat(timespec="milliseconds")
+    return {
+        row["watcher_id"]: row
+        for row in db.execute(
+            """SELECT watcher_id, max(created_at) AS last,
+            sum(created_at >= ?) AS recent FROM watch_hits GROUP BY watcher_id""",
+            (since,),
+        )
+    }
+
+
 def list_watchers(*, enabled_only=False, stats=False) -> list[dict]:
     """Watchers in id order. With `stats`, each also carries `last_hit_at`
     (its newest hit, or None) and `hits_24h` (its hits in the last 24 hours)."""
     where = "WHERE enabled=1 " if enabled_only else ""
-    since = (datetime.now(UTC) - timedelta(days=1)).isoformat(timespec="milliseconds")
     with closing(connect("agent")) as db, transaction(db):
         rows = db.execute(f"SELECT * FROM watchers {where}ORDER BY id").fetchall()
-        counts = (
-            {
-                row["watcher_id"]: row
-                for row in db.execute(
-                    """SELECT watcher_id, max(created_at) AS last,
-                    sum(created_at >= ?) AS recent FROM watch_hits GROUP BY watcher_id""",
-                    (since,),
-                )
-            }
-            if stats
-            else {}
-        )
+        counts = _hit_stats(db) if stats else {}
     result = [_watcher(row) for row in rows]
-    if stats:
-        for watcher in result:
-            count = counts.get(watcher["id"])
-            watcher["last_hit_at"] = count["last"] if count else None
-            watcher["hits_24h"] = count["recent"] if count else 0
+    for watcher in result if stats else ():
+        count = counts.get(watcher["id"])
+        watcher["last_hit_at"] = count["last"] if count else None
+        watcher["hits_24h"] = count["recent"] if count else 0
     return result
 
 
@@ -569,8 +592,8 @@ def commit(hits, activity_id=None) -> None:
             inserted = db.execute(
                 """INSERT OR IGNORE INTO watch_hits
                 (watcher_id,watcher_version,activity_id,source,external_id,judge_json,
-                 outcome,detail,main_event_id,created_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                 outcome,detail,main_event_id,created_at,kind,title)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     hit["watcher_id"],
                     hit["watcher_version"],
@@ -582,6 +605,8 @@ def commit(hits, activity_id=None) -> None:
                     hit.get("detail"),
                     hit.get("main_event_id"),
                     at,
+                    hit.get("kind"),
+                    hit.get("title"),
                 ),
             ).rowcount
             if inserted and hit["outcome"] == "delivered" and hit.get("cooldown"):

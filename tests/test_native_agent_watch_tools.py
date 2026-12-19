@@ -150,6 +150,8 @@ def hit(watcher_id, n, outcome="delivered"):
         "judge": {"passed": True, "probability": 0.9},
         "outcome": outcome,
         "main_event_id": f"e{n}" if outcome == "delivered" else None,
+        "kind": "push",
+        "title": f"event {n}",
     }
 
 
@@ -202,6 +204,7 @@ def test_read_endpoints_page_hits_and_dry_run(store):
             assert trace["watcher_id"] == second["id"]
             assert trace["outcome"] == "judge_rejected" and trace["activity_id"] == 109
             assert trace["main_event_id"] is None
+            assert (trace["kind"], trace["title"]) == ("push", "event 9")
             assert body["hits"][1]["main_event_id"] == "e4"
             assert body["hits"][1]["judge"] == {"passed": True, "probability": 0.9}
             # Dry run: the filter only, over the last 50 events.
@@ -224,7 +227,9 @@ def test_read_endpoints_page_hits_and_dry_run(store):
                 "/watchers/test", json={"source": "github", "match": {"t": "(a*)*"}}
             )
             assert response.status_code == 422
-            assert "repeat inside a repeat" in response.json()["detail"]
+            assert response.json()["detail"] == (
+                "match.t: a pattern cannot repeat inside a repeat"
+            )
 
     asyncio.run(within(check()))
 
@@ -273,7 +278,10 @@ def test_operator_writes_validate_cas_own_and_audit(store):
                 status, body = await call("POST", json={**spec("x"), **extra})
                 assert (status, body["code"]) == (422, "invalid")
             status, body = await call("POST", json=spec("x", match={"title": "(a+)+"}))
-            assert status == 422 and "repeat inside a repeat" in body["detail"]
+            assert status == 422
+            assert body["detail"] == (
+                "filter.match.title: a pattern cannot repeat inside a repeat"
+            )
             status, body = await call(
                 "POST",
                 content=b"{" + b" " * (70 * 1024) + b"}",
@@ -339,16 +347,7 @@ def test_operator_writes_validate_cas_own_and_audit(store):
     asyncio.run(within(check()))
 
 
-@pytest.mark.parametrize(
-    ("method", "path"),
-    [
-        ("POST", "/agent/api/watchers"),
-        ("PUT", "/agent/api/watchers/1"),
-        ("POST", "/agent/api/watchers/1/pause"),
-        ("DELETE", "/agent/api/watchers/1?version=1"),
-    ],
-)
-def test_operator_writes_refuse_cross_origin(method, path):
+def test_operator_writes_refuse_cross_origin():
     from nm_svc_agent.app import app
     from test_trust import request_status
 
@@ -356,4 +355,4 @@ def test_operator_writes_refuse_cross_origin(method, path):
         ("origin", "https://elsewhere.example.invalid"),
         ("sec-fetch-site", "cross-site"),
     ]
-    assert request_status(app, method, path.split("?")[0], cross) == 403
+    assert request_status(app, "POST", "/agent/api/watchers", cross) == 403

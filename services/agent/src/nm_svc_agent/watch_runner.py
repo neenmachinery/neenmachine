@@ -359,6 +359,8 @@ class Runner:
             "activity_id": event["id"],
             "source": event["source"],
             "external_id": event["external_id"],
+            "kind": event.get("kind"),
+            "title": (event.get("title") or "")[: watchers.MAX_FIELD] or None,
         }
         if watcher.get("cooldown") is not None:
             cooldown = watchers.Cooldown.model_validate(watcher["cooldown"])
