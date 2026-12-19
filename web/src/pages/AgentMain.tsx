@@ -8,6 +8,7 @@ import { AgentAccounts } from './AgentAccounts'
 import { AgentHistory } from './AgentHistory'
 import { AgentTools } from './AgentTools'
 import { AgentMemory } from './AgentMemory'
+import { AgentRequests } from './AgentRequests'
 import { AgentWatchers } from './AgentWatchers'
 import { type BlockKind, limitReached, readReasoning, readStep, type SearchHit, searchMain, type Warning } from './agentMainApi'
 import { MainQueue } from './MainQueue'
@@ -156,13 +157,13 @@ function ignoreHeldKeys(event: KeyboardEvent) {
 
 // The panels that replace the thread under the header, in header order. A wide header shows each as a link; a
 // narrower one folds them into one menu so the title keeps its line.
-type Panel = 'watchers' | 'memory' | 'tools' | 'history'
+type Panel = 'requests' | 'watchers' | 'memory' | 'tools' | 'history'
 const panels: { panel: Panel; label: string }[] = [
-  { panel: 'watchers', label: 'watchers' }, { panel: 'memory', label: 'memory' },
+  { panel: 'requests', label: 'requests' }, { panel: 'watchers', label: 'watchers' }, { panel: 'memory', label: 'memory' },
   { panel: 'tools', label: 'tools' }, { panel: 'history', label: 'legacy history' }]
-// Wide enough for the title and subtitle with its ready badge on one line beside four panel links (watchers, memory,
-// tools, legacy history) and a signed-in account usage pill.
-const linksQuery = () => window.matchMedia('(min-width: 1140px)')
+// Wide enough for the title and subtitle with its ready badge on one line beside five panel links (requests,
+// watchers, memory, tools, legacy history) and a signed-in account usage pill.
+const linksQuery = () => window.matchMedia('(min-width: 1240px)')
 const onLinksChange = (change: () => void) => {
   const query = linksQuery()
   query.addEventListener('change', change)
@@ -181,8 +182,8 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   const panelLinks = useSyncExternalStore(onLinksChange, () => linksQuery().matches) && desktop
   const params = useUrlParams()
   const navigate = useNavigate()
-  // `?history` wins over `?memory`, then `?watchers`, then `?tools`.
-  const panel: Panel | null = compact ? null : (['history', 'memory', 'watchers', 'tools'] as const).find((name) => params.has(name)) ?? null
+  // `?history` wins over `?memory`, then `?watchers`, then `?tools`, then `?requests`.
+  const panel: Panel | null = compact ? null : (['history', 'memory', 'watchers', 'tools', 'requests'] as const).find((name) => params.has(name)) ?? null
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState(false)
   const openers = useRef(new Map<Panel, HTMLAnchorElement>())
@@ -229,7 +230,7 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
       </div>} />
     </div></>}
     {panel === 'history' ? <AgentHistory onClose={close} /> : panel === 'memory' ? <AgentMemory onClose={close} />
-      : panel === 'watchers' ? <AgentWatchers onClose={close} /> : panel === 'tools' ? <AgentTools onClose={close} /> : <>
+      : panel === 'watchers' ? <AgentWatchers onClose={close} /> : panel === 'tools' ? <AgentTools onClose={close} /> : panel === 'requests' ? <AgentRequests onClose={close} /> : <>
       {!compact && <div className="grid shrink-0 gap-2 bg-toolbar px-gutter py-1.5 [&_.search-field]:w-full [&_.search-field]:max-w-[26rem]">
         <SearchField label="search the main thread" placeholder="search the main thread" value={query} onChange={(value) => setQuery(value.slice(0, 200))} />
       </div>}

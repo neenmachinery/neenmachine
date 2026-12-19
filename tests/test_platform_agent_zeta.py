@@ -318,7 +318,7 @@ def test_failed_activation_restores_exact_mcp_bytes(short, monkeypatch, zeta_wri
     data = short / "data"
     previous = b'{ "servers" : {"extra": {"command": "x"}, "nm": {"url": "old"}} }'
     _, _, mcp = _scratch_home(short, previous)
-    (mcp.parent / "storage-format.json").write_bytes(b'{"writer_epoch":19}\n')
+    (mcp.parent / "storage-format.json").write_bytes(b'{"writer_epoch":20}\n')
     monkeypatch.setattr(
         agent_zeta, "install", lambda *_: (executable.parents[2], current, executable)
     )
@@ -406,12 +406,12 @@ def test_agent_login_uses_pinned_executable_and_private_environment(
     home = data / "agent/zeta"
     home.mkdir(parents=True, mode=0o700)
     manifest = home / "storage-format.json"
-    manifest.write_bytes(b'{"writer_epoch":18}\n')
-    with pytest.raises(ValueError, match="is at epoch 18"):
+    manifest.write_bytes(b'{"writer_epoch":19}\n')
+    with pytest.raises(ValueError, match="is at epoch 19"):
         agent_zeta.login(tmp_path, data, provider, account)
     assert calls == []
     assert not (data / "agent/accounts").exists()
-    manifest.write_bytes(b'{"writer_epoch":19}\n')
+    manifest.write_bytes(b'{"writer_epoch":20}\n')
     assert agent_zeta.login(tmp_path, data, provider, account) == 7
     env = {
         "HOME": str(data / "agent/home"),
@@ -473,22 +473,22 @@ def test_agent_relay_enroll_reads_token_in_zeta_at_the_gateway_origin(
 @pytest.mark.parametrize(
     ("raw", "error"),
     [
-        (b'{"writer_epoch":18}\n', "is at epoch 18"),
-        (b'{"writer_epoch":17}', "unexpected epoch"),
-        (b'{"writer_epoch":20}', "unexpected epoch"),
+        (b'{"writer_epoch":19}\n', "is at epoch 19"),
+        (b'{"writer_epoch":18}', "unexpected epoch"),
+        (b'{"writer_epoch":21}', "unexpected epoch"),
         (b'{"writer_epoch":-1}', "invalid"),
-        (b'{"writer_epoch":19.0}', "invalid"),
-        (b'{"writer_epoch":"19"}', "invalid"),
+        (b'{"writer_epoch":20.0}', "invalid"),
+        (b'{"writer_epoch":"20"}', "invalid"),
         (b'{"writer_epoch":true}', "invalid"),
         (b'{"writer_epoch":NaN}', "invalid"),
-        (b'{"writer_epoch":18,"writer_epoch":19}', "invalid"),
-        (b'{"writer_epoch":19,"unknown":0}', "invalid"),
-        (b'{"writer_epoch":19}{}', "invalid"),
-        (b' {"writer_epoch":19}', "invalid"),
+        (b'{"writer_epoch":19,"writer_epoch":20}', "invalid"),
+        (b'{"writer_epoch":20,"unknown":0}', "invalid"),
+        (b'{"writer_epoch":20}{}', "invalid"),
+        (b' {"writer_epoch":20}', "invalid"),
         (b"\xff", "invalid"),
         (b"[]", "invalid"),
         (b"[" * 3000, "invalid"),
-        (b'{"writer_epoch":19}' + b" " * 4096, "invalid"),
+        (b'{"writer_epoch":20}' + b" " * 4096, "invalid"),
         (None, "missing"),
     ],
 )
@@ -520,27 +520,27 @@ def test_activate_refuses_storage_before_provision(tmp_path, monkeypatch, raw, e
             8100,
             None,
         )
-    if error == "is at epoch 18":
+    if error == "is at epoch 19":
         executable = repo / ".cache/zeta-releases" / pin / ".venv/bin/zeta"
         assert str(exc.value) == (
-            f"{home} is at epoch 18; stop agent and agent-zeta with bin/nm down agent, "
+            f"{home} is at epoch 19; stop agent and agent-zeta with bin/nm down agent, "
             "verify a full owner-only backup, and verify the exact pinned release. "
             "If absent, provision and verify that exact release offline first. "
             "With both jobs stopped, run offline:\n"
             f"env 'ZETA_HOME={home}' '{executable}' storage-format advance "
-            "--expected-epoch 18 --target-epoch 19"
+            "--expected-epoch 19 --target-epoch 20"
         )
     assert (manifest.read_bytes() if manifest.exists() else None) == raw
 
 
-@pytest.mark.parametrize("kind", ["absent", "empty", "epoch19"])
+@pytest.mark.parametrize("kind", ["absent", "empty", "epoch20"])
 def test_activate_allows_new_or_current_storage(tmp_path, monkeypatch, kind):
     data = tmp_path / "data"
     home = data / "agent/zeta"
     if kind != "absent":
         home.mkdir(parents=True)
-    if kind == "epoch19":
-        (home / "storage-format.json").write_bytes(b'{"writer_epoch":19}\n')
+    if kind == "epoch20":
+        (home / "storage-format.json").write_bytes(b'{"writer_epoch":20}\n')
 
     class ReachedInstall(Exception):
         pass
@@ -569,7 +569,7 @@ def test_activate_refuses_unsafe_storage_input(tmp_path, kind):
     data = tmp_path / "data"
     home = data / "agent/zeta"
     outside = tmp_path / "outside"
-    outside.write_bytes(b'{"writer_epoch":19}\n')
+    outside.write_bytes(b'{"writer_epoch":20}\n')
     manifest = home / "storage-format.json"
     if kind == "parent-link":
         data.symlink_to(tmp_path / "missing")
@@ -596,7 +596,7 @@ def test_activate_refuses_unsafe_storage_input(tmp_path, kind):
             8100,
             None,
         )
-    assert outside.read_bytes() == b'{"writer_epoch":19}\n'
+    assert outside.read_bytes() == b'{"writer_epoch":20}\n'
 
 
 def test_scratch_probe_requires_main_thread_features(tmp_path):

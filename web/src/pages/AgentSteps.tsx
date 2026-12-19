@@ -1,9 +1,9 @@
 // NM-254: the steps of a turn (tool calls and reasoning), as one activity group of step rows. Which disclosures are open,
 // and where focus goes when a row's node is replaced, belong to the transcript (`useTranscriptDisclosures`): each summary
 // names its id.
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { CodeBlock, codeSurface } from '../Markdown'
-import { Button, Glyph, readingStyle } from '../ui'
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { CodeBlock } from '../Markdown'
+import { Button, Glyph, Icon } from '../ui'
 import type { Reasoning, ReasoningDetail, Step as StepRow, StepDetail, Tool, ToolStatus } from './agentApi'
 import { disclosureId, type Disclosures } from './useTranscriptDisclosures'
 
@@ -16,8 +16,9 @@ export type Readers = { step: Read<StepDetail>; reasoning: Read<ReasoningDetail>
 export type DetailCache = { steps: Map<string, StepDetail>; reasoning: Map<string, ReasoningDetail>; shown: Map<string, string> }
 export const detailCache = (): DetailCache => ({ steps: new Map(), reasoning: new Map(), shown: new Map() })
 
-const summaryStyle = `relative box-border flex min-h-target-pointer w-full cursor-pointer list-none items-start gap-[6px] px-[4px] py-[10px]
-  pointer-coarse:min-h-target-coarse pointer-coarse:py-[12px] outline-none focus-visible:focus-indicator hover:bg-hover hover:text-fg
+const summaryStyle = `relative box-border flex min-h-target-pointer w-full cursor-pointer list-none items-start gap-[6px] px-[4px] py-[11px]
+  pointer-coarse:min-h-target-coarse pointer-coarse:py-[13px] touch-manipulation outline-none focus-visible:focus-indicator
+  [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover [@media(hover:hover)_and_(pointer:fine)]:hover:text-fg
   [&::-webkit-details-marker]:hidden [&>.glyph:last-child]:mt-[3px] [&>.glyph:last-child]:size-[13px] [&>.glyph:last-child]:flex-none
   [details[open]>&>.glyph:last-child]:rotate-90`
 const markStyle = 'mt-[3px] flex size-[13px] flex-none items-center justify-center'
@@ -26,27 +27,69 @@ const statusWord: Record<ToolStatus, string> = { running: 'running', done: 'done
 
 function Mark({ status }: { status: ToolStatus }) {
   if (status === 'running') return <span className={markStyle}>{spinner}</span>
-  if (status === 'error') return <span className={`${markStyle} font-medium text-danger`} aria-hidden="true">!</span>
+  if (status === 'error') return <span className={`${markStyle} text-danger [&>.icon]:size-[13px]`}><Icon name="close" /></span>
   return <span className={`${markStyle} [&>.glyph]:size-[13px]`}><Glyph name={status === 'done' ? 'done' : 'stop'} /></span>
 }
 
-export function duration(ms: number) {
-  if (ms < 100) return '<0.1s'
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`
-  const s = Math.floor(ms / 1000)
-  return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`
+// Strip the MCP server prefix up to and including the first `__` (`nm__nm_query` -> `nm_query`, `nm__message` -> `message`).
+function toolLabel(name: string) {
+  const split = name.indexOf('__')
+  return split >= 0 && split + 2 < name.length ? name.slice(split + 2) : name
 }
-const elapsed = (s: number) => s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`
+
+// One duration formatter (`0.4s`, `12s`, `1m 05s`, `1h 02m`); omits finished durations under 0.1 s, ticks whole seconds when live.
+function duration(ms: number, whole = false): string {
+  const clamped = Math.max(0, ms)
+  if (!whole) {
+    if (clamped < 100) return ''
+    if (clamped < 10_000) {
+      const tenths = Math.round(clamped / 100) / 10
+      if (tenths < 10) return Number.isInteger(tenths) ? `${tenths}s` : `${tenths.toFixed(1)}s`
+    }
+  }
+  const s = whole ? Math.floor(clamped / 1000) : Math.round(clamped / 1000)
+  if (s < 60) return `${s}s`
+  if (s < 3600) return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`
+  return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`
+}
+
+// One shared 1 s clock for every live Elapsed display, so a running group label and its running step show the same
+// second in the same frame.
+const clockListeners = new Set<() => void>()
+let clockNow = Date.now()
+let clockTimer: ReturnType<typeof setInterval> | undefined
+
+function getClockNow() {
+  if (clockTimer === undefined) {
+    const now = Date.now()
+    if (now - clockNow >= 1000) clockNow = now
+  }
+  return clockNow
+}
+
+function subscribeClock(listener: () => void) {
+  if (clockListeners.size === 0) {
+    clockNow = Date.now()
+    clockTimer = setInterval(() => {
+      clockNow = Date.now()
+      for (const notify of clockListeners) notify()
+    }, 1000)
+  }
+  clockListeners.add(listener)
+  return () => {
+    clockListeners.delete(listener)
+    if (clockListeners.size === 0 && clockTimer !== undefined) {
+      clearInterval(clockTimer)
+      clockTimer = undefined
+    }
+  }
+}
 
 // A running step's time since `started_at`, in whole seconds, once a second. Not a live region.
 function Elapsed({ since }: { since: string }) {
   const start = Date.parse(since)
-  const [now, setNow] = useState(Date.now)
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [])
-  return <>{elapsed(Math.max(0, Math.floor((now - start) / 1000)))}</>
+  const now = useSyncExternalStore(subscribeClock, getClockNow)
+  return <>{duration(now - start, true)}</>
 }
 
 // `spoken`: the time inside an accessible name, after a comma. A running step's ticking time is not spoken: a name that
@@ -57,31 +100,10 @@ function Time({ tool, spoken }: { tool: Tool; spoken?: boolean }) {
     ? tool.started_at && Number.isFinite(Date.parse(tool.started_at)) && <Elapsed since={tool.started_at} />
     : tool.duration_ms != null && duration(tool.duration_ms)
   if (!value) return null
-  return spoken ? <>, {value}</> : <span className="flex-none tabular-nums">{value}</span>
-}
-
-// The first lines of a text, at most a few hundred characters with the cut marker; `clipped` when the full text is
-// longer. A trailing newline is not more text.
-const previewLines = 6
-const previewChars = 400
-function preview(text: string) {
-  const body = text.replace(/\n$/, '')
-  let kept = body.split('\n', previewLines).join('\n')
-  if (kept.length >= previewChars) kept = kept.slice(0, previewChars - 1)
-  const clipped = kept.length < body.length
-  return { text: clipped ? `${kept}…` : kept, clipped }
-}
-// The size of the clipped parts, for the "full output" label: lines when there are more than the preview shows.
-function size(clipped: Part[]) {
-  const texts = clipped.map((part) => part.text.replace(/\n$/, ''))
-  const lines = texts.reduce((sum, text) => sum + text.split('\n').length, 0)
-  if (lines > previewLines) return `${lines.toLocaleString('en')} lines`
-  return `${texts.reduce((sum, text) => sum + text.length, 0).toLocaleString('en')} characters`
+  return spoken ? <>, {value}</> : <span className="min-w-14 flex-none text-right tabular-nums">{value}</span>
 }
 
 const label = 'm-0 text-2xs text-muted'
-const previewStyle = `${codeSurface} m-0 whitespace-pre-wrap px-[.8rem] py-[.4rem]`
-const fullStyle = 'max-h-[24rem] overflow-y-auto'
 
 type Part = { name: string; text: string }
 // The parts of a detail, in reading order: arguments, then the result (bash: its streams).
@@ -113,8 +135,8 @@ function StepFacts({ tool, detail, outputs }: { tool: Tool; detail: StepDetail; 
   </>
 }
 
-function StepBody({ tool, detail, failed, retry, disclosures }: {
-  tool: Tool; detail?: StepDetail; failed: boolean; retry: () => void; disclosures: Disclosures
+function StepBody({ tool, detail, failed, retry }: {
+  tool: Tool; detail?: StepDetail; failed: boolean; retry: () => void
 }) {
   if (failed) return <p className={`${label} flex flex-wrap items-center gap-x-2`}>could not load this step.<Button onClick={(event) => {
     // The button goes away when the read starts again: keep focus in the step.
@@ -123,22 +145,13 @@ function StepBody({ tool, detail, failed, retry, disclosures }: {
   }}>retry</Button></p>
   if (!detail) return <p className={label}>loading…</p>
   const shown = parts(detail)
-  // The full output repeats only the parts the preview cut.
-  const clipped = shown.filter((part) => preview(part.text).clipped)
-  const full = disclosureId.full(tool.call_id)
+  const name = toolLabel(tool.name)
   return <div className="grid min-w-0 gap-2">
-    {shown.map((part) => <div className="grid min-w-0 gap-1" key={part.name}>
+    {shown.map((part) => <div className="grid min-w-0 gap-1" key={part.name} data-disclosure={disclosureId.code(tool.call_id, part.name)}>
       <p className={label}>{part.name}</p>
-      <pre className={previewStyle}>{preview(part.text).text}</pre>
+      <CodeBlock className="text-xs!" label={`${name} ${part.name}`}>{part.text}</CodeBlock>
     </div>)}
     <StepFacts tool={tool} detail={detail} outputs={shown.length - 1} />
-    {clipped.length > 0 && <details className="min-w-0" open={disclosures.isOpen(full)} onToggle={(event) => disclosures.setOpen(full, event.currentTarget.open)}>
-      <summary className={`${summaryStyle} w-fit! py-0! items-center!`} data-disclosure={full}><span>full output · {size(clipped)}</span><Glyph name="chevron" /></summary>
-      {disclosures.isOpen(full) && <div className="grid min-w-0 gap-2 pt-1">{clipped.map((part) => <div className="grid min-w-0 gap-1" key={part.name} data-disclosure={disclosureId.code(tool.call_id, part.name)}>
-        <p className={label}>{part.name}</p>
-        <CodeBlock className={fullStyle} label={`${tool.name} ${part.name}`}>{part.text}</CodeBlock>
-      </div>)}</div>}
-    </details>}
   </div>
 }
 
@@ -161,22 +174,39 @@ function useLoaded<T>(cache: Map<string, T>, key: string, id: string, read?: Rea
 }
 
 const cut = (text: string, max = 80) => text.length > max ? `${text.slice(0, max)}…` : text
-// A canceled step's result that only says it was canceled repeats the status word.
-const restates = (tool: Tool) => tool.status === 'canceled' && /^[\w ]{0,30}cancell?ed\.?$/i.test(tool.result?.trim() ?? '')
+// Drop result text that only restates the status word, and strip a leading status prefix (`Failed: timeout` -> `timeout`).
+function stepResult(tool: Tool): string | null {
+  const raw = tool.result?.trim()
+  if (!raw) return null
+  if (tool.status === 'canceled') {
+    if (/^(?:(?:tool |command )?(?:execution )?)?cancell?ed\.?$/i.test(raw)) return null
+    return raw.replace(/^cancell?ed\s*[:\-–—]\s*/i, '').trim() || null
+  }
+  if (tool.status === 'error') {
+    if (/^(?:(?:tool |command )?(?:execution )?)?(?:failed|error)\.?$/i.test(raw)) return null
+    return raw.replace(/^(?:failed|error)\s*[:\-–—]\s*/i, '').trim() || null
+  }
+  if (tool.status === 'running' && /^(?:(?:tool |command )?(?:execution )?)?running\.?$/i.test(raw)) return null
+  return raw
+}
 
-// The visible line is clamped to two lines; the accessible name is its own short text (name, status word, time, then the
-// cut argument and result), outside the clamp, so a long argument is neither read in full nor laid out past the clip.
-function StepSummary({ tool, children }: { tool: Tool; children?: ReactNode }) {
+// Closed, the visible line clamps to two lines; open, the body shows arguments and result in full, so the summary keeps
+// only the label. The accessible name is its own short text outside the clamp, so a long argument is neither read in full
+// nor laid out past the clip.
+function StepSummary({ tool, open = false, children }: { tool: Tool; open?: boolean; children?: ReactNode }) {
+  const name = toolLabel(tool.name)
   const word = statusWord[tool.status]
-  const visibleWord = tool.status === 'error' || tool.status === 'canceled'
-  const result = restates(tool) ? null : tool.result
+  const visibleWord = tool.status !== 'done'
+  const args = tool.args?.trim() ? tool.args : null
+  const result = stepResult(tool)
   return <>
-    <span className="sr-only">{tool.name}, {word}<Time tool={tool} spoken />{tool.args != null && `, ${cut(tool.args)}`}{result && `, ${cut(result)}`}</span>
+    <span className="sr-only">{name}, {word}<Time tool={tool} spoken />{args && `, ${cut(args)}`}{result && `, ${cut(result)}`}</span>
     <Mark status={tool.status} />
     <span className="line-clamp-2 min-w-0 flex-1 wrap-anywhere" aria-hidden="true">
-      <span className="text-fg">{tool.name}</span>{tool.args != null && <span>({tool.args})</span>}
-      {visibleWord && <span className={tool.status === 'error' ? 'text-danger' : ''}> {word}</span>}
-      {result && <span> {result}</span>}
+      {/* Open, the body below shows the full arguments and result: name and status alone. */}
+      <span className="text-fg">{name}</span>{!open && args && <span> {args}</span>}
+      {visibleWord && <> · <span className={tool.status === 'error' ? 'text-danger' : ''}>{word}</span>{!open && result && <span>: {result}</span>}</>}
+      {!open && !visibleWord && result && <span> → {result}</span>}
     </span>
     <span className="contents" aria-hidden="true"><Time tool={tool} /></span>
     {children}
@@ -189,43 +219,30 @@ function Step({ tool, read, cache, disclosures }: { tool: Tool; read?: Readers; 
   const loaded = useLoaded(cache.steps, `${tool.call_id}:${tool.status}`, tool.call_id, open && tool.detail ? read?.step : undefined)
   // When a running step ends, its running detail stays on screen until the final one arrives.
   const detail = loaded.value ?? cache.steps.get(`${tool.call_id}:running`)
-  if (!read || !tool.detail) return <li className="agent-step relative box-border flex min-h-target-pointer items-start gap-[6px] px-[4px] py-[10px] pointer-coarse:min-h-target-coarse pointer-coarse:py-[12px]">
-    <StepSummary tool={tool} />
+  if (!read || !tool.detail) return <li className="agent-step relative box-border flex min-h-target-pointer items-start gap-[6px] px-[4px] py-[11px] pointer-coarse:min-h-target-coarse pointer-coarse:py-[13px]">
+    <StepSummary tool={tool}><span className="mt-[3px] size-[13px] flex-none" aria-hidden="true" /></StepSummary>
   </li>
   return <li className="agent-step min-w-0"><details className="min-w-0" open={open} onToggle={(event) => disclosures.setOpen(id, event.currentTarget.open)}>
-    <summary className={summaryStyle} data-disclosure={id}><StepSummary tool={tool}><Glyph name="chevron" /></StepSummary></summary>
-    {open && <div className="min-w-0 pt-[6px] pb-3 ps-[23px] pe-[4px]"><StepBody tool={tool} detail={detail} failed={loaded.failed} retry={loaded.retry} disclosures={disclosures} /></div>}
+    <summary className={summaryStyle} data-disclosure={id}><StepSummary tool={tool} open={open}><Glyph name="chevron" /></StepSummary></summary>
+    {open && <div className="min-w-0 px-[4px] pt-[6px] pb-3"><StepBody tool={tool} detail={detail} failed={loaded.failed} retry={loaded.retry} /></div>}
   </details></li>
 }
 
-// A reasoning block's preview, by the server's rule for its row (`steps.reasoning_view`): the first 280 characters (code
-// points), cut back to the last space, tab, or newline in their last 20 when there is one, then the cut marker. A
-// committed row's text is that preview already.
-const reasoningChars = 280
-const reasoningWord = 20
-function reasoningPreview(reasoning: Reasoning) {
-  if (!reasoning.live) return { text: reasoning.text, clipped: reasoning.clipped }
-  const chars = Array.from(reasoning.text.trim())
-  if (chars.length <= reasoningChars) return { text: chars.join(''), clipped: false }
-  const kept = chars.slice(0, reasoningChars)
-  const space = Math.max(...[' ', '\t', '\n'].map((c) => kept.lastIndexOf(c)))
-  const end = space >= reasoningChars - reasoningWord && space > 0 ? space : reasoningChars
-  return { text: `${kept.slice(0, end).join('').trimEnd()}…`, clipped: true }
-}
 // The one-line label and the accessible name: one line, without the `**` pairs of a Codex summary's bold title.
 const oneLine = (text: string) => text.replace(/\*\*(.+?)\*\*/g, '$1').replace(/\s+/g, ' ').trim()
-const fullTextStyle = `${readingStyle} m-0 max-h-[24rem] overflow-y-auto whitespace-pre-wrap text-muted outline-none focus-visible:focus-indicator`
+const reasoningBodyStyle = 'm-0 whitespace-pre-wrap wrap-anywhere text-xs text-muted outline-none focus-visible:focus-indicator'
 
-// The full text: a live block's own, a committed block's read once it opens. When a live block commits, its text stays
-// until the read answers, so the region keeps its node, height, scroll offset, and focus.
-function FullReasoning({ reasoning, read, cache }: { reasoning: Reasoning; read?: Readers; cache: DetailCache }) {
-  const loaded = useLoaded(cache.reasoning, reasoning.id, reasoning.id, reasoning.live ? undefined : read?.reasoning)
+// The full text: a live block's own, an unclipped committed block's own, or a clipped committed block's read once it opens.
+// When a live block commits, its text stays until the read answers, so the region keeps its node and focus.
+function ReasoningBody({ reasoning, read, cache }: { reasoning: Reasoning; read?: Readers; cache: DetailCache }) {
+  const needsRead = !reasoning.live && reasoning.clipped && !!read?.reasoning
+  const loaded = useLoaded(cache.reasoning, reasoning.id, reasoning.id, needsRead ? read?.reasoning : undefined)
   if (reasoning.live) cache.shown.set(reasoning.id, reasoning.text.trim())
   else if (loaded.value) cache.shown.delete(reasoning.id)
-  const text = reasoning.live ? reasoning.text.trim() : loaded.value?.text ?? cache.shown.get(reasoning.id)
-  // Text that changes other than by growing (a late redaction) gets a new region: when the old text had a scrollbar and
-  // the new one does not, WebKit lays it out again without the bar but keeps its old height around it. The new node takes
-  // focus back through its disclosure id.
+  const text = reasoning.live ? reasoning.text.trim()
+    : !needsRead ? reasoning.text.trim()
+    : loaded.value?.text ?? cache.shown.get(reasoning.id)
+  // Text that changes other than by growing (a late redaction) gets a new region so focus restores cleanly.
   const last = useRef({ text, generation: 0 })
   if (text != null && last.current.text != null && !text.startsWith(last.current.text)) last.current.generation += 1
   if (text != null) last.current.text = text
@@ -234,56 +251,59 @@ function FullReasoning({ reasoning, read, cache }: { reasoning: Reasoning; read?
     loaded.retry()
   }}>retry</Button></p>
   if (text == null) return <p className={label}>loading…</p>
-  // Plain text, never Markdown: the model's text must not become links or markup. It scrolls with the keyboard.
-  return <div key={last.current.generation} className={fullTextStyle} tabIndex={0} role="region" aria-label="full reasoning" data-disclosure={disclosureId.code(reasoning.id, 'text')}>{text}</div>
+  // Plain text, never Markdown: the model's text must not become links or markup.
+  return <div key={last.current.generation} className={reasoningBodyStyle} tabIndex={0} role="region" aria-label="reasoning" data-disclosure={disclosureId.code(reasoning.id, 'text')}>{text}</div>
 }
 
 function ReasoningStep({ reasoning, streaming, read, cache, disclosures }: {
   reasoning: Reasoning; streaming: boolean; read?: Readers; cache: DetailCache; disclosures: Disclosures
 }) {
   const id = disclosureId.step(reasoning.id)
-  const full = disclosureId.full(reasoning.id)
   const open = disclosures.isOpen(id)
-  const preview = reasoningPreview(reasoning)
-  const line = oneLine(preview.text)
+  const line = oneLine(reasoning.text)
   return <li className="agent-step min-w-0"><details className="min-w-0" open={open} onToggle={(event) => disclosures.setOpen(id, event.currentTarget.open)}>
     <summary className={summaryStyle} data-disclosure={id}>
       <span className="sr-only">reasoning{reasoning.summary && ', summary'}{line && `, ${cut(line)}`}</span>
-      <span className={`${markStyle} [&>.glyph]:size-[13px]`}>{streaming ? spinner : <Glyph name="more" />}</span>
+      <span className={`${markStyle} [&>.glyph]:size-[13px]`}>{streaming ? spinner : <Glyph name="explainer" />}</span>
       <span className="line-clamp-2 min-w-0 flex-1 wrap-anywhere" aria-hidden="true">
-        {/* Open, the body below shows the preview: the label alone. */}
+        {/* Open, the body below shows the full text: the label alone. */}
         <span className="text-fg">reasoning</span>{reasoning.summary && <span> summary</span>}{line && !open && <span> {line}</span>}
       </span>
       <Glyph name="chevron" />
     </summary>
-    {open && <div className="grid min-w-0 gap-2 pt-[6px] pb-3 ps-[23px] pe-[4px]">
-      <p className={`${readingStyle} m-0 whitespace-pre-wrap text-muted`}>{preview.text}</p>
-      {preview.clipped && <details className="min-w-0" open={disclosures.isOpen(full)} onToggle={(event) => disclosures.setOpen(full, event.currentTarget.open)}>
-        <summary className={`${summaryStyle} w-fit! py-0! items-center!`} data-disclosure={full}><span>full reasoning</span><Glyph name="chevron" /></summary>
-        {disclosures.isOpen(full) && <div className="min-w-0 pt-1"><FullReasoning reasoning={reasoning} read={read} cache={cache} /></div>}
-      </details>}
-    </div>}
+    {open && <div className="min-w-0 px-[4px] pt-[6px] pb-3"><ReasoningBody reasoning={reasoning} read={read} cache={cache} /></div>}
   </details></li>
-}
-
-function groupLabel(steps: StepRow[], streaming: boolean) {
-  const tools = steps.flatMap((step) => step.kind === 'tool' ? [step.tool] : [])
-  const running = tools.filter((tool) => tool.status === 'running')
-  const count = `${steps.length} ${steps.length === 1 ? 'step' : 'steps'}`
-  if (running.length) return `running ${[...new Set(running.map((tool) => tool.name))].join(', ')}… · ${count}`
-  if (streaming) return `reasoning… · ${count}`
-  const failed = tools.filter((tool) => tool.status === 'error').length
-  const canceled = tools.filter((tool) => tool.status === 'canceled').length
-  const timed = tools.filter((tool) => tool.duration_ms != null)
-  return [count, failed && `${failed} failed`, canceled && `${canceled} canceled`,
-    timed.length > 0 && duration(timed.reduce((sum, tool) => sum + tool.duration_ms!, 0))].filter(Boolean).join(' · ')
 }
 
 function groupStatus(steps: StepRow[], streaming: boolean): ToolStatus {
   const tools = steps.flatMap((step) => step.kind === 'tool' ? [step.tool] : [])
   if (streaming || tools.some((tool) => tool.status === 'running')) return 'running'
   if (tools.some((tool) => tool.status === 'error')) return 'error'
-  return tools.length && tools.every((tool) => tool.status === 'canceled') ? 'canceled' : 'done'
+  return tools.some((tool) => tool.status === 'canceled') ? 'canceled' : 'done'
+}
+
+function groupLabel(steps: StepRow[], streaming: boolean, status: ToolStatus): { head: string; tail: string[] } {
+  const tools = steps.flatMap((step) => step.kind === 'tool' ? [step.tool] : [])
+  const reasonings = steps.length - tools.length
+  const counts = [
+    tools.length > 0 && `${tools.length} ${tools.length === 1 ? 'tool' : 'tools'}`,
+    reasonings > 0 && `${reasonings} reasoning`,
+  ].filter((part): part is string => Boolean(part))
+  const running = tools.filter((tool) => tool.status === 'running')
+  if (running.length) {
+    const names = [...new Set(running.map((tool) => toolLabel(tool.name)))].join(', ')
+    return { head: `running ${names}`, tail: steps.length > 1 ? counts : [] }
+  }
+  if (streaming) return { head: 'reasoning', tail: steps.length > 1 ? counts : [] }
+  const failed = tools.filter((tool) => tool.status === 'error').length
+  const canceled = tools.filter((tool) => tool.status === 'canceled').length
+  const timed = tools.filter((tool) => tool.duration_ms != null)
+  const total = timed.length > 0 ? duration(timed.reduce((sum, tool) => sum + tool.duration_ms!, 0)) : ''
+  const parts = status === 'canceled'
+    ? [total ? `stopped after ${total}` : 'stopped', ...counts, canceled < tools.length && `${canceled} canceled`]
+    : [total && `worked ${total}`, ...counts, failed && `${failed} failed`, canceled && `${canceled} canceled`]
+  const [head = '', ...tail] = parts.filter((part): part is string => Boolean(part))
+  return { head, tail }
 }
 
 // `streaming`: the id of the reasoning block that streams now, if any.
@@ -294,14 +314,14 @@ export function ActivityGroup({ steps, streaming, read, cache, disclosures }: {
   const open = disclosures.groupOpen(members)
   const thinking = !!streaming && members.includes(streaming)
   const status = groupStatus(steps, thinking)
-  const text = groupLabel(steps, thinking)
+  const { head, tail } = groupLabel(steps, thinking, status)
   // A closed running group still shows how long its oldest running step has run.
   const since = steps.find((step): step is Extract<StepRow, { kind: 'tool' }> => step.kind === 'tool' && step.tool.status === 'running'
     && !!step.tool.started_at && Number.isFinite(Date.parse(step.tool.started_at)))?.tool.started_at
   return <li className="agent-tool-group -mt-[14px] min-w-0 font-mono text-xs text-muted"><details open={open} onToggle={(event) => disclosures.setGroupOpen(members, event.currentTarget.open)}>
-    <summary className={`${summaryStyle} w-fit! max-w-full`} data-disclosure={disclosureId.group(members)}>
+    <summary className={summaryStyle} data-disclosure={disclosureId.group(members)}>
       <Mark status={status} />
-      <span className="min-w-0 wrap-anywhere tabular-nums">{text}{since && <span aria-hidden="true"> · <Elapsed since={since} /></span>}</span>
+      <span className="min-w-0 flex-1 wrap-anywhere tabular-nums">{head}{since && <span aria-hidden="true"> · <Elapsed since={since} /></span>}{tail.length > 0 && ` · ${tail.join(' · ')}`}</span>
       <Glyph name="chevron" />
     </summary>
     {/* A closed group renders no steps: a 256-step turn costs nothing until it is opened. */}

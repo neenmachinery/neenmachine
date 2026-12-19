@@ -35,6 +35,7 @@ from .main_service import MainThreadService
 from .main_thread import StopRefused
 from .mcp_servers import SCOPE, AddServer, Revisioned, SetEnabled, check_target
 from .memory import ENTRY_ID, REVISION, VERSION_ID, Memory
+from .requests_view import MESSAGE_ID, Requests
 from .watch_runner import ActivityUnavailable
 from .zeta_client import Problem
 
@@ -156,6 +157,7 @@ Server = Annotated[str, Path(min_length=1, max_length=64)]
 MCP = "/mcp-servers"
 EntryId = Annotated[str, Path(pattern=f"^{ENTRY_ID}$")]
 VersionId = Annotated[str, Path(pattern=f"^{VERSION_ID}$")]
+MessageId = Annotated[str, Path(pattern=f"^{MESSAGE_ID}$")]
 Provider = Literal["claude", "codex"]
 
 
@@ -363,6 +365,20 @@ async def memory_change(body: MemoryChange, request: Request):
 @router.get("/memory/prompt")
 async def memory_prompt(request: Request):
     return await memory(request).prompt()
+
+
+def requests_view(request: Request) -> Requests:
+    return request.app.state.requests
+
+
+@router.get("/requests")
+async def requests_overview(request: Request):
+    return await requests_view(request).overview()
+
+
+@router.get("/requests/inbox/{message_id}")
+async def requests_inbox_detail(message_id: MessageId, request: Request):
+    return await requests_view(request).inbox_detail(message_id)
 
 
 # Watchers: reads for the agent (registry `watch.*`) and the web view. The

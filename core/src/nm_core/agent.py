@@ -66,6 +66,13 @@ MEMORY_FEATURES = (
     "project_writes_v1",
     "state_read_v1",
 )
+# The requests view (NM-260 E2) asks for these on its own controller
+# connection, never on the resident one, so an engine without them only
+# turns that view off.
+REQUESTS_FEATURES = (
+    "projects",
+    "state_read_v1",
+)
 EVENT_LIMIT = 200
 # Host events (watchers, notices) are admitted only within this share of
 # EVENT_LIMIT, so the rest stays for the operator's web and iMessage events.

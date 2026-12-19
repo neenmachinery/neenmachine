@@ -289,14 +289,16 @@ const isSource = (row: any) => text(row?.session_id) && count(row.seq_start) && 
 const isVersion = (row: any): boolean => text(row?.version) && nullableText(row.created_at) && text(row.kind)
   && list(row.operations, (op) => text(op?.type) && flag(op.automatic) && text(op.reason) && list(op.entry_ids, text))
 
-// A refused memory read carries its code (`turn_running`, `memory_unsupported`, ...) like a refused write.
-const memoryRead = <T,>(path: string, signal: AbortSignal, valid: (body: any) => boolean) =>
-  call(`/memory${path}`, { signal }, 20_000, async (response) => {
+// A refused read carries its code (`turn_running`, `memory_unsupported`, `requests_unsupported`, ...) like a refused write.
+const typedRead = <T,>(prefix: string, path: string, signal: AbortSignal, valid: (body: any) => boolean) =>
+  call(`${prefix}${path}`, { signal }, 20_000, async (response) => {
     if (response.ok) return readJson<T>(response, valid)
     const error = await response.json().catch(() => null)
     throw new MainRefusal(response.status, text(error?.code) ? error.code : '', error?.retryable === true,
       text(error?.detail) ? error.detail : `request failed (${response.status})`)
   })
+const memoryRead = <T,>(path: string, signal: AbortSignal, valid: (body: any) => boolean) => typedRead<T>('/memory', path, signal, valid)
+const requestsRead = <T,>(path: string, signal: AbortSignal, valid: (body: any) => boolean) => typedRead<T>('/requests', path, signal, valid)
 
 export const readMemory = (signal: AbortSignal) => memoryRead<MemoryOverview>('', signal, (body) => text(body?.revision)
   && absentOr(body.automatic, flag)
@@ -312,3 +314,40 @@ export const readMemoryPrompt = (signal: AbortSignal) => memoryRead<MemoryPrompt
   && nullableText(body.block) && (body.bytes === null || count(body.bytes)) && count(body.cap) && nullableText(body.last_resume_at))
 export const changeMemory = (body: MemoryChange) =>
   post<{ revision: string }>('/memory/changes', 200, (result) => text(result?.revision), body)
+
+// ---- requests (NM-260 E2): relay inbox items and open attention items (read-only) ----------------------------------
+export const inboxKinds = ['bug_report', 'change_request', 'question', 'info', 'reply'] as const
+export const inboxStatuses = ['new', 'claimed', 'done'] as const
+export const inboxAuthorities = ['information', 'trusted_assignment'] as const
+export const attentionKinds = ['decision', 'deferred', 'answer', 'decided'] as const
+export type InboxKind = typeof inboxKinds[number]
+export type InboxStatus = typeof inboxStatuses[number]
+export type InboxAuthority = typeof inboxAuthorities[number]
+export type AttentionKind = typeof attentionKinds[number]
+export type RequestInboxItem = {
+  id: string; origin: 'relay'; sender: string; kind: InboxKind; title: string
+  created_at: string | null; updated_at: string | null; status: InboxStatus
+  authority: InboxAuthority; has_body: boolean
+}
+export type RequestInboxDetail = RequestInboxItem & { body: string; truncated: boolean }
+export type RequestAttentionItem = {
+  id: string; kind: AttentionKind; title: string; requires_action: boolean
+  session_id: string | null; created_at: string | null; updated_at: string | null
+}
+export type RequestsOverview = {
+  project_id: string; inbox: RequestInboxItem[]; attention: RequestAttentionItem[]
+}
+
+const isRequestInbox = (row: any): boolean => text(row?.id) && row.origin === 'relay'
+  && text(row.sender) && inboxKinds.includes(row.kind) && text(row.title)
+  && nullableText(row.created_at) && nullableText(row.updated_at) && inboxStatuses.includes(row.status)
+  && inboxAuthorities.includes(row.authority) && flag(row.has_body)
+const isRequestAttention = (row: any): boolean => text(row?.id) && attentionKinds.includes(row.kind)
+  && text(row.title) && flag(row.requires_action) && nullableText(row.session_id)
+  && nullableText(row.created_at) && nullableText(row.updated_at)
+
+export const readRequests = (signal: AbortSignal) => requestsRead<RequestsOverview>('', signal, (body) => text(body?.project_id)
+  && list(body.inbox, isRequestInbox) && list(body.attention, isRequestAttention))
+export const readRequestInboxDetail = (id: string, signal: AbortSignal) =>
+  requestsRead<RequestInboxDetail>(`/inbox/${encodeURIComponent(id)}`, signal,
+    (body) => isRequestInbox(body) && body.id === id && text(body.body) && flag(body.truncated))
