@@ -60,7 +60,8 @@ function AttachedFile({ file }: { file: Attachment }) {
   </figure>
 }
 
-// Quiet copy icon over the reply's end padding: it takes no vertical space. A 28 px box with a 40/44 px hit area.
+// Quiet copy icon over the reply's end padding: it takes no vertical space. A 28 px box with a 40/44 px hit area that
+// grows toward the text, never past the column's end (under the scrollbar).
 // Hover devices show it on row hover or keyboard focus; touch shows it always, muted. A failed copy shows its text.
 function MessageCopy({ source }: { source: string }) {
   const { status, copy } = useCopy(source)
@@ -68,17 +69,18 @@ function MessageCopy({ source }: { source: string }) {
   const failed = !!status && !copied
   return <div className={`agent-copy absolute -top-[3px] end-0 z-1 flex items-center gap-1 ${failed ? '' : '[@media(hover:hover)_and_(pointer:fine)]:opacity-0'} group-hover:opacity-100 group-focus-within:opacity-100 motion-safe:transition-opacity motion-safe:duration-120 motion-safe:ease-out`}>
     {failed && <span className="bg-toolbar px-1.5 py-0.5 font-mono text-2xs text-danger">{status}</span>}
-    <IconButton className="relative size-7! min-h-0! min-w-0! bg-canvas! before:absolute before:-inset-1.5 before:content-[''] pointer-coarse:before:-inset-2" aria-label="Copy message" title={copied ? 'Copied' : 'Copy message'} onClick={() => void copy()}>
+    <IconButton className="relative size-7! min-h-0! min-w-0! bg-canvas! before:absolute before:-inset-y-1.5 before:-start-3 before:end-0 before:content-[''] pointer-coarse:before:-inset-y-2 pointer-coarse:before:-start-4" aria-label="Copy message" title={copied ? 'Copied' : 'Copy message'} onClick={() => void copy()}>
       <Glyph name={copied ? 'done' : 'series'} />
     </IconButton>
     <span className="agent-copy-status sr-only" role="status">{status}</span>
   </div>
 }
 
-// A centered column in a scroller with a stable scrollbar gutter on both edges, inside an `@container` as wide as the
-// composer's column. 100cqw - 100% is the gutter pair, whatever the engine draws (none for overlay scrollbars): the
-// column takes it off its width and padding, so its text edges match the composer's at every width.
-export const scrollColumn = 'mx-auto box-border w-full max-w-[calc(46rem_-_(100cqw_-_100%))] px-[calc(var(--spacing-gutter)_-_(100cqw_-_100%)_/_2)]'
+// A column in a scroller with a stable scrollbar gutter, inside an `@container` as wide as the composer's column: it
+// takes the composer's width and left edge from the container (centered, at most 46rem), and 100cqw - 100% (the gutter,
+// whatever the engine draws; none for overlay scrollbars) comes off its width and end padding. So its text edges match
+// the composer's at every width, and it never reaches under the scrollbar.
+export const scrollColumn = 'box-border w-[calc(min(46rem,100cqw)_-_(100cqw_-_100%))] ms-[max(0px,calc((100cqw_-_46rem)_/_2))] ps-gutter pe-[calc(var(--spacing-gutter)_-_(100cqw_-_100%))]'
 
 export type TranscriptView = {
   messages: Message[]; live: Step[]; partial?: { id: string; text: string }; running: boolean; loaded: boolean
@@ -106,7 +108,7 @@ export function AgentTranscript({ view, sending, read }: { view: TranscriptView;
     partial?.text.length, thinking].join(':')
   const { disclosures, list, scroll, showJump, onScroll, jumpToBottom, rendered } = useTranscriptDisclosures(groups, content, live.length > 0, hasRows)
 
-  return <div className="@container relative flex min-h-0 flex-1"><div className="agent-history relative flex min-h-0 flex-1 flex-col overflow-auto overscroll-contain [overflow-anchor:none] [scrollbar-gutter:stable_both-edges] focus-visible:-outline-offset-[8px]" ref={scroll} role="region" aria-label="message history" tabIndex={0}
+  return <div className="@container relative flex min-h-0 flex-1"><div className="agent-history relative flex min-h-0 flex-1 flex-col overflow-auto overscroll-contain [overflow-anchor:none] [scrollbar-gutter:stable] focus-visible:-outline-offset-[8px]" ref={scroll} role="region" aria-label="message history" tabIndex={0}
     onScroll={onScroll}>
     {hasRows ? <ol className={`${scrollColumn} my-0 flex flex-none list-none flex-col gap-[26px] pt-[28px] pb-[44px] [.agent-dock_&]:gap-[18px] [.agent-dock_&]:pt-[18px] [.agent-dock_&]:pb-[28px] [@media(max-width:700px)]:gap-[20px] [@media(max-width:700px)]:pt-[18px] [@media(max-width:700px)]:pb-[28px]`} role="list" ref={list}>
       {rows.map((row) => {

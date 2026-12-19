@@ -165,7 +165,7 @@ function Search({ query }: { query: string }) {
   }, [query])
   const current = result?.q === query ? result : undefined
   // The transcript's column and gutter, so results keep the composer's edges.
-  return <div className="@container flex min-h-0 flex-1 flex-col"><div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable_both-edges]" role="region" aria-label="search results" tabIndex={0}>
+  return <div className="@container flex min-h-0 flex-1 flex-col"><div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]" role="region" aria-label="search results" tabIndex={0}>
     <div className={`${scrollColumn} [&_.page-state]:max-w-none [&_.page-state]:px-0 [&_.page-state_p]:leading-(--text-base--line-height)!`}>
       {current?.error ? <StateMessage role="alert" message="cannot search the main thread." />
         : !current?.hits ? <StateMessage message="searching…" />
