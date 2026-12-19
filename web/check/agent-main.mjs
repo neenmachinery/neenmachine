@@ -1055,8 +1055,15 @@ async function scenarios(browser, origin, viewport) {
   })
 
   await step('legacy history: read-only list and detail, focus returns', async (page) => {
-    await page.getByRole('link', { name: 'legacy history' }).focus()
-    await page.keyboard.press('Enter')
+    // Below 1000 px the panel links fold into the "agent panels" menu.
+    if (phone) {
+      await page.getByRole('button', { name: 'agent panels' }).click()
+      await page.getByRole('menuitem', { name: 'legacy history' }).focus()
+      await page.keyboard.press('Enter')
+    } else {
+      await page.getByRole('link', { name: 'legacy history' }).focus()
+      await page.keyboard.press('Enter')
+    }
     await page.waitForFunction(() => document.activeElement?.id === 'legacy-history-title')
     assert.equal(await page.evaluate(() => getComputedStyle(document.activeElement).outlineOffset), '3px', 'the heading ring keeps off its glyphs')
     await page.locator('[data-conversation="old-2"]').getByText('archived', { exact: true }).waitFor()
@@ -1079,7 +1086,8 @@ async function scenarios(browser, origin, viewport) {
     await page.goBack()
     await page.waitForFunction(() => document.activeElement?.getAttribute('data-conversation') === 'old-2')
     await page.getByRole('button', { name: 'back to main agent' }).click()
-    await page.waitForFunction(() => document.activeElement?.textContent === 'legacy history')
+    await page.waitForFunction((phone) => phone ? document.activeElement?.getAttribute('aria-label') === 'agent panels'
+      : document.activeElement?.textContent === 'legacy history', phone)
     assert.deepEqual(fx.writes, [])
   })
 }
@@ -1091,9 +1099,11 @@ async function edges(browser, origin) {
     reset({ broken: true })
     const { context, page } = await openBare(browser, { width, height: width < 700 ? 844 : 900 }, origin)
     try {
-      await page.getByText('cannot load the main thread').waitFor()
+      // One wording for the state: the header badge and the body say the same words.
+      await page.locator('[role=alert]', { hasText: 'cannot load the main thread. retrying…' }).waitFor()
+      assert.equal(await page.locator('[role=status]').first().textContent(), 'cannot load the main thread. retrying…')
       await page.getByText('sending is off until the thread loads.').waitFor()
-      assert.equal(await page.getByText('loading the main thread').count(), 0)
+      assert.equal(await page.getByText('loading main thread').count(), 0)
     } finally { await context.close() }
     console.log(`  pass ${engine} ${width} load error: the composer says sending is off`)
   }
@@ -1195,7 +1205,7 @@ try {
         const { context, page } = name in before ? await openBare(browser, viewport, origin) : await open(browser, viewport, 'light', origin)
         try {
           if (name === 'empty') await page.getByText('no messages yet').waitFor()
-          if (name === 'load-error') await page.getByText('cannot load the main thread').waitFor()
+          if (name === 'load-error') await page.locator('[role=alert]', { hasText: 'cannot load the main thread' }).waitFor()
           await run(page)
           await capture(page, `${name}-${width}`)
         } finally { await context.close() }
@@ -1217,7 +1227,10 @@ try {
           await openSteps(page)
           assert.deepEqual(await overflow(page), [], `${engine.name()} ${width} ${colorScheme}: open steps overflow`)
           assert.deepEqual(await fonts(page), [], `${engine.name()} ${width} ${colorScheme}: open steps fonts`)
-          await page.getByRole('link', { name: 'legacy history' }).click()
+          if (width < 1000) {
+            await page.getByRole('button', { name: 'agent panels' }).click()
+            await page.getByRole('menuitem', { name: 'legacy history' }).click()
+          } else await page.getByRole('link', { name: 'legacy history' }).click()
           await page.getByRole('link', { name: /backup follow-up/ }).waitFor()
           assert.deepEqual(await overflow(page), [], `${engine.name()} ${width} ${colorScheme}: history overflow`)
           assert.deepEqual(await fonts(page), [], `${engine.name()} ${width} ${colorScheme}: history fonts`)

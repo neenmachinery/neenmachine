@@ -57,11 +57,13 @@ function warningLines(warnings: Warning[]) {
   return [...top.values()].map((row) => `${metricLabel(row.metric)} at ${row.percent}% of the daily limit (${row.day})`)
 }
 
-// What a block means for the reader. A limit block shows no lower warnings: the limit is already reached.
+// What a block means for the reader: the consequence, then (not on the phone, to keep the transcript tall) what still works.
+// A limit block shows no lower warnings: the limit is already reached.
 function blockDetail(kind: BlockKind) {
-  return kind === 'transport' ? 'showing committed messages only. you can still send: a message waits here and retries until the agent takes it.'
-    : kind === 'configuration' ? 'sending is off until the engine configuration is fixed. queued messages stay queued and you can cancel them.'
-    : 'sending is off until the reset. queued messages stay queued.'
+  const [lead, rest] = kind === 'transport' ? ['showing committed messages only.', 'you can still send: a message waits here and retries until the agent takes it.']
+    : kind === 'configuration' ? ['sending is off until the engine configuration is fixed.', 'queued messages stay queued and you can cancel them.']
+    : ['sending is off until the reset.', 'queued messages stay queued.']
+  return <>{lead}<span className="max-[700px]:hidden"> {rest}</span></>
 }
 
 // Usage warnings aligned to the transcript column; blocks state reason in the header badge and consequence in the composer.
