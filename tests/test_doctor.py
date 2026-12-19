@@ -608,15 +608,20 @@ def test_doctor_checks_serve_and_launch_agreement(
         )
 
     monkeypatch.setattr("nm_platform.doctor.latest_backup", latest_backup)
+    failed: list[str] = []
     assert cli.doctor(
         tmp_path,
         tmp_path,
         {"artifacts": artifacts},
         config,
         lambda: lambda name: (tmp_path / f"{name}.plist", "running"),
+        failed,
     ) == (0 if drift in {None, "github rate limit"} else 1)
     output = capsys.readouterr().out
     assert diagnostic in output
+    # Exactly the subjects of the failing lines, without their details.
+    assert bool(failed) == (drift not in {None, "github rate limit"})
+    assert all(f"\n{name}: " in f"\n{output}" for name in failed)
     if drift is None:
         assert "(24.0h old)" in output
     if drift == "reset":

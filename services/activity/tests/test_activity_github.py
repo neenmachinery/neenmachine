@@ -19,6 +19,8 @@ def requests(tmp_path, monkeypatch):
     sent, titles = [], {}
 
     def get(endpoint, accept=None, environ=None, *, deadline=None):
+        if "/actions/runs?" in endpoint:
+            return {"workflow_runs": []}, {}
         sent.append(endpoint)
         title = titles[int(endpoint.rsplit("/", 1)[1])]
         if isinstance(title, Exception):
@@ -54,7 +56,7 @@ def test_map_user_events(requests, monkeypatch):
     rows.insert(0, {**rows[0], "id": "916", "repo": {"name": "example-org/.."}})
     monkeypatch.setattr(github, "user_events", lambda cursor: (rows, "916"))
     events, cursor = github.poll(None)
-    assert cursor == "916"
+    assert json.loads(cursor) == {"events": "916", "ci": {}}
     assert [
         (
             event.kind,

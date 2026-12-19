@@ -21,6 +21,8 @@ KINDS = {
         "push",
         "create",
         "release",
+        "ci_failed",
+        "ci_fixed",
     ),
     "linear": (
         "issue_created",
@@ -36,6 +38,10 @@ KINDS = {
         "service_up",
         "disk_low",
         "artifact_uploaded",
+        "doctor_failed",
+        "doctor_ok",
+        "backup_stale",
+        "backup_ok",
         *TASK_KINDS,
     ),
 }
