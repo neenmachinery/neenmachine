@@ -69,7 +69,7 @@ function MessageCopy({ source }: { source: string }) {
   const failed = !!status && !copied
   return <div className={`agent-copy absolute -top-[3px] end-0 z-1 flex items-center gap-1 ${failed ? '' : '[@media(hover:hover)_and_(pointer:fine)]:opacity-0'} group-hover:opacity-100 group-focus-within:opacity-100 motion-safe:transition-opacity motion-safe:duration-120 motion-safe:ease-out`}>
     {failed && <span className="bg-toolbar px-1.5 py-0.5 font-mono text-2xs text-danger">{status}</span>}
-    <IconButton className="relative size-7! min-h-0! min-w-0! bg-canvas! before:absolute before:-inset-y-1.5 before:-start-3 before:end-0 before:content-[''] pointer-coarse:before:-inset-y-2 pointer-coarse:before:-start-4" aria-label="Copy message" title={copied ? 'Copied' : 'Copy message'} onClick={() => void copy()}>
+    <IconButton className="relative size-7! min-h-0! min-w-0! bg-canvas! before:absolute before:-inset-y-[7px] before:-start-[13px] before:-end-px before:content-[''] pointer-coarse:before:-inset-y-[9px] pointer-coarse:before:-start-[17px]" aria-label="Copy message" title={copied ? 'Copied' : 'Copy message'} onClick={() => void copy()}>
       <Glyph name={copied ? 'done' : 'series'} />
     </IconButton>
     <span className="agent-copy-status sr-only" role="status">{status}</span>
