@@ -307,10 +307,13 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
         "PATH": "/usr/bin:/bin",
     }
 
-    def render(provider):
-        env = {k: v for k, v in os.environ.items() if k != "NM_AGENT_PROVIDER"}
+    def render(provider, auto_memory=None):
+        drop = {"NM_AGENT_PROVIDER", "NM_AGENT_AUTO_MEMORY"}
+        env = {k: v for k, v in os.environ.items() if k not in drop}
         if provider:
             env["NM_AGENT_PROVIDER"] = provider
+        if auto_memory is not None:
+            env["NM_AGENT_AUTO_MEMORY"] = auto_memory
         return subprocess.run(
             [sys.executable, "-I", "-m", "nm_svc_agent.provision", "settings", "8107"],
             check=False,
@@ -338,8 +341,15 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
             "enforce_approvals": False,
             "yolo": True,
             "anthropic": {"oauth_compat": True},
-            "memory": {"auto": True, "model": memory_model},
+            "memory": {"auto": False, "model": memory_model},
         }
+    # Auto memory stays off unless NM_AGENT_AUTO_MEMORY is exactly `true`: its
+    # updater made every foreground turn fail with session_tree_budget_in_flight.
+    for value, auto in (("true", True), ("1", False), ("false", False), ("", False)):
+        rendered = render(None, value)
+        assert rendered.returncode == 0, rendered.stderr
+        memory = tomllib.loads(json.loads(rendered.stdout)["settings.toml"])["memory"]
+        assert memory == {"auto": auto, "model": "gpt-5.6-luna"}, value
     refused = render("ollama")
     assert refused.returncode != 0
     assert "NM_AGENT_PROVIDER must be codex or claude" in refused.stderr
