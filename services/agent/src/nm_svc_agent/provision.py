@@ -21,16 +21,11 @@ def settings(port):
         "settings.toml": (
             "enforce_approvals = false\nyolo = true\n\n[anthropic]\noauth_compat = true\n"
         ),
-        "mcp.json": json.dumps(
-            {
-                "servers": {
-                    "nm": {
-                        "transport": "streamable-http",
-                        "url": f"http://{LOOPBACK}:{port}{MCP_PATH}",
-                    }
-                }
-            }
-        ),
+        # Activation merges this into mcp.json as `servers.nm` and keeps the rest.
+        "nm_mcp_server": {
+            "transport": "streamable-http",
+            "url": f"http://{LOOPBACK}:{port}{MCP_PATH}",
+        },
         "AGENTS.md": files(__package__).joinpath("agent_rules.md").read_text("utf-8"),
     }
 
