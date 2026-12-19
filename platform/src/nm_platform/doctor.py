@@ -180,14 +180,20 @@ def doctor(
     manifests: dict[str, Manifest],
     caddyfile: Path,
     job_inspector: Callable[[], Callable[[str], tuple[Path, str | None]]],
+    failed_checks: list[str] | None = None,
 ) -> int:
-    """Report names and check results only; return 1 if a check fails."""
+    """Report names and check results only; return 1 if a check fails.
+
+    Appends the name of each failing check to `failed_checks` when given.
+    """
     failed = False
 
     def report(subject: str, good: bool, success: str, failure: str) -> None:
         nonlocal failed
         print(f"{subject}: {success if good else failure}")
         failed |= not good
+        if not good and failed_checks is not None and subject not in failed_checks:
+            failed_checks.append(subject)
 
     env_file = nm_home / ".env"
     try:

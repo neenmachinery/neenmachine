@@ -5,7 +5,7 @@ import os
 import re
 import shutil
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from nm_core.config import data_dir
@@ -26,15 +26,102 @@ _ARTIFACT_PAGE, _ARTIFACT_BOUND = 200, 1000
 # shortcut: checks only the newest upload events each poll; page through them if
 # uploads ever outgrow this.
 _PRUNE_LIMIT = 500
+# The same limit as `bin/nm doctor`'s backup check.
+_BACKUP_STALE = timedelta(hours=36)
 
 
-def _dashboard() -> dict:
+def _dashboard(path: str) -> dict:
     with closing(http.client.HTTPConnection(LOOPBACK, 8100, timeout=5)) as conn:
-        conn.request("GET", "/api/services")
+        conn.request("GET", path)
         response = conn.getresponse()
         if response.status != 200:
             raise ValueError("dashboard is unavailable")
         return json.load(response)
+
+
+def _event(kind: str, title: str, at: str, identity: tuple, extra: dict) -> Event:
+    external_id = json.dumps((kind, *identity), separators=(",", ":"))
+    return Event(
+        "neenmachine", kind, title, "/", "dashboard", None, at, external_id, extra
+    )
+
+
+def _diff_checks(
+    checks: dict | None, previous: dict | None, now: datetime
+) -> tuple[list[Event], dict]:
+    """Edge events for doctor and backup age, and their next state.
+
+    State is the failing doctor check names and whether the backup is stale. An
+    unknown value keeps the old state; the first known value sets it silently.
+    """
+    old = previous or {}
+    doctor_state, backup_state = old.get("doctor_failed"), old.get("backup_stale")
+    events: list[Event] = []
+
+    doctor = checks.get("doctor") if checks else None
+    if doctor is not None:
+        names, at = doctor["failed_checks"], doctor["checked_at"]
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            raise ValueError("invalid doctor result")
+        at = utc_timestamp(datetime.fromisoformat(at))
+        failing = sorted(set(names))
+        if doctor_state is not None:
+            # A new failing check is a new edge; a check that recovers while others
+            # still fail is not.
+            if set(failing) - set(doctor_state):
+                count = len(failing)
+                shown = ", ".join(failing[:3]) + (f" +{count - 3}" if count > 3 else "")
+                events.append(
+                    _event(
+                        "doctor_failed",
+                        f"doctor failed: {shown}",
+                        at,
+                        (at,),
+                        {"failed_checks": ", ".join(failing), "failed_count": count},
+                    )
+                )
+            elif doctor_state and not failing:
+                events.append(_event("doctor_ok", "doctor passes again", at, (at,), {}))
+        doctor_state = failing
+
+    newest = (checks.get("backup") or {}).get("newest_at") if checks else None
+    if newest is not None:
+        newest_at = datetime.fromisoformat(newest)
+        stale = now - newest_at > _BACKUP_STALE
+        if backup_state is not None and stale != backup_state:
+            stamp = utc_timestamp(newest_at)
+            events.append(
+                _event(
+                    "backup_stale",
+                    "no complete backup for over 36 h",
+                    utc_timestamp(newest_at + _BACKUP_STALE),
+                    (stamp,),
+                    {},
+                )
+                if stale
+                else _event(
+                    "backup_ok", "backups are current again", stamp, (stamp,), {}
+                )
+            )
+        backup_state = stale
+    return events, {"doctor_failed": doctor_state, "backup_stale": backup_state}
+
+
+def _poll_checks(previous: dict | None, now: datetime) -> tuple[list[Event], dict]:
+    try:
+        checks = _dashboard("/api/checks")
+        return _diff_checks(checks, previous, now)
+    except (
+        OSError,
+        http.client.HTTPException,
+        AttributeError,
+        KeyError,
+        TypeError,
+        ValueError,
+        OverflowError,
+    ):
+        _LOG.warning("skipping doctor and backup activity: could not read checks")
+        return _diff_checks(None, previous, now)
 
 
 def _artifact_events(body: object, route: str) -> list[Event]:
@@ -371,13 +458,20 @@ def poll(cursor: str | None) -> tuple[list[Event], str | None]:
         raise ValueError("invalid disk threshold")
     usage = shutil.disk_usage(data_dir())
     previous = json.loads(cursor) if cursor else None
+    now = datetime.now(UTC)
     events, next_cursor = _diff(
-        _dashboard(),
+        _dashboard("/api/services"),
         usage.free / usage.total * 100,
         threshold,
         previous,
-        utc_timestamp(datetime.now(UTC)),
+        utc_timestamp(now),
     )
+    check_events, check_state = _poll_checks(previous, now)
+    events += check_events
+    # Unknown until the first observation: no key, so the first value sets it silently.
+    next_cursor |= {
+        key: value for key, value in check_state.items() if value is not None
+    }
     events += _poll_artifacts()
     _prune_artifacts()
     task_events, next_cursor["tasks_after"] = _poll_tasks(

@@ -11,3 +11,8 @@ target = "nm_svc_dashboard.app:nightly_backup"
 name = "prune-machine-reports"
 cron = "15 3 * * *"
 target = "nm_svc_dashboard.machine_health:prune"
+
+[[schedule]]
+name = "doctor"
+cron = "7 * * * *"
+target = "nm_svc_dashboard.checks:run_doctor"

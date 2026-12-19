@@ -1,4 +1,5 @@
 import io
+import json
 import plistlib
 import re
 import sys
@@ -584,3 +585,25 @@ def test_down_waits_for_unload_and_tolerates_stopped_jobs(monkeypatch, tmp_path)
     monkeypatch.setattr(cli.Jobs, "call", staticmethod(exits_first))
     cli._down("hello", manifests, tmp_path)
     assert not path.exists()
+
+
+def test_doctor_json_prints_only_failing_check_names(monkeypatch, tmp_path, capsys):
+    repo = tmp_path.resolve()
+    monkeypatch.setattr(cli, "REPO", repo)
+    monkeypatch.setattr(Path, "home", lambda: repo)
+    monkeypatch.setattr(cli.os, "getuid", lambda: 501)
+    monkeypatch.setattr(cli, "discover", lambda _: [])
+    monkeypatch.setenv("NM_HOME", str(repo))
+
+    def doctor(*args):
+        *_, failed = args
+        print("backup: newest set /Volumes/ssd/nm-backup-x (40.0h old); stale")
+        failed += ["backup", "Serve status"]
+        return 1
+
+    monkeypatch.setattr(cli, "doctor", doctor)
+    monkeypatch.setattr(sys, "argv", ["nm", "doctor", "--json"])
+    assert cli.main() == 1
+    out = capsys.readouterr().out
+    assert json.loads(out) == {"failed": ["backup", "Serve status"]}
+    assert "/Volumes" not in out
