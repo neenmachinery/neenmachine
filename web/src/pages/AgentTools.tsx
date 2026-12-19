@@ -4,6 +4,7 @@ import { type FormEvent, type KeyboardEvent, useEffect, useId, useRef, useState 
 import { Button, Checkbox, Input, Note, Segmented, StateMessage, StatusBadge } from '../ui'
 import { addMcp, enableMcp, logoutMcp, type McpAdd, type McpList, type McpRestart, type McpServer, type McpWrite, MainRefusal, readMcp, removeMcp,
   testMcp } from './agentMainApi'
+import { type SignIn, SignInPanel, useMcpSignIn } from './AgentToolsSignIn'
 
 const errorText = 'm-0 wrap-anywhere text-(length:--text-2xs) text-danger'
 const field = 'grid gap-[6px] font-mono text-xs'
@@ -23,6 +24,7 @@ const unconfirmed = 'the change was not confirmed. reload the list before retryi
 const staleText = 'the server list changed since it loaded. reload it and check before you retry.'
 const restartText = 'a change reaches the main agent when the engine restarts (bin/nm up agent); new sessions use it at once.'
 const lockId = 'agent-tools-lock'
+const signInLockId = 'agent-tools-sign-in-lock'
 
 const lines = (value: string) => value.split('\n').map((line) => line.trim()).filter(Boolean)
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`
@@ -81,13 +83,15 @@ const broken = new Set(['failed', 'timed-out', 'malformed'])
 function Status({ server }: { server: McpServer }) {
   if (!server.enabled) return <StatusBadge subdued>disabled</StatusBadge>
   if (broken.has(server.status)) return <StatusBadge tone="bad">{server.status}</StatusBadge>
-  if (server.oauth && server.auth === 'unauthorized') return <StatusBadge tone="warn">signed out</StatusBadge>
+  // zeta's list does not read the credential store (it always reports `unauthorized`): say only that it signs in.
+  if (server.oauth) return <StatusBadge>oauth</StatusBadge>
   return <StatusBadge>{server.status}</StatusBadge>
 }
 
+// An OAuth row's listed tool count is not a fact (see Status); its `test` line gives the real one.
 function facts(server: McpServer) {
   return [server.reserved && 'managed, read-only', server.transport === 'streamable-http' ? 'http' : server.transport,
-    plural(server.tool_count, 'tool'), server.oauth && 'oauth'].filter(Boolean).join(' · ')
+    !server.oauth && plural(server.tool_count, 'tool'), server.oauth && (!server.enabled || broken.has(server.status)) && 'oauth'].filter(Boolean).join(' · ')
 }
 
 type Kind = 'command' | 'url'
@@ -210,9 +214,9 @@ function AddForm({ servers, locked, busy, onAdd, onStart, onCancel, onReload }: 
 
 type Test = { text: string; tone: 'ok' | 'danger' }
 
-function Row({ server, busy, locked, testing, tested, confirming, onTest, onEnable, onLogout, onRemove, onConfirm, onBack }: {
-  server: McpServer; busy: boolean; locked: boolean; testing: boolean; tested?: Test; confirming: boolean
-  onTest: () => void; onEnable: () => void; onLogout: () => void; onRemove: () => void; onConfirm: () => void; onBack: () => void
+function Row({ server, busy, locked, testing, tested, confirming, signIn, onTest, onEnable, onSignIn, onLogout, onRemove, onConfirm, onBack }: {
+  server: McpServer; busy: boolean; locked: boolean; testing: boolean; tested?: Test; confirming: boolean; signIn: SignIn
+  onTest: () => void; onEnable: () => void; onSignIn: () => void; onLogout: () => void; onRemove: () => void; onConfirm: () => void; onBack: () => void
 }) {
   const back = useRef<HTMLButtonElement>(null)
   const remove = useRef<HTMLButtonElement>(null)
@@ -225,6 +229,8 @@ function Row({ server, busy, locked, testing, tested, confirming, onTest, onEnab
   const label = quoted(server.name)
   // A write waits while another runs (one revision); `busy` is this row's own action.
   const hold = { busy: busy || locked, 'aria-describedby': locked && !busy ? lockId : undefined }
+  // One sign-in at a time: its panel sits in its own row, so no other row's controls move.
+  const own = signIn.attempt?.name === server.name
   return <li className="grid min-w-0 gap-1 px-gutter py-2 odd:bg-stripe outline-none focus-visible:focus-indicator" data-server={server.name} tabIndex={-1}>
     <span className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3">
       <strong className="min-w-0 font-mono text-base/[21px] font-normal wrap-anywhere">{server.name}</strong>
@@ -238,9 +244,13 @@ function Row({ server, busy, locked, testing, tested, confirming, onTest, onEnab
     {!server.reserved && <div className="flex flex-wrap items-center gap-1">
       <Button disabled={confirming} busy={testing || busy} aria-label={`test ${label}`} onClick={onTest}>test</Button>
       <Button disabled={confirming} {...hold} busy={hold.busy || testing} aria-label={`${server.enabled ? 'disable' : 'enable'} ${label}`} onClick={onEnable}>{server.enabled ? 'disable' : 'enable'}</Button>
-      {server.oauth && <Button disabled={confirming} {...hold} busy={hold.busy || testing} aria-label={`sign out of ${label}`} onClick={onLogout}>sign out</Button>}
+      {/* zeta's list does not read the credential store, so `auth` cannot tell signed in from signed out: offer both. */}
+      {server.oauth && <Button disabled={confirming || (signIn.active && !own)} {...hold} busy={hold.busy || (own && (signIn.active || signIn.busy))} aria-label={`sign in to ${label}`}
+        aria-describedby={hold['aria-describedby'] ?? (signIn.active && !own ? signInLockId : undefined)} onClick={onSignIn}>sign in</Button>}
+      {server.oauth && <Button disabled={confirming || (own && signIn.active)} {...hold} busy={hold.busy || testing} aria-label={`sign out of ${label}`} onClick={onLogout}>sign out</Button>}
       <Button ref={remove} className="ghost agent-account-remove ms-auto" disabled={confirming} busy={busy || testing} aria-label={`remove ${label}`} onClick={onRemove}>remove</Button>
     </div>}
+    {own && <SignInPanel signIn={signIn} />}
     {confirming && <form className="grid gap-2 rounded-panel border border-line-soft p-[8px]" aria-label={`remove ${label}`}
       onSubmit={(event) => { event.preventDefault(); onConfirm() }}
       onKeyDown={(event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); onBack() } }}>
@@ -365,6 +375,8 @@ export function AgentTools({ onClose }: { onClose: () => void }) {
   }
 
   const locked = Boolean(writing)
+  // A finished sign-in changes the row's auth: read the list again where it is, without moving focus.
+  const signIn = useMcpSignIn(() => setAttempt((n) => n + 1))
   return <section ref={section} className="flex min-h-0 flex-1 flex-col" aria-labelledby="agent-tools-title">
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-toolbar px-gutter py-2">
       <h2 id="agent-tools-title" ref={heading} tabIndex={-1} className="m-0 font-mono text-base/[21px] font-normal outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
@@ -385,15 +397,17 @@ export function AgentTools({ onClose }: { onClose: () => void }) {
         : !list.servers.length ? <StateMessage message="no mcp servers." />
         : <ol className="m-0 list-none p-0">{list.servers.map((server) => <Row key={server.name} server={server} busy={writing?.target === server.name}
           locked={locked && writing?.target !== server.name} testing={testing.has(server.name)} tested={tests[server.name]} confirming={confirm === server.name}
+          signIn={signIn} onSignIn={() => signIn.start(server.name, list.revision)}
           onTest={() => void test(server.name)}
-          onEnable={() => change(server.name, server.enabled ? 'disabled' : 'enabled', (revision) => enableMcp(revision, server.name, !server.enabled))}
-          onLogout={() => void write(server.name, quoted(server.name), (revision) => logoutMcp(revision, server.name), (result) => {
+          onEnable={() => { signIn.clear(server.name); change(server.name, server.enabled ? 'disabled' : 'enabled', (revision) => enableMcp(revision, server.name, !server.enabled)) }}
+          onLogout={() => { signIn.clear(server.name); void write(server.name, quoted(server.name), (revision) => logoutMcp(revision, server.name), (result) => {
             setList(result)
             forget(server.name)
             setOutcome({ about: quoted(server.name), tone: 'ok', text: 'signed out.' })
-          }).then((failed) => { if (failed) setOutcome(failed) })}
+          }).then((failed) => { if (failed) setOutcome(failed) }) }}
           onRemove={() => { setOutcome(undefined); setConfirm(server.name) }} onBack={() => setConfirm('')}
-          onConfirm={() => change(server.name, 'removed', (revision) => removeMcp(revision, server.name), () => setConfirm(''))} />)}</ol>}
+          onConfirm={() => { signIn.clear(server.name); change(server.name, 'removed', (revision) => removeMcp(revision, server.name), () => setConfirm('')) }} />)}</ol>}
+      {signIn.active && <span id={signInLockId} hidden>another sign-in is in progress.</span>}
     </div>
     {/* Below the list, so a report never moves the rows; it clears when the next change starts. */}
     <p ref={line} tabIndex={-1} role={outcome?.tone === 'danger' ? 'alert' : 'status'}
