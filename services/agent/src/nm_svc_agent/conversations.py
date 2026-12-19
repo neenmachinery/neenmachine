@@ -120,7 +120,7 @@ class _Database:
                 CREATE TABLE IF NOT EXISTS message_context (
                     message_id TEXT PRIMARY KEY REFERENCES messages(id), snapshot TEXT NOT NULL
                 );
-                -- A reply.attach row's artifact: the web shows it as a file.
+                -- A texted message attachment's artifact: the web shows it as a file.
                 CREATE TABLE IF NOT EXISTS message_attachment (
                     message_id TEXT PRIMARY KEY REFERENCES messages(id),
                     artifact_id TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL,

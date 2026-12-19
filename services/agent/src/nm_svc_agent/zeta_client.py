@@ -21,23 +21,13 @@ from nm_core.agent import (
     RESERVED_MCP_SERVER,
     TOKEN_LIMIT,
     TOOL_TIMING,
-    Z2_REGISTER,
     workspace_path,
 )
 from nm_core.config import data_dir
 from nm_core.db import DatabaseBusy
 
-from . import accounts, audit, context, media, reply_thread, tapback
-from ._main_replay import (
-    ASSOCIATED,
-    association_items,
-    completed_turns,
-    notification_id,
-    tool_identity,
-    tool_status,
-    z2_context,
-    z2_work,
-)
+from . import accounts, audit, context, media, message_tool, tapback, watch_tools
+from ._main_replay import completed_turns, tool_identity, tool_status
 from .conversations import key, now
 from .main_thread import (
     ReplyRefused,
@@ -47,12 +37,16 @@ from .main_thread import (
     step_id,
     tool_message,
 )
-from .steps import Call, LiveReasoning, ObservedSteps, Reasoning, _instant
+from .steps import Call, LiveReasoning, ObservedSteps, Reasoning
 
 _LOG = logging.getLogger(__name__)
 # e30673e08 model_catalog exposes membership, but not provider defaults.
 # Keep these in sync with the pin's zeta/models/catalog.py:DEFAULT_MODELS.
 DEFAULT_MODELS = {"claude": "claude-sonnet-4-6", "codex": "gpt-5.6-luna"}
+# The automatic memory updater uses the configured provider's account. zeta
+# defaults `[memory] model` to a codex model; these must be in the pin's
+# zeta/models/catalog.py:PROVIDER_MODELS for the same provider.
+MEMORY_MODELS = {"claude": "claude-haiku-4-5", "codex": "gpt-5.6-luna"}
 ENQUEUE_DEADLINE = 5
 WINDOW = "session_tree_budget_window"
 WINDOW_CHANGED = "session_tree_budget_window_changed"
@@ -449,13 +443,6 @@ async def negotiate(client):
             "protocol_mismatch",
         )
     client.check_hello(info, required)
-    methods = info["capabilities"].get("requests")
-    if (
-        not isinstance(methods, list)
-        or not all(isinstance(m, str) for m in methods)
-        or Z2_REGISTER not in methods
-    ):
-        raise Unavailable("missing registration contract", "protocol_mismatch")
     # NM-260: the operator's own servers may sit beside `nm` (the tools view).
     client.check_mcp(await client.call("mcp_server_list", scope="effective"))
     return ABORT_EXPECTED in info["capabilities"]["features"]
@@ -569,7 +556,6 @@ class MainThreadRunner:
         self.tools = tools
         self.revision = revision
         self._published_warnings = set()
-        self._live_associations = {}
         self.lock = asyncio.Lock()
         self._publish = publish
         self._published_message = 0
@@ -586,10 +572,6 @@ class MainThreadRunner:
         # (delivery id, turn id) of the last proven foreground delivery turn.
         self._delivery_turn = None
         self._usage_limits = {}
-        # The running texted turn's Interim (D3) from the last replay, and
-        # whether a top-level reply streamed since: see _interim_due.
-        self._interim = None
-        self._replied = False
         self.steps = ObservedSteps()
         self.reasoning = LiveReasoning()
         # A restricted new root retires its operation id once per process, so
@@ -605,22 +587,6 @@ class MainThreadRunner:
             "last_reconnect_at": self.last_reconnect_at,
             "connected": connected,
         }
-
-    async def register_cause(self, event_id, *, work, context, ttl_seconds=None):
-        """Stage an immutable local registration for the next controller wake."""
-        session = (await self.thread.checkpoint())["session_id"]
-        if not session:
-            raise Unavailable("no durable session", "main_session_unbound")
-        kind, identity = z2_work(session, work)
-        if ttl_seconds is not None and (
-            type(ttl_seconds) is not int or not 60 <= ttl_seconds <= 2592000
-        ):
-            raise ValueError("invalid ttl")
-        request = await self.thread.stage_cause(
-            event_id, session, kind, identity, z2_context(context), ttl_seconds
-        )
-        self.wake.set()
-        return request["correlation_key"]
 
     async def cancel(self, event_id, *, channel, external_thread=None, expect):
         """Stop an event within the requester's scope (MainThread.cancel)."""
@@ -643,7 +609,6 @@ class MainThreadRunner:
         try:
             client = await Client.connect(self.path)
             self._conditional_abort = await negotiate(client)
-            self._live_associations.clear()
             return await self._run_bound(client, stop)
         except Unavailable as exc:
             # Unavailable messages are fixed strings: they name the gate.
@@ -730,12 +695,12 @@ class MainThreadRunner:
             )
 
         await self.thread._db(row("dispatched", validated.summary), write=True)
-        if isinstance(validated, media.Attach):
-            effect = partial(self._reply_attach, validated, active)
-        elif isinstance(validated, reply_thread.Thread):
-            effect = partial(self._reply_thread, active)
+        if isinstance(validated, message_tool.Message):
+            effect = partial(self._message, validated)
         elif isinstance(validated, tapback.React):
             effect = partial(self._reply_react, validated, active)
+        elif isinstance(validated, watch_tools.WatchWrite):
+            effect = partial(asyncio.to_thread, validated.run)
         else:
             effect = partial(
                 asyncio.to_thread, self.tools.registry.execute_write, validated
@@ -750,47 +715,41 @@ class MainThreadRunner:
             ),
         )
 
-    async def _reply_attach(self, validated, active):
-        """reply.attach: store the file as an artifact and bind it to the active
-        event. Its turn's projection shows and, for a text, sends it."""
-        if active is None:
-            return {"error": "no_active_event"}
+    async def _message(self, validated):
+        """message: commit one outbox row (and its files) for the operator now.
+
+        Refused, writing nothing, while the iMessage channel is off, for a
+        `reply_to` that names no text event, or when any attachment fails its
+        checks. The adapter sends it to its one verified direct chat."""
+        if os.environ.get(message_tool.ENABLED_ENV) != "true":
+            return {"error": "imessage_disabled"}
+        params = validated.params
+        if code := message_tool.text_refusal(params.text):
+            return {"error": code}
         try:
-            fields = await asyncio.to_thread(media.store, validated.params)
+            if params.reply_to is not None:
+                await self.thread.check_reply_to(params.reply_to)
+            files = []
+            for item in params.attachments:
+                files.append(await asyncio.to_thread(media.store, item))
+            id = await self.thread.add_message(params.text, params.reply_to, files)
+        except ReplyRefused as exc:
+            return {"error": exc.code}
         except media.Refused as exc:
             if exc.code == "outcome_unknown":
                 return {"error": exc.code, "read_after": validated.read_after}
             return {"error": exc.code}
-        item = await self.thread.add_media(active.id, fields)
-        if item is None:
-            return {"error": "no_active_event"}
-        return {
-            "id": item.id,
-            "artifact_id": item.artifact_id,
-            "name": item.name,
-            "mime": item.mime,
-            "size": item.size,
-        }
+        return {"id": id, "attachments": len(files)}
 
     async def _reply_target(self, active, write):
-        """Run one reply-target write (`reply.thread`, `reply.react`) on the
-        active event; a ReplyRefused is the tool's error."""
+        """Run one reply-target write (`reply.react`) on the active event; a
+        ReplyRefused is the tool's error."""
         if active is None:
             return {"error": "no_active_event"}
         try:
             return await write(active.id)
         except ReplyRefused as exc:
             return {"error": exc.code}
-
-    async def _reply_thread(self, active):
-        """reply.thread: mark the active texted event so its texts go as an
-        iMessage reply to the text that started it."""
-
-        async def write(event_id):
-            await self.thread.thread_replies(event_id)
-            return {"threaded": True}
-
-        return await self._reply_target(active, write)
 
     async def _reply_react(self, validated, active):
         """reply.react: bind a tapback to the active texted event. Its turn's
@@ -816,7 +775,7 @@ class MainThreadRunner:
         session, restricted = await self._create_or_resume(client, attach_tools=True)
         self._client = client
         settings_synced = False
-        await self._on_local_wake(client, session)
+        self.wake.clear()
         stream = None
         while True:
             self._discard_previous_frames(client)
@@ -960,10 +919,6 @@ class MainThreadRunner:
             self._usage_limits[self._live_turn] = UsageLimit(
                 accounts.limit_notice(data), alternative
             )
-
-    async def _on_local_wake(self, client, session):
-        self.wake.clear()
-        await self._register_pending(client, session)
 
     async def _create_or_resume(self, client, *, attach_tools):
         checkpoint = await self.thread.checkpoint()
@@ -1157,13 +1112,8 @@ class MainThreadRunner:
             raise
         cursor = (await self.thread.checkpoint())["cursor"]
         active = await self.thread.active()
-        completed, next_cursor, running, owner = completed_turns(
-            session,
-            rows,
-            cursor,
-            self._live_associations,
-            active and active.delivery_id,
-            idle,
+        completed, next_cursor, owner = completed_turns(
+            rows, cursor, active and active.delivery_id, idle
         )
         await self.thread.budget_events(
             [
@@ -1197,10 +1147,7 @@ class MainThreadRunner:
                 # A held limit ends as user_stop: _abort_if_proven stopped it.
                 turn = replace(turn, usage_limit=self._usage_limits.get(turn.id))
             turns.append(turn)
-        self._interim = await self.thread.project(
-            session, cursor, turns, next_cursor, running
-        )
-        self._replied = False
+        await self.thread.project(session, cursor, turns, next_cursor)
         for turn in turns:
             self._usage_limits.pop(turn.id, None)
             self.steps.committed(
@@ -1350,55 +1297,6 @@ class MainThreadRunner:
             raise ThreadInvariant("unsupported delivery status")
         return status
 
-    async def _register_pending(self, client, session):
-        for request in await self.thread.pending_causes(session):
-            cause = request["correlation_key"]
-            try:
-                result = await client.call(Z2_REGISTER, **request)
-            except Rejected as exc:
-                if exc.code == -32005 and exc.data == {
-                    "code": "notification_context_work_retired"
-                }:
-                    await self.thread.cause_result(cause, "retired")
-                    continue
-                raise Unavailable(
-                    "notification registration refused", "z2_registration"
-                ) from None
-            try:
-                status = result["status"]
-                fields = {
-                    "accepted",
-                    "duplicate",
-                    "session_id",
-                    "work",
-                    "correlation_key",
-                    "expires_at",
-                    "status",
-                }
-                source = None
-                if status == "terminal_associated":
-                    fields.add("source")
-                    source = notification_id(result["source"])
-                if (
-                    status not in ("registered", "terminal_associated")
-                    or set(result) != fields
-                    or result["accepted"] is not True
-                    or type(result["duplicate"]) is not bool
-                    or any(
-                        result[k] != request[k]
-                        for k in ("session_id", "work", "correlation_key")
-                    )
-                ):
-                    raise ValueError
-                _utc_timestamp(result["expires_at"])
-            except KeyError, TypeError, ValueError:
-                raise Unavailable(
-                    "invalid notification registration result", "z2_registration"
-                ) from None
-            await self.thread.cause_result(
-                cause, "accepted", result["expires_at"], source
-            )
-
     @staticmethod
     async def _history(client, session, joined):
         pages, seen = [], set()
@@ -1428,11 +1326,6 @@ class MainThreadRunner:
         return [row for page in reversed(pages) for row in page]
 
     async def _observe_live(self, session, frame):
-        if frame["event"] == ASSOCIATED:
-            for source, proof in association_items(session, frame.get("data")).items():
-                key = (session, source)
-                if self._live_associations.setdefault(key, proof) != proof:
-                    self._live_associations[key] = None
         if frame["event"] == WINDOW_CHANGED:
             # Publish crossings in durable history order, including missing live frames.
             _window_event(frame["data"], session)
@@ -1493,7 +1386,7 @@ class MainThreadRunner:
         if frame is None:
             if stop.is_set():
                 return True
-            await self._on_local_wake(client, session)
+            self.wake.clear()
         # Any frame of this stream can start a turn: replay it.
         return False
 
@@ -1665,37 +1558,6 @@ class MainThreadRunner:
             "tool", tool_message(session, call_id, name, status, **fields)
         )
 
-    def _interim_due(self, frame):
-        """True when replay can now text a running texted turn's interim reply.
-
-        Replay decides from durable history (main_thread._texted_replies);
-        this live frame only says when to read it. A top-level reply streamed
-        since the last replay, then a call starts (zeta commits the reply and
-        its call before the call runs) while no interim is decided, or a call
-        ends at or after Interim.due (its timing is then in history).
-        """
-        if (
-            self._interim is None
-            or frame.get("code_parent_id") is not None
-            or frame.get("agent_instance_id") is not None
-        ):
-            return False
-        event = frame["event"]
-        if event == "assistant_delta" and frame.get("kind") == "assistant":
-            self._replied = True
-        if not self._replied or event not in ("tool_start", "tool_end"):
-            return False
-        if self._interim.first:
-            return True
-        result = frame.get("tool_result")  # tool_timing_v1: timing is in the result
-        started = _instant(
-            result.get("started_at") if isinstance(result, dict) else None
-        )
-        due = self._interim.due
-        if event != "tool_end" or due is None:
-            return event == "tool_end"
-        return bool(started and started.utcoffset() is not None and started >= due)
-
     async def _wait_for_turn(self, client, session, stream, old_stream, active):
         seq = 0
         # Frames that arrived after the join go through the tracker before
@@ -1707,7 +1569,7 @@ class MainThreadRunner:
                 await self._abort_if_proven(client, active)
             frame = await self._next_live(client, session, stream, old_stream, seq)
             if frame is None:
-                await self._on_local_wake(client, session)
+                self.wake.clear()
                 if drained:
                     await self._abort_if_proven(client, active)
                 continue
@@ -1715,7 +1577,7 @@ class MainThreadRunner:
             event = frame["event"]
             proven = self._track_foreground(frame, active)
             await self._publish_live(session, stream, frame)
-            if event == WINDOW_CHANGED or self._interim_due(frame):
+            if event == WINDOW_CHANGED:
                 return  # Publish from ordered durable history, even mid-turn.
             # Replay denies an approval request (_deny_approvals).
             if event in ("agent_end", "error", "turn_aborted", "approval_request"):

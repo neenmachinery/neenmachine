@@ -1,5 +1,5 @@
-import { type KeyboardEvent, type RefObject, useEffect, useId, useRef, useState } from 'react'
-import { buttonStyle, Button, composing, Glyph, Note, PageHeader, SearchField, StateMessage, StatusBadge, useDesktop } from '../ui'
+import { type KeyboardEvent, type RefObject, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import { buttonStyle, Button, composing, Glyph, IconButton, Menu, Note, PageHeader, SearchField, StateMessage, StatusBadge, useDesktop } from '../ui'
 import { Link, useNavigate } from 'react-router'
 import type { ReactNode } from 'react'
 import { useAgentPageContext } from '../AgentContextRef'
@@ -7,6 +7,7 @@ import { useUrlParams } from '../urlParams'
 import { AgentAccounts } from './AgentAccounts'
 import { AgentHistory } from './AgentHistory'
 import { AgentTools } from './AgentTools'
+import { AgentMemory } from './AgentMemory'
 import { type BlockKind, limitReached, readReasoning, readStep, type SearchHit, searchMain, type Warning } from './agentMainApi'
 import { MainQueue } from './MainQueue'
 import { AgentTranscript } from './AgentTranscript'
@@ -152,6 +153,21 @@ function ignoreHeldKeys(event: KeyboardEvent) {
     && event.target.closest('[data-event]')) event.preventDefault()
 }
 
+// The panels that replace the thread under the header, in header order. A wide screen shows each as a link; a narrower
+// one folds them into one menu so the title and status keep their line.
+type Panel = 'memory' | 'tools' | 'history'
+const panels: { panel: Panel; label: string }[] = [
+  { panel: 'memory', label: 'memory' }, { panel: 'tools', label: 'tools' }, { panel: 'history', label: 'legacy history' }]
+// When the URL names more than one panel, the first here wins.
+const precedence: Panel[] = ['history', 'memory', 'tools']
+const wideQuery = () => window.matchMedia('(min-width: 1101px)')
+const onWideChange = (change: () => void) => {
+  const query = wideQuery()
+  query.addEventListener('change', change)
+  return () => query.removeEventListener('change', change)
+}
+const panelLink = `button ${buttonStyle} h-target-pointer min-h-target-pointer pointer-coarse:h-target-coarse pointer-coarse:min-h-target-coarse`
+
 export function Component() {
   return <AgentMain />
 }
@@ -160,23 +176,25 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   const thread = useResidentThread()
   const compact = !!dockControls
   const desktop = useDesktop() && !compact
+  const wide = useSyncExternalStore(onWideChange, () => wideQuery().matches) && desktop
   const params = useUrlParams()
   const navigate = useNavigate()
-  const history = !compact && params.has('history')
-  const tools = !compact && !history && params.has('tools')
+  const panel = compact ? null : precedence.find((name) => params.has(name)) ?? null
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState(false)
-  const historyButton = useRef<HTMLAnchorElement>(null)
-  const toolsButton = useRef<HTMLAnchorElement>(null)
+  const openers = useRef(new Map<Panel, HTMLAnchorElement>())
+  const panelMenu = useRef<HTMLButtonElement>(null)
   const ownField = useRef<HTMLTextAreaElement>(null)
   const field = fieldRef ?? ownField
   const summary = useRef<HTMLElement | null>(null)
   const summaryRef = (el: HTMLElement | null) => { summary.current = el }
-  const returning = useRef<'history' | 'tools'>(undefined)
+  // Closing a panel (its back button or browser Back) returns focus to what opened it: its link, or the menu.
+  const shownPanel = useRef(panel)
   useEffect(() => {
-    if (!history && !tools && returning.current) (returning.current === 'tools' ? toolsButton : historyButton).current?.focus()
-    returning.current = undefined
-  }, [history, tools])
+    if (!panel && shownPanel.current) (wide ? openers.current.get(shownPanel.current) : panelMenu.current)?.focus()
+    shownPanel.current = panel
+  }, [panel, wide])
+  const close = () => navigate('/agent', { replace: true })
   const { active, queue } = thread
   const shown = status(thread)
   // The phone header names the block without its cause or reset: the composer line right below says those once.
@@ -198,14 +216,17 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
     <div className="mb-2 shrink-0 max-[700px]:px-gutter">
       <PageHeader title="main agent" description={<span className="inline-flex flex-wrap items-baseline gap-x-2">
         <span className="max-[700px]:hidden">one thread for web and imessage.</span> <StatusBadge tone={shown.tone} role="status" aria-live="polite">{badge}</StatusBadge>
-      </span>} action={!history && !tools && <div className="flex items-center gap-1">
+      </span>} action={!panel && <div className="flex flex-wrap items-center gap-1">
         <AgentAccounts thread={thread} />
-        <Link ref={toolsButton} to="/agent?tools" className={buttonStyle}>tools</Link>
-        <Link ref={historyButton} to="/agent?history" className={buttonStyle}>legacy history</Link>
+        {wide ? panels.map(({ panel, label }) => <Link key={panel} to={`/agent?${panel}`} className={panelLink}
+          ref={(el) => { if (el) openers.current.set(panel, el); else openers.current.delete(panel) }}>{label}</Link>)
+          : <Menu label="agent panels" trigger={<IconButton ref={panelMenu} aria-label="agent panels" title="agent panels"><Glyph name="more" /></IconButton>}>
+            {panels.map(({ panel, label }) => <button key={panel} type="button" onClick={() => navigate(`/agent?${panel}`)}>{label}</button>)}
+          </Menu>}
       </div>} />
     </div></>}
-    {history ? <AgentHistory onClose={() => { returning.current = 'history'; navigate('/agent', { replace: true }) }} />
-      : tools ? <AgentTools onClose={() => { returning.current = 'tools'; navigate('/agent', { replace: true }) }} /> : <>
+    {panel === 'history' ? <AgentHistory onClose={close} /> : panel === 'memory' ? <AgentMemory onClose={close} />
+      : panel === 'tools' ? <AgentTools onClose={close} /> : <>
       {!compact && <div className="grid shrink-0 gap-2 bg-toolbar px-gutter py-1.5 [&_.search-field]:w-full [&_.search-field]:max-w-[26rem]">
         <SearchField label="search the main thread" placeholder="search the main thread" value={query} onChange={(value) => setQuery(value.slice(0, 200))} />
       </div>}

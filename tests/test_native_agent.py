@@ -79,18 +79,22 @@ def test_generic_mcp_tools_describe_and_fail_closed(mcp, monkeypatch):
         )
         definitions = listed.json()["result"]["tools"]
         assert [entry["name"] for entry in definitions] == [
+            "message",
             "nm_query",
             "nm_write",
             "nm_describe",
         ]
-        size = len(json.dumps(definitions))
+        message, *generic = definitions
+        size = len(json.dumps(generic))
         assert size < 2500 and (size + 3) // 4 <= 600
+        assert len(json.dumps(message)) < 1200
         query, write, describe = [
-            entry["inputSchema"]["properties"] for entry in definitions
+            entry["inputSchema"]["properties"] for entry in generic
         ]
         reads, writes = query["resource"]["enum"], write["action"]["enum"]
-        assert len(reads) == 21 and len(writes) == 14
-        assert {"reply.attach", "reply.thread", "reply.react"} <= set(writes)
+        assert len(reads) == 24 and len(writes) == 16
+        assert "reply.react" in writes
+        assert not {"reply.attach", "reply.thread"} & set(writes)
         assert set(describe["name"]["enum"]) == set(reads) | set(writes)
         assert set(reads).isdisjoint(writes)
         assert query["params"] == write["params"] == {"type": "object"}
@@ -302,25 +306,53 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
         "HOME": "/scratch/data/agent/home",
         "PATH": "/usr/bin:/bin",
     }
-    rendered = subprocess.run(
-        [sys.executable, "-I", "-m", "nm_svc_agent.provision", "settings", "8107"],
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=5,
-    )
-    files = json.loads(rendered.stdout)
-    assert files.keys() == {"settings.toml", "nm_mcp_server", "AGENTS.md"}
-    rules = REPO_ROOT / "services/agent/src/nm_svc_agent/agent_rules.md"
-    assert files["AGENTS.md"] == rules.read_text("utf-8")
-    assert files["nm_mcp_server"]["url"] == (f"http://127.0.0.1:8107{MCP_PATH}")
-    # No approvals and no tool narrowing: every tool zeta offers runs unprompted.
-    assert tomllib.loads(files["settings.toml"]) == {
-        "enforce_approvals": False,
-        "yolo": True,
-        "anthropic": {"oauth_compat": True},
-        "memory": {"auto": True},
-    }
+
+    def render(provider, auto_memory=None):
+        drop = {"NM_AGENT_PROVIDER", "NM_AGENT_AUTO_MEMORY"}
+        env = {k: v for k, v in os.environ.items() if k not in drop}
+        if provider:
+            env["NM_AGENT_PROVIDER"] = provider
+        if auto_memory is not None:
+            env["NM_AGENT_AUTO_MEMORY"] = auto_memory
+        return subprocess.run(
+            [sys.executable, "-I", "-m", "nm_svc_agent.provision", "settings", "8107"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            env=env,
+        )
+
+    # The memory updater follows the agent provider, so it uses the same account.
+    for provider, memory_model in (
+        (None, "gpt-5.6-luna"),
+        ("codex", "gpt-5.6-luna"),
+        ("claude", "claude-haiku-4-5"),
+    ):
+        rendered = render(provider)
+        assert rendered.returncode == 0, rendered.stderr
+        files = json.loads(rendered.stdout)
+        assert files.keys() == {"settings.toml", "nm_mcp_server", "AGENTS.md"}
+        rules = REPO_ROOT / "services/agent/src/nm_svc_agent/agent_rules.md"
+        assert files["AGENTS.md"] == rules.read_text("utf-8")
+        assert files["nm_mcp_server"]["url"] == (f"http://127.0.0.1:8107{MCP_PATH}")
+        # No approvals and no tool narrowing: every tool zeta offers runs unprompted.
+        assert tomllib.loads(files["settings.toml"]) == {
+            "enforce_approvals": False,
+            "yolo": True,
+            "anthropic": {"oauth_compat": True},
+            "memory": {"auto": False, "model": memory_model},
+        }
+    # Auto memory stays off unless NM_AGENT_AUTO_MEMORY is exactly `true`: its
+    # updater made every foreground turn fail with session_tree_budget_in_flight.
+    for value, auto in (("true", True), ("1", False), ("false", False), ("", False)):
+        rendered = render(None, value)
+        assert rendered.returncode == 0, rendered.stderr
+        memory = tomllib.loads(json.loads(rendered.stdout)["settings.toml"])["memory"]
+        assert memory == {"auto": auto, "model": "gpt-5.6-luna"}, value
+    refused = render("ollama")
+    assert refused.returncode != 0
+    assert "NM_AGENT_PROVIDER must be codex or claude" in refused.stderr
     assert os.fspath(exe) in plist["ProgramArguments"]
 
 

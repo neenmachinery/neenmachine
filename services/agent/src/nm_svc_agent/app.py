@@ -1,6 +1,7 @@
 """The agent HTTP service. The inbox owns one resident zeta session."""
 
 import asyncio
+import logging
 import os
 from contextlib import asynccontextmanager
 
@@ -8,27 +9,37 @@ from fastapi import FastAPI, Request
 from nm_core.agent import WEBHOOK_PORT_ENV, socket_path, webhook_port
 from nm_core.config import data_dir
 from nm_core.manifest import LOOPBACK, discover
+from nm_core.scheduler import scheduled
 from nm_core.web import REPO_ROOT, install_guard
 
-from . import redaction
+from . import automations, redaction, watchers
 from .imessage import API_KEY_ENV, ENABLED_ENV, LINE_ENV, SENDERS_ENV
 from .main_api import router
 from .main_service import MainThreadService
 from .main_thread import MainThread
+from .memory import Memory
 from .tools import MCP_PATH, Tools
+from .watch_runner import Activity, Judge, Runner
 from .webhook import SECRET_ENV
+
+_LOG = logging.getLogger("nm_core.agent.watch")
 
 
 @asynccontextmanager
 async def lifespan(app):
     await asyncio.to_thread(redaction.load)
     thread = await MainThread.open()
-    tools = Tools({m.name: m for m in await asyncio.to_thread(discover, REPO_ROOT)})
+    manifests = {m.name: m for m in await asyncio.to_thread(discover, REPO_ROOT)}
+    tools = Tools(manifests)
+    await asyncio.to_thread(watchers.initialize)
+    await asyncio.to_thread(automations.initialize)
+    await asyncio.to_thread(automations.install_builtins)
     revision = (await asyncio.to_thread((REPO_ROOT / "zeta.rev").read_text)).strip()
     service = await MainThreadService.open(
         thread, socket_path(data_dir()), tools=tools, revision=revision
     )
     app.state.main_thread = service
+    app.state.memory = Memory(socket_path(data_dir()), service.runner)
     # The Linq webhook listener: its own loopback port, never behind Caddy. It
     # always binds, so the public ingress has a target even with the channel off.
     # A failed bind (None) leaves the API and the backstop poll running.
@@ -36,15 +47,33 @@ async def lifespan(app):
     stop = asyncio.Event()
     task = asyncio.create_task(service.run(stop))
     channel = asyncio.create_task(service.imessage.run(stop))
+    tasks = [task, channel, asyncio.create_task(automations.catch_up(stop))]
+    # The watcher runner hands hits to the main thread. Until a deliverer is
+    # wired here (`MainThread.enqueue_host_event`, NM-262), it does not run:
+    # no polling without a place to deliver.
+    deliver = None
+    activity = manifests.get("activity")
+    app.state.activity = Activity(activity) if activity else None
+    if deliver is not None and activity is None:
+        _LOG.warning("no activity service: the watcher runner does not run")
+    elif deliver is not None:
+        runner = Runner(
+            app.state.activity, deliver, Judge.hosted(REPO_ROOT, data_dir())
+        )
+        tasks.append(asyncio.create_task(runner.run(stop)))
     try:
-        yield
+        async with scheduled(manifests["agent"]):
+            yield
     finally:
         if webhooks is not None:
             webhooks.close()
             webhooks.close_clients()
         stop.set()
-        channel.cancel()
-        await asyncio.gather(task, channel, return_exceptions=True)
+        # The channel, the catch-up, and the runner can wait long on the
+        # network or a judge.
+        for waiting in tasks[1:]:
+            waiting.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         if webhooks is not None:
             await webhooks.wait_closed()
 
@@ -58,6 +87,7 @@ install_guard(
             "NM_ALLOWED_LOGINS",
             "NM_DATA_DIR",
             "NM_LOG_DIR",
+            "NM_TZ",
             ENABLED_ENV,
             API_KEY_ENV,
             LINE_ENV,

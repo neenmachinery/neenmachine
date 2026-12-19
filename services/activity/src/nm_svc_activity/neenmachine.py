@@ -46,6 +46,50 @@ def _event(kind: str, title: str, at: str, identity: tuple, extra: dict) -> Even
     )
 
 
+def _doctor_edge(doctor: dict, state: list | None) -> tuple[list[Event], list]:
+    """The doctor edge, if any, and the sorted failing check names."""
+    names, at = doctor["failed_checks"], doctor["checked_at"]
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise ValueError("invalid doctor result")
+    at = utc_timestamp(datetime.fromisoformat(at))
+    failing = sorted(set(names))
+    if state is None:
+        return [], failing
+    # A new failing check is a new edge; a check that recovers while others still
+    # fail is not.
+    if set(failing) - set(state):
+        count = len(failing)
+        shown = ", ".join(failing[:3]) + (f" +{count - 3}" if count > 3 else "")
+        extra = {"failed_checks": ", ".join(failing), "failed_count": count}
+        return [
+            _event("doctor_failed", f"doctor failed: {shown}", at, (at,), extra)
+        ], failing
+    if state and not failing:
+        return [_event("doctor_ok", "doctor passes again", at, (at,), {})], failing
+    return [], failing
+
+
+def _backup_edge(
+    newest: str, state: bool | None, now: datetime
+) -> tuple[list[Event], bool]:
+    """The backup edge, if any, and whether the newest backup is stale.
+
+    The observation time is part of the identity: the newest set can be removed and
+    the age fall back to an older stamp that already had an edge.
+    """
+    newest_at = datetime.fromisoformat(newest)
+    stale = now - newest_at > _BACKUP_STALE
+    if state is None or stale == state:
+        return [], stale
+    stamp, seen = utc_timestamp(newest_at), utc_timestamp(now)
+    if stale:
+        at = utc_timestamp(newest_at + _BACKUP_STALE)
+        title, kind = "no complete backup for over 36 h", "backup_stale"
+    else:
+        at, title, kind = stamp, "backups are current again", "backup_ok"
+    return [_event(kind, title, at, (stamp, seen), {})], stale
+
+
 def _diff_checks(
     checks: dict | None, previous: dict | None, now: datetime
 ) -> tuple[list[Event], dict]:
@@ -57,53 +101,14 @@ def _diff_checks(
     old = previous or {}
     doctor_state, backup_state = old.get("doctor_failed"), old.get("backup_stale")
     events: list[Event] = []
-
     doctor = checks.get("doctor") if checks else None
     if doctor is not None:
-        names, at = doctor["failed_checks"], doctor["checked_at"]
-        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
-            raise ValueError("invalid doctor result")
-        at = utc_timestamp(datetime.fromisoformat(at))
-        failing = sorted(set(names))
-        if doctor_state is not None:
-            # A new failing check is a new edge; a check that recovers while others
-            # still fail is not.
-            if set(failing) - set(doctor_state):
-                count = len(failing)
-                shown = ", ".join(failing[:3]) + (f" +{count - 3}" if count > 3 else "")
-                events.append(
-                    _event(
-                        "doctor_failed",
-                        f"doctor failed: {shown}",
-                        at,
-                        (at,),
-                        {"failed_checks": ", ".join(failing), "failed_count": count},
-                    )
-                )
-            elif doctor_state and not failing:
-                events.append(_event("doctor_ok", "doctor passes again", at, (at,), {}))
-        doctor_state = failing
-
+        found, doctor_state = _doctor_edge(doctor, doctor_state)
+        events += found
     newest = (checks.get("backup") or {}).get("newest_at") if checks else None
     if newest is not None:
-        newest_at = datetime.fromisoformat(newest)
-        stale = now - newest_at > _BACKUP_STALE
-        if backup_state is not None and stale != backup_state:
-            stamp = utc_timestamp(newest_at)
-            events.append(
-                _event(
-                    "backup_stale",
-                    "no complete backup for over 36 h",
-                    utc_timestamp(newest_at + _BACKUP_STALE),
-                    (stamp,),
-                    {},
-                )
-                if stale
-                else _event(
-                    "backup_ok", "backups are current again", stamp, (stamp,), {}
-                )
-            )
-        backup_state = stale
+        found, backup_state = _backup_edge(newest, backup_state, now)
+        events += found
     return events, {"doctor_failed": doctor_state, "backup_stale": backup_state}
 
 

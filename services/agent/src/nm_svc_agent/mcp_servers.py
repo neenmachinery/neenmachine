@@ -47,7 +47,7 @@ def reserved(name):
 def check_target(name):
     """The `{name}` of an action route: a valid, unreserved server name."""
     if not re.fullmatch(NAME, name):
-        raise Problem(422, "invalid", "Invalid server name.")
+        raise Problem(422, "invalid", "invalid server name.")
     if reserved(name):
         raise Problem(
             403, "reserved", "nm is the agent's own server and cannot be changed here."
@@ -187,11 +187,11 @@ _REFUSALS = {
     -32009: (
         409,
         "stale_revision",
-        "The server list changed since it loaded. Reload it and check before you retry.",
+        "the server list changed since it loaded. reload it and check before you retry.",
     ),
-    -32602: (422, "invalid", "The engine refused this server change."),
-    -32004: (409, "busy", "The MCP configuration is busy. Try again."),
-    -32005: (409, "state_unavailable", "The MCP configuration is unavailable."),
+    -32602: (422, "invalid", "the engine refused this server change."),
+    -32004: (409, "busy", "the mcp configuration is busy. try again."),
+    -32005: (409, "state_unavailable", "the mcp configuration is unavailable."),
 }
 
 
@@ -201,7 +201,7 @@ async def rpc(client, method, deadline=None, **params):
         return await client.call(method, deadline=deadline, **params)
     except Rejected as exc:
         status, code, detail = _REFUSALS.get(
-            exc.code, (503, "engine_unavailable", "The agent engine is unavailable.")
+            exc.code, (503, "engine_unavailable", "the agent engine is unavailable.")
         )
         raise Problem(status, code, detail) from None
 
@@ -210,7 +210,7 @@ def _unavailable():
     return Problem(
         503,
         "engine_unavailable",
-        "The agent engine is unavailable.",
+        "the agent engine is unavailable.",
         metadata={"retryable": True},
     )
 

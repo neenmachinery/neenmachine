@@ -1,8 +1,7 @@
-"""`reply.attach`: the one nm_write action this process answers itself.
+"""The attachments of a `message` (`message_tool`): a file becomes an artifact.
 
-It turns a file into an artifact bound to the active main-thread event. The
-event's turn projection places it in the transcript, and for a texted event in
-the outbox, after the replies that came before the call (`main_thread`).
+`store` turns one attachment into the artifact fields the outbox row keeps;
+the iMessage adapter uploads it to Linq when it sends the message.
 
 A `path` must be a regular file under the agent's data directory (its zeta
 workspace is inside it), at most MAX_BYTES, of one TYPES extension whose bytes
@@ -15,7 +14,6 @@ import json
 import os
 import re
 import stat
-from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from typing import Annotated
@@ -26,17 +24,8 @@ from nm_core.agent import workspace_path
 from nm_core.config import data_dir
 from nm_core.manifest import LOOPBACK, discover
 from nm_core.web import REPO_ROOT
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .registry import RegistryError
-
-ATTACH = "reply.attach"
-DESCRIPTION = (
-    "Attach an image or file to the reply of the event being answered now, after "
-    "the replies already written. Give exactly one of artifact_id or path. A path is "
-    "a file under the agent workspace or data directory, at most 25 MB: JPEG, PNG, "
-    "GIF, HEIC, WebP, PDF, CSV, plain text, vCard, or iCalendar."
-)
 MAX_BYTES = 25 * 1024 * 1024
 TIMEOUT_SECONDS = 30  # one loopback artifacts request, up to MAX_BYTES
 # Extension -> the MIME type sent with the file. The extension decides; the
@@ -74,45 +63,6 @@ class AttachParams(BaseModel):
         if (self.artifact_id is None) == (self.path is None):
             raise ValueError("Give exactly one of artifact_id or path.")
         return self
-
-
-SCHEMA = {
-    "type": "object",
-    "properties": {
-        "artifact_id": {"type": "string", "pattern": r"^[A-Za-z0-9_-]{1,100}$"},
-        "path": {"type": "string", "minLength": 1, "maxLength": 4096},
-    },
-    "required": [],
-    "additionalProperties": False,
-    "description": "Exactly one of artifact_id or path.",
-}
-
-
-@dataclass(frozen=True)
-class Attach:
-    """A validated reply.attach, the counterpart of `registry.ValidatedWrite`."""
-
-    params: AttachParams
-    name: str = ATTACH
-    read_after: str = "artifacts.list"
-    # The audit summary: fixed text, never the path or the file.
-    summary: str = f"Attach a file to the reply ({ATTACH})"
-
-
-def prepare(params) -> Attach:
-    try:
-        return Attach(AttachParams.model_validate(params))
-    except ValidationError as exc:
-        issues = [
-            {
-                "path": ("params" + "".join(f".{p}" for p in item["loc"]))[:96],
-                "message": item["msg"][:160],
-            }
-            for item in exc.errors(
-                include_url=False, include_context=False, include_input=False
-            )[:8]
-        ]
-        raise RegistryError("invalid_params", ATTACH, issues) from None
 
 
 class Refused(Exception):

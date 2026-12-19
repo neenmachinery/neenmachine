@@ -8,20 +8,22 @@ import { type LegacyRow, type LegacySnapshot, readHistory, readLegacy } from './
 import { AgentTranscript } from './AgentTranscript'
 import { Link, useNavigate } from 'react-router'
 
-// `key` names what `read` loads: a new key reads again, a new function alone does not.
-function useRead<T>(read: (signal: AbortSignal) => Promise<T>, key: string) {
-  const [result, setResult] = useState<{ key: string; value?: T; error?: true }>()
+// `key` names what `read` loads: a new key reads again, a new function alone does not. `cause` is what the failed read
+// threw; `latest` is the last value of any key, for a view that keeps showing it while a new key reads.
+export function useRead<T>(read: (signal: AbortSignal) => Promise<T>, key: string) {
+  const [result, setResult] = useState<{ key: string; value?: T; error?: true; cause?: unknown }>()
+  const [latest, setLatest] = useState<T>()
   const [attempt, setAttempt] = useState(0)
   const reader = useRef(read)
   reader.current = read
   useEffect(() => {
     const ctrl = new AbortController()
-    void reader.current(ctrl.signal).then((value) => { if (!ctrl.signal.aborted) setResult({ key, value }) },
-      () => { if (!ctrl.signal.aborted) setResult({ key, error: true }) })
+    void reader.current(ctrl.signal).then((value) => { if (!ctrl.signal.aborted) { setResult({ key, value }); setLatest(value) } },
+      (cause) => { if (!ctrl.signal.aborted) setResult({ key, error: true, cause }) })
     return () => ctrl.abort()
   }, [key, attempt])
   const current = result?.key === key ? result : undefined
-  return { value: current?.value, error: !!current?.error, retry: () => setAttempt((n) => n + 1) }
+  return { value: current?.value, error: !!current?.error, cause: current?.cause, latest, retry: () => setAttempt((n) => n + 1) }
 }
 
 function Detail({ id, onBack }: { id: string; onBack: () => void }) {

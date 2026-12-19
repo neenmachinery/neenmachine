@@ -5,7 +5,9 @@ main conversation or, under /mcp-servers, the engine's MCP servers; legacy
 conversations are read-only history.
 """
 
+import asyncio
 import hashlib
+import re
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -15,14 +17,23 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
 from nm_core.agent import socket_path
 from nm_core.config import data_dir
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    ValidationError,
+    model_validator,
+)
 
-from . import mcp_servers
+from . import mcp_servers, watchers
 from .accounts import ACCOUNT_ID
 from .context import ContextError, ContextRef
 from .main_service import MainThreadService
 from .main_thread import StopRefused
 from .mcp_servers import SCOPE, AddServer, Revisioned, SetEnabled, check_target
+from .memory import ENTRY_ID, REVISION, VERSION_ID, Memory
+from .watch_runner import ActivityUnavailable
 from .zeta_client import Problem
 
 API = "/agent/api"
@@ -119,10 +130,26 @@ class LoginCallback(BaseModel):
         return self
 
 
+class MemoryChange(BaseModel):
+    # accept and resolve name an entry; undo names a log version.
+    model_config = ConfigDict(extra="forbid")
+    op: Literal["accept", "resolve", "undo"]
+    revision: str = Field(pattern=f"^{REVISION}$")
+    target: str = Field(pattern=f"^{ENTRY_ID}$")
+
+    @model_validator(mode="after")
+    def target_kind(self):
+        if self.op == "undo" and not re.fullmatch(VERSION_ID, self.target):
+            raise ValueError("Undo names a memory version.")
+        return self
+
+
 Id = Annotated[str, Path(min_length=1, max_length=64)]
 Server = Annotated[str, Path(min_length=1, max_length=64)]
 # Beside, not under, the agent MCP endpoint at /agent/api/mcp (tools.MCP_PATH).
 MCP = "/mcp-servers"
+EntryId = Annotated[str, Path(pattern=f"^{ENTRY_ID}$")]
+VersionId = Annotated[str, Path(pattern=f"^{VERSION_ID}$")]
 Provider = Literal["claude", "codex"]
 
 
@@ -296,3 +323,109 @@ async def mcp_test(name: Server, body: Revisioned):
 async def mcp_logout(name: Server, body: Revisioned):
     check_target(name)
     return await mcp_servers.logout(_engine(), name, body.revision)
+
+
+def memory(request: Request) -> Memory:
+    return request.app.state.memory
+
+
+@router.get("/memory")
+async def memory_overview(request: Request):
+    return await memory(request).overview()
+
+
+@router.get("/memory/entries/{entry_id}")
+async def memory_entry(entry_id: EntryId, request: Request):
+    return await memory(request).entry(entry_id)
+
+
+@router.get("/memory/log")
+async def memory_log(request: Request):
+    return await memory(request).log()
+
+
+@router.get("/memory/log/{version_id}")
+async def memory_version(version_id: VersionId, request: Request):
+    return await memory(request).version(version_id)
+
+
+@router.post("/memory/changes")
+async def memory_change(body: MemoryChange, request: Request):
+    return await memory(request).change(body.op, body.revision, body.target)
+
+
+@router.get("/memory/prompt")
+async def memory_prompt(request: Request):
+    return await memory(request).prompt()
+
+
+# Watchers: reads for the agent (registry `watch.*`) and the web view. The
+# agent writes through nm_write host actions (`watch_tools`).
+WatcherId = Annotated[str, Path(pattern=r"^[1-9][0-9]{0,17}$")]
+HitLimit = Annotated[int, Query(ge=1, le=200)]
+HitBefore = Annotated[int | None, Query(ge=1, le=2**63 - 1)]
+DRY_RUN = 50
+
+
+def _page(rows, limit):
+    return {
+        "hits": rows,
+        "next_before": rows[-1]["id"] if len(rows) == limit else None,
+    }
+
+
+@router.get("/watchers")
+async def watcher_list(
+    limit: Annotated[
+        int, Query(ge=1, le=watchers.MAX_WATCHERS)
+    ] = watchers.MAX_WATCHERS,
+    offset: Annotated[int, Query(ge=0, le=2**31 - 1)] = 0,
+):
+    rows = await asyncio.to_thread(watchers.list_watchers)
+    return {"watchers": rows[offset : offset + limit], "total": len(rows)}
+
+
+@router.post("/watchers/test")
+async def watcher_test(request: Request):
+    """Dry run: which of the last DRY_RUN activity events a filter (never the
+    judge) matches."""
+    try:
+        filter = watchers.Filter.model_validate(await request.json())
+    except ValueError as exc:
+        detail = exc.errors()[0]["msg"] if isinstance(exc, ValidationError) else ""
+        raise Problem(422, "invalid", detail or "Invalid filter.") from None
+    activity = getattr(request.app.state, "activity", None)
+    if activity is None:
+        raise Problem(503, "unavailable", "No activity service.")
+    try:
+        events = await activity.latest(DRY_RUN)
+    except ActivityUnavailable:
+        raise Problem(503, "unavailable", "Activity is unavailable.") from None
+    return {
+        "checked": len(events),
+        "matched": [e["id"] for e in events if watchers.matches(filter, e)],
+    }
+
+
+@router.get("/watchers/{id}")
+async def watcher_get(id: WatcherId):
+    try:
+        return await asyncio.to_thread(watchers.get, int(id))
+    except watchers.WatcherError:
+        raise Problem(404, "not_found", "Watcher not found.") from None
+
+
+@router.get("/watchers/{id}/hits")
+async def watcher_hits(id: WatcherId, limit: HitLimit = 50, before: HitBefore = None):
+    """Hits of one watcher newest first; a deleted watcher's hits stay."""
+    rows = await asyncio.to_thread(watchers.hits, int(id), before=before, limit=limit)
+    return _page(rows, limit)
+
+
+@router.get("/watch-hits")
+async def watch_hits(limit: HitLimit = 50, before: HitBefore = None):
+    """Recent hits of every watcher, newest first: the trace from activity
+    event to main-thread event."""
+    return _page(
+        await asyncio.to_thread(watchers.hits, before=before, limit=limit), limit
+    )
