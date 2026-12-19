@@ -1,6 +1,7 @@
 """The agent HTTP service. The inbox owns one resident zeta session."""
 
 import asyncio
+import logging
 import os
 from contextlib import asynccontextmanager
 
@@ -18,6 +19,8 @@ from .main_thread import MainThread
 from .tools import MCP_PATH, Tools
 from .watch_runner import Activity, Judge, Runner
 from .webhook import SECRET_ENV
+
+_LOG = logging.getLogger("nm_core.agent.watch")
 
 
 @asynccontextmanager
@@ -44,11 +47,12 @@ async def lifespan(app):
     # wired here (`MainThread.enqueue_host_event`, NM-262), it does not run:
     # no polling without a place to deliver.
     deliver = None
-    if deliver is not None:
+    activity = manifests.get("activity")
+    if deliver is not None and activity is None:
+        _LOG.warning("no activity service: the watcher runner does not run")
+    elif deliver is not None:
         runner = Runner(
-            Activity(manifests["activity"]),
-            deliver,
-            Judge.hosted(REPO_ROOT, data_dir()),
+            Activity(activity), deliver, Judge.hosted(REPO_ROOT, data_dir())
         )
         tasks.append(asyncio.create_task(runner.run(stop)))
     try:
@@ -58,7 +62,9 @@ async def lifespan(app):
             webhooks.close()
             webhooks.close_clients()
         stop.set()
-        channel.cancel()
+        # The channel and the runner can wait long on the network or a judge.
+        for waiting in tasks[1:]:
+            waiting.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         if webhooks is not None:
             await webhooks.wait_closed()

@@ -12,7 +12,8 @@ Hit outcomes:
 - `judge_unavailable`: the judge failed, timed out, or is out of its daily
   calls; recorded and not delivered.
 - `judge_rejected`: the judge answered below the watcher's threshold.
-- `gap`: the stream lost events above the cursor before the runner read them.
+- `gap`: activity ids are missing between two events the runner read
+  (deleted or pruned before it read them).
 
 Dedupe: one hit per `(watcher_id, source, external_id)`, beside the activity
 stream's own `UNIQUE(source, external_id)`.
@@ -32,9 +33,14 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 MAX_WATCHERS = 50
 MAX_PATTERN = 200
 # Each matched field value is cut to this many characters. With the pattern
-# rules below, the worst pattern takes about 0.2 s on one such value.
+# rules below, the slowest pattern found took 0.43 s on one such value
+# (`(?i)a*\w*[ab]?ab` on 512 `a`s, measured on the M4 host).
 MAX_FIELD = 512
 MAX_RULES = 8
+# Choice points: a repeat whose count can vary (`?`, `*`, `+`, `{0,1}`, ...) and
+# each alternative beyond the first. A failing search can retry every
+# combination of them, so their number is the exponent.
+MAX_CHOICES = 3
 # Repeats that can match more than one character; a third makes the
 # backtracking of a failing search grow by another power of the input.
 MAX_WIDE_REPEATS = 2
@@ -83,43 +89,62 @@ class WatcherError(Exception):
         self.code = code
 
 
+_REPEATS = (sre.MAX_REPEAT, sre.MIN_REPEAT, sre.POSSESSIVE_REPEAT)
+_REFUSED = (sre.GROUPREF, sre.GROUPREF_EXISTS, sre.ASSERT, sre.ASSERT_NOT)
+
+
+def _choices(items, inside_repeat=False):
+    """(choice points, wide repeats) of a parsed pattern; refuses the shapes
+    that backtrack badly at any count."""
+    choices = wide = 0
+    for op, arg in items:
+        if op in _REFUSED:
+            raise ValueError(
+                "a pattern cannot use backreferences, lookarounds, or conditionals"
+            )
+        if op in _REPEATS and inside_repeat:
+            raise ValueError("a pattern cannot repeat inside a repeat")
+        if op == sre.BRANCH and inside_repeat:
+            raise ValueError("a pattern cannot repeat an alternation")
+        if op in _REPEATS:
+            low, high, body = arg
+            choices += high > low
+            wide += high > 1
+            parts = [body]
+        elif op == sre.BRANCH:
+            choices += len(arg[1]) - 1
+            parts = arg[1]
+        elif op == sre.SUBPATTERN:
+            parts = [arg[-1]]
+        elif op == sre.ATOMIC_GROUP:
+            parts = [arg]
+        else:
+            continue
+        for part in parts:
+            inner = _choices(part, inside_repeat or op in _REPEATS)
+            choices += inner[0]
+            wide += inner[1]
+    return choices, wide
+
+
 def _pattern(value: str) -> str:
     """Compile `value` with the backtracking guard: Python's `re` has no time
     limit, so refuse the shapes that backtrack badly instead. No
     backreference, lookaround, or conditional; nothing that repeats inside a
-    repeat (`(a+)+`, `(a|a)*`); at most MAX_WIDE_REPEATS repeats that match
-    more than one character. Field values are cut to MAX_FIELD characters."""
+    repeat (`(a+)+`, `(a|a)*`); at most MAX_CHOICES choice points, of which at
+    most MAX_WIDE_REPEATS are repeats that match more than one character.
+    Field values are cut to MAX_FIELD characters."""
     if len(value) > MAX_PATTERN:
         raise ValueError(f"a pattern is at most {MAX_PATTERN} characters")
     try:
         tree = sre_parse.parse(value)
     except re.error as exc:
         raise ValueError(f"invalid pattern: {exc.msg}") from None
-    wide = 0
-
-    def walk(items, inside_repeat):
-        nonlocal wide
-        for op, arg in items:
-            if op in (sre.GROUPREF, sre.GROUPREF_EXISTS, sre.ASSERT, sre.ASSERT_NOT):
-                raise ValueError(
-                    "a pattern cannot use backreferences, lookarounds, or conditionals"
-                )
-            if op in (sre.MAX_REPEAT, sre.MIN_REPEAT, sre.POSSESSIVE_REPEAT):
-                if inside_repeat:
-                    raise ValueError("a pattern cannot repeat inside a repeat")
-                _low, high, body = arg
-                if high > 1:
-                    wide += 1
-                walk(body, True)
-            elif op == sre.BRANCH:
-                if inside_repeat:
-                    raise ValueError("a pattern cannot repeat an alternation")
-                for branch in arg[1]:
-                    walk(branch, inside_repeat)
-            elif op in (sre.SUBPATTERN, sre.ATOMIC_GROUP):
-                walk(arg[-1], inside_repeat)
-
-    walk(tree.data, False)
+    choices, wide = _choices(tree.data)
+    if choices > MAX_CHOICES:
+        raise ValueError(
+            f"a pattern has at most {MAX_CHOICES} optional parts or alternatives"
+        )
     if wide > MAX_WIDE_REPEATS:
         raise ValueError(f"a pattern has at most {MAX_WIDE_REPEATS} open repeats")
     re.compile(value)

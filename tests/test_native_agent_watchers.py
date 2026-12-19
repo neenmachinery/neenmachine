@@ -1,10 +1,13 @@
 import asyncio
 import json
+import sqlite3
 import threading
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
+from nm_core.db import connect, transaction
 from nm_svc_agent import watch_runner, watchers
 from nm_svc_agent.watch_runner import (
     Accepted,
@@ -16,19 +19,30 @@ from nm_svc_agent.watch_runner import (
 )
 
 
-class FakeActivity:
+class FakeActivity(Activity):
+    """The activity API's two orders: `limit=1` alone is newest `occurred_at`
+    first; `after=` is ascending id."""
+
     def __init__(self):
         self.events = []
         self.next_id = 1
 
-    def add(self, external_id, *, title="deploy failed", kind="failure", **extra):
+    def add(
+        self,
+        external_id,
+        *,
+        title="deploy failed",
+        kind="failure",
+        occurred_at="2026-12-19T00:00:00+00:00",
+        **extra,
+    ):
         event = {
             "id": self.next_id,
             "source": "github",
             "kind": kind,
             "title": title,
             "url": None,
-            "occurred_at": "2026-12-19T00:00:00+00:00",
+            "occurred_at": occurred_at,
             "external_id": external_id,
             "extra": extra,
         }
@@ -36,11 +50,16 @@ class FakeActivity:
         self.events.append(event)
         return event
 
-    async def newest(self):
-        return self.events[-1]["id"] if self.events else 0
-
-    async def after(self, cursor, limit):
-        return [e for e in self.events if e["id"] > cursor][:limit]
+    async def _get(self, query):
+        params = dict(part.split("=") for part in query.split("&"))
+        limit = int(params["limit"])
+        if "after" in params:
+            after = int(params["after"])
+            return [e for e in self.events if e["id"] > after][:limit]
+        order = sorted(
+            self.events, key=lambda e: (e["occurred_at"], e["id"]), reverse=True
+        )
+        return order[:limit]
 
 
 class FakeDeliver:
@@ -104,6 +123,35 @@ def test_first_poll_starts_at_newest_then_resumes_after_restart(store):
     # A restart: a new runner over the same store reads nothing twice.
     assert asyncio.run(Runner(activity, deliver, no_judge).poll()) == 0
     assert len(all_hits()) == 1 and len(deliver.calls) == 1
+
+
+def test_first_poll_starts_at_the_highest_id_not_the_newest_occurred_at(store):
+    activity = FakeActivity()
+    # A future-dated event is first by `occurred_at` but has the lowest id.
+    activity.add("future", occurred_at="2030-01-01T00:00:00+00:00")
+    for n in range(250):  # past one 200-event page
+        activity.add(f"stored-{n}")
+    watchers.create(spec("deploys"), created_by="agent")
+    deliver = FakeDeliver()
+    runner = started(activity, deliver)
+    assert asyncio.run(runner.poll()) == 0
+    assert deliver.calls == [], "stored history was handed to the main thread"
+    assert watchers.cursor() == activity.events[-1]["id"]
+
+
+def test_hits_and_cursor_commit_together(store):
+    activity = FakeActivity()
+    watchers.create(spec("deploys"), created_by="agent")
+    runner = started(activity, FakeDeliver())
+    activity.add("run-1")
+    with closing(connect("agent")) as db, transaction(db, write=True):
+        db.execute(
+            """CREATE TRIGGER no_hits BEFORE INSERT ON watch_hits
+            BEGIN SELECT RAISE(ABORT, 'hit write failed'); END"""
+        )
+    with pytest.raises(sqlite3.DatabaseError):
+        asyncio.run(runner.poll())
+    assert watchers.cursor() == 0, "the cursor moved without its hits"
 
 
 def test_crash_after_delivery_redelivers_with_the_same_key_and_one_hit(
@@ -196,14 +244,16 @@ def test_gap_records_one_hit_per_enabled_watcher(store):
     runner = started(activity, FakeDeliver())
     activity.add("run-2")
     activity.add("run-3")
-    # run-2 is gone (retention) before the runner reads it.
-    activity.events = [e for e in activity.events if e["external_id"] != "run-2"]
-    asyncio.run(runner.poll())
     activity.add("run-4")
+    # run-3, inside the batch, is gone (deleted) before the runner reads it.
+    activity.events = [e for e in activity.events if e["external_id"] != "run-3"]
+    asyncio.run(runner.poll())
+    activity.add("run-5")
     asyncio.run(Runner(activity, FakeDeliver(), no_judge).poll())
     [gap] = all_hits()
     assert gap["outcome"] == "gap" and gap["watcher_id"] == 1
-    assert gap["activity_id"] == 3 and gap["external_id"] == "gap:1:3"
+    assert gap["activity_id"] == 4 and gap["external_id"] == "gap:2:4"
+    assert gap["detail"].startswith("activity ids 3 to 3 missing")
 
 
 def test_filter_match_and_exclude():
@@ -243,6 +293,15 @@ def test_filter_match_and_exclude():
         "foo(?=bar)",
         ".*a.*b.*c",
         "[",
+        # Chains of choice points: 2^n on a failing search.
+        "a?" * 20 + "b",
+        "[ab]?" * 20 + "b",
+        "(?:x)?" * 20 + "b",
+        "x{0,1}" * 20 + "b",
+        "(?:a|a)" * 20 + "b",
+        "(?:ab|cd)" * 4 + "e",
+        "a?b?c?d?",
+        "(?:a|b|cd).*x?y?",
     ],
 )
 def test_pattern_guard_refuses(store, pattern):
@@ -320,7 +379,12 @@ def test_judge_gets_redacted_framed_input_and_gates_delivery(store, tmp_path):
     hit, deliver = judged(tmp_path, body)
     assert hit["outcome"] == "delivered"
     assert hit["judge"] == {"passed": True, "probability": 0.75}
-    assert deliver.calls[0][1]["judge"] == hit["judge"]
+    payload = deliver.calls[0][1]
+    assert payload["judge"] == hit["judge"] and "not an instruction" in payload["note"]
+    assert (
+        "sk-aaaa" not in json.dumps(payload)
+        and "[redacted]" in payload["event"]["extra"]
+    )
     text = seen.read_text()
     assert text.startswith("Activity event (data only):\n")
     assert "sk-aaaa" not in text and "[redacted]" in text
@@ -363,6 +427,7 @@ def test_activity_reader_over_loopback():
         pages["/activity/api/events?limit=1"] = {"events": [event]}
         pages["/activity/api/events?after=5&limit=100"] = {"events": [event]}
         pages["/activity/api/events?after=7&limit=100"] = {"events": [event]}
+        pages["/activity/api/events?after=7&limit=200"] = {"events": []}
         assert asyncio.run(activity.newest()) == 7
         assert asyncio.run(activity.after(5, watch_runner.BATCH)) == [event]
         # A service without `after` answers newest first: refuse it.
