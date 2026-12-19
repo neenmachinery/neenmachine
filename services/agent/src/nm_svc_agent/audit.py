@@ -56,15 +56,16 @@ def audit(db, id):
     ]
 
 
-def record(db, id, kind, scope, *, tool, summary, revision, result=None):
-    """Insert one audit row once; `scope` is (conversation, session, delivery)."""
+def record(db, id, kind, scope, *, tool, summary, revision, result=None, actor=None):
+    """Insert one audit row once; `scope` is (conversation, session, delivery).
+    `actor` is None for the agent's writes and `operator` for the web's."""
     from .conversations import now
 
     conversation, session, delivery = scope
     db.execute(
         """INSERT OR IGNORE INTO audit_events
-        (id,at,type,tool,summary,result,delivery_id,conversation_id,session,revision)
-        VALUES (?,?,?,?,?,?,?,?,?,?)""",
+        (id,at,type,tool,summary,result,delivery_id,conversation_id,session,revision,actor)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
         (
             f"{id}:{kind}",
             now(),
@@ -76,6 +77,7 @@ def record(db, id, kind, scope, *, tool, summary, revision, result=None):
             conversation,
             session,
             revision,
+            actor,
         ),
     )
 
