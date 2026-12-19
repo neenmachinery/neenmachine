@@ -28,7 +28,7 @@ const views: { value: View; label: string }[] = [
 const DIFF_PREFETCH_LIMIT = 6
 const kib = (bytes: number) => `${(bytes / 1024).toFixed(1)} KiB`
 
-const rowToggleStyle = `relative -mt-px flex min-h-target-pointer w-full scroll-mt-[60px] max-[700px]:scroll-mt-16 cursor-pointer items-start gap-2.5 border-line-soft bg-canvas px-gutter py-2.5 text-start font-mono text-fg outline-none touch-manipulation max-[700px]:min-h-target-coarse pointer-coarse:min-h-target-coarse [@media(hover:hover)_and_(pointer:fine)]:hover:z-[1] [@media(hover:hover)_and_(pointer:fine)]:hover:border-muted [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover focus-visible:z-[1] focus-visible:border-fg focus-visible:focus-indicator focus-visible:-outline-offset-2 aria-expanded:z-[1] aria-expanded:border-line-strong aria-expanded:bg-selected`
+const rowToggleStyle = `relative -mt-px flex min-h-target-pointer w-full scroll-mt-[60px] max-[700px]:scroll-mt-[68px] pointer-coarse:scroll-mt-[68px] cursor-pointer items-start gap-2.5 border-line-soft bg-canvas px-gutter py-2.5 text-start font-mono text-fg outline-none touch-manipulation max-[700px]:min-h-target-coarse pointer-coarse:min-h-target-coarse [@media(hover:hover)_and_(pointer:fine)]:hover:z-[1] [@media(hover:hover)_and_(pointer:fine)]:hover:border-muted [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover focus-visible:z-[1] focus-visible:border-fg focus-visible:focus-indicator focus-visible:-outline-offset-2 aria-expanded:z-[1] aria-expanded:border-line-strong aria-expanded:bg-selected`
 
 const sectionHeaderStyle = 'sticky top-0 z-[2] flex min-w-0 items-center gap-x-3 gap-y-1 border-y border-line-strong bg-toolbar px-gutter py-2 max-[700px]:py-1.5'
 
@@ -244,9 +244,9 @@ type DisplayKind = {
 }
 
 function ExpandedEntry({
-  detailId, entry, kindKey, kindName, index, stateLabel, busy, locked, detailAttempt, editing,
-  toggleRef, editButtonRef, onMountEditor, onStartEdit, onDraftChange, onSaveEdit, onRetryReload,
-  onCancelEdit, onAccept, onRequestDelete,
+  detailId, entry, kindKey, kindName, index, stateLabel, busy, locked, overviewRevision, detailAttempt, editing,
+  toggleRef, editButtonRef, onMountEditor, onDetailBodyLoaded, onStartEdit, onDraftChange, onUseSavedText,
+  onSaveEdit, onReadAgain, onRetryReload, onCancelEdit, onAccept, onRequestDelete,
 }: {
   detailId: string
   entry: MemoryEntry
@@ -256,28 +256,37 @@ function ExpandedEntry({
   stateLabel: string
   busy: boolean
   locked: boolean
+  overviewRevision: string
   detailAttempt: number
   editing: EditingState | undefined
   toggleRef: RefObject<HTMLButtonElement | null>
   editButtonRef: RefObject<HTMLButtonElement | null>
   onMountEditor: (mounted: boolean) => void
+  onDetailBodyLoaded: (entry: MemoryEntry, body: string) => void
   onStartEdit: (entry: MemoryEntry, kindKey: string, kindName: string, index: number, fullBody: string) => void
   onDraftChange: (draft: string) => void
+  onUseSavedText: () => void
   onSaveEdit: (acceptAfter: boolean) => void
+  onReadAgain: () => void
   onRetryReload: () => void
   onCancelEdit: (editButtonRef: RefObject<HTMLButtonElement | null>, toggleRef: RefObject<HTMLButtonElement | null>) => void
   onAccept: (entry: MemoryEntry, toggle: HTMLButtonElement | null) => void
   onRequestDelete: (target: DeleteTarget) => void
 }) {
-  // Keyed on entry.id + detailAttempt: clears loaded body synchronously whenever the attempt changes (e.g. after save).
+  const truncatedNoteId = useId()
+  // Keyed on entry.id + overviewRevision + detailAttempt: clears loaded body synchronously on revision change or save.
   const { value, error, retry, cause } = useRead<MemoryEntryDetail>(
     (signal) => readMemoryEntry(entry.id, signal),
-    `${entry.id}-${detailAttempt}`,
+    `${entry.id}-${overviewRevision}-${detailAttempt}`,
   )
   const isEditing = editing?.entryId === entry.id
   const detailLoading = !value && !error
   const canEdit = !!value && !value.truncated
   const hasExtraBody = value ? ((value.body && value.body !== entry.summary) || value.truncated) : false
+
+  useEffect(() => {
+    if (value && isEditing) onDetailBodyLoaded(entry, value.body)
+  }, [value, isEditing, entry, onDetailBodyLoaded])
 
   return <div id={detailId} className="grid gap-3 border-x border-b border-line-strong bg-stripe px-gutter py-3 ps-[calc(var(--spacing-gutter)+24px)]">
     <p className="m-0 font-mono text-sm text-muted wrap-anywhere [&_time]:text-sm">
@@ -307,11 +316,15 @@ function ExpandedEntry({
           </ol>
         </div>}
       </div>}
-    {isEditing ? <InlineEditForm editing={editing} onMountChange={onMountEditor} onDraftChange={onDraftChange}
-      onSave={onSaveEdit} onRetryReload={onRetryReload} onCancel={() => onCancelEdit(editButtonRef, toggleRef)} />
+    {isEditing ? <InlineEditForm editing={editing} detailLoading={detailLoading} canEdit={canEdit} detailTruncated={!!value?.truncated}
+      onMountChange={onMountEditor} onDraftChange={onDraftChange} onUseSavedText={onUseSavedText}
+      onSave={onSaveEdit} onReadAgain={onReadAgain} onRetryReload={onRetryReload}
+      onCancel={() => onCancelEdit(editButtonRef, toggleRef)} />
       : <div className="flex flex-wrap items-center gap-2 pt-1">
         <Button ref={editButtonRef} className={actionButtonStyle} disabled={locked || !canEdit}
-          aria-label={`edit ${quote(entry.summary)}`}
+          aria-busy={detailLoading || undefined}
+          aria-describedby={value?.truncated ? truncatedNoteId : undefined}
+          aria-label={detailLoading ? `loading… ${quote(entry.summary)}` : `edit ${quote(entry.summary)}`}
           onClick={() => { if (value && !value.truncated) onStartEdit(entry, kindKey, kindName, index, value.body) }}>
           {detailLoading ? 'loading…' : 'edit'}
         </Button>
@@ -324,14 +337,17 @@ function ExpandedEntry({
           onClick={(event) => openDialog(event, () => onRequestDelete({ entry, kindKey, index }))}>
           delete
         </Button>
+        {value?.truncated && <span id={truncatedNoteId} className="text-sm text-muted wrap-anywhere">
+          this entry is too long to edit here.
+        </span>}
       </div>}
   </div>
 }
 
 function EntryRow({
-  entry, kindKey, kindName, index, busyId, expanded, detailAttempt, editing,
-  registerToggle, onToggleOpen, onMountEditor, onStartEdit, onDraftChange, onSaveEdit, onRetryReload,
-  onCancelEdit, onAccept, onRequestDelete,
+  entry, kindKey, kindName, index, busyId, expanded, overviewRevision, detailAttempt, editing,
+  registerToggle, onToggleOpen, onToggleEditingRow, onMountEditor, onDetailBodyLoaded, onStartEdit, onDraftChange,
+  onUseSavedText, onSaveEdit, onReadAgain, onRetryReload, onCancelEdit, onAccept, onRequestDelete,
 }: {
   entry: MemoryEntry
   kindKey: string
@@ -339,14 +355,19 @@ function EntryRow({
   index: number
   busyId: string | null
   expanded: boolean
+  overviewRevision: string
   detailAttempt: number
   editing: EditingState | undefined
   registerToggle: (id: string, el: HTMLButtonElement | null) => void
   onToggleOpen: (id: string) => void
+  onToggleEditingRow: (id: string, toggleRef: RefObject<HTMLButtonElement | null>) => void
   onMountEditor: (mounted: boolean) => void
+  onDetailBodyLoaded: (entry: MemoryEntry, body: string) => void
   onStartEdit: (entry: MemoryEntry, kindKey: string, kindName: string, index: number, fullBody: string) => void
   onDraftChange: (draft: string) => void
+  onUseSavedText: () => void
   onSaveEdit: (acceptAfter: boolean) => void
+  onReadAgain: () => void
   onRetryReload: () => void
   onCancelEdit: (editButtonRef: RefObject<HTMLButtonElement | null>, toggleRef: RefObject<HTMLButtonElement | null>) => void
   onAccept: (entry: MemoryEntry, toggle: HTMLButtonElement | null) => void
@@ -366,7 +387,10 @@ function EntryRow({
   return <li className="min-w-0">
     <button ref={(el) => { toggleRef.current = el; registerToggle(entry.id, el) }}
       type="button" aria-expanded={open} aria-controls={open ? detailId : undefined}
-      className={rowToggleStyle} onClick={() => { if (!isEditing) onToggleOpen(entry.id) }}>
+      className={rowToggleStyle} onClick={() => {
+        if (isEditing) onToggleEditingRow(entry.id, toggleRef)
+        else onToggleOpen(entry.id)
+      }}>
       <span className={`mt-[4px] flex size-[14px] shrink-0 items-center justify-center text-muted ${open ? 'rotate-90 text-fg' : ''}`} aria-hidden="true">
         <Glyph name="chevron" />
       </span>
@@ -378,9 +402,10 @@ function EntryRow({
       </span>}
     </button>
     {open && <ExpandedEntry detailId={detailId} entry={entry} kindKey={kindKey} kindName={kindName} index={index}
-      stateLabel={stateLabel} busy={busy} locked={locked} detailAttempt={detailAttempt} editing={editing}
-      toggleRef={toggleRef} editButtonRef={editButtonRef} onMountEditor={onMountEditor} onStartEdit={onStartEdit}
-      onDraftChange={onDraftChange} onSaveEdit={onSaveEdit} onRetryReload={onRetryReload}
+      stateLabel={stateLabel} busy={busy} locked={locked} overviewRevision={overviewRevision} detailAttempt={detailAttempt}
+      editing={editing} toggleRef={toggleRef} editButtonRef={editButtonRef} onMountEditor={onMountEditor}
+      onDetailBodyLoaded={onDetailBodyLoaded} onStartEdit={onStartEdit} onDraftChange={onDraftChange}
+      onUseSavedText={onUseSavedText} onSaveEdit={onSaveEdit} onReadAgain={onReadAgain} onRetryReload={onRetryReload}
       onCancelEdit={onCancelEdit} onAccept={onAccept} onRequestDelete={onRequestDelete} />}
   </li>
 }
@@ -804,7 +829,10 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
     if (pendingId && entriesById.has(pendingId) && inlineDeleted?.entryId !== pendingId) {
       pendingFocusEntryIdRef.current = null
       const toggle = rowToggleRefs.current.get(pendingId)
-      if (toggle) focusLanding(toggle)
+      if (toggle) {
+        toggle.scrollIntoView({ block: 'nearest' })
+        focusLanding(toggle)
+      }
     }
   }, [overview, entriesById, inlineDeleted])
 
@@ -867,12 +895,13 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
       .map((kind) => ({
         ...kind,
         entries: kind.entries.filter((entry) => {
+          if (editor.editing?.entryId === entry.id) return true
           const hay = entry.summary.toLowerCase()
           return terms.every((term) => hay.includes(term))
         }),
       }))
       .filter((kind) => kind.entries.length > 0 || inlineDeleted?.kindKey === kind.key || editor.editing?.kindKey === kind.key || editor.adding?.kindKey === kind.key)
-  }, [overview, terms, inlineDeleted, editor.editing?.kindKey, editor.adding?.kindKey])
+  }, [overview, terms, inlineDeleted, editor.editing?.entryId, editor.editing?.kindKey, editor.adding?.kindKey])
 
   const matched = useMemo(() => groups.reduce((sum, kind) => sum + kind.entries.length, 0), [groups])
 
@@ -894,7 +923,10 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
       const { revision: nextRevision } = await changeMemory({ op: 'accept', revision, target: entry.id })
       noteRevision(nextRevision)
       setAnnouncement(`accepted ${endSentence(quote(entry.summary))}`)
-      if (toggle) focusLanding(toggle)
+      if (toggle) {
+        toggle.scrollIntoView({ block: 'nearest' })
+        focusLanding(toggle)
+      }
       reread()
     } catch (err) {
       const info = writeErrorText(err)
@@ -935,9 +967,9 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
       ? kind.entries[Math.min(target.index, kind.entries.length - 1)]
       : undefined
     const nextToggle = nextEntry ? rowToggleRefs.current.get(nextEntry.id) : undefined
-    if (nextToggle?.isConnected) { focusLanding(nextToggle); return }
+    if (nextToggle?.isConnected) { nextToggle.scrollIntoView({ block: 'nearest' }); focusLanding(nextToggle); return }
     const heading = kindHeadingRefs.current.get(target.kindKey)
-    if (heading?.isConnected) { focusLanding(heading); return }
+    if (heading?.isConnected) { heading.scrollIntoView({ block: 'nearest' }); focusLanding(heading); return }
     home()
   }
 
@@ -988,13 +1020,17 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
           const addingHere = editor.adding?.kindKey === kind.key ? editor.adding : undefined
           const rows: ReactNode[] = kind.entries.map((entry, idx) =>
             <EntryRow key={entry.id} entry={entry} kindKey={kind.key} kindName={kind.name} index={idx}
-              busyId={busyId} expanded={expandedIds.has(entry.id)} detailAttempt={detailAttempt}
+              busyId={busyId} expanded={expandedIds.has(entry.id)} overviewRevision={overview.revision} detailAttempt={detailAttempt}
               editing={editor.editing?.entryId === entry.id ? editor.editing : undefined}
               registerToggle={registerToggle} onToggleOpen={toggleExpanded}
+              onToggleEditingRow={editor.onToggleEditingRow}
               onMountEditor={editor.setOpenEditorMounted}
+              onDetailBodyLoaded={editor.onDetailBodyLoaded}
               onStartEdit={editor.onStartEdit}
               onDraftChange={editor.onDraftChangeEdit}
+              onUseSavedText={editor.onUseSavedText}
               onSaveEdit={(acceptAfter) => void editor.onSaveEdit(acceptAfter)}
+              onReadAgain={editor.onReadAgainEdit}
               onRetryReload={editor.onRetryEditReload}
               onCancelEdit={editor.onCancelEdit}
               onAccept={(row, toggle) => void onAccept(row, toggle)}
@@ -1005,6 +1041,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
                 onMountChange={editor.setOpenEditorMounted}
                 onDraftChange={editor.onDraftChangeEdit}
                 onAddNew={(targetKindKey) => void editor.onAddFromGoneEdit(targetKindKey)}
+                onReadAgain={editor.onReadAgainEdit}
                 onRetryReload={editor.onRetryEditReload}
                 onCancel={() => editor.onCancelEdit()} />)
           }
@@ -1039,9 +1076,11 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
               onMountChange={editor.setOpenEditorMounted}
               onDraftChange={editor.onDraftChangeAdd}
               onSubmit={() => void editor.onSubmitAdd()}
+              onReadAgain={editor.onReadAgainAdd}
               onRetryReload={editor.onRetryAddReload}
               onCancel={editor.onCancelAdd} />}
             {rows.length > 0 ? <ul className="m-0 list-none p-0">{rows}</ul>
+              : trimmed ? <p className="m-0 px-gutter py-2.5 text-sm text-muted wrap-anywhere">no matches.</p>
               : !addingHere && <p className="m-0 px-gutter py-2.5 text-sm text-muted wrap-anywhere">nothing saved.</p>}
           </section>
         })}
