@@ -305,7 +305,8 @@ export function AgentTools({ onClose }: { onClose: () => void }) {
       setTests((current) => ({ ...current, [name]: { tone: 'ok', text: `test: ${result.status}, ${plural(result.tool_count, 'tool')}.` } }))
     } catch (cause) {
       const failed = refusal(cause)
-      if (failed.stale) { origin.current = document.activeElement; setOutcome({ about: quoted(name), ...failed }) }
+      // A test never takes focus: the stale report is announced where it is.
+      if (failed.stale) { origin.current = null; setOutcome({ about: quoted(name), ...failed }) }
       else setTests((current) => ({ ...current, [name]: { tone: 'danger', text: cause instanceof MainRefusal ? `test: ${cause.message}` : 'test: no answer. try again.' } }))
     } finally {
       running.current.delete(name)
