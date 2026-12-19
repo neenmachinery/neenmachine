@@ -51,11 +51,12 @@ async def lifespan(app):
     # no polling without a place to deliver.
     deliver = None
     activity = manifests.get("activity")
+    app.state.activity = Activity(activity) if activity else None
     if deliver is not None and activity is None:
         _LOG.warning("no activity service: the watcher runner does not run")
     elif deliver is not None:
         runner = Runner(
-            Activity(activity), deliver, Judge.hosted(REPO_ROOT, data_dir())
+            app.state.activity, deliver, Judge.hosted(REPO_ROOT, data_dir())
         )
         tasks.append(asyncio.create_task(runner.run(stop)))
     try:

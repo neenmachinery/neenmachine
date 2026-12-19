@@ -4,6 +4,7 @@ Errors are `{code, detail, retryable?}`. Every route reads or writes only the
 main conversation; legacy conversations are read-only history.
 """
 
+import asyncio
 import hashlib
 from typing import Annotated, Literal
 from uuid import UUID
@@ -12,12 +13,21 @@ from fastapi import APIRouter, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    ValidationError,
+    model_validator,
+)
 
+from . import watchers
 from .accounts import ACCOUNT_ID
 from .context import ContextError, ContextRef
 from .main_service import MainThreadService
 from .main_thread import StopRefused
+from .watch_runner import ActivityUnavailable
 from .zeta_client import Problem
 
 API = "/agent/api"
@@ -240,4 +250,76 @@ async def login_cancel(provider: Provider, request: Request):
 async def login_callback(provider: Provider, body: LoginCallback, request: Request):
     return await service(request).login(
         "login_complete", provider, callback_url=body.callback_url
+    )
+
+
+# Watchers: reads for the agent (registry `watch.*`) and the web view. The
+# agent writes through nm_write host actions (`watch_tools`).
+WatcherId = Annotated[str, Path(pattern=r"^[1-9][0-9]{0,17}$")]
+HitLimit = Annotated[int, Query(ge=1, le=200)]
+HitBefore = Annotated[int | None, Query(ge=1, le=2**63 - 1)]
+DRY_RUN = 50
+
+
+def _page(rows, limit):
+    return {
+        "hits": rows,
+        "next_before": rows[-1]["id"] if len(rows) == limit else None,
+    }
+
+
+@router.get("/watchers")
+async def watcher_list(
+    limit: Annotated[
+        int, Query(ge=1, le=watchers.MAX_WATCHERS)
+    ] = watchers.MAX_WATCHERS,
+    offset: Annotated[int, Query(ge=0, le=2**31 - 1)] = 0,
+):
+    rows = await asyncio.to_thread(watchers.list_watchers)
+    return {"watchers": rows[offset : offset + limit], "total": len(rows)}
+
+
+@router.post("/watchers/test")
+async def watcher_test(request: Request):
+    """Dry run: which of the last DRY_RUN activity events a filter (never the
+    judge) matches."""
+    try:
+        filter = watchers.Filter.model_validate(await request.json())
+    except ValueError as exc:
+        detail = exc.errors()[0]["msg"] if isinstance(exc, ValidationError) else ""
+        raise Problem(422, "invalid", detail or "Invalid filter.") from None
+    activity = getattr(request.app.state, "activity", None)
+    if activity is None:
+        raise Problem(503, "unavailable", "No activity service.")
+    try:
+        events = await activity.latest(DRY_RUN)
+    except ActivityUnavailable:
+        raise Problem(503, "unavailable", "Activity is unavailable.") from None
+    return {
+        "checked": len(events),
+        "matched": [e["id"] for e in events if watchers.matches(filter, e)],
+    }
+
+
+@router.get("/watchers/{id}")
+async def watcher_get(id: WatcherId):
+    try:
+        return await asyncio.to_thread(watchers.get, int(id))
+    except watchers.WatcherError:
+        raise Problem(404, "not_found", "Watcher not found.") from None
+
+
+@router.get("/watchers/{id}/hits")
+async def watcher_hits(id: WatcherId, limit: HitLimit = 50, before: HitBefore = None):
+    """Hits of one watcher newest first; a deleted watcher's hits stay."""
+    rows = await asyncio.to_thread(watchers.hits, int(id), before=before, limit=limit)
+    return _page(rows, limit)
+
+
+@router.get("/watch-hits")
+async def watch_hits(limit: HitLimit = 50, before: HitBefore = None):
+    """Recent hits of every watcher, newest first: the trace from activity
+    event to main-thread event."""
+    return _page(
+        await asyncio.to_thread(watchers.hits, before=before, limit=limit), limit
     )
