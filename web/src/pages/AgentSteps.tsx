@@ -1,7 +1,7 @@
 // NM-254: the steps of a turn (tool calls and reasoning), as one activity group of step rows. Which disclosures are open,
 // and where focus goes when a row's node is replaced, belong to the transcript (`useTranscriptDisclosures`): each summary
 // names its id.
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { CodeBlock } from '../Markdown'
 import { Button, Glyph, Icon } from '../ui'
 import type { Reasoning, ReasoningDetail, Step as StepRow, StepDetail, Tool, ToolStatus } from './agentApi'
@@ -53,14 +53,42 @@ function duration(ms: number, whole = false): string {
   return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`
 }
 
+// One shared 1 s clock for every live Elapsed display, so a running group label and its running step show the same
+// second in the same frame.
+const clockListeners = new Set<() => void>()
+let clockNow = Date.now()
+let clockTimer: ReturnType<typeof setInterval> | undefined
+
+function getClockNow() {
+  if (clockTimer === undefined) {
+    const now = Date.now()
+    if (now - clockNow >= 1000) clockNow = now
+  }
+  return clockNow
+}
+
+function subscribeClock(listener: () => void) {
+  if (clockListeners.size === 0) {
+    clockNow = Date.now()
+    clockTimer = setInterval(() => {
+      clockNow = Date.now()
+      for (const notify of clockListeners) notify()
+    }, 1000)
+  }
+  clockListeners.add(listener)
+  return () => {
+    clockListeners.delete(listener)
+    if (clockListeners.size === 0 && clockTimer !== undefined) {
+      clearInterval(clockTimer)
+      clockTimer = undefined
+    }
+  }
+}
+
 // A running step's time since `started_at`, in whole seconds, once a second. Not a live region.
 function Elapsed({ since }: { since: string }) {
   const start = Date.parse(since)
-  const [now, setNow] = useState(Date.now)
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [])
+  const now = useSyncExternalStore(subscribeClock, getClockNow)
   return <>{duration(now - start, true)}</>
 }
 
