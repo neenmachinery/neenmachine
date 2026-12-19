@@ -21,7 +21,7 @@ const ticket = { id: '2'.repeat(32), key: 'ZETA-1', number: 1, title: 'overlay t
   comment_count: 0, version: 1, created_at: now, updated_at: now, project: { id: project.id, key: project.key, name: project.name }, arc: null }
 const file = { id: '3'.repeat(32), name: 'overlay.bin', kind: 'other', mime: 'application/octet-stream', size: 1, sha256: '0'.repeat(64),
   created_at: now, folder_id: null, raw_url: '/artifacts/api/files/raw', download_url: '/artifacts/api/files/raw' }
-const memoryEntry = { id: 'm1', summary: 'overlay fact', automatic: true, accepted: false, source_session_id: 'ses_overlay', created_at: now, updated_at: now }
+const memoryEntry = { id: 'm1', kind: 'people', summary: 'overlay fact', automatic: true, accepted: false, source_session_id: 'ses_overlay', created_at: now, updated_at: now }
 const fixtures = {
   '/agent/api/status': { engine: 'ready' },
   '/agent/api/accounts': { resident_conversation_id: 'main', accounts: [], providers: [] },

@@ -42,10 +42,10 @@ def show(*ids):
     }
 
 
-def row(memory_id):
+def row(memory_id, kind="people"):
     return {
         "memory_id": memory_id,
-        "kind": "legacy",  # zeta's state view before ZETA-543
+        "kind": kind,
         "automatic": True,
         "accepted": False,
         "summary": "Sam is a person.",
@@ -200,11 +200,14 @@ def test_engine_without_memory_features_turns_the_view_off(monkeypatch):
     run(check())
 
 
-def test_overview_groups_entries_by_the_rendered_kind(monkeypatch):
+def test_overview_groups_entries_by_real_kind(monkeypatch):
     zeta = FakeZeta(
         {
-            "project_show": show(ENTRY),
-            "state_memory": {"items": [row(ENTRY), row(OTHER)], "next_cursor": None},
+            "project_show": show(),
+            "state_memory": {
+                "items": [row(ENTRY, "people"), row(OTHER, "legacy")],
+                "next_cursor": None,
+            },
         }
     )
 
@@ -213,10 +216,14 @@ def test_overview_groups_entries_by_the_rendered_kind(monkeypatch):
             body = (await client.get("/agent/api/memory")).json()
         assert body["revision"] == REVISION
         assert [k["key"] for k in body["kinds"]] == ["people", "threads"]
+        assert body["kinds"][0]["description"]
+        assert body["kinds"][1]["description"]
         assert [e["id"] for e in body["kinds"][0]["entries"]] == [ENTRY]
+        assert body["kinds"][0]["entries"][0]["kind"] == "people"
         assert body["kinds"][1]["entries"] == []
-        # Not named by any rendered kind (zeta shortened it): kept, not dropped.
+        # Whole-kind set documents still report `legacy` and stay in `other`.
         assert [e["id"] for e in body["other"]] == [OTHER]
+        assert body["other"][0]["kind"] == "legacy"
         assert body["other"][0]["created_at"].startswith("2026-")
 
     run(check())
@@ -236,20 +243,246 @@ def test_overview_refuses_a_malformed_reply_as_unavailable(monkeypatch):
     run(check())
 
 
-def test_group_reads_entry_ids_only_from_list_lines():
+def test_group_uses_state_kind_and_keeps_legacy_documents_in_other():
     memory = {
         "kinds": [
-            {
-                "key": "people",
-                "rendered": f"# People\n- `{ENTRY}` (2026-12-18) see `{OTHER}`\n",
-            }
+            {"key": "decisions", "name": "Decisions", "rendered": "# Decisions\n"},
+            {"key": "people", "name": "People", "rendered": "# People\n"},
         ]
     }
-    kinds, other = group(memory, [row(ENTRY), row(OTHER)])
+    kinds, other = group(
+        memory,
+        [row(ENTRY, "decision"), row("m_" + "9" * 32, "people"), row(OTHER, "legacy")],
+    )
     assert [e["id"] for e in kinds[0]["entries"]] == [ENTRY]
+    assert kinds[0]["entries"][0]["kind"] == "decisions"
+    assert [e["id"] for e in kinds[1]["entries"]] == ["m_" + "9" * 32]
+    assert kinds[1]["description"]
     assert [e["id"] for e in other] == [OTHER]
+    assert other[0]["kind"] == "legacy"
     with pytest.raises(TypeError):
         group({"files": []}, [])
+
+
+def test_update_and_add_validate_input_and_return_revision_and_entry_id(monkeypatch):
+    new_rev = "e" * 64
+    created_id = "m_" + "f" * 32
+
+    async def check():
+        zeta = FakeZeta(
+            {
+                "project_show": show(),
+                "project_memory_update": {
+                    "revision": new_rev,
+                    "data": {"format": 2, "version_id": VERSION},
+                },
+                "project_memory_log": {
+                    "version": {"after_entries": [{"id": created_id}]}
+                },
+            }
+        )
+        async with mounted(monkeypatch, zeta) as client:
+            added = await client.post(
+                "/agent/api/memory/changes",
+                json={
+                    "op": "add",
+                    "revision": REVISION,
+                    "kind": "people",
+                    "content": "Sam prefers tea.\r\nNot coffee.",
+                },
+            )
+            assert added.status_code == 200
+            assert added.json() == {"revision": new_rev, "entry_id": created_id}
+
+            zeta.replies["project_memory_log"] = {
+                "version": {"after_entries": [{"id": ENTRY}]}
+            }
+            updated = await client.post(
+                "/agent/api/memory/changes",
+                json={
+                    "op": "update",
+                    "revision": new_rev,
+                    "target": ENTRY,
+                    "content": "Sam prefers green tea.",
+                },
+            )
+            assert updated.status_code == 200
+            assert updated.json() == {"revision": new_rev, "entry_id": ENTRY}
+
+            # Validation refusals: blank, control chars, over-cap, unknown kind, bad shapes.
+            blank = await client.post(
+                "/agent/api/memory/changes",
+                json={
+                    "op": "add",
+                    "revision": REVISION,
+                    "kind": "people",
+                    "content": "   \n\t ",
+                },
+            )
+            assert blank.status_code == 422
+            assert blank.json()["code"] == "content_blank"
+
+            ctrl = await client.post(
+                "/agent/api/memory/changes",
+                json={
+                    "op": "update",
+                    "revision": REVISION,
+                    "target": ENTRY,
+                    "content": "bad\x00text",
+                },
+            )
+            assert ctrl.status_code == 422
+            assert ctrl.json()["code"] == "invalid"
+
+            too_long = await client.post(
+                "/agent/api/memory/changes",
+                json={
+                    "op": "update",
+                    "revision": REVISION,
+                    "target": ENTRY,
+                    "content": "a" * (memory_module.MAX_CONTENT_BYTES + 1),
+                },
+            )
+            assert too_long.status_code == 422
+            assert too_long.json()["code"] == "content_too_long"
+
+            bad_kind = await client.post(
+                "/agent/api/memory/changes",
+                json={
+                    "op": "add",
+                    "revision": REVISION,
+                    "kind": "bogus",
+                    "content": "valid text",
+                },
+            )
+            assert bad_kind.status_code == 422
+            assert bad_kind.json()["code"] == "invalid_kind"
+            assert "bogus" not in bad_kind.text
+
+            for bad_payload in (
+                {
+                    "op": "add",
+                    "revision": REVISION,
+                    "kind": "../people",
+                    "content": "x",
+                },
+                {
+                    "op": "add",
+                    "revision": REVISION,
+                    "kind": "people",
+                    "target": ENTRY,
+                    "content": "x",
+                },
+                {
+                    "op": "update",
+                    "revision": REVISION,
+                    "target": ENTRY,
+                    "kind": "people",
+                    "content": "x",
+                },
+                {"op": "update", "revision": REVISION, "target": ENTRY},
+            ):
+                bad = await client.post("/agent/api/memory/changes", json=bad_payload)
+                assert bad.status_code == 422
+
+        updates = [p for m, p in zeta.calls if m == "project_memory_update"]
+        assert updates == [
+            {
+                "project_id": PROJECT,
+                "revision": REVISION,
+                "mutation": {
+                    "format": 2,
+                    "op": "add",
+                    "kind": "people",
+                    "content": "Sam prefers tea.\nNot coffee.",
+                },
+            },
+            {
+                "project_id": PROJECT,
+                "revision": new_rev,
+                "mutation": {
+                    "format": 2,
+                    "op": "update",
+                    "target": ENTRY,
+                    "content": "Sam prefers green tea.",
+                },
+            },
+        ]
+
+    run(check())
+
+
+@pytest.mark.parametrize(
+    ("payload", "error", "status", "code"),
+    [
+        (
+            {
+                "op": "update",
+                "revision": REVISION,
+                "target": ENTRY,
+                "content": "revised text",
+            },
+            rejected(
+                -32009,
+                code="stale_project_memory_revision",
+                reason="stale_project_memory_revision",
+            ),
+            409,
+            "memory_stale",
+        ),
+        (
+            {
+                "op": "add",
+                "revision": REVISION,
+                "kind": "people",
+                "content": "new text",
+            },
+            rejected(
+                -32009,
+                code="stale_project_memory_revision",
+                reason="stale_project_memory_revision",
+            ),
+            409,
+            "memory_stale",
+        ),
+        (
+            {
+                "op": "update",
+                "revision": REVISION,
+                "target": ENTRY,
+                "content": "revised text",
+            },
+            rejected(-32602, code="invalid_params", reason="secret_refused"),
+            422,
+            "secret_refused",
+        ),
+        (
+            {
+                "op": "update",
+                "revision": REVISION,
+                "target": ENTRY,
+                "content": "revised text",
+            },
+            rejected(-32602, code="invalid_params", reason="operation_rejected"),
+            409,
+            "memory_rejected",
+        ),
+    ],
+)
+def test_update_and_add_cas_conflict_and_refusal_mapping(
+    monkeypatch, payload, error, status, code
+):
+    zeta = FakeZeta({"project_show": show(), "project_memory_update": error})
+
+    async def check():
+        async with mounted(monkeypatch, zeta) as client:
+            response = await client.post("/agent/api/memory/changes", json=payload)
+        assert response.status_code == status
+        assert response.json()["code"] == code
+        assert "owner text" not in response.text
+        assert zeta.closed
+
+    run(check())
 
 
 @pytest.mark.parametrize(

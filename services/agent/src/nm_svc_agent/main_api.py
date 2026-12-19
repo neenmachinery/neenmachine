@@ -30,7 +30,7 @@ from .accounts import ACCOUNT_ID
 from .context import ContextError, ContextRef
 from .main_service import MainThreadService
 from .main_thread import StopRefused
-from .memory import ENTRY_ID, REVISION, VERSION_ID, Memory
+from .memory import ENTRY_ID, KIND_KEY, REVISION, VERSION_ID, Memory
 from .watch_runner import ActivityUnavailable
 from .zeta_client import Problem
 
@@ -129,16 +129,48 @@ class LoginCallback(BaseModel):
 
 
 class MemoryChange(BaseModel):
-    # accept and resolve name an entry; undo names a log version.
+    # accept, resolve, and update name an entry; undo names a log version;
+    # add names a kind; add and update carry content.
     model_config = ConfigDict(extra="forbid")
-    op: Literal["accept", "resolve", "undo"]
+    op: Literal["accept", "resolve", "undo", "add", "update"]
     revision: str = Field(pattern=f"^{REVISION}$")
-    target: str = Field(pattern=f"^{ENTRY_ID}$")
+    target: str | None = None
+    kind: str | None = None
+    content: str | None = Field(default=None, repr=False)
 
     @model_validator(mode="after")
-    def target_kind(self):
-        if self.op == "undo" and not re.fullmatch(VERSION_ID, self.target):
-            raise ValueError("Undo names a memory version.")
+    def fields_for_op(self):
+        if self.op in ("accept", "resolve"):
+            if (
+                self.target is None
+                or not re.fullmatch(ENTRY_ID, self.target)
+                or self.kind is not None
+                or self.content is not None
+            ):
+                raise ValueError("Accept and resolve require an entry target.")
+        elif self.op == "undo":
+            if (
+                self.target is None
+                or not re.fullmatch(VERSION_ID, self.target)
+                or self.kind is not None
+                or self.content is not None
+            ):
+                raise ValueError("Undo names a memory version.")
+        elif self.op == "update":
+            if (
+                self.target is None
+                or not re.fullmatch(ENTRY_ID, self.target)
+                or self.kind is not None
+                or self.content is None
+            ):
+                raise ValueError("Update requires an entry target and content.")
+        elif self.op == "add" and (
+            self.kind is None
+            or not re.fullmatch(KIND_KEY, self.kind)
+            or self.target is not None
+            or self.content is None
+        ):
+            raise ValueError("Add requires a kind and content.")
         return self
 
 
@@ -299,7 +331,13 @@ async def memory_version(version_id: VersionId, request: Request):
 
 @router.post("/memory/changes")
 async def memory_change(body: MemoryChange, request: Request):
-    return await memory(request).change(body.op, body.revision, body.target)
+    return await memory(request).change(
+        body.op,
+        body.revision,
+        body.target,
+        kind=body.kind,
+        content=body.content,
+    )
 
 
 @router.get("/memory/prompt")

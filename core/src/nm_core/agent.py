@@ -64,7 +64,9 @@ MEMORY_FEATURES = (
     "projects",
     "projects-memory-v2",
     "project_writes_v1",
+    "project_memory_entry_ops_v1",
     "state_read_v1",
+    "memory_profile_kinds",
 )
 EVENT_LIMIT = 200
 # Host events (watchers, notices) are admitted only within this share of
