@@ -32,18 +32,21 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 
 MAX_WATCHERS = 50
 MAX_PATTERN = 200
-# Each matched field value is cut to this many characters. With the pattern
-# rules below, the slowest pattern found took 0.43 s on one such value
-# (`(?i)a*\w*[ab]?ab` on 512 `a`s, measured on the M4 host).
+# Each matched field value is cut to this many characters.
 MAX_FIELD = 512
 MAX_RULES = 8
 # Choice points: a repeat whose count can vary (`?`, `*`, `+`, `{0,1}`, ...) and
 # each alternative beyond the first. A failing search can retry every
 # combination of them, so their number is the exponent.
 MAX_CHOICES = 3
-# Repeats that can match more than one character; a third makes the
-# backtracking of a failing search grow by another power of the input.
-MAX_WIDE_REPEATS = 2
+# Repeats that can match more than one character. A failing `re.search`
+# tries every start and every length of each one, so two of them cost about
+# n^3 steps, each as long as the rest of the pattern: 9.3 s for
+# `\w*\w*\w?` + 93 `\B` + `x` on 512 `a`s. With one, the slowest pattern
+# found took 0.11 s on one MAX_FIELD value (`\w*\w?\w?` + 92 `\B` + `x` on
+# 512 `a`s, M4 host, over 22 shape families). So `a.*b.*c` is refused: use one
+# pattern per field path.
+MAX_WIDE_REPEATS = 1
 OUTCOMES = (
     "delivered",
     "refused_admission",
@@ -146,7 +149,10 @@ def _pattern(value: str) -> str:
             f"a pattern has at most {MAX_CHOICES} optional parts or alternatives"
         )
     if wide > MAX_WIDE_REPEATS:
-        raise ValueError(f"a pattern has at most {MAX_WIDE_REPEATS} open repeats")
+        raise ValueError(
+            f"a pattern has at most {MAX_WIDE_REPEATS} open repeat (`*`, `+`, `{{2,}}`); "
+            "use one pattern per field path"
+        )
     re.compile(value)
     return value
 
