@@ -98,8 +98,9 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
   const blocked = loading || kind === 'configuration' || kind === 'limit'
   const stopBusy = !!active && thread.queueBusy.has(active.event_id)
   const stopping = !!active && active.abort_requested
-  // The stop control's own last write failed (not another queue row's).
-  const [stopFailed, setStopFailed] = useState(false)
+  // The turn whose stop write failed (keyed by event_id so a later turn never inherits it).
+  const [stopFailedId, setStopFailedId] = useState<string | null>(null)
+  const stopFailed = !!active && stopFailedId === active.event_id
   // Kept while a query is active, so the field does not move under the typing.
   const showOlderDesc = !compact && thread.hasOlder
   // The live region holds only this text; the error alert and the stop-retrying control sit beside it.
@@ -127,9 +128,15 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
             event.preventDefault()
             event.currentTarget.form?.requestSubmit()
           }} />
-        {active && <Button ref={actsOnOnePress} className="shrink-0" busy={stopBusy} disabled={stopping} failed={stopFailed}
+        {active && <Button key={active.event_id} ref={actsOnOnePress} className="shrink-0" busy={stopBusy} disabled={stopping} failed={stopFailed}
           aria-label={stopping ? 'stopping running turn' : 'stop running turn'}
-          onClick={() => { void thread.stop(active).then((ok) => { setStopFailed(!ok); if (ok && field.current) focusLanding(field.current) }) }}>
+          onClick={() => {
+            const eventId = active.event_id
+            void thread.stop(active).then((ok) => {
+              setStopFailedId(ok ? null : eventId)
+              if (ok && field.current) focusLanding(field.current)
+            })
+          }}>
           {stopping ? 'stopping…' : 'stop'}
         </Button>}
         <Button type="submit" className="primary w-target-pointer shrink-0 px-0! pointer-coarse:w-target-coarse disabled:bg-transparent! disabled:text-muted! disabled:opacity-45!"

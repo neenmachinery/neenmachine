@@ -1008,6 +1008,17 @@ async function scenarios(browser, origin, viewport) {
     assert.equal(await page.locator('[data-event="e-run"]').getByText('stopping', { exact: false }).count(), 1, 'one "stopping…" per row')
   })
 
+  await step('failed stop on one turn does not carry failed state to the next turn', async (page) => {
+    const stop = page.getByRole('button', { name: 'stop running turn' })
+    fx.active = null
+    await stop.click()
+    await page.waitForFunction(() => document.querySelector('button[aria-label="stop running turn"]')?.hasAttribute('data-failed'))
+    fx.active = item('e-next', 'web', 'running', null, 'next turn')
+    emitQueue()
+    await page.waitForFunction(() => document.querySelector('button[aria-label="stop running turn"]')?.getAttribute('data-failed') === null)
+    assert.equal(await stop.getAttribute('data-failed'), null, 'new turn stop button does not inherit prior failure')
+  })
+
   if (phone) await step('empty thread: the phone summary is not a toggle', async (page) => {
     fx.messages = []
     fx.active = null
