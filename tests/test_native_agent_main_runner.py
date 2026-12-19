@@ -928,7 +928,6 @@ class StopPeer(MainPeer):
         self.on_abort = None
         self.abort_end = None  # an Event that holds turn_aborted until set
         self.sent = asyncio.Event()
-        self.registered = asyncio.Event()
         self.skip = None  # a conditional abort's `skipped` reply, when set
 
     def apply(self, method, params):
@@ -956,8 +955,6 @@ class StopPeer(MainPeer):
             self.sent.set()
         if method == "session_history_and_subscribe":
             self.seq = 0
-        if method == "notification_context_register":
-            self.registered.set()
         return result
 
     async def end_aborted(self, event="turn_aborted"):
