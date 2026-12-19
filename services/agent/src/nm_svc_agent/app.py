@@ -17,6 +17,7 @@ from .imessage import API_KEY_ENV, ENABLED_ENV, LINE_ENV, SENDERS_ENV
 from .main_api import router
 from .main_service import MainThreadService
 from .main_thread import MainThread
+from .memory import Memory
 from .tools import MCP_PATH, Tools
 from .watch_runner import Activity, Judge, Runner
 from .webhook import SECRET_ENV
@@ -38,6 +39,7 @@ async def lifespan(app):
         thread, socket_path(data_dir()), tools=tools, revision=revision
     )
     app.state.main_thread = service
+    app.state.memory = Memory(socket_path(data_dir()), service.runner)
     # The Linq webhook listener: its own loopback port, never behind Caddy. It
     # always binds, so the public ingress has a target even with the channel off.
     # A failed bind (None) leaves the API and the backstop poll running.

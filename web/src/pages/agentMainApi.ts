@@ -190,3 +190,47 @@ export async function watchMain(after: number, stop: AbortSignal, open: () => vo
     ctrl.abort()
   }
 }
+
+// ---- memory review (NM-260 R12): what the hosted agent remembers --------------------------------------------------
+export type MemoryEntry = {
+  id: string; summary: string; automatic: boolean; accepted: boolean
+  source_session_id: string | null; created_at: string | null; updated_at: string | null
+}
+export type MemoryKind = { key: string; name: string; description: string; entries: MemoryEntry[] }
+export type MemoryOverview = { project_id: string; revision: string; profile: string | null; kinds: MemoryKind[]; other: MemoryEntry[] }
+export type MemorySource = { session_id: string; seq_start: number; seq_end: number; observed_at: string | null }
+export type MemoryOperation = { type: string; automatic: boolean; reason: string; entry_ids: string[] }
+export type MemoryVersion = { version: string; created_at: string | null; kind: string; operations: MemoryOperation[] }
+export type MemoryEntryDetail = MemoryEntry & { body: string; truncated: boolean; sources: MemorySource[]; versions: MemoryVersion[] }
+export type MemoryVersionDetail = MemoryVersion & { diff: string; diff_truncated: boolean; sources: MemorySource[] }
+export type MemoryPrompt = { session_id: string; block: string | null; bytes: number | null; cap: number; last_resume_at: string | null }
+export type MemoryChange = { op: 'accept' | 'resolve' | 'undo'; revision: string; target: string }
+
+const isMemoryEntry = (row: any): boolean => text(row?.id) && text(row.summary) && flag(row.automatic)
+  && flag(row.accepted) && nullableText(row.source_session_id) && nullableText(row.created_at) && nullableText(row.updated_at)
+const isSource = (row: any) => text(row?.session_id) && count(row.seq_start) && count(row.seq_end) && nullableText(row.observed_at)
+const isVersion = (row: any): boolean => text(row?.version) && nullableText(row.created_at) && text(row.kind)
+  && list(row.operations, (op) => text(op?.type) && flag(op.automatic) && text(op.reason) && list(op.entry_ids, text))
+
+// A refused memory read carries its code (`turn_running`, `memory_unsupported`, ...) like a refused write.
+const memoryRead = <T,>(path: string, signal: AbortSignal, valid: (body: any) => boolean) =>
+  call(`/memory${path}`, { signal }, 20_000, async (response) => {
+    if (response.ok) return readJson<T>(response, valid)
+    const error = await response.json().catch(() => null)
+    throw new MainRefusal(response.status, text(error?.code) ? error.code : '', error?.retryable === true,
+      text(error?.detail) ? error.detail : `request failed (${response.status})`)
+  })
+
+export const readMemory = (signal: AbortSignal) => memoryRead<MemoryOverview>('', signal, (body) => text(body?.revision)
+  && list(body.kinds, (kind) => text(kind?.key) && text(kind.name) && text(kind.description) && list(kind.entries, isMemoryEntry))
+  && list(body.other, isMemoryEntry))
+export const readMemoryEntry = (id: string, signal: AbortSignal) => memoryRead<MemoryEntryDetail>(`/entries/${encodeURIComponent(id)}`, signal,
+  (body) => isMemoryEntry(body) && text(body.body) && flag(body.truncated) && list(body.sources, isSource) && list(body.versions, isVersion))
+export const readMemoryLog = (signal: AbortSignal) => memoryRead<{ versions: MemoryVersion[] }>('/log', signal,
+  (body) => list(body?.versions, isVersion)).then(({ versions }) => versions)
+export const readMemoryVersion = (id: string, signal: AbortSignal) => memoryRead<MemoryVersionDetail>(`/log/${encodeURIComponent(id)}`, signal,
+  (body) => isVersion(body) && text(body.diff) && flag(body.diff_truncated) && list(body.sources, isSource))
+export const readMemoryPrompt = (signal: AbortSignal) => memoryRead<MemoryPrompt>('/prompt', signal, (body) => text(body?.session_id)
+  && nullableText(body.block) && (body.bytes === null || count(body.bytes)) && count(body.cap) && nullableText(body.last_resume_at))
+export const changeMemory = (body: MemoryChange) =>
+  post<{ revision: string }>('/memory/changes', 200, (result) => text(result?.revision), body)

@@ -57,6 +57,15 @@ MAIN_FEATURES = (
     TOOL_TIMING,  # tool durations in history and live frames
 )
 ABORT_EXPECTED = "abort_expected_delivery"
+# The memory review view (NM-260 R12) asks for these on its own controller
+# connection, never on the resident one, so an engine without them only
+# turns that view off.
+MEMORY_FEATURES = (
+    "projects",
+    "projects-memory-v2",
+    "project_writes_v1",
+    "state_read_v1",
+)
 EVENT_LIMIT = 200
 TOKEN_LIMIT = 5_000_000
 
