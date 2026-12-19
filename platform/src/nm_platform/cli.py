@@ -201,6 +201,10 @@ def parser() -> argparse.ArgumentParser:
         "agent-mcp-secret",
         help="set one MCP secret for the agent engine; reads the value from a hidden prompt or stdin",
     ).add_argument("name", help="the variable a server names as ${NAME}")
+    commands.add_parser(
+        "agent-memory-profile",
+        help="switch the stopped agent's memory to the messaging profile",
+    )
     commands.add_parser("status")
     commands.add_parser("backup", help="back up service databases to NM_BACKUP_DIR")
     commands.add_parser("doctor", help="check deployment trust and configuration")
@@ -266,6 +270,12 @@ def run(args: argparse.Namespace) -> int | None:
         agent_zeta.mcp_secret(local_path(data_dir(), home), args.name, value)
         print(f"agent: saved {args.name}; run bin/nm up agent to load it")
         return
+
+    if args.command == "agent-memory-profile":
+        jobs = Jobs(local_path(home / "Library/LaunchAgents", home))
+        return agent_zeta.memory_profile(
+            REPO, local_path(data_dir(), home), jobs.inspect(agent_zeta.NAME)[1]
+        )
 
     if args.command == "unexpose":
         unexpose(os.environ)

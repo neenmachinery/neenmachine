@@ -16,10 +16,12 @@ def settings(port):
     # No approvals: every tool zeta offers runs without a prompt. Home `yolo`
     # is the "allow" default; zeta's built-in hard denials still apply.
     # Anthropic rejects subscription OAuth requests without zeta's compat mode.
+    # Automatic memory saves to the hosted project's entry memory on this host.
     # AGENTS.md replaces zeta's seeded home identity with the channel rules.
     return {
         "settings.toml": (
             "enforce_approvals = false\nyolo = true\n\n[anthropic]\noauth_compat = true\n"
+            "\n[memory]\nauto = true\n"
         ),
         # Activation merges this into mcp.json as `servers.nm` and keeps the rest.
         "nm_mcp_server": {
