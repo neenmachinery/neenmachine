@@ -67,6 +67,9 @@ MEMORY_FEATURES = (
     "state_read_v1",
 )
 EVENT_LIMIT = 200
+# Host events (watchers, notices) are admitted only within this share of
+# EVENT_LIMIT, so the rest stays for the operator's web and iMessage events.
+HOST_EVENT_LIMIT = 100
 TOKEN_LIMIT = 5_000_000
 
 

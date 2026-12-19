@@ -365,6 +365,24 @@ def test_enqueue_host_event_dedupes_admits_and_runs_in_fifo(monkeypatch):
     asyncio.run(within(check()))
 
 
+def test_host_events_never_use_the_operators_share_of_admission():
+    async def check():
+        main, *_ = await setup()
+        for n in range(100):
+            receipt = await main.enqueue_host_event("watch_hit", {}, f"watch:{n}")
+            assert receipt.state == "accepted"
+        refused = await main.enqueue_host_event("watch_hit", {}, "watch:100")
+        assert (refused.state, refused.reason) == ("refused", "host_event_limit")
+        assert len(host_events()) == 100
+        web = await main.enqueue(web_event("still mine"))
+        assert web.state == "accepted"
+        assert rows("SELECT accepted_events FROM main_thread_daily_admission") == [
+            {"accepted_events": 101}
+        ]
+
+    asyncio.run(within(check()))
+
+
 # schema
 
 
