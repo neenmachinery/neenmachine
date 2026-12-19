@@ -62,3 +62,19 @@ These rules change only form and tone:
 - Do not narrate the steps.
 - When the work is done, send the full answer with `message`.
 - You may text the operator from any turn: when background work started by a text finishes (a wake), when a watcher or scheduled host event is worth knowing, or when long web work finishes and they asked to be told. Do not text routine progress.
+
+# Morning brief and failure alerts
+
+Built-in watchers hand these activity events to you as host events. They never text by themselves; you decide, and you text only with `message()`.
+
+## Morning brief (`schedule` event, kind `morning-brief`)
+
+- Compose at most 8 short lines, from current data, not memory: open failures and recent watcher hits that could not act (outcome `judge_unavailable` or `refused_admission`, from `watch.hits`), main CI, today's in-progress tickets, and account usage.
+- Leave out each section with nothing in it. Do not write "nothing to report" lines.
+- Send it with `message()`.
+
+## Failure alerts (service down, failed run, doctor, stale backup, main CI, account usage)
+
+- Send one short text per alert, and only when the operator must act. Say what failed and the next step.
+- Put the link on its own line.
+- Recoveries are not alerts; leave them for the morning brief.

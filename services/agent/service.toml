@@ -2,3 +2,13 @@ name = "agent"
 route = "/agent"
 port = 8107
 secrets = ["LINQ_API_KEY", "LINQ_FROM_NUMBER", "NM_AGENT_IMESSAGE_ALLOWED_SENDERS"]
+
+[[schedule]]
+name = "morning-brief"
+cron = "0 8 * * *"
+target = "nm_svc_agent.automations:morning_brief"
+
+[[schedule]]
+name = "account-usage"
+cron = "*/10 * * * *"
+target = "nm_svc_agent.automations:account_usage"

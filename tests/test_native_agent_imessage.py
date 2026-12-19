@@ -1968,6 +1968,8 @@ def mounted_agent(monkeypatch):
     service_open = MainThreadService.open
     monkeypatch.setattr(MainThreadService, "open", open_service)
     monkeypatch.setattr(MainThreadService, "run", service_run)
+    # Schedules and the brief catch-up must never reach the live services.
+    monkeypatch.setattr(agent.automations, "_manifests", dict)
     for key in (*ENV, SECRET_ENV):
         monkeypatch.delenv(key, raising=False)
     with socket.socket() as probe:  # never the live default listener port
