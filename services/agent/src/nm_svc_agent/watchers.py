@@ -414,9 +414,13 @@ def create(value, *, created_by: Literal["agent", "operator"], open_key=None) ->
 def _set(id, version, columns):
     """Compare-and-set: change `columns` only while the watcher is at `version`."""
     with closing(connect("agent")) as db, transaction(db, write=True):
-        _at(db, id, version)
+        row = _at(db, id, version)
         if "name" in columns:
             _name_free(db, columns["name"], id)
+        if columns.get("filter_json", row["filter_json"]) != row["filter_json"]:
+            # A new filter can drop the recovery kinds: an open key would
+            # then never close and hold back every later failure.
+            db.execute("DELETE FROM watch_open_keys WHERE watcher_id=?", (id,))
         assignments = ",".join(f"{name}=?" for name in columns)
         db.execute(
             f"UPDATE watchers SET {assignments},version=version+1,updated_at=? WHERE id=?",
@@ -427,7 +431,8 @@ def _set(id, version, columns):
 
 def update(id: int, version: int, value, *, open_key=None) -> dict:
     """Replace the name, filter, and judge of watcher `id` at `version`. Its
-    open key rule stays unless `open_key` is given (only built-ins set one)."""
+    open key rule stays unless `open_key` is given (only built-ins set one);
+    a changed filter closes its open keys."""
     spec = parse_spec(value)
     filter_json, judge_json = _encode(spec)
     columns = {"name": spec.name, "filter_json": filter_json, "judge_json": judge_json}
