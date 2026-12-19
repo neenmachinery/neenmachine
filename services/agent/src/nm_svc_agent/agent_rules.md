@@ -78,4 +78,5 @@ Built-in watchers hand these activity events to you as `watch_hit` host events; 
 
 - Send one short text per alert, and only when the operator must act. Say what failed and the next step.
 - Put the link on its own line.
-- Recoveries are not alerts; leave them for the morning brief.
+- Repeats are held back: at most one failure of the same service (or CI workflow) reaches you per hour; the rest are recorded as `suppressed_cooldown` in `watch.hits`.
+- A recovery (`service_up`, `doctor_ok`, `backup_ok`, `ci_fixed`) reaches you only after its failure reached you. When you texted that failure, text one short line that it recovered; otherwise leave it for the morning brief.

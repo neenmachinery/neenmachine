@@ -203,7 +203,7 @@ def test_builtin_keeps_an_existing_watcher_of_the_same_name(store):
     ("event", "hit"),
     [
         ({"source": "neenmachine", "kind": "service_down"}, "failure-alerts"),
-        ({"source": "neenmachine", "kind": "service_up"}, None),
+        ({"source": "neenmachine", "kind": "service_up"}, "failure-alerts"),
         (
             {
                 "source": "neenmachine",
@@ -221,9 +221,10 @@ def test_builtin_keeps_an_existing_watcher_of_the_same_name(store):
             "failure-alerts",
         ),
         ({"source": "neenmachine", "kind": "backup_stale"}, "failure-alerts"),
-        ({"source": "neenmachine", "kind": "doctor_ok"}, None),
+        ({"source": "neenmachine", "kind": "doctor_ok"}, "failure-alerts"),
+        ({"source": "neenmachine", "kind": "backup_ok"}, "failure-alerts"),
         ({"source": "github", "kind": "ci_failed"}, "failure-alerts-ci"),
-        ({"source": "github", "kind": "ci_fixed"}, None),
+        ({"source": "github", "kind": "ci_fixed"}, "failure-alerts-ci"),
         ({"source": "agent", "kind": "account_low"}, "failure-alerts-accounts"),
         ({"source": "schedule", "kind": "morning-brief"}, "morning-brief"),
     ],
@@ -232,6 +233,54 @@ def test_builtin_filters(event, hit):
     found = [
         spec["name"]
         for spec in automations.BUILTINS
-        if watchers.matches(watchers.parse_spec(spec).filter, event)
+        if watchers.matches(watchers.Filter.model_validate(spec["filter"]), event)
     ]
     assert found == ([hit] if hit else [])
+
+
+# The failure alerts as the first release created them.
+ALERTS_V1 = {
+    "source": "neenmachine",
+    "kinds": ["service_down", "run_failed", "doctor_failed", "backup_stale"],
+    "exclude": {"extra.failed_checks": "^backup$"},
+}
+CI_V1 = {"source": "github", "kinds": ["ci_failed"]}
+
+
+def first_release_install(**filters):
+    for name, filter in filters.items():
+        watcher = watchers.create(
+            {"name": name, "filter": filter}, created_by="operator"
+        )
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            db.execute(
+                "INSERT INTO builtin_watchers VALUES (?,?,?)",
+                (name, watcher["id"], watchers.now()),
+            )
+
+
+def test_unedited_failure_alerts_get_the_cooldown_and_recoveries(store):
+    first_release_install(**{"failure-alerts": ALERTS_V1, "failure-alerts-ci": CI_V1})
+    automations.install_builtins()
+    found = builtin_names()
+    alerts = found["failure-alerts"]
+    assert "service_up" in alerts["filter"]["kinds"], "the built-in was not updated"
+    assert alerts["cooldown"]["minutes"] == 60 and alerts["version"] == 2
+    assert found["failure-alerts-ci"]["filter"]["kinds"] == ["ci_failed", "ci_fixed"]
+    # Once current, a later start changes nothing.
+    automations.install_builtins()
+    assert builtin_names() == found
+
+
+def test_edited_failure_alerts_are_never_overwritten(store):
+    edited = dict(ALERTS_V1, kinds=["service_down"])
+    first_release_install(**{"failure-alerts": edited, "failure-alerts-ci": CI_V1})
+    alerts = builtin_names()["failure-alerts"]
+    ci = builtin_names()["failure-alerts-ci"]
+    # Pausing is not an edit: a paused built-in is updated and stays paused.
+    paused = watchers.pause(ci["id"], ci["version"])
+    automations.install_builtins()
+    assert watchers.get(alerts["id"]) == alerts
+    upgraded = watchers.get(ci["id"])
+    assert upgraded["cooldown"] is not None and upgraded["enabled"] is False
+    assert upgraded["version"] == paused["version"] + 1
