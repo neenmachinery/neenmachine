@@ -1,0 +1,282 @@
+"""Agent automations: the morning-brief schedule, account usage alerts, and the
+built-in watchers that hand them (and failure events) to the main thread.
+
+Producers only append activity events over loopback (`POST
+/activity/api/events`); the activity stream's `UNIQUE(source, external_id)` is
+the dedupe. Built-in watchers turn the events into main-thread host events.
+Nothing here texts: the agent decides in the main thread.
+"""
+
+import asyncio
+import logging
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from nm_core.cron import parse_cron, schedule_zone
+from nm_core.db import connect, transaction
+from nm_core.errors import SafeError
+from nm_core.manifest import discover, load_manifest
+from nm_core.web import REPO_ROOT
+
+from . import watchers
+from .upstream import request
+
+_LOG = logging.getLogger("nm_core.agent.automations")
+
+BRIEF = "morning-brief"
+# A missed brief is emitted at startup only before this local hour.
+CATCH_UP_BEFORE = 12
+# Highest first: one usage reading emits only the highest threshold it reached.
+THRESHOLDS = (95, 80)
+# Kept long enough to cover the longest usage window (seven days).
+_ALERT_KEEP = timedelta(days=30)
+
+# Built-in watchers, owned by the operator once created. Recovery kinds
+# (service_up, doctor_ok, backup_ok, ci_fixed) are left to /activity and the
+# brief. Doctor's `backup` check repeats `backup_stale`, so a doctor failure
+# whose only failing check is `backup` is excluded.
+BUILTINS = (
+    {"name": BRIEF, "filter": {"source": "schedule", "kinds": [BRIEF]}},
+    {
+        "name": "failure-alerts",
+        "filter": {
+            "source": "neenmachine",
+            "kinds": ["service_down", "run_failed", "doctor_failed", "backup_stale"],
+            "exclude": {"extra.failed_checks": "^backup$"},
+        },
+    },
+    {
+        "name": "failure-alerts-ci",
+        "filter": {"source": "github", "kinds": ["ci_failed"]},
+    },
+    {
+        "name": "failure-alerts-accounts",
+        "filter": {"source": "agent", "kinds": ["account_low"]},
+    },
+)
+
+_SCHEMA = (
+    # A built-in name once created; a watcher deleted later is not created again.
+    """CREATE TABLE IF NOT EXISTS builtin_watchers (
+        name TEXT PRIMARY KEY, watcher_id INTEGER NOT NULL, created_at TEXT NOT NULL
+    )""",
+    # The usage window an account alert was sent for. `resets_at` is the
+    # window's first seen reset time, its stable key across small drifts.
+    """CREATE TABLE IF NOT EXISTS account_alerts (
+        account TEXT NOT NULL, window TEXT NOT NULL, resets_at TEXT NOT NULL,
+        threshold INTEGER NOT NULL, PRIMARY KEY (account, window, resets_at, threshold)
+    )""",
+)
+
+
+def initialize():
+    with closing(connect("agent")) as db, transaction(db, write=True):
+        for statement in _SCHEMA:
+            db.execute(statement)
+
+
+def _manifests():
+    return {m.name: m for m in discover(REPO_ROOT)}
+
+
+def _ingest(event) -> bool:
+    """Append one activity event; True when it is new, False for a duplicate."""
+    activity = _manifests().get("activity")
+    if activity is None:
+        raise SafeError("no activity service")
+    status, body = request(activity, "POST", "/events", event)
+    if not 200 <= status < 300 or not isinstance(body.get("created"), bool):
+        raise SafeError(f"activity ingest answered HTTP {status}")
+    return body["created"]
+
+
+# Morning brief.
+
+
+def _brief_cron():
+    manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
+    return parse_cron(next(job.cron for job in manifest.schedule if job.name == BRIEF))
+
+
+def last_slot(cron, now: datetime) -> datetime | None:
+    """The latest due time at or before `now` within the last day, local."""
+    zone = schedule_zone()
+    slot = cron.next_run(now - timedelta(days=1), tz=zone)
+    if slot > now:
+        return None
+    while (later := cron.next_run(slot, tz=zone)) <= now:
+        slot = later
+    return slot
+
+
+def brief_event(slot: datetime) -> dict:
+    at = slot.isoformat(timespec="minutes")
+    return {
+        "source": "schedule",
+        "kind": BRIEF,
+        "title": "morning brief due",
+        "occurred_at": slot.isoformat(),
+        "external_id": f"{BRIEF}:{at}",
+        "extra": {"slot": at},
+    }
+
+
+def emit_brief(now: datetime, *, cron=None, ingest=_ingest) -> bool:
+    slot = last_slot(cron or _brief_cron(), now)
+    if slot is None:
+        raise SafeError("morning brief ran outside its schedule")
+    return ingest(brief_event(slot))
+
+
+def morning_brief():
+    """Schedule target: append the brief event of the slot that is due."""
+    emit_brief(datetime.now(UTC))
+
+
+def catch_up_brief(now: datetime, *, cron=None, ingest=_ingest) -> bool:
+    """Emit today's brief slot when it passed and it is before CATCH_UP_BEFORE
+    local. The slot's dedupe key makes this a no-op when the brief already ran.
+    Returns True when a missed brief was emitted."""
+    slot = last_slot(cron or _brief_cron(), now)
+    local = now.astimezone(schedule_zone())
+    if slot is None or slot.date() != local.date() or local.hour >= CATCH_UP_BEFORE:
+        return False
+    return ingest(brief_event(slot))
+
+
+# Account usage.
+
+
+def _level(percent) -> int | None:
+    return next((t for t in THRESHOLDS if percent >= t), None)
+
+
+def check_accounts(accounts, now: datetime, *, ingest=_ingest) -> list[str]:
+    """Append `agent`/`account_low` for each usage window that reached a
+    threshold it has not alerted in this window. Returns the external ids
+    sent. A failed append records nothing, so the next check retries it."""
+    sent = []
+    with closing(connect("agent")) as db:
+        with transaction(db, write=True):
+            cutoff = (now - _ALERT_KEEP).isoformat()
+            db.execute("DELETE FROM account_alerts WHERE resets_at < ?", (cutoff,))
+        for account in accounts:
+            name = account["id"]
+            snapshot = account["usage"].get("snapshot") or {}
+            for window in snapshot.get("windows", []):
+                level = _level(window["used_percent"])
+                if level is None:
+                    continue
+                key = _window_key(db, name, window, level)
+                if key is None:
+                    continue
+                event = _account_event(name, window, key, level)
+                ingest(event)
+                with transaction(db, write=True):
+                    db.execute(
+                        "INSERT OR IGNORE INTO account_alerts VALUES (?,?,?,?)",
+                        (name, window["kind"], key, level),
+                    )
+                sent.append(event["external_id"])
+    return sent
+
+
+def _window_key(db, account, window, level) -> str | None:
+    """The window's stable key, or None when it already alerted at `level` or
+    above. A reading whose reset time is within half a window of a recorded
+    one is the same window."""
+    resets = datetime.fromisoformat(window["resets_at"])
+    half = timedelta(minutes=window["window_minutes"] / 2)
+    with transaction(db):
+        rows = db.execute(
+            "SELECT resets_at, threshold FROM account_alerts WHERE account=? AND window=?",
+            (account, window["kind"]),
+        ).fetchall()
+    same = [
+        row
+        for row in rows
+        if abs(datetime.fromisoformat(row["resets_at"]) - resets) < half
+    ]
+    if any(row["threshold"] >= level for row in same):
+        return None
+    return same[0]["resets_at"] if same else window["resets_at"]
+
+
+def _account_event(account, window, key, level) -> dict:
+    percent = window["used_percent"]
+    return {
+        "source": "agent",
+        "kind": "account_low",
+        "title": f"account {account} used {percent:g}% of its {window['kind']} window",
+        "occurred_at": datetime.now(UTC).isoformat(),
+        "external_id": f"account_low:{account}:{window['kind']}:{key}:{level}",
+        "extra": {
+            "account": account,
+            "window": window["kind"],
+            "used_percent": percent,
+            "threshold": level,
+            "resets_at": window["resets_at"],
+        },
+    }
+
+
+def account_usage():
+    """Schedule target: alert on account usage. An unreachable engine or
+    activity service is logged, not a failed run: a failed run is itself an
+    alert, and this job runs every few minutes."""
+    try:
+        status, body = request(_manifests()["agent"], "GET", "/accounts")
+        if status != 200:
+            _LOG.info("account usage check skipped: accounts answered HTTP %s", status)
+            return
+        check_accounts(body["accounts"], datetime.now(UTC))
+    except (OSError, ValueError, KeyError, TypeError, SafeError) as exc:
+        _LOG.warning("account usage check skipped: %s", type(exc).__name__)
+
+
+# Built-in watchers.
+
+
+def install_builtins() -> list[str]:
+    """Create each built-in watcher once, owned by the operator. An existing
+    watcher of the same name is kept as it is; a built-in the operator deleted
+    is not created again. Returns the names created."""
+    with closing(connect("agent")) as db, transaction(db):
+        done = {row["name"] for row in db.execute("SELECT name FROM builtin_watchers")}
+    created = []
+    for spec in BUILTINS:
+        if spec["name"] in done:
+            continue
+        try:
+            watcher_id = watchers.create(spec, created_by="operator")["id"]
+            created.append(spec["name"])
+        except watchers.WatcherError as exc:
+            if exc.code != "name_taken":
+                _LOG.warning("built-in watcher %s not created: %s", spec["name"], exc)
+                continue
+            watcher_id = next(
+                w["id"] for w in watchers.list_watchers() if w["name"] == spec["name"]
+            )
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            db.execute(
+                "INSERT OR IGNORE INTO builtin_watchers VALUES (?,?,?)",
+                (spec["name"], watcher_id, watchers.now()),
+            )
+    return created
+
+
+async def catch_up(stop, *, attempts=5, wait=30.0):
+    """Startup: emit a missed morning brief, retrying while activity starts."""
+    for _ in range(attempts):
+        try:
+            if await asyncio.to_thread(catch_up_brief, datetime.now(UTC)):
+                _LOG.info("emitted a missed morning brief")
+            return
+        except (OSError, ValueError, SafeError) as exc:
+            _LOG.warning("morning brief catch-up failed: %s", type(exc).__name__)
+        try:
+            await asyncio.wait_for(stop.wait(), wait)
+            return
+        except TimeoutError:
+            pass
