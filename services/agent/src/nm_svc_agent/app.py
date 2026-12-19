@@ -18,7 +18,7 @@ from .main_api import router
 from .main_service import MainThreadService
 from .main_thread import MainThread
 from .tools import MCP_PATH, Tools
-from .watch_runner import Activity, Judge, Runner
+from .watch_runner import Activity, Judge, Runner, host_events
 from .webhook import SECRET_ENV
 
 _LOG = logging.getLogger("nm_core.agent.watch")
@@ -46,17 +46,16 @@ async def lifespan(app):
     task = asyncio.create_task(service.run(stop))
     channel = asyncio.create_task(service.imessage.run(stop))
     tasks = [task, channel, asyncio.create_task(automations.catch_up(stop))]
-    # The watcher runner hands hits to the main thread. Until a deliverer is
-    # wired here (`MainThread.enqueue_host_event`, NM-262), it does not run:
-    # no polling without a place to deliver.
-    deliver = None
+    # The watcher runner hands each hit to the main thread as a host event.
     activity = manifests.get("activity")
     app.state.activity = Activity(activity) if activity else None
-    if deliver is not None and activity is None:
+    if activity is None:
         _LOG.warning("no activity service: the watcher runner does not run")
-    elif deliver is not None:
+    else:
         runner = Runner(
-            app.state.activity, deliver, Judge.hosted(REPO_ROOT, data_dir())
+            app.state.activity,
+            host_events(service.enqueue_host_event),
+            Judge.hosted(REPO_ROOT, data_dir()),
         )
         tasks.append(asyncio.create_task(runner.run(stop)))
     try:

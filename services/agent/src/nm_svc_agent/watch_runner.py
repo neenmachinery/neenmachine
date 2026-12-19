@@ -21,6 +21,7 @@ from typing import Protocol
 from nm_core.agent import zeta_environment
 
 from . import redaction, watchers
+from .context import ContextError
 from .upstream import request
 
 _LOG = logging.getLogger("nm_core.agent.watch")
@@ -58,13 +59,40 @@ class Refused:
     reason: str
 
 
+@dataclass(frozen=True)
+class Failed:
+    """The main thread rejected the event as invalid. Not retried: the same
+    event would fail the same way."""
+
+    reason: str
+
+
 class Deliver(Protocol):
     """`MainThread.enqueue_host_event`: durable, deduped by `dedupe_key`,
-    counted toward daily admission, no reply route."""
+    counted toward daily admission, no reply route. Any other exception is
+    retried at the next poll."""
 
     async def __call__(
         self, kind: str, payload: dict, dedupe_key: str
-    ) -> Accepted | Refused: ...
+    ) -> Accepted | Refused | Failed: ...
+
+
+def host_events(enqueue) -> Deliver:
+    """Adapt `enqueue_host_event` (it returns a Receipt) to Deliver. An
+    invalid kind, key, or payload (ValueError, ContextError) is Failed."""
+
+    async def deliver(kind, payload, dedupe_key):
+        try:
+            receipt = await enqueue(kind, payload, dedupe_key)
+        except ValueError as exc:
+            return Failed(redaction.bounded(str(exc), 200)[0])
+        except ContextError as exc:
+            return Failed(exc.detail)
+        if receipt.state == "accepted":
+            return Accepted(receipt.id)
+        return Refused(receipt.reason or "refused")
+
+    return deliver
 
 
 class ActivityUnavailable(Exception):
@@ -339,4 +367,7 @@ class Runner:
         receipt = await self._deliver(KIND, payload, dedupe_key(watcher["id"], event))
         if isinstance(receipt, Accepted):
             return hit | {"outcome": "delivered", "main_event_id": receipt.event_id}
+        if isinstance(receipt, Failed):
+            _LOG.warning("watch hit not delivered: %s", receipt.reason)
+            return hit | {"outcome": "delivery_failed", "detail": receipt.reason}
         return hit | {"outcome": "refused_admission", "detail": receipt.reason}

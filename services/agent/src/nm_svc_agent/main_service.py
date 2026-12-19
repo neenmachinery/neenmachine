@@ -283,6 +283,15 @@ class MainThreadService:
         self._nudge()
         return receipt
 
+    async def enqueue_host_event(self, kind, payload, dedupe_key) -> Receipt:
+        """`MainThread.enqueue_host_event`, then wake the runner like a channel
+        event: an idle runner waits on its wake, not on the queue."""
+        receipt = await self.thread.enqueue_host_event(kind, payload, dedupe_key)
+        if receipt.state == "accepted":
+            self.runner.wake.set()
+        self._nudge()
+        return receipt
+
     async def note(self, id, text) -> bool:
         """Add one host notice row to the main transcript and show it live.
 

@@ -9,6 +9,9 @@ the agent decides.
 Hit outcomes:
 - `delivered`: the main thread accepted the event (`main_event_id`).
 - `refused_admission`: the main thread refused it (daily admission; `detail`).
+- `delivery_failed`: the main thread rejected the event as invalid (its
+  kind, key, or payload; `detail`). It is not retried: the same event would
+  fail again, and the runner goes on to the next one.
 - `judge_unavailable`: the judge failed, timed out, or is out of its daily
   calls; recorded and not delivered.
 - `judge_rejected`: the judge answered below the watcher's threshold.
@@ -50,10 +53,22 @@ MAX_WIDE_REPEATS = 1
 OUTCOMES = (
     "delivered",
     "refused_admission",
+    "delivery_failed",
     "judge_unavailable",
     "judge_rejected",
     "gap",
 )
+
+# No foreign key to watchers: a deleted watcher's hits stay as its trace;
+# AUTOINCREMENT never gives its id to a new watcher.
+_HITS = f"""CREATE TABLE IF NOT EXISTS watch_hits (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, watcher_id INTEGER NOT NULL,
+        watcher_version INTEGER NOT NULL, activity_id INTEGER NOT NULL,
+        source TEXT NOT NULL, external_id TEXT NOT NULL, judge_json TEXT,
+        outcome TEXT NOT NULL CHECK (outcome IN ({",".join(f"'{o}'" for o in OUTCOMES)})),
+        detail TEXT, main_event_id TEXT, created_at TEXT NOT NULL,
+        UNIQUE(watcher_id, source, external_id)
+    )"""
 
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS watchers (
@@ -70,17 +85,10 @@ _SCHEMA = (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
         activity_id INTEGER NOT NULL, judge_day TEXT, judge_calls INTEGER NOT NULL DEFAULT 0
     )""",
-    # No foreign key to watchers: a deleted watcher's hits stay as its trace;
-    # AUTOINCREMENT never gives its id to a new watcher.
-    f"""CREATE TABLE IF NOT EXISTS watch_hits (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, watcher_id INTEGER NOT NULL,
-        watcher_version INTEGER NOT NULL, activity_id INTEGER NOT NULL,
-        source TEXT NOT NULL, external_id TEXT NOT NULL, judge_json TEXT,
-        outcome TEXT NOT NULL CHECK (outcome IN ({",".join(f"'{o}'" for o in OUTCOMES)})),
-        detail TEXT, main_event_id TEXT, created_at TEXT NOT NULL,
-        UNIQUE(watcher_id, source, external_id)
-    )""",
-    "CREATE INDEX IF NOT EXISTS watch_hits_watcher ON watch_hits(watcher_id, id)",
+    _HITS,
+)
+_HITS_INDEX = (
+    "CREATE INDEX IF NOT EXISTS watch_hits_watcher ON watch_hits(watcher_id, id)"
 )
 
 
@@ -246,6 +254,22 @@ def initialize():
     with closing(connect("agent")) as db, transaction(db, write=True):
         for statement in _SCHEMA:
             db.execute(statement)
+        _widen_outcomes(db)
+        db.execute(_HITS_INDEX)
+
+
+def _widen_outcomes(db):
+    """Rebuild a `watch_hits` table whose CHECK lacks an outcome of OUTCOMES
+    (it was created by an older release); rows and ids stay."""
+    sql = db.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='watch_hits'"
+    ).fetchone()[0]
+    if all(f"'{outcome}'" in sql for outcome in OUTCOMES):
+        return
+    db.execute("ALTER TABLE watch_hits RENAME TO watch_hits_old")
+    db.execute(_HITS)
+    db.execute("INSERT INTO watch_hits SELECT * FROM watch_hits_old")
+    db.execute("DROP TABLE watch_hits_old")
 
 
 def _watcher(row) -> dict:
@@ -357,22 +381,34 @@ def list_watchers(*, enabled_only=False) -> list[dict]:
 def _hit(row) -> dict:
     hit = dict(row)
     hit["judge"] = json.loads(hit.pop("judge_json") or "null")
+    hit["messages"] = json.loads(hit["messages"])
     return hit
 
 
 def hits(watcher_id: int | None = None, *, before: int | None = None, limit=50):
-    """Hits newest first, of one watcher or all, below hit id `before`."""
+    """Hits newest first, of one watcher or all, below hit id `before`.
+
+    `messages` is the trace's last step: each `message` the agent sent in the
+    turn of the hit's main-thread event (`main_thread_messages.event_id`),
+    with `acknowledged_at` set once the phone line accepted it."""
     filters, params = [], []
     if watcher_id is not None:
-        filters.append("watcher_id=?")
+        filters.append("h.watcher_id=?")
         params.append(watcher_id)
     if before is not None:
-        filters.append("id<?")
+        filters.append("h.id<?")
         params.append(before)
     where = "WHERE " + " AND ".join(filters) if filters else ""
     with closing(connect("agent")) as db, transaction(db):
         rows = db.execute(
-            f"SELECT * FROM watch_hits {where} ORDER BY id DESC LIMIT ?",
+            f"""SELECT h.*, (
+                SELECT json_group_array(json_object(
+                    'id', m.id, 'created_at', m.created_at,
+                    'acknowledged_at', m.acknowledged_at))
+                FROM (SELECT * FROM main_thread_messages
+                      WHERE event_id=h.main_event_id ORDER BY seq) m
+            ) AS messages
+            FROM watch_hits h {where} ORDER BY h.id DESC LIMIT ?""",
             (*params, limit),
         ).fetchall()
     return [_hit(row) for row in rows]
