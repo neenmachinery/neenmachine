@@ -42,15 +42,11 @@ FEATURES = (
 )
 
 
-Z2_FEATURE = "notification_context_v1"
-Z2_REGISTER = "notification_context_register"
 # Durable tool start and end times; zeta offers it only on a home at the
 # storage epoch that stores them (`bin/nm up agent` refuses an older home).
 TOOL_TIMING = "tool_timing_v1"
 
 MAIN_FEATURES = (
-    Z2_FEATURE,
-    "notification_context_terminal_association_v1",
     "idempotent_new_session_v1",
     "session_tree_budget_v1",
     "session_tree_budget_windows_v1",

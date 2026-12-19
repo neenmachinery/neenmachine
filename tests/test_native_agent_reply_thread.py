@@ -1,14 +1,13 @@
-"""iMessage reply threading both ways (NM-257 A4): a reply in names its target;
-reply.thread sends this turn's texts as a reply to the text that started it."""
+"""iMessage reply threading both ways: a reply in names its target (NM-257
+A4); a `message` with reply_to is sent as a reply to that text (NM-262)."""
 
 import asyncio
 import json
 import logging
 
 import pytest
-from nm_svc_agent import reply_thread, tapback
+from nm_svc_agent import message_tool, tapback
 from nm_svc_agent.imessage import IMessageAdapter, chunks, inbound
-from nm_svc_agent.main_thread import ReplyRefused
 from nm_svc_agent.registry import RegistryError
 from test_native_agent_imessage import (
     CHAT,
@@ -19,13 +18,12 @@ from test_native_agent_imessage import (
     FakeLinq,
     config,
     message,
-    reply,
     setup,
     within,
 )
 from test_native_agent_main_thread import inbound as web_event
 from test_native_agent_main_thread import rows
-from test_native_agent_media import runner_for_writes, running
+from test_native_agent_media import runner_for_writes
 
 OURS = "e0000000-0000-4000-8000-0000000000a1"
 THEIRS = "e0000000-0000-4000-8000-0000000000a2"
@@ -71,8 +69,16 @@ async def texted(adapter, linq, clock, n, text, **changes):
     )[0]
 
 
-async def thread(service):
-    return await runner_for_writes(service)._mutate(reply_thread.prepare({}), ["h"])
+@pytest.fixture(autouse=True)
+def _enabled(monkeypatch):
+    monkeypatch.setenv("NM_AGENT_IMESSAGE_ENABLED", "true")
+
+
+async def send(service, text, reply_to=None):
+    """One message() call, as a reply to the text event `reply_to` if given."""
+    arguments = {"text": text} | ({"reply_to": reply_to} if reply_to else {})
+    validated = message_tool.prepare(arguments)
+    return await runner_for_writes(service)._mutate(validated, ["h"])
 
 
 def test_inbound_reads_only_a_uuid_reply_target_other_than_itself():
@@ -127,18 +133,16 @@ def test_a_reply_in_gets_a_context_line_with_the_start_of_the_target(caplog):
         assert value not in caplog.text
 
 
-def test_reply_thread_sends_every_text_of_the_turn_as_a_reply_to_its_event():
+def test_a_message_reply_to_sends_every_part_as_a_reply_to_that_text():
     async def check():
         linq = ThreadLinq()
         main, service, adapter, _, clock = await setup(linq)
         first = await texted(adapter, linq, clock, 1, "one")
-        await running(main, first["id"])
-        assert await thread(service) == {"threaded": True}
         long = "word " * 500  # two texts
-        turn = await reply(main, first["id"], long)
-        # An unthreaded event after it is sent plain.
-        second = await texted(adapter, linq, clock, 2, "two")
-        await reply(main, second["id"], "plain", cursor=turn)
+        # A message can answer any past text, with or without a running turn.
+        value = await send(service, long, reply_to=first["id"])
+        assert value == {"id": value["id"], "attachments": 0}
+        await send(service, "plain")
         for _ in range(4):
             await adapter.drain()
             clock.advance(seconds=3)
@@ -155,76 +159,39 @@ def test_reply_thread_sends_every_text_of_the_turn_as_a_reply_to_its_event():
             {"message_id": event},
             None,
         ]
-
-    asyncio.run(within(check()))
-
-
-def test_reply_thread_result_and_refusals():
-    async def check():
-        main, service, *_ = await setup(ThreadLinq())
-        # No active event.
-        assert await thread(service) == {"error": "no_active_event"}
-        # A web event.
-        web = await main.enqueue(web_event("w"))
-        await running(main, web.id)
-        assert await thread(service) == {"error": "not_texted"}
-        assert rows("SELECT * FROM main_thread_threaded") == []
-        audit = rows("SELECT tool,result FROM audit_events ORDER BY rowid")
-        assert {a["tool"] for a in audit} == {"reply.thread"}
-        assert [a["result"] for a in audit] == [None, "failed", None, "failed"]
-        with pytest.raises(RegistryError) as raised:
-            reply_thread.prepare({"message_id": CHAT})
-        assert raised.value.code == "invalid_params"
-
-    asyncio.run(within(check()))
-
-
-def test_reply_thread_on_a_tapback_event_or_an_inactive_event_is_refused():
-    async def check():
-        linq = ThreadLinq()
-        main, service, adapter, *_ = await setup(linq)
-        # A sender's tapback started this event: its id names no Linq message.
-        tap = await main.enqueue(
-            web_event(f"{tapback.EVENT_PREFIX}d1", channel="imessage", route=CHAT)
-        )
-        queued = await main.enqueue(web_event("q", channel="imessage", route=CHAT))
-        await running(main, tap.id)
-        assert await thread(service) == {"error": "no_message"}
-        await reply(main, tap.id, "words")
-        await adapter.drain()
-        assert [b.get("reply_to") for b in linq.bodies] == [None]
-        # Only the active event can be marked, checked in the write itself.
-        with pytest.raises(ReplyRefused) as raised:
-            await main.thread_replies(queued.id)
-        assert raised.value.code == "no_active_event"
-        assert rows("SELECT * FROM main_thread_threaded") == []
-
-    asyncio.run(within(check()))
-
-
-def test_a_threaded_reply_resumes_threaded_after_a_restart_and_marks_once():
-    async def check():
-        linq = ThreadLinq()
-        main, service, adapter, _, clock = await setup(linq)
-        event = await texted(adapter, linq, clock, 1, "one")
-        await running(main, event["id"])
-        assert await thread(service) == {"threaded": True}
-        assert await thread(service) == {"threaded": True}  # same as once
-        assert len(rows("SELECT * FROM main_thread_threaded")) == 1
-        long = "word " * 500
-        await reply(main, event["id"], long)
-        await adapter.drain()
-        assert len(linq.bodies) == 1
+        # A restart sends nothing again.
         restarted = IMessageAdapter(
             service, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
         )
         await restarted.poll()
-        clock.advance(seconds=3)
         await restarted.drain()
-        assert [b["parts"][0]["value"] for b in linq.bodies] == chunks(long)
-        assert len({b["idempotency_key"] for b in linq.bodies}) == 2
-        assert all(b["reply_to"] for b in linq.bodies)
+        assert len(linq.bodies) == 3
         assert await main.next_outbound("imessage") is None
+
+    asyncio.run(within(check()))
+
+
+def test_a_reply_to_that_names_no_text_is_refused_and_writes_nothing():
+    async def check():
+        main, service, *_ = await setup(ThreadLinq())
+        web = await main.enqueue(web_event("w"))
+        # A sender's tapback started this event: its id names no Linq message.
+        tap = await main.enqueue(
+            web_event(f"{tapback.EVENT_PREFIX}d1", channel="imessage", route=CHAT)
+        )
+        for target, code in (
+            ("nope", "unknown_event"),
+            (web.id, "not_texted"),
+            (tap.id, "no_message"),
+        ):
+            assert await send(service, "x", reply_to=target) == {"error": code}
+        assert rows("SELECT * FROM main_thread_messages") == []
+        audit = rows("SELECT tool,result FROM audit_events ORDER BY rowid")
+        assert {a["tool"] for a in audit} == {"message"}
+        assert [a["result"] for a in audit] == [None, "failed"] * 3
+        with pytest.raises(RegistryError) as raised:
+            message_tool.prepare({"text": "x", "reply_to": ""})
+        assert raised.value.code == "invalid_params"
 
     asyncio.run(within(check()))
 
@@ -243,11 +210,9 @@ def test_send_text_carries_only_a_uuid_reply_target():
 def test_a_retried_threaded_text_stays_threaded():
     async def check():
         linq = ThreadLinq()
-        main, service, adapter, _, clock = await setup(linq)
+        _main, service, adapter, _, clock = await setup(linq)
         event = await texted(adapter, linq, clock, 1, "one")
-        await running(main, event["id"])
-        assert await thread(service) == {"threaded": True}
-        await reply(main, event["id"], "answer")
+        await send(service, "answer", reply_to=event["id"])
         await adapter.drain()
         sent = linq.ids[linq.posts[-1]]
         linq.records[sent] = {"id": sent, "delivery_status": "failed"}

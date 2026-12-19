@@ -79,18 +79,22 @@ def test_generic_mcp_tools_describe_and_fail_closed(mcp, monkeypatch):
         )
         definitions = listed.json()["result"]["tools"]
         assert [entry["name"] for entry in definitions] == [
+            "message",
             "nm_query",
             "nm_write",
             "nm_describe",
         ]
-        size = len(json.dumps(definitions))
+        message, *generic = definitions
+        size = len(json.dumps(generic))
         assert size < 2500 and (size + 3) // 4 <= 600
+        assert len(json.dumps(message)) < 1200
         query, write, describe = [
-            entry["inputSchema"]["properties"] for entry in definitions
+            entry["inputSchema"]["properties"] for entry in generic
         ]
         reads, writes = query["resource"]["enum"], write["action"]["enum"]
-        assert len(reads) == 24 and len(writes) == 18
-        assert {"reply.attach", "reply.thread", "reply.react"} <= set(writes)
+        assert len(reads) == 24 and len(writes) == 16
+        assert "reply.react" in writes
+        assert not {"reply.attach", "reply.thread"} & set(writes)
         assert set(describe["name"]["enum"]) == set(reads) | set(writes)
         assert set(reads).isdisjoint(writes)
         assert query["params"] == write["params"] == {"type": "object"}

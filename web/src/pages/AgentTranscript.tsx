@@ -91,14 +91,18 @@ export function AgentTranscript({ view, sending, read }: { view: TranscriptView;
       {rows.map((row) => {
         if (row.type === 'steps') return <ActivityGroup key={row.key} steps={row.steps} streaming={streaming} read={read} cache={cache} disclosures={disclosures} />
         const { message } = row
-        if (message.role === 'assistant' && message.attachment) return <li className="agent-assistant min-w-0" key={message.id} data-row={message.id}>
-          <span className="sr-only">Assistant attached</span>
+        // state 'sent': the agent texted it to the operator with message().
+        const texted = message.state === 'sent' && <span className="font-mono text-2xs text-muted" aria-hidden="true">texted</span>
+        if (message.role === 'assistant' && message.attachment) return <li className="agent-assistant grid min-w-0 gap-[4px]" key={message.id} data-row={message.id}>
+          <span className="sr-only">{texted ? 'Assistant texted' : 'Assistant attached'}</span>
+          {texted}
           <AttachedFile file={message.attachment} />
         </li>
         if (message.role === 'assistant') {
           const streaming = message.id === partial?.id
           return <li className="agent-assistant group w-full min-w-0" key={message.id} data-row={message.id}>
-            <span className="sr-only">Assistant</span>
+            <span className="sr-only">{texted ? 'Assistant texted' : 'Assistant'}</span>
+            {texted}
             <Markdown text={message.text} agent streaming={streaming} onRender={rendered} />
             {!streaming && message.text && <div className="w-fit [@media(hover:hover)_and_(pointer:fine)]:not-has-[.agent-copy-status:not(:empty)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within:opacity-100 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:transition-opacity motion-safe:[@media(hover:hover)_and_(pointer:fine)]:duration-120 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:ease-out group-focus-within:duration-0"><MarkdownCopy source={message.text} label="Copy message" /></div>}
           </li>

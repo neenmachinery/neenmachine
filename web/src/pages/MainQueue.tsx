@@ -4,7 +4,7 @@ import { Button, focusLanding, Note, StatusBadge } from '../ui'
 import type { QueueItem } from './agentMainApi'
 import type { MainThread } from './useMainThread'
 
-const channelLabel = { web: 'web', imessage: 'imessage' } as const
+const channelLabel = { web: 'web', imessage: 'imessage', host: 'host' } as const
 const stateLabel = { running: 'running', dispatching: 'starting', queued: 'queued' } as const
 
 // The first candidate that is on the page and visible takes focus.

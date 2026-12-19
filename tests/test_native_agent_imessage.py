@@ -6,7 +6,6 @@ import os
 import socket
 import traceback
 from contextlib import closing
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from threading import Event
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -36,7 +35,6 @@ from nm_svc_agent.imessage import (
 )
 from nm_svc_agent.main_service import MainThreadService
 from nm_svc_agent.main_thread import MainThread, ReplayTurn
-from nm_svc_agent.steps import Call
 from nm_svc_agent.webhook import SECRET_ENV
 from nm_svc_agent.zeta_client import Unavailable
 from test_native_agent_main_thread import bind_fixture, rows
@@ -1302,7 +1300,13 @@ def test_busy_thread_queues_the_event_and_sends_the_queued_notice_once():
 
 
 async def reply(
-    main, event_id, text, session="root", cursor=None, terminal="completed"
+    main,
+    event_id,
+    text,
+    session="root",
+    cursor=None,
+    terminal="completed",
+    texted=True,
 ):
     delivery = rows(
         "SELECT delivery_id FROM main_thread_events WHERE id=?", (event_id,)
@@ -1316,6 +1320,8 @@ async def reply(
     if (await main.active()) is None:
         await main.claim_next()
     await main.transition(event_id, "running")
+    if texted:  # The agent texts its answer with message(); a reply stays on web.
+        await main.add_message(text, None, [])
     await main.project(session, cursor, [turn], turn.id)
     return turn.id
 
@@ -1406,7 +1412,7 @@ def test_a_lone_public_link_reply_is_sent_as_a_link_part(text, kind):
         main, _service, adapter, linq, clock = await setup()
         await reply(main, await text_event(adapter, linq, clock), text)
         await adapter.drain()
-        key = idempotency_key(rows("SELECT id FROM main_thread_outbound")[-1]["id"], 0)
+        key = idempotency_key(rows("SELECT id FROM main_thread_messages")[-1]["id"], 0)
         assert linq.posts == [key] and linq.types == {key: kind}
         assert linq.texts() == [text]
         assert await main.next_outbound("imessage") is None
@@ -1421,7 +1427,7 @@ def test_a_refused_link_part_falls_back_once_to_text_across_restart(caplog):
     async def check():
         main, service, adapter, linq, clock = await setup()
         await reply(main, await text_event(adapter, linq, clock), url)
-        key = idempotency_key(rows("SELECT id FROM main_thread_outbound")[-1]["id"], 0)
+        key = idempotency_key(rows("SELECT id FROM main_thread_messages")[-1]["id"], 0)
         # Linq refuses the link part; the text fallback then fails retryably.
         linq.fail = [(400, error(400, 1004)), (401, error(401, 1001))]
         await adapter.drain()
@@ -1501,7 +1507,7 @@ def test_a_failed_text_is_retried_once_with_a_new_key_then_noted_once(caplog):
         assert linq.texts() == [BODY, BODY] and len(set(linq.posts)) == 2
         retry = linq.posts[-1]
         assert retry != first
-        outbound = rows("SELECT id FROM main_thread_outbound")[-1]["id"]
+        outbound = rows("SELECT id FROM main_thread_messages")[-1]["id"]
         assert retry == idempotency_key(f"retry-{outbound}", 0)
         # A lost record of the retry sends it again with the same key: Linq
         # makes no second text, and nothing reserves a third send.
@@ -1663,24 +1669,14 @@ def test_every_dropped_reply_is_noted_once_on_the_web():
     async def check():
         main, service, adapter, linq, clock = await setup()
         # Linq refuses the text for good (the carrier opt-out code).
-        turn = await reply(main, await text_event(adapter, linq, clock), "refused")
+        await reply(main, await text_event(adapter, linq, clock), "refused")
         linq.fail = [(403, error(403, 2024))]
+        await adapter.drain()
         await adapter.drain()
         assert await main.next_outbound("imessage") is None
         assert notices() == ["imessage delivery failed: refused"]
-        # A reply to a chat that is not the verified direct chat.
-        clock.advance(minutes=1)
-        other = await main.enqueue(web_event(8, channel="imessage", route=OTHER_CHAT))
-        await reply(main, other.id, "elsewhere", cursor=turn)
-        await adapter.drain()
-        await adapter.drain()
-        assert await main.next_outbound("imessage") is None
-        assert notices() == [
-            "imessage delivery failed: refused",
-            "imessage delivery failed: elsewhere",
-        ]
         assert live_notices(service) == notices()
-        assert adapter.status()["counts"]["delivery_noted"] == 2
+        assert adapter.status()["counts"]["delivery_noted"] == 1
 
     asyncio.run(within(check()))
 
@@ -1698,152 +1694,7 @@ def test_a_long_reply_is_noted_without_its_whole_text():
     asyncio.run(within(check()))
 
 
-def tool_call(n, replies_before, at):
-    stamp = at.isoformat()
-    result = {"content": "ok", "started_at": stamp, "ended_at": stamp}
-    return Call(replies_before, f"call-{n}", "bash", {}, False, "done", result)
-
-
-@pytest.mark.parametrize(
-    ("minutes", "texted"),
-    [
-        ((0, 2, 4), ["interim 0", "final"]),
-        ((0, 2, 11), ["interim 0", "interim 2", "final"]),
-        ((0, 10, 12), ["interim 0", "interim 1", "final"]),
-    ],
-)
-def test_a_texted_turn_texts_one_interim_reply_unless_ten_minutes_passed(
-    minutes, texted
-):
-    async def check():
-        main, _service, adapter, linq, clock = await setup()
-        event = await text_event(adapter, linq, clock)
-        delivery = rows(
-            "SELECT delivery_id FROM main_thread_events WHERE id=?", (event,)
-        )[0]["delivery_id"]
-        replies = tuple((f"r{n}", f"interim {n}") for n in range(3)) + (
-            ("r3", "final"),
-        )
-        steps = tuple(
-            tool_call(n, n + 1, clock() + timedelta(minutes=m))
-            for n, m in enumerate(minutes)
-        )
-        turn = ReplayTurn("t", "completed", delivery, replies, steps=steps)
-        await main.claim_next()
-        await main.transition(event, "running")
-        await main.project("root", None, [turn], turn.id)
-        outbound = rows("SELECT id,payload FROM main_thread_outbound ORDER BY seq")
-        assert [row["payload"] for row in outbound] == texted
-        web = rows("SELECT text FROM messages WHERE role='assistant' ORDER BY rowid")
-        assert [row["text"] for row in web] == [text for _, text in replies]
-        # A replay of the same turn decides the same way: no new or lost rows.
-        await main.project("root", turn.id, [turn], turn.id)
-        assert rows("SELECT id,payload FROM main_thread_outbound ORDER BY seq") == (
-            outbound
-        )
-        for _ in texted:
-            await adapter.drain()
-            clock.advance(seconds=3)
-        assert linq.texts() == texted
-
-    asyncio.run(within(check()))
-
-
-def test_a_running_texted_turn_texts_interim_replies_as_soon_as_decided():
-    """NM-257 S3b: the same D3 decision while the turn runs, one row each."""
-
-    async def check():
-        main, _service, adapter, linq, clock = await setup()
-        event = await text_event(adapter, linq, clock)
-        delivery = rows(
-            "SELECT delivery_id FROM main_thread_events WHERE id=?", (event,)
-        )[0]["delivery_id"]
-        await main.claim_next()
-        await main.transition(event, "running")
-        await adapter.typing()
-        await cosmetics(adapter)
-        assert linq.actions == [READ, TYPING]
-        start = clock()
-
-        def call(n, minutes, ended=True):
-            done = tool_call(n, n + 1, start + timedelta(minutes=minutes))
-            return done if ended else replace(done, status="running", result=None)
-
-        async def running(replies, steps, cursor=None):
-            turn = ReplayTurn(None, "running", delivery, replies, steps=steps)
-            return await main.project("root", cursor, [], cursor, turn)
-
-        def texted():
-            return [
-                r["payload"] for r in rows("SELECT payload FROM main_thread_outbound")
-            ]
-
-        replies = tuple((f"r{n}", f"interim {n}") for n in range(5))
-        # The open tail (no call follows r0 yet) is undecided.
-        assert await running(replies[:1], ()) == main_thread.Interim(True, None)
-        assert texted() == []
-        # Its call runs: the first interim reply is texted at once.
-        interim = await running(replies[:1], (call(0, 0, ended=False),))
-        assert texted() == ["interim 0"] and interim.due is None
-        # Three interim replies within 10 min: only the first is texted.
-        steps = (call(0, 0), call(1, 2), call(2, 4))
-        interim = await running(replies[:3], steps)
-        assert texted() == ["interim 0"]
-        assert interim == main_thread.Interim(False, start + timedelta(minutes=10))
-        # Its typing goes on after the interim text went out (S1).
-        await adapter.drain()
-        await adapter.typing()
-        await cosmetics(adapter)
-        assert linq.texts()[-1] == "interim 0"
-        assert linq.actions == [READ, TYPING, TYPING]
-        # A call still running cannot open the gap: undecided, not refused.
-        await running(replies[:4], (*steps, call(3, 11, ended=False)))
-        assert texted() == ["interim 0"]
-        # Past 10 min: that interim reply is texted while the turn runs.
-        steps = (*steps, call(3, 11))
-        await running(replies[:4], steps)
-        assert texted() == ["interim 0", "interim 3"]
-        before = rows("SELECT * FROM main_thread_outbound ORDER BY seq")
-        await running(replies[:4], steps)  # a restart's replay: the same rows
-        assert rows("SELECT * FROM main_thread_outbound ORDER BY seq") == before
-        # A web stop pending on the event: a now decidable interim stays web-only.
-        await main.cancel(event, channel="web", expect="running")
-        assert await running(replies[:5], (*steps, call(4, 22))) is None
-        assert rows("SELECT * FROM main_thread_outbound ORDER BY seq") == before
-        # The end adds the final reply only; the web transcript has every one.
-        end = ReplayTurn("t", "completed", delivery, replies, steps=steps)
-        await main.project("root", None, [end], end.id)
-        assert texted() == ["interim 0", "interim 3", "interim 4"]
-        assert sorted(main_thread._texted_replies(end)[0]) == [0, 3, 4]
-        await main.project("root", end.id, [end], end.id)
-        assert texted() == ["interim 0", "interim 3", "interim 4"]
-        web = rows("SELECT text FROM messages WHERE role='assistant' ORDER BY rowid")
-        assert [row["text"] for row in web] == [text for _, text in replies]
-
-    asyncio.run(within(check()))
-
-
-def test_a_running_web_turn_texts_nothing():
-    async def check():
-        main, _service, _adapter, _linq, _clock = await setup()
-        item = await main.enqueue(web_event(1))
-        await main.claim_next()
-        await main.transition(item.id, "running")
-        turn = ReplayTurn(
-            None,
-            "running",
-            item.delivery_id,
-            (("r0", "looking"),),
-            steps=(tool_call(0, 1, datetime(2026, 1, 1, tzinfo=UTC)),),
-        )
-        assert await main.project("root", None, [], None, turn) is None
-        assert rows("SELECT * FROM main_thread_outbound") == []
-        assert rows("SELECT * FROM messages WHERE role='assistant'") == []
-
-    asyncio.run(within(check()))
-
-
-def test_an_uncorrelated_completion_sends_no_text():
+def test_a_wake_reply_sends_no_text():
     async def check():
         main, _service, adapter, linq, clock = await setup()
         clock.advance(minutes=1)
@@ -1853,8 +1704,7 @@ def test_an_uncorrelated_completion_sends_no_text():
         cursor = await reply(main, event, "answer")
         await adapter.drain()
         assert linq.texts() == ["answer"]
-        # A wake whose registration retired or expired has no source: the
-        # transcript-only fallback, no imessage outbound.
+        # A wake's reply stays on the web transcript: only message() texts.
         wake = ReplayTurn("w1", "completed", None, (("w-r", "late result"),))
         await main.project("root", cursor, [wake], "w1")
         await adapter.drain()
@@ -1919,7 +1769,7 @@ def test_web_stop_of_a_text_turn_sends_one_notice_and_no_partial_reply():
         event = rows("SELECT id FROM main_thread_events")[0]["id"]
         await main.claim_next()
         assert await service.abort(event, channel="web")
-        await reply(main, event, "partial", terminal="user_stop")
+        await reply(main, event, "partial", terminal="user_stop", texted=False)
         await adapter.drain()
         await adapter.drain()
         assert linq.texts() == ["stopped from web"] and len(linq.posts) == 1
@@ -2403,7 +2253,7 @@ def test_a_stopped_turn_stops_typing():
         await adapter.typing()
         await cosmetics(adapter)
         assert await service.abort(event.id, channel="web")
-        await reply(main, event.id, "partial", terminal="user_stop")
+        await reply(main, event.id, "partial", terminal="user_stop", texted=False)
         await adapter.drain()
         await adapter.typing()
         await cosmetics(adapter)

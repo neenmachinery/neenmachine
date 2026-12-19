@@ -135,11 +135,8 @@ def test_a_texted_react_posts_once_to_the_text_that_started_the_event(caplog):
         outbound = rows(
             "SELECT payload,reaction_id FROM main_thread_outbound ORDER BY seq"
         )
-        assert outbound == [
-            {"payload": "before", "reaction_id": None},
-            {"payload": "tapback like", "reaction_id": value["id"]},
-            {"payload": "after", "reaction_id": None},
-        ]
+        # Replies stay on the web: the tapback is the event's one outbound row.
+        assert outbound == [{"payload": "tapback like", "reaction_id": value["id"]}]
         # Linq accepts the tapback, but its ack is lost, and the process restarts.
         row = rows("SELECT id FROM main_thread_outbound WHERE reaction_id IS NOT NULL")
         acks = main.ack_outbound
@@ -157,7 +154,7 @@ def test_a_texted_react_posts_once_to_the_text_that_started_the_event(caplog):
         await restarted.poll()
         await drain(restarted, clock)
         assert len(linq.reactions) == 1
-        assert list(linq.sent.values()) == [(CHAT, "before"), (CHAT, "after")]
+        assert list(linq.sent.values()) == []
         assert await main.next_outbound("imessage") is None
         assert rows("SELECT * FROM imessage_progress") == []
 
