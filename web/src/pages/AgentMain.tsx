@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type RefObject, useEffect, useId, useRef, useState } from 'react'
+import { type KeyboardEvent, type RefObject, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { buttonStyle, Button, composing, Glyph, IconButton, Menu, Note, PageHeader, SearchField, StateMessage, StatusBadge, useDesktop } from '../ui'
 import { Link, useNavigate } from 'react-router'
 import type { ReactNode } from 'react'
@@ -153,11 +153,19 @@ function ignoreHeldKeys(event: KeyboardEvent) {
     && event.target.closest('[data-event]')) event.preventDefault()
 }
 
-// The panels that replace the thread under the header, in header order. A desktop shows each as a link; a phone folds
-// them into one menu so the title keeps its line.
+// The panels that replace the thread under the header, in header order. A wide header shows each as a link; a
+// narrower one folds them into one menu so the title keeps its line.
 type Panel = 'watchers' | 'memory' | 'history'
 const panels: { panel: Panel; label: string }[] = [
   { panel: 'watchers', label: 'watchers' }, { panel: 'memory', label: 'memory' }, { panel: 'history', label: 'legacy history' }]
+// Wide enough for the title on one line beside four panel links (memory, tools, watchers, legacy history) and an
+// account pill: measured to fit from 950 px; 1000 px keeps room for a longer account label.
+const linksQuery = () => window.matchMedia('(min-width: 1000px)')
+const onLinksChange = (change: () => void) => {
+  const query = linksQuery()
+  query.addEventListener('change', change)
+  return () => query.removeEventListener('change', change)
+}
 const panelLink = `button ${buttonStyle} h-target-pointer min-h-target-pointer pointer-coarse:h-target-coarse pointer-coarse:min-h-target-coarse`
 
 export function Component() {
@@ -168,6 +176,7 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   const thread = useResidentThread()
   const compact = !!dockControls
   const desktop = useDesktop() && !compact
+  const panelLinks = useSyncExternalStore(onLinksChange, () => linksQuery().matches) && desktop
   const params = useUrlParams()
   const navigate = useNavigate()
   // `?history` wins over `?memory`, which wins over `?watchers`.
@@ -183,9 +192,9 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   // Closing a panel (its back button or browser Back) returns focus to what opened it: its link, or the phone's menu.
   const shownPanel = useRef(panel)
   useEffect(() => {
-    if (!panel && shownPanel.current) (desktop ? openers.current.get(shownPanel.current) : panelMenu.current)?.focus()
+    if (!panel && shownPanel.current) (panelLinks ? openers.current.get(shownPanel.current) : panelMenu.current)?.focus()
     shownPanel.current = panel
-  }, [panel, desktop])
+  }, [panel, panelLinks])
   const close = () => navigate('/agent', { replace: true })
   const { active, queue } = thread
   const shown = status(thread)
@@ -210,7 +219,7 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
         <span className="max-[700px]:hidden">one thread for web and imessage.</span> <StatusBadge tone={shown.tone} role="status" aria-live="polite">{badge}</StatusBadge>
       </span>} action={!panel && <div className="flex flex-wrap items-center gap-1">
         <AgentAccounts thread={thread} />
-        {desktop ? panels.map(({ panel, label }) => <Link key={panel} to={`/agent?${panel}`} className={panelLink}
+        {panelLinks ? panels.map(({ panel, label }) => <Link key={panel} to={`/agent?${panel}`} className={panelLink}
           ref={(el) => { if (el) openers.current.set(panel, el); else openers.current.delete(panel) }}>{label}</Link>)
           : <Menu label="agent panels" trigger={<IconButton ref={panelMenu} aria-label="agent panels" title="agent panels"><Glyph name="more" /></IconButton>}>
             {panels.map(({ panel, label }) => <button key={panel} type="button" onClick={() => navigate(`/agent?${panel}`)}>{label}</button>)}

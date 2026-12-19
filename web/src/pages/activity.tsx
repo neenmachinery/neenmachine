@@ -11,6 +11,7 @@ import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
 import { Button, buttonStyle, type ChoiceOption, Glyph as FileGlyph, PageHeader, Popover, SearchField, Select, metaStyle, Facts as ContentFacts, ReadingHeading, readingStyle, StatusBadge } from '../ui'
 import { kindOfName } from './artifactsApi'
+import { kindLabel as label } from '../activityKinds'
 import { isArcRef, isComment, priorities as ticketPriorities, statuses, type Comment, type Status, type Ticket } from './tasksApi'
 import { statusName } from './tasksFilters'
 import { TicketComment, TicketDescription, TicketIdentity } from './ticketContext'
@@ -43,20 +44,6 @@ const operational = 'operational'
 const operationalSource = 'neenmachine'
 const operationalKinds = ['run_failed', 'service_down', 'doctor_failed', 'backup_stale']
 
-const kindLabels: ReadonlyMap<string, string> = new Map(Object.entries({
-  pr_opened: 'PR opened', pr_closed: 'PR closed', pr_merged: 'PR merged', pr_reopened: 'PR reopened',
-  review: 'PR review', issue_opened: 'issue opened', issue_created: 'issue created',
-  issue_assigned: 'issue assigned', issue_state: 'issue state changed', issue_closed: 'issue closed',
-  comment: 'comment', push: 'push', create: 'branch or tag created', release: 'release', deploy: 'deploy',
-  run_failed: 'run failed', service_down: 'service down', service_up: 'service recovered', disk_low: 'low disk space',
-  doctor_failed: 'doctor failed', doctor_ok: 'doctor passes', backup_stale: 'backup stale', backup_ok: 'backup current',
-  ci_failed: 'CI failed', ci_fixed: 'CI fixed',
-  artifact_uploaded: 'artifact uploaded',
-  ticket_created: 'ticket created', ticket_status_changed: 'ticket status changed',
-  ticket_commented: 'ticket comment', project_deleted: 'project deleted',
-}))
-
-const label = (kind: string) => kindLabels.get(kind) ?? kind.replaceAll('_', ' ')
 
 // Small status glyphs, colored the way GitHub and Linear color the same states.
 type Shape = 'pr' | 'merge' | 'circle' | 'half' | 'done' | 'failed' | 'comment' | 'person' | 'commit' | 'tag' | 'up' | 'down' | 'file' | 'dot'
@@ -431,7 +418,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
       <Time iso={event.occurred_at} />
     </p>}
     {event && <p className="mt-1 mb-0"><Link className="inline-flex min-h-target-pointer items-center font-mono text-2xs text-muted underline decoration-line-strong underline-offset-[.2em] hover:decoration-current pointer-coarse:min-h-target-coarse"
-      to={`/agent?${new URLSearchParams({ watchers: '', source: event.source, kind: event.kind })}`}>open in watchers</Link></p>}
+      to={`/agent?${new URLSearchParams({ watchers: '', source: event.source, kind: event.kind })}`}>watchers for this kind</Link></p>}
     {!parent && openTicket}
     {!fileId && openArtifact}
     {gitDetail && <p className={`${metaStyle} mt-1 mb-0 mx-0 font-mono text-2xs`}><span>current {gitName}</span><span>{gitDetail.state}</span><span>{gitDetail.author ?? 'unknown author'}</span></p>}

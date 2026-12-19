@@ -206,6 +206,8 @@ export type WatchHit = {
   id: number; watcher_id: number; watcher_version: number; activity_id: number; source: string; external_id: string
   outcome: typeof hitOutcomes[number]; judge: Record<string, unknown> | null; detail: string | null; main_event_id: string | null; created_at: string
   messages?: HitMessage[]
+  // The event's kind and title; null on a gap and on hits recorded before they were kept.
+  kind: string | null; title: string | null
 }
 export type DryRun = { checked: number; matched: { id: number; kind: string | null; title: string | null; occurred_at: string | null }[] }
 
@@ -217,13 +219,13 @@ const isWatcher = (row: any): row is Watcher => count(row?.id) && text(row.name)
 const isHit = (row: any): row is WatchHit => count(row?.id) && count(row.watcher_id) && count(row.watcher_version)
   && count(row.activity_id) && text(row.source) && text(row.external_id) && hitOutcomes.includes(row.outcome)
   && (row.judge === null || typeof row.judge === 'object') && nullableText(row.detail) && nullableText(row.main_event_id) && text(row.created_at)
-  && (row.messages === undefined || list(row.messages, (m) => text(m?.id) && text(m.created_at) && nullableText(m.acknowledged_at)))
+  && nullableText(row.kind) && nullableText(row.title) && (row.messages === undefined || list(row.messages, (m) => text(m?.id) && text(m.created_at) && nullableText(m.acknowledged_at)))
 
 export const readWatchers = (signal: AbortSignal) => get<{ watchers: WatcherRow[] }>('/watchers', signal,
   (body) => list(body?.watchers, (row) => nullableText(row?.last_hit_at) && count(row.hits_24h) && isWatcher(row))).then(({ watchers }) => watchers)
 export const readWatcher = (id: number, signal: AbortSignal) => get<Watcher>(`/watchers/${id}`, signal, (body) => isWatcher(body) && body.id === id)
-export const readWatchHits = (id: number, before: number | null, signal: AbortSignal) =>
-  get<{ hits: WatchHit[]; next_before: number | null }>(`/watchers/${id}/hits?limit=50${before ? `&before=${before}` : ''}`, signal,
+export const readWatchHits = (id: number, before: number | null, signal: AbortSignal, limit = 50) =>
+  get<{ hits: WatchHit[]; next_before: number | null }>(`/watchers/${id}/hits?limit=${limit}${before ? `&before=${before}` : ''}`, signal,
     (body) => list(body?.hits, isHit) && (body.next_before === null || count(body.next_before)))
 export const createWatcher = (spec: WatcherSpec) => post<Watcher>('/watchers', 201, isWatcher, spec)
 export const replaceWatcher = (id: number, version: number, spec: WatcherSpec) =>
