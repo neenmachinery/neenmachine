@@ -991,10 +991,6 @@ def aborts(peer):
     return [params for method, params in peer.calls if method == "abort"]
 
 
-def wake_rows():
-    return rows("SELECT event_id FROM main_thread_wakes ORDER BY rowid")
-
-
 def outbound():
     return rows(
         "SELECT event_id,channel,payload FROM main_thread_outbound ORDER BY seq"
@@ -1033,7 +1029,7 @@ def test_abort_at_reconnect_uses_owner_and_q5_notice(tmp_path, requester):
                 {
                     "event_id": item.id,
                     "channel": "imessage",
-                    "payload": "stopped from web" if by == "web" else "partial",
+                    "payload": "stopped from web" if by == "web" else "stopped",
                 }
             ]
             assert await main.ended(item.id) == {
@@ -1189,7 +1185,7 @@ def test_conditional_abort_names_the_running_delivery(tmp_path, channel, request
                 {"scope": "foreground", "expected_delivery_id": item.delivery_id}
             ], "sent once"
             assert (await main.ended(item.id))["reason"] == "user_stop"
-            notice = "stopped from web" if requester == "web" else "partial"
+            notice = "stopped from web" if requester == "web" else "stopped"
             assert outbound() == (
                 [{"event_id": item.id, "channel": "imessage", "payload": notice}]
                 if channel == "imessage"
@@ -1220,6 +1216,7 @@ def test_conditional_abort_skipped_keeps_the_replayed_terminal(tmp_path, skip):
         # other_turn: a wake started after the delivery's turn ended, and it
         # completes normally. no_turn: nothing runs when zeta handles abort.
         wake = main_wake("w1") if skip == "other_turn" else []
+        texted("answer", item.id)  # the turn's message() call
         peer.on_abort = lambda: peer.history.extend(
             [*ended_turn(turn, "completed", "answer"), *wake]
         )
@@ -1231,11 +1228,10 @@ def test_conditional_abort_skipped_keeps_the_replayed_terminal(tmp_path, skip):
                 {"scope": "foreground", "expected_delivery_id": item.delivery_id}
             ], "no retry and no other abort"
             assert (await main.ended(item.id))["reason"] == "completed"
-            assert outbound() == [
-                {"event_id": item.id, "channel": "imessage", "payload": "answer"}
-            ], "no stop notice"
+            assert outbound() == [], "no stop notice"
             assert rows(
-                "SELECT text FROM messages WHERE role='assistant' ORDER BY rowid"
+                """SELECT text FROM messages WHERE role='assistant'
+                AND state IS NULL ORDER BY rowid"""
             ) == [{"text": "answer"}, *([{"text": "w1"}] if wake else [])]
             assert (await main.checkpoint())["block"] is None
         assert not rows("SELECT * FROM main_thread_aborts")
@@ -1341,6 +1337,7 @@ def test_abort_after_terminal_is_a_no_op(tmp_path):
                 *ended_turn(turn, "completed", "answer"),
             ]
         )
+        texted("answer", item.id)  # the turn's message() call
         assert await main.cancel(item.id, channel="web", expect="running")
         runner = runner_for(await MainThread.open(), path)
         await asyncio.wait_for(runner.run(until_idle()), 10)
@@ -1352,9 +1349,7 @@ def test_abort_after_terminal_is_a_no_op(tmp_path):
             "reason": "completed",
             "requested_by": None,
         }
-        assert outbound() == [
-            {"event_id": item.id, "channel": "imessage", "payload": "answer"}
-        ]
+        assert outbound() == [], "no stop notice"
         assert not rows("SELECT * FROM main_thread_aborts")
 
     run_peer(tmp_path, test, StopPeer)
@@ -1473,7 +1468,7 @@ def test_envelope_retry_is_byte_identical_and_oversize_is_never_sent(tmp_path):
     run_peer(tmp_path, test, MainPeer)
 
 
-def test_abort_residual_race_cancels_a_wake_and_keeps_routes(tmp_path):
+def test_abort_residual_race_cancels_a_wake(tmp_path):
     """The turn ends before zeta handles abort; foreground scope hits a wake."""
 
     async def test(peer, path):
@@ -1493,6 +1488,7 @@ def test_abort_residual_race_cancels_a_wake_and_keeps_routes(tmp_path):
             *ended_turn("w2", "completed", "later"),
         ]
         follow_up[0]["data"]["cause"][0]["kind"] = "task_exited"
+        texted("answer", item.id)  # the turn's message() call
         peer.on_abort = lambda: peer.history.extend(
             [*ended_turn(turn, "completed", "answer"), *cancelled, *follow_up]
         )
@@ -1502,12 +1498,14 @@ def test_abort_residual_race_cancels_a_wake_and_keeps_routes(tmp_path):
             await assert_runner_closed(peer, runner)
             assert aborts(peer) == [{"scope": "foreground"}]
             assert (await main.ended(item.id))["reason"] == "completed"
-            assert outbound() == [
-                {"event_id": item.id, "channel": "imessage", "payload": "answer"}
-            ], "no stop notice and no misrouted wake reply"
-            assert [w["event_id"] for w in wake_rows()] == [None, None]
+            assert outbound() == [], "no stop notice"
+            # Each wake's reply stays on the web transcript.
+            assert [
+                r["text"] for r in rows("SELECT text FROM main_thread_messages")
+            ] == ["answer"]
             assert rows(
-                "SELECT text FROM messages WHERE role='assistant' ORDER BY rowid"
+                """SELECT text FROM messages WHERE role='assistant'
+                AND state IS NULL ORDER BY rowid"""
             ) == [{"text": "answer"}, {"text": "later"}]
 
     run_peer(tmp_path, test, StopPeer)
@@ -3482,8 +3480,16 @@ def test_interrupted_reasoning_takes_its_live_row_id(tmp_path, monkeypatch):
     run_peer(tmp_path, test, MainPeer)
 
 
-@pytest.mark.parametrize("channel", ["web", "imessage"])
-@pytest.mark.parametrize("reason", ["user_stop", "disconnect", "error", "completed"])
+@pytest.mark.parametrize(
+    ("channel", "reason"),
+    [
+        *(("web", r) for r in ("user_stop", "disconnect", "error", "completed")),
+        # A silent text turn that completed or failed gets the reminder turn
+        # instead (test_native_agent_message); these the model could not act on.
+        ("imessage", "user_stop"),
+        ("imessage", "disconnect"),
+    ],
+)
 def test_turn_without_reply_or_requested_stop_gets_one_failure_notice(
     tmp_path, channel, reason
 ):

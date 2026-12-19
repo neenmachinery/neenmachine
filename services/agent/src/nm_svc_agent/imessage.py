@@ -1226,7 +1226,7 @@ PRESENTATION = Presentation(
     format="plain_text", verbosity="short", max_chunk_chars=CHUNK_UNITS
 )
 # One fixed text per triggering message. `stop` records a stop that acted: the
-# turn's own projection answers it, so it sends nothing.
+# turn's projection sends its fixed stop notice, so this sends nothing.
 NOTICES = {
     "queued": "queued behind current work",
     "limit": "message limit reached; try again later",

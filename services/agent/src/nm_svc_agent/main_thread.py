@@ -45,7 +45,8 @@ from .steps import (
 from .tapback import EVENT_PREFIX, REACT
 
 INTERRUPT_NOTICE = "interrupted; please send it again"
-STOP_NOTICE = "stopped from web"
+# The stop confirmation a stopped text turn sends, by who asked for the stop.
+STOP_NOTICES = {"web": "stopped from web", "imessage": "stopped"}
 # A turn with no text at all, shown on the web transcript only.
 FAILURE_NOTICE = "could not complete this request; please try again"
 # Terminal reasons of a stop: a cancel before send or an explicit abort.
@@ -1461,15 +1462,14 @@ def _project_turn(db, conversation, session, turn):
             _project_steps(db, conversation, session, turn)
             requester = _stop_requester(db, event["id"])
             if requester:
-                # A requested stop wins over the limit: one text, not two. An
-                # iMessage stop was confirmed when it was asked; a web stop of a
-                # text event sends the usual stop notice.
-                if requester == "web" and event["channel"] != "web":
+                # A requested stop wins over the limit: one text, not two: the
+                # stop notice of a text event.
+                if event["channel"] == "imessage":
                     _record_outbound(
                         db,
                         event["id"],
                         key("main-stop-notice", event["id"]),
-                        STOP_NOTICE,
+                        STOP_NOTICES[requester],
                     )
                 _transition(db, event["id"], "cancelled", "user_stop")
                 return
@@ -1503,9 +1503,9 @@ def _project_turn(db, conversation, session, turn):
     if (
         texted
         and turn.terminal == "user_stop"
-        and _stop_requester(db, event["id"]) == "web"
+        and (requester := _stop_requester(db, event["id"]))
     ):
-        notice = ("main-stop-notice", STOP_NOTICE)
+        notice = ("main-stop-notice", STOP_NOTICES[requester])
     items = _turn_items(db, event["id"] if event else None, turn)
 
     def place(position):
@@ -1589,14 +1589,14 @@ def _project_turn(db, conversation, session, turn):
         return
     if not (turn.replies or items or notice or requested):
         # zeta can end a turn with no text, or as user_stop with nobody asking,
-        # and a disconnected client may miss account_limit: the web transcript
-        # says so. Nothing is texted.
-        note = key("main-failure-notice", event["id"])
-        _project_message(db, conversation, message(note, "assistant", FAILURE_NOTICE))
-        _transition(
+        # and a disconnected client may miss account_limit: the model could
+        # not act, so the host says so (texted for a text event).
+        _failure_reply(
             db,
+            conversation,
             event["id"],
-            "failed",
+            event["channel"],
+            FAILURE_NOTICE,
             "no_reply" if turn.terminal == "completed" else turn.terminal,
         )
         return
