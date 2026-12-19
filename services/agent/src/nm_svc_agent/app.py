@@ -9,9 +9,10 @@ from fastapi import FastAPI, Request
 from nm_core.agent import WEBHOOK_PORT_ENV, socket_path, webhook_port
 from nm_core.config import data_dir
 from nm_core.manifest import LOOPBACK, discover
+from nm_core.scheduler import scheduled
 from nm_core.web import REPO_ROOT, install_guard
 
-from . import redaction, watchers
+from . import automations, redaction, watchers
 from .imessage import API_KEY_ENV, ENABLED_ENV, LINE_ENV, SENDERS_ENV
 from .main_api import router
 from .main_service import MainThreadService
@@ -30,6 +31,8 @@ async def lifespan(app):
     manifests = {m.name: m for m in await asyncio.to_thread(discover, REPO_ROOT)}
     tools = Tools(manifests)
     await asyncio.to_thread(watchers.initialize)
+    await asyncio.to_thread(automations.initialize)
+    await asyncio.to_thread(automations.install_builtins)
     revision = (await asyncio.to_thread((REPO_ROOT / "zeta.rev").read_text)).strip()
     service = await MainThreadService.open(
         thread, socket_path(data_dir()), tools=tools, revision=revision
@@ -42,7 +45,7 @@ async def lifespan(app):
     stop = asyncio.Event()
     task = asyncio.create_task(service.run(stop))
     channel = asyncio.create_task(service.imessage.run(stop))
-    tasks = [task, channel]
+    tasks = [task, channel, asyncio.create_task(automations.catch_up(stop))]
     # The watcher runner hands hits to the main thread. Until a deliverer is
     # wired here (`MainThread.enqueue_host_event`, NM-262), it does not run:
     # no polling without a place to deliver.
@@ -56,13 +59,15 @@ async def lifespan(app):
         )
         tasks.append(asyncio.create_task(runner.run(stop)))
     try:
-        yield
+        async with scheduled(manifests["agent"]):
+            yield
     finally:
         if webhooks is not None:
             webhooks.close()
             webhooks.close_clients()
         stop.set()
-        # The channel and the runner can wait long on the network or a judge.
+        # The channel, the catch-up, and the runner can wait long on the
+        # network or a judge.
         for waiting in tasks[1:]:
             waiting.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -79,6 +84,7 @@ install_guard(
             "NM_ALLOWED_LOGINS",
             "NM_DATA_DIR",
             "NM_LOG_DIR",
+            "NM_TZ",
             ENABLED_ENV,
             API_KEY_ENV,
             LINE_ENV,
