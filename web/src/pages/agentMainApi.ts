@@ -284,7 +284,7 @@ export const testWatcher = (filter: WatcherFilter) => post<DryRun>('/watchers/te
 
 // ---- memory review (NM-260 R12): what the hosted agent remembers --------------------------------------------------
 export type MemoryEntry = {
-  id: string; summary: string; automatic: boolean; accepted: boolean
+  id: string; kind?: string; summary: string; automatic: boolean; accepted: boolean
   source_session_id: string | null; created_at: string | null; updated_at: string | null
 }
 export type MemoryKind = { key: string; name: string; description: string; entries: MemoryEntry[] }
@@ -300,9 +300,13 @@ export type MemoryCompaction = {
   token_count: number | null; turn: number | null
 }
 export type MemoryCompactions = { items: MemoryCompaction[]; total_90d: number }
-export type MemoryChange = { op: 'accept' | 'resolve' | 'undo'; revision: string; target: string }
+export type MemoryChange =
+  | { op: 'accept' | 'resolve' | 'undo'; revision: string; target: string }
+  | { op: 'update'; revision: string; target: string; content: string }
+  | { op: 'add'; revision: string; kind: string; content: string }
+export type MemoryChangeResult = { revision: string; entry_id?: string | null }
 
-const isMemoryEntry = (row: any): boolean => text(row?.id) && text(row.summary) && flag(row.automatic)
+const isMemoryEntry = (row: any): boolean => text(row?.id) && absentOr(row.kind, text) && text(row.summary) && flag(row.automatic)
   && flag(row.accepted) && nullableText(row.source_session_id) && nullableText(row.created_at) && nullableText(row.updated_at)
 const isSource = (row: any) => text(row?.session_id) && count(row.seq_start) && count(row.seq_end) && nullableText(row.observed_at)
 const isVersion = (row: any): boolean => text(row?.version) && nullableText(row.created_at) && text(row.kind)
@@ -339,7 +343,7 @@ export const readMemoryCompactions = (signal: AbortSignal, limit = 50) =>
   memoryRead<MemoryCompactions>(`/compactions?limit=${limit}`, signal,
     (body) => list(body?.items, isCompaction) && count(body.total_90d))
 export const changeMemory = (body: MemoryChange) =>
-  post<{ revision: string }>('/memory/changes', 200, (result) => text(result?.revision), body)
+  post<MemoryChangeResult>('/memory/changes', 200, (result) => text(result?.revision) && absentOr(result.entry_id, nullableText), body)
 
 // ---- requests (NM-260 E2): relay inbox items and open attention items (read-only) ----------------------------------
 export const inboxKinds = ['bug_report', 'change_request', 'question', 'info', 'reply'] as const
