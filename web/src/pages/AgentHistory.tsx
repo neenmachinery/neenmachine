@@ -9,7 +9,7 @@ import { AgentTranscript } from './AgentTranscript'
 import { Link, useNavigate } from 'react-router'
 
 // `key` names what `read` loads: a new key reads again, a new function alone does not.
-function useRead<T>(read: (signal: AbortSignal) => Promise<T>, key: string) {
+export function useRead<T>(read: (signal: AbortSignal) => Promise<T>, key: string) {
   const [result, setResult] = useState<{ key: string; value?: T; error?: true }>()
   const [attempt, setAttempt] = useState(0)
   const reader = useRef(read)
