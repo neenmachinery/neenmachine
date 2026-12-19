@@ -26,7 +26,7 @@ from nm_core.agent import (
 from nm_core.config import data_dir
 from nm_core.db import DatabaseBusy
 
-from . import accounts, audit, context, media, reply_thread, tapback
+from . import accounts, audit, context, media, reply_thread, tapback, watch_tools
 from ._main_replay import (
     ASSOCIATED,
     association_items,
@@ -736,6 +736,8 @@ class MainThreadRunner:
             effect = partial(self._reply_thread, active)
         elif isinstance(validated, tapback.React):
             effect = partial(self._reply_react, validated, active)
+        elif isinstance(validated, watch_tools.WatchWrite):
+            effect = partial(asyncio.to_thread, validated.run)
         else:
             effect = partial(
                 asyncio.to_thread, self.tools.registry.execute_write, validated
