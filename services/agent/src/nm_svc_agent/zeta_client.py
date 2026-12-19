@@ -18,6 +18,7 @@ from nm_core.agent import (
     ABORT_EXPECTED,
     FEATURES,
     MAIN_FEATURES,
+    RESERVED_MCP_SERVER,
     TOKEN_LIMIT,
     TOOL_TIMING,
     workspace_path,
@@ -326,7 +327,7 @@ class Client:
         if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
             raise Unavailable("invalid MCP listing", "mcp_unavailable")
         if not any(
-            item.get("name") == "nm"
+            item.get("name") == RESERVED_MCP_SERVER
             and item.get("scope") == "user"
             and item.get("enabled") is True
             and item.get("trusted") is True
@@ -337,7 +338,8 @@ class Client:
             )
         return items
 
-    async def call(self, method, **params):
+    async def call(self, method, /, *, deadline=None, **params):
+        """One request; `deadline` overrides the default reply timeout (s)."""
         if self.reader.done():
             raise Unavailable("engine disconnected")
         self.number += 1
@@ -345,7 +347,7 @@ class Client:
         future = asyncio.get_running_loop().create_future()
         self.requests[number] = future
         try:
-            async with asyncio.timeout(15 if method != "hello" else 3):
+            async with asyncio.timeout(deadline or (15 if method != "hello" else 3)):
                 self.writer.write(
                     json.dumps(
                         {
@@ -443,10 +445,8 @@ async def negotiate(client):
             "protocol_mismatch",
         )
     client.check_hello(info, required)
-    items = client.check_mcp(await client.call("mcp_server_list", scope="effective"))
-    if [item.get("name") for item in items if item.get("enabled") is True] != ["nm"]:
-        raise Unavailable("unexpected enabled MCP server", "policy_mismatch")
-
+    # NM-260: the operator's own servers may sit beside `nm` (the tools view).
+    client.check_mcp(await client.call("mcp_server_list", scope="effective"))
     return ABORT_EXPECTED in info["capabilities"]["features"]
 
 
