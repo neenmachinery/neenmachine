@@ -413,7 +413,7 @@ async function scenarios(browser, origin, viewport) {
     const ok = steps.nth(0).locator('summary').first()
     // The accessible name: human tool label, status word, duration, then the cut argument and result. The visible line is hidden from it.
     const name = (n) => steps.nth(n).locator('summary > .sr-only').first().textContent()
-    const shown = (n) => steps.nth(n).locator('summary > [aria-hidden="true"].line-clamp-2').first().textContent()
+    const shown = (n) => steps.nth(n).locator('summary > .agent-step-summary').first().textContent()
     assert.equal(await name(0), 'bash, done, 1.2s, git status --short, M web/src/pages/AgentSteps.tsx')
     assert.equal(await shown(0), 'bash git status --short → M web/src/pages/AgentSteps.tsx')
     assert.equal(await name(1), 'bash, failed, false, boom: exit status 1')
@@ -564,7 +564,7 @@ async function scenarios(browser, origin, viewport) {
     const summary = live.locator('summary').first()
     const first = await summary.textContent()
     assert.equal(await summary.locator('.sr-only').textContent(), 'bash, running, sleep 9', 'the ticking time is not spoken')
-    assert.equal(await summary.locator('[aria-hidden="true"].line-clamp-2').textContent(), 'bash sleep 9 · running', 'running step shows its status word')
+    assert.equal(await summary.locator('.agent-step-summary').textContent(), 'bash sleep 9 · running', 'running step shows its status word')
     await page.waitForFunction((text) => document.querySelector('.agent-tool-group:last-of-type .agent-step summary')?.textContent !== text, first, { timeout: 3000 })
     const [groupElapsed, stepElapsed] = await group.evaluate((el) => [
       el.querySelector(':scope > details > summary .tabular-nums > span[aria-hidden="true"]')?.textContent?.replace(/^\s*·\s*/, '').trim() ?? '',
@@ -1112,7 +1112,7 @@ async function scenarios(browser, origin, viewport) {
     await page.locator('.agent-tool-group summary').first().click()
     const legacy = page.locator('.agent-step').first()
     assert.equal(await legacy.locator('.sr-only').textContent(), 'tickets.list, done')
-    assert.equal(await legacy.locator('[aria-hidden="true"].line-clamp-2').textContent(), 'tickets.list')
+    assert.equal(await legacy.locator('.agent-step-summary').textContent(), 'tickets.list')
     assert.equal(await legacy.locator('details').count(), 0)
     assert.equal(await page.getByRole('button', { name: /^(new|send)/ }).count(), 0)
     assert.deepEqual(await overflow(page), [], 'legacy detail overflow')
