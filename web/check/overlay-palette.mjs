@@ -21,10 +21,14 @@ const ticket = { id: '2'.repeat(32), key: 'ZETA-1', number: 1, title: 'overlay t
   comment_count: 0, version: 1, created_at: now, updated_at: now, project: { id: project.id, key: project.key, name: project.name }, arc: null }
 const file = { id: '3'.repeat(32), name: 'overlay.bin', kind: 'other', mime: 'application/octet-stream', size: 1, sha256: '0'.repeat(64),
   created_at: now, folder_id: null, raw_url: '/artifacts/api/files/raw', download_url: '/artifacts/api/files/raw' }
+const memoryEntry = { id: 'm1', summary: 'overlay fact', automatic: true, accepted: false, source_session_id: 'ses_overlay', created_at: now, updated_at: now }
 const fixtures = {
   '/agent/api/status': { engine: 'ready' },
   '/agent/api/accounts': { resident_conversation_id: 'main', accounts: [], providers: [] },
   '/agent/api/main': { conversation_id: 'main', messages: [], queue: [], active: null, warnings: [], status: { state: 'ready' }, has_older: false, last_event_id: 0 },
+  '/agent/api/memory': { project_id: 'p_overlay', revision: '0'.repeat(64), profile: 'messaging', automatic: true,
+    kinds: [{ key: 'people', name: 'People', description: 'People', entries: [memoryEntry] }], other: [] },
+  '/agent/api/memory/entries/m1': { ...memoryEntry, body: 'overlay fact', truncated: false, sources: [], versions: [] },
   '/api/services': { checked_at: now, revision: 'fixture', error: null, storage: null, services: [] },
   '/activity/api/sources': {
     sources: [{ name: 'github', status: 'failed', last_polled_at: now, last_success_at: null, error: 'fixture failure' },
@@ -104,6 +108,7 @@ const overlays = [
   { kind: 'Popover (? shortcuts)', rule: 'palette', path: '/activity', opener: button('keyboard shortcuts'), overlay: (page) => page.getByRole('dialog', { name: 'keyboard shortcuts' }), desktop: true },
   { kind: 'Dialog (publish page)', rule: 'modal', path: '/pages', opener: button('publish page'), overlay: (page) => page.getByRole('dialog', { name: 'publish page' }) },
   { kind: 'Dialog (agent accounts)', rule: 'modal', path: '/agent', opener: button('accounts and limits'), overlay: (page) => page.getByRole('dialog', { name: 'accounts and limits' }) },
+  { kind: 'Dialog (memory delete)', rule: 'modal', path: '/agent?memory', opener: button('delete “overlay fact”'), overlay: (page) => page.getByRole('dialog', { name: 'delete this memory?' }), check: checkMemoryDelete },
   { kind: 'FilterDisclosure sheet', rule: 'modal', path: '/tasks', opener: (page) => page.getByRole('button', { name: /^filters/ }), overlay: (page) => page.getByRole('dialog', { name: 'filter tickets' }), phone: true, check: checkFilter },
   { kind: 'sheet (page notes)', rule: 'modal', path: '/pages/overlay', opener: (page) => page.getByRole('button', { name: /^notes/ }), overlay: (page) => page.getByRole('dialog', { name: 'notes' }), phone: true },
   { kind: 'sheet (agent dock)', rule: 'modal', path: '/tasks', opener: button('agent dock'), overlay: (page) => page.getByRole('dialog', { name: 'agent', exact: true }), phone: true,
@@ -183,6 +188,14 @@ assert.deepEqual(results.filter(({ ok }) => !ok), [], 'each open overlay follows
 
 async function check(page, { rule, path, opener, overlay }) {
   await page.goto(base + path)
+  const trigger = opener(page)
+  await trigger.click()
+  return checkOpenOverlay(page, rule, overlay(page), trigger)
+}
+
+async function checkMemoryDelete(page, { rule, path, opener, overlay }) {
+  await page.goto(base + path)
+  await page.getByRole('button', { name: /overlay fact/ }).click()
   const trigger = opener(page)
   await trigger.click()
   return checkOpenOverlay(page, rule, overlay(page), trigger)

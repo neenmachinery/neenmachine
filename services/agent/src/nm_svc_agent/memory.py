@@ -10,10 +10,12 @@ entry view, whose rendered kinds name each entry id.
 """
 
 import re
+import tomllib
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 
-from nm_core.agent import FEATURES, MEMORY_FEATURES, workspace_path
+from nm_core.agent import FEATURES, MEMORY_FEATURES, workspace_path, zeta_environment
 from nm_core.config import data_dir
 
 from .zeta_client import Client, Problem, Rejected, Unavailable
@@ -83,6 +85,20 @@ def _iso(ns):
 
 def _text(value):
     return value if isinstance(value, str) else None
+
+
+def _automatic_enabled():
+    """Read `[memory] auto` from the engine's rendered settings.toml, or None."""
+    settings = Path(zeta_environment(data_dir())["ZETA_HOME"]) / "settings.toml"
+    try:
+        parsed = tomllib.loads(settings.read_text("utf-8"))
+    except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
+        return None
+    memory = parsed.get("memory")
+    if not isinstance(memory, dict):
+        return None
+    auto = memory.get("auto")
+    return auto if type(auto) is bool else None
 
 
 def _entry(row):
@@ -251,6 +267,7 @@ class Memory:
                 "project_id": project,
                 "revision": memory["digest"],
                 "profile": _text(memory.get("profile")),
+                "automatic": _automatic_enabled(),
                 "kinds": kinds,
                 "other": other,
             }
