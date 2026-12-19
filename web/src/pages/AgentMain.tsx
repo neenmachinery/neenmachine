@@ -160,9 +160,9 @@ type Panel = 'watchers' | 'memory' | 'tools' | 'history'
 const panels: { panel: Panel; label: string }[] = [
   { panel: 'watchers', label: 'watchers' }, { panel: 'memory', label: 'memory' },
   { panel: 'tools', label: 'tools' }, { panel: 'history', label: 'legacy history' }]
-// Wide enough for the title on one line beside four panel links (memory, tools, watchers, legacy history) and an
-// account pill: measured to fit from 950 px; 1000 px keeps room for a longer account label.
-const linksQuery = () => window.matchMedia('(min-width: 1000px)')
+// Wide enough for the title and subtitle with its ready badge on one line beside four panel links (watchers, memory,
+// tools, legacy history) and a signed-in account usage pill.
+const linksQuery = () => window.matchMedia('(min-width: 1140px)')
 const onLinksChange = (change: () => void) => {
   const query = linksQuery()
   query.addEventListener('change', change)

@@ -1,14 +1,19 @@
 // NM-260: the engine's MCP servers. Writes are compare-and-set on the list's revision and run one at a time; a stale one
 // asks for a reload. A test does not change the revision, so it runs beside writes and only holds its own row.
-import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from 'react'
+import { type FormEvent, type KeyboardEvent, useEffect, useId, useRef, useState } from 'react'
 import { Button, Checkbox, Input, Note, Segmented, StateMessage, StatusBadge } from '../ui'
 import { addMcp, enableMcp, logoutMcp, type McpAdd, type McpList, type McpRestart, type McpServer, type McpWrite, MainRefusal, readMcp, removeMcp,
   testMcp } from './agentMainApi'
 
 const errorText = 'm-0 wrap-anywhere text-(length:--text-2xs) text-danger'
 const field = 'grid gap-[6px] font-mono text-xs'
+const fieldLabel = 'font-mono text-xs'
+const checkRow = '[&_label]:inline-flex [&_label]:gap-1.5 [&_label]:font-mono [&_label]:text-xs [&_.choice-box]:w-auto [&_.choice-box]:min-w-0'
 const box = 'w-full bg-toolbar!'
-const area = `input ${box} box-border field-sizing-content min-h-target-pointer max-h-[160px] resize-none rounded-control border-0 p-[8px] font-mono text-base text-fg placeholder:text-muted outline-none focus-visible:focus-indicator pointer-coarse:min-h-target-coarse [@media(max-width:700px)]:text-input-touch`
+const areaBase = `input ${box} box-border field-sizing-content max-h-[160px] resize-none rounded-control border-0 p-[8px] font-mono text-base text-fg placeholder:text-muted outline-none focus-visible:focus-indicator [@media(max-width:700px)]:text-input-touch`
+const area = `${areaBase} min-h-target-pointer pointer-coarse:min-h-target-coarse`
+// Two lines plus padding so WebKit (without field-sizing: content) never clips the two-line placeholder.
+const argsArea = `${areaBase} min-h-[calc(2*var(--text-base--line-height)+16px)] [@media(max-width:700px)]:min-h-[calc(2*var(--text-input-touch--line-height)+16px)]`
 // The whole value is one ${NAME} reference to the engine's mcp.env (a header may add "Bearer ").
 const ref = String.raw`\$\{[A-Z][A-Z0-9_]{0,127}\}`
 const envLine = new RegExp(String.raw`^([A-Za-z_][A-Za-z0-9_]{0,127})=(${ref})$`)
@@ -89,9 +94,10 @@ type Kind = 'command' | 'url'
 type FormRefusal = { text: string; field?: Field; stale?: true }
 type Add = (body: McpAdd) => Promise<FormRefusal | undefined>
 
-function AddForm({ servers, locked, busy, onAdd, onCancel, onReload }: {
-  servers: McpServer[]; locked: boolean; busy: boolean; onAdd: Add; onCancel: () => void; onReload: () => void
+function AddForm({ servers, locked, busy, onAdd, onStart, onCancel, onReload }: {
+  servers: McpServer[]; locked: boolean; busy: boolean; onAdd: Add; onStart: () => void; onCancel: () => void; onReload: () => void
 }) {
+  const id = useId()
   const [kind, setKind] = useState<Kind>('command')
   const [oauth, setOauth] = useState(false)
   const [enabled, setEnabled] = useState(true)
@@ -99,16 +105,26 @@ function AddForm({ servers, locked, busy, onAdd, onCancel, onReload }: {
   const [error, setError] = useState<FormRefusal>()
   const form = useRef<HTMLFormElement>(null)
   const first = useRef<HTMLInputElement>(null)
+  const fieldAlert = useRef<HTMLSpanElement>(null)
+  const formAlert = useRef<HTMLDivElement>(null)
+  const reloadButton = useRef<HTMLButtonElement>(null)
   useEffect(() => first.current?.focus(), [])
-  const show = (refusal: FormRefusal) => {
-    setError(refusal)
-    const target = refusal.field && form.current?.elements.namedItem(refusal.field)
-    // Focus stays in the form: on the field to fix, else where it is.
-    if (target instanceof HTMLElement) target.focus()
-  }
+  useEffect(() => {
+    if (!error) return
+    if (error.field) {
+      const target = form.current?.elements.namedItem(error.field)
+      if (target instanceof HTMLElement) target.focus()
+      fieldAlert.current?.scrollIntoView({ block: 'nearest' })
+      return
+    }
+    if (error.stale) reloadButton.current?.focus()
+    formAlert.current?.scrollIntoView({ block: 'nearest' })
+  }, [error])
+  const show = (refusal: FormRefusal) => setError({ ...refusal })
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy || locked) return
+    onStart()
     const data = new FormData(event.currentTarget)
     const value = (key: string) => String(data.get(key) ?? '').trim()
     try {
@@ -135,34 +151,57 @@ function AddForm({ servers, locked, busy, onAdd, onCancel, onReload }: {
       show(cause instanceof FormError ? { text: cause.message, field: cause.field } : { text: 'cannot add this server.' })
     }
   }
+  const errorId = (name: Field) => `${id}-${name}-error`
   const invalid = (name: Field) => error?.field === name || undefined
+  const described = (name: Field, extra?: string) => [extra, error?.field === name && errorId(name)].filter(Boolean).join(' ') || undefined
+  const fieldError = (name: Field) => error?.field === name ? <span ref={fieldAlert} id={errorId(name)} role="alert" className={errorText}>{error.text}</span> : null
   const tokens = kind === 'command' ? tokenArgs(args) : []
   return <form ref={form} className="grid gap-3 border-b border-line-soft px-gutter py-3" aria-label="add an mcp server" onSubmit={(event) => void submit(event)}
     onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); onCancel() } }}>
-    <label className={field}>name<Input ref={first} className={box} name="name" required maxLength={64} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="e.g. linear" aria-invalid={invalid('name')} /></label>
-    <Segmented label="server kind" name="mcp-kind" value={kind} onChange={setKind}
+    <div className={field}>
+      <label htmlFor={`${id}-name`} className={fieldLabel}>name</label>
+      <Input id={`${id}-name`} ref={first} className={box} name="name" required maxLength={64} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="e.g. linear" aria-invalid={invalid('name')} aria-describedby={described('name')} />
+      {fieldError('name')}
+    </div>
+    <Segmented label="server kind" name="mcp-kind" value={kind} onChange={(next) => { setKind(next); setError(undefined) }}
       options={[{ value: 'command', label: 'local command' }, { value: 'url', label: 'http url' }]} />
     {kind === 'command' ? <>
-      <label className={field}>command<Input className={box} name="command" required maxLength={1024} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="e.g. npx" aria-invalid={invalid('command')} /></label>
-      <label className={field}><span>arguments <span className="text-muted">(one per line)</span></span>
-        <textarea className={area} name="args" rows={2} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="-y&#10;@scope/server" value={args}
-          onChange={(event) => setArgs(event.target.value)} aria-invalid={invalid('args')} aria-describedby={tokens.length ? 'agent-tools-token' : undefined} />
+      <div className={field}>
+        <label htmlFor={`${id}-command`} className={fieldLabel}>command</label>
+        <Input id={`${id}-command`} className={box} name="command" required maxLength={1024} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="e.g. npx" aria-invalid={invalid('command')} aria-describedby={described('command')} />
+        {fieldError('command')}
+      </div>
+      <div className={field}>
+        <label htmlFor={`${id}-args`} className={fieldLabel}>arguments <span className="text-muted">(one per line)</span></label>
+        <textarea id={`${id}-args`} className={argsArea} name="args" rows={2} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="-y&#10;@scope/server" value={args}
+          onChange={(event) => setArgs(event.target.value)} aria-invalid={invalid('args')} aria-describedby={described('args', tokens.length ? 'agent-tools-token' : undefined)} />
         {tokens.length > 0 && <span id="agent-tools-token" className="wrap-anywhere text-(length:--text-2xs) text-orange">
           {tokens.length === 1 ? `argument ${tokens[0]} looks` : `arguments ${tokens.join(', ')} look`} like a secret. arguments are stored as plain text: put the value in env as a {'${NAME}'} reference.</span>}
-      </label>
+        {fieldError('args')}
+      </div>
     </> : <>
-      <label className={field}>url<Input className={box} name="url" type="url" required maxLength={1024} autoComplete="off" spellCheck={false} placeholder="https://example.com/mcp" aria-invalid={invalid('url')} /></label>
-      <label className={field}><span>headers <span className="text-muted">(one per line, references only)</span></span>
-        <textarea className={area} name="headers" rows={1} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="Authorization: Bearer ${TOKEN_NAME}" aria-invalid={invalid('headers')} /></label>
-      <div className="font-mono text-xs"><Checkbox checked={oauth} onCheckedChange={setOauth} label="uses oauth sign-in" /></div>
+      <div className={field}>
+        <label htmlFor={`${id}-url`} className={fieldLabel}>url</label>
+        <Input id={`${id}-url`} className={box} name="url" type="url" required maxLength={1024} autoComplete="off" spellCheck={false} placeholder="https://example.com/mcp" aria-invalid={invalid('url')} aria-describedby={described('url')} />
+        {fieldError('url')}
+      </div>
+      <div className={field}>
+        <label htmlFor={`${id}-headers`} className={fieldLabel}>headers <span className="text-muted">(one per line, references only)</span></label>
+        <textarea id={`${id}-headers`} className={area} name="headers" rows={1} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="Authorization: Bearer ${TOKEN_NAME}" aria-invalid={invalid('headers')} aria-describedby={described('headers')} />
+        {fieldError('headers')}
+      </div>
+      <div className={checkRow}><Checkbox checked={oauth} onCheckedChange={setOauth} label="uses oauth sign-in" /></div>
     </>}
-    <label className={field}><span>environment <span className="text-muted">(one per line, references only)</span></span>
-      <textarea className={area} name="env" rows={1} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="API_KEY=${LINEAR_API_KEY}" aria-invalid={invalid('env')} /></label>
+    <div className={field}>
+      <label htmlFor={`${id}-env`} className={fieldLabel}>environment <span className="text-muted">(one per line, references only)</span></label>
+      <textarea id={`${id}-env`} className={area} name="env" rows={1} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="API_KEY=${LINEAR_API_KEY}" aria-invalid={invalid('env')} aria-describedby={described('env')} />
+      {fieldError('env')}
+    </div>
     <p className="m-0 font-mono text-2xs text-muted wrap-anywhere">secret values never go in this form, and no tokens in arguments or the url. set a secret on the host with <code>bin/nm agent-mcp-secret NAME</code>, then name it here as <code>{'${NAME}'}</code>.</p>
-    <div className="font-mono text-xs"><Checkbox checked={enabled} onCheckedChange={setEnabled} label="enabled" /></div>
-    {error && <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-1">
+    <div className={checkRow}><Checkbox checked={enabled} onCheckedChange={setEnabled} label="enabled" /></div>
+    {error && !error.field && <div ref={formAlert} role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <p className={error.stale ? 'm-0 wrap-anywhere text-(length:--text-2xs) text-orange' : errorText}>{error.text}</p>
-      {error.stale && <Button onClick={onReload}>reload list</Button>}
+      {error.stale && <Button ref={reloadButton} onClick={() => { setError(undefined); onReload() }}>reload list</Button>}
     </div>}
     <div className="flex flex-wrap items-center gap-1.5"><Button onClick={onCancel}>cancel</Button>
       <Button type="submit" className="primary min-w-[12ch]" busy={busy || locked} aria-describedby={locked ? lockId : undefined}>add server</Button></div>
@@ -298,6 +337,7 @@ export function AgentTools({ onClose }: { onClose: () => void }) {
   async function test(name: string) {
     if (!list || running.current.has(name)) return
     running.current.add(name)
+    setOutcome(undefined)
     setTesting((current) => new Set(current).add(name))
     forget(name)
     try {
@@ -331,7 +371,7 @@ export function AgentTools({ onClose }: { onClose: () => void }) {
         tools <span className="text-(length:--text-2xs) text-muted">mcp servers</span>
       </h2>
       <div className="flex flex-wrap items-center gap-1">
-        <Button ref={addButton} aria-expanded={adding} disabled={!list} onClick={() => { if (adding) closeForm(); else setAdding(true) }}>add server</Button>
+        <Button ref={addButton} aria-expanded={adding} disabled={!list} onClick={() => { if (adding) closeForm(); else { setOutcome(undefined); setAdding(true) } }}>add server</Button>
         <Button busy={reading} onClick={reload}>reload</Button>
         <Button onClick={onClose}>back to main agent</Button>
       </div>
@@ -339,7 +379,7 @@ export function AgentTools({ onClose }: { onClose: () => void }) {
     <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-label="mcp servers" tabIndex={0}>
       <Note className="mx-gutter! my-3! max-w-none! text-xs!">servers the agent engine can use. nm is the agent’s own server and stays as provisioned. {restartText}</Note>
       {readFailed && list && <p role="alert" className={`${errorText} px-gutter pb-2`}>cannot reload the mcp servers. the list below may be out of date.</p>}
-      {adding && list && <AddForm servers={list.servers} locked={locked && writing?.target !== 'add'} busy={writing?.target === 'add'} onAdd={add} onCancel={closeForm} onReload={reload} />}
+      {adding && list && <AddForm servers={list.servers} locked={locked && writing?.target !== 'add'} busy={writing?.target === 'add'} onAdd={add} onStart={() => setOutcome(undefined)} onCancel={closeForm} onReload={reload} />}
       {readFailed && !list ? <StateMessage role="alert" message="cannot load the mcp servers." action={<Button onClick={reload}>retry</Button>} />
         : !list ? <StateMessage message="loading mcp servers…" />
         : !list.servers.length ? <StateMessage message="no mcp servers." />
@@ -352,7 +392,7 @@ export function AgentTools({ onClose }: { onClose: () => void }) {
             forget(server.name)
             setOutcome({ about: quoted(server.name), tone: 'ok', text: 'signed out.' })
           }).then((failed) => { if (failed) setOutcome(failed) })}
-          onRemove={() => setConfirm(server.name)} onBack={() => setConfirm('')}
+          onRemove={() => { setOutcome(undefined); setConfirm(server.name) }} onBack={() => setConfirm('')}
           onConfirm={() => change(server.name, 'removed', (revision) => removeMcp(revision, server.name), () => setConfirm(''))} />)}</ol>}
     </div>
     {/* Below the list, so a report never moves the rows; it clears when the next change starts. */}
