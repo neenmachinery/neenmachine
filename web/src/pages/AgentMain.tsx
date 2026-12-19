@@ -6,6 +6,7 @@ import { useAgentPageContext } from '../AgentContextRef'
 import { useUrlParams } from '../urlParams'
 import { AgentAccounts } from './AgentAccounts'
 import { AgentHistory } from './AgentHistory'
+import { AgentWatchers } from './AgentWatchers'
 import { type BlockKind, limitReached, readReasoning, readStep, type SearchHit, searchMain, type Warning } from './agentMainApi'
 import { MainQueue } from './MainQueue'
 import { AgentTranscript } from './AgentTranscript'
@@ -155,6 +156,15 @@ export function Component() {
   return <AgentMain />
 }
 
+// The panels that replace the thread, each opened by `/agent?<view>`.
+type View = 'watchers' | 'history'
+const views: [View, string][] = [['watchers', 'watchers'], ['history', 'legacy history']]
+function ViewLinks({ className }: { className: string }) {
+  return <nav aria-label="agent views" className={`flex flex-wrap items-center gap-1 ${className}`}>{views.map(([view, name]) =>
+    <Link key={view} to={`/agent?${view}`} data-agent-view={view}
+      className={`${buttonStyle} min-h-target-pointer pointer-coarse:min-h-target-coarse max-[700px]:min-h-target-coarse`}>{name}</Link>)}</nav>
+}
+
 export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode; fieldRef?: RefObject<HTMLTextAreaElement | null> }) {
   const thread = useResidentThread()
   const compact = !!dockControls
@@ -162,18 +172,21 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   const params = useUrlParams()
   const navigate = useNavigate()
   const history = !compact && params.has('history')
+  const watchers = !compact && !history && params.has('watchers')
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState(false)
-  const historyButton = useRef<HTMLAnchorElement>(null)
   const ownField = useRef<HTMLTextAreaElement>(null)
   const field = fieldRef ?? ownField
   const summary = useRef<HTMLElement | null>(null)
   const summaryRef = (el: HTMLElement | null) => { summary.current = el }
-  const returning = useRef(false)
+  // Closing a panel returns focus to the link that opened it (the copy shown at this width).
+  const returning = useRef<View>(undefined)
   useEffect(() => {
-    if (!history && returning.current) historyButton.current?.focus()
-    returning.current = false
-  }, [history])
+    if (!history && !watchers && returning.current) {
+      [...document.querySelectorAll<HTMLElement>(`[data-agent-view="${returning.current}"]`)].find((link) => link.getClientRects().length)?.focus()
+    }
+    returning.current = undefined
+  }, [history, watchers])
   const { active, queue } = thread
   const shown = status(thread)
   // The phone header names the block without its cause or reset: the composer line right below says those once.
@@ -195,12 +208,15 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
     <div className="mb-2 shrink-0 max-[700px]:px-gutter">
       <PageHeader title="main agent" description={<span className="inline-flex flex-wrap items-baseline gap-x-2">
         <span className="max-[700px]:hidden">one thread for web and imessage.</span> <StatusBadge tone={shown.tone} role="status" aria-live="polite">{badge}</StatusBadge>
-      </span>} action={!history && <div className="flex items-center gap-1">
+      </span>} action={!history && !watchers && <div className="flex items-center gap-1">
         <AgentAccounts thread={thread} />
-        <Link ref={historyButton} to="/agent?history" className={buttonStyle}>legacy history</Link>
+        <ViewLinks className="max-[700px]:hidden" />
       </div>} />
+      {/* The phone keeps the title on one line: the view links take their own row below it. */}
+      {!history && !watchers && <ViewLinks className="-ms-[10px] min-[701px]:hidden" />}
     </div></>}
-    {history ? <AgentHistory onClose={() => { returning.current = true; navigate('/agent', { replace: true }) }} /> : <>
+    {history ? <AgentHistory onClose={() => { returning.current = 'history'; navigate('/agent', { replace: true }) }} />
+      : watchers ? <AgentWatchers onClose={() => { returning.current = 'watchers'; navigate('/agent', { replace: true }) }} /> : <>
       {!compact && <div className="grid shrink-0 gap-2 bg-toolbar px-gutter py-1.5 [&_.search-field]:w-full [&_.search-field]:max-w-[26rem]">
         <SearchField label="search the main thread" placeholder="search the main thread" value={query} onChange={(value) => setQuery(value.slice(0, 200))} />
       </div>}

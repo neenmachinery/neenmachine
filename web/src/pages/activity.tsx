@@ -430,6 +430,8 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
       {event.scope && <span>{event.scope}</span>}
       <Time iso={event.occurred_at} />
     </p>}
+    {event && <p className="mt-1 mb-0"><Link className="inline-flex min-h-target-pointer items-center font-mono text-2xs text-muted underline decoration-line-strong underline-offset-[.2em] hover:decoration-current pointer-coarse:min-h-target-coarse"
+      to={`/agent?${new URLSearchParams({ watchers: '', source: event.source, kind: event.kind })}`}>open in watchers</Link></p>}
     {!parent && openTicket}
     {!fileId && openArtifact}
     {gitDetail && <p className={`${metaStyle} mt-1 mb-0 mx-0 font-mono text-2xs`}><span>current {gitName}</span><span>{gitDetail.state}</span><span>{gitDetail.author ?? 'unknown author'}</span></p>}
