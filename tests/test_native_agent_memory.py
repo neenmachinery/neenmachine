@@ -327,3 +327,36 @@ def test_prompt_reports_size_against_the_cap_from_the_resident_session(monkeypat
         assert body["bytes"] == len(block) + 1  # bytes, not characters
 
     run(check())
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("[memory]\nauto = true\n", True),
+        ("[memory]\nauto = false\n", False),
+        (None, None),
+        ("[memory\nbad toml", None),
+        ('[memory]\nauto = "true"\n', None),
+    ],
+)
+def test_overview_reports_automatic_memory_setting(
+    monkeypatch, tmp_path, content, expected
+):
+    monkeypatch.setattr(memory_module, "data_dir", lambda: tmp_path)
+    if content is not None:
+        settings = tmp_path / "agent" / "zeta" / "settings.toml"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(content, "utf-8")
+    zeta = FakeZeta(
+        {
+            "project_show": show(),
+            "state_memory": {"items": [], "next_cursor": None},
+        }
+    )
+
+    async def check():
+        async with mounted(monkeypatch, zeta) as client:
+            body = (await client.get("/agent/api/memory")).json()
+        assert body["automatic"] is expected
+
+    run(check())
