@@ -100,7 +100,7 @@ function Field({ label: name, hint, children }: { label: string; hint?: string; 
 function DryRunResult({ result }: { result: DryRun }) {
   // A new result shows below the form's buttons: bring its first line into view.
   const box = useRef<HTMLDivElement>(null)
-  useEffect(() => box.current?.scrollIntoView({ block: 'nearest' }), [result])
+  useEffect(() => { void box.current?.scrollIntoView({ block: 'nearest' }) }, [result])
   return <div ref={box} className="grid gap-1" role="status">
     <p className="m-0 font-mono text-xs">matched {result.matched.length} of the last {result.checked} events{result.matched.length ? ':' : '.'}</p>
     {!!result.matched.length && <ul className="m-0 list-none p-0">{result.matched.map((event) => <li key={event.id} className="odd:bg-stripe">
@@ -242,8 +242,8 @@ function Detail({ id, onBack }: { id: number; onBack: () => void }) {
   const [confirming, setConfirming] = useState(false)
   const write = useWrite(reread)
   const heading = useRef<HTMLHeadingElement>(null)
-  useEffect(() => setShown(value), [value])
-  useEffect(() => heading.current?.focus({ preventScroll: true }), [])
+  useEffect(() => { setShown(value) }, [value])
+  useEffect(() => { heading.current?.focus({ preventScroll: true }) }, [])
   const watcher = shown ?? value
   const bar = <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 bg-toolbar px-gutter py-2">
     <Button onClick={onBack}>back to watchers</Button>
@@ -337,7 +337,7 @@ export function AgentWatchers({ onClose }: { onClose: () => void }) {
   // What a closed detail or form returns focus to: its row, else the panel title. Nothing on the first open.
   const opener = useRef<number | 'title'>(undefined)
   const heading = useRef<HTMLHeadingElement>(null)
-  useEffect(() => heading.current?.focus({ preventScroll: true }), [])
+  useEffect(() => { heading.current?.focus({ preventScroll: true }) }, [])
   useEffect(() => { if (id || creating) opener.current = id ?? 'title' }, [id, creating])
   const returnTo = () => {
     const target = opener.current
