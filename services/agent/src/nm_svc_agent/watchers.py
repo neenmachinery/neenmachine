@@ -314,7 +314,9 @@ def initialize():
             db.execute(statement)
         # The event's kind and title, for the hit history (none on older rows
         # and gaps). Added before a rebuild, which copies columns in order.
-        hit_columns = {row["name"] for row in db.execute("PRAGMA table_info(watch_hits)")}
+        hit_columns = {
+            row["name"] for row in db.execute("PRAGMA table_info(watch_hits)")
+        }
         for column in ("kind", "title"):
             if column not in hit_columns:
                 db.execute(f"ALTER TABLE watch_hits ADD COLUMN {column} TEXT")
