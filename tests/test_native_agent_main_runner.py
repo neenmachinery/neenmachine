@@ -209,9 +209,6 @@ class MainPeer:
             case "mcp_server_list":
                 assert params == {"scope": "effective"}
                 result = {"data": {"items": self.mcp_servers}}
-            case "mcp_refresh_tools":
-                assert params == {"session_id": "root"}
-                result = {"session_id": "root", "servers": ["nm"]}
             case "new_session" | "resume":
                 assert params["session_tree_budget_window"] == TEST_WINDOW
                 if method == "new_session":
@@ -542,22 +539,17 @@ def test_main_runner_blocks_without_deliveries(tmp_path, caplog, gate):
     run_peer(tmp_path, test, GatePeer)
 
 
-def test_extra_mcp_server_runs_and_refresh_precedes_the_next_send(tmp_path):
-    # NM-260: the operator's servers sit beside `nm`; a change refreshes tools
-    # between turns, before the next delivery snapshots them.
+def test_extra_enabled_mcp_server_does_not_block_the_main_thread(tmp_path):
+    # NM-260: the operator's servers from the tools view sit beside `nm`.
     async def test(peer, path):
         peer.mcp_servers.append(
             {"name": "linear", "scope": "user", "enabled": True, "trusted": True}
         )
         main = await MainThread.open()
         await open_root(peer, path, main)
-        queued = await main.enqueue(inbound("after the change"))
-        runner = runner_for(main, path)
-        runner.refresh_tools()
-        await runner.run(until_idle())
-        methods = [method for method, _ in peer.calls]
-        assert methods.count("mcp_refresh_tools") == 1
-        assert methods.index("mcp_refresh_tools") < methods.index("send")
+        queued = await main.enqueue(inbound("with an extra server"))
+        await runner_for(main, path).run(until_idle())
+        assert (await main.checkpoint())["block"] is None
         assert peer.sends == [queued.delivery_id]
 
     run_peer(tmp_path, test)

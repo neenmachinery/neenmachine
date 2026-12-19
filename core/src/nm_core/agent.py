@@ -48,7 +48,6 @@ MAIN_FEATURES = (
     "session_history_fidelity",  # tool rows and cards from history (D6)
     "project_init_v1",  # a project root: relay and inbox need one
     TOOL_TIMING,  # tool durations in history and live frames
-    "mcp_refresh_tools",  # tools/list again after an MCP server change (NM-260)
 )
 ABORT_EXPECTED = "abort_expected_delivery"
 EVENT_LIMIT = 200

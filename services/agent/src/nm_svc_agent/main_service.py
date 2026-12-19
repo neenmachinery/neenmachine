@@ -22,7 +22,7 @@ from uuid import uuid4
 from nm_core.agent import ACCOUNT_PROVIDERS
 from nm_core.db import DatabaseBusy
 
-from . import accounts, context, mcp_servers
+from . import accounts, context
 from .conversations import (
     _MESSAGES,
     EVENT_BLOCK,
@@ -698,59 +698,3 @@ class MainThreadService:
             async with self._account_lock:
                 await self._close_account()
             raise engine_unavailable(True) from None
-
-    # MCP servers (NM-260) use the account controller: home-level, no session.
-
-    @asynccontextmanager
-    async def _mcp(self):
-        try:
-            async with self._controller() as client:
-                yield client
-        except ACCOUNT_DISCONNECTED:
-            raise engine_unavailable(True) from None
-
-    @staticmethod
-    async def _mcp_list(client):
-        return mcp_servers.listing(
-            await mcp_servers.rpc(client, "mcp_server_list", scope=mcp_servers.SCOPE)
-        )
-
-    async def mcp_list(self):
-        async with self._mcp() as client:
-            return await self._mcp_list(client)
-
-    async def mcp_write(self, method, revision, mutation):
-        """One compare-and-set write, then the list and who must restart."""
-        session = (await self.thread.checkpoint())["session_id"]
-        async with self._mcp() as client:
-            result = await mcp_servers.rpc(
-                client, method, revision=revision, mutation=mutation
-            )
-            reply = await self._mcp_list(client)
-        self.runner.refresh_tools()
-        return {**reply, "restart": mcp_servers.restart(result, session)}
-
-    async def mcp_test(self, name, revision):
-        async with self._mcp() as client:
-            result = await mcp_servers.rpc(
-                client,
-                "mcp_server_test",
-                deadline=mcp_servers.TEST_DEADLINE,
-                name=name,
-                scope=mcp_servers.SCOPE,
-                revision=revision,
-            )
-        return mcp_servers.test_result(result)
-
-    async def mcp_logout(self, name, revision):
-        async with self._mcp() as client:
-            await mcp_servers.rpc(
-                client,
-                "mcp_auth_logout",
-                name=name,
-                scope=mcp_servers.SCOPE,
-                revision=revision,
-            )
-            reply = await self._mcp_list(client)
-        self.runner.refresh_tools()
-        return reply

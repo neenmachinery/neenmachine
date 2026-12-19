@@ -7,6 +7,7 @@ import httpx2
 import pytest
 from fastapi import FastAPI
 from nm_platform import mcp_env
+from nm_svc_agent import mcp_servers
 from nm_svc_agent.main_api import router
 
 REVISION = "a" * 64
@@ -14,37 +15,39 @@ SECRET = "sk-live-0123456789"
 
 
 class Engine:
-    """The service seam: records what would reach zeta."""
+    """Stands in for mcp_servers' engine calls: records what would reach zeta."""
 
-    def __init__(self):
+    def __init__(self, monkeypatch):
         self.writes = []
         self.actions = []
+        monkeypatch.setattr(mcp_servers, "write", self.write)
+        monkeypatch.setattr(mcp_servers, "run_test", self.action("test"))
+        monkeypatch.setattr(mcp_servers, "logout", self.action("logout"))
 
-    async def mcp_write(self, method, revision, mutation):
+    async def write(self, _path, method, revision, mutation):
         self.writes.append((method, revision, mutation))
         return {"revision": REVISION, "servers": [], "restart": {}}
 
-    async def mcp_test(self, name, revision):
-        self.actions.append(("test", name))
-        return {"status": "ok", "tool_count": 1}
+    def action(self, kind):
+        async def act(_path, name, _revision):
+            self.actions.append((kind, name))
+            return {}
 
-    async def mcp_logout(self, name, revision):
-        self.actions.append(("logout", name))
-        return {"revision": REVISION, "servers": []}
+        return act
+
+
+@pytest.fixture
+def engine(monkeypatch):
+    return Engine(monkeypatch)
 
 
 def post(path, body):
     async def run():
-        engine = Engine()
         app = FastAPI()
         app.include_router(router)
-        app.state.main_thread = engine
         transport = httpx2.ASGITransport(app=app)
         async with httpx2.AsyncClient(transport=transport, base_url="http://t") as c:
-            response = await asyncio.wait_for(
-                c.post("/agent/api" + path, json=body), 10
-            )
-        return response, engine
+            return await asyncio.wait_for(c.post("/agent/api" + path, json=body), 10)
 
     return asyncio.run(run())
 
@@ -52,16 +55,16 @@ def post(path, body):
 @pytest.mark.parametrize(
     ("path", "body"),
     [
-        ("/mcp/servers", {"name": "nm", "command": "x"}),
-        ("/mcp/servers", {"name": "NM", "url": "https://example.invalid/mcp"}),
-        ("/mcp/servers/nm/enabled", {"enabled": False}),
-        ("/mcp/servers/nm/remove", {}),
-        ("/mcp/servers/nm/test", {}),
-        ("/mcp/servers/nm/logout", {}),
+        ("/mcp-servers", {"name": "nm", "command": "x"}),
+        ("/mcp-servers", {"name": "NM", "url": "https://example.invalid/mcp"}),
+        ("/mcp-servers/nm/enabled", {"enabled": False}),
+        ("/mcp-servers/nm/remove", {}),
+        ("/mcp-servers/nm/test", {}),
+        ("/mcp-servers/nm/logout", {}),
     ],
 )
-def test_every_write_naming_nm_is_refused_before_the_engine(path, body):
-    response, engine = post(path, {"revision": REVISION, **body})
+def test_every_write_naming_nm_is_refused_before_the_engine(engine, path, body):
+    response = post(path, {"revision": REVISION, **body})
     assert response.status_code == 403
     assert response.json()["code"] == "reserved"
     assert not engine.writes and not engine.actions, "a reserved write reached zeta"
@@ -83,22 +86,20 @@ def test_every_write_naming_nm_is_refused_before_the_engine(path, body):
     ],
     ids=["env", "env-suffix", "env-lowercase", "header", "bearer", "query", "userinfo"],
 )
-def test_literal_secret_values_are_refused(server):
-    response, engine = post(
-        "/mcp/servers", {"revision": REVISION, "name": "x", **server}
-    )
+def test_literal_secret_values_are_refused(engine, server):
+    response = post("/mcp-servers", {"revision": REVISION, "name": "x", **server})
     assert response.status_code == 422
     assert SECRET not in response.text, "the refusal echoed the secret"
     assert not engine.writes
 
 
-def test_add_forwards_references_with_the_revision_in_user_scope():
+def test_add_forwards_references_with_the_revision_in_user_scope(engine):
     server = {
         "name": "docs",
         "url": "https://example.invalid/mcp",
         "headers": {"Authorization": "Bearer ${DOCS_TOKEN}"},
     }
-    response, engine = post("/mcp/servers", {"revision": REVISION, **server})
+    response = post("/mcp-servers", {"revision": REVISION, **server})
     assert response.status_code == 200
     assert engine.writes == [
         (
@@ -109,8 +110,8 @@ def test_add_forwards_references_with_the_revision_in_user_scope():
     ]
 
 
-def test_writes_without_a_revision_are_refused():
-    response, engine = post("/mcp/servers/docs/enabled", {"enabled": True})
+def test_writes_without_a_revision_are_refused(engine):
+    response = post("/mcp-servers/docs/enabled", {"enabled": True})
     assert response.status_code == 422
     assert not engine.writes
 

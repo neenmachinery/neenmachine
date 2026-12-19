@@ -6,6 +6,7 @@ import { useAgentPageContext } from '../AgentContextRef'
 import { useUrlParams } from '../urlParams'
 import { AgentAccounts } from './AgentAccounts'
 import { AgentHistory } from './AgentHistory'
+import { AgentTools } from './AgentTools'
 import { type BlockKind, limitReached, readReasoning, readStep, type SearchHit, searchMain, type Warning } from './agentMainApi'
 import { MainQueue } from './MainQueue'
 import { AgentTranscript } from './AgentTranscript'
@@ -162,18 +163,20 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   const params = useUrlParams()
   const navigate = useNavigate()
   const history = !compact && params.has('history')
+  const tools = !compact && !history && params.has('tools')
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState(false)
   const historyButton = useRef<HTMLAnchorElement>(null)
+  const toolsButton = useRef<HTMLAnchorElement>(null)
   const ownField = useRef<HTMLTextAreaElement>(null)
   const field = fieldRef ?? ownField
   const summary = useRef<HTMLElement | null>(null)
   const summaryRef = (el: HTMLElement | null) => { summary.current = el }
-  const returning = useRef(false)
+  const returning = useRef<'history' | 'tools'>(undefined)
   useEffect(() => {
-    if (!history && returning.current) historyButton.current?.focus()
-    returning.current = false
-  }, [history])
+    if (!history && !tools && returning.current) (returning.current === 'tools' ? toolsButton : historyButton).current?.focus()
+    returning.current = undefined
+  }, [history, tools])
   const { active, queue } = thread
   const shown = status(thread)
   // The phone header names the block without its cause or reset: the composer line right below says those once.
@@ -195,12 +198,14 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
     <div className="mb-2 shrink-0 max-[700px]:px-gutter">
       <PageHeader title="main agent" description={<span className="inline-flex flex-wrap items-baseline gap-x-2">
         <span className="max-[700px]:hidden">one thread for web and imessage.</span> <StatusBadge tone={shown.tone} role="status" aria-live="polite">{badge}</StatusBadge>
-      </span>} action={!history && <div className="flex items-center gap-1">
+      </span>} action={!history && !tools && <div className="flex items-center gap-1">
         <AgentAccounts thread={thread} />
+        <Link ref={toolsButton} to="/agent?tools" className={buttonStyle}>tools</Link>
         <Link ref={historyButton} to="/agent?history" className={buttonStyle}>legacy history</Link>
       </div>} />
     </div></>}
-    {history ? <AgentHistory onClose={() => { returning.current = true; navigate('/agent', { replace: true }) }} /> : <>
+    {history ? <AgentHistory onClose={() => { returning.current = 'history'; navigate('/agent', { replace: true }) }} />
+      : tools ? <AgentTools onClose={() => { returning.current = 'tools'; navigate('/agent', { replace: true }) }} /> : <>
       {!compact && <div className="grid shrink-0 gap-2 bg-toolbar px-gutter py-1.5 [&_.search-field]:w-full [&_.search-field]:max-w-[26rem]">
         <SearchField label="search the main thread" placeholder="search the main thread" value={query} onChange={(value) => setQuery(value.slice(0, 200))} />
       </div>}

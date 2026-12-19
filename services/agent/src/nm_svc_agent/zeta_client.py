@@ -595,22 +595,6 @@ class MainThreadRunner:
         # A restricted new root retires its operation id once per process, so
         # retries after the block reuse one root instead of creating one each.
         self._retired_restricted = False
-        self._refresh_tools = False
-
-    def refresh_tools(self):
-        """Refresh MCP tool lists at the next idle point, before a dispatch."""
-        self._refresh_tools = True
-        self.wake.set()
-
-    @staticmethod
-    async def _refresh_mcp(client, session):
-        try:
-            result = await client.call("mcp_refresh_tools", session_id=session)
-        except Rejected as exc:
-            # The last published tools stay; a later change asks again.
-            _LOG.warning("main thread MCP refresh refused: %s", exc.safe_code)
-            return
-        _LOG.info("main thread MCP refresh: %d servers", len(result.get("servers", ())))
 
     def connection_status(self):
         client = self._client
@@ -851,9 +835,6 @@ class MainThreadRunner:
                     settings_synced = True
                     self.last_reconnect_at = now()
                     self.attached.set()
-                if self._refresh_tools:
-                    self._refresh_tools = False
-                    await self._refresh_mcp(client, session)
                 current = await self.thread.active()
                 # Projection may have installed a fresh delivery for the same event.
                 if current and (

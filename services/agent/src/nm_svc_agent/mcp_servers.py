@@ -4,16 +4,21 @@ Requests carry no secret: env and header values are `${NAME}` references to
 the engine's private `mcp.env`, and replies hold names and counts only, never
 a command, argument, URL, or value. `nm` is provisioning's server: every write
 naming it is refused before the engine is asked.
+
+Each request opens its own short controller connection: the calls are
+home-level and never touch the main thread's session. A write reaches a
+running session only when that session restarts (`restart.sessions`).
 """
 
 import re
+from contextlib import asynccontextmanager
 from typing import Annotated
 from urllib.parse import urlsplit
 
 from nm_core.agent import MCP_ENV_NAME, RESERVED_MCP_SERVER
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
-from .zeta_client import Problem, Rejected
+from .zeta_client import Client, Problem, Rejected, Unavailable
 
 SCOPE = "user"  # the hosted home has no repository whose servers should run
 NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
@@ -167,7 +172,7 @@ def test_result(result):
     }
 
 
-def restart(result, resident):
+def restart(result):
     report = result.get("restart") if isinstance(result.get("restart"), dict) else {}
     sessions = report.get("sessions")
     sessions = (
@@ -175,11 +180,7 @@ def restart(result, resident):
         if isinstance(sessions, list)
         else []
     )
-    return {
-        "sessions": len(sessions),
-        "main_thread": resident in sessions,
-        "complete": report.get("complete") is True,
-    }
+    return {"sessions": len(sessions), "complete": report.get("complete") is True}
 
 
 _REFUSALS = {
@@ -203,3 +204,65 @@ async def rpc(client, method, deadline=None, **params):
             exc.code, (503, "engine_unavailable", "The agent engine is unavailable.")
         )
         raise Problem(status, code, detail) from None
+
+
+def _unavailable():
+    return Problem(
+        503,
+        "engine_unavailable",
+        "The agent engine is unavailable.",
+        metadata={"retryable": True},
+    )
+
+
+@asynccontextmanager
+async def _controller(path):
+    try:
+        client = await Client.connect(path)
+    except Unavailable:
+        raise _unavailable() from None
+    try:
+        try:
+            await client.account_hello()
+        except Rejected:
+            raise _unavailable() from None
+        yield client
+    except Unavailable, ValueError, KeyError, TypeError, AttributeError:
+        raise _unavailable() from None
+    finally:
+        await client.close()
+
+
+async def _list(client):
+    return listing(await rpc(client, "mcp_server_list", scope=SCOPE))
+
+
+async def read(path):
+    async with _controller(path) as client:
+        return await _list(client)
+
+
+async def write(path, method, revision, mutation):
+    """One compare-and-set write, then the list and how many sessions restart."""
+    async with _controller(path) as client:
+        result = await rpc(client, method, revision=revision, mutation=mutation)
+        return {**await _list(client), "restart": restart(result)}
+
+
+async def run_test(path, name, revision):
+    async with _controller(path) as client:
+        result = await rpc(
+            client,
+            "mcp_server_test",
+            deadline=TEST_DEADLINE,
+            name=name,
+            scope=SCOPE,
+            revision=revision,
+        )
+    return test_result(result)
+
+
+async def logout(path, name, revision):
+    async with _controller(path) as client:
+        await rpc(client, "mcp_auth_logout", name=name, scope=SCOPE, revision=revision)
+        return await _list(client)

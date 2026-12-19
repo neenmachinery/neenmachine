@@ -1,7 +1,8 @@
 """The main-thread HTTP API under /agent/api.
 
 Errors are `{code, detail, retryable?}`. Every route reads or writes only the
-main conversation; legacy conversations are read-only history.
+main conversation or, under /mcp-servers, the engine's MCP servers; legacy
+conversations are read-only history.
 """
 
 import hashlib
@@ -12,8 +13,11 @@ from fastapi import APIRouter, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
+from nm_core.agent import socket_path
+from nm_core.config import data_dir
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
+from . import mcp_servers
 from .accounts import ACCOUNT_ID
 from .context import ContextError, ContextRef
 from .main_service import MainThreadService
@@ -117,7 +121,8 @@ class LoginCallback(BaseModel):
 
 Id = Annotated[str, Path(min_length=1, max_length=64)]
 Server = Annotated[str, Path(min_length=1, max_length=64)]
-MCP = "/mcp/servers"
+# Beside, not under, the agent MCP endpoint at /agent/api/mcp (tools.MCP_PATH).
+MCP = "/mcp-servers"
 Provider = Literal["claude", "codex"]
 
 
@@ -246,44 +251,48 @@ async def login_callback(provider: Provider, body: LoginCallback, request: Reque
     )
 
 
-@router.get("/mcp")
-async def mcp_list(request: Request):
-    return await service(request).mcp_list()
+def _engine():
+    return socket_path(data_dir())
+
+
+@router.get(MCP)
+async def mcp_list():
+    return await mcp_servers.read(_engine())
 
 
 @router.post(MCP)
-async def mcp_add(body: AddServer, request: Request):
+async def mcp_add(body: AddServer):
     check_target(body.name)
-    return await service(request).mcp_write(
-        "mcp_server_add", body.revision, body.mutation()
+    return await mcp_servers.write(
+        _engine(), "mcp_server_add", body.revision, body.mutation()
     )
 
 
 @router.post(MCP + "/{name}/enabled")
-async def mcp_enable(name: Server, body: SetEnabled, request: Request):
+async def mcp_enable(name: Server, body: SetEnabled):
     check_target(name)
     mutation = {"name": name, "scope": SCOPE, "enabled": body.enabled}
-    return await service(request).mcp_write(
-        "mcp_server_set_enabled", body.revision, mutation
+    return await mcp_servers.write(
+        _engine(), "mcp_server_set_enabled", body.revision, mutation
     )
 
 
 @router.post(MCP + "/{name}/remove")
-async def mcp_remove(name: Server, body: Revisioned, request: Request):
+async def mcp_remove(name: Server, body: Revisioned):
     check_target(name)
     mutation = {"name": name, "scope": SCOPE}
-    return await service(request).mcp_write(
-        "mcp_server_remove", body.revision, mutation
+    return await mcp_servers.write(
+        _engine(), "mcp_server_remove", body.revision, mutation
     )
 
 
 @router.post(MCP + "/{name}/test")
-async def mcp_test(name: Server, body: Revisioned, request: Request):
+async def mcp_test(name: Server, body: Revisioned):
     check_target(name)
-    return await service(request).mcp_test(name, body.revision)
+    return await mcp_servers.run_test(_engine(), name, body.revision)
 
 
 @router.post(MCP + "/{name}/logout")
-async def mcp_logout(name: Server, body: Revisioned, request: Request):
+async def mcp_logout(name: Server, body: Revisioned):
     check_target(name)
-    return await service(request).mcp_logout(name, body.revision)
+    return await mcp_servers.logout(_engine(), name, body.revision)
