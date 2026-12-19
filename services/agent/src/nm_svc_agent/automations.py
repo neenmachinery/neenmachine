@@ -36,16 +36,15 @@ _ALERT_KEEP = timedelta(days=30)
 # check repeats `backup_stale`, so a doctor failure whose only failing check is
 # `backup` is excluded.
 #
-# The failure alerts carry a cooldown (`watchers.Cooldown`): at most one
-# delivered failure per key per COOLDOWN_MINUTES, the key being the source, the
-# kind, and the service (`scope`: the service name, `dashboard` for doctor and
-# backups, the repo for CI) plus the CI workflow. A recovery (service_up,
-# doctor_ok, backup_ok, ci_fixed) is delivered whenever a failure of its key
-# was delivered since its last recovery, never held by the cooldown.
+# The failure alerts carry an open key rule (`watchers.OpenKey`), the key being
+# the source, the kind, and the service (`scope`: the service name, `dashboard`
+# for doctor and backups, the repo for CI) plus the CI workflow. A failure is
+# delivered unless its key is open (delivered, and no recovery since); a
+# recovery (service_up, doctor_ok, backup_ok, ci_fixed) is delivered only when
+# its key is open. So the last alert about a service matches its state.
 #
 # `replaces` is the filter an earlier release created the built-in with: an
 # existing built-in still at it (unedited) moves to the current definition.
-COOLDOWN_MINUTES = 60
 _ALERTS_V1 = {
     "source": "neenmachine",
     "kinds": ["service_down", "run_failed", "doctor_failed", "backup_stale"],
@@ -58,8 +57,7 @@ BUILTINS = (
         "name": "failure-alerts",
         "filter": _ALERTS_V1
         | {"kinds": [*_ALERTS_V1["kinds"], "service_up", "doctor_ok", "backup_ok"]},
-        "cooldown": {
-            "minutes": COOLDOWN_MINUTES,
+        "open_key": {
             "key": ["scope"],
             "recover": {
                 "service_up": "service_down",
@@ -72,8 +70,7 @@ BUILTINS = (
     {
         "name": "failure-alerts-ci",
         "filter": {"source": "github", "kinds": ["ci_failed", "ci_fixed"]},
-        "cooldown": {
-            "minutes": COOLDOWN_MINUTES,
+        "open_key": {
             "key": ["scope", "extra.workflow"],
             "recover": {"ci_fixed": "ci_failed"},
         },
@@ -305,7 +302,7 @@ def _builtin_id(spec) -> tuple[int | None, bool]:
     watcher of the same name; None when it cannot be created."""
     try:
         watcher = watchers.create(
-            _definition(spec), created_by="operator", cooldown=spec.get("cooldown")
+            _definition(spec), created_by="operator", open_key=spec.get("open_key")
         )
         return watcher["id"], True
     except watchers.WatcherError as exc:
@@ -321,7 +318,7 @@ def _builtin_id(spec) -> tuple[int | None, bool]:
 
 def _upgrade(spec, watcher_id) -> None:
     """Move a built-in still at the definition it `replaces` (name, filter, no
-    judge, no cooldown) to the current one. Anything else is an operator
+    judge, no open key rule) to the current one. Anything else is an operator
     edit, a deleted watcher, or already current: kept as it is."""
     if "replaces" not in spec:
         return
@@ -330,7 +327,7 @@ def _upgrade(spec, watcher_id) -> None:
     except watchers.WatcherError:
         return  # deleted
     old = watchers.Filter.model_validate(spec["replaces"]).model_dump()
-    if (watcher["name"], watcher["filter"], watcher["judge"], watcher["cooldown"]) != (
+    if (watcher["name"], watcher["filter"], watcher["judge"], watcher["open_key"]) != (
         spec["name"],
         old,
         None,
@@ -342,7 +339,7 @@ def _upgrade(spec, watcher_id) -> None:
             watcher_id,
             watcher["version"],
             _definition(spec),
-            cooldown=spec["cooldown"],
+            open_key=spec["open_key"],
         )
     except watchers.WatcherError as exc:  # changed meanwhile: keep it
         _LOG.warning("built-in watcher %s not updated: %s", spec["name"], exc)

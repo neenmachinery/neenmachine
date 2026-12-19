@@ -259,13 +259,13 @@ def first_release_install(**filters):
             )
 
 
-def test_unedited_failure_alerts_get_the_cooldown_and_recoveries(store):
+def test_unedited_failure_alerts_get_the_open_key_and_recoveries(store):
     first_release_install(**{"failure-alerts": ALERTS_V1, "failure-alerts-ci": CI_V1})
     automations.install_builtins()
     found = builtin_names()
     alerts = found["failure-alerts"]
     assert "service_up" in alerts["filter"]["kinds"], "the built-in was not updated"
-    assert alerts["cooldown"]["minutes"] == 60 and alerts["version"] == 2
+    assert alerts["open_key"]["key"] == ["scope"] and alerts["version"] == 2
     assert found["failure-alerts-ci"]["filter"]["kinds"] == ["ci_failed", "ci_fixed"]
     # Once current, a later start changes nothing.
     automations.install_builtins()
@@ -282,5 +282,5 @@ def test_edited_failure_alerts_are_never_overwritten(store):
     automations.install_builtins()
     assert watchers.get(alerts["id"]) == alerts
     upgraded = watchers.get(ci["id"])
-    assert upgraded["cooldown"] is not None and upgraded["enabled"] is False
+    assert upgraded["open_key"] is not None and upgraded["enabled"] is False
     assert upgraded["version"] == paused["version"] + 1
