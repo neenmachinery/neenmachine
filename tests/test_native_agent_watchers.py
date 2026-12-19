@@ -826,3 +826,28 @@ def test_operator_watcher_has_no_open_key_rule(store):
         neenmachine(activity, f"down-{n}", "service_down")
     asyncio.run(runner.poll())
     assert [outcome for _, outcome in outcomes()] == ["delivered"] * 3
+
+
+def test_a_filter_edit_closes_open_keys(store):
+    automations.initialize()
+    automations.install_builtins()
+    builtins_only("failure-alerts")
+    (watcher,) = watchers.list_watchers()
+    activity = FakeActivity()
+    deliver = FakeDeliver()
+    runner = started(activity, deliver)
+    neenmachine(activity, "down-1", "service_down")
+    asyncio.run(runner.poll())
+    watchers.update(
+        watcher["id"],
+        watcher["version"],
+        {
+            "name": watcher["name"],
+            "filter": {"source": "neenmachine", "kinds": ["service_down"]},
+        },
+    )
+    neenmachine(activity, "down-2", "service_down")
+    asyncio.run(runner.poll())
+    assert outcomes()[1] == ("down-2", "delivered"), (
+        "an open key outlived the filter edit that dropped its recovery kinds"
+    )
