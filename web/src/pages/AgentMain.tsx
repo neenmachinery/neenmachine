@@ -72,7 +72,7 @@ function Warnings({ thread }: { thread: MainThread }) {
   if (thread.kind !== 'ready') return null
   const lines = warningLines(thread.warnings)
   if (!lines.length) return null
-  return <div className="mx-auto box-border w-full max-w-[46rem] shrink-0 px-gutter pt-[28px] max-[700px]:pt-[18px] [.agent-dock_&]:pt-[18px]">
+  return <div className="mx-auto box-border w-full max-w-[46rem] shrink-0 px-gutter pt-[28px] pb-3 max-[700px]:pt-[18px] max-[700px]:pb-2 [.agent-dock_&]:pt-[18px] [.agent-dock_&]:pb-2">
     <Note tone="warn" className="my-0! max-w-none! text-xs!"><p className="m-0">{lines.join('; ')}.</p></Note>
   </div>
 }
