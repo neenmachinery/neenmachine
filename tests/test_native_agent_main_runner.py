@@ -436,7 +436,6 @@ async def open_root(peer, path, main):
         "version",
         "policy",
         "mcp",
-        "mcp-extra",
         "storage-epoch",
     ],
 )
@@ -465,15 +464,8 @@ def test_main_runner_blocks_without_deliveries(tmp_path, caplog, gate):
                     info["protocol_version"] = "1.1"
                 elif gate == "policy":
                     info["enforce_approvals"] = True
-            if method == "mcp_server_list":
-                items = response["result"]["data"]["items"]
-                if gate == "mcp":
-                    response["result"]["data"]["items"] = []
-                if gate == "mcp-extra":
-                    response["result"]["data"]["items"] = [
-                        *items,
-                        {"name": "other", "enabled": True},
-                    ]
+            if method == "mcp_server_list" and gate == "mcp":
+                response["result"]["data"]["items"] = []
             return response
 
     async def test(peer, path):
@@ -487,7 +479,6 @@ def test_main_runner_blocks_without_deliveries(tmp_path, caplog, gate):
             assert checkpoint["block"] == {
                 "policy": "policy_mismatch",
                 "mcp": "mcp_unavailable",
-                "mcp-extra": "policy_mismatch",
             }.get(gate, "protocol_mismatch")
             assert checkpoint["session_id"] is None
         assert rows("SELECT state FROM main_thread_events") == [{"state": "queued"}] * 2
@@ -498,6 +489,22 @@ def test_main_runner_blocks_without_deliveries(tmp_path, caplog, gate):
         assert advance == (gate == "storage-epoch"), "the log names the gate"
 
     run_peer(tmp_path, test, GatePeer)
+
+
+def test_extra_enabled_mcp_server_does_not_block_the_main_thread(tmp_path):
+    # NM-260: the operator's servers from the tools view sit beside `nm`.
+    async def test(peer, path):
+        peer.mcp_servers.append(
+            {"name": "linear", "scope": "user", "enabled": True, "trusted": True}
+        )
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        queued = await main.enqueue(inbound("with an extra server"))
+        await runner_for(main, path).run(until_idle())
+        assert (await main.checkpoint())["block"] is None
+        assert peer.sends == [queued.delivery_id]
+
+    run_peer(tmp_path, test)
 
 
 RPC_FAULTS = ("cancel-before", "suspend", "success-cancel", "before", "after")

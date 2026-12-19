@@ -1,7 +1,7 @@
 // NM-254: the steps of a turn (tool calls and reasoning), as one activity group of step rows. Which disclosures are open,
 // and where focus goes when a row's node is replaced, belong to the transcript (`useTranscriptDisclosures`): each summary
 // names its id.
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { CodeBlock } from '../Markdown'
 import { Button, Glyph, Icon } from '../ui'
 import type { Reasoning, ReasoningDetail, Step as StepRow, StepDetail, Tool, ToolStatus } from './agentApi'
@@ -53,14 +53,42 @@ function duration(ms: number, whole = false): string {
   return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`
 }
 
+// One shared 1 s clock for every live Elapsed display, so a running group label and its running step show the same
+// second in the same frame.
+const clockListeners = new Set<() => void>()
+let clockNow = Date.now()
+let clockTimer: ReturnType<typeof setInterval> | undefined
+
+function getClockNow() {
+  if (clockTimer === undefined) {
+    const now = Date.now()
+    if (now - clockNow >= 1000) clockNow = now
+  }
+  return clockNow
+}
+
+function subscribeClock(listener: () => void) {
+  if (clockListeners.size === 0) {
+    clockNow = Date.now()
+    clockTimer = setInterval(() => {
+      clockNow = Date.now()
+      for (const notify of clockListeners) notify()
+    }, 1000)
+  }
+  clockListeners.add(listener)
+  return () => {
+    clockListeners.delete(listener)
+    if (clockListeners.size === 0 && clockTimer !== undefined) {
+      clearInterval(clockTimer)
+      clockTimer = undefined
+    }
+  }
+}
+
 // A running step's time since `started_at`, in whole seconds, once a second. Not a live region.
 function Elapsed({ since }: { since: string }) {
   const start = Date.parse(since)
-  const [now, setNow] = useState(Date.now)
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [])
+  const now = useSyncExternalStore(subscribeClock, getClockNow)
   return <>{duration(now - start, true)}</>
 }
 
@@ -151,20 +179,21 @@ function stepResult(tool: Tool): string | null {
   const raw = tool.result?.trim()
   if (!raw) return null
   if (tool.status === 'canceled') {
-    if (/^[\w ]{0,30}cancell?ed\.?$/i.test(raw)) return null
+    if (/^(?:(?:tool |command )?(?:execution )?)?cancell?ed\.?$/i.test(raw)) return null
     return raw.replace(/^cancell?ed\s*[:\-–—]\s*/i, '').trim() || null
   }
   if (tool.status === 'error') {
-    if (/^[\w ]{0,30}(?:failed|error)\.?$/i.test(raw)) return null
+    if (/^(?:(?:tool |command )?(?:execution )?)?(?:failed|error)\.?$/i.test(raw)) return null
     return raw.replace(/^(?:failed|error)\s*[:\-–—]\s*/i, '').trim() || null
   }
-  if (tool.status === 'running' && /^[\w ]{0,30}running\.?$/i.test(raw)) return null
+  if (tool.status === 'running' && /^(?:(?:tool |command )?(?:execution )?)?running\.?$/i.test(raw)) return null
   return raw
 }
 
-// The visible line is clamped to two lines; the accessible name is its own short text (name, status word, time, then the
-// cut argument and result), outside the clamp, so a long argument is neither read in full nor laid out past the clip.
-function StepSummary({ tool, children }: { tool: Tool; children?: ReactNode }) {
+// Closed, the visible line clamps to two lines; open, the body shows arguments and result in full, so the summary keeps
+// only the label. The accessible name is its own short text outside the clamp, so a long argument is neither read in full
+// nor laid out past the clip.
+function StepSummary({ tool, open = false, children }: { tool: Tool; open?: boolean; children?: ReactNode }) {
   const name = toolLabel(tool.name)
   const word = statusWord[tool.status]
   const visibleWord = tool.status !== 'done'
@@ -174,9 +203,10 @@ function StepSummary({ tool, children }: { tool: Tool; children?: ReactNode }) {
     <span className="sr-only">{name}, {word}<Time tool={tool} spoken />{args && `, ${cut(args)}`}{result && `, ${cut(result)}`}</span>
     <Mark status={tool.status} />
     <span className="line-clamp-2 min-w-0 flex-1 wrap-anywhere" aria-hidden="true">
-      <span className="text-fg">{name}</span>{args && <span> {args}</span>}
-      {visibleWord && <> · <span className={tool.status === 'error' ? 'text-danger' : ''}>{word}</span>{result && <span>: {result}</span>}</>}
-      {!visibleWord && result && <span> → {result}</span>}
+      {/* Open, the body below shows the full arguments and result: name and status alone. */}
+      <span className="text-fg">{name}</span>{!open && args && <span> {args}</span>}
+      {visibleWord && <> · <span className={tool.status === 'error' ? 'text-danger' : ''}>{word}</span>{!open && result && <span>: {result}</span>}</>}
+      {!open && !visibleWord && result && <span> → {result}</span>}
     </span>
     <span className="contents" aria-hidden="true"><Time tool={tool} /></span>
     {children}
@@ -190,10 +220,10 @@ function Step({ tool, read, cache, disclosures }: { tool: Tool; read?: Readers; 
   // When a running step ends, its running detail stays on screen until the final one arrives.
   const detail = loaded.value ?? cache.steps.get(`${tool.call_id}:running`)
   if (!read || !tool.detail) return <li className="agent-step relative box-border flex min-h-target-pointer items-start gap-[6px] px-[4px] py-[11px] pointer-coarse:min-h-target-coarse pointer-coarse:py-[13px]">
-    <StepSummary tool={tool} />
+    <StepSummary tool={tool}><span className="mt-[3px] size-[13px] flex-none" aria-hidden="true" /></StepSummary>
   </li>
   return <li className="agent-step min-w-0"><details className="min-w-0" open={open} onToggle={(event) => disclosures.setOpen(id, event.currentTarget.open)}>
-    <summary className={summaryStyle} data-disclosure={id}><StepSummary tool={tool}><Glyph name="chevron" /></StepSummary></summary>
+    <summary className={summaryStyle} data-disclosure={id}><StepSummary tool={tool} open={open}><Glyph name="chevron" /></StepSummary></summary>
     {open && <div className="min-w-0 px-[4px] pt-[6px] pb-3"><StepBody tool={tool} detail={detail} failed={loaded.failed} retry={loaded.retry} /></div>}
   </details></li>
 }

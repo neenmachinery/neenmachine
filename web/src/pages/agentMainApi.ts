@@ -93,9 +93,10 @@ const get = <T,>(path: string, signal: AbortSignal, valid: (body: any) => boolea
   call(path, { signal }, 10_000, (response) => readJson<T>(response, valid))
 
 // A 4xx, or a 503 with a code, is the server's answer. Anything else leaves the write unconfirmed and throws an Error.
-function post<T>(path: string, status: number, valid: (body: any) => boolean, body?: object, method = 'POST') {
+function post<T>(path: string, status: number, valid: (body: any) => boolean, body?: object,
+  { method = 'POST', ms = 20_000 }: { method?: string; ms?: number } = {}) {
   return call(path, { method, ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) },
-    20_000, async (response) => {
+    ms, async (response) => {
       if (response.status === status) return readJson<T>(response, valid)
       const error = await response.json().catch(() => null)
       const code = text(error?.code) ? error.code : text(error?.error) ? error.error : ''
@@ -191,6 +192,36 @@ export async function watchMain(after: number, stop: AbortSignal, open: () => vo
   }
 }
 
+// NM-260: the engine's MCP servers. Rows carry names and counts only; no command, URL, or value.
+export type McpServer = {
+  name: string; reserved: boolean; enabled: boolean; trusted: boolean; status: string; auth: 'none' | 'unauthorized'
+  oauth: boolean; transport: 'stdio' | 'streamable-http' | null; tool_count: number; env: string[]; headers: string[]
+}
+export type McpRestart = { sessions: number; complete: boolean }
+export type McpList = { revision: string; servers: McpServer[] }
+export type McpWrite = McpList & { restart: McpRestart }
+export type McpAdd = {
+  name: string; command?: string; args?: string[]; url?: string; env?: Record<string, string>; headers?: Record<string, string>
+  oauth: boolean; enabled: boolean
+}
+
+const names = (value: unknown) => list<string>(value, text)
+const isServer = (row: any) => text(row?.name) && flag(row.reserved) && flag(row.enabled) && flag(row.trusted) && text(row.status)
+  && ['none', 'unauthorized'].includes(row.auth) && flag(row.oauth) && (row.transport === null || ['stdio', 'streamable-http'].includes(row.transport))
+  && count(row.tool_count) && names(row.env) && names(row.headers)
+const isList = (body: any) => text(body?.revision) && list(body.servers, isServer)
+const isWrite = (body: any) => isList(body) && count(body.restart?.sessions) && flag(body.restart.complete)
+const server = (name: string, action: string) => `/mcp-servers/${encodeURIComponent(name)}/${action}`
+
+export const readMcp = (signal: AbortSignal) => get<McpList>('/mcp-servers', signal, isList)
+export const addMcp = (revision: string, body: McpAdd) => post<McpWrite>('/mcp-servers', 200, isWrite, { revision, ...body })
+export const enableMcp = (revision: string, name: string, enabled: boolean) =>
+  post<McpWrite>(server(name, 'enabled'), 200, isWrite, { revision, enabled })
+export const removeMcp = (revision: string, name: string) => post<McpWrite>(server(name, 'remove'), 200, isWrite, { revision })
+export const logoutMcp = (revision: string, name: string) => post<McpList>(server(name, 'logout'), 200, isList, { revision })
+export const testMcp = (revision: string, name: string) =>
+  post<{ status: string; tool_count: number }>(server(name, 'test'), 200, (body) => text(body?.status) && count(body.tool_count), { revision }, { ms: 320_000 })
+
 // ---- watchers (NM-260): stored filters over the activity stream; a hit is handed to the agent as an event ----------
 export type WatcherFilter = { source: string; kinds: string[]; match: Record<string, string>; exclude: Record<string, string> }
 export type WatcherJudge = { question: string; threshold: number }
@@ -229,11 +260,11 @@ export const readWatchHits = (id: number, before: number | null, signal: AbortSi
     (body) => list(body?.hits, isHit) && (body.next_before === null || count(body.next_before)))
 export const createWatcher = (spec: WatcherSpec) => post<Watcher>('/watchers', 201, isWatcher, spec)
 export const replaceWatcher = (id: number, version: number, spec: WatcherSpec) =>
-  post<Watcher>(`/watchers/${id}`, 200, isWatcher, { ...spec, version }, 'PUT')
+  post<Watcher>(`/watchers/${id}`, 200, isWatcher, { ...spec, version }, { method: 'PUT' })
 export const pauseWatcher = (id: number, version: number, paused: boolean) =>
   post<Watcher>(`/watchers/${id}/pause`, 200, isWatcher, { version, paused })
 export const deleteWatcher = (id: number, version: number) =>
-  post<unknown>(`/watchers/${id}?version=${version}`, 200, (body) => body?.deleted === true, undefined, 'DELETE')
+  post<unknown>(`/watchers/${id}?version=${version}`, 200, (body) => body?.deleted === true, undefined, { method: 'DELETE' })
 export const testWatcher = (filter: WatcherFilter) => post<DryRun>('/watchers/test', 200, (body) => count(body?.checked)
   && list(body.matched, (row) => count(row?.id) && nullableText(row.kind) && nullableText(row.title) && nullableText(row.occurred_at)), filter)
 
