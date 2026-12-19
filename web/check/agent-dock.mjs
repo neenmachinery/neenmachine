@@ -31,11 +31,18 @@ const phantom = (dock) => dock.locator('.agent-history').evaluate((el) => {
   return el.scrollHeight - Math.max(el.clientHeight, Math.ceil(list.offsetTop + list.offsetHeight))
 })
 let streams = 0
+let cursor = 0
+const feeds = new Set()
+const emitQueue = (active, queue = []) => {
+  const frame = `id: ${++cursor}\nevent: queue\ndata: ${JSON.stringify({ queue, active, ended: null })}\n\n`
+  for (const feed of feeds) feed.write(frame)
+}
 const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: 0 }, plugins: [{
   name: 'dock-fixture', configurePreviewServer(server) {
     server.middlewares.use('/agent/api/main/events', (_req, res) => {
       streams++
-      res.once('close', () => { streams-- })
+      feeds.add(res)
+      res.once('close', () => { streams--; feeds.delete(res) })
       res.writeHead(200, { 'Content-Type': 'text/event-stream' }).write(': ready\n\n')
     })
   },
@@ -81,6 +88,17 @@ try {
             const box = await closeBtn.boundingBox()
             assert.ok(box && box.width >= 44 && box.height >= 44, `phone dock close button is 44px (${box?.width}x${box?.height})`)
           }
+          // Quiet idle summary holds the queue slot in the dock so starting a turn does not shift the composer.
+          await dock.getByText('ready', { exact: true }).waitFor()
+          await dock.locator('aside[aria-label="queue"]').getByText('queue · idle', { exact: true }).waitFor()
+          const composerTop = () => dock.locator('form').evaluate((el) => el.getBoundingClientRect().top)
+          const idleTop = await composerTop()
+          emitQueue({ event_id: 'e-dock-run', channel: 'web', state: 'running', position: null, preview: 'run in dock', sent_at: '2026-12-17T12:00:00Z', abort_requested: false })
+          await dock.getByRole('button', { name: 'stop running turn' }).waitFor()
+          assert.equal(await composerTop(), idleTop, `dock composer top: idle vs running at ${width}`)
+          emitQueue(null)
+          await dock.locator('aside[aria-label="queue"]').getByText('queue · idle', { exact: true }).waitFor()
+          assert.equal(await composerTop(), idleTop, `dock composer top: idle vs ended at ${width}`)
           // Focus path: no <body> stop after desktop dock; visible ring on first Tab in sheet (WebKit included).
           await composer.fill('')
           await composer.focus()
