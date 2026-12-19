@@ -47,7 +47,8 @@ from .tapback import EVENT_PREFIX, REACT
 INTERRUPT_NOTICE = "interrupted; please send it again"
 # The stop confirmation a stopped text turn sends, by who asked for the stop.
 STOP_NOTICES = {"web": "stopped from web", "imessage": "stopped"}
-# A turn with no text at all, shown on the web transcript only.
+# The host notice of a turn the model could not finish (no text, or a lost
+# engine): texted for a text event, else on the web transcript.
 FAILURE_NOTICE = "could not complete this request; please try again"
 # Terminal reasons of a stop: a cancel before send or an explicit abort.
 STOP_REASONS = ("cancelled_before_send", "user_stop")
@@ -1461,7 +1462,8 @@ def _project_turn(db, conversation, session, turn):
             )
         if (limit := turn.usage_limit) and not turn.replies:
             # A limit that hits after the turn already replied falls through:
-            # that text is the event's one reply, with no retry and no notice.
+            # no retry; the replies stay on the web and the end of the turn
+            # still texts the limit notice when no message reached the phone.
             _project_steps(db, conversation, session, turn)
             requester = _stop_requester(db, event["id"])
             if requester:
@@ -1572,6 +1574,24 @@ def _project_turn(db, conversation, session, turn):
             "SELECT 1 FROM main_thread_messages WHERE event_id=?", (event["id"],)
         ).fetchone()
     )
+    if texted and not (messaged or notice or requested):
+        # The account limit or a lost engine ended the turn after replies only
+        # the web shows: the model could not act, so the host tells the phone.
+        if turn.usage_limit:
+            _failure_reply(
+                db,
+                conversation,
+                event["id"],
+                "imessage",
+                turn.usage_limit.notice,
+                "account_limit",
+            )
+            return
+        if turn.terminal == "disconnect":
+            _failure_reply(
+                db, conversation, event["id"], "imessage", FAILURE_NOTICE, "disconnect"
+            )
+            return
     if texted and reason in ("completed", "error") and not messaged:
         _transition(db, event["id"], state, reason)
         _remind(db, conversation, event["id"])

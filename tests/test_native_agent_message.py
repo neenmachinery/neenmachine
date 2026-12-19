@@ -49,13 +49,24 @@ def delivery(event_id):
 
 
 async def run_turn(
-    main, event_id, replies, steps=(), terminal="completed", cursor=None
+    main,
+    event_id,
+    replies,
+    steps=(),
+    terminal="completed",
+    cursor=None,
+    usage_limit=None,
 ):
     if (await main.active()) is None:
         await main.claim_next()
     await main.transition(event_id, "running")
     turn = ReplayTurn(
-        f"t-{event_id}", terminal, delivery(event_id), replies, steps=steps
+        f"t-{event_id}",
+        terminal,
+        delivery(event_id),
+        replies,
+        steps=steps,
+        usage_limit=usage_limit,
     )
     await main.project("root", cursor, [turn], turn.id)
     return turn
@@ -231,6 +242,51 @@ def test_a_stopped_or_interrupted_text_turn_gets_no_notice(terminal):
         if terminal == "user_stop":
             assert await service.abort(event, channel="web")
         await run_turn(main, event, (("r", "partial"),), terminal=terminal)
+        assert host_events() == []
+
+    asyncio.run(within(check()))
+
+
+def imessage_outbound():
+    return [
+        (r["event_id"], r["payload"])
+        for r in rows(
+            "SELECT event_id,payload FROM main_thread_outbound "
+            "WHERE channel='imessage' ORDER BY seq"
+        )
+    ]
+
+
+def test_account_limit_after_reply_still_texts_limit_notice():
+    """Replies stay on the web: the limit notice is the phone's only word."""
+
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        event = await text_event(adapter, linq, clock)
+        limit = main_thread.UsageLimit("limit reached")
+        await run_turn(
+            main, event, (("r", "partial answer"),), terminal="error", usage_limit=limit
+        )
+        assert imessage_outbound() == [(event, "limit reached")]
+        state = rows(
+            "SELECT state,reason FROM main_thread_events "
+            "JOIN main_thread_terminals ON event_id=id WHERE id=?",
+            (event,),
+        )
+        assert state == [{"state": "failed", "reason": "account_limit"}]
+        assert host_events() == [], "a host failure notice, not a reminder"
+        await drain(adapter, clock)
+        assert linq.texts() == ["limit reached"]
+
+    asyncio.run(within(check()))
+
+
+def test_disconnect_after_reply_still_texts_failure_notice():
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        event = await text_event(adapter, linq, clock)
+        await run_turn(main, event, (("r", "partial answer"),), terminal="disconnect")
+        assert imessage_outbound() == [(event, main_thread.FAILURE_NOTICE)]
         assert host_events() == []
 
     asyncio.run(within(check()))
