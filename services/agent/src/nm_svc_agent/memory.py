@@ -12,13 +12,16 @@ entry's real kind (for example `people`, `preferences`, `routines`, `threads`,
 import re
 import tomllib
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
 from pathlib import Path
 
-from nm_core.agent import FEATURES, MEMORY_FEATURES, workspace_path, zeta_environment
+from nm_core.agent import MEMORY_FEATURES, zeta_environment
 from nm_core.config import data_dir
 
-from .zeta_client import Client, Problem, Rejected, Unavailable
+from .zeta_client import Problem, Rejected, Unavailable
+from .zeta_view import iso_ns as _iso
+from .zeta_view import open_controller
+from .zeta_view import text as _text
+from .zeta_view import unavailable as _unavailable
 
 # zeta's prompt projection cap for the memory block (prompt_projection.py).
 PROMPT_CAP = 32 * 1024
@@ -28,7 +31,6 @@ ENTRY_ID = r"[A-Za-z0-9_-]{1,128}"
 KIND_KEY = r"[a-z][a-z0-9_-]{0,31}"
 REVISION = r"[0-9a-f]{64}"
 VERSION_ID = r"[0-9a-f]{32}"
-_STATE_PAGES = 10  # 200 rows each: more than zeta keeps active
 MESSAGING_DESCRIPTIONS = {
     "people": "Stable facts needed to identify or understand people.",
     "preferences": "Stated likes, dislikes, communication preferences, and corrections.",
@@ -36,15 +38,6 @@ MESSAGING_DESCRIPTIONS = {
     "threads": "Open conversation topics and follow-ups.",
     "commitments": "Promises, requests, deadlines, and obligations until completed.",
 }
-
-
-def _unavailable(retryable=True):
-    return Problem(
-        503,
-        "engine_unavailable",
-        "the agent engine is unavailable.",
-        metadata={"retryable": retryable},
-    )
 
 
 def refusal(exc: Rejected) -> Problem:
@@ -84,16 +77,6 @@ def refusal(exc: Rejected) -> Problem:
             metadata={"retryable": True},
         )
     return _unavailable(False)
-
-
-def _iso(ns):
-    if type(ns) is not int or ns < 0:
-        return None
-    return datetime.fromtimestamp(ns / 1e9, UTC).isoformat()
-
-
-def _text(value):
-    return value if isinstance(value, str) else None
 
 
 def _automatic_enabled():
@@ -309,40 +292,21 @@ class Memory:
 
     @asynccontextmanager
     async def _controller(self):
-        try:
-            client = await Client.connect(self.path)
-        except Unavailable:
-            raise _unavailable() from None
-        try:
-            try:
-                info = await client.call(
-                    "hello",
-                    protocol_version="1.2",
-                    features=(*FEATURES, *MEMORY_FEATURES),
-                )
-                client.check_hello(info, FEATURES)
-            except Unavailable, Rejected:
-                raise _unavailable() from None
-            if not set(MEMORY_FEATURES) <= set(info["capabilities"]["features"]):
-                raise Problem(
-                    503,
-                    "memory_unsupported",
-                    "this engine cannot show memory.",
-                    metadata={"retryable": False},
-                )
-            try:
-                yield _Session(client)
-            except KeyError, TypeError, ValueError, AttributeError:
-                # A reply that does not match the pinned protocol.
-                raise _unavailable(False) from None
-        finally:
-            await client.close()
+        async with open_controller(
+            self.path,
+            MEMORY_FEATURES,
+            unsupported=("memory_unsupported", "this engine cannot show memory."),
+            refusal=refusal,
+            not_found_detail="memory item not found.",
+            no_project=("memory_no_project", "the agent has no memory project yet."),
+        ) as zeta:
+            yield zeta
 
     async def overview(self):
         async with self._controller() as zeta:
             project = await zeta.project()
             show = await zeta.call("project_show", project_id=project)
-            rows = await zeta.state_rows(project)
+            rows = await zeta.state_pages("state_memory", project_id=project)
             memory = show["memory"]
             if not isinstance(memory.get("kinds"), list):
                 raise Problem(
@@ -469,44 +433,3 @@ class Memory:
             "cap": PROMPT_CAP,
             "last_resume_at": self.runner.last_reconnect_at,
         }
-
-
-class _Session:
-    """One negotiated controller; maps every zeta refusal to a typed problem."""
-
-    def __init__(self, client):
-        self.client = client
-
-    async def call(self, method, missing=False, **params):
-        """`missing`: zeta answers an unknown id of this read with a bare
-        invalid-params (entry) or internal error (version); say not found."""
-        try:
-            return await self.client.call(method, **params)
-        except Rejected as exc:
-            if missing and exc.code in (-32602, -32000):
-                raise Problem(404, "not_found", "memory item not found.") from None
-            raise refusal(exc) from None
-        except Unavailable:
-            raise _unavailable() from None
-
-    async def project(self):
-        """The id of the workspace project (registered by the main thread)."""
-        workspace = workspace_path(data_dir())
-        roots = {str(workspace), str(workspace.resolve())}
-        listing = await self.call("list_projects", limit=1000)
-        for project in listing["projects"]:
-            if roots.intersection(project.get("roots") or ()):
-                return project["id"]
-        raise Problem(409, "memory_no_project", "the agent has no memory project yet.")
-
-    async def state_rows(self, project):
-        rows, cursor = [], None
-        for _ in range(_STATE_PAGES):
-            page = await self.call(
-                "state_memory", project_id=project, limit=200, cursor=cursor
-            )
-            rows.extend(page["items"])
-            cursor = page.get("next_cursor")
-            if cursor is None:
-                break
-        return rows

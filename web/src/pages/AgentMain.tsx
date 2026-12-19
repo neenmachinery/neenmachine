@@ -7,6 +7,7 @@ import { useUrlParams } from '../urlParams'
 import { AgentAccounts } from './AgentAccounts'
 import { AgentHistory } from './AgentHistory'
 import { AgentMemory } from './AgentMemory'
+import { AgentRequests } from './AgentRequests'
 import { AgentWatchers } from './AgentWatchers'
 import { type BlockKind, limitReached, readReasoning, readStep, type SearchHit, searchMain, type Warning } from './agentMainApi'
 import { MainQueue } from './MainQueue'
@@ -155,9 +156,9 @@ function ignoreHeldKeys(event: KeyboardEvent) {
 
 // The panels that replace the thread under the header, in header order. A wide header shows each as a link; a
 // narrower one folds them into one menu so the title keeps its line.
-type Panel = 'watchers' | 'memory' | 'history'
+type Panel = 'requests' | 'watchers' | 'memory' | 'history'
 const panels: { panel: Panel; label: string }[] = [
-  { panel: 'watchers', label: 'watchers' }, { panel: 'memory', label: 'memory' }, { panel: 'history', label: 'legacy history' }]
+  { panel: 'requests', label: 'requests' }, { panel: 'watchers', label: 'watchers' }, { panel: 'memory', label: 'memory' }, { panel: 'history', label: 'legacy history' }]
 // Wide enough for the title on one line beside four panel links (memory, tools, watchers, legacy history) and an
 // account pill: measured to fit from 950 px; 1000 px keeps room for a longer account label.
 const linksQuery = () => window.matchMedia('(min-width: 1000px)')
@@ -179,8 +180,8 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   const panelLinks = useSyncExternalStore(onLinksChange, () => linksQuery().matches) && desktop
   const params = useUrlParams()
   const navigate = useNavigate()
-  // `?history` wins over `?memory`, which wins over `?watchers`.
-  const panel: Panel | null = compact ? null : (['history', 'memory', 'watchers'] as const).find((name) => params.has(name)) ?? null
+  // `?history` wins over `?memory`, which wins over `?watchers`, which wins over `?requests`.
+  const panel: Panel | null = compact ? null : (['history', 'memory', 'watchers', 'requests'] as const).find((name) => params.has(name)) ?? null
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState(false)
   const openers = useRef(new Map<Panel, HTMLAnchorElement>())
@@ -227,7 +228,7 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
       </div>} />
     </div></>}
     {panel === 'history' ? <AgentHistory onClose={close} /> : panel === 'memory' ? <AgentMemory onClose={close} />
-      : panel === 'watchers' ? <AgentWatchers onClose={close} /> : <>
+      : panel === 'watchers' ? <AgentWatchers onClose={close} /> : panel === 'requests' ? <AgentRequests onClose={close} /> : <>
       {!compact && <div className="grid shrink-0 gap-2 bg-toolbar px-gutter py-1.5 [&_.search-field]:w-full [&_.search-field]:max-w-[26rem]">
         <SearchField label="search the main thread" placeholder="search the main thread" value={query} onChange={(value) => setQuery(value.slice(0, 200))} />
       </div>}
