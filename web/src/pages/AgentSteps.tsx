@@ -151,14 +151,14 @@ function stepResult(tool: Tool): string | null {
   const raw = tool.result?.trim()
   if (!raw) return null
   if (tool.status === 'canceled') {
-    if (/^[\w ]{0,30}cancell?ed\.?$/i.test(raw)) return null
+    if (/^(?:(?:tool |command )?(?:execution )?)?cancell?ed\.?$/i.test(raw)) return null
     return raw.replace(/^cancell?ed\s*[:\-–—]\s*/i, '').trim() || null
   }
   if (tool.status === 'error') {
-    if (/^[\w ]{0,30}(?:failed|error)\.?$/i.test(raw)) return null
+    if (/^(?:(?:tool |command )?(?:execution )?)?(?:failed|error)\.?$/i.test(raw)) return null
     return raw.replace(/^(?:failed|error)\s*[:\-–—]\s*/i, '').trim() || null
   }
-  if (tool.status === 'running' && /^[\w ]{0,30}running\.?$/i.test(raw)) return null
+  if (tool.status === 'running' && /^(?:(?:tool |command )?(?:execution )?)?running\.?$/i.test(raw)) return null
   return raw
 }
 
