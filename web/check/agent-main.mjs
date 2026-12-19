@@ -413,7 +413,7 @@ async function scenarios(browser, origin, viewport) {
     const ok = steps.nth(0).locator('summary').first()
     // The accessible name: human tool label, status word, duration, then the cut argument and result. The visible line is hidden from it.
     const name = (n) => steps.nth(n).locator('summary > .sr-only').first().textContent()
-    const shown = (n) => steps.nth(n).locator('summary > [aria-hidden="true"].line-clamp-2').first().textContent()
+    const shown = (n) => steps.nth(n).locator('summary > .agent-step-summary').first().textContent()
     assert.equal(await name(0), 'bash, done, 1.2s, git status --short, M web/src/pages/AgentSteps.tsx')
     assert.equal(await shown(0), 'bash git status --short → M web/src/pages/AgentSteps.tsx')
     assert.equal(await name(1), 'bash, failed, false, boom: exit status 1')
@@ -564,7 +564,7 @@ async function scenarios(browser, origin, viewport) {
     const summary = live.locator('summary').first()
     const first = await summary.textContent()
     assert.equal(await summary.locator('.sr-only').textContent(), 'bash, running, sleep 9', 'the ticking time is not spoken')
-    assert.equal(await summary.locator('[aria-hidden="true"].line-clamp-2').textContent(), 'bash sleep 9 · running', 'running step shows its status word')
+    assert.equal(await summary.locator('.agent-step-summary').textContent(), 'bash sleep 9 · running', 'running step shows its status word')
     await page.waitForFunction((text) => document.querySelector('.agent-tool-group:last-of-type .agent-step summary')?.textContent !== text, first, { timeout: 3000 })
     const [groupElapsed, stepElapsed] = await group.evaluate((el) => [
       el.querySelector(':scope > details > summary .tabular-nums > span[aria-hidden="true"]')?.textContent?.replace(/^\s*·\s*/, '').trim() ?? '',
@@ -1008,16 +1008,38 @@ async function scenarios(browser, origin, viewport) {
     assert.equal(await page.locator('[data-event="e-run"]').getByText('stopping', { exact: false }).count(), 1, 'one "stopping…" per row')
   })
 
-  if (phone) await step('empty thread: the phone summary is not a toggle', async (page) => {
+  await step('failed stop on one turn does not carry failed state to the next turn', async (page) => {
+    const stop = page.getByRole('button', { name: 'stop running turn' })
+    fx.active = null
+    await stop.focus()
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => document.querySelector('button[aria-label="stop running turn"]')?.hasAttribute('data-failed'))
+    assert.equal(await stop.evaluate((el) => el === document.activeElement), true, 'failed stop keeps focus')
+    fx.active = item('e-next', 'web', 'running', null, 'next turn')
+    emitQueue()
+    await page.waitForFunction(() => document.querySelector('button[aria-label="stop running turn"]')?.getAttribute('data-failed') === null)
+    assert.equal(await stop.getAttribute('data-failed'), null, 'new turn stop button does not inherit prior failure')
+    assert.equal(await stop.evaluate((el) => el === document.activeElement), true, 'direct turn swap keeps focus on stop')
+    fx.active = null
+    emitQueue()
+    await stop.waitFor({ state: 'detached' })
+    await focusIs(page, /^textarea/, 'unmounting focused stop moves focus to composer')
+  })
+
+  if (phone) await step('empty thread: quiet idle summary holds the slot so the composer does not shift', async (page) => {
     fx.messages = []
     fx.active = null
     fx.queue = []
     await page.reload()
     await page.getByText('no messages yet').waitFor()
     assert.equal(await page.locator('aside[aria-label="queue"] button[aria-expanded]').count(), 0, 'no show/hide toggle with nothing to show')
-    // Nothing queued: no idle line; the composer and search are the last rows.
-    const queue = await page.locator('aside[aria-label="queue"]').evaluate((el) => el.getBoundingClientRect().height)
-    assert.ok(queue <= 1, `idle queue takes no room (${queue} px)`)
+    await page.locator('aside[aria-label="queue"]').getByText('queue · idle', { exact: true }).waitFor()
+    const composerTop = () => page.locator('form').evaluate((el) => el.getBoundingClientRect().top)
+    const idleTop = await composerTop()
+    fx.active = item('e-run-phone', 'web', 'running', null, 'start a turn')
+    emitQueue()
+    await page.getByRole('button', { name: 'stop running turn' }).waitFor()
+    assert.equal(await composerTop(), idleTop, 'composer top: idle vs running at 390')
   })
   else await step('newest-200 line describes the search field under the composer', async (page) => {
     const info = await page.evaluate(() => {
@@ -1112,7 +1134,7 @@ async function scenarios(browser, origin, viewport) {
     await page.locator('.agent-tool-group summary').first().click()
     const legacy = page.locator('.agent-step').first()
     assert.equal(await legacy.locator('.sr-only').textContent(), 'tickets.list, done')
-    assert.equal(await legacy.locator('[aria-hidden="true"].line-clamp-2').textContent(), 'tickets.list')
+    assert.equal(await legacy.locator('.agent-step-summary').textContent(), 'tickets.list')
     assert.equal(await legacy.locator('details').count(), 0)
     assert.equal(await page.getByRole('button', { name: /^(new|send)/ }).count(), 0)
     assert.deepEqual(await overflow(page), [], 'legacy detail overflow')
@@ -1261,7 +1283,7 @@ try {
           await openSteps(page)
           assert.deepEqual(await overflow(page), [], `${engine.name()} ${width} ${colorScheme}: open steps overflow`)
           assert.deepEqual(await fonts(page), [], `${engine.name()} ${width} ${colorScheme}: open steps fonts`)
-          if (width < 1000) {
+          if (width < 1240) {
             await page.getByRole('button', { name: 'agent panels' }).click()
             await page.getByRole('menuitem', { name: 'legacy history' }).click()
           } else await page.getByRole('link', { name: 'legacy history' }).click()

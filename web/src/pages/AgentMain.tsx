@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type RefObject, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import { type KeyboardEvent, type RefObject, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { buttonStyle, Button, composing, focusLanding, Glyph, IconButton, Menu, Note, PageHeader, SearchField, StateMessage, StatusBadge, useDesktop } from '../ui'
 import { Link, useNavigate } from 'react-router'
 import type { ReactNode } from 'react'
@@ -72,7 +72,7 @@ function Warnings({ thread }: { thread: MainThread }) {
   if (thread.kind !== 'ready') return null
   const lines = warningLines(thread.warnings)
   if (!lines.length) return null
-  return <div className="mx-auto box-border w-full max-w-[46rem] shrink-0 px-gutter pt-[28px] max-[700px]:pt-[18px] [.agent-dock_&]:pt-[18px]">
+  return <div className="mx-auto box-border w-full max-w-[46rem] shrink-0 px-gutter pt-[28px] pb-3 max-[700px]:pt-[18px] max-[700px]:pb-2 [.agent-dock_&]:pt-[18px] [.agent-dock_&]:pb-2">
     <Note tone="warn" className="my-0! max-w-none! text-xs!"><p className="m-0">{lines.join('; ')}.</p></Note>
   </div>
 }
@@ -98,8 +98,23 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
   const blocked = loading || kind === 'configuration' || kind === 'limit'
   const stopBusy = !!active && thread.queueBusy.has(active.event_id)
   const stopping = !!active && active.abort_requested
-  // The stop control's own last write failed (not another queue row's).
-  const [stopFailed, setStopFailed] = useState(false)
+  // The turn whose stop write failed (keyed by event_id so a later turn never inherits it).
+  const [stopFailedId, setStopFailedId] = useState<string | null>(null)
+  const stopFailed = !!active && stopFailedId === active.event_id
+  // If the stop control unmounts while focused (turn ended), land focus on the composer instead of dropping to `body`.
+  const bindStop = useCallback((el: HTMLButtonElement | null) => {
+    if (!el) return
+    const release = actsOnOnePress(el)
+    return () => {
+      const hadFocus = document.activeElement === el
+      release?.()
+      if (hadFocus) queueMicrotask(() => {
+        if (field.current?.isConnected && (!document.activeElement || document.activeElement === document.body)) {
+          focusLanding(field.current)
+        }
+      })
+    }
+  }, [field])
   // Kept while a query is active, so the field does not move under the typing.
   const showOlderDesc = !compact && thread.hasOlder
   // The live region holds only this text; the error alert and the stop-retrying control sit beside it.
@@ -127,9 +142,15 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
             event.preventDefault()
             event.currentTarget.form?.requestSubmit()
           }} />
-        {active && <Button ref={actsOnOnePress} className="shrink-0" busy={stopBusy} disabled={stopping} failed={stopFailed}
+        {active && <Button ref={bindStop} className="shrink-0" busy={stopBusy} disabled={stopping} failed={stopFailed}
           aria-label={stopping ? 'stopping running turn' : 'stop running turn'}
-          onClick={() => { void thread.stop(active).then((ok) => { setStopFailed(!ok); if (ok && field.current) focusLanding(field.current) }) }}>
+          onClick={() => {
+            const eventId = active.event_id
+            void thread.stop(active).then((ok) => {
+              setStopFailedId(ok ? null : eventId)
+              if (ok && field.current) focusLanding(field.current)
+            })
+          }}>
           {stopping ? 'stopping…' : 'stop'}
         </Button>}
         <Button type="submit" className="primary w-target-pointer shrink-0 px-0! pointer-coarse:w-target-coarse disabled:bg-transparent! disabled:text-muted! disabled:opacity-45!"
@@ -241,11 +262,12 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   const q = query.trim().slice(0, 200)
   const conversation = !!thread.conversationId
   const empty = conversation && !thread.messages.length && !thread.live.length && !thread.partial
-  // The phone folds the queue into one summary row.
+  // Compact/phone views fold the queue into one summary row and keep its slot while loaded so the composer does not shift.
   const waiting = queue.filter((item) => item.event_id !== active?.event_id).length
   // Nothing to expand: the summary is plain text, not a toggle.
-  const idle = !!thread.conversationId && !active && !waiting
-  const showQueueAside = !!(active || waiting > 0 || thread.queueError || thread.stoppedFromWeb)
+  const idle = conversation && !active && !waiting
+  const summarySlot = !desktop && conversation
+  const showQueueAside = !!(active || waiting > 0 || thread.queueError || thread.stoppedFromWeb || summarySlot)
   const collapsed = !desktop && (!expanded || idle)
   const counts = `${active ? 'running 1' : 'idle'} · waiting ${waiting}`
   const Surface = compact ? 'section' : 'main'
@@ -284,10 +306,14 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
         </div>
         <div className="min-w-0 [main_&]:min-[1100px]:col-start-1 [main_&]:min-[1100px]:row-start-2"><Composer thread={thread} field={field} compact={compact} query={query} onQueryChange={setQuery} /></div>
         <aside className={!showQueueAside && !queueColumn ? 'sr-only' : 'grid min-h-0 min-w-0 content-start gap-3 overflow-y-auto overscroll-contain pb-3 max-h-[28dvh] [main_&]:min-[1100px]:max-h-none [main_&]:min-[1100px]:col-start-2 [main_&]:min-[1100px]:row-span-2 [main_&]:min-[1100px]:row-start-1 [main_&]:min-[1100px]:border-s [main_&]:min-[1100px]:border-line-soft [main_&]:min-[1100px]:pt-2 max-[700px]:pb-1'} aria-label="queue">
-          {!desktop && conversation && !idle && <div className="px-gutter"><Button ref={summaryRef} className="w-full justify-between! px-2! no-underline!" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
-              <span className="min-w-0 text-start wrap-anywhere tabular-nums">queue · {counts}</span>
-              <span className={`shrink-0 transition-transform duration-150 motion-reduce:transition-none ${expanded ? 'rotate-90' : ''}`} aria-hidden="true"><Glyph name="chevron" /></span>
-            </Button></div>}
+          {summarySlot && <div className="px-gutter">
+            {idle
+              ? <p ref={summaryRef} tabIndex={-1} className="m-0! box-border flex min-h-target-pointer items-center px-2 font-mono text-xs text-muted tabular-nums outline-none focus-visible:focus-indicator pointer-coarse:min-h-target-coarse max-[700px]:min-h-target-coarse">queue · idle</p>
+              : <Button ref={summaryRef} className="w-full justify-between! px-2! no-underline! max-[700px]:min-h-target-coarse" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
+                <span className="min-w-0 text-start wrap-anywhere tabular-nums">queue · {counts}</span>
+                <span className={`shrink-0 transition-transform duration-150 motion-reduce:transition-none ${expanded ? 'rotate-90' : ''}`} aria-hidden="true"><Glyph name="chevron" /></span>
+              </Button>}
+          </div>}
           {(showQueueAside || queueColumn) && <MainQueue thread={thread} collapsed={collapsed} hideHeading={!desktop} fallback={() => summary.current ?? field.current} />}
           <p className="sr-only" role="status" aria-live="polite">{thread.announcement}</p>
         </aside>

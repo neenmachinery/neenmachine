@@ -190,9 +190,10 @@ function stepResult(tool: Tool): string | null {
   return raw
 }
 
-// Closed, the visible line clamps to two lines; open, the body shows arguments and result in full, so the summary keeps
-// only the label. The accessible name is its own short text outside the clamp, so a long argument is neither read in full
-// nor laid out past the clip.
+// Closed, arguments clamp to two lines; a non-done status word and reason sit in their own unclamped segment so long
+// arguments never clip them away. Open, the body shows arguments and result in full, so the summary keeps only the
+// label and status. The accessible name is its own short text outside the clamp, so a long argument is neither read
+// in full nor laid out past the clip.
 function StepSummary({ tool, open = false, children }: { tool: Tool; open?: boolean; children?: ReactNode }) {
   const name = toolLabel(tool.name)
   const word = statusWord[tool.status]
@@ -202,11 +203,16 @@ function StepSummary({ tool, open = false, children }: { tool: Tool; open?: bool
   return <>
     <span className="sr-only">{name}, {word}<Time tool={tool} spoken />{args && `, ${cut(args)}`}{result && `, ${cut(result)}`}</span>
     <Mark status={tool.status} />
-    <span className="line-clamp-2 min-w-0 flex-1 wrap-anywhere" aria-hidden="true">
-      {/* Open, the body below shows the full arguments and result: name and status alone. */}
-      <span className="text-fg">{name}</span>{!open && args && <span> {args}</span>}
-      {visibleWord && <> · <span className={tool.status === 'error' ? 'text-danger' : ''}>{word}</span>{!open && result && <span>: {result}</span>}</>}
-      {!open && !visibleWord && result && <span> → {result}</span>}
+    <span className="agent-step-summary flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5" aria-hidden="true">
+      <span className="line-clamp-2 min-w-0 max-w-full wrap-anywhere">
+        {/* Open, the body below shows the full arguments and result: name and status alone. */}
+        <span className="text-fg">{name}</span>{!open && args && <span> {args}</span>}
+        {!open && !visibleWord && result && <span> → {result}</span>}
+        {visibleWord && ' · '}
+      </span>
+      {visibleWord && <span className="min-w-0 max-w-full wrap-anywhere">
+        <span className={tool.status === 'error' ? 'text-danger' : ''}>{word}</span>{!open && result && <span>: {result}</span>}
+      </span>}
     </span>
     <span className="contents" aria-hidden="true"><Time tool={tool} /></span>
     {children}
