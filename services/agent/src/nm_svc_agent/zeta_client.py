@@ -36,6 +36,7 @@ from .main_thread import (
     host_context,
     step_id,
     tool_message,
+    utc_now,
 )
 from .steps import Call, LiveReasoning, ObservedSteps, Reasoning
 
@@ -579,6 +580,8 @@ class MainThreadRunner:
         # A restricted new root retires its operation id once per process, so
         # retries after the block reuse one root instead of creating one each.
         self._retired_restricted = False
+        # (session_id, started_at) of an in-flight compaction_start on the root.
+        self._compaction_start = None
 
     def connection_status(self):
         client = self._client
@@ -641,6 +644,7 @@ class MainThreadRunner:
             self._abort_proof = None
             self._aborts_sent.clear()
             self._conditional_abort = False
+            self._compaction_start = None
             if self.tools:
                 self.tools.end_main()
             if client:
@@ -1356,11 +1360,18 @@ class MainThreadRunner:
         return [row for page in reversed(pages) for row in page]
 
     async def _observe_live(self, session, frame):
-        if frame["event"] == WINDOW_CHANGED:
+        event = frame["event"]
+        if event == "compaction_start" and frame.get("agent_instance_id") is None:
+            self._compaction_start = (session, utc_now())
+        elif event == "compaction_end" and frame.get("agent_instance_id") is None:
+            await self._record_compaction(session, frame)
+        elif event in ("agent_end", "error", "turn_aborted"):
+            self._compaction_start = None
+        if event == WINDOW_CHANGED:
             # Publish crossings in durable history order, including missing live frames.
             _window_event(frame["data"], session)
         if (
-            frame["event"] == "error"
+            event == "error"
             and frame.get("error", {}).get("code") == "session_tree_budget_exhausted"
         ):
             snapshot = _window_snapshot(frame.get("data"), session)
@@ -1368,6 +1379,26 @@ class MainThreadRunner:
                 raise Unavailable("invalid budget refusal", "budget_window_invalid")
             await self.thread.observe_window(snapshot)
             raise Unavailable("tree budget refused work", "tree_budget_exhausted")
+
+    async def _record_compaction(self, session, frame):
+        started_at = (
+            self._compaction_start[1]
+            if self._compaction_start and self._compaction_start[0] == session
+            else None
+        )
+        self._compaction_start = None
+        data = frame.get("data")
+        token_count = data.get("token_count") if isinstance(data, dict) else None
+        turn = data.get("turn") if isinstance(data, dict) else None
+        try:
+            await self.thread.record_compaction(
+                session,
+                started_at=started_at,
+                token_count=token_count,
+                turn=turn,
+            )
+        except Exception as exc:  # noqa: BLE001 - compaction logging must never crash the frame loop
+            _LOG.warning("failed to record compaction: %s", type(exc).__name__)
 
     async def _next_frame(self, client, stop=None):
         """The next server frame, or None after a local wake or `stop`.

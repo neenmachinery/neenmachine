@@ -34,7 +34,7 @@ from .context import ContextError, ContextRef
 from .main_service import MainThreadService
 from .main_thread import StopRefused
 from .mcp_servers import SCOPE, AddServer, Revisioned, SetEnabled, check_target
-from .memory import ENTRY_ID, REVISION, VERSION_ID, Memory
+from .memory import ENTRY_ID, KIND_KEY, REVISION, VERSION_ID, Memory
 from .requests_view import MESSAGE_ID, Requests
 from .watch_runner import ActivityUnavailable
 from .zeta_client import Problem
@@ -137,17 +137,44 @@ class LoginCallback(BaseModel):
         return self
 
 
+# Per-op (target_pattern, kind_pattern, needs_content, error_message).
+_MEMORY_OP_FIELDS: dict[str, tuple[str | None, str | None, bool, str]] = {
+    "accept": (ENTRY_ID, None, False, "Accept and resolve require an entry target."),
+    "resolve": (ENTRY_ID, None, False, "Accept and resolve require an entry target."),
+    "undo": (VERSION_ID, None, False, "Undo names a memory version."),
+    "update": (ENTRY_ID, None, True, "Update requires an entry target and content."),
+    "add": (None, KIND_KEY, True, "Add requires a kind and content."),
+}
+_MEMORY_CONTENT_MAX_CHARS = 64 * 1024
+
+
 class MemoryChange(BaseModel):
-    # accept and resolve name an entry; undo names a log version.
+    # accept, resolve, and update name an entry; undo names a log version;
+    # add names a kind; add and update carry content.
     model_config = ConfigDict(extra="forbid")
-    op: Literal["accept", "resolve", "undo"]
+    op: Literal["accept", "resolve", "undo", "add", "update"]
     revision: str = Field(pattern=f"^{REVISION}$")
-    target: str = Field(pattern=f"^{ENTRY_ID}$")
+    target: str | None = None
+    kind: str | None = None
+    content: str | None = Field(
+        default=None, max_length=_MEMORY_CONTENT_MAX_CHARS, repr=False
+    )
 
     @model_validator(mode="after")
-    def target_kind(self):
-        if self.op == "undo" and not re.fullmatch(VERSION_ID, self.target):
-            raise ValueError("Undo names a memory version.")
+    def fields_for_op(self):
+        target_pat, kind_pat, needs_content, message = _MEMORY_OP_FIELDS[self.op]
+        target_ok = (
+            self.target is None
+            if target_pat is None
+            else self.target is not None and bool(re.fullmatch(target_pat, self.target))
+        )
+        kind_ok = (
+            self.kind is None
+            if kind_pat is None
+            else self.kind is not None and bool(re.fullmatch(kind_pat, self.kind))
+        )
+        if not (target_ok and kind_ok and (self.content is not None) is needs_content):
+            raise ValueError(message)
         return self
 
 
@@ -157,6 +184,7 @@ Server = Annotated[str, Path(min_length=1, max_length=64)]
 MCP = "/mcp-servers"
 EntryId = Annotated[str, Path(pattern=f"^{ENTRY_ID}$")]
 VersionId = Annotated[str, Path(pattern=f"^{VERSION_ID}$")]
+CompactionLimit = Annotated[int, Query(ge=1, le=100)]
 MessageId = Annotated[str, Path(pattern=f"^{MESSAGE_ID}$")]
 Provider = Literal["claude", "codex"]
 
@@ -359,12 +387,23 @@ async def memory_version(version_id: VersionId, request: Request):
 
 @router.post("/memory/changes")
 async def memory_change(body: MemoryChange, request: Request):
-    return await memory(request).change(body.op, body.revision, body.target)
+    return await memory(request).change(
+        body.op,
+        body.revision,
+        body.target,
+        kind=body.kind,
+        content=body.content,
+    )
 
 
 @router.get("/memory/prompt")
 async def memory_prompt(request: Request):
     return await memory(request).prompt()
+
+
+@router.get("/memory/compactions")
+async def memory_compactions(request: Request, limit: CompactionLimit = 50):
+    return await memory(request).compactions(limit)
 
 
 def requests_view(request: Request) -> Requests:
