@@ -17,11 +17,13 @@ from tempfile import TemporaryDirectory
 
 from nm_core.agent import (
     ACCOUNT_PROVIDERS,
+    mcp_env_path,
     socket_path,
     workspace_path,
     zeta_environment,
 )
 
+from . import mcp_env
 from .render import agent_plist
 
 NAME = "agent-zeta"
@@ -205,6 +207,36 @@ def login(repo, data, provider, account):
     return subprocess.run(args, check=False, cwd=env["HOME"], env=env).returncode
 
 
+def engine(program_arguments):
+    """The zeta executable of an agent-zeta job's ProgramArguments.
+
+    A job runs zeta through the mcp.env loader (`... -- zeta serve ...`); a job
+    written before NM-260 M2 runs zeta directly.
+    """
+    if "--" in program_arguments:
+        return program_arguments[program_arguments.index("--") + 1]
+    return program_arguments[0]
+
+
+def _loader(repo, data):
+    return [
+        str(repo / ".venv/bin/python"),
+        "-I",
+        "-m",
+        "nm_platform.mcp_env",
+        str(mcp_env_path(data)),
+        "--",
+    ]
+
+
+def mcp_secret(data, name, value):
+    """Set one engine MCP secret; it applies when the engine restarts."""
+    agent = data / "agent"
+    if not agent.exists():
+        raise ValueError("the agent is not provisioned; run bin/nm up agent first")
+    mcp_env.write(mcp_env_path(private(agent)), name, value)
+
+
 def relay_enroll(repo, data, machine, gateway):
     """Enroll the private zeta home in relay at the gateway origin.
 
@@ -321,6 +353,11 @@ def launch(executable, data, provider, model):
 
 
 def prepare_state(args, env, settings, replace):
+    """Write the managed home files; (mcp.json before, mcp.json written).
+
+    Both mcp.json values are read and written under zeta's lock, so a failed
+    activation can restore only its own write (restore_mcp).
+    """
     for path in [
         args[3],
         args[5],
@@ -332,9 +369,31 @@ def prepare_state(args, env, settings, replace):
         private(path.parent if path == Path(args[3]) else path)
     home = Path(env["ZETA_HOME"])
     with _mcp_lock(home):
-        _merge_mcp(home / MCP_FILE, settings["nm_mcp_server"], replace)
-    for name in CONFIG_FILES:
-        replace(home / name, settings[name].encode())
+        mcp = _merge_mcp(home / MCP_FILE, settings["nm_mcp_server"], replace)
+    try:
+        for name in CONFIG_FILES:
+            replace(home / name, settings[name].encode())
+    except OSError:
+        restore_mcp(home, mcp, replace)
+        raise
+    return mcp
+
+
+def restore_mcp(home, mcp, replace):
+    """Put back mcp.json as it was, unless someone wrote it after provisioning."""
+    before, written = mcp
+    path = home / MCP_FILE
+    try:
+        with _mcp_lock(home):
+            current = path.read_bytes() if path.exists() else None
+            if current != written:
+                print("agent: kept mcp.json, changed after provisioning wrote it")
+            elif before is None:
+                path.unlink()
+            else:
+                replace(path, before)
+    except ValueError:
+        print("agent: kept mcp.json, zeta was writing it")
 
 
 @contextmanager
@@ -358,6 +417,7 @@ def _merge_mcp(path, server, replace):
     try:
         current = path.read_bytes()
     except FileNotFoundError:
+        current = None
         document = {}
     else:
         try:
@@ -369,7 +429,9 @@ def _merge_mcp(path, server, replace):
                 f"{path} is not a valid MCP config object; fix it, then run bin/nm up agent"
             )
     document["servers"] = {**document.get("servers", {}), "nm": server}
-    replace(path, (json.dumps(document, indent=2) + "\n").encode())
+    written = (json.dumps(document, indent=2) + "\n").encode()
+    replace(path, written)
+    return current, written
 
 
 def _git(working, *args):
@@ -480,7 +542,9 @@ def activate(repo, uv, jobs, inspected, data, logs, port, replace):
     previous = path.read_bytes() if path.exists() else None
     installed = None
     if previous:
-        installed = Path(plistlib.loads(previous)["ProgramArguments"][0]).parents[2]
+        installed = Path(engine(plistlib.loads(previous)["ProgramArguments"])).parents[
+            2
+        ]
     release, current, executable = install(
         repo, uv, installed if state is not None else None
     )
@@ -526,13 +590,16 @@ def _activate_job(
     if not agent.exists():
         private(agent)
     home = private(Path(env["ZETA_HOME"]))
-    files = [home / name for name in (*CONFIG_FILES, MCP_FILE)]
-    if any(p.is_symlink() for p in files):
+    if any((home / p).is_symlink() for p in (*CONFIG_FILES, MCP_FILE)):
         raise ValueError("zeta config files must not be symlinks")
+    files = [home / name for name in CONFIG_FILES]
     saved = {p: p.read_bytes() if p.exists() else None for p in files}
+    mcp = None
     try:
-        prepare_state(args, env, settings, replace)
-        content = agent_plist(NAME, args, repo, logs, env)
+        # A shared or malformed secret file fails here, not in a restart loop.
+        mcp_env.read(mcp_env_path(data))
+        mcp = prepare_state(args, env, settings, replace)
+        content = agent_plist(NAME, [*_loader(repo, data), *args], repo, logs, env)
         jobs.up(NAME, path, state, content)
         ready(repo, Path(args[3]))
     except OSError, ValueError, subprocess.SubprocessError:
@@ -541,12 +608,14 @@ def _activate_job(
                 p.unlink(missing_ok=True)
             else:
                 replace(p, contents)
+        if mcp is not None:
+            restore_mcp(home, mcp, replace)
         failed_state = jobs.inspect(NAME)[1]
         # A previous release may not support this home's writer epoch.
         if (
             previous
             and state is not None
-            and plistlib.loads(previous)["ProgramArguments"][0] == str(executable)
+            and engine(plistlib.loads(previous)["ProgramArguments"]) == str(executable)
         ):
             jobs.up(NAME, path, failed_state, previous)
         else:
