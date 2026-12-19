@@ -1,0 +1,419 @@
+"""Watchers: stored filters (and an optional judge) over the activity stream.
+
+A watcher is a pure filter on activity events plus an optional judge
+question. The runner (`watch_runner.py`) evaluates enabled watchers in id
+order and records one `watch_hits` row per matched event and watcher. A hit
+never texts: the only action is to hand the event to the main thread, where
+the agent decides.
+
+Hit outcomes:
+- `delivered`: the main thread accepted the event (`main_event_id`).
+- `refused_admission`: the main thread refused it (daily admission; `detail`).
+- `judge_unavailable`: the judge failed, timed out, or is out of its daily
+  calls; recorded and not delivered.
+- `judge_rejected`: the judge answered below the watcher's threshold.
+- `gap`: the stream lost events above the cursor before the runner read them.
+
+Dedupe: one hit per `(watcher_id, source, external_id)`, beside the activity
+stream's own `UNIQUE(source, external_id)`.
+"""
+
+import json
+import re
+import re._constants as sre
+import re._parser as sre_parse
+from contextlib import closing
+from datetime import UTC, datetime
+from typing import Annotated, Literal
+
+from nm_core.db import connect, transaction
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+
+MAX_WATCHERS = 50
+MAX_PATTERN = 200
+# Each matched field value is cut to this many characters. With the pattern
+# rules below, the worst pattern takes about 0.2 s on one such value.
+MAX_FIELD = 512
+MAX_RULES = 8
+# Repeats that can match more than one character; a third makes the
+# backtracking of a failing search grow by another power of the input.
+MAX_WIDE_REPEATS = 2
+OUTCOMES = (
+    "delivered",
+    "refused_admission",
+    "judge_unavailable",
+    "judge_rejected",
+    "gap",
+)
+
+_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS watchers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_by TEXT NOT NULL CHECK (created_by IN ('agent','operator')),
+        version INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        filter_json TEXT NOT NULL, judge_json TEXT
+    )""",
+    # One row: the last activity id the runner finished, and the judge's calls
+    # on `judge_day` (UTC).
+    """CREATE TABLE IF NOT EXISTS watch_cursor (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        activity_id INTEGER NOT NULL, judge_day TEXT, judge_calls INTEGER NOT NULL DEFAULT 0
+    )""",
+    # No foreign key to watchers: a deleted watcher's hits stay as its trace;
+    # AUTOINCREMENT never gives its id to a new watcher.
+    f"""CREATE TABLE IF NOT EXISTS watch_hits (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, watcher_id INTEGER NOT NULL,
+        watcher_version INTEGER NOT NULL, activity_id INTEGER NOT NULL,
+        source TEXT NOT NULL, external_id TEXT NOT NULL, judge_json TEXT,
+        outcome TEXT NOT NULL CHECK (outcome IN ({",".join(f"'{o}'" for o in OUTCOMES)})),
+        detail TEXT, main_event_id TEXT, created_at TEXT NOT NULL,
+        UNIQUE(watcher_id, source, external_id)
+    )""",
+    "CREATE INDEX IF NOT EXISTS watch_hits_watcher ON watch_hits(watcher_id, id)",
+)
+
+
+class WatcherError(Exception):
+    """`code` is one of invalid, limit, name_taken, not_found, conflict."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def _pattern(value: str) -> str:
+    """Compile `value` with the backtracking guard: Python's `re` has no time
+    limit, so refuse the shapes that backtrack badly instead. No
+    backreference, lookaround, or conditional; nothing that repeats inside a
+    repeat (`(a+)+`, `(a|a)*`); at most MAX_WIDE_REPEATS repeats that match
+    more than one character. Field values are cut to MAX_FIELD characters."""
+    if len(value) > MAX_PATTERN:
+        raise ValueError(f"a pattern is at most {MAX_PATTERN} characters")
+    try:
+        tree = sre_parse.parse(value)
+    except re.error as exc:
+        raise ValueError(f"invalid pattern: {exc.msg}") from None
+    wide = 0
+
+    def walk(items, inside_repeat):
+        nonlocal wide
+        for op, arg in items:
+            if op in (sre.GROUPREF, sre.GROUPREF_EXISTS, sre.ASSERT, sre.ASSERT_NOT):
+                raise ValueError(
+                    "a pattern cannot use backreferences, lookarounds, or conditionals"
+                )
+            if op in (sre.MAX_REPEAT, sre.MIN_REPEAT, sre.POSSESSIVE_REPEAT):
+                if inside_repeat:
+                    raise ValueError("a pattern cannot repeat inside a repeat")
+                _low, high, body = arg
+                if high > 1:
+                    wide += 1
+                walk(body, True)
+            elif op == sre.BRANCH:
+                if inside_repeat:
+                    raise ValueError("a pattern cannot repeat an alternation")
+                for branch in arg[1]:
+                    walk(branch, inside_repeat)
+            elif op in (sre.SUBPATTERN, sre.ATOMIC_GROUP):
+                walk(arg[-1], inside_repeat)
+
+    walk(tree.data, False)
+    if wide > MAX_WIDE_REPEATS:
+        raise ValueError(f"a pattern has at most {MAX_WIDE_REPEATS} open repeats")
+    re.compile(value)
+    return value
+
+
+Pattern = Annotated[str, StringConstraints(min_length=1)]
+# `title`, `kind`, `url`, ... or `extra.<key>`.
+FieldPath = Annotated[
+    str, StringConstraints(pattern=r"^(?:[a-z_]{1,32}|extra\.[A-Za-z0-9_.-]{1,64})$")
+]
+Rules = Annotated[dict[FieldPath, Pattern], Field(max_length=MAX_RULES)]
+
+
+class Filter(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    source: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
+    kinds: Annotated[
+        list[Annotated[str, StringConstraints(min_length=1, max_length=64)]],
+        Field(max_length=32),
+    ] = []
+    match: Rules = {}
+    exclude: Rules = {}
+
+    def model_post_init(self, _context):
+        for pattern in (*self.match.values(), *self.exclude.values()):
+            _pattern(pattern)
+
+
+class Judge(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    question: Annotated[str, StringConstraints(min_length=1, max_length=1000)]
+    threshold: Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+
+
+class Spec(BaseModel):
+    """What a writer sets; the store owns id, version, owner, and times."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    name: Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")]
+    filter: Filter
+    judge: Judge | None = None
+
+
+def parse_spec(value) -> Spec:
+    try:
+        return Spec.model_validate(value)
+    except ValidationError as exc:
+        error = exc.errors()[0]
+        where = ".".join(map(str, error["loc"]))
+        raise WatcherError("invalid", f"{where}: {error['msg']}") from None
+
+
+def _field(event, path):
+    if path.startswith("extra."):
+        value = (event.get("extra") or {}).get(path[6:])
+    else:
+        value = event.get(path)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        value = json.dumps(value)
+    return value[:MAX_FIELD]
+
+
+def matches(filter: Filter, event) -> bool:
+    """The pure filter: same source, a listed kind (any when none are listed),
+    every `match` pattern found in its field, and no `exclude` pattern found.
+    A missing field fails a `match` and never triggers an `exclude`."""
+    if event.get("source") != filter.source:
+        return False
+    if filter.kinds and event.get("kind") not in filter.kinds:
+        return False
+    for path, pattern in filter.match.items():
+        value = _field(event, path)
+        if value is None or not re.search(pattern, value):
+            return False
+    for path, pattern in filter.exclude.items():
+        value = _field(event, path)
+        if value is not None and re.search(pattern, value):
+            return False
+    return True
+
+
+def now():
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
+def initialize():
+    with closing(connect("agent")) as db, transaction(db, write=True):
+        for statement in _SCHEMA:
+            db.execute(statement)
+
+
+def _watcher(row) -> dict:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "enabled": bool(row["enabled"]),
+        "created_by": row["created_by"],
+        "version": row["version"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "filter": json.loads(row["filter_json"]),
+        "judge": json.loads(row["judge_json"]) if row["judge_json"] else None,
+    }
+
+
+def _encode(spec: Spec):
+    judge = spec.judge.model_dump() if spec.judge else None
+    return spec.filter.model_dump_json(), json.dumps(judge) if judge else None
+
+
+def _get(db, id):
+    row = db.execute("SELECT * FROM watchers WHERE id=?", (id,)).fetchone()
+    if row is None:
+        raise WatcherError("not_found", f"no watcher {id}")
+    return row
+
+
+def _at(db, id, version):
+    row = _get(db, id)
+    if row["version"] != version:
+        raise WatcherError(
+            "conflict", f"watcher {id} is at version {row['version']}; read it again"
+        )
+    return row
+
+
+def _name_free(db, name, id=None):
+    row = db.execute("SELECT id FROM watchers WHERE name=?", (name,)).fetchone()
+    if row is not None and row["id"] != id:
+        raise WatcherError("name_taken", f"a watcher named {name} exists")
+
+
+def create(value, *, created_by: Literal["agent", "operator"]) -> dict:
+    spec = parse_spec(value)
+    filter_json, judge_json = _encode(spec)
+    with closing(connect("agent")) as db, transaction(db, write=True):
+        if db.execute("SELECT count(*) FROM watchers").fetchone()[0] >= MAX_WATCHERS:
+            raise WatcherError("limit", f"at most {MAX_WATCHERS} watchers")
+        _name_free(db, spec.name)
+        at = now()
+        cursor = db.execute(
+            """INSERT INTO watchers
+            (name,created_by,created_at,updated_at,filter_json,judge_json)
+            VALUES (?,?,?,?,?,?)""",
+            (spec.name, created_by, at, at, filter_json, judge_json),
+        )
+        return _watcher(_get(db, cursor.lastrowid))
+
+
+def _set(id, version, columns):
+    """Compare-and-set: change `columns` only while the watcher is at `version`."""
+    with closing(connect("agent")) as db, transaction(db, write=True):
+        _at(db, id, version)
+        if "name" in columns:
+            _name_free(db, columns["name"], id)
+        assignments = ",".join(f"{name}=?" for name in columns)
+        db.execute(
+            f"UPDATE watchers SET {assignments},version=version+1,updated_at=? WHERE id=?",
+            (*columns.values(), now(), id),
+        )
+        return _watcher(_get(db, id))
+
+
+def update(id: int, version: int, value) -> dict:
+    """Replace the name, filter, and judge of watcher `id` at `version`."""
+    spec = parse_spec(value)
+    filter_json, judge_json = _encode(spec)
+    return _set(
+        id,
+        version,
+        {"name": spec.name, "filter_json": filter_json, "judge_json": judge_json},
+    )
+
+
+def pause(id: int, version: int, paused: bool = True) -> dict:
+    return _set(id, version, {"enabled": 0 if paused else 1})
+
+
+def delete(id: int, version: int) -> None:
+    """Delete watcher `id` at `version`; its hits stay."""
+    with closing(connect("agent")) as db, transaction(db, write=True):
+        _at(db, id, version)
+        db.execute("DELETE FROM watchers WHERE id=?", (id,))
+
+
+def get(id: int) -> dict:
+    with closing(connect("agent")) as db, transaction(db):
+        return _watcher(_get(db, id))
+
+
+def list_watchers(*, enabled_only=False) -> list[dict]:
+    where = "WHERE enabled=1 " if enabled_only else ""
+    with closing(connect("agent")) as db, transaction(db):
+        rows = db.execute(f"SELECT * FROM watchers {where}ORDER BY id").fetchall()
+    return [_watcher(row) for row in rows]
+
+
+def _hit(row) -> dict:
+    hit = dict(row)
+    hit["judge"] = json.loads(hit.pop("judge_json") or "null")
+    return hit
+
+
+def hits(watcher_id: int | None = None, *, before: int | None = None, limit=50):
+    """Hits newest first, of one watcher or all, below hit id `before`."""
+    filters, params = [], []
+    if watcher_id is not None:
+        filters.append("watcher_id=?")
+        params.append(watcher_id)
+    if before is not None:
+        filters.append("id<?")
+        params.append(before)
+    where = "WHERE " + " AND ".join(filters) if filters else ""
+    with closing(connect("agent")) as db, transaction(db):
+        rows = db.execute(
+            f"SELECT * FROM watch_hits {where} ORDER BY id DESC LIMIT ?",
+            (*params, limit),
+        ).fetchall()
+    return [_hit(row) for row in rows]
+
+
+# The runner's side of the store.
+
+
+def cursor() -> int | None:
+    """The last activity id the runner finished; None before its first poll."""
+    with closing(connect("agent")) as db, transaction(db):
+        row = db.execute("SELECT activity_id FROM watch_cursor").fetchone()
+    return None if row is None else row["activity_id"]
+
+
+def _advance(db, activity_id):
+    db.execute(
+        """INSERT INTO watch_cursor (singleton, activity_id) VALUES (1, ?)
+        ON CONFLICT(singleton) DO UPDATE SET activity_id=excluded.activity_id""",
+        (activity_id,),
+    )
+
+
+def seen(watcher_id, source, external_id) -> bool:
+    with closing(connect("agent")) as db, transaction(db):
+        return (
+            db.execute(
+                "SELECT 1 FROM watch_hits WHERE watcher_id=? AND source=? AND external_id=?",
+                (watcher_id, source, external_id),
+            ).fetchone()
+            is not None
+        )
+
+
+def commit(hits, activity_id=None) -> None:
+    """Write `hits` and, when given, move the cursor to `activity_id`, in one
+    transaction. A hit already recorded for its key stays as it is."""
+    with closing(connect("agent")) as db, transaction(db, write=True):
+        at = now()
+        for hit in hits:
+            db.execute(
+                """INSERT OR IGNORE INTO watch_hits
+                (watcher_id,watcher_version,activity_id,source,external_id,judge_json,
+                 outcome,detail,main_event_id,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    hit["watcher_id"],
+                    hit["watcher_version"],
+                    hit["activity_id"],
+                    hit["source"],
+                    hit["external_id"],
+                    json.dumps(hit["judge"]) if hit.get("judge") is not None else None,
+                    hit["outcome"],
+                    hit.get("detail"),
+                    hit.get("main_event_id"),
+                    at,
+                ),
+            )
+        if activity_id is not None:
+            _advance(db, activity_id)
+
+
+def take_judge_call(day: str, limit: int) -> bool:
+    """Count one judge call on UTC `day`; False when `limit` calls are used."""
+    with closing(connect("agent")) as db, transaction(db, write=True):
+        row = db.execute("SELECT judge_day, judge_calls FROM watch_cursor").fetchone()
+        if row is None:
+            return False  # no cursor yet: the runner has not polled
+        calls = row["judge_calls"] if row["judge_day"] == day else 0
+        if calls >= limit:
+            return False
+        db.execute(
+            "UPDATE watch_cursor SET judge_day=?, judge_calls=?", (day, calls + 1)
+        )
+        return True
