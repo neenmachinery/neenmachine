@@ -332,3 +332,106 @@ def test_the_runner_attaches_to_an_engine_without_notification_context(tmp_path)
         assert (await main.ended(item.id))["reason"] == "completed"
 
     run_peer(tmp_path, check, MainPeer)
+
+
+# proof (a): the incident end to end through the runner and the adapter
+
+
+def test_a_wake_after_a_text_texts_once_and_a_silent_text_gets_one_notice(tmp_path):
+    from nm_svc_agent.imessage import IMessageAdapter
+    from nm_svc_agent.main_service import MainThreadService
+    from test_native_agent_imessage import ENV, Clock, FakeLinq
+    from test_native_agent_main_runner import (
+        MainPeer,
+        main_reply,
+        main_wake,
+        open_root,
+        run_peer,
+        runner_for,
+        tool_result,
+        tool_use,
+        until_idle,
+    )
+
+    class SpawnPeer(MainPeer):
+        """The first text's turn starts a background child and says so."""
+
+        def apply(self, method, params):
+            result = super().apply(method, params)
+            if method == "send" and len(self.sends) == 1:
+                turn = f"delivery-{self.sends[0]}"
+                self.history[-2:-1] = [
+                    tool_use("spawn", "agent", {"task": "count files"}),
+                    tool_result("spawn", content="child_run_started run-1"),
+                    main_reply(turn, "started a child"),
+                ]
+            return result
+
+    async def check(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        first = await main.enqueue(web_event("count my files", channel="imessage"))
+        await runner_for(main, path).run(until_idle())
+        assert [r["text"] for r in rows("SELECT text FROM main_thread_messages")] == [
+            "input count my files"
+        ]
+        # The child finishes: zeta wakes the root, and the wake calls message().
+        receipt = "f" * 32
+        with closing(connect("agent")) as db:
+            db.execute(
+                "INSERT INTO main_thread_messages(id,text,created_at) VALUES (?,?,?)",
+                (receipt, "done: 3 files", "2026-01-01T00:01:00"),
+            )
+            db.commit()
+        wake = main_wake("wake")
+        wake[-2:-1] = [
+            tool_use("m1", "nm__message", {"text": "done: 3 files"}),
+            tool_result(
+                "m1", content=json.dumps({"ok": True, "receipt": {"id": receipt}})
+            ),
+            main_reply("wake", "texted the result"),
+        ]
+        peer.history.extend(wake)
+        await runner_for(main, path).run(until_idle())
+        # The wake was projected: its reply, and its message marked as texted.
+        shown = rows(
+            "SELECT text,state FROM messages WHERE role='assistant' ORDER BY rowid"
+        )
+        assert shown[-2:] == [
+            {"text": "done: 3 files", "state": "sent"},
+            {"text": "texted the result", "state": None},
+        ]
+        assert {"text": "started a child", "state": None} in shown
+        assert not rows("SELECT * FROM main_thread_outbound")
+        # A text turn that ends silent: one notice, run as the next delivery.
+        peer.texts = False
+        second = await main.enqueue(
+            web_event("and the size?", stamp=1, channel="imessage")
+        )
+        await runner_for(main, path).run(until_idle())
+        notice = rows(
+            "SELECT id,delivery_id FROM main_thread_events WHERE channel='host'"
+        )
+        assert len(notice) == 1
+        assert peer.sends == [
+            first.delivery_id,
+            second.delivery_id,
+            notice[0]["delivery_id"],
+        ]
+        assert (await main.ended(notice[0]["id"]))["reason"] == "completed"
+        assert rows("SELECT text FROM messages WHERE role='notice'") == [
+            {"text": "the reminder turn ended without a message; nothing was texted"}
+        ]
+        # The adapter texts exactly the two messages, once each.
+        linq, clock = FakeLinq(), Clock()
+        service = await MainThreadService.open(main, "/nonexistent/zeta.sock")
+        adapter = IMessageAdapter(
+            service, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
+        )
+        await adapter.poll()
+        await drain(adapter, clock)
+        await drain(adapter, clock)
+        assert linq.texts() == ["input count my files", "done: 3 files"]
+        assert await main.next_outbound("imessage") is None
+
+    run_peer(tmp_path, check, SpawnPeer)
