@@ -242,22 +242,32 @@ def memory_profile(repo, data, engine_state):
     executable, env = _private_zeta(repo, data)
 
     def zeta(*args):
-        result = subprocess.run(
-            [str(executable), "project", *args],
-            check=False,
-            cwd=env["HOME"],
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
+        try:
+            result = subprocess.run(
+                [str(executable), "project", *args],
+                check=False,
+                cwd=env["HOME"],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        except subprocess.TimeoutExpired:
+            raise ValueError(f"zeta project {args[0]} timed out after 60 s") from None
         if result.returncode:
             raise ValueError(f"zeta project {args[0]} failed: {result.stderr.strip()}")
         return json.loads(result.stdout)
 
     workspace = str(workspace_path(data))
     project = zeta("discover", workspace)["project_id"]
-    if zeta("memory", project, "--json")["schema"]["profile"] == MEMORY_PROFILE:
+    try:
+        profile = zeta("memory", project, "--json")["schema"]["profile"]
+    except KeyError, TypeError:
+        raise ValueError(
+            "hosted project memory is in format 1 (no schema); "
+            "migrate it to entry memory first"
+        ) from None
+    if profile == MEMORY_PROFILE:
         print(f"agent memory profile: already {MEMORY_PROFILE}")
         return 0
     zeta("memory", project, "schema", "set-profile", MEMORY_PROFILE, *_PROFILE_KINDS)

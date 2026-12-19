@@ -42,15 +42,11 @@ FEATURES = (
 )
 
 
-Z2_FEATURE = "notification_context_v1"
-Z2_REGISTER = "notification_context_register"
 # Durable tool start and end times; zeta offers it only on a home at the
 # storage epoch that stores them (`bin/nm up agent` refuses an older home).
 TOOL_TIMING = "tool_timing_v1"
 
 MAIN_FEATURES = (
-    Z2_FEATURE,
-    "notification_context_terminal_association_v1",
     "idempotent_new_session_v1",
     "session_tree_budget_v1",
     "session_tree_budget_windows_v1",
@@ -61,6 +57,15 @@ MAIN_FEATURES = (
     TOOL_TIMING,  # tool durations in history and live frames
 )
 ABORT_EXPECTED = "abort_expected_delivery"
+# The memory review view (NM-260 R12) asks for these on its own controller
+# connection, never on the resident one, so an engine without them only
+# turns that view off.
+MEMORY_FEATURES = (
+    "projects",
+    "projects-memory-v2",
+    "project_writes_v1",
+    "state_read_v1",
+)
 EVENT_LIMIT = 200
 TOKEN_LIMIT = 5_000_000
 

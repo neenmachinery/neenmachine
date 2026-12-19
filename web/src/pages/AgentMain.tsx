@@ -1,11 +1,12 @@
 import { type KeyboardEvent, type RefObject, useEffect, useId, useRef, useState } from 'react'
-import { buttonStyle, Button, composing, Glyph, Note, PageHeader, SearchField, StateMessage, StatusBadge, useDesktop } from '../ui'
+import { buttonStyle, Button, composing, Glyph, IconButton, Menu, Note, PageHeader, SearchField, StateMessage, StatusBadge, useDesktop } from '../ui'
 import { Link, useNavigate } from 'react-router'
 import type { ReactNode } from 'react'
 import { useAgentPageContext } from '../AgentContextRef'
 import { useUrlParams } from '../urlParams'
 import { AgentAccounts } from './AgentAccounts'
 import { AgentHistory } from './AgentHistory'
+import { AgentMemory } from './AgentMemory'
 import { AgentWatchers } from './AgentWatchers'
 import { type BlockKind, limitReached, readReasoning, readStep, type SearchHit, searchMain, type Warning } from './agentMainApi'
 import { MainQueue } from './MainQueue'
@@ -152,17 +153,15 @@ function ignoreHeldKeys(event: KeyboardEvent) {
     && event.target.closest('[data-event]')) event.preventDefault()
 }
 
+// The panels that replace the thread under the header, in header order. A desktop shows each as a link; a phone folds
+// them into one menu so the title keeps its line.
+type Panel = 'watchers' | 'memory' | 'history'
+const panels: { panel: Panel; label: string }[] = [
+  { panel: 'watchers', label: 'watchers' }, { panel: 'memory', label: 'memory' }, { panel: 'history', label: 'legacy history' }]
+const panelLink = `button ${buttonStyle} h-target-pointer min-h-target-pointer pointer-coarse:h-target-coarse pointer-coarse:min-h-target-coarse`
+
 export function Component() {
   return <AgentMain />
-}
-
-// The panels that replace the thread, each opened by `/agent?<view>`.
-type View = 'watchers' | 'history'
-const views: [View, string][] = [['watchers', 'watchers'], ['history', 'legacy history']]
-function ViewLinks({ className }: { className: string }) {
-  return <nav aria-label="agent views" className={`flex flex-wrap items-center gap-1 ${className}`}>{views.map(([view, name]) =>
-    <Link key={view} to={`/agent?${view}`} data-agent-view={view}
-      className={`${buttonStyle} min-h-target-pointer pointer-coarse:min-h-target-coarse max-[700px]:min-h-target-coarse`}>{name}</Link>)}</nav>
 }
 
 export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode; fieldRef?: RefObject<HTMLTextAreaElement | null> }) {
@@ -171,22 +170,23 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   const desktop = useDesktop() && !compact
   const params = useUrlParams()
   const navigate = useNavigate()
-  const history = !compact && params.has('history')
-  const watchers = !compact && !history && params.has('watchers')
+  // `?history` wins over `?memory`, which wins over `?watchers`.
+  const panel: Panel | null = compact ? null : (['history', 'memory', 'watchers'] as const).find((name) => params.has(name)) ?? null
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState(false)
+  const openers = useRef(new Map<Panel, HTMLAnchorElement>())
+  const panelMenu = useRef<HTMLButtonElement>(null)
   const ownField = useRef<HTMLTextAreaElement>(null)
   const field = fieldRef ?? ownField
   const summary = useRef<HTMLElement | null>(null)
   const summaryRef = (el: HTMLElement | null) => { summary.current = el }
-  // Closing a panel returns focus to the link that opened it (the copy shown at this width).
-  const returning = useRef<View>(undefined)
+  // Closing a panel (its back button or browser Back) returns focus to what opened it: its link, or the phone's menu.
+  const shownPanel = useRef(panel)
   useEffect(() => {
-    if (!history && !watchers && returning.current) {
-      [...document.querySelectorAll<HTMLElement>(`[data-agent-view="${returning.current}"]`)].find((link) => link.getClientRects().length)?.focus()
-    }
-    returning.current = undefined
-  }, [history, watchers])
+    if (!panel && shownPanel.current) (desktop ? openers.current.get(shownPanel.current) : panelMenu.current)?.focus()
+    shownPanel.current = panel
+  }, [panel, desktop])
+  const close = () => navigate('/agent', { replace: true })
   const { active, queue } = thread
   const shown = status(thread)
   // The phone header names the block without its cause or reset: the composer line right below says those once.
@@ -208,15 +208,17 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
     <div className="mb-2 shrink-0 max-[700px]:px-gutter">
       <PageHeader title="main agent" description={<span className="inline-flex flex-wrap items-baseline gap-x-2">
         <span className="max-[700px]:hidden">one thread for web and imessage.</span> <StatusBadge tone={shown.tone} role="status" aria-live="polite">{badge}</StatusBadge>
-      </span>} action={!history && !watchers && <div className="flex items-center gap-1">
+      </span>} action={!panel && <div className="flex flex-wrap items-center gap-1">
         <AgentAccounts thread={thread} />
-        <ViewLinks className="max-[700px]:hidden" />
+        {desktop ? panels.map(({ panel, label }) => <Link key={panel} to={`/agent?${panel}`} className={panelLink}
+          ref={(el) => { if (el) openers.current.set(panel, el); else openers.current.delete(panel) }}>{label}</Link>)
+          : <Menu label="agent panels" trigger={<IconButton ref={panelMenu} aria-label="agent panels" title="agent panels"><Glyph name="more" /></IconButton>}>
+            {panels.map(({ panel, label }) => <button key={panel} type="button" onClick={() => navigate(`/agent?${panel}`)}>{label}</button>)}
+          </Menu>}
       </div>} />
-      {/* The phone keeps the title on one line: the view links take their own row below it. */}
-      {!history && !watchers && <ViewLinks className="-ms-[10px] min-[701px]:hidden" />}
     </div></>}
-    {history ? <AgentHistory onClose={() => { returning.current = 'history'; navigate('/agent', { replace: true }) }} />
-      : watchers ? <AgentWatchers onClose={() => { returning.current = 'watchers'; navigate('/agent', { replace: true }) }} /> : <>
+    {panel === 'history' ? <AgentHistory onClose={close} /> : panel === 'memory' ? <AgentMemory onClose={close} />
+      : panel === 'watchers' ? <AgentWatchers onClose={close} /> : <>
       {!compact && <div className="grid shrink-0 gap-2 bg-toolbar px-gutter py-1.5 [&_.search-field]:w-full [&_.search-field]:max-w-[26rem]">
         <SearchField label="search the main thread" placeholder="search the main thread" value={query} onChange={(value) => setQuery(value.slice(0, 200))} />
       </div>}

@@ -1,165 +1,12 @@
 """Private replay decoder for the main-thread runner."""
 
-import json
-import re
 from dataclasses import dataclass
 
 from .main_thread import ReplayTurn, ThreadInvariant
 from .steps import MAX_STEP_ROWS, Call, Reasoning, thinking_text
 
-ASSOCIATED = "notification_context_associated"
 # zeta 6074db7 HISTORY_GROUP_TRUNCATED (server/handlers/history_projection.py:70)
 HISTORY_GROUP_TRUNCATED = "[history group too large; truncated]"
-
-
-def z2_work(session, value):
-    if not isinstance(value, dict) or set(value) != {"kind", "id"}:
-        raise ValueError("invalid work")
-    kind, id = value["kind"], value["id"]
-    if isinstance(id, str):
-        if kind == "background_task" and re.fullmatch(r"task-[0-9a-f]{12}", id):
-            return kind, id
-        if (
-            kind == "child_run"
-            and len(id.encode()) <= 256
-            and id.startswith(session)
-            and re.fullmatch(r"(?::[1-9][0-9]*){1,64}", id[len(session) :])
-        ):
-            return kind, id
-    raise ValueError("invalid work")
-
-
-def z2_context(context_value):
-    if not isinstance(context_value, dict) or not {"data"} <= set(context_value) <= {
-        "data",
-        "label",
-    }:
-        raise ValueError("invalid context keys")
-    if "label" in context_value:
-        label = context_value["label"]
-        if (
-            not isinstance(label, str)
-            or not 1 <= len(label) <= 80
-            or not label.isprintable()
-        ):
-            raise ValueError("invalid context label")
-    count = 0
-
-    def visit(node, depth):
-        nonlocal count
-        count += 1
-        if count > 256:
-            raise ValueError("context count")
-        if type(node) is dict or type(node) is list:
-            if depth == 8:
-                raise ValueError("context depth")
-            if type(node) is dict:
-                for key, value in node.items():
-                    if type(key) is not str or len(key.encode()) > 128:
-                        raise ValueError("invalid context key")
-                    visit(key, depth + 1)
-                    visit(value, depth + 1)
-            else:
-                for value in node:
-                    visit(value, depth + 1)
-        elif type(node) is str:
-            if len(node.encode()) > 4096:
-                raise ValueError("context string too large")
-        elif node is not None and type(node) not in (bool, int, float):
-            raise ValueError("invalid context value")
-
-    visit(context_value["data"], 0)
-    encoded = json.dumps(
-        context_value,
-        allow_nan=False,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    if len(encoded.encode()) > 16384:
-        raise ValueError("context too large")
-    return encoded
-
-
-def notification_id(source):
-    if not isinstance(source, dict) or set(source) != {"notification_id"}:
-        raise ValueError("invalid notification source")
-    identity = source["notification_id"]
-    if not isinstance(identity, str) or not identity or not identity.isprintable():
-        raise ValueError("invalid notification ID")
-    return identity
-
-
-def association_items(session, data):
-    # Retain identifiable sources from a malformed batch, but invalidate them all.
-    items = data.get("items") if isinstance(data, dict) else None
-    if not isinstance(items, list):
-        return {}
-    valid = set(data) == {"items"} and 1 <= len(items) <= 256
-    found = {}
-    for item in items:
-        try:
-            source = notification_id(item["source"])
-        except KeyError, TypeError, ValueError:
-            valid = False
-            # Extra keys still identify which otherwise valid proof to reject.
-            raw = item.get("source") if isinstance(item, dict) else None
-            source = raw.get("notification_id") if isinstance(raw, dict) else None
-            if not isinstance(source, str) or not source:
-                continue
-        try:
-            cause = item["correlation_key"]
-            if (
-                set(item) != {"correlation_key", "work", "source"}
-                or not isinstance(cause, str)
-                or not cause
-                or not cause.isprintable()
-                or len(cause.encode()) > 256
-            ):
-                raise ValueError
-            proof = (cause, *z2_work(session, item["work"]))
-        except KeyError, TypeError, ValueError:
-            proof = None
-            valid = False
-        if found.setdefault(source, proof) != proof:
-            found[source] = None
-            valid = False
-    return found if valid else dict.fromkeys(found)
-
-
-def _branch_associations(session, rows, live):
-    found = {}
-    for row in rows:
-        if row.get("event") != ASSOCIATED:
-            continue
-        for source, proof in association_items(session, row.get("data")).items():
-            # Registration and ack owners can be invisible on the public wire;
-            # the derived system row carries their immutable owner-row identity.
-            key = (session, source)
-            if (
-                row.get("role") != "system"
-                or not row["id"].endswith(":" + ASSOCIATED)
-                or row["id"] == ":" + ASSOCIATED
-                or row.get("session_id", session) != session
-                or key in found
-                or live.get(key, proof) != proof
-            ):
-                proof = None
-            found[key] = proof
-    # One registration can be consumed only once. Reject all competing
-    # sources before any turn can claim the durable local cause.
-    by_work = {}
-    for key, proof in found.items():
-        if proof is not None:
-            by_work.setdefault(proof[1:], []).append(key)
-    for keys in by_work.values():
-        if len(keys) > 1:
-            for key in keys:
-                found[key] = None
-    return found
-
-
-_KINDS = {"child_run": "agent_completion", "background_task": "task_exited"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,8 +16,6 @@ class Owner:
     kind: str  # "delivery", "interrupted", "wake", or "empty"
     delivery_id: str | None = None
     turn_id: str | None = None
-    starts: tuple = ()  # the wake's own turn_start rows
-    cards: tuple = ()  # every notification card in the part
     replies: tuple[tuple[str, str], ...] = ()
     steps: tuple[Call | Reasoning, ...] = ()  # ReplayTurn.steps
 
@@ -189,8 +34,7 @@ def classify_segment(segment, turn_id, active, idle):
     rows without delivery_id do not change that. A turn_start for another
     turn before the input is an abandoned wake (cancelled by a send before
     its publish, or crashed): zeta never writes its terminal, so it is no
-    evidence and its sources stay uncorrelated unless a later wake consumes
-    them. A hard crash writes no terminal for a delivery either, and after
+    evidence of a turn. A hard crash writes no terminal for a delivery either, and after
     restart zeta can start a wake or accept the next send; that later opener
     ends the crashed delivery's part. zeta commits served_turn_end before it
     reports idle, so an idle open-tail delivery crashed too; one that is no
@@ -289,7 +133,6 @@ def _delivery_owner(rows, opened, interrupted):
     return Owner(
         "interrupted" if interrupted else "delivery",
         rows[opened]["delivery_id"],
-        cards=_cards(rows),
         replies=replies,
         steps=steps,
     )
@@ -307,22 +150,16 @@ def _wake_owner(segment, turn_id):
         raise ThreadInvariant("history wake/terminal mismatch")
     if turn_id is None and not any(row.get("role") == "assistant" for row in segment):
         _transcript(segment)  # validate, even when nothing is projected
-        return Owner("empty", cards=_cards(segment))
+        return Owner("empty")
     opened = own[0] if own else (starts[-1][0] if starts else 0)
     _transcript(segment[:opened])
     replies, steps = _transcript(segment[opened:])
     return Owner(
         "wake",
         turn_id=turn_id,
-        starts=tuple(segment[i] for i in own),
-        cards=_cards(segment),
         replies=replies,
         steps=steps,
     )
-
-
-def _cards(rows):
-    return tuple(row for row in rows if "notification" in row)
 
 
 def _start_id(row):
@@ -517,65 +354,17 @@ def _segments(rows, active, idle):
         yield part, owner, None
 
 
-def _turn_associations(session, owner, proofs, ambiguous):
-    # The active history's public notification rows link sources to this turn.
-    # Optional turn_start evidence must agree, but cannot substitute for a source row.
-    sources = {}
-    for row in owner.cards:
-        data = row["notification"]
-        if (
-            not isinstance(data, dict)
-            or row.get("session_id", session) != session
-            or row.get("role") != "system"
-            or row["id"] in sources
-            or row["id"] in ambiguous
-        ):
-            return ()
-        sources[row["id"]] = data.get("kind", "agent_completion")
-    if owner.starts:
-        try:
-            (start,) = owner.starts
-            cause = start["data"]["cause"]
-            if not isinstance(cause, list):
-                return ()
-            evidence = {item["notification_id"]: item["kind"] for item in cause}
-            if len(cause) != len(evidence) or evidence != sources:
-                return ()
-        except KeyError, ValueError, TypeError:
-            return ()
-    associations = []
-    for source, kind in sources.items():
-        proof = proofs.get((session, source))
-        if not proof or _KINDS[proof[1]] != kind:
-            return ()
-        associations.append((source, *proof))
-    return tuple(associations)
+def completed_turns(rows, cursor, active, idle):
+    """The ended turns after `cursor` to project, and the new cursor.
 
-
-def completed_turns(session, rows, cursor, live, active, idle):
-    """Resolve association ownership branch-globally before projecting terminals.
-
-    Returns the turns to project, the new cursor, the running turn, and the
-    open tail's owner. An open-tail wake is not proof of a running turn: zeta
-    can commit a wake's turn_start and then abandon it. The running turn
-    (terminal "running") is the open tail of a busy session, a delivery or a
-    wake, or None: only its decided interim replies are texted while it runs.
-    `active` and `idle` are as for classify_segment.
+    Returns the turns, the new cursor (the last row of the last ended part),
+    and the open tail's owner. `active` and `idle` are as for
+    classify_segment.
     """
-    proofs = _branch_associations(session, rows, live)
     *ended, last = _segments(rows, active, idle)
-    seen, ambiguous = set(), set()
-    for _, owner, _ in (*ended, last):
-        for row in owner.cards:
-            if row["id"] in seen:
-                ambiguous.add(row["id"])
-            seen.add(row["id"])
     _, tail_owner, _ = last
     if tail_owner.kind == "interrupted":
         ended.append(last)
-    # Only new foreground terminals need delivery/approval effects. Historical
-    # wakes are reconsidered because a late owner can be appended after their
-    # cursor. The cursor is the last row of the last ended part.
     past_cursor = not any(row["id"] == cursor for row in rows)
     turns, cursor_after = [], None
     for part, owner, end in ended:
@@ -589,37 +378,17 @@ def completed_turns(session, rows, cursor, live, active, idle):
             )
             cursor_after = part[-1]["id"]
         else:
-            wake = owner.delivery_id is None
             turn = ReplayTurn(
                 end["data"]["turn_id"],
                 end["data"]["reason"],
                 owner.delivery_id,
                 owner.replies,
-                _turn_associations(session, owner, proofs, ambiguous) if wake else (),
                 owner.steps,
             )
             cursor_after = end["id"]
-        if past_cursor or turn.associations:
+        if past_cursor:
             turns.append((turn, part))
         past_cursor |= any(row["id"] == cursor for row in part) or (
             cursor_after == cursor
         )
-    running = None
-    if not idle and tail_owner.kind == "delivery":
-        running = ReplayTurn(
-            None,
-            "running",
-            tail_owner.delivery_id,
-            tail_owner.replies,
-            steps=tail_owner.steps,
-        )
-    elif not idle and tail_owner.kind == "wake" and tail_owner.turn_id:
-        running = ReplayTurn(
-            tail_owner.turn_id,
-            "running",
-            None,
-            tail_owner.replies,
-            _turn_associations(session, tail_owner, proofs, ambiguous),
-            tail_owner.steps,
-        )
-    return turns, cursor_after, running, tail_owner
+    return turns, cursor_after, tail_owner

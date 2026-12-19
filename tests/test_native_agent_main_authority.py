@@ -548,4 +548,4 @@ def test_genuine_duplicate_tool_call_still_raises(change):
     else:
         carrier["content"].append({"type": "text", "text": "reply"})
     with pytest.raises(ThreadInvariant, match="duplicate history tool call"):
-        completed_turns("root", history, None, {}, "delivery", True)
+        completed_turns(history, None, "delivery", True)

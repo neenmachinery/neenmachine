@@ -7,23 +7,28 @@ import { Button, Checkbox, Input, Note, StateMessage, StatusBadge, buttonStyle }
 import { useUrlParams } from '../urlParams'
 import { useRead } from './AgentHistory'
 import {
-  createWatcher, deleteWatcher, type DryRun, MainRefusal, pauseWatcher, readWatcher, readWatchers, readWatchHits, replaceWatcher,
+  createWatcher, deleteWatcher, type DryRun, type HitMessage, MainRefusal, pauseWatcher, readWatcher, readWatchers, readWatchHits, replaceWatcher,
   testWatcher, type WatchHit, type Watcher, type WatcherFilter, type WatcherRow, type WatcherSpec,
 } from './agentMainApi'
 
 const panel = (params: Record<string, string> = {}) => `/agent?${new URLSearchParams({ watchers: '', ...params })}`
-const failure = (error: unknown, fallback: string) => error instanceof MainRefusal ? error.message : fallback
+// The refusal sentence the server wrote for a typed refusal, in the view's lowercase; else a generic one (a raw HTTP
+// error has no code).
+const failure = (error: unknown, fallback: string) => error instanceof MainRefusal && error.code
+  ? error.message.charAt(0).toLowerCase() + error.message.slice(1) : fallback
 const code = (error: unknown) => error instanceof MainRefusal ? error.code : ''
-const outcomeTone = { delivered: 'good', refused_admission: 'warn', judge_unavailable: 'warn', judge_rejected: 'neutral', gap: 'bad' } as const
+const outcomeTone = { delivered: 'good', refused_admission: 'warn', delivery_failed: 'bad', judge_unavailable: 'warn', judge_rejected: 'neutral', gap: 'bad' } as const
 const label = (value: string) => value.replace(/_/g, ' ')
 const fieldLabel = 'font-mono text-2xs font-medium text-muted'
 const areaStyle = 'input box-border w-full min-h-(--spacing-target-coarse) resize-y rounded-control border border-line-control bg-canvas p-[8px] font-mono text-base text-fg placeholder:text-muted [@media(max-width:700px)]:text-input-touch pointer-coarse:text-input-touch focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)'
 // Inputs take the textareas' border: one look for every field of the form.
 const inputBox = 'border! border-line-control bg-canvas!'
+const linkButton = `button ${buttonStyle} h-target-pointer min-h-target-pointer pointer-coarse:h-target-coarse pointer-coarse:min-h-target-coarse max-[700px]:h-target-coarse max-[700px]:min-h-target-coarse`
 const rowLink = 'grid min-w-0 grid-cols-[minmax(0,1fr)] min-h-[47px] gap-1 px-gutter py-2 text-fg no-underline outline-none focus-visible:focus-indicator focus-visible:outline-offset-[-2px] hover:bg-hover pointer-coarse:min-h-target-coarse'
 
 // One report line for the last write: what happened, and for a stale view, the way to read it again.
-function useWrite(reread: () => void) {
+// `read again` replaces itself, so `home` names where focus goes instead.
+function useWrite(reread: () => void, home: () => void) {
   const [pending, setPending] = useState(false)
   const [outcome, setOutcome] = useState<{ tone: 'good' | 'warn' | 'danger'; text: string; stale?: true }>()
   const line = useRef<HTMLParagraphElement>(null)
@@ -52,7 +57,7 @@ function useWrite(reread: () => void) {
     className={`m-0 flex min-h-target-pointer flex-wrap items-center gap-x-3 gap-y-1 px-gutter font-mono text-xs outline-none focus-visible:focus-indicator empty:hidden ${
       outcome?.tone === 'danger' ? 'text-danger' : outcome?.tone === 'warn' ? 'text-orange' : 'text-muted'}`}>
     {outcome && <span className="min-w-0 wrap-anywhere">{outcome.text}</span>}
-    {outcome?.stale && <Button onClick={() => { setOutcome(undefined); reread() }}>read again</Button>}
+    {outcome?.stale && <Button onClick={() => { home(); setOutcome(undefined); reread() }}>read again</Button>}
   </p>
   return { pending, run, report, clear: () => setOutcome(undefined) }
 }
@@ -188,6 +193,14 @@ function judgeText(judge: WatchHit['judge']) {
   return typeof judge.probability === 'number' ? `judge ${judge.probability.toFixed(2)}` : null
 }
 
+// Whether the agent texted in the hit's turn: the trace's last step.
+function texted(messages: HitMessage[]) {
+  if (!messages.length) return 'not texted'
+  const sent = messages.filter((message) => message.acknowledged_at).length
+  const count = messages.length === 1 ? 'a message' : `${messages.length} messages`
+  return sent === messages.length ? `texted ${count}` : `texted ${count} (${messages.length - sent} not yet accepted by the phone line)`
+}
+
 function HitRow({ hit }: { hit: WatchHit }) {
   const judge = judgeText(hit.judge)
   return <li className="grid gap-1 px-gutter py-2 odd:bg-stripe">
@@ -200,18 +213,22 @@ function HitRow({ hit }: { hit: WatchHit }) {
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-xs">
       <Link to={`/activity?id=${hit.activity_id}`} className="inline-flex min-h-target-pointer items-center text-fg underline decoration-line-strong underline-offset-[.2em] outline-none hover:decoration-current focus-visible:focus-indicator pointer-coarse:min-h-target-coarse">
         {hit.outcome === 'gap' ? `missing events before ${hit.activity_id}` : `activity event ${hit.activity_id}`}</Link>
+      {/* The transcript has no per-event anchor to link to, so the event is named as text. */}
       {hit.main_event_id && <span className="min-w-0 text-muted wrap-anywhere">main thread event {hit.main_event_id}</span>}
+      {hit.main_event_id && hit.messages && <span className="min-w-0 text-muted wrap-anywhere">{texted(hit.messages)}</span>}
     </div>
     {hit.detail && <p className="m-0 text-2xs text-muted wrap-anywhere">{hit.detail}</p>}
   </li>
 }
 
-function Hits({ id, attempt }: { id: number; attempt: number }) {
+function Hits({ id, name, attempt }: { id: number; name: string; attempt: number }) {
   const [pages, setPages] = useState<WatchHit[][]>([])
   const [next, setNext] = useState<number | null>(null)
   const [more, setMore] = useState<'loading' | 'failed'>()
-  const { value, error, retry } = useRead((signal) => readWatchHits(id, null, signal), `${id}-${attempt}`)
-  useEffect(() => { setPages([]); setNext(value?.next_before ?? null) }, [value])
+  // A re-read keeps the shown hits until the new first page is in.
+  const { value, latest, error, retry } = useRead((signal) => readWatchHits(id, null, signal), `${id}-${attempt}`)
+  useEffect(() => { if (value) { setPages([]); setNext(value.next_before) } }, [value])
+  const heading = useRef<HTMLHeadingElement>(null)
   const older = async () => {
     if (!next || more === 'loading') return
     setMore('loading')
@@ -222,46 +239,59 @@ function Hits({ id, attempt }: { id: number; attempt: number }) {
       setMore(undefined)
     } catch { setMore('failed') }
   }
-  if (error) return <StateMessage role="alert" message="cannot load the hits." action={<Button onClick={retry}>retry</Button>} />
-  if (!value) return <p className="m-0 px-gutter py-2 text-xs text-muted">loading hits…</p>
-  const hits = [value.hits, ...pages].flat()
-  if (!hits.length) return <p className="m-0 px-gutter py-2 text-xs text-muted">no hits yet.</p>
+  const title = <h4 ref={heading} tabIndex={-1} className="m-0 bg-toolbar px-gutter py-1.5 font-mono text-sm font-medium outline-none focus-visible:focus-indicator focus-visible:outline-offset-[-2px]">
+    hits <span className="font-normal text-muted">newest first</span></h4>
+  if (error) return <>{title}<StateMessage role="alert" message="cannot load the hits." action={<Button aria-label={`retry the hits of ${name}`}
+    onClick={() => { heading.current?.focus({ preventScroll: true }); retry() }}>retry</Button>} /></>
+  const shown = value ?? latest
+  if (!shown) return <>{title}<p className="m-0 px-gutter py-2 text-xs text-muted">loading hits…</p></>
+  const hits = [shown.hits, ...pages].flat()
+  if (!hits.length) return <>{title}<p className="m-0 px-gutter py-2 text-xs text-muted">no hits yet.</p></>
   return <>
+    {title}
     <ol className="m-0 list-none p-0">{hits.map((hit) => <HitRow key={hit.id} hit={hit} />)}</ol>
-    {next && <div className="px-gutter py-2"><Button busy={more === 'loading'} onClick={() => void older()}>
+    {next && <div className="px-gutter py-2"><Button busy={more === 'loading'} aria-label={more === 'failed' ? `retry the older hits of ${name}` : `older hits of ${name}`} onClick={() => void older()}>
       {more === 'failed' ? 'older hits failed to load. retry' : more === 'loading' ? 'loading…' : 'older hits'}</Button></div>}
   </>
 }
 
-function Detail({ id, onBack }: { id: number; onBack: () => void }) {
+function Detail({ id, onBack }: { id: number; onBack: (notice?: string) => void }) {
   const [attempt, setAttempt] = useState(0)
   const reread = () => setAttempt((n) => n + 1)
   const { value, error, retry } = useRead<Watcher>((signal) => readWatcher(id, signal), `${id}-${attempt}`)
   const [shown, setShown] = useState<Watcher>()
   const [editing, setEditing] = useState(false)
   const [confirming, setConfirming] = useState(false)
-  const write = useWrite(reread)
+  // The confirm step replaces the delete button: focus moves to `confirm delete`, and back to `delete` on `keep it`.
+  const confirm = useRef<HTMLButtonElement>(null)
+  const deleter = useRef<HTMLButtonElement>(null)
+  useEffect(() => { if (confirming) confirm.current?.focus() }, [confirming])
   const heading = useRef<HTMLHeadingElement>(null)
-  useEffect(() => { setShown(value) }, [value])
-  useEffect(() => { heading.current?.focus({ preventScroll: true }) }, [])
+  const home = () => heading.current?.focus({ preventScroll: true })
+  const write = useWrite(reread, home)
+  // A re-read keeps showing the watcher until the new read is in.
+  useEffect(() => { if (value) setShown(value) }, [value])
+  useEffect(home, [])
   const watcher = shown ?? value
   const bar = <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 bg-toolbar px-gutter py-2">
-    <Button onClick={onBack}>back to watchers</Button>
+    <Button onClick={() => onBack()}>back to watchers</Button>
     <h3 ref={heading} tabIndex={-1} className="m-0 min-w-0 flex-1 font-mono text-base/[21px] font-normal wrap-anywhere outline-none focus-visible:focus-indicator focus-visible:outline-offset-3 max-[700px]:order-last max-[700px]:basis-full">
       {watcher?.name ?? 'watcher'}</h3>
   </div>
-  if (error) return <>{bar}<StateMessage role="alert" message="cannot load this watcher. it may be deleted." action={<Button onClick={retry}>retry</Button>} /></>
+  if (error) return <>{bar}<StateMessage role="alert" message="cannot load this watcher. it may be deleted."
+    action={<Button onClick={() => { home(); retry() }}>retry</Button>} /></>
   if (!watcher) return <>{bar}<StateMessage message="loading the watcher…" /></>
   const toggle = () => void write.run(() => pauseWatcher(watcher.id, watcher.version, watcher.enabled).then(setShown),
     watcher.enabled ? 'paused. it skips new events until you resume it.' : 'resumed. it reads new events again.')
-  const remove = () => void write.run(() => deleteWatcher(watcher.id, watcher.version), 'deleted. its hits stay as its trace.', onBack)
+  const remove = () => void write.run(() => deleteWatcher(watcher.id, watcher.version), 'deleted.',
+    () => onBack(`${watcher.name} deleted. its hits stay as its trace.`))
   return <>
     {bar}
     {write.report}
     <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-label={`watcher ${watcher.name}`} tabIndex={0}>
       {editing ? <WatcherForm watcher={watcher} onCancel={() => setEditing(false)} onSaved={(saved) => {
         setShown(saved); setEditing(false); write.clear()
-        requestAnimationFrame(() => heading.current?.focus({ preventScroll: true }))
+        requestAnimationFrame(home)
       }} /> : <div className="grid gap-3 px-gutter py-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2 font-mono text-2xs text-muted">
           <StatusBadge tone={watcher.enabled ? 'good' : 'warn'}>{watcher.enabled ? 'enabled' : 'paused'}</StatusBadge>
@@ -278,24 +308,26 @@ function Detail({ id, onBack }: { id: number; onBack: () => void }) {
             : <span className="text-muted">none: every filtered event is a hit</span>}</dd>
         </dl>
         <div className="flex flex-wrap items-center gap-1">
-          <Button onClick={() => { setConfirming(false); write.clear(); setEditing(true) }}>edit</Button>
-          <Button busy={write.pending} onClick={toggle}>{watcher.enabled ? 'pause' : 'resume'}</Button>
+          <Button aria-label={`edit ${watcher.name}`} onClick={() => { setConfirming(false); write.clear(); setEditing(true) }}>edit</Button>
+          <Button busy={write.pending} aria-label={`${watcher.enabled ? 'pause' : 'resume'} ${watcher.name}`} onClick={toggle}>{watcher.enabled ? 'pause' : 'resume'}</Button>
           {confirming ? <>
-            <Button className="danger" busy={write.pending} onClick={remove}>confirm delete</Button>
-            <Button className="ghost" onClick={() => setConfirming(false)}>keep it</Button>
-          </> : <Button className="danger" onClick={() => setConfirming(true)}>delete</Button>}
+            <Button ref={confirm} className="danger" busy={write.pending} aria-label={`confirm delete of ${watcher.name}`} onClick={remove}>confirm delete</Button>
+            <Button className="ghost" aria-label={`keep ${watcher.name}`} onClick={() => { setConfirming(false); requestAnimationFrame(() => deleter.current?.focus()) }}>keep it</Button>
+          </> : <Button ref={deleter} className="danger" aria-label={`delete ${watcher.name}`} onClick={() => setConfirming(true)}>delete</Button>}
         </div>
       </div>}
-      <h4 className="m-0 bg-toolbar px-gutter py-1.5 font-mono text-sm font-medium">hits <span className="font-normal text-muted">newest first</span></h4>
-      <Hits id={watcher.id} attempt={attempt} />
+      <Hits id={watcher.id} name={watcher.name} attempt={attempt} />
     </div>
   </>
 }
 
 // `returnTo`: the row a closed detail opened from takes focus once the list is read again (else the panel title).
-function WatcherList({ source, kind, attempt, returnTo }: { source: string; kind: string; attempt: number; returnTo: () => HTMLElement | null }) {
-  const { value: rows, error, retry } = useRead<WatcherRow[]>(readWatchers, `list-${attempt}`)
-  useEffect(() => { if (rows || error) returnTo()?.focus() }, [rows, error])
+function WatcherList({ source, kind, attempt, returnTo, home }: {
+  source: string; kind: string; attempt: number; returnTo: () => HTMLElement | null; home: () => void
+}) {
+  // A re-read keeps the shown rows (and the scroll) until the new list is in.
+  const { value, latest: rows, error, retry } = useRead<WatcherRow[]>(readWatchers, `list-${attempt}`)
+  useEffect(() => { if (value || error) returnTo()?.focus() }, [value, error])
   const shown = rows?.filter((row) => (!source || row.filter.source === source)
     && (!kind || !row.filter.kinds.length || row.filter.kinds.includes(kind)))
   const scope = [source, kind].filter(Boolean).join(' · ')
@@ -304,8 +336,8 @@ function WatcherList({ source, kind, attempt, returnTo }: { source: string; kind
       and the agent decides whether to text you. a watcher never texts by itself.</Note>
     {scope && <p className="m-0 flex flex-wrap items-center gap-x-3 px-gutter pb-2 font-mono text-xs text-muted">
       <span className="wrap-anywhere">watchers for {scope}</span>
-      <Link to={panel()} replace className={`${buttonStyle} ghost`}>show all</Link></p>}
-    {error ? <StateMessage role="alert" message="cannot load watchers." action={<Button onClick={retry}>retry</Button>} />
+      <Link to={panel()} replace className={`${linkButton} ghost`}>show all</Link></p>}
+    {error ? <StateMessage role="alert" message="cannot load watchers." action={<Button onClick={() => { home(); retry() }}>retry</Button>} />
       : !shown ? <StateMessage message="loading watchers…" />
       : !shown.length ? <StateMessage message={scope ? `no watcher reads ${scope} yet.` : 'no watchers yet. create one, or ask the agent to watch something.'} />
       : <ol className="m-0 list-none p-0">{shown.map((row) => <li key={row.id} className="odd:bg-stripe">
@@ -335,24 +367,31 @@ export function AgentWatchers({ onClose }: { onClose: () => void }) {
   const creating = open === 'new'
   const [attempt, setAttempt] = useState(0)
   // What a closed detail or form returns focus to: its row, else the panel title. Nothing on the first open.
-  const opener = useRef<number | 'title'>(undefined)
+  const opener = useRef<number | 'title' | 'notice'>(undefined)
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => { heading.current?.focus({ preventScroll: true }) }, [])
-  useEffect(() => { if (id || creating) opener.current = id ?? 'title' }, [id, creating])
+  useEffect(() => { if (id || creating) { opener.current = id ?? 'title'; setNotice('') } }, [id, creating])
   const returnTo = () => {
     const target = opener.current
     opener.current = undefined
     if (target === undefined) return null
+    if (target === 'notice') return noticeLine.current
     return (target !== 'title' && document.querySelector<HTMLAnchorElement>(`[data-watcher="${target}"]`)) || heading.current
   }
-  const back = () => { setAttempt((n) => n + 1); navigate(panel(), { replace: true }) }
+  // A delete reports on the list it returns to; the report takes focus once the list is read.
+  const [notice, setNotice] = useState('')
+  const noticeLine = useRef<HTMLParagraphElement>(null)
+  const back = (message = '') => {
+    if (message) opener.current = 'notice'
+    setNotice(message); setAttempt((n) => n + 1); navigate(panel(), { replace: true })
+  }
   const scoped = Object.fromEntries(Object.entries({ source, kind }).filter(([, value]) => value))
   return <section className="flex min-h-0 flex-1 flex-col" aria-labelledby="agent-watchers-title">
     <div className={`flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-toolbar px-gutter py-2 ${id ? 'hidden' : ''}`}>
       <h2 id="agent-watchers-title" ref={heading} tabIndex={-1} className="m-0 font-mono text-base/[21px] font-normal outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
         watchers</h2>
       <div className="flex flex-wrap items-center gap-1">
-        {!creating && <Link to={panel({ watchers: 'new', ...scoped })} className={buttonStyle}>new watcher</Link>}
+        {!creating && <Link to={panel({ watchers: 'new', ...scoped })} className={linkButton}>new watcher</Link>}
         <Button onClick={onClose}>back to main agent</Button>
       </div>
     </div>
@@ -361,6 +400,7 @@ export function AgentWatchers({ onClose }: { onClose: () => void }) {
         <WatcherForm source={source} kind={kind} onCancel={back}
           onSaved={(saved) => navigate(panel({ watchers: String(saved.id) }), { replace: true })} />
       </div>
-      : <WatcherList source={source} kind={kind} attempt={attempt} returnTo={returnTo} />}
+      : <>{notice && <p ref={noticeLine} tabIndex={-1} role="status" className="m-0 flex min-h-target-pointer items-center px-gutter font-mono text-xs text-muted outline-none wrap-anywhere focus-visible:focus-indicator">
+        {notice}</p>}<WatcherList source={source} kind={kind} attempt={attempt} returnTo={returnTo} home={() => heading.current?.focus({ preventScroll: true })} /></>}
   </section>
 }

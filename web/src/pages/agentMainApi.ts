@@ -4,7 +4,7 @@ import type { ContextRef, Conversation, Message, ReasoningDetail, StepDetail, To
 
 const api = '/agent/api'
 
-export type Channel = 'web' | 'imessage'
+export type Channel = 'web' | 'imessage' | 'host'
 // `dispatching` is sent to zeta but not yet running; it can no longer be cancelled, only stopped.
 export type QueueItem = {
   event_id: string; channel: Channel; state: 'queued' | 'dispatching' | 'running'; position: number | null
@@ -59,11 +59,11 @@ const isMessage = (body: any): body is Message => text(body?.id) && text(body.te
   && nullableText(body.delivery_id) && [null, 'sent', 'delivery_unknown'].includes(body.state)
   && (body.context == null || (text(body.context.kind) && text(body.context.id) && text(body.context.label)))
   && absentOr(body.attachment, (value: any) => text(value?.artifact_id) && text(value.name) && text(value.mime) && count(value.size))
-const isItem = (body: any): body is QueueItem => text(body?.event_id) && ['web', 'imessage'].includes(body.channel)
+const isItem = (body: any): body is QueueItem => text(body?.event_id) && ['web', 'imessage', 'host'].includes(body.channel)
   && ['queued', 'dispatching', 'running'].includes(body.state) && (body.position === null || count(body.position))
   && text(body.preview) && text(body.sent_at) && typeof body.abort_requested === 'boolean'
 const isQueue = (body: any): body is QueueState => list(body?.queue, isItem) && (body.active === null || isItem(body.active))
-  && (body.ended == null || (text(body.ended.event_id) && ['web', 'imessage'].includes(body.ended.channel) && text(body.ended.reason)
+  && (body.ended == null || (text(body.ended.event_id) && ['web', 'imessage', 'host'].includes(body.ended.channel) && text(body.ended.reason)
     && [null, 'web', 'imessage'].includes(body.ended.requested_by)))
 const isStatus = (body: any): body is RunnerStatus => body?.state === 'ready'
   || (body?.state === 'blocked' && text(body.cause) && nullableText(body.reset_at ?? null))
@@ -199,10 +199,13 @@ export type Watcher = WatcherSpec & {
   id: number; enabled: boolean; created_by: 'agent' | 'operator'; version: number; created_at: string; updated_at: string
 }
 export type WatcherRow = Watcher & { last_hit_at: string | null; hits_24h: number }
-export const hitOutcomes = ['delivered', 'refused_admission', 'judge_unavailable', 'judge_rejected', 'gap'] as const
+export const hitOutcomes = ['delivered', 'refused_admission', 'delivery_failed', 'judge_unavailable', 'judge_rejected', 'gap'] as const
+// `messages`: what the agent texted in the turn of the hit's main-thread event, when the server reports it.
+export type HitMessage = { id: string; created_at: string; acknowledged_at: string | null }
 export type WatchHit = {
   id: number; watcher_id: number; watcher_version: number; activity_id: number; source: string; external_id: string
   outcome: typeof hitOutcomes[number]; judge: Record<string, unknown> | null; detail: string | null; main_event_id: string | null; created_at: string
+  messages?: HitMessage[]
 }
 export type DryRun = { checked: number; matched: { id: number; kind: string | null; title: string | null; occurred_at: string | null }[] }
 
@@ -214,6 +217,7 @@ const isWatcher = (row: any): row is Watcher => count(row?.id) && text(row.name)
 const isHit = (row: any): row is WatchHit => count(row?.id) && count(row.watcher_id) && count(row.watcher_version)
   && count(row.activity_id) && text(row.source) && text(row.external_id) && hitOutcomes.includes(row.outcome)
   && (row.judge === null || typeof row.judge === 'object') && nullableText(row.detail) && nullableText(row.main_event_id) && text(row.created_at)
+  && (row.messages === undefined || list(row.messages, (m) => text(m?.id) && text(m.created_at) && nullableText(m.acknowledged_at)))
 
 export const readWatchers = (signal: AbortSignal) => get<{ watchers: WatcherRow[] }>('/watchers', signal,
   (body) => list(body?.watchers, (row) => nullableText(row?.last_hit_at) && count(row.hits_24h) && isWatcher(row))).then(({ watchers }) => watchers)
@@ -230,3 +234,47 @@ export const deleteWatcher = (id: number, version: number) =>
   post<unknown>(`/watchers/${id}?version=${version}`, 200, (body) => body?.deleted === true, undefined, 'DELETE')
 export const testWatcher = (filter: WatcherFilter) => post<DryRun>('/watchers/test', 200, (body) => count(body?.checked)
   && list(body.matched, (row) => count(row?.id) && nullableText(row.kind) && nullableText(row.title) && nullableText(row.occurred_at)), filter)
+
+// ---- memory review (NM-260 R12): what the hosted agent remembers --------------------------------------------------
+export type MemoryEntry = {
+  id: string; summary: string; automatic: boolean; accepted: boolean
+  source_session_id: string | null; created_at: string | null; updated_at: string | null
+}
+export type MemoryKind = { key: string; name: string; description: string; entries: MemoryEntry[] }
+export type MemoryOverview = { project_id: string; revision: string; profile: string | null; kinds: MemoryKind[]; other: MemoryEntry[] }
+export type MemorySource = { session_id: string; seq_start: number; seq_end: number; observed_at: string | null }
+export type MemoryOperation = { type: string; automatic: boolean; reason: string; entry_ids: string[] }
+export type MemoryVersion = { version: string; created_at: string | null; kind: string; operations: MemoryOperation[] }
+export type MemoryEntryDetail = MemoryEntry & { body: string; truncated: boolean; sources: MemorySource[]; versions: MemoryVersion[] }
+export type MemoryVersionDetail = MemoryVersion & { diff: string; diff_truncated: boolean; sources: MemorySource[] }
+export type MemoryPrompt = { session_id: string; block: string | null; bytes: number | null; cap: number; last_resume_at: string | null }
+export type MemoryChange = { op: 'accept' | 'resolve' | 'undo'; revision: string; target: string }
+
+const isMemoryEntry = (row: any): boolean => text(row?.id) && text(row.summary) && flag(row.automatic)
+  && flag(row.accepted) && nullableText(row.source_session_id) && nullableText(row.created_at) && nullableText(row.updated_at)
+const isSource = (row: any) => text(row?.session_id) && count(row.seq_start) && count(row.seq_end) && nullableText(row.observed_at)
+const isVersion = (row: any): boolean => text(row?.version) && nullableText(row.created_at) && text(row.kind)
+  && list(row.operations, (op) => text(op?.type) && flag(op.automatic) && text(op.reason) && list(op.entry_ids, text))
+
+// A refused memory read carries its code (`turn_running`, `memory_unsupported`, ...) like a refused write.
+const memoryRead = <T,>(path: string, signal: AbortSignal, valid: (body: any) => boolean) =>
+  call(`/memory${path}`, { signal }, 20_000, async (response) => {
+    if (response.ok) return readJson<T>(response, valid)
+    const error = await response.json().catch(() => null)
+    throw new MainRefusal(response.status, text(error?.code) ? error.code : '', error?.retryable === true,
+      text(error?.detail) ? error.detail : `request failed (${response.status})`)
+  })
+
+export const readMemory = (signal: AbortSignal) => memoryRead<MemoryOverview>('', signal, (body) => text(body?.revision)
+  && list(body.kinds, (kind) => text(kind?.key) && text(kind.name) && text(kind.description) && list(kind.entries, isMemoryEntry))
+  && list(body.other, isMemoryEntry))
+export const readMemoryEntry = (id: string, signal: AbortSignal) => memoryRead<MemoryEntryDetail>(`/entries/${encodeURIComponent(id)}`, signal,
+  (body) => isMemoryEntry(body) && text(body.body) && flag(body.truncated) && list(body.sources, isSource) && list(body.versions, isVersion))
+export const readMemoryLog = (signal: AbortSignal) => memoryRead<{ versions: MemoryVersion[] }>('/log', signal,
+  (body) => list(body?.versions, isVersion)).then(({ versions }) => versions)
+export const readMemoryVersion = (id: string, signal: AbortSignal) => memoryRead<MemoryVersionDetail>(`/log/${encodeURIComponent(id)}`, signal,
+  (body) => isVersion(body) && text(body.diff) && flag(body.diff_truncated) && list(body.sources, isSource))
+export const readMemoryPrompt = (signal: AbortSignal) => memoryRead<MemoryPrompt>('/prompt', signal, (body) => text(body?.session_id)
+  && nullableText(body.block) && (body.bytes === null || count(body.bytes)) && count(body.cap) && nullableText(body.last_resume_at))
+export const changeMemory = (body: MemoryChange) =>
+  post<{ revision: string }>('/memory/changes', 200, (result) => text(result?.revision), body)

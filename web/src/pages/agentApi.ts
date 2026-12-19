@@ -34,9 +34,10 @@ export type ReasoningDetail = { text: string; provider_summary: boolean }
 export type Message = {
   id: string; role: 'user' | 'assistant' | 'tool' | 'reasoning' | 'notice'; text: string
   context?: ContextLabel | null
+  // state 'sent' on a main-thread assistant row: texted to the operator with message().
   delivery_id: string | null; state: 'sent' | 'delivery_unknown' | null; tool: Tool | null
   reasoning?: ReasoningFields | null
-  // A reply.attach row: the artifact the agent attached to its reply.
+  // A message() attachment row: the artifact the agent texted.
   attachment?: Attachment
 }
 export type Attachment = { artifact_id: string; name: string; mime: string; size: number }

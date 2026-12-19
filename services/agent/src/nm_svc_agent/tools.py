@@ -7,7 +7,7 @@ import secrets
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
-from . import media, reply_thread, tapback, watch_tools
+from . import message_tool, tapback, watch_tools
 from .registry import (
     ALLOWLIST,
     MAX_BODY,
@@ -21,55 +21,64 @@ from .registry import (
 
 MCP_PATH = "/agent/api/mcp"
 NM_QUERY, NM_WRITE, NM_DESCRIBE = "nm_query", "nm_write", "nm_describe"
+MESSAGE = message_tool.NAME
 # The nm_write actions this process answers itself, by name: each module has
 # `prepare`, `DESCRIPTION`, and `SCHEMA`.
-HOST_ACTIONS = {
-    media.ATTACH: media,
-    reply_thread.THREAD: reply_thread,
-    tapback.REACT: tapback,
-    **watch_tools.ACTIONS,
-}
+HOST_ACTIONS = {tapback.REACT: tapback, **watch_tools.ACTIONS}
 
 
 def definitions():
     return [
         {
-            "name": tool,
-            "description": description,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    field: {
-                        "type": "string",
-                        "enum": [
-                            row.name
-                            for row in ALLOWLIST
-                            if kind is None or row.kind is kind
-                        ]
-                        + (list(HOST_ACTIONS) if kind is not QUERY else []),
-                    },
-                }
-                | ({"params": {"type": "object"}} if kind else {}),
-                "required": [field, "params"] if kind else [field],
-                "additionalProperties": False,
-            },
-            "annotations": {"readOnlyHint": kind is not WRITE},
-        }
-        for tool, kind, field, description in (
-            (
-                NM_QUERY,
-                QUERY,
-                "resource",
-                "Read an allowed resource. See nm_describe for params.",
-            ),
-            (
-                NM_WRITE,
-                WRITE,
-                "action",
-                "Run an allowed action. See nm_describe for params.",
-            ),
-            (NM_DESCRIBE, None, "name", "Show one allowed name's parameter schema."),
-        )
+            "name": MESSAGE,
+            "description": message_tool.DESCRIPTION,
+            "inputSchema": message_tool.SCHEMA,
+            "annotations": {"readOnlyHint": False},
+        },
+        *(
+            {
+                "name": tool,
+                "description": description,
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        field: {
+                            "type": "string",
+                            "enum": [
+                                row.name
+                                for row in ALLOWLIST
+                                if kind is None or row.kind is kind
+                            ]
+                            + (list(HOST_ACTIONS) if kind is not QUERY else []),
+                        },
+                    }
+                    | ({"params": {"type": "object"}} if kind else {}),
+                    "required": [field, "params"] if kind else [field],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": kind is not WRITE},
+            }
+            for tool, kind, field, description in (
+                (
+                    NM_QUERY,
+                    QUERY,
+                    "resource",
+                    "Read an allowed resource. See nm_describe for params.",
+                ),
+                (
+                    NM_WRITE,
+                    WRITE,
+                    "action",
+                    "Run an allowed action. See nm_describe for params.",
+                ),
+                (
+                    NM_DESCRIBE,
+                    None,
+                    "name",
+                    "Show one allowed name's parameter schema.",
+                ),
+            )
+        ),
     ]
 
 
@@ -89,7 +98,7 @@ def selection(tool, args):
 def failure(code, name=None, *, issues=(), read_after=None, detail=None):
     kind = (
         WRITE
-        if name in HOST_ACTIONS
+        if name in HOST_ACTIONS or name == MESSAGE
         else next((row.kind for row in ALLOWLIST if row.name == name), None)
         if type(name) is str
         else None
@@ -106,6 +115,10 @@ def failure(code, name=None, *, issues=(), read_after=None, detail=None):
             "no_active_event": "Only while answering an event: no event is active.",
             "not_texted": "Only for an event that came by text.",
             "no_message": "A tapback started this event, not a text; reply in words.",
+            "unknown_event": "reply_to must be the event_id of a text, from its host context.",
+            "imessage_disabled": "The iMessage channel is off: nothing can be texted.",
+            "empty_text": "Write the text to send.",
+            "text_too_long": f"The text is over {message_tool.MAX_MESSAGE_CHARS} characters.",
             "path_refused": "Attach a regular file under the agent workspace or data directory, not a secret.",
             "too_large": "The file is over 25 MB.",
             "unsupported_type": "Attach a JPEG, PNG, GIF, HEIC, WebP, PDF, CSV, text, vCard, or iCalendar file.",
@@ -130,6 +143,8 @@ def failure(code, name=None, *, issues=(), read_after=None, detail=None):
             if kind
             else "Use a name from tools/list, then call nm_describe."
         )
+        if name == MESSAGE:
+            error["hint"] = "Check the message arguments against its schema."
     elif code == "wrong_tool" and kind:
         error["hint"] = f"Use {NM_WRITE if kind is WRITE else NM_QUERY}."
     if read_after:
@@ -212,8 +227,19 @@ class Tools:
             try:
                 kind = params.get("name")
                 args = params.get("arguments")
-                name, values = selection(kind, args)
-                if kind == NM_WRITE:
+                name, values = (
+                    (MESSAGE, args) if kind == MESSAGE else selection(kind, args)
+                )
+                if kind == MESSAGE:
+                    validated = message_tool.prepare(values)
+                    value = (
+                        await self.mutate(validated, headers)
+                        if self.mutate
+                        else {"error": "engine_unavailable"}
+                    )
+                    if not (isinstance(value, dict) and "error" in value):
+                        value = {"ok": True, "receipt": value}
+                elif kind == NM_WRITE:
                     validated = (
                         HOST_ACTIONS[name].prepare(values)
                         if name in HOST_ACTIONS
@@ -259,7 +285,9 @@ class Tools:
                 value = failure(
                     "result_too_large",
                     name,
-                    read_after=validated.read_after if kind == NM_WRITE else None,
+                    read_after=validated.read_after
+                    if kind in (NM_WRITE, MESSAGE)
+                    else None,
                 )
                 text = json.dumps(value)
             result = {
