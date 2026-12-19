@@ -222,6 +222,20 @@ export const logoutMcp = (revision: string, name: string) => post<McpList>(serve
 export const testMcp = (revision: string, name: string) =>
   post<{ status: string; tool_count: number }>(server(name, 'test'), 200, (body) => text(body?.status) && count(body.tool_count), { revision }, { ms: 320_000 })
 
+// NM-260 M3: OAuth sign-in for one server at a time. Only the start reply carries the provider URL; never keep it.
+export type McpSignInState = 'idle' | 'starting' | 'pending' | 'succeeded' | 'failed' | 'cancelled' | 'expired' | 'ended'
+export type McpSignIn = { name?: string; state: McpSignInState; submitted?: boolean }
+export type McpSignInStart = McpSignIn & { provider: string; authorization_url: string; expires_in: number }
+const signInStates = ['idle', 'starting', 'pending', 'succeeded', 'failed', 'cancelled', 'expired', 'ended']
+const isSignIn = (body: any) => signInStates.includes(body?.state) && absentOr(body.name, text) && absentOr(body.submitted, flag)
+export const readMcpSignIn = (signal: AbortSignal) => get<McpSignIn>('/mcp-servers/sign-in', signal, isSignIn)
+// zeta discovers and registers before it replies (up to about 40 s).
+export const startMcpSignIn = (revision: string, name: string) => post<McpSignInStart>(server(name, 'sign-in'), 202,
+  (body) => body?.state === 'pending' && text(body.provider) && text(body.authorization_url), { revision }, { ms: 75_000 })
+export const submitMcpSignIn = (name: string, callback_url: string) =>
+  post<McpSignIn>(server(name, 'sign-in/callback'), 202, isSignIn, { callback_url })
+export const cancelMcpSignIn = (name: string) => post<McpSignIn>(server(name, 'sign-in'), 200, isSignIn, undefined, { method: 'DELETE' })
+
 // ---- watchers (NM-260): stored filters over the activity stream; a hit is handed to the agent as an event ----------
 export type WatcherFilter = { source: string; kinds: string[]; match: Record<string, string>; exclude: Record<string, string> }
 export type WatcherJudge = { question: string; threshold: number }
