@@ -308,7 +308,7 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
         <aside className={!showQueueAside && !queueColumn ? 'sr-only' : 'grid min-h-0 min-w-0 content-start gap-3 overflow-y-auto overscroll-contain pb-3 max-h-[28dvh] [main_&]:min-[1100px]:max-h-none [main_&]:min-[1100px]:col-start-2 [main_&]:min-[1100px]:row-span-2 [main_&]:min-[1100px]:row-start-1 [main_&]:min-[1100px]:border-s [main_&]:min-[1100px]:border-line-soft [main_&]:min-[1100px]:pt-2 max-[700px]:pb-1'} aria-label="queue">
           {summarySlot && <div className="px-gutter">
             {idle
-              ? <p ref={summaryRef} tabIndex={-1} className="m-0 box-border flex min-h-target-pointer items-center px-2 font-mono text-xs text-muted tabular-nums outline-none focus-visible:focus-indicator pointer-coarse:min-h-target-coarse max-[700px]:min-h-target-coarse">queue · idle</p>
+              ? <p ref={summaryRef} tabIndex={-1} className="m-0! box-border flex min-h-target-pointer items-center px-2 font-mono text-xs text-muted tabular-nums outline-none focus-visible:focus-indicator pointer-coarse:min-h-target-coarse max-[700px]:min-h-target-coarse">queue · idle</p>
               : <Button ref={summaryRef} className="w-full justify-between! px-2! no-underline! max-[700px]:min-h-target-coarse" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
                 <span className="min-w-0 text-start wrap-anywhere tabular-nums">queue · {counts}</span>
                 <span className={`shrink-0 transition-transform duration-150 motion-reduce:transition-none ${expanded ? 'rotate-90' : ''}`} aria-hidden="true"><Glyph name="chevron" /></span>
