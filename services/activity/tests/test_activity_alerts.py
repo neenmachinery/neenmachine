@@ -1,6 +1,7 @@
 import json
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from nm_core import github as gh
@@ -125,13 +126,16 @@ def test_first_observation_of_an_already_stale_backup_is_silent(checks):
     assert checks() == []
 
 
-def _run(run_id: int, name: str, conclusion: str | None, status="completed") -> dict:
+def _run(
+    run_id: int, name: str, conclusion: str | None, status="completed", event="push"
+) -> dict:
     return {
         "id": run_id,
         "name": name,
         "head_sha": "1" * 40,
         "status": status,
         "conclusion": conclusion,
+        "event": event,
         "repository": {"full_name": _REPO},
     }
 
@@ -153,7 +157,10 @@ def ci(tmp_path, monkeypatch):
         assert endpoint.startswith(f"repos/{_REPO}/actions/runs?branch=main")
         if isinstance(runs, Exception):
             raise runs
-        return {"workflow_runs": list(reversed(runs))}, {}
+        # GitHub's `event` query key keeps only runs of that trigger.
+        query = parse_qs(urlsplit(endpoint).query)
+        kept = [r for r in runs if r["event"] in query.get("event", [r["event"]])]
+        return {"workflow_runs": list(reversed(kept))}, {}
 
     monkeypatch.setattr(gh, "_get", get)
 
@@ -180,6 +187,15 @@ def test_ci_fires_once_per_workflow_color_change(ci):
     assert poll(_run(9, "new-workflow", "failure")) == ["ci_fixed", "ci_failed"]
     assert _stored("github")[-1][1] == {"workflow": "docs", "run_id": 7}
     assert len(sent) == 9, "one GET of the newest page per repo per poll"
+
+
+def test_fork_pull_request_run_from_a_branch_named_main_is_not_main_ci(ci):
+    poll, _ = ci
+    assert poll(_run(1, "ci", "success")) == []
+    assert poll(_run(2, "ci", "failure", event="pull_request")) == [], (
+        "a fork's pull_request run on its own main is not main CI"
+    )
+    assert poll(_run(3, "ci", "success")) == []
 
 
 def test_legacy_events_cursor_is_kept_and_ci_starts_silent(ci, monkeypatch):

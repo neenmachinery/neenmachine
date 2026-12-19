@@ -265,7 +265,9 @@ def _poll_ci(previous: dict) -> tuple[list[Event], dict]:
     for repo in github.repos:
         old = previous.get(repo, {})
         try:
-            runs = github.workflow_runs(repo, branch=_CI_BRANCH, newest_only=True)
+            runs = github.workflow_runs(
+                repo, branch=_CI_BRANCH, event="push", newest_only=True
+            )
         except GitHubError:
             _LOG.warning("skipping CI activity for one repo: could not read runs")
             state[repo] = old

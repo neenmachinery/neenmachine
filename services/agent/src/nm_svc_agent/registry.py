@@ -67,6 +67,9 @@ ALLOWLIST = (
     Route("artifact_trash.list", QUERY, "artifacts", "GET", "/trash", "List recoverable artifacts.", query="q limit offset"),
     Route("activity.list", QUERY, "activity", "GET", "/events", "List activity events.", policy="activity", query="source kind q limit before"),
     Route("activity.get", QUERY, "activity", "GET", "/events/{id}/detail", "Show activity detail."),
+    Route("watch.list", QUERY, "agent", "GET", "/watchers", "List your watchers.", query="limit offset"),
+    Route("watch.get", QUERY, "agent", "GET", "/watchers/{id}", "Show a watcher with its version."),
+    Route("watch.hits", QUERY, "agent", "GET", "/watchers/{id}/hits", "List a watcher's hits, newest first.", query="limit before"),
     Route("ticket.comment.create", WRITE, "tasks", "POST", "/tickets/{key}/comments", "Add a ticket comment.", policy="comment", read_after="ticket.comments"),
     Route("ticket.update", WRITE, "tasks", "PATCH", "/tickets/{key}", "Update a ticket at its version.", policy="ticket_patch", read_after="ticket.get"),
     Route("artifact.trash", WRITE, "artifacts", "DELETE", "/files/{id}", "Move an artifact to recoverable trash.", policy="trash", read_after="artifact_trash.list", reversible=True, restore="artifact.restore", variants=(("folders", "/folders/{id}"),)),
@@ -116,6 +119,12 @@ PROFILES = MappingProxyType(
                 + " boards board scene elements entries records changes result summary text operation_id revision cursor next_before width height x y angle points strokeColor backgroundColor strokeWidth opacity fontSize originalText groupIds isDeleted"
             ).split()
         ),
+        "agent": frozenset(
+            (
+                _COMMON
+                + " watchers hits enabled created_by filter judge source kinds match exclude question threshold watcher_id watcher_version activity_id external_id outcome detail main_event_id passed probability error next_before"
+            ).split()
+        ),
         "activity": frozenset(
             (
                 _COMMON
@@ -124,6 +133,10 @@ PROFILES = MappingProxyType(
         ),
     }
 )
+
+# Keys whose value is kept whole (a {field path: pattern} map whose keys no
+# profile can list); only its string values pass.
+VERBATIM = MappingProxyType({"agent": frozenset({"match", "exclude"})})
 
 _POLICIES = frozenset(
     [
@@ -219,13 +232,15 @@ _MODELS = MappingProxyType(
 
 
 def _routes(service):
-    module = import_module(f"nm_svc_{service}.app")
-    # Artifacts' ASGI entry point dispatches to this FastAPI app.
-    app = module.api if service == "artifacts" else module.app
+    if service == "agent":
+        # The agent's own API router: the registry runs inside the agent app.
+        routes = import_module("nm_svc_agent.main_api").router.routes
+    else:
+        module = import_module(f"nm_svc_{service}.app")
+        # Artifacts' ASGI entry point dispatches to this FastAPI app.
+        routes = (module.api if service == "artifacts" else module.app).routes
     return tuple(
-        r
-        for r in iter_route_contexts(app.routes)
-        if isinstance(r.original_route, APIRoute)
+        r for r in iter_route_contexts(routes) if isinstance(r.original_route, APIRoute)
     )
 
 
@@ -843,7 +858,12 @@ class Registry:
                 }
         if not isinstance(value, (dict, list)):
             return _failure(row, 503)
-        return _cap(_project(value, fields=PROFILES[row.service]), row.read_after)
+        projected = _project(
+            value,
+            fields=PROFILES[row.service],
+            verbatim=VERBATIM.get(row.service, frozenset()),
+        )
+        return _cap(projected, row.read_after)
 
 
 def _cap(value, read_after=""):
@@ -876,17 +896,25 @@ def _failure(row, status):
     return {"error": "upstream_unavailable" if status >= 500 else "read_failed"}
 
 
-def _project(value, depth=0, *, fields):
+def _project(value, depth=0, *, fields, verbatim=frozenset()):
     if depth > 6:
         return None
     if isinstance(value, dict):
         return {
-            k: _project(v, depth + 1, fields=fields)
+            k: {
+                str(name)[:100]: rule[:4000]
+                for name, rule in v.items()
+                if isinstance(rule, str)
+            }
+            if k in verbatim and isinstance(v, dict)
+            else _project(v, depth + 1, fields=fields, verbatim=verbatim)
             for k, v in value.items()
             if k in fields
         }
     if isinstance(value, list):
-        return [_project(v, depth + 1, fields=fields) for v in value[:30]]
+        return [
+            _project(v, depth + 1, fields=fields, verbatim=verbatim) for v in value[:30]
+        ]
     return value[:4000] if isinstance(value, str) else value
 
 

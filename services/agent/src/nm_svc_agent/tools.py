@@ -7,7 +7,7 @@ import secrets
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
-from . import media, reply_thread, tapback
+from . import media, reply_thread, tapback, watch_tools
 from .registry import (
     ALLOWLIST,
     MAX_BODY,
@@ -27,6 +27,7 @@ HOST_ACTIONS = {
     media.ATTACH: media,
     reply_thread.THREAD: reply_thread,
     tapback.REACT: tapback,
+    **watch_tools.ACTIONS,
 }
 
 
@@ -85,7 +86,7 @@ def selection(tool, args):
     return args[field], args.get("params")
 
 
-def failure(code, name=None, *, issues=(), read_after=None):
+def failure(code, name=None, *, issues=(), read_after=None, detail=None):
     kind = (
         WRITE
         if name in HOST_ACTIONS
@@ -109,10 +110,14 @@ def failure(code, name=None, *, issues=(), read_after=None):
             "too_large": "The file is over 25 MB.",
             "unsupported_type": "Attach a JPEG, PNG, GIF, HEIC, WebP, PDF, CSV, text, vCard, or iCalendar file.",
             "upload_failed": "The file could not be stored as an artifact.",
+            "limit": "The watcher limit is reached; delete or reuse one.",
+            "name_taken": "Another watcher has this name.",
         }.get(code, code.replace("_", " ").capitalize() + "."),
     }
     if kind:
         error["name"] = name
+    if detail:
+        error["detail"] = detail
     if code == "invalid_params":
         error["issues"] = issues or [
             {
@@ -242,7 +247,10 @@ class Tools:
                     value = self.registry.describe(name)
                 if isinstance(value, dict) and isinstance(value.get("error"), str):
                     value = failure(
-                        value["error"], name, read_after=value.get("read_after")
+                        value["error"],
+                        name,
+                        read_after=value.get("read_after"),
+                        detail=value.get("detail"),
                     )
             except RegistryError as exc:
                 value = failure(exc.code, exc.name, issues=exc.issues)

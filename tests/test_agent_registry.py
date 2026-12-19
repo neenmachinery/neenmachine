@@ -44,6 +44,9 @@ CASES = [
     ("artifact_trash.list", "artifacts", "GET", "/trash", {}, "/trash?limit=20", None),
     ("activity.list", "activity", "GET", "/events", {"before": "7"}, "/events?limit=20&before=7", None),
     ("activity.get", "activity", "GET", "/events/{id}/detail", {"id": "7"}, "/events/7/detail", None),
+    ("watch.list", "agent", "GET", "/watchers", {"offset": 20}, "/watchers?limit=20&offset=20", None),
+    ("watch.get", "agent", "GET", "/watchers/{id}", {"id": "3"}, "/watchers/3", None),
+    ("watch.hits", "agent", "GET", "/watchers/{id}/hits", {"id": "3", "before": 9}, "/watchers/3/hits?limit=20&before=9", None),
     ("ticket.comment.create", "tasks", "POST", "/tickets/{key}/comments", {"key": "NM-231", "body": "comment"}, "/tickets/NM-231/comments", {"body": "comment"}),
     ("ticket.update", "tasks", "PATCH", "/tickets/{key}", {"key": "NM-231", "version": 2, "title": " changed ", "arc_id": None}, "/tickets/NM-231", {"version": 2, "title": "changed", "arc_id": None}),
     ("artifact.trash", "artifacts", "DELETE", "/files/{id}", {"id": "file", "kind": "files"}, "/files/file", None),
@@ -110,9 +113,9 @@ def test_exact_allowlist_matrix(registry):
         for path in (r.path, *(path for _, path in r.variants))
     }
     assert actual == {case[:4] for case in CASES}
-    assert sum(registry.is_query(r.name) for r in reg.ALLOWLIST) == 21
+    assert sum(registry.is_query(r.name) for r in reg.ALLOWLIST) == 24
     assert sum(registry.is_write(r.name) for r in reg.ALLOWLIST) == 11
-    assert len(actual) == len(CASES) == 35
+    assert len(actual) == len(CASES) == 38
     for service in reg.PROFILES:
         routes = reg._routes(service)
         for _, s, method, path in actual:
@@ -467,7 +470,8 @@ Router.lifespan = forbidden
 from nm_svc_agent.registry import Registry, PROFILES
 Registry({m.name: m for m in discover(Path.cwd())})
 assert not (scratch / "data").exists()
-assert all(f"nm_svc_{s}.app" in sys.modules for s in PROFILES)
+assert all(f"nm_svc_{s}.app" in sys.modules for s in PROFILES if s != "agent")
+assert "nm_svc_agent.main_api" in sys.modules
 assert not {"nm_svc_agent.app", "nm_svc_dashboard.app"} & sys.modules.keys()
 """,
             str(tmp_path),

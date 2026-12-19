@@ -619,7 +619,7 @@ def test_memory_profile_refuses_running_engine_and_switches_once(tmp_path, monke
     monkeypatch.setattr(
         agent_zeta,
         "_private_zeta",
-        lambda repo, d: (executable, agent_zeta._environment(d)),
+        lambda repo, d: (executable, agent_zeta.zeta_environment(d)),
     )
     profile = ["zeta"]
     calls = []
