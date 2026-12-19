@@ -9,11 +9,19 @@ the agent decides.
 Hit outcomes:
 - `delivered`: the main thread accepted the event (`main_event_id`).
 - `refused_admission`: the main thread refused it (daily admission; `detail`).
+- `delivery_failed`: the main thread rejected the event as invalid (its
+  kind, key, or payload; `detail`). It is not retried: the same event would
+  fail again, and the runner goes on to the next one.
 - `judge_unavailable`: the judge failed, timed out, or is out of its daily
   calls; recorded and not delivered.
 - `judge_rejected`: the judge answered below the watcher's threshold.
 - `gap`: activity ids are missing between two events the runner read
   (deleted or pruned before it read them).
+- `suppressed_cooldown`: the watcher's cooldown (a built-in's dedupe per
+  key, `Cooldown`) delivered a failure of the same key less than its
+  `minutes` ago; recorded and not delivered.
+- `recovery_not_needed`: a recovery event whose key has no delivered failure
+  since its last delivered recovery; recorded and not delivered.
 
 Dedupe: one hit per `(watcher_id, source, external_id)`, beside the activity
 stream's own `UNIQUE(source, external_id)`.
@@ -50,10 +58,24 @@ MAX_WIDE_REPEATS = 1
 OUTCOMES = (
     "delivered",
     "refused_admission",
+    "delivery_failed",
     "judge_unavailable",
     "judge_rejected",
     "gap",
+    "suppressed_cooldown",
+    "recovery_not_needed",
 )
+
+# No foreign key to watchers: a deleted watcher's hits stay as its trace;
+# AUTOINCREMENT never gives its id to a new watcher.
+_HITS = f"""CREATE TABLE IF NOT EXISTS watch_hits (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, watcher_id INTEGER NOT NULL,
+        watcher_version INTEGER NOT NULL, activity_id INTEGER NOT NULL,
+        source TEXT NOT NULL, external_id TEXT NOT NULL, judge_json TEXT,
+        outcome TEXT NOT NULL CHECK (outcome IN ({",".join(f"'{o}'" for o in OUTCOMES)})),
+        detail TEXT, main_event_id TEXT, created_at TEXT NOT NULL,
+        UNIQUE(watcher_id, source, external_id)
+    )"""
 
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS watchers (
@@ -64,23 +86,22 @@ _SCHEMA = (
         created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
         filter_json TEXT NOT NULL, judge_json TEXT
     )""",
+    # Per watcher and cooldown key: when its last failure was delivered, and
+    # whether one was delivered since the key's last delivered recovery.
+    """CREATE TABLE IF NOT EXISTS watch_cooldowns (
+        watcher_id INTEGER NOT NULL, key TEXT NOT NULL, failure_at TEXT NOT NULL,
+        open INTEGER NOT NULL CHECK (open IN (0,1)), PRIMARY KEY (watcher_id, key)
+    )""",
     # One row: the last activity id the runner finished, and the judge's calls
     # on `judge_day` (UTC).
     """CREATE TABLE IF NOT EXISTS watch_cursor (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
         activity_id INTEGER NOT NULL, judge_day TEXT, judge_calls INTEGER NOT NULL DEFAULT 0
     )""",
-    # No foreign key to watchers: a deleted watcher's hits stay as its trace;
-    # AUTOINCREMENT never gives its id to a new watcher.
-    f"""CREATE TABLE IF NOT EXISTS watch_hits (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, watcher_id INTEGER NOT NULL,
-        watcher_version INTEGER NOT NULL, activity_id INTEGER NOT NULL,
-        source TEXT NOT NULL, external_id TEXT NOT NULL, judge_json TEXT,
-        outcome TEXT NOT NULL CHECK (outcome IN ({",".join(f"'{o}'" for o in OUTCOMES)})),
-        detail TEXT, main_event_id TEXT, created_at TEXT NOT NULL,
-        UNIQUE(watcher_id, source, external_id)
-    )""",
-    "CREATE INDEX IF NOT EXISTS watch_hits_watcher ON watch_hits(watcher_id, id)",
+    _HITS,
+)
+_HITS_INDEX = (
+    "CREATE INDEX IF NOT EXISTS watch_hits_watcher ON watch_hits(watcher_id, id)"
 )
 
 
@@ -188,6 +209,35 @@ class Judge(BaseModel):
     threshold: Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 
 
+class Cooldown(BaseModel):
+    """Dedupe per key, set only on built-in watchers (not part of Spec).
+
+    The key is the event's source, its failure kind (a recovery kind maps to
+    the failure kind it ends), and the values of the `key` fields. A failure
+    is suppressed while the same key's last delivered failure is less than
+    `minutes` old. A recovery is delivered, at any time, when a failure of
+    its key was delivered since the key's last delivered recovery; otherwise
+    it is not needed. It never caps texts: it only drops repeats."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    minutes: Annotated[int, Field(ge=1, le=1440)]
+    key: Annotated[list[FieldPath], Field(min_length=1, max_length=4)]
+    # Recovery kind -> the failure kind it ends.
+    recover: dict[
+        Annotated[str, StringConstraints(min_length=1, max_length=64)],
+        Annotated[str, StringConstraints(min_length=1, max_length=64)],
+    ] = {}
+
+    def key_of(self, event) -> tuple[str, bool]:
+        """(the event's cooldown key, whether it is a recovery)."""
+        kind = event.get("kind")
+        values = [_field(event, path) for path in self.key]
+        failure = self.recover.get(kind, kind)
+        key = json.dumps([event.get("source"), failure, *values], ensure_ascii=False)
+        return key, kind in self.recover
+
+
 class Spec(BaseModel):
     """What a writer sets; the store owns id, version, owner, and times."""
 
@@ -246,6 +296,25 @@ def initialize():
     with closing(connect("agent")) as db, transaction(db, write=True):
         for statement in _SCHEMA:
             db.execute(statement)
+        _widen_outcomes(db)
+        db.execute(_HITS_INDEX)
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(watchers)")}
+        if "cooldown_json" not in columns:
+            db.execute("ALTER TABLE watchers ADD COLUMN cooldown_json TEXT")
+
+
+def _widen_outcomes(db):
+    """Rebuild a `watch_hits` table whose CHECK lacks an outcome of OUTCOMES
+    (it was created by an older release); rows and ids stay."""
+    sql = db.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='watch_hits'"
+    ).fetchone()[0]
+    if all(f"'{outcome}'" in sql for outcome in OUTCOMES):
+        return
+    db.execute("ALTER TABLE watch_hits RENAME TO watch_hits_old")
+    db.execute(_HITS)
+    db.execute("INSERT INTO watch_hits SELECT * FROM watch_hits_old")
+    db.execute("DROP TABLE watch_hits_old")
 
 
 def _watcher(row) -> dict:
@@ -259,6 +328,7 @@ def _watcher(row) -> dict:
         "updated_at": row["updated_at"],
         "filter": json.loads(row["filter_json"]),
         "judge": json.loads(row["judge_json"]) if row["judge_json"] else None,
+        "cooldown": json.loads(row["cooldown_json"]) if row["cooldown_json"] else None,
     }
 
 
@@ -289,9 +359,15 @@ def _name_free(db, name, id=None):
         raise WatcherError("name_taken", f"a watcher named {name} exists")
 
 
-def create(value, *, created_by: Literal["agent", "operator"]) -> dict:
+def _cooldown(value) -> str:
+    return Cooldown.model_validate(value).model_dump_json()
+
+
+def create(value, *, created_by: Literal["agent", "operator"], cooldown=None) -> dict:
+    """`cooldown` (a Cooldown value) is set only by built-ins."""
     spec = parse_spec(value)
     filter_json, judge_json = _encode(spec)
+    cooldown_json = None if cooldown is None else _cooldown(cooldown)
     with closing(connect("agent")) as db, transaction(db, write=True):
         if db.execute("SELECT count(*) FROM watchers").fetchone()[0] >= MAX_WATCHERS:
             raise WatcherError("limit", f"at most {MAX_WATCHERS} watchers")
@@ -299,9 +375,9 @@ def create(value, *, created_by: Literal["agent", "operator"]) -> dict:
         at = now()
         cursor = db.execute(
             """INSERT INTO watchers
-            (name,created_by,created_at,updated_at,filter_json,judge_json)
-            VALUES (?,?,?,?,?,?)""",
-            (spec.name, created_by, at, at, filter_json, judge_json),
+            (name,created_by,created_at,updated_at,filter_json,judge_json,cooldown_json)
+            VALUES (?,?,?,?,?,?,?)""",
+            (spec.name, created_by, at, at, filter_json, judge_json, cooldown_json),
         )
         return _watcher(_get(db, cursor.lastrowid))
 
@@ -320,15 +396,15 @@ def _set(id, version, columns):
         return _watcher(_get(db, id))
 
 
-def update(id: int, version: int, value) -> dict:
-    """Replace the name, filter, and judge of watcher `id` at `version`."""
+def update(id: int, version: int, value, *, cooldown=None) -> dict:
+    """Replace the name, filter, and judge of watcher `id` at `version`. Its
+    cooldown stays unless `cooldown` is given (only built-ins set one)."""
     spec = parse_spec(value)
     filter_json, judge_json = _encode(spec)
-    return _set(
-        id,
-        version,
-        {"name": spec.name, "filter_json": filter_json, "judge_json": judge_json},
-    )
+    columns = {"name": spec.name, "filter_json": filter_json, "judge_json": judge_json}
+    if cooldown is not None:
+        columns["cooldown_json"] = _cooldown(cooldown)
+    return _set(id, version, columns)
 
 
 def pause(id: int, version: int, paused: bool = True) -> dict:
@@ -340,6 +416,7 @@ def delete(id: int, version: int) -> None:
     with closing(connect("agent")) as db, transaction(db, write=True):
         _at(db, id, version)
         db.execute("DELETE FROM watchers WHERE id=?", (id,))
+        db.execute("DELETE FROM watch_cooldowns WHERE watcher_id=?", (id,))
 
 
 def get(id: int) -> dict:
@@ -378,22 +455,34 @@ def list_watchers(*, enabled_only=False, stats=False) -> list[dict]:
 def _hit(row) -> dict:
     hit = dict(row)
     hit["judge"] = json.loads(hit.pop("judge_json") or "null")
+    hit["messages"] = json.loads(hit["messages"])
     return hit
 
 
 def hits(watcher_id: int | None = None, *, before: int | None = None, limit=50):
-    """Hits newest first, of one watcher or all, below hit id `before`."""
+    """Hits newest first, of one watcher or all, below hit id `before`.
+
+    `messages` is the trace's last step: each `message` the agent sent in the
+    turn of the hit's main-thread event (`main_thread_messages.event_id`),
+    with `acknowledged_at` set once the phone line accepted it."""
     filters, params = [], []
     if watcher_id is not None:
-        filters.append("watcher_id=?")
+        filters.append("h.watcher_id=?")
         params.append(watcher_id)
     if before is not None:
-        filters.append("id<?")
+        filters.append("h.id<?")
         params.append(before)
     where = "WHERE " + " AND ".join(filters) if filters else ""
     with closing(connect("agent")) as db, transaction(db):
         rows = db.execute(
-            f"SELECT * FROM watch_hits {where} ORDER BY id DESC LIMIT ?",
+            f"""SELECT h.*, (
+                SELECT json_group_array(json_object(
+                    'id', m.id, 'created_at', m.created_at,
+                    'acknowledged_at', m.acknowledged_at))
+                FROM (SELECT * FROM main_thread_messages
+                      WHERE event_id=h.main_event_id ORDER BY seq) m
+            ) AS messages
+            FROM watch_hits h {where} ORDER BY h.id DESC LIMIT ?""",
             (*params, limit),
         ).fetchall()
     return [_hit(row) for row in rows]
@@ -428,13 +517,56 @@ def seen(watcher_id, source, external_id) -> bool:
         )
 
 
+def held(watcher_id, cooldown: Cooldown, key, recovery) -> tuple[str, str] | None:
+    """(outcome, detail) when the cooldown holds this event back; None to
+    deliver it."""
+    with closing(connect("agent")) as db, transaction(db):
+        row = db.execute(
+            "SELECT failure_at, open FROM watch_cooldowns WHERE watcher_id=? AND key=?",
+            (watcher_id, key),
+        ).fetchone()
+    if recovery:
+        if row is not None and row["open"]:
+            return None
+        return (
+            "recovery_not_needed",
+            "no failure of this key was delivered since its last recovery",
+        )
+    since = datetime.now(UTC) - timedelta(minutes=cooldown.minutes)
+    if row is not None and datetime.fromisoformat(row["failure_at"]) > since:
+        return (
+            "suppressed_cooldown",
+            f"a failure of this key was delivered at {row['failure_at']} "
+            + f"(cooldown {cooldown.minutes} min)",
+        )
+    return None
+
+
+def _cool(db, hit, at):
+    """Record a delivered hit's cooldown key: a failure opens the key and
+    starts its cooldown; a recovery closes it."""
+    key, recovery = hit["cooldown"]
+    if recovery:
+        db.execute(
+            "UPDATE watch_cooldowns SET open=0 WHERE watcher_id=? AND key=?",
+            (hit["watcher_id"], key),
+        )
+        return
+    db.execute(
+        """INSERT INTO watch_cooldowns VALUES (?,?,?,1)
+        ON CONFLICT(watcher_id, key) DO UPDATE SET failure_at=excluded.failure_at, open=1""",
+        (hit["watcher_id"], key, at),
+    )
+
+
 def commit(hits, activity_id=None) -> None:
     """Write `hits` and, when given, move the cursor to `activity_id`, in one
-    transaction. A hit already recorded for its key stays as it is."""
+    transaction. A hit already recorded for its key stays as it is; a new
+    delivered hit with a cooldown key records it."""
     with closing(connect("agent")) as db, transaction(db, write=True):
         at = now()
         for hit in hits:
-            db.execute(
+            inserted = db.execute(
                 """INSERT OR IGNORE INTO watch_hits
                 (watcher_id,watcher_version,activity_id,source,external_id,judge_json,
                  outcome,detail,main_event_id,created_at)
@@ -451,7 +583,9 @@ def commit(hits, activity_id=None) -> None:
                     hit.get("main_event_id"),
                     at,
                 ),
-            )
+            ).rowcount
+            if inserted and hit["outcome"] == "delivered" and hit.get("cooldown"):
+                _cool(db, hit, at)
         if activity_id is not None:
             _advance(db, activity_id)
 

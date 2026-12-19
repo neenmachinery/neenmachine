@@ -12,6 +12,7 @@ from nm_core.web import REPO_ROOT
 from nm_svc_agent import registry as reg
 from nm_svc_agent import watchers
 from nm_svc_agent.main_api import router
+from nm_svc_agent.main_thread import MainThread
 from nm_svc_agent.registry import RegistryError
 from nm_svc_agent.tools import MCP_PATH, NM_WRITE, Tools
 from nm_svc_agent.watch_tools import ACTIONS, CREATE, DELETE, PAUSE, UPDATE
@@ -26,6 +27,7 @@ def spec(name, **filter):
 
 @pytest.fixture
 def store():
+    asyncio.run(MainThread.open())  # hits read main_thread_messages
     watchers.initialize()
 
 

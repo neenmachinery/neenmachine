@@ -8,7 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 from nm_core.db import connect, transaction
-from nm_svc_agent import watch_runner, watchers
+from nm_svc_agent import automations, main_thread, watch_runner, watchers
+from nm_svc_agent.main_service import MainThreadService
+from nm_svc_agent.main_thread import MainThread
 from nm_svc_agent.watch_runner import (
     Accepted,
     Activity,
@@ -16,7 +18,9 @@ from nm_svc_agent.watch_runner import (
     Judge,
     Refused,
     Runner,
+    host_events,
 )
+from test_native_agent_main_thread import bind_fixture, rows
 
 
 class FakeActivity(Activity):
@@ -35,11 +39,14 @@ class FakeActivity(Activity):
         kind="failure",
         url=None,
         occurred_at="2026-12-19T00:00:00+00:00",
+        source="github",
+        scope=None,
         **extra,
     ):
         event = {
             "id": self.next_id,
-            "source": "github",
+            "source": source,
+            "scope": scope,
             "kind": kind,
             "title": title,
             "url": url,
@@ -93,6 +100,7 @@ def all_hits():
 
 @pytest.fixture
 def store():
+    asyncio.run(MainThread.open())  # hits read main_thread_messages
     watchers.initialize()
 
 
@@ -449,3 +457,316 @@ def test_activity_reader_over_loopback():
     finally:
         server.shutdown()
         server.server_close()
+
+
+# Wired to a real main thread (NM-260 A2W).
+
+
+async def main_service():
+    main = await MainThread.open()
+    await bind_fixture(main)
+    return main, await MainThreadService.open(main, "/nonexistent/zeta.sock")
+
+
+def host_rows():
+    return rows(
+        "SELECT id,external_message_id AS key,context FROM main_thread_events "
+        "WHERE channel='host' ORDER BY seq"
+    )
+
+
+def test_hit_becomes_one_host_event_that_wakes_the_runner_and_traces_its_message(
+    store, monkeypatch
+):
+    async def check():
+        main, service = await main_service()
+        activity = FakeActivity()
+        watcher = watchers.create(spec("deploys"), created_by="agent")
+        deliver = host_events(service.enqueue_host_event)
+        assert await Runner(activity, deliver, no_judge).poll() == 0
+        activity.add("run-1", title="deploy failed")
+        commit = watchers.commit
+
+        def crash(*_args):
+            raise OSError("crash")
+
+        # Delivered, then a crash before the hit commits: the restart delivers
+        # again with the same key and gets the same receipt.
+        monkeypatch.setattr(watchers, "commit", crash)
+        with pytest.raises(OSError):
+            await Runner(activity, deliver, no_judge).poll()
+        assert service.runner.wake.is_set(), "an idle runner waits on its wake"
+        monkeypatch.setattr(watchers, "commit", commit)
+        await Runner(activity, deliver, no_judge).poll()
+
+        [event] = host_rows()
+        [hit] = watchers.hits()
+        assert hit["outcome"] == "delivered" and hit["main_event_id"] == event["id"]
+        assert event["key"] == f"watch:{watcher['id']}:github:run-1"
+        context = json.loads(event["context"])
+        assert context["kind"] == watch_runner.KIND
+        assert context["payload"]["watcher"]["name"] == "deploys"
+        assert context["payload"]["event"]["title"] == "deploy failed"
+        assert hit["messages"] == []
+
+        # The agent texts in that event's turn: the hit shows the message.
+        item = await main.claim_next()
+        assert item.id == event["id"]
+        assert (
+            main_thread.host_context(item)["data"]["event_id"] == hit["main_event_id"]
+        )
+        await main.transition(item.id, "running")
+        message = await main.add_message("deploy failed on main", None, [])
+        [hit] = watchers.hits()
+        assert [m["id"] for m in hit["messages"]] == [message]
+        assert hit["messages"][0]["acknowledged_at"] is None
+
+    asyncio.run(asyncio.wait_for(check(), 10))
+
+
+def test_refused_admission_is_recorded_with_its_reason(store, monkeypatch):
+    async def check():
+        _main, service = await main_service()
+        activity = FakeActivity()
+        watchers.create(spec("deploys"), created_by="agent")
+        runner = Runner(activity, host_events(service.enqueue_host_event), no_judge)
+        await runner.poll()
+        monkeypatch.setattr(main_thread, "EVENT_LIMIT", 1)
+        activity.add("run-1")
+        activity.add("run-2")
+        assert await runner.poll() == 2
+        first, second = all_hits()
+        assert first["outcome"] == "delivered"
+        assert (second["outcome"], second["detail"]) == (
+            "refused_admission",
+            "daily_event_limit",
+        )
+        assert second["main_event_id"] is None and len(host_rows()) == 1
+        assert watchers.cursor() == 2
+
+    asyncio.run(asyncio.wait_for(check(), 10))
+
+
+def test_invalid_payload_is_a_failed_hit_and_the_runner_goes_on(store):
+    async def check():
+        _main, service = await main_service()
+        activity = FakeActivity()
+        bad = watchers.create(spec("bad"), created_by="agent")
+        watchers.create(spec("good"), created_by="agent")
+
+        async def enqueue(kind, payload, key):
+            if payload["watcher"]["id"] == bad["id"]:
+                payload = payload | {"value": float("nan")}  # not JSON
+            return await service.enqueue_host_event(kind, payload, key)
+
+        runner = Runner(activity, host_events(enqueue), no_judge)
+        await runner.poll()
+        activity.add("run-1")
+        activity.add("run-2")
+        assert await runner.poll() == 2
+        outcomes = [(h["watcher_id"], h["outcome"]) for h in all_hits()]
+        assert outcomes == [
+            (1, "delivery_failed"),
+            (2, "delivered"),
+            (1, "delivery_failed"),
+            (2, "delivered"),
+        ]
+        assert all_hits()[0]["detail"] == "invalid host event payload"
+        assert len(host_rows()) == 2 and watchers.cursor() == 2
+
+    asyncio.run(asyncio.wait_for(check(), 10))
+
+
+def test_invalid_kind_is_a_failed_hit(store, monkeypatch):
+    async def check():
+        _main, service = await main_service()
+        activity = FakeActivity()
+        watchers.create(spec("deploys"), created_by="agent")
+        runner = Runner(activity, host_events(service.enqueue_host_event), no_judge)
+        await runner.poll()
+        monkeypatch.setattr(watch_runner, "KIND", "Not A Kind")
+        activity.add("run-1")
+        await runner.poll()
+        [hit] = all_hits()
+        assert (hit["outcome"], hit["detail"]) == (
+            "delivery_failed",
+            "Invalid host event kind.",
+        )
+
+    asyncio.run(asyncio.wait_for(check(), 10))
+
+
+def test_hits_table_of_an_older_release_takes_the_new_outcome():
+    old = watchers._HITS.replace("'delivery_failed',", "")
+    assert old != watchers._HITS
+    with closing(connect("agent")) as db, transaction(db, write=True):
+        db.execute(old)
+        db.execute(
+            """INSERT INTO watch_hits (id,watcher_id,watcher_version,activity_id,
+            source,external_id,outcome,created_at) VALUES (7,1,1,3,'github','x',
+            'delivered','2026-12-19T00:00:00.000+00:00')"""
+        )
+    asyncio.run(MainThread.open())
+    watchers.initialize()
+    watchers.initialize()  # once rebuilt, it stays
+    watchers.commit(
+        [
+            {
+                "watcher_id": 1,
+                "watcher_version": 1,
+                "activity_id": 4,
+                "source": "github",
+                "external_id": "y",
+                "outcome": "delivery_failed",
+            }
+        ]
+    )
+    assert [(h["id"], h["outcome"]) for h in all_hits()] == [
+        (7, "delivered"),
+        (8, "delivery_failed"),
+    ]
+    assert rows(
+        "SELECT name FROM sqlite_master WHERE tbl_name='watch_hits' AND type='index' "
+        "AND sql IS NOT NULL"
+    ) == [{"name": "watch_hits_watcher"}]
+
+
+def test_host_events_over_their_share_are_refused_admission(store, monkeypatch):
+    async def check():
+        _main, service = await main_service()
+        activity = FakeActivity()
+        watchers.create(spec("deploys"), created_by="agent")
+        runner = Runner(activity, host_events(service.enqueue_host_event), no_judge)
+        await runner.poll()
+        monkeypatch.setattr(main_thread, "HOST_EVENT_LIMIT", 1, raising=False)
+        activity.add("run-1")
+        activity.add("run-2")
+        assert await runner.poll() == 2
+        first, second = all_hits()
+        assert first["outcome"] == "delivered"
+        assert (second["outcome"], second["detail"]) == (
+            "refused_admission",
+            "host_event_limit",
+        ), "a host event past its daily share was admitted"
+        assert len(host_rows()) == 1
+
+    asyncio.run(asyncio.wait_for(check(), 10))
+
+
+def test_long_external_id_is_hashed_into_the_key_and_capped_in_the_payload(store):
+    async def check():
+        _main, service = await main_service()
+        activity = FakeActivity()
+        watchers.create(spec("deploys"), created_by="agent")
+        calls = []
+
+        async def enqueue(kind, payload, key):
+            calls.append((payload, key))
+            return await service.enqueue_host_event(kind, payload, key)
+
+        runner = Runner(activity, host_events(enqueue), no_judge)
+        await runner.poll()
+        long_id = "x" * 600
+        activity.add(long_id)
+        activity.add("tab\there")
+        await runner.poll()
+        assert [hit["outcome"] for hit in all_hits()] == ["delivered", "delivered"]
+        (payload, key), (_, tab_key) = calls
+        assert len(key.encode()) <= 256 and key.startswith("watch:1:github:sha256:")
+        assert tab_key.isprintable() and "sha256:" in tab_key
+        assert len(payload["event"]["external_id"]) == watchers.MAX_FIELD
+
+    asyncio.run(asyncio.wait_for(check(), 10))
+
+
+# Built-in failure-alert cooldown (NM-260).
+
+
+def neenmachine(activity, external_id, kind, scope="tasks"):
+    return activity.add(external_id, kind=kind, source="neenmachine", scope=scope)
+
+
+def builtins_only(*names):
+    for watcher in watchers.list_watchers():
+        if watcher["name"] not in names:
+            watchers.delete(watcher["id"], watcher["version"])
+
+
+def outcomes():
+    return [(hit["external_id"], hit["outcome"]) for hit in all_hits()]
+
+
+def test_flapping_service_is_one_alert_per_hour_and_its_recovery(store):
+    automations.initialize()
+    automations.install_builtins()
+    builtins_only("failure-alerts")
+    activity = FakeActivity()
+    deliver = FakeDeliver()
+    runner = started(activity, deliver)
+    for n in range(1, 4):
+        neenmachine(activity, f"down-{n}", "service_down")
+        neenmachine(activity, f"up-{n}", "service_up")
+    neenmachine(activity, "other-down", "service_down", scope="board")
+    asyncio.run(runner.poll())
+    assert outcomes() == [
+        ("down-1", "delivered"),
+        # Inside the cooldown, but a failure was delivered: always delivered.
+        ("up-1", "delivered"),
+        ("down-2", "suppressed_cooldown"),
+        ("up-2", "recovery_not_needed"),
+        ("down-3", "suppressed_cooldown"),
+        ("up-3", "recovery_not_needed"),
+        # Another service has its own key.
+        ("other-down", "delivered"),
+    ]
+    assert "cooldown 60 min" in all_hits()[2]["detail"]
+
+    # An hour later the same service alerts again.
+    with closing(connect("agent")) as db, transaction(db, write=True):
+        db.execute("UPDATE watch_cooldowns SET failure_at='2000-01-01T00:00:00+00:00'")
+    neenmachine(activity, "down-4", "service_down")
+    neenmachine(activity, "up-4", "service_up")
+    asyncio.run(runner.poll())
+    assert outcomes()[-2:] == [("down-4", "delivered"), ("up-4", "delivered")]
+
+
+def test_recovery_without_a_delivered_failure_is_not_needed(store):
+    automations.initialize()
+    automations.install_builtins()
+    builtins_only("failure-alerts", "failure-alerts-ci")
+    activity = FakeActivity()
+    deliver = FakeDeliver()
+    runner = started(activity, deliver)
+    neenmachine(activity, "up", "service_up")
+    neenmachine(activity, "ok", "doctor_ok", scope="dashboard")
+    activity.add("fixed", kind="ci_fixed", scope="o/r", workflow="checks")
+    activity.add("red-web", kind="ci_failed", scope="o/r", workflow="web")
+    activity.add("red", kind="ci_failed", scope="o/r", workflow="checks")
+    activity.add("green", kind="ci_fixed", scope="o/r", workflow="checks")
+    asyncio.run(runner.poll())
+    assert outcomes() == [
+        ("up", "recovery_not_needed"),
+        ("ok", "recovery_not_needed"),
+        ("fixed", "recovery_not_needed"),
+        ("red-web", "delivered"),
+        ("red", "delivered"),
+        ("green", "delivered"),
+    ]
+    assert len(deliver.calls) == 3
+
+
+def test_operator_watcher_has_no_cooldown(store):
+    watchers.create(
+        {
+            "name": "downs",
+            "filter": {"source": "neenmachine", "kinds": ["service_down"]},
+        },
+        created_by="operator",
+    )
+    activity = FakeActivity()
+    deliver = FakeDeliver()
+    runner = started(activity, deliver)
+    for n in range(3):
+        neenmachine(activity, f"down-{n}", "service_down")
+    asyncio.run(runner.poll())
+    assert [outcome for _, outcome in outcomes()] == ["delivered"] * 3

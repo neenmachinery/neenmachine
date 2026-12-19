@@ -9,6 +9,7 @@ key, which the main thread accepts once.
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -21,6 +22,7 @@ from typing import Protocol
 from nm_core.agent import zeta_environment
 
 from . import redaction, watchers
+from .context import ContextError
 from .upstream import request
 
 _LOG = logging.getLogger("nm_core.agent.watch")
@@ -58,13 +60,43 @@ class Refused:
     reason: str
 
 
+@dataclass(frozen=True)
+class Failed:
+    """The main thread rejected the event as invalid. Not retried: the same
+    event would fail the same way."""
+
+    reason: str
+
+
 class Deliver(Protocol):
     """`MainThread.enqueue_host_event`: durable, deduped by `dedupe_key`,
-    counted toward daily admission, no reply route."""
+    counted toward daily admission, no reply route. Any other exception is
+    retried at the next poll."""
 
     async def __call__(
         self, kind: str, payload: dict, dedupe_key: str
-    ) -> Accepted | Refused: ...
+    ) -> Accepted | Refused | Failed: ...
+
+
+def host_events(enqueue) -> Deliver:
+    """Adapt `enqueue_host_event` (it returns a Receipt) to Deliver. An
+    invalid kind, key, or payload (ValueError, ContextError) is Failed."""
+
+    async def deliver(kind, payload, dedupe_key):
+        try:
+            receipt = await enqueue(kind, payload, dedupe_key)
+        except ValueError as exc:
+            return Failed(redaction.bounded(str(exc), 200)[0])
+        except ContextError as exc:
+            too_large = exc.status == 413
+            return Failed(
+                "host event too large" if too_large else "invalid host event payload"
+            )
+        if receipt.state == "accepted":
+            return Accepted(receipt.id)
+        return Refused(receipt.reason or "refused")
+
+    return deliver
 
 
 class ActivityUnavailable(Exception):
@@ -209,20 +241,29 @@ class Judge:
         return passed, {"passed": passed, "probability": probability}
 
 
+MAX_KEY = 256  # bytes: the main thread's dedupe key limit
+
+
 def dedupe_key(watcher_id, event) -> str:
-    return f"watch:{watcher_id}:{event['source']}:{event['external_id']}"
+    """`watch:<watcher>:<source>:<external_id>`; an external id that would make
+    the key too long or not printable is its sha256 (`sha256:<hex>`)."""
+    key = f"watch:{watcher_id}:{event['source']}:{event['external_id']}"
+    if len(key.encode()) <= MAX_KEY and key.isprintable():
+        return key
+    digest = hashlib.sha256(event["external_id"].encode(errors="surrogatepass"))
+    return f"watch:{watcher_id}:{event['source']}:sha256:{digest.hexdigest()}"
 
 
 def _event(event) -> dict:
-    """The event for the main thread: title, url, and extra (as JSON text)
-    redacted and cut; the rest are the stream's own short fields."""
-    keys = ("id", "source", "kind", "occurred_at", "external_id")
+    """The event for the main thread: every text field redacted and cut
+    (extra as JSON text); `id` is the stream's integer id."""
     extra = json.dumps(event.get("extra") or {}, ensure_ascii=False)
-    return {key: event.get(key) for key in keys} | {
-        "title": _text(event.get("title"), watchers.MAX_FIELD),
-        "url": _text(event.get("url"), watchers.MAX_FIELD),
-        "extra": _text(extra, EVENT_EXTRA),
-    }
+    texts = ("source", "kind", "occurred_at", "external_id", "title", "url")
+    return (
+        {"id": event.get("id")}
+        | {key: _text(event.get(key), watchers.MAX_FIELD) for key in texts}
+        | {"extra": _text(extra, EVENT_EXTRA)}
+    )
 
 
 def _text(value, limit):
@@ -319,6 +360,15 @@ class Runner:
             "source": event["source"],
             "external_id": event["external_id"],
         }
+        if watcher.get("cooldown") is not None:
+            cooldown = watchers.Cooldown.model_validate(watcher["cooldown"])
+            key, recovery = cooldown.key_of(event)
+            held = await asyncio.to_thread(
+                watchers.held, watcher["id"], cooldown, key, recovery
+            )
+            if held is not None:
+                return hit | {"outcome": held[0], "detail": held[1]}
+            hit["cooldown"] = (key, recovery)
         record = None
         if watcher["judge"] is not None:
             judge = watchers.Judge.model_validate(watcher["judge"])
@@ -339,4 +389,7 @@ class Runner:
         receipt = await self._deliver(KIND, payload, dedupe_key(watcher["id"], event))
         if isinstance(receipt, Accepted):
             return hit | {"outcome": "delivered", "main_event_id": receipt.event_id}
+        if isinstance(receipt, Failed):
+            _LOG.warning("watch hit not delivered: %s", receipt.reason)
+            return hit | {"outcome": "delivery_failed", "detail": receipt.reason}
         return hit | {"outcome": "refused_admission", "detail": receipt.reason}

@@ -32,23 +32,52 @@ THRESHOLDS = (95, 80)
 # Kept long enough to cover the longest usage window (seven days).
 _ALERT_KEEP = timedelta(days=30)
 
-# Built-in watchers, owned by the operator once created. Recovery kinds
-# (service_up, doctor_ok, backup_ok, ci_fixed) are left to /activity and the
-# brief. Doctor's `backup` check repeats `backup_stale`, so a doctor failure
-# whose only failing check is `backup` is excluded.
+# Built-in watchers, owned by the operator once created. Doctor's `backup`
+# check repeats `backup_stale`, so a doctor failure whose only failing check is
+# `backup` is excluded.
+#
+# The failure alerts carry a cooldown (`watchers.Cooldown`): at most one
+# delivered failure per key per COOLDOWN_MINUTES, the key being the source, the
+# kind, and the service (`scope`: the service name, `dashboard` for doctor and
+# backups, the repo for CI) plus the CI workflow. A recovery (service_up,
+# doctor_ok, backup_ok, ci_fixed) is delivered whenever a failure of its key
+# was delivered since its last recovery, never held by the cooldown.
+#
+# `replaces` is the filter an earlier release created the built-in with: an
+# existing built-in still at it (unedited) moves to the current definition.
+COOLDOWN_MINUTES = 60
+_ALERTS_V1 = {
+    "source": "neenmachine",
+    "kinds": ["service_down", "run_failed", "doctor_failed", "backup_stale"],
+    "exclude": {"extra.failed_checks": "^backup$"},
+}
+_CI_V1 = {"source": "github", "kinds": ["ci_failed"]}
 BUILTINS = (
     {"name": BRIEF, "filter": {"source": "schedule", "kinds": [BRIEF]}},
     {
         "name": "failure-alerts",
-        "filter": {
-            "source": "neenmachine",
-            "kinds": ["service_down", "run_failed", "doctor_failed", "backup_stale"],
-            "exclude": {"extra.failed_checks": "^backup$"},
+        "filter": _ALERTS_V1
+        | {"kinds": [*_ALERTS_V1["kinds"], "service_up", "doctor_ok", "backup_ok"]},
+        "cooldown": {
+            "minutes": COOLDOWN_MINUTES,
+            "key": ["scope"],
+            "recover": {
+                "service_up": "service_down",
+                "doctor_ok": "doctor_failed",
+                "backup_ok": "backup_stale",
+            },
         },
+        "replaces": _ALERTS_V1,
     },
     {
         "name": "failure-alerts-ci",
-        "filter": {"source": "github", "kinds": ["ci_failed"]},
+        "filter": {"source": "github", "kinds": ["ci_failed", "ci_fixed"]},
+        "cooldown": {
+            "minutes": COOLDOWN_MINUTES,
+            "key": ["scope", "extra.workflow"],
+            "recover": {"ci_fixed": "ci_failed"},
+        },
+        "replaces": _CI_V1,
     },
     {
         "name": "failure-alerts-accounts",
@@ -166,7 +195,8 @@ def check_accounts(accounts, now: datetime, *, ingest=_ingest) -> list[str]:
             snapshot = account["usage"].get("snapshot") or {}
             for window in snapshot.get("windows", []):
                 level = _level(window["used_percent"])
-                if level is None:
+                # A window already reset is a stale reading, not current use.
+                if level is None or datetime.fromisoformat(window["resets_at"]) <= now:
                     continue
                 key = _window_key(db, name, window, level)
                 if key is None:
@@ -231,39 +261,91 @@ def account_usage():
             _LOG.info("account usage check skipped: accounts answered HTTP %s", status)
             return
         check_accounts(body["accounts"], datetime.now(UTC))
-    except (OSError, ValueError, KeyError, TypeError, SafeError) as exc:
+    except Exception as exc:  # noqa: BLE001 - a failed run would be an alert itself
         _LOG.warning("account usage check skipped: %s", type(exc).__name__)
 
 
 # Built-in watchers.
 
 
+def _definition(spec) -> dict:
+    return {"name": spec["name"], "filter": spec["filter"]}
+
+
 def install_builtins() -> list[str]:
     """Create each built-in watcher once, owned by the operator. An existing
     watcher of the same name is kept as it is; a built-in the operator deleted
-    is not created again. Returns the names created."""
+    is not created again. A built-in still at the definition it `replaces`
+    moves to the current one. Returns the names created."""
     with closing(connect("agent")) as db, transaction(db):
-        done = {row["name"] for row in db.execute("SELECT name FROM builtin_watchers")}
+        done = {
+            row["name"]: row["watcher_id"]
+            for row in db.execute("SELECT name, watcher_id FROM builtin_watchers")
+        }
     created = []
     for spec in BUILTINS:
         if spec["name"] in done:
+            _upgrade(spec, done[spec["name"]])
             continue
-        try:
-            watcher_id = watchers.create(spec, created_by="operator")["id"]
+        watcher_id, new = _builtin_id(spec)
+        if watcher_id is None:
+            continue
+        if new:
             created.append(spec["name"])
-        except watchers.WatcherError as exc:
-            if exc.code != "name_taken":
-                _LOG.warning("built-in watcher %s not created: %s", spec["name"], exc)
-                continue
-            watcher_id = next(
-                w["id"] for w in watchers.list_watchers() if w["name"] == spec["name"]
-            )
         with closing(connect("agent")) as db, transaction(db, write=True):
             db.execute(
                 "INSERT OR IGNORE INTO builtin_watchers VALUES (?,?,?)",
                 (spec["name"], watcher_id, watchers.now()),
             )
     return created
+
+
+def _builtin_id(spec) -> tuple[int | None, bool]:
+    """(the watcher id, whether it is new): created now, or the existing
+    watcher of the same name; None when it cannot be created."""
+    try:
+        watcher = watchers.create(
+            _definition(spec), created_by="operator", cooldown=spec.get("cooldown")
+        )
+        return watcher["id"], True
+    except watchers.WatcherError as exc:
+        if exc.code != "name_taken":
+            _LOG.warning("built-in watcher %s not created: %s", spec["name"], exc)
+            return None, False
+    watcher_id = next(
+        w["id"] for w in watchers.list_watchers() if w["name"] == spec["name"]
+    )
+    _upgrade(spec, watcher_id)
+    return watcher_id, False
+
+
+def _upgrade(spec, watcher_id) -> None:
+    """Move a built-in still at the definition it `replaces` (name, filter, no
+    judge, no cooldown) to the current one. Anything else is an operator
+    edit, a deleted watcher, or already current: kept as it is."""
+    if "replaces" not in spec:
+        return
+    try:
+        watcher = watchers.get(watcher_id)
+    except watchers.WatcherError:
+        return  # deleted
+    old = watchers.Filter.model_validate(spec["replaces"]).model_dump()
+    if (watcher["name"], watcher["filter"], watcher["judge"], watcher["cooldown"]) != (
+        spec["name"],
+        old,
+        None,
+        None,
+    ):
+        return
+    try:
+        watchers.update(
+            watcher_id,
+            watcher["version"],
+            _definition(spec),
+            cooldown=spec["cooldown"],
+        )
+    except watchers.WatcherError as exc:  # changed meanwhile: keep it
+        _LOG.warning("built-in watcher %s not updated: %s", spec["name"], exc)
 
 
 async def catch_up(stop, *, attempts=5, wait=30.0):
@@ -273,7 +355,7 @@ async def catch_up(stop, *, attempts=5, wait=30.0):
             if await asyncio.to_thread(catch_up_brief, datetime.now(UTC)):
                 _LOG.info("emitted a missed morning brief")
             return
-        except (OSError, ValueError, SafeError) as exc:
+        except Exception as exc:  # noqa: BLE001 - retry; never end the task silently
             _LOG.warning("morning brief catch-up failed: %s", type(exc).__name__)
         try:
             await asyncio.wait_for(stop.wait(), wait)
