@@ -31,8 +31,9 @@ type Source = {
   error: string | null
 }
 type Sources = { sources: Source[]; kinds: Record<SourceName, string[]> }
+// Ingested events can come from any host source, not only the polled ones.
 type Activity = {
-  id: number; source: SourceName; kind: string; title: string; url: string | null
+  id: number; source: string; kind: string; title: string; url: string | null
   scope: string | null; actor: string | null; occurred_at: string
 }
 type EventPage = { events: Activity[]; next: string | null }
@@ -85,7 +86,11 @@ const shapes: Record<Shape, ReactNode> = {
   dot: <circle cx="8" cy="8" r="2.5" fill="currentColor" />,
 }
 
-function Glyph({ source, kind, title }: { source: SourceName; kind: string; title?: string }) {
+const isSourceName = (source: string): source is SourceName => (sourceNames as readonly string[]).includes(source)
+
+function Glyph({ source, kind, title }: { source: string; kind: string; title?: string }) {
+  // A source without its own glyphs gets the neutral dot.
+  if (!isSourceName(source)) return <svg className="shrink-0 text-muted" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">{shapes.dot}</svg>
   // An uploaded file shows its type, with the artifacts list's glyphs.
   if (kind === 'artifact_uploaded' && title) return <FileGlyph name={kindOfName(displayTitle({ kind, title }))} />
   const [shape, tone] = source === 'linear' && kind === 'issue_closed' ? ['done', 'text-indigo'] as const : glyphs[kind] ?? ['dot', 'text-muted']
@@ -103,7 +108,7 @@ function loadEvents(query: string, signal: AbortSignal, before?: string): Promis
     readJson<EventPage>(response, body =>
       (body?.next === null || (typeof body?.next === 'string' && body.next.length > 0)) &&
       Array.isArray(body.events) && body.events.every((event: Activity) =>
-        Number.isInteger(event?.id) && sourceNames.includes(event.source) &&
+        Number.isInteger(event?.id) && typeof event.source === 'string' && event.source.length > 0 &&
         typeof event.title === 'string' && (event.url === null || typeof event.url === 'string') &&
         timestamp(event.occurred_at)),
     ),
@@ -425,7 +430,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     {!fileId && openArtifact}
     {gitDetail && <p className={`${metaStyle} mt-1 mb-0 mx-0 font-mono text-2xs`}><span>current {gitName}</span><span>{gitDetail.state}</span><span>{gitDetail.author ?? 'unknown author'}</span></p>}
     {!ticketEvent && event && href && <p className="mt-3 mb-0"><a className={`inline-flex min-h-target-pointer items-center font-mono text-xs text-fg underline decoration-line-strong underline-offset-[.2em] hover:decoration-current${gitObject ? ' pointer-coarse:min-h-target-coarse' : ''}`} href={gitObject ? href.split('#')[0] : href} target="_blank" rel="noreferrer noopener">
-      {gitObject ? `open ${gitName} on GitHub` : event.source === 'neenmachine' ? 'open' : `open on ${event.source}`}<span aria-hidden="true"> ↗</span>
+      {gitObject ? `open ${gitName} on GitHub` : event.source === 'github' || event.source === 'linear' ? `open on ${event.source}` : 'open'}<span aria-hidden="true"> ↗</span>
     </a></p>}
     {reply === 'loading' ? <p className="text-muted" role="status">{ticketEvent ? 'loading ticket context…' : 'loading details…'}</p>
       : typeof reply === 'object' && reply.status === 413 ? <p role="alert">content is too large to display safely.</p>

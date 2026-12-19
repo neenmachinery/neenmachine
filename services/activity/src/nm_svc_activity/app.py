@@ -95,14 +95,16 @@ def ingest(body: IngestEvent, response: Response):
     try:
         occurred = datetime.fromisoformat(body.occurred_at)
         occurred_at = utc_timestamp(occurred)
-    except ValueError:
+    except ValueError, OverflowError:
         raise HTTPException(
             422, "occurred_at must be an ISO 8601 time with a timezone"
         ) from None
     extra = json.dumps(body.extra, separators=(",", ":"), allow_nan=False)
     if len(extra.encode()) > MAX_EXTRA_BYTES:
         raise HTTPException(422, f"extra is over {MAX_EXTRA_BYTES} bytes")
-    texts = [body.title, body.url or "", body.external_id, *body.extra]
+    # The serialized form keeps each key next to its value, as in "api_key":"...".
+    texts = [body.title, body.url or "", body.external_id, extra]
+    texts += [*body.extra]
     texts += [value for value in body.extra.values() if isinstance(value, str)]
     if any(redact_secrets(text) != text for text in texts):
         raise HTTPException(422, "event holds a secret-looking value")

@@ -133,8 +133,12 @@ RETENTION = timedelta(days=90)
 KEEP_PER_SOURCE = 1000
 
 
+def retention_cutoff() -> str:
+    return utc_timestamp(datetime.now(UTC) - RETENTION)
+
+
 def prune_events() -> None:
-    cutoff = utc_timestamp(datetime.now(UTC) - RETENTION)
+    cutoff = retention_cutoff()
     with closing(connect("activity")) as db, transaction(db, write=True):
         db.execute(
             """

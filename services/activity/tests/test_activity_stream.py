@@ -151,6 +151,10 @@ def test_ingest_stores_once(client):
         {"url": "javascript:alert(1)"},
         {"extra": {"auth": "token ghp_" + "a" * 30}},
         {"extra": {"line": "password=hunter22"}},
+        {"extra": {"api_key": "abcdef123456"}},
+        {"extra": {"password": "hunter22"}},
+        {"occurred_at": "0001-01-01T00:00:00+01:00"},
+        {"occurred_at": "9999-12-31T23:59:59-01:00"},
         {"title": "see https://user:pass@example.test/"},
     ],
 )
