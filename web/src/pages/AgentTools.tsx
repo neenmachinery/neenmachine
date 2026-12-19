@@ -241,9 +241,9 @@ function Row({ server, busy, locked, testing, tested, confirming, signIn, onTest
     {!server.reserved && <div className="flex flex-wrap items-center gap-1">
       <Button disabled={confirming} busy={testing || busy} aria-label={`test ${label}`} onClick={onTest}>test</Button>
       <Button disabled={confirming} {...hold} busy={hold.busy || testing} aria-label={`${server.enabled ? 'disable' : 'enable'} ${label}`} onClick={onEnable}>{server.enabled ? 'disable' : 'enable'}</Button>
-      {server.oauth && server.auth === 'unauthorized'
-        ? <Button disabled={confirming || (signIn.active && !own)} {...hold} busy={hold.busy || (own && (signIn.active || signIn.busy))} aria-label={`sign in to ${label}`} onClick={onSignIn}>sign in</Button>
-        : server.oauth && <Button disabled={confirming} {...hold} busy={hold.busy || testing} aria-label={`sign out of ${label}`} onClick={onLogout}>sign out</Button>}
+      {/* zeta's list does not read the credential store, so `auth` cannot tell signed in from signed out: offer both. */}
+      {server.oauth && <Button disabled={confirming || (signIn.active && !own)} {...hold} busy={hold.busy || (own && (signIn.active || signIn.busy))} aria-label={`sign in to ${label}`} onClick={onSignIn}>sign in</Button>}
+      {server.oauth && <Button disabled={confirming || (own && signIn.active)} {...hold} busy={hold.busy || testing} aria-label={`sign out of ${label}`} onClick={onLogout}>sign out</Button>}
       <Button ref={remove} className="ghost agent-account-remove ms-auto" disabled={confirming} busy={busy || testing} aria-label={`remove ${label}`} onClick={onRemove}>remove</Button>
     </div>}
     {own && <SignInPanel signIn={signIn} restartText={restartText} onRetry={onSignIn} />}
