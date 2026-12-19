@@ -1530,6 +1530,21 @@ class _Halt(Exception):
         self.linq = linq
 
 
+class _Pending(Exception):
+    """A voice note of this chat still transcribes: end the chat's pass before it,
+    so later messages wait for it (FIFO) and are read again by the next poll."""
+
+
+@dataclass(frozen=True)
+class _Voice:
+    """A message with a voice note, saved and transcribed off the adapter loop."""
+
+    task: asyncio.Task  # inbox.save; its result is the message's media lines
+    cancel: Event  # set at shutdown: kills the transcription child
+    chat: str
+    message: Inbound
+
+
 class IMessageAdapter:
     """The poll adapter on the main-thread service.
 
@@ -1582,6 +1597,9 @@ class IMessageAdapter:
         self._typing_chats: frozenset[str] = frozenset()
         self._holds: dict[str, datetime] = {}  # event id -> its first hold
         self._polls = 0  # polls started
+        # message digest -> its voice note task, one running at a time; the
+        # poll after its end (the end wakes it) admits the message.
+        self._voices: dict[str, _Voice] = {}
         # A typing stop ends the hold only after this poll: a text sent with
         # the stop must be admitted first, to join the held text's turn.
         self._release_after: int | None = None
@@ -1783,7 +1801,13 @@ class IMessageAdapter:
             self._running = False
             stopped.cancel()
             cosmetics.cancel()
-            await asyncio.gather(cosmetics, return_exceptions=True)
+            for voice in self._voices.values():
+                voice.cancel.set()  # kills a running transcription at once
+            await asyncio.gather(
+                cosmetics,
+                *(voice.task for voice in self._voices.values()),
+                return_exceptions=True,
+            )
             if self._typing is not None:
                 # One try, no 429 wait: shutdown must not sleep, and Linq drops
                 # typing on its own after about 90 s.
@@ -1796,6 +1820,7 @@ class IMessageAdapter:
                 )
                 self._typing = None
             self._linq.close()
+            await self._admit_voices()
             self._linq = self._config = None
             self._state, self._reason = "disabled", None
 
@@ -1913,6 +1938,8 @@ class IMessageAdapter:
                         self._digest("message", str(record.get("id"))),
                     )
                     latest = key if latest is None else max(latest, key)
+        except _Pending:
+            pass
         except _Halt as halt:
             if halt.linq:
                 await self._chat_backoff(thread)
@@ -2076,14 +2103,7 @@ class IMessageAdapter:
             return
         text = message.text
         if message.media:
-            # The digest names the directory, so a re-poll reuses saved files.
-            lines = await self._blocking(
-                inbox.save,
-                message.media,
-                digest,
-                opener=self._media_opener,
-                transcribe=self._transcriber.transcribe,
-            )
+            lines = await self._media_lines(chat, digest, message)
             text = "\n".join([text or "(no text)", *lines])
         if message.reply_to and (line := await self._reply_line(chat, message)):
             text = f"{line}\n{text}"
@@ -2101,6 +2121,7 @@ class IMessageAdapter:
             raise _Halt("engine_unavailable") from None
         except ThreadInvariant:
             raise _Halt("admission_invalid") from None
+        self._voices.pop(digest, None)
         if receipt.state != "accepted":
             _LOG.info("imessage refused by core reason=%s", receipt.reason)
             self._counts["refused"] += 1
@@ -2116,6 +2137,57 @@ class IMessageAdapter:
             and not await self._joins_held(state, receipt.id)
         ):
             await self._notice(chat, digest, "queued")
+
+    async def _media_lines(self, chat, digest, message) -> list[str]:
+        """Save a message's media; one event line per part.
+
+        The digest names the directory, so a re-poll reuses saved files. A
+        message with a voice note is saved and transcribed in a task off the
+        loop, so replies, typing, and other chats go on: this raises _Pending
+        until its task is done, and at most one such task runs."""
+        items = message.media
+        if not any((m.mime_type or "").startswith("audio/") for m in items):
+            return await self._blocking(
+                inbox.save, items, digest, opener=self._media_opener
+            )
+        if (voice := self._voices.get(digest)) is not None:
+            if not voice.task.done():
+                raise _Pending
+            try:
+                return voice.task.result()  # `_admit` drops it once enqueued
+            except BaseException:
+                del self._voices[digest]  # the next poll starts it again
+                raise
+        if any(not voice.task.done() for voice in self._voices.values()):
+            raise _Pending  # one voice note at a time
+        cancel = Event()
+        task = asyncio.create_task(
+            self._blocking(
+                inbox.save,
+                items,
+                digest,
+                opener=self._media_opener,
+                transcribe=lambda path: self._transcriber.transcribe(path, cancel),
+            )
+        )
+        task.add_done_callback(lambda _: self.wake())
+        self._voices[digest] = _Voice(task, cancel, chat, message)
+        raise _Pending
+
+    async def _admit_voices(self) -> None:
+        """At shutdown, admit each voice note not yet admitted, with the lines it
+        has (a killed transcription says `transcript unavailable`): the next
+        start's floor is past it, so it would be lost. Linq is closed by now,
+        so no reply line or notice goes out; a failure is logged."""
+        for digest, voice in list(self._voices.items()):
+            try:
+                await self._admit(voice.chat, digest, voice.message)
+            except Exception as exc:  # noqa: BLE001 - shutdown goes on
+                _LOG.warning(
+                    "imessage voice note not admitted at shutdown error=%s",
+                    type(exc).__name__,
+                )
+        self._voices.clear()
 
     async def _joins_held(self, state, event_id) -> bool:
         """True when `event_id` joins the turn of a held text: nothing runs
