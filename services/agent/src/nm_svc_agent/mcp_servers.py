@@ -163,7 +163,7 @@ def listing(result):
     return {"revision": revision, "servers": rows}
 
 
-def test_result(result):
+def tested(result):
     data = result.get("data") if isinstance(result.get("data"), dict) else {}
     count = data.get("tool_count")
     return {
@@ -259,7 +259,7 @@ async def run_test(path, name, revision):
             scope=SCOPE,
             revision=revision,
         )
-    return test_result(result)
+    return tested(result)
 
 
 async def logout(path, name, revision):
