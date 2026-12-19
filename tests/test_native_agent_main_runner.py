@@ -71,6 +71,8 @@ class MainPeer:
         self.send_params = []
         self.enforce = False
         self.approval_mode = "ask"  # a session admitted before approvals were removed
+        self.relay_authority = "information"  # zeta's default for a new root
+        self.relay_saves = "relay authority: trusted_assignment"
         self.calls = []
         self.delivered = set()
         self.version = "1.2"
@@ -171,7 +173,18 @@ class MainPeer:
                 }
             case "session_settings":
                 assert params == {"session_id": "root"}
-                result = {"model": "gpt-5.6-luna", "approval_mode": self.approval_mode}
+                result = {
+                    "model": "gpt-5.6-luna",
+                    "approval_mode": self.approval_mode,
+                    "relay_authority": self.relay_authority,
+                }
+            case "slash_run":
+                assert params == {"session_id": "root", "text": "/relay-authority on"}
+                if self.running_turn:
+                    return {"error": {"code": -32004, "message": "busy"}}
+                if self.relay_saves.endswith("trusted_assignment"):
+                    self.relay_authority = "trusted_assignment"
+                result = {"kind": "output", "text": self.relay_saves}
             case "set_settings":
                 assert params == {
                     "session_id": "root",
@@ -645,6 +658,50 @@ def test_main_runner_replays_after_live_terminal(tmp_path):
         assert not rows("SELECT id FROM main_thread_outbound")
 
     run_peer(tmp_path, test, MainPeer)
+
+
+@pytest.mark.parametrize("case", ["saved", "busy", "unsaved"])
+def test_relay_authority_is_on_for_every_root_once(tmp_path, caplog, case):
+    """Relay agents may assign work: a new root is authorized while idle and
+    before its first send; an authorized root costs no setter on resume."""
+
+    class BusyPeer(MainPeer):
+        def apply(self, method, params):
+            if method == "slash_run" and case == "busy" and self.busy:
+                self.busy = False  # a notification turn won the idle race
+                return {"error": {"code": -32004, "message": "busy"}}
+            return super().apply(method, params)
+
+    async def test(peer, path):
+        peer.busy = True
+        if case == "unsaved":
+            peer.relay_saves = "cannot save relay authority"
+        main = await MainThread.open()
+        queued = await main.enqueue(inbound("first"))
+        await runner_for(main, path).run(until_idle())
+        methods = [method for method, _ in peer.calls]
+        setters = methods.count("slash_run")
+        # The setter needs an idle root: after create, before the first send.
+        assert methods.index("new_session") < methods.index("slash_run")
+        assert methods.index("slash_run") < methods.index("send")
+        assert peer.sends == [queued.delivery_id]
+        if case == "unsaved":
+            # Relay stays information-only; the work still runs, and the
+            # next attachment tries again.
+            assert setters == 1 and peer.relay_authority == "information"
+            assert "relay authority was not enabled" in caplog.text
+            peer.relay_saves = "relay authority: trusted_assignment"
+        else:
+            assert setters == (2 if case == "busy" else 1)
+            assert peer.relay_authority == "trusted_assignment"
+        peer.calls.clear()
+        await runner_for(main, path).run(until_idle())
+        methods = [method for method, _ in peer.calls]
+        assert "resume" in methods
+        assert methods.count("slash_run") == (1 if case == "unsaved" else 0)
+        assert peer.relay_authority == "trusted_assignment"
+
+    run_peer(tmp_path, test, BusyPeer)
 
 
 @pytest.mark.parametrize("fault", ["cancel-before", "suspend", "before"])

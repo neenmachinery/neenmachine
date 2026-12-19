@@ -166,7 +166,8 @@ def check_accounts(accounts, now: datetime, *, ingest=_ingest) -> list[str]:
             snapshot = account["usage"].get("snapshot") or {}
             for window in snapshot.get("windows", []):
                 level = _level(window["used_percent"])
-                if level is None:
+                # A window already reset is a stale reading, not current use.
+                if level is None or datetime.fromisoformat(window["resets_at"]) <= now:
                     continue
                 key = _window_key(db, name, window, level)
                 if key is None:
@@ -231,7 +232,7 @@ def account_usage():
             _LOG.info("account usage check skipped: accounts answered HTTP %s", status)
             return
         check_accounts(body["accounts"], datetime.now(UTC))
-    except (OSError, ValueError, KeyError, TypeError, SafeError) as exc:
+    except Exception as exc:  # noqa: BLE001 - a failed run would be an alert itself
         _LOG.warning("account usage check skipped: %s", type(exc).__name__)
 
 
@@ -248,22 +249,31 @@ def install_builtins() -> list[str]:
     for spec in BUILTINS:
         if spec["name"] in done:
             continue
-        try:
-            watcher_id = watchers.create(spec, created_by="operator")["id"]
+        watcher_id, new = _builtin_id(spec)
+        if watcher_id is None:
+            continue
+        if new:
             created.append(spec["name"])
-        except watchers.WatcherError as exc:
-            if exc.code != "name_taken":
-                _LOG.warning("built-in watcher %s not created: %s", spec["name"], exc)
-                continue
-            watcher_id = next(
-                w["id"] for w in watchers.list_watchers() if w["name"] == spec["name"]
-            )
         with closing(connect("agent")) as db, transaction(db, write=True):
             db.execute(
                 "INSERT OR IGNORE INTO builtin_watchers VALUES (?,?,?)",
                 (spec["name"], watcher_id, watchers.now()),
             )
     return created
+
+
+def _builtin_id(spec) -> tuple[int | None, bool]:
+    """(the watcher id, whether it is new): created now, or the existing
+    watcher of the same name; None when it cannot be created."""
+    try:
+        return watchers.create(spec, created_by="operator")["id"], True
+    except watchers.WatcherError as exc:
+        if exc.code != "name_taken":
+            _LOG.warning("built-in watcher %s not created: %s", spec["name"], exc)
+            return None, False
+    return next(
+        w["id"] for w in watchers.list_watchers() if w["name"] == spec["name"]
+    ), False
 
 
 async def catch_up(stop, *, attempts=5, wait=30.0):
@@ -273,7 +283,7 @@ async def catch_up(stop, *, attempts=5, wait=30.0):
             if await asyncio.to_thread(catch_up_brief, datetime.now(UTC)):
                 _LOG.info("emitted a missed morning brief")
             return
-        except (OSError, ValueError, SafeError) as exc:
+        except Exception as exc:  # noqa: BLE001 - retry; never end the task silently
             _LOG.warning("morning brief catch-up failed: %s", type(exc).__name__)
         try:
             await asyncio.wait_for(stop.wait(), wait)

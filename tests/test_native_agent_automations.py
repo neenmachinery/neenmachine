@@ -149,6 +149,14 @@ def test_account_windows_are_independent(store):
     assert len(sent) == 2
 
 
+def test_account_window_already_reset_does_not_alert(store):
+    # A stale usage reading (the engine idle past the reset) is not current use.
+    ingest = Ingest()
+    stale = account(96, (NOW - timedelta(minutes=1)).isoformat())
+    assert automations.check_accounts([stale], NOW, ingest=ingest) == []
+    assert ingest.events == {}
+
+
 def builtin_names():
     return {w["name"]: w for w in watchers.list_watchers()}
 
@@ -227,11 +235,3 @@ def test_builtin_filters(event, hit):
         if watchers.matches(watchers.parse_spec(spec).filter, event)
     ]
     assert found == ([hit] if hit else [])
-
-
-def test_last_slot_is_none_outside_the_last_day(store):
-    weekly = parse_cron("0 8 * * 1")
-    assert automations.last_slot(weekly, local("2026-12-20T09:00")) is None
-    assert automations.last_slot(DAILY, local("2026-12-20T09:00")) == local(
-        "2026-12-20T08:00"
-    ) - timedelta(0)

@@ -122,7 +122,7 @@ PROFILES = MappingProxyType(
         "agent": frozenset(
             (
                 _COMMON
-                + " watchers hits enabled created_by filter judge source kinds match exclude question threshold watcher_id watcher_version activity_id external_id outcome detail main_event_id passed probability error next_before"
+                + " watchers hits enabled created_by filter judge source kinds match exclude question threshold watcher_id watcher_version activity_id external_id outcome detail main_event_id messages acknowledged_at passed probability error next_before"
             ).split()
         ),
         "activity": frozenset(
