@@ -1,3 +1,4 @@
+import io
 import json
 import plistlib
 import re
@@ -492,11 +493,16 @@ def test_only_the_deploy_checkout_changes_live_state(
         "relay_enroll",
         lambda _repo, _data, machine, gateway: live.append(("relay", machine, gateway)),
     )
+    monkeypatch.setattr(
+        cli.agent_zeta, "mcp_secret", lambda _data, name, _value: live.append(name)
+    )
     extra = {
         "agent-login": ["codex"],
         "agent-relay-enroll": ["--machine", "neenmachine-agent"],
+        "agent-mcp-secret": ["API_KEY"],
     }.get(command, [])
     monkeypatch.setattr(sys, "argv", ["nm", command, *extra])
+    monkeypatch.setattr(sys, "stdin", io.StringIO("value\n"))
 
     cli.main()
 

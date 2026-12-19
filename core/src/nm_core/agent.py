@@ -73,6 +73,18 @@ HOST_EVENT_LIMIT = 100
 TOKEN_LIMIT = 5_000_000
 
 
+# NM-260: the engine's MCP servers. `nm` is provisioning's own server: the
+# tools view and its API never change it. Secrets live in MCP_ENV, the engine's
+# private environment file, and a server definition names them only as ${NAME}.
+RESERVED_MCP_SERVER = "nm"
+MCP_ENV = "mcp.env"
+MCP_ENV_NAME = r"[A-Z][A-Z0-9_]{0,127}"
+
+
+def mcp_env_path(data):
+    return data / "agent" / MCP_ENV
+
+
 # NM-256: the one public ingress. Tailscale Funnel on WEBHOOK_HTTPS serves only
 # LINQ_WEBHOOK_PATH, proxied to the agent's dedicated loopback webhook listener.
 LINQ_WEBHOOK_PATH = "/webhooks/linq"
