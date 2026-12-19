@@ -10,12 +10,14 @@ entry view, whose rendered kinds name each entry id.
 """
 
 import re
+import tomllib
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from nm_core.agent import MEMORY_FEATURES, workspace_path  # noqa: F401
-from nm_core.config import data_dir  # noqa: F401
+from nm_core.agent import MEMORY_FEATURES, zeta_environment
+from nm_core.config import data_dir
 
-from .zeta_client import Client, Problem, Rejected, Unavailable  # noqa: F401
+from .zeta_client import Problem, Rejected, Unavailable
 from .zeta_view import iso_ns as _iso
 from .zeta_view import open_controller
 from .zeta_view import text as _text
@@ -66,6 +68,20 @@ def refusal(exc: Rejected) -> Problem:
             metadata={"retryable": True},
         )
     return _unavailable(False)
+
+
+def _automatic_enabled():
+    """Read `[memory] auto` from the engine's rendered settings.toml, or None."""
+    settings = Path(zeta_environment(data_dir())["ZETA_HOME"]) / "settings.toml"
+    try:
+        parsed = tomllib.loads(settings.read_text("utf-8"))
+    except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
+        return None
+    memory = parsed.get("memory")
+    if not isinstance(memory, dict):
+        return None
+    auto = memory.get("auto")
+    return auto if type(auto) is bool else None
 
 
 def _entry(row):
@@ -215,6 +231,7 @@ class Memory:
                 "project_id": project,
                 "revision": memory["digest"],
                 "profile": _text(memory.get("profile")),
+                "automatic": _automatic_enabled(),
                 "kinds": kinds,
                 "other": other,
             }

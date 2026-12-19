@@ -243,7 +243,7 @@ export type MemoryEntry = {
   source_session_id: string | null; created_at: string | null; updated_at: string | null
 }
 export type MemoryKind = { key: string; name: string; description: string; entries: MemoryEntry[] }
-export type MemoryOverview = { project_id: string; revision: string; profile: string | null; kinds: MemoryKind[]; other: MemoryEntry[] }
+export type MemoryOverview = { project_id: string; revision: string; profile: string | null; automatic?: boolean | null; kinds: MemoryKind[]; other: MemoryEntry[] }
 export type MemorySource = { session_id: string; seq_start: number; seq_end: number; observed_at: string | null }
 export type MemoryOperation = { type: string; automatic: boolean; reason: string; entry_ids: string[] }
 export type MemoryVersion = { version: string; created_at: string | null; kind: string; operations: MemoryOperation[] }
@@ -270,6 +270,7 @@ const memoryRead = <T,>(path: string, signal: AbortSignal, valid: (body: any) =>
 const requestsRead = <T,>(path: string, signal: AbortSignal, valid: (body: any) => boolean) => typedRead<T>('/requests', path, signal, valid)
 
 export const readMemory = (signal: AbortSignal) => memoryRead<MemoryOverview>('', signal, (body) => text(body?.revision)
+  && absentOr(body.automatic, flag)
   && list(body.kinds, (kind) => text(kind?.key) && text(kind.name) && text(kind.description) && list(kind.entries, isMemoryEntry))
   && list(body.other, isMemoryEntry))
 export const readMemoryEntry = (id: string, signal: AbortSignal) => memoryRead<MemoryEntryDetail>(`/entries/${encodeURIComponent(id)}`, signal,

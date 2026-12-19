@@ -214,7 +214,7 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   return <Surface onKeyDownCapture={ignoreHeldKeys} className={`agent-main mx-auto box-border flex min-h-0 h-full w-full max-w-data flex-col ${compact ? '' : 'px-12 pt-6 max-[900px]:px-5 max-[700px]:px-0 max-[700px]:pt-3 max-[700px]:[&_button]:min-h-target-coarse'}`}>
     {compact ? <header className="flex min-w-0 items-center gap-2 bg-toolbar px-gutter">
       <strong className="me-auto">main agent</strong><StatusBadge tone={shown.tone}>{badge}</StatusBadge>{dockControls}
-    </header> : <><title>main agent · neenmachine</title>
+    </header> : panel === 'memory' ? null : <><title>main agent · neenmachine</title>
     <div className="mb-2 shrink-0 max-[700px]:px-gutter">
       <PageHeader title="main agent" description={<span className="inline-flex flex-wrap items-baseline gap-x-2">
         <span className="max-[700px]:hidden">one thread for web and imessage.</span> <StatusBadge tone={shown.tone} role="status" aria-live="polite">{badge}</StatusBadge>
