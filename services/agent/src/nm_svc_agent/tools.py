@@ -7,7 +7,7 @@ import secrets
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
-from . import message_tool, tapback
+from . import message_tool, tapback, watch_tools
 from .registry import (
     ALLOWLIST,
     MAX_BODY,
@@ -24,7 +24,7 @@ NM_QUERY, NM_WRITE, NM_DESCRIBE = "nm_query", "nm_write", "nm_describe"
 MESSAGE = message_tool.NAME
 # The nm_write actions this process answers itself, by name: each module has
 # `prepare`, `DESCRIPTION`, and `SCHEMA`.
-HOST_ACTIONS = {tapback.REACT: tapback}
+HOST_ACTIONS = {tapback.REACT: tapback, **watch_tools.ACTIONS}
 
 
 def definitions():
@@ -95,7 +95,7 @@ def selection(tool, args):
     return args[field], args.get("params")
 
 
-def failure(code, name=None, *, issues=(), read_after=None):
+def failure(code, name=None, *, issues=(), read_after=None, detail=None):
     kind = (
         WRITE
         if name in HOST_ACTIONS or name == MESSAGE
@@ -123,10 +123,14 @@ def failure(code, name=None, *, issues=(), read_after=None):
             "too_large": "The file is over 25 MB.",
             "unsupported_type": "Attach a JPEG, PNG, GIF, HEIC, WebP, PDF, CSV, text, vCard, or iCalendar file.",
             "upload_failed": "The file could not be stored as an artifact.",
+            "limit": "The watcher limit is reached; delete or reuse one.",
+            "name_taken": "Another watcher has this name.",
         }.get(code, code.replace("_", " ").capitalize() + "."),
     }
     if kind:
         error["name"] = name
+    if detail:
+        error["detail"] = detail
     if code == "invalid_params":
         error["issues"] = issues or [
             {
@@ -269,7 +273,10 @@ class Tools:
                     value = self.registry.describe(name)
                 if isinstance(value, dict) and isinstance(value.get("error"), str):
                     value = failure(
-                        value["error"], name, read_after=value.get("read_after")
+                        value["error"],
+                        name,
+                        read_after=value.get("read_after"),
+                        detail=value.get("detail"),
                     )
             except RegistryError as exc:
                 value = failure(exc.code, exc.name, issues=exc.issues)

@@ -92,7 +92,7 @@ def test_generic_mcp_tools_describe_and_fail_closed(mcp, monkeypatch):
             entry["inputSchema"]["properties"] for entry in generic
         ]
         reads, writes = query["resource"]["enum"], write["action"]["enum"]
-        assert len(reads) == 21 and len(writes) == 12
+        assert len(reads) == 24 and len(writes) == 16
         assert "reply.react" in writes
         assert not {"reply.attach", "reply.thread"} & set(writes)
         assert set(describe["name"]["enum"]) == set(reads) | set(writes)
