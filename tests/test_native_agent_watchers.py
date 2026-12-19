@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from nm_core.db import connect, transaction
-from nm_svc_agent import main_thread, watch_runner, watchers
+from nm_svc_agent import automations, main_thread, watch_runner, watchers
 from nm_svc_agent.main_service import MainThreadService
 from nm_svc_agent.main_thread import MainThread
 from nm_svc_agent.watch_runner import (
@@ -39,11 +39,14 @@ class FakeActivity(Activity):
         kind="failure",
         url=None,
         occurred_at="2026-12-19T00:00:00+00:00",
+        source="github",
+        scope=None,
         **extra,
     ):
         event = {
             "id": self.next_id,
-            "source": "github",
+            "source": source,
+            "scope": scope,
             "kind": kind,
             "title": title,
             "url": url,
@@ -568,7 +571,7 @@ def test_invalid_payload_is_a_failed_hit_and_the_runner_goes_on(store):
             (1, "delivery_failed"),
             (2, "delivered"),
         ]
-        assert all_hits()[0]["detail"] == "Invalid page context."
+        assert all_hits()[0]["detail"] == "invalid host event payload"
         assert len(host_rows()) == 2 and watchers.cursor() == 2
 
     asyncio.run(asyncio.wait_for(check(), 10))
@@ -591,6 +594,49 @@ def test_invalid_kind_is_a_failed_hit(store, monkeypatch):
         )
 
     asyncio.run(asyncio.wait_for(check(), 10))
+
+
+def test_cooldown_state_of_the_earlier_release_moves_to_open_keys():
+    asyncio.run(MainThread.open())
+    rule = {"key": ["scope"], "recover": {"service_up": "service_down"}}
+    with closing(connect("agent")) as db, transaction(db, write=True):
+        db.execute(
+            watchers._SCHEMA[0].replace(
+                "judge_json TEXT", "judge_json TEXT, cooldown_json TEXT"
+            )
+        )
+        db.execute(
+            """CREATE TABLE watch_cooldowns (watcher_id INTEGER NOT NULL,
+            key TEXT NOT NULL, failure_at TEXT NOT NULL, open INTEGER NOT NULL,
+            PRIMARY KEY (watcher_id, key))"""
+        )
+        db.execute(watchers._HITS.replace("'suppressed_open'", "'suppressed_cooldown'"))
+        db.execute(
+            """INSERT INTO watchers (id,name,created_by,created_at,updated_at,
+            filter_json,cooldown_json) VALUES (1,'failure-alerts','operator','t','t',
+            '{"source":"neenmachine","kinds":[],"match":{},"exclude":{}}',?)""",
+            (json.dumps(rule | {"minutes": 60}),),
+        )
+        db.executemany(
+            "INSERT INTO watch_cooldowns VALUES (1,?,'t',?)",
+            [("down", 1), ("recovered", 0)],
+        )
+        db.execute(
+            """INSERT INTO watch_hits (id,watcher_id,watcher_version,activity_id,
+            source,external_id,outcome,created_at) VALUES (3,1,1,3,'neenmachine','x',
+            'suppressed_cooldown','2026-12-19T00:00:00.000+00:00')"""
+        )
+    watchers.initialize()
+    watchers.initialize()  # once moved, it stays
+    assert watchers.get(1)["open_key"] == rule
+    assert rows("SELECT key FROM watch_open_keys") == [{"key": "down"}]
+    assert [(h["id"], h["outcome"]) for h in all_hits()] == [(3, "suppressed_open")]
+    assert not rows(
+        "SELECT name FROM sqlite_master WHERE name='watch_cooldowns' "
+        "OR sql LIKE '%cooldown_json%'"
+    )
+    assert watchers.held(1, "down", False)[0] == "suppressed_open"
+    assert watchers.held(1, "recovered", True)[0] == "recovery_not_needed"
 
 
 def test_hits_table_of_an_older_release_takes_the_new_outcome():
@@ -626,3 +672,182 @@ def test_hits_table_of_an_older_release_takes_the_new_outcome():
         "SELECT name FROM sqlite_master WHERE tbl_name='watch_hits' AND type='index' "
         "AND sql IS NOT NULL"
     ) == [{"name": "watch_hits_watcher"}]
+
+
+def test_host_events_over_their_share_are_refused_admission(store, monkeypatch):
+    async def check():
+        _main, service = await main_service()
+        activity = FakeActivity()
+        watchers.create(spec("deploys"), created_by="agent")
+        runner = Runner(activity, host_events(service.enqueue_host_event), no_judge)
+        await runner.poll()
+        monkeypatch.setattr(main_thread, "HOST_EVENT_LIMIT", 1, raising=False)
+        activity.add("run-1")
+        activity.add("run-2")
+        assert await runner.poll() == 2
+        first, second = all_hits()
+        assert first["outcome"] == "delivered"
+        assert (second["outcome"], second["detail"]) == (
+            "refused_admission",
+            "host_event_limit",
+        ), "a host event past its daily share was admitted"
+        assert len(host_rows()) == 1
+
+    asyncio.run(asyncio.wait_for(check(), 10))
+
+
+def test_long_external_id_is_hashed_into_the_key_and_capped_in_the_payload(store):
+    async def check():
+        _main, service = await main_service()
+        activity = FakeActivity()
+        watchers.create(spec("deploys"), created_by="agent")
+        calls = []
+
+        async def enqueue(kind, payload, key):
+            calls.append((payload, key))
+            return await service.enqueue_host_event(kind, payload, key)
+
+        runner = Runner(activity, host_events(enqueue), no_judge)
+        await runner.poll()
+        long_id = "x" * 600
+        activity.add(long_id)
+        activity.add("tab\there")
+        await runner.poll()
+        assert [hit["outcome"] for hit in all_hits()] == ["delivered", "delivered"]
+        (payload, key), (_, tab_key) = calls
+        assert len(key.encode()) <= 256 and key.startswith("watch:1:github:sha256:")
+        assert tab_key.isprintable() and "sha256:" in tab_key
+        assert len(payload["event"]["external_id"]) == watchers.MAX_FIELD
+
+    asyncio.run(asyncio.wait_for(check(), 10))
+
+
+# Built-in failure alerts follow the open key (NM-260).
+
+
+def neenmachine(activity, external_id, kind, scope="tasks"):
+    return activity.add(external_id, kind=kind, source="neenmachine", scope=scope)
+
+
+def builtins_only(*names):
+    for watcher in watchers.list_watchers():
+        if watcher["name"] not in names:
+            watchers.delete(watcher["id"], watcher["version"])
+
+
+def outcomes():
+    return [(hit["external_id"], hit["outcome"]) for hit in all_hits()]
+
+
+def test_a_failure_after_a_delivered_recovery_is_delivered_at_once(store):
+    automations.initialize()
+    automations.install_builtins()
+    builtins_only("failure-alerts")
+    activity = FakeActivity()
+    deliver = FakeDeliver()
+    runner = started(activity, deliver)
+    neenmachine(activity, "down-1", "service_down")
+    neenmachine(activity, "up-1", "service_up")
+    neenmachine(activity, "down-2", "service_down")
+    asyncio.run(runner.poll())
+    assert outcomes()[2] == ("down-2", "delivered"), (
+        "a failure right after a delivered recovery was held back"
+    )
+    assert outcomes()[:2] == [("down-1", "delivered"), ("up-1", "delivered")]
+
+
+def test_flapping_service_alerts_each_down_and_up_and_holds_repeats(store):
+    automations.initialize()
+    automations.install_builtins()
+    builtins_only("failure-alerts")
+    activity = FakeActivity()
+    deliver = FakeDeliver()
+    runner = started(activity, deliver)
+    neenmachine(activity, "down-1", "service_down")
+    neenmachine(activity, "down-1b", "service_down")
+    neenmachine(activity, "other-down", "service_down", scope="board")
+    neenmachine(activity, "up-1", "service_up")
+    neenmachine(activity, "up-1b", "service_up")
+    neenmachine(activity, "down-2", "service_down")
+    neenmachine(activity, "down-2b", "service_down")
+    asyncio.run(runner.poll())
+    assert outcomes() == [
+        ("down-1", "delivered"),
+        # The key is open: the operator already knows it is down.
+        ("down-1b", "suppressed_open"),
+        # Another service has its own key.
+        ("other-down", "delivered"),
+        ("up-1", "delivered"),
+        ("up-1b", "recovery_not_needed"),
+        ("down-2", "delivered"),
+        ("down-2b", "suppressed_open"),
+    ]
+    assert len(deliver.calls) == 4
+    assert "no recovery since" in all_hits()[1]["detail"]
+
+
+def test_recovery_without_a_delivered_failure_is_not_needed(store):
+    automations.initialize()
+    automations.install_builtins()
+    builtins_only("failure-alerts", "failure-alerts-ci")
+    activity = FakeActivity()
+    deliver = FakeDeliver()
+    runner = started(activity, deliver)
+    neenmachine(activity, "up", "service_up")
+    neenmachine(activity, "ok", "doctor_ok", scope="dashboard")
+    activity.add("fixed", kind="ci_fixed", scope="o/r", workflow="checks")
+    activity.add("red-web", kind="ci_failed", scope="o/r", workflow="web")
+    activity.add("red", kind="ci_failed", scope="o/r", workflow="checks")
+    activity.add("green", kind="ci_fixed", scope="o/r", workflow="checks")
+    asyncio.run(runner.poll())
+    assert outcomes() == [
+        ("up", "recovery_not_needed"),
+        ("ok", "recovery_not_needed"),
+        ("fixed", "recovery_not_needed"),
+        ("red-web", "delivered"),
+        ("red", "delivered"),
+        ("green", "delivered"),
+    ]
+    assert len(deliver.calls) == 3
+
+
+def test_operator_watcher_has_no_open_key_rule(store):
+    watchers.create(
+        {
+            "name": "downs",
+            "filter": {"source": "neenmachine", "kinds": ["service_down"]},
+        },
+        created_by="operator",
+    )
+    activity = FakeActivity()
+    deliver = FakeDeliver()
+    runner = started(activity, deliver)
+    for n in range(3):
+        neenmachine(activity, f"down-{n}", "service_down")
+    asyncio.run(runner.poll())
+    assert [outcome for _, outcome in outcomes()] == ["delivered"] * 3
+
+
+def test_a_filter_edit_closes_open_keys(store):
+    automations.initialize()
+    automations.install_builtins()
+    builtins_only("failure-alerts")
+    (watcher,) = watchers.list_watchers()
+    activity = FakeActivity()
+    deliver = FakeDeliver()
+    runner = started(activity, deliver)
+    neenmachine(activity, "down-1", "service_down")
+    asyncio.run(runner.poll())
+    watchers.update(
+        watcher["id"],
+        watcher["version"],
+        {
+            "name": watcher["name"],
+            "filter": {"source": "neenmachine", "kinds": ["service_down"]},
+        },
+    )
+    neenmachine(activity, "down-2", "service_down")
+    asyncio.run(runner.poll())
+    assert outcomes()[1] == ("down-2", "delivered"), (
+        "an open key outlived the filter edit that dropped its recovery kinds"
+    )

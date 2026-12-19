@@ -20,7 +20,7 @@ from time import monotonic
 from typing import Literal
 from uuid import uuid4
 
-from nm_core.agent import EVENT_LIMIT, TOKEN_LIMIT
+from nm_core.agent import EVENT_LIMIT, HOST_EVENT_LIMIT, TOKEN_LIMIT
 from nm_core.db import BUSY_TIMEOUT, DatabaseBusy, connect, transaction
 
 from .context import MAX_BYTES, invalid, too_large
@@ -234,6 +234,12 @@ _SCHEMA = (
     )""",
     """CREATE TABLE IF NOT EXISTS main_thread_daily_admission (
         day TEXT PRIMARY KEY, accepted_events INTEGER NOT NULL CHECK (accepted_events BETWEEN 1 AND 200)
+    )""",
+    # Host events admitted per UTC day: their share of the daily admission, so
+    # they never use the operator's web and iMessage share. Each also counts in
+    # main_thread_daily_admission.
+    """CREATE TABLE IF NOT EXISTS main_thread_daily_host_admission (
+        day TEXT PRIMARY KEY, accepted_events INTEGER NOT NULL CHECK (accepted_events >= 1)
     )""",
     """CREATE TABLE IF NOT EXISTS main_thread_warnings (
         id TEXT PRIMARY KEY, metric TEXT NOT NULL, day TEXT NOT NULL, percent INTEGER NOT NULL
@@ -480,6 +486,25 @@ def _admission_refusal(db, day, snapshot):
     return None
 
 
+def _host_admission_refusal(db, day):
+    """Admit one host event: at most HOST_EVENT_LIMIT a UTC day, and each one
+    also counts toward the daily event admission."""
+    row = db.execute(
+        "SELECT accepted_events FROM main_thread_daily_host_admission WHERE day=?",
+        (day,),
+    ).fetchone()
+    if row is not None and row[0] >= HOST_EVENT_LIMIT:
+        return "host_event_limit"
+    if reason := _admission_refusal(db, day, None):
+        return reason
+    db.execute(
+        """INSERT INTO main_thread_daily_host_admission VALUES (?,1)
+           ON CONFLICT(day) DO UPDATE SET accepted_events=accepted_events+1""",
+        (day,),
+    )
+    return None
+
+
 def _validate_inbound(event):
     if event.sent_at.utcoffset() is None:
         raise ValueError("Expected a timezone-aware send time.")
@@ -556,10 +581,12 @@ def _enqueue(db, event, route, bound, snapshot):
     return _write_receipt(db, event, route, received, reason)
 
 
-def _enqueue_host(db, kind, payload, dedupe_key):
-    """One host event, admitted like a channel event (the daily event count)
-    and deduped by `dedupe_key`: a repeat returns the first acceptance and
-    writes nothing. A refusal writes nothing, so a later call can retry."""
+def _enqueue_host(db, kind, payload, dedupe_key, *, host_share=True):
+    """One host event, admitted within the host share of the daily event
+    count (`_host_admission_refusal`), or only within the daily event count
+    when `host_share` is False, and deduped by `dedupe_key`: a repeat returns
+    the first acceptance and writes nothing. A refusal writes nothing, so a
+    later call can retry."""
     route = ("host", "host", dedupe_key)
     if receipt := _receipt(db, route):
         return receipt
@@ -574,7 +601,12 @@ def _enqueue_host(db, kind, payload, dedupe_key):
     context = {"kind": kind, "payload": dict(payload)}
     encoded = _canonical(context).decode()
     received = now()
-    if reason := _admission_refusal(db, received[:10], None):
+    day = received[:10]
+    if host_share:
+        reason = _host_admission_refusal(db, day)
+    else:
+        reason = _admission_refusal(db, day, None)
+    if reason:
         conversation = db.execute("SELECT conversation_id FROM main_thread").fetchone()
         return Receipt(uuid4().hex, conversation[0], None, "refused", reason)
     event = ChannelEvent(
@@ -883,8 +915,11 @@ class MainThread:
 
         Committed before return. `dedupe_key` dedupes: a repeat returns the
         first accepted Receipt and writes nothing. It counts toward the daily
-        event admission: over it, a Receipt with state "refused" and reason
-        "daily_event_limit" is returned (nothing written), never raised. A
+        event admission, and these host events have their own share of it
+        (HOST_EVENT_LIMIT of EVENT_LIMIT a UTC day), so they never refuse the
+        operator's web and iMessage events. Over either, a Receipt with state
+        "refused" and reason "host_event_limit" or "daily_event_limit" is
+        returned (nothing written), never raised. A
         host event has no reply route: its turn's text stays on the web
         transcript; the agent texts only through `message`. Its host context
         carries `host_event` ({kind, payload}). An invalid kind, key, or
@@ -1640,12 +1675,15 @@ def _project_turn(db, conversation, session, turn):
 
 def _remind(db, conversation, event_id):
     """Queue the one host notice for a text turn that sent no message. Its
-    dedupe key makes a replay or a restart queue nothing more."""
+    dedupe key makes a replay or a restart queue nothing more. It is outside
+    the host share (one per operator text event, which passed the operator's
+    admission) and counts toward the daily event count."""
     receipt = _enqueue_host(
         db,
         NOTICE_KIND,
         {"event_id": event_id, "notice": _notice_text(event_id)},
         f"notice:{event_id}",
+        host_share=False,
     )
     if receipt.state != "accepted":
         _LOG.warning("main thread reminder refused reason=%s", receipt.reason)
