@@ -18,7 +18,9 @@ const panel = (params: Record<string, string> = {}) => `/agent?${new URLSearchPa
 const failure = (error: unknown, fallback: string) => error instanceof MainRefusal && error.code
   ? error.message.charAt(0).toLowerCase() + error.message.slice(1) : fallback
 const code = (error: unknown) => error instanceof MainRefusal ? error.code : ''
-const outcomeTone = { delivered: 'good', refused_admission: 'warn', delivery_failed: 'bad', judge_unavailable: 'warn', judge_rejected: 'neutral', gap: 'bad' } as const
+const outcomeTone = { delivered: 'good', refused_admission: 'warn', delivery_failed: 'bad', judge_unavailable: 'warn', judge_rejected: 'neutral', gap: 'bad', suppressed_open: 'neutral', recovery_not_needed: 'neutral' } as const
+// A built-in alert's repeat while its key is still open was not handed on: the agent already has it.
+const outcomeName: Partial<Record<string, string>> = { suppressed_open: 'already alerted' }
 const label = (value: string) => value.replace(/_/g, ' ')
 const fieldLabel = 'font-mono text-2xs font-medium text-muted'
 const areaStyle = 'input box-border w-full min-h-(--spacing-target-coarse) resize-y rounded-control border border-line-control bg-canvas p-[8px] font-mono text-base text-fg placeholder:text-muted [@media(max-width:700px)]:text-input-touch pointer-coarse:text-input-touch focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)'
@@ -236,7 +238,7 @@ function HitRow({ hit, version, onTrace }: { hit: WatchHit; version: number; onT
   const judge = judgeText(hit.judge)
   return <li className="grid gap-1 px-gutter py-2 odd:bg-stripe" data-hit={hit.id}>
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
-      <StatusBadge tone={outcomeTone[hit.outcome]}>{label(hit.outcome)}</StatusBadge>
+      <StatusBadge tone={outcomeTone[hit.outcome]}>{outcomeName[hit.outcome] ?? label(hit.outcome)}</StatusBadge>
       <Ago iso={hit.created_at} />
       {hit.watcher_version !== version && <span>at watcher v{hit.watcher_version}</span>}
       {judge && <span className="min-w-0 wrap-anywhere">{judge}</span>}

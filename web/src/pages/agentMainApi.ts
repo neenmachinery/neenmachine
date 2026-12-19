@@ -199,7 +199,7 @@ export type Watcher = WatcherSpec & {
   id: number; enabled: boolean; created_by: 'agent' | 'operator'; version: number; created_at: string; updated_at: string
 }
 export type WatcherRow = Watcher & { last_hit_at: string | null; hits_24h: number }
-export const hitOutcomes = ['delivered', 'refused_admission', 'delivery_failed', 'judge_unavailable', 'judge_rejected', 'gap'] as const
+export const hitOutcomes = ['delivered', 'refused_admission', 'delivery_failed', 'judge_unavailable', 'judge_rejected', 'gap', 'suppressed_open', 'recovery_not_needed'] as const
 // `messages`: what the agent texted in the turn of the hit's main-thread event, when the server reports it.
 export type HitMessage = { id: string; created_at: string; acknowledged_at: string | null }
 export type WatchHit = {

@@ -32,7 +32,7 @@ import re
 import re._constants as sre
 import re._parser as sre_parse
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
 from nm_core.db import connect, transaction
