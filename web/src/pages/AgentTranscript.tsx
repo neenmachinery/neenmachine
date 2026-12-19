@@ -126,7 +126,7 @@ export function AgentTranscript({ view, sending, read }: { view: TranscriptView;
         </li>
         if (message.role === 'assistant') {
           const streaming = message.id === partial?.id
-          return <li className="agent-assistant group relative box-border w-full min-w-0 [&>.markdown]:leading-(--text-base--line-height)! pointer-coarse:pe-12 [@media(not_(hover:hover))]:pe-12" key={message.id} data-row={message.id}>
+          return <li className="agent-assistant group relative box-border w-full min-w-0 [&>.markdown]:leading-(--text-base--line-height)! pointer-coarse:min-h-target-coarse pointer-coarse:pe-12 [@media(not_(hover:hover))]:min-h-target-coarse [@media(not_(hover:hover))]:pe-12" key={message.id} data-row={message.id}>
             <span className="sr-only">{texted ? 'Assistant via imessage' : 'Assistant'}</span>
             {texted && <div className="mb-0.5 flex items-center gap-2">{texted}</div>}
             <Markdown text={message.text} agent streaming={streaming} onRender={rendered} />
