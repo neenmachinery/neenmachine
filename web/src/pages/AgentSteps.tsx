@@ -190,7 +190,7 @@ function Step({ tool, read, cache, disclosures }: { tool: Tool; read?: Readers; 
   // When a running step ends, its running detail stays on screen until the final one arrives.
   const detail = loaded.value ?? cache.steps.get(`${tool.call_id}:running`)
   if (!read || !tool.detail) return <li className="agent-step relative box-border flex min-h-target-pointer items-start gap-[6px] px-[4px] py-[11px] pointer-coarse:min-h-target-coarse pointer-coarse:py-[13px]">
-    <StepSummary tool={tool} />
+    <StepSummary tool={tool}><span className="mt-[3px] size-[13px] flex-none" aria-hidden="true" /></StepSummary>
   </li>
   return <li className="agent-step min-w-0"><details className="min-w-0" open={open} onToggle={(event) => disclosures.setOpen(id, event.currentTarget.open)}>
     <summary className={summaryStyle} data-disclosure={id}><StepSummary tool={tool}><Glyph name="chevron" /></StepSummary></summary>
