@@ -101,6 +101,10 @@ class Activity:
             if len(events) < PAGE:
                 return newest
 
+    async def latest(self, limit: int) -> list[dict]:
+        """The newest `limit` events by `occurred_at` (the dry run's sample)."""
+        return await self._get(f"limit={limit}")
+
     async def after(self, cursor: int, limit: int) -> list[dict]:
         """Events with ids above `cursor`, ascending."""
         events = await self._get(f"after={cursor}&limit={limit}")
