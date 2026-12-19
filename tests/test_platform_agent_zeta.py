@@ -668,7 +668,7 @@ def test_memory_profile_failures_are_clean_errors(tmp_path, monkeypatch, fail):
     monkeypatch.setattr(
         agent_zeta,
         "_private_zeta",
-        lambda repo, d: (executable, agent_zeta._environment(d)),
+        lambda repo, d: (executable, agent_zeta.zeta_environment(d)),
     )
 
     def run(args, **kwargs):
