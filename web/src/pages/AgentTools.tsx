@@ -1,6 +1,7 @@
-// NM-260: the engine's MCP servers. Writes are compare-and-set on the list's revision; a stale one asks for a reload.
+// NM-260: the engine's MCP servers. Writes are compare-and-set on the list's revision and run one at a time; a stale one
+// asks for a reload. A test does not change the revision, so it runs beside writes and only holds its own row.
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from 'react'
-import { Button, Checkbox, Input, Note, Segmented, StateMessage } from '../ui'
+import { Button, Checkbox, Input, Note, Segmented, StateMessage, StatusBadge } from '../ui'
 import { addMcp, enableMcp, logoutMcp, type McpAdd, type McpList, type McpRestart, type McpServer, type McpWrite, MainRefusal, readMcp, removeMcp,
   testMcp } from './agentMainApi'
 
@@ -13,93 +14,165 @@ const ref = String.raw`\$\{[A-Z][A-Z0-9_]{0,127}\}`
 const envLine = new RegExp(String.raw`^([A-Za-z_][A-Za-z0-9_]{0,127})=(${ref})$`)
 const headerLine = new RegExp(String.raw`^([A-Za-z0-9-]{1,64}):\s*((?:Bearer )?${ref})$`)
 const namePattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
+const unconfirmed = 'the change was not confirmed. reload the list before retrying.'
+const staleText = 'the server list changed since it loaded. reload it and check before you retry.'
+const restartText = 'a change reaches the main agent when the engine restarts (bin/nm up agent); new sessions use it at once.'
+const lockId = 'agent-tools-lock'
 
 const lines = (value: string) => value.split('\n').map((line) => line.trim()).filter(Boolean)
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`
+const quoted = (name: string) => `server “${name}”`
 
-function pairs(value: string, pattern: RegExp, label: string) {
+type Field = 'name' | 'command' | 'url' | 'args' | 'headers' | 'env'
+class FormError extends Error { constructor(readonly field: Field | undefined, message: string) { super(message) } }
+
+// Each non-blank line is one pair; a refusal names the line as the user sees it in the box.
+function pairs(value: string, pattern: RegExp, label: 'env' | 'header') {
   const result: Record<string, string> = {}
-  for (const line of lines(value)) {
+  value.split('\n').forEach((raw, index) => {
+    const line = raw.trim()
+    if (!line) return
     const match = pattern.exec(line)
-    if (!match) throw new Error(`each ${label} line needs a \${NAME} reference, not a value: ${label === 'env' ? 'KEY=${NAME}' : 'Header: Bearer ${NAME}'}.`)
+    if (!match) throw new FormError(label === 'env' ? 'env' : 'headers',
+      `${label} line ${index + 1} needs a \${NAME} reference, not a value: ${label === 'env' ? 'KEY=${NAME}' : 'Header: Bearer ${NAME}'}.`)
     result[match[1]] = match[2]
-  }
+  })
   return result
+}
+
+// The server refuses these without echoing the input (mcp_servers.URL_SECRET, URL_FORM); the form says it first.
+function urlProblem(value: string) {
+  let url: URL
+  try { url = new URL(value) } catch { return 'the url needs http or https and a host.' }
+  if (!['http:', 'https:'].includes(url.protocol) || !url.hostname) return 'the url needs http or https and a host.'
+  if (url.username || url.password || url.search || url.hash)
+    return 'the url cannot have a query, fragment, or user name; put a token in a header reference.'
+  return ''
+}
+
+// A hint, never a block: an argument that looks like a token belongs in mcp.env.
+const tokenFlag = /^--?(?:api[-_]?key|key|token|secret|password|pass|auth)(?:=(.+))?$/i
+const tokenShape = /^(?:ghp_|gho_|github_pat_|sk-|sk_|xox[abp]-|glpat-|AKIA)|^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9_-]{32,}$/
+function tokenArgs(value: string) {
+  const args = value.split('\n').map((line) => line.trim())
+  const found: number[] = []
+  args.forEach((arg, index) => {
+    if (!arg) return
+    const flag = tokenFlag.exec(arg)
+    const previous = index > 0 && tokenFlag.test(args[index - 1]) && !tokenFlag.exec(args[index - 1])?.[1]
+    if ((flag && flag[1]) || tokenShape.test(arg) || (previous && !arg.startsWith('-') && !arg.includes('${'))) found.push(index + 1)
+  })
+  return found
 }
 
 // zeta does not reconnect a running session's servers: each session in `restart.sessions` keeps the old set until it restarts.
 function restartNote(verb: string, restart: McpRestart) {
   const count = restart.sessions === 1 ? '1 running session keeps' : `${restart.sessions} running sessions keep`
-  return `${verb}. ${restart.sessions ? count : 'no running session keeps'} the old servers until the engine restarts (bin/nm up agent).`
+  return `${verb}. ${restart.sessions ? count : 'no running session keeps'} the old servers until the engine restarts.`
     + (restart.complete ? '' : ' the session scan was partial.')
 }
 
+const broken = new Set(['failed', 'timed-out', 'malformed'])
+function Status({ server }: { server: McpServer }) {
+  if (!server.enabled) return <StatusBadge subdued>disabled</StatusBadge>
+  if (broken.has(server.status)) return <StatusBadge tone="bad">{server.status}</StatusBadge>
+  if (server.oauth && server.auth === 'unauthorized') return <StatusBadge tone="warn">signed out</StatusBadge>
+  return <StatusBadge>{server.status}</StatusBadge>
+}
+
 function facts(server: McpServer) {
-  return [server.reserved ? 'managed, read-only' : server.enabled ? 'on' : 'off', server.status,
-    server.transport === 'streamable-http' ? 'http' : server.transport, `${server.tool_count} tools`,
-    server.oauth && (server.auth === 'unauthorized' ? 'oauth, signed out' : 'oauth')].filter(Boolean).join(' · ')
+  return [server.reserved && 'managed, read-only', server.transport === 'streamable-http' ? 'http' : server.transport,
+    plural(server.tool_count, 'tool'), server.oauth && 'oauth'].filter(Boolean).join(' · ')
 }
 
 type Kind = 'command' | 'url'
+type FormRefusal = { text: string; field?: Field; stale?: true }
+type Add = (body: McpAdd) => Promise<FormRefusal | undefined>
 
-function AddForm({ busy, onAdd, onCancel }: { busy: boolean; onAdd: (body: McpAdd) => Promise<boolean>; onCancel: () => void }) {
+function AddForm({ servers, locked, busy, onAdd, onCancel, onReload }: {
+  servers: McpServer[]; locked: boolean; busy: boolean; onAdd: Add; onCancel: () => void; onReload: () => void
+}) {
   const [kind, setKind] = useState<Kind>('command')
   const [oauth, setOauth] = useState(false)
   const [enabled, setEnabled] = useState(true)
-  const [error, setError] = useState('')
+  const [args, setArgs] = useState('')
+  const [error, setError] = useState<FormRefusal>()
+  const form = useRef<HTMLFormElement>(null)
   const first = useRef<HTMLInputElement>(null)
   useEffect(() => first.current?.focus(), [])
+  const show = (refusal: FormRefusal) => {
+    setError(refusal)
+    const target = refusal.field && form.current?.elements.namedItem(refusal.field)
+    // Focus stays in the form: on the field to fix, else where it is.
+    if (target instanceof HTMLElement) target.focus()
+  }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (busy) return
-    const form = new FormData(event.currentTarget)
-    const value = (key: string) => String(form.get(key) ?? '').trim()
+    if (busy || locked) return
+    const data = new FormData(event.currentTarget)
+    const value = (key: string) => String(data.get(key) ?? '').trim()
     try {
       const name = value('name')
-      if (!namePattern.test(name)) throw new Error('name: 1–64 letters, digits, _ or -, starting with a letter or digit.')
-      if (name.toLowerCase() === 'nm') throw new Error('nm is the agent’s own server.')
-      const env = pairs(String(form.get('env') ?? ''), envLine, 'env')
+      if (!namePattern.test(name)) throw new FormError('name', 'name: 1–64 letters, digits, _ or -, starting with a letter or digit.')
+      if (name.toLowerCase() === 'nm') throw new FormError('name', 'nm is the agent’s own server.')
+      if (servers.some((server) => server.name === name)) throw new FormError('name', `a server named “${name}” exists.`)
+      const env = pairs(String(data.get('env') ?? ''), envLine, 'env')
       const body: McpAdd = { name, oauth: kind === 'url' && oauth, enabled, ...(Object.keys(env).length && { env }) }
       if (kind === 'command') {
         body.command = value('command')
-        const args = lines(String(form.get('args') ?? ''))
-        if (args.length) body.args = args
+        if (lines(args).length) body.args = lines(args)
       } else {
         body.url = value('url')
-        const headers = pairs(String(form.get('headers') ?? ''), headerLine, 'header')
+        const problem = urlProblem(body.url)
+        if (problem) throw new FormError('url', problem)
+        const headers = pairs(String(data.get('headers') ?? ''), headerLine, 'header')
         if (Object.keys(headers).length) body.headers = headers
       }
-      setError('')
-      if (!await onAdd(body)) return
+      // The last error keeps its place until the reply, so the buttons below it do not move under a second press.
+      const refusal = await onAdd(body)
+      if (refusal) show(refusal)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'cannot add this server.')
+      show(cause instanceof FormError ? { text: cause.message, field: cause.field } : { text: 'cannot add this server.' })
     }
   }
-  return <form className="grid gap-3 border-b border-line-soft px-gutter py-3" aria-label="add an mcp server" onSubmit={(event) => void submit(event)}
+  const invalid = (name: Field) => error?.field === name || undefined
+  const tokens = kind === 'command' ? tokenArgs(args) : []
+  return <form ref={form} className="grid gap-3 border-b border-line-soft px-gutter py-3" aria-label="add an mcp server" onSubmit={(event) => void submit(event)}
     onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); onCancel() } }}>
-    <label className={field}>name<Input ref={first} className={box} name="name" required maxLength={64} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="e.g. linear" /></label>
+    <label className={field}>name<Input ref={first} className={box} name="name" required maxLength={64} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="e.g. linear" aria-invalid={invalid('name')} /></label>
     <Segmented label="server kind" name="mcp-kind" value={kind} onChange={setKind}
       options={[{ value: 'command', label: 'local command' }, { value: 'url', label: 'http url' }]} />
     {kind === 'command' ? <>
-      <label className={field}>command<Input className={box} name="command" required maxLength={1024} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="e.g. npx" /></label>
+      <label className={field}>command<Input className={box} name="command" required maxLength={1024} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="e.g. npx" aria-invalid={invalid('command')} /></label>
       <label className={field}><span>arguments <span className="text-muted">(one per line)</span></span>
-        <textarea className={area} name="args" rows={2} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="-y&#10;@scope/server" /></label>
+        <textarea className={area} name="args" rows={2} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="-y&#10;@scope/server" value={args}
+          onChange={(event) => setArgs(event.target.value)} aria-invalid={invalid('args')} aria-describedby={tokens.length ? 'agent-tools-token' : undefined} />
+        {tokens.length > 0 && <span id="agent-tools-token" className="wrap-anywhere text-(length:--text-2xs) text-orange">
+          {tokens.length === 1 ? `argument ${tokens[0]} looks` : `arguments ${tokens.join(', ')} look`} like a secret. arguments are stored as plain text: put the value in env as a {'${NAME}'} reference.</span>}
+      </label>
     </> : <>
-      <label className={field}>url<Input className={box} name="url" type="url" required maxLength={1024} autoComplete="off" spellCheck={false} placeholder="https://example.com/mcp" /></label>
+      <label className={field}>url<Input className={box} name="url" type="url" required maxLength={1024} autoComplete="off" spellCheck={false} placeholder="https://example.com/mcp" aria-invalid={invalid('url')} /></label>
       <label className={field}><span>headers <span className="text-muted">(one per line, references only)</span></span>
-        <textarea className={area} name="headers" rows={1} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="Authorization: Bearer ${TOKEN_NAME}" /></label>
-      <Checkbox checked={oauth} onCheckedChange={setOauth} label="uses oauth sign-in" />
+        <textarea className={area} name="headers" rows={1} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="Authorization: Bearer ${TOKEN_NAME}" aria-invalid={invalid('headers')} /></label>
+      <div className="font-mono text-xs"><Checkbox checked={oauth} onCheckedChange={setOauth} label="uses oauth sign-in" /></div>
     </>}
     <label className={field}><span>environment <span className="text-muted">(one per line, references only)</span></span>
-      <textarea className={area} name="env" rows={1} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="API_KEY=${LINEAR_API_KEY}" /></label>
+      <textarea className={area} name="env" rows={1} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="API_KEY=${LINEAR_API_KEY}" aria-invalid={invalid('env')} /></label>
     <p className="m-0 font-mono text-2xs text-muted wrap-anywhere">secret values never go in this form, and no tokens in arguments or the url. set a secret on the host with <code>bin/nm agent-mcp-secret NAME</code>, then name it here as <code>{'${NAME}'}</code>.</p>
-    <Checkbox checked={enabled} onCheckedChange={setEnabled} label="enabled" />
-    {error && <p role="alert" className={errorText}>{error}</p>}
-    <div className="flex flex-wrap items-center gap-1.5"><Button onClick={onCancel}>cancel</Button><Button type="submit" className="primary" busy={busy}>add server</Button></div>
+    <div className="font-mono text-xs"><Checkbox checked={enabled} onCheckedChange={setEnabled} label="enabled" /></div>
+    {error && <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <p className={error.stale ? 'm-0 wrap-anywhere text-(length:--text-2xs) text-orange' : errorText}>{error.text}</p>
+      {error.stale && <Button onClick={onReload}>reload list</Button>}
+    </div>}
+    <div className="flex flex-wrap items-center gap-1.5"><Button onClick={onCancel}>cancel</Button>
+      <Button type="submit" className="primary min-w-[12ch]" busy={busy || locked} aria-describedby={locked ? lockId : undefined}>add server</Button></div>
   </form>
 }
 
-function Row({ server, busy, tested, confirming, onTest, onEnable, onLogout, onRemove, onConfirm, onBack }: {
-  server: McpServer; busy: boolean; tested?: string; confirming: boolean
+type Test = { text: string; tone: 'ok' | 'danger' }
+
+function Row({ server, busy, locked, testing, tested, confirming, onTest, onEnable, onLogout, onRemove, onConfirm, onBack }: {
+  server: McpServer; busy: boolean; locked: boolean; testing: boolean; tested?: Test; confirming: boolean
   onTest: () => void; onEnable: () => void; onLogout: () => void; onRemove: () => void; onConfirm: () => void; onBack: () => void
 }) {
   const back = useRef<HTMLButtonElement>(null)
@@ -107,35 +180,39 @@ function Row({ server, busy, tested, confirming, onTest, onEnable, onLogout, onR
   const wasConfirming = useRef(false)
   useEffect(() => {
     if (confirming) back.current?.focus()
-    else if (wasConfirming.current) remove.current?.focus()
+    else if (wasConfirming.current && remove.current?.isConnected) remove.current.focus()
     wasConfirming.current = confirming
   }, [confirming])
-  const label = `server “${server.name}”`
-  return <li className="grid min-w-0 gap-1 px-gutter py-2 odd:bg-stripe" data-server={server.name}>
+  const label = quoted(server.name)
+  // A write waits while another runs (one revision); `busy` is this row's own action.
+  const hold = { busy: busy || locked, 'aria-describedby': locked && !busy ? lockId : undefined }
+  return <li className="grid min-w-0 gap-1 px-gutter py-2 odd:bg-stripe outline-none focus-visible:focus-indicator" data-server={server.name} tabIndex={-1}>
     <span className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3">
       <strong className="min-w-0 font-mono text-base/[21px] font-normal wrap-anywhere">{server.name}</strong>
-      <span className="font-mono text-2xs text-muted tabular-nums wrap-anywhere">{facts(server)}</span>
+      <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 font-mono text-2xs text-muted tabular-nums wrap-anywhere"><Status server={server} />{facts(server)}</span>
     </span>
     {(server.env.length > 0 || server.headers.length > 0) && <span className="font-mono text-2xs text-muted wrap-anywhere">
       {server.env.length > 0 && `env: ${server.env.join(', ')}`}{server.env.length > 0 && server.headers.length > 0 && ' · '}{server.headers.length > 0 && `headers: ${server.headers.join(', ')}`}
     </span>}
-    {tested && <span className="font-mono text-2xs wrap-anywhere">{tested}</span>}
+    {!server.reserved && <span role="status" className={`font-mono text-2xs wrap-anywhere empty:hidden ${tested?.tone === 'danger' ? 'text-danger' : testing ? 'text-muted' : ''}`}>
+      {testing ? `testing “${server.name}”…` : tested?.text}</span>}
     {!server.reserved && <div className="flex flex-wrap items-center gap-1">
-      <Button disabled={confirming} busy={busy} aria-label={`test ${label}`} onClick={onTest}>test</Button>
-      <Button disabled={confirming} busy={busy} aria-label={`${server.enabled ? 'disable' : 'enable'} ${label}`} onClick={onEnable}>{server.enabled ? 'disable' : 'enable'}</Button>
-      {server.oauth && <Button disabled={confirming} busy={busy} aria-label={`sign out of ${label}`} onClick={onLogout}>sign out</Button>}
-      <Button ref={remove} className="ghost agent-account-remove ms-auto" disabled={confirming} busy={busy} aria-label={`remove ${label}`} onClick={onRemove}>remove</Button>
+      <Button disabled={confirming} busy={testing || busy} aria-label={`test ${label}`} onClick={onTest}>test</Button>
+      <Button disabled={confirming} {...hold} busy={hold.busy || testing} aria-label={`${server.enabled ? 'disable' : 'enable'} ${label}`} onClick={onEnable}>{server.enabled ? 'disable' : 'enable'}</Button>
+      {server.oauth && <Button disabled={confirming} {...hold} busy={hold.busy || testing} aria-label={`sign out of ${label}`} onClick={onLogout}>sign out</Button>}
+      <Button ref={remove} className="ghost agent-account-remove ms-auto" disabled={confirming} busy={busy || testing} aria-label={`remove ${label}`} onClick={onRemove}>remove</Button>
     </div>}
     {confirming && <form className="grid gap-2 rounded-panel border border-line-soft p-[8px]" aria-label={`remove ${label}`}
       onSubmit={(event) => { event.preventDefault(); onConfirm() }}
       onKeyDown={(event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); onBack() } }}>
       <p className="m-0 wrap-anywhere">remove <strong>{server.name}</strong> from the engine? its secrets in mcp.env stay.</p>
-      <div className="flex flex-wrap items-center gap-1.5"><Button ref={back} aria-label={`back, keep ${label}`} onClick={onBack}>back</Button><Button type="submit" className="danger" busy={busy} aria-label={`confirm removal of ${label}`}>confirm removal</Button></div>
+      <div className="flex flex-wrap items-center gap-1.5"><Button ref={back} aria-label={`back, keep ${label}`} onClick={onBack}>back</Button>
+        <Button type="submit" className="danger" {...hold} aria-label={`confirm removal of ${label}`}>confirm removal</Button></div>
     </form>}
   </li>
 }
 
-type Outcome = { about: string; text: string; tone: 'ok' | 'warn' | 'danger'; stale?: true }
+type Outcome = { about: string; text: string; tone: 'ok' | 'warn' | 'danger'; stale?: true; code?: string }
 
 export function AgentTools({ onClose }: { onClose: () => void }) {
   // The list stays on screen while it is read again, so a reload keeps the place and any open form.
@@ -143,91 +220,147 @@ export function AgentTools({ onClose }: { onClose: () => void }) {
   const [readFailed, setReadFailed] = useState(false)
   const [reading, setReading] = useState(true)
   const [attempt, setAttempt] = useState(0)
-  const [busy, setBusy] = useState('')
+  const [writing, setWriting] = useState<{ target: string; about: string }>()
+  const [testing, setTesting] = useState<ReadonlySet<string>>(new Set())
   const [outcome, setOutcome] = useState<Outcome>()
   const [adding, setAdding] = useState(false)
   const [confirm, setConfirm] = useState('')
-  const [tests, setTests] = useState<Record<string, string>>({})
+  const [tests, setTests] = useState<Record<string, Test>>({})
+  const [added, setAdded] = useState('')
+  const section = useRef<HTMLElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const addButton = useRef<HTMLButtonElement>(null)
   const line = useRef<HTMLParagraphElement>(null)
+  // The control that started the write; the report takes focus only if focus is still there or was lost with it.
+  const origin = useRef<Element | null>(null)
+  const writeLock = useRef(false)
+  const running = useRef(new Set<string>())
   const home = () => heading.current?.focus({ preventScroll: true })
+  const forget = (name: string) => setTests((current) => { const next = { ...current }; delete next[name]; return next })
   useEffect(home, [])
-  // The control that held focus can be gone (remove, or the closed form): the report takes focus once it is on screen.
-  useEffect(() => { if (outcome) line.current?.focus({ preventScroll: true }) }, [outcome])
+  useEffect(() => {
+    const active = document.activeElement
+    if (outcome && (active === origin.current || !active || active === document.body)) line.current?.focus({ preventScroll: true })
+  }, [outcome])
+  // A new server is shown and takes focus, so the user sees where it landed.
+  useEffect(() => {
+    if (!added) return
+    const row = section.current?.querySelector<HTMLElement>(`li[data-server="${CSS.escape(added)}"]`)
+    if (row) { row.scrollIntoView({ block: 'nearest' }); row.focus({ preventScroll: true }) }
+    setAdded('')
+  }, [added, list])
   useEffect(() => {
     const ctrl = new AbortController()
     setReading(true)
-    void readMcp(ctrl.signal).then((next) => { if (!ctrl.signal.aborted) { setList(next); setReadFailed(false); setReading(false) } },
+    void readMcp(ctrl.signal).then((next) => { if (!ctrl.signal.aborted) { setList(next); setTests({}); setReadFailed(false); setReading(false) } },
       () => { if (!ctrl.signal.aborted) { setReadFailed(true); setReading(false) } })
     return () => ctrl.abort()
   }, [attempt])
-  // The button that asked for the read goes away or moves, so focus goes to the heading.
-  const reload = () => { home(); setOutcome(undefined); setAttempt((n) => n + 1) }
+  // Focus goes back to what the reload was for: the open confirmation or form, else the heading.
+  const reload = () => {
+    const open = section.current?.querySelector<HTMLElement>('li form button[type=submit], form[aria-label="add an mcp server"] button[type=submit]')
+    if (open) open.focus(); else home()
+    setOutcome(undefined)
+    setAttempt((n) => n + 1)
+  }
+  const closeForm = () => { setAdding(false); addButton.current?.focus() }
 
-  async function act<T>(key: string, about: string, write: (revision: string) => Promise<T>, done: (result: T) => Outcome | undefined) {
-    if (!list || busy) return false
-    setBusy(key)
+  // A refusal is the server's own lowercase text; anything else (a 500, a lost connection) may or may not have happened.
+  const refusal = (cause: unknown): Omit<Outcome, 'about'> => cause instanceof MainRefusal && cause.code === 'stale_revision'
+    ? { tone: 'warn', stale: true, text: staleText }
+    : { tone: 'danger', text: cause instanceof MainRefusal ? cause.message : unconfirmed, code: cause instanceof MainRefusal ? cause.code : undefined }
+
+  // One compare-and-set write: it returns the failure for the caller to show, or nothing once `done` ran.
+  async function write<T>(target: string, about: string, send: (revision: string) => Promise<T>, done: (result: T) => void) {
+    if (!list || writeLock.current) return undefined
+    writeLock.current = true
+    origin.current = document.activeElement
+    setOutcome(undefined)
+    setWriting({ target, about })
     try {
-      setOutcome(done(await write(list.revision)))
-      return true
+      done(await send(list.revision))
+      return undefined
     } catch (cause) {
-      setOutcome(cause instanceof MainRefusal && cause.code === 'stale_revision'
-        ? { about, tone: 'warn', stale: true, text: 'the server list changed since it loaded. reload it and check before you retry.' }
-        : { about, tone: 'danger', text: cause instanceof Error ? cause.message : 'the change was not confirmed. reload the list before retrying.' })
-      return false
+      return { about, ...refusal(cause) }
     } finally {
-      setBusy('')
+      writeLock.current = false
+      setWriting(undefined)
     }
   }
-  const saved = (about: string, verb: string) => (result: McpWrite): Outcome => {
+  const saved = (name: string, verb: string) => (result: McpWrite) => {
     setList({ revision: result.revision, servers: result.servers })
-    return { about, tone: 'ok', text: restartNote(verb, result.restart) }
+    forget(name)
+    setOutcome({ about: quoted(name), tone: 'ok', text: restartNote(verb, result.restart) })
   }
-  const quoted = (name: string) => `server “${name}”`
+  const change = (name: string, verb: string, send: (revision: string) => Promise<McpWrite>, after?: () => void) =>
+    void write(name, quoted(name), send, (result) => { after?.(); saved(name, verb)(result) }).then((failed) => { if (failed) setOutcome(failed) })
 
-  return <section className="flex min-h-0 flex-1 flex-col" aria-labelledby="agent-tools-title">
+  async function test(name: string) {
+    if (!list || running.current.has(name)) return
+    running.current.add(name)
+    setTesting((current) => new Set(current).add(name))
+    forget(name)
+    try {
+      const result = await testMcp(list.revision, name)
+      setTests((current) => ({ ...current, [name]: { tone: 'ok', text: `test: ${result.status}, ${plural(result.tool_count, 'tool')}.` } }))
+    } catch (cause) {
+      const failed = refusal(cause)
+      if (failed.stale) { origin.current = document.activeElement; setOutcome({ about: quoted(name), ...failed }) }
+      else setTests((current) => ({ ...current, [name]: { tone: 'danger', text: cause instanceof MainRefusal ? `test: ${cause.message}` : 'test: no answer. try again.' } }))
+    } finally {
+      running.current.delete(name)
+      setTesting((current) => { const next = new Set(current); next.delete(name); return next })
+    }
+  }
+
+  const add: Add = async (body) => {
+    const failed = await write('add', quoted(body.name), (revision) => addMcp(revision, body), (result) => {
+      saved(body.name, 'added')(result)
+      setAdding(false)
+      setAdded(body.name)
+    })
+    if (!failed) return undefined
+    return { text: failed.text, stale: failed.stale, field: failed.code === 'exists' ? 'name' : failed.code === 'invalid' && failed.text.startsWith('the url') ? 'url' : undefined }
+  }
+
+  const locked = Boolean(writing)
+  return <section ref={section} className="flex min-h-0 flex-1 flex-col" aria-labelledby="agent-tools-title">
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-toolbar px-gutter py-2">
       <h2 id="agent-tools-title" ref={heading} tabIndex={-1} className="m-0 font-mono text-base/[21px] font-normal outline-none focus-visible:focus-indicator focus-visible:outline-offset-3">
         tools <span className="text-(length:--text-2xs) text-muted">mcp servers</span>
       </h2>
       <div className="flex flex-wrap items-center gap-1">
-        <Button ref={addButton} aria-expanded={adding} disabled={!list} onClick={() => setAdding((open) => !open)}>add server</Button>
+        <Button ref={addButton} aria-expanded={adding} disabled={!list} onClick={() => { if (adding) closeForm(); else setAdding(true) }}>add server</Button>
         <Button busy={reading} onClick={reload}>reload</Button>
         <Button onClick={onClose}>back to main agent</Button>
       </div>
     </div>
-    <p ref={line} tabIndex={-1} role={outcome?.tone === 'danger' ? 'alert' : 'status'}
-      className={`m-0 flex min-h-target-pointer flex-wrap items-center gap-x-3 gap-y-1 px-gutter font-mono text-xs outline-none focus-visible:focus-indicator empty:hidden ${
-        outcome?.tone === 'danger' ? 'text-danger' : outcome?.tone === 'warn' ? 'text-orange' : 'text-muted'}`}>
-      {outcome && <span className="min-w-0 wrap-anywhere">{outcome.about}: {outcome.text}</span>}
-      {outcome?.stale && <Button onClick={reload}>reload list</Button>}
-    </p>
     <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-label="mcp servers" tabIndex={0}>
-      <Note className="mx-gutter! my-3! max-w-none! text-xs!">servers the agent engine can use. nm is the agent’s own server and stays as provisioned. a change takes effect in the main agent at its next restart or rebind; new sessions use it at once.</Note>
+      <Note className="mx-gutter! my-3! max-w-none! text-xs!">servers the agent engine can use. nm is the agent’s own server and stays as provisioned. {restartText}</Note>
       {readFailed && list && <p role="alert" className={`${errorText} px-gutter pb-2`}>cannot reload the mcp servers. the list below may be out of date.</p>}
-      {adding && list && <AddForm busy={busy === 'add'} onCancel={() => { setAdding(false); addButton.current?.focus() }}
-        onAdd={(body) => act('add', quoted(body.name), (revision) => addMcp(revision, body), (result) => { setAdding(false); return saved(quoted(body.name), 'added')(result) })} />}
+      {adding && list && <AddForm servers={list.servers} locked={locked && writing?.target !== 'add'} busy={writing?.target === 'add'} onAdd={add} onCancel={closeForm} onReload={reload} />}
       {readFailed && !list ? <StateMessage role="alert" message="cannot load the mcp servers." action={<Button onClick={reload}>retry</Button>} />
         : !list ? <StateMessage message="loading mcp servers…" />
         : !list.servers.length ? <StateMessage message="no mcp servers." />
-        : <ol className="m-0 list-none p-0">{list.servers.map((server) => <Row key={server.name} server={server} busy={busy === server.name}
-          tested={tests[server.name]} confirming={confirm === server.name}
-          onTest={() => void act(server.name, quoted(server.name), (revision) => testMcp(revision, server.name), (result) => {
-            const text = `test: ${result.status}, ${result.tool_count} tools.`
-            setTests((current) => ({ ...current, [server.name]: text }))
-            return { about: quoted(server.name), tone: 'ok', text }
-          })}
-          onEnable={() => void act(server.name, quoted(server.name), (revision) => enableMcp(revision, server.name, !server.enabled), saved(quoted(server.name), server.enabled ? 'disabled' : 'enabled'))}
-          onLogout={() => void act(server.name, quoted(server.name), (revision) => logoutMcp(revision, server.name), (result) => {
+        : <ol className="m-0 list-none p-0">{list.servers.map((server) => <Row key={server.name} server={server} busy={writing?.target === server.name}
+          locked={locked && writing?.target !== server.name} testing={testing.has(server.name)} tested={tests[server.name]} confirming={confirm === server.name}
+          onTest={() => void test(server.name)}
+          onEnable={() => change(server.name, server.enabled ? 'disabled' : 'enabled', (revision) => enableMcp(revision, server.name, !server.enabled))}
+          onLogout={() => void write(server.name, quoted(server.name), (revision) => logoutMcp(revision, server.name), (result) => {
             setList(result)
-            return { about: quoted(server.name), tone: 'ok', text: 'signed out.' }
-          })}
+            forget(server.name)
+            setOutcome({ about: quoted(server.name), tone: 'ok', text: 'signed out.' })
+          }).then((failed) => { if (failed) setOutcome(failed) })}
           onRemove={() => setConfirm(server.name)} onBack={() => setConfirm('')}
-          onConfirm={() => void act(server.name, quoted(server.name), (revision) => removeMcp(revision, server.name), (result) => {
-            setConfirm('')
-            return saved(quoted(server.name), 'removed')(result)
-          })} />)}</ol>}
+          onConfirm={() => change(server.name, 'removed', (revision) => removeMcp(revision, server.name), () => setConfirm(''))} />)}</ol>}
     </div>
+    {/* Below the list, so a report never moves the rows; it clears when the next change starts. */}
+    <p ref={line} tabIndex={-1} role={outcome?.tone === 'danger' ? 'alert' : 'status'}
+      className={`m-0 flex min-h-target-pointer flex-wrap items-center gap-x-3 gap-y-1 border-t border-line-soft px-gutter py-1 font-mono text-xs outline-none focus-visible:focus-indicator empty:hidden ${
+        outcome?.tone === 'danger' ? 'text-danger' : outcome?.tone === 'warn' ? 'text-orange' : 'text-muted'}`}>
+      {writing ? <span id={lockId} className="min-w-0 wrap-anywhere">{writing.about}: saving… other changes wait until it ends.</span>
+        : outcome && <span className="min-w-0 wrap-anywhere">{outcome.about}: {outcome.text}</span>}
+      {!writing && outcome?.stale && <Button onClick={reload}>reload list</Button>}
+    </p>
   </section>
 }
