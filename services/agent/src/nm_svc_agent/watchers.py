@@ -17,11 +17,11 @@ Hit outcomes:
 - `judge_rejected`: the judge answered below the watcher's threshold.
 - `gap`: activity ids are missing between two events the runner read
   (deleted or pruned before it read them).
-- `suppressed_cooldown`: the watcher's cooldown (a built-in's dedupe per
-  key, `Cooldown`) delivered a failure of the same key less than its
-  `minutes` ago; recorded and not delivered.
-- `recovery_not_needed`: a recovery event whose key has no delivered failure
-  since its last delivered recovery; recorded and not delivered.
+- `suppressed_open`: a failure whose key (a built-in's `OpenKey`) is open:
+  a failure of it was delivered and no recovery since; recorded and not
+  delivered.
+- `recovery_not_needed`: a recovery event whose key is not open; recorded
+  and not delivered.
 
 Dedupe: one hit per `(watcher_id, source, external_id)`, beside the activity
 stream's own `UNIQUE(source, external_id)`.
@@ -32,7 +32,7 @@ import re
 import re._constants as sre
 import re._parser as sre_parse
 from contextlib import closing
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from nm_core.db import connect, transaction
@@ -62,8 +62,12 @@ OUTCOMES = (
     "judge_unavailable",
     "judge_rejected",
     "gap",
-    "suppressed_cooldown",
+    "suppressed_open",
     "recovery_not_needed",
+)
+_HIT_COLUMNS = (
+    "id,watcher_id,watcher_version,activity_id,source,external_id,judge_json,"
+    + "outcome,detail,main_event_id,created_at"
 )
 
 # No foreign key to watchers: a deleted watcher's hits stay as its trace;
@@ -87,11 +91,10 @@ _SCHEMA = (
         created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
         filter_json TEXT NOT NULL, judge_json TEXT
     )""",
-    # Per watcher and cooldown key: when its last failure was delivered, and
-    # whether one was delivered since the key's last delivered recovery.
-    """CREATE TABLE IF NOT EXISTS watch_cooldowns (
-        watcher_id INTEGER NOT NULL, key TEXT NOT NULL, failure_at TEXT NOT NULL,
-        open INTEGER NOT NULL CHECK (open IN (0,1)), PRIMARY KEY (watcher_id, key)
+    # The open keys (`OpenKey`): a failure of the key was delivered and no
+    # recovery since.
+    """CREATE TABLE IF NOT EXISTS watch_open_keys (
+        watcher_id INTEGER NOT NULL, key TEXT NOT NULL, PRIMARY KEY (watcher_id, key)
     )""",
     # One row: the last activity id the runner finished, and the judge's calls
     # on `judge_day` (UTC).
@@ -214,19 +217,18 @@ class Judge(BaseModel):
     threshold: Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 
 
-class Cooldown(BaseModel):
+class OpenKey(BaseModel):
     """Dedupe per key, set only on built-in watchers (not part of Spec).
 
     The key is the event's source, its failure kind (a recovery kind maps to
-    the failure kind it ends), and the values of the `key` fields. A failure
-    is suppressed while the same key's last delivered failure is less than
-    `minutes` old. A recovery is delivered, at any time, when a failure of
-    its key was delivered since the key's last delivered recovery; otherwise
-    it is not needed. It never caps texts: it only drops repeats."""
+    the failure kind it ends), and the values of the `key` fields. A
+    delivered failure opens its key and a delivered recovery closes it. A
+    failure is suppressed only while its key is open; a recovery is
+    delivered only when its key is open. So the last delivered event of a
+    key always matches its state. There is no time window."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    minutes: Annotated[int, Field(ge=1, le=1440)]
     key: Annotated[list[FieldPath], Field(min_length=1, max_length=4)]
     # Recovery kind -> the failure kind it ends.
     recover: dict[
@@ -235,7 +237,7 @@ class Cooldown(BaseModel):
     ] = {}
 
     def key_of(self, event) -> tuple[str, bool]:
-        """(the event's cooldown key, whether it is a recovery)."""
+        """(the event's key, whether it is a recovery)."""
         kind = event.get("kind")
         values = [_field(event, path) for path in self.key]
         failure = self.recover.get(kind, kind)
@@ -323,13 +325,36 @@ def initialize():
         _widen_outcomes(db)
         db.execute(_HITS_INDEX)
         columns = {row["name"] for row in db.execute("PRAGMA table_info(watchers)")}
-        if "cooldown_json" not in columns:
-            db.execute("ALTER TABLE watchers ADD COLUMN cooldown_json TEXT")
+        if "open_key_json" not in columns:
+            db.execute("ALTER TABLE watchers ADD COLUMN open_key_json TEXT")
+        _drop_cooldown(db, columns)
+
+
+def _drop_cooldown(db, columns):
+    """Move the state of the time-based cooldown an earlier release wrote
+    (`cooldown_json`, `watch_cooldowns`) to the open keys, then drop it: its
+    key definition stays without `minutes`, and its open keys stay open."""
+    if "cooldown_json" in columns:
+        db.execute(
+            """UPDATE watchers SET open_key_json=json_remove(cooldown_json,'$.minutes')
+            WHERE cooldown_json IS NOT NULL AND open_key_json IS NULL"""
+        )
+        db.execute("ALTER TABLE watchers DROP COLUMN cooldown_json")
+    old = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='watch_cooldowns'"
+    ).fetchone()
+    if old is not None:
+        db.execute(
+            """INSERT OR IGNORE INTO watch_open_keys
+            SELECT watcher_id, key FROM watch_cooldowns WHERE open=1"""
+        )
+        db.execute("DROP TABLE watch_cooldowns")
 
 
 def _widen_outcomes(db):
     """Rebuild a `watch_hits` table whose CHECK lacks an outcome of OUTCOMES
-    (it was created by an older release); rows and ids stay."""
+    (it was created by an older release); rows and ids stay. The earlier
+    release's `suppressed_cooldown` hits become `suppressed_open`."""
     sql = db.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='watch_hits'"
     ).fetchone()[0]
@@ -337,7 +362,11 @@ def _widen_outcomes(db):
         return
     db.execute("ALTER TABLE watch_hits RENAME TO watch_hits_old")
     db.execute(_HITS)
-    db.execute("INSERT INTO watch_hits SELECT * FROM watch_hits_old")
+    outcome = "CASE outcome WHEN 'suppressed_cooldown' THEN 'suppressed_open' ELSE outcome END"
+    db.execute(
+        f"INSERT INTO watch_hits ({_HIT_COLUMNS}) "
+        + f"SELECT {_HIT_COLUMNS.replace(',outcome,', f',{outcome},')} FROM watch_hits_old"
+    )
     db.execute("DROP TABLE watch_hits_old")
 
 
@@ -352,7 +381,7 @@ def _watcher(row) -> dict:
         "updated_at": row["updated_at"],
         "filter": json.loads(row["filter_json"]),
         "judge": json.loads(row["judge_json"]) if row["judge_json"] else None,
-        "cooldown": json.loads(row["cooldown_json"]) if row["cooldown_json"] else None,
+        "open_key": json.loads(row["open_key_json"]) if row["open_key_json"] else None,
     }
 
 
@@ -383,15 +412,15 @@ def _name_free(db, name, id=None):
         raise WatcherError("name_taken", f"a watcher named {name} exists")
 
 
-def _cooldown(value) -> str:
-    return Cooldown.model_validate(value).model_dump_json()
+def _open_key(value) -> str:
+    return OpenKey.model_validate(value).model_dump_json()
 
 
-def create(value, *, created_by: Literal["agent", "operator"], cooldown=None) -> dict:
-    """`cooldown` (a Cooldown value) is set only by built-ins."""
+def create(value, *, created_by: Literal["agent", "operator"], open_key=None) -> dict:
+    """`open_key` (an OpenKey value) is set only by built-ins."""
     spec = parse_spec(value)
     filter_json, judge_json = _encode(spec)
-    cooldown_json = None if cooldown is None else _cooldown(cooldown)
+    open_key_json = None if open_key is None else _open_key(open_key)
     with closing(connect("agent")) as db, transaction(db, write=True):
         if db.execute("SELECT count(*) FROM watchers").fetchone()[0] >= MAX_WATCHERS:
             raise WatcherError("limit", f"at most {MAX_WATCHERS} watchers")
@@ -399,9 +428,9 @@ def create(value, *, created_by: Literal["agent", "operator"], cooldown=None) ->
         at = now()
         cursor = db.execute(
             """INSERT INTO watchers
-            (name,created_by,created_at,updated_at,filter_json,judge_json,cooldown_json)
+            (name,created_by,created_at,updated_at,filter_json,judge_json,open_key_json)
             VALUES (?,?,?,?,?,?,?)""",
-            (spec.name, created_by, at, at, filter_json, judge_json, cooldown_json),
+            (spec.name, created_by, at, at, filter_json, judge_json, open_key_json),
         )
         return _watcher(_get(db, cursor.lastrowid))
 
@@ -409,9 +438,13 @@ def create(value, *, created_by: Literal["agent", "operator"], cooldown=None) ->
 def _set(id, version, columns):
     """Compare-and-set: change `columns` only while the watcher is at `version`."""
     with closing(connect("agent")) as db, transaction(db, write=True):
-        _at(db, id, version)
+        row = _at(db, id, version)
         if "name" in columns:
             _name_free(db, columns["name"], id)
+        if columns.get("filter_json", row["filter_json"]) != row["filter_json"]:
+            # A new filter can drop the recovery kinds: an open key would
+            # then never close and hold back every later failure.
+            db.execute("DELETE FROM watch_open_keys WHERE watcher_id=?", (id,))
         assignments = ",".join(f"{name}=?" for name in columns)
         db.execute(
             f"UPDATE watchers SET {assignments},version=version+1,updated_at=? WHERE id=?",
@@ -420,14 +453,15 @@ def _set(id, version, columns):
         return _watcher(_get(db, id))
 
 
-def update(id: int, version: int, value, *, cooldown=None) -> dict:
+def update(id: int, version: int, value, *, open_key=None) -> dict:
     """Replace the name, filter, and judge of watcher `id` at `version`. Its
-    cooldown stays unless `cooldown` is given (only built-ins set one)."""
+    open key rule stays unless `open_key` is given (only built-ins set one);
+    a changed filter closes its open keys."""
     spec = parse_spec(value)
     filter_json, judge_json = _encode(spec)
     columns = {"name": spec.name, "filter_json": filter_json, "judge_json": judge_json}
-    if cooldown is not None:
-        columns["cooldown_json"] = _cooldown(cooldown)
+    if open_key is not None:
+        columns["open_key_json"] = _open_key(open_key)
     return _set(id, version, columns)
 
 
@@ -440,7 +474,7 @@ def delete(id: int, version: int) -> None:
     with closing(connect("agent")) as db, transaction(db, write=True):
         _at(db, id, version)
         db.execute("DELETE FROM watchers WHERE id=?", (id,))
-        db.execute("DELETE FROM watch_cooldowns WHERE watcher_id=?", (id,))
+        db.execute("DELETE FROM watch_open_keys WHERE watcher_id=?", (id,))
 
 
 def get(id: int) -> dict:
@@ -542,52 +576,46 @@ def seen(watcher_id, source, external_id) -> bool:
         )
 
 
-def held(watcher_id, cooldown: Cooldown, key, recovery) -> tuple[str, str] | None:
-    """(outcome, detail) when the cooldown holds this event back; None to
-    deliver it."""
+def held(watcher_id, key, recovery) -> tuple[str, str] | None:
+    """(outcome, detail) when the open key rule holds this event back; None
+    to deliver it."""
     with closing(connect("agent")) as db, transaction(db):
-        row = db.execute(
-            "SELECT failure_at, open FROM watch_cooldowns WHERE watcher_id=? AND key=?",
+        open = db.execute(
+            "SELECT 1 FROM watch_open_keys WHERE watcher_id=? AND key=?",
             (watcher_id, key),
         ).fetchone()
-    if recovery:
-        if row is not None and row["open"]:
-            return None
+    if recovery and open is None:
         return (
             "recovery_not_needed",
             "no failure of this key was delivered since its last recovery",
         )
-    since = datetime.now(UTC) - timedelta(minutes=cooldown.minutes)
-    if row is not None and datetime.fromisoformat(row["failure_at"]) > since:
+    if not recovery and open is not None:
         return (
-            "suppressed_cooldown",
-            f"a failure of this key was delivered at {row['failure_at']} "
-            + f"(cooldown {cooldown.minutes} min)",
+            "suppressed_open",
+            "a failure of this key was delivered and no recovery since",
         )
     return None
 
 
-def _cool(db, hit, at):
-    """Record a delivered hit's cooldown key: a failure opens the key and
-    starts its cooldown; a recovery closes it."""
-    key, recovery = hit["cooldown"]
+def _toggle(db, hit):
+    """A delivered failure opens its key; a delivered recovery closes it."""
+    key, recovery = hit["open_key"]
     if recovery:
         db.execute(
-            "UPDATE watch_cooldowns SET open=0 WHERE watcher_id=? AND key=?",
+            "DELETE FROM watch_open_keys WHERE watcher_id=? AND key=?",
             (hit["watcher_id"], key),
         )
-        return
-    db.execute(
-        """INSERT INTO watch_cooldowns VALUES (?,?,?,1)
-        ON CONFLICT(watcher_id, key) DO UPDATE SET failure_at=excluded.failure_at, open=1""",
-        (hit["watcher_id"], key, at),
-    )
+    else:
+        db.execute(
+            "INSERT OR IGNORE INTO watch_open_keys VALUES (?,?)",
+            (hit["watcher_id"], key),
+        )
 
 
 def commit(hits, activity_id=None) -> None:
     """Write `hits` and, when given, move the cursor to `activity_id`, in one
     transaction. A hit already recorded for its key stays as it is; a new
-    delivered hit with a cooldown key records it."""
+    delivered hit with an open key rule opens or closes its key."""
     with closing(connect("agent")) as db, transaction(db, write=True):
         at = now()
         for hit in hits:
@@ -611,8 +639,8 @@ def commit(hits, activity_id=None) -> None:
                     hit.get("title"),
                 ),
             ).rowcount
-            if inserted and hit["outcome"] == "delivered" and hit.get("cooldown"):
-                _cool(db, hit, at)
+            if inserted and hit["outcome"] == "delivered" and hit.get("open_key"):
+                _toggle(db, hit)
         if activity_id is not None:
             _advance(db, activity_id)
 

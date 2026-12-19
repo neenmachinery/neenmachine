@@ -362,15 +362,13 @@ class Runner:
             "kind": event.get("kind"),
             "title": (event.get("title") or "")[: watchers.MAX_FIELD] or None,
         }
-        if watcher.get("cooldown") is not None:
-            cooldown = watchers.Cooldown.model_validate(watcher["cooldown"])
-            key, recovery = cooldown.key_of(event)
-            held = await asyncio.to_thread(
-                watchers.held, watcher["id"], cooldown, key, recovery
-            )
+        if watcher.get("open_key") is not None:
+            rule = watchers.OpenKey.model_validate(watcher["open_key"])
+            key, recovery = rule.key_of(event)
+            held = await asyncio.to_thread(watchers.held, watcher["id"], key, recovery)
             if held is not None:
                 return hit | {"outcome": held[0], "detail": held[1]}
-            hit["cooldown"] = (key, recovery)
+            hit["open_key"] = (key, recovery)
         record = None
         if watcher["judge"] is not None:
             judge = watchers.Judge.model_validate(watcher["judge"])
