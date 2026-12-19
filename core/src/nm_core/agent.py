@@ -64,7 +64,9 @@ MEMORY_FEATURES = (
     "projects",
     "projects-memory-v2",
     "project_writes_v1",
+    "project_memory_entry_ops_v1",
     "state_read_v1",
+    "memory_profile_kinds",
 )
 # The requests view (NM-260 E2) asks for these on its own controller
 # connection, never on the resident one, so an engine without them only
