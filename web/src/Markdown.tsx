@@ -8,6 +8,7 @@ import { Button, ReadingHeading, readingStyle } from './ui'
 import type { DiffLine } from './highlight'
 import type { Hast } from './markdownParse'
 import { textWorker, useAgentMarkdown, useTextWorker } from './textWorker'
+import { useCopy } from './useCopy'
 
 // Untrusted markdown (PR, issue, comment and ticket bodies, markdown files) the way GitHub shows it.
 // `repo` (owner/name) is the GitHub repository the text belongs to: it links @user, #123, owner/repo#123
@@ -181,20 +182,7 @@ export function Terminal({ lines }: { lines: readonly { text: string; kind?: 'pr
 }
 
 export function MarkdownCopy({ source, label }: { source: string; label: string }) {
-  const [status, setStatus] = useState('')
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  useEffect(() => () => clearTimeout(timer.current), [])
-  async function copy() {
-    clearTimeout(timer.current)
-    setStatus('')
-    try {
-      await navigator.clipboard.writeText(source)
-      setStatus('Copied')
-    } catch {
-      setStatus('Could not copy. Select the text and copy it.')
-    }
-    timer.current = setTimeout(() => setStatus(''), 2500)
-  }
+  const { status, copy } = useCopy(source)
   return <span className="agent-copy inline-flex items-center text-(length:--text-2xs) text-muted">
     <Button className="ghost min-w-target-pointer" aria-label={label} onClick={() => void copy()}>Copy</Button>
     <span className="agent-copy-status wrap-anywhere" role="status">{status}</span>

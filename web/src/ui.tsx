@@ -266,7 +266,7 @@ function searchFieldKey(key: string, field: HTMLInputElement, clear: (() => void
 // The page's search box, with a search glyph and a `/` hint. `/` focuses it from outside text fields; ↓ and Escape
 // are `searchFieldKey`'s.
 // `onEscape` takes an Escape first (true when it did), and the field keeps its query and focus.
-export function SearchField({ id, value, onChange, label, placeholder, onEscape }: { id?: string; value: string; onChange: (value: string) => void; label: string; placeholder: string; onEscape?: () => boolean }) {
+export function SearchField({ id, value, onChange, label, placeholder, onEscape, describedBy }: { id?: string; value: string; onChange: (value: string) => void; label: string; placeholder: string; onEscape?: () => boolean; describedBy?: string }) {
   const input = useRef<HTMLInputElement>(null)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -280,7 +280,7 @@ export function SearchField({ id, value, onChange, label, placeholder, onEscape 
   return (
     <div className="search-field relative flex w-64 max-w-full items-center [@media(max-width:700px)]:w-auto [&>.glyph]:pointer-events-none [&>.glyph]:absolute [&>.glyph]:left-2 [&>.glyph]:size-3.5 [&>.glyph]:text-muted [&_kbd]:pointer-events-none [&_kbd]:absolute [&_kbd]:right-1.5 [&_kbd]:text-muted focus-within:[&_kbd]:hidden has-[input:not(:placeholder-shown)]:[&_kbd]:hidden pointer-coarse:[&_kbd]:hidden">
       <Glyph name="search" />
-      <input id={id} ref={input} className={classes('input', inputStyle, 'w-full pl-7 text-ellipsis [&::-webkit-search-cancel-button]:hidden [.activity_&]:min-w-0 pointer-fine:placeholder-shown:pr-[30px] [.search-field:has(.search-clear)_&]:pr-7')} data-primitive="" type="search" aria-label={label} placeholder={placeholder} title={`${label} (${search.keys[0]})`} aria-keyshortcuts={ariaKeys(search)}
+      <input id={id} ref={input} className={classes('input', inputStyle, 'w-full pl-7 text-ellipsis [&::-webkit-search-cancel-button]:hidden [.activity_&]:min-w-0 pointer-fine:placeholder-shown:pr-[30px] [.search-field:has(.search-clear)_&]:pr-7')} data-primitive="" type="search" aria-label={label} aria-describedby={describedBy} placeholder={placeholder} title={`${label} (${search.keys[0]})`} aria-keyshortcuts={ariaKeys(search)}
         autoComplete="off" spellCheck={false} value={value} onChange={(event) => onChange(event.target.value)} onKeyDown={(event) => {
           // An overlay keeps list focus inside it; an empty search lets the overlay handle Escape.
           if (event.currentTarget.closest('[role="dialog"]')) {
