@@ -1,12 +1,12 @@
-"""Review and correct what the hosted agent remembers (NM-260 R12).
+"""Review and correct what the hosted agent remembers (NM-260 R12, NM-280).
 
 Every read and write goes through zeta serve on a short-lived controller
 connection of its own; no zeta file is read here. Memory content never goes
 to a log: errors carry fixed text and zeta's safe codes only.
 
-Grouping: zeta's `state_memory` maps every messaging-profile kind to `legacy`
-(ZETA-543 pending), so the kind of each entry comes from the `project_show`
-entry view, whose rendered kinds name each entry id.
+Grouping: with `memory_profile_kinds` negotiated, `state_memory` reports each
+entry's real kind (for example `people`, `preferences`, `routines`, `threads`,
+`commitments`), and whole-kind `set` documents report `legacy`.
 """
 
 import re
@@ -25,10 +25,19 @@ from .zeta_view import unavailable as _unavailable
 
 # zeta's prompt projection cap for the memory block (prompt_projection.py).
 PROMPT_CAP = 32 * 1024
+# zeta's format-2 entry text cap (entry_store.MAX_ENTRY_TEXT_BYTES).
+MAX_CONTENT_BYTES = 4 * 1024
 ENTRY_ID = r"[A-Za-z0-9_-]{1,128}"
+KIND_KEY = r"[a-z][a-z0-9_-]{0,31}"
 REVISION = r"[0-9a-f]{64}"
 VERSION_ID = r"[0-9a-f]{32}"
-_RENDERED_ENTRY = re.compile(rf"^\s*- `({ENTRY_ID})` ", re.MULTILINE)
+MESSAGING_DESCRIPTIONS = {
+    "people": "Stable facts needed to identify or understand people.",
+    "preferences": "Stated likes, dislikes, communication preferences, and corrections.",
+    "routines": "Repeated schedules and habits.",
+    "threads": "Open conversation topics and follow-ups.",
+    "commitments": "Promises, requests, deadlines, and obligations until completed.",
+}
 
 
 def refusal(exc: Rejected) -> Problem:
@@ -51,7 +60,7 @@ def refusal(exc: Rejected) -> Problem:
         return Problem(
             409,
             "memory_rejected",
-            "zeta refused the change: the entry or version is gone, or there is nothing to undo.",
+            "zeta refused the change: the entry, kind, or version is gone, or there is nothing to undo.",
         )
     if exc.code == -32602 and exc.safe_code in (
         "project_not_found",
@@ -84,9 +93,30 @@ def _automatic_enabled():
     return auto if type(auto) is bool else None
 
 
-def _entry(row):
+def validate_content(content: str) -> str:
+    """Normalize line endings and enforce zeta's entry text rules."""
+    text = content.replace("\r\n", "\n").replace("\r", "\n")
+    if not text.strip():
+        raise Problem(422, "content_blank", "memory text cannot be blank.")
+    if any(ord(ch) < 32 and ch not in "\n\t" for ch in text):
+        raise Problem(
+            422,
+            "invalid",
+            "memory text contains unsupported control characters.",
+        )
+    if len(text.encode("utf-8")) > MAX_CONTENT_BYTES:
+        raise Problem(
+            422,
+            "content_too_long",
+            f"memory text is too long (limit is {MAX_CONTENT_BYTES} bytes).",
+        )
+    return text
+
+
+def _entry(row, kind=None):
     return {
         "id": row["memory_id"],
+        "kind": kind if kind is not None else (_text(row.get("kind")) or "legacy"),
         "summary": _text(row.get("summary")) or "",
         "automatic": row.get("automatic") is True,
         "accepted": row.get("accepted") is True,
@@ -97,37 +127,47 @@ def _entry(row):
 
 
 def group(memory, rows):
-    """Group `state_memory` rows by the kind whose rendered view names them.
+    """Group `state_memory` rows by their real kind (`memory_profile_kinds`).
 
-    `memory` is the `project_show` entry view. Rows no kind names (a rendered
-    kind zeta shortened to fit a frame) go to `other`.
+    `memory` is the `project_show` entry view. Whole-kind `set` documents
+    report `legacy` and stay in `other`, alongside any row whose kind is not
+    in the project's schema.
     """
     kinds = memory.get("kinds")
     if not isinstance(kinds, list):
         raise TypeError("memory is not in the entry format")
-    placed = {}
     result = []
     for kind in kinds:
         key = kind["key"]
         if not isinstance(key, str):
             raise TypeError("invalid memory kind")
-        for found in _RENDERED_ENTRY.findall(_text(kind.get("rendered")) or ""):
-            placed.setdefault(found, key)
         result.append(
             {
                 "key": key,
                 "name": _text(kind.get("name")) or key,
-                "description": _text(kind.get("description")) or "",
+                "description": _text(kind.get("description"))
+                or MESSAGING_DESCRIPTIONS.get(key, ""),
                 "entries": [],
             }
         )
     by_key = {kind["key"]: kind for kind in result}
     other = []
     for row in rows:
-        if not isinstance(row.get("memory_id"), str):
+        if not isinstance(row.get("memory_id"), str) or not isinstance(
+            row.get("kind"), str
+        ):
             raise TypeError("invalid memory row")
-        target = by_key.get(placed.get(row["memory_id"]))
-        (target["entries"] if target else other).append(_entry(row))
+        row_kind = row["kind"]
+        # zeta's default profile names the schema kind `decisions` and reports
+        # state rows as `decision`; keep `legacy` documents out of entry kinds.
+        target_key = (
+            "decisions"
+            if row_kind == "decision" and "decisions" in by_key
+            else row_kind
+        )
+        target = by_key.get(target_key)
+        entry = _entry(row, target_key if target else row_kind)
+        (target["entries"] if target else other).append(entry)
     return result, other
 
 
@@ -193,6 +233,54 @@ def _version(record):
         "kind": _text(record.get("kind")) or "",
         "operations": _operations(record),
     }
+
+
+async def _created_entry_id(zeta, project, version_id):
+    """Read the resulting entry id from `project_memory_log` `after_entries`."""
+    if not isinstance(version_id, str) or not re.fullmatch(VERSION_ID, version_id):
+        return None
+    try:
+        logged = await zeta.call(
+            "project_memory_log",
+            project_id=project,
+            version_id=version_id,
+            limit=10,
+        )
+        after = logged["version"]["after_entries"]
+        if isinstance(after, list) and len(after) == 1:
+            found = after[0].get("id")
+            if isinstance(found, str) and re.fullmatch(ENTRY_ID, found):
+                return found
+    except Problem, KeyError, TypeError, ValueError, AttributeError:
+        return None
+    return None
+
+
+async def _allowed_kinds(zeta, project):
+    show = await zeta.call("project_show", project_id=project)
+    kinds = show["memory"].get("kinds")
+    if not isinstance(kinds, list):
+        raise Problem(
+            409,
+            "memory_format",
+            "memory is not in the entry format; run bin/nm agent-memory-profile.",
+        )
+    return {
+        item["key"]
+        for item in kinds
+        if isinstance(item, dict) and isinstance(item.get("key"), str)
+    }
+
+
+def _mutation(op, target, kind, text):
+    fields = {
+        "add": {"kind": kind, "content": text},
+        "update": {"target": target, "content": text},
+        "resolve": {"entry_ids": [target]},
+        "accept": {"target": target},
+        "undo": {"target": target},
+    }[op]
+    return {"format": 2, "op": op, **fields}
 
 
 class Memory:
@@ -297,23 +385,28 @@ class Memory:
                 ),
             }
 
-    async def change(self, op, revision, target):
-        mutation = {"format": 2, "op": op}
-        if op == "resolve":
-            mutation["entry_ids"] = [target]
-        else:
-            mutation["target"] = target
+    async def change(self, op, revision, target=None, *, kind=None, content=None):
+        text = validate_content(content) if op in ("add", "update") else None
         async with self._controller() as zeta:
             project = await zeta.project()
+            if op == "add" and kind not in await _allowed_kinds(zeta, project):
+                raise Problem(422, "invalid_kind", "unknown memory kind.")
             result = await zeta.call(
                 "project_memory_update",
                 project_id=project,
                 revision=revision,
-                mutation=mutation,
+                mutation=_mutation(op, target, kind, text),
             )
             if not re.fullmatch(REVISION, result["revision"]):
                 raise ValueError("invalid memory revision")
-            return {"revision": result["revision"]}
+            if op not in ("add", "update"):
+                return {"revision": result["revision"]}
+            data = result.get("data")
+            version_id = data.get("version_id") if isinstance(data, dict) else None
+            entry_id = await _created_entry_id(zeta, project, version_id)
+            if entry_id is None and op == "update":
+                entry_id = target
+            return {"revision": result["revision"], "entry_id": entry_id}
 
     async def prompt(self):
         """What the resident session sees: its memory block and last resume."""

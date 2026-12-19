@@ -239,7 +239,7 @@ export const testWatcher = (filter: WatcherFilter) => post<DryRun>('/watchers/te
 
 // ---- memory review (NM-260 R12): what the hosted agent remembers --------------------------------------------------
 export type MemoryEntry = {
-  id: string; summary: string; automatic: boolean; accepted: boolean
+  id: string; kind?: string; summary: string; automatic: boolean; accepted: boolean
   source_session_id: string | null; created_at: string | null; updated_at: string | null
 }
 export type MemoryKind = { key: string; name: string; description: string; entries: MemoryEntry[] }
@@ -250,9 +250,13 @@ export type MemoryVersion = { version: string; created_at: string | null; kind: 
 export type MemoryEntryDetail = MemoryEntry & { body: string; truncated: boolean; sources: MemorySource[]; versions: MemoryVersion[] }
 export type MemoryVersionDetail = MemoryVersion & { diff: string; diff_truncated: boolean; sources: MemorySource[] }
 export type MemoryPrompt = { session_id: string; block: string | null; bytes: number | null; cap: number; last_resume_at: string | null }
-export type MemoryChange = { op: 'accept' | 'resolve' | 'undo'; revision: string; target: string }
+export type MemoryChange =
+  | { op: 'accept' | 'resolve' | 'undo'; revision: string; target: string }
+  | { op: 'update'; revision: string; target: string; content: string }
+  | { op: 'add'; revision: string; kind: string; content: string }
+export type MemoryChangeResult = { revision: string; entry_id?: string | null }
 
-const isMemoryEntry = (row: any): boolean => text(row?.id) && text(row.summary) && flag(row.automatic)
+const isMemoryEntry = (row: any): boolean => text(row?.id) && absentOr(row.kind, text) && text(row.summary) && flag(row.automatic)
   && flag(row.accepted) && nullableText(row.source_session_id) && nullableText(row.created_at) && nullableText(row.updated_at)
 const isSource = (row: any) => text(row?.session_id) && count(row.seq_start) && count(row.seq_end) && nullableText(row.observed_at)
 const isVersion = (row: any): boolean => text(row?.version) && nullableText(row.created_at) && text(row.kind)
@@ -282,7 +286,7 @@ export const readMemoryVersion = (id: string, signal: AbortSignal) => memoryRead
 export const readMemoryPrompt = (signal: AbortSignal) => memoryRead<MemoryPrompt>('/prompt', signal, (body) => text(body?.session_id)
   && nullableText(body.block) && (body.bytes === null || count(body.bytes)) && count(body.cap) && nullableText(body.last_resume_at))
 export const changeMemory = (body: MemoryChange) =>
-  post<{ revision: string }>('/memory/changes', 200, (result) => text(result?.revision), body)
+  post<MemoryChangeResult>('/memory/changes', 200, (result) => text(result?.revision) && absentOr(result.entry_id, nullableText), body)
 
 // ---- requests (NM-260 E2): relay inbox items and open attention items (read-only) ----------------------------------
 export const inboxKinds = ['bug_report', 'change_request', 'question', 'info', 'reply'] as const
