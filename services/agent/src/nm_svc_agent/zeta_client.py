@@ -18,6 +18,7 @@ from nm_core.agent import (
     ABORT_EXPECTED,
     FEATURES,
     MAIN_FEATURES,
+    RESERVED_MCP_SERVER,
     TOKEN_LIMIT,
     TOOL_TIMING,
     Z2_REGISTER,
@@ -330,7 +331,7 @@ class Client:
         if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
             raise Unavailable("invalid MCP listing", "mcp_unavailable")
         if not any(
-            item.get("name") == "nm"
+            item.get("name") == RESERVED_MCP_SERVER
             and item.get("scope") == "user"
             and item.get("enabled") is True
             and item.get("trusted") is True
@@ -341,7 +342,8 @@ class Client:
             )
         return items
 
-    async def call(self, method, **params):
+    async def call(self, method, /, *, deadline=None, **params):
+        """One request; `deadline` overrides the default reply timeout (s)."""
         if self.reader.done():
             raise Unavailable("engine disconnected")
         self.number += 1
@@ -349,7 +351,7 @@ class Client:
         future = asyncio.get_running_loop().create_future()
         self.requests[number] = future
         try:
-            async with asyncio.timeout(15 if method != "hello" else 3):
+            async with asyncio.timeout(deadline or (15 if method != "hello" else 3)):
                 self.writer.write(
                     json.dumps(
                         {
@@ -454,10 +456,8 @@ async def negotiate(client):
         or Z2_REGISTER not in methods
     ):
         raise Unavailable("missing registration contract", "protocol_mismatch")
-    items = client.check_mcp(await client.call("mcp_server_list", scope="effective"))
-    if [item.get("name") for item in items if item.get("enabled") is True] != ["nm"]:
-        raise Unavailable("unexpected enabled MCP server", "policy_mismatch")
-
+    # NM-260: the operator's own servers may sit beside `nm` (the tools view).
+    client.check_mcp(await client.call("mcp_server_list", scope="effective"))
     return ABORT_EXPECTED in info["capabilities"]["features"]
 
 
@@ -595,6 +595,22 @@ class MainThreadRunner:
         # A restricted new root retires its operation id once per process, so
         # retries after the block reuse one root instead of creating one each.
         self._retired_restricted = False
+        self._refresh_tools = False
+
+    def refresh_tools(self):
+        """Refresh MCP tool lists at the next idle point, before a dispatch."""
+        self._refresh_tools = True
+        self.wake.set()
+
+    @staticmethod
+    async def _refresh_mcp(client, session):
+        try:
+            result = await client.call("mcp_refresh_tools", session_id=session)
+        except Rejected as exc:
+            # The last published tools stay; a later change asks again.
+            _LOG.warning("main thread MCP refresh refused: %s", exc.safe_code)
+            return
+        _LOG.info("main thread MCP refresh: %d servers", len(result.get("servers", ())))
 
     def connection_status(self):
         client = self._client
@@ -835,6 +851,9 @@ class MainThreadRunner:
                     settings_synced = True
                     self.last_reconnect_at = now()
                     self.attached.set()
+                if self._refresh_tools:
+                    self._refresh_tools = False
+                    await self._refresh_mcp(client, session)
                 current = await self.thread.active()
                 # Projection may have installed a fresh delivery for the same event.
                 if current and (

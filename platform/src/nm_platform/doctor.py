@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
-from nm_core.agent import WEBHOOK_HTTPS
+from nm_core.agent import WEBHOOK_HTTPS, mcp_env_path
 from nm_core.backup import latest_backup
 from nm_core.config import data_dir as service_data_dir
 from nm_core.config import load_env, read_env
@@ -19,7 +19,7 @@ from nm_core.github import GitHub, GitHubError
 from nm_core.manifest import LOOPBACK, Manifest
 from nm_core.pages import isolation_headers, pages_origins
 
-from . import agent_status
+from . import agent_status, mcp_env
 from .ports import GATEWAY_HTTPS, PAGES_HTTPS, gateway_port, listener_ports
 from .render import service_args
 from .serve import ServeMapping, ServePlan, serve_command, serve_plan
@@ -390,6 +390,18 @@ def doctor(
         # Written by the Linq subscription, which needs the Funnel first.
         secret = "present" if env.get("LINQ_WEBHOOK_SECRET") else "missing"
         print(f"agent LINQ_WEBHOOK_SECRET: {secret} (informational)")
+        # Names only: the engine's MCP secrets are never printed.
+        secrets = mcp_env_path(repo / service_data_dir(environ=env))
+        try:
+            names = sorted(mcp_env.read(secrets))
+            report(
+                "agent mcp.env",
+                True,
+                f"names: {', '.join(names)}" if names else "no secrets",
+                "",
+            )
+        except ValueError as exc:
+            report("agent mcp.env", False, "", str(exc))
 
     try:
         inspect_job = job_inspector()

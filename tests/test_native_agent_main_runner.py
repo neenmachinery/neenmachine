@@ -209,6 +209,9 @@ class MainPeer:
             case "mcp_server_list":
                 assert params == {"scope": "effective"}
                 result = {"data": {"items": self.mcp_servers}}
+            case "mcp_refresh_tools":
+                assert params == {"session_id": "root"}
+                result = {"session_id": "root", "servers": ["nm"]}
             case "new_session" | "resume":
                 assert params["session_tree_budget_window"] == TEST_WINDOW
                 if method == "new_session":
@@ -482,7 +485,6 @@ async def open_root(peer, path, main):
         "version",
         "policy",
         "mcp",
-        "mcp-extra",
         "storage-epoch",
     ],
 )
@@ -513,15 +515,8 @@ def test_main_runner_blocks_without_deliveries(tmp_path, caplog, gate):
                     info["protocol_version"] = "1.1"
                 elif gate == "policy":
                     info["enforce_approvals"] = True
-            if method == "mcp_server_list":
-                items = response["result"]["data"]["items"]
-                if gate == "mcp":
-                    response["result"]["data"]["items"] = []
-                if gate == "mcp-extra":
-                    response["result"]["data"]["items"] = [
-                        *items,
-                        {"name": "other", "enabled": True},
-                    ]
+            if method == "mcp_server_list" and gate == "mcp":
+                response["result"]["data"]["items"] = []
             return response
 
     async def test(peer, path):
@@ -535,7 +530,6 @@ def test_main_runner_blocks_without_deliveries(tmp_path, caplog, gate):
             assert checkpoint["block"] == {
                 "policy": "policy_mismatch",
                 "mcp": "mcp_unavailable",
-                "mcp-extra": "policy_mismatch",
             }.get(gate, "protocol_mismatch")
             assert checkpoint["session_id"] is None
         assert rows("SELECT state FROM main_thread_events") == [{"state": "queued"}] * 2
@@ -546,6 +540,27 @@ def test_main_runner_blocks_without_deliveries(tmp_path, caplog, gate):
         assert advance == (gate == "storage-epoch"), "the log names the gate"
 
     run_peer(tmp_path, test, GatePeer)
+
+
+def test_extra_mcp_server_runs_and_refresh_precedes_the_next_send(tmp_path):
+    # NM-260: the operator's servers sit beside `nm`; a change refreshes tools
+    # between turns, before the next delivery snapshots them.
+    async def test(peer, path):
+        peer.mcp_servers.append(
+            {"name": "linear", "scope": "user", "enabled": True, "trusted": True}
+        )
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        queued = await main.enqueue(inbound("after the change"))
+        runner = runner_for(main, path)
+        runner.refresh_tools()
+        await runner.run(until_idle())
+        methods = [method for method, _ in peer.calls]
+        assert methods.count("mcp_refresh_tools") == 1
+        assert methods.index("mcp_refresh_tools") < methods.index("send")
+        assert peer.sends == [queued.delivery_id]
+
+    run_peer(tmp_path, test)
 
 
 RPC_FAULTS = ("cancel-before", "suspend", "success-cancel", "before", "after")

@@ -29,7 +29,9 @@ class FakeJobs:
     def up(self, name, path, state, content):
         assert (path, state) == self.inspect(name)
         path.write_bytes(content)
-        self.running = Path(plistlib.loads(content)["ProgramArguments"][0])
+        self.running = Path(
+            agent_zeta.engine(plistlib.loads(content)["ProgramArguments"])
+        )
         self.started.append(self.running)
 
     def down(self, name, state):
@@ -119,6 +121,12 @@ def test_first_deploy_without_service_installed(monkeypatch):
             )
             raise
         assert plistlib.loads(jobs.path.read_bytes())["ProgramArguments"] == [
+            str(repo / ".venv/bin/python"),
+            "-I",
+            "-m",
+            "nm_platform.mcp_env",
+            str(data / "agent/mcp.env"),
+            "--",
             str(executable),
             "serve",
             "--socket",
@@ -289,12 +297,6 @@ def test_provisioning_replaces_only_the_nm_server(short):
     assert (mcp.parent / ".mcp.json.lock").exists()
 
 
-def test_provisioning_creates_mcp_config_when_missing(short):
-    args, env, mcp = _scratch_home(short)
-    agent_zeta.prepare_state(args, env, MANAGED, Path.write_bytes)
-    assert json.loads(mcp.read_bytes()) == {"servers": {"nm": {"url": "new"}}}
-
-
 @pytest.mark.parametrize(
     "raw",
     [b"{not json", b"[]", b'{"servers": []}', b"\xff"],
@@ -308,7 +310,8 @@ def test_provisioning_refuses_malformed_mcp_config_unchanged(short, raw):
     assert not (mcp.parent / "settings.toml").exists()
 
 
-def test_failed_activation_restores_exact_mcp_bytes(short, monkeypatch):
+@pytest.mark.parametrize("zeta_writes", [False, True])
+def test_failed_activation_restores_exact_mcp_bytes(short, monkeypatch, zeta_writes):
     executable = _release(short, "a")
     current = short / ".cache/zeta"
     current.symlink_to(executable.parents[2])
@@ -324,8 +327,12 @@ def test_failed_activation_restores_exact_mcp_bytes(short, monkeypatch):
     monkeypatch.setattr(agent_zeta, "_service", lambda *_, **__: MANAGED)
     seen = []
 
+    later = b'{"servers": {"nm": {"url": "new"}, "added": {"command": "y"}}}'
+
     def fail(_repo, _socket):
         seen.append(json.loads(mcp.read_bytes())["servers"]["nm"])
+        if zeta_writes:  # the tools view adds a server while the engine starts
+            mcp.write_bytes(later)
         raise ValueError("not ready")
 
     monkeypatch.setattr(agent_zeta, "ready", fail)
@@ -341,7 +348,9 @@ def test_failed_activation_restores_exact_mcp_bytes(short, monkeypatch):
             Path.write_bytes,
         )
     assert seen == [{"url": "new"}]
-    assert mcp.read_bytes() == previous
+    assert mcp.read_bytes() == (later if zeta_writes else previous), (
+        "rollback overwrote a later mcp.json write"
+    )
 
 
 def test_prune_keeps_current_previous_and_running_by_exact_sha(tmp_path, monkeypatch):

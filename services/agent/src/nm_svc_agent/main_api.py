@@ -18,6 +18,7 @@ from .accounts import ACCOUNT_ID
 from .context import ContextError, ContextRef
 from .main_service import MainThreadService
 from .main_thread import StopRefused
+from .mcp_servers import SCOPE, AddServer, Revisioned, SetEnabled, check_target
 from .zeta_client import Problem
 
 API = "/agent/api"
@@ -115,6 +116,8 @@ class LoginCallback(BaseModel):
 
 
 Id = Annotated[str, Path(min_length=1, max_length=64)]
+Server = Annotated[str, Path(min_length=1, max_length=64)]
+MCP = "/mcp/servers"
 Provider = Literal["claude", "codex"]
 
 
@@ -241,3 +244,46 @@ async def login_callback(provider: Provider, body: LoginCallback, request: Reque
     return await service(request).login(
         "login_complete", provider, callback_url=body.callback_url
     )
+
+
+@router.get("/mcp")
+async def mcp_list(request: Request):
+    return await service(request).mcp_list()
+
+
+@router.post(MCP)
+async def mcp_add(body: AddServer, request: Request):
+    check_target(body.name)
+    return await service(request).mcp_write(
+        "mcp_server_add", body.revision, body.mutation()
+    )
+
+
+@router.post(MCP + "/{name}/enabled")
+async def mcp_enable(name: Server, body: SetEnabled, request: Request):
+    check_target(name)
+    mutation = {"name": name, "scope": SCOPE, "enabled": body.enabled}
+    return await service(request).mcp_write(
+        "mcp_server_set_enabled", body.revision, mutation
+    )
+
+
+@router.post(MCP + "/{name}/remove")
+async def mcp_remove(name: Server, body: Revisioned, request: Request):
+    check_target(name)
+    mutation = {"name": name, "scope": SCOPE}
+    return await service(request).mcp_write(
+        "mcp_server_remove", body.revision, mutation
+    )
+
+
+@router.post(MCP + "/{name}/test")
+async def mcp_test(name: Server, body: Revisioned, request: Request):
+    check_target(name)
+    return await service(request).mcp_test(name, body.revision)
+
+
+@router.post(MCP + "/{name}/logout")
+async def mcp_logout(name: Server, body: Revisioned, request: Request):
+    check_target(name)
+    return await service(request).mcp_logout(name, body.revision)

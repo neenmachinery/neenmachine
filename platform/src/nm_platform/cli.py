@@ -1,6 +1,7 @@
 """Manage this checkout's services in the current user's launchd GUI domain."""
 
 import argparse
+import getpass
 import os
 import plistlib
 import re
@@ -20,7 +21,7 @@ from nm_core.logging import private_log_dir
 from nm_core.manifest import LOOPBACK, Manifest, discover
 from nm_core.runs import Runs
 
-from . import agent_status, agent_zeta
+from . import agent_status, agent_zeta, mcp_env
 from .doctor import doctor
 from .ports import admin_port, gateway_port, listener_ports
 from .render import (
@@ -196,6 +197,10 @@ def parser() -> argparse.ArgumentParser:
         "agent-relay-enroll",
         help="enroll the agent's zeta in relay; reads the token from a hidden prompt or stdin",
     ).add_argument("--machine", required=True, help="machine slug")
+    commands.add_parser(
+        "agent-mcp-secret",
+        help="set one MCP secret for the agent engine; reads the value from a hidden prompt or stdin",
+    ).add_argument("name", help="the variable a server names as ${NAME}")
     commands.add_parser("status")
     commands.add_parser("backup", help="back up service databases to NM_BACKUP_DIR")
     commands.add_parser("doctor", help="check deployment trust and configuration")
@@ -250,6 +255,17 @@ def run(args: argparse.Namespace) -> int | None:
             args.machine,
             gateway_origin(os.environ),
         )
+
+    if args.command == "agent-mcp-secret":
+        mcp_env.check_name(args.name)
+        value = (
+            getpass.getpass(f"value for {args.name} (hidden): ")
+            if sys.stdin.isatty()
+            else sys.stdin.readline().removesuffix("\n")
+        )
+        agent_zeta.mcp_secret(local_path(data_dir(), home), args.name, value)
+        print(f"agent: saved {args.name}; run bin/nm up agent to load it")
+        return
 
     if args.command == "unexpose":
         unexpose(os.environ)

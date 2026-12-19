@@ -48,10 +48,23 @@ MAIN_FEATURES = (
     "session_history_fidelity",  # tool rows and cards from history (D6)
     "project_init_v1",  # a project root: relay and inbox need one
     TOOL_TIMING,  # tool durations in history and live frames
+    "mcp_refresh_tools",  # tools/list again after an MCP server change (NM-260)
 )
 ABORT_EXPECTED = "abort_expected_delivery"
 EVENT_LIMIT = 200
 TOKEN_LIMIT = 5_000_000
+
+
+# NM-260: the engine's MCP servers. `nm` is provisioning's own server: the
+# tools view and its API never change it. Secrets live in MCP_ENV, the engine's
+# private environment file, and a server definition names them only as ${NAME}.
+RESERVED_MCP_SERVER = "nm"
+MCP_ENV = "mcp.env"
+MCP_ENV_NAME = r"[A-Z][A-Z0-9_]{0,127}"
+
+
+def mcp_env_path(data):
+    return data / "agent" / MCP_ENV
 
 
 # NM-256: the one public ingress. Tailscale Funnel on WEBHOOK_HTTPS serves only
