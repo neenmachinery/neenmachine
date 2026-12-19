@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type RefObject, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { type KeyboardEvent, type RefObject, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { buttonStyle, Button, composing, focusLanding, Glyph, IconButton, Menu, Note, PageHeader, SearchField, StateMessage, StatusBadge, useDesktop } from '../ui'
 import { Link, useNavigate } from 'react-router'
 import type { ReactNode } from 'react'
@@ -16,7 +16,7 @@ import { AgentTranscript } from './AgentTranscript'
 import { useResidentThread } from './MainThreadOwner'
 import { type MainThread } from './useMainThread'
 
-// Step details and full reasoning, read when a row opens.
+// Step details and reasoning, read when a row opens.
 const readers = { step: readStep, reasoning: readReasoning }
 const metricLabel = (metric: string) => metric === 'events' ? 'messages' : metric
 const cause = ({ status }: MainThread) => status.state === 'blocked' ? status.cause : ''
@@ -33,7 +33,7 @@ const causeText: Record<string, string> = {
   session_tools_restricted: 'session tools restricted',
   engine_rejected: 'engine rejected request',
 }
-// One wording per state, in the header badge and the body alike.
+// The body's loading and load-error lines; the header badge says `loading` or the same error.
 const loadingText = 'loading main thread…'
 const loadErrorText = 'cannot load the main thread. retrying…'
 const causeLabel = (raw: string, kind: 'transport' | 'configuration') =>
@@ -42,7 +42,7 @@ const causeLabel = (raw: string, kind: 'transport' | 'configuration') =>
 function status(thread: MainThread): { text: string; tone: 'neutral' | 'warn' | 'bad' | 'good' } {
   const { kind, link } = thread
   // Before the first snapshot nothing below is known: say what is loading or what failed.
-  if (!thread.conversationId) return thread.loadError ? { text: loadErrorText, tone: 'bad' } : { text: loadingText, tone: 'neutral' }
+  if (!thread.conversationId) return thread.loadError ? { text: loadErrorText, tone: 'bad' } : { text: 'loading', tone: 'neutral' }
   if (kind === 'transport') return { text: `reconnecting (${causeLabel(cause(thread), 'transport')})`, tone: 'warn' }
   if (kind === 'configuration') return { text: `engine unavailable (${causeLabel(cause(thread), 'configuration')})`, tone: 'bad' }
   if (kind === 'limit') return { text: resetNote(thread), tone: 'warn' }
@@ -58,13 +58,12 @@ function warningLines(warnings: Warning[]) {
   return [...top.values()].map((row) => `${metricLabel(row.metric)} at ${row.percent}% of the daily limit (${row.day})`)
 }
 
-// What a block means for the reader: the consequence, then (not on the phone, to keep the transcript tall) what still works.
+// What a block means for the reader: the consequence, then what still works.
 // A limit block shows no lower warnings: the limit is already reached.
 function blockDetail(kind: BlockKind) {
-  const [lead, rest] = kind === 'transport' ? ['showing committed messages only.', 'you can still send: a message waits here and retries until the agent takes it.']
-    : kind === 'configuration' ? ['sending is off until the engine configuration is fixed.', 'queued messages stay queued and you can cancel them.']
-    : ['sending is off until the reset.', 'queued messages stay queued.']
-  return <>{lead}<span className="max-[700px]:hidden"> {rest}</span></>
+  return kind === 'transport' ? 'showing committed messages only. you can still send: a message waits here and retries until the agent takes it.'
+    : kind === 'configuration' ? 'sending is off until the engine configuration is fixed. queued messages stay queued and you can cancel them.'
+    : 'sending is off until the reset. queued messages stay queued.'
 }
 
 // Usage warnings aligned to the transcript column; blocks state reason in the header badge and consequence in the composer.
@@ -72,7 +71,7 @@ function Warnings({ thread }: { thread: MainThread }) {
   if (thread.kind !== 'ready') return null
   const lines = warningLines(thread.warnings)
   if (!lines.length) return null
-  return <div className="mx-auto box-border w-full max-w-[46rem] shrink-0 px-gutter pt-2">
+  return <div className="mx-auto box-border w-full max-w-[46rem] shrink-0 px-gutter pt-[28px] max-[700px]:pt-[18px] [.agent-dock_&]:pt-[18px]">
     <Note tone="warn" className="my-0! max-w-none! text-xs!"><p className="m-0">{lines.join('; ')}.</p></Note>
   </div>
 }
@@ -92,31 +91,26 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
   const id = useId()
   const hint = useId()
   const searchDesc = useId()
-  const searchWrap = useRef<HTMLDivElement>(null)
-  const desktop = useDesktop() && !compact
   const loading = !thread.conversationId
   const { outgoing } = delivery
   const { context, removeContext } = useAgentPageContext()
   const blocked = loading || kind === 'configuration' || kind === 'limit'
   const stopBusy = !!active && thread.queueBusy.has(active.event_id)
   const stopping = !!active && active.abort_requested
-  const showOlderDesc = !compact && desktop && thread.hasOlder && !query.trim()
-  useLayoutEffect(() => {
-    const input = searchWrap.current?.querySelector('input')
-    if (!input) return
-    if (showOlderDesc) input.setAttribute('aria-describedby', searchDesc)
-    else input.removeAttribute('aria-describedby')
-  }, [showOlderDesc, searchDesc])
+  // The stop control's own last write failed (not another queue row's).
+  const [stopFailed, setStopFailed] = useState(false)
+  // Kept while a query is active, so the field does not move under the typing.
+  const showOlderDesc = !compact && thread.hasOlder
   // The live region holds only this text; the error alert and the stop-retrying control sit beside it.
   const line = outgoing?.retrying ? <span className="text-orange">sending, retrying (attempt {outgoing.attempt + 1})</span>
     : outgoing ? 'sending…'
-    : loading ? (thread.loadError ? 'sending is off until the thread loads.' : loadingText)
-    : kind !== 'ready' ? <span className={toneText[blockTone(kind)]}>{blockDetail(kind)}</span>
+    : loading ? (thread.loadError ? 'sending is off until the thread loads.' : '')
+    : kind !== 'ready' ? <>{delivery.notice && `${delivery.notice} `}<span className={toneText[blockTone(kind)]}>{blockDetail(kind)}</span></>
     : delivery.error ? undefined
     : delivery.notice ? delivery.notice
     : <span className="hidden pointer-fine:inline">enter to send, shift+enter for a new line</span>
   return <div className="mx-auto box-border grid w-full max-w-[46rem] flex-none grid-cols-[minmax(0,1fr)] gap-2 px-gutter pt-3 pb-[max(12px,env(safe-area-inset-bottom))] max-[700px]:pt-2">
-    <form className="grid grid-cols-[minmax(0,1fr)] gap-1.5 bg-toolbar px-2.5 py-2.5 max-[700px]:py-2"
+    <form className="grid grid-cols-[minmax(0,1fr)] gap-1.5 bg-toolbar px-2.5 py-2.5 has-[textarea:focus-visible]:focus-indicator max-[700px]:py-2"
       onSubmit={(event) => { event.preventDefault(); if (blocked) return; delivery.send(context && { kind: context.kind, id: context.id }); field.current?.focus() }}>
       {context && <Button className="ghost justify-self-start" onClick={removeContext} aria-label={`remove context: ${context.label}`}>context: {context.label} <Glyph name="close" /></Button>}
       <label className="sr-only" htmlFor={id}>message to the main agent</label>
@@ -132,9 +126,9 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
             event.preventDefault()
             event.currentTarget.form?.requestSubmit()
           }} />
-        {active && <Button ref={actsOnOnePress} className="shrink-0" busy={stopBusy} disabled={stopping} failed={!!thread.queueError}
+        {active && <Button ref={actsOnOnePress} className="shrink-0" busy={stopBusy} disabled={stopping} failed={stopFailed}
           aria-label={stopping ? 'stopping running turn' : 'stop running turn'}
-          onClick={() => { void thread.stop(active).then((ok) => { if (ok && field.current) focusLanding(field.current) }) }}>
+          onClick={() => { void thread.stop(active).then((ok) => { setStopFailed(!ok); if (ok && field.current) focusLanding(field.current) }) }}>
           {stopping ? 'stopping…' : 'stop'}
         </Button>}
         <Button type="submit" className="primary w-target-pointer shrink-0 px-0! pointer-coarse:w-target-coarse disabled:bg-transparent! disabled:text-muted! disabled:opacity-45!"
@@ -147,9 +141,9 @@ function Composer({ thread, field, compact, query, onQueryChange }: {
         {outgoing?.retryAt && <Button onClick={() => { delivery.stopRetrying(); field.current?.focus() }}>stop retrying</Button>}
       </div>
     </form>
-    {!compact && <div ref={searchWrap} className="grid grid-cols-[minmax(0,1fr)] gap-1 [&_.search-field]:w-full [&_.search-field]:bg-toolbar max-[700px]:[&_.search-field_input]:h-target-coarse [&_.search-clear]:right-0! [&_.search-clear]:[--spacing-target-pointer:40px]! [&_.search-clear]:justify-items-center! [&_.search-clear]:pr-0! max-[700px]:[&_.search-clear]:size-target-coarse! [&_.search-field:has(.search-clear)_input]:pr-10! pointer-coarse:[&_.search-field:has(.search-clear)_input]:pr-11! max-[700px]:[&_.search-field:has(.search-clear)_input]:pr-11!">
+    {!compact && <div className="grid grid-cols-[minmax(0,1fr)] gap-1 [&_.search-field]:w-full [&_.search-field]:bg-toolbar max-[700px]:[&_.search-field_input]:h-target-coarse [&_.search-clear]:right-0! [&_.search-clear]:[--spacing-target-pointer:40px]! [&_.search-clear]:justify-items-center! [&_.search-clear]:pr-0! max-[700px]:[&_.search-clear]:size-target-coarse! [&_.search-field:has(.search-clear)_input]:pr-10! pointer-coarse:[&_.search-field:has(.search-clear)_input]:pr-11! max-[700px]:[&_.search-field:has(.search-clear)_input]:pr-11!">
       <SearchField label="search the main thread" placeholder="search the main thread" value={query} onChange={(value) => onQueryChange(value.slice(0, 200))}
-        onEscape={() => { if (query) return false; field.current?.focus(); return true }} />
+        onEscape={() => { if (query) return false; field.current?.focus(); return true }} describedBy={showOlderDesc ? searchDesc : undefined} />
       {showOlderDesc && <p id={searchDesc} className="m-0 px-2 font-mono text-2xs text-muted">showing the newest 200 messages. search to find older ones.</p>}
     </div>}
   </div>
@@ -170,17 +164,17 @@ function Search({ query }: { query: string }) {
     return () => { clearTimeout(timer); ctrl.abort() }
   }, [query])
   const current = result?.q === query ? result : undefined
-  return <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-label="search results" tabIndex={0}>
+  return <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable_both-edges]" role="region" aria-label="search results" tabIndex={0}>
     <div className={stateColumn}>
       {current?.error ? <StateMessage role="alert" message="cannot search the main thread." />
         : !current?.hits ? <StateMessage message="searching…" />
         : !current.hits.length ? <StateMessage message="no matching messages." />
         : <>
           <p className="m-0 px-gutter pt-4 pb-2 font-mono text-2xs text-muted tabular-nums" role="status">{current.hits.length === 1 ? '1 message' : `${current.hits.length} messages`}</p>
-          <ol className="my-0 box-border grid w-full list-none gap-0 p-0 pb-3">{current.hits.map((hit) =>
-            <li key={hit.message_id} className="grid gap-1 px-gutter py-2 odd:bg-stripe">
+          <ol className="my-0 box-border grid w-full list-none gap-0 px-gutter pt-0 pb-3">{current.hits.map((hit) =>
+            <li key={hit.message_id} className="grid gap-1 px-3 py-2 odd:bg-stripe">
               <span className="font-mono text-2xs text-muted">{hit.role === 'user' ? 'you' : hit.role}</span>
-              <p className="m-0 whitespace-pre-wrap font-mono text-sm wrap-anywhere">{hit.snippet.map(({ text, hit: match }, i) =>
+              <p className="m-0 whitespace-pre-wrap font-mono text-base wrap-anywhere">{hit.snippet.map(({ text, hit: match }, i) =>
                 match ? <mark className="bg-picked text-fg" key={i}>{text}</mark> : text)}</p>
             </li>)}</ol>
         </>}
@@ -202,12 +196,11 @@ const panels: { panel: Panel; label: string }[] = [
   { panel: 'requests', label: 'requests' }, { panel: 'watchers', label: 'watchers' }, { panel: 'memory', label: 'memory' }, { panel: 'history', label: 'legacy history' }]
 // Wide enough for the title on one line beside four panel links (memory, tools, watchers, legacy history) and an
 // account pill: measured to fit from 950 px; 1000 px keeps room for a longer account label.
-const linksQuery = () => window.matchMedia('(min-width: 1000px)')
-const onLinksChange = (change: () => void) => {
-  const query = linksQuery()
+const useMedia = (media: string) => useSyncExternalStore((change) => {
+  const query = window.matchMedia(media)
   query.addEventListener('change', change)
   return () => query.removeEventListener('change', change)
-}
+}, () => window.matchMedia(media).matches)
 const panelLink = `button ${buttonStyle} h-target-pointer min-h-target-pointer pointer-coarse:h-target-coarse pointer-coarse:min-h-target-coarse`
 
 export function Component() {
@@ -218,7 +211,9 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
   const thread = useResidentThread()
   const compact = !!dockControls
   const desktop = useDesktop() && !compact
-  const panelLinks = useSyncExternalStore(onLinksChange, () => linksQuery().matches) && desktop
+  const panelLinks = useMedia('(min-width: 1000px)') && desktop
+  // The page from 1100 px keeps the queue column at all times, so the thread column never changes width.
+  const queueColumn = useMedia('(min-width: 1100px)') && !compact
   const params = useUrlParams()
   const navigate = useNavigate()
   // `?history` wins over `?memory`, which wins over `?watchers`, which wins over `?requests`.
@@ -262,7 +257,7 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
         <span className="max-[700px]:hidden">one thread for web and imessage.</span>{' '}
         <span className="[&>span]:leading-(--text-2xs--line-height)!"><StatusBadge tone={shown.tone} role="status" aria-live="polite">{shown.text}</StatusBadge></span>
       </span>} action={!panel && <div className="flex flex-wrap items-center gap-1">
-        <div className={`inline-flex min-w-[8.5rem] justify-end ${!conversation ? '[&>button]:min-w-[8.5rem]' : ''}`}><AgentAccounts thread={thread} /></div>
+        <div className="inline-flex min-w-[8.5rem] justify-end"><AgentAccounts thread={thread} /></div>
         {panelLinks ? panels.map(({ panel, label }) => <Link key={panel} to={`/agent?${panel}`} className={panelLink}
           ref={(el) => { if (el) openers.current.set(panel, el); else openers.current.delete(panel) }}>{label}</Link>)
           : <Menu label="agent panels" trigger={<IconButton ref={panelMenu} aria-label="agent panels" title="agent panels"><Glyph name="more" /></IconButton>}>
@@ -272,7 +267,7 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
     </div></>}
     {panel === 'history' ? <AgentHistory onClose={close} /> : panel === 'memory' ? <AgentMemory onClose={close} />
       : panel === 'watchers' ? <AgentWatchers onClose={close} /> : panel === 'requests' ? <AgentRequests onClose={close} /> : <>
-      <div className={`grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto_auto] ${showQueueAside ? '[main_&]:min-[1100px]:grid-cols-[minmax(0,1fr)_minmax(16rem,22rem)] [main_&]:min-[1100px]:grid-rows-[minmax(0,1fr)_auto]' : '[main_&]:min-[1100px]:grid-rows-[minmax(0,1fr)_auto]'}`}>
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto_auto] [main_&]:min-[1100px]:grid-cols-[minmax(0,1fr)_minmax(16rem,22rem)] [main_&]:min-[1100px]:grid-rows-[minmax(0,1fr)_auto]">
         <div className="flex min-h-0 min-w-0 flex-col">
           <Warnings thread={thread} />
           {q ? <Search query={q} /> : thread.loadError && !conversation
@@ -283,14 +278,12 @@ export function AgentMain({ dockControls, fieldRef }: { dockControls?: ReactNode
               loaded: conversation }} sending={!!thread.delivery.outgoing} read={readers} />}
         </div>
         <div className="min-w-0 [main_&]:min-[1100px]:col-start-1 [main_&]:min-[1100px]:row-start-2"><Composer thread={thread} field={field} compact={compact} query={query} onQueryChange={setQuery} /></div>
-        <aside className={desktop && !showQueueAside ? 'sr-only' : 'grid min-h-0 min-w-0 content-start gap-3 overflow-y-auto overscroll-contain pb-3 max-h-[28dvh] [main_&]:min-[1100px]:max-h-none [main_&]:min-[1100px]:col-start-2 [main_&]:min-[1100px]:row-span-2 [main_&]:min-[1100px]:row-start-1 [main_&]:min-[1100px]:border-s [main_&]:min-[1100px]:border-line-soft [main_&]:min-[1100px]:pt-2 max-[700px]:pb-1'} aria-label="queue">
-          {!desktop && conversation && (idle
-            ? (!compact && <div className="px-gutter"><p ref={summaryRef} tabIndex={-1} className="m-0 flex items-center px-2 py-1 font-mono text-xs text-muted tabular-nums outline-none focus-visible:focus-indicator">{counts}</p></div>)
-            : <div className="px-gutter"><Button ref={summaryRef} className="w-full justify-between! px-2! no-underline!" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
+        <aside className={!showQueueAside && !queueColumn ? 'sr-only' : 'grid min-h-0 min-w-0 content-start gap-3 overflow-y-auto overscroll-contain pb-3 max-h-[28dvh] [main_&]:min-[1100px]:max-h-none [main_&]:min-[1100px]:col-start-2 [main_&]:min-[1100px]:row-span-2 [main_&]:min-[1100px]:row-start-1 [main_&]:min-[1100px]:border-s [main_&]:min-[1100px]:border-line-soft [main_&]:min-[1100px]:pt-2 max-[700px]:pb-1'} aria-label="queue">
+          {!desktop && conversation && !idle && <div className="px-gutter"><Button ref={summaryRef} className="w-full justify-between! px-2! no-underline!" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
               <span className="min-w-0 text-start wrap-anywhere tabular-nums">queue · {counts}</span>
               <span className={`shrink-0 transition-transform duration-150 motion-reduce:transition-none ${expanded ? 'rotate-90' : ''}`} aria-hidden="true"><Glyph name="chevron" /></span>
-            </Button></div>)}
-          {showQueueAside && <MainQueue thread={thread} collapsed={collapsed} hideHeading={!desktop} fallback={() => summary.current ?? field.current} />}
+            </Button></div>}
+          {(showQueueAside || queueColumn) && <MainQueue thread={thread} collapsed={collapsed} hideHeading={!desktop} fallback={() => summary.current ?? field.current} />}
           <p className="sr-only" role="status" aria-live="polite">{thread.announcement}</p>
         </aside>
       </div>

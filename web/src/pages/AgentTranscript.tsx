@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { Link } from 'react-router'
 import { Markdown } from '../Markdown'
 import { size } from '../size'
 import { Glyph, Icon, IconButton, Note, StateMessage } from '../ui'
+import { copiedStatus, useCopy } from '../useCopy'
 import { type Attachment, type Message, type Step } from './agentApi'
 import { ActivityGroup, detailCache, type Readers } from './AgentSteps'
 import { useTranscriptDisclosures } from './useTranscriptDisclosures'
@@ -59,26 +60,15 @@ function AttachedFile({ file }: { file: Attachment }) {
   </figure>
 }
 
-// Quiet overlaid copy icon on assistant replies: zero layout height on desktop and touch alike.
+// Quiet copy icon over the reply's end padding: it takes no vertical space. A 28 px box with a 40/44 px hit area.
+// Hover devices show it on row hover or keyboard focus; touch shows it always, muted. A failed copy shows its text.
 function MessageCopy({ source }: { source: string }) {
-  const [status, setStatus] = useState('')
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  useEffect(() => () => clearTimeout(timer.current), [])
-  async function copy() {
-    clearTimeout(timer.current)
-    setStatus('')
-    try {
-      await navigator.clipboard.writeText(source)
-      setStatus('Copied')
-    } catch {
-      setStatus('Could not copy. Select the text and copy it.')
-    }
-    timer.current = setTimeout(() => setStatus(''), 2500)
-  }
-  const copied = status === 'Copied'
-  return <div className="agent-copy absolute top-0 end-0 z-1 inline-flex items-center gap-1 [@media(hover:hover)_and_(pointer:fine)]:not-has-[.agent-copy-status:not(:empty)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within:opacity-100 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:transition-opacity motion-safe:[@media(hover:hover)_and_(pointer:fine)]:duration-120 motion-safe:[@media(hover:hover)_and_(pointer:fine)]:ease-out group-focus-within:duration-0">
-    {status && !copied && <span className="bg-toolbar px-1.5 py-0.5 font-mono text-2xs text-danger">{status}</span>}
-    <IconButton className="bg-canvas! max-[700px]:size-target-coarse!" aria-label="Copy message" title={copied ? 'Copied' : 'Copy message'} onClick={() => void copy()}>
+  const { status, copy } = useCopy(source)
+  const copied = status === copiedStatus
+  const failed = !!status && !copied
+  return <div className={`agent-copy absolute -top-[3px] end-0 z-1 flex items-center gap-1 ${failed ? '' : '[@media(hover:hover)_and_(pointer:fine)]:opacity-0'} group-hover:opacity-100 group-focus-within:opacity-100 motion-safe:transition-opacity motion-safe:duration-120 motion-safe:ease-out`}>
+    {failed && <span className="bg-toolbar px-1.5 py-0.5 font-mono text-2xs text-danger">{status}</span>}
+    <IconButton className="relative size-7! min-h-0! min-w-0! bg-canvas! before:absolute before:-inset-1.5 before:content-[''] pointer-coarse:before:-inset-2" aria-label="Copy message" title={copied ? 'Copied' : 'Copy message'} onClick={() => void copy()}>
       <Glyph name={copied ? 'done' : 'series'} />
     </IconButton>
     <span className="agent-copy-status sr-only" role="status">{status}</span>
@@ -111,7 +101,7 @@ export function AgentTranscript({ view, sending, read }: { view: TranscriptView;
     partial?.text.length, thinking].join(':')
   const { disclosures, list, scroll, showJump, onScroll, jumpToBottom, rendered } = useTranscriptDisclosures(groups, content, live.length > 0, hasRows)
 
-  return <div className="relative flex min-h-0 flex-1"><div className="agent-history relative flex min-h-0 flex-1 flex-col overflow-auto overscroll-contain [overflow-anchor:none] [scrollbar-gutter:stable] focus-visible:-outline-offset-[8px]" ref={scroll} role="region" aria-label="message history" tabIndex={0}
+  return <div className="relative flex min-h-0 flex-1"><div className="agent-history relative flex min-h-0 flex-1 flex-col overflow-auto overscroll-contain [overflow-anchor:none] [scrollbar-gutter:stable_both-edges] focus-visible:-outline-offset-[8px]" ref={scroll} role="region" aria-label="message history" tabIndex={0}
     onScroll={onScroll}>
     {hasRows ? <ol className="mx-auto my-0 box-border flex w-full max-w-[46rem] flex-none list-none flex-col gap-[26px] px-gutter pt-[28px] pb-[44px] [.agent-dock_&]:gap-[18px] [.agent-dock_&]:pt-[18px] [.agent-dock_&]:pb-[28px] [@media(max-width:700px)]:gap-[20px] [@media(max-width:700px)]:pt-[18px] [@media(max-width:700px)]:pb-[28px]" role="list" ref={list}>
       {rows.map((row) => {
@@ -126,7 +116,7 @@ export function AgentTranscript({ view, sending, read }: { view: TranscriptView;
         </li>
         if (message.role === 'assistant') {
           const streaming = message.id === partial?.id
-          return <li className="agent-assistant group relative box-border w-full min-w-0 [&>.markdown]:leading-(--text-base--line-height)! pointer-coarse:min-h-target-coarse pointer-coarse:pe-12 [@media(not_(hover:hover))]:min-h-target-coarse [@media(not_(hover:hover))]:pe-12" key={message.id} data-row={message.id}>
+          return <li className="agent-assistant group relative box-border w-full min-w-0 pe-9 [&>.markdown]:leading-(--text-base--line-height)!" key={message.id} data-row={message.id}>
             <span className="sr-only">{texted ? 'Assistant via imessage' : 'Assistant'}</span>
             {texted && <div className="mb-0.5 flex items-center gap-2">{texted}</div>}
             <Markdown text={message.text} agent streaming={streaming} onRender={rendered} />
@@ -138,7 +128,7 @@ export function AgentTranscript({ view, sending, read }: { view: TranscriptView;
         </li>
         return <li className="agent-user grid min-w-0 max-w-[min(82%,38rem)] justify-items-end gap-[4px] self-end wrap-anywhere" key={message.id} data-row={message.id}>
           <span className="sr-only">You</span>
-          {message.context && <span className="m-0 inline-flex items-center gap-1 font-mono text-2xs text-muted">{message.context.label}</span>}
+          {message.context && <span className="m-0 inline-flex items-center gap-1 font-mono text-2xs text-muted">context: {message.context.label}</span>}
           {message.text && <p className="agent-user-text m-0 whitespace-pre-wrap bg-selected px-4 py-2.5 font-mono text-base wrap-anywhere">{message.text}</p>}
         </li>
       })}

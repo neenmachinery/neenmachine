@@ -29,7 +29,7 @@ export function AgentDock({ panel, close, returnFocus }: { panel: boolean; close
   const panelRef = useRef<HTMLElement>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
   const body = (closeControl: ReactNode) => <AgentMain fieldRef={composer} dockControls={<>
-    <Link data-primitive="" className={`${iconButtonStyle} icon-button inline-flex min-h-target-pointer min-w-target-pointer items-center justify-center pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} data-ui="icon-button" aria-label="open agent page" title="open agent page" to="/agent" onClick={close}><Glyph name="open-page" /></Link>
+    <Link data-primitive="" className={`${iconButtonStyle} icon-button button inline-flex min-h-target-pointer min-w-target-pointer items-center justify-center pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} data-ui="icon-button" aria-label="open agent page" title="open agent page" to="/agent" onClick={close}><Glyph name="open-page" /></Link>
     {closeControl}
   </>} />
   if (panel) {

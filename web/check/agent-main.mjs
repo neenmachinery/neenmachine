@@ -319,20 +319,23 @@ async function scenarios(browser, origin, viewport) {
 
   await step('ready: header, no new action, long transcript, queue', async (page) => {
     assert.equal(await page.getByRole('button', { name: /new/i }).count(), 0, 'no "new conversation" action')
+    // The newest-200 line describes the search field on the desktop and the phone alike.
+    await page.getByText('showing the newest 200 messages').waitFor()
     if (phone) {
       // The summary row names the running turn and the waiting messages above the fold.
       await page.getByRole('button', { name: /running 1 · waiting 2/ }).waitFor()
-      assert.equal(await page.getByText('showing the newest 200 messages').count(), 0, 'the phone hides the newest-200 line')
       await expand(page)
-    } else await page.getByText('showing the newest 200 messages').waitFor()
-    assert.equal(await page.getByRole('button', { name: 'stop running imessage turn' }).count(), 1)
+    }
+    // One stop control, in the composer; the running row shows its state only.
+    assert.equal(await page.getByRole('button', { name: 'stop running turn' }).count(), 1)
+    assert.equal(await page.locator('[data-event="e-run"] button').count(), 0, 'no stop on the queue row')
     assert.equal(await page.getByRole('button', { name: 'cancel queued web message 1' }).count(), 1)
     assert.equal(await page.getByRole('button', { name: 'cancel queued imessage message 2' }).count(), 1)
     assert.equal(await page.getByRole('status').first().getAttribute('aria-live'), 'polite')
-    // Keyboard path: composer, then the queue (stop, cancel, cancel).
+    // Keyboard path: composer, its stop, then the queue (cancel, cancel).
     await page.getByLabel('message to the main agent').focus()
     const order = []
-    for (const name of ['stop running imessage turn', 'cancel queued web message 1', 'cancel queued imessage message 2']) {
+    for (const name of ['stop running turn', 'cancel queued web message 1', 'cancel queued imessage message 2']) {
       await tabUntil(page, name)
       order.push(name)
     }
@@ -370,12 +373,12 @@ async function scenarios(browser, origin, viewport) {
 
   await step('stop an imessage-started turn from web: sender notice (Q5), focus moves on', async (page) => {
     await expand(page)
-    await page.getByRole('button', { name: 'stop running imessage turn' }).click()
-    await focusIs(page, /^li queued.* web message: summarize/, 'focus moves to the next row itself')
+    await page.getByRole('button', { name: 'stop running turn' }).click()
+    await focusIs(page, /^textarea/, 'focus moves to the composer')
     await announced(page, 'stopping: check the backup status')
     await announced(page, 'stopped: check the backup status')
     await page.getByText('no partial reply was sent.').waitFor()
-    assert.equal(await page.getByRole('button', { name: 'stop running imessage turn' }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: /stop(ping)? running turn/ }).count(), 0)
     await page.reload()
     await page.getByText('no partial reply was sent.').waitFor()
     await expand(page)
@@ -990,8 +993,8 @@ async function scenarios(browser, origin, viewport) {
   await step('stopping: one "stopping…" label, accessible name matches it', async (page) => {
     fx.stopDelay = 3000
     await expand(page)
-    await page.getByRole('button', { name: 'stop running imessage turn' }).click()
-    const stopping = page.getByRole('button', { name: 'stopping imessage turn' })
+    await page.getByRole('button', { name: 'stop running turn' }).click()
+    const stopping = page.getByRole('button', { name: 'stopping running turn' })
     await stopping.waitFor()
     assert.equal(await stopping.innerText(), 'stopping…')
     assert.equal(await page.locator('[data-event="e-run"]').getByText('stopping', { exact: false }).count(), 1, 'one "stopping…" per row')
@@ -1003,8 +1006,10 @@ async function scenarios(browser, origin, viewport) {
     fx.queue = []
     await page.reload()
     await page.getByText('no messages yet').waitFor()
-    await page.getByText('idle · waiting 0').waitFor()
     assert.equal(await page.locator('aside[aria-label="queue"] button[aria-expanded]').count(), 0, 'no show/hide toggle with nothing to show')
+    // Nothing queued: no idle line; the composer and search are the last rows.
+    const queue = await page.locator('aside[aria-label="queue"]').evaluate((el) => el.getBoundingClientRect().height)
+    assert.ok(queue <= 1, `idle queue takes no room (${queue} px)`)
   })
   else await step('newest-200 line describes the search field under the composer', async (page) => {
     const info = await page.evaluate(() => {
@@ -1030,6 +1035,34 @@ async function scenarios(browser, origin, viewport) {
     assert.notEqual(bg, 'transparent', 'jump button background must not be transparent')
     assert.ok(!/^rgba\([^)]*,\s*0\s*\)$/.test(bg), `jump button background is opaque (${bg})`)
   })
+
+  if (!phone) await step('a starting turn does not move the composer; copy shows on hover and keyboard focus', async (page) => {
+    // The queue column stays from 1100 px: the composer keeps its place when a message queues and its turn runs.
+    const composerLeft = () => page.locator('form').evaluate((el) => el.getBoundingClientRect().left)
+    const idle = await composerLeft()
+    await page.getByLabel('message to the main agent').fill('start a turn')
+    await page.getByRole('button', { name: 'send message' }).click()
+    await page.locator('aside li[data-event]').first().waitFor()
+    assert.equal(await composerLeft(), idle, 'composer left: idle vs queued')
+    fx.queue = []
+    fx.active = item('e-1', 'web', 'running', null, 'start a turn')
+    emitQueue()
+    await page.getByRole('button', { name: 'stop running turn' }).waitFor()
+    assert.equal(await composerLeft(), idle, 'composer left: idle vs running')
+    // The copy icon of a reply: hidden at rest, shown on row hover and on keyboard focus (with its ring).
+    const reply = page.locator('.agent-assistant').filter({ hasText: 'final answer' })
+    const opacity = () => reply.locator('.agent-copy').evaluate((el) => getComputedStyle(el).opacity)
+    await page.mouse.move(0, 0)
+    assert.equal(await opacity(), '0', 'copy hidden at rest')
+    await reply.hover()
+    assert.equal(await opacity(), '1', 'copy shows on hover')
+    await page.mouse.move(0, 0)
+    await page.getByLabel('message to the main agent').focus()
+    await page.keyboard.press(engine === 'webkit' ? 'Alt+Shift+Tab' : 'Shift+Tab')
+    await focusIs(page, /^button Copy message/, 'Shift+Tab from the composer lands on the last reply\'s copy')
+    assert.equal(await opacity(), '1', 'copy shows on keyboard focus')
+    assert.equal(await ringShown(page), true, 'the focused copy shows its ring')
+  }, { active: null, queue: [] })
 
   await step('search the main thread; Escape clears it, then moves focus to the composer', async (page) => {
     const search = page.getByRole('searchbox', { name: 'search the main thread' })
