@@ -302,25 +302,43 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
         "HOME": "/scratch/data/agent/home",
         "PATH": "/usr/bin:/bin",
     }
-    rendered = subprocess.run(
-        [sys.executable, "-I", "-m", "nm_svc_agent.provision", "settings", "8107"],
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=5,
-    )
-    files = json.loads(rendered.stdout)
-    assert files.keys() == {"settings.toml", "nm_mcp_server", "AGENTS.md"}
-    rules = REPO_ROOT / "services/agent/src/nm_svc_agent/agent_rules.md"
-    assert files["AGENTS.md"] == rules.read_text("utf-8")
-    assert files["nm_mcp_server"]["url"] == (f"http://127.0.0.1:8107{MCP_PATH}")
-    # No approvals and no tool narrowing: every tool zeta offers runs unprompted.
-    assert tomllib.loads(files["settings.toml"]) == {
-        "enforce_approvals": False,
-        "yolo": True,
-        "anthropic": {"oauth_compat": True},
-        "memory": {"auto": True},
-    }
+
+    def render(provider):
+        env = {k: v for k, v in os.environ.items() if k != "NM_AGENT_PROVIDER"}
+        if provider:
+            env["NM_AGENT_PROVIDER"] = provider
+        return subprocess.run(
+            [sys.executable, "-I", "-m", "nm_svc_agent.provision", "settings", "8107"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            env=env,
+        )
+
+    # The memory updater follows the agent provider, so it uses the same account.
+    for provider, memory_model in (
+        (None, "gpt-5.6-luna"),
+        ("codex", "gpt-5.6-luna"),
+        ("claude", "claude-haiku-4-5"),
+    ):
+        rendered = render(provider)
+        assert rendered.returncode == 0, rendered.stderr
+        files = json.loads(rendered.stdout)
+        assert files.keys() == {"settings.toml", "nm_mcp_server", "AGENTS.md"}
+        rules = REPO_ROOT / "services/agent/src/nm_svc_agent/agent_rules.md"
+        assert files["AGENTS.md"] == rules.read_text("utf-8")
+        assert files["nm_mcp_server"]["url"] == (f"http://127.0.0.1:8107{MCP_PATH}")
+        # No approvals and no tool narrowing: every tool zeta offers runs unprompted.
+        assert tomllib.loads(files["settings.toml"]) == {
+            "enforce_approvals": False,
+            "yolo": True,
+            "anthropic": {"oauth_compat": True},
+            "memory": {"auto": True, "model": memory_model},
+        }
+    refused = render("ollama")
+    assert refused.returncode != 0
+    assert "NM_AGENT_PROVIDER must be codex or claude" in refused.stderr
     assert os.fspath(exe) in plist["ProgramArguments"]
 
 
