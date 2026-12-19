@@ -17,3 +17,8 @@ target = "nm_svc_activity.runner:poll_neenmachine"
 name = "linear"
 cron = "*/5 * * * *"
 target = "nm_svc_activity.runner:poll_linear"
+
+[[schedule]]
+name = "prune-events"
+cron = "40 4 * * *"
+target = "nm_svc_activity.store:prune_events"

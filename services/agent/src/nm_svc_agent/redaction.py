@@ -11,52 +11,14 @@ import re
 from urllib.parse import quote
 
 from nm_core.config import load_env
+from nm_core.redaction import FLAG, NAMED, REDACTED, redact_secrets
 from nm_core.web import REPO_ROOT
 
-REDACTED = "[redacted]"
 PHONE = "[phone]"
 # A secret that crosses a cut still matches inside this margin.
 MARGIN = 2048
 # Exact private values; shorter values would redact ordinary text.
 MIN_PRIVATE = 6
-# A secret's key, before its value: a command-line flag, or a name with `=`/`:`.
-_FLAG = r"(--?(?:password|passwd|token|secret|api-key|apikey)(?:=|\s+))"
-# Starts only at a name's first character and never gives the name back, so a
-# long name is scanned once (linear, not quadratic).
-_NAMED = (
-    r"((?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*?(?:api[_-]?key|secret|token"
-    r"|passw(?:or)?d|pwd|credentials?))[A-Za-z0-9_-]++[\"']?\s*+[=:]\s*+)"
-)
-_VALUE = r"(?:\"[^\"]*\"|'[^']*'|[^\s;&|]+)"
-_SECRETS = (
-    (
-        re.compile(
-            r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?"
-            r"(?:-----END [A-Z ]*PRIVATE KEY-----|$)"
-        ),
-        REDACTED,
-    ),
-    (
-        re.compile(
-            r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}"
-            r"|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}"
-            r"|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|glpat-[A-Za-z0-9_-]{20,})"
-        ),
-        REDACTED,
-    ),
-    (re.compile(r"(?i)\b(authorization\s*:\s*)[^\s'\"]+(?:\s+[^\s'\"]+)?"), None),
-    (re.compile(r"(?i)\b((?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{8,}"), None),
-    (re.compile(r"(://)[^/\s:@]+:[^/\s@]+(@)"), None),
-    (
-        re.compile(
-            r"(?i)([?&](?:access_token|api_?key|key|token|secret|password|sig"
-            r"|signature)=)[^&\s#'\"]+"
-        ),
-        None,
-    ),
-    (re.compile(_FLAG + _VALUE, re.IGNORECASE), None),
-    (re.compile(_NAMED + _VALUE, re.IGNORECASE), None),
-)
 # E.164 (the iMessage handle rule), then North American 10-digit forms with a
 # valid area code and exchange, optionally after +1 or 1. A number starts after
 # a non-word character or a JSON escape (`\n+1...` or `\u000b+1...` in encoded
@@ -126,16 +88,7 @@ def redact(text, environ=None):
     exact = _exact(_private if environ is None else _private_values(environ))
     if exact:
         text = exact.sub(REDACTED, text)
-    for pattern, replacement in _SECRETS:
-        text = pattern.sub(
-            replacement
-            if replacement
-            else lambda m: (
-                m.group(1) + REDACTED + (m.group(2) if m.re.groups > 1 else "")
-            ),
-            text,
-        )
-    return _PHONES.sub(PHONE, text)
+    return _PHONES.sub(PHONE, redact_secrets(text))
 
 
 def bounded(text, limit, environ=None):
@@ -159,7 +112,7 @@ def bounded(text, limit, environ=None):
 # value); a quoted value whose key it follows; a run of phone characters (a
 # number spans several words); a private value's start.
 _THROUGH_LAST_SPACE = re.compile(r"(?s).*\s")
-_OPEN_QUOTE = re.compile(f"(?:{_FLAG}|{_NAMED})([\"'])", re.IGNORECASE)
+_OPEN_QUOTE = re.compile(f"(?:{FLAG}|{NAMED})([\"'])", re.IGNORECASE)
 _PHONE_CHARS = frozenset("0123456789+().- ")
 # Longer than any `_PHONES` match (17 characters) plus its lookbehind.
 _PHONE_SPAN = 24
