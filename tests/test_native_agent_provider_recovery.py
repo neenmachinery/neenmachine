@@ -60,7 +60,11 @@ class AccountPeer(MainPeer):
     def apply(self, method, params):
         if method == "session_settings":
             return {
-                "result": {"model": self.model, "approval_mode": self.approval_mode}
+                "result": {
+                    "model": self.model,
+                    "approval_mode": self.approval_mode,
+                    "relay_authority": self.relay_authority,
+                }
             }
         if method == "model_catalog":
             providers = {

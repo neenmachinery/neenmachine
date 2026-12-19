@@ -42,6 +42,8 @@ _LOG = logging.getLogger(__name__)
 # e30673e08 model_catalog exposes membership, but not provider defaults.
 # Keep these in sync with the pin's zeta/models/catalog.py:DEFAULT_MODELS.
 DEFAULT_MODELS = {"claude": "claude-sonnet-4-6", "codex": "gpt-5.6-luna"}
+# Enrolled relay agents may assign work to the main thread (no sender allowlist).
+RELAY_AUTHORITY = "trusted_assignment"
 # The automatic memory updater uses the configured provider's account. zeta
 # defaults `[memory] model` to a codex model; these must be in the pin's
 # zeta/models/catalog.py:PROVIDER_MODELS for the same provider.
@@ -857,26 +859,54 @@ class MainThreadRunner:
             )
         wanted = {"model": target, "approval_mode": "allow"}
         current = await client.call("session_settings", session_id=session)
-        if all(current.get(k) == v for k, v in wanted.items()):
+        if any(current.get(k) != v for k, v in wanted.items()):
+            try:
+                applied = await client.call(
+                    "set_settings", session_id=session, **wanted
+                )
+            except Rejected as exc:
+                if exc.code == -32004:
+                    return False  # A notification turn won the idle race; replay it.
+                if exc.code == -32000:
+                    _LOG.warning(
+                        "main thread settings require login for provider %s", provider
+                    )
+                    raise Unavailable(
+                        "configured provider needs login", "provider_login_required"
+                    ) from None
+                raise
+            if any(applied.get(k) != v for k, v in wanted.items()):
+                raise ThreadInvariant("invalid settings result")
+            _LOG.info(
+                "main thread settings: model %s (%s), approvals allow",
+                target,
+                provider,
+            )
+        return await self._sync_relay_authority(client, session, current)
+
+    @staticmethod
+    async def _sync_relay_authority(client, session, current):
+        """Let every enrolled relay agent assign work to the main thread.
+
+        zeta keeps the authority in the root's session metadata, so a resumed
+        root that has it costs no call; a new root starts information-only and
+        is authorized here. The setter needs an idle session.
+        """
+        if current.get("relay_authority") == RELAY_AUTHORITY:
             return True
         try:
-            applied = await client.call("set_settings", session_id=session, **wanted)
+            result = await client.call(
+                "slash_run", session_id=session, text="/relay-authority on"
+            )
         except Rejected as exc:
             if exc.code == -32004:
-                return False  # A notification turn won the idle race; replay it first.
-            if exc.code == -32000:
-                _LOG.warning(
-                    "main thread settings require login for provider %s", provider
-                )
-                raise Unavailable(
-                    "configured provider needs login", "provider_login_required"
-                ) from None
+                return False  # A notification turn won the idle race; replay it.
             raise
-        if any(applied.get(k) != v for k, v in wanted.items()):
-            raise ThreadInvariant("invalid settings result")
-        _LOG.info(
-            "main thread settings: model %s (%s), approvals allow", target, provider
-        )
+        if result != {"kind": "output", "text": f"relay authority: {RELAY_AUTHORITY}"}:
+            # Relay stays information-only; the next attachment tries again.
+            _LOG.warning("main thread relay authority was not enabled")
+            return True
+        _LOG.info("main thread relay authority: %s", RELAY_AUTHORITY)
         return True
 
     @asynccontextmanager
