@@ -7,6 +7,7 @@ import logging
 import os
 import stat
 import subprocess
+import sys
 import threading
 import time
 from datetime import timedelta
@@ -18,14 +19,19 @@ from nm_svc_agent import imessage, inbox, transcribe
 from nm_svc_agent.imessage import IMessageAdapter, inbound
 from nm_svc_agent.transcribe import Transcriber
 from test_native_agent_imessage import (
+    BODY,
     CHAT,
     ENV,
     SENDER,
+    FakeLinq,
     events,
     message,
+    reply,
+    text_event,
     within,
 )
 from test_native_agent_imessage import setup as setup_adapter
+from test_native_agent_main_thread import inbound as web_event
 from test_native_agent_main_thread import rows
 
 TOKEN = "SENTINELSIG"
@@ -197,10 +203,17 @@ def weights(tmp_path):
 def transcriber(tmp_path, engine, clock=time.monotonic):
     """The real Transcriber; its child process runs `local` in this process."""
 
-    def run(directory, path):
+    def run(directory, path, cancel):
         return transcribe.local(directory, path, load=engine.load, clock=clock)
 
     return Transcriber(directory=weights(tmp_path), run=run, clock=clock)
+
+
+async def poll_voice(adapter):
+    """Without the run loop: start the voice note, wait for it, then admit it."""
+    await adapter.poll()
+    await within(asyncio.gather(*(v.task for v in adapter._voices.values())))
+    await adapter.poll()
 
 
 async def voice_event(tmp_path, engine):
@@ -214,7 +227,7 @@ async def voice_event(tmp_path, engine):
         parts=[{"type": "text", "value": "listen"}, part(VOICE, "audio/mp4", 300)],
     )
     linq.inbound(2, "next one", at=clock() + timedelta(seconds=1))
-    await adapter.poll()
+    await poll_voice(adapter)
     assert adapter.status()["state"] == "ready"
     texts = [e["text"] for e in events()]
     assert texts[1] == "next one"
@@ -266,7 +279,7 @@ def test_a_slow_transcription_stops_at_twice_the_audio_plus_30s(tmp_path):
 
 
 def test_a_child_past_the_hard_limit_is_a_timeout(tmp_path):
-    def hung(directory, path):
+    def hung(directory, path, cancel):
         raise subprocess.TimeoutExpired("python", transcribe.HARD_SECONDS)
 
     speech = Transcriber(directory=weights(tmp_path), run=hung)
@@ -626,3 +639,142 @@ def test_logs_carry_no_url_filename_or_chat(caplog):
     assert "inbox media parts=3 saved=1" in caplog.text
     for secret in (TOKEN, "SENTINEL-NAME", "linqapp", "evil", CHAT, SENDER):
         assert secret not in caplog.text
+
+
+# NM-261a: a voice note transcribes off the adapter loop.
+
+
+class Posted(FakeLinq):
+    """FakeLinq that sets `seen` once a text containing `text` was posted."""
+
+    def __init__(self, text):
+        super().__init__()
+        self.text, self.seen = text, threading.Event()
+
+    def __call__(self, *args, **kwargs):
+        answer = super().__call__(*args, **kwargs)
+        if any(self.text in sent for sent in self.texts()):
+            self.seen.set()
+        return answer
+
+
+def admitted(service, count):
+    """An asyncio.Event set once `count` events were enqueued."""
+    done, seen, enqueue = asyncio.Event(), [], service.runner.enqueue
+
+    async def counting(event):
+        receipt = await enqueue(event)
+        seen.append(receipt)
+        if len(seen) >= count:
+            done.set()
+        return receipt
+
+    service.runner.enqueue = counting
+    return done
+
+
+def voice_then_text(linq, clock):
+    """A voice note, then a text: both after the floor `run` sets at clock()."""
+    at = clock() + timedelta(minutes=1)
+    linq.inbound(
+        2,
+        "listen",
+        at=at,
+        parts=[{"type": "text", "value": "listen"}, part(VOICE, "audio/mp4", 300)],
+    )
+    linq.inbound(3, "after", at=at + timedelta(seconds=1))
+
+
+def test_a_transcribing_note_holds_neither_replies_nor_the_order(tmp_path, monkeypatch):
+    monkeypatch.setattr(imessage, "OUTBOX_SECONDS", 0.01)
+    started, release = threading.Event(), threading.Event()
+
+    def slow(directory, path, cancel=None):
+        started.set()
+        assert release.wait(10)
+        return transcribe.Transcript("hi", 3.0, 3.0)
+
+    async def check():
+        main, service, adapter, linq, clock = await setup_adapter(Posted("answer"))
+        adapter._media_opener = CDN(**{"a1/v.m4a": (200, b"m4a" * 100)})
+        adapter._transcriber = Transcriber(directory=weights(tmp_path), run=slow)
+        first = await text_event(adapter, linq, clock)
+        voice_then_text(linq, clock)
+        all_three = admitted(service, 2)
+        stop = asyncio.Event()
+        task = asyncio.create_task(adapter.run(stop))
+        try:
+            assert await asyncio.to_thread(started.wait, 10)
+            await reply(main, first, "answer")
+            # The reply goes out while the note still transcribes, and the
+            # later text does not overtake the note.
+            assert await asyncio.to_thread(linq.seen.wait, 5)
+            assert [e["text"] for e in events()] == [BODY]
+            release.set()
+            await within(all_three.wait())
+        finally:
+            release.set()
+            stop.set()
+            await within(task)
+        texts = [e["text"] for e in events()]
+        assert texts[0] == BODY and texts[2] == "after"
+        assert texts[1].startswith("listen\n[voice note 1: 0:03")
+        assert texts[1].endswith("transcript: hi]")
+
+    asyncio.run(within(check()))
+
+
+def test_shutdown_kills_the_transcription_and_admits_the_note(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    started, killed = threading.Event(), threading.Event()
+
+    def hung(directory, path, cancel=None):  # like `child`: killed on cancel
+        started.set()
+        assert (cancel or threading.Event()).wait(10)
+        killed.set()
+        raise transcribe.Canceled
+
+    async def check():
+        main, _, adapter, linq, clock = await setup_adapter()
+        adapter._media_opener = CDN(**{"a1/v.m4a": (200, b"m4a" * 100)})
+        adapter._transcriber = Transcriber(directory=weights(tmp_path), run=hung)
+        await main.enqueue(web_event(1))
+        await main.claim_next()  # a turn runs: the note would be "queued"
+        clock.advance(minutes=1)
+        voice_then_text(linq, clock)
+        stop = asyncio.Event()
+        task = asyncio.create_task(adapter.run(stop))
+        assert await asyncio.to_thread(started.wait, 10)
+        stop.set()
+        task.cancel()  # as the app's lifespan does
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 5)
+        assert killed.is_set()
+        # The next start's floor is past the note: it is admitted now, without
+        # its transcript, never lost. Linq is closed: no send is tried, so no
+        # queued notice is left unsent and the channel does not degrade.
+        [event] = events()
+        assert event["text"].startswith("listen\n[voice note 1: audio/mp4")
+        assert event["text"].endswith("transcript unavailable]")
+        assert linq.posts == []
+        assert rows("SELECT kind FROM imessage_notices WHERE sent_at IS NULL") == []
+        assert adapter.status()["state"] != "degraded"
+        assert "not admitted at shutdown" not in caplog.text
+
+    asyncio.run(within(check()))
+
+
+def test_a_canceled_child_is_killed(tmp_path, monkeypatch):
+    popen, spawned = subprocess.Popen, []
+
+    def sleeper(args, **kwargs):  # the real child would load the model
+        process = popen([sys.executable, "-c", "import time; time.sleep(60)"], **kwargs)
+        spawned.append(process)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", sleeper)
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(transcribe.Canceled):
+        transcribe.child(weights(tmp_path), tmp_path / "1.m4a", cancel)
+    [process] = spawned
+    assert process.returncode == -9  # killed and reaped, not left to finish
