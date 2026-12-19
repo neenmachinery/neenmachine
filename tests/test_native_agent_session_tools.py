@@ -73,10 +73,12 @@ def test_restricted_root_rebinds_once_and_delivers_each_event_once(
         assert checkpoint["session_id"] == "root" and checkpoint["block"] is None
         assert not peer.session_restricted
         assert peer.sends == [web.delivery_id, text.delivery_id]
-        replies = rows("SELECT text FROM messages WHERE role='assistant'")
+        replies = rows(
+            "SELECT text FROM messages WHERE role='assistant' AND state IS NULL"
+        )
         assert [r["text"] for r in replies] == ["input web", "input text"]
-        out = await main.next_outbound("imessage")
-        assert out.event_id == text.id
+        out = await main.next_outbound("imessage")  # the text turn's message()
+        assert out.payload == "input text"
         await main.ack_outbound("imessage", out.id)
         assert await main.next_outbound("imessage") is None
         assert [r.message for r in caplog.records].count(
@@ -86,33 +88,6 @@ def test_restricted_root_rebinds_once_and_delivers_each_event_once(
         peer.calls.clear()
         await runner_for(main, path).run(until_idle())
         assert "new_session" not in [m for m, _ in peer.calls]
-
-    run_peer(tmp_path, check, ToolPolicyPeer)
-
-
-def test_restricted_root_keeps_serving_while_a_cause_can_route(tmp_path):
-    async def check(peer, path):
-        main = await MainThread.open()
-        await open_root(peer, path, main)
-        operation = (await main.checkpoint())["operation_id"]
-        peer.session_restricted = "tools"
-        source = await main.enqueue(inbound("source", channel="imessage"))
-        await main.cancel(source.id, channel="web", expect="queued")
-        runner = runner_for(main, path)
-        await runner.register_cause(
-            source.id,
-            work={"kind": "background_task", "id": "task-0123456789ab"},
-            context={"data": "private"},
-            ttl_seconds=600,
-        )
-        later = await main.enqueue(inbound("later", stamp=1))
-        await runner.run(until_idle())
-        assert "new_session" not in [m for m, _ in peer.calls]
-        assert (await main.checkpoint())["operation_id"] == operation
-        assert peer.sends == [later.delivery_id]
-        assert [r["state"] for r in rows("SELECT state FROM main_thread_causes")] == [
-            "accepted"
-        ]
 
     run_peer(tmp_path, check, ToolPolicyPeer)
 

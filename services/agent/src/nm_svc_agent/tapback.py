@@ -3,7 +3,7 @@
 The model names only the reaction. The host binds it to the active event, and
 the event's own Linq message is the target: the model never supplies an id. The
 turn projection places it in the transcript and the outbox in turn order, like
-`reply.attach` (`main_thread`); the iMessage adapter sends it (`imessage`).
+a `message` (`main_thread`); the iMessage adapter sends it (`imessage`).
 """
 
 from __future__ import annotations

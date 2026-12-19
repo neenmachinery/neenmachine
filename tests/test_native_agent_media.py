@@ -1,4 +1,5 @@
-"""reply.attach (NM-257 S5): path checks, the turn's order, and the Linq pre-upload."""
+"""message() attachments (NM-262): path checks, the transcript order, and the
+Linq pre-upload."""
 
 import asyncio
 import json
@@ -8,10 +9,11 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
-from nm_svc_agent import media
+from nm_svc_agent import media, message_tool
 from nm_svc_agent.imessage import IMessageAdapter
 from nm_svc_agent.main_service import _recent
 from nm_svc_agent.main_thread import ReplayTurn
+from nm_svc_agent.registry import RegistryError
 from nm_svc_agent.steps import Call
 from test_native_agent_imessage import (
     CHAT,
@@ -24,7 +26,6 @@ from test_native_agent_imessage import (
     text_event,
     within,
 )
-from test_native_agent_main_thread import inbound as web_event
 from test_native_agent_main_thread import rows
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
@@ -118,12 +119,23 @@ class MediaLinq(FakeLinq):
         return [entry[0] for entry in self.log]
 
 
-def attach_call(n, replies_before, value):
-    """The zeta history of one reply.attach call and its MCP result."""
+@pytest.fixture(autouse=True)
+def _enabled(monkeypatch):
+    """message() runs only while the iMessage channel is on."""
+    monkeypatch.setenv("NM_AGENT_IMESSAGE_ENABLED", "true")
+
+
+def message_call(n, replies_before, value):
+    """The zeta history of one message call and its MCP result."""
     result = {"content": json.dumps({"ok": True, "receipt": value})}
-    arguments = {"action": "reply.attach", "params": {"path": "x"}}
     return Call(
-        replies_before, f"attach-{n}", "nm__nm_write", arguments, False, "done", result
+        replies_before,
+        f"message-{n}",
+        "nm__message",
+        {"text": "x"},
+        False,
+        "done",
+        result,
     )
 
 
@@ -135,8 +147,11 @@ def runner_for_writes(service):
     return runner
 
 
-async def attach(service, **params):
-    return await runner_for_writes(service)._mutate(media.prepare(params), ["h"])
+async def send(service, text="here", **file):
+    """One message() call from the bound root, with at most one file."""
+    arguments = {"text": text} | ({"attachments": [file]} if file else {})
+    validated = message_tool.prepare(arguments)
+    return await runner_for_writes(service)._mutate(validated, ["h"])
 
 
 async def project(main, event, replies, steps):
@@ -208,8 +223,8 @@ def test_params_take_exactly_one_source():
         {"path": 1},
         {"url": "x"},
     ):
-        with pytest.raises(media.RegistryError):
-            media.prepare(params)
+        with pytest.raises(RegistryError):
+            message_tool.prepare({"text": "x", "attachments": [params]})
     assert media.outbound_name("../../a b/My Shot (1).PNG") == "My_Shot_1.png"
     assert media.outbound_name("..png") == "attachment.png"
 
@@ -217,24 +232,25 @@ def test_params_take_exactly_one_source():
 # the attach and the turn
 
 
-def test_an_attach_without_an_active_event_is_refused_and_audited(artifacts):
+def test_a_message_while_imessage_is_off_is_refused_and_audited(artifacts, monkeypatch):
     async def check():
         _main, service, *_ = await setup()
+        monkeypatch.delenv("NM_AGENT_IMESSAGE_ENABLED")
         (workspace() / "shot.png").write_bytes(PNG)
-        value = await attach(service, path="shot.png")
-        assert value == {"error": "no_active_event"}
-        assert artifacts == {} and rows("SELECT * FROM main_thread_media") == []
+        value = await send(service, path="shot.png")
+        assert value == {"error": "imessage_disabled"}
+        assert artifacts == {} and rows("SELECT * FROM main_thread_messages") == []
         audit = rows("SELECT type,tool,summary,result FROM audit_events ORDER BY rowid")
         assert audit == [
             {
                 "type": "dispatched",
-                "tool": "reply.attach",
-                "summary": "Attach a file to the reply (reply.attach)",
+                "tool": "message",
+                "summary": "Text the operator (message)",
                 "result": None,
             },
             {
                 "type": "result",
-                "tool": "reply.attach",
+                "tool": "message",
                 "summary": "Action finished",
                 "result": "failed",
             },
@@ -243,9 +259,7 @@ def test_an_attach_without_an_active_event_is_refused_and_audited(artifacts):
     asyncio.run(within(check()))
 
 
-def test_a_texted_attach_is_one_artifact_sent_after_the_text_before_it(
-    artifacts, caplog
-):
+def test_a_message_file_is_one_artifact_sent_after_its_text(artifacts, caplog):
     caplog.set_level(logging.DEBUG)
 
     async def check():
@@ -256,41 +270,40 @@ def test_a_texted_attach_is_one_artifact_sent_after_the_text_before_it(
         await running(main, event)
         path = str(workspace() / "shot.png")
         (workspace() / "shot.png").write_bytes(PNG)
-        value = await attach(service, path=path)
-        assert value == {
-            "id": value["id"],
-            "artifact_id": "art0",
-            "name": "shot.png",
-            "mime": "image/png",
-            "size": len(PNG),
-        }
+        value = await send(service, "here", path=path)
+        assert value == {"id": value["id"], "attachments": 1}
         assert list(artifacts) == ["art0"]
+        assert rows(
+            "SELECT artifact_id,name,mime,size FROM main_thread_message_media"
+        ) == [
+            {"artifact_id": "art0", "name": "shot.png", "mime": "image/png", "size": 72}
+        ]
         audit = rows("SELECT summary,result FROM audit_events ORDER BY rowid")
         assert [a["result"] for a in audit] == [None, "done"]
         assert not any(path in a["summary"] for a in audit)
-        steps = (attach_call(1, 1, value),)
+        steps = (message_call(1, 1, value),)
         await project(main, event, (("r1", "before"), ("r2", "after")), steps)
-        outbound = rows(
-            "SELECT payload,media_id FROM main_thread_outbound ORDER BY seq"
-        )
-        assert outbound == [
-            {"payload": "before", "media_id": None},
-            {"payload": "attached shot.png", "media_id": value["id"]},
-            {"payload": "after", "media_id": None},
-        ]
+        assert not rows("SELECT * FROM main_thread_outbound")
         messages, _ = await main._db(lambda db: _recent(db, main.conversation_id))
         shown = [m for m in messages if m["role"] == "assistant"]
-        assert [m["text"] for m in shown] == ["before", "attached shot.png", "after"]
-        assert shown[1]["attachment"] == {
+        # The message and its file where the call ran; replies stay web-only.
+        assert [(m["text"], m["state"]) for m in shown] == [
+            ("before", None),
+            ("here", "sent"),
+            ("attached shot.png", "sent"),
+            ("after", None),
+        ]
+        assert shown[2]["attachment"] == {
             "artifact_id": "art0",
             "name": "shot.png",
             "mime": "image/png",
             "size": len(PNG),
         }
-        assert "attachment" not in shown[0]
+        assert "attachment" not in shown[1]
         await drain(adapter, clock)
         attachment = linq.log[1][1]
-        assert linq.steps() == ["text", "create", "put", "media", "text"]
+        assert linq.steps() == ["text", "create", "put", "media"]
+        assert linq.log[0] == ("text", "here")
         assert linq.log[1][2] == {
             "filename": "shot.png",
             "content_type": "image/png",
@@ -326,8 +339,7 @@ def test_a_restart_between_upload_and_send_sends_without_a_second_upload(
         main, service, adapter, _, _ = await setup(linq, clock)
         event = await text_event(adapter, linq, clock)
         await running(main, event)
-        value = await attach(service, artifact_id=media_artifact(artifacts))
-        await project(main, event, (("r1", "done"),), (attach_call(1, 1, value),))
+        await send(service, "done", artifact_id=media_artifact(artifacts))
         linq.media_fail = [500, 500, 500]  # the send fails after the upload held
         await drain(adapter, clock)
         assert linq.steps() == ["text", "create", "put"]
@@ -356,18 +368,17 @@ def test_an_expired_upload_is_created_again_and_the_unsent_one_deleted(artifacts
         main, service, adapter, _, _ = await setup(linq, clock)
         event = await text_event(adapter, linq, clock)
         await running(main, event)
-        value = await attach(service, artifact_id=media_artifact(artifacts))
-        await project(main, event, (("r1", "done"),), (attach_call(1, 0, value),))
+        await send(service, "done", artifact_id=media_artifact(artifacts))
         linq.put_fail = [500]
         await drain(adapter, clock, times=1)
-        first = linq.log[0][1]
-        assert linq.steps() == ["create"]
+        first = linq.log[1][1]
+        assert linq.steps() == ["text", "create"]
         clock.advance(minutes=16)  # past the presigned URL and the backoff
         await drain(adapter, clock)
-        second = linq.log[2][1]
+        second = linq.log[3][1]
         assert first != second
-        assert linq.steps() == ["create", "delete", "create", "put", "media", "text"]
-        assert linq.log[1] == ("delete", first) and linq.log[4] == ("media", second)
+        assert linq.steps() == ["text", "create", "delete", "create", "put", "media"]
+        assert linq.log[2] == ("delete", first) and linq.log[5] == ("media", second)
 
     asyncio.run(within(check()))
 
@@ -379,64 +390,43 @@ def test_a_refused_upload_url_is_created_again_before_it_expires(artifacts):
         main, service, adapter, _, _ = await setup(linq, clock)
         event = await text_event(adapter, linq, clock)
         await running(main, event)
-        value = await attach(service, artifact_id=media_artifact(artifacts))
-        await project(main, event, (("r1", "done"),), (attach_call(1, 0, value),))
+        await send(service, "done", artifact_id=media_artifact(artifacts))
         linq.put_fail = [403]
         await drain(adapter, clock, times=1)
-        first = linq.log[0][1]
+        first = linq.log[1][1]
         clock.advance(minutes=1)  # past the backoff, long before the URL expires
         await drain(adapter, clock)
-        assert linq.steps() == ["create", "delete", "create", "put", "media", "text"]
-        assert linq.log[1] == ("delete", first) and linq.log[2][1] != first
+        assert linq.steps() == ["text", "create", "delete", "create", "put", "media"]
+        assert linq.log[2] == ("delete", first) and linq.log[3][1] != first
 
     asyncio.run(within(check()))
 
 
-def test_a_web_turn_shows_the_file_and_sends_nothing_to_linq(artifacts):
-    async def check():
-        clock = Clock()
-        linq = MediaLinq(clock)
-        main, service, adapter, _, _ = await setup(linq, clock)
-        item = await main.enqueue(web_event("w"))
-        await running(main, item.id)
-        value = await attach(service, artifact_id=media_artifact(artifacts))
-        await project(main, item.id, (("r1", "here"),), (attach_call(1, 1, value),))
-        assert rows("SELECT * FROM main_thread_outbound") == []
-        shown = rows(
-            """SELECT m.text,a.artifact_id FROM messages m
-            JOIN message_attachment a ON a.message_id=m.id"""
-        )
-        assert shown == [{"text": "attached shot.png", "artifact_id": "art0"}]
-        await drain(adapter, clock)
-        assert linq.log == [] and linq.posts == []
-
-    asyncio.run(within(check()))
-
-
-def test_an_attach_whose_result_was_lost_follows_the_last_reply(artifacts):
+def test_a_message_whose_result_was_lost_follows_the_last_reply(artifacts):
     async def check():
         main, service, adapter, linq, clock = await setup()
         event = await text_event(adapter, linq, clock)
         await running(main, event)
-        value = await attach(service, artifact_id=media_artifact(artifacts))
-        lost = attach_call(1, 0, value)
-        lost = Call(0, "attach-1", "nm__nm_write", lost.arguments, False, "error", None)
+        await send(service, "done", artifact_id=media_artifact(artifacts))
+        lost = Call(0, "message-1", "nm__message", {}, False, "error", None)
         await project(main, event, (("r1", "a"), ("r2", "b")), (lost,))
-        outbound = rows("SELECT payload FROM main_thread_outbound ORDER BY seq")
-        assert [o["payload"] for o in outbound] == ["a", "b", "attached shot.png"]
+        shown = rows("SELECT text FROM messages WHERE role='assistant' ORDER BY rowid")
+        assert [m["text"] for m in shown] == ["a", "b", "done", "attached shot.png"]
 
     asyncio.run(within(check()))
 
 
-def test_a_file_that_keeps_failing_is_dropped_and_the_next_reply_goes_out(artifacts):
+def test_a_file_that_keeps_failing_is_dropped_and_the_next_message_goes_out(
+    artifacts,
+):
     async def check():
         clock = Clock()
         linq = MediaLinq(clock)
         main, service, adapter, _, _ = await setup(linq, clock)
         event = await text_event(adapter, linq, clock)
         await running(main, event)
-        value = await attach(service, artifact_id=media_artifact(artifacts))
-        await project(main, event, (("r1", "after"),), (attach_call(1, 0, value),))
+        await send(service, "first", artifact_id=media_artifact(artifacts))
+        await send(service, "after")
         linq.put_down = True
         for _ in range(12):  # each pass is past the chat backoff (at most 5 min)
             await drain(adapter, clock, times=1)
@@ -464,8 +454,7 @@ def test_a_failed_file_is_sent_once_more_while_linq_holds_it(artifacts):
         main, service, adapter, _, _ = await setup(linq, clock)
         event = await text_event(adapter, linq, clock)
         await running(main, event)
-        value = await attach(service, artifact_id=media_artifact(artifacts))
-        await project(main, event, (), (attach_call(1, 0, value),))
+        await send(service, "x", artifact_id=media_artifact(artifacts))
         await drain(adapter, clock)
         assert linq.steps().count("media") == 1
         linq.status[CHAT] = "failed"  # MediaLinq answers every media send with CHAT
@@ -495,8 +484,7 @@ def test_a_failed_file_linq_no_longer_holds_is_noted_without_a_retry(artifacts):
         main, service, adapter, _, _ = await setup(linq, clock)
         event = await text_event(adapter, linq, clock)
         await running(main, event)
-        value = await attach(service, artifact_id=media_artifact(artifacts))
-        await project(main, event, (), (attach_call(1, 0, value),))
+        await send(service, "x", artifact_id=media_artifact(artifacts))
         await drain(adapter, clock)
         clock.advance(minutes=11)
         await drain(adapter, clock, times=1)  # the attachment is deleted from Linq

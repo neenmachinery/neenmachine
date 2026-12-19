@@ -4,7 +4,7 @@ import type { ContextRef, Conversation, Message, ReasoningDetail, StepDetail, To
 
 const api = '/agent/api'
 
-export type Channel = 'web' | 'imessage'
+export type Channel = 'web' | 'imessage' | 'host'
 // `dispatching` is sent to zeta but not yet running; it can no longer be cancelled, only stopped.
 export type QueueItem = {
   event_id: string; channel: Channel; state: 'queued' | 'dispatching' | 'running'; position: number | null
@@ -59,11 +59,11 @@ const isMessage = (body: any): body is Message => text(body?.id) && text(body.te
   && nullableText(body.delivery_id) && [null, 'sent', 'delivery_unknown'].includes(body.state)
   && (body.context == null || (text(body.context.kind) && text(body.context.id) && text(body.context.label)))
   && absentOr(body.attachment, (value: any) => text(value?.artifact_id) && text(value.name) && text(value.mime) && count(value.size))
-const isItem = (body: any): body is QueueItem => text(body?.event_id) && ['web', 'imessage'].includes(body.channel)
+const isItem = (body: any): body is QueueItem => text(body?.event_id) && ['web', 'imessage', 'host'].includes(body.channel)
   && ['queued', 'dispatching', 'running'].includes(body.state) && (body.position === null || count(body.position))
   && text(body.preview) && text(body.sent_at) && typeof body.abort_requested === 'boolean'
 const isQueue = (body: any): body is QueueState => list(body?.queue, isItem) && (body.active === null || isItem(body.active))
-  && (body.ended == null || (text(body.ended.event_id) && ['web', 'imessage'].includes(body.ended.channel) && text(body.ended.reason)
+  && (body.ended == null || (text(body.ended.event_id) && ['web', 'imessage', 'host'].includes(body.ended.channel) && text(body.ended.reason)
     && [null, 'web', 'imessage'].includes(body.ended.requested_by)))
 const isStatus = (body: any): body is RunnerStatus => body?.state === 'ready'
   || (body?.state === 'blocked' && text(body.cause) && nullableText(body.reset_at ?? null))

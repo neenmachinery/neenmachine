@@ -9,6 +9,7 @@ from fixtures.agent_pre_slice3_reader import _Database as LegacyDatabase
 from nm_core.db import connect, transaction
 from nm_svc_agent.conversations import insert_conversation, message
 from nm_svc_agent.main_thread import (
+    MESSAGE_PRESENTATION,
     ChannelEvent,
     MainThread,
     Presentation,
@@ -188,6 +189,9 @@ def test_channels_share_main_and_outbound_replay_keeps_original_owner():
             receipt = await main.claim_next()
             replies = replies_by_id.pop(receipt.id)
             await main.transition(receipt.id, "running")
+            if receipt.id == i.id:  # the text turn texts with message()
+                for _, text in replies:
+                    await main.add_message(text, None, [])
             old = None if n == 0 else "0"
             await main.project(
                 "root",
@@ -217,9 +221,8 @@ def test_channels_share_main_and_outbound_replay_keeps_original_owner():
         # The web transcript is the web delivery: no web outbound rows.
         assert await main.next_outbound("web") is None
         text_out = await main.next_outbound("imessage")
-        assert (
-            text_out.event_id == i.id and text_out.presentation == imessage.presentation
-        )
+        assert text_out.payload == "text payload"
+        assert text_out.presentation == MESSAGE_PRESENTATION
         assert not await main.ack_outbound("web", text_out.id)
         assert await main.ack_outbound("imessage", text_out.id)
         assert await main.ack_outbound("imessage", text_out.id)
@@ -562,6 +565,7 @@ def test_joined_texts_complete_with_one_reply_and_unheld_claims_join_nothing():
         )
         await main.claim_next(join=head.id)
         await main.transition(head.id, "running")
+        await main.add_message("answer", None, [])  # the turn's message() call
         turn = ReplayTurn("t1", "completed", head.delivery_id, (("r", "answer"),))
         await main.project("root", None, [turn], "c1")
         assert rows("SELECT state FROM main_thread_events ORDER BY seq") == [
@@ -569,8 +573,9 @@ def test_joined_texts_complete_with_one_reply_and_unheld_claims_join_nothing():
             {"state": "completed"},
             {"state": "queued"},  # another chat is never joined
         ]
-        outbound = rows("SELECT event_id,payload FROM main_thread_outbound")
-        assert outbound == [{"event_id": head.id, "payload": "answer"}]
+        assert not rows("SELECT * FROM main_thread_outbound")
+        texted = rows("SELECT event_id,text FROM main_thread_messages")
+        assert texted == [{"event_id": head.id, "text": "answer"}]
         # Without a held head, a claim takes one event.
         later = await main.enqueue(inbound("later", stamp=3, channel="imessage"))
         assert (await main.claim_next()).joined == ()
