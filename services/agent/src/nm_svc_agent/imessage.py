@@ -8,10 +8,11 @@ The transport only makes outbound HTTPS requests to one fixed Linq host (and the
 presigned upload URL Linq returns for an outbound attachment, without the API key),
 and no call provisions or changes a number. A verified Linq webhook (`webhook.py`)
 only wakes the poll or marks the sender as typing; message content always comes
-from the API. It handles text, inbound media saved by `inbox.py`, reply.attach
-files sent by pre-upload, iMessage replies both ways (reply.thread out; a reply in
-names its target), and tapbacks both ways (reply.react out; the sender's tapbacks
-on our texts in), for exactly one allowlisted direct sender.
+from the API. It handles text, inbound media saved by `inbox.py`, the agent's
+`message` texts and their files (sent by pre-upload) to the one verified direct
+chat, iMessage replies both ways (`message` reply_to out; a reply in names its
+target), and tapbacks both ways (reply.react out; the sender's tapbacks on our
+texts in), for exactly one allowlisted direct sender.
 
 Private values (the API key, the line number, the allowed sender, chat ids, message
 ids, and message bodies) never appear in a repr, an exception, a log line, or the
@@ -61,7 +62,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Mapping
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from http.client import HTTPException, HTTPSConnection
 from pathlib import Path
@@ -81,6 +82,7 @@ from .main_thread import (
     ThreadInvariant,
     _receipt,
 )
+from .message_tool import ENABLED_ENV
 from .transcribe import Transcriber
 from .webhook import (
     MESSAGE_FAILED,
@@ -135,7 +137,6 @@ CHAT_ACTIONS = {
     "share_contact_card": ("POST", "share_contact_card"),
 }
 
-ENABLED_ENV = "NM_AGENT_IMESSAGE_ENABLED"
 API_KEY_ENV = "LINQ_API_KEY"
 LINE_ENV = "LINQ_FROM_NUMBER"
 SENDERS_ENV = "NM_AGENT_IMESSAGE_ALLOWED_SENDERS"
@@ -632,8 +633,8 @@ def sender_digest(sender: str, key: bytes) -> str:
 
 
 def _reply_to(out) -> str | None:
-    """The row's reply target when it is a Linq message id. The host refuses
-    reply.thread on a tapback event; this keeps any other id from wedging the
+    """The row's reply target when it is a Linq message id. The host refuses a
+    `reply_to` of a tapback event; this keeps any other id from wedging the
     outbox with a send Linq would refuse."""
     return out.reply_to if _is_uuid(out.reply_to) else None
 
@@ -1420,27 +1421,30 @@ def _track(db, outbound, part, message_id, attachment, now):
     )
 
 
+# How many texts a turn has queued: its host rows and its `message` calls.
+_TURN_TEXTS = """(SELECT count(*) FROM main_thread_outbound WHERE event_id={0})
+    + (SELECT count(*) FROM main_thread_messages WHERE event_id={0})"""
+
+
 def _typing_view(db):
-    """The active text turn, if any: its event id, chat, and newest outbound seq
-    (0 when none)."""
+    """The active text turn, if any: its event id, chat, and how many texts it
+    has queued (0 when none)."""
     row = db.execute(
-        """SELECT e.id,e.external_thread,coalesce(max(o.seq),0) AS seq
-        FROM main_thread_events e LEFT JOIN main_thread_outbound o ON o.event_id=e.id
-        WHERE e.state IN ('dispatching','running') AND e.channel='imessage'
-        GROUP BY e.id"""
+        f"""SELECT e.id,e.external_thread,{_TURN_TEXTS.format("e.id")}
+        FROM main_thread_events e
+        WHERE e.state IN ('dispatching','running') AND e.channel='imessage'"""
     ).fetchone()
     return None if row is None else tuple(row)
 
 
 def _typing_end(db, event):
-    """How a turn that showed typing ended: its newest outbound seq, and whether
-    a stop ended it."""
+    """How a turn that showed typing ended: how many texts it queued, and
+    whether a stop ended it."""
     row = db.execute(
-        """SELECT (SELECT coalesce(max(seq),0) FROM main_thread_outbound
-            WHERE event_id=?),
+        f"""SELECT {_TURN_TEXTS.format("?")},
             EXISTS(SELECT 1 FROM main_thread_terminals WHERE event_id=? AND reason IN
-            ({}))""".format(",".join("?" * len(STOP_REASONS))),
-        (event, event, *STOP_REASONS),
+            ({",".join("?" * len(STOP_REASONS))}))""",
+        (event, event, event, *STOP_REASONS),
     ).fetchone()
     return row[0], bool(row[1])
 
@@ -1450,7 +1454,7 @@ class _Typing:
     event: str
     chat: str
     posted_at: datetime
-    seq: int  # the turn's newest outbound seq when typing was last started
+    seq: int  # how many texts the turn had queued when typing last started
 
 
 class _Cosmetics:
@@ -2338,7 +2342,9 @@ class IMessageAdapter:
             return
         thread = self.service.thread
         done = set()  # a row whose ack did not hold waits for the next drain
-        while (out := await thread.next_outbound("imessage")) is not None:
+        while (
+            out := self._addressed(await thread.next_outbound("imessage"))
+        ) is not None:
             if out.id in done:
                 return
             done.add(out.id)
@@ -2393,6 +2399,17 @@ class IMessageAdapter:
                 db.execute("DELETE FROM imessage_media WHERE outbound=?", (row,))
 
             await self._db(forget, True)
+
+    def _addressed(self, out):
+        """A `message` row has no chat: it goes to the one verified direct
+        chat. With none or several, it keeps no chat and the drain drops it
+        as unverified."""
+        if out is None or out.external_thread is not None:
+            return out
+        chats = self._direct_chats or ()
+        return replace(
+            out, external_thread=next(iter(chats)) if len(chats) == 1 else ""
+        )
 
     def _parts_of(self, out) -> list[str]:
         """The row's texts, as `chunks` splits them for its presentation."""
@@ -2752,7 +2769,9 @@ class IMessageAdapter:
             ).fetchall()
         )
         for outbound, part, attachment, sent_at in due:
-            out = await self.service.thread.outbound("imessage", outbound)
+            out = self._addressed(
+                await self.service.thread.outbound("imessage", outbound)
+            )
             plan = await self._retry_plan(out, sent_at, attachment)
             if plan == "wait":
                 return False

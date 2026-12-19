@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import re
+from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -30,7 +33,6 @@ from .conversations import (
     now,
     step_fields,
 )
-from .media import ATTACH
 from .steps import (
     Call,
     Reasoning,
@@ -38,23 +40,27 @@ from .steps import (
     reasoning_detail,
     reasoning_id,
     reasoning_view,
-    timing,
     view,
 )
 from .tapback import EVENT_PREFIX, REACT
 
 INTERRUPT_NOTICE = "interrupted; please send it again"
 STOP_NOTICE = "stopped from web"
+# A turn with no text at all, shown on the web transcript only.
 FAILURE_NOTICE = "could not complete this request; please try again"
 # Terminal reasons of a stop: a cancel before send or an explicit abort.
 STOP_REASONS = ("cancelled_before_send", "user_stop")
 
-Channel = Literal["web", "imessage"]
-# D3: a texted turn texts its first interim reply; a later one only this long
-# after the last interim text of the turn. Every reply stays on web.
-INTERIM_GAP = timedelta(minutes=10)
-# The MCP write tool, bare and as zeta names it under the "nm" server.
+# `host`: an event the host enqueues itself (enqueue_host_event); it has no
+# reply route. Only `message` (main_thread_messages) texts the operator.
+Channel = Literal["web", "imessage", "host"]
+# The host event kind of the reminder after a text turn that sent no message.
+NOTICE_KIND = "host_notice"
+# The MCP tools, bare and as zeta names them under the "nm" server.
 _WRITE_TOOLS = frozenset({"nm_write", "nm__nm_write"})
+_MESSAGE_TOOLS = frozenset({"message", "nm__message"})
+_HOST_KIND = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -87,7 +93,7 @@ class Receipt:
 
 @dataclass(frozen=True, slots=True)
 class Media:
-    """One reply.attach of an event: an artifact sent as a file, never a path."""
+    """One attachment of a `message`: an artifact sent as a file, never a path."""
 
     id: str
     artifact_id: str
@@ -106,16 +112,19 @@ class Reaction:
 
 @dataclass(frozen=True, slots=True)
 class Outbound:
+    """One item of the iMessage outbox: a `message` text or attachment, or a
+    host notice or tapback of an event (`main_thread_outbound`)."""
+
     id: str
-    event_id: str
-    external_thread: str
+    event_id: str | None  # None for a `message` item: it has no event
+    # None for a `message` item: the adapter sends it to its one verified
+    # direct chat (the operator), never to an address the model gave.
+    external_thread: str | None
     payload: str  # a media or reaction row's payload is its transcript text
     presentation: Presentation
     media: Media | None = None
     reaction: str | None = None  # a tapback type, sent to `reply_to`
-    reply_to: str | None = (
-        None  # the event's external message id, when threaded or a tapback
-    )
+    reply_to: str | None = None  # the Linq message id it replies to
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,17 +144,13 @@ class Delivery:
     joined: tuple[tuple[str, str], ...] = ()
 
 
-# Every delivery has the same authority. The NOT NULL `authority` columns of
-# events, causes, and wakes are legacy: new rows write LEGACY_AUTHORITY, and
-# nothing reads them.
+# Every delivery has the same authority. The NOT NULL `authority` column of
+# events is legacy: new rows write LEGACY_AUTHORITY, and nothing reads it.
 LEGACY_AUTHORITY = "interactive"
 _DELIVERY = """id,delivery_id,text,state,channel,sent_at,format,verbosity,max_chunk_chars,context"""
-
-
-@dataclass(frozen=True, slots=True)
-class NotificationSource:
-    event_id: str | None = None
-    presentation: Presentation | None = None
+# A `message` text: plain text, chunked as the adapter's default.
+MESSAGE_PRESENTATION = Presentation(format="plain_text", verbosity="short")
+MAX_MESSAGE_CHARS = 4000
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,23 +165,9 @@ class ReplayTurn:
     terminal: str
     delivery_id: str | None
     replies: tuple[tuple[str, str], ...]
-    associations: tuple[tuple[str, str, str, str], ...] = ()
     # Top-level tool calls and nonblank thinking parts, in history order.
     steps: tuple[Call | Reasoning, ...] = ()
     usage_limit: UsageLimit | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class Interim:
-    """A running texted turn: when its next interim reply can be decided (D3).
-
-    `first`: no interim reply is decided yet, so the next one is texted.
-    `due`: else the earliest call start that can open INTERIM_GAP, or None
-    when the call of the last texted interim reply has no timing yet.
-    """
-
-    first: bool
-    due: datetime | None
 
 
 class ThreadInvariant(ValueError):
@@ -184,7 +175,7 @@ class ThreadInvariant(ValueError):
 
 
 class ReplyRefused(Exception):
-    """reply.thread or reply.react has no text to land on (`_reply_target`)."""
+    """reply.react has no text to land on (`_reply_target`)."""
 
     def __init__(self, code: Literal["no_active_event", "not_texted", "no_message"]):
         super().__init__(code)
@@ -208,7 +199,7 @@ _SCHEMA = (
         seq INTEGER PRIMARY KEY,
         id TEXT NOT NULL UNIQUE,
         conversation_id TEXT NOT NULL REFERENCES main_thread(conversation_id),
-        channel TEXT NOT NULL CHECK (channel IN ('web','imessage')),
+        channel TEXT NOT NULL CHECK (channel IN ('web','imessage','host')),
         external_thread TEXT NOT NULL,
         external_message_id TEXT NOT NULL,
         sent_at TEXT NOT NULL,
@@ -242,6 +233,8 @@ _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS main_thread_warnings (
         id TEXT PRIMARY KEY, metric TEXT NOT NULL, day TEXT NOT NULL, percent INTEGER NOT NULL
     )""",
+    # The host's own texts about an iMessage event: stop, interrupt, and
+    # account-limit notices, and the event's tapbacks.
     """CREATE TABLE IF NOT EXISTS main_thread_outbound (
         seq INTEGER PRIMARY KEY,
         id TEXT NOT NULL UNIQUE,
@@ -251,21 +244,29 @@ _SCHEMA = (
         acknowledged_at TEXT,
         FOREIGN KEY (event_id, channel) REFERENCES main_thread_events(id, channel)
     )""",
-    # reply.attach rows, bound to the event that was active; its turn projection
-    # places each in the transcript and, for a texted event, in the outbox.
-    """CREATE TABLE IF NOT EXISTS main_thread_media (
+    # One row per `message` call: the agent's text to the operator, committed
+    # in the call. `event_id` is the event active at the call (none in a wake
+    # turn): it places the row in that turn and is never an address.
+    # `reply_to` is the Linq message id of the text it answers.
+    """CREATE TABLE IF NOT EXISTS main_thread_messages (
         seq INTEGER PRIMARY KEY,
         id TEXT NOT NULL UNIQUE,
-        event_id TEXT NOT NULL REFERENCES main_thread_events(id),
+        text TEXT NOT NULL,
+        reply_to TEXT,
+        event_id TEXT REFERENCES main_thread_events(id),
+        created_at TEXT NOT NULL,
+        acknowledged_at TEXT
+    )""",
+    # A message's attachments, sent after its text, in order.
+    """CREATE TABLE IF NOT EXISTS main_thread_message_media (
+        seq INTEGER PRIMARY KEY,
+        id TEXT NOT NULL UNIQUE,
+        message_id TEXT NOT NULL REFERENCES main_thread_messages(id),
         artifact_id TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL,
-        size INTEGER NOT NULL
+        size INTEGER NOT NULL,
+        acknowledged_at TEXT
     )""",
-    # reply.thread marks: every outbound row of a marked event is sent as a
-    # reply to the event's own external message.
-    """CREATE TABLE IF NOT EXISTS main_thread_threaded (
-        event_id TEXT PRIMARY KEY REFERENCES main_thread_events(id)
-    )""",
-    # reply.react rows, bound like main_thread_media.
+    # reply.react rows, bound to the event that was active.
     """CREATE TABLE IF NOT EXISTS main_thread_reactions (
         seq INTEGER PRIMARY KEY,
         id TEXT NOT NULL UNIQUE,
@@ -284,24 +285,6 @@ _SCHEMA = (
         block TEXT, blocked_at TEXT, blocked_event TEXT REFERENCES main_thread_events(id),
         status_id TEXT, budget_window TEXT
     )""",
-    """CREATE TABLE IF NOT EXISTS main_thread_causes (
-        id TEXT PRIMARY KEY, event_id TEXT NOT NULL REFERENCES main_thread_events(id),
-        session_id TEXT NOT NULL, kind TEXT NOT NULL, work_id TEXT NOT NULL,
-        request TEXT NOT NULL, channel TEXT NOT NULL, external_thread TEXT NOT NULL,
-        authority TEXT NOT NULL, format TEXT NOT NULL, verbosity TEXT NOT NULL,
-        max_chunk_chars INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'pending', expires_at TEXT,
-        expected_source TEXT, owned_source TEXT, owned_wake TEXT,
-        UNIQUE(session_id,kind,work_id)
-    )""",
-    """CREATE TABLE IF NOT EXISTS main_thread_wakes (
-        id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
-        event_id TEXT REFERENCES main_thread_events(id), authority TEXT NOT NULL,
-        format TEXT, verbosity TEXT, max_chunk_chars INTEGER
-    )""",
-    """CREATE TABLE IF NOT EXISTS main_thread_reply_wakes (
-        reply_id TEXT PRIMARY KEY REFERENCES messages(id), wake_id TEXT NOT NULL
-            REFERENCES main_thread_wakes(id)
-    )""",
     """CREATE TABLE IF NOT EXISTS main_thread_terminals (
         event_id TEXT PRIMARY KEY REFERENCES main_thread_events(id), reason TEXT NOT NULL,
         requested_by TEXT
@@ -318,10 +301,68 @@ _SCHEMA = (
 )
 
 
+# Routing state of the removed reply routing (causes, wakes, reply.thread,
+# reply.attach): internal rows, never user data. An older release recreates
+# them empty at its own _open.
+_DROPPED = (
+    "main_thread_reply_wakes",
+    "main_thread_wakes",
+    "main_thread_causes",
+    "main_thread_threaded",
+    "main_thread_media",
+)
+
+
 def _open():
     # Reuse the conversation/transcript schema, without starting its SSE writer.
     _Database.initialize()
-    with closing(connect("agent")) as db, transaction(db, write=True):
+    with closing(connect("agent")) as db:
+        conversation_id = _migrate(db)
+        _allow_host_events(db)
+        return conversation_id
+
+
+def _allow_host_events(db):
+    """Rebuild main_thread_events of an older release so its channel CHECK
+    admits `host` (SQLite cannot change a CHECK in place). The documented
+    table rebuild: foreign keys off, copy, drop, rename, check, on again."""
+    sql = db.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='main_thread_events'"
+    ).fetchone()[0]
+    if "'host'" in sql:
+        return
+    events = next(s for s in _SCHEMA if "main_thread_events (" in s)
+    columns = """seq,id,conversation_id,channel,external_thread,external_message_id,
+        sent_at,text,authority,format,verbosity,max_chunk_chars,state,delivery_id,context"""
+    db.execute("PRAGMA foreign_keys=OFF")
+    try:
+        with transaction(db, write=True):
+            db.execute(
+                events.replace(
+                    "IF NOT EXISTS main_thread_events", "main_thread_events_host"
+                )
+            )
+            db.execute(
+                f"""INSERT INTO main_thread_events_host({columns})
+                SELECT {columns} FROM main_thread_events"""
+            )
+            db.execute("DROP TABLE main_thread_events")
+            db.execute(
+                "ALTER TABLE main_thread_events_host RENAME TO main_thread_events"
+            )
+            for statement in _SCHEMA:
+                if "ON main_thread_events(" in statement:
+                    db.execute(statement)
+            if db.execute("PRAGMA foreign_key_check").fetchone():
+                raise ThreadInvariant("event rebuild broke a reference")
+    finally:
+        db.execute("PRAGMA foreign_keys=ON")
+
+
+def _migrate(db):
+    with transaction(db, write=True):
+        for table in _DROPPED:
+            db.execute(f"DROP TABLE IF EXISTS {table}")
         for statement in _SCHEMA:
             db.execute(statement)
         if "status_id" not in {
@@ -336,10 +377,9 @@ def _open():
         for table, columns in (
             ("main_thread_events", ("context",)),
             ("main_thread_runner", ("budget_window",)),
-            ("main_thread_causes", ("expected_source", "owned_source", "owned_wake")),
             ("main_thread_terminals", ("requested_by",)),
             ("main_thread_aborts", ("requested_by",)),
-            ("main_thread_outbound", ("media_id", "reaction_id")),
+            ("main_thread_outbound", ("reaction_id", "created_at")),
         ):
             existing = {
                 row["name"] for row in db.execute(f"PRAGMA table_info({table})")
@@ -438,6 +478,7 @@ def _admission_refusal(db, day, snapshot):
 def _validate_inbound(event):
     if event.sent_at.utcoffset() is None:
         raise ValueError("Expected a timezone-aware send time.")
+    # A host event comes only through enqueue_host_event, never an adapter.
     if event.channel not in ("web", "imessage"):
         raise ValueError("Invalid event channel.")
     page = event.context
@@ -469,6 +510,7 @@ def host_context(delivery: Delivery) -> dict:
 
     Built only from stored columns, so a retried send is byte-identical. Holds
     no external address. Raises ContextError 413 when it exceeds zeta's limit.
+    A host event has no `reply`: its `host_event` says why the turn runs.
     """
     data = {
         "kind": "channel_event",
@@ -476,15 +518,18 @@ def host_context(delivery: Delivery) -> dict:
         "channel": delivery.channel,
         "event_id": delivery.id,
         "sent_at": delivery.sent_at,
-        "reply": {
+    }
+    if delivery.channel == "host":
+        data["host_event"] = json.loads(delivery.context)
+    else:
+        data["reply"] = {
             "channel": delivery.channel,
             "format": delivery.format,
             "verbosity": delivery.verbosity,
             "max_chunk_chars": delivery.max_chunk_chars,
-        },
-    }
-    if delivery.context is not None:
-        data["page_context"] = json.loads(delivery.context)
+        }
+        if delivery.context is not None:
+            data["page_context"] = json.loads(delivery.context)
     if delivery.joined:
         data["joined"] = [
             {"event_id": event, "sent_at": sent} for event, sent in delivery.joined
@@ -504,6 +549,39 @@ def _enqueue(db, event, route, bound, snapshot):
     received = now()
     reason = _admission_refusal(db, received[:10], snapshot)
     return _write_receipt(db, event, route, received, reason)
+
+
+def _enqueue_host(db, kind, payload, dedupe_key):
+    """One host event, admitted like a channel event (the daily event count)
+    and deduped by `dedupe_key`: a repeat returns the first acceptance and
+    writes nothing. A refusal writes nothing, so a later call can retry."""
+    route = ("host", "host", dedupe_key)
+    if receipt := _receipt(db, route):
+        return receipt
+    if type(kind) is not str or not _HOST_KIND.fullmatch(kind):
+        raise ValueError("Invalid host event kind.")
+    if (
+        type(dedupe_key) is not str
+        or not 1 <= len(dedupe_key.encode()) <= 256
+        or not dedupe_key.isprintable()
+    ):
+        raise ValueError("Invalid host event dedupe key.")
+    context = {"kind": kind, "payload": dict(payload)}
+    encoded = _canonical(context).decode()
+    received = now()
+    if reason := _admission_refusal(db, received[:10], None):
+        conversation = db.execute("SELECT conversation_id FROM main_thread").fetchone()
+        return Receipt(uuid4().hex, conversation[0], None, "refused", reason)
+    event = ChannelEvent(
+        channel="host",
+        external_thread="host",
+        external_message_id=dedupe_key,
+        sent_at=datetime.fromisoformat(received),
+        text=f"host event {kind}: {encoded}",
+        presentation=Presentation(format="markdown", verbosity="normal"),
+        context=context,
+    )
+    return _write_receipt(db, event, route, received, None)
 
 
 def _write_receipt(db, event, route, received, reason):
@@ -562,29 +640,29 @@ def _write_receipt(db, event, route, received, reason):
     )
 
 
-def _record_outbound(
-    db, event_id, outbound_id, payload, media_id=None, reaction_id=None
-):
+def _record_outbound(db, event_id, outbound_id, payload, reaction_id=None):
     if row := db.execute(
-        """SELECT event_id,payload,media_id,reaction_id FROM main_thread_outbound
+        """SELECT event_id,payload,reaction_id FROM main_thread_outbound
         WHERE id=?""",
         (outbound_id,),
     ).fetchone():
-        if tuple(row) != (event_id, payload, media_id, reaction_id):
+        if tuple(row) != (event_id, payload, reaction_id):
             raise ValueError("Outbound ID already belongs to a different reply.")
         return
     inserted = db.execute(
-        """INSERT INTO main_thread_outbound(id,event_id,channel,payload,media_id,
-           reaction_id) SELECT ?,id,channel,?,?,? FROM main_thread_events WHERE id=?""",
-        (outbound_id, payload, media_id, reaction_id, event_id),
+        """INSERT INTO main_thread_outbound(id,event_id,channel,payload,
+           reaction_id,created_at) SELECT ?,id,channel,?,?,? FROM main_thread_events
+           WHERE id=?""",
+        (outbound_id, payload, reaction_id, now(), event_id),
     )
     if not inserted.rowcount:
         raise ValueError("Unknown source event.")
 
 
 def _reply_target(db, event_id) -> str:
-    """The Linq message id a reply to `event_id` lands on, read in the caller's
-    write transaction so the "still active" check and its insert are one step.
+    """The Linq message id a tapback on `event_id` lands on, read in the
+    caller's write transaction so the "still active" check and its insert are
+    one step.
 
     Raises ReplyRefused unless the event is active, came by iMessage, and a text
     (not a sender's tapback, whose id names no Linq message) started it.
@@ -596,6 +674,10 @@ def _reply_target(db, event_id) -> str:
     ).fetchone()
     if row is None:
         raise ReplyRefused("no_active_event")
+    return _texted_message(row)
+
+
+def _texted_message(row):
     if row[0] != "imessage":
         raise ReplyRefused("not_texted")
     if not row[1] or row[1].startswith(EVENT_PREFIX):
@@ -603,26 +685,52 @@ def _reply_target(db, event_id) -> str:
     return row[1]
 
 
+def _reply_to(db, event_id) -> str:
+    """The Linq message id of a past or current text event, for `message`
+    `reply_to`. Raises ReplyRefused for an unknown, web, host, or tapback event."""
+    row = db.execute(
+        "SELECT channel,external_message_id FROM main_thread_events WHERE id=?",
+        (event_id,),
+    ).fetchone()
+    if row is None:
+        raise ReplyRefused("unknown_event")
+    return _texted_message(row)
+
+
+# The iMessage outbox: the host's event rows (notices, tapbacks), each
+# `message` text, and each message attachment after its text, in the order
+# they were committed. A row's id is unique across the three tables.
+_OUTBOX = """SELECT * FROM (
+    SELECT o.id,o.event_id,e.external_thread,o.payload,e.format,e.verbosity,
+        e.max_chunk_chars,NULL AS media,NULL AS artifact_id,NULL AS name,
+        NULL AS mime,NULL AS size,r.reaction,
+        CASE WHEN r.id IS NOT NULL THEN e.external_message_id END AS reply_to,
+        coalesce(o.created_at,'') AS at,0 AS rank,o.seq,o.acknowledged_at AS acked
+    FROM main_thread_outbound o JOIN main_thread_events e ON e.id=o.event_id
+    LEFT JOIN main_thread_reactions r ON r.id=o.reaction_id
+    WHERE o.channel='imessage'
+    UNION ALL
+    SELECT id,NULL,NULL,text,:format,:verbosity,0,NULL,NULL,NULL,NULL,NULL,NULL,
+        reply_to,created_at,0,seq,acknowledged_at
+    FROM main_thread_messages
+    UNION ALL
+    SELECT a.id,NULL,NULL,'attached '||a.name,:format,:verbosity,0,a.id,
+        a.artifact_id,a.name,a.mime,a.size,NULL,m.reply_to,m.created_at,1,a.seq,
+        a.acknowledged_at
+    FROM main_thread_message_media a JOIN main_thread_messages m ON m.id=a.message_id
+) WHERE {where} ORDER BY at,rank,seq LIMIT 1"""
+
+
 def _outbound(where, params):
-    """One outbound row with the presentation it was texted with, or None."""
+    """One outbox row with the presentation it is texted with, or None."""
     with closing(connect("agent")) as db, transaction(db):
         row = db.execute(
-            f"""SELECT o.id,o.event_id,e.external_thread,o.payload,
-                      coalesce(w.format,e.format) AS format,
-                      coalesce(w.verbosity,e.verbosity) AS verbosity,
-                      coalesce(w.max_chunk_chars,e.max_chunk_chars) AS max_chunk_chars,
-                      m.id AS media,m.artifact_id,m.name,m.mime,m.size,
-                      r.reaction,
-                      CASE WHEN r.id IS NOT NULL OR t.event_id IS NOT NULL
-                      THEN e.external_message_id END AS reply_to
-               FROM main_thread_outbound o JOIN main_thread_events e ON e.id=o.event_id
-               LEFT JOIN main_thread_media m ON m.id=o.media_id
-               LEFT JOIN main_thread_reactions r ON r.id=o.reaction_id
-               LEFT JOIN main_thread_threaded t ON t.event_id=o.event_id
-               LEFT JOIN main_thread_reply_wakes rw ON rw.reply_id=o.id
-               LEFT JOIN main_thread_wakes w ON w.id=rw.wake_id
-               WHERE {where} ORDER BY o.seq LIMIT 1""",
-            params,
+            _OUTBOX.format(where=where),
+            params
+            | {
+                "format": MESSAGE_PRESENTATION.format,
+                "verbosity": MESSAGE_PRESENTATION.verbosity,
+            },
         ).fetchone()
         if row is None:
             return None
@@ -639,18 +747,24 @@ def _outbound(where, params):
         )
 
 
-def _next_outbound(channel):
-    return _outbound("o.channel=? AND o.acknowledged_at IS NULL", (channel,))
+def _next_outbound():
+    return _outbound("acked IS NULL", {})
 
 
-def _ack_outbound(channel, outbound_id):
+def _ack_outbound(outbound_id):
     with closing(connect("agent")) as db, transaction(db, write=True):
-        return bool(
+        at = now()
+        return any(
             db.execute(
-                """UPDATE main_thread_outbound SET acknowledged_at=coalesce(acknowledged_at,?)
-               WHERE channel=? AND id=?""",
-                (now(), channel, outbound_id),
+                f"""UPDATE {table} SET acknowledged_at=coalesce(acknowledged_at,?)
+                WHERE id=?""",
+                (at, outbound_id),
             ).rowcount
+            for table in (
+                "main_thread_outbound",
+                "main_thread_messages",
+                "main_thread_message_media",
+            )
         )
 
 
@@ -724,21 +838,81 @@ class MainThread:
         return await self._db(read)
 
     async def next_outbound(self, channel: Channel) -> Outbound | None:
-        """Read the channel's oldest unacked reply without advancing the outbox.
+        """Read the channel's oldest unacked item without advancing the outbox.
 
-        A channel's single consumer uses the ID for send idempotency across retries.
+        Only iMessage has an outbox. Its single consumer uses the ID for send
+        idempotency across retries.
         """
-        return await asyncio.to_thread(_next_outbound, channel)
+        if channel != "imessage":
+            return None
+        return await asyncio.to_thread(_next_outbound)
 
     async def outbound(self, channel: Channel, outbound_id: str) -> Outbound | None:
-        """Read one of the channel's replies, acknowledged or not (a resend)."""
-        return await asyncio.to_thread(
-            _outbound, "o.channel=? AND o.id=?", (channel, outbound_id)
-        )
+        """Read one of the channel's items, acknowledged or not (a resend)."""
+        if channel != "imessage":
+            return None
+        return await asyncio.to_thread(_outbound, "id=:id", {"id": outbound_id})
 
     async def ack_outbound(self, channel: Channel, outbound_id: str) -> bool:
         """Acknowledge after external acceptance; repeated owner acks succeed."""
-        return await asyncio.to_thread(_ack_outbound, channel, outbound_id)
+        if channel != "imessage":
+            return False
+        return await asyncio.to_thread(_ack_outbound, outbound_id)
+
+    async def enqueue_host_event(
+        self, kind: str, payload: Mapping, dedupe_key: str
+    ) -> Receipt:
+        """Queue one host event (channel `host`) behind the waiting events.
+
+        Committed before return. `dedupe_key` dedupes: a repeat returns the
+        first accepted Receipt and writes nothing. It counts toward the daily
+        event admission: over it, a Receipt with state "refused" and reason
+        "daily_event_limit" is returned (nothing written), never raised. A
+        host event has no reply route: its turn's text stays on the web
+        transcript; the agent texts only through `message`. Its host context
+        carries `host_event` ({kind, payload}). An invalid kind, key, or
+        payload (not JSON, or over the envelope limit) raises ValueError or
+        ContextError.
+        """
+        return await self._db(
+            lambda db: _enqueue_host(db, kind, payload, dedupe_key), write=True
+        )
+
+    async def add_message(self, text, reply_to, attachments) -> str:
+        """Commit one `message`: its text and attachments as outbox rows, in
+        one transaction, bound to the event active now (if any) for its
+        transcript place. `reply_to` is an event id (`_reply_to`). Returns its
+        id; raises ReplyRefused and writes nothing for a bad `reply_to`."""
+        id = uuid4().hex
+
+        def write(db):
+            target = None if reply_to is None else _reply_to(db, reply_to)
+            active = _active(db)
+            db.execute(
+                """INSERT INTO main_thread_messages(id,text,reply_to,event_id,created_at)
+                VALUES (?,?,?,?,?)""",
+                (id, text, target, active.id if active else None, now()),
+            )
+            for fields in attachments:
+                db.execute(
+                    """INSERT INTO main_thread_message_media
+                    (id,message_id,artifact_id,name,mime,size) VALUES (?,?,?,?,?,?)""",
+                    (
+                        uuid4().hex,
+                        id,
+                        fields["artifact_id"],
+                        fields["name"],
+                        fields["mime"],
+                        fields["size"],
+                    ),
+                )
+            return id
+
+        return await self._db(write, write=True)
+
+    async def check_reply_to(self, event_id) -> None:
+        """Raise ReplyRefused when `event_id` is no text a message can answer."""
+        await self._db(lambda db: _reply_to(db, event_id))
 
     async def _db(self, operation, *, write=False):
         def run():
@@ -828,24 +1002,13 @@ class MainThread:
         One transaction: the binding, the replay cursor, and the budget window
         move to the next root, which new_session creates under a new operation
         id (a crash before the bind retries the same idempotent creation).
-        Refuses, changing nothing, while an event is active or a cause of this
-        root can still route a reply; queued events go to the new root.
+        Refuses, changing nothing, while an event is active; queued events go
+        to the new root.
         """
 
         def write(db):
             if _bound_session(db) != session or _active(db) is not None:
                 return False
-            at = datetime.now(UTC)
-            for state, expires, owned in db.execute(
-                """SELECT state,expires_at,owned_source FROM main_thread_causes
-                WHERE session_id=? AND state IN ('pending','accepted')""",
-                (session,),
-            ):
-                if state == "pending" or (
-                    owned is None
-                    and (expires is None or datetime.fromisoformat(expires) > at)
-                ):
-                    return False
             db.execute(
                 """UPDATE conversations SET zeta_session=NULL WHERE id=?
                 AND zeta_session=?""",
@@ -897,7 +1060,7 @@ class MainThread:
                 attachment_fields(dict(row) | step_fields(row["role"], row["tool"]))
                 for row in db.execute(
                     """SELECT m.rowid AS seq,m.id,m.role,m.text,m.created_at,
-                    m.delivery_id,m.tool,a.artifact_id,a.name,a.mime,a.size
+                    m.delivery_id,m.state,m.tool,a.artifact_id,a.name,a.mime,a.size
                     FROM messages m LEFT JOIN message_attachment a ON a.message_id=m.id
                     WHERE m.conversation_id=? AND m.rowid>?
                     ORDER BY m.rowid LIMIT 128""",
@@ -929,41 +1092,6 @@ class MainThread:
 
     async def active(self):
         return await self._db(_active)
-
-    async def add_media(self, event_id, fields) -> Media | None:
-        """Bind one attach to `event_id` while it is still active, else None."""
-        media = Media(uuid4().hex, **fields)
-
-        def write(db):
-            inserted = db.execute(
-                """INSERT INTO main_thread_media(id,event_id,artifact_id,name,mime,size)
-                SELECT ?,id,?,?,?,? FROM main_thread_events
-                WHERE id=? AND state IN ('dispatching','running')""",
-                (
-                    media.id,
-                    media.artifact_id,
-                    media.name,
-                    media.mime,
-                    media.size,
-                    event_id,
-                ),
-            )
-            return media if inserted.rowcount else None
-
-        return await self._db(write, write=True)
-
-    async def thread_replies(self, event_id) -> None:
-        """Mark `event_id` so its replies are sent as a reply to its own
-        message; repeating it succeeds. Raises ReplyRefused like add_reaction."""
-
-        def write(db):
-            _reply_target(db, event_id)
-            db.execute(
-                "INSERT OR IGNORE INTO main_thread_threaded(event_id) VALUES(?)",
-                (event_id,),
-            )
-
-        return await self._db(write, write=True)
 
     async def add_reaction(self, event_id, reaction) -> str:
         """Bind one tapback to `event_id`; its id. Raises ReplyRefused unless
@@ -1115,75 +1243,8 @@ class MainThread:
     async def transition(self, event_id, state, reason=None):
         await self._db(lambda db: _transition(db, event_id, state, reason), write=True)
 
-    async def stage_cause(self, event_id, session, kind, work_id, context_json, ttl):
-        def write(db):
-            bound = db.execute(
-                "SELECT zeta_session FROM conversations WHERE id=?",
-                (self.conversation_id,),
-            ).fetchone()[0]
-            if bound != session:
-                raise ThreadInvariant("cause session mismatch")
-            row = db.execute(
-                """SELECT id,request,event_id FROM main_thread_causes
-                WHERE session_id=? AND kind=? AND work_id=?""",
-                (session, kind, work_id),
-            ).fetchone()
-            cause = row[0] if row else uuid4().hex
-            request = {
-                "session_id": session,
-                "work": {"kind": kind, "id": work_id},
-                "correlation_key": cause,
-                "context": json.loads(context_json),
-            }
-            if ttl is not None:
-                request["ttl_seconds"] = ttl
-            encoded = json.dumps(
-                request, sort_keys=True, ensure_ascii=False, separators=(",", ":")
-            )
-            if row:
-                if (encoded, event_id) != tuple(row)[1:]:
-                    raise ThreadInvariant("changed cause registration")
-            elif not db.execute(
-                """INSERT INTO main_thread_causes
-                (id,event_id,session_id,kind,work_id,request,channel,external_thread,
-                 authority,format,verbosity,max_chunk_chars)
-                SELECT ?,id,?,?,?,?,channel,external_thread,?,format,verbosity,max_chunk_chars
-                FROM main_thread_events WHERE id=?""",
-                (cause, session, kind, work_id, encoded, LEGACY_AUTHORITY, event_id),
-            ).rowcount:
-                raise ThreadInvariant("unknown source event")
-            return request
-
-        return await self._db(write, write=True)
-
-    async def pending_causes(self, session):
-        return await self._db(
-            lambda db: [
-                json.loads(r[0])
-                for r in db.execute(
-                    "SELECT request FROM main_thread_causes WHERE session_id=? AND state='pending' ORDER BY rowid",
-                    (session,),
-                )
-            ]
-        )
-
-    async def cause_result(self, cause, state, expires_at=None, source=None):
-        def write(db):
-            if not db.execute(
-                """UPDATE main_thread_causes SET state=?,expires_at=?,expected_source=? WHERE id=?
-                    AND (state='pending' OR (state=? AND expires_at IS ? AND expected_source IS ?))""",
-                (state, expires_at, source, cause, state, expires_at, source),
-            ).rowcount:
-                raise ThreadInvariant("conflicting cause result")
-
-        await self._db(write, write=True)
-
-    async def project(self, session, cursor, turns, next_cursor, running=None):
-        """Commit replayed turns, and text the running turn's decided interim
-        replies (`running`: its open tail as a ReplayTurn, terminal "running").
-
-        Returns the running turn's Interim, or None when no texted turn runs.
-        """
+    async def project(self, session, cursor, turns, next_cursor):
+        """Commit replayed turns and the cursor after them, in one transaction."""
 
         def write(db):
             row = db.execute("""SELECT r.cursor,c.zeta_session FROM main_thread_runner r
@@ -1196,7 +1257,6 @@ class MainThread:
                 "UPDATE main_thread_runner SET cursor=?,phase='subscribed'",
                 (next_cursor,),
             )
-            return running and _project_running(db, session, running)
 
         return await self._db(write, write=True)
 
@@ -1340,75 +1400,32 @@ def _stop_requester(db, event):
     return row[0] if row else None
 
 
-def _wake_sources(db, session, wake, associations):
-    """The accepted causes this wake can own, or () when it owns none. Reads only."""
-    sources = []
-    for notification, cause, kind, work in associations:
-        row = db.execute(
-            """SELECT * FROM main_thread_causes WHERE id=? AND session_id=?
-            AND kind=? AND work_id=? AND state='accepted'
-            AND (expected_source IS NULL OR expected_source=?)
-            AND (owned_source IS NULL OR (owned_source=? AND owned_wake=?))
-            AND NOT EXISTS (SELECT 1 FROM main_thread_causes other
-                WHERE other.session_id=? AND other.id<>? AND
-                (other.owned_source=? OR other.expected_source=?))""",
-            (
-                cause,
-                session,
-                kind,
-                work,
-                notification,
-                notification,
-                wake,
-                session,
-                cause,
-                notification,
-                notification,
-            ),
-        ).fetchone()
-        if not row:
-            return ()
-        sources.append(row)
-    if len({(r["channel"], r["external_thread"]) for r in sources}) != 1:
-        return ()
-    if len({r["id"] for r in sources}) != len(sources):
-        return ()
-    return tuple(sources)
-
-
-def _notification_source(db, session, wake, associations):
-    sources = _wake_sources(db, session, wake, associations)
-    if not sources:
-        return NotificationSource()
-    for notification, cause, _, _ in associations:
-        db.execute(
-            "UPDATE main_thread_causes SET owned_source=?,owned_wake=? WHERE id=?",
-            (notification, wake, cause),
-        )
-    return NotificationSource(
-        min(r["event_id"] for r in sources),
-        Presentation(
-            format="plain_text"
-            if any(r["format"] == "plain_text" for r in sources)
-            else "markdown",
-            verbosity="short"
-            if any(r["verbosity"] == "short" for r in sources)
-            else "normal",
-            max_chunk_chars=min(
-                (r["max_chunk_chars"] for r in sources if r["max_chunk_chars"]),
-                default=0,
-            ),
-        ),
-    )
-
-
 def _failure_reply(db, conversation, event, channel, notice, reason):
+    """End the event failed with a host notice the model could not give: texted
+    for an iMessage event, else on the web transcript."""
     reply = key("main-failure-notice", event)
-    if channel == "web":
-        _project_message(db, conversation, message(reply, "assistant", notice))
-    else:
+    if channel == "imessage":
         _record_outbound(db, event, reply, notice)
+    else:
+        _project_message(db, conversation, message(reply, "assistant", notice))
     _transition(db, event, "failed", reason)
+
+
+@dataclass(frozen=True, slots=True)
+class _Texted:
+    """One `message` of a turn: its transcript row marks what was texted."""
+
+    id: str
+    text: str
+    media: tuple[Media, ...]
+
+
+def _notice_text(event_id):
+    return (
+        f"your turn for text event {event_id} ended without a message() call, so "
+        "the operator saw nothing on their phone. call message() now if they "
+        "need an answer; otherwise do nothing."
+    )
 
 
 def _project_turn(db, conversation, session, turn):
@@ -1477,63 +1494,24 @@ def _project_turn(db, conversation, session, turn):
                     "account_limit",
                 )
             return
-    wake = None
-    owner = event["id"] if event else None
-    if not event:
-        wake = key("main-wake", session, turn.id)
-        existing = db.execute(
-            "SELECT event_id FROM main_thread_wakes WHERE id=?", (wake,)
-        ).fetchone()
-        if existing and existing[0] is not None:
-            return  # A later branch cannot transfer committed ownership.
-        source = _notification_source(db, session, wake, turn.associations)
-        policy = source.presentation
-        values = (
-            wake,
-            session,
-            source.event_id,
-            LEGACY_AUTHORITY,
-            policy.format if policy else None,
-            policy.verbosity if policy else None,
-            policy.max_chunk_chars if policy else None,
-        )
-        if existing is None:
-            db.execute("INSERT INTO main_thread_wakes VALUES (?,?,?,?,?,?,?)", values)
-        elif existing[0] is None and source.event_id is not None:
-            db.execute(
-                "UPDATE main_thread_wakes SET event_id=?,authority=?,format=?,verbosity=?,max_chunk_chars=? WHERE id=?",
-                (*values[2:], wake),
-            )
-        owner = source.event_id
-    # The web transcript is the web delivery: web owners get no outbound rows.
-    channel = owner and (
-        event["channel"]
-        if event
-        else db.execute(
-            "SELECT channel FROM main_thread_events WHERE id=?", (owner,)
-        ).fetchone()[0]
-    )
-    texted = channel not in (None, "web")
-    # A crash interrupted this text turn, or web stopped it: its partial
-    # replies stay web-only, and the sender gets one fixed notice instead.
+    texted = bool(event) and event["channel"] == "imessage"
+    # A crash interrupted this text turn, or web stopped it: the sender gets
+    # one fixed host notice.
     notice = None
-    if texted and event and turn.terminal == "interrupted":
+    if texted and turn.terminal == "interrupted":
         notice = ("main-interrupt-notice", INTERRUPT_NOTICE)
     if (
         texted
-        and event
         and turn.terminal == "user_stop"
         and _stop_requester(db, event["id"]) == "web"
     ):
         notice = ("main-stop-notice", STOP_NOTICE)
-    sent = _texted_replies(turn)[0] if texted else ()
-    media = _turn_media(db, event["id"], turn) if event else ()
+    items = _turn_items(db, event["id"] if event else None, turn)
 
-    def attach(position):
-        # The event's files and tapbacks after the steps before reply
-        # `position`: the web shows each; a texted event sends it after the
-        # replies before it.
-        for before, item in media:
+    def place(position):
+        # The turn's messages and tapbacks after the steps before reply
+        # `position`. The web shows each; a tapback of a texted event is sent.
+        for before, item in items:
             if before != position:
                 continue
             if isinstance(item, Reaction):
@@ -1541,197 +1519,177 @@ def _project_turn(db, conversation, session, turn):
                 text = f"tapback {item.type}"
                 _project_message(db, conversation, message(id, "assistant", text))
                 if texted and not notice:
-                    _record_outbound(db, owner, id, text, reaction_id=item.id)
+                    _record_outbound(db, event["id"], id, text, reaction_id=item.id)
                 continue
-            id = key("main-media", item.id)
-            text = f"attached {item.name}"
-            _project_message(db, conversation, message(id, "assistant", text))
-            db.execute(
-                "INSERT OR IGNORE INTO message_attachment VALUES (?,?,?,?,?)",
-                (id, item.artifact_id, item.name, item.mime, item.size),
+            # A texted message: an assistant row marked "sent", then its files.
+            id = key("main-texted", item.id)
+            _project_message(
+                db, conversation, message(id, "assistant", item.text, state="sent")
             )
-            if texted and not notice:
-                _record_outbound(db, owner, id, text, item.id)
+            for file in item.media:
+                id = key("main-media", file.id)
+                _project_message(
+                    db,
+                    conversation,
+                    message(id, "assistant", f"attached {file.name}", state="sent"),
+                )
+                db.execute(
+                    "INSERT OR IGNORE INTO message_attachment VALUES (?,?,?,?,?)",
+                    (id, file.artifact_id, file.name, file.mime, file.size),
+                )
 
+    # Replies stay on the web transcript: only `message` texts the operator.
     for index, (source_id, text) in enumerate(turn.replies):
         _project_steps(db, conversation, session, turn, index)
-        attach(index)
+        place(index)
         id = key("main-reply", session, source_id)
         _project_message(db, conversation, message(id, "assistant", text))
-        if wake:
-            db.execute(
-                "INSERT OR IGNORE INTO main_thread_reply_wakes VALUES (?,?)", (id, wake)
-            )
-        if texted and not notice and index in sent:
-            _record_outbound(db, owner, id, text)
     _project_steps(db, conversation, session, turn, len(turn.replies))
-    attach(len(turn.replies))
+    place(len(turn.replies))
     if notice:
-        _record_outbound(db, owner, key(notice[0], event["id"]), notice[1])
-    if event:
-        state = {
-            "completed": "completed",
-            "user_stop": "cancelled",
-            "error": "failed",
-            "disconnect": "cancelled",
-            "interrupted": "failed",
-        }.get(turn.terminal)
-        if state is None:
-            raise ThreadInvariant("unknown delivery outcome")
-        requested = turn.terminal == "user_stop" and _stop_requester(db, event["id"])
-        if turn.usage_limit and not requested:
-            state, reason = "failed", "account_limit"
-        else:
-            reason = turn.terminal
-        if not (turn.replies or media or notice or requested):
-            # Every accepted event ends with one reply or notice on its channel:
-            # zeta can end a turn with no text, or as user_stop with nobody
-            # asking. A disconnected client may also miss account_limit.
-            _failure_reply(
-                db,
-                conversation,
-                event["id"],
-                channel,
-                FAILURE_NOTICE,
-                "no_reply" if turn.terminal == "completed" else turn.terminal,
-            )
-            return
+        _record_outbound(db, event["id"], key(notice[0], event["id"]), notice[1])
+    if not event:
+        return  # a wake: web transcript only
+    state = {
+        "completed": "completed",
+        "user_stop": "cancelled",
+        "error": "failed",
+        "disconnect": "cancelled",
+        "interrupted": "failed",
+    }.get(turn.terminal)
+    if state is None:
+        raise ThreadInvariant("unknown delivery outcome")
+    requested = turn.terminal == "user_stop" and _stop_requester(db, event["id"])
+    if turn.usage_limit and not requested:
+        state, reason = "failed", "account_limit"
+    else:
+        reason = turn.terminal
+    messaged = any(isinstance(item, _Texted) for _, item in items) or bool(
+        db.execute(
+            "SELECT 1 FROM main_thread_messages WHERE event_id=?", (event["id"],)
+        ).fetchone()
+    )
+    if texted and reason in ("completed", "error") and not messaged:
         _transition(db, event["id"], state, reason)
+        _remind(db, conversation, event["id"])
+        return
+    if event["channel"] == "host" and not messaged and _is_notice(db, event["id"]):
+        # The reminder turn sent nothing either: record it, never remind again.
+        _LOG.warning("main thread reminder ended without a message")
+        _project_message(
+            db,
+            conversation,
+            message(
+                key("main-silent", event["id"]),
+                "notice",
+                "the reminder turn ended without a message; nothing was texted",
+            ),
+        )
+        _transition(db, event["id"], state, reason)
+        return
+    if not (turn.replies or items or notice or requested):
+        # zeta can end a turn with no text, or as user_stop with nobody asking,
+        # and a disconnected client may miss account_limit: the web transcript
+        # says so. Nothing is texted.
+        note = key("main-failure-notice", event["id"])
+        _project_message(db, conversation, message(note, "assistant", FAILURE_NOTICE))
+        _transition(
+            db,
+            event["id"],
+            "failed",
+            "no_reply" if turn.terminal == "completed" else turn.terminal,
+        )
+        return
+    _transition(db, event["id"], state, reason)
 
 
-def _turn_media(db, event_id, turn):
-    """(replies before it, Media or Reaction) of each attach and tapback of the
-    event, in turn order.
+def _remind(db, conversation, event_id):
+    """Queue the one host notice for a text turn that sent no message. Its
+    dedupe key makes a replay or a restart queue nothing more."""
+    receipt = _enqueue_host(
+        db,
+        NOTICE_KIND,
+        {"event_id": event_id, "notice": _notice_text(event_id)},
+        f"notice:{event_id}",
+    )
+    if receipt.state != "accepted":
+        _LOG.warning("main thread reminder refused reason=%s", receipt.reason)
+        _project_message(
+            db,
+            conversation,
+            message(
+                key("main-reminder-refused", event_id),
+                "notice",
+                f"a text turn ended without a message; no reminder ({receipt.reason})",
+            ),
+        )
 
-    A reply.attach or reply.react call whose result names the row id places it
-    after the replies before that call. A row no call names (its result was
-    lost) follows the turn's last reply.
+
+def _is_notice(db, event_id):
+    row = db.execute(
+        "SELECT context FROM main_thread_events WHERE id=?", (event_id,)
+    ).fetchone()
+    return bool(row and row[0]) and json.loads(row[0]).get("kind") == NOTICE_KIND
+
+
+def _turn_items(db, event_id, turn):
+    """(replies before it, _Texted or Reaction) of each message and tapback of
+    the turn, in turn order.
+
+    A message or reply.react call whose result names the row id places it
+    after the replies before that call. A row of the turn's event that no call
+    names (its result was lost) follows the turn's last reply.
     """
-    rows = {
-        row["id"]: Media(*row)
-        for row in db.execute(
-            """SELECT id,artifact_id,name,mime,size FROM main_thread_media
-            WHERE event_id=? ORDER BY seq""",
-            (event_id,),
-        )
-    } | {
-        row["id"]: Reaction(*row)
-        for row in db.execute(
-            """SELECT id,reaction FROM main_thread_reactions
-            WHERE event_id=? ORDER BY seq""",
-            (event_id,),
-        )
-    }
-    count, placed = len(turn.replies), []
+    count = len(turn.replies)
+    named = []
     for step in turn.steps:
-        if (
-            isinstance(step, Call)
-            and step.name in _WRITE_TOOLS
-            and step.arguments.get("action") in (ATTACH, REACT)
-            and (item := rows.pop(_attach_receipt(step.result), None))
+        if not isinstance(step, Call) or step.status != "done":
+            continue
+        tapback = step.name in _WRITE_TOOLS and step.arguments.get("action") == REACT
+        if (tapback or step.name in _MESSAGE_TOOLS) and (
+            receipt := _receipt_id(step.result)
         ):
-            placed.append((min(step.replies_before, count), item))
+            named.append((min(step.replies_before, count), receipt))
+    rows = {}
+    for row in db.execute(
+        f"""SELECT id,text FROM main_thread_messages WHERE event_id IS ?
+        OR id IN ({",".join("?" * len(named))}) ORDER BY seq""",
+        (event_id, *(receipt for _, receipt in named)),
+    ):
+        media = tuple(
+            Media(*file)
+            for file in db.execute(
+                """SELECT id,artifact_id,name,mime,size FROM main_thread_message_media
+                WHERE message_id=? ORDER BY seq""",
+                (row["id"],),
+            )
+        )
+        rows[row["id"]] = _Texted(row["id"], row["text"], media)
+    if event_id is None:
+        # A wake has no event: only rows its own calls name are its own.
+        rows = {k: v for k, v in rows.items() if k in {r for _, r in named}}
+    else:
+        rows |= {
+            row["id"]: Reaction(*row)
+            for row in db.execute(
+                """SELECT id,reaction FROM main_thread_reactions
+                WHERE event_id=? ORDER BY seq""",
+                (event_id,),
+            )
+        }
+    placed = [(before, item) for before, r in named if (item := rows.pop(r, None))]
     return (*placed, *((count, item) for item in rows.values()))
 
 
-def _attach_receipt(result):
-    """The row id a reply.attach or reply.react result names (`tools`: {ok,
-    receipt}), if any."""
+def _receipt_id(result):
+    """The row id a `message` or reply.react result names (`tools`: {ok,
+    receipt: {id}}), if any."""
     try:
         value = json.loads((result or {}).get("content") or "")
         id = value["receipt"]["id"] if value.get("ok") is True else None
         return id if isinstance(id, str) else None
     except ValueError, TypeError, KeyError, AttributeError:
         return None
-
-
-def _texted_replies(turn, *, running=False):
-    """The indexes of a texted turn's replies that go to its chat (D3).
-
-    An interim reply is one a tool call follows in the turn; the final reply
-    is the last. The final reply, and a reply no call follows, is always
-    texted; the first interim reply too. A later interim reply is texted only
-    when its next call started at least INTERIM_GAP after the call that
-    followed the last texted interim reply. Only durable history decides
-    (zeta's tool_timing_v1 `started_at`), so a replay or a restart projects
-    the same rows; a call without timing never opens the gap.
-
-    While the turn runs, only final decisions count: the open tail (a reply
-    no call follows yet) is undecided. Every other call has a durable result
-    (a later reply needs the next assistant message, which zeta writes after
-    every result), and a result's timing never changes, except for the
-    running last call, after which no reply follows yet. History only grows,
-    so each index decided while running is in the ended turn's set.
-    Returns (indexes, Interim of what the running turn can decide next).
-    """
-    following = _following_calls(turn)
-    # While running, only replies a call follows can be decided: none is final.
-    count = len(following) if running else len(turn.replies)
-    final = None if running else count - 1
-    sent, first, last = set(), True, None
-    for index in range(count):
-        call = following.get(index)
-        if call is None or index == final:
-            sent.add(index)
-            continue
-        started = timing(call)["started_at"]
-        at = datetime.fromisoformat(started) if started else None
-        if first or (at and last and at - last >= INTERIM_GAP):
-            sent.add(index)
-            last = at
-        first = False
-    return sent, Interim(first, last and last + INTERIM_GAP)
-
-
-def _project_running(db, session, turn):
-    """Text the decided interim replies of a running texted turn now (D3).
-
-    The same outbound ids and payloads as _project_turn writes at the end, so
-    the end, a replay, or a restart finds each row and adds none; the web
-    transcript waits for the end. A reply texted here stays texted even when
-    the turn later ends with a notice. Returns the turn's Interim, or None
-    when the open tail is no running texted turn.
-    """
-    if turn.delivery_id:
-        event = db.execute(
-            """SELECT e.id,e.state,e.channel,r.delivery_id AS retry
-            FROM main_thread_events e LEFT JOIN main_thread_usage_retries r ON r.event_id=e.id
-            WHERE e.delivery_id=? OR r.delivery_id=?""",
-            (turn.delivery_id, turn.delivery_id),
-        ).fetchone()
-        if (
-            not event
-            or event["state"] != "running"
-            or (event["retry"] and turn.delivery_id != event["retry"])
-            or db.execute(
-                "SELECT 1 FROM main_thread_aborts WHERE event_id=?", (event["id"],)
-            ).fetchone()
-        ):
-            return None  # a stop's partial replies stay web-only
-        owner, channel = event["id"], event["channel"]
-    else:
-        wake = key("main-wake", session, turn.id)
-        sources = _wake_sources(db, session, wake, turn.associations)
-        if not sources:
-            return None
-        owner, channel = min(r["event_id"] for r in sources), sources[0]["channel"]
-    if channel == "web":
-        return None
-    sent, interim = _texted_replies(turn, running=True)
-    for index in sorted(sent):
-        source_id, text = turn.replies[index]
-        _record_outbound(db, owner, key("main-reply", session, source_id), text)
-    return interim
-
-
-def _following_calls(turn):
-    """Reply index -> the first tool call that follows that reply in the turn."""
-    count, following = len(turn.replies), {}
-    for step in turn.steps:
-        if isinstance(step, Call):
-            for index in range(len(following), min(step.replies_before, count)):
-                following[index] = step
-    return following
 
 
 def step_id(session, call_id):
