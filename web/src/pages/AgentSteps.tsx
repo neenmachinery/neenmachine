@@ -162,9 +162,10 @@ function stepResult(tool: Tool): string | null {
   return raw
 }
 
-// The visible line is clamped to two lines; the accessible name is its own short text (name, status word, time, then the
-// cut argument and result), outside the clamp, so a long argument is neither read in full nor laid out past the clip.
-function StepSummary({ tool, children }: { tool: Tool; children?: ReactNode }) {
+// Closed, the visible line clamps to two lines; open, the body shows arguments and result in full, so the summary keeps
+// only the label. The accessible name is its own short text outside the clamp, so a long argument is neither read in full
+// nor laid out past the clip.
+function StepSummary({ tool, open = false, children }: { tool: Tool; open?: boolean; children?: ReactNode }) {
   const name = toolLabel(tool.name)
   const word = statusWord[tool.status]
   const visibleWord = tool.status !== 'done'
@@ -174,9 +175,10 @@ function StepSummary({ tool, children }: { tool: Tool; children?: ReactNode }) {
     <span className="sr-only">{name}, {word}<Time tool={tool} spoken />{args && `, ${cut(args)}`}{result && `, ${cut(result)}`}</span>
     <Mark status={tool.status} />
     <span className="line-clamp-2 min-w-0 flex-1 wrap-anywhere" aria-hidden="true">
-      <span className="text-fg">{name}</span>{args && <span> {args}</span>}
-      {visibleWord && <> · <span className={tool.status === 'error' ? 'text-danger' : ''}>{word}</span>{result && <span>: {result}</span>}</>}
-      {!visibleWord && result && <span> → {result}</span>}
+      {/* Open, the body below shows the full arguments and result: name and status alone. */}
+      <span className="text-fg">{name}</span>{!open && args && <span> {args}</span>}
+      {visibleWord && <> · <span className={tool.status === 'error' ? 'text-danger' : ''}>{word}</span>{!open && result && <span>: {result}</span>}</>}
+      {!open && !visibleWord && result && <span> → {result}</span>}
     </span>
     <span className="contents" aria-hidden="true"><Time tool={tool} /></span>
     {children}
@@ -193,7 +195,7 @@ function Step({ tool, read, cache, disclosures }: { tool: Tool; read?: Readers; 
     <StepSummary tool={tool}><span className="mt-[3px] size-[13px] flex-none" aria-hidden="true" /></StepSummary>
   </li>
   return <li className="agent-step min-w-0"><details className="min-w-0" open={open} onToggle={(event) => disclosures.setOpen(id, event.currentTarget.open)}>
-    <summary className={summaryStyle} data-disclosure={id}><StepSummary tool={tool}><Glyph name="chevron" /></StepSummary></summary>
+    <summary className={summaryStyle} data-disclosure={id}><StepSummary tool={tool} open={open}><Glyph name="chevron" /></StepSummary></summary>
     {open && <div className="min-w-0 px-[4px] pt-[6px] pb-3"><StepBody tool={tool} detail={detail} failed={loaded.failed} retry={loaded.retry} /></div>}
   </details></li>
 }
