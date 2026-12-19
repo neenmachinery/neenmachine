@@ -2091,7 +2091,9 @@ class IMessageAdapter:
         )
         await self._admit(chat, digest, message)
 
-    async def _admit(self, chat, digest, message):
+    async def _admit(self, chat, digest, message, closing=False):
+        """Admit one message. `closing` (shutdown, Linq closed) sends nothing:
+        no reply line, limit notice, or queued notice."""
         route = ("imessage", chat, message.message_id)
         thread = self.service.thread
         if await thread._db(lambda db: _receipt(db, route)):
@@ -2099,13 +2101,18 @@ class IMessageAdapter:
         sender = sender_digest(message.sender, self._key)
         if not await self._db(lambda db: _admit(db, digest, sender, self._now()), True):
             self._counts["limited"] += 1
-            await self._limit_notice(chat, digest, sender)
+            if not closing:
+                await self._limit_notice(chat, digest, sender)
             return
         text = message.text
         if message.media:
             lines = await self._media_lines(chat, digest, message)
             text = "\n".join([text or "(no text)", *lines])
-        if message.reply_to and (line := await self._reply_line(chat, message)):
+        if (
+            message.reply_to
+            and not closing
+            and (line := await self._reply_line(chat, message))
+        ):
             text = f"{line}\n{text}"
         event = ChannelEvent(
             channel="imessage",
@@ -2125,9 +2132,12 @@ class IMessageAdapter:
         if receipt.state != "accepted":
             _LOG.info("imessage refused by core reason=%s", receipt.reason)
             self._counts["refused"] += 1
-            await self._limit_notice(chat, digest, sender)
+            if not closing:
+                await self._limit_notice(chat, digest, sender)
             return
         self._counts["accepted"] += 1
+        if closing:
+            return
         self._cosmetics.put(chat, "read")
         state = await thread.queue()
         waiting = next((i for i in state["queue"] if i["event_id"] == receipt.id), None)
@@ -2178,10 +2188,10 @@ class IMessageAdapter:
         """At shutdown, admit each voice note not yet admitted, with the lines it
         has (a killed transcription says `transcript unavailable`): the next
         start's floor is past it, so it would be lost. Linq is closed by now,
-        so no reply line or notice goes out; a failure is logged."""
+        so nothing is sent; a failed admission is logged."""
         for digest, voice in list(self._voices.items()):
             try:
-                await self._admit(voice.chat, digest, voice.message)
+                await self._admit(voice.chat, digest, voice.message, closing=True)
             except Exception as exc:  # noqa: BLE001 - shutdown goes on
                 _LOG.warning(
                     "imessage voice note not admitted at shutdown error=%s",

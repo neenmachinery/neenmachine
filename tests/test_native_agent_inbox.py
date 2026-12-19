@@ -31,6 +31,7 @@ from test_native_agent_imessage import (
     within,
 )
 from test_native_agent_imessage import setup as setup_adapter
+from test_native_agent_main_thread import inbound as web_event
 from test_native_agent_main_thread import rows
 
 TOKEN = "SENTINELSIG"
@@ -723,7 +724,8 @@ def test_a_transcribing_note_holds_neither_replies_nor_the_order(tmp_path, monke
     asyncio.run(within(check()))
 
 
-def test_shutdown_kills_the_transcription_and_admits_the_note(tmp_path):
+def test_shutdown_kills_the_transcription_and_admits_the_note(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
     started, killed = threading.Event(), threading.Event()
 
     def hung(directory, path, cancel=None):  # like `child`: killed on cancel
@@ -733,9 +735,11 @@ def test_shutdown_kills_the_transcription_and_admits_the_note(tmp_path):
         raise transcribe.Canceled
 
     async def check():
-        _, _, adapter, linq, clock = await setup_adapter()
+        main, _, adapter, linq, clock = await setup_adapter()
         adapter._media_opener = CDN(**{"a1/v.m4a": (200, b"m4a" * 100)})
         adapter._transcriber = Transcriber(directory=weights(tmp_path), run=hung)
+        await main.enqueue(web_event(1))
+        await main.claim_next()  # a turn runs: the note would be "queued"
         clock.advance(minutes=1)
         voice_then_text(linq, clock)
         stop = asyncio.Event()
@@ -746,11 +750,15 @@ def test_shutdown_kills_the_transcription_and_admits_the_note(tmp_path):
         await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 5)
         assert killed.is_set()
         # The next start's floor is past the note: it is admitted now, without
-        # its transcript, never lost. Linq is closed: no queued notice.
+        # its transcript, never lost. Linq is closed: no send is tried, so no
+        # queued notice is left unsent and the channel does not degrade.
         [event] = events()
         assert event["text"].startswith("listen\n[voice note 1: audio/mp4")
         assert event["text"].endswith("transcript unavailable]")
         assert linq.posts == []
+        assert rows("SELECT kind FROM imessage_notices WHERE sent_at IS NULL") == []
+        assert adapter.status()["state"] != "degraded"
+        assert "not admitted at shutdown" not in caplog.text
 
     asyncio.run(within(check()))
 
