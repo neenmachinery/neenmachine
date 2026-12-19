@@ -333,6 +333,35 @@ async def mcp_logout(name: Server, body: Revisioned):
     return await mcp_servers.logout(_engine(), name, body.revision)
 
 
+# OAuth sign-in (NM-260 M3): web routes only, never an agent tool. The start
+# reply is the one response that carries the authorization URL.
+def sign_in(request: Request) -> mcp_servers.McpSignIn:
+    return request.app.state.mcp_sign_in
+
+
+@router.get(MCP + "/sign-in")
+async def mcp_sign_in_status(request: Request):
+    return await sign_in(request).status()
+
+
+@router.post(MCP + "/{name}/sign-in", status_code=202)
+async def mcp_sign_in_start(name: Server, body: Revisioned, request: Request):
+    check_target(name)
+    return await sign_in(request).start(name, body.revision)
+
+
+@router.post(MCP + "/{name}/sign-in/callback", status_code=202)
+async def mcp_sign_in_callback(name: Server, body: LoginCallback, request: Request):
+    check_target(name)
+    return await sign_in(request).complete(name, body.callback_url)
+
+
+@router.delete(MCP + "/{name}/sign-in")
+async def mcp_sign_in_cancel(name: Server, request: Request):
+    check_target(name)
+    return await sign_in(request).cancel(name)
+
+
 def memory(request: Request) -> Memory:
     return request.app.state.memory
 

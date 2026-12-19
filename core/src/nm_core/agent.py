@@ -84,6 +84,9 @@ TOKEN_LIMIT = 5_000_000
 # tools view and its API never change it. Secrets live in MCP_ENV, the engine's
 # private environment file, and a server definition names them only as ${NAME}.
 RESERVED_MCP_SERVER = "nm"
+# Optional, only on the tools view's sign-in connection: finish an MCP OAuth
+# sign-in from another device. An engine without it keeps every other view.
+MCP_AUTH_REMOTE = "mcp_auth_complete_v1"
 MCP_ENV = "mcp.env"
 MCP_ENV_NAME = r"[A-Z][A-Z0-9_]{0,127}"
 

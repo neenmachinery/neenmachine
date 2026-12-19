@@ -17,6 +17,7 @@ from .imessage import API_KEY_ENV, ENABLED_ENV, LINE_ENV, SENDERS_ENV
 from .main_api import router
 from .main_service import MainThreadService
 from .main_thread import MainThread
+from .mcp_servers import McpSignIn
 from .memory import Memory
 from .requests_view import Requests
 from .tools import MCP_PATH, Tools
@@ -42,6 +43,7 @@ async def lifespan(app):
     app.state.main_thread = service
     app.state.memory = Memory(socket_path(data_dir()), service.runner)
     app.state.requests = Requests(socket_path(data_dir()))
+    app.state.mcp_sign_in = McpSignIn(socket_path(data_dir()))
     # The Linq webhook listener: its own loopback port, never behind Caddy. It
     # always binds, so the public ingress has a target even with the channel off.
     # A failed bind (None) leaves the API and the backstop poll running.
@@ -75,6 +77,7 @@ async def lifespan(app):
         for waiting in tasks[1:]:
             waiting.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await app.state.mcp_sign_in.aclose()
         if webhooks is not None:
             await webhooks.wait_closed()
 
