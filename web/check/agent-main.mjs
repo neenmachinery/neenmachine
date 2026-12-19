@@ -352,7 +352,7 @@ async function scenarios(browser, origin, viewport) {
     await announced(page, 'cancelled: summarize the open NM tickets')
     await page.getByRole('button', { name: /cancel queued imessage message/ }).click()
     await page.locator('[data-event="e-im"]').waitFor({ state: 'detached' })
-    await focusIs(page, /^h2 queue/, 'the last row gone: focus on the queue heading')
+    await focusIs(page, phone ? /^button queue · / : /^h2 queue/, 'the last row gone: focus on the queue heading (or phone summary)')
     assert.deepEqual(fx.writes, ['POST /agent/api/main/queue/e-web/cancel', 'POST /agent/api/main/queue/e-im/cancel'])
   })
 
@@ -370,7 +370,7 @@ async function scenarios(browser, origin, viewport) {
     await page.locator('[data-event="e-im"]').waitFor({ state: 'detached' })
     assert.ok(await reason.evaluate((el) => { const box = el.getBoundingClientRect(); return box.top >= 0 && box.bottom <= innerHeight
       && document.elementFromPoint(box.left + 2, box.top + box.height / 2)?.closest('[role=alert]') !== null }), 'the reason is visible')
-    await focusIs(page, /^h2 queue|^button running/, 'focus on the heading (or the phone summary)')
+    await focusIs(page, /^h2 queue|^button queue · /, 'focus on the heading (or the phone summary)')
   })
 
   await step('stop an imessage-started turn from web: sender notice (Q5), focus moves on', async (page) => {
@@ -386,7 +386,7 @@ async function scenarios(browser, origin, viewport) {
     await expand(page)
     assert.deepEqual(fx.writes, ['POST /agent/api/main/queue/e-run/abort'])
     await page.getByRole('button', { name: 'dismiss' }).click()
-    await focusIs(page, /^h2 queue/, 'dismiss: focus on the queue heading')
+    await focusIs(page, phone ? /^button queue · / : /^h2 queue/, 'dismiss: focus on the queue heading (or phone summary)')
   })
 
   await step('the "stopped from web" notice comes from `ended` alone', async (page) => {
@@ -506,11 +506,11 @@ async function scenarios(browser, origin, viewport) {
   await step('live reasoning streams closed; the commit keeps it open and focused, one row', async (page) => {
     const id = 'r-live'
     emit('message', message('u-live-r', 'user', 'think about it', { delivery_id: 'd-live-r', state: 'sent' }))
-    await page.getByText('Thinking…').waitFor()
+    await page.getByText('thinking…').waitFor()
     emit('reasoning', { id, text: 'Let me look ', replace: false, provider_summary: false })
     const group = page.locator('.agent-tool-group').last()
     await group.filter({ hasText: 'reasoning… · 1 step' }).waitFor()
-    assert.equal(await page.getByText('Thinking…').count(), 0, 'no Thinking… line once reasoning shows')
+    assert.equal(await page.getByText('thinking…').count(), 0, 'no thinking… line once reasoning shows')
     assert.equal(await group.locator('details').first().getAttribute('open'), null, 'the group stays closed while it streams')
     await group.locator('summary').first().click()
     const live = group.locator('.agent-step').first()
@@ -927,8 +927,8 @@ async function scenarios(browser, origin, viewport) {
     const { context, page } = await open(browser, viewport, 'light', origin)
     try { return await transcriptHeight(page) } finally { await context.close() }
   })() : 0
-  for (const [cause, kind, expected] of [['stream_interrupted', 'transport', 'reconnecting (stream_interrupted)'],
-    ['protocol_mismatch', 'configuration', 'engine unavailable (protocol_mismatch)'],
+  for (const [cause, kind, expected] of [['stream_interrupted', 'transport', 'reconnecting (connection lost)'],
+    ['protocol_mismatch', 'configuration', 'engine unavailable (protocol mismatch)'],
     ['daily_event_limit', 'limit', 'daily message limit reached; resets at 00:00 UTC'],
     ['tree_budget_exhausted', 'limit', 'daily token limit reached; resets at 00:00 UTC']]) {
     await step(`D7 ${kind} block (${cause})`, async (page) => {
@@ -939,7 +939,8 @@ async function scenarios(browser, origin, viewport) {
       await page.getByText('messages at 90% of the daily limit').waitFor()
       emit('runner_status', { state: 'blocked', cause, reset_at: null })
       const header = page.getByRole('status').first()
-      await page.waitForFunction((text) => document.querySelector('[role=status]')?.textContent === text, phone ? expected.replace(/ \(.*\)$|; resets.*$/, '') : expected)
+      await page.waitForFunction((text) => document.querySelector('[role=status]')?.textContent === text, expected)
+      assert.equal(await page.getByText(cause).count(), 0, 'no raw cause token shown')
       assert.equal(await header.getAttribute('aria-live'), 'polite')
       assert.equal(await page.getByText('messages at 90% of the daily limit').count(), 0, 'no lower warning while blocked')
       const off = kind !== 'transport'
@@ -950,16 +951,18 @@ async function scenarios(browser, origin, viewport) {
       if (off) {
         assert.equal(await page.getByRole('button', { name: 'send message' }).isDisabled(), true)
         assert.ok(await field.evaluate((el) => { el.focus(); el.select(); return el.selectionEnd - el.selectionStart }) > 0, 'the draft can be selected')
-        const reason = page.getByText(`sending is off: ${kind === 'limit' ? expected : 'engine unavailable'}`).filter({ visible: true }).first()
-        await reason.waitFor()
-        // The composer reason has the block's tone: danger only for configuration, on the desktop and the phone alike.
-        const tone = await reason.evaluate((el) => el.closest('.text-danger, .text-orange')?.classList.contains('text-danger') ? 'danger' : 'warn')
-        assert.equal(tone, kind === 'configuration' ? 'danger' : 'warn', 'composer reason tone')
       }
-      // The block is stated in the header and once more in the composer; the desktop adds a note with its meaning.
+      const consequence = kind === 'transport' ? 'showing committed messages only.'
+        : kind === 'configuration' ? 'sending is off until the engine configuration is fixed.' : 'sending is off until the reset.'
+      const hint = page.getByText(consequence).filter({ visible: true }).first()
+      await hint.waitFor()
+      // The composer consequence has the block's tone: danger only for configuration, on the desktop and the phone alike.
+      const tone = await hint.evaluate((el) => el.closest('.text-danger, .text-orange')?.classList.contains('text-danger') ? 'danger' : 'warn')
+      assert.equal(tone, kind === 'configuration' ? 'danger' : 'warn', 'composer consequence tone')
+      // The block reason is stated once, in the header badge; the composer states only the consequence.
       const statements = await page.getByText(kind === 'limit' ? expected.split(';')[0] : expected).filter({ visible: true }).count()
+      assert.equal(statements, 1, `${statements} statements of the block reason`)
       if (phone) {
-        assert.ok(statements <= 2, `${statements} statements of the block on the phone`)
         const height = await transcriptHeight(page)
         assert.ok(height >= readyHeight - 60, `phone transcript ${height} px blocked vs ${readyHeight} px ready`)
         console.log(`    phone transcript ${height} px blocked, ${readyHeight} px ready`)
@@ -1010,19 +1013,45 @@ async function scenarios(browser, origin, viewport) {
     await page.getByText('idle · waiting 0').waitFor()
     assert.equal(await page.locator('aside[aria-label="queue"] button[aria-expanded]').count(), 0, 'no show/hide toggle with nothing to show')
   })
-  else await step('the newest-200 line keeps 8 px above the transcript', async (page) => {
-    const gap = await page.evaluate(() => document.querySelector('.agent-history').getBoundingClientRect().top
-      - [...document.querySelectorAll('p')].find((el) => el.textContent.startsWith('showing the newest')).getBoundingClientRect().bottom)
-    assert.ok(gap >= 8, `gap ${gap} px`)
+  else await step('newest-200 line describes the search field under the composer', async (page) => {
+    const info = await page.evaluate(() => {
+      const form = document.querySelector('form')
+      const search = document.querySelector('input[type="search"]')
+      const descId = search?.getAttribute('aria-describedby')
+      const desc = descId ? document.getElementById(descId) : null
+      return {
+        belowComposer: !!(form && search && search.getBoundingClientRect().top >= form.getBoundingClientRect().bottom - 1),
+        descText: desc?.textContent ?? '',
+      }
+    })
+    assert.equal(info.belowComposer, true, 'search field sits directly under the composer box')
+    assert.match(info.descText, /^showing the newest 200 messages\./, 'newest-200 line is the search description')
   })
 
-  await step('search the main thread; Escape clears it', async (page) => {
+  await step('jump-to-bottom button has an opaque background', async (page) => {
+    await history(page).evaluate((el) => { el.scrollTop = 0 })
+    const jump = page.getByRole('button', { name: 'Jump to bottom' })
+    await jump.waitFor()
+    const bg = await jump.evaluate((el) => getComputedStyle(el).backgroundColor)
+    assert.notEqual(bg, 'rgba(0, 0, 0, 0)', 'jump button background must not be transparent')
+    assert.notEqual(bg, 'transparent', 'jump button background must not be transparent')
+    assert.ok(!/^rgba\([^)]*,\s*0\s*\)$/.test(bg), `jump button background is opaque (${bg})`)
+  })
+
+  await step('search the main thread; Escape clears it, then moves focus to the composer', async (page) => {
     const search = page.getByRole('searchbox', { name: 'search the main thread' })
     await search.fill('deploy')
     await page.locator('mark', { hasText: 'deploy' }).waitFor()
+    await page.getByText('1 message', { exact: true }).waitFor()
+    const clear = page.getByRole('button', { name: 'clear search' })
+    const clearBox = await clear.boundingBox()
+    assert.ok(clearBox.width >= (phone ? 44 : 40) && clearBox.height >= (phone ? 44 : 40), `clear target ${clearBox.width}x${clearBox.height}`)
     await search.press('Escape')
     assert.equal(await search.inputValue(), '')
+    assert.equal(await search.evaluate((el) => el === document.activeElement), true, 'Escape with query keeps focus in search')
     await page.getByText('final answer').waitFor()
+    await search.press('Escape')
+    await focusIs(page, /^textarea/, 'Escape on empty search moves focus to composer')
   })
 
   await step('legacy history: read-only list and detail, focus returns', async (page) => {
@@ -1073,12 +1102,12 @@ async function edges(browser, origin) {
     const { context, page } = await open(browser, { width, height: 900 }, 'light', origin)
     try {
       emit('runner_status', { state: 'blocked', cause: 'policy_mismatch', reset_at: null })
-      await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent.startsWith('engine unavailable'))
-      const note = await page.getByText('sending is off until the engine configuration is fixed').filter({ visible: true }).count()
-      const details = await page.locator('form details').filter({ visible: true }).count()
-      assert.equal(note + details, 1, `${engine} ${width}: exactly one of the note (${note}) and the phone details (${details})`)
+      await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent === 'engine unavailable (policy mismatch)')
+      const hint = await page.getByText('sending is off until the engine configuration is fixed').filter({ visible: true }).count()
+      assert.equal(hint, 1, `${engine} ${width}: consequence shown once in composer hint (${hint})`)
+      assert.equal(await page.getByText('policy_mismatch').count(), 0, `${engine} ${width}: no raw cause token`)
     } finally { await context.close() }
-    console.log(`  pass ${engine} ${width} block: one of note and phone details`)
+    console.log(`  pass ${engine} ${width} block: reason in badge, consequence in composer`)
   }
 }
 

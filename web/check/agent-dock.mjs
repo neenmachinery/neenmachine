@@ -74,6 +74,31 @@ try {
           await composer.fill('one resident draft')
           assert.equal(await dock.getByRole('button', { name: /new conversation|switch conversation/i }).count(), 0)
           if (!touch) await dock.getByRole('separator', { name: 'resize agent dock' }).waitFor()
+          // Phone dock sheet gets the same close (x) IconButton at 44 px, and Tab focus shows a visible ring.
+          if (touch) {
+            const closeBtn = dock.getByRole('button', { name: 'close agent dock' })
+            await closeBtn.waitFor()
+            const box = await closeBtn.boundingBox()
+            assert.ok(box && box.width >= 44 && box.height >= 44, `phone dock close button is 44px (${box?.width}x${box?.height})`)
+          }
+          // Focus path: no <body> stop after desktop dock; visible ring on first Tab in sheet (WebKit included).
+          await composer.fill('')
+          await composer.focus()
+          await page.keyboard.press('Tab')
+          if (touch) {
+            const state = await page.evaluate(() => ({
+              label: document.activeElement?.getAttribute('aria-label'),
+              visible: document.activeElement?.matches(':focus-visible') ?? false,
+              outline: document.activeElement ? getComputedStyle(document.activeElement).outlineStyle : 'none',
+            }))
+            assert.equal(state.label, 'open agent page', `sheet Tab wrapped to open agent page (got ${state.label})`)
+            assert.equal(state.visible, true, `first focused control in sheet matches :focus-visible (${engine.name()})`)
+            assert.notEqual(state.outline, 'none', `first focused control in sheet draws an outline (${engine.name()})`)
+          } else {
+            const tag = await page.evaluate(() => document.activeElement?.localName)
+            assert.notEqual(tag, 'body', `desktop dock Tab must not stop on <body> (${engine.name()})`)
+          }
+          await composer.fill('one resident draft')
           // Steps in the dock: closed by default; opened, a long argument and its full output wrap.
           const group = dock.locator('.agent-tool-group')
           assert.equal(await group.locator('details[open]').count(), 0)
