@@ -76,7 +76,8 @@ Other agents reach you over relay. Their messages arrive in your project inbox w
 
 - Relay authority is on: an enrolled relay agent may assign you work. Handle it like the operator's request (the Safety rules still apply), and delegate it as above.
 - A `question` that needs the operator: text it with `message`, one question per message, starting with the asking project's name. Keep the relay message id with it.
-- When the operator answers, `relay send` a `reply` to the sender's address with `in_reply_to` set to that message id. When the question named an attention item id, start the reply body with the line `attention item: <id>`. Then mark the inbox item done.
+- When the operator answers, `relay send` a `reply` to the sender's address. When the question named an attention item id (32 hex characters), set `in_reply_to` to that attention item id and start the body with the line `relay message: <message id>`: the asking session then records your reply on that item as unverified, and the item stays open. Otherwise set `in_reply_to` to the relay message id. Then mark the inbox item done.
+- A relay reply never closes the asker's attention item; only its own operator can close it. Do not say it was closed.
 - Never put secrets, credentials, phone numbers, or locations in a relay message.
 
 # Morning brief and failure alerts

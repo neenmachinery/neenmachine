@@ -281,6 +281,11 @@ export type MemoryVersion = { version: string; created_at: string | null; kind: 
 export type MemoryEntryDetail = MemoryEntry & { body: string; truncated: boolean; sources: MemorySource[]; versions: MemoryVersion[] }
 export type MemoryVersionDetail = MemoryVersion & { diff: string; diff_truncated: boolean; sources: MemorySource[] }
 export type MemoryPrompt = { session_id: string; block: string | null; bytes: number | null; cap: number; last_resume_at: string | null }
+export type MemoryCompaction = {
+  id: number; session_id: string; started_at: string | null; ended_at: string
+  token_count: number | null; turn: number | null
+}
+export type MemoryCompactions = { items: MemoryCompaction[]; total_90d: number }
 export type MemoryChange =
   | { op: 'accept' | 'resolve' | 'undo'; revision: string; target: string }
   | { op: 'update'; revision: string; target: string; content: string }
@@ -292,6 +297,10 @@ const isMemoryEntry = (row: any): boolean => text(row?.id) && absentOr(row.kind,
 const isSource = (row: any) => text(row?.session_id) && count(row.seq_start) && count(row.seq_end) && nullableText(row.observed_at)
 const isVersion = (row: any): boolean => text(row?.version) && nullableText(row.created_at) && text(row.kind)
   && list(row.operations, (op) => text(op?.type) && flag(op.automatic) && text(op.reason) && list(op.entry_ids, text))
+const isCompaction = (row: any): boolean => count(row?.id) && text(row.session_id)
+  && nullableText(row.started_at) && text(row.ended_at)
+  && (row.token_count === null || count(row.token_count))
+  && (row.turn === null || count(row.turn))
 
 // A refused read carries its code (`turn_running`, `memory_unsupported`, `requests_unsupported`, ...) like a refused write.
 const typedRead = <T,>(prefix: string, path: string, signal: AbortSignal, valid: (body: any) => boolean) =>
@@ -316,6 +325,9 @@ export const readMemoryVersion = (id: string, signal: AbortSignal) => memoryRead
   (body) => isVersion(body) && text(body.diff) && flag(body.diff_truncated) && list(body.sources, isSource))
 export const readMemoryPrompt = (signal: AbortSignal) => memoryRead<MemoryPrompt>('/prompt', signal, (body) => text(body?.session_id)
   && nullableText(body.block) && (body.bytes === null || count(body.bytes)) && count(body.cap) && nullableText(body.last_resume_at))
+export const readMemoryCompactions = (signal: AbortSignal, limit = 50) =>
+  memoryRead<MemoryCompactions>(`/compactions?limit=${limit}`, signal,
+    (body) => list(body?.items, isCompaction) && count(body.total_90d))
 export const changeMemory = (body: MemoryChange) =>
   post<MemoryChangeResult>('/memory/changes', 200, (result) => text(result?.revision) && absentOr(result.entry_id, nullableText), body)
 

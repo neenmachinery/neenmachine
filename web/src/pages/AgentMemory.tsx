@@ -8,6 +8,7 @@ import { Ago } from '../Time'
 import { Button, focusLanding, Glyph, Meter, Note, PageHeader, SearchField, Segmented, StateMessage } from '../ui'
 import { useUrlParams } from '../urlParams'
 import { useRead } from './AgentHistory'
+import { AgentCompactions } from './AgentCompactions'
 import {
   actionButtonStyle, AddEntryForm, code, ConflictGoneRow, type EditingState, endSentence, failure,
   forgetSavedDraft, fullQuote, InlineEditForm, inlineQuote, overviewErrorText, quote, rememberSummary,
@@ -1027,6 +1028,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
         onSettled={markUpdatesSettled}
         home={home} />
       <PromptSection initialOpen={requested === 'prompt'} focusReady={updatesSettled} home={home} />
+      <AgentCompactions />
     </div>
   } else {
     body = <div className="grid gap-0 pb-6">
