@@ -1276,7 +1276,7 @@ try {
           await openSteps(page)
           assert.deepEqual(await overflow(page), [], `${engine.name()} ${width} ${colorScheme}: open steps overflow`)
           assert.deepEqual(await fonts(page), [], `${engine.name()} ${width} ${colorScheme}: open steps fonts`)
-          if (width < 1000) {
+          if (width < 1240) {
             await page.getByRole('button', { name: 'agent panels' }).click()
             await page.getByRole('menuitem', { name: 'legacy history' }).click()
           } else await page.getByRole('link', { name: 'legacy history' }).click()
