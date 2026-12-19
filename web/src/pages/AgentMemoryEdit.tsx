@@ -60,6 +60,7 @@ function truncateWords(text: string, limit = 72): string {
 }
 
 export const quote = (text: string) => `“${truncateWords(text, 72)}”`
+const conflictQuote = (text: string) => `“${truncateWords(text, 120)}”`
 export const endSentence = (quoted: string) => /[.!?…]”$/.test(quoted) ? quoted : `${quoted}.`
 
 const normalizeContent = (text: string) => text.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
@@ -81,6 +82,18 @@ function validateDraft(draft: string): { ok: true; text: string } | { ok: false;
 }
 
 export const actionButtonStyle = 'scroll-mt-[60px] max-[700px]:scroll-mt-[68px] pointer-coarse:scroll-mt-[68px] max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse'
+
+// Scroll a landing row into view below the sticky kind header; tall rows align to the top so their first lines stay visible.
+export function scrollRowIntoView(el: HTMLElement | null) {
+  if (!el) return
+  const region = el.closest('[role="region"]')
+  const regionHeight = region ? region.clientHeight : window.innerHeight
+  const header = el.closest('section')?.querySelector('h2')?.parentElement
+  const headerHeight = header ? header.getBoundingClientRect().height : 0
+  const margin = parseFloat(getComputedStyle(el).scrollMarginTop) || 0
+  const available = regionHeight - Math.max(headerHeight, margin)
+  el.scrollIntoView({ block: el.getBoundingClientRect().height > available ? 'start' : 'nearest' })
+}
 
 const editorTextareaStyle = 'box-border block w-full min-w-0 max-h-64 overflow-y-auto resize-y border border-line-strong bg-canvas px-2.5 py-2 font-mono text-base/[22px] text-fg outline-none placeholder:text-muted focus-visible:border-fg focus-visible:focus-indicator max-[700px]:text-input-touch pointer-coarse:text-input-touch'
 
@@ -203,12 +216,14 @@ export type EditingState = {
   error?: string
   errorReread?: { wantAccept: boolean }
   notice?: string
-  reloadError?: { message: string; wantAccept: boolean }
+  info?: string
+  reloadError?: { message: string; wantAccept: boolean; fromSave: boolean }
   focusTick: number
   conflict?: {
     phase: 'reloading' | 'stale' | 'gone'
     wantAccept: boolean
     rereadOnly?: boolean
+    fromSave?: boolean
   }
 }
 
@@ -220,6 +235,7 @@ export type AddingState = {
   error?: string
   errorReread?: boolean
   notice?: string
+  info?: string
   reloadError?: string
   focusTick: number
   stale?: 'reloading' | 'ready'
@@ -232,6 +248,7 @@ type PendingEditReload = {
   wantAccept: boolean
   cause: 'memory_stale' | 'memory_rejected' | 'reread'
   errorText: string
+  fromSave: boolean
 }
 
 type PendingAddReload = {
@@ -255,10 +272,11 @@ function ByteHint({ text }: { text: string }) {
 }
 
 export function InlineEditForm({
-  editing, detailLoading, canEdit, detailTruncated,
+  editing, currentText, detailLoading, canEdit, detailTruncated,
   onMountChange, onDraftChange, onUseSavedText, onSave, onReadAgain, onRetryReload, onCancel,
 }: {
   editing: EditingState
+  currentText: string
   detailLoading: boolean
   canEdit: boolean
   detailTruncated: boolean
@@ -277,6 +295,7 @@ export function InlineEditForm({
   const pending = editing.automatic && !editing.accepted
   const reloading = editing.conflict?.phase === 'reloading'
   const stale = editing.conflict?.phase === 'stale'
+  const saveAgain = stale && !!editing.conflict?.fromSave
   const busy = !!editing.busy
   const saveBlocked = reloading || detailLoading || !canEdit
 
@@ -307,7 +326,7 @@ export function InlineEditForm({
 
   useEffect(() => {
     if (!stale) return
-    formRef.current?.scrollIntoView({ block: 'nearest' })
+    alertRef.current?.scrollIntoView({ block: 'nearest' })
     alertRef.current?.focus({ preventScroll: true })
   }, [stale])
 
@@ -324,7 +343,7 @@ export function InlineEditForm({
       <label htmlFor={fieldId} className="font-mono text-xs font-medium text-muted">edit memory text</label>
       <ByteHint text={editing.draft} />
     </div>
-    {editing.restoredDraft && <div role="status" className="flex flex-wrap items-center justify-between gap-2 bg-stripe px-2 py-1 font-mono text-sm text-muted wrap-anywhere">
+    {editing.restoredDraft && <div className="flex flex-wrap items-center justify-between gap-2 bg-stripe px-2 py-1 font-mono text-sm text-muted wrap-anywhere">
       <span>restored your unsaved draft</span>
       <Button className={actionButtonStyle} disabled={busy} onClick={() => {
         onUseSavedText()
@@ -336,14 +355,19 @@ export function InlineEditForm({
     {editing.notice && <p role="alert" className="m-0 px-2 py-1 font-mono text-sm text-orange wrap-anywhere">
       {editing.notice}
     </p>}
+    {editing.info && <p role="status" className="m-0 px-2 py-1 font-mono text-sm text-muted wrap-anywhere">
+      {editing.info}
+    </p>}
     {reloading && <p role="status" className="m-0 px-2 py-1 font-mono text-sm text-orange wrap-anywhere">
       {editing.conflict?.rereadOnly
         ? 'reloading current memory…'
         : 'memory changed since you opened it. reloading current memory…'}
     </p>}
     {stale && <p ref={alertRef} tabIndex={-1} role="alert"
-      className="m-0 px-2 py-1 font-mono text-sm text-orange outline-none wrap-anywhere focus:focus-indicator">
-      memory changed since you opened it. the refreshed entry is shown above, and your text is kept below.
+      className="m-0 scroll-mt-[60px] max-[700px]:scroll-mt-[68px] pointer-coarse:scroll-mt-[68px] px-2 py-1 font-mono text-sm text-orange outline-none wrap-anywhere focus:focus-indicator">
+      {currentText.trim()
+        ? `memory changed since you opened it. now: ${conflictQuote(currentText)}`
+        : 'memory changed since you opened it.'}
     </p>}
     {editing.reloadError && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 font-mono text-sm text-danger wrap-anywhere">
       <span>{editing.reloadError.message}</span>
@@ -370,15 +394,15 @@ export function InlineEditForm({
         <Button className={`primary ${actionButtonStyle}`} busy={editing.busy === 'save-accept'}
           disabled={saveBlocked || editing.busy === 'save'}
           onClick={() => onSave(true)}>
-          {editing.busy === 'save-accept' ? 'saving…' : detailLoading ? 'loading…' : stale && editing.conflict?.wantAccept ? 'save and accept again' : 'save and accept'}
+          {editing.busy === 'save-accept' ? 'saving…' : detailLoading ? 'loading…' : saveAgain && editing.conflict?.wantAccept ? 'save and accept again' : 'save and accept'}
         </Button>
         <Button className={actionButtonStyle} busy={editing.busy === 'save'}
           disabled={saveBlocked || editing.busy === 'save-accept'}
           onClick={() => onSave(false)}>
-          {editing.busy === 'save' ? 'saving…' : stale && !editing.conflict?.wantAccept ? 'save again' : 'save'}
+          {editing.busy === 'save' ? 'saving…' : saveAgain && !editing.conflict?.wantAccept ? 'save again' : 'save'}
         </Button>
       </> : <Button type="submit" className={`primary ${actionButtonStyle}`} busy={editing.busy === 'save'} disabled={saveBlocked}>
-        {editing.busy === 'save' ? 'saving…' : detailLoading ? 'loading…' : stale ? 'save again' : 'save'}
+        {editing.busy === 'save' ? 'saving…' : detailLoading ? 'loading…' : saveAgain ? 'save again' : 'save'}
       </Button>}
       <Button className={`ghost ${actionButtonStyle}`} disabled={busy} onClick={onCancel}>cancel</Button>
     </div>
@@ -441,6 +465,9 @@ export function ConflictGoneRow({ editing, addableKinds, onMountChange, onDraftC
       className="relative z-[1] -mt-px grid scroll-mt-[60px] max-[700px]:scroll-mt-20 gap-2.5 border border-line-strong bg-stripe px-gutter py-3 outline-none focus:focus-indicator focus:-outline-offset-2">
       {editing.notice && <p role="alert" className="m-0 px-2 py-1 font-mono text-sm text-orange wrap-anywhere">
         {editing.notice}
+      </p>}
+      {editing.info && <p role="status" className="m-0 px-2 py-1 font-mono text-sm text-muted wrap-anywhere">
+        {editing.info}
       </p>}
       <p role="alert" className="m-0 px-2 py-1 font-mono text-sm text-orange wrap-anywhere">
         {reloading
@@ -538,6 +565,9 @@ export function AddEntryForm({ adding, onMountChange, onDraftChange, onSubmit, o
     {adding.notice && <p role="alert" className="m-0 px-2 py-1 font-mono text-sm text-orange wrap-anywhere">
       {adding.notice}
     </p>}
+    {adding.info && <p role="status" className="m-0 px-2 py-1 font-mono text-sm text-muted wrap-anywhere">
+      {adding.info}
+    </p>}
     {reloading && <p role="status" className="m-0 px-2 py-1 font-mono text-sm text-orange wrap-anywhere">
       {adding.rereadOnly
         ? 'reloading current memory…'
@@ -633,6 +663,7 @@ export function useMemoryEditor({
               reloadError: undefined,
               error: undefined,
               errorReread: undefined,
+              info: 'read again. your text is kept.',
             }
           }
           if (editWait.cause === 'memory_rejected') {
@@ -644,6 +675,7 @@ export function useMemoryEditor({
               reloadError: undefined,
               error: editWait.errorText,
               errorReread: undefined,
+              info: undefined,
             }
           }
           return {
@@ -651,13 +683,15 @@ export function useMemoryEditor({
             automatic: fresh.automatic,
             accepted: fresh.accepted,
             reloadError: undefined,
-            conflict: { phase: 'stale', wantAccept: editWait.wantAccept },
+            info: undefined,
+            conflict: { phase: 'stale', wantAccept: editWait.wantAccept, fromSave: editWait.fromSave },
           }
         }
         return {
           ...current,
           reloadError: undefined,
-          conflict: { phase: 'gone', wantAccept: editWait.wantAccept },
+          info: editWait.cause === 'reread' ? 'read again. your text is kept.' : undefined,
+          conflict: { phase: 'gone', wantAccept: editWait.wantAccept, fromSave: editWait.fromSave },
         }
       })
     } else if (!editWait) {
@@ -670,7 +704,8 @@ export function useMemoryEditor({
             reloadError: undefined,
             error: undefined,
             errorReread: undefined,
-            conflict: { phase: 'gone', wantAccept: current.conflict?.wantAccept ?? false },
+            info: undefined,
+            conflict: { phase: 'gone', wantAccept: current.conflict?.wantAccept ?? false, fromSave: current.conflict?.fromSave ?? false },
           }
         }
         forgetSavedDraft(current.entryId)
@@ -688,6 +723,7 @@ export function useMemoryEditor({
           errorReread: undefined,
           rereadOnly: undefined,
           stale: addWait.cause === 'reread' ? undefined : 'ready',
+          info: addWait.cause === 'reread' ? 'read again. your text is kept.' : undefined,
         }
         : current)
     }
@@ -700,7 +736,7 @@ export function useMemoryEditor({
       pendingEditReloadRef.current = null
       const message = overviewErrorText(overviewCause).message
       setEditing((current) => current && current.entryId === editWait.entryId
-        ? { ...current, conflict: undefined, reloadError: { message, wantAccept: editWait.wantAccept } }
+        ? { ...current, conflict: undefined, info: undefined, reloadError: { message, wantAccept: editWait.wantAccept, fromSave: editWait.fromSave } }
         : current)
     }
     const addWait = pendingAddReloadRef.current
@@ -708,7 +744,7 @@ export function useMemoryEditor({
       pendingAddReloadRef.current = null
       const message = overviewErrorText(overviewCause).message
       setAdding((current) => current && current.kindKey === addWait.kindKey
-        ? { ...current, stale: undefined, rereadOnly: undefined, reloadError: message }
+        ? { ...current, stale: undefined, rereadOnly: undefined, info: undefined, reloadError: message }
         : current)
     }
   }, [overviewError, overviewCause])
@@ -722,6 +758,21 @@ export function useMemoryEditor({
       if (body === current.original) {
         return { ...current, automatic: entry.automatic, accepted: entry.accepted }
       }
+      if (body === current.draft || body === normalizeContent(current.draft)) {
+        forgetSavedDraft(current.entryId)
+        return {
+          ...current,
+          original: body,
+          draft: body,
+          restoredDraft: false,
+          automatic: entry.automatic,
+          accepted: entry.accepted,
+          conflict: undefined,
+          reloadError: undefined,
+          error: undefined,
+          errorReread: undefined,
+        }
+      }
       const dirty = current.draft !== current.original || !!current.restoredDraft || current.conflict !== undefined || current.reloadError !== undefined
       if (!dirty) {
         return {
@@ -730,6 +781,7 @@ export function useMemoryEditor({
           draft: body,
           automatic: entry.automatic,
           accepted: entry.accepted,
+          info: 'updated to the current text',
         }
       }
       return {
@@ -740,7 +792,12 @@ export function useMemoryEditor({
         reloadError: undefined,
         error: undefined,
         errorReread: undefined,
-        conflict: { phase: 'stale', wantAccept: current.conflict?.wantAccept ?? false },
+        info: undefined,
+        conflict: {
+          phase: 'stale',
+          wantAccept: current.conflict?.wantAccept ?? false,
+          fromSave: current.conflict?.fromSave ?? false,
+        },
       }
     })
   }, [])
@@ -775,6 +832,7 @@ export function useMemoryEditor({
     const hasRestored = saved !== undefined && saved !== fullBody
     const draft = hasRestored ? saved : fullBody
     if (saved === fullBody) forgetSavedDraft(entry.id)
+    if (hasRestored) setAnnouncement('restored your unsaved draft.')
     setEditing({
       entryId: entry.id,
       kindKey,
@@ -802,6 +860,7 @@ export function useMemoryEditor({
         error: undefined,
         errorReread: undefined,
         notice: undefined,
+        info: undefined,
       }
     })
   }
@@ -809,6 +868,7 @@ export function useMemoryEditor({
   const onUseSavedText = () => {
     if (!editing || editing.busy) return
     forgetSavedDraft(editing.entryId)
+    setAnnouncement((a) => a === 'restored your unsaved draft.' ? '' : a)
     setEditing((current) => current
       ? {
         ...current,
@@ -817,6 +877,7 @@ export function useMemoryEditor({
         error: undefined,
         errorReread: undefined,
         notice: undefined,
+        info: undefined,
       }
       : current)
   }
@@ -826,6 +887,7 @@ export function useMemoryEditor({
     if (blockIfDirty()) return
     pendingEditReloadRef.current = null
     forgetSavedDraft(entryId)
+    setAnnouncement((a) => a === 'restored your unsaved draft.' ? '' : a)
     setEditing(undefined)
     setExpandedIds((current) => {
       const next = new Set(current)
@@ -834,7 +896,7 @@ export function useMemoryEditor({
     })
     requestAnimationFrame(() => {
       if (toggleRef.current?.isConnected) {
-        toggleRef.current.scrollIntoView({ block: 'nearest' })
+        scrollRowIntoView(toggleRef.current)
         focusLanding(toggleRef.current)
       }
     })
@@ -851,13 +913,14 @@ export function useMemoryEditor({
       }
     }
     pendingEditReloadRef.current = null
+    setAnnouncement((a) => a === 'restored your unsaved draft.' ? '' : a)
     setEditing(undefined)
     requestAnimationFrame(() => {
       if (editButtonRef?.current?.isConnected) {
         editButtonRef.current.scrollIntoView({ block: 'nearest' })
         focusLanding(editButtonRef.current)
       } else if (toggleRef?.current?.isConnected) {
-        toggleRef.current.scrollIntoView({ block: 'nearest' })
+        scrollRowIntoView(toggleRef.current)
         focusLanding(toggleRef.current)
       } else if (kindKey && kindHeadingRefs.current.get(kindKey)?.isConnected) {
         const heading = kindHeadingRefs.current.get(kindKey)!
@@ -869,7 +932,7 @@ export function useMemoryEditor({
     })
   }
 
-  const startEditReload = (wantAccept: boolean, cause: 'memory_stale' | 'memory_rejected' | 'reread', errorText = '') => {
+  const startEditReload = (wantAccept: boolean, cause: 'memory_stale' | 'memory_rejected' | 'reread', fromSave: boolean, errorText = '') => {
     if (!editing || editing.busy) return
     pendingEditReloadRef.current = {
       prevOverview: overview,
@@ -877,6 +940,7 @@ export function useMemoryEditor({
       wantAccept,
       cause,
       errorText,
+      fromSave,
     }
     setEditing((current) => current && current.entryId === editing.entryId
       ? {
@@ -885,7 +949,8 @@ export function useMemoryEditor({
         reloadError: undefined,
         error: undefined,
         errorReread: undefined,
-        conflict: { phase: 'reloading', wantAccept, rereadOnly: cause === 'reread' },
+        info: undefined,
+        conflict: { phase: 'reloading', wantAccept, rereadOnly: cause === 'reread', fromSave },
       }
       : current)
     reread()
@@ -893,12 +958,12 @@ export function useMemoryEditor({
 
   const onRetryEditReload = () => {
     if (!editing?.reloadError || editing.busy) return
-    startEditReload(editing.reloadError.wantAccept, 'memory_stale')
+    startEditReload(editing.reloadError.wantAccept, 'memory_stale', editing.reloadError.fromSave)
   }
 
   const onReadAgainEdit = () => {
     if (!editing || editing.busy) return
-    startEditReload(editing.errorReread?.wantAccept ?? false, 'reread')
+    startEditReload(editing.errorReread?.wantAccept ?? false, 'reread', false)
   }
 
   const onSaveEdit = async (acceptAfter: boolean) => {
@@ -910,7 +975,7 @@ export function useMemoryEditor({
       return
     }
     const target = editing
-    setEditing({ ...target, busy: acceptAfter ? 'save-accept' : 'save', error: undefined, errorReread: undefined, notice: undefined, reloadError: undefined })
+    setEditing({ ...target, busy: acceptAfter ? 'save-accept' : 'save', error: undefined, errorReread: undefined, notice: undefined, info: undefined, reloadError: undefined })
     setStatus(undefined)
     try {
       const updated = await changeMemory({ op: 'update', revision, target: target.entryId, content: checked.text })
@@ -963,9 +1028,10 @@ export function useMemoryEditor({
           wantAccept: acceptAfter,
           cause: refusal,
           errorText: info.text,
+          fromSave: true,
         }
         setEditing((current) => current && current.entryId === target.entryId
-          ? { ...current, busy: false, error: undefined, errorReread: undefined, conflict: { phase: 'reloading', wantAccept: acceptAfter } }
+          ? { ...current, busy: false, error: undefined, errorReread: undefined, info: undefined, conflict: { phase: 'reloading', wantAccept: acceptAfter, fromSave: true } }
           : current)
         reread()
         return
@@ -985,7 +1051,7 @@ export function useMemoryEditor({
       return
     }
     const target = editing
-    setEditing({ ...target, busy: 'add-new', error: undefined, errorReread: undefined, notice: undefined, reloadError: undefined })
+    setEditing({ ...target, busy: 'add-new', error: undefined, errorReread: undefined, notice: undefined, info: undefined, reloadError: undefined })
     try {
       const added = await changeMemory({ op: 'add', revision, kind: targetKindKey, content: checked.text })
       noteRevision(added.revision)
@@ -1006,9 +1072,10 @@ export function useMemoryEditor({
           wantAccept: false,
           cause: 'memory_stale',
           errorText: '',
+          fromSave: true,
         }
         setEditing((current) => current && current.entryId === target.entryId
-          ? { ...current, busy: false, error: undefined, errorReread: undefined, conflict: { phase: 'reloading', wantAccept: false } }
+          ? { ...current, busy: false, error: undefined, errorReread: undefined, info: undefined, conflict: { phase: 'reloading', wantAccept: false, fromSave: true } }
           : current)
         reread()
         return
@@ -1030,7 +1097,7 @@ export function useMemoryEditor({
   }
 
   const onDraftChangeAdd = (draft: string) => {
-    setAdding((current) => current ? { ...current, draft, error: undefined, errorReread: undefined, notice: undefined } : current)
+    setAdding((current) => current ? { ...current, draft, error: undefined, errorReread: undefined, notice: undefined, info: undefined } : current)
   }
 
   const onCancelAdd = () => {
@@ -1057,6 +1124,7 @@ export function useMemoryEditor({
         reloadError: undefined,
         error: undefined,
         errorReread: undefined,
+        info: undefined,
         stale: 'reloading',
         rereadOnly: cause === 'reread',
       }
@@ -1083,7 +1151,7 @@ export function useMemoryEditor({
       return
     }
     const target = adding
-    setAdding({ ...target, busy: true, error: undefined, errorReread: undefined, notice: undefined, reloadError: undefined })
+    setAdding({ ...target, busy: true, error: undefined, errorReread: undefined, notice: undefined, info: undefined, reloadError: undefined })
     try {
       const added = await changeMemory({ op: 'add', revision, kind: target.kindKey, content: checked.text })
       noteRevision(added.revision)
@@ -1099,7 +1167,7 @@ export function useMemoryEditor({
       if (code(err) === 'memory_stale') {
         pendingAddReloadRef.current = { prevOverview: overview, kindKey: target.kindKey, cause: 'memory_stale' }
         setAdding((current) => current && current.kindKey === target.kindKey
-          ? { ...current, busy: false, error: undefined, errorReread: undefined, stale: 'reloading', rereadOnly: undefined }
+          ? { ...current, busy: false, error: undefined, errorReread: undefined, info: undefined, stale: 'reloading', rereadOnly: undefined }
           : current)
         reread()
         return
@@ -1108,6 +1176,19 @@ export function useMemoryEditor({
         ? { ...current, busy: false, error: info.text, errorReread: info.reread || undefined }
         : current)
     }
+  }
+
+  const focusOpenEditor = () => {
+    if (!openEditorMountedRef.current) return false
+    if (editing) {
+      setEditing((current) => current ? { ...current, focusTick: current.focusTick + 1 } : current)
+      return true
+    }
+    if (adding) {
+      setAdding((current) => current ? { ...current, focusTick: current.focusTick + 1 } : current)
+      return true
+    }
+    return false
   }
 
   const editingGone = editing && !entriesById.has(editing.entryId)
@@ -1119,6 +1200,7 @@ export function useMemoryEditor({
     editing,
     adding,
     editingGone,
+    focusOpenEditor,
     setOpenEditorMounted,
     onDetailBodyLoaded,
     onStartEdit,

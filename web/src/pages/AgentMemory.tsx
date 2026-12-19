@@ -11,7 +11,7 @@ import { useRead } from './AgentHistory'
 import {
   actionButtonStyle, AddEntryForm, code, ConflictGoneRow, type EditingState, endSentence, failure,
   forgetSavedDraft, fullQuote, InlineEditForm, inlineQuote, overviewErrorText, quote, rememberSummary,
-  seenSummaries, type StatusBanner, useMemoryEditor, type WriteError, writeErrorText,
+  scrollRowIntoView, seenSummaries, type StatusBanner, useMemoryEditor, type WriteError, writeErrorText,
 } from './AgentMemoryEdit'
 import {
   changeMemory, MainRefusal, type MemoryEntry, type MemoryEntryDetail, type MemoryOperation, type MemoryOverview,
@@ -240,7 +240,14 @@ type DisplayKind = {
   name: string
   description: string
   entries: MemoryEntry[]
+  matchCount: number
+  keptEntryId?: string
   addable: boolean
+}
+
+const entryMatches = (entry: MemoryEntry, terms: string[]) => {
+  const hay = entry.summary.toLowerCase()
+  return terms.every((term) => hay.includes(term))
 }
 
 function ExpandedEntry({
@@ -274,41 +281,45 @@ function ExpandedEntry({
   onRequestDelete: (target: DeleteTarget) => void
 }) {
   const truncatedNoteId = useId()
-  // Keyed on entry.id + overviewRevision + detailAttempt: clears loaded body synchronously on revision change or save.
-  const { value, error, retry, cause } = useRead<MemoryEntryDetail>(
+  // Keyed on entry.id + overviewRevision + detailAttempt: clears fresh `value` synchronously on revision change or save,
+  // while `latest` keeps the previous detail on screen (dimmed, aria-busy) until the refetch arrives.
+  const { value, latest, error, retry, cause } = useRead<MemoryEntryDetail>(
     (signal) => readMemoryEntry(entry.id, signal),
     `${entry.id}-${overviewRevision}-${detailAttempt}`,
   )
   const isEditing = editing?.entryId === entry.id
   const detailLoading = !value && !error
+  const shown = value ?? (latest?.id === entry.id ? latest : undefined)
+  const refreshing = detailLoading && !!shown
   const canEdit = !!value && !value.truncated
-  const hasExtraBody = value ? ((value.body && value.body !== entry.summary) || value.truncated) : false
+  const showTruncatedNote = !error && !!shown?.truncated
+  const hasExtraBody = shown ? ((shown.body && shown.body !== entry.summary) || shown.truncated) : false
 
   useEffect(() => {
-    if (value && isEditing) onDetailBodyLoaded(entry, value.body)
-  }, [value, isEditing, entry, onDetailBodyLoaded])
+    if (value && isEditing && !editing?.busy) onDetailBodyLoaded(entry, value.body)
+  }, [value, isEditing, editing?.busy, entry, onDetailBodyLoaded])
 
   return <div id={detailId} className="grid gap-3 border-x border-b border-line-strong bg-stripe px-gutter py-3 ps-[calc(var(--spacing-gutter)+24px)]">
     <p className="m-0 font-mono text-sm text-muted wrap-anywhere [&_time]:text-sm">
       {stateLabel}{entry.updated_at && <> · updated <Ago iso={entry.updated_at} /></>}
     </p>
     {error ? <ReadFailure error={cause} what="entry details" retry={retry} focus={() => toggleRef.current?.focus()} />
-      : !value ? <p className="m-0 text-sm text-muted">loading details…</p>
-      : <div className="grid gap-3">
+      : !shown ? <p className="m-0 text-sm text-muted">loading details…</p>
+      : <div aria-busy={refreshing || undefined} className={`grid gap-3${refreshing ? ' opacity-60' : ''}`}>
         {hasExtraBody && <div className="grid gap-1">
           <h4 className="m-0 font-mono text-xs font-medium text-muted">full text</h4>
           <p className="m-0 whitespace-pre-wrap font-mono text-base/[22px] text-fg wrap-anywhere">
-            {value.body}{value.truncated && <span className="text-muted"> (shortened by engine)</span>}
+            {shown.body}{shown.truncated && <span className="text-muted"> (shortened by engine)</span>}
           </p>
         </div>}
         <div className="grid gap-1">
           <h4 className="m-0 font-mono text-xs font-medium text-muted">source</h4>
-          <Sources sources={value.sources} />
+          <Sources sources={shown.sources} />
         </div>
-        {!!value.versions.length && <div className="grid gap-1">
+        {!!shown.versions.length && <div className="grid gap-1">
           <h4 className="m-0 font-mono text-xs font-medium text-muted">history</h4>
           <ol className="m-0 grid list-none gap-1 p-0 text-sm text-muted [&_time]:text-sm">
-            {value.versions.map((version) => <li key={version.version} className="wrap-anywhere">
+            {shown.versions.map((version) => <li key={version.version} className="wrap-anywhere">
               <span className="text-fg">{versionHeadline(version)}</span>
               {version.created_at && <> · <Ago iso={version.created_at} /></>}
               {versionSummary(version) && (version.kind === 'update' || version.kind === 'entry-update') && <> · {versionSummary(version)}</>}
@@ -316,14 +327,15 @@ function ExpandedEntry({
           </ol>
         </div>}
       </div>}
-    {isEditing ? <InlineEditForm editing={editing} detailLoading={detailLoading} canEdit={canEdit} detailTruncated={!!value?.truncated}
+    {isEditing ? <InlineEditForm editing={editing} currentText={value?.body ?? entry.summary} detailLoading={detailLoading}
+      canEdit={canEdit} detailTruncated={showTruncatedNote}
       onMountChange={onMountEditor} onDraftChange={onDraftChange} onUseSavedText={onUseSavedText}
       onSave={onSaveEdit} onReadAgain={onReadAgain} onRetryReload={onRetryReload}
       onCancel={() => onCancelEdit(editButtonRef, toggleRef)} />
       : <div className="flex flex-wrap items-center gap-2 pt-1">
         <Button ref={editButtonRef} className={actionButtonStyle} disabled={locked || !canEdit}
           aria-busy={detailLoading || undefined}
-          aria-describedby={value?.truncated ? truncatedNoteId : undefined}
+          aria-describedby={showTruncatedNote ? truncatedNoteId : undefined}
           aria-label={detailLoading ? `loading… ${quote(entry.summary)}` : `edit ${quote(entry.summary)}`}
           onClick={() => { if (value && !value.truncated) onStartEdit(entry, kindKey, kindName, index, value.body) }}>
           {detailLoading ? 'loading…' : 'edit'}
@@ -337,7 +349,7 @@ function ExpandedEntry({
           onClick={(event) => openDialog(event, () => onRequestDelete({ entry, kindKey, index }))}>
           delete
         </Button>
-        {value?.truncated && <span id={truncatedNoteId} className="text-sm text-muted wrap-anywhere">
+        {showTruncatedNote && <span id={truncatedNoteId} className="text-sm text-muted wrap-anywhere">
           this entry is too long to edit here.
         </span>}
       </div>}
@@ -345,7 +357,7 @@ function ExpandedEntry({
 }
 
 function EntryRow({
-  entry, kindKey, kindName, index, busyId, expanded, overviewRevision, detailAttempt, editing,
+  entry, kindKey, kindName, index, busyId, expanded, keptForEdit, overviewRevision, detailAttempt, editing,
   registerToggle, onToggleOpen, onToggleEditingRow, onMountEditor, onDetailBodyLoaded, onStartEdit, onDraftChange,
   onUseSavedText, onSaveEdit, onReadAgain, onRetryReload, onCancelEdit, onAccept, onRequestDelete,
 }: {
@@ -355,6 +367,7 @@ function EntryRow({
   index: number
   busyId: string | null
   expanded: boolean
+  keptForEdit?: boolean
   overviewRevision: string
   detailAttempt: number
   editing: EditingState | undefined
@@ -385,6 +398,9 @@ function EntryRow({
     : 'saved manually'
 
   return <li className="min-w-0">
+    {keptForEdit && <p className="m-0 border-b border-line-soft bg-stripe px-gutter py-1 font-mono text-xs text-muted wrap-anywhere">
+      shown because you are editing it
+    </p>}
     <button ref={(el) => { toggleRef.current = el; registerToggle(entry.id, el) }}
       type="button" aria-expanded={open} aria-controls={open ? detailId : undefined}
       className={rowToggleStyle} onClick={() => {
@@ -830,7 +846,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
       pendingFocusEntryIdRef.current = null
       const toggle = rowToggleRefs.current.get(pendingId)
       if (toggle) {
-        toggle.scrollIntoView({ block: 'nearest' })
+        scrollRowIntoView(toggle)
         focusLanding(toggle)
       }
     }
@@ -872,13 +888,14 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
     const legacyEntries = overview.other.filter((entry) => !entry.kind || entry.kind === 'legacy')
     const unknownEntries = overview.other.filter((entry) => !!entry.kind && entry.kind !== 'legacy')
     const base: DisplayKind[] = [
-      ...overview.kinds.map((kind) => ({ ...kind, addable: true })),
+      ...overview.kinds.map((kind) => ({ ...kind, matchCount: kind.entries.length, addable: true })),
       ...(legacyEntries.length > 0 || inlineDeleted?.kindKey === 'legacy' || editor.editing?.kindKey === 'legacy'
         ? [{
           key: 'legacy',
           name: 'Legacy',
           description: 'Whole-kind documents saved outside individual entries.',
           entries: legacyEntries,
+          matchCount: legacyEntries.length,
           addable: false,
         }] : []),
       ...(unknownEntries.length > 0 || inlineDeleted?.kindKey === 'other' || editor.editing?.kindKey === 'other'
@@ -887,23 +904,35 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
           name: 'Other',
           description: 'Saved entries not assigned to a kind.',
           entries: unknownEntries,
+          matchCount: unknownEntries.length,
           addable: false,
         }] : []),
-    ].map((kind) => inlineDeleted ? { ...kind, entries: kind.entries.filter((entry) => entry.id !== inlineDeleted.entryId) } : kind)
+    ].map((kind) => {
+      const entries = inlineDeleted ? kind.entries.filter((entry) => entry.id !== inlineDeleted.entryId) : kind.entries
+      return { ...kind, entries, matchCount: entries.length }
+    })
     if (!terms.length) return base
     return base
-      .map((kind) => ({
-        ...kind,
-        entries: kind.entries.filter((entry) => {
-          if (editor.editing?.entryId === entry.id) return true
-          const hay = entry.summary.toLowerCase()
-          return terms.every((term) => hay.includes(term))
-        }),
-      }))
+      .map((kind) => {
+        let matchCount = 0
+        let keptEntryId: string | undefined
+        const entries = kind.entries.filter((entry) => {
+          if (entryMatches(entry, terms)) {
+            matchCount++
+            return true
+          }
+          if (editor.editing?.entryId === entry.id) {
+            keptEntryId = entry.id
+            return true
+          }
+          return false
+        })
+        return { ...kind, entries, matchCount, keptEntryId }
+      })
       .filter((kind) => kind.entries.length > 0 || inlineDeleted?.kindKey === kind.key || editor.editing?.kindKey === kind.key || editor.adding?.kindKey === kind.key)
   }, [overview, terms, inlineDeleted, editor.editing?.entryId, editor.editing?.kindKey, editor.adding?.kindKey])
 
-  const matched = useMemo(() => groups.reduce((sum, kind) => sum + kind.entries.length, 0), [groups])
+  const matched = useMemo(() => groups.reduce((sum, kind) => sum + kind.matchCount, 0), [groups])
 
   const toggleExpanded = (id: string) => {
     setExpandedIds((current) => {
@@ -924,7 +953,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
       noteRevision(nextRevision)
       setAnnouncement(`accepted ${endSentence(quote(entry.summary))}`)
       if (toggle) {
-        toggle.scrollIntoView({ block: 'nearest' })
+        scrollRowIntoView(toggle)
         focusLanding(toggle)
       }
       reread()
@@ -967,7 +996,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
       ? kind.entries[Math.min(target.index, kind.entries.length - 1)]
       : undefined
     const nextToggle = nextEntry ? rowToggleRefs.current.get(nextEntry.id) : undefined
-    if (nextToggle?.isConnected) { nextToggle.scrollIntoView({ block: 'nearest' }); focusLanding(nextToggle); return }
+    if (nextToggle?.isConnected) { scrollRowIntoView(nextToggle); focusLanding(nextToggle); return }
     const heading = kindHeadingRefs.current.get(target.kindKey)
     if (heading?.isConnected) { heading.scrollIntoView({ block: 'nearest' }); focusLanding(heading); return }
     home()
@@ -1012,7 +1041,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
           ? 'nothing is saved yet. as you talk with the agent, it saves facts about you here on this host only.'
           : 'nothing is saved yet. saved facts stay on this host only.'}
       </Note>}
-      {trimmed && matched === 0 && !inlineDeleted && !editor.editingGone && !editor.adding ? <StateMessage message={`no saved entries match “${trimmed}”.`}
+      {trimmed && matched === 0 && !inlineDeleted && !editor.editing && !editor.adding ? <StateMessage message={`no saved entries match “${trimmed}”.`}
         action={<Button onClick={() => setQuery('')}>clear search</Button>} />
         : groups.map((kind) => {
           const deletedHere = inlineDeleted?.kindKey === kind.key ? inlineDeleted : undefined
@@ -1020,7 +1049,8 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
           const addingHere = editor.adding?.kindKey === kind.key ? editor.adding : undefined
           const rows: ReactNode[] = kind.entries.map((entry, idx) =>
             <EntryRow key={entry.id} entry={entry} kindKey={kind.key} kindName={kind.name} index={idx}
-              busyId={busyId} expanded={expandedIds.has(entry.id)} overviewRevision={overview.revision} detailAttempt={detailAttempt}
+              busyId={busyId} expanded={expandedIds.has(entry.id)} keptForEdit={kind.keptEntryId === entry.id}
+              overviewRevision={overview.revision} detailAttempt={detailAttempt}
               editing={editor.editing?.entryId === entry.id ? editor.editing : undefined}
               registerToggle={registerToggle} onToggleOpen={toggleExpanded}
               onToggleEditingRow={editor.onToggleEditingRow}
@@ -1056,7 +1086,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
             <div className={sectionHeaderStyle}>
               <h2 id={`memory-kind-${kind.key}`} ref={(el) => registerKindHeading(kind.key, el)} tabIndex={-1}
                 className="m-0 shrink-0 font-mono text-sm font-medium text-fg outline-none scroll-mt-[60px] max-[700px]:scroll-mt-16 focus-visible:focus-indicator">
-                {kind.name} <span className="font-normal text-muted tabular-nums">{kind.entries.length}</span>
+                {kind.name} <span className="font-normal text-muted tabular-nums">{kind.matchCount}</span>
               </h2>
               {kind.description && <span className="min-w-0 text-xs text-muted wrap-anywhere max-[700px]:hidden">{kind.description}</span>}
               {kind.addable && <Button compact ref={(el) => registerAddButton(kind.key, el)}
@@ -1119,7 +1149,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
         status.tone === 'danger' ? 'text-danger' : status.tone === 'warn' ? 'text-orange' : 'text-fg'}`}>
       <span className="min-w-0 wrap-anywhere">{status.text}</span>
       <span className="flex shrink-0 items-center gap-2">
-        {status.reread && <Button className={actionButtonStyle} onClick={() => { setStatus(undefined); home(); reread() }}>read again</Button>}
+        {status.reread && <Button className={actionButtonStyle} onClick={() => { setStatus(undefined); if (!editor.focusOpenEditor()) home(); reread() }}>read again</Button>}
         <Button className={`ghost ${actionButtonStyle}`} aria-label="dismiss status" onClick={() => { setStatus(undefined); home() }}>dismiss</Button>
       </span>
     </p>}
