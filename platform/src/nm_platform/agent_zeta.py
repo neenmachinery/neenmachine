@@ -15,7 +15,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from nm_core.agent import ACCOUNT_PROVIDERS, socket_path, workspace_path
+from nm_core.agent import (
+    ACCOUNT_PROVIDERS,
+    socket_path,
+    workspace_path,
+    zeta_environment,
+)
 
 from .render import agent_plist
 
@@ -116,16 +121,6 @@ def _service(repo, step, value, *, timeout):
     if not valid:
         raise failure("returned an invalid result")
     return result
-
-
-def _environment(data):
-    home = data / "agent" / "zeta"
-    return {
-        "ZETA_HOME": str(home),
-        "ZETA_ACCOUNT_HOME": str(data / "agent" / "accounts"),
-        "HOME": str(data / "agent" / "home"),
-        "PATH": "/usr/bin:/bin",
-    }
 
 
 # Storage writer epoch for zeta.rev. A pin that changes it must review rollout.
@@ -287,7 +282,7 @@ def _private_zeta(repo, data):
     ):
         raise ValueError("pinned zeta is not provisioned; run bin/nm up agent first")
     _verify_release(release, release.name)
-    env = _environment(data)
+    env = zeta_environment(data)
     _check_storage(repo, Path(env["ZETA_HOME"]))
     for name in ("ZETA_HOME", "ZETA_ACCOUNT_HOME", "HOME"):
         private(Path(env[name]))
@@ -298,7 +293,7 @@ def launch(executable, data, provider, model):
     socket = socket_path(data)
     if len(os.fsencode(socket)) >= 104:
         raise ValueError("NM_DATA_DIR is too long for the agent Unix socket")
-    env = _environment(data)
+    env = zeta_environment(data)
     cwd = workspace_path(data)
     args = [
         str(executable),
@@ -470,7 +465,7 @@ def scratch_check(repo, executable, settings, provider, model, replace):
 
 
 def activate(repo, uv, jobs, inspected, data, logs, port, replace):
-    _check_storage(repo, Path(_environment(data)["ZETA_HOME"]))
+    _check_storage(repo, Path(zeta_environment(data)["ZETA_HOME"]))
     path, state = inspected
     previous = path.read_bytes() if path.exists() else None
     installed = None

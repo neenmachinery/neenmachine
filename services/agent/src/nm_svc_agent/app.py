@@ -1,6 +1,7 @@
 """The agent HTTP service. The inbox owns one resident zeta session."""
 
 import asyncio
+import logging
 import os
 from contextlib import asynccontextmanager
 
@@ -10,20 +11,25 @@ from nm_core.config import data_dir
 from nm_core.manifest import LOOPBACK, discover
 from nm_core.web import REPO_ROOT, install_guard
 
-from . import redaction
+from . import redaction, watchers
 from .imessage import API_KEY_ENV, ENABLED_ENV, LINE_ENV, SENDERS_ENV
 from .main_api import router
 from .main_service import MainThreadService
 from .main_thread import MainThread
 from .tools import MCP_PATH, Tools
+from .watch_runner import Activity, Judge, Runner
 from .webhook import SECRET_ENV
+
+_LOG = logging.getLogger("nm_core.agent.watch")
 
 
 @asynccontextmanager
 async def lifespan(app):
     await asyncio.to_thread(redaction.load)
     thread = await MainThread.open()
-    tools = Tools({m.name: m for m in await asyncio.to_thread(discover, REPO_ROOT)})
+    manifests = {m.name: m for m in await asyncio.to_thread(discover, REPO_ROOT)}
+    tools = Tools(manifests)
+    await asyncio.to_thread(watchers.initialize)
     revision = (await asyncio.to_thread((REPO_ROOT / "zeta.rev").read_text)).strip()
     service = await MainThreadService.open(
         thread, socket_path(data_dir()), tools=tools, revision=revision
@@ -36,6 +42,19 @@ async def lifespan(app):
     stop = asyncio.Event()
     task = asyncio.create_task(service.run(stop))
     channel = asyncio.create_task(service.imessage.run(stop))
+    tasks = [task, channel]
+    # The watcher runner hands hits to the main thread. Until a deliverer is
+    # wired here (`MainThread.enqueue_host_event`, NM-262), it does not run:
+    # no polling without a place to deliver.
+    deliver = None
+    activity = manifests.get("activity")
+    if deliver is not None and activity is None:
+        _LOG.warning("no activity service: the watcher runner does not run")
+    elif deliver is not None:
+        runner = Runner(
+            Activity(activity), deliver, Judge.hosted(REPO_ROOT, data_dir())
+        )
+        tasks.append(asyncio.create_task(runner.run(stop)))
     try:
         yield
     finally:
@@ -43,8 +62,10 @@ async def lifespan(app):
             webhooks.close()
             webhooks.close_clients()
         stop.set()
-        channel.cancel()
-        await asyncio.gather(task, channel, return_exceptions=True)
+        # The channel and the runner can wait long on the network or a judge.
+        for waiting in tasks[1:]:
+            waiting.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         if webhooks is not None:
             await webhooks.wait_closed()
 
