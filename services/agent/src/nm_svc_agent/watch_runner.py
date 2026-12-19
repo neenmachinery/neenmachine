@@ -359,6 +359,8 @@ class Runner:
             "activity_id": event["id"],
             "source": event["source"],
             "external_id": event["external_id"],
+            "kind": event.get("kind"),
+            "title": (event.get("title") or "")[: watchers.MAX_FIELD] or None,
         }
         if watcher.get("open_key") is not None:
             rule = watchers.OpenKey.model_validate(watcher["open_key"])
