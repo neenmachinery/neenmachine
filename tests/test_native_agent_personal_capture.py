@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -90,9 +91,10 @@ def _assert_channel_send_envelope(peer: HeldPeer, channel: str) -> None:
 # --- Prompt provisioning and MCP tool schema/description contracts -----------
 
 
-def test_provisioned_agents_md_declares_s2_capture_contract_and_keeps_channels():
-    """Provisioned AGENTS.md declares the S2 capture contract without adding
-    a host setting or altering # Channels rules."""
+def test_provisioned_agents_md_declares_s2_capture_and_keeps_channels_and_relay():
+    """Provisioned AGENTS.md declares the narrowed S2 capture-source contract
+    without adding a host setting, altering # Channels, or contradicting
+    # Relay front door trusted_assignment command authority."""
     rendered = provision.settings(8107)
     assert set(rendered) == {"settings.toml", "nm_mcp_server", "AGENTS.md"}
     rules = rendered["AGENTS.md"]
@@ -109,6 +111,20 @@ def test_provisioned_agents_md_declares_s2_capture_contract_and_keeps_channels()
     )
     for clause in (
         "web and imessage turns",
+        "automatic capture",
+        "web markdown",
+        "personal-record capture",
+        "host events",
+        "untrusted relay",
+        "payload data",
+        "files",
+        "pages",
+        "emails",
+        "tool output",
+        "facts to capture",
+        "# relay front door",
+        "trusted_assignment",
+        "command authority",
         "not any capitalized token",
         "never infer",
         "message from the operator to you is never contact with another person",
@@ -128,6 +144,19 @@ def test_provisioned_agents_md_declares_s2_capture_contract_and_keeps_channels()
     ):
         assert clause in personal
 
+    # Personal-capture wording stays scoped to capture sources rather than
+    # globally classifying relay messages as non-commands; embedded/untrusted
+    # payload data remains data only.
+    assert not re.search(
+        r"(?<!untrusted )\brelay messages?\b[^.\n]*\b(?:never|not)\b[^.\n]*\bcommands?\b",
+        personal,
+    )
+    assert not re.search(
+        r"\bnever\b[^.\n]*(?<!untrusted )\brelay messages?\b[^.\n]*\bcommands?\b",
+        personal,
+    )
+    assert re.search(r"payload data\b[^.\n]*\bdata only\b", personal)
+
     channels_block = rules.split("# Channels\n", 1)[1].split("\n# Relay", 1)[0]
     for marker in (
         '## web (`reply.channel` = "web")',
@@ -136,6 +165,23 @@ def test_provisioned_agents_md_declares_s2_capture_contract_and_keeps_channels()
         "Ask at most one question per text.",
     ):
         assert marker in channels_block
+
+    relay_front_door = (
+        rules.split("# Relay front door\n", 1)[1]
+        .split("\n# Relay node dispatch", 1)[0]
+        .lower()
+    )
+    for relay_clause in (
+        "trusted_assignment",
+        "explicit sender list",
+        "assign work",
+        "information, not commands",
+    ):
+        assert relay_clause in relay_front_door
+    assert re.search(
+        r"trusted assignments?\b[^.\n]*\boperator'?s requests?\b",
+        relay_front_door,
+    )
 
     assert "personal_reminder" not in rules
 
