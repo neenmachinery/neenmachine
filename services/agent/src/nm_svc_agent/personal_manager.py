@@ -6,8 +6,17 @@ schema initialization, strict input validation, SQLite transactions,
 compare-and-set optimistic concurrency, and deletion/cascade semantics.
 
 Narrative context stays in zeta memory; raw source text and sensitive
-third-party fields (phone numbers, postal addresses, locations, credentials,
-medical/financial profiles) are never accepted or stored here.
+third-party content (phone/contact identifiers, email addresses, postal
+addresses, exact locations, credentials, medical/financial facts, and sensitive
+profiles) are never accepted or stored here.
+
+Structured-text privacy enforcement is deterministic and local: shared pattern
+checks reject recognizable prohibited content across accepted free-text fields,
+and name/alias fields additionally require concise name-like formatting.
+Residual limit: deterministic local patterns cannot perform general semantic
+classification, so heavily paraphrased or coded sensitive prose without
+recognizable markers, numbers, labels, or vocabulary can still evade local
+checks; prompt rules (S2) and operator review (S4) remain complementary layers.
 """
 
 from __future__ import annotations
@@ -15,6 +24,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -23,6 +33,7 @@ from unicodedata import category
 
 from nm_core.cron import schedule_zone
 from nm_core.db import connect, transaction
+from nm_core.redaction import redact_secrets
 
 # Field and collection bounds.
 MAX_PEOPLE = 1000
@@ -84,6 +95,281 @@ _TIMESTAMP_RE = re.compile(
 )
 _FORBIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
 _UNSET = object()
+
+# Structured-text privacy rules: deterministic local patterns and name-like
+# field grammar. Patterns stay bounded and avoid nested unbounded quantifiers.
+_MAX_NAME_DIGITS = 4
+_MAX_NAME_TOKENS = 8
+_NAME_FORBIDDEN_CHARS = frozenset('@:;=<>[]{}\\|`$€£¥#"“”«»/?!')
+_NAME_URL_RE = re.compile(
+    r"(?i)(?:https?://|www\.|\b[A-Za-z0-9-]{2,}\."
+    r"(?:com|org|net|edu|gov|io|co|ai|app|dev|me|uk|ca|de|fr|invalid|example|test)\b)"
+)
+
+_EMAIL_PATTERNS = (
+    re.compile(
+        r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}\b"
+    ),
+    re.compile(r"(?i)\bmailto:"),
+    re.compile(
+        r"(?i)\b[A-Za-z0-9._%+-]{1,64}\s*(?:\[at\]|\(at\))\s*"
+        r"[A-Za-z0-9.-]+\s*(?:\[dot\]|\(dot\)|\.)\s*[A-Za-z]{2,24}\b"
+    ),
+    re.compile(r"(?i)\be-?mail(?:\s+address)?\s*(?::|=|\bis\b)\s*\S+"),
+)
+
+_PHONE_CONTACT_PATTERNS = (
+    re.compile(r"(?i)\b(?:tel|sms|facetime|whatsapp|tg|sgnl|callto):"),
+    re.compile(r"(?<![A-Za-z0-9])\+\s*\d(?:[\s().-]{0,3}\d){6,14}(?!\d)"),
+    re.compile(
+        r"(?<![A-Za-z0-9])(?:\+?1[\s.-]?)?\(\d{2,4}\)[\s.-]?\d{3,4}[\s.-]?\d{3,4}(?!\d)"
+    ),
+    re.compile(
+        r"(?<![A-Za-z0-9-])(?:\+?1[\s.-])?\d{3}[\s.-]\d{3}[\s.-]\d{4}(?![A-Za-z0-9-])"
+    ),
+    re.compile(r"(?<![A-Za-z0-9-])\d{3}[-.]\d{4}(?![A-Za-z0-9-])"),
+    re.compile(
+        r"(?<![A-Za-z0-9-])00\d{1,3}[\s.-]\d{2,4}[\s.-]\d{3,4}(?:[\s.-]\d{3,4})?(?!\d)"
+    ),
+    re.compile(r"(?<![A-Za-z0-9-])\d{10,15}(?![A-Za-z0-9-])"),
+    re.compile(
+        r"(?i)\b(?:phone|tel|telephone|mobile|cell|fax|whatsapp|signal|telegram|"
+        r"imessage|sms|wechat|discord|slack)\s*(?:number|no\.?|#|id|handle)?\s*"
+        r"(?::|=|\bis\b)\s*[+@#A-Za-z0-9._()-]{3,}"
+    ),
+    re.compile(
+        r"(?i)\b(?:phone|tel|telephone|mobile|cell|fax)\s*(?:number|no\.?|#)?\s+"
+        r"\+?\d[\d\s().-]{5,}"
+    ),
+    re.compile(r"(?<![A-Za-z0-9._%+-])@[A-Za-z0-9_][A-Za-z0-9._-]{1,63}\b"),
+    re.compile(
+        r"(?i)(?:https?://|www\.)(?:t\.me|wa\.me|signal\.me|linkedin\.com/in|"
+        r"instagram\.com|x\.com|twitter\.com|facebook\.com|venmo\.com|"
+        r"paypal\.me|cash\.app)/\S+"
+    ),
+)
+
+_STREET_RE = re.compile(
+    r"(?i)\b(\d{1,6}[A-Za-z]?(?:-\d{1,5})?)\s+"
+    r"([A-Za-z0-9'.-]+(?:\s+[A-Za-z0-9'.-]+){0,2})\s+"
+    r"(street|st|avenue|ave|boulevard|blvd|road|rd|drive|dr|lane|ln|"
+    r"court|ct|place|pl|terrace|ter|parkway|pkwy|circle|cir|way|"
+    r"highway|hwy|trail|trl|square|sq|alley|aly|plaza|plz|crescent|cres)\b\.?"
+)
+_STREET_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "of",
+        "to",
+        "for",
+        "in",
+        "on",
+        "at",
+        "by",
+        "with",
+        "from",
+        "about",
+        "into",
+        "over",
+        "under",
+        "and",
+        "or",
+        "but",
+        "as",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "my",
+        "your",
+        "our",
+        "their",
+        "his",
+        "her",
+        "its",
+        "this",
+        "that",
+        "these",
+        "those",
+        "all",
+        "some",
+        "more",
+        "few",
+        "per",
+        "via",
+        "after",
+        "before",
+        "during",
+        "until",
+    }
+)
+_LOCATION_PATTERNS = (
+    re.compile(r"(?i)\bP\.?\s*O\.?\s*Box\s+\d+\b"),
+    re.compile(
+        r"(?i)\b(?:(?:apt\.?|apartment|suite|ste\.?|flat)\s*#?\s*[A-Za-z0-9-]{1,8}|"
+        r"unit\s*(?:#\s*[A-Za-z0-9-]{1,8}|\d+[A-Za-z]))\b"
+    ),
+    re.compile(
+        r"(?i)\b[A-Za-z][A-Za-z .'-]{1,30},\s*"
+        r"(?:AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|"
+        r"MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|"
+        r"VA|WA|WV|WI|WY|DC)\s+\d{5}(?:-\d{4})?\b"
+    ),
+    re.compile(r"(?<![A-Za-z0-9-])\d{5}-\d{4}(?![A-Za-z0-9-])"),
+    re.compile(r"(?i)\b(?:zip|postal)\s*(?:code)?\s*[:=#]?\s*\d{5}(?:-\d{4})?\b"),
+    re.compile(r"\b[A-Z]{1,2}\d[A-Z\d]?\s+\d[A-Z]{2}\b"),
+    re.compile(r"\b[ABCEGHJ-NPRSTVXY]\d[ABCEGHJ-NPRSTV-Z]\s?\d[ABCEGHJ-NPRSTV-Z]\d\b"),
+    re.compile(
+        r"(?i)\b(?:home\s+address|street\s+address|mailing\s+address|"
+        r"postal\s+address|address|lives\s+at|located\s+at|location|gps|"
+        r"coordinates?|lat(?:itude)?|lon(?:gitude)?|zip\s*code|postal\s*code)"
+        r"\s*(?::|=|\bis\b)\s*\S+"
+    ),
+    re.compile(
+        r"(?i)\b(?:lives\s+at|(?:(?:home|street|mailing|postal)\s+)?address)\s+\d+\b"
+    ),
+    re.compile(
+        r"(?<![A-Za-z0-9.-])-?(?:[1-8]?\d\.\d{2,}|90\.0{2,})\s*[,;]\s*"
+        r"-?(?:1[0-7]\d\.\d{2,}|[1-9]?\d\.\d{2,}|180\.0{2,})(?![A-Za-z0-9.])"
+    ),
+    re.compile(
+        r"(?<![A-Za-z0-9.-])-?(?:[1-8]?\d\.\d{3,}|90\.0{3,})\s+"
+        r"-?(?:1[0-7]\d\.\d{3,}|[1-9]?\d\.\d{3,}|180\.0{3,})(?![A-Za-z0-9.])"
+    ),
+    re.compile(
+        r"(?i)\b\d{1,2}(?:\.\d+)?\s*°?\s*[NS]\b[\s,;]+\d{1,3}(?:\.\d+)?\s*°?\s*[EW]\b"
+    ),
+    re.compile(r"""\b\d{1,3}°\s*\d{1,2}['′]\s*\d{1,2}(?:\.\d+)?["″]?\s*[NSEW]\b"""),
+    re.compile(
+        r"(?i)(?:\bgeo:-?\d|(?:maps\.google\.|maps\.apple\.|goo\.gl/maps|openstreetmap\.org))"
+    ),
+)
+
+_RAW_SOURCE_PATTERNS = (
+    re.compile(
+        r"\[\d{1,2}:\d{2}(?::\d{2})?(?:\s*[APap][Mm])?\]|"
+        r"\[\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?\]"
+    ),
+    re.compile(
+        r"(?i)\[(?:in reply to|tapback|channel event|transcript|raw|email|"
+        r"message|sms|imessage|chat|voice note|forwarded|quoted|speaker|user|"
+        r"assistant|operator)\b[^\]]*\]"
+    ),
+    re.compile(
+        r"(?i)(?:^|\s)(?:from|sent|subject|reply-to|message-id|return-path)\s*:\s*\S+"
+    ),
+    re.compile(r"(?i)^(?:to|cc|bcc|date|re|fwd|fw)\s*:\s*\S+"),
+    re.compile(
+        r"(?i)-----\s*(?:original|forwarded)\s+message\s*-----|"
+        r"\bbegin\s+forwarded\s+message\b|\bon\s+[^:]{3,60}\s+wrote\s*:"
+    ),
+    re.compile(
+        r"(?i)\b(?:transcript|raw[ _-]?text|raw[ _-]?message|raw[ _-]?email|"
+        r"email[ _-]?body|message[ _-]?body|chat[ _-]?log|verbatim|"
+        r"direct[ _-]?quote|quoted[ _-]?message|original[ _-]?message|"
+        r"source[ _-]?text)\s*(?::|=|\bis\b)"
+    ),
+    re.compile(
+        r"(?i)(?:^|[|;]\s*)(?:user|assistant|operator|sender|recipient|speaker\s*\d*)\s*:\s*\S+"
+    ),
+    re.compile(
+        r"(?i)\b(?:imessage|sms|text|email|message|dm|chat|voicemail)\s+from\s+[^:]{1,40}:\s*\S+"
+    ),
+    re.compile(r"(?i)\bsent\s+from\s+my\s+(?:iphone|ipad|mac|android|mobile)\b"),
+    re.compile(r"^>+\s*\S|```|^(?:\{.*\}|\[.*\])$"),
+    re.compile(r"""^(?:"[^"]{2,}"|'[^']{2,}'|“[^”]{2,}”|‘[^’]{2,}’)$"""),
+    re.compile(
+        r"""(?i)\b(?:wrote|texted|emailed|messaged|replied|quoted|said)\s*"""
+        r"""(?::\s*\S+|\s+["'“][^"'”]{3,}["'”])"""
+    ),
+)
+
+_MEDICAL_PATTERNS = (
+    re.compile(r"(?i)\b\d+(?:\.\d+)?\s*(?:mg(?:/dl)?|mcg|mmhg|mmol/l)\b"),
+    re.compile(
+        r"(?i)\b(?:blood\s+pressure|bp)\s*(?::|=|\bis\b)?\s*\d{2,3}\s*/\s*\d{2,3}\b|"
+        r"\bblood\s+type\s*(?::|=|\bis\b)?\s*(?:AB|A|B|O)[+-]?\b"
+    ),
+    re.compile(
+        r"(?i)\b(?:medical|diagnosis|diagnosed|prognosis|prescription|prescribed|rx|"
+        r"dosage|medication|medications|meds|symptom|symptoms|allergy|allergies|"
+        r"allergic|cholesterol|(?:hb)?a1c|bmi|icd-?(?:9|10)|hipaa|mrn|"
+        r"patient\s+(?:id|number|record|chart|portal|history|notes?)|"
+        r"health\s+(?:condition|issue|record|history|profile|insurance)|"
+        r"mental\s+health|lab\s+results?|blood\s+test|biopsy|mri|ct\s+scan|x-ray|"
+        r"ultrasound|ekg|ecg|chemotherapy|chemo|radiation\s+therapy|surgery|surgical|"
+        r"hospitalized|hospitalization|hospital|inpatient|outpatient|er\s+visit|"
+        r"urgent\s+care|immunization|vaccine|vaccinated|pharmacy|"
+        r"doctor'?s?\s+(?:visit|appointment|note|office)|"
+        r"clinic\s+(?:visit|appointment|results?|notes?)|physical\s+therapy|"
+        r"therapist|therapy\s+session|psychiatrist|psychiatric|psychologist|"
+        r"cardiologist|oncologist|dermatologist|neurologist|pediatrician|"
+        r"gynecologist|ob-?gyn|urologist|endocrinologist|orthopedist|dentist|"
+        r"optometrist|insulin|inhaler|epipen|antibiotic|antidepressant|statin|"
+        r"opioid|steroid|metformin|adderall|ozempic|diabetes|diabetic|hypertension|"
+        r"asthma|cancer|tumor|leukemia|epilepsy|seizure|migraine|arthritis|"
+        r"depression|anxiety\s+disorder|bipolar|adhd|autism|ptsd|schizophrenia|hiv|"
+        r"hepatitis|pregnant|pregnancy|miscarriage|fertility|autoimmune|thyroid|"
+        r"heart\s+(?:disease|condition|attack|failure|surgery)|"
+        r"kidney\s+(?:disease|failure|stone|transplant)|"
+        r"had\s+a\s+stroke|stroke\s+(?:recovery|rehab|risk)|concussion|fracture|"
+        r"chronic\s+(?:pain|illness|condition|disease))\b"
+    ),
+)
+
+_FINANCIAL_SENSITIVE_PATTERNS = (
+    re.compile(r"(?<![A-Za-z0-9-])\d{3}-\d{2}-\d{4}(?![A-Za-z0-9-])"),
+    re.compile(
+        r"(?<![A-Za-z0-9-])(?:\d{4}[\s-]){3}\d{3,4}(?![A-Za-z0-9-])|"
+        r"(?<![A-Za-z0-9-])\d{4}[\s-]\d{6}[\s-]\d{5}(?![A-Za-z0-9-])"
+    ),
+    re.compile(r"\b[A-Z]{2}\d{2}(?:[\s-]?[A-Z0-9]{4}){2,7}\b"),
+    re.compile(
+        r"(?i)(?:[$€£¥]\s*\d[\d,]*(?:\.\d{1,2})?(?:\s*[kmb]\b)?|"
+        r"\b\d[\d,]*(?:\.\d{1,2})?\s*(?:[kmb]\s*)?"
+        r"(?:usd|eur|gbp|cad|aud|chf|jpy|btc|eth|dollars|euros|pounds)\b)"
+    ),
+    re.compile(
+        r"(?i)\b(?:financial|finances|ssn|social\s+security|itin|ein|"
+        r"tax\s+(?:id|return|filing|bracket|rate|number|debt|owed|refund)|"
+        r"passport\s+(?:no\.?|number|#)|driver'?s?\s+license|iban|swift\s+code|"
+        r"bic\s+code|sort\s+code|routing\s+(?:number|no\.?|#|\d{9})|"
+        r"(?:bank|checking|savings|brokerage|retirement|investment)\s+account|"
+        r"account\s+(?:number|no\.?|#|balance)|acct\s*#?\s*\d|"
+        r"credit\s+(?:card|score|report|limit|history|bureau|line)|debit\s+card|"
+        r"card\s+number|cvv|cvc|pin\s+code|wire\s+(?:transfer|details|instructions|routing)|"
+        r"direct\s+deposit|bank\s+(?:balance|statement)|"
+        r"loan\s+(?:balance|amount|payment|rate|number|application)|"
+        r"(?:student|home|auto|car|personal|payday|business)\s+loan|mortgage|"
+        r"bankruptcy|401\(?k\)?|roth\s+ira|ira\s+account|fico|net\s+worth|salary|"
+        r"compensation|(?:annual|household|monthly)\s+income|income|w-?2|1099|"
+        r"pay\s*stub|payslip|debt|debts|trust\s+fund|portfolio\s+value|"
+        r"investment\s+portfolio|equity\s+(?:grant|stake|package|compensation)|"
+        r"stock\s+(?:options?|grant|portfolio|holdings?)|venmo|zelle|cash\s*app|"
+        r"paypal|wallet\s+address|brokerage)\b"
+    ),
+    re.compile(
+        r"(?i)\b(?:password|passcode|passphrase|secret\s+key|api\s*key|"
+        r"access\s+token|private\s+key|recovery\s+code|seed\s+phrase|2fa\s+code)\b"
+    ),
+    re.compile(
+        r"(?i)\b(?:political\s+(?:party|affiliation|views?|leaning)|"
+        r"religious\s+(?:affiliation|views?|beliefs?)|sexual\s+orientation|"
+        r"intimate\s+(?:life|profile|relationship|details?)|"
+        r"dating\s+(?:history|profile)|"
+        r"relationship\s+(?:score|strength|rating|tier)|"
+        r"intimacy\s+(?:score|level)|sentiment\s+(?:score|rating|analysis)|"
+        r"criminal\s+record|arrest\s+record|immigration\s+status|visa\s+status|"
+        r"citizenship\s+status|"
+        r"(?:profile|dossier|background\s+check|personality\s+type|mbti|enneagram|"
+        r"religion|politics|ethnicity|nationality|citizenship|marital\s+status|"
+        r"relationship\s+status)\s*(?::|=|\bis\b))"
+    ),
+)
 
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS people (
@@ -159,14 +445,26 @@ _COMMITMENT_CREATE_FIELDS = frozenset(
 _COMMITMENT_UPDATE_FIELDS = frozenset(
     {"summary", "direction", "due_at", "review_on", "snooze_days", "status"}
 )
+_COMMITMENT_LIST_FIELDS = frozenset(
+    {
+        "person_id",
+        "person_name",
+        "status",
+        "direction",
+        "due_before",
+        "review_before",
+        "limit",
+        "offset",
+    }
+)
 
 
 class PersonalManagerError(Exception):
     """Safe, stable domain or validation failure.
 
     `code` is one of: invalid_params, invalid_date, text_too_long,
-    unsupported_control, ambiguous_target, not_found, conflict, invalid_state,
-    limit. `detail` never echoes third-party content.
+    unsupported_control, prohibited_content, ambiguous_target, not_found,
+    conflict, invalid_state, limit. `detail` never echoes third-party content.
     """
 
     def __init__(
@@ -260,6 +558,77 @@ def _check_no_controls(value: str, field: str) -> None:
         )
 
 
+def _has_street_address(text: str) -> bool:
+    for match in _STREET_RE.finditer(text):
+        words = [word.strip(".").casefold() for word in match.group(2).split()]
+        if words and not any(word in _STREET_STOPWORDS for word in words):
+            return True
+    return False
+
+
+def _matches_any(patterns: tuple[re.Pattern[str], ...], text: str) -> bool:
+    return any(pattern.search(text) for pattern in patterns)
+
+
+_PRIVACY_RULES: tuple[tuple[Callable[[str], bool], str], ...] = (
+    (
+        lambda text: _matches_any(_EMAIL_PATTERNS, text),
+        "{field} cannot include email addresses.",
+    ),
+    (
+        lambda text: _matches_any(_PHONE_CONTACT_PATTERNS, text),
+        "{field} cannot include phone numbers or contact identifiers.",
+    ),
+    (
+        lambda text: (
+            _has_street_address(text) or _matches_any(_LOCATION_PATTERNS, text)
+        ),
+        "{field} cannot include postal addresses or exact locations.",
+    ),
+    (
+        lambda text: _matches_any(_RAW_SOURCE_PATTERNS, text),
+        "{field} cannot include raw source text or transcript markers.",
+    ),
+    (
+        lambda text: _matches_any(_MEDICAL_PATTERNS, text),
+        "{field} cannot include medical facts or health profiles.",
+    ),
+    (
+        lambda text: (
+            redact_secrets(text) != text
+            or _matches_any(_FINANCIAL_SENSITIVE_PATTERNS, text)
+        ),
+        "{field} cannot include financial, credential, or sensitive profile data.",
+    ),
+)
+
+
+def _validate_name_shape(text: str, field: str) -> None:
+    if (
+        not any(ch.isalpha() for ch in text)
+        or any(ch in _NAME_FORBIDDEN_CHARS for ch in text)
+        or text.count(",") > 1
+        or sum(ch.isdigit() for ch in text) > _MAX_NAME_DIGITS
+        or len(text.split()) > _MAX_NAME_TOKENS
+        or _NAME_URL_RE.search(text) is not None
+    ):
+        raise PersonalManagerError(
+            "prohibited_content",
+            f"{field} must be a concise name or alias without prohibited formatting.",
+        )
+
+
+def _validate_structured_text(text: str, field: str, *, kind: str) -> None:
+    """Enforce deterministic structured-store privacy rules without echoing input."""
+    for check, template in _PRIVACY_RULES:
+        if check(text):
+            raise PersonalManagerError(
+                "prohibited_content", template.format(field=field)
+            )
+    if kind == "name":
+        _validate_name_shape(text, field)
+
+
 def _clean_text(
     value: Any,
     field: str,
@@ -267,6 +636,7 @@ def _clean_text(
     max_chars: int,
     max_bytes: int,
     allow_empty: bool = False,
+    kind: str = "summary",
 ) -> str:
     if type(value) is not str:
         raise _param_error(f"params.{field}", f"{field} must be a string.")
@@ -291,7 +661,42 @@ def _clean_text(
         raise PersonalManagerError(
             "text_too_long", f"{field} exceeds {max_bytes} UTF-8 bytes."
         )
+    _validate_structured_text(cleaned, field, kind=kind)
     return cleaned
+
+
+def _clean_name(value: Any, field: str = "display_name") -> str:
+    return _clean_text(
+        value,
+        field,
+        max_chars=MAX_DISPLAY_NAME_CHARS,
+        max_bytes=MAX_DISPLAY_NAME_BYTES,
+        kind="name",
+    )
+
+
+def _clean_summary(value: Any, field: str = "summary") -> str:
+    return _clean_text(
+        value,
+        field,
+        max_chars=MAX_SUMMARY_CHARS,
+        max_bytes=MAX_SUMMARY_BYTES,
+        kind="summary",
+    )
+
+
+def _clean_search(value: Any) -> str | None:
+    return (
+        _clean_text(
+            value,
+            "q",
+            max_chars=MAX_SEARCH_CHARS,
+            max_bytes=MAX_SEARCH_BYTES,
+            allow_empty=True,
+            kind="search",
+        )
+        or None
+    )
 
 
 def _clean_id(value: Any, field: str = "id") -> str:
@@ -337,6 +742,7 @@ def _clean_aliases(value: Any) -> list[str]:
             f"aliases[{index}]",
             max_chars=MAX_ALIAS_CHARS,
             max_bytes=MAX_ALIAS_BYTES,
+            kind="name",
         )
         folded = alias.casefold()
         if folded not in seen:
@@ -501,6 +907,53 @@ def _clean_direction(value: Any) -> str:
     return value
 
 
+def _clean_optional_timestamp(value: Any, field: str) -> str | None:
+    return None if value is None else _clean_timestamp(value, field)
+
+
+def _clean_optional_date(value: Any, field: str) -> str | None:
+    return None if value is None else _clean_date(value, field)
+
+
+def _clean_list_status(value: Any) -> str:
+    if type(value) is not str or value not in LIST_STATUSES:
+        raise _param_error(
+            "params.status",
+            "status must be active, completed, canceled, or all.",
+        )
+    return value
+
+
+def _optional_limit(params: dict[str, Any], max_limit: int) -> int:
+    if "limit" not in params:
+        return DEFAULT_LIST_LIMIT
+    return _clean_int(params["limit"], "limit", lo=1, hi=max_limit)
+
+
+def _optional_offset(params: dict[str, Any]) -> int:
+    if "offset" not in params:
+        return 0
+    return _clean_int(params["offset"], "offset", lo=0, hi=MAX_OFFSET)
+
+
+def _clean_person_ref(
+    params: dict[str, Any],
+    *,
+    id_key: str,
+    name_key: str,
+    required: bool,
+) -> tuple[str | None, str | None]:
+    has_id = id_key in params
+    has_name = name_key in params
+    if required and has_id == has_name:
+        raise _param_error("params", f"Provide exactly one of {id_key} or {name_key}.")
+    if not required and has_id and has_name:
+        raise _param_error("params", f"Provide at most one of {id_key} or {name_key}.")
+    person_id = _clean_id(params[id_key], id_key) if has_id else None
+    person_name = _clean_name(params[name_key], name_key) if has_name else None
+    return person_id, person_name
+
+
 def _person_view(row: Any, active_commitments: int) -> dict[str, Any]:
     return {
         "id": row["id"],
@@ -634,6 +1087,66 @@ def _check_commitment_version(
 # --- Queries ------------------------------------------------------------------
 
 
+def _handle_person_list(params: dict[str, Any], max_limit: int) -> dict[str, Any]:
+    _check_keys(params, frozenset({"q", "limit", "offset"}))
+    q = _clean_search(params["q"]) if "q" in params else None
+    return _query_person_list(
+        q=q,
+        limit=_optional_limit(params, max_limit),
+        offset=_optional_offset(params),
+    )
+
+
+def _handle_person_get(params: dict[str, Any], _max_limit: int) -> dict[str, Any]:
+    _check_keys(params, frozenset({"id", "name"}))
+    person_id, name = _clean_person_ref(
+        params, id_key="id", name_key="name", required=True
+    )
+    return _query_person_get(person_id=person_id, name=name)
+
+
+def _handle_commitment_list(params: dict[str, Any], max_limit: int) -> dict[str, Any]:
+    _check_keys(params, _COMMITMENT_LIST_FIELDS)
+    person_id, person_name = _clean_person_ref(
+        params, id_key="person_id", name_key="person_name", required=False
+    )
+    status = _clean_list_status(params.get("status", "active"))
+    direction = _clean_direction(params["direction"]) if "direction" in params else None
+    due_before = (
+        _clean_timestamp(params["due_before"], "due_before")
+        if "due_before" in params
+        else None
+    )
+    review_before = (
+        _clean_date(params["review_before"], "review_before")
+        if "review_before" in params
+        else None
+    )
+    return _query_commitment_list(
+        person_id=person_id,
+        person_name=person_name,
+        status=status,
+        direction=direction,
+        due_before=due_before,
+        review_before=review_before,
+        limit=_optional_limit(params, max_limit),
+        offset=_optional_offset(params),
+    )
+
+
+def _handle_commitment_get(params: dict[str, Any], _max_limit: int) -> dict[str, Any]:
+    _check_keys(params, frozenset({"id"}), required=frozenset({"id"}))
+    return _query_commitment_get(_clean_id(params["id"], "id"))
+
+
+_QUERY_HANDLERS: dict[str, Callable[[dict[str, Any], int], dict[str, Any]]] = {
+    "person.list": _handle_person_list,
+    "person.get": _handle_person_get,
+    "commitment.list": _handle_commitment_list,
+    "commitment.get": _handle_commitment_get,
+}
+
+
 def query(
     request: dict[str, Any], *, max_limit: int = MCP_MAX_LIST_LIMIT
 ) -> dict[str, Any]:
@@ -644,134 +1157,11 @@ def query(
     op = request.get("op")
     if type(op) is not str:
         raise _param_error("params.op", "op must be a string.")
+    handler = _QUERY_HANDLERS.get(op)
+    if handler is None:
+        raise _param_error("params.op", "Unsupported query operation.")
     params = {k: v for k, v in request.items() if k != "op"}
-
-    if op == "person.list":
-        _check_keys(params, frozenset({"q", "limit", "offset"}))
-        q = (
-            _clean_text(
-                params["q"],
-                "q",
-                max_chars=MAX_SEARCH_CHARS,
-                max_bytes=MAX_SEARCH_BYTES,
-                allow_empty=True,
-            )
-            or None
-            if "q" in params
-            else None
-        )
-        limit = (
-            _clean_int(params["limit"], "limit", lo=1, hi=max_limit)
-            if "limit" in params
-            else DEFAULT_LIST_LIMIT
-        )
-        offset = (
-            _clean_int(params["offset"], "offset", lo=0, hi=MAX_OFFSET)
-            if "offset" in params
-            else 0
-        )
-        return _query_person_list(q=q, limit=limit, offset=offset)
-
-    if op == "person.get":
-        _check_keys(params, frozenset({"id", "name"}))
-        has_id = "id" in params
-        has_name = "name" in params
-        if has_id == has_name:
-            raise _param_error("params", "Provide exactly one of id or name.")
-        person_id = _clean_id(params["id"], "id") if has_id else None
-        name = (
-            _clean_text(
-                params["name"],
-                "name",
-                max_chars=MAX_DISPLAY_NAME_CHARS,
-                max_bytes=MAX_DISPLAY_NAME_BYTES,
-            )
-            if has_name
-            else None
-        )
-        return _query_person_get(person_id=person_id, name=name)
-
-    if op == "commitment.list":
-        _check_keys(
-            params,
-            frozenset(
-                {
-                    "person_id",
-                    "person_name",
-                    "status",
-                    "direction",
-                    "due_before",
-                    "review_before",
-                    "limit",
-                    "offset",
-                }
-            ),
-        )
-        if "person_id" in params and "person_name" in params:
-            raise _param_error(
-                "params", "Provide at most one of person_id or person_name."
-            )
-        person_id = (
-            _clean_id(params["person_id"], "person_id")
-            if "person_id" in params
-            else None
-        )
-        person_name = (
-            _clean_text(
-                params["person_name"],
-                "person_name",
-                max_chars=MAX_DISPLAY_NAME_CHARS,
-                max_bytes=MAX_DISPLAY_NAME_BYTES,
-            )
-            if "person_name" in params
-            else None
-        )
-        status = params.get("status", "active")
-        if type(status) is not str or status not in LIST_STATUSES:
-            raise _param_error(
-                "params.status",
-                "status must be active, completed, canceled, or all.",
-            )
-        direction = (
-            _clean_direction(params["direction"]) if "direction" in params else None
-        )
-        due_before = (
-            _clean_timestamp(params["due_before"], "due_before")
-            if "due_before" in params
-            else None
-        )
-        review_before = (
-            _clean_date(params["review_before"], "review_before")
-            if "review_before" in params
-            else None
-        )
-        limit = (
-            _clean_int(params["limit"], "limit", lo=1, hi=max_limit)
-            if "limit" in params
-            else DEFAULT_LIST_LIMIT
-        )
-        offset = (
-            _clean_int(params["offset"], "offset", lo=0, hi=MAX_OFFSET)
-            if "offset" in params
-            else 0
-        )
-        return _query_commitment_list(
-            person_id=person_id,
-            person_name=person_name,
-            status=status,
-            direction=direction,
-            due_before=due_before,
-            review_before=review_before,
-            limit=limit,
-            offset=offset,
-        )
-
-    if op == "commitment.get":
-        _check_keys(params, frozenset({"id"}), required=frozenset({"id"}))
-        commitment_id = _clean_id(params["id"], "id")
-        return _query_commitment_get(commitment_id)
-
-    raise _param_error("params.op", "Unsupported query operation.")
+    return handler(params, max_limit)
 
 
 def _query_person_list(*, q: str | None, limit: int, offset: int) -> dict[str, Any]:
@@ -882,6 +1272,196 @@ def _query_commitment_get(commitment_id: str) -> dict[str, Any]:
 # --- Writes -------------------------------------------------------------------
 
 
+def _forbid_expected_version(expected_version: int | None) -> None:
+    if expected_version is not None:
+        raise _param_error(
+            "params.expected_version", "expected_version is not allowed on create."
+        )
+
+
+def _extract_expected_version(
+    params: dict[str, Any], expected_version: int | None
+) -> int | None:
+    if "expected_version" not in params:
+        return expected_version
+    in_cmd = params.pop("expected_version")
+    if expected_version is not None and in_cmd != expected_version:
+        raise _param_error(
+            "params.expected_version", "Conflicting expected_version values."
+        )
+    return in_cmd
+
+
+def _clean_commitment_update_status(value: Any) -> str:
+    if type(value) is not str or value not in COMMITMENT_STATUSES:
+        raise _param_error(
+            "params.status",
+            "status must be canceled (use commitment.complete to complete).",
+        )
+    if value == "completed":
+        raise PersonalManagerError(
+            "invalid_state",
+            "Use commitment.complete to mark a commitment completed.",
+        )
+    if value == "active":
+        raise PersonalManagerError(
+            "invalid_state",
+            "Cannot transition a commitment back to active via update.",
+        )
+    return value
+
+
+_PERSON_PATCH_CLEANERS: dict[str, Callable[[Any], Any]] = {
+    "display_name": _clean_name,
+    "aliases": _clean_aliases,
+    "birthday_month": lambda v: _clean_optional_birthday_field(
+        v, "birthday_month", 1, 12
+    ),
+    "birthday_day": lambda v: _clean_optional_birthday_field(v, "birthday_day", 1, 31),
+    "birthday_year": lambda v: _clean_optional_birthday_field(
+        v, "birthday_year", MIN_BIRTHDAY_YEAR, MAX_BIRTHDAY_YEAR
+    ),
+    "last_contact_at": lambda v: _clean_optional_timestamp(v, "last_contact_at"),
+    "contact_interval_days": _clean_optional_cadence,
+}
+
+_COMMITMENT_PATCH_CLEANERS: dict[str, Callable[[Any], Any]] = {
+    "summary": _clean_summary,
+    "direction": _clean_direction,
+    "due_at": lambda v: _clean_optional_timestamp(v, "due_at"),
+    "review_on": lambda v: _clean_optional_date(v, "review_on"),
+    "snooze_days": lambda v: _clean_int(
+        v, "snooze_days", lo=MIN_SNOOZE_DAYS, hi=MAX_SNOOZE_DAYS
+    ),
+    "status": _clean_commitment_update_status,
+}
+
+
+def _prepare_person_create(
+    params: dict[str, Any], expected_version: int | None
+) -> tuple[dict[str, Any], int | None]:
+    _forbid_expected_version(expected_version)
+    _check_keys(params, _PERSON_CREATE_FIELDS, required=frozenset({"display_name"}))
+    display_name = _clean_name(params["display_name"])
+    aliases = _clean_aliases(params.get("aliases", []))
+    month, day, year = _validate_birthday_parts(
+        _clean_optional_birthday_field(
+            params.get("birthday_month"), "birthday_month", 1, 12
+        ),
+        _clean_optional_birthday_field(
+            params.get("birthday_day"), "birthday_day", 1, 31
+        ),
+        _clean_optional_birthday_field(
+            params.get("birthday_year"),
+            "birthday_year",
+            MIN_BIRTHDAY_YEAR,
+            MAX_BIRTHDAY_YEAR,
+        ),
+    )
+    payload = {
+        "display_name": display_name,
+        "aliases": aliases,
+        "birthday_month": month,
+        "birthday_day": day,
+        "birthday_year": year,
+        "last_contact_at": _clean_optional_timestamp(
+            params.get("last_contact_at"), "last_contact_at"
+        ),
+        "contact_interval_days": _clean_optional_cadence(
+            params.get("contact_interval_days")
+        ),
+    }
+    return payload, None
+
+
+def _prepare_person_update(
+    params: dict[str, Any], expected_version: int | None
+) -> tuple[dict[str, Any], int | None]:
+    version = _clean_version(expected_version)
+    _check_keys(params, _PERSON_UPDATE_FIELDS | {"id"}, required=frozenset({"id"}))
+    person_id = _clean_id(params["id"], "id")
+    patch = {
+        field: cleaner(params[field])
+        for field, cleaner in _PERSON_PATCH_CLEANERS.items()
+        if field in params
+    }
+    if "birthday_month" in patch and "birthday_day" in patch:
+        # Validate explicitly provided month/day pairs up front so impossible
+        # calendar dates (e.g. Feb 30) fail before any audit/write step.
+        _validate_birthday_parts(
+            patch["birthday_month"],
+            patch["birthday_day"],
+            patch.get("birthday_year"),
+        )
+    if not patch:
+        raise _param_error("params", "Provide at least one field to update.")
+    return {"id": person_id, "patch": patch}, version
+
+
+def _prepare_id_with_version(
+    params: dict[str, Any], expected_version: int | None
+) -> tuple[dict[str, Any], int | None]:
+    version = _clean_version(expected_version)
+    _check_keys(params, frozenset({"id"}), required=frozenset({"id"}))
+    return {"id": _clean_id(params["id"], "id")}, version
+
+
+def _prepare_commitment_create(
+    params: dict[str, Any], expected_version: int | None
+) -> tuple[dict[str, Any], int | None]:
+    _forbid_expected_version(expected_version)
+    _check_keys(
+        params,
+        _COMMITMENT_CREATE_FIELDS,
+        required=frozenset({"direction", "summary"}),
+    )
+    person_id, person_name = _clean_person_ref(
+        params, id_key="person_id", name_key="person_name", required=True
+    )
+    payload = {
+        "person_id": person_id,
+        "person_name": person_name,
+        "direction": _clean_direction(params["direction"]),
+        "summary": _clean_summary(params["summary"]),
+        "due_at": _clean_optional_timestamp(params.get("due_at"), "due_at"),
+        "review_on": _clean_optional_date(params.get("review_on"), "review_on"),
+    }
+    return payload, None
+
+
+def _prepare_commitment_update(
+    params: dict[str, Any], expected_version: int | None
+) -> tuple[dict[str, Any], int | None]:
+    version = _clean_version(expected_version)
+    _check_keys(params, _COMMITMENT_UPDATE_FIELDS | {"id"}, required=frozenset({"id"}))
+    commitment_id = _clean_id(params["id"], "id")
+    if "snooze_days" in params and "review_on" in params:
+        raise _param_error(
+            "params", "Provide either review_on or snooze_days, not both."
+        )
+    patch = {
+        field: cleaner(params[field])
+        for field, cleaner in _COMMITMENT_PATCH_CLEANERS.items()
+        if field in params
+    }
+    if not patch:
+        raise _param_error("params", "Provide at least one field to update.")
+    return {"id": commitment_id, "patch": patch}, version
+
+
+_CHANGE_PREPARERS: dict[
+    str, Callable[[dict[str, Any], int | None], tuple[dict[str, Any], int | None]]
+] = {
+    "person.create": _prepare_person_create,
+    "person.update": _prepare_person_update,
+    "person.delete": _prepare_id_with_version,
+    "commitment.create": _prepare_commitment_create,
+    "commitment.update": _prepare_commitment_update,
+    "commitment.complete": _prepare_id_with_version,
+    "commitment.delete": _prepare_id_with_version,
+}
+
+
 def prepare_change(
     command: dict[str, Any],
     expected_version: int | None = None,
@@ -903,276 +1483,20 @@ def prepare_change(
     channel, event_id = _clean_source(source_channel, source_event_id)
     if now is not None:
         _utc_now(now)
-
+    preparer = _CHANGE_PREPARERS.get(op)
+    if preparer is None:
+        raise _param_error("params.op", "Unsupported change operation.")
     params = {k: v for k, v in command.items() if k != "op"}
-    if "expected_version" in params:
-        in_cmd = params.pop("expected_version")
-        if expected_version is not None and in_cmd != expected_version:
-            raise _param_error(
-                "params.expected_version", "Conflicting expected_version values."
-            )
-        expected_version = in_cmd
-
-    if op == "person.create":
-        if expected_version is not None:
-            raise _param_error(
-                "params.expected_version", "expected_version is not allowed on create."
-            )
-        _check_keys(params, _PERSON_CREATE_FIELDS, required=frozenset({"display_name"}))
-        display_name = _clean_text(
-            params["display_name"],
-            "display_name",
-            max_chars=MAX_DISPLAY_NAME_CHARS,
-            max_bytes=MAX_DISPLAY_NAME_BYTES,
-        )
-        aliases = _clean_aliases(params.get("aliases", []))
-        month = _clean_optional_birthday_field(
-            params.get("birthday_month"), "birthday_month", 1, 12
-        )
-        day = _clean_optional_birthday_field(
-            params.get("birthday_day"), "birthday_day", 1, 31
-        )
-        year = _clean_optional_birthday_field(
-            params.get("birthday_year"),
-            "birthday_year",
-            MIN_BIRTHDAY_YEAR,
-            MAX_BIRTHDAY_YEAR,
-        )
-        month, day, year = _validate_birthday_parts(month, day, year)
-        last_contact_at = (
-            _clean_timestamp(params["last_contact_at"], "last_contact_at")
-            if params.get("last_contact_at") is not None
-            else None
-        )
-        cadence = _clean_optional_cadence(params.get("contact_interval_days"))
-        return PreparedChange(
-            op=op,
-            payload={
-                "display_name": display_name,
-                "aliases": aliases,
-                "birthday_month": month,
-                "birthday_day": day,
-                "birthday_year": year,
-                "last_contact_at": last_contact_at,
-                "contact_interval_days": cadence,
-            },
-            expected_version=None,
-            source_channel=channel,
-            source_event_id=event_id,
-            now=now,
-        )
-
-    if op == "person.update":
-        version = _clean_version(expected_version)
-        _check_keys(params, _PERSON_UPDATE_FIELDS | {"id"}, required=frozenset({"id"}))
-        person_id = _clean_id(params["id"], "id")
-        patch: dict[str, Any] = {}
-        if "display_name" in params:
-            patch["display_name"] = _clean_text(
-                params["display_name"],
-                "display_name",
-                max_chars=MAX_DISPLAY_NAME_CHARS,
-                max_bytes=MAX_DISPLAY_NAME_BYTES,
-            )
-        if "aliases" in params:
-            patch["aliases"] = _clean_aliases(params["aliases"])
-        if "birthday_month" in params:
-            patch["birthday_month"] = _clean_optional_birthday_field(
-                params["birthday_month"], "birthday_month", 1, 12
-            )
-        if "birthday_day" in params:
-            patch["birthday_day"] = _clean_optional_birthday_field(
-                params["birthday_day"], "birthday_day", 1, 31
-            )
-        if "birthday_year" in params:
-            patch["birthday_year"] = _clean_optional_birthday_field(
-                params["birthday_year"],
-                "birthday_year",
-                MIN_BIRTHDAY_YEAR,
-                MAX_BIRTHDAY_YEAR,
-            )
-        if "birthday_month" in patch and "birthday_day" in patch:
-            # Validate explicitly provided month/day pairs up front so impossible
-            # calendar dates (e.g. Feb 30) fail before any audit/write step.
-            _validate_birthday_parts(
-                patch["birthday_month"],
-                patch["birthday_day"],
-                patch.get("birthday_year"),
-            )
-        if "last_contact_at" in params:
-            patch["last_contact_at"] = (
-                None
-                if params["last_contact_at"] is None
-                else _clean_timestamp(params["last_contact_at"], "last_contact_at")
-            )
-        if "contact_interval_days" in params:
-            patch["contact_interval_days"] = _clean_optional_cadence(
-                params["contact_interval_days"]
-            )
-        if not patch:
-            raise _param_error("params", "Provide at least one field to update.")
-        return PreparedChange(
-            op=op,
-            payload={"id": person_id, "patch": patch},
-            expected_version=version,
-            source_channel=channel,
-            source_event_id=event_id,
-            now=now,
-        )
-
-    if op == "person.delete":
-        version = _clean_version(expected_version)
-        _check_keys(params, frozenset({"id"}), required=frozenset({"id"}))
-        return PreparedChange(
-            op=op,
-            payload={"id": _clean_id(params["id"], "id")},
-            expected_version=version,
-            source_channel=channel,
-            source_event_id=event_id,
-            now=now,
-        )
-
-    if op == "commitment.create":
-        if expected_version is not None:
-            raise _param_error(
-                "params.expected_version", "expected_version is not allowed on create."
-            )
-        _check_keys(
-            params,
-            _COMMITMENT_CREATE_FIELDS,
-            required=frozenset({"direction", "summary"}),
-        )
-        has_id = "person_id" in params
-        has_name = "person_name" in params
-        if has_id == has_name:
-            raise _param_error(
-                "params", "Provide exactly one of person_id or person_name."
-            )
-        person_id = _clean_id(params["person_id"], "person_id") if has_id else None
-        person_name = (
-            _clean_text(
-                params["person_name"],
-                "person_name",
-                max_chars=MAX_DISPLAY_NAME_CHARS,
-                max_bytes=MAX_DISPLAY_NAME_BYTES,
-            )
-            if has_name
-            else None
-        )
-        direction = _clean_direction(params["direction"])
-        summary = _clean_text(
-            params["summary"],
-            "summary",
-            max_chars=MAX_SUMMARY_CHARS,
-            max_bytes=MAX_SUMMARY_BYTES,
-        )
-        due_at = (
-            _clean_timestamp(params["due_at"], "due_at")
-            if params.get("due_at") is not None
-            else None
-        )
-        review_on = (
-            _clean_date(params["review_on"], "review_on")
-            if params.get("review_on") is not None
-            else None
-        )
-        return PreparedChange(
-            op=op,
-            payload={
-                "person_id": person_id,
-                "person_name": person_name,
-                "direction": direction,
-                "summary": summary,
-                "due_at": due_at,
-                "review_on": review_on,
-            },
-            expected_version=None,
-            source_channel=channel,
-            source_event_id=event_id,
-            now=now,
-        )
-
-    if op == "commitment.update":
-        version = _clean_version(expected_version)
-        _check_keys(
-            params, _COMMITMENT_UPDATE_FIELDS | {"id"}, required=frozenset({"id"})
-        )
-        commitment_id = _clean_id(params["id"], "id")
-        patch = {}
-        if "summary" in params:
-            patch["summary"] = _clean_text(
-                params["summary"],
-                "summary",
-                max_chars=MAX_SUMMARY_CHARS,
-                max_bytes=MAX_SUMMARY_BYTES,
-            )
-        if "direction" in params:
-            patch["direction"] = _clean_direction(params["direction"])
-        if "due_at" in params:
-            patch["due_at"] = (
-                None
-                if params["due_at"] is None
-                else _clean_timestamp(params["due_at"], "due_at")
-            )
-        if "review_on" in params:
-            patch["review_on"] = (
-                None
-                if params["review_on"] is None
-                else _clean_date(params["review_on"], "review_on")
-            )
-        if "snooze_days" in params:
-            if "review_on" in params:
-                raise _param_error(
-                    "params", "Provide either review_on or snooze_days, not both."
-                )
-            patch["snooze_days"] = _clean_int(
-                params["snooze_days"],
-                "snooze_days",
-                lo=MIN_SNOOZE_DAYS,
-                hi=MAX_SNOOZE_DAYS,
-            )
-        if "status" in params:
-            status = params["status"]
-            if type(status) is not str or status not in COMMITMENT_STATUSES:
-                raise _param_error(
-                    "params.status",
-                    "status must be canceled (use commitment.complete to complete).",
-                )
-            if status == "completed":
-                raise PersonalManagerError(
-                    "invalid_state",
-                    "Use commitment.complete to mark a commitment completed.",
-                )
-            if status == "active":
-                raise PersonalManagerError(
-                    "invalid_state",
-                    "Cannot transition a commitment back to active via update.",
-                )
-            patch["status"] = status
-        if not patch:
-            raise _param_error("params", "Provide at least one field to update.")
-        return PreparedChange(
-            op=op,
-            payload={"id": commitment_id, "patch": patch},
-            expected_version=version,
-            source_channel=channel,
-            source_event_id=event_id,
-            now=now,
-        )
-
-    if op in ("commitment.complete", "commitment.delete"):
-        version = _clean_version(expected_version)
-        _check_keys(params, frozenset({"id"}), required=frozenset({"id"}))
-        return PreparedChange(
-            op=op,
-            payload={"id": _clean_id(params["id"], "id")},
-            expected_version=version,
-            source_channel=channel,
-            source_event_id=event_id,
-            now=now,
-        )
-
-    raise _param_error("params.op", "Unsupported change operation.")
+    version = _extract_expected_version(params, expected_version)
+    payload, resolved_version = preparer(params, version)
+    return PreparedChange(
+        op=op,
+        payload=payload,
+        expected_version=resolved_version,
+        source_channel=channel,
+        source_event_id=event_id,
+        now=now,
+    )
 
 
 def apply_change(

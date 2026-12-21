@@ -482,6 +482,7 @@ _PERSONAL_STATUS = {
     "invalid_date": 422,
     "text_too_long": 422,
     "unsupported_control": 422,
+    "prohibited_content": 422,
     "not_found": 404,
     "conflict": 409,
     "ambiguous_target": 409,

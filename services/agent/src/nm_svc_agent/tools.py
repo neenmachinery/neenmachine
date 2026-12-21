@@ -145,6 +145,7 @@ def failure(code, name=None, *, issues=(), read_after=None, detail=None):
             "invalid_date": "The date or timestamp is malformed or out of range.",
             "ambiguous_target": "More than one record matched; specify an exact id.",
             "unsupported_control": "Text contains unsupported control or invisible characters.",
+            "prohibited_content": "Text contains content prohibited in the structured store.",
             "invalid_state": "The record cannot take that change in its current state.",
             "database_busy": "Database is busy; retry shortly.",
         }.get(code, code.replace("_", " ").capitalize() + "."),
