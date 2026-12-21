@@ -717,9 +717,7 @@ class MainThreadRunner:
         elif isinstance(validated, watch_tools.WatchWrite):
             effect = partial(asyncio.to_thread, validated.run)
         elif isinstance(validated, improvement_tools.ImprovementWrite):
-            effect = partial(
-                asyncio.to_thread, validated.run, active, verify_active=True
-            )
+            effect = partial(asyncio.to_thread, validated.run, active)
         else:
             effect = partial(
                 asyncio.to_thread, self.tools.registry.execute_write, validated

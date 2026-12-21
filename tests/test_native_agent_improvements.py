@@ -18,7 +18,7 @@ from nm_core.web import REPO_ROOT
 from nm_svc_agent import improvement_tools, improvements, message_tool, redaction
 from nm_svc_agent.improvement_tools import ACTIONS, RECORD
 from nm_svc_agent.improvements import ActiveEvent, ImprovementError
-from nm_svc_agent.main_thread import ReplayTurn
+from nm_svc_agent.main_thread import MainThread, ReplayTurn
 from nm_svc_agent.registry import RegistryError
 from nm_svc_agent.steps import Call
 from nm_svc_agent.tools import MCP_PATH, NM_DESCRIBE, NM_WRITE, Tools
@@ -68,6 +68,23 @@ def mcp_call(client, tool, arguments):
     assert response.status_code == 200, response.text
     result = response.json()["result"]
     return result["isError"], json.loads(result["content"][0]["text"])
+
+
+def test_record_refuses_fabricated_active_event():
+    asyncio.run(within(setup()))  # Initialize the real main-thread tables.
+    fabricated = ActiveEvent(
+        event_id="does-not-exist",
+        channel="web",
+        sent_at="2026-01-01T00:00:00+00:00",
+        state="running",
+    )
+    error = None
+    try:
+        improvements.record(observation(), fabricated)
+    except ImprovementError as exc:
+        error = exc.code
+
+    assert (error, len(improvements.list_corrections())) == ("no_active_event", 0)
 
 
 def test_web_and_imessage_operator_corrections_bind_active_event_and_dedupe(
@@ -160,268 +177,136 @@ def test_web_and_imessage_operator_corrections_bind_active_event_and_dedupe(
     assert "SENTINEL-RAW-TEXT-TRANSCRIPT" not in caplog.text
 
 
-def test_host_relay_and_no_active_event_cannot_record_operator_corrections(monkeypatch):
-    monkeypatch.setenv("NM_AGENT_IMESSAGE_ENABLED", "true")
+async def claim_event(main, adapter, linq, clock, channel):
+    if channel == "imessage":
+        event_id = await inbound_text(adapter, linq, clock, 1, "test correction")
+    elif channel == "host":
+        event_id = (
+            await main.enqueue_host_event("watch_hit", {"event": {"id": 1}}, "watch:1")
+        ).id
+    else:
+        event_id = (await main.enqueue(web_event("provenance"))).id
+    delivery = await main.claim_next()
+    assert delivery.id == event_id and delivery.state == "dispatching"
+    if channel == "relay":
+        # S1 has no relay admission. Exercise the ledger's relay policy with a
+        # synthetic row in the isolated main-thread DB, not a production route.
+        with closing(connect("agent")) as db, db:
+            db.execute("PRAGMA ignore_check_constraints=ON")
+            db.execute(
+                "UPDATE main_thread_events SET channel='relay' WHERE id=?", (event_id,)
+            )
+        delivery = await main.active()
+    return delivery
 
+
+@pytest.mark.parametrize(
+    "channel,source,confirmed",
+    [
+        ("web", "operator_correction", True),
+        ("imessage", "operator_correction", True),
+        ("host", "self_observed", False),
+        ("web", "self_observed", False),
+        ("imessage", "self_observed", False),
+        ("relay", "self_observed", False),
+    ],
+)
+def test_record_uses_db_provenance_and_dedupes_after_reopen(channel, source, confirmed):
     async def check():
-        main, service, _adapter, _linq, _clock = await setup()
-
-        # No active event (idle / wake / relay turn).
-        idle = await call_record(service)
-        assert idle["error"] == "no_active_event"
-
-        # Active host event cannot record an operator correction.
-        host_receipt = await main.enqueue_host_event(
-            "watch_hit", {"watcher": "alerts", "event": {"id": 1}}, "watch:1"
+        main, service, adapter, linq, clock = await setup()
+        active = await claim_event(main, adapter, linq, clock, channel)
+        # Wrong (and malformed) snapshot fields must not be used even to refuse.
+        snapshot = ActiveEvent(
+            active.id, "untrusted", "not-a-date", "untrusted", "completed"
         )
-        await running(main, host_receipt.id)
-        from_host = await call_record(service)
-        assert from_host["error"] == "not_operator_event"
-
-        # Even if a caller claims channel="web" for a host event id, verify_active
-        # checks main_thread_events and refuses it.
-        spoofed_host = ActiveEvent(
-            event_id=host_receipt.id,
-            channel="web",
-            sent_at=datetime.now(UTC).isoformat(),
-            actor="operator",
-            state="running",
+        stored = improvements.record(observation(source=source), snapshot)
+        assert stored.public_id == "COR-001"
+        assert (stored.event_id, stored.channel, stored.event_at) == (
+            active.id,
+            channel,
+            datetime.fromisoformat(active.sent_at).isoformat(timespec="microseconds"),
         )
-        with pytest.raises(ImprovementError) as spoof_exc:
-            improvements.record(observation(), spoofed_host, verify_active=True)
-        assert spoof_exc.value.code == "not_operator_event"
-
-        # Self-observed records ARE allowed during host turns, visibly unconfirmed,
-        # and idempotent on (event_id, class_key).
-        self_host = await call_record(
-            service,
-            source="self_observed",
-            area="workflow",
-            class_key="watch.duplicate-check",
+        assert (stored.source, stored.confirmed, stored.actor) == (
+            source,
+            confirmed,
+            "operator" if confirmed else "agent",
         )
-        assert self_host["id"] == "COR-001"
-        assert self_host["source"] == "self_observed"
-        assert self_host["confirmed"] is False
-        assert self_host["actor"] == "agent"
-        assert self_host["channel"] == "host"
-        assert self_host["event_id"] == host_receipt.id
         assert (
             await call_record(
-                service,
-                source="self_observed",
-                area="workflow",
-                class_key="watch.duplicate-check",
+                service, source=source, summary="Same class, new wording."
             )
-            == self_host
+            == stored.receipt()
         )
-        assert len(rows("SELECT * FROM improvement_corrections")) == 1
 
-        # Complete the host event: verify_active refuses a stale completed Delivery
-        # even if a caller passes a Delivery snapshot from before completion.
-        stale_delivery = await main.active()
-        assert stale_delivery is not None
-        await project(main, host_receipt.id, (("r1", "done"),), ())
+        # Startup against the persisted DB does not reset idempotency.
+        improvements.initialize()
+        reopened = await MainThread.open()
+        await reopened.transition(active.id, "running")
+        assert (
+            improvements.record(observation(source=source), await reopened.active())
+            == stored
+        )
+        assert improvements.list_corrections() == [stored]
+
+    asyncio.run(within(check()))
+
+
+@pytest.mark.parametrize(
+    "channel,source,error",
+    [
+        ("host", "operator_correction", "not_operator_event"),
+        ("relay", "operator_correction", "not_operator_event"),
+        (None, "operator_correction", "no_active_event"),
+        (None, "self_observed", "no_active_event"),
+    ],
+)
+def test_record_refusals_write_nothing_and_audit(channel, source, error):
+    async def check():
+        main, service, adapter, linq, clock = await setup()
+        active = None
+        if channel is not None:
+            delivery = await claim_event(main, adapter, linq, clock, channel)
+            active = replace(delivery, channel="web")
+        with pytest.raises(ImprovementError) as raised:
+            improvements.record(observation(source=source), active)
+        assert raised.value.code == error
+        for _ in range(2):
+            assert (await call_record(service, source=source))["error"] == error
+        assert improvements.list_corrections() == []
+        assert (
+            rows("SELECT type,tool,result FROM audit_events ORDER BY rowid")
+            == [
+                {"type": "dispatched", "tool": RECORD, "result": None},
+                {"type": "result", "tool": RECORD, "result": "failed"},
+            ]
+            * 2
+        )
+
+    asyncio.run(within(check()))
+
+
+@pytest.mark.parametrize("source", ["operator_correction", "self_observed"])
+def test_record_refuses_completed_event_even_on_duplicate(source):
+    async def check():
+        main, _, adapter, linq, clock = await setup()
+        active = await claim_event(main, adapter, linq, clock, "web")
+        await running(main, active.id)
+        stored = improvements.record(observation(source=source), active)
+        await project(main, active.id, (("r1", "done"),), ())
         assert await main.active() is None
-        with pytest.raises(ImprovementError) as stale_exc:
-            improvements.record(
-                observation(source="self_observed", class_key="after-complete"),
-                stale_delivery,
-                verify_active=True,
-            )
-        assert stale_exc.value.code == "no_active_event"
-
-        # Self-observed with no active event is refused without writing.
-        self_idle = await call_record(
-            service,
-            source="self_observed",
-            area="skill",
-            class_key="wake.missed-check",
-        )
-        assert self_idle.get("error") == "no_active_event"
-
-        # Relay active event cannot record an operator correction.
-        relay_event = ActiveEvent(
-            event_id="relay-msg-1",
-            channel="relay",
-            sent_at=datetime.now(UTC).isoformat(),
-            actor="relay",
-            state="running",
-        )
-        with pytest.raises(ImprovementError) as relay_exc:
-            improvements.record(observation(), relay_event)
-        assert relay_exc.value.code == "not_operator_event"
-
-        # Non-running active event cannot record an operator correction.
-        completed_web = ActiveEvent(
-            event_id="web-done-1",
-            channel="web",
-            sent_at=datetime.now(UTC).isoformat(),
-            actor="operator",
-            state="completed",
-        )
-        with pytest.raises(ImprovementError) as done_exc:
-            improvements.record(observation(), completed_web)
-        assert done_exc.value.code == "no_active_event"
-
-        # Only the one active-host self-observed record was written.
-        stored = improvements.list_corrections()
-        assert [c.public_id for c in stored] == ["COR-001"]
-        assert all(not c.confirmed and c.actor == "agent" for c in stored)
-
-        # Every _mutate call recorded dispatched + result audit rows.
-        audit = rows("SELECT type,tool,result FROM audit_events ORDER BY rowid")
-        assert [(a["type"], a["tool"], a["result"]) for a in audit] == [
-            ("dispatched", RECORD, None),
-            ("result", RECORD, "failed"),
-            ("dispatched", RECORD, None),
-            ("result", RECORD, "failed"),
-            ("dispatched", RECORD, None),
-            ("result", RECORD, "done"),
-            ("dispatched", RECORD, None),
-            ("result", RECORD, "done"),
-            ("dispatched", RECORD, None),
-            ("result", RECORD, "failed"),
-        ]
+        for params in (
+            observation(source=source),
+            observation(source=source, class_key="after-complete"),
+        ):
+            with pytest.raises(ImprovementError) as raised:
+                improvements.record(params, active)
+            assert raised.value.code == "no_active_event"
+        assert improvements.list_corrections() == [stored]
 
     asyncio.run(within(check()))
 
 
-def test_self_observed_requires_active_event_and_dedupes_on_host_web_imessage(
-    monkeypatch,
-):
-    monkeypatch.setenv("NM_AGENT_IMESSAGE_ENABLED", "true")
-
-    async def check():
-        clock = Clock()
-        main, service, adapter, linq, _ = await setup(clock=clock)
-
-        # Two identical no-active-event self_observed calls must both be refused
-        # without writing any rows (no NULL event_id duplicate COR-001/COR-002).
-        idle_first = await call_record(
-            service,
-            source="self_observed",
-            area="skill",
-            class_key="wake.missed-check",
-        )
-        assert idle_first.get("error") == "no_active_event"
-        idle_second = await call_record(
-            service,
-            source="self_observed",
-            area="skill",
-            class_key="wake.missed-check",
-        )
-        assert idle_second.get("error") == "no_active_event"
-        with pytest.raises(ImprovementError) as direct_idle_exc:
-            improvements.record(
-                observation(source="self_observed", class_key="wake.missed-check"),
-                None,
-            )
-        assert direct_idle_exc.value.code == "no_active_event"
-        assert rows("SELECT * FROM improvement_corrections") == []
-
-        audit = rows("SELECT type,tool,result FROM audit_events ORDER BY rowid")
-        assert [(a["type"], a["tool"], a["result"]) for a in audit] == [
-            ("dispatched", RECORD, None),
-            ("result", RECORD, "failed"),
-            ("dispatched", RECORD, None),
-            ("result", RECORD, "failed"),
-        ]
-
-        # Active host event: allowed for self_observed, unconfirmed/agent-authored,
-        # and retrying (event_id, class_key) returns the same correction and one row.
-        host_receipt = await main.enqueue_host_event(
-            "watch_hit", {"watcher": "alerts", "event": {"id": 1}}, "watch:1"
-        )
-        await running(main, host_receipt.id)
-        host_first = await call_record(
-            service,
-            source="self_observed",
-            area="workflow",
-            class_key="host.retry-check",
-        )
-        assert host_first["id"] == "COR-001"
-        assert host_first["source"] == "self_observed"
-        assert host_first["confirmed"] is False
-        assert host_first["actor"] == "agent"
-        assert host_first["channel"] == "host"
-        assert host_first["event_id"] == host_receipt.id
-        host_retry = await call_record(
-            service,
-            source="self_observed",
-            area="workflow",
-            class_key="host.retry-check",
-            summary="Retried wording for same active host event.",
-        )
-        assert host_retry == host_first
-        assert len(rows("SELECT * FROM improvement_corrections")) == 1
-        await project(main, host_receipt.id, (("r1", "done"),), ())
-
-        # Active web event: allowed for self_observed and unconfirmed/agent-authored.
-        web_receipt = await main.enqueue(web_event("w-self"))
-        await running(main, web_receipt.id)
-        web_first = await call_record(
-            service,
-            source="self_observed",
-            area="code",
-            class_key="web.self-check",
-        )
-        assert web_first["id"] == "COR-002"
-        assert web_first["source"] == "self_observed"
-        assert web_first["confirmed"] is False
-        assert web_first["actor"] == "agent"
-        assert web_first["channel"] == "web"
-        assert web_first["event_id"] == web_receipt.id
-        assert (
-            await call_record(
-                service,
-                source="self_observed",
-                area="code",
-                class_key="web.self-check",
-            )
-            == web_first
-        )
-        assert len(rows("SELECT * FROM improvement_corrections")) == 2
-        web_delivery = rows(
-            "SELECT delivery_id FROM main_thread_events WHERE id=?",
-            (web_receipt.id,),
-        )[0]["delivery_id"]
-        web_turn = ReplayTurn(
-            f"t-{web_receipt.id}",
-            "completed",
-            web_delivery,
-            (("r2", "done"),),
-            steps=(),
-        )
-        await main.project("root", f"t-{host_receipt.id}", [web_turn], web_turn.id)
-
-        # Active iMessage event: allowed for self_observed and unconfirmed/agent-authored.
-        text_id = await inbound_text(adapter, linq, clock, 1, "check status")
-        await running(main, text_id)
-        imsg_first = await call_record(
-            service,
-            source="self_observed",
-            area="code",
-            class_key="imessage.self-check",
-        )
-        assert imsg_first["id"] == "COR-003"
-        assert imsg_first["source"] == "self_observed"
-        assert imsg_first["confirmed"] is False
-        assert imsg_first["actor"] == "agent"
-        assert imsg_first["channel"] == "imessage"
-        assert imsg_first["event_id"] == text_id
-        assert (
-            await call_record(
-                service,
-                source="self_observed",
-                area="code",
-                class_key="imessage.self-check",
-            )
-            == imsg_first
-        )
-        assert len(rows("SELECT * FROM improvement_corrections")) == 3
-
-    asyncio.run(within(check()))
-
+def test_correction_provenance_is_non_null():
     # Schema enforces NOT NULL on event_id directly at the SQLite layer.
     with closing(connect("agent")) as db, pytest.raises(sqlite3.IntegrityError):
         db.execute(
@@ -435,6 +320,30 @@ def test_self_observed_requires_active_event_and_dedupes_on_host_web_imessage(
                 0, 'pending', '2026-12-21T00:00:00+00:00', NULL
             )"""
         )
+
+
+def test_cancelled_correction_effect_is_audited_unknown(monkeypatch):
+    dispatched = {"type": "dispatched", "tool": RECORD, "result": None}
+
+    def cancelled_record(*args):
+        assert rows("SELECT type,tool,result FROM audit_events ORDER BY rowid") == [
+            dispatched
+        ]
+        raise asyncio.CancelledError
+
+    async def check():
+        main, service, adapter, linq, clock = await setup()
+        await claim_event(main, adapter, linq, clock, "web")
+        monkeypatch.setattr(improvements, "record", cancelled_record)
+        with pytest.raises(asyncio.CancelledError):
+            await call_record(service)
+        assert rows("SELECT type,tool,result FROM audit_events ORDER BY rowid") == [
+            dispatched,
+            {"type": "result", "tool": RECORD, "result": "unknown"},
+        ]
+        assert improvements.list_corrections() == []
+
+    asyncio.run(within(check()))
 
 
 def test_secret_like_and_oversized_inputs_write_nothing_and_audit(monkeypatch, caplog):
@@ -529,14 +438,20 @@ def test_secret_like_and_oversized_inputs_write_nothing_and_audit(monkeypatch, c
 
 def test_mcp_describe_forbids_host_fields_and_maps_error_messages():
     tools = Tools({m.name: m for m in discover(REPO_ROOT)})
-    active = ActiveEvent(
-        event_id="evt-mcp-1",
-        channel="web",
-        sent_at=datetime.now(UTC).isoformat(),
-        actor="operator",
-        state="running",
-    )
-    current = {"active": active}
+
+    async def deliveries():
+        main, _, adapter, linq, clock = await setup()
+        web = await claim_event(main, adapter, linq, clock, "web")
+        await running(main, web.id)
+        web = await main.active()
+        # Use a separate queued event and make it active only after web completes.
+        host = await main.enqueue_host_event(
+            "watch_hit", {"event": {"id": 1}}, "watch:1"
+        )
+        return main, web, host.id
+
+    main, web, host_id = asyncio.run(within(deliveries()))
+    current = {"active": web}
     dispatched = []
 
     async def mutate(validated, headers):
@@ -618,13 +533,12 @@ def test_mcp_describe_forbids_host_fields_and_maps_error_messages():
         assert "exceeds the allowed length" in body["error"]["message"]
 
         # Host event cannot create an operator correction over MCP.
-        current["active"] = ActiveEvent(
-            event_id="evt-host-1",
-            channel="host",
-            sent_at=datetime.now(UTC).isoformat(),
-            actor="host",
-            state="running",
-        )
+        async def activate_host():
+            await project(main, web.id, (("r1", "done"),), ())
+            await running(main, host_id)
+            return await main.active()
+
+        current["active"] = asyncio.run(within(activate_host()))
         is_err, body = mcp_call(
             client, NM_WRITE, {"action": RECORD, "params": observation()}
         )
@@ -740,19 +654,21 @@ def test_retention_keeps_pending_and_active_evidence_and_prunes_old_terminal_onl
     now = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
     old_created = now - timedelta(days=500)
 
+    main, *_ = asyncio.run(within(setup()))
+
     def make(key, created_at):
-        ev = ActiveEvent(
-            event_id=f"ev-{key}",
-            channel="web",
-            sent_at=created_at.isoformat(),
-            actor="operator",
-            state="running",
-        )
-        return improvements.record(
-            observation(class_key=key, summary=f"PRIVATE-SUMMARY-{key}"),
-            ev,
-            at=created_at,
-        )
+        async def check():
+            event = await main.enqueue(replace(web_event(key), sent_at=created_at))
+            await running(main, event.id)
+            stored = improvements.record(
+                observation(class_key=key, summary=f"PRIVATE-SUMMARY-{key}"),
+                await main.active(),
+                at=created_at,
+            )
+            await main.transition(event.id, "completed", "completed")
+            return stored
+
+        return asyncio.run(within(check()))
 
     pending_old = make("pending-old", old_created)
     linked_old = make("linked-old", old_created)

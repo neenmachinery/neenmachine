@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import re
+import sqlite3
 import unicodedata
 from collections.abc import Mapping
 from contextlib import closing
@@ -21,6 +22,7 @@ from uuid import uuid4
 from nm_core.db import connect, transaction
 
 from . import redaction
+from .main_thread import Delivery
 
 _LOG = logging.getLogger("nm_core.agent.improvements")
 
@@ -97,31 +99,13 @@ class ImprovementError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class ActiveEvent:
-    """Host-supplied metadata for the event active when a tool runs."""
+    """Host event snapshot. The ledger uses only its event id."""
 
     event_id: str
     channel: str
     sent_at: str
     actor: str | None = None
     state: str = "running"
-
-    @classmethod
-    def from_delivery(cls, delivery) -> ActiveEvent:
-        channel = delivery.channel
-        actor = (
-            "operator"
-            if channel in OPERATOR_CHANNELS
-            else "host"
-            if channel == "host"
-            else channel
-        )
-        return cls(
-            event_id=delivery.id,
-            channel=channel,
-            sent_at=delivery.sent_at,
-            actor=actor,
-            state=delivery.state,
-        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -292,45 +276,20 @@ def _validate_observation(
     )
 
 
-def _coerce_active_event(active_event) -> ActiveEvent | None:
+def _event_id(active_event: ActiveEvent | Delivery | None) -> str:
     if active_event is None:
-        return None
-    if isinstance(active_event, ActiveEvent):
-        return active_event
-    if all(
-        hasattr(active_event, attr) for attr in ("id", "channel", "sent_at", "state")
-    ):
-        return ActiveEvent.from_delivery(active_event)
-    raise ImprovementError("invalid_params", "invalid active event")
-
-
-def _validate_active_provenance(
-    source: Source, active: ActiveEvent | None
-) -> tuple[str, str, str, str, bool]:
-    """Return `(event_id, channel, event_at, actor, confirmed)` or refuse."""
-    if active is None:
-        detail = (
-            "operator corrections require an active web or iMessage event"
-            if source == "operator_correction"
-            else "recording a correction requires an active event"
+        raise ImprovementError(
+            "no_active_event", "recording a correction requires an active event"
         )
-        raise ImprovementError("no_active_event", detail)
-    if active.state not in ACTIVE_EVENT_STATES:
-        raise ImprovementError("no_active_event", "active event is no longer running")
-    if source == "operator_correction":
-        if active.channel not in OPERATOR_CHANNELS:
-            raise ImprovementError(
-                "not_operator_event",
-                "only an active web or iMessage event can record an operator correction",
-            )
-    elif active.channel not in ALLOWED_CHANNELS:
-        raise ImprovementError("invalid_params", "unsupported active event channel")
-    if type(active.event_id) is not str or not 1 <= len(active.event_id) <= 128:
+    if isinstance(active_event, ActiveEvent):
+        event_id = active_event.event_id
+    elif isinstance(active_event, Delivery):
+        event_id = active_event.id
+    else:
+        raise ImprovementError("invalid_params", "invalid active event")
+    if type(event_id) is not str or not 1 <= len(event_id) <= 128:
         raise ImprovementError("invalid_params", "invalid active event id")
-    event_at = _parse_iso_utc(active.sent_at, "event_at")
-    if source == "operator_correction":
-        return active.event_id, active.channel, event_at, "operator", True
-    return active.event_id, active.channel, event_at, "agent", False
+    return event_id
 
 
 def _ensure_schema(db) -> None:
@@ -410,55 +369,53 @@ def prune(*, at: datetime | None = None) -> int:
 
 def record(
     observation: Observation | Mapping[str, object],
-    active_event=None,
+    active_event: ActiveEvent | Delivery | None = None,
     *,
-    verify_active: bool = False,
     at: datetime | None = None,
 ) -> Correction:
     """Validate and record one correction observation.
 
     - Every correction requires an active event so `(event_id, class_key)`
-      idempotency holds unconditionally; calls with no active event are refused.
+      idempotency holds unconditionally. The write transaction verifies the
+      event id and takes state, channel, and time from main_thread_events.
     - Explicit operator corrections require an active web or iMessage event and
       are stored as confirmed with `actor="operator"`.
     - Self-observed records are allowed in any active turn (including web,
-      iMessage, and host turns) and are always unconfirmed with `actor="agent"`.
+      iMessage, host, and relay turns) and are always unconfirmed with `actor="agent"`.
     - `(event_id, class_key)` is idempotent and returns the existing record.
     - Secret-like or oversized inputs raise `ImprovementError` and write nothing.
     """
     clean = _validate_observation(observation)
-    active = _coerce_active_event(active_event)
-    event_id, channel, event_at, actor, confirmed = _validate_active_provenance(
-        clean.source, active
-    )
+    event_id = _event_id(active_event)
     created_at = _utc_now(at)
 
     with closing(connect("agent")) as db, transaction(db, write=True):
         _ensure_schema(db)
-        if verify_active:
+        try:
             row = db.execute(
-                "SELECT id, channel, sent_at, state FROM main_thread_events WHERE id=?",
+                "SELECT channel, sent_at, state FROM main_thread_events WHERE id=?",
                 (event_id,),
             ).fetchone()
-            if row is None or row["state"] not in ACTIVE_EVENT_STATES:
-                raise ImprovementError(
-                    "no_active_event", "active event is no longer running"
-                )
-            db_channel = row["channel"]
-            if (
-                clean.source == "operator_correction"
-                and db_channel not in OPERATOR_CHANNELS
-            ):
-                raise ImprovementError(
-                    "not_operator_event",
-                    "only an active web or iMessage event can record an operator correction",
-                )
-            if db_channel not in ALLOWED_CHANNELS:
-                raise ImprovementError(
-                    "invalid_params", "unsupported active event channel"
-                )
-            channel = db_channel
-            event_at = _parse_iso_utc(row["sent_at"], "event_at")
+        except sqlite3.OperationalError as exc:
+            # A ledger initialized before the main thread has no active events.
+            if str(exc) != "no such table: main_thread_events":
+                raise
+            row = None
+        if row is None or row["state"] not in ACTIVE_EVENT_STATES:
+            raise ImprovementError(
+                "no_active_event", "active event is no longer running"
+            )
+        channel = row["channel"]
+        confirmed = clean.source == "operator_correction"
+        if confirmed and channel not in OPERATOR_CHANNELS:
+            raise ImprovementError(
+                "not_operator_event",
+                "only an active web or iMessage event can record an operator correction",
+            )
+        if channel not in ALLOWED_CHANNELS:
+            raise ImprovementError("invalid_params", "unsupported active event channel")
+        event_at = _parse_iso_utc(row["sent_at"], "event_at")
+        actor = "operator" if confirmed else "agent"
 
         existing = db.execute(
             """SELECT * FROM improvement_corrections

@@ -88,9 +88,9 @@ class ImprovementWrite:
     summary: str
     _effect: Callable[..., dict]
 
-    def run(self, active_event=None, *, verify_active: bool = False) -> dict:
+    def run(self, active_event=None) -> dict:
         try:
-            return self._effect(active_event, verify_active=verify_active)
+            return self._effect(active_event)
         except improvements.ImprovementError as exc:
             return {"error": exc.code, "detail": str(exc)}
 
@@ -113,10 +113,8 @@ def _prepare_record(params) -> ImprovementWrite:
     except ValidationError as exc:
         raise RegistryError("invalid_params", RECORD, _issues(exc)) from None
 
-    def effect(active_event=None, *, verify_active: bool = False) -> dict:
-        stored = improvements.record(
-            value.to_observation(), active_event, verify_active=verify_active
-        )
+    def effect(active_event=None) -> dict:
+        stored = improvements.record(value.to_observation(), active_event)
         return stored.receipt()
 
     return ImprovementWrite(
