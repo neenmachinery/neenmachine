@@ -70,6 +70,10 @@ ALLOWLIST = (
     Route("watch.list", QUERY, "agent", "GET", "/watchers", "List your watchers.", query="limit offset"),
     Route("watch.get", QUERY, "agent", "GET", "/watchers/{id}", "Show a watcher with its version."),
     Route("watch.hits", QUERY, "agent", "GET", "/watchers/{id}/hits", "List a watcher's hits, newest first.", query="limit before"),
+    Route("improvement.list", QUERY, "agent", "GET", "/improvements", "List improvement proposals.", policy="improvements", query="state target_kind limit before"),
+    Route("improvement.get", QUERY, "agent", "GET", "/improvements/proposals/{id}", "Show one improvement proposal with evidence, diff, batch, PR facts, and transitions.", policy="improvements", query="transitions_before"),
+    Route("improvement.batch", QUERY, "agent", "GET", "/improvements/batches/{id}", "Show the current or named improvement review batch.", policy="improvements"),
+    Route("improvement.corrections", QUERY, "agent", "GET", "/improvements/corrections", "List recorded improvement corrections.", policy="improvements", query="state source area limit before"),
     Route("ticket.comment.create", WRITE, "tasks", "POST", "/tickets/{key}/comments", "Add a ticket comment.", policy="comment", read_after="ticket.comments"),
     Route("ticket.update", WRITE, "tasks", "PATCH", "/tickets/{key}", "Update a ticket at its version.", policy="ticket_patch", read_after="ticket.get"),
     Route("artifact.trash", WRITE, "artifacts", "DELETE", "/files/{id}", "Move an artifact to recoverable trash.", policy="trash", read_after="artifact_trash.list", reversible=True, restore="artifact.restore", variants=(("folders", "/folders/{id}"),)),
@@ -123,6 +127,13 @@ PROFILES = MappingProxyType(
             (
                 _COMMON
                 + " watchers hits enabled created_by filter judge source kinds match exclude question threshold watcher_id watcher_version activity_id external_id outcome detail main_event_id messages acknowledged_at passed probability error next_before"
+                + " proposals corrections batches counts seq revision state target_kind target_name rationale expected_benefit risk risk_notes checks privacy_check rollback_plan approval_command evidence_count batch_id"
+                + " before_document before_truncated after_document after_truncated diff diff_truncated base_revision content_hash"
+                + " confirmed event_id channel event_at actor area severity class_key summary expected linked_proposals terminal_at"
+                + " slot trigger_kind activity_event_id watch_hit_id delivery_state delivery_message_id position proposal_id proposal_revision batch"
+                + " evidence evidence_truncated transitions transitions_truncated transitions_next_before pr memory number url head_sha review_verdict ci_state head_changed_after_review entry_id"
+                + " operator_event_id from_state to_state target_revision_before target_revision_after memory_id memory_revision pr_number pr_url pr_head_sha activation_scope audit_id result rollback_of_id"
+                + " all pending applied failed rolled_back dismissed"
             ).split()
         ),
         "activity": frozenset(
@@ -147,6 +158,7 @@ _POLICIES = frozenset(
         "search",
         "pages",
         "activity",
+        "improvements",
         "comment",
         "ticket_patch",
         "trash",
@@ -158,6 +170,26 @@ _POLICIES = frozenset(
 )
 MAX_BODY = 32_768
 MAX_RESULT_TEXT = 24_000
+MAX_IMPROVEMENT_RESULT_TEXT = 256 * 1024
+_IMPROVEMENT_DOCUMENT_BYTES = MappingProxyType(
+    {
+        "before_document": 16 * 1024,
+        "after_document": 16 * 1024,
+        "diff": 16 * 1024,
+    }
+)
+_IMPROVEMENT_LIST_LIMITS = MappingProxyType(
+    {
+        "proposals": 50,
+        "corrections": 50,
+        "batches": 50,
+        "evidence": 50,
+        "transitions": 50,
+        "items": 20,
+        "checks": 20,
+        "linked_proposals": 20,
+    }
+)
 
 
 Id = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,100}$")]
@@ -599,6 +631,12 @@ class Registry:
             and self._entries[name][0].kind is WRITE
         )
 
+    def result_cap(self, name):
+        entry = self._entries.get(name) if type(name) is str else None
+        if entry and entry[0].policy == "improvements":
+            return MAX_IMPROVEMENT_RESULT_TEXT
+        return MAX_RESULT_TEXT
+
     def _lookup(self, name, kind=None):
         if type(name) is not str or name not in self._entries:
             raise RegistryError(
@@ -693,7 +731,7 @@ class Registry:
                 value = adapter.validate_python(value, strict=True)
             if path:
                 path_args[name] = quote(value, safe="")
-            else:
+            elif value is not None:
                 query[name] = value
         route = contract.route
         full_path = route.path.format(**path_args)
@@ -859,6 +897,12 @@ class Registry:
                 }
         if not isinstance(value, (dict, list)):
             return _failure(row, 503)
+        if policy == "improvements":
+            try:
+                projected = _project_improvement(value, fields=PROFILES[row.service])
+            except _ProjectionExceeded:
+                return {"error": "result_too_large"}
+            return _cap(projected, row.read_after, limit=MAX_IMPROVEMENT_RESULT_TEXT)
         projected = _project(
             value,
             fields=PROFILES[row.service],
@@ -867,10 +911,10 @@ class Registry:
         return _cap(projected, row.read_after)
 
 
-def _cap(value, read_after=""):
+def _cap(value, read_after="", *, limit=MAX_RESULT_TEXT):
     try:
         wire = {"ok": True, "receipt": value} if read_after else value
-        if len(json.dumps(wire, allow_nan=False)) <= MAX_RESULT_TEXT:
+        if len(json.dumps(wire, allow_nan=False)) <= limit:
             return value
     except ValueError:
         return (
@@ -895,6 +939,42 @@ def _failure(row, status):
             }
         return {"error": "write_failed"}
     return {"error": "upstream_unavailable" if status >= 500 else "read_failed"}
+
+
+class _ProjectionExceeded(Exception):
+    pass
+
+
+def _project_improvement(value, depth=0, *, fields, key=None):
+    """Deny-by-default projection for domain-bounded improvement reads.
+
+    Preserves domain-capped documents (16 KiB UTF-8) and lists (up to 50 items)
+    without silently truncating after the domain sets `*_truncated`/cursors, and
+    fails closed if upstream exceeds those domain bounds.
+    """
+    if depth > 6:
+        return None
+    if isinstance(value, dict):
+        return {
+            k: _project_improvement(v, depth + 1, fields=fields, key=k)
+            for k, v in value.items()
+            if k in fields
+        }
+    if isinstance(value, list):
+        limit = _IMPROVEMENT_LIST_LIMITS.get(key, 30)
+        if len(value) > limit:
+            raise _ProjectionExceeded
+        return [_project_improvement(v, depth + 1, fields=fields) for v in value]
+    if isinstance(value, str):
+        max_bytes = _IMPROVEMENT_DOCUMENT_BYTES.get(key)
+        if max_bytes is not None:
+            if len(value) > max_bytes or len(value.encode("utf-8")) > max_bytes:
+                raise _ProjectionExceeded
+            return value
+        if len(value) > 4000:
+            raise _ProjectionExceeded
+        return value
+    return value
 
 
 def _project(value, depth=0, *, fields, verbatim=frozenset()):
