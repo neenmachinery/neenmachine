@@ -33,6 +33,7 @@ from . import (
     improvement_tools,
     media,
     message_tool,
+    personal_tools,
     tapback,
     watch_tools,
 )
@@ -716,6 +717,19 @@ class MainThreadRunner:
             effect = partial(self._reply_react, validated, active)
         elif isinstance(validated, watch_tools.WatchWrite):
             effect = partial(asyncio.to_thread, validated.run)
+        elif isinstance(validated, personal_tools.PersonalWrite):
+            channel = (
+                active.channel
+                if active and active.channel in ("web", "imessage")
+                else "operator"
+            )
+            event_id = active.id if active else None
+            effect = partial(
+                asyncio.to_thread,
+                validated.run,
+                source_channel=channel,
+                source_event_id=event_id,
+            )
         elif isinstance(validated, improvement_tools.ImprovementWrite):
             effect = partial(asyncio.to_thread, validated.run, active)
         else:

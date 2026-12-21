@@ -86,15 +86,29 @@ def test_generic_mcp_tools_describe_and_fail_closed(mcp, monkeypatch):
         ]
         message, *generic = definitions
         size = len(json.dumps(generic))
-        assert size < 2500 and (size + 3) // 4 <= 600
+        assert size < 2800 and (size + 3) // 4 <= 700
         assert len(json.dumps(message)) < 1200
         query, write, describe = [
             entry["inputSchema"]["properties"] for entry in generic
         ]
         reads, writes = query["resource"]["enum"], write["action"]["enum"]
-        assert len(reads) == 24 and len(writes) == 17
-        assert "reply.react" in writes
-        assert "improvement.record" in writes
+        assert len(reads) == 28 and len(writes) == 24
+        assert {"reply.react", "improvement.record"} <= set(writes)
+        assert {
+            "person.list",
+            "person.get",
+            "commitment.list",
+            "commitment.get",
+        } <= set(reads)
+        assert {
+            "person.create",
+            "person.update",
+            "person.delete",
+            "commitment.create",
+            "commitment.update",
+            "commitment.complete",
+            "commitment.delete",
+        } <= set(writes)
         assert not {"reply.attach", "reply.thread"} & set(writes)
         assert set(describe["name"]["enum"]) == set(reads) | set(writes)
         assert set(reads).isdisjoint(writes)
