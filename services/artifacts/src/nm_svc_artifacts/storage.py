@@ -278,47 +278,75 @@ def _unlink_best_effort(path: Path):
         _LOG.exception("Cannot remove %s", path)
 
 
+_UPLOAD_NAME = re.compile(r"\.upload-[a-z0-9_]{8}")
+_SHARD_NAME = re.compile(r"[0-9a-f]{2}")
+_HASH_NAME = re.compile(r"[0-9a-fA-F]{64}")
+
+
+def _classify_blob(
+    root: Path,
+    prefix: str,
+    blob: os.DirEntry[str],
+    canonical_shard: bool,
+    target: set[str],
+    aliases: set[str],
+) -> None:
+    """Classify one shard entry into deletable blobs (target) or readable aliases."""
+    sha = blob.name.lower()
+    if not sha.startswith(prefix) or not _HASH_NAME.fullmatch(blob.name):
+        return
+    if canonical_shard and blob.name == sha:
+        if blob.is_file(follow_symlinks=False):
+            target.add(sha)
+            return
+        if not blob.is_symlink():
+            return
+    # A symlink or a case alias can satisfy a reference but is not deletable.
+    if (root / prefix / sha).is_file():
+        aliases.add(sha)
+
+
+def _scan_shard(
+    root: Path,
+    shard: os.DirEntry[str],
+    prefix: str,
+    physical: set[str],
+    aliases: set[str],
+) -> None:
+    """Admit one shard directory entry and classify its blob candidates."""
+    canonical_shard = shard.name == prefix
+    real_shard = canonical_shard and shard.is_dir(follow_symlinks=False)
+    if not real_shard and not Path(shard.path).is_dir():
+        return
+    if not canonical_shard and not (root / prefix).is_dir():
+        return
+    try:
+        entries = os.scandir(shard.path)
+    except PermissionError:
+        if real_shard:
+            raise
+        return
+    target = physical if real_shard else aliases
+    with entries:
+        for blob in entries:
+            _classify_blob(root, prefix, blob, canonical_shard, target, aliases)
+
+
 def _scan_blobs(root: Path) -> tuple[set[str], set[str], list[Path]]:
     """List deletable blobs, other readable hashes, and abandoned upload paths."""
-    physical = set()
-    aliases = set()
-    uploads = []
-    hash_name = re.compile(r"[0-9a-fA-F]{64}")
+    physical: set[str] = set()
+    aliases: set[str] = set()
+    uploads: list[Path] = []
     with os.scandir(root) as shards:
         for shard in shards:
-            if re.fullmatch(r"\.upload-[a-z0-9_]{8}", shard.name) and shard.is_file(
+            if _UPLOAD_NAME.fullmatch(shard.name) and shard.is_file(
                 follow_symlinks=False
             ):
                 uploads.append(Path(shard.path))
+                continue
             prefix = shard.name.lower()
-            if not re.fullmatch(r"[0-9a-f]{2}", prefix):
-                continue
-            canonical_shard = shard.name == prefix
-            real_shard = canonical_shard and shard.is_dir(follow_symlinks=False)
-            if not real_shard and not Path(shard.path).is_dir():
-                continue
-            if not canonical_shard and not (root / prefix).is_dir():
-                continue
-            try:
-                entries = os.scandir(shard.path)
-            except PermissionError:
-                if real_shard:
-                    raise
-                continue
-            with entries:
-                for blob in entries:
-                    sha = blob.name.lower()
-                    if not sha.startswith(prefix) or not hash_name.fullmatch(blob.name):
-                        continue
-                    if canonical_shard and blob.name == sha:
-                        if blob.is_file(follow_symlinks=False):
-                            (physical if real_shard else aliases).add(sha)
-                            continue
-                        if not blob.is_symlink():
-                            continue
-                    # A symlink or a case alias can satisfy a reference but is not deletable.
-                    if (root / prefix / sha).is_file():
-                        aliases.add(sha)
+            if _SHARD_NAME.fullmatch(prefix):
+                _scan_shard(root, shard, prefix, physical, aliases)
     return physical, aliases, uploads
 
 

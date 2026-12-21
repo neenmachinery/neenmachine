@@ -341,6 +341,67 @@ def test_recovery_reports_missing_page_asset_once(store, caplog):
     ]
 
 
+@pytest.mark.parametrize("fail_at", ["root", "shard"])
+def test_recovery_mid_scan_failure_deletes_nothing(store, monkeypatch, fail_at):
+    kept = artifact(store, "kept.txt", b"shared")
+    kept_path = store.blob_path(kept["sha256"])
+    shard = kept_path.parent
+    orphan = shard / (shard.name + "0" * 62)
+    orphan.write_bytes(b"orphan")
+    upload = store.root / ".upload-abcdefgh"
+    upload.write_bytes(b"partial")
+
+    real_scandir = os.scandir
+
+    class FailingScan:
+        def __init__(self, entries, message):
+            self._entries = entries
+            self._message = message
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def __iter__(self):
+            yield from self._entries
+            if self._message is not None:
+                raise OSError(self._message)
+
+    def flaky_scandir(path):
+        target = Path(path)
+        if target == store.root:
+            with real_scandir(path) as it:
+                entries = sorted(
+                    it, key=lambda entry: (entry.name != upload.name, entry.name)
+                )
+            return FailingScan(
+                entries, "simulated root scan failure" if fail_at == "root" else None
+            )
+        if fail_at == "shard" and target == shard:
+            with real_scandir(path) as it:
+                entries = [entry for entry in it if entry.name == orphan.name]
+            assert len(entries) == 1
+            return FailingScan(entries, "simulated shard scan failure")
+        return real_scandir(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", flaky_scandir)
+        with pytest.raises(OSError, match=f"simulated {fail_at} scan failure"):
+            store.recover()
+
+    assert orphan.read_bytes() == b"orphan"
+    assert upload.read_bytes() == b"partial"
+    assert kept_path.read_bytes() == b"shared"
+
+    # Confirm both candidates are real deletions when the scan completes.
+    store.recover()
+    assert not orphan.exists()
+    assert not upload.exists()
+    assert kept_path.read_bytes() == b"shared"
+
+
 def test_shared_bytes_survive_recovery_source_deletion_and_active_reader(store):
     publisher = PagePublisher(store)
     root = store.create_folder("root", None)["id"]
