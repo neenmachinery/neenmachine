@@ -16,15 +16,17 @@ from contextlib import nullcontext, redirect_stdout
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
+from typing import NoReturn
 
 from nm_core.agent import ACCOUNT_PROVIDERS
 from nm_core.backup import create_backup
 from nm_core.config import DEPLOY, data_dir, is_deploy_checkout, load_env, log_dir
+from nm_core.errors import SafeError
 from nm_core.logging import private_log_dir
 from nm_core.manifest import LOOPBACK, Manifest, discover
 from nm_core.runs import Runs
 
-from . import agent_status, agent_zeta, mcp_env
+from . import agent_status, agent_zeta, documents_key, mcp_env
 from .doctor import doctor
 from .ports import admin_port, gateway_port, listener_ports
 from .render import (
@@ -185,8 +187,39 @@ def health(service: Manifest, *, timeout: float = 1) -> str:
         connection.close()
 
 
+class _NMArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser that never echoes rejected tokens under `documents-key`."""
+
+    def parse_args(self, args=None, namespace=None):
+        argv = sys.argv[1:] if args is None else list(args)
+        self._redact_documents_key_errors = bool(argv and argv[0] == "documents-key")
+        return super().parse_args(args, namespace)
+
+    def error(self, message: str) -> NoReturn:
+        if (
+            getattr(self, "_redact_documents_key_errors", False)
+            or "documents-key" in self.prog
+        ):
+            self.exit(
+                2,
+                "nm: documents-key: invalid arguments; expected one of "
+                "status, init, restore, acknowledge-recovery "
+                "(never pass keys on the command line)\n",
+            )
+        super().error(message)
+
+
+def _is_read_only(args: argparse.Namespace) -> bool:
+    if args.command in READ_ONLY:
+        return True
+    return (
+        args.command == "documents-key"
+        and getattr(args, "documents_key_action", None) == "status"
+    )
+
+
 def parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="nm")
+    parser = _NMArgumentParser(prog="nm")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("new").add_argument("name")
     for command in ("up", "down"):
@@ -207,6 +240,51 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser(
         "agent-memory-profile",
         help="switch the stopped agent's memory to the messaging profile",
+    )
+    doc_key = commands.add_parser(
+        "documents-key",
+        help="manage the documents vault master key (mutations are deploy-only)",
+    )
+    doc_key_actions = doc_key.add_subparsers(dest="documents_key_action", required=True)
+    doc_key_actions.add_parser(
+        "status",
+        help="show metadata-only documents vault key and recovery status (read-only)",
+        description="show metadata-only documents vault key and recovery status (read-only)",
+    )
+    doc_key_actions.add_parser(
+        "init",
+        help=(
+            "generate a new vault master key in Keychain and print the one-time "
+            "recovery value to the terminal (deploy-only)"
+        ),
+        description=(
+            "generate a new vault master key in Keychain and print the one-time "
+            "recovery value to the terminal (deploy-only)"
+        ),
+    )
+    doc_key_actions.add_parser(
+        "restore",
+        help=(
+            "restore a vault master key into Keychain from a hidden prompt or one "
+            "stdin line, never argv (deploy-only)"
+        ),
+        description=(
+            "restore a vault master key into Keychain from a hidden prompt or one "
+            "stdin line, never argv (deploy-only)"
+        ),
+    )
+    doc_key_actions.add_parser(
+        "acknowledge-recovery",
+        help=(
+            "record operator confirmation that the offline recovery key was saved "
+            "(state only, not proof of an offline copy) and enable vault readiness "
+            "(deploy-only)"
+        ),
+        description=(
+            "record operator confirmation that the offline recovery key was saved "
+            "(state only, not proof of an offline copy) and enable vault readiness "
+            "(deploy-only)"
+        ),
     )
     commands.add_parser("status")
     commands.add_parser("backup", help="back up service databases to NM_BACKUP_DIR")
@@ -235,7 +313,13 @@ def parser() -> argparse.ArgumentParser:
 def main() -> int:
     try:
         return run(parser().parse_args()) or 0
-    except (OSError, ValueError, sqlite3.Error, subprocess.CalledProcessError) as exc:
+    except (
+        OSError,
+        ValueError,
+        SafeError,
+        sqlite3.Error,
+        subprocess.CalledProcessError,
+    ) as exc:
         print(f"nm: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
@@ -248,13 +332,18 @@ def run(args: argparse.Namespace) -> int | None:
     # Snapshot exports before load_env adds settings and secrets from .env.
     exported = dict(os.environ) if args.command == "up" else {}
     home = Path.home().resolve()
-    if args.command not in READ_ONLY:
+    if not _is_read_only(args):
         require_deploy_checkout(home)
     nm_home = local_path(Path(os.environ.get("NM_HOME") or REPO).expanduser(), home)
     local_path(nm_home / ".env", nm_home)
     os.environ["NM_HOME"] = str(nm_home)
     if args.command != "doctor":
         load_env(REPO)
+
+    if args.command == "documents-key":
+        return documents_key.run_command(
+            args.documents_key_action, local_path(data_dir(), home)
+        )
 
     if args.command == "agent-login":
         return agent_zeta.login(

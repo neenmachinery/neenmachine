@@ -496,10 +496,16 @@ def test_only_the_deploy_checkout_changes_live_state(
     monkeypatch.setattr(
         cli.agent_zeta, "mcp_secret", lambda _data, name, _value: live.append(name)
     )
+    monkeypatch.setattr(
+        cli.documents_key,
+        "run_command",
+        lambda action, _data: live.append(("documents-key", action)) or 0,
+    )
     extra = {
         "agent-login": ["codex"],
         "agent-relay-enroll": ["--machine", "neenmachine-agent"],
         "agent-mcp-secret": ["API_KEY"],
+        "documents-key": ["init"],
     }.get(command, [])
     monkeypatch.setattr(sys, "argv", ["nm", command, *extra])
     monkeypatch.setattr(sys, "stdin", io.StringIO("value\n"))
@@ -607,3 +613,228 @@ def test_doctor_json_prints_only_failing_check_names(monkeypatch, tmp_path, caps
     out = capsys.readouterr().out
     assert json.loads(out) == {"failed": ["backup", "Serve status"]}
     assert "/Volumes" not in out
+
+
+class _FakeTTY(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+def _setup_documents_key_cli(monkeypatch, tmp_path, *, deploy: bool):
+    home = tmp_path.resolve()
+    deploy_dir = home / "fun/machine/.worktrees/deploy"
+    repo = deploy_dir if deploy else home / "fun/machine"
+    repo.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(cli, "REPO", repo)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(cli.os, "getuid", lambda: 501)
+    monkeypatch.setattr(cli, "load_env", Mock())
+    monkeypatch.setenv("NM_HOME", str(repo))
+    monkeypatch.setenv("NM_DATA_DIR", str(repo / "data"))
+    return deploy_dir, repo / "data"
+
+
+@pytest.mark.parametrize("action", ["init", "restore", "acknowledge-recovery"])
+def test_documents_key_mutations_are_deploy_only_and_status_is_read_only(
+    monkeypatch, tmp_path, capsys, action
+):
+    from nm_svc_documents import InMemoryKeyAdapter
+
+    deploy_dir, _data = _setup_documents_key_cli(monkeypatch, tmp_path, deploy=False)
+    adapter = InMemoryKeyAdapter()
+    monkeypatch.setattr(cli.documents_key, "_default_adapter", lambda: adapter)
+
+    # Status works read-only outside deploy and discloses metadata only.
+    monkeypatch.setattr(sys, "argv", ["nm", "documents-key", "status"])
+    assert cli.main() == 0
+    status_out = capsys.readouterr().out
+    assert "documents-key state: key absent" in status_out
+    assert "documents-key readiness: setup_required" in status_out
+
+    # Mutations are refused outside deploy naming the deploy checkout path.
+    monkeypatch.setattr(sys, "argv", ["nm", "documents-key", action])
+    assert cli.main() == 1
+    err = capsys.readouterr().err
+    assert str(deploy_dir) in err
+    assert adapter.check_presence() == "key_missing"
+
+
+def test_documents_key_init_requires_tty_prints_once_and_ack_explicitly_states_confirmation(
+    monkeypatch, tmp_path, capsys, caplog
+):
+    from nm_svc_documents import (
+        DocumentStore,
+        InMemoryKeyAdapter,
+        parse_recovery_key,
+    )
+
+    caplog.set_level("DEBUG")
+    _deploy, data_root = _setup_documents_key_cli(monkeypatch, tmp_path, deploy=True)
+    adapter = InMemoryKeyAdapter()
+    monkeypatch.setattr(cli.documents_key, "_default_adapter", lambda: adapter)
+
+    # Non-TTY stdout is refused before generating or writing a key.
+    monkeypatch.setattr(sys, "argv", ["nm", "documents-key", "init"])
+    assert cli.main() == 1
+    assert "terminal_required" in capsys.readouterr().err
+    assert adapter.check_presence() == "key_missing"
+
+    # Interactive TTY prints the one-time recovery key once to stdout only.
+    tty_out = _FakeTTY()
+    monkeypatch.setattr(sys, "stdout", tty_out)
+    assert cli.main() == 0
+    init_text = tty_out.getvalue()
+    assert capsys.readouterr().err == ""
+    recovery_lines = [
+        line.strip()
+        for line in init_text.splitlines()
+        if line.strip().startswith("nm-doc-key-v1:")
+    ]
+    assert len(recovery_lines) == 1
+    recovery_value = recovery_lines[0]
+    raw_key = parse_recovery_key(recovery_value)
+    assert adapter.load_master_key().master_key == raw_key
+
+    # Duplicate init fails closed and never prints or overwrites the key.
+    tty_out_dup = _FakeTTY()
+    monkeypatch.setattr(sys, "stdout", tty_out_dup)
+    assert cli.main() == 1
+    dup_err = capsys.readouterr().err
+    assert "key_already_exists" in dup_err
+    assert tty_out_dup.getvalue() == ""
+    assert recovery_value not in dup_err
+    assert raw_key.hex() not in dup_err
+    assert adapter.load_master_key().master_key == raw_key
+
+    # Status after init and before ack shows recovery not acknowledged and never prints key.
+    monkeypatch.setattr(sys, "stdout", io.StringIO())
+    status_buf = sys.stdout
+    monkeypatch.setattr(sys, "argv", ["nm", "documents-key", "status"])
+    assert cli.main() == 0
+    status_text = status_buf.getvalue()
+    assert "recovery not acknowledged" in status_text
+    assert recovery_value not in status_text
+    assert raw_key.hex() not in status_text
+
+    # --help and output of acknowledge-recovery explicitly state it records operator confirmation.
+    help_buf = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", help_buf)
+    monkeypatch.setattr(
+        sys, "argv", ["nm", "documents-key", "acknowledge-recovery", "--help"]
+    )
+    with pytest.raises(SystemExit) as help_exit:
+        cli.main()
+    assert help_exit.value.code == 0
+    assert "operator confirmation" in help_buf.getvalue().lower()
+    assert "not proof" in help_buf.getvalue().lower()
+
+    ack_buf = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", ack_buf)
+    monkeypatch.setattr(sys, "argv", ["nm", "documents-key", "acknowledge-recovery"])
+    assert cli.main() == 0
+    ack_text = ack_buf.getvalue()
+    assert "operator confirmation" in ack_text.lower()
+    assert "not proof" in ack_text.lower()
+    assert recovery_value not in ack_text
+    assert raw_key.hex() not in ack_text
+
+    # Store is now ready and logs contain zero key material.
+    store = DocumentStore(
+        key_adapter=adapter, db_path=data_root / "documents" / "documents.db"
+    )
+    store.initialize()
+    assert store.readiness() == "ready"
+    logs = "\n".join(r.getMessage() for r in caplog.records)
+    assert recovery_value not in logs
+    assert raw_key.hex() not in logs
+
+
+def test_documents_key_restore_hidden_prompt_stdin_and_no_argv_or_log_leak(
+    monkeypatch, tmp_path, capsys, caplog
+):
+    from nm_svc_documents import (
+        InMemoryKeyAdapter,
+        encode_recovery_key,
+        generate_master_key,
+    )
+
+    caplog.set_level("DEBUG")
+    _setup_documents_key_cli(monkeypatch, tmp_path, deploy=True)
+    adapter = InMemoryKeyAdapter()
+    monkeypatch.setattr(cli.documents_key, "_default_adapter", lambda: adapter)
+
+    raw_key = generate_master_key()
+    recovery = encode_recovery_key(raw_key)
+
+    # 1. Passing recovery key on argv (positional or flag) exits 2 with ZERO canary echo.
+    for argv in (
+        ["nm", "documents-key", "restore", recovery],
+        ["nm", "documents-key", "restore", f"--key={recovery}"],
+        ["nm", "documents-key", recovery],
+    ):
+        monkeypatch.setattr(sys, "argv", argv)
+        with pytest.raises(SystemExit) as exc_info:
+            cli.main()
+        assert exc_info.value.code == 2
+        captured = capsys.readouterr()
+        assert recovery not in captured.out + captured.err
+        assert raw_key.hex() not in captured.out + captured.err
+        assert adapter.check_presence() == "key_missing"
+
+    # 2. Invalid recovery key on stdin fails closed with ZERO canary leak.
+    bad_canary = "nm-doc-key-v1:BADCANARYSECRET999"
+    monkeypatch.setattr(sys, "argv", ["nm", "documents-key", "restore"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(bad_canary + "\n"))
+    assert cli.main() == 1
+    bad_captured = capsys.readouterr()
+    assert "invalid_recovery_key" in bad_captured.err
+    assert bad_canary not in bad_captured.out + bad_captured.err
+    assert "BADCANARYSECRET999" not in bad_captured.out + bad_captured.err
+    assert adapter.check_presence() == "key_missing"
+
+    # 3. Single stdin line restores cleanly without printing or logging the key.
+    monkeypatch.setattr(sys, "stdin", io.StringIO(recovery + "\n"))
+    assert cli.main() == 0
+    ok_captured = capsys.readouterr()
+    assert "restored vault master key" in ok_captured.out
+    assert recovery not in ok_captured.out + ok_captured.err
+    assert raw_key.hex() not in ok_captured.out + ok_captured.err
+    assert adapter.load_master_key().master_key == raw_key
+
+    # 4. Duplicate restore via hidden TTY prompt refuses overwrite and preserves original key.
+    other_key = generate_master_key()
+    other_recovery = encode_recovery_key(other_key)
+    prompts: list[str] = []
+
+    def fake_getpass(prompt: str) -> str:
+        prompts.append(prompt)
+        return other_recovery
+
+    monkeypatch.setattr(sys, "stdin", _FakeTTY())
+    monkeypatch.setattr(cli.documents_key.getpass, "getpass", fake_getpass)
+    assert cli.main() == 1
+    dup_captured = capsys.readouterr()
+    assert prompts == ["documents recovery key (hidden): "]
+    assert "key_already_exists" in dup_captured.err
+    assert other_recovery not in dup_captured.out + dup_captured.err
+    assert other_key.hex() not in dup_captured.out + dup_captured.err
+    assert adapter.load_master_key().master_key == raw_key
+
+    # 5. Hidden TTY prompt succeeds on an empty adapter without printing or logging the key.
+    adapter2 = InMemoryKeyAdapter()
+    monkeypatch.setattr(cli.documents_key, "_default_adapter", lambda: adapter2)
+    assert cli.main() == 0
+    tty_captured = capsys.readouterr()
+    assert other_recovery not in tty_captured.out + tty_captured.err
+    assert other_key.hex() not in tty_captured.out + tty_captured.err
+    assert adapter2.load_master_key().master_key == other_key
+
+    logs = "\n".join(r.getMessage() for r in caplog.records)
+    for forbidden in (
+        recovery,
+        raw_key.hex(),
+        other_recovery,
+        other_key.hex(),
+        "BADCANARYSECRET999",
+    ):
+        assert forbidden not in logs

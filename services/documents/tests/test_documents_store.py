@@ -18,7 +18,9 @@ from pathlib import Path
 import nm_svc_documents
 import nm_svc_documents.app as docs_app
 import nm_svc_documents.errors as docs_errors
+import nm_svc_documents.keychain as docs_keychain
 import nm_svc_documents.keys as docs_keys
+import nm_svc_documents.lifecycle as docs_lifecycle
 import nm_svc_documents.store as docs_store
 import nm_svc_documents.vault as docs_vault
 import pytest
@@ -36,7 +38,7 @@ from nm_svc_documents import (
     InvalidIntakeError,
     KeyLoadResult,
     SealedBlob,
-    UnconfiguredKeyAdapter,
+    UnsupportedPlatformKeyAdapter,
     VaultCipher,
     VaultCorruptionError,
     VaultError,
@@ -127,7 +129,9 @@ def test_imports_resolve_to_this_worktree():
         nm_svc_documents,
         docs_app,
         docs_errors,
+        docs_keychain,
         docs_keys,
+        docs_lifecycle,
         docs_store,
         docs_vault,
     ):
@@ -821,8 +825,8 @@ def test_processing_job_is_atomic_with_encrypted_document_row():
 
 
 def test_intake_before_ack_or_key_rejects_without_reading_or_persisting_body():
-    # Case A: default unconfigured adapter (no key, no ack).
-    store_unconfigured = DocumentStore(key_adapter=UnconfiguredKeyAdapter())
+    # Case A: missing key (no key, no ack).
+    store_unconfigured = DocumentStore(key_adapter=InMemoryKeyAdapter())
     store_unconfigured.initialize()
     assert store_unconfigured.health() == {
         "status": "ok",
@@ -1159,15 +1163,23 @@ def test_update_content_preserves_omitted_fields_and_clears_nullable_fields():
 
 
 def test_healthz_reports_fixed_liveness_and_readiness_without_counts_or_ids():
-    # Default app uses UnconfiguredKeyAdapter: live (200), readiness setup_required.
-    default_app = docs_app.create_app()
-    with TestClient(default_app) as client:
+    # Missing key reports live (200), readiness setup_required.
+    missing_key_app = docs_app.create_app(key_adapter=InMemoryKeyAdapter())
+    with TestClient(missing_key_app) as client:
         resp = client.get("/documents/healthz")
         assert resp.status_code == 200
         assert resp.headers.get("cache-control") == "no-store"
         assert resp.json() == {"status": "ok", "readiness": "setup_required"}
         # Scaffold hello endpoint must not exist.
         assert client.get("/documents/api/hello").status_code == 404
+
+    # Unsupported platform adapter fails closed with key_unavailable.
+    unsupported_app = docs_app.create_app(key_adapter=UnsupportedPlatformKeyAdapter())
+    with TestClient(unsupported_app) as client:
+        resp = client.get("/documents/healthz")
+        assert resp.status_code == 200
+        assert resp.headers.get("cache-control") == "no-store"
+        assert resp.json() == {"status": "ok", "readiness": "key_unavailable"}
 
     # In-memory key adapter transitions setup_required -> ready after ack,
     # and still exposes only {status, readiness} even with documents stored.
