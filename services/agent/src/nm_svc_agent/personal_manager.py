@@ -8,11 +8,11 @@ compare-and-set optimistic concurrency, and deletion/cascade semantics.
 Narrative context stays in zeta memory; raw source text and sensitive
 third-party content (phone/contact identifiers, email addresses, postal
 addresses, exact locations, credentials, medical/financial facts, and sensitive
-profiles) are never accepted or stored here.
+profiles) do not belong in this store.
 
-Structured-text privacy enforcement is deterministic and local: shared pattern
-checks reject recognizable prohibited content across accepted free-text fields,
-and name/alias fields additionally require concise name-like formatting.
+All structured free text is checked against one bounded, normalized inspection
+form. Only the original display text (with existing outer trimming) is stored;
+name/alias fields additionally require concise name-like formatting.
 Residual limit: deterministic local patterns cannot perform general semantic
 classification, so heavily paraphrased or coded sensitive prose without
 recognizable markers, numbers, labels, or vocabulary can still evade local
@@ -29,11 +29,10 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
-from unicodedata import category
+from unicodedata import category, normalize
 
 from nm_core.cron import schedule_zone
 from nm_core.db import connect, transaction
-from nm_core.redaction import redact_secrets
 
 # Field and collection bounds.
 MAX_PEOPLE = 1000
@@ -100,6 +99,56 @@ _UNSET = object()
 # field grammar. Patterns stay bounded and avoid nested unbounded quantifiers.
 _MAX_NAME_DIGITS = 4
 _MAX_NAME_TOKENS = 8
+
+# Only lookalikes for ASCII marker letters and contact/token separators. Keep
+# case for shape checks. This is not a transliteration or a Unicode-wide map.
+_INSPECTION_LOOKALIKES = str.maketrans(
+    {
+        "А": "A",
+        "а": "a",
+        "В": "B",
+        "С": "C",
+        "с": "c",
+        "ԁ": "d",
+        "Е": "E",
+        "е": "e",
+        "һ": "h",
+        "І": "I",
+        "і": "i",
+        "Ј": "J",
+        "ј": "j",
+        "К": "K",
+        "М": "M",
+        "Н": "H",
+        "О": "O",
+        "о": "o",
+        "Р": "P",
+        "р": "p",
+        "Ѕ": "S",
+        "ѕ": "s",
+        "Т": "T",
+        "Х": "X",
+        "х": "x",
+        "у": "y",
+        "Α": "A",
+        "Β": "B",
+        "Ε": "E",
+        "Η": "H",
+        "Ι": "I",
+        "ι": "i",
+        "Κ": "K",
+        "Μ": "M",
+        "Ν": "N",
+        "Ο": "O",
+        "ο": "o",
+        "Ρ": "P",
+        "ρ": "p",
+        "Τ": "T",
+        "Χ": "X",
+        "\u2010": "-",
+        "\u2212": "-",
+    }
+)
 _NAME_FORBIDDEN_CHARS = frozenset('@:;=<>[]{}\\|`$€£¥#"“”«»/?!')
 _NAME_URL_RE = re.compile(
     r"(?i)(?:https?://|www\.|\b[A-Za-z0-9-]{2,}\."
@@ -353,10 +402,6 @@ _FINANCIAL_SENSITIVE_PATTERNS = (
         r"paypal|wallet\s+address|brokerage)\b"
     ),
     re.compile(
-        r"(?i)\b(?:password|passcode|passphrase|secret\s+key|api\s*key|"
-        r"access\s+token|private\s+key|recovery\s+code|seed\s+phrase|2fa\s+code)\b"
-    ),
-    re.compile(
         r"(?i)\b(?:political\s+(?:party|affiliation|views?|leaning)|"
         r"religious\s+(?:affiliation|views?|beliefs?)|sexual\s+orientation|"
         r"intimate\s+(?:life|profile|relationship|details?)|"
@@ -558,6 +603,37 @@ def _check_no_controls(value: str, field: str) -> None:
         )
 
 
+# Admit ordinary prose, not credentials. A scheme word alone is not evidence
+# of authentication; require a label, private-key header, or known token shape.
+_CREDENTIAL_LABEL = (
+    r"(?:password|passwd|pwd|passcode|passphrase|api[ _-]?key|secret(?:[ _-]key)?|"
+    r"(?:access[ _-])?token|credentials?|private[ _-]key|recovery[ _-]code|"
+    r"seed[ _-]phrase|2fa[ _-]code)"
+)
+_CREDENTIAL_VALUE = r"""(?:"[^"\n]+"|'[^'\n]+'|[^\s"';&|]+)"""
+_CREDENTIAL_PATTERNS = (
+    re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"),
+    re.compile(
+        r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}"
+        r"|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}"
+        r"|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|glpat-[A-Za-z0-9_-]{20,})"
+    ),
+    re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b"),
+    re.compile(r"(?i)\bauthorization\s*:\s*" + _CREDENTIAL_VALUE),
+    re.compile(r"://[^/\s:@]+:[^/\s@]+@"),
+    re.compile(r"(?i)[?&](?:key|sig|signature)=" + _CREDENTIAL_VALUE),
+    re.compile(
+        rf"(?i)(?<![\w-])(?:[a-z0-9]+[_-])*{_CREDENTIAL_LABEL}[\"']?"
+        rf"\s*[:=]\s*{_CREDENTIAL_VALUE}"
+    ),
+    re.compile(rf"(?i)(?<![\w-])--?{_CREDENTIAL_LABEL}(?:=|\s+){_CREDENTIAL_VALUE}"),
+)
+
+
+def _has_credential(text: str) -> bool:
+    return _matches_any(_CREDENTIAL_PATTERNS, text)
+
+
 def _has_street_address(text: str) -> bool:
     for match in _STREET_RE.finditer(text):
         words = [word.strip(".").casefold() for word in match.group(2).split()]
@@ -595,8 +671,7 @@ _PRIVACY_RULES: tuple[tuple[Callable[[str], bool], str], ...] = (
     ),
     (
         lambda text: (
-            redact_secrets(text) != text
-            or _matches_any(_FINANCIAL_SENSITIVE_PATTERNS, text)
+            _has_credential(text) or _matches_any(_FINANCIAL_SENSITIVE_PATTERNS, text)
         ),
         "{field} cannot include financial, credential, or sensitive profile data.",
     ),
@@ -618,15 +693,21 @@ def _validate_name_shape(text: str, field: str) -> None:
         )
 
 
+def _inspection_form(text: str) -> str:
+    """Build the privacy-only form of text already bounded by _clean_text."""
+    return normalize("NFKC", text).translate(_INSPECTION_LOOKALIKES).strip()
+
+
 def _validate_structured_text(text: str, field: str, *, kind: str) -> None:
     """Enforce deterministic structured-store privacy rules without echoing input."""
+    inspection = _inspection_form(text)
     for check, template in _PRIVACY_RULES:
-        if check(text):
+        if check(inspection):
             raise PersonalManagerError(
                 "prohibited_content", template.format(field=field)
             )
     if kind == "name":
-        _validate_name_shape(text, field)
+        _validate_name_shape(inspection, field)
 
 
 def _clean_text(
@@ -641,9 +722,8 @@ def _clean_text(
     if type(value) is not str:
         raise _param_error(f"params.{field}", f"{field} must be a string.")
     # Guard against huge inputs before per-character scanning.
-    if len(value) > max_chars * 4 and not any(
-        category(ch) in _FORBIDDEN_CATEGORIES for ch in value[: max_chars * 4]
-    ):
+    if len(value) > max_chars * 4:
+        _check_no_controls(value[: max_chars * 4], field)
         raise PersonalManagerError(
             "text_too_long", f"{field} exceeds {max_chars} characters."
         )

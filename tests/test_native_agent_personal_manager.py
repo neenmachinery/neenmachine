@@ -6,7 +6,7 @@ import asyncio
 import json
 import subprocess
 import sys
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -806,358 +806,254 @@ def _assert_safe_error_blob(blob: str, submitted: str, marker: str) -> None:
     assert marker not in blob
 
 
-def test_structured_text_privacy_rejects_prohibited_values(store):
-    base_person = pm.change(
-        {
-            "op": "person.create",
-            "display_name": "Jordan Example",
-            "aliases": ["Dr. Sam Patel", "Renée O'Connor", "Sam (Work)"],
-        },
-        now=NOW,
-    )
-    base_cmt = pm.change(
-        {
-            "op": "commitment.create",
-            "person_id": base_person["id"],
-            "direction": "person_to_operator",
-            "summary": "They promised to send the invoice",
-        },
-        now=NOW,
-    )
+_UNICODE_PROHIBITED_SAMPLES = (
+    ("width_email", "fixture＠example．invalid", "example．invalid"),
+    ("width_phone", "＋１－０００－０１０－０１９９", "０１０－０１９９"),
+    ("cyrillic_diagnosis", "Diаgnоsis Pending", "Diаgnоsis"),
+    ("greek_allergy", "Αllergy Followup", "Αllergy"),
+    ("confusable_contact", "Маiltо:fixture", "fixture"),
+    ("confusable_credential", "аpi＿kеy＝fіxtureValue", "fіxtureValue"),
+)
 
-    # Every prohibited category is rejected across display_name, aliases, summary,
-    # and lookup text without persisting or echoing submitted values.
-    for _label, sample, marker in _PROHIBITED_SAMPLES:
-        for command, expected_version in (
-            ({"op": "person.create", "display_name": sample}, None),
-            (
-                {
-                    "op": "person.create",
-                    "display_name": "Safe Name",
-                    "aliases": [sample],
-                },
-                None,
-            ),
-            (
-                {
-                    "op": "person.update",
-                    "id": base_person["id"],
-                    "display_name": sample,
-                },
-                1,
-            ),
-            (
-                {
-                    "op": "person.update",
-                    "id": base_person["id"],
-                    "aliases": [sample],
-                },
-                1,
-            ),
-            (
-                {
-                    "op": "commitment.create",
-                    "person_id": base_person["id"],
-                    "direction": "operator_to_person",
-                    "summary": sample,
-                },
-                None,
-            ),
-            (
-                {
-                    "op": "commitment.create",
-                    "person_name": sample,
-                    "direction": "operator_to_person",
-                    "summary": "Send the draft Friday",
-                },
-                None,
-            ),
-            (
-                {
-                    "op": "commitment.update",
-                    "id": base_cmt["id"],
-                    "summary": sample,
-                },
-                1,
-            ),
-        ):
-            with pytest.raises(pm.PersonalManagerError) as err:
-                pm.change(command, expected_version=expected_version, now=NOW)
-            assert err.value.code == "prohibited_content"
-            _assert_safe_error_blob(err.value.detail, sample, marker)
+_CREDENTIAL_SAMPLES = (
+    ("labeled_password", "password: fixture-only", "fixture-only"),
+    ("labeled_env_token", "DEMO_ACCESS_TOKEN=fixture-only", "fixture-only"),
+    ("auth_header", "Authorization: Basic Zml4dHVyZTpkZW1v", "Zml4dHVyZTpkZW1v"),
+    ("known_token", "sk-synthetic-fixture-only", "synthetic-fixture-only"),
+)
 
-        for req in (
-            {"op": "person.get", "name": sample},
-            {"op": "commitment.list", "person_name": sample},
-            {"op": "person.list", "q": sample},
-        ):
-            with pytest.raises(pm.PersonalManagerError) as err:
-                pm.query(req)
-            assert err.value.code == "prohibited_content"
-            _assert_safe_error_blob(err.value.detail, sample, marker)
+_ACCEPTED_NAMES = (
+    pytest.param("李明", "Ｍｉｎｇ", id="han-and-width-alias"),
+    pytest.param("София Орлова", "Соня", id="cyrillic"),
+    pytest.param("Ελένη Νικολάου", "Ελένη", id="greek"),
+    pytest.param("ليلى", "لي لي", id="arabic"),
+    pytest.param("Jose\u0301 Garci\u0301a", "J. R. García", id="decomposed-latin"),
+)
 
-    # Non-name-like formatting is rejected for names and aliases.
-    for _label, sample, marker in _NON_NAME_SAMPLES:
-        for command in (
-            {"op": "person.create", "display_name": sample},
-            {"op": "person.create", "display_name": "Safe Name", "aliases": [sample]},
-        ):
-            with pytest.raises(pm.PersonalManagerError) as err:
-                pm.change(command, now=NOW)
-            assert err.value.code == "prohibited_content"
-            _assert_safe_error_blob(err.value.detail, sample, marker)
+_ACCEPTED_SUMMARIES = (
+    "Request basic formatting changes",
+    "Write basic documentation for the workshop",
+    "Ask the bearer committee for the agenda",
+    "Send the draft Friday",
+    "Share the Q4 budget slides",
+    "Review 3 slides on the way to the workshop",
+    "Keep 2 people in the loop",
+    "Confirm dinner reservation for Saturday",
+    "Ask about moving to Seattle next summer",
+    "Discuss the health of the CI pipeline",
+    "Confirm mailing address before shipping card",
+    "Send the Ｑ４ draft",
+)
 
-    # Nothing extra was persisted and existing records stayed at version 1.
-    assert len(rows("SELECT id FROM people")) == 1
-    assert len(rows("SELECT id FROM commitments")) == 1
-    assert pm.query({"op": "person.get", "id": base_person["id"]})["version"] == 1
-    assert pm.query({"op": "commitment.get", "id": base_cmt["id"]})["version"] == 1
+# The HTTP adapter has no person.get by name (only by ID). All other table
+# operations below are public on all three seams.
+_HTTP_PRIVACY_REQUESTS = {
+    "person.create": ("POST", "people"),
+    "person.update": ("PATCH", "people/{id}"),
+    "person.list": ("GET", "people"),
+    "commitment.create": ("POST", "commitments"),
+    "commitment.update": ("PATCH", "commitments/{id}"),
+    "commitment.list": ("GET", "commitments"),
+}
+_QUERY_OPS = {"person.list", "person.get", "commitment.list"}
 
-    # Ordinary representative names, aliases, and commitment summaries still succeed.
-    for name, aliases in (
-        ("Alex Rivera-Chen", ["Design Lead", "Alex"]),
-        ("José García Jr.", ["J. R. García"]),
-    ):
-        created = pm.change(
-            {"op": "person.create", "display_name": name, "aliases": aliases},
-            now=NOW,
+
+@asynccontextmanager
+async def _privacy_calls(surface):
+    if surface == "module":
+
+        async def call(op, **params):
+            try:
+                if op in _QUERY_OPS:
+                    return None, pm.query({"op": op, **params})
+                version = params.pop("expected_version", None)
+                return None, pm.change(
+                    {"op": op, **params}, expected_version=version, now=NOW
+                )
+            except pm.PersonalManagerError as err:
+                return err.code, err.detail
+
+        yield call
+        return
+
+    main, service, http, _ = await mounted()
+    async with http:
+        if surface == "http":
+
+            async def call_http(op, **params):
+                method, path = _HTTP_PRIVACY_REQUESTS[op]
+                if "{id}" in path:
+                    path = path.format(id=params.pop("id"))
+                payload = {"params": params} if method == "GET" else {"json": params}
+                response = await within(
+                    http.request(method, f"/agent/api/{path}", **payload)
+                )
+                body = response.json()
+                if response.status_code == 422:
+                    return body["code"], body
+                assert response.status_code == (201 if method == "POST" else 200)
+                return None, body
+
+            yield call_http
+            return
+
+        runner = runner_for_writes(service)
+        tools = Tools({m.name: m for m in discover(REPO_ROOT)})
+        auth = tools.begin_main(main.conversation_id, runner._mutate)[0]["headers"]
+        mcp_app = FastAPI()
+        mcp_app.post(MCP_PATH)(tools.endpoint)
+        event = await main.enqueue(inbound("remember this", channel="web"))
+        await running(main, event.id)
+        with TestClient(mcp_app, headers=auth) as client:
+
+            async def call_mcp(op, **params):
+                if op in _QUERY_OPS:
+                    result = _mcp_call(
+                        client, NM_QUERY, {"resource": op, "params": params}
+                    )
+                else:
+                    result = _mcp_call(
+                        client, NM_WRITE, {"action": op, "params": params}
+                    )
+                if "error" in result:
+                    return result["error"]["code"], result
+                return None, result if op in _QUERY_OPS else result["receipt"]
+
+            yield call_mcp
+
+
+def _privacy_state():
+    return {
+        "people": rows("SELECT * FROM people ORDER BY id"),
+        "commitments": rows("SELECT * FROM commitments ORDER BY id"),
+        "contact_identities": rows("SELECT * FROM contact_identities ORDER BY id"),
+        "audit_events": rows("SELECT * FROM audit_events ORDER BY rowid"),
+    }
+
+
+async def _check_prohibited(surface, sample, marker, *, name_only=False):
+    async with _privacy_calls(surface) as call:
+        safe = {"display_name": "Sample Person"}
+        create = {"direction": "operator_to_person", "summary": "Send the draft"}
+        code, person = await call("person.create", **safe)
+        assert code is None
+        code, commitment = await call(
+            "commitment.create", person_id=person["id"], **create
         )
-        assert created["display_name"] == name
+        assert code is None
+        update_person = {"id": person["id"], "expected_version": 1}
+        update_commitment = {"id": commitment["id"], "expected_version": 1}
+        cases = [
+            ("person.create", {"display_name": sample}),
+            ("person.create", {**safe, "aliases": [sample]}),
+            ("person.update", {**update_person, "display_name": sample}),
+            ("person.update", {**update_person, "aliases": [sample]}),
+        ]
+        if not name_only:
+            # Test summary first: the name grammar can reject contact punctuation
+            # without exercising the privacy detector that summaries also need.
+            cases.insert(
+                0,
+                (
+                    "commitment.create",
+                    {**create, "person_id": person["id"], "summary": sample},
+                ),
+            )
+            cases += [
+                ("commitment.update", {**update_commitment, "summary": sample}),
+                ("commitment.create", {**create, "person_name": sample}),
+                ("person.list", {"q": sample}),
+                ("commitment.list", {"person_name": sample}),
+            ]
+            if surface != "http":
+                cases.append(("person.get", {"name": sample}))
+        before = _privacy_state()
+        for op, payload in cases:
+            code, body = await call(op, **payload)
+            after = _privacy_state()
+            changed = [table for table in before if before[table] != after[table]]
+            assert not changed, (
+                f"{surface} {op}: mutated {changed} (error code: {code})"
+            )
+            assert code == "prohibited_content", (surface, op, code)
+            _assert_safe_error_blob(
+                json.dumps(body, ensure_ascii=False), sample, marker
+            )
 
-    for summary in (
-        "Send the draft Friday",
-        "Share the Q4 budget slides",
-        "Review 3 slides on the way to the workshop",
-        "Keep 2 people in the loop",
-        "Confirm dinner reservation for Saturday",
-        "Ask about moving to Seattle next summer",
-        "Discuss the health of the CI pipeline",
-        "Confirm mailing address before shipping card",
-    ):
-        created_cmt = pm.change(
-            {
-                "op": "commitment.create",
-                "person_id": base_person["id"],
-                "direction": "operator_to_person",
-                "summary": summary,
-            },
-            now=NOW,
-        )
-        assert created_cmt["summary"] == summary
+
+def _privacy_rows(samples):
+    return [pytest.param(sample, marker, id=label) for label, sample, marker in samples]
 
 
-def test_http_rejects_prohibited_content_in_allowed_fields(store):
+@pytest.mark.parametrize("sample,marker", _privacy_rows(_UNICODE_PROHIBITED_SAMPLES))
+def test_structured_text_privacy_normalizes_unicode_for_inspection(
+    store, sample, marker
+):
+    asyncio.run(within(_check_prohibited("module", sample, marker)))
+
+
+@pytest.mark.parametrize("surface", ("http", "mcp"))
+@pytest.mark.parametrize("sample,marker", _privacy_rows(_UNICODE_PROHIBITED_SAMPLES))
+def test_public_adapters_share_unicode_privacy_enforcement(
+    store, surface, sample, marker
+):
+    asyncio.run(within(_check_prohibited(surface, sample, marker)))
+
+
+@pytest.mark.parametrize("surface", ("module", "http", "mcp"))
+@pytest.mark.parametrize(
+    "sample,marker", _privacy_rows(_PROHIBITED_SAMPLES + _CREDENTIAL_SAMPLES)
+)
+def test_structured_text_privacy_rejects_prohibited_values(
+    store, surface, sample, marker
+):
+    asyncio.run(within(_check_prohibited(surface, sample, marker)))
+
+
+@pytest.mark.parametrize("sample,marker", _privacy_rows(_NON_NAME_SAMPLES))
+def test_structured_text_privacy_requires_name_shape(store, sample, marker):
+    asyncio.run(within(_check_prohibited("module", sample, marker, name_only=True)))
+
+
+@pytest.mark.parametrize("surface", ("module", "http", "mcp"))
+@pytest.mark.parametrize("name,alias", _ACCEPTED_NAMES)
+def test_multilingual_names_are_preserved(store, surface, name, alias):
     async def check():
-        _main, _service, client, _ = await mounted()
-        async with client:
-            # Seed one valid person and commitment to exercise PATCH paths too.
-            r = await within(
-                client.post(
-                    "/agent/api/people",
-                    json={"display_name": "Jordan Example", "aliases": ["Jordan"]},
-                )
+        async with _privacy_calls(surface) as call:
+            code, person = await call(
+                "person.create", display_name=name, aliases=[alias]
             )
-            assert r.status_code == 201
-            person = r.json()
-
-            r = await within(
-                client.post(
-                    "/agent/api/commitments",
-                    json={
-                        "person_id": person["id"],
-                        "direction": "operator_to_person",
-                        "summary": "Send the draft Friday",
-                    },
-                )
-            )
-            assert r.status_code == 201
-            cmt = r.json()
-
-            audit_before = len(rows("SELECT rowid FROM audit_events"))
-
-            representative = (
-                ("+1-555-010-0199", "555-010-0199"),
-                ("person@example.invalid", "example.invalid"),
-                ("742 Evergreen Terrace", "Evergreen"),
-                ("[2026-12-21 10:15] Operator: send draft", "10:15"),
-                ("Diagnosed with hypertension, takes 20mg daily", "hypertension"),
-                ("Salary $185,000, credit score 780", "185,000"),
-            )
-            for sample, marker in representative:
-                for method, path, body in (
-                    ("POST", "/agent/api/people", {"display_name": sample}),
-                    (
-                        "POST",
-                        "/agent/api/people",
-                        {"display_name": "Safe Name", "aliases": [sample]},
-                    ),
-                    (
-                        "PATCH",
-                        f"/agent/api/people/{person['id']}",
-                        {"expected_version": 1, "display_name": sample},
-                    ),
-                    (
-                        "PATCH",
-                        f"/agent/api/people/{person['id']}",
-                        {"expected_version": 1, "aliases": [sample]},
-                    ),
-                    (
-                        "POST",
-                        "/agent/api/commitments",
-                        {
-                            "person_id": person["id"],
-                            "direction": "operator_to_person",
-                            "summary": sample,
-                        },
-                    ),
-                    (
-                        "PATCH",
-                        f"/agent/api/commitments/{cmt['id']}",
-                        {"expected_version": 1, "summary": sample},
-                    ),
-                ):
-                    resp = await within(client.request(method, path, json=body))
-                    assert resp.status_code == 422
-                    assert resp.json()["code"] == "prohibited_content"
-                    _assert_safe_error_blob(resp.text, sample, marker)
-
-                resp = await within(
-                    client.get("/agent/api/people", params={"q": sample})
-                )
-                assert resp.status_code == 422
-                assert resp.json()["code"] == "prohibited_content"
-                _assert_safe_error_blob(resp.text, sample, marker)
-
-            # Refused HTTP writes leave SQLite and audit_events untouched.
-            assert len(rows("SELECT id FROM people")) == 1
-            assert len(rows("SELECT id FROM commitments")) == 1
-            assert len(rows("SELECT rowid FROM audit_events")) == audit_before
+            assert code is None
+            assert person["display_name"] == name
+            assert person["aliases"] == [alias]
+            code, result = await call("person.list", q=alias)
+            assert code is None
+            assert result["people"][0]["display_name"] == name
+            assert result["people"][0]["aliases"] == [alias]
 
     asyncio.run(within(check()))
 
 
-def test_mcp_rejects_prohibited_content_in_allowed_fields(store):
+@pytest.mark.parametrize("surface", ("module", "http", "mcp"))
+@pytest.mark.parametrize(
+    "summary", _ACCEPTED_SUMMARIES, ids=lambda text: text.lower().replace(" ", "-")
+)
+def test_benign_summaries_are_not_credentials(store, surface, summary):
     async def check():
-        main, service, http_client, _ = await mounted()
-        runner = runner_for_writes(service)
-        tools = Tools({m.name: m for m in discover(REPO_ROOT)})
-
-        async def mutate(validated, headers):
-            return await runner._mutate(validated, headers)
-
-        auth = tools.begin_main(main.conversation_id, mutate)[0]["headers"]
-        mcp_app = FastAPI()
-        mcp_app.post(MCP_PATH)(tools.endpoint)
-
-        event = await main.enqueue(inbound("remember this", channel="web"))
-        await running(main, event.id)
-
-        try:
-            with TestClient(mcp_app, headers=auth) as client:
-                created_person = _mcp_call(
-                    client,
-                    NM_WRITE,
-                    {
-                        "action": "person.create",
-                        "params": {
-                            "display_name": "Jordan Example",
-                            "aliases": ["Colleague"],
-                        },
-                    },
-                )
-                assert created_person["ok"] is True
-                person = created_person["receipt"]
-
-                created_cmt = _mcp_call(
-                    client,
-                    NM_WRITE,
-                    {
-                        "action": "commitment.create",
-                        "params": {
-                            "person_id": person["id"],
-                            "direction": "person_to_operator",
-                            "summary": "They promised to send the invoice",
-                        },
-                    },
-                )
-                assert created_cmt["ok"] is True
-                cmt = created_cmt["receipt"]
-
-                audit_before = len(rows("SELECT rowid FROM audit_events"))
-
-                representative = (
-                    ("+1-555-010-0199", "555-010-0199"),
-                    ("person@example.invalid", "example.invalid"),
-                    ("742 Evergreen Terrace", "Evergreen"),
-                    ("Transcript: promised to share notes", "share notes"),
-                    ("Allergic to peanuts", "peanuts"),
-                    ("Salary $185,000, credit score 780", "185,000"),
-                )
-                for sample, marker in representative:
-                    for action, params in (
-                        ("person.create", {"display_name": sample}),
-                        (
-                            "person.create",
-                            {"display_name": "Safe Name", "aliases": [sample]},
-                        ),
-                        (
-                            "person.update",
-                            {
-                                "id": person["id"],
-                                "expected_version": 1,
-                                "display_name": sample,
-                            },
-                        ),
-                        (
-                            "person.update",
-                            {
-                                "id": person["id"],
-                                "expected_version": 1,
-                                "aliases": [sample],
-                            },
-                        ),
-                        (
-                            "commitment.create",
-                            {
-                                "person_id": person["id"],
-                                "direction": "operator_to_person",
-                                "summary": sample,
-                            },
-                        ),
-                        (
-                            "commitment.update",
-                            {
-                                "id": cmt["id"],
-                                "expected_version": 1,
-                                "summary": sample,
-                            },
-                        ),
-                    ):
-                        refused = _mcp_call(
-                            client, NM_WRITE, {"action": action, "params": params}
-                        )
-                        assert "error" in refused
-                        assert refused["error"]["code"] == "prohibited_content"
-                        _assert_safe_error_blob(json.dumps(refused), sample, marker)
-
-                    for resource, params in (
-                        ("person.get", {"name": sample}),
-                        ("person.list", {"q": sample}),
-                        ("commitment.list", {"person_name": sample}),
-                    ):
-                        refused_q = _mcp_call(
-                            client, NM_QUERY, {"resource": resource, "params": params}
-                        )
-                        assert "error" in refused_q
-                        assert refused_q["error"]["code"] == "prohibited_content"
-                        _assert_safe_error_blob(json.dumps(refused_q), sample, marker)
-
-                # Refused MCP writes leave SQLite and audit_events untouched.
-                assert len(rows("SELECT id FROM people")) == 1
-                assert len(rows("SELECT id FROM commitments")) == 1
-                assert len(rows("SELECT rowid FROM audit_events")) == audit_before
-        finally:
-            await http_client.aclose()
+        async with _privacy_calls(surface) as call:
+            code, person = await call("person.create", display_name="Sample Person")
+            assert code is None
+            code, commitment = await call(
+                "commitment.create",
+                person_id=person["id"],
+                direction="operator_to_person",
+                summary=summary,
+            )
+            assert code is None, (
+                f"{surface} commitment.create refused an ordinary summary: {code}"
+            )
+            assert commitment["summary"] == summary
+            assert rows("SELECT summary FROM commitments") == [{"summary": summary}]
 
     asyncio.run(within(check()))
 
