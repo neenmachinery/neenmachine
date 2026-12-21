@@ -381,3 +381,214 @@ export const readRequests = (signal: AbortSignal) => requestsRead<RequestsOvervi
 export const readRequestInboxDetail = (id: string, signal: AbortSignal) =>
   requestsRead<RequestInboxDetail>(`/inbox/${encodeURIComponent(id)}`, signal,
     (body) => isRequestInbox(body) && body.id === id && text(body.body) && flag(body.truncated))
+
+// ---- improvements (NM-265 S2): read-only review of corrections, inert proposals, batches, and transitions --------
+export const improvementTargetKinds = ['memory', 'skill', 'role', 'prompt', 'code'] as const
+export const improvementProposalStates = [
+  'pending', 'needs_revision', 'blocked', 'blocked_engine_feature',
+  'approved', 'review_ready', 'applied', 'failed', 'rolled_back', 'dismissed',
+] as const
+export const improvementFilterStates = ['pending', 'applied', 'failed', 'rolled_back', 'dismissed'] as const
+export const improvementCorrectionStates = ['pending', 'linked', 'resolved', 'dismissed'] as const
+export const improvementCorrectionSources = ['operator_correction', 'self_observed'] as const
+export const improvementAreas = ['memory', 'skill', 'role', 'prompt', 'code', 'workflow'] as const
+export const improvementSeverities = ['low', 'medium', 'high', 'critical'] as const
+export const improvementRisks = ['low', 'medium', 'high'] as const
+export const improvementPrivacyChecks = ['passed', 'warn', 'failed', 'unchecked'] as const
+export const improvementBatchTriggers = ['scheduled', 'on_demand', 'urgent'] as const
+export const improvementBatchDeliveries = ['pending', 'sent', 'silent', 'failed', 'skipped'] as const
+export const improvementTransitionActors = ['operator', 'agent', 'system'] as const
+export const improvementTransitionResults = ['done', 'failed', 'stale', 'unknown', 'refused'] as const
+
+export type ImprovementTargetKind = typeof improvementTargetKinds[number]
+export type ImprovementProposalState = typeof improvementProposalStates[number]
+export type ImprovementFilterState = typeof improvementFilterStates[number]
+export type ImprovementCorrectionState = typeof improvementCorrectionStates[number]
+export type ImprovementCorrectionSource = typeof improvementCorrectionSources[number]
+export type ImprovementArea = typeof improvementAreas[number]
+export type ImprovementSeverity = typeof improvementSeverities[number]
+export type ImprovementRisk = typeof improvementRisks[number]
+export type ImprovementPrivacyCheck = typeof improvementPrivacyChecks[number]
+export type ImprovementBatchTrigger = typeof improvementBatchTriggers[number]
+export type ImprovementBatchDelivery = typeof improvementBatchDeliveries[number]
+export type ImprovementTransitionActor = typeof improvementTransitionActors[number]
+export type ImprovementTransitionResult = typeof improvementTransitionResults[number]
+
+export type ImprovementCorrection = {
+  id: string; seq: number; source: ImprovementCorrectionSource; confirmed: boolean
+  event_id: string; channel: string; event_at: string; actor: string
+  area: ImprovementArea; severity: ImprovementSeverity; class_key: string
+  summary: string; expected: string; state: ImprovementCorrectionState
+  linked_proposals: string[]; created_at: string; terminal_at: string | null
+}
+export type ImprovementProposalCounts = {
+  all: number; pending: number; applied: number; failed: number; rolled_back: number; dismissed: number
+}
+export type ImprovementProposalSummary = {
+  id: string; seq: number; revision: number; state: ImprovementProposalState
+  target_kind: ImprovementTargetKind; target_name: string; title: string; rationale: string
+  risk: ImprovementRisk; privacy_check: ImprovementPrivacyCheck; evidence_count: number
+  approval_command: string | null; batch_id: string | null; created_at: string; updated_at: string
+}
+export type ImprovementProposalBatchRef = {
+  id: string; seq: number; slot: string; trigger_kind: ImprovementBatchTrigger
+  activity_event_id: number | null; watch_hit_id: number | null; main_event_id: string | null
+  delivery_state: ImprovementBatchDelivery; proposal_revision: number; created_at: string
+}
+export type ImprovementPrFacts = {
+  number: number | null; url: string | null; head_sha: string | null
+  review_verdict: string | null; ci_state: string | null; head_changed_after_review: boolean
+}
+export type ImprovementMemoryFacts = { entry_id: string; revision: string | null }
+export type ImprovementTransition = {
+  id: number; proposal_revision: number; actor: ImprovementTransitionActor
+  operator_event_id: string | null; from_state: string | null; to_state: string
+  target_revision_before: string | null; target_revision_after: string | null
+  memory_id: string | null; memory_revision: string | null
+  pr_number: number | null; pr_url: string | null; pr_head_sha: string | null
+  review_verdict: string | null; ci_state: string | null; head_changed_after_review: boolean
+  activation_scope: string | null; audit_id: string | null; result: ImprovementTransitionResult
+  detail: string; rollback_of_id: number | null; created_at: string
+}
+export type ImprovementProposalDetail = Omit<ImprovementProposalSummary, 'evidence_count' | 'batch_id'> & {
+  expected_benefit: string
+  before_document: string | null; before_truncated: boolean
+  after_document: string | null; after_truncated: boolean
+  diff: string | null; diff_truncated: boolean
+  base_revision: string | null; content_hash: string
+  risk_notes: string; checks: string[]; rollback_plan: string
+  evidence: ImprovementCorrection[]; evidence_truncated: boolean
+  batch: ImprovementProposalBatchRef | null
+  pr: ImprovementPrFacts | null
+  memory: ImprovementMemoryFacts | null
+  transitions: ImprovementTransition[]
+  transitions_truncated: boolean
+  transitions_next_before: number | null
+}
+export type ImprovementBatchItem = {
+  position: number; proposal_id: string; proposal_revision: number; title: string
+  target_kind: ImprovementTargetKind; target_name: string; state: ImprovementProposalState
+  risk: ImprovementRisk; approval_command: string | null
+}
+export type ImprovementBatch = {
+  id: string; seq: number; slot: string; trigger_kind: ImprovementBatchTrigger
+  activity_event_id: number | null; watch_hit_id: number | null; main_event_id: string | null
+  delivery_state: ImprovementBatchDelivery; delivery_message_id: string | null
+  summary: string; created_at: string; items: ImprovementBatchItem[]
+}
+export type ImprovementProposalsPage = {
+  proposals: ImprovementProposalSummary[]; counts: ImprovementProposalCounts; next_before: number | null
+}
+export type ImprovementBatchesPage = { batches: ImprovementBatch[]; next_before: number | null }
+export type ImprovementCorrectionsPage = { corrections: ImprovementCorrection[]; next_before: number | null }
+
+const nullableCount = (value: unknown) => value === null || count(value)
+const isImprovementCorrection = (row: any): row is ImprovementCorrection => text(row?.id) && count(row.seq)
+  && improvementCorrectionSources.includes(row.source) && flag(row.confirmed)
+  && text(row.event_id) && text(row.channel) && text(row.event_at) && text(row.actor)
+  && improvementAreas.includes(row.area) && improvementSeverities.includes(row.severity)
+  && text(row.class_key) && text(row.summary) && text(row.expected)
+  && improvementCorrectionStates.includes(row.state) && list(row.linked_proposals, text)
+  && text(row.created_at) && nullableText(row.terminal_at)
+const isProposalCounts = (body: any): body is ImprovementProposalCounts => !!body && count(body.all)
+  && count(body.pending) && count(body.applied) && count(body.failed)
+  && count(body.rolled_back) && count(body.dismissed)
+const isProposalBase = (row: any) => text(row?.id) && count(row.seq) && count(row.revision) && row.revision >= 1
+  && improvementProposalStates.includes(row.state) && improvementTargetKinds.includes(row.target_kind)
+  && text(row.target_name) && text(row.title) && text(row.rationale)
+  && improvementRisks.includes(row.risk) && improvementPrivacyChecks.includes(row.privacy_check)
+  && nullableText(row.approval_command) && text(row.created_at) && text(row.updated_at)
+const isProposalSummary = (row: any): row is ImprovementProposalSummary => isProposalBase(row)
+  && count(row.evidence_count) && nullableText(row.batch_id)
+const isBatchRef = (row: any): row is ImprovementProposalBatchRef => text(row?.id) && count(row.seq) && text(row.slot)
+  && improvementBatchTriggers.includes(row.trigger_kind) && nullableCount(row.activity_event_id)
+  && nullableCount(row.watch_hit_id) && nullableText(row.main_event_id)
+  && improvementBatchDeliveries.includes(row.delivery_state) && count(row.proposal_revision) && text(row.created_at)
+const isPrFacts = (row: any): row is ImprovementPrFacts => !!row && nullableCount(row.number) && nullableText(row.url)
+  && nullableText(row.head_sha) && nullableText(row.review_verdict) && nullableText(row.ci_state)
+  && flag(row.head_changed_after_review)
+const isMemoryFacts = (row: any): row is ImprovementMemoryFacts => text(row?.entry_id) && nullableText(row.revision)
+const isTransition = (row: any): row is ImprovementTransition => count(row?.id) && count(row.proposal_revision)
+  && improvementTransitionActors.includes(row.actor) && nullableText(row.operator_event_id)
+  && nullableText(row.from_state) && text(row.to_state)
+  && nullableText(row.target_revision_before) && nullableText(row.target_revision_after)
+  && nullableText(row.memory_id) && nullableText(row.memory_revision)
+  && nullableCount(row.pr_number) && nullableText(row.pr_url) && nullableText(row.pr_head_sha)
+  && nullableText(row.review_verdict) && nullableText(row.ci_state) && flag(row.head_changed_after_review)
+  && nullableText(row.activation_scope) && nullableText(row.audit_id)
+  && improvementTransitionResults.includes(row.result) && text(row.detail)
+  && nullableCount(row.rollback_of_id) && text(row.created_at)
+const isProposalDetail = (body: any, id: string): body is ImprovementProposalDetail => isProposalBase(body) && body.id === id
+  && text(body.expected_benefit)
+  && nullableText(body.before_document) && flag(body.before_truncated)
+  && nullableText(body.after_document) && flag(body.after_truncated)
+  && nullableText(body.diff) && flag(body.diff_truncated)
+  && nullableText(body.base_revision) && text(body.content_hash)
+  && text(body.risk_notes) && list(body.checks, text) && text(body.rollback_plan)
+  && list(body.evidence, isImprovementCorrection) && flag(body.evidence_truncated)
+  && (body.batch === null || isBatchRef(body.batch))
+  && (body.pr === null || isPrFacts(body.pr))
+  && (body.memory === null || isMemoryFacts(body.memory))
+  && list(body.transitions, isTransition) && flag(body.transitions_truncated)
+  && nullableCount(body.transitions_next_before)
+const isBatchItem = (row: any): row is ImprovementBatchItem => count(row?.position) && text(row.proposal_id)
+  && count(row.proposal_revision) && text(row.title) && improvementTargetKinds.includes(row.target_kind)
+  && text(row.target_name) && improvementProposalStates.includes(row.state)
+  && improvementRisks.includes(row.risk) && nullableText(row.approval_command)
+const isBatch = (row: any): row is ImprovementBatch => text(row?.id) && count(row.seq) && text(row.slot)
+  && improvementBatchTriggers.includes(row.trigger_kind) && nullableCount(row.activity_event_id)
+  && nullableCount(row.watch_hit_id) && nullableText(row.main_event_id)
+  && improvementBatchDeliveries.includes(row.delivery_state) && nullableText(row.delivery_message_id)
+  && text(row.summary) && text(row.created_at) && list(row.items, isBatchItem)
+
+const improvementsRead = <T,>(path: string, signal: AbortSignal, valid: (body: any) => boolean) =>
+  typedRead<T>('/improvements', path, signal, valid)
+
+function queryString(params: Record<string, string | number | null | undefined>) {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== '') search.set(key, String(value))
+  }
+  const encoded = search.toString()
+  return encoded ? `?${encoded}` : ''
+}
+
+export const readImprovementProposals = (
+  options: { state?: ImprovementProposalState; target_kind?: ImprovementTargetKind; limit?: number; before?: number | null },
+  signal: AbortSignal,
+) => improvementsRead<ImprovementProposalsPage>(
+  queryString({ state: options.state, target_kind: options.target_kind, limit: options.limit ?? 20, before: options.before }),
+  signal,
+  (body) => list(body?.proposals, isProposalSummary) && isProposalCounts(body.counts) && nullableCount(body.next_before),
+)
+
+export const readImprovementProposal = (
+  id: string,
+  signal: AbortSignal,
+  options: { transitions_before?: number | null } = {},
+) => improvementsRead<ImprovementProposalDetail>(
+  `/proposals/${encodeURIComponent(id)}${queryString({ transitions_before: options.transitions_before })}`,
+  signal,
+  (body) => isProposalDetail(body, id),
+)
+
+export const readImprovementBatches = (
+  options: { limit?: number; before?: number | null },
+  signal: AbortSignal,
+) => improvementsRead<ImprovementBatchesPage>(
+  `/batches${queryString({ limit: options.limit ?? 20, before: options.before })}`,
+  signal,
+  (body) => list(body?.batches, isBatch) && nullableCount(body.next_before),
+)
+
+export const readImprovementBatch = (id: string, signal: AbortSignal) =>
+  improvementsRead<ImprovementBatch>(`/batches/${encodeURIComponent(id)}`, signal, isBatch)
+
+export const readImprovementCorrections = (
+  options: { state?: ImprovementCorrectionState; source?: ImprovementCorrectionSource; area?: ImprovementArea; limit?: number; before?: number | null },
+  signal: AbortSignal,
+) => improvementsRead<ImprovementCorrectionsPage>(
+  `/corrections${queryString({ state: options.state, source: options.source, area: options.area, limit: options.limit ?? 20, before: options.before })}`,
+  signal,
+  (body) => list(body?.corrections, isImprovementCorrection) && nullableCount(body.next_before),
+)

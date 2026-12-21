@@ -81,7 +81,7 @@ export function ResizeHandle({ name, label, edge, min, max, column }: {
   }
 
   return (
-    <div className={`absolute inset-y-0 ${edge === 'left' ? '-left-[4px]' : '-right-[4px]'} z-[6] w-[8px] cursor-col-resize touch-none focus-visible:focus-indicator after:absolute after:inset-y-0 after:inset-x-[3px] after:rounded-control after:bg-fg after:opacity-0 after:transition-[opacity] after:duration-[120ms] after:[transition-timing-function:ease] [@media(hover:hover)]:hover:after:opacity-100 [@media(hover:hover)]:hover:after:delay-[150ms] active:after:opacity-100 active:after:delay-0 [@media(max-width:700px)]:hidden ${name === 'panel' ? 'resize-handle [.list-detail>&]:relative [.list-detail>&]:inset-auto [.list-detail>&]:[grid-area:1/1/2/-1] [.list-detail>&]:justify-self-end [.list-detail>&]:self-stretch [.list-detail>&]:z-[4] [.list-detail>&]:mr-[calc(var(--panel-w)-4px)]' : ''}`} role="separator" aria-orientation="vertical" aria-label={label} tabIndex={0}
+    <div className={`absolute inset-y-0 ${edge === 'left' ? '-left-[4px] after:inset-x-[3px]' : 'right-0 after:right-0 after:w-[2px]'} z-[6] w-[8px] cursor-col-resize touch-none focus-visible:focus-indicator after:absolute after:inset-y-0 after:rounded-control after:bg-fg after:opacity-0 after:transition-[opacity] after:duration-[120ms] after:[transition-timing-function:ease] [@media(hover:hover)]:hover:after:opacity-100 [@media(hover:hover)]:hover:after:delay-[150ms] active:after:opacity-100 active:after:delay-0 [@media(max-width:700px)]:hidden ${name === 'panel' ? 'resize-handle [.list-detail>&]:relative [.list-detail>&]:inset-auto [.list-detail>&]:[grid-area:1/1/2/-1] [.list-detail>&]:justify-self-end [.list-detail>&]:self-stretch [.list-detail>&]:z-[4] [.list-detail>&]:mr-[calc(var(--panel-w)-4px)]' : ''}`} role="separator" aria-orientation="vertical" aria-label={label} tabIndex={0}
       aria-valuenow={width ? clamp(width) : fallback} aria-valuemin={min} aria-valuemax={Math.round(max()) || undefined}
       title="drag to resize, double-click to reset"
       onPointerDown={(event) => {
@@ -287,7 +287,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
       [@media(max-width:700px)]:grid-cols-[minmax(0,1fr)]
       [@media(max-width:700px)]:[&:not(:has(>_.content_>_main.page-reader))]:grid-rows-[auto_minmax(0,1fr)]
       [@media(max-width:700px)]:has-[>_.content_>_main:is(.page-reader)]:grid-rows-[minmax(0,1fr)]`} onMouseOver={fullTextTip}>
-      <aside ref={sidebar} className="sidebar relative min-h-0 flex-col bg-rail
+      <aside ref={sidebar} className="sidebar relative min-h-0 min-w-0 flex-col bg-rail
         [@media(width>700px)]:flex [@media(width>700px)]:px-[18px] [@media(width>700px)]:py-[25px]
         [@media(max-width:700px)]:[.app:not(:has(>_.content_>_main:is(.page-reader)))>&]:flex
         [@media(max-width:700px)]:[.app:has(>_.content_>_main:is(.page-reader))>&]:hidden

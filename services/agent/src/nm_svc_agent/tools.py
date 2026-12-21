@@ -326,7 +326,10 @@ class Tools:
                     exc.code, exc.name, issues=exc.issues, detail=exc.detail
                 )
             text = json.dumps(value, ensure_ascii=True)
-            if len(text) > MAX_RESULT_TEXT:
+            cap = (
+                self.registry.result_cap(name) if kind == NM_QUERY else MAX_RESULT_TEXT
+            )
+            if len(text) > cap:
                 value = failure(
                     "result_too_large",
                     name,
