@@ -227,6 +227,7 @@ const fixtures = [
   { label: 'board-trash-empty', path: '/board/trash', responses: { '/board/api/trash': collection([]) }, sentinel: 'main :text("trash is empty")' },
   { label: 'board-index', path: '/board', responses: boards, sentinel: 'a[href="/board/' + board.id + '"]', content: [board.title] },
   { label: 'board-trash', path: '/board/trash', responses: boards, sentinel: '.board-trash-actions', content: [board.title] },
+  { label: 'documents-setup', path: '/documents', responses: {}, sentinel: 'main h1:text-is("Documents")' },
   { label: 'health-retired', path: '/health', responses: health, sentinel: 'main article', setup: click('button', 'show retired'), settled: 'main article h2:text("fixture retired")' },
   { label: 'health-empty', path: '/health', responses: { '/api/machines': { machines: [] } }, sentinel: 'main :text("no reports yet")' },
   { label: 'health-error', path: '/health', responses: { '/api/machines': failed }, sentinel: 'main [role=alert]' },
@@ -289,8 +290,8 @@ const fixtures = [
 const main = await readFile(new URL('../src/main.tsx', import.meta.url), 'utf8')
 const inventory = [...main.matchAll(/path: '(\/[^']*|\*)', (?:name|Component):/g)].map(([, path]) => ({ path }))
 const representatives = ['home-services', 'activity-list', 'agent-transcript', 'artifacts-root', 'board-index',
-  'health-machines', 'pages-library-series-continue', 'relay-conversations', 'tasks-tickets', 'artifact-text',
-  'board-trash', 'board-editor', 'pages-reader', 'not-found', 'board-history']
+  'documents-setup', 'health-machines', 'pages-library-series-continue', 'relay-conversations', 'tasks-tickets',
+  'artifact-text', 'board-trash', 'board-editor', 'pages-reader', 'not-found', 'board-history']
 const routeFor = fixture => matchRoutes(inventory, fixture.path)?.at(-1)?.route.path
 assert.deepEqual(new Set(fixtures.filter(f => representatives.includes(f.label)).map(routeFor)), new Set(inventory.map(r => r.path)),
   'representative fixtures must cover every registered route in main.tsx')

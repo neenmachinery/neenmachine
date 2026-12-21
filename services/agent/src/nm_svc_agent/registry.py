@@ -277,11 +277,12 @@ def _routes(service):
 
 
 class RegistryError(ValueError):
-    def __init__(self, code, name=None, issues=()):
+    def __init__(self, code, name=None, issues=(), detail=None):
         super().__init__(code)
         self.code = code
         self.name = name
         self.issues = issues
+        self.detail = detail
 
 
 def _unique(pairs):

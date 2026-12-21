@@ -7,7 +7,7 @@ import secrets
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
-from . import improvement_tools, message_tool, tapback, watch_tools
+from . import improvement_tools, message_tool, personal_tools, tapback, watch_tools
 from .registry import (
     ALLOWLIST,
     MAX_BODY,
@@ -22,11 +22,14 @@ from .registry import (
 MCP_PATH = "/agent/api/mcp"
 NM_QUERY, NM_WRITE, NM_DESCRIBE = "nm_query", "nm_write", "nm_describe"
 MESSAGE = message_tool.NAME
-# The nm_write actions this process answers itself, by name: each module has
+# The nm_query resources and nm_write actions this process answers itself, by
+# name: each query has `run`, `DESCRIPTION`, and `SCHEMA`; each action has
 # `prepare`, `DESCRIPTION`, and `SCHEMA`.
+HOST_QUERIES = {**personal_tools.QUERIES}
 HOST_ACTIONS = {
     tapback.REACT: tapback,
     **watch_tools.ACTIONS,
+    **personal_tools.ACTIONS,
     **improvement_tools.ACTIONS,
 }
 
@@ -53,6 +56,7 @@ def definitions():
                                 for row in ALLOWLIST
                                 if kind is None or row.kind is kind
                             ]
+                            + (list(HOST_QUERIES) if kind is not WRITE else [])
                             + (list(HOST_ACTIONS) if kind is not QUERY else []),
                         },
                     }
@@ -103,6 +107,8 @@ def failure(code, name=None, *, issues=(), read_after=None, detail=None):
     kind = (
         WRITE
         if name in HOST_ACTIONS or name == MESSAGE
+        else QUERY
+        if name in HOST_QUERIES
         else next((row.kind for row in ALLOWLIST if row.name == name), None)
         if type(name) is str
         else None
@@ -122,13 +128,27 @@ def failure(code, name=None, *, issues=(), read_after=None, detail=None):
             "unknown_event": "reply_to must be the event_id of a text, from its host context.",
             "imessage_disabled": "The iMessage channel is off: nothing can be texted.",
             "empty_text": "Write the text to send.",
-            "text_too_long": f"The text is over {message_tool.MAX_MESSAGE_CHARS} characters.",
+            "text_too_long": (
+                f"The text is over {message_tool.MAX_MESSAGE_CHARS} characters."
+                if name == MESSAGE
+                else "Text exceeds the maximum allowed length."
+            ),
             "path_refused": "Attach a regular file under the agent workspace or data directory, not a secret.",
             "too_large": "The file is over 25 MB.",
             "unsupported_type": "Attach a JPEG, PNG, GIF, HEIC, WebP, PDF, CSV, text, vCard, or iCalendar file.",
             "upload_failed": "The file could not be stored as an artifact.",
-            "limit": "The watcher limit is reached; delete or reuse one.",
+            "limit": (
+                "The watcher limit is reached; delete or reuse one."
+                if name in watch_tools.ACTIONS
+                else "The record limit is reached."
+            ),
             "name_taken": "Another watcher has this name.",
+            "invalid_date": "The date or timestamp is malformed or out of range.",
+            "ambiguous_target": "More than one record matched; specify an exact id.",
+            "unsupported_control": "Text contains unsupported control or invisible characters.",
+            "prohibited_content": "Text contains content prohibited in the structured store.",
+            "invalid_state": "The record cannot take that change in its current state.",
+            "database_busy": "Database is busy; retry shortly.",
             "not_operator_event": "Only an active web or iMessage event can record an operator correction.",
             "secret_detected": "Input holds a secret-like or sensitive value; rewrite without it.",
             "field_too_large": "A field exceeds the allowed length; nothing was recorded.",
@@ -247,6 +267,8 @@ class Tools:
                     if not (isinstance(value, dict) and "error" in value):
                         value = {"ok": True, "receipt": value}
                 elif kind == NM_WRITE:
+                    if name in HOST_QUERIES:
+                        raise RegistryError("wrong_tool", name)
                     validated = (
                         HOST_ACTIONS[name].prepare(values)
                         if name in HOST_ACTIONS
@@ -263,12 +285,26 @@ class Tools:
                         else {"ok": True, "receipt": value}
                     )
                 elif kind == NM_QUERY:
+                    if name in HOST_ACTIONS:
+                        raise RegistryError("wrong_tool", name)
                     async with self.read_slots:
                         if not self.valid(headers):
                             return Response(status_code=401)
-                        value = await asyncio.to_thread(
-                            self.registry.query, name, values
-                        )
+                        if name in HOST_QUERIES:
+                            value = await asyncio.to_thread(
+                                HOST_QUERIES[name].run, values
+                            )
+                        else:
+                            value = await asyncio.to_thread(
+                                self.registry.query, name, values
+                            )
+                elif name in HOST_QUERIES:
+                    value = {
+                        "name": name,
+                        "kind": QUERY.value,
+                        "description": HOST_QUERIES[name].DESCRIPTION,
+                        "params_schema": HOST_QUERIES[name].SCHEMA,
+                    }
                 elif name in HOST_ACTIONS:
                     value = {
                         "name": name,
@@ -286,7 +322,9 @@ class Tools:
                         detail=value.get("detail"),
                     )
             except RegistryError as exc:
-                value = failure(exc.code, exc.name, issues=exc.issues)
+                value = failure(
+                    exc.code, exc.name, issues=exc.issues, detail=exc.detail
+                )
             text = json.dumps(value, ensure_ascii=True)
             cap = (
                 self.registry.result_cap(name) if kind == NM_QUERY else MAX_RESULT_TEXT
