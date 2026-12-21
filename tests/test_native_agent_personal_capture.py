@@ -217,7 +217,7 @@ def test_mcp_personal_tool_counts_schemas_and_descriptions_match_s2_contract():
         }
         reads = by_name[NM_QUERY]["resource"]["enum"]
         writes = by_name[NM_WRITE]["action"]["enum"]
-        assert len(reads) == 28 and len(writes) == 24
+        assert len(reads) == 32 and len(writes) == 24
         assert set(personal_tools.QUERIES) <= set(reads)
         assert set(personal_tools.ACTIONS) <= set(writes)
         assert len(personal_tools.QUERIES) == 4 and len(personal_tools.ACTIONS) == 7
