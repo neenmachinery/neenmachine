@@ -30,6 +30,7 @@ from . import (
     accounts,
     audit,
     context,
+    improvement_tools,
     media,
     message_tool,
     personal_tools,
@@ -729,6 +730,8 @@ class MainThreadRunner:
                 source_channel=channel,
                 source_event_id=event_id,
             )
+        elif isinstance(validated, improvement_tools.ImprovementWrite):
+            effect = partial(asyncio.to_thread, validated.run, active)
         else:
             effect = partial(
                 asyncio.to_thread, self.tools.registry.execute_write, validated

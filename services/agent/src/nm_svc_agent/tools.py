@@ -7,7 +7,7 @@ import secrets
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
-from . import message_tool, personal_tools, tapback, watch_tools
+from . import improvement_tools, message_tool, personal_tools, tapback, watch_tools
 from .registry import (
     ALLOWLIST,
     MAX_BODY,
@@ -30,6 +30,7 @@ HOST_ACTIONS = {
     tapback.REACT: tapback,
     **watch_tools.ACTIONS,
     **personal_tools.ACTIONS,
+    **improvement_tools.ACTIONS,
 }
 
 
@@ -148,6 +149,9 @@ def failure(code, name=None, *, issues=(), read_after=None, detail=None):
             "prohibited_content": "Text contains content prohibited in the structured store.",
             "invalid_state": "The record cannot take that change in its current state.",
             "database_busy": "Database is busy; retry shortly.",
+            "not_operator_event": "Only an active web or iMessage event can record an operator correction.",
+            "secret_detected": "Input holds a secret-like or sensitive value; rewrite without it.",
+            "field_too_large": "A field exceeds the allowed length; nothing was recorded.",
         }.get(code, code.replace("_", " ").capitalize() + "."),
     }
     if kind:

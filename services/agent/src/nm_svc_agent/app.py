@@ -12,7 +12,7 @@ from nm_core.manifest import LOOPBACK, discover
 from nm_core.scheduler import scheduled
 from nm_core.web import REPO_ROOT, install_guard
 
-from . import automations, personal_manager, redaction, watchers
+from . import automations, improvements, personal_manager, redaction, watchers
 from .imessage import API_KEY_ENV, ENABLED_ENV, LINE_ENV, SENDERS_ENV
 from .main_api import router
 from .main_service import MainThreadService
@@ -37,6 +37,7 @@ async def lifespan(app):
     await asyncio.to_thread(automations.initialize)
     await asyncio.to_thread(personal_manager.initialize)
     await asyncio.to_thread(automations.install_builtins)
+    await asyncio.to_thread(improvements.initialize)
     revision = (await asyncio.to_thread((REPO_ROOT / "zeta.rev").read_text)).strip()
     service = await MainThreadService.open(
         thread, socket_path(data_dir()), tools=tools, revision=revision
