@@ -335,6 +335,9 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
             env=env,
         )
 
+    rules = (REPO_ROOT / "services/agent/src/nm_svc_agent/agent_rules.md").read_text(
+        "utf-8"
+    )
     # The memory updater follows the agent provider, so it uses the same account.
     for provider, memory_model in (
         (None, "gpt-5.6-luna"),
@@ -345,8 +348,7 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
         assert rendered.returncode == 0, rendered.stderr
         files = json.loads(rendered.stdout)
         assert files.keys() == {"settings.toml", "nm_mcp_server", "AGENTS.md"}
-        rules = REPO_ROOT / "services/agent/src/nm_svc_agent/agent_rules.md"
-        assert files["AGENTS.md"] == rules.read_text("utf-8")
+        assert files["AGENTS.md"] == rules
         assert files["nm_mcp_server"]["url"] == (f"http://127.0.0.1:8107{MCP_PATH}")
         # No approvals and no tool narrowing: every tool zeta offers runs unprompted.
         assert tomllib.loads(files["settings.toml"]) == {
@@ -355,6 +357,14 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
             "anthropic": {"oauth_compat": True},
             "memory": {"auto": True, "model": memory_model},
         }
+    dispatch = rules.split("# Relay node dispatch\n", 1)[1].split("\n# ", 1)[0]
+    for term in (
+        "ZETA-559",
+        "ZETA-560",
+        "ZETA-561",
+        "outcome: completed|refused|failed|outcome_unknown",
+    ):
+        assert term in dispatch
     refused = render("ollama")
     assert refused.returncode != 0
     assert "NM_AGENT_PROVIDER must be codex or claude" in refused.stderr
