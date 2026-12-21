@@ -27,12 +27,12 @@ from .errors import (
     VaultNotReadyError,
     VersionConflictError,
 )
+from .keychain import default_key_adapter
 from .keys import (
     UNAVAILABLE_KEY_STATUSES,
     KeyAdapter,
     KeyStatus,
     Readiness,
-    UnconfiguredKeyAdapter,
 )
 from .vault import (
     NONCE_BYTES,
@@ -455,6 +455,95 @@ def _read_vault_state(
     return ack, SealedBlob(nonce=nonce, ciphertext=ciphertext)
 
 
+@dataclass(frozen=True, slots=True)
+class DbVaultState:
+    """Read-only metadata snapshot of `documents.db` (never includes counts or ids)."""
+
+    exists: bool
+    schema_present: bool
+    recovery_acknowledged: bool
+    self_test: SealedBlob | None
+    has_documents: bool
+    corrupted: bool
+
+
+def default_db_path() -> Path:
+    """Return the default SQLite path for the documents vault database."""
+    return data_dir() / SERVICE_NAME / f"{SERVICE_NAME}.db"
+
+
+def inspect_db_state(db_path: Path) -> DbVaultState:
+    """Inspect `vault_state` strictly read-only without creating or mutating DB files."""
+    if not db_path.exists():
+        return DbVaultState(
+            exists=False,
+            schema_present=False,
+            recovery_acknowledged=False,
+            self_test=None,
+            has_documents=False,
+            corrupted=False,
+        )
+    if not db_path.is_file():
+        return DbVaultState(
+            exists=True,
+            schema_present=False,
+            recovery_acknowledged=False,
+            self_test=None,
+            has_documents=False,
+            corrupted=True,
+        )
+    try:
+        uri = db_path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=BUSY_TIMEOUT)) as db:
+            db.row_factory = sqlite3.Row
+            tables = {
+                row[0]
+                for row in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
+            }
+            if "vault_state" not in tables:
+                return DbVaultState(
+                    exists=True,
+                    schema_present=False,
+                    recovery_acknowledged=False,
+                    self_test=None,
+                    has_documents=False,
+                    corrupted="documents" in tables,
+                )
+            ack, self_test = _read_vault_state(db)
+            has_documents = (
+                "documents" in tables
+                and db.execute("SELECT 1 FROM documents LIMIT 1").fetchone() is not None
+            )
+            if ack is None and has_documents:
+                return DbVaultState(
+                    exists=True,
+                    schema_present=True,
+                    recovery_acknowledged=False,
+                    self_test=None,
+                    has_documents=True,
+                    corrupted=True,
+                )
+            return DbVaultState(
+                exists=True,
+                schema_present=True,
+                recovery_acknowledged=ack is not None,
+                self_test=self_test,
+                has_documents=has_documents,
+                corrupted=False,
+            )
+    except VaultCorruptionError, sqlite3.Error, OSError:
+        return DbVaultState(
+            exists=True,
+            schema_present=False,
+            recovery_acknowledged=False,
+            self_test=None,
+            has_documents=False,
+            corrupted=True,
+        )
+
+
 class DocumentStore:
     """SQLite-backed encrypted document vault with explicit key-adapter seam."""
 
@@ -465,7 +554,7 @@ class DocumentStore:
         db_path: Path | None = None,
     ) -> None:
         self._key_adapter: KeyAdapter = (
-            key_adapter if key_adapter is not None else UnconfiguredKeyAdapter()
+            key_adapter if key_adapter is not None else default_key_adapter()
         )
         self._db_path: Path | None = db_path
         self._key_status: KeyStatus = "key_missing"
@@ -564,14 +653,23 @@ class DocumentStore:
                     raise VaultCorruptionError()
                 self._cipher.verify_self_test(existing_self_test)
                 return ack
+            if db.execute("SELECT 1 FROM documents LIMIT 1").fetchone() is not None:
+                raise VaultCorruptionError()
             now = _utc_now()
             self_test = self._cipher.seal_self_test()
-            db.execute(
+            self._cipher.verify_self_test(self_test)
+            cursor = db.execute(
                 "UPDATE vault_state "
                 "SET recovery_acknowledged_at = ?, self_test_nonce = ?, self_test_ciphertext = ? "
                 "WHERE singleton = 1",
                 (now, self_test.nonce, self_test.ciphertext),
             )
+            if cursor.rowcount != 1:
+                raise VaultCorruptionError()
+            persisted_ack, persisted_blob = _read_vault_state(db)
+            if persisted_ack != now or persisted_blob is None:
+                raise VaultCorruptionError()
+            self._cipher.verify_self_test(persisted_blob)
             return now
 
     def verify_self_test(self) -> bool:

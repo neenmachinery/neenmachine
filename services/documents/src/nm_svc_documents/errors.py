@@ -9,6 +9,23 @@ from __future__ import annotations
 from nm_core.errors import SafeError
 
 NOT_READY_CODES = frozenset({"setup_required", "key_unavailable"})
+KEY_LIFECYCLE_ERROR_CODES = frozenset(
+    {
+        "invalid_recovery_key",
+        "key_already_exists",
+        "key_missing",
+        "keychain_locked",
+        "keychain_auth_failed",
+        "keychain_missing",
+        "keychain_error",
+        "key_unavailable",
+        "recovery_output_failed",
+        "self_test_failed",
+        "vault_already_initialized",
+        "vault_corrupted",
+        "terminal_required",
+    }
+)
 INTAKE_ERROR_CODES = frozenset(
     {
         "invalid_source_kind",
@@ -70,4 +87,13 @@ class InvalidIntakeError(VaultError):
     def __init__(self, code: str) -> None:
         if code not in INTAKE_ERROR_CODES:
             raise ValueError(f"unsupported intake error code: {code!r}")
+        super().__init__(code)
+
+
+class KeyLifecycleError(VaultError):
+    """Fixed, content-free error raised by vault key lifecycle operations."""
+
+    def __init__(self, code: str) -> None:
+        if code not in KEY_LIFECYCLE_ERROR_CODES:
+            raise ValueError(f"unsupported key lifecycle error code: {code!r}")
         super().__init__(code)
