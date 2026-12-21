@@ -7,7 +7,7 @@ import secrets
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
-from . import message_tool, tapback, watch_tools
+from . import improvement_tools, message_tool, tapback, watch_tools
 from .registry import (
     ALLOWLIST,
     MAX_BODY,
@@ -24,7 +24,11 @@ NM_QUERY, NM_WRITE, NM_DESCRIBE = "nm_query", "nm_write", "nm_describe"
 MESSAGE = message_tool.NAME
 # The nm_write actions this process answers itself, by name: each module has
 # `prepare`, `DESCRIPTION`, and `SCHEMA`.
-HOST_ACTIONS = {tapback.REACT: tapback, **watch_tools.ACTIONS}
+HOST_ACTIONS = {
+    tapback.REACT: tapback,
+    **watch_tools.ACTIONS,
+    **improvement_tools.ACTIONS,
+}
 
 
 def definitions():
@@ -125,6 +129,9 @@ def failure(code, name=None, *, issues=(), read_after=None, detail=None):
             "upload_failed": "The file could not be stored as an artifact.",
             "limit": "The watcher limit is reached; delete or reuse one.",
             "name_taken": "Another watcher has this name.",
+            "not_operator_event": "Only an active web or iMessage event can record an operator correction.",
+            "secret_detected": "Input holds a secret-like or sensitive value; rewrite without it.",
+            "field_too_large": "A field exceeds the allowed length; nothing was recorded.",
         }.get(code, code.replace("_", " ").capitalize() + "."),
     }
     if kind:
