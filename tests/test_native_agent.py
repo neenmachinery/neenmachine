@@ -365,6 +365,25 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
         "outcome: completed|refused|failed|outcome_unknown",
     ):
         assert term in dispatch
+    personal = rules.split("People and commitments:\n", 1)[1].split("\n# Channels", 1)[
+        0
+    ]
+    for term in (
+        "person.create",
+        "person.update",
+        "person.delete",
+        "commitment.create",
+        "commitment.update",
+        "commitment.complete",
+        "commitment.delete",
+        "operator_to_person",
+        "person_to_operator",
+        "expected_version",
+        "ambiguous_target",
+        "read_after",
+    ):
+        assert term in personal
+    assert "personal_reminder" not in rules
     refused = render("ollama")
     assert refused.returncode != 0
     assert "NM_AGENT_PROVIDER must be codex or claude" in refused.stderr
