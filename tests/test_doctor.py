@@ -1,8 +1,10 @@
+import io
 import json
 import os
 import plistlib
 import subprocess
 import sys
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -938,7 +940,7 @@ def test_doctor_reports_documents_vault_states_without_secrets(
         elif scenario == "self_test_failure":
             adapter = InMemoryKeyAdapter.from_key(wrong_key)
 
-    monkeypatch.setattr("nm_platform.documents_key._default_adapter", lambda: adapter)
+    _patch_doctor_documents_helper(monkeypatch, adapter)
     monkeypatch.setattr(
         "nm_platform.doctor._read_json",
         lambda *args: adapted_caddy() if args[0] == "caddy" else serve_status(),
@@ -1037,10 +1039,7 @@ def test_doctor_json_documents_exposes_check_names_only(monkeypatch, tmp_path, c
     raw_key = generate_master_key()
     recovery = encode_recovery_key(raw_key)
     monkeypatch.setattr(cli, "Jobs", Jobs)
-    monkeypatch.setattr(
-        "nm_platform.documents_key._default_adapter",
-        lambda: InMemoryKeyAdapter.from_key(raw_key),
-    )
+    _patch_doctor_documents_helper(monkeypatch, InMemoryKeyAdapter.from_key(raw_key))
     monkeypatch.setattr(
         "nm_platform.doctor._read_json",
         lambda *args: adapted_caddy() if args[0] == "caddy" else serve_status(),
@@ -1057,3 +1056,103 @@ def test_doctor_json_documents_exposes_check_names_only(monkeypatch, tmp_path, c
     }
     assert recovery not in out
     assert raw_key.hex() not in out
+
+
+def _patch_doctor_documents_helper(monkeypatch, adapter):
+    from nm_svc_documents.key_cli import run_cli
+
+    class _DoctorPipeProcess:
+        def __init__(self, argv: list[str]) -> None:
+            self.returncode: int | None = None
+            out_r, out_w = os.pipe()
+            err_r, err_w = os.pipe()
+            self.stdin = None
+            self.stdout = os.fdopen(out_r, "rb", buffering=0)
+            self.stderr = os.fdopen(err_r, "rb", buffering=0)
+            self._done = threading.Event()
+
+            def _worker() -> None:
+                try:
+                    with os.fdopen(out_w, "w", encoding="utf-8") as out_stream:
+                        self.returncode = run_cli(
+                            argv,
+                            key_adapter=adapter,
+                            stdin=io.StringIO(""),
+                            stdout=out_stream,
+                        )
+                finally:
+                    os.close(err_w)
+                    if self.returncode is None:
+                        self.returncode = 1
+                    self._done.set()
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def wait(self, timeout: float | None = None) -> int:
+            if not self._done.wait(timeout=timeout):
+                raise subprocess.TimeoutExpired(
+                    ["nm_svc_documents.key_cli"], timeout or 0
+                )
+            assert self.returncode is not None
+            return self.returncode
+
+        def kill(self) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            for stream in (self.stdout, self.stderr):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+            self._done.wait(timeout=2)
+
+    def fake_popen(args, **_kwargs):
+        assert args[:4] == [sys.executable, "-I", "-m", "nm_svc_documents.key_cli"]
+        assert len(args) == 6
+        assert args[4] == "doctor"
+        return _DoctorPipeProcess(args[4:])
+
+    monkeypatch.setattr(cli.documents_key.subprocess, "Popen", fake_popen)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "import time; time.sleep(10)",
+        "import sys; sys.stderr.write('DOCTOR_STDERR_CANARY_4411\\n'); sys.stderr.flush(); sys.exit(1)",
+        "print('not-json')",
+        'print(\'{"schema_version":1,"ok":true,"action":"doctor","checks":[{"subject":"documents key","good":true,"success":"DOCTOR_CANARY_VALUE","failure":""}]}\')',
+    ],
+    ids=["timeout", "nonzero", "malformed-json", "bad-schema"],
+)
+def test_doctor_documents_helper_failures_fail_closed_without_leak(
+    monkeypatch, tmp_path, capsys, script
+):
+    real_popen = subprocess.Popen
+    spawned: list[subprocess.Popen[bytes]] = []
+
+    def fake_popen(args, **kwargs):
+        assert args[:4] == [sys.executable, "-I", "-m", "nm_svc_documents.key_cli"]
+        assert args[4] == "doctor"
+        proc = real_popen([sys.executable, "-I", "-c", script], **kwargs)
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(cli.documents_key.subprocess, "Popen", fake_popen)
+    checks = cli.documents_key.doctor_checks(tmp_path / "data", timeout=0.3)
+    captured = capsys.readouterr()
+    assert checks == (
+        ("documents key", False, "", "keychain unavailable"),
+        ("documents recovery", False, "", "recovery not acknowledged"),
+        ("documents self-test", False, "", "keychain unavailable"),
+        ("documents vault", False, "", "keychain unavailable"),
+    )
+    rendered = f"{checks!r} {captured.out} {captured.err}"
+    assert "DOCTOR_STDERR_CANARY_4411" not in rendered
+    assert "DOCTOR_CANARY_VALUE" not in rendered
+    assert len(spawned) == 1
+    assert spawned[0].returncode is not None

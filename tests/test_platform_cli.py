@@ -1,8 +1,11 @@
 import io
 import json
+import os
 import plistlib
 import re
+import subprocess
 import sys
+import threading
 from pathlib import Path
 from subprocess import CalledProcessError, CompletedProcess
 from unittest.mock import Mock, call
@@ -620,6 +623,100 @@ class _FakeTTY(io.StringIO):
         return True
 
 
+class _InProcessKeyCliProcess:
+    """Runs `nm_svc_documents.key_cli.run_cli` over real OS pipes for fake-adapter tests."""
+
+    def __init__(self, argv: list[str], *, adapter, use_stdin: bool) -> None:
+        from nm_svc_documents.key_cli import run_cli
+
+        self.returncode: int | None = None
+        out_r, out_w = os.pipe()
+        err_r, err_w = os.pipe()
+        if use_stdin:
+            in_r, in_w = os.pipe()
+            self.stdin = os.fdopen(in_w, "wb", buffering=0)
+            child_in_fd: int | None = in_r
+        else:
+            self.stdin = None
+            child_in_fd = None
+        self.stdout = os.fdopen(out_r, "rb", buffering=0)
+        self.stderr = os.fdopen(err_r, "rb", buffering=0)
+        self._done = threading.Event()
+
+        def _worker() -> None:
+            try:
+                in_stream = (
+                    os.fdopen(child_in_fd, "r", encoding="utf-8")
+                    if child_in_fd is not None
+                    else io.StringIO("")
+                )
+                out_stream = os.fdopen(out_w, "w", encoding="utf-8")
+                try:
+                    with in_stream, out_stream:
+                        self.returncode = run_cli(
+                            argv,
+                            key_adapter=adapter,
+                            stdin=in_stream,
+                            stdout=out_stream,
+                        )
+                finally:
+                    os.close(err_w)
+            finally:
+                if self.returncode is None:
+                    self.returncode = 1
+                self._done.set()
+
+        self._thread = threading.Thread(target=_worker, daemon=True)
+        self._thread.start()
+
+    def wait(self, timeout: float | None = None) -> int:
+        if not self._done.wait(timeout=timeout):
+            raise subprocess.TimeoutExpired(["nm_svc_documents.key_cli"], timeout or 0)
+        assert self.returncode is not None
+        return self.returncode
+
+    def kill(self) -> None:
+        if self.stdin is not None:
+            try:
+                self.stdin.close()
+            except OSError:
+                pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        for stream in (self.stdin, self.stdout, self.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        self._done.wait(timeout=2)
+
+
+def _patch_documents_key_helper(monkeypatch, adapter):
+    seen_argv: list[list[str]] = []
+
+    def fake_popen(args, **kwargs):
+        assert args[:4] == [
+            sys.executable,
+            "-I",
+            "-m",
+            "nm_svc_documents.key_cli",
+        ]
+        assert len(args) == 6
+        seen_argv.append(list(args))
+        return _InProcessKeyCliProcess(
+            args[4:],
+            adapter=adapter,
+            use_stdin=kwargs.get("stdin") is subprocess.PIPE,
+        )
+
+    monkeypatch.setattr(cli.documents_key.subprocess, "Popen", fake_popen)
+    return seen_argv
+
+
 def _setup_documents_key_cli(monkeypatch, tmp_path, *, deploy: bool):
     home = tmp_path.resolve()
     deploy_dir = home / "fun/machine/.worktrees/deploy"
@@ -642,7 +739,7 @@ def test_documents_key_mutations_are_deploy_only_and_status_is_read_only(
 
     deploy_dir, _data = _setup_documents_key_cli(monkeypatch, tmp_path, deploy=False)
     adapter = InMemoryKeyAdapter()
-    monkeypatch.setattr(cli.documents_key, "_default_adapter", lambda: adapter)
+    _patch_documents_key_helper(monkeypatch, adapter)
 
     # Status works read-only outside deploy and discloses metadata only.
     monkeypatch.setattr(sys, "argv", ["nm", "documents-key", "status"])
@@ -671,7 +768,7 @@ def test_documents_key_init_requires_tty_prints_once_and_ack_explicitly_states_c
     caplog.set_level("DEBUG")
     _deploy, data_root = _setup_documents_key_cli(monkeypatch, tmp_path, deploy=True)
     adapter = InMemoryKeyAdapter()
-    monkeypatch.setattr(cli.documents_key, "_default_adapter", lambda: adapter)
+    _patch_documents_key_helper(monkeypatch, adapter)
 
     # Non-TTY stdout is refused before generating or writing a key.
     monkeypatch.setattr(sys, "argv", ["nm", "documents-key", "init"])
@@ -761,7 +858,7 @@ def test_documents_key_restore_hidden_prompt_stdin_and_no_argv_or_log_leak(
     caplog.set_level("DEBUG")
     _setup_documents_key_cli(monkeypatch, tmp_path, deploy=True)
     adapter = InMemoryKeyAdapter()
-    monkeypatch.setattr(cli.documents_key, "_default_adapter", lambda: adapter)
+    _patch_documents_key_helper(monkeypatch, adapter)
 
     raw_key = generate_master_key()
     recovery = encode_recovery_key(raw_key)
@@ -822,7 +919,7 @@ def test_documents_key_restore_hidden_prompt_stdin_and_no_argv_or_log_leak(
 
     # 5. Hidden TTY prompt succeeds on an empty adapter without printing or logging the key.
     adapter2 = InMemoryKeyAdapter()
-    monkeypatch.setattr(cli.documents_key, "_default_adapter", lambda: adapter2)
+    _patch_documents_key_helper(monkeypatch, adapter2)
     assert cli.main() == 0
     tty_captured = capsys.readouterr()
     assert other_recovery not in tty_captured.out + tty_captured.err
@@ -880,7 +977,7 @@ def test_documents_key_init_output_failure_retains_no_key_and_allows_retry(
     _deploy, data_root = _setup_documents_key_cli(monkeypatch, tmp_path, deploy=True)
     db_path = data_root / "documents" / "documents.db"
     adapter = InMemoryKeyAdapter()
-    monkeypatch.setattr(cli.documents_key, "_default_adapter", lambda: adapter)
+    _patch_documents_key_helper(monkeypatch, adapter)
     monkeypatch.setattr(sys, "argv", ["nm", "documents-key", "init"])
 
     failing_tty = _FailingTTY(fail_on=fail_on)
@@ -975,7 +1072,7 @@ def test_documents_key_init_delivers_and_flushes_before_store_and_handles_store_
                 events.append("confirm_flush")
             super().flush()
 
-    monkeypatch.setattr(cli.documents_key, "_default_adapter", lambda: adapter)
+    _patch_documents_key_helper(monkeypatch, adapter)
     order_tty = _OrderingTTY()
     monkeypatch.setattr(sys, "stdout", order_tty)
     assert cli.main() == 0
@@ -998,7 +1095,7 @@ def test_documents_key_init_delivers_and_flushes_before_store_and_handles_store_
 
     # 2. Final store failure (locked Keychain) leaves only an inert printed value and no DB.
     locked_adapter = InMemoryKeyAdapter(status="keychain_locked", present=False)
-    monkeypatch.setattr(cli.documents_key, "_default_adapter", lambda: locked_adapter)
+    _patch_documents_key_helper(monkeypatch, locked_adapter)
     locked_tty = _FakeTTY()
     monkeypatch.setattr(sys, "stdout", locked_tty)
     assert cli.main() == 1
@@ -1024,7 +1121,7 @@ def test_documents_key_init_delivers_and_flushes_before_store_and_handles_store_
             super().flush()
             race_adapter.set_key(competing_key)
 
-    monkeypatch.setattr(cli.documents_key, "_default_adapter", lambda: race_adapter)
+    _patch_documents_key_helper(monkeypatch, race_adapter)
     race_tty = _RaceTTY()
     monkeypatch.setattr(sys, "stdout", race_tty)
     assert cli.main() == 1
@@ -1052,10 +1149,9 @@ def test_documents_key_init_delivers_and_flushes_before_store_and_handles_store_
             return max(0, len(s) - 1)
 
     short_tty = _ShortWriteTTY()
+    _patch_documents_key_helper(monkeypatch, short_adapter)
     with pytest.raises(SafeError) as short_exc:
-        cli.documents_key.run_command(
-            "init", data_root, adapter=short_adapter, stdout=short_tty
-        )
+        cli.documents_key.run_command("init", data_root, stdout=short_tty)
     assert "recovery_output_failed" in str(short_exc.value)
     assert short_exc.value.__cause__ is None
     assert short_exc.value.__context__ is None
@@ -1071,3 +1167,284 @@ def test_documents_key_init_delivers_and_flushes_before_store_and_handles_store_
         assert token not in logs
         assert parse_recovery_key(token).hex() not in logs
     assert competing_key.hex() not in logs
+
+
+@pytest.mark.parametrize(
+    ("action", "script", "expected_code"),
+    [
+        (
+            "status",
+            "import sys, time; sys.stderr.write('HELPER_CANARY_9911\\n'); sys.stderr.flush(); time.sleep(10)",
+            "helper_timeout",
+        ),
+        (
+            "status",
+            "import sys; sys.stderr.write('HELPER_CANARY_9911\\n'); sys.stderr.flush(); sys.exit(1)",
+            "helper_failed",
+        ),
+        (
+            "status",
+            "import os, signal, sys; sys.stderr.write('HELPER_CANARY_9911\\n'); sys.stderr.flush(); os.kill(os.getpid(), signal.SIGKILL)",
+            "helper_failed",
+        ),
+        ("status", "print('not json')", "helper_failed"),
+        (
+            "status",
+            'print(\'{"schema_version":1,"ok":true,"x":NaN}\')',
+            "helper_failed",
+        ),
+        (
+            "status",
+            'print(\'{"schema_version":1,"schema_version":1,"ok":true,"action":"status","lines":[]}\')',
+            "helper_failed",
+        ),
+        ("status", "print('x' * (20 * 1024))", "helper_failed"),
+        (
+            "status",
+            (
+                "import sys; sys.stderr.write('E' * (70 * 1024)); sys.stderr.flush(); "
+                'print(\'{"schema_version":1,"ok":true,"action":"status","lines":'
+                '["state: ready","readiness: ready","key: present","recovery: acknowledged","self-test: ok"]}\')'
+            ),
+            "helper_failed",
+        ),
+        (
+            "status",
+            'import sys; print(\'{"schema_version":1,"ok":false,"error_code":"HELPER_CANARY_9911"}\'); sys.exit(2)',
+            "helper_failed",
+        ),
+        (
+            "status",
+            'print(\'{"schema_version":1,"ok":false,"error_code":"key_missing"}\')',
+            "helper_failed",
+        ),
+        (
+            "status",
+            (
+                'print(\'{"schema_version":1,"ok":true,"action":"status","lines":'
+                '["state: HELPER_CANARY_9911","readiness: ready","key: present","recovery: acknowledged","self-test: ok"]}\')'
+            ),
+            "helper_failed",
+        ),
+        (
+            "init",
+            'print(\'{"schema_version":1,"ok":true,"action":"init"}\')',
+            "helper_failed",
+        ),
+        (
+            "init",
+            'print(\'{"schema_version":1,"stage":"deliver_recovery","recovery_key":"nm-doc-key-v1:HELPER_CANARY_9911"}\')',
+            "helper_failed",
+        ),
+    ],
+    ids=[
+        "timeout",
+        "nonzero",
+        "signal",
+        "bad-json",
+        "nan-json",
+        "dup-key",
+        "oversized-stdout",
+        "oversized-stderr",
+        "unknown-error-code",
+        "error-on-exit-0",
+        "bad-status-line",
+        "init-skips-delivery",
+        "init-bad-recovery-format",
+    ],
+)
+def test_documents_key_helper_subprocess_failures_and_protocol_validation(
+    monkeypatch, tmp_path, action, script, expected_code
+):
+    from nm_core.errors import SafeError
+
+    real_popen = subprocess.Popen
+    spawned: list[subprocess.Popen[bytes]] = []
+
+    def fake_popen(args, **kwargs):
+        assert args[:4] == [sys.executable, "-I", "-m", "nm_svc_documents.key_cli"]
+        assert args[4] == action
+        proc = real_popen([sys.executable, "-I", "-c", script], **kwargs)
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(cli.documents_key.subprocess, "Popen", fake_popen)
+    out = _FakeTTY()
+    with pytest.raises(SafeError) as exc_info:
+        cli.documents_key.run_command(
+            action, tmp_path / "data", stdout=out, timeout=0.3
+        )
+    msg = str(exc_info.value)
+    assert f"documents-key: {expected_code}:" in msg
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.__context__ is None
+    assert "HELPER_CANARY_9911" not in msg
+    assert "HELPER_CANARY_9911" not in out.getvalue()
+    assert len(spawned) == 1
+    assert spawned[0].returncode is not None
+
+
+def test_documents_key_restore_sends_secret_only_on_stdin_and_rejects_surrogates(
+    monkeypatch, tmp_path, caplog
+):
+    from nm_core.errors import SafeError
+    from nm_svc_documents import encode_recovery_key, generate_master_key
+
+    caplog.set_level("DEBUG")
+    raw_key = generate_master_key()
+    recovery = encode_recovery_key(raw_key)
+    record_file = tmp_path / "helper-observed.json"
+    real_popen = subprocess.Popen
+    spawned_args: list[list[str]] = []
+
+    script = (
+        "import json, os, sys; "
+        "from pathlib import Path; "
+        "secret = sys.stdin.read(); "
+        "Path(sys.argv[1]).write_text(json.dumps({"
+        "'argv': sys.argv[2:], "
+        "'env_has_secret': any(secret.strip() in v for v in os.environ.values()), "
+        "'stdin_exact': secret"
+        "})); "
+        'print(\'{"schema_version":1,"ok":true,"action":"restore","state":"ready"}\')'
+    )
+
+    def fake_popen(args, **kwargs):
+        assert args[:4] == [sys.executable, "-I", "-m", "nm_svc_documents.key_cli"]
+        assert len(args) == 6
+        assert args[4] == "restore"
+        assert recovery not in " ".join(args)
+        assert raw_key.hex() not in " ".join(args)
+        spawned_args.append(list(args))
+        return real_popen(
+            [sys.executable, "-I", "-c", script, str(record_file), *args[4:]],
+            **kwargs,
+        )
+
+    monkeypatch.setattr(cli.documents_key.subprocess, "Popen", fake_popen)
+    out = io.StringIO()
+    assert (
+        cli.documents_key.run_command(
+            "restore",
+            tmp_path / "data",
+            stdin=io.StringIO(recovery + "\n"),
+            stdout=out,
+        )
+        == 0
+    )
+    observed = json.loads(record_file.read_text(encoding="utf-8"))
+    assert observed["argv"] == ["restore", str(tmp_path / "data")]
+    assert observed["env_has_secret"] is False
+    assert observed["stdin_exact"] == recovery + "\n"
+    assert recovery not in out.getvalue()
+    assert raw_key.hex() not in out.getvalue()
+    assert len(spawned_args) == 1
+
+    # Lone surrogate and oversized stdin fail closed before spawning any helper.
+    for bad_input in (f"nm-doc-key-v1:CANARY\udc00{'0' * 57}\n", "a" * 300 + "\n"):
+        with pytest.raises(SafeError) as bad_exc:
+            cli.documents_key.run_command(
+                "restore",
+                tmp_path / "data",
+                stdin=io.StringIO(bad_input),
+                stdout=io.StringIO(),
+            )
+        assert "invalid_recovery_key" in str(bad_exc.value)
+        assert bad_exc.value.__cause__ is None
+        assert bad_exc.value.__context__ is None
+        assert "CANARY" not in str(bad_exc.value)
+    assert len(spawned_args) == 1
+    logs = "\n".join(r.getMessage() for r in caplog.records)
+    assert recovery not in logs
+    assert raw_key.hex() not in logs
+
+
+def test_documents_key_init_interrupted_output_aborts_real_subprocess_before_store(
+    monkeypatch, tmp_path
+):
+    from nm_core.errors import SafeError
+    from nm_svc_documents import encode_recovery_key, generate_master_key
+
+    marker = tmp_path / "stored.marker"
+    real_popen = subprocess.Popen
+    spawned: list[subprocess.Popen[bytes]] = []
+    candidate = encode_recovery_key(generate_master_key())
+
+    script = """
+import json, sys
+from pathlib import Path
+marker = Path(sys.argv[1])
+rec = sys.argv[2]
+sys.stdout.write(json.dumps({"schema_version": 1, "stage": "deliver_recovery", "recovery_key": rec}) + "\\n")
+sys.stdout.flush()
+raw = sys.stdin.readline()
+ack = json.loads(raw) if raw.strip() else {}
+if ack == {"schema_version": 1, "delivered": True}:
+    marker.write_text("stored")
+    sys.stdout.write(json.dumps({"schema_version": 1, "ok": True, "action": "init"}) + "\\n")
+    sys.stdout.flush()
+    sys.exit(0)
+sys.stdout.write(json.dumps({"schema_version": 1, "ok": False, "error_code": "recovery_output_failed"}) + "\\n")
+sys.stdout.flush()
+sys.exit(2)
+"""
+
+    def fake_popen(args, **kwargs):
+        assert args[:4] == [sys.executable, "-I", "-m", "nm_svc_documents.key_cli"]
+        assert args[4] == "init"
+        proc = real_popen(
+            [sys.executable, "-I", "-c", script, str(marker), candidate], **kwargs
+        )
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(cli.documents_key.subprocess, "Popen", fake_popen)
+
+    for fail_on in ("write", "flush"):
+        with pytest.raises(SafeError) as exc_info:
+            cli.documents_key.run_command(
+                "init", tmp_path / "data", stdout=_FailingTTY(fail_on=fail_on)
+            )
+        assert "recovery_output_failed" in str(exc_info.value)
+        assert exc_info.value.__cause__ is None
+        assert exc_info.value.__context__ is None
+        assert candidate not in str(exc_info.value)
+        assert not marker.exists()
+        assert spawned[-1].returncode is not None
+
+    # Working TTY completes handshake and commits store in the child process.
+    ok_tty = _FakeTTY()
+    assert cli.documents_key.run_command("init", tmp_path / "data", stdout=ok_tty) == 0
+    assert marker.exists()
+    assert _extract_recovery_lines(ok_tty.getvalue()) == [candidate]
+
+
+def test_documents_key_real_key_cli_subprocess_linux_fail_closed(monkeypatch, tmp_path):
+    real_popen = subprocess.Popen
+
+    def linux_key_cli_popen(args, **kwargs):
+        assert args[:4] == [sys.executable, "-I", "-m", "nm_svc_documents.key_cli"]
+        wrapper = (
+            "import ctypes, sys, sysconfig; "
+            "sysconfig.get_config_vars(); "
+            "sys.platform = 'linux'; "
+            "ctypes.CDLL = lambda *a, **k: (_ for _ in ()).throw(AssertionError('CDLL forbidden')); "
+            "from nm_svc_documents.key_cli import run_cli; "
+            "raise SystemExit(run_cli(sys.argv[1:]))"
+        )
+        return real_popen([sys.executable, "-I", "-c", wrapper, *args[4:]], **kwargs)
+
+    monkeypatch.setattr(cli.documents_key.subprocess, "Popen", linux_key_cli_popen)
+    status_out = io.StringIO()
+    assert (
+        cli.documents_key.run_command("status", tmp_path / "data", stdout=status_out)
+        == 0
+    )
+    assert "documents-key state: keychain unavailable" in status_out.getvalue()
+    assert "documents-key readiness: key_unavailable" in status_out.getvalue()
+    assert cli.documents_key.doctor_checks(tmp_path / "data") == (
+        ("documents key", False, "", "keychain unavailable"),
+        ("documents recovery", False, "", "recovery not acknowledged"),
+        ("documents self-test", False, "", "keychain unavailable"),
+        ("documents vault", False, "", "keychain unavailable"),
+    )

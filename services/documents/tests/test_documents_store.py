@@ -18,6 +18,7 @@ from pathlib import Path
 import nm_svc_documents
 import nm_svc_documents.app as docs_app
 import nm_svc_documents.errors as docs_errors
+import nm_svc_documents.key_cli as docs_key_cli
 import nm_svc_documents.keychain as docs_keychain
 import nm_svc_documents.keys as docs_keys
 import nm_svc_documents.lifecycle as docs_lifecycle
@@ -129,6 +130,7 @@ def test_imports_resolve_to_this_worktree():
         nm_svc_documents,
         docs_app,
         docs_errors,
+        docs_key_cli,
         docs_keychain,
         docs_keys,
         docs_lifecycle,

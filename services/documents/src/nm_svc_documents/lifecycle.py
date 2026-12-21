@@ -117,7 +117,12 @@ class VaultDiagnostics:
             ("documents key", key_good, key_ok, key_fail),
             ("documents recovery", rec_good, rec_ok, rec_fail),
             ("documents self-test", st_good, st_ok, st_fail),
-            ("documents vault", vault_good, "ready", _KEY_STATE_LABELS[self.state]),
+            (
+                "documents vault",
+                vault_good,
+                "ready" if vault_good else "",
+                "" if vault_good else _KEY_STATE_LABELS[self.state],
+            ),
         )
 
     def status_lines(self) -> tuple[str, ...]:

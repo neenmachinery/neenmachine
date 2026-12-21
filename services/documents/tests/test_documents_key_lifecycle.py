@@ -12,6 +12,8 @@ SAFETY INVARIANTS:
 from __future__ import annotations
 
 import ctypes
+import io
+import json
 import logging
 import os
 import shutil
@@ -848,6 +850,127 @@ def test_init_vault_key_delivers_before_store_handles_output_and_store_failures(
     assert competing_key.hex() not in logs
 
 
+def test_key_cli_protocol_handshake_abort_and_argv_hygiene(tmp_path):
+    from nm_svc_documents.key_cli import run_cli
+
+    data_root = tmp_path / "data"
+    adapter = InMemoryKeyAdapter()
+
+    # Extra args / unknown action / NUL path refuse with exit 1 and echo nothing.
+    for bad_argv in (
+        ["restore", str(data_root), "SECRET_ARGV_CANARY_8822"],
+        ["unknown", str(data_root)],
+        ["status", f"{data_root}\x00bad"],
+        ["status"],
+    ):
+        buf = io.StringIO()
+        rc = run_cli(bad_argv, key_adapter=adapter, stdin=io.StringIO(""), stdout=buf)
+        assert rc == 1
+        assert buf.getvalue() == ""
+        assert adapter.check_presence() == "key_missing"
+
+    # init handshake abort (EOF, delivered=false, malformed JSON) retains no key.
+    for bad_ack in (
+        "",
+        '{"schema_version":1,"delivered":false}\n',
+        '{"schema_version":1,"delivered":"yes"}\n',
+        "not-json\n",
+    ):
+        out = io.StringIO()
+        rc = run_cli(
+            ["init", str(data_root)],
+            key_adapter=adapter,
+            stdin=io.StringIO(bad_ack),
+            stdout=out,
+        )
+        assert rc == 2
+        lines = [json.loads(line) for line in out.getvalue().splitlines()]
+        assert len(lines) == 2
+        assert lines[0]["stage"] == "deliver_recovery"
+        assert lines[1] == {
+            "schema_version": 1,
+            "ok": False,
+            "error_code": "recovery_output_failed",
+        }
+        assert adapter.check_presence() == "key_missing"
+
+    # init handshake with delivered=true stores exact delivered key.
+    ok_out = io.StringIO()
+    assert (
+        run_cli(
+            ["init", str(data_root)],
+            key_adapter=adapter,
+            stdin=io.StringIO('{"schema_version":1,"delivered":true}\n'),
+            stdout=ok_out,
+        )
+        == 0
+    )
+    ok_lines = [json.loads(line) for line in ok_out.getvalue().splitlines()]
+    assert len(ok_lines) == 2
+    assert ok_lines[0]["stage"] == "deliver_recovery"
+    assert ok_lines[1] == {"schema_version": 1, "ok": True, "action": "init"}
+    recovery = ok_lines[0]["recovery_key"]
+    assert adapter.load_master_key().master_key == parse_recovery_key(recovery)
+
+    # status / doctor / acknowledge-recovery / restore emit strict schema v1 JSON.
+    ack_out = io.StringIO()
+    assert (
+        run_cli(
+            ["acknowledge-recovery", str(data_root)],
+            key_adapter=adapter,
+            stdin=io.StringIO(""),
+            stdout=ack_out,
+        )
+        == 0
+    )
+    assert json.loads(ack_out.getvalue()) == {
+        "schema_version": 1,
+        "ok": True,
+        "action": "acknowledge-recovery",
+        "state": "ready",
+    }
+
+    doc_out = io.StringIO()
+    assert (
+        run_cli(
+            ["doctor", str(data_root)],
+            key_adapter=adapter,
+            stdin=io.StringIO(""),
+            stdout=doc_out,
+        )
+        == 0
+    )
+    doc_payload = json.loads(doc_out.getvalue())
+    assert doc_payload["ok"] is True
+    assert doc_payload["action"] == "doctor"
+    assert [c["subject"] for c in doc_payload["checks"]] == [
+        "documents key",
+        "documents recovery",
+        "documents self-test",
+        "documents vault",
+    ]
+    assert all(c["good"] is True for c in doc_payload["checks"])
+
+    fresh_adapter = InMemoryKeyAdapter()
+    restore_out = io.StringIO()
+    assert (
+        run_cli(
+            ["restore", str(data_root)],
+            key_adapter=fresh_adapter,
+            stdin=io.StringIO(recovery + "\n"),
+            stdout=restore_out,
+        )
+        == 0
+    )
+    assert json.loads(restore_out.getvalue()) == {
+        "schema_version": 1,
+        "ok": True,
+        "action": "restore",
+        "state": "ready",
+    }
+    assert fresh_adapter.load_master_key().master_key == parse_recovery_key(recovery)
+
+
 # ---------------------------------------------------------------------------
 # 4. Linux / non-Darwin import & fail-closed adapter seam
 # ---------------------------------------------------------------------------
@@ -905,6 +1028,7 @@ ctypes.CDLL = _forbid_cdll
 
 import nm_svc_documents
 import nm_svc_documents.app as docs_app
+import nm_svc_documents.key_cli as docs_key_cli
 import nm_svc_documents.keychain as docs_keychain
 import nm_svc_documents.lifecycle as docs_lifecycle
 import nm_platform.cli as nm_cli
