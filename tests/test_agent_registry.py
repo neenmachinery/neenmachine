@@ -47,6 +47,10 @@ CASES = [
     ("watch.list", "agent", "GET", "/watchers", {"offset": 20}, "/watchers?limit=20&offset=20", None),
     ("watch.get", "agent", "GET", "/watchers/{id}", {"id": "3"}, "/watchers/3", None),
     ("watch.hits", "agent", "GET", "/watchers/{id}/hits", {"id": "3", "before": 9}, "/watchers/3/hits?limit=20&before=9", None),
+    ("improvement.list", "agent", "GET", "/improvements", {"state": "pending", "target_kind": "skill", "before": 9}, "/improvements?state=pending&target_kind=skill&limit=20&before=9", None),
+    ("improvement.get", "agent", "GET", "/improvements/proposals/{id}", {"id": "IMP-014"}, "/improvements/proposals/IMP-014", None),
+    ("improvement.batch", "agent", "GET", "/improvements/batches/{id}", {"id": "current"}, "/improvements/batches/current", None),
+    ("improvement.corrections", "agent", "GET", "/improvements/corrections", {"state": "pending", "source": "operator_correction", "area": "code", "before": 5}, "/improvements/corrections?state=pending&source=operator_correction&area=code&limit=20&before=5", None),
     ("ticket.comment.create", "tasks", "POST", "/tickets/{key}/comments", {"key": "NM-231", "body": "comment"}, "/tickets/NM-231/comments", {"body": "comment"}),
     ("ticket.update", "tasks", "PATCH", "/tickets/{key}", {"key": "NM-231", "version": 2, "title": " changed ", "arc_id": None}, "/tickets/NM-231", {"version": 2, "title": "changed", "arc_id": None}),
     ("artifact.trash", "artifacts", "DELETE", "/files/{id}", {"id": "file", "kind": "files"}, "/files/file", None),
@@ -113,9 +117,9 @@ def test_exact_allowlist_matrix(registry):
         for path in (r.path, *(path for _, path in r.variants))
     }
     assert actual == {case[:4] for case in CASES}
-    assert sum(registry.is_query(r.name) for r in reg.ALLOWLIST) == 24
+    assert sum(registry.is_query(r.name) for r in reg.ALLOWLIST) == 28
     assert sum(registry.is_write(r.name) for r in reg.ALLOWLIST) == 11
-    assert len(actual) == len(CASES) == 38
+    assert len(actual) == len(CASES) == 42
     for service in reg.PROFILES:
         routes = reg._routes(service)
         for _, s, method, path in actual:
@@ -435,6 +439,15 @@ def test_raw_json_rejects_lossy_inputs(raw):
             },
         ),
         ("board.undo", {"id": "x", "operation_id": "../undo"}),
+        ("improvement.list", {"state": "approved_now"}),
+        ("improvement.list", {"target_kind": "shell"}),
+        ("improvement.list", {"limit": 31}),
+        ("improvement.list", {"before": 0}),
+        ("improvement.get", {"id": "../batches"}),
+        ("improvement.get", {"id": "COR-001"}),
+        ("improvement.batch", {"id": "../proposals"}),
+        ("improvement.corrections", {"source": "relay"}),
+        ("improvement.corrections", {"area": "unknown"}),
     ],
 )
 def test_boundary_values_rejected_before_transport(registry, wire, name, params):

@@ -718,3 +718,249 @@ def test_retention_keeps_pending_and_active_evidence_and_prunes_old_terminal_onl
     assert improvements.initialize(at=now) == 1
     assert improvements.get_correction(resolved_recent.public_id) is None
     assert "PRIVATE-SUMMARY" not in caplog.text
+
+
+def test_read_api_filters_bounds_and_inert_approval_command(caplog):
+    from nm_svc_agent.main_api import router
+    from nm_svc_agent.registry import PROFILES, Registry, _project
+
+    caplog.set_level(logging.DEBUG)
+    now = "2026-12-21T12:00:00+00:00"
+    main, *_ = asyncio.run(within(setup()))
+
+    async def seed_correction(key: str, *, source: str = "operator_correction"):
+        ev = await main.enqueue(
+            replace(
+                web_event(key),
+                text=f"RAW-TRANSCRIPT-SENTINEL-{key}",
+            )
+        )
+        await running(main, ev.id)
+        row = improvements.record(
+            observation(source=source, class_key=key, summary=f"Summary {key}"),
+            await main.active(),
+        )
+        await main.transition(ev.id, "completed", "completed")
+        return row
+
+    c1 = asyncio.run(within(seed_correction("c-one")))
+    c2 = asyncio.run(within(seed_correction("c-two", source="self_observed")))
+
+    big_doc = "\n".join(f"line-{i:04d}-utf8-é" for i in range(1200))
+    with closing(connect("agent")) as db, db:
+        cur1 = db.execute(
+            """INSERT INTO improvement_proposals (
+                public_id, revision, state, target_kind, target_name, title,
+                rationale, expected_benefit, before_document, after_document,
+                diff, base_revision, content_hash, risk, risk_notes,
+                checks_json, privacy_check, rollback_plan, approval_command,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                "IMP-001",
+                2,
+                "pending",
+                "skill",
+                "code-review",
+                "Check reviewed head before merge",
+                "Repeated merge requests used branch names.",
+                "Prevent stale head merges.",
+                "line 1\n" + big_doc,
+                "line 1 changed\n" + big_doc,
+                None,
+                "rev-1",
+                "hash-1",
+                "medium",
+                "Touches review skill only.",
+                json.dumps(["uv run pytest tests/test_native_agent_improvements.py"]),
+                "passed",
+                "Restore rev-1 via rollback.",
+                "approve IMP-001 r2",
+                now,
+                now,
+            ),
+        )
+        p1 = cur1.lastrowid
+        cur2 = db.execute(
+            """INSERT INTO improvement_proposals (
+                public_id, revision, state, target_kind, target_name, title,
+                rationale, expected_benefit, before_document, after_document,
+                diff, base_revision, content_hash, risk, risk_notes,
+                checks_json, privacy_check, rollback_plan, approval_command,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                "IMP-002",
+                1,
+                "applied",
+                "code",
+                "services/agent",
+                "Reject secret approval command pass-through",
+                "Ensure inert commands never synthesize or leak secrets.",
+                "Safe review rendering.",
+                None,
+                "Code brief body",
+                None,
+                None,
+                "hash-2",
+                "low",
+                "",
+                "not-json",
+                "passed",
+                "Revert PR.",
+                "approve sk-1234567890abcdef1234",
+                now,
+                now,
+            ),
+        )
+        p2 = cur2.lastrowid
+        db.execute(
+            """INSERT INTO improvement_proposal_evidence (
+                proposal_id, proposal_revision, correction_id
+            ) VALUES (?, ?, ?), (?, ?, ?)""",
+            (p1, 2, c1.id, p1, 2, c2.id),
+        )
+        bcur = db.execute(
+            """INSERT INTO improvement_batches (
+                public_id, slot, trigger_kind, activity_event_id,
+                main_event_id, delivery_state, summary, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                "BAT-001",
+                "2026-W51",
+                "scheduled",
+                42,
+                "host-ev-1",
+                "sent",
+                "Weekly review batch",
+                now,
+            ),
+        )
+        bid = bcur.lastrowid
+        db.execute(
+            """INSERT INTO improvement_batch_items (
+                batch_id, position, proposal_id, proposal_revision
+            ) VALUES (?, ?, ?, ?)""",
+            (bid, 1, p1, 2),
+        )
+        db.execute(
+            """INSERT INTO improvement_transitions (
+                proposal_id, proposal_revision, actor, operator_event_id,
+                from_state, to_state, pr_number, pr_url, pr_head_sha,
+                review_verdict, ci_state, head_changed_after_review,
+                activation_scope, audit_id, result, detail, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                p1,
+                2,
+                "agent",
+                None,
+                "pending",
+                "review_ready",
+                123,
+                "https://github.com/neenmachinery/neenmachine/pull/123",
+                "abcdef1234567890",
+                "pass",
+                "green",
+                0,
+                "next_turn",
+                "aud-1",
+                "done",
+                "Prepared for review.",
+                now,
+            ),
+        )
+
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        # List with filters & bounded pagination
+        page1 = client.get("/agent/api/improvements?limit=1").json()
+        assert len(page1["proposals"]) == 1
+        assert page1["proposals"][0]["id"] == "IMP-002"
+        assert page1["proposals"][0]["approval_command"] is None  # secret dropped
+        assert page1["counts"] == {
+            "all": 2,
+            "pending": 1,
+            "applied": 1,
+            "failed": 0,
+            "rolled_back": 0,
+            "dismissed": 0,
+        }
+        assert page1["next_before"] == p2
+
+        page2 = client.get(
+            f"/agent/api/improvements?limit=1&before={page1['next_before']}"
+        ).json()
+        assert [row["id"] for row in page2["proposals"]] == ["IMP-001"]
+        assert page2["next_before"] is None
+
+        pending_only = client.get("/agent/api/improvements?state=pending").json()
+        assert [row["id"] for row in pending_only["proposals"]] == ["IMP-001"]
+
+        # Proposal detail: bounded UTF-8 truncation, computed diff, evidence, batch, PR, transitions
+        detail = client.get("/agent/api/improvements/proposals/IMP-001").json()
+        assert detail["id"] == "IMP-001"
+        assert detail["approval_command"] == "approve IMP-001 r2"
+        assert detail["before_truncated"] is True
+        assert detail["after_truncated"] is True
+        assert (
+            len(detail["before_document"].encode("utf-8"))
+            <= improvements.MAX_DOCUMENT_BYTES
+        )
+        assert (
+            detail["diff"]
+            and "-line 1" in detail["diff"]
+            and "+line 1 changed" in detail["diff"]
+        )
+        assert [e["id"] for e in detail["evidence"]] == [c2.public_id, c1.public_id]
+        assert detail["batch"]["id"] == "BAT-001"
+        assert detail["pr"]["number"] == 123
+        assert detail["pr"]["review_verdict"] == "pass"
+        assert len(detail["transitions"]) == 1
+        assert "RAW-TRANSCRIPT-SENTINEL" not in json.dumps(detail)
+
+        # Malformed checks_json degrades safely and NULL/secret approval_command is never synthesized
+        detail2 = client.get("/agent/api/improvements/proposals/IMP-002").json()
+        assert detail2["checks"] == []
+        assert detail2["approval_command"] is None
+
+        # Batches and corrections endpoints
+        batch = client.get("/agent/api/improvements/batches/current").json()
+        assert batch["id"] == "BAT-001"
+        assert batch["items"][0]["proposal_id"] == "IMP-001"
+        assert client.get("/agent/api/improvements/batches/2026-W51").json() == batch
+
+        corr = client.get(
+            "/agent/api/improvements/corrections?source=operator_correction"
+        ).json()
+        assert [row["id"] for row in corr["corrections"]] == [c1.public_id]
+        assert corr["corrections"][0]["linked_proposals"] == ["IMP-001"]
+        assert "RAW-TRANSCRIPT-SENTINEL" not in json.dumps(corr)
+
+        # Validation & 404 & no mutation routes
+        assert client.get("/agent/api/improvements?state=bogus").status_code == 422
+        assert (
+            client.get("/agent/api/improvements/proposals/COR-001").status_code == 422
+        )
+        assert (
+            client.get("/agent/api/improvements/proposals/IMP-999").status_code == 404
+        )
+        assert client.get("/agent/api/improvements/batches/BAT-999").status_code == 404
+        assert client.post("/agent/api/improvements", json={}).status_code in (404, 405)
+        assert client.post(
+            "/agent/api/improvements/proposals/IMP-001/approve", json={}
+        ).status_code in (404, 405)
+
+        # Registry projection keeps named fields and drops unknown/private ones
+        manifests = {m.name: m for m in discover(REPO_ROOT)}
+        Registry(manifests)
+        projected = _project(
+            detail | {"raw_transcript": "leaked", "author": "private"},
+            fields=PROFILES["agent"],
+        )
+        assert "raw_transcript" not in projected and "author" not in projected
+        assert projected["id"] == "IMP-001" and projected["pr"]["number"] == 123
+
+    assert "RAW-TRANSCRIPT-SENTINEL" not in caplog.text
+    assert "sk-1234567890abcdef1234" not in caplog.text

@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
 from nm_core.agent import socket_path
 from nm_core.config import data_dir
+from nm_core.db import DatabaseBusy
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -28,7 +29,7 @@ from pydantic import (
     model_validator,
 )
 
-from . import audit, mcp_servers, watchers
+from . import audit, improvements, mcp_servers, watchers
 from .accounts import ACCOUNT_ID
 from .context import ContextError, ContextRef
 from .main_service import MainThreadService
@@ -83,6 +84,13 @@ class MainRoute(APIRoute):
                 return _error(exc.status, exc.code, exc.detail)
             except StopRefused as exc:
                 return _error(409, exc.code, STOP[exc.code])
+            except DatabaseBusy:
+                return _error(
+                    503,
+                    "busy",
+                    "Database is busy; retry shortly.",
+                    retryable=True,
+                )
 
         return route
 
@@ -654,4 +662,84 @@ async def watch_hits(limit: HitLimit = 50, before: HitBefore = None):
     event to main-thread event."""
     return _page(
         await asyncio.to_thread(watchers.hits, before=before, limit=limit), limit
+    )
+
+
+# Self-improvement read API (NM-265 S2): read-only review of corrections, inert
+# proposals, saved batches, evidence, and append-only transitions.
+ImprovementLimit = Annotated[int, Query(ge=1, le=improvements.MAX_PAGE_LIMIT)]
+ImprovementBefore = Annotated[int | None, Query(ge=1, le=2**63 - 1)]
+ProposalId = Annotated[str, Path(pattern=improvements.PROPOSAL_ID_PATTERN)]
+BatchId = Annotated[str, Path(pattern=improvements.BATCH_ID_PATTERN)]
+
+
+async def _improvement_read(fn, *args, **kwargs):
+    try:
+        return await asyncio.to_thread(fn, *args, **kwargs)
+    except improvements.ImprovementError as exc:
+        status_code = 404 if exc.code == "not_found" else 422
+        raise Problem(status_code, exc.code, str(exc)) from None
+
+
+@router.get("/improvements")
+async def improvement_list(
+    state: Annotated[improvements.ProposalState | None, Query()] = None,
+    target_kind: Annotated[improvements.TargetKind | None, Query()] = None,
+    limit: ImprovementLimit = 20,
+    before: ImprovementBefore = None,
+):
+    """List improvement proposals newest first with filter counts and cursor."""
+    return await _improvement_read(
+        improvements.list_proposals,
+        state=state,
+        target_kind=target_kind,
+        limit=limit,
+        before=before,
+    )
+
+
+@router.get("/improvements/proposals/{id}")
+async def improvement_get(id: ProposalId):
+    """Read one improvement proposal with evidence, diff, batch, PR, and transitions."""
+    detail = await _improvement_read(improvements.get_proposal, id)
+    if detail is None:
+        raise Problem(404, "not_found", "Improvement proposal not found.")
+    return detail
+
+
+@router.get("/improvements/batches")
+async def improvement_batches(
+    limit: ImprovementLimit = 20, before: ImprovementBefore = None
+):
+    """List saved improvement review batches newest first."""
+    return await _improvement_read(
+        improvements.list_batches, limit=limit, before=before
+    )
+
+
+@router.get("/improvements/batches/{id}")
+async def improvement_batch(id: BatchId):
+    """Read the newest (`current`) or named improvement review batch."""
+    batch = await _improvement_read(improvements.get_batch, id)
+    if batch is None:
+        raise Problem(404, "not_found", "Improvement batch not found.")
+    return batch
+
+
+@router.get("/improvements/corrections")
+async def improvement_corrections(
+    state: Annotated[improvements.CorrectionState | None, Query()] = None,
+    source: Annotated[improvements.Source | None, Query()] = None,
+    area: Annotated[improvements.Area | None, Query()] = None,
+    limit: ImprovementLimit = 20,
+    before: ImprovementBefore = None,
+):
+    """List recorded improvement corrections newest first, bounded."""
+    return await _improvement_read(
+        improvements.list_corrections_page,
+        state=state,
+        source=source,
+        area=area,
+        limit=limit,
+        before=before,
     )

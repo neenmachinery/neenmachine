@@ -70,6 +70,10 @@ ALLOWLIST = (
     Route("watch.list", QUERY, "agent", "GET", "/watchers", "List your watchers.", query="limit offset"),
     Route("watch.get", QUERY, "agent", "GET", "/watchers/{id}", "Show a watcher with its version."),
     Route("watch.hits", QUERY, "agent", "GET", "/watchers/{id}/hits", "List a watcher's hits, newest first.", query="limit before"),
+    Route("improvement.list", QUERY, "agent", "GET", "/improvements", "List improvement proposals.", query="state target_kind limit before"),
+    Route("improvement.get", QUERY, "agent", "GET", "/improvements/proposals/{id}", "Show one improvement proposal with evidence, diff, batch, PR facts, and transitions."),
+    Route("improvement.batch", QUERY, "agent", "GET", "/improvements/batches/{id}", "Show the current or named improvement review batch."),
+    Route("improvement.corrections", QUERY, "agent", "GET", "/improvements/corrections", "List recorded improvement corrections.", query="state source area limit before"),
     Route("ticket.comment.create", WRITE, "tasks", "POST", "/tickets/{key}/comments", "Add a ticket comment.", policy="comment", read_after="ticket.comments"),
     Route("ticket.update", WRITE, "tasks", "PATCH", "/tickets/{key}", "Update a ticket at its version.", policy="ticket_patch", read_after="ticket.get"),
     Route("artifact.trash", WRITE, "artifacts", "DELETE", "/files/{id}", "Move an artifact to recoverable trash.", policy="trash", read_after="artifact_trash.list", reversible=True, restore="artifact.restore", variants=(("folders", "/folders/{id}"),)),
@@ -123,6 +127,13 @@ PROFILES = MappingProxyType(
             (
                 _COMMON
                 + " watchers hits enabled created_by filter judge source kinds match exclude question threshold watcher_id watcher_version activity_id external_id outcome detail main_event_id messages acknowledged_at passed probability error next_before"
+                + " proposals corrections batches counts seq revision state target_kind target_name rationale expected_benefit risk risk_notes checks privacy_check rollback_plan approval_command evidence_count batch_id"
+                + " before_document before_truncated after_document after_truncated diff diff_truncated base_revision content_hash"
+                + " confirmed event_id channel event_at actor area severity class_key summary expected linked_proposals terminal_at"
+                + " slot trigger_kind activity_event_id watch_hit_id delivery_state delivery_message_id position proposal_id proposal_revision batch"
+                + " evidence transitions pr memory number url head_sha review_verdict ci_state head_changed_after_review entry_id"
+                + " operator_event_id from_state to_state target_revision_before target_revision_after memory_id memory_revision pr_number pr_url pr_head_sha activation_scope audit_id result rollback_of_id"
+                + " all pending applied failed rolled_back dismissed"
             ).split()
         ),
         "activity": frozenset(
@@ -692,7 +703,7 @@ class Registry:
                 value = adapter.validate_python(value, strict=True)
             if path:
                 path_args[name] = quote(value, safe="")
-            else:
+            elif value is not None:
                 query[name] = value
         route = contract.route
         full_path = route.path.format(**path_args)
