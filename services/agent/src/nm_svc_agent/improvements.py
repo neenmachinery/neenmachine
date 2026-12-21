@@ -56,9 +56,9 @@ _SCHEMA = (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         public_id TEXT NOT NULL UNIQUE,
         source TEXT NOT NULL CHECK (source IN ('operator_correction', 'self_observed')),
-        event_id TEXT,
-        channel TEXT CHECK (channel IS NULL OR channel IN ('web', 'imessage', 'host', 'relay')),
-        event_at TEXT,
+        event_id TEXT NOT NULL CHECK (length(event_id) > 0),
+        channel TEXT NOT NULL CHECK (channel IN ('web', 'imessage', 'host', 'relay')),
+        event_at TEXT NOT NULL CHECK (length(event_at) > 0),
         actor TEXT NOT NULL CHECK (actor IN ('operator', 'agent')),
         area TEXT NOT NULL CHECK (area IN ('memory', 'skill', 'role', 'prompt', 'code', 'workflow')),
         severity TEXT NOT NULL CHECK (severity IN ('low', 'medium', 'high', 'critical')),
@@ -70,7 +70,7 @@ _SCHEMA = (
         created_at TEXT NOT NULL,
         terminal_at TEXT,
         CHECK (
-            (source = 'operator_correction' AND confirmed = 1 AND event_id IS NOT NULL AND channel IN ('web', 'imessage') AND actor = 'operator')
+            (source = 'operator_correction' AND confirmed = 1 AND channel IN ('web', 'imessage') AND actor = 'operator')
             OR (source = 'self_observed' AND confirmed = 0 AND actor = 'agent')
         ),
         CHECK (
@@ -143,9 +143,9 @@ class Correction:
     id: int
     public_id: str
     source: Source
-    event_id: str | None
-    channel: str | None
-    event_at: str | None
+    event_id: str
+    channel: str
+    event_at: str
     actor: str
     area: Area
     severity: Severity
@@ -306,37 +306,30 @@ def _coerce_active_event(active_event) -> ActiveEvent | None:
 
 def _validate_active_provenance(
     source: Source, active: ActiveEvent | None
-) -> tuple[str | None, str | None, str | None, str, bool]:
+) -> tuple[str, str, str, str, bool]:
     """Return `(event_id, channel, event_at, actor, confirmed)` or refuse."""
+    if active is None:
+        detail = (
+            "operator corrections require an active web or iMessage event"
+            if source == "operator_correction"
+            else "recording a correction requires an active event"
+        )
+        raise ImprovementError("no_active_event", detail)
+    if active.state not in ACTIVE_EVENT_STATES:
+        raise ImprovementError("no_active_event", "active event is no longer running")
     if source == "operator_correction":
-        if active is None:
-            raise ImprovementError(
-                "no_active_event",
-                "operator corrections require an active web or iMessage event",
-            )
-        if active.state not in ACTIVE_EVENT_STATES:
-            raise ImprovementError(
-                "no_active_event", "active event is no longer running"
-            )
         if active.channel not in OPERATOR_CHANNELS:
             raise ImprovementError(
                 "not_operator_event",
                 "only an active web or iMessage event can record an operator correction",
             )
-        if type(active.event_id) is not str or not 1 <= len(active.event_id) <= 128:
-            raise ImprovementError("invalid_params", "invalid active event id")
-        event_at = _parse_iso_utc(active.sent_at, "event_at")
-        return active.event_id, active.channel, event_at, "operator", True
-
-    if active is None:
-        return None, None, None, "agent", False
-    if active.state not in ACTIVE_EVENT_STATES:
-        raise ImprovementError("no_active_event", "active event is no longer running")
-    if active.channel not in ALLOWED_CHANNELS:
+    elif active.channel not in ALLOWED_CHANNELS:
         raise ImprovementError("invalid_params", "unsupported active event channel")
     if type(active.event_id) is not str or not 1 <= len(active.event_id) <= 128:
         raise ImprovementError("invalid_params", "invalid active event id")
     event_at = _parse_iso_utc(active.sent_at, "event_at")
+    if source == "operator_correction":
+        return active.event_id, active.channel, event_at, "operator", True
     return active.event_id, active.channel, event_at, "agent", False
 
 
@@ -424,11 +417,12 @@ def record(
 ) -> Correction:
     """Validate and record one correction observation.
 
+    - Every correction requires an active event so `(event_id, class_key)`
+      idempotency holds unconditionally; calls with no active event are refused.
     - Explicit operator corrections require an active web or iMessage event and
       are stored as confirmed with `actor="operator"`.
-    - Self-observed records may originate in any active turn (including host
-      turns) or with no active event, and are always unconfirmed with
-      `actor="agent"`.
+    - Self-observed records are allowed in any active turn (including web,
+      iMessage, and host turns) and are always unconfirmed with `actor="agent"`.
     - `(event_id, class_key)` is idempotent and returns the existing record.
     - Secret-like or oversized inputs raise `ImprovementError` and write nothing.
     """
@@ -441,7 +435,7 @@ def record(
 
     with closing(connect("agent")) as db, transaction(db, write=True):
         _ensure_schema(db)
-        if verify_active and event_id is not None:
+        if verify_active:
             row = db.execute(
                 "SELECT id, channel, sent_at, state FROM main_thread_events WHERE id=?",
                 (event_id,),
@@ -466,14 +460,13 @@ def record(
             channel = db_channel
             event_at = _parse_iso_utc(row["sent_at"], "event_at")
 
-        if event_id is not None:
-            existing = db.execute(
-                """SELECT * FROM improvement_corrections
-                WHERE event_id=? AND class_key=?""",
-                (event_id, clean.class_key),
-            ).fetchone()
-            if existing is not None:
-                return _row_to_correction(existing)
+        existing = db.execute(
+            """SELECT * FROM improvement_corrections
+            WHERE event_id=? AND class_key=?""",
+            (event_id, clean.class_key),
+        ).fetchone()
+        if existing is not None:
+            return _row_to_correction(existing)
 
         placeholder = f"tmp-{uuid4().hex}"
         cursor = db.execute(
@@ -539,31 +532,26 @@ def list_corrections(
     before: int | None = None,
 ) -> list[Correction]:
     """List corrections newest first with optional filters and cursor."""
-    if state is not None and state not in CORRECTION_STATES:
-        raise ImprovementError("invalid_params", "unsupported correction state")
-    if source is not None and source not in SOURCES:
-        raise ImprovementError("invalid_params", "unsupported correction source")
-    if area is not None and area not in AREAS:
-        raise ImprovementError("invalid_params", "unsupported correction area")
+    clauses = []
+    params: list[object] = []
+    for col, value, allowed in (
+        ("state", state, CORRECTION_STATES),
+        ("source", source, SOURCES),
+        ("area", area, AREAS),
+    ):
+        if value is None:
+            continue
+        if value not in allowed:
+            raise ImprovementError("invalid_params", f"unsupported correction {col}")
+        clauses.append(f"{col}=?")
+        params.append(value)
     if type(limit) is not int or not 1 <= limit <= MAX_LIST_LIMIT:
         raise ImprovementError(
             "invalid_params", f"limit must be between 1 and {MAX_LIST_LIMIT}"
         )
-    if before is not None and (type(before) is not int or before < 1):
-        raise ImprovementError("invalid_params", "invalid cursor")
-
-    clauses = []
-    params: list[object] = []
-    if state is not None:
-        clauses.append("state=?")
-        params.append(state)
-    if source is not None:
-        clauses.append("source=?")
-        params.append(source)
-    if area is not None:
-        clauses.append("area=?")
-        params.append(area)
     if before is not None:
+        if type(before) is not int or before < 1:
+            raise ImprovementError("invalid_params", "invalid cursor")
         clauses.append("id<?")
         params.append(before)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""

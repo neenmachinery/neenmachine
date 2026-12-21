@@ -22,8 +22,8 @@ RECORD = "improvement.record"
 DESCRIPTION = (
     "Record one normalized explicit operator correction (source=operator_correction, "
     "requires active web or iMessage event) or concrete self-observed failure "
-    "(source=self_observed, unconfirmed). Never pass raw transcripts, secrets, "
-    "credentials, phone numbers, or locations."
+    "(source=self_observed, requires active event, unconfirmed). Never pass raw "
+    "transcripts, secrets, credentials, phone numbers, or locations."
 )
 
 SCHEMA = {
