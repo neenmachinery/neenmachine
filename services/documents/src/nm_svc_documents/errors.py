@@ -18,6 +18,8 @@ INTAKE_ERROR_CODES = frozenset(
         "file_too_large",
         "invalid_metadata",
         "invalid_text",
+        "invalid_state",
+        "invalid_review_state",
     }
 )
 
@@ -63,7 +65,7 @@ class VersionConflictError(VaultError):
 
 
 class InvalidIntakeError(VaultError):
-    """Operational intake argument or payload violated validation rules."""
+    """Operational intake or update argument/payload violated validation rules."""
 
     def __init__(self, code: str) -> None:
         if code not in INTAKE_ERROR_CODES:

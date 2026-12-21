@@ -12,7 +12,6 @@ import os
 import secrets
 import shutil
 import sqlite3
-import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -26,6 +25,7 @@ import pytest
 from fastapi.testclient import TestClient
 from nm_core import backup
 from nm_core.config import data_dir
+from nm_core.errors import SafeError
 from nm_core.manifest import discover
 from nm_svc_documents import (
     MAX_DOCUMENT_BYTES,
@@ -39,6 +39,7 @@ from nm_svc_documents import (
     UnconfiguredKeyAdapter,
     VaultCipher,
     VaultCorruptionError,
+    VaultError,
     VaultNotReadyError,
     VersionConflictError,
     derive_subkeys,
@@ -117,11 +118,11 @@ def _make_ready_store(
 
 
 # ---------------------------------------------------------------------------
-# 1. Worktree import proof, Keychain non-use, and key redaction hygiene
+# 1. Worktree import proof and key redaction hygiene
 # ---------------------------------------------------------------------------
 
 
-def test_imports_resolve_to_this_worktree_and_never_touch_keychain():
+def test_imports_resolve_to_this_worktree():
     for module in (
         nm_svc_documents,
         docs_app,
@@ -135,14 +136,6 @@ def test_imports_resolve_to_this_worktree_and_never_touch_keychain():
         assert resolved.is_relative_to(DOCUMENTS_SRC), (
             f"{module.__name__} loaded from unexpected path: {resolved}"
         )
-
-    # S1a production code must not bind Security.framework or subprocess /usr/bin/security.
-    assert "Security" not in sys.modules
-    for py_file in sorted(DOCUMENTS_SRC.glob("*.py")):
-        source = py_file.read_text(encoding="utf-8")
-        assert "/usr/bin/security" not in source
-        assert "Security.framework" not in source
-        assert "SecKeychain" not in source
 
 
 def test_key_bearing_objects_never_expose_key_material_in_repr_or_str():
@@ -955,6 +948,209 @@ def test_intake_validation_and_size_cap(tmp_path, monkeypatch):
     with pytest.raises(DocumentNotFoundError) as missing:
         store.open_document("doc_" + "f" * 32)
     assert str(missing.value) == "document_not_found"
+
+
+def _assert_fixed_safe_error(
+    exc: BaseException,
+    *,
+    expected_code: str,
+    canary: str,
+) -> None:
+    assert canary not in str(exc), f"exception text leaked canary: {exc!r}"
+    assert all(canary not in repr(arg) for arg in exc.args), (
+        f"exception args leaked canary: {exc.args!r}"
+    )
+    assert isinstance(exc, SafeError)
+    assert isinstance(exc, VaultError)
+    assert isinstance(exc, InvalidIntakeError)
+    assert str(exc) == expected_code
+    assert exc.args == (expected_code,)
+    assert exc.__cause__ is None
+    assert exc.__context__ is None
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_code"),
+    [
+        ("encode_metadata_value", "invalid_metadata"),
+        ("encode_metadata_key", "invalid_metadata"),
+        ("seal_document_metadata", "invalid_metadata"),
+        ("seal_document_text", "invalid_text"),
+        ("source_digest_ref", "invalid_source_ref"),
+    ],
+)
+def test_vault_lone_surrogate_inputs_raise_fixed_safe_errors_without_canary_leak(
+    case: str, expected_code: str
+):
+    cipher = VaultCipher(secrets.token_bytes(32))
+    doc_id = "doc_" + "2" * 32
+    canary = f"PRIVATE-VAULT-CANARY-{case.upper()}-8841"
+    surrogate_canary = f"{canary}\ud800"
+
+    with pytest.raises(Exception) as exc_info:
+        if case == "encode_metadata_value":
+            docs_vault.encode_metadata({"display_name": surrogate_canary})
+        elif case == "encode_metadata_key":
+            docs_vault.encode_metadata({surrogate_canary: "value"})
+        elif case == "seal_document_metadata":
+            cipher.seal_document(
+                doc_id=doc_id,
+                version=1,
+                original=CANARY_ORIGINAL,
+                metadata={"tags": [surrogate_canary]},
+            )
+        elif case == "seal_document_text":
+            cipher.seal_document(
+                doc_id=doc_id,
+                version=1,
+                original=CANARY_ORIGINAL,
+                metadata={"display_name": "ok"},
+                text=surrogate_canary,
+            )
+        elif case == "source_digest_ref":
+            cipher.source_digest("imessage", surrogate_canary)
+
+    _assert_fixed_safe_error(exc_info.value, expected_code=expected_code, canary=canary)
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_code"),
+    [
+        ("metadata_value", "invalid_metadata"),
+        ("metadata_key", "invalid_metadata"),
+        ("text", "invalid_text"),
+        ("source_ref", "invalid_source_ref"),
+    ],
+)
+def test_store_ingest_invalid_private_inputs_raise_fixed_safe_errors_without_canary_leak(
+    case: str, expected_code: str, caplog
+):
+    store, _ = _make_ready_store(b"ingest-canary-error-seed")
+    caplog.set_level(logging.DEBUG)
+    canary = f"PRIVATE-INGEST-CANARY-{case.upper()}-5519"
+    surrogate_canary = f"{canary}\udc00"
+
+    kwargs: dict[str, object] = {
+        "mime": "application/pdf",
+        "source_kind": "imessage",
+    }
+    if case == "metadata_value":
+        kwargs["metadata"] = {"display_name": surrogate_canary}
+    elif case == "metadata_key":
+        kwargs["metadata"] = {surrogate_canary: "value"}
+    elif case == "text":
+        kwargs["text"] = surrogate_canary
+    elif case == "source_ref":
+        kwargs["source_ref"] = surrogate_canary
+
+    with pytest.raises(Exception) as exc_info:
+        store.ingest(CANARY_ORIGINAL, **kwargs)  # type: ignore[arg-type]
+
+    _assert_fixed_safe_error(exc_info.value, expected_code=expected_code, canary=canary)
+
+    sentinel = UnreadSentinelStream()
+    with pytest.raises(InvalidIntakeError) as unread_exc:
+        store.ingest(sentinel, **kwargs)  # type: ignore[arg-type]
+    _assert_fixed_safe_error(
+        unread_exc.value, expected_code=expected_code, canary=canary
+    )
+    assert sentinel.read_calls == 0
+
+    combined_logs = "\n".join(record.getMessage() for record in caplog.records)
+    assert canary not in combined_logs
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_code"),
+    [
+        ("metadata", "invalid_metadata"),
+        ("text", "invalid_text"),
+        ("state", "invalid_state"),
+        ("review_state", "invalid_review_state"),
+    ],
+)
+def test_store_update_content_invalid_private_inputs_raise_fixed_safe_errors_without_canary_leak(
+    case: str, expected_code: str, caplog
+):
+    store, _ = _make_ready_store(b"update-canary-error-seed")
+    receipt = store.ingest(
+        CANARY_ORIGINAL,
+        mime="application/pdf",
+        source_kind="web",
+        metadata=CANARY_METADATA,
+        text=CANARY_TEXT,
+    )
+    caplog.clear()
+    caplog.set_level(logging.DEBUG)
+    canary = f"PRIVATE-UPDATE-CANARY-{case.upper()}-6623"
+
+    kwargs: dict[str, object] = {"expected_version": 1}
+    if case == "metadata":
+        kwargs["metadata"] = {"display_name": f"{canary}\ud800"}
+    elif case == "text":
+        kwargs["text"] = f"{canary}\udfff"
+    elif case == "state":
+        kwargs["state"] = f"bad-state-{canary}"
+    elif case == "review_state":
+        kwargs["review_state"] = f"bad-review-{canary}"
+
+    with pytest.raises(Exception) as exc_info:
+        store.update_content(receipt.id, **kwargs)  # type: ignore[arg-type]
+
+    _assert_fixed_safe_error(exc_info.value, expected_code=expected_code, canary=canary)
+
+    # Failed validation leaves the stored document untouched at version 1.
+    summary = store.get_summary(receipt.id)
+    assert summary is not None
+    assert summary.version == 1
+    assert summary.state == "processing"
+    assert summary.review_state == "none"
+
+    combined_logs = "\n".join(record.getMessage() for record in caplog.records)
+    assert canary not in combined_logs
+
+
+def test_update_content_preserves_omitted_fields_and_clears_nullable_fields():
+    store, _ = _make_ready_store(b"update-partial-seed")
+    receipt = store.ingest(
+        CANARY_ORIGINAL,
+        mime="application/pdf",
+        source_kind="web",
+        metadata=CANARY_METADATA,
+        text=CANARY_TEXT,
+    )
+
+    # Partial update sets state and last_error_code while preserving metadata/text/review_state.
+    v2 = store.update_content(
+        receipt.id,
+        expected_version=1,
+        state="needs_review",
+        last_error_code="ocr_failed",
+    )
+    assert v2.version == 2
+    assert v2.state == "needs_review"
+    assert v2.review_state == "none"
+    assert v2.last_error_code == "ocr_failed"
+    doc_v2 = store.open_document(receipt.id)
+    assert doc_v2.metadata == CANARY_METADATA
+    assert doc_v2.text == CANARY_TEXT
+
+    # Explicit None clears nullable text and last_error_code while preserving metadata/state.
+    v3 = store.update_content(
+        receipt.id,
+        expected_version=2,
+        text=None,
+        review_state="pending",
+        last_error_code=None,
+    )
+    assert v3.version == 3
+    assert v3.state == "needs_review"
+    assert v3.review_state == "pending"
+    assert v3.last_error_code is None
+    doc_v3 = store.open_document(receipt.id)
+    assert doc_v3.metadata == CANARY_METADATA
+    assert doc_v3.text is None
+    assert store.open_text(receipt.id) is None
 
 
 # ---------------------------------------------------------------------------

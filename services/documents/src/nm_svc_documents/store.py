@@ -43,6 +43,8 @@ from .vault import (
     decode_metadata,
     decode_text,
     encode_metadata,
+    encode_source_ref,
+    encode_text,
 )
 
 _LOG = logging.getLogger("nm_core.documents")
@@ -255,7 +257,99 @@ def _validate_source_ref(source_ref: str | None) -> str | None:
         or any(ord(ch) < 32 or ord(ch) == 127 for ch in source_ref)
     ):
         raise InvalidIntakeError("invalid_source_ref")
+    encode_source_ref(source_ref)
     return source_ref
+
+
+def _validate_state(state: DocumentState | None) -> DocumentState | None:
+    if state is None:
+        return None
+    if type(state) is not str or state not in DOCUMENT_STATES:
+        raise InvalidIntakeError("invalid_state")
+    return state
+
+
+def _validate_review_state(
+    review_state: ReviewState | None,
+) -> ReviewState | None:
+    if review_state is None:
+        return None
+    if type(review_state) is not str or review_state not in REVIEW_STATES:
+        raise InvalidIntakeError("invalid_review_state")
+    return review_state
+
+
+def _validate_error_code(
+    last_error_code: str | None | object,
+) -> str | None | object:
+    if last_error_code is _UNSET or last_error_code is None:
+        return last_error_code
+    if type(last_error_code) is not str or not _ERROR_CODE_RE.fullmatch(
+        last_error_code
+    ):
+        raise ValueError("last_error_code must be a fixed snake_case code")
+    return last_error_code
+
+
+@dataclass(frozen=True, slots=True)
+class _NormalizedContentUpdate:
+    metadata: dict[str, Any] | object
+    text: str | None | object
+    state: DocumentState | None
+    review_state: ReviewState | None
+    last_error_code: str | None | object
+
+    def resolve(
+        self,
+        row: sqlite3.Row,
+        current_meta: dict[str, Any],
+        current_text: str | None,
+    ) -> tuple[dict[str, Any], str | None, str, str, str | None]:
+        next_meta = current_meta if self.metadata is _UNSET else self.metadata
+        next_text = current_text if self.text is _UNSET else self.text
+        next_state = row["state"] if self.state is None else self.state
+        next_review = (
+            row["review_state"] if self.review_state is None else self.review_state
+        )
+        next_error = (
+            row["last_error_code"]
+            if self.last_error_code is _UNSET
+            else self.last_error_code
+        )
+        return (
+            next_meta,  # type: ignore[return-value]
+            next_text,  # type: ignore[return-value]
+            next_state,
+            next_review,
+            next_error,  # type: ignore[return-value]
+        )
+
+
+def _normalize_content_update(
+    *,
+    expected_version: int,
+    metadata: dict[str, Any] | object,
+    text: str | None | object,
+    state: DocumentState | None,
+    review_state: ReviewState | None,
+    last_error_code: str | None | object,
+) -> _NormalizedContentUpdate:
+    if type(expected_version) is not int or expected_version < 1:
+        raise VersionConflictError()
+    validated_state = _validate_state(state)
+    validated_review = _validate_review_state(review_state)
+    if metadata is not _UNSET:
+        encode_metadata(metadata)  # type: ignore[arg-type]
+    if text is not _UNSET and text is not None:
+        encode_text(text)  # type: ignore[arg-type]
+    validated_error = _validate_error_code(last_error_code)
+    return _NormalizedContentUpdate(
+        metadata=metadata,
+        text=text,
+        state=validated_state,
+        review_state=validated_review,
+        last_error_code=validated_error,
+    )
 
 
 def _read_body(
@@ -537,8 +631,8 @@ class DocumentStore:
             validated_ref = _validate_source_ref(source_ref)
             meta_dict: dict[str, Any] = {} if metadata is None else metadata
             encode_metadata(meta_dict)
-            if text is not None and type(text) is not str:
-                raise InvalidIntakeError("invalid_text")
+            if text is not None:
+                encode_text(text)
 
             source_digest = (
                 cipher.source_digest(validated_source, validated_ref)
@@ -769,25 +863,14 @@ class DocumentStore:
         last_error_code: str | None | object = _UNSET,
     ) -> DocumentSummary:
         """Compare-and-set versioned update re-sealing fields under a fresh DEK."""
-        if type(expected_version) is not int or expected_version < 1:
-            raise VersionConflictError()
-        if state is not None and state not in DOCUMENT_STATES:
-            raise ValueError(f"invalid document state: {state!r}")
-        if review_state is not None and review_state not in REVIEW_STATES:
-            raise ValueError(f"invalid review state: {review_state!r}")
-        if metadata is not _UNSET:
-            encode_metadata(metadata)  # type: ignore[arg-type]
-        if text is not _UNSET and text is not None and type(text) is not str:
-            raise InvalidIntakeError("invalid_text")
-        if (
-            last_error_code is not _UNSET
-            and last_error_code is not None
-            and (
-                type(last_error_code) is not str
-                or not _ERROR_CODE_RE.fullmatch(last_error_code)
-            )
-        ):
-            raise ValueError("last_error_code must be a fixed snake_case code")
+        update = _normalize_content_update(
+            expected_version=expected_version,
+            metadata=metadata,
+            text=text,
+            state=state,
+            review_state=review_state,
+            last_error_code=last_error_code,
+        )
 
         with closing(self._connect()) as db:
             cipher = self._require_ready_cipher(db)
@@ -795,30 +878,25 @@ class DocumentStore:
                 row = self._fetch_document_row(db, doc_id)
                 if row["version"] != expected_version:
                     raise VersionConflictError()
-                current_sealed = _row_sealed(row)
                 original, current_meta, current_text = cipher.open_document(
-                    current_sealed, doc_id=row["id"], version=row["version"]
+                    _row_sealed(row), doc_id=row["id"], version=row["version"]
                 )
                 next_version = expected_version + 1
-                next_meta = current_meta if metadata is _UNSET else metadata
-                next_text = current_text if text is _UNSET else text
-                next_state = row["state"] if state is None else state
-                next_review = (
-                    row["review_state"] if review_state is None else review_state
-                )
-                next_error = (
-                    row["last_error_code"]
-                    if last_error_code is _UNSET
-                    else last_error_code
+                next_meta, next_text, next_state, next_review, next_error = (
+                    update.resolve(row, current_meta, current_text)
                 )
                 resealed = cipher.seal_document(
                     doc_id=doc_id,
                     version=next_version,
                     original=original,
-                    metadata=next_meta,  # type: ignore[arg-type]
-                    text=next_text,  # type: ignore[arg-type]
+                    metadata=next_meta,
+                    text=next_text,
                 )
-                now = _utc_now()
+                text_nonce, text_ciphertext = (
+                    (resealed.text.nonce, resealed.text.ciphertext)
+                    if resealed.text is not None
+                    else (None, None)
+                )
                 cursor = db.execute(
                     """
                     UPDATE documents
@@ -833,7 +911,7 @@ class DocumentStore:
                     (
                         next_state,
                         next_review,
-                        now,
+                        _utc_now(),
                         next_version,
                         len(resealed.original.ciphertext),
                         resealed.wrapped_dek.ciphertext,
@@ -842,8 +920,8 @@ class DocumentStore:
                         resealed.original.ciphertext,
                         resealed.metadata.nonce,
                         resealed.metadata.ciphertext,
-                        resealed.text.nonce if resealed.text is not None else None,
-                        resealed.text.ciphertext if resealed.text is not None else None,
+                        text_nonce,
+                        text_ciphertext,
                         next_error,
                         doc_id,
                         expected_version,
@@ -851,5 +929,4 @@ class DocumentStore:
                 )
                 if cursor.rowcount != 1:
                     raise VersionConflictError()
-                updated = self._fetch_document_row(db, doc_id)
-                return _row_summary(updated)
+                return _row_summary(self._fetch_document_row(db, doc_id))

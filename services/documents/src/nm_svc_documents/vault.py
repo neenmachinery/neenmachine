@@ -143,6 +143,15 @@ class SealedDocument:
     text: SealedBlob | None = None
 
 
+def _encode_strict_utf8(value: str, error_code: str) -> bytes:
+    """Encode a private string as strict UTF-8 without leaking it on error."""
+    try:
+        return value.encode("utf-8", errors="strict")
+    except UnicodeEncodeError:
+        pass
+    raise InvalidIntakeError(error_code)
+
+
 def encode_metadata(metadata: dict[str, Any]) -> bytes:
     """Encode document metadata as deterministic strict UTF-8 JSON."""
     if type(metadata) is not dict:
@@ -151,9 +160,24 @@ def encode_metadata(metadata: dict[str, Any]) -> bytes:
         encoded = json.dumps(
             metadata, sort_keys=True, ensure_ascii=False, allow_nan=False
         )
-    except TypeError, ValueError:
-        raise InvalidIntakeError("invalid_metadata") from None
-    return encoded.encode("utf-8")
+        return encoded.encode("utf-8", errors="strict")
+    except TypeError, ValueError, RecursionError:
+        pass
+    raise InvalidIntakeError("invalid_metadata")
+
+
+def encode_text(text: str) -> bytes:
+    """Encode document text as strict UTF-8."""
+    if type(text) is not str:
+        raise InvalidIntakeError("invalid_text")
+    return _encode_strict_utf8(text, "invalid_text")
+
+
+def encode_source_ref(source_ref: str) -> bytes:
+    """Encode a non-empty document source reference as strict UTF-8."""
+    if type(source_ref) is not str or not source_ref:
+        raise InvalidIntakeError("invalid_source_ref")
+    return _encode_strict_utf8(source_ref, "invalid_source_ref")
 
 
 def _reject_constants(_constant: str) -> Any:
@@ -314,9 +338,7 @@ class VaultCipher:
     ) -> SealedDocument:
         """Seal all fields of one document version under a fresh random 256-bit DEK."""
         metadata_bytes = encode_metadata(metadata)
-        if text is not None and type(text) is not str:
-            raise InvalidIntakeError("invalid_text")
-        text_bytes = text.encode("utf-8") if text is not None else None
+        text_bytes = encode_text(text) if text is not None else None
         dek = secrets.token_bytes(KEY_BYTES)
         used_nonces: set[bytes] = set()
         wrapped_dek = self.wrap_key(
@@ -389,21 +411,28 @@ class VaultCipher:
             or "|" in source_kind
             or not source_kind.isascii()
         ):
-            raise ValueError("invalid source_kind for source_digest")
-        if type(source_ref) is not str or not source_ref:
-            raise ValueError("source_ref must be a non-empty string")
-        message = f"{SCHEMA_VERSION}|{source_kind}|{source_ref}".encode()
-        return hmac.new(self._keys.source_key, message, hashlib.sha256).digest()
+            raise InvalidIntakeError("invalid_source_kind")
+        source_ref_bytes = encode_source_ref(source_ref)
+        prefix = f"{SCHEMA_VERSION}|{source_kind}|".encode("ascii")
+        return hmac.new(
+            self._keys.source_key, prefix + source_ref_bytes, hashlib.sha256
+        ).digest()
 
     def blind_term_digest(self, normalized_term: str) -> bytes:
         """Compute keyed HMAC-SHA256 blind-index digest for a normalized search term."""
         if type(normalized_term) is not str or not normalized_term:
             raise ValueError("normalized_term must be a non-empty string")
-        return hmac.new(
-            self._keys.index_key,
-            normalized_term.encode("utf-8"),
-            hashlib.sha256,
-        ).digest()
+        try:
+            term_bytes = normalized_term.encode("utf-8", errors="strict")
+        except UnicodeEncodeError:
+            pass
+        else:
+            return hmac.new(
+                self._keys.index_key,
+                term_bytes,
+                hashlib.sha256,
+            ).digest()
+        raise ValueError("normalized_term must be valid UTF-8")
 
     def seal_self_test(self) -> SealedBlob:
         """Encrypt the small non-sensitive self-test record bound to this vault key."""

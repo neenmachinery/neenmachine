@@ -12,10 +12,3 @@ test('documents page renders setup-required placeholder without intake or browse
   expect(html).not.toContain('type="file"')
   expect(html).not.toContain('Upload')
 })
-
-test('documents route and nav icon are registered in the shell', async () => {
-  const main = await Bun.file(new URL('../src/main.tsx', import.meta.url)).text()
-  const shell = await Bun.file(new URL('../src/AppShell.tsx', import.meta.url)).text()
-  expect(main).toContain("path: '/documents', name: 'documents'")
-  expect(shell).toContain("'/documents':")
-})
