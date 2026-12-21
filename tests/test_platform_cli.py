@@ -3,9 +3,11 @@ import json
 import os
 import plistlib
 import re
+import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from subprocess import CalledProcessError, CompletedProcess
 from unittest.mock import Mock, call
@@ -1448,3 +1450,348 @@ def test_documents_key_real_key_cli_subprocess_linux_fail_closed(monkeypatch, tm
         ("documents self-test", False, "", "keychain unavailable"),
         ("documents vault", False, "", "keychain unavailable"),
     )
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _wait_pid_gone(pid: int, *, timeout: float = 2.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _pid_alive(pid):
+            return True
+        time.sleep(0.01)
+    return not _pid_alive(pid)
+
+
+def _force_kill_pid(pid: int) -> None:
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+class _InterruptingTTY(_FakeTTY):
+    def write(self, s: str) -> int:
+        raise KeyboardInterrupt("operator interrupted terminal output")
+
+
+def _descendant_spawn_prefix(*, inherit_pipes: bool) -> str:
+    pipe_args = (
+        ""
+        if inherit_pipes
+        else ", stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL"
+    )
+    return (
+        "import json, os, subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        "pid_file = Path(sys.argv[1])\n"
+        "desc = subprocess.Popen("
+        f"[sys.executable, '-I', '-c', 'import time; time.sleep(30)']{pipe_args})\n"
+        "tmp = pid_file.with_suffix('.tmp')\n"
+        "tmp.write_text(str(desc.pid), encoding='utf-8')\n"
+        "os.replace(tmp, pid_file)\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("mode", "action", "inherit_pipes", "timeout", "expected_code"),
+    [
+        ("simple-timeout-held-pipes", "status", True, 0.5, "helper_timeout"),
+        (
+            "simple-direct-exit-before-timeout-held-pipes",
+            "status",
+            True,
+            0.5,
+            "helper_timeout",
+        ),
+        ("simple-nonzero-direct-exit-detached", "status", False, 2.0, "helper_failed"),
+        (
+            "simple-protocol-failure-direct-exit-detached",
+            "status",
+            False,
+            2.0,
+            "helper_failed",
+        ),
+        ("simple-stdout-overflow-detached", "status", False, 2.0, "helper_failed"),
+        ("init-timeout-held-pipes", "init", True, 0.5, "helper_timeout"),
+        (
+            "init-abort-output-failure-direct-exit-detached",
+            "init",
+            False,
+            2.0,
+            "recovery_output_failed",
+        ),
+        (
+            "init-protocol-failure-stage2-direct-exit-detached",
+            "init",
+            False,
+            2.0,
+            "helper_failed",
+        ),
+        ("init-interrupted-during-tty-output", "init", True, 2.0, None),
+        ("doctor-timeout-held-pipes", "doctor", True, 0.5, "doctor_fail_closed"),
+    ],
+    ids=[
+        "simple-timeout-held-pipes",
+        "simple-direct-exit-before-timeout-held-pipes",
+        "simple-nonzero-direct-exit-detached",
+        "simple-protocol-failure-direct-exit-detached",
+        "simple-stdout-overflow-detached",
+        "init-timeout-held-pipes",
+        "init-abort-output-failure-direct-exit-detached",
+        "init-protocol-failure-stage2-direct-exit-detached",
+        "init-interrupted-during-tty-output",
+        "doctor-timeout-held-pipes",
+    ],
+)
+def test_documents_key_helper_kills_descendant_process_group_on_unsuccessful_exit(
+    monkeypatch, tmp_path, mode, action, inherit_pipes, timeout, expected_code
+):
+    from nm_core.errors import SafeError
+    from nm_svc_documents import encode_recovery_key, generate_master_key
+
+    real_popen = subprocess.Popen
+    pid_file = tmp_path / f"{mode}.descendant.pid"
+    candidate = encode_recovery_key(generate_master_key())
+    prefix = _descendant_spawn_prefix(inherit_pipes=inherit_pipes)
+
+    bodies = {
+        "simple-timeout-held-pipes": (
+            "sys.stderr.write('DESCENDANT_CANARY_7731\\n'); sys.stderr.flush(); "
+            "time.sleep(30)\n"
+        ),
+        "simple-direct-exit-before-timeout-held-pipes": (
+            'print(\'{"schema_version":1,"ok":true,"action":"status","lines":'
+            '["state: ready","readiness: ready","key: present","recovery: acknowledged","self-test: ok"]}\', flush=True)\n'
+            "sys.exit(0)\n"
+        ),
+        "simple-nonzero-direct-exit-detached": (
+            "sys.stderr.write('DESCENDANT_CANARY_7731\\n'); sys.stderr.flush(); "
+            "sys.exit(1)\n"
+        ),
+        "simple-protocol-failure-direct-exit-detached": (
+            'print(\'{"schema_version":1,"ok":true,"action":"status","lines":'
+            '["state: DESCENDANT_CANARY_7731","readiness: ready","key: present","recovery: acknowledged","self-test: ok"]}\', flush=True)\n'
+            "sys.exit(0)\n"
+        ),
+        "simple-stdout-overflow-detached": (
+            "sys.stdout.write('X' * (20 * 1024)); sys.stdout.flush(); sys.exit(0)\n"
+        ),
+        "init-timeout-held-pipes": (
+            "sys.stderr.write('DESCENDANT_CANARY_7731\\n'); sys.stderr.flush(); "
+            "time.sleep(30)\n"
+        ),
+        "init-abort-output-failure-direct-exit-detached": (
+            "rec = sys.argv[2]\n"
+            'sys.stdout.write(json.dumps({"schema_version": 1, "stage": "deliver_recovery", "recovery_key": rec}) + "\\n")\n'
+            "sys.stdout.flush()\n"
+            "sys.stdin.readline()\n"
+            'sys.stdout.write(json.dumps({"schema_version": 1, "ok": False, "error_code": "recovery_output_failed"}) + "\\n")\n'
+            "sys.stdout.flush()\n"
+            "sys.exit(2)\n"
+        ),
+        "init-protocol-failure-stage2-direct-exit-detached": (
+            "rec = sys.argv[2]\n"
+            'sys.stdout.write(json.dumps({"schema_version": 1, "stage": "deliver_recovery", "recovery_key": rec}) + "\\n")\n'
+            "sys.stdout.flush()\n"
+            "sys.stdin.readline()\n"
+            "sys.stdout.write('DESCENDANT_CANARY_7731 not json\\n')\n"
+            "sys.stdout.flush()\n"
+            "sys.exit(0)\n"
+        ),
+        "init-interrupted-during-tty-output": (
+            "rec = sys.argv[2]\n"
+            'sys.stdout.write(json.dumps({"schema_version": 1, "stage": "deliver_recovery", "recovery_key": rec}) + "\\n")\n'
+            "sys.stdout.flush()\n"
+            "sys.stdin.readline()\n"
+            "time.sleep(30)\n"
+        ),
+        "doctor-timeout-held-pipes": (
+            "sys.stderr.write('DESCENDANT_CANARY_7731\\n'); sys.stderr.flush(); "
+            "time.sleep(30)\n"
+        ),
+    }
+    script = prefix + bodies[mode]
+    spawned: list[subprocess.Popen[bytes]] = []
+
+    def fake_popen(args, **kwargs):
+        assert args[:4] == [sys.executable, "-I", "-m", "nm_svc_documents.key_cli"]
+        assert args[4] == action
+        proc = real_popen(
+            [sys.executable, "-I", "-c", script, str(pid_file), candidate], **kwargs
+        )
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(cli.documents_key.subprocess, "Popen", fake_popen)
+
+    # Unrelated live process in caller's own process group; must survive cleanup.
+    sibling = real_popen(
+        [sys.executable, "-I", "-c", "import time; time.sleep(30)"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    descendant_pid: int | None = None
+    try:
+        if mode == "doctor-timeout-held-pipes":
+            checks = cli.documents_key.doctor_checks(tmp_path / "data", timeout=timeout)
+            assert checks == (
+                ("documents key", False, "", "keychain unavailable"),
+                ("documents recovery", False, "", "recovery not acknowledged"),
+                ("documents self-test", False, "", "keychain unavailable"),
+                ("documents vault", False, "", "keychain unavailable"),
+            )
+        elif mode == "init-interrupted-during-tty-output":
+            with pytest.raises(KeyboardInterrupt):
+                cli.documents_key.run_command(
+                    "init",
+                    tmp_path / "data",
+                    stdout=_InterruptingTTY(),
+                    timeout=timeout,
+                )
+        else:
+            out = (
+                _FailingTTY(fail_on="flush")
+                if mode == "init-abort-output-failure-direct-exit-detached"
+                else _FakeTTY()
+            )
+            with pytest.raises(SafeError) as exc_info:
+                cli.documents_key.run_command(
+                    action, tmp_path / "data", stdout=out, timeout=timeout
+                )
+            msg = str(exc_info.value)
+            assert f"documents-key: {expected_code}:" in msg
+            assert exc_info.value.__cause__ is None
+            assert exc_info.value.__context__ is None
+            assert "DESCENDANT_CANARY_7731" not in msg
+            assert candidate not in msg
+
+        assert len(spawned) == 1
+        assert spawned[0].returncode is not None
+        assert pid_file.exists(), (
+            f"helper failed to record sentinel descendant for {mode}"
+        )
+        descendant_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        assert _wait_pid_gone(descendant_pid, timeout=2.0), (
+            f"sentinel descendant pid={descendant_pid} survived after {mode}"
+        )
+        assert _pid_alive(sibling.pid), "unrelated sibling process was killed"
+    finally:
+        if descendant_pid is not None:
+            _force_kill_pid(descendant_pid)
+        if sibling.poll() is None:
+            sibling.kill()
+        sibling.wait(timeout=2)
+
+
+def test_documents_key_helper_successful_paths_do_not_kill_unrelated_processes(
+    monkeypatch, tmp_path
+):
+    from nm_svc_documents import encode_recovery_key, generate_master_key
+
+    real_popen = subprocess.Popen
+    real_killpg = os.killpg
+    candidate = encode_recovery_key(generate_master_key())
+    killpg_calls: list[tuple[int, int]] = []
+    recorded_meta: list[Path] = []
+    spawned: list[subprocess.Popen[bytes]] = []
+
+    def spy_killpg(pgid: int, sig: int) -> None:
+        killpg_calls.append((pgid, sig))
+        real_killpg(pgid, sig)
+
+    monkeypatch.setattr(cli.documents_key.os, "killpg", spy_killpg)
+
+    def fake_popen(args, **kwargs):
+        assert args[:4] == [sys.executable, "-I", "-m", "nm_svc_documents.key_cli"]
+        action = args[4]
+        meta_file = tmp_path / f"{action}-{len(recorded_meta)}.meta.json"
+        recorded_meta.append(meta_file)
+        header = (
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "Path(sys.argv[1]).write_text(json.dumps({'pid': os.getpid(), 'pgid': os.getpgrp()}), encoding='utf-8')\n"
+        )
+        if action == "status":
+            body = (
+                'print(\'{"schema_version":1,"ok":true,"action":"status","lines":'
+                '["state: ready","readiness: ready","key: present","recovery: acknowledged","self-test: ok"]}\', flush=True)\n'
+            )
+        elif action == "doctor":
+            body = (
+                'print(\'{"schema_version":1,"ok":true,"action":"doctor","checks":['
+                '{"subject":"documents key","good":true,"success":"present","failure":""},'
+                '{"subject":"documents recovery","good":true,"success":"acknowledged","failure":""},'
+                '{"subject":"documents self-test","good":true,"success":"ok","failure":""},'
+                '{"subject":"documents vault","good":true,"success":"ready","failure":""}]}\', flush=True)\n'
+            )
+        else:
+            assert action == "init"
+            body = (
+                "rec = sys.argv[2]\n"
+                'print(json.dumps({"schema_version": 1, "stage": "deliver_recovery", "recovery_key": rec}), flush=True)\n'
+                "ack = json.loads(sys.stdin.readline())\n"
+                'assert ack == {"schema_version": 1, "delivered": True}\n'
+                'print(\'{"schema_version":1,"ok":true,"action":"init"}\', flush=True)\n'
+            )
+        proc = real_popen(
+            [sys.executable, "-I", "-c", header + body, str(meta_file), candidate],
+            **kwargs,
+        )
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(cli.documents_key.subprocess, "Popen", fake_popen)
+
+    sibling = real_popen(
+        [sys.executable, "-I", "-c", "import time; time.sleep(30)"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        status_out = io.StringIO()
+        assert (
+            cli.documents_key.run_command(
+                "status", tmp_path / "data", stdout=status_out
+            )
+            == 0
+        )
+        assert "documents-key state: ready" in status_out.getvalue()
+
+        assert cli.documents_key.doctor_checks(tmp_path / "data") == (
+            ("documents key", True, "present", ""),
+            ("documents recovery", True, "acknowledged", ""),
+            ("documents self-test", True, "ok", ""),
+            ("documents vault", True, "ready", ""),
+        )
+
+        init_out = _FakeTTY()
+        assert (
+            cli.documents_key.run_command("init", tmp_path / "data", stdout=init_out)
+            == 0
+        )
+        assert _extract_recovery_lines(init_out.getvalue()) == [candidate]
+
+        assert killpg_calls == []
+        assert len(spawned) == 3
+        assert all(proc.returncode == 0 for proc in spawned)
+        caller_pgrp = os.getpgrp()
+        for meta_file in recorded_meta:
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            assert meta["pgid"] == meta["pid"]
+            assert meta["pgid"] != caller_pgrp
+        assert _pid_alive(sibling.pid)
+    finally:
+        if sibling.poll() is None:
+            sibling.kill()
+        sibling.wait(timeout=2)

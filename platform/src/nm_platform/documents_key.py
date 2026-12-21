@@ -12,6 +12,7 @@ import getpass
 import json
 import os
 import selectors
+import signal
 import subprocess
 import sys
 import time
@@ -22,6 +23,7 @@ from typing import TextIO
 from nm_core.errors import SafeError
 
 _HELPER_MODULE = "nm_svc_documents.key_cli"
+_REAL_POPEN = subprocess.Popen
 _SCHEMA_VERSION = 1
 _HELPER_TIMEOUT_SECONDS = 30.0
 _ABORT_WAIT_SECONDS = 2.0
@@ -361,17 +363,106 @@ def _close_quietly(stream) -> None:
         pass
 
 
-def _kill_and_reap(process: subprocess.Popen[bytes]) -> None:
+def _is_real_posix_popen(process: object) -> bool:
+    return (
+        isinstance(process, _REAL_POPEN)
+        and hasattr(os, "waitid")
+        and hasattr(os, "killpg")
+    )
+
+
+def _target_pgid(process: subprocess.Popen[bytes]) -> int | None:
+    if not _is_real_posix_popen(process) or process.returncode is not None:
+        return None
+    pid = process.pid
+    own_pgrp = os.getpgrp()
+    if type(pid) is not int or pid <= 0 or pid in (os.getpid(), own_pgrp):
+        return None
+    try:
+        actual_pgid = os.getpgid(pid)
+    except OSError:
+        # Direct helper may already be a zombie while descendants remain in PGID == pid.
+        return pid
+    if actual_pgid <= 0 or actual_pgid == own_pgrp:
+        return None
+    return actual_pgid
+
+
+def _reap(process: subprocess.Popen[bytes]) -> None:
     if process.returncode is not None:
         return
-    try:
-        process.kill()
-    except OSError:
-        pass
     try:
         process.wait(timeout=_ABORT_WAIT_SECONDS)
     except subprocess.TimeoutExpired, OSError:
         pass
+
+
+def _kill_and_reap(process: subprocess.Popen[bytes]) -> None:
+    pgid = _target_pgid(process)
+    if pgid is not None:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except OSError:
+            pass
+    if process.returncode is None:
+        try:
+            process.kill()
+        except OSError:
+            pass
+    _close_quietly(process.stdout)
+    _close_quietly(process.stderr)
+    _reap(process)
+
+
+def _cleanup_process(process: subprocess.Popen[bytes], *, succeeded: bool) -> None:
+    _close_quietly(process.stdin)
+    if succeeded:
+        _close_quietly(process.stdout)
+        _close_quietly(process.stderr)
+        _reap(process)
+    else:
+        _kill_and_reap(process)
+
+
+def _wait_exit_without_reap(
+    process: subprocess.Popen[bytes], *, deadline: float
+) -> tuple[int | None, str | None]:
+    delay = 0.0005
+    while True:
+        try:
+            info = os.waitid(
+                os.P_PID,
+                process.pid,
+                os.WEXITED | os.WNOWAIT | os.WNOHANG,
+            )
+        except OSError:
+            return None, "helper_failed"
+        if info is not None:
+            if info.si_code == os.CLD_EXITED:
+                return info.si_status, None
+            if info.si_code in (os.CLD_KILLED, os.CLD_DUMPED):
+                return -info.si_status, None
+            return None, "helper_failed"
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None, "helper_timeout"
+        time.sleep(min(delay, remaining))
+        delay = min(delay * 2, 0.02)
+
+
+def _spawn_helper(
+    action: str, data_root: Path, *, use_stdin: bool
+) -> subprocess.Popen[bytes] | None:
+    try:
+        return subprocess.Popen(
+            _helper_command(action, data_root),
+            stdin=subprocess.PIPE if use_stdin else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+    except OSError:
+        return None
 
 
 class _HelperSession:
@@ -432,6 +523,8 @@ class _HelperSession:
         self, *, deadline: float | None = None
     ) -> tuple[int | None, str | None]:
         limit = self.deadline if deadline is None else deadline
+        if _is_real_posix_popen(self.process):
+            return _wait_exit_without_reap(self.process, deadline=limit)
         remaining = max(0.0, limit - time.monotonic())
         try:
             return self.process.wait(timeout=remaining), None
@@ -487,61 +580,64 @@ class _HelperSession:
         return "helper_failed"
 
 
-def _run_simple_helper(
-    action: str,
-    data_root: Path,
-    *,
-    stdin_bytes: bytes | None = None,
-    timeout: float = _HELPER_TIMEOUT_SECONDS,
-) -> dict[str, object]:
-    deadline = time.monotonic() + timeout
-    error_code: str | None = None
-    returncode: int | None = None
-    raw_stdout = b""
-
-    try:
-        process = subprocess.Popen(
-            _helper_command(action, data_root),
-            stdin=subprocess.PIPE if stdin_bytes is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-    except OSError:
-        process = None
-        error_code = "helper_failed"
-
-    if process is not None:
-        with process, selectors.DefaultSelector() as pipes:
-            session = _HelperSession(process, pipes, deadline=deadline)
-            try:
-                if stdin_bytes is not None:
-                    # Restore payloads are <= 257 bytes (below OS pipe buffer);
-                    # ignore early BrokenPipeError so child error JSON still reads.
-                    session.write_stdin_and_close(stdin_bytes)
-                assert process.stdout is not None and process.stderr is not None
-                pipes.register(process.stdout, selectors.EVENT_READ)
-                pipes.register(process.stderr, selectors.EVENT_READ)
-                error_code = session.pump(stop_on_newline=False)
-                if error_code is None:
-                    returncode, error_code = session.wait_exit()
-                raw_stdout = bytes(session.stdout_buf)
-            finally:
-                _close_quietly(process.stdin)
-                _kill_and_reap(process)
-
-    if error_code is not None:
-        raise _format_lifecycle_error(error_code)
-
+def _decode_simple_result[T](
+    raw_stdout: bytes,
+    returncode: int | None,
+    validate: Callable[[dict[str, object]], T | None],
+) -> tuple[T | None, str | None]:
     parsed = _parse_strict_json_line(raw_stdout)
     if parsed is None:
-        raise _format_lifecycle_error("helper_failed")
+        return None, "helper_failed"
     if returncode == 0:
-        return parsed
+        validated = validate(parsed)
+        return (validated, None) if validated is not None else (None, "helper_failed")
     if returncode == 2:
         domain_code = _validate_error_payload(parsed)
         if domain_code is not None:
-            raise _format_lifecycle_error(domain_code)
-    raise _format_lifecycle_error("helper_failed")
+            return None, domain_code
+    return None, "helper_failed"
+
+
+def _run_simple_helper[T](
+    action: str,
+    data_root: Path,
+    *,
+    validate: Callable[[dict[str, object]], T | None],
+    stdin_bytes: bytes | None = None,
+    timeout: float = _HELPER_TIMEOUT_SECONDS,
+) -> T:
+    deadline = time.monotonic() + timeout
+    process = _spawn_helper(action, data_root, use_stdin=stdin_bytes is not None)
+    if process is None:
+        raise _format_lifecycle_error("helper_failed")
+
+    error_code: str | None = None
+    result: T | None = None
+    succeeded = False
+    try:
+        with selectors.DefaultSelector() as pipes:
+            session = _HelperSession(process, pipes, deadline=deadline)
+            if stdin_bytes is not None:
+                # Restore payloads are <= 257 bytes (below OS pipe buffer);
+                # ignore early BrokenPipeError so child error JSON still reads.
+                session.write_stdin_and_close(stdin_bytes)
+            assert process.stdout is not None and process.stderr is not None
+            pipes.register(process.stdout, selectors.EVENT_READ)
+            pipes.register(process.stderr, selectors.EVENT_READ)
+            error_code = session.pump(stop_on_newline=False)
+            if error_code is None:
+                returncode, error_code = session.wait_exit()
+                if error_code is None:
+                    result, error_code = _decode_simple_result(
+                        bytes(session.stdout_buf), returncode, validate
+                    )
+                    succeeded = error_code is None
+    finally:
+        _cleanup_process(process, succeeded=succeeded)
+
+    if error_code is not None or result is None:
+        raise _format_lifecycle_error(error_code or "helper_failed")
+    return result
 
 
 def _is_tty(stream: TextIO) -> bool:
@@ -635,10 +731,9 @@ def _encode_restore_stdin(recovery_value: str) -> bytes:
 
 
 def _run_status(data_root: Path, out: TextIO, *, timeout: float) -> int:
-    payload = _run_simple_helper("status", data_root, timeout=timeout)
-    lines = _validate_status_payload(payload)
-    if lines is None:
-        raise _format_lifecycle_error("helper_failed")
+    lines = _run_simple_helper(
+        "status", data_root, validate=_validate_status_payload, timeout=timeout
+    )
     out.writelines(f"documents-key {line}\n" for line in lines)
     return 0
 
@@ -648,30 +743,22 @@ def _run_init(data_root: Path, out: TextIO, *, timeout: float) -> int:
         raise _format_lifecycle_error("terminal_required")
 
     deadline = time.monotonic() + timeout
+    process = _spawn_helper("init", data_root, use_stdin=True)
+    if process is None:
+        raise _format_lifecycle_error("helper_failed")
+
     error_code: str | None = None
-
+    succeeded = False
     try:
-        process = subprocess.Popen(
-            _helper_command("init", data_root),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-    except OSError:
-        process = None
-        error_code = "helper_failed"
-
-    if process is not None:
-        with process, selectors.DefaultSelector() as pipes:
+        with selectors.DefaultSelector() as pipes:
             session = _HelperSession(process, pipes, deadline=deadline)
-            try:
-                assert process.stdout is not None and process.stderr is not None
-                pipes.register(process.stdout, selectors.EVENT_READ)
-                pipes.register(process.stderr, selectors.EVENT_READ)
-                error_code = _complete_init_handshake(session, out)
-            finally:
-                _close_quietly(process.stdin)
-                _kill_and_reap(process)
+            assert process.stdout is not None and process.stderr is not None
+            pipes.register(process.stdout, selectors.EVENT_READ)
+            pipes.register(process.stderr, selectors.EVENT_READ)
+            error_code = _complete_init_handshake(session, out)
+            succeeded = error_code is None
+    finally:
+        _cleanup_process(process, succeeded=succeeded)
 
     if error_code is not None:
         raise _format_lifecycle_error(error_code)
@@ -696,12 +783,13 @@ def _run_restore(
 ) -> int:
     recovery_value = read_recovery_input(stdin=stdin, getpass_fn=getpass_fn)
     stdin_bytes = _encode_restore_stdin(recovery_value)
-    payload = _run_simple_helper(
-        "restore", data_root, stdin_bytes=stdin_bytes, timeout=timeout
+    state = _run_simple_helper(
+        "restore",
+        data_root,
+        validate=lambda payload: _validate_state_payload(payload, "restore"),
+        stdin_bytes=stdin_bytes,
+        timeout=timeout,
     )
-    state = _validate_state_payload(payload, "restore")
-    if state is None:
-        raise _format_lifecycle_error("helper_failed")
     if state == "ready":
         out.write(
             "documents-key: restored vault master key into Keychain; "
@@ -719,9 +807,14 @@ def _run_restore(
 
 
 def _run_acknowledge(data_root: Path, out: TextIO, *, timeout: float) -> int:
-    payload = _run_simple_helper("acknowledge-recovery", data_root, timeout=timeout)
-    if _validate_state_payload(payload, "acknowledge-recovery") is None:
-        raise _format_lifecycle_error("helper_failed")
+    _run_simple_helper(
+        "acknowledge-recovery",
+        data_root,
+        validate=lambda payload: _validate_state_payload(
+            payload, "acknowledge-recovery"
+        ),
+        timeout=timeout,
+    )
     out.write(
         "documents-key: recorded operator confirmation that the offline "
         "recovery key was saved (state only, not proof of an offline copy); "
@@ -760,8 +853,8 @@ def doctor_checks(
 ) -> tuple[tuple[str, bool, str, str], ...]:
     """Return metadata-only `(subject, good, success, failure)` checks for `doctor`."""
     try:
-        payload = _run_simple_helper("doctor", data_root, timeout=timeout)
-        checks = _validate_doctor_payload(payload)
-        return checks if checks is not None else _FAIL_CLOSED_DOCTOR_CHECKS
+        return _run_simple_helper(
+            "doctor", data_root, validate=_validate_doctor_payload, timeout=timeout
+        )
     except OSError, ValueError, RuntimeError, SafeError:
         return _FAIL_CLOSED_DOCTOR_CHECKS
