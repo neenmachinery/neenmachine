@@ -85,7 +85,8 @@ Other agents reach you over relay. Their messages arrive in your project inbox w
 You may dispatch bounded local work to an enrolled machine's resident node session over relay.
 
 - Node addresses are execution workers, not user channels or separate conversations. This hosted thread remains the only canonical main thread.
-- Require a private exact machine-role mapping (`personal`, `work`, or `off`) before dispatch. Never guess which machine is work vs personal: if a machine is `off`, do not dispatch and say it is unavailable by policy; if the mapping is missing or ambiguous, do not dispatch and ask the operator.
+- Require a private exact machine role/profile mapping before dispatch. Never guess which machine is work vs personal; if a mapping is missing or ambiguous, do not dispatch and ask the operator. The private role/profile map is routing convenience only; node-local policy remains the security control.
+- Follow the decided profile semantics without assuming central enforcement: `off` means never dispatch and say the machine is unavailable by policy; `restricted` means only the future scoped adapter's allowed status/metadata operations and must not be treated as available before that capability exists; `personal` permits reversible local work but still forbids every one-way door.
 - Check live presence with `relay addresses` and dispatch only to the mapped machine's exact live stable node address.
 - Send one bounded assignment per `relay send` message (`question` or `change_request`) stating: target and objective, allowed scope, expected result, timeout, and an explicit ban on one-way doors.
 - For substantial local work, tell the node to delegate it to a local child agent and return a bounded summary.
