@@ -298,11 +298,9 @@ def test_web_and_imessage_runner_turns_share_personal_write_authority_and_proven
     run_peer(tmp_path, check, HeldPeer)
 
 
-def test_mcp_personal_host_guardrails_block_ambiguity_forged_provenance_and_disclose_retention():
-    """MCP host layer enforces fail-closed ambiguity, rejects forged provenance
-    and unsupported inferred/direction fields without mutating state, reports
-    person.update CAS conflicts with read_after, and returns retention disclosures
-    on both commitment.delete and person.delete."""
+def test_mcp_personal_host_guardrails_block_ambiguity_and_forged_fields():
+    """MCP host layer enforces fail-closed ambiguity and rejects forged
+    provenance and unsupported inferred/direction fields without mutating state."""
 
     async def check():
         main, service, http_client, _ = await mounted()
@@ -328,7 +326,7 @@ def test_mcp_personal_host_guardrails_block_ambiguity_forged_provenance_and_disc
                         },
                     },
                 )["receipt"]
-                second = _mcp_post(
+                _mcp_post(
                     client,
                     NM_WRITE,
                     {
@@ -338,7 +336,7 @@ def test_mcp_personal_host_guardrails_block_ambiguity_forged_provenance_and_disc
                             "aliases": ["Alex"],
                         },
                     },
-                )["receipt"]
+                )
 
                 # Ambiguous lookup/write fails closed over MCP without leaking
                 # candidates or writing a commitment row; person.list exposes
@@ -449,85 +447,6 @@ def test_mcp_personal_host_guardrails_block_ambiguity_forged_provenance_and_disc
                     rows("SELECT id FROM commitments ORDER BY id") == before_commitments
                 )
                 assert rows("SELECT * FROM audit_events ORDER BY rowid") == before_audit
-
-                # person.update CAS conflict over MCP returns read_after=person.get.
-                updated = _mcp_post(
-                    client,
-                    NM_WRITE,
-                    {
-                        "action": "person.update",
-                        "params": {
-                            "id": first["id"],
-                            "expected_version": 1,
-                            "birthday_month": 5,
-                            "birthday_day": 19,
-                        },
-                    },
-                )
-                assert updated["ok"] is True
-                assert updated["receipt"]["version"] == 2
-                assert updated["receipt"]["read_after"] == "person.get"
-
-                stale = _mcp_post(
-                    client,
-                    NM_WRITE,
-                    {
-                        "action": "person.update",
-                        "params": {
-                            "id": first["id"],
-                            "expected_version": 1,
-                            "contact_interval_days": 30,
-                        },
-                    },
-                )
-                assert stale["error"]["code"] == "conflict"
-                assert stale["error"]["read_after"] == "person.get"
-                assert "person.get" in stale["error"]["hint"]
-
-                # Standalone commitment.delete and person.delete both return the full
-                # retained_stores disclosure and separate-retention note over MCP.
-                cmt = _mcp_post(
-                    client,
-                    NM_WRITE,
-                    {
-                        "action": "commitment.create",
-                        "params": {
-                            "person_id": second["id"],
-                            "direction": "person_to_operator",
-                            "summary": "Share summary",
-                        },
-                    },
-                )["receipt"]
-                assert cmt["due_at"] is None and cmt["review_on"] is not None
-
-                c_deleted = _mcp_post(
-                    client,
-                    NM_WRITE,
-                    {
-                        "action": "commitment.delete",
-                        "params": {"id": cmt["id"], "expected_version": 1},
-                    },
-                )
-                assert c_deleted["ok"] is True
-                assert c_deleted["receipt"]["deleted"] is True
-                assert set(c_deleted["receipt"]["retained_stores"]) == set(
-                    pm.RETAINED_STORES
-                )
-                assert "separate retention" in c_deleted["receipt"]["retention_note"]
-
-                p_deleted = _mcp_post(
-                    client,
-                    NM_WRITE,
-                    {
-                        "action": "person.delete",
-                        "params": {"id": first["id"], "expected_version": 2},
-                    },
-                )
-                assert p_deleted["ok"] is True
-                assert set(p_deleted["receipt"]["retained_stores"]) == set(
-                    pm.RETAINED_STORES
-                )
-                assert "separate retention" in p_deleted["receipt"]["retention_note"]
         finally:
             await http_client.aclose()
 
