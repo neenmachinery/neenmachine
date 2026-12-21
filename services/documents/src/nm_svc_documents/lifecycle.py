@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -293,15 +294,22 @@ def _store_or_raise(adapter: KeyLifecycleAdapter, master_key: bytes) -> None:
 
 
 def init_vault_key(
+    deliver_recovery: Callable[[str], object],
     *,
     key_adapter: KeyLifecycleAdapter | None = None,
     db_path: Path | None = None,
-) -> str:
-    """Generate a CSPRNG 256-bit key, write it without overwrite, return recovery text.
+) -> None:
+    """Validate preconditions, generate a 256-bit key, deliver recovery text, then store.
 
-    Leaves `documents.db` unacknowledged so intake remains disabled until
-    `acknowledge_vault_recovery` runs.
+    Invokes `deliver_recovery(recovery_value)` (which must write and flush the
+    one-time recovery value) before creating the Keychain item, so an output
+    failure retains no key and retries can succeed. If final Keychain creation
+    fails (including an atomic duplicate race), the delivered value is inert and
+    no vault state changes. Leaves `documents.db` unacknowledged so intake
+    remains disabled until `acknowledge_vault_recovery` runs.
     """
+    if not callable(deliver_recovery):
+        raise TypeError("deliver_recovery must be callable")
     adapter = _resolve_adapter(key_adapter)
     resolved_db = _resolve_db_path(db_path)
     _check_write_preconditions(adapter)
@@ -312,9 +320,19 @@ def init_vault_key(
         raise KeyLifecycleError("vault_already_initialized")
 
     master_key = generate_master_key()
+    recovery_value = encode_recovery_key(master_key)
+    delivery_error_code: str | None = None
+    try:
+        deliver_recovery(recovery_value)
+    except KeyLifecycleError as exc:
+        delivery_error_code = exc.code
+    except OSError, ValueError, EOFError:
+        delivery_error_code = "recovery_output_failed"
+    if delivery_error_code is not None:
+        raise KeyLifecycleError(delivery_error_code)
+
     _store_or_raise(adapter, master_key)
     _LOG.info("documents: key initialized; recovery acknowledgement pending")
-    return encode_recovery_key(master_key)
 
 
 def restore_vault_key(

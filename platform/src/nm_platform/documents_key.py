@@ -32,6 +32,10 @@ CLI_ERROR_MESSAGES: dict[str, str] = {
     "keychain_missing": "login Keychain file is missing",
     "keychain_error": "Keychain operation failed",
     "key_unavailable": "vault master key is unavailable on this platform",
+    "recovery_output_failed": (
+        "failed to write and flush the one-time recovery key to the terminal; "
+        "no key was stored in Keychain"
+    ),
     "self_test_failed": (
         "decrypt self-test failed; Keychain key does not match the vault database"
     ),
@@ -91,21 +95,56 @@ def _run_status(adapter, target_db: Path, out: TextIO) -> int:
     return 0
 
 
+def _is_tty(stream: TextIO) -> bool:
+    try:
+        return bool(stream.isatty())
+    except OSError, ValueError:
+        return False
+
+
+def _write_and_flush(out: TextIO, text: str) -> None:
+    from nm_svc_documents.errors import KeyLifecycleError
+
+    failed = False
+    try:
+        written = out.write(text)
+        if type(written) is not int or written != len(text):
+            failed = True
+        else:
+            out.flush()
+    except OSError, ValueError:
+        failed = True
+    if failed:
+        raise KeyLifecycleError("recovery_output_failed")
+
+
 def _run_init(adapter, target_db: Path, out: TextIO) -> int:
     from nm_svc_documents.errors import KeyLifecycleError
     from nm_svc_documents.lifecycle import init_vault_key
 
-    if not out.isatty():
+    if not _is_tty(out):
         raise KeyLifecycleError("terminal_required")
-    recovery_value = init_vault_key(key_adapter=adapter, db_path=target_db)
-    out.write(
-        "documents-key: created new vault master key in Keychain.\n"
-        "Record this one-time recovery key offline now "
-        "(it is shown once, never logged, and never backed up):\n"
-        f"{recovery_value}\n"
-        "Intake remains disabled until you save this value offline and run:\n"
-        "  bin/nm documents-key acknowledge-recovery\n"
-    )
+
+    def _deliver_recovery(recovery_value: str) -> None:
+        _write_and_flush(
+            out,
+            "documents-key: one-time vault recovery key "
+            "(shown once, never logged, and never backed up; "
+            "active only if Keychain creation succeeds):\n"
+            f"{recovery_value}\n",
+        )
+
+    init_vault_key(_deliver_recovery, key_adapter=adapter, db_path=target_db)
+    try:
+        _write_and_flush(
+            out,
+            "documents-key: stored new vault master key in Keychain.\n"
+            "Intake remains disabled until you save this value offline and run:\n"
+            "  bin/nm documents-key acknowledge-recovery\n",
+        )
+    except KeyLifecycleError:
+        # Recovery value was already flushed and the Keychain item was created.
+        pass
     return 0
 
 

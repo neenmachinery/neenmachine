@@ -838,3 +838,236 @@ def test_documents_key_restore_hidden_prompt_stdin_and_no_argv_or_log_leak(
         "BADCANARYSECRET999",
     ):
         assert forbidden not in logs
+
+
+class _FailingTTY(_FakeTTY):
+    def __init__(self, *, fail_on: str) -> None:
+        super().__init__()
+        self._fail_on = fail_on
+        self.observed_text: list[str] = []
+
+    def write(self, s: str) -> int:
+        self.observed_text.append(s)
+        if self._fail_on == "write":
+            raise BrokenPipeError(f"broken pipe during write: {s}")
+        return super().write(s)
+
+    def flush(self) -> None:
+        if self._fail_on == "flush":
+            raise BrokenPipeError(f"broken pipe during flush: {self.getvalue()}")
+        super().flush()
+
+
+def _extract_recovery_lines(text: str) -> list[str]:
+    return [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip().startswith("nm-doc-key-v1:")
+    ]
+
+
+@pytest.mark.parametrize("fail_on", ["write", "flush"])
+def test_documents_key_init_output_failure_retains_no_key_and_allows_retry(
+    monkeypatch, tmp_path, capsys, caplog, fail_on
+):
+    from nm_svc_documents import (
+        InMemoryKeyAdapter,
+        inspect_vault,
+        parse_recovery_key,
+    )
+
+    caplog.set_level("DEBUG")
+    _deploy, data_root = _setup_documents_key_cli(monkeypatch, tmp_path, deploy=True)
+    db_path = data_root / "documents" / "documents.db"
+    adapter = InMemoryKeyAdapter()
+    monkeypatch.setattr(cli.documents_key, "_default_adapter", lambda: adapter)
+    monkeypatch.setattr(sys, "argv", ["nm", "documents-key", "init"])
+
+    failing_tty = _FailingTTY(fail_on=fail_on)
+    monkeypatch.setattr(sys, "stdout", failing_tty)
+    rc = cli.main()
+    err = capsys.readouterr().err
+
+    assert adapter.check_presence() == "key_missing"
+    assert adapter.load_master_key().status == "key_missing"
+    assert rc == 1
+    assert not db_path.exists()
+    assert "recovery_output_failed" in err
+    assert "broken pipe" not in err.lower()
+
+    observed_tokens = _extract_recovery_lines("".join(failing_tty.observed_text))
+    assert len(observed_tokens) == 1
+    failed_recovery = observed_tokens[0]
+    failed_raw_hex = parse_recovery_key(failed_recovery).hex()
+    assert failed_recovery not in err
+    assert failed_raw_hex not in err
+
+    # Retrying init on a working TTY succeeds with a fresh recovery key and leaves DB uncreated.
+    retry_tty = _FakeTTY()
+    monkeypatch.setattr(sys, "stdout", retry_tty)
+    assert cli.main() == 0
+    assert capsys.readouterr().err == ""
+    retry_tokens = _extract_recovery_lines(retry_tty.getvalue())
+    assert len(retry_tokens) == 1
+    retry_recovery = retry_tokens[0]
+    assert retry_recovery != failed_recovery
+    retry_raw = parse_recovery_key(retry_recovery)
+    assert adapter.load_master_key().master_key == retry_raw
+    assert not db_path.exists()
+    diag = inspect_vault(key_adapter=adapter, db_path=db_path)
+    assert diag.state == "recovery_not_acknowledged"
+    assert diag.readiness == "setup_required"
+
+    logs = "\n".join(r.getMessage() for r in caplog.records)
+    for forbidden in (
+        failed_recovery,
+        failed_raw_hex,
+        retry_recovery,
+        retry_raw.hex(),
+    ):
+        assert forbidden not in logs
+
+
+def test_documents_key_init_delivers_and_flushes_before_store_and_handles_store_failure(
+    monkeypatch, tmp_path, capsys, caplog
+):
+    from nm_core.errors import SafeError
+    from nm_svc_documents import (
+        InMemoryKeyAdapter,
+        generate_master_key,
+        parse_recovery_key,
+    )
+
+    caplog.set_level("DEBUG")
+    _deploy, data_root = _setup_documents_key_cli(monkeypatch, tmp_path, deploy=True)
+    db_path = data_root / "documents" / "documents.db"
+    monkeypatch.setattr(sys, "argv", ["nm", "documents-key", "init"])
+
+    # 1. Successful init delivers and flushes the one-time recovery key BEFORE storing.
+    events: list[str] = []
+
+    class _OrderingAdapter(InMemoryKeyAdapter):
+        def store_master_key(self, master_key: bytes):
+            events.append("store")
+            return super().store_master_key(master_key)
+
+    adapter = _OrderingAdapter()
+
+    class _OrderingTTY(_FakeTTY):
+        def write(self, s: str) -> int:
+            if "nm-doc-key-v1:" in s:
+                assert adapter.check_presence() == "key_missing"
+                events.append("deliver_write")
+            elif "stored new vault master key in Keychain" in s:
+                events.append("confirm_write")
+            return super().write(s)
+
+        def flush(self) -> None:
+            if events == ["deliver_write"]:
+                assert adapter.check_presence() == "key_missing"
+                events.append("deliver_flush")
+            elif events == [
+                "deliver_write",
+                "deliver_flush",
+                "store",
+                "confirm_write",
+            ]:
+                events.append("confirm_flush")
+            super().flush()
+
+    monkeypatch.setattr(cli.documents_key, "_default_adapter", lambda: adapter)
+    order_tty = _OrderingTTY()
+    monkeypatch.setattr(sys, "stdout", order_tty)
+    assert cli.main() == 0
+    assert capsys.readouterr().err == ""
+    assert events == [
+        "deliver_write",
+        "deliver_flush",
+        "store",
+        "confirm_write",
+        "confirm_flush",
+    ]
+    order_text = order_tty.getvalue()
+    order_tokens = _extract_recovery_lines(order_text)
+    assert len(order_tokens) == 1
+    assert order_text.count(order_tokens[0]) == 1
+    assert "stored new vault master key in Keychain" in order_text
+    assert "bin/nm documents-key acknowledge-recovery" in order_text
+    assert adapter.load_master_key().master_key == parse_recovery_key(order_tokens[0])
+    assert not db_path.exists()
+
+    # 2. Final store failure (locked Keychain) leaves only an inert printed value and no DB.
+    locked_adapter = InMemoryKeyAdapter(status="keychain_locked", present=False)
+    monkeypatch.setattr(cli.documents_key, "_default_adapter", lambda: locked_adapter)
+    locked_tty = _FakeTTY()
+    monkeypatch.setattr(sys, "stdout", locked_tty)
+    assert cli.main() == 1
+    locked_err = capsys.readouterr().err
+    assert "keychain_locked" in locked_err
+    locked_text = locked_tty.getvalue()
+    locked_tokens = _extract_recovery_lines(locked_text)
+    assert len(locked_tokens) == 1
+    assert "stored new vault master key in Keychain" not in locked_text
+    assert locked_adapter.check_presence() == "key_missing"
+    assert locked_adapter.load_master_key().status == "keychain_locked"
+    assert not db_path.exists()
+    locked_hex = parse_recovery_key(locked_tokens[0]).hex()
+    assert locked_tokens[0] not in locked_err
+    assert locked_hex not in locked_err
+
+    # 3. Concurrent duplicate race at final store preserves the winning key untouched.
+    competing_key = generate_master_key()
+    race_adapter = InMemoryKeyAdapter()
+
+    class _RaceTTY(_FakeTTY):
+        def flush(self) -> None:
+            super().flush()
+            race_adapter.set_key(competing_key)
+
+    monkeypatch.setattr(cli.documents_key, "_default_adapter", lambda: race_adapter)
+    race_tty = _RaceTTY()
+    monkeypatch.setattr(sys, "stdout", race_tty)
+    assert cli.main() == 1
+    race_err = capsys.readouterr().err
+    assert "key_already_exists" in race_err
+    race_tokens = _extract_recovery_lines(race_tty.getvalue())
+    assert len(race_tokens) == 1
+    assert parse_recovery_key(race_tokens[0]) != competing_key
+    assert race_adapter.load_master_key().master_key == competing_key
+    assert not db_path.exists()
+    race_hex = parse_recovery_key(race_tokens[0]).hex()
+    assert race_tokens[0] not in race_err
+    assert race_hex not in race_err
+
+    # 4. Short write maps to fixed content-free SafeError with cleared cause/context.
+    short_adapter = InMemoryKeyAdapter()
+
+    class _ShortWriteTTY(_FakeTTY):
+        def __init__(self) -> None:
+            super().__init__()
+            self.seen = ""
+
+        def write(self, s: str) -> int:
+            self.seen += s
+            return max(0, len(s) - 1)
+
+    short_tty = _ShortWriteTTY()
+    with pytest.raises(SafeError) as short_exc:
+        cli.documents_key.run_command(
+            "init", data_root, adapter=short_adapter, stdout=short_tty
+        )
+    assert "recovery_output_failed" in str(short_exc.value)
+    assert short_exc.value.__cause__ is None
+    assert short_exc.value.__context__ is None
+    short_tokens = _extract_recovery_lines(short_tty.seen)
+    assert len(short_tokens) == 1
+    assert short_tokens[0] not in str(short_exc.value)
+    assert parse_recovery_key(short_tokens[0]).hex() not in str(short_exc.value)
+    assert short_adapter.check_presence() == "key_missing"
+    assert not db_path.exists()
+
+    logs = "\n".join(r.getMessage() for r in caplog.records)
+    for token in (*order_tokens, *locked_tokens, *race_tokens, *short_tokens):
+        assert token not in logs
+        assert parse_recovery_key(token).hex() not in logs
+    assert competing_key.hex() not in logs

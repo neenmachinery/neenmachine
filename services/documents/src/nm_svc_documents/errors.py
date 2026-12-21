@@ -19,6 +19,7 @@ KEY_LIFECYCLE_ERROR_CODES = frozenset(
         "keychain_missing",
         "keychain_error",
         "key_unavailable",
+        "recovery_output_failed",
         "self_test_failed",
         "vault_already_initialized",
         "vault_corrupted",

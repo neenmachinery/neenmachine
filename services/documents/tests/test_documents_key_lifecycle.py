@@ -85,6 +85,22 @@ def _assert_fixed_lifecycle_error(
         assert all(canary not in repr(arg) for arg in exc.args)
 
 
+def _init_and_capture(adapter, db_path: Path) -> str:
+    delivered: list[str] = []
+
+    def _deliver(value: str) -> None:
+        assert adapter.check_presence() == "key_missing"
+        delivered.append(value)
+
+    init_vault_key(_deliver, key_adapter=adapter, db_path=db_path)
+    assert len(delivered) == 1
+    return delivered[0]
+
+
+def _forbid_delivery(_: str) -> None:
+    raise AssertionError("deliver_recovery must not run when preconditions fail")
+
+
 # ---------------------------------------------------------------------------
 # Deterministic Security.framework fake (runs on both macOS and Linux CI)
 # ---------------------------------------------------------------------------
@@ -509,8 +525,8 @@ def test_lifecycle_init_before_ack_not_ready_and_ack_enables_intake(tmp_path, ca
     _assert_fixed_lifecycle_error(no_key_exc.value, expected_code="key_missing")
     assert not db_path.exists()
 
-    # Init generates a CSPRNG key and leaves intake disabled (no ack yet).
-    recovery = init_vault_key(key_adapter=adapter, db_path=db_path)
+    # Init generates a CSPRNG key, delivers recovery before storing, and leaves intake disabled.
+    recovery = _init_and_capture(adapter, db_path)
     raw_key = parse_recovery_key(recovery)
     assert adapter.load_master_key().master_key == raw_key
     assert not db_path.exists()
@@ -533,7 +549,7 @@ def test_lifecycle_init_before_ack_not_ready_and_ack_enables_intake(tmp_path, ca
 
     # Duplicate init and duplicate restore refuse overwrite and preserve original key.
     with pytest.raises(KeyLifecycleError) as dup_init:
-        init_vault_key(key_adapter=adapter, db_path=db_path)
+        init_vault_key(_forbid_delivery, key_adapter=adapter, db_path=db_path)
     _assert_fixed_lifecycle_error(dup_init.value, expected_code="key_already_exists")
     assert adapter.load_master_key().master_key == raw_key
 
@@ -584,7 +600,7 @@ def test_lifecycle_init_before_ack_not_ready_and_ack_enables_intake(tmp_path, ca
 def test_wrong_key_and_restored_db_fail_closed_without_partial_state(tmp_path):
     db_path = tmp_path / "documents" / "documents.db"
     adapter_a = InMemoryKeyAdapter()
-    recovery_a = init_vault_key(key_adapter=adapter_a, db_path=db_path)
+    recovery_a = _init_and_capture(adapter_a, db_path)
     acknowledge_vault_recovery(key_adapter=adapter_a, db_path=db_path)
 
     store_a = DocumentStore(key_adapter=adapter_a, db_path=db_path)
@@ -597,10 +613,10 @@ def test_wrong_key_and_restored_db_fail_closed_without_partial_state(tmp_path):
     )
 
     # Fresh empty keychain + existing acknowledged DB:
-    # 1) init must refuse (vault_already_initialized) without writing to Keychain.
+    # 1) init must refuse (vault_already_initialized) without delivering or writing to Keychain.
     empty_adapter = InMemoryKeyAdapter()
     with pytest.raises(KeyLifecycleError) as init_exc:
-        init_vault_key(key_adapter=empty_adapter, db_path=db_path)
+        init_vault_key(_forbid_delivery, key_adapter=empty_adapter, db_path=db_path)
     _assert_fixed_lifecycle_error(
         init_exc.value, expected_code="vault_already_initialized"
     )
@@ -697,8 +713,139 @@ def test_acknowledge_recovery_atomic_db_rollback_and_corruption_guard(tmp_path):
         acknowledge_vault_recovery(key_adapter=adapter, db_path=db_path)
     _assert_fixed_lifecycle_error(corrupt_ack.value, expected_code="vault_corrupted")
     with pytest.raises(KeyLifecycleError) as corrupt_init:
-        init_vault_key(key_adapter=InMemoryKeyAdapter(), db_path=db_path)
+        init_vault_key(
+            _forbid_delivery, key_adapter=InMemoryKeyAdapter(), db_path=db_path
+        )
     _assert_fixed_lifecycle_error(corrupt_init.value, expected_code="vault_corrupted")
+
+
+def test_init_vault_key_delivers_before_store_handles_output_and_store_failures(
+    tmp_path, caplog
+):
+    caplog.set_level(logging.DEBUG)
+    db_path = tmp_path / "preexisting" / "documents.db"
+    order: list[str] = []
+
+    class _RecordingKeyAdapter(InMemoryKeyAdapter):
+        def store_master_key(self, master_key: bytes):
+            order.append("store")
+            return super().store_master_key(master_key)
+
+    adapter = _RecordingKeyAdapter()
+    # Pre-existing unacknowledged DB (e.g. service started before init).
+    DocumentStore(key_adapter=adapter, db_path=db_path).initialize()
+
+    with pytest.raises(TypeError):
+        init_vault_key(None, key_adapter=adapter, db_path=db_path)  # type: ignore[arg-type]
+
+    # Delivery output errors map to fixed content-free recovery_output_failed,
+    # retain no key, leave DB unacknowledged, and never leak recovery material.
+    leaked_candidates: list[str] = []
+
+    def _make_failing_deliver(kind: str):
+        def _deliver(value: str) -> None:
+            assert adapter.check_presence() == "key_missing"
+            leaked_candidates.append(value)
+            if kind == "broken_pipe":
+                raise BrokenPipeError(f"broken pipe {value}")
+            if kind == "unicode_encode":
+                raise UnicodeEncodeError("ascii", value, 0, 1, "cannot encode")
+            raise ValueError(f"I/O operation on closed file: {value}")
+
+        return _deliver
+
+    for kind in ("broken_pipe", "unicode_encode", "closed_stream"):
+        with pytest.raises(KeyLifecycleError) as out_exc:
+            init_vault_key(
+                _make_failing_deliver(kind), key_adapter=adapter, db_path=db_path
+            )
+        candidate = leaked_candidates[-1]
+        raw_hex = parse_recovery_key(candidate).hex()
+        _assert_fixed_lifecycle_error(
+            out_exc.value,
+            expected_code="recovery_output_failed",
+            canary=candidate,
+        )
+        _assert_fixed_lifecycle_error(
+            out_exc.value,
+            expected_code="recovery_output_failed",
+            canary=raw_hex,
+        )
+        assert order == []
+        assert adapter.check_presence() == "key_missing"
+        db_state = inspect_db_state(db_path)
+        assert db_state.exists is True
+        assert db_state.recovery_acknowledged is False
+        assert db_state.self_test is None
+        assert db_state.corrupted is False
+
+    # Retry on the same adapter succeeds with deliver-before-store ordering and leaves DB unacknowledged.
+    delivered: list[str] = []
+
+    def _deliver_ok(value: str) -> None:
+        assert adapter.check_presence() == "key_missing"
+        order.append("deliver")
+        delivered.append(value)
+
+    init_vault_key(_deliver_ok, key_adapter=adapter, db_path=db_path)
+    assert order == ["deliver", "store"]
+    assert len(delivered) == 1
+    assert adapter.load_master_key().master_key == parse_recovery_key(delivered[0])
+    assert inspect_db_state(db_path).recovery_acknowledged is False
+    assert (
+        acknowledge_vault_recovery(key_adapter=adapter, db_path=db_path).state
+        == "ready"
+    )
+
+    # Final store failure on locked Keychain leaves only an inert delivered value and no DB.
+    locked_db = tmp_path / "locked" / "documents.db"
+    fake_locked = FakeSecurityBindings(unlocked=False)
+    locked_adapter = DarwinKeychainAdapter(
+        keychain_path=tmp_path / "locked.keychain-db", bindings=fake_locked
+    )
+    inert_locked: list[str] = []
+    with pytest.raises(KeyLifecycleError) as locked_exc:
+        init_vault_key(
+            inert_locked.append, key_adapter=locked_adapter, db_path=locked_db
+        )
+    _assert_fixed_lifecycle_error(locked_exc.value, expected_code="keychain_locked")
+    assert len(inert_locked) == 1
+    assert fake_locked.items == {}
+    assert fake_locked.live_handles == set()
+    assert not locked_db.exists()
+
+    # Concurrent duplicate race during delivery fails atomically via Keychain duplicate refusal,
+    # preserving the winning key untouched and leaving the delivered value inert.
+    race_db = tmp_path / "race" / "documents.db"
+    fake_race = FakeSecurityBindings(unlocked=True)
+    race_adapter = DarwinKeychainAdapter(
+        keychain_path=tmp_path / "race.keychain-db", bindings=fake_race
+    )
+    competing_key = generate_master_key()
+    inert_race: list[str] = []
+
+    def _deliver_with_concurrent_writer(value: str) -> None:
+        inert_race.append(value)
+        assert race_adapter.store_master_key(competing_key) == "ok"
+
+    with pytest.raises(KeyLifecycleError) as race_exc:
+        init_vault_key(
+            _deliver_with_concurrent_writer,
+            key_adapter=race_adapter,
+            db_path=race_db,
+        )
+    _assert_fixed_lifecycle_error(race_exc.value, expected_code="key_already_exists")
+    assert len(inert_race) == 1
+    assert parse_recovery_key(inert_race[0]) != competing_key
+    assert race_adapter.load_master_key().master_key == competing_key
+    assert fake_race.live_handles == set()
+    assert not race_db.exists()
+
+    logs = "\n".join(r.getMessage() for r in caplog.records)
+    for token in (*leaked_candidates, *delivered, *inert_locked, *inert_race):
+        assert token not in logs
+        assert parse_recovery_key(token).hex() not in logs
+    assert competing_key.hex() not in logs
 
 
 # ---------------------------------------------------------------------------
@@ -783,7 +930,10 @@ with TestClient(app) as client:
 
 # Fake in-memory seam works end-to-end on Linux.
 fake = nm_svc_documents.InMemoryKeyAdapter()
-rec = docs_lifecycle.init_vault_key(key_adapter=fake, db_path=Path(sys.argv[2]))
+delivered = []
+docs_lifecycle.init_vault_key(delivered.append, key_adapter=fake, db_path=Path(sys.argv[2]))
+assert len(delivered) == 1
+rec = delivered[0]
 diag = docs_lifecycle.acknowledge_vault_recovery(key_adapter=fake, db_path=Path(sys.argv[2]))
 assert diag.state == "ready"
 assert len(docs_keychain.parse_recovery_key(rec)) == 32
@@ -999,7 +1149,7 @@ def test_real_disposable_keychain_lifecycle_lock_acl_restore_and_cleanup(tmp_pat
         assert adapter1.check_presence() == "key_missing"
 
         # 1. Init writes real 32-byte item with all-apps decrypt ACL and empty change ACL.
-        recovery = init_vault_key(key_adapter=adapter1, db_path=db1_path)
+        recovery = _init_and_capture(adapter1, db1_path)
         raw_key = parse_recovery_key(recovery)
         dec_all, chg_all, chg_count = _inspect_real_item_acl(kc1_path, svc, acct)
         assert dec_all is True
