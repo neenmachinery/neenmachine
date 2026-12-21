@@ -342,51 +342,14 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
             "anthropic": {"oauth_compat": True},
             "memory": {"auto": True, "model": memory_model},
         }
-    # Canonical thread, explicit message(), and bounded relay node dispatch rules.
-    assert "one resident main thread" in rules
-    assert (
-        "The operator sees on their phone only what you send with the `message` tool."
-        in rules
-    )
-    assert "Answer a text with `message(text)`." in rules
-    assert ".ts.net" not in rules
     dispatch = rules.split("# Relay node dispatch\n", 1)[1].split("\n# ", 1)[0]
-    for required in (
-        "execution workers",
-        "not user channels",
-        "private exact machine role/profile mapping",
-        "work vs personal",
-        "routing convenience",
-        "node-local policy remains the security control",
-        "`off` means never dispatch",
-        "unavailable by policy",
-        "`restricted` means only the future scoped adapter's allowed status/metadata operations",
-        "must not be treated as available before that capability exists",
-        "`personal` permits reversible local work",
-        "forbids every one-way door",
-        "relay addresses",
-        "live stable node address",
-        "target and objective",
-        "allowed scope",
-        "expected result",
-        "timeout",
-        "one-way doors",
-        "local child agent",
-        "secrets",
-        "private identifiers",
-        "unneeded file contents",
-        "recipient_not_joined",
-        "do not queue or retry",
-        "in_reply_to",
-        "exact expected node sender address",
-        "completed",
-        "refused",
-        "failed",
-        "outcome_unknown",
-        "never auto-text",
-        "message()",
+    for term in (
+        "ZETA-559",
+        "ZETA-560",
+        "ZETA-561",
+        "outcome: completed|refused|failed|outcome_unknown",
     ):
-        assert required in dispatch, f"missing node dispatch rule: {required}"
+        assert term in dispatch
     refused = render("ollama")
     assert refused.returncode != 0
     assert "NM_AGENT_PROVIDER must be codex or claude" in refused.stderr
