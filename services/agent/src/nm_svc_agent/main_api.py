@@ -699,9 +699,14 @@ async def improvement_list(
 
 
 @router.get("/improvements/proposals/{id}")
-async def improvement_get(id: ProposalId):
+async def improvement_get(
+    id: ProposalId,
+    transitions_before: ImprovementBefore = None,
+):
     """Read one improvement proposal with evidence, diff, batch, PR, and transitions."""
-    detail = await _improvement_read(improvements.get_proposal, id)
+    detail = await _improvement_read(
+        improvements.get_proposal, id, transitions_before=transitions_before
+    )
     if detail is None:
         raise Problem(404, "not_found", "Improvement proposal not found.")
     return detail

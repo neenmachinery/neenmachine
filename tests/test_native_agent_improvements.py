@@ -720,12 +720,142 @@ def test_retention_keeps_pending_and_active_evidence_and_prunes_old_terminal_onl
     assert "PRIVATE-SUMMARY" not in caplog.text
 
 
+def _seed_proposal(
+    db,
+    *,
+    public_id: str,
+    revision: int = 1,
+    state: str = "pending",
+    target_kind: str = "skill",
+    target_name: str = "code-review",
+    title: str = "Proposal title",
+    rationale: str = "Proposal rationale",
+    expected_benefit: str = "Better outcomes",
+    before_document: str | None = "before-v1",
+    after_document: str | None = "after-v1",
+    diff: str | None = None,
+    base_revision: str | None = "rev-1",
+    content_hash: str = "hash-1",
+    risk: str = "low",
+    risk_notes: str = "",
+    checks: list[str] | str | None = None,
+    privacy_check: str = "passed",
+    rollback_plan: str = "Restore previous revision.",
+    approval_command: str | None = None,
+    created_at: str = "2026-12-21T12:00:00.000000+00:00",
+    updated_at: str | None = None,
+    terminal_at: str | None = None,
+) -> int:
+    updated_at = updated_at or created_at
+    if terminal_at is None and state in improvements.TERMINAL_PROPOSAL_STATES:
+        terminal_at = updated_at
+    checks_json = checks if isinstance(checks, str) else json.dumps(checks or [])
+    cur = db.execute(
+        """INSERT INTO improvement_proposals (
+            public_id, current_revision, state, created_at, updated_at, terminal_at
+        ) VALUES (?, ?, ?, ?, ?, ?)""",
+        (public_id, revision, state, created_at, updated_at, terminal_at),
+    )
+    pid = cur.lastrowid
+    db.execute(
+        """INSERT INTO improvement_proposal_revisions (
+            proposal_id, revision, target_kind, target_name, title,
+            rationale, expected_benefit, before_document, after_document,
+            diff, base_revision, content_hash, risk, risk_notes,
+            checks_json, privacy_check, rollback_plan, approval_command,
+            created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            pid,
+            revision,
+            target_kind,
+            target_name,
+            title,
+            rationale,
+            expected_benefit,
+            before_document,
+            after_document,
+            diff,
+            base_revision,
+            content_hash,
+            risk,
+            risk_notes,
+            checks_json,
+            privacy_check,
+            rollback_plan,
+            approval_command,
+            created_at,
+        ),
+    )
+    return pid
+
+
+def _revise_proposal(
+    db,
+    pid: int,
+    *,
+    revision: int,
+    target_kind: str,
+    target_name: str,
+    title: str,
+    rationale: str,
+    before_document: str | None,
+    after_document: str | None,
+    risk: str,
+    content_hash: str,
+    approval_command: str | None,
+    updated_at: str,
+    expected_benefit: str = "",
+    diff: str | None = None,
+    base_revision: str | None = "rev-2",
+    risk_notes: str = "",
+    checks: list[str] | str | None = None,
+    privacy_check: str = "passed",
+    rollback_plan: str = "Rollback",
+) -> None:
+    checks_json = checks if isinstance(checks, str) else json.dumps(checks or [])
+    db.execute(
+        """INSERT INTO improvement_proposal_revisions (
+            proposal_id, revision, target_kind, target_name, title,
+            rationale, expected_benefit, before_document, after_document,
+            diff, base_revision, content_hash, risk, risk_notes,
+            checks_json, privacy_check, rollback_plan, approval_command,
+            created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            pid,
+            revision,
+            target_kind,
+            target_name,
+            title,
+            rationale,
+            expected_benefit,
+            before_document,
+            after_document,
+            diff,
+            base_revision,
+            content_hash,
+            risk,
+            risk_notes,
+            checks_json,
+            privacy_check,
+            rollback_plan,
+            approval_command,
+            updated_at,
+        ),
+    )
+    db.execute(
+        "UPDATE improvement_proposals SET current_revision=?, updated_at=? WHERE id=?",
+        (revision, updated_at, pid),
+    )
+
+
 def test_read_api_filters_bounds_and_inert_approval_command(caplog):
     from nm_svc_agent.main_api import router
-    from nm_svc_agent.registry import PROFILES, Registry, _project
+    from nm_svc_agent.registry import PROFILES, Registry, _project_improvement
 
     caplog.set_level(logging.DEBUG)
-    now = "2026-12-21T12:00:00+00:00"
+    now = "2026-12-21T12:00:00.000000+00:00"
     main, *_ = asyncio.run(within(setup()))
 
     async def seed_correction(key: str, *, source: str = "operator_correction"):
@@ -746,74 +876,60 @@ def test_read_api_filters_bounds_and_inert_approval_command(caplog):
     c1 = asyncio.run(within(seed_correction("c-one")))
     c2 = asyncio.run(within(seed_correction("c-two", source="self_observed")))
 
-    big_doc = "\n".join(f"line-{i:04d}-utf8-é" for i in range(1200))
+    # Two valid <= 16 KiB UTF-8 documents whose unified diff exceeds 16 KiB.
+    before_doc = "\n".join(f"before-{i:04d}-utf8-é" for i in range(600))
+    after_doc = "\n".join(f"after--{i:04d}-utf8-é" for i in range(600))
+    assert len(before_doc.encode("utf-8")) <= improvements.MAX_DOCUMENT_BYTES
+    assert len(after_doc.encode("utf-8")) <= improvements.MAX_DOCUMENT_BYTES
+
     with closing(connect("agent")) as db, db:
-        cur1 = db.execute(
-            """INSERT INTO improvement_proposals (
-                public_id, revision, state, target_kind, target_name, title,
-                rationale, expected_benefit, before_document, after_document,
-                diff, base_revision, content_hash, risk, risk_notes,
-                checks_json, privacy_check, rollback_plan, approval_command,
-                created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                "IMP-001",
-                2,
-                "pending",
-                "skill",
-                "code-review",
-                "Check reviewed head before merge",
-                "Repeated merge requests used branch names.",
-                "Prevent stale head merges.",
-                "line 1\n" + big_doc,
-                "line 1 changed\n" + big_doc,
-                None,
-                "rev-1",
-                "hash-1",
-                "medium",
-                "Touches review skill only.",
-                json.dumps(["uv run pytest tests/test_native_agent_improvements.py"]),
-                "passed",
-                "Restore rev-1 via rollback.",
-                "approve IMP-001 r2",
-                now,
-                now,
-            ),
+        p1 = _seed_proposal(
+            db,
+            public_id="IMP-001",
+            revision=2,
+            state="pending",
+            target_kind="skill",
+            target_name="code-review",
+            title="Check reviewed head before merge",
+            rationale="Repeated merge requests used branch names.",
+            expected_benefit="Prevent stale head merges.",
+            before_document=before_doc,
+            after_document=after_doc,
+            diff=None,
+            base_revision="rev-1",
+            content_hash="hash-1",
+            risk="medium",
+            risk_notes="Touches review skill only.",
+            checks=["uv run pytest tests/test_native_agent_improvements.py"],
+            privacy_check="passed",
+            rollback_plan="Restore rev-1 via rollback.",
+            approval_command="approve IMP-001 r2",
+            created_at=now,
         )
-        p1 = cur1.lastrowid
-        cur2 = db.execute(
-            """INSERT INTO improvement_proposals (
-                public_id, revision, state, target_kind, target_name, title,
-                rationale, expected_benefit, before_document, after_document,
-                diff, base_revision, content_hash, risk, risk_notes,
-                checks_json, privacy_check, rollback_plan, approval_command,
-                created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                "IMP-002",
-                1,
-                "applied",
-                "code",
-                "services/agent",
-                "Reject secret approval command pass-through",
-                "Ensure inert commands never synthesize or leak secrets.",
-                "Safe review rendering.",
-                None,
-                "Code brief body",
-                None,
-                None,
-                "hash-2",
-                "low",
-                "",
-                "not-json",
-                "passed",
-                "Revert PR.",
-                "approve sk-1234567890abcdef1234",
-                now,
-                now,
-            ),
+        p2 = _seed_proposal(
+            db,
+            public_id="IMP-002",
+            revision=1,
+            state="applied",
+            target_kind="code",
+            target_name="services/agent",
+            title="Reject secret approval command pass-through",
+            rationale="Ensure inert commands never synthesize or leak secrets.",
+            expected_benefit="Safe review rendering.",
+            before_document=None,
+            after_document="Code brief body",
+            diff=None,
+            base_revision=None,
+            content_hash="hash-2",
+            risk="low",
+            risk_notes="",
+            checks="not-json",
+            privacy_check="passed",
+            rollback_plan="Revert PR.",
+            approval_command="approve sk-1234567890abcdef1234",
+            created_at=now,
+            terminal_at=now,
         )
-        p2 = cur2.lastrowid
         db.execute(
             """INSERT INTO improvement_proposal_evidence (
                 proposal_id, proposal_revision, correction_id
@@ -898,26 +1014,27 @@ def test_read_api_filters_bounds_and_inert_approval_command(caplog):
         pending_only = client.get("/agent/api/improvements?state=pending").json()
         assert [row["id"] for row in pending_only["proposals"]] == ["IMP-001"]
 
-        # Proposal detail: bounded UTF-8 truncation, computed diff, evidence, batch, PR, transitions
+        skill_only = client.get("/agent/api/improvements?target_kind=skill").json()
+        assert [row["id"] for row in skill_only["proposals"]] == ["IMP-001"]
+        assert skill_only["counts"]["all"] == 1
+
+        # Proposal detail: bounded streaming diff, evidence, batch, PR, transitions
         detail = client.get("/agent/api/improvements/proposals/IMP-001").json()
         assert detail["id"] == "IMP-001"
         assert detail["approval_command"] == "approve IMP-001 r2"
-        assert detail["before_truncated"] is True
-        assert detail["after_truncated"] is True
-        assert (
-            len(detail["before_document"].encode("utf-8"))
-            <= improvements.MAX_DOCUMENT_BYTES
-        )
-        assert (
-            detail["diff"]
-            and "-line 1" in detail["diff"]
-            and "+line 1 changed" in detail["diff"]
-        )
+        assert detail["before_truncated"] is False
+        assert detail["after_truncated"] is False
+        assert detail["diff_truncated"] is True
+        assert len(detail["diff"].encode("utf-8")) <= improvements.MAX_DIFF_BYTES
+        assert "-before-0000-utf8-é" in detail["diff"]
         assert [e["id"] for e in detail["evidence"]] == [c2.public_id, c1.public_id]
+        assert detail["evidence_truncated"] is False
         assert detail["batch"]["id"] == "BAT-001"
         assert detail["pr"]["number"] == 123
         assert detail["pr"]["review_verdict"] == "pass"
         assert len(detail["transitions"]) == 1
+        assert detail["transitions_truncated"] is False
+        assert detail["transitions_next_before"] is None
         assert "RAW-TRANSCRIPT-SENTINEL" not in json.dumps(detail)
 
         # Malformed checks_json degrades safely and NULL/secret approval_command is never synthesized
@@ -952,15 +1069,497 @@ def test_read_api_filters_bounds_and_inert_approval_command(caplog):
             "/agent/api/improvements/proposals/IMP-001/approve", json={}
         ).status_code in (404, 405)
 
-        # Registry projection keeps named fields and drops unknown/private ones
+        # Improvement projection keeps bounded documents/fields and drops unknown/private ones
         manifests = {m.name: m for m in discover(REPO_ROOT)}
         Registry(manifests)
-        projected = _project(
+        projected = _project_improvement(
             detail | {"raw_transcript": "leaked", "author": "private"},
             fields=PROFILES["agent"],
         )
         assert "raw_transcript" not in projected and "author" not in projected
         assert projected["id"] == "IMP-001" and projected["pr"]["number"] == 123
+        assert projected["before_document"] == before_doc
+        assert projected["diff"] == detail["diff"]
+        assert projected["diff_truncated"] is True
 
     assert "RAW-TRANSCRIPT-SENTINEL" not in caplog.text
     assert "sk-1234567890abcdef1234" not in caplog.text
+
+
+def test_saved_batch_reads_immutable_proposal_revision_snapshot_after_later_revision():
+    t1 = "2026-12-21T12:00:00.000000+00:00"
+    t2 = "2026-12-21T13:00:00.000000+00:00"
+    main, *_ = asyncio.run(within(setup()))
+
+    async def seed_corr(key: str):
+        ev = await main.enqueue(web_event(key))
+        await running(main, ev.id)
+        stored = improvements.record(observation(class_key=key), await main.active())
+        await main.transition(ev.id, "completed", "completed")
+        return stored
+
+    c1 = asyncio.run(within(seed_corr("rev-one-ev")))
+    c2 = asyncio.run(within(seed_corr("rev-two-ev")))
+
+    with closing(connect("agent")) as db, db:
+        pid = _seed_proposal(
+            db,
+            public_id="IMP-010",
+            revision=1,
+            target_kind="skill",
+            target_name="skill-v1",
+            title="Original r1 title",
+            rationale="Original r1 rationale",
+            before_document="before-doc-v1",
+            after_document="after-doc-v1",
+            risk="low",
+            content_hash="hash-v1",
+            approval_command="approve IMP-010 r1",
+            created_at=t1,
+        )
+        db.execute(
+            """INSERT INTO improvement_proposal_evidence (
+                proposal_id, proposal_revision, correction_id
+            ) VALUES (?, 1, ?)""",
+            (pid, c1.id),
+        )
+        bid = db.execute(
+            """INSERT INTO improvement_batches (
+                public_id, slot, trigger_kind, delivery_state, summary, created_at
+            ) VALUES ('BAT-010', '2026-W51', 'scheduled', 'sent', 'Weekly batch', ?)""",
+            (t1,),
+        ).lastrowid
+        db.execute(
+            """INSERT INTO improvement_batch_items (
+                batch_id, position, proposal_id, proposal_revision
+            ) VALUES (?, 1, ?, 1)""",
+            (bid, pid),
+        )
+        _revise_proposal(
+            db,
+            pid,
+            revision=2,
+            target_kind="role",
+            target_name="role-v2",
+            title="Revised r2 title",
+            rationale="Revised r2 rationale",
+            before_document="before-doc-v2",
+            after_document="after-doc-v2",
+            risk="high",
+            content_hash="hash-v2",
+            approval_command="approve IMP-010 r2",
+            updated_at=t2,
+        )
+        db.execute(
+            """INSERT INTO improvement_proposal_evidence (
+                proposal_id, proposal_revision, correction_id
+            ) VALUES (?, 2, ?)""",
+            (pid, c2.id),
+        )
+
+    # Proposal detail and list intentionally read the current revision (r2) and its evidence.
+    detail = improvements.get_proposal("IMP-010")
+    assert detail is not None
+    assert detail["revision"] == 2
+    assert detail["title"] == "Revised r2 title"
+    assert detail["before_document"] == "before-doc-v2"
+    assert [e["id"] for e in detail["evidence"]] == [c2.public_id]
+
+    listed = improvements.list_proposals()
+    assert listed["proposals"][0]["revision"] == 2
+    assert listed["proposals"][0]["title"] == "Revised r2 title"
+    assert listed["proposals"][0]["target_kind"] == "role"
+
+    # Saved batch reads the exact immutable r1 snapshot, never r2's fields.
+    batch = improvements.get_batch("BAT-010")
+    assert batch is not None
+    item = batch["items"][0]
+    assert item["proposal_revision"] == 1
+    assert item["title"] == "Original r1 title"
+    assert item["target_kind"] == "skill"
+    assert item["target_name"] == "skill-v1"
+    assert item["risk"] == "low"
+    assert item["approval_command"] == "approve IMP-010 r1"
+
+    # Exact rollback documents and revision-bound evidence for r1 survive later revisions.
+    r1 = improvements.get_proposal("IMP-010", revision=1)
+    assert r1 is not None
+    assert r1["revision"] == 1
+    assert r1["before_document"] == "before-doc-v1"
+    assert r1["after_document"] == "after-doc-v1"
+    assert r1["content_hash"] == "hash-v1"
+    assert [e["id"] for e in r1["evidence"]] == [c1.public_id]
+
+    # DB triggers and constraints enforce immutability and referential integrity.
+    with closing(connect("agent")) as db:
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(
+                "UPDATE improvement_proposal_revisions SET title='tampered' WHERE proposal_id=? AND revision=1",
+                (pid,),
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(
+                "UPDATE improvement_proposals SET current_revision=99 WHERE id=?",
+                (pid,),
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(
+                "UPDATE improvement_proposals SET state='applied', terminal_at=NULL WHERE id=?",
+                (pid,),
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(
+                """INSERT INTO improvement_proposal_evidence (
+                    proposal_id, proposal_revision, correction_id
+                ) VALUES (?, 99, ?)""",
+                (pid, c1.id),
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(
+                """INSERT INTO improvement_batch_items (
+                    batch_id, position, proposal_id, proposal_revision
+                ) VALUES (?, 2, ?, 99)""",
+                (bid, pid),
+            )
+
+
+def test_retention_keeps_correction_and_evidence_for_365_days_after_late_proposal_terminal():
+    now = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
+    old_created = now - timedelta(days=500)
+    corr_old_terminal = now - timedelta(days=400)
+    corr_recent_terminal = now - timedelta(days=100)
+    prop_terminal_recent = now - timedelta(days=100)
+    prop_terminal_boundary = now - improvements.CORRECTION_RETENTION
+    prop_terminal_expired = now - timedelta(days=366)
+    prop_terminal_very_old = now - timedelta(days=500)
+
+    main, *_ = asyncio.run(within(setup()))
+
+    async def seed_corr(key: str):
+        ev = await main.enqueue(replace(web_event(key), sent_at=old_created))
+        await running(main, ev.id)
+        stored = improvements.record(
+            observation(class_key=key), await main.active(), at=old_created
+        )
+        await main.transition(ev.id, "completed", "completed")
+        return stored
+
+    c_active_prop = asyncio.run(within(seed_corr("ret-active-prop")))
+    c_late_prop = asyncio.run(within(seed_corr("ret-late-prop")))
+    c_boundary_prop = asyncio.run(within(seed_corr("ret-boundary-prop")))
+    c_multi_prop = asyncio.run(within(seed_corr("ret-multi-prop")))
+    c_late_corr = asyncio.run(within(seed_corr("ret-late-corr")))
+    c_fully_expired = asyncio.run(within(seed_corr("ret-fully-expired")))
+
+    for c in (
+        c_active_prop,
+        c_late_prop,
+        c_boundary_prop,
+        c_multi_prop,
+        c_fully_expired,
+    ):
+        improvements.transition_correction(
+            c.public_id, "resolved", at=corr_old_terminal
+        )
+    improvements.transition_correction(
+        c_late_corr.public_id, "resolved", at=corr_recent_terminal
+    )
+
+    iso = lambda dt: dt.isoformat(timespec="microseconds")
+    with closing(connect("agent")) as db, db:
+        p_active = _seed_proposal(
+            db,
+            public_id="IMP-011",
+            state="pending",
+            created_at=iso(old_created),
+        )
+        p_recent = _seed_proposal(
+            db,
+            public_id="IMP-012",
+            state="applied",
+            created_at=iso(old_created),
+            terminal_at=iso(prop_terminal_recent),
+        )
+        p_boundary = _seed_proposal(
+            db,
+            public_id="IMP-013",
+            state="rolled_back",
+            created_at=iso(old_created),
+            terminal_at=iso(prop_terminal_boundary),
+        )
+        p_old = _seed_proposal(
+            db,
+            public_id="IMP-014",
+            state="failed",
+            created_at=iso(old_created),
+            terminal_at=iso(prop_terminal_very_old),
+        )
+        p_expired = _seed_proposal(
+            db,
+            public_id="IMP-015",
+            state="dismissed",
+            created_at=iso(old_created),
+            terminal_at=iso(prop_terminal_expired),
+        )
+        for pid, cid in (
+            (p_active, c_active_prop.id),
+            (p_recent, c_late_prop.id),
+            (p_boundary, c_boundary_prop.id),
+            # Multi-linked correction: one very old terminal proposal + one recent terminal proposal
+            (p_old, c_multi_prop.id),
+            (p_recent, c_multi_prop.id),
+            # Recent correction linked to an old terminal proposal (later of the two is correction)
+            (p_old, c_late_corr.id),
+            # Both correction and linked proposal terminal > 365 days ago -> eligible for prune
+            (p_expired, c_fully_expired.id),
+        ):
+            db.execute(
+                """INSERT INTO improvement_proposal_evidence (
+                    proposal_id, proposal_revision, correction_id
+                ) VALUES (?, 1, ?)""",
+                (pid, cid),
+            )
+        # Old batch (> 365d) should prune without deleting proposals or revisions.
+        bid = db.execute(
+            """INSERT INTO improvement_batches (
+                public_id, slot, trigger_kind, delivery_state, summary, created_at
+            ) VALUES ('BAT-OLD', '2025-W40', 'scheduled', 'sent', 'Old batch', ?)""",
+            (iso(now - timedelta(days=366)),),
+        ).lastrowid
+        db.execute(
+            """INSERT INTO improvement_batch_items (
+                batch_id, position, proposal_id, proposal_revision
+            ) VALUES (?, 1, ?, 1)""",
+            (bid, p_recent),
+        )
+
+    pruned = improvements.prune(at=now)
+    assert pruned == 1
+
+    for kept in (
+        c_active_prop,
+        c_late_prop,
+        c_boundary_prop,
+        c_multi_prop,
+        c_late_corr,
+    ):
+        assert improvements.get_correction(kept.public_id) is not None, kept.class_key
+    assert improvements.get_correction(c_fully_expired.public_id) is None
+
+    # Still-retained evidence was NOT cascaded away early.
+    detail_recent = improvements.get_proposal("IMP-012")
+    assert detail_recent is not None
+    assert {e["id"] for e in detail_recent["evidence"]} == {
+        c_late_prop.public_id,
+        c_multi_prop.public_id,
+    }
+    detail_boundary = improvements.get_proposal("IMP-013")
+    assert detail_boundary is not None
+    assert [e["id"] for e in detail_boundary["evidence"]] == [c_boundary_prop.public_id]
+    # Old batch was pruned, while its proposal & revision stayed intact.
+    assert improvements.get_batch("BAT-OLD") is None
+
+
+def test_proposal_detail_returns_newest_50_transitions_chronologically_with_latest_facts():
+    from nm_svc_agent.main_api import router
+
+    now = "2026-12-21T12:00:00.000000+00:00"
+    asyncio.run(within(setup()))
+
+    with closing(connect("agent")) as db, db:
+        pid = _seed_proposal(db, public_id="IMP-020", revision=1, created_at=now)
+        # Transition 1 carries old failed PR facts; transitions 2..54 are intermediate;
+        # transition 55 carries the newest green PR and memory facts.
+        for i in range(1, 56):
+            if i == 1:
+                pr_num, sha, verdict, ci = 77, "oldsha000001", "fail", "failing"
+                mem_id, mem_rev = None, None
+            elif i == 55:
+                pr_num, sha, verdict, ci = 77, "newsha000055", "pass", "green"
+                mem_id, mem_rev = "mem-55", "rev-55"
+            else:
+                pr_num = sha = verdict = ci = mem_id = mem_rev = None
+            db.execute(
+                """INSERT INTO improvement_transitions (
+                    proposal_id, proposal_revision, actor, from_state, to_state,
+                    memory_id, memory_revision, pr_number, pr_head_sha,
+                    review_verdict, ci_state, result, detail, created_at
+                ) VALUES (?, 1, 'agent', 'pending', 'review_ready', ?, ?, ?, ?, ?, ?, 'done', ?, ?)""",
+                (pid, mem_id, mem_rev, pr_num, sha, verdict, ci, f"step-{i}", now),
+            )
+        # Also verify evidence_truncated when > 50 corrections are linked.
+        for i in range(1, 53):
+            cid = db.execute(
+                """INSERT INTO improvement_corrections (
+                    public_id, source, event_id, channel, event_at, actor,
+                    area, severity, class_key, summary, expected,
+                    confirmed, state, created_at, terminal_at
+                ) VALUES (?, 'self_observed', ?, 'host', ?, 'agent', 'code', 'low', ?, 's', 'e', 0, 'linked', ?, NULL)""",
+                (f"COR-{i:03d}", f"ev-{i}", now, f"k-{i}", now),
+            ).lastrowid
+            db.execute(
+                """INSERT INTO improvement_proposal_evidence (
+                    proposal_id, proposal_revision, correction_id
+                ) VALUES (?, 1, ?)""",
+                (pid, cid),
+            )
+
+    detail = improvements.get_proposal("IMP-020")
+    assert detail is not None
+    assert len(detail["transitions"]) == 50
+    assert [t["detail"] for t in detail["transitions"]] == [
+        f"step-{i}" for i in range(6, 56)
+    ]
+    assert detail["pr"] is not None
+    assert detail["pr"]["head_sha"] == "newsha000055"
+    assert detail["pr"]["review_verdict"] == "pass"
+    assert detail["pr"]["ci_state"] == "green"
+    assert detail["memory"] == {"entry_id": "mem-55", "revision": "rev-55"}
+    assert detail["transitions_truncated"] is True
+    assert detail["transitions_next_before"] == detail["transitions"][0]["id"]
+    assert len(detail["evidence"]) == 50
+    assert detail["evidence_truncated"] is True
+
+    # Honest continuation cursor reads older transitions chronologically while keeping newest PR/memory facts.
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        older = client.get(
+            f"/agent/api/improvements/proposals/IMP-020?transitions_before={detail['transitions_next_before']}"
+        ).json()
+    assert [t["detail"] for t in older["transitions"]] == [
+        f"step-{i}" for i in range(1, 6)
+    ]
+    assert older["transitions_truncated"] is False
+    assert older["transitions_next_before"] is None
+    assert older["pr"]["head_sha"] == "newsha000055"
+    assert older["memory"] == {"entry_id": "mem-55", "revision": "rev-55"}
+
+
+def test_oversized_stored_documents_refused_before_diff_computation(monkeypatch):
+    import difflib
+
+    from nm_svc_agent.main_api import router
+
+    now = "2026-12-21T12:00:00.000000+00:00"
+    # Multi-byte UTF-8: 9,000 chars < 16,384 chars, but 18,000 UTF-8 bytes > 16 KiB.
+    multibyte_over = "é" * 9000
+    assert len(multibyte_over) < improvements.MAX_DOCUMENT_BYTES
+    assert len(multibyte_over.encode("utf-8")) > improvements.MAX_DOCUMENT_BYTES
+
+    # 1. Write validation refuses > 16 KiB UTF-8 and secret-like content.
+    for kwargs in (
+        {"before_document": multibyte_over},
+        {"after_document": multibyte_over},
+        {"diff": multibyte_over},
+    ):
+        with pytest.raises(ImprovementError) as exc:
+            improvements.validate_revision_documents(**kwargs)
+        assert exc.value.code == "field_too_large"
+    with pytest.raises(ImprovementError) as exc:
+        improvements.validate_revision_documents(
+            after_document="token=sk-1234567890abcdef1234"
+        )
+    assert exc.value.code == "secret_detected"
+
+    # 2. Schema CHECK enforces UTF-8 byte limits directly at SQLite layer.
+    with closing(connect("agent")) as db:
+        for bad_field in ("before_document", "after_document", "diff"):
+            with pytest.raises(sqlite3.IntegrityError), db:
+                _seed_proposal(
+                    db,
+                    public_id=f"IMP-BAD-{bad_field[:3]}",
+                    created_at=now,
+                    **{bad_field: multibyte_over},
+                )
+
+    # 3. Defensive read refusal on legacy/fixture oversize BEFORE splitlines / unified_diff.
+    oversized_before = "a" * (improvements.MAX_DOCUMENT_BYTES + 100)
+    oversized_after = "b" * (improvements.MAX_DOCUMENT_BYTES + 100)
+    with closing(connect("agent")) as db, db:
+        db.execute("PRAGMA ignore_check_constraints=ON")
+        _seed_proposal(
+            db,
+            public_id="IMP-030",
+            revision=1,
+            before_document=oversized_before,
+            after_document=oversized_after,
+            diff=None,
+            created_at=now,
+        )
+        _seed_proposal(
+            db,
+            public_id="IMP-031",
+            revision=1,
+            before_document="ok",
+            after_document="ok2",
+            diff="d" * (improvements.MAX_DIFF_BYTES + 10),
+            created_at=now,
+        )
+
+    diff_called = False
+
+    def fail_if_called(*args, **kwargs):
+        nonlocal diff_called
+        diff_called = True
+        return iter(())
+
+    monkeypatch.setattr(difflib, "unified_diff", fail_if_called)
+
+    for pid_str in ("IMP-030", "IMP-031"):
+        with pytest.raises(ImprovementError) as raised:
+            improvements.get_proposal(pid_str)
+        assert raised.value.code == "field_too_large"
+    assert diff_called is False
+
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        resp = client.get("/agent/api/improvements/proposals/IMP-030")
+        assert resp.status_code == 422
+        assert resp.json()["code"] == "field_too_large"
+    assert diff_called is False
+
+
+def test_computed_diff_streams_without_materializing_unbounded_output(monkeypatch):
+    import difflib
+
+    now = "2026-12-21T12:00:00.000000+00:00"
+    before_doc = "\n".join(f"before-{i:04d}-é" for i in range(900))
+    after_doc = "\n".join(f"after--{i:04d}-é" for i in range(900))
+    assert len(before_doc.encode("utf-8")) <= improvements.MAX_DOCUMENT_BYTES
+    assert len(after_doc.encode("utf-8")) <= improvements.MAX_DOCUMENT_BYTES
+
+    with closing(connect("agent")) as db, db:
+        _seed_proposal(
+            db,
+            public_id="IMP-032",
+            revision=1,
+            before_document=before_doc,
+            after_document=after_doc,
+            diff=None,
+            created_at=now,
+        )
+
+    real_unified_diff = difflib.unified_diff
+    total_available = sum(
+        1
+        for _ in real_unified_diff(
+            before_doc.splitlines(), after_doc.splitlines(), lineterm=""
+        )
+    )
+    yielded = 0
+
+    def counting_diff(*args, **kwargs):
+        nonlocal yielded
+        for line in real_unified_diff(*args, **kwargs):
+            yielded += 1
+            yield line
+
+    monkeypatch.setattr(difflib, "unified_diff", counting_diff)
+
+    detail = improvements.get_proposal("IMP-032")
+    assert detail is not None
+    assert detail["diff_truncated"] is True
+    assert len(detail["diff"].encode("utf-8")) <= improvements.MAX_DIFF_BYTES
+    assert yielded < total_available

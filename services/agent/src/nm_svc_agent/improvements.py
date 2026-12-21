@@ -140,19 +140,44 @@ _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS improvement_proposals (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         public_id TEXT NOT NULL UNIQUE,
-        revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+        current_revision INTEGER NOT NULL DEFAULT 1 CHECK (current_revision >= 1),
         state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN (
             'pending', 'needs_revision', 'blocked', 'blocked_engine_feature',
             'approved', 'review_ready', 'applied', 'failed', 'rolled_back', 'dismissed'
         )),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        terminal_at TEXT,
+        CHECK (
+            (state IN (
+                'pending', 'needs_revision', 'blocked', 'blocked_engine_feature',
+                'approved', 'review_ready'
+            ) AND terminal_at IS NULL)
+            OR (state IN ('applied', 'failed', 'rolled_back', 'dismissed') AND terminal_at IS NOT NULL)
+        )
+    )""",
+    """CREATE INDEX IF NOT EXISTS improvement_proposals_state
+        ON improvement_proposals(state, id DESC)""",
+    """CREATE INDEX IF NOT EXISTS improvement_proposals_terminal
+        ON improvement_proposals(state, terminal_at)
+        WHERE terminal_at IS NOT NULL""",
+    f"""CREATE TABLE IF NOT EXISTS improvement_proposal_revisions (
+        proposal_id INTEGER NOT NULL REFERENCES improvement_proposals(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL CHECK (revision >= 1),
         target_kind TEXT NOT NULL CHECK (target_kind IN ('memory', 'skill', 'role', 'prompt', 'code')),
         target_name TEXT NOT NULL CHECK (length(target_name) > 0),
         title TEXT NOT NULL CHECK (length(title) > 0),
         rationale TEXT NOT NULL,
         expected_benefit TEXT NOT NULL DEFAULT '',
-        before_document TEXT,
-        after_document TEXT,
-        diff TEXT,
+        before_document TEXT CHECK (
+            before_document IS NULL OR length(CAST(before_document AS BLOB)) <= {MAX_DOCUMENT_BYTES}
+        ),
+        after_document TEXT CHECK (
+            after_document IS NULL OR length(CAST(after_document AS BLOB)) <= {MAX_DOCUMENT_BYTES}
+        ),
+        diff TEXT CHECK (
+            diff IS NULL OR length(CAST(diff AS BLOB)) <= {MAX_DIFF_BYTES}
+        ),
         base_revision TEXT,
         content_hash TEXT NOT NULL DEFAULT '',
         risk TEXT NOT NULL DEFAULT 'low' CHECK (risk IN ('low', 'medium', 'high')),
@@ -162,20 +187,40 @@ _SCHEMA = (
         rollback_plan TEXT NOT NULL DEFAULT '',
         approval_command TEXT,
         created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+        PRIMARY KEY (proposal_id, revision)
     )""",
-    """CREATE INDEX IF NOT EXISTS improvement_proposals_state
-        ON improvement_proposals(state, id DESC)""",
-    """CREATE INDEX IF NOT EXISTS improvement_proposals_target
-        ON improvement_proposals(target_kind, id DESC)""",
+    """CREATE INDEX IF NOT EXISTS improvement_proposal_revisions_target
+        ON improvement_proposal_revisions(target_kind, proposal_id DESC, revision DESC)""",
+    """CREATE TRIGGER IF NOT EXISTS improvement_proposal_revisions_immutable
+        BEFORE UPDATE ON improvement_proposal_revisions
+        BEGIN
+            SELECT RAISE(ABORT, 'improvement_proposal_revisions rows are immutable');
+        END""",
+    """CREATE TRIGGER IF NOT EXISTS improvement_proposals_current_revision_exists
+        BEFORE UPDATE OF current_revision ON improvement_proposals
+        WHEN NOT EXISTS (
+            SELECT 1 FROM improvement_proposal_revisions
+            WHERE proposal_id = NEW.id AND revision = NEW.current_revision
+        )
+        BEGIN
+            SELECT RAISE(ABORT, 'current_revision must reference an existing proposal revision');
+        END""",
     """CREATE TABLE IF NOT EXISTS improvement_proposal_evidence (
-        proposal_id INTEGER NOT NULL REFERENCES improvement_proposals(id) ON DELETE CASCADE,
+        proposal_id INTEGER NOT NULL,
         proposal_revision INTEGER NOT NULL CHECK (proposal_revision >= 1),
         correction_id INTEGER NOT NULL REFERENCES improvement_corrections(id) ON DELETE CASCADE,
-        PRIMARY KEY (proposal_id, proposal_revision, correction_id)
+        PRIMARY KEY (proposal_id, proposal_revision, correction_id),
+        FOREIGN KEY (proposal_id, proposal_revision)
+            REFERENCES improvement_proposal_revisions(proposal_id, revision)
+            ON DELETE CASCADE
     )""",
     """CREATE INDEX IF NOT EXISTS improvement_proposal_evidence_correction
         ON improvement_proposal_evidence(correction_id)""",
+    """CREATE TRIGGER IF NOT EXISTS improvement_proposal_evidence_immutable
+        BEFORE UPDATE ON improvement_proposal_evidence
+        BEGIN
+            SELECT RAISE(ABORT, 'improvement_proposal_evidence rows are immutable');
+        END""",
     """CREATE TABLE IF NOT EXISTS improvement_batches (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         public_id TEXT NOT NULL UNIQUE,
@@ -192,16 +237,19 @@ _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS improvement_batch_items (
         batch_id INTEGER NOT NULL REFERENCES improvement_batches(id) ON DELETE CASCADE,
         position INTEGER NOT NULL CHECK (position >= 1),
-        proposal_id INTEGER NOT NULL REFERENCES improvement_proposals(id) ON DELETE CASCADE,
+        proposal_id INTEGER NOT NULL,
         proposal_revision INTEGER NOT NULL CHECK (proposal_revision >= 1),
         PRIMARY KEY (batch_id, position),
-        UNIQUE (batch_id, proposal_id)
+        UNIQUE (batch_id, proposal_id),
+        FOREIGN KEY (proposal_id, proposal_revision)
+            REFERENCES improvement_proposal_revisions(proposal_id, revision)
+            ON DELETE CASCADE
     )""",
     """CREATE INDEX IF NOT EXISTS improvement_batch_items_proposal
         ON improvement_batch_items(proposal_id, proposal_revision)""",
     """CREATE TABLE IF NOT EXISTS improvement_transitions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        proposal_id INTEGER NOT NULL REFERENCES improvement_proposals(id) ON DELETE CASCADE,
+        proposal_id INTEGER NOT NULL,
         proposal_revision INTEGER NOT NULL CHECK (proposal_revision >= 1),
         actor TEXT NOT NULL CHECK (actor IN ('operator', 'agent', 'system')),
         operator_event_id TEXT,
@@ -222,10 +270,18 @@ _SCHEMA = (
         result TEXT NOT NULL DEFAULT 'done' CHECK (result IN ('done', 'failed', 'stale', 'unknown', 'refused')),
         detail TEXT NOT NULL DEFAULT '',
         rollback_of_id INTEGER REFERENCES improvement_transitions(id),
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (proposal_id, proposal_revision)
+            REFERENCES improvement_proposal_revisions(proposal_id, revision)
+            ON DELETE CASCADE
     )""",
     """CREATE INDEX IF NOT EXISTS improvement_transitions_proposal
-        ON improvement_transitions(proposal_id, id)""",
+        ON improvement_transitions(proposal_id, id DESC)""",
+    """CREATE TRIGGER IF NOT EXISTS improvement_transitions_append_only
+        BEFORE UPDATE ON improvement_transitions
+        BEGIN
+            SELECT RAISE(ABORT, 'improvement_transitions rows are append-only');
+        END""",
 )
 
 
@@ -465,42 +521,99 @@ def _row_to_correction(row) -> Correction:
     )
 
 
+def _parse_utc_dt(value: object) -> datetime | None:
+    if type(value) is not str or not value or len(value) > 64:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(UTC)
+
+
+def _delete_ids(db, table: str, ids: list[int]) -> int:
+    deleted = 0
+    for start in range(0, len(ids), 400):
+        chunk = ids[start : start + 400]
+        marks = ",".join("?" for _ in chunk)
+        deleted += db.execute(
+            f"DELETE FROM {table} WHERE id IN ({marks})", chunk
+        ).rowcount
+    return deleted
+
+
 def _prune_db(db, *, at: datetime | None = None) -> int:
     if at is not None and (not isinstance(at, datetime) or at.tzinfo is None):
         raise ImprovementError("invalid_params", "timestamp must be timezone-aware")
-    cutoff = _utc_now(
-        (datetime.now(UTC) if at is None else at.astimezone(UTC)) - CORRECTION_RETENTION
-    )
-    if _table_exists(db, "improvement_proposal_evidence") and _table_exists(
-        db, "improvement_proposals"
+    now_utc = datetime.now(UTC) if at is None else at.astimezone(UTC)
+    cutoff_dt = now_utc - CORRECTION_RETENTION
+
+    candidates = db.execute(
+        """SELECT id, terminal_at
+           FROM improvement_corrections
+           WHERE state IN ('resolved', 'dismissed')
+             AND terminal_at IS NOT NULL"""
+    ).fetchall()
+
+    linked_proposals: dict[int, list[tuple[str, str | None]]] = {}
+    if (
+        candidates
+        and _table_exists(db, "improvement_proposal_evidence")
+        and _table_exists(db, "improvement_proposals")
     ):
-        pruned = db.execute(
-            """DELETE FROM improvement_corrections
-            WHERE state IN ('resolved', 'dismissed')
-              AND terminal_at IS NOT NULL
-              AND terminal_at < ?
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM improvement_proposal_evidence e
-                  JOIN improvement_proposals p ON p.id = e.proposal_id
-                  WHERE e.correction_id = improvement_corrections.id
-                    AND p.state NOT IN ('applied', 'failed', 'rolled_back', 'dismissed')
-              )""",
-            (cutoff,),
-        ).rowcount
-    else:
-        pruned = db.execute(
-            """DELETE FROM improvement_corrections
-            WHERE state IN ('resolved', 'dismissed')
-              AND terminal_at IS NOT NULL
-              AND terminal_at < ?""",
-            (cutoff,),
-        ).rowcount
+        cand_ids = [row["id"] for row in candidates]
+        for start in range(0, len(cand_ids), 400):
+            chunk = cand_ids[start : start + 400]
+            marks = ",".join("?" for _ in chunk)
+            for link in db.execute(
+                f"""SELECT DISTINCT e.correction_id, p.id AS pid, p.state, p.terminal_at
+                    FROM improvement_proposal_evidence e
+                    JOIN improvement_proposals p ON p.id = e.proposal_id
+                    WHERE e.correction_id IN ({marks})""",
+                chunk,
+            ).fetchall():
+                linked_proposals.setdefault(link["correction_id"], []).append(
+                    (link["state"], link["terminal_at"])
+                )
+
+    expired_corrections: list[int] = []
+    for row in candidates:
+        corr_terminal = _parse_utc_dt(row["terminal_at"])
+        if corr_terminal is None:
+            continue
+        effective_terminal = corr_terminal
+        keep = False
+        for prop_state, prop_terminal_raw in linked_proposals.get(row["id"], ()):
+            if prop_state not in TERMINAL_PROPOSAL_STATES:
+                keep = True
+                break
+            prop_terminal = _parse_utc_dt(prop_terminal_raw)
+            if prop_terminal is None:
+                keep = True
+                break
+            effective_terminal = max(effective_terminal, prop_terminal)
+        if not keep and effective_terminal < cutoff_dt:
+            expired_corrections.append(row["id"])
+
+    pruned = (
+        _delete_ids(db, "improvement_corrections", expired_corrections)
+        if expired_corrections
+        else 0
+    )
+
     if _table_exists(db, "improvement_batches"):
-        db.execute(
-            "DELETE FROM improvement_batches WHERE created_at < ?",
-            (cutoff,),
-        )
+        expired_batches = [
+            row["id"]
+            for row in db.execute(
+                "SELECT id, created_at FROM improvement_batches"
+            ).fetchall()
+            if (created_dt := _parse_utc_dt(row["created_at"])) is not None
+            and created_dt < cutoff_dt
+        ]
+        if expired_batches:
+            _delete_ids(db, "improvement_batches", expired_batches)
     return pruned
 
 
@@ -719,6 +832,41 @@ def transition_correction(
         return _row_to_correction(updated)
 
 
+def _check_utf8_bytes(value: object, field: str, max_bytes: int) -> str | None:
+    if value is None:
+        return None
+    if type(value) is not str:
+        raise ImprovementError("invalid_params", f"{field} must be a string")
+    # Every UTF-8 character encodes to >= 1 byte, so reject huge strings in O(1).
+    if len(value) > max_bytes or len(value.encode("utf-8")) > max_bytes:
+        raise ImprovementError(
+            "field_too_large", f"{field} exceeds {max_bytes} UTF-8 bytes"
+        )
+    return value
+
+
+def validate_revision_documents(
+    *,
+    before_document: str | None = None,
+    after_document: str | None = None,
+    diff: str | None = None,
+) -> tuple[str | None, str | None, str | None]:
+    """Validate bounded UTF-8 byte limits and secret absence for revision documents."""
+    before = _check_utf8_bytes(before_document, "before_document", MAX_DOCUMENT_BYTES)
+    after = _check_utf8_bytes(after_document, "after_document", MAX_DOCUMENT_BYTES)
+    stored_diff = _check_utf8_bytes(diff, "diff", MAX_DIFF_BYTES)
+    for field, text in (
+        ("before_document", before),
+        ("after_document", after),
+        ("diff", stored_diff),
+    ):
+        if text is not None and _has_secret(text):
+            raise ImprovementError(
+                "secret_detected", f"{field} holds a secret-like or sensitive value"
+            )
+    return before, after, stored_diff
+
+
 def _truncate_utf8(value: str | None, max_bytes: int) -> tuple[str | None, bool]:
     if value is None:
         return None, False
@@ -780,21 +928,38 @@ def _compute_diff(
     before: str | None,
     after: str | None,
     target_name: str,
-) -> str | None:
+) -> tuple[str | None, bool]:
+    """Return `(diff_text, truncated)` with strict pre-diff byte bounds and streaming cap."""
+    _check_utf8_bytes(stored_diff, "diff", MAX_DIFF_BYTES)
+    _check_utf8_bytes(before, "before_document", MAX_DOCUMENT_BYTES)
+    _check_utf8_bytes(after, "after_document", MAX_DOCUMENT_BYTES)
     if stored_diff is not None and stored_diff != "":
-        return stored_diff
+        return stored_diff, False
     if before is None or after is None:
-        return stored_diff
-    lines = list(
-        difflib.unified_diff(
-            before.splitlines(),
-            after.splitlines(),
-            fromfile=f"a/{target_name}",
-            tofile=f"b/{target_name}",
-            lineterm="",
-        )
-    )
-    return "\n".join(lines) if lines else ""
+        return stored_diff, False
+    chunks: list[str] = []
+    used = 0
+    truncated = False
+    for line in difflib.unified_diff(
+        before.splitlines(),
+        after.splitlines(),
+        fromfile=f"a/{target_name}",
+        tofile=f"b/{target_name}",
+        lineterm="",
+    ):
+        piece = line if not chunks else "\n" + line
+        piece_bytes = len(piece.encode("utf-8"))
+        if used + piece_bytes > MAX_DIFF_BYTES:
+            remaining = MAX_DIFF_BYTES - used
+            if remaining > 0:
+                prefix, _ = _truncate_utf8(piece, remaining)
+                if prefix:
+                    chunks.append(prefix)
+            truncated = True
+            break
+        chunks.append(piece)
+        used += piece_bytes
+    return ("".join(chunks) if chunks else ""), truncated
 
 
 def _validate_page_args(limit: int, before: int | None) -> None:
@@ -919,6 +1084,7 @@ def _batch_items(db, batch_id: int) -> list[dict[str, object]]:
     if not (
         _table_exists(db, "improvement_batch_items")
         and _table_exists(db, "improvement_proposals")
+        and _table_exists(db, "improvement_proposal_revisions")
     ):
         return []
     rows = db.execute(
@@ -926,14 +1092,16 @@ def _batch_items(db, batch_id: int) -> list[dict[str, object]]:
                bi.position,
                bi.proposal_revision,
                p.public_id,
-               p.title,
-               p.target_kind,
-               p.target_name,
                p.state,
-               p.risk,
-               p.approval_command
+               r.title,
+               r.target_kind,
+               r.target_name,
+               r.risk,
+               r.approval_command
            FROM improvement_batch_items bi
            JOIN improvement_proposals p ON p.id = bi.proposal_id
+           JOIN improvement_proposal_revisions r
+             ON r.proposal_id = bi.proposal_id AND r.revision = bi.proposal_revision
            WHERE bi.batch_id = ?
            ORDER BY bi.position ASC
            LIMIT ?""",
@@ -1049,7 +1217,7 @@ def list_proposals(
     limit: int = 20,
     before: int | None = None,
 ) -> dict[str, object]:
-    """Bounded, newest-first proposal list with state counts and cursor."""
+    """Bounded, newest-first proposal list reading each proposal's current revision."""
     if state is not None and (type(state) is not str or state not in PROPOSAL_STATES):
         raise ImprovementError("invalid_params", "unsupported proposal state")
     if target_kind is not None and (
@@ -1061,29 +1229,37 @@ def list_proposals(
     clauses: list[str] = []
     params: list[object] = []
     if state is not None:
-        clauses.append("state=?")
+        clauses.append("p.state=?")
         params.append(state)
     if target_kind is not None:
-        clauses.append("target_kind=?")
+        clauses.append("r.target_kind=?")
         params.append(target_kind)
     if before is not None:
-        clauses.append("id<?")
+        clauses.append("p.id<?")
         params.append(before)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     params.append(limit + 1)
 
     with closing(connect("agent")) as db, transaction(db):
-        if not _table_exists(db, "improvement_proposals"):
+        if not (
+            _table_exists(db, "improvement_proposals")
+            and _table_exists(db, "improvement_proposal_revisions")
+        ):
             return {
                 "proposals": [],
                 "counts": _empty_counts(),
                 "next_before": None,
             }
         counts = _empty_counts()
-        count_where = "WHERE target_kind=?" if target_kind is not None else ""
+        count_where = "WHERE r.target_kind=?" if target_kind is not None else ""
         count_params = (target_kind,) if target_kind is not None else ()
         for row in db.execute(
-            f"SELECT state, COUNT(*) AS n FROM improvement_proposals {count_where} GROUP BY state",
+            f"""SELECT p.state, COUNT(*) AS n
+                FROM improvement_proposals p
+                JOIN improvement_proposal_revisions r
+                  ON r.proposal_id = p.id AND r.revision = p.current_revision
+                {count_where}
+                GROUP BY p.state""",
             count_params,
         ).fetchall():
             counts["all"] += row["n"]
@@ -1092,12 +1268,15 @@ def list_proposals(
 
         rows = db.execute(
             f"""SELECT
-                    id, public_id, revision, state, target_kind, target_name,
-                    title, rationale, risk, privacy_check, approval_command,
-                    created_at, updated_at
-                FROM improvement_proposals
+                    p.id, p.public_id, p.current_revision AS revision, p.state,
+                    p.created_at, p.updated_at,
+                    r.target_kind, r.target_name, r.title, r.rationale,
+                    r.risk, r.privacy_check, r.approval_command
+                FROM improvement_proposals p
+                JOIN improvement_proposal_revisions r
+                  ON r.proposal_id = p.id AND r.revision = p.current_revision
                 {where}
-                ORDER BY id DESC
+                ORDER BY p.id DESC
                 LIMIT ?""",
             params,
         ).fetchall()
@@ -1160,12 +1339,32 @@ def list_proposals(
         }
 
 
-def get_proposal(public_id: str) -> dict[str, object] | None:
-    """Read one proposal with bounded documents/diff, evidence, batch, PR, and transitions."""
+def get_proposal(
+    public_id: str,
+    *,
+    revision: int | None = None,
+    transitions_before: int | None = None,
+) -> dict[str, object] | None:
+    """Read one proposal (current revision by default, or an exact immutable revision).
+
+    Returns bounded documents/diff, revision-bound evidence, latest batch ref,
+    newest bounded transitions ordered chronologically with continuation metadata,
+    and PR/memory facts derived from the newest transition window.
+    """
     if type(public_id) is not str or not _PROPOSAL_ID_RE.fullmatch(public_id):
         raise ImprovementError("invalid_params", "invalid proposal id")
+    if revision is not None and (type(revision) is not int or revision < 1):
+        raise ImprovementError("invalid_params", "invalid proposal revision")
+    if transitions_before is not None and (
+        type(transitions_before) is not int or transitions_before < 1
+    ):
+        raise ImprovementError("invalid_params", "invalid transitions cursor")
+
     with closing(connect("agent")) as db, transaction(db):
-        if not _table_exists(db, "improvement_proposals"):
+        if not (
+            _table_exists(db, "improvement_proposals")
+            and _table_exists(db, "improvement_proposal_revisions")
+        ):
             return None
         row = db.execute(
             "SELECT * FROM improvement_proposals WHERE public_id=?", (public_id,)
@@ -1173,21 +1372,81 @@ def get_proposal(public_id: str) -> dict[str, object] | None:
         if row is None:
             return None
 
-        before_doc, before_truncated = _truncate_utf8(
-            row["before_document"], MAX_DOCUMENT_BYTES
+        target_revision = row["current_revision"] if revision is None else revision
+        rev_row = db.execute(
+            """SELECT
+                   proposal_id, revision, target_kind, target_name, title,
+                   rationale, expected_benefit,
+                   length(CAST(before_document AS BLOB)) AS before_bytes,
+                   CASE
+                       WHEN before_document IS NOT NULL
+                            AND length(CAST(before_document AS BLOB)) > ?
+                       THEN NULL
+                       ELSE before_document
+                   END AS before_document,
+                   length(CAST(after_document AS BLOB)) AS after_bytes,
+                   CASE
+                       WHEN after_document IS NOT NULL
+                            AND length(CAST(after_document AS BLOB)) > ?
+                       THEN NULL
+                       ELSE after_document
+                   END AS after_document,
+                   length(CAST(diff AS BLOB)) AS diff_bytes,
+                   CASE
+                       WHEN diff IS NOT NULL
+                            AND length(CAST(diff AS BLOB)) > ?
+                       THEN NULL
+                       ELSE diff
+                   END AS diff,
+                   base_revision, content_hash, risk, risk_notes,
+                   checks_json, privacy_check, rollback_plan, approval_command,
+                   created_at
+               FROM improvement_proposal_revisions
+               WHERE proposal_id = ? AND revision = ?""",
+            (
+                MAX_DOCUMENT_BYTES,
+                MAX_DOCUMENT_BYTES,
+                MAX_DIFF_BYTES,
+                row["id"],
+                target_revision,
+            ),
+        ).fetchone()
+        if rev_row is None:
+            return None
+
+        if (
+            rev_row["before_bytes"] is not None
+            and rev_row["before_bytes"] > MAX_DOCUMENT_BYTES
+        ):
+            raise ImprovementError(
+                "field_too_large",
+                f"before_document exceeds {MAX_DOCUMENT_BYTES} UTF-8 bytes",
+            )
+        if (
+            rev_row["after_bytes"] is not None
+            and rev_row["after_bytes"] > MAX_DOCUMENT_BYTES
+        ):
+            raise ImprovementError(
+                "field_too_large",
+                f"after_document exceeds {MAX_DOCUMENT_BYTES} UTF-8 bytes",
+            )
+        if rev_row["diff_bytes"] is not None and rev_row["diff_bytes"] > MAX_DIFF_BYTES:
+            raise ImprovementError(
+                "field_too_large",
+                f"diff exceeds {MAX_DIFF_BYTES} UTF-8 bytes",
+            )
+
+        before_doc = rev_row["before_document"]
+        after_doc = rev_row["after_document"]
+        diff_text, diff_truncated = _compute_diff(
+            rev_row["diff"],
+            before_doc,
+            after_doc,
+            rev_row["target_name"],
         )
-        after_doc, after_truncated = _truncate_utf8(
-            row["after_document"], MAX_DOCUMENT_BYTES
-        )
-        raw_diff = _compute_diff(
-            row["diff"],
-            row["before_document"],
-            row["after_document"],
-            row["target_name"],
-        )
-        diff_text, diff_truncated = _truncate_utf8(raw_diff, MAX_DIFF_BYTES)
 
         evidence: list[dict[str, object]] = []
+        evidence_truncated = False
         if _table_exists(db, "improvement_proposal_evidence") and _table_exists(
             db, "improvement_corrections"
         ):
@@ -1198,11 +1457,12 @@ def get_proposal(public_id: str) -> dict[str, object] | None:
                    WHERE e.proposal_id = ? AND e.proposal_revision = ?
                    ORDER BY c.id DESC
                    LIMIT ?""",
-                (row["id"], row["revision"], MAX_EVIDENCE_ITEMS),
+                (row["id"], target_revision, MAX_EVIDENCE_ITEMS + 1),
             ).fetchall()
+            evidence_truncated = len(ev_rows) > MAX_EVIDENCE_ITEMS
             evidence = [
                 _correction_view(ev, linked_proposals=[row["public_id"]])
-                for ev in ev_rows
+                for ev in ev_rows[:MAX_EVIDENCE_ITEMS]
             ]
 
         batch_summary: dict[str, object] | None = None
@@ -1233,46 +1493,79 @@ def get_proposal(public_id: str) -> dict[str, object] | None:
                 }
 
         transitions: list[dict[str, object]] = []
+        transitions_truncated = False
+        transitions_next_before: int | None = None
+        facts_window: list[dict[str, object]] = []
         if _table_exists(db, "improvement_transitions"):
-            tr_rows = db.execute(
-                """SELECT *
-                   FROM improvement_transitions
-                   WHERE proposal_id = ?
-                   ORDER BY id ASC
-                   LIMIT ?""",
-                (row["id"], MAX_TRANSITION_ITEMS),
-            ).fetchall()
-            transitions = [_transition_view(tr) for tr in tr_rows]
+            if transitions_before is None:
+                tr_rows = db.execute(
+                    """SELECT *
+                       FROM improvement_transitions
+                       WHERE proposal_id = ?
+                       ORDER BY id DESC
+                       LIMIT ?""",
+                    (row["id"], MAX_TRANSITION_ITEMS + 1),
+                ).fetchall()
+                transitions_truncated = len(tr_rows) > MAX_TRANSITION_ITEMS
+                window = list(reversed(tr_rows[:MAX_TRANSITION_ITEMS]))
+                transitions = [_transition_view(tr) for tr in window]
+                facts_window = transitions
+            else:
+                tr_rows = db.execute(
+                    """SELECT *
+                       FROM improvement_transitions
+                       WHERE proposal_id = ? AND id < ?
+                       ORDER BY id DESC
+                       LIMIT ?""",
+                    (row["id"], transitions_before, MAX_TRANSITION_ITEMS + 1),
+                ).fetchall()
+                transitions_truncated = len(tr_rows) > MAX_TRANSITION_ITEMS
+                window = list(reversed(tr_rows[:MAX_TRANSITION_ITEMS]))
+                transitions = [_transition_view(tr) for tr in window]
+                newest_rows = db.execute(
+                    """SELECT *
+                       FROM improvement_transitions
+                       WHERE proposal_id = ?
+                       ORDER BY id DESC
+                       LIMIT ?""",
+                    (row["id"], MAX_TRANSITION_ITEMS),
+                ).fetchall()
+                facts_window = [_transition_view(tr) for tr in reversed(newest_rows)]
+            if transitions_truncated and transitions:
+                transitions_next_before = transitions[0]["id"]
 
         return {
             "id": row["public_id"],
             "seq": row["id"],
-            "revision": row["revision"],
+            "revision": rev_row["revision"],
             "state": row["state"],
-            "target_kind": row["target_kind"],
-            "target_name": row["target_name"],
-            "title": row["title"],
-            "rationale": row["rationale"],
-            "expected_benefit": row["expected_benefit"],
+            "target_kind": rev_row["target_kind"],
+            "target_name": rev_row["target_name"],
+            "title": rev_row["title"],
+            "rationale": rev_row["rationale"],
+            "expected_benefit": rev_row["expected_benefit"],
             "before_document": before_doc,
-            "before_truncated": before_truncated,
+            "before_truncated": False,
             "after_document": after_doc,
-            "after_truncated": after_truncated,
+            "after_truncated": False,
             "diff": diff_text,
             "diff_truncated": diff_truncated,
-            "base_revision": row["base_revision"],
-            "content_hash": row["content_hash"],
-            "risk": row["risk"],
-            "risk_notes": row["risk_notes"],
-            "checks": _parse_checks(row["checks_json"]),
-            "privacy_check": row["privacy_check"],
-            "rollback_plan": row["rollback_plan"],
-            "approval_command": _safe_approval_command(row["approval_command"]),
+            "base_revision": rev_row["base_revision"],
+            "content_hash": rev_row["content_hash"],
+            "risk": rev_row["risk"],
+            "risk_notes": rev_row["risk_notes"],
+            "checks": _parse_checks(rev_row["checks_json"]),
+            "privacy_check": rev_row["privacy_check"],
+            "rollback_plan": rev_row["rollback_plan"],
+            "approval_command": _safe_approval_command(rev_row["approval_command"]),
             "evidence": evidence,
+            "evidence_truncated": evidence_truncated,
             "batch": batch_summary,
-            "pr": _derive_pr_facts(transitions),
-            "memory": _derive_memory_facts(transitions),
+            "pr": _derive_pr_facts(facts_window),
+            "memory": _derive_memory_facts(facts_window),
             "transitions": transitions,
+            "transitions_truncated": transitions_truncated,
+            "transitions_next_before": transitions_next_before,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }

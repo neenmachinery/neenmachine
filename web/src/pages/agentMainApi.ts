@@ -457,11 +457,13 @@ export type ImprovementProposalDetail = Omit<ImprovementProposalSummary, 'eviden
   diff: string | null; diff_truncated: boolean
   base_revision: string | null; content_hash: string
   risk_notes: string; checks: string[]; rollback_plan: string
-  evidence: ImprovementCorrection[]
+  evidence: ImprovementCorrection[]; evidence_truncated: boolean
   batch: ImprovementProposalBatchRef | null
   pr: ImprovementPrFacts | null
   memory: ImprovementMemoryFacts | null
   transitions: ImprovementTransition[]
+  transitions_truncated: boolean
+  transitions_next_before: number | null
 }
 export type ImprovementBatchItem = {
   position: number; proposal_id: string; proposal_revision: number; title: string
@@ -523,11 +525,12 @@ const isProposalDetail = (body: any, id: string): body is ImprovementProposalDet
   && nullableText(body.diff) && flag(body.diff_truncated)
   && nullableText(body.base_revision) && text(body.content_hash)
   && text(body.risk_notes) && list(body.checks, text) && text(body.rollback_plan)
-  && list(body.evidence, isImprovementCorrection)
+  && list(body.evidence, isImprovementCorrection) && flag(body.evidence_truncated)
   && (body.batch === null || isBatchRef(body.batch))
   && (body.pr === null || isPrFacts(body.pr))
   && (body.memory === null || isMemoryFacts(body.memory))
-  && list(body.transitions, isTransition)
+  && list(body.transitions, isTransition) && flag(body.transitions_truncated)
+  && nullableCount(body.transitions_next_before)
 const isBatchItem = (row: any): row is ImprovementBatchItem => count(row?.position) && text(row.proposal_id)
   && count(row.proposal_revision) && text(row.title) && improvementTargetKinds.includes(row.target_kind)
   && text(row.target_name) && improvementProposalStates.includes(row.state)
@@ -559,8 +562,15 @@ export const readImprovementProposals = (
   (body) => list(body?.proposals, isProposalSummary) && isProposalCounts(body.counts) && nullableCount(body.next_before),
 )
 
-export const readImprovementProposal = (id: string, signal: AbortSignal) =>
-  improvementsRead<ImprovementProposalDetail>(`/proposals/${encodeURIComponent(id)}`, signal, (body) => isProposalDetail(body, id))
+export const readImprovementProposal = (
+  id: string,
+  signal: AbortSignal,
+  options: { transitions_before?: number | null } = {},
+) => improvementsRead<ImprovementProposalDetail>(
+  `/proposals/${encodeURIComponent(id)}${queryString({ transitions_before: options.transitions_before })}`,
+  signal,
+  (body) => isProposalDetail(body, id),
+)
 
 export const readImprovementBatches = (
   options: { limit?: number; before?: number | null },

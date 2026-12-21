@@ -9,17 +9,15 @@ import { useUrlParams } from '../urlParams'
 import { useCopy } from '../useCopy'
 import { useRead } from './AgentHistory'
 import { useResidentThread } from './MainThreadOwner'
+import { usePaginatedRead } from './usePaginatedRead'
 import {
-  type ImprovementBatch,
   type ImprovementBatchDelivery,
   type ImprovementCorrection,
   type ImprovementCorrectionState,
-  type ImprovementCorrectionsPage,
   type ImprovementFilterState,
+  type ImprovementProposalCounts,
   type ImprovementProposalDetail,
   type ImprovementProposalState,
-  type ImprovementProposalSummary,
-  type ImprovementProposalsPage,
   type ImprovementRisk,
   type ImprovementTransition,
   type ImprovementTransitionResult,
@@ -461,17 +459,25 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
 
         <DetailSection title="evidence" count={shown.evidence.length}>
           {shown.evidence.length
-            ? <ol className="m-0 list-none p-0">
-              {shown.evidence.map((ev) => <CorrectionRow key={ev.id} item={ev} detailUrl={detailUrl} />)}
-            </ol>
+            ? <>
+              <ol className="m-0 list-none p-0">
+                {shown.evidence.map((ev) => <CorrectionRow key={ev.id} item={ev} detailUrl={detailUrl} />)}
+              </ol>
+              {shown.evidence_truncated && <p className="m-0 px-gutter font-mono text-2xs text-muted">showing newest {shown.evidence.length} linked corrections.</p>}
+            </>
             : <p className="m-0 px-gutter py-1 font-mono text-xs text-muted">no linked corrections for revision r{shown.revision}.</p>}
         </DetailSection>
 
         <DetailSection title="transitions" count={shown.transitions.length}>
           {shown.transitions.length
-            ? <ol className="m-0 list-none p-0">
-              {shown.transitions.map((row) => <TransitionRow key={row.id} row={row} />)}
-            </ol>
+            ? <>
+              {shown.transitions_truncated && <p className="m-0 px-gutter font-mono text-2xs text-muted">
+                showing newest {shown.transitions.length} transitions (chronological){shown.transitions_next_before != null ? `; older transitions exist before #${shown.transitions_next_before}` : ''}.
+              </p>}
+              <ol className="m-0 list-none p-0">
+                {shown.transitions.map((row) => <TransitionRow key={row.id} row={row} />)}
+              </ol>
+            </>
             : <p className="m-0 px-gutter py-1 font-mono text-xs text-muted">no state transitions recorded yet.</p>}
         </DetailSection>
       </div>
@@ -488,65 +494,42 @@ function ProposalsTab({ filter, attempt, onFilterChange, onOpenProposal, detailU
   returnTo: () => HTMLElement | null
   home: () => void
 }) {
-  const [pages, setPages] = useState<ImprovementProposalSummary[][]>([])
-  const [nextBefore, setNextBefore] = useState<number | null>(null)
-  const [moreState, setMoreState] = useState<'loading' | 'failed'>()
-  const [cached, setCached] = useState<{ filter: ProposalFilter; data: ImprovementProposalsPage }>()
   const listRef = useRef<HTMLOListElement>(null)
-  const landingSeq = useRef<number>(undefined)
-
+  const [lastCounts, setLastCounts] = useState<ImprovementProposalCounts>()
   const stateParam = filter === 'all' ? undefined : filter
-  const { value, error, retry, cause } = useRead(
-    (signal) => readImprovementProposals({ state: stateParam, limit: PAGE_LIMIT }, signal),
-    `proposals-${filter}-${attempt}`,
-  )
+
+  const list = usePaginatedRead({
+    scope: `proposals:${filter}`,
+    refreshKey: attempt,
+    read: (before, signal) => readImprovementProposals({ state: stateParam, limit: PAGE_LIMIT, before }, signal),
+    itemsOf: (page) => page.proposals,
+    nextOf: (page) => page.next_before,
+    seqOf: (row) => row.seq,
+  })
 
   useEffect(() => {
-    if (value) {
-      setCached({ filter, data: value })
-      setPages([])
-      setNextBefore(value.next_before)
-      setMoreState(undefined)
-    }
-  }, [value, filter])
+    if (list.value?.counts) setLastCounts(list.value.counts)
+  }, [list.value])
 
   useEffect(() => {
-    if (value || error) returnTo()?.focus()
-  }, [value, error])
+    if (list.value || list.error) returnTo()?.focus()
+  }, [list.value, list.error])
 
   useEffect(() => {
-    if (landingSeq.current === undefined) return
-    const target = listRef.current?.querySelector<HTMLElement>(`[data-seq="${landingSeq.current}"] a`)
+    if (list.landingSeq === undefined) return
+    const target = listRef.current?.querySelector<HTMLElement>(`[data-seq="${list.landingSeq}"] a`)
     if (target) focusLanding(target)
-    landingSeq.current = undefined
-  }, [pages])
+    list.clearLanding()
+  }, [list.landingSeq, list.clearLanding])
 
-  const shown = value ?? (cached?.filter === filter ? cached.data : undefined)
-  const counts = value?.counts ?? cached?.data.counts
-  const refreshing = !value && !error && !!shown
-  const staleError = error && !!shown
-  const items = shown ? [shown.proposals, ...pages].flat() : []
-
-  const loadOlder = async () => {
-    if (!nextBefore || moreState === 'loading') return
-    setMoreState('loading')
-    try {
-      const page = await readImprovementProposals({ state: stateParam, limit: PAGE_LIMIT, before: nextBefore }, new AbortController().signal)
-      if (!page.next_before && page.proposals.length) landingSeq.current = page.proposals[0].seq
-      setPages((prev) => [...prev, page.proposals])
-      setNextBefore(page.next_before)
-      setMoreState(undefined)
-    } catch {
-      setMoreState('failed')
-    }
-  }
+  const counts = list.shown?.counts ?? lastCounts
 
   const filterChoices: { value: ProposalFilter; label: string; count?: number }[] = [
     { value: 'all', label: 'all', count: counts?.all },
     ...improvementFilterStates.map((st) => ({ value: st, label: label(st), count: counts?.[st] })),
   ]
 
-  return <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-busy={!error && !value} aria-label="improvement proposals" tabIndex={0}>
+  return <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-busy={list.busy} aria-label="improvement proposals" tabIndex={0}>
     <div className="flex min-w-0 flex-wrap items-center gap-1 border-b border-line-soft px-gutter py-2" role="group" aria-label="filter proposals by state">
       {filterChoices.map((choice) => <Button key={choice.value} className={filterButton}
         aria-pressed={filter === choice.value}
@@ -556,20 +539,20 @@ function ProposalsTab({ filter, attempt, onFilterChange, onOpenProposal, detailU
       </Button>)}
     </div>
 
-    {staleError && <StaleBanner what="proposals" onRetry={() => { home(); retry() }} />}
+    {list.staleError && <StaleBanner what="proposals" onRetry={() => { home(); list.retry() }} />}
 
-    {error && !shown
-      ? <StateMessage role="alert" message={failure(cause, 'cannot load improvement proposals.')}
-        action={<Button onClick={() => { home(); retry() }}>retry</Button>} />
-      : !shown ? <StateMessage message="loading improvement proposals…" />
-      : !items.length ? <StateMessage
+    {list.error && !list.shown
+      ? <StateMessage role="alert" message={failure(list.cause, 'cannot load improvement proposals.')}
+        action={<Button onClick={() => { home(); list.retry() }}>retry</Button>} />
+      : !list.shown ? <StateMessage message="loading improvement proposals…" />
+      : !list.items.length ? <StateMessage
         message={filter === 'all'
           ? 'no improvement proposals yet. recorded corrections appear under corrections until a batch prepares proposals.'
           : `no ${label(filter)} proposals.`}
         action={filter !== 'all' ? <Button onClick={() => { home(); onFilterChange('all') }}>show all proposals</Button> : undefined} />
-      : <div className={refreshing ? 'opacity-60' : undefined}>
+      : <div className={list.refreshing ? 'opacity-60' : undefined}>
         <ol ref={listRef} className="m-0 list-none p-0">
-          {items.map((row) => <li key={row.id} data-seq={row.seq} className="odd:bg-stripe">
+          {list.items.map((row) => <li key={row.id} data-seq={row.seq} className="odd:bg-stripe">
             <Link to={detailUrl(row.id)} data-proposal={row.id} className={rowLink} onClick={() => onOpenProposal(row.id)}>
               <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
                 <span className="font-medium text-fg">{row.id}</span>
@@ -587,9 +570,9 @@ function ProposalsTab({ filter, attempt, onFilterChange, onOpenProposal, detailU
             </Link>
           </li>)}
         </ol>
-        {nextBefore && <div className="px-gutter py-3">
-          <Button busy={moreState === 'loading'} failed={moreState === 'failed'} onClick={() => void loadOlder()}>
-            {moreState === 'failed' ? 'older proposals failed to load. retry' : moreState === 'loading' ? 'loading…' : 'load older proposals'}
+        {list.nextBefore && <div className="px-gutter py-3">
+          <Button busy={list.moreState === 'loading'} failed={list.moreState === 'failed'} onClick={() => void list.loadOlder()}>
+            {list.moreState === 'failed' ? 'older proposals failed to load. retry' : list.moreState === 'loading' ? 'loading…' : 'load older proposals'}
           </Button>
         </div>}
       </div>}
@@ -603,65 +586,37 @@ function BatchesTab({ attempt, onOpenProposal, detailUrl, returnTo, home }: {
   returnTo: () => HTMLElement | null
   home: () => void
 }) {
-  const [pages, setPages] = useState<ImprovementBatch[][]>([])
-  const [nextBefore, setNextBefore] = useState<number | null>(null)
-  const [moreState, setMoreState] = useState<'loading' | 'failed'>()
   const listRef = useRef<HTMLOListElement>(null)
-  const landingSeq = useRef<number>(undefined)
-
-  const { value, latest, error, retry, cause } = useRead(
-    (signal) => readImprovementBatches({ limit: PAGE_LIMIT }, signal),
-    `batches-${attempt}`,
-  )
-
-  useEffect(() => {
-    if (value) {
-      setPages([])
-      setNextBefore(value.next_before)
-      setMoreState(undefined)
-    }
-  }, [value])
+  const list = usePaginatedRead({
+    scope: 'batches',
+    refreshKey: attempt,
+    read: (before, signal) => readImprovementBatches({ limit: PAGE_LIMIT, before }, signal),
+    itemsOf: (page) => page.batches,
+    nextOf: (page) => page.next_before,
+    seqOf: (batch) => batch.seq,
+  })
 
   useEffect(() => {
-    if (value || error) returnTo()?.focus()
-  }, [value, error])
+    if (list.value || list.error) returnTo()?.focus()
+  }, [list.value, list.error])
 
   useEffect(() => {
-    if (landingSeq.current === undefined) return
-    const target = listRef.current?.querySelector<HTMLElement>(`[data-seq="${landingSeq.current}"]`)
+    if (list.landingSeq === undefined) return
+    const target = listRef.current?.querySelector<HTMLElement>(`[data-seq="${list.landingSeq}"]`)
     if (target) focusLanding(target)
-    landingSeq.current = undefined
-  }, [pages])
+    list.clearLanding()
+  }, [list.landingSeq, list.clearLanding])
 
-  const shown = value ?? latest
-  const refreshing = !value && !error && !!shown
-  const staleError = error && !!shown
-  const batches = shown ? [shown.batches, ...pages].flat() : []
-
-  const loadOlder = async () => {
-    if (!nextBefore || moreState === 'loading') return
-    setMoreState('loading')
-    try {
-      const page = await readImprovementBatches({ limit: PAGE_LIMIT, before: nextBefore }, new AbortController().signal)
-      if (!page.next_before && page.batches.length) landingSeq.current = page.batches[0].seq
-      setPages((prev) => [...prev, page.batches])
-      setNextBefore(page.next_before)
-      setMoreState(undefined)
-    } catch {
-      setMoreState('failed')
-    }
-  }
-
-  return <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-busy={!error && !value} aria-label="improvement batches" tabIndex={0}>
-    {staleError && <StaleBanner what="batches" onRetry={() => { home(); retry() }} />}
-    {error && !shown
-      ? <StateMessage role="alert" message={failure(cause, 'cannot load improvement batches.')}
-        action={<Button onClick={() => { home(); retry() }}>retry</Button>} />
-      : !shown ? <StateMessage message="loading improvement batches…" />
-      : !batches.length ? <StateMessage message="no improvement review batches yet." />
-      : <div className={refreshing ? 'opacity-60' : undefined}>
+  return <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-busy={list.busy} aria-label="improvement batches" tabIndex={0}>
+    {list.staleError && <StaleBanner what="batches" onRetry={() => { home(); list.retry() }} />}
+    {list.error && !list.shown
+      ? <StateMessage role="alert" message={failure(list.cause, 'cannot load improvement batches.')}
+        action={<Button onClick={() => { home(); list.retry() }}>retry</Button>} />
+      : !list.shown ? <StateMessage message="loading improvement batches…" />
+      : !list.items.length ? <StateMessage message="no improvement review batches yet." />
+      : <div className={list.refreshing ? 'opacity-60' : undefined}>
         <ol ref={listRef} className="m-0 list-none p-0">
-          {batches.map((batch) => <li key={batch.id} data-seq={batch.seq} tabIndex={-1}
+          {list.items.map((batch) => <li key={batch.id} data-seq={batch.seq} tabIndex={-1}
             className="grid min-w-0 gap-2 border-b border-line-soft px-gutter py-3 outline-none focus-visible:focus-indicator focus-visible:-outline-offset-2 odd:bg-stripe">
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
               <span className="font-medium text-fg">{batch.id}</span>
@@ -696,9 +651,9 @@ function BatchesTab({ attempt, onOpenProposal, detailUrl, returnTo, home }: {
               : <p className="m-0 font-mono text-2xs text-muted">no proposals in this batch.</p>}
           </li>)}
         </ol>
-        {nextBefore && <div className="px-gutter py-3">
-          <Button busy={moreState === 'loading'} failed={moreState === 'failed'} onClick={() => void loadOlder()}>
-            {moreState === 'failed' ? 'older batches failed to load. retry' : moreState === 'loading' ? 'loading…' : 'load older batches'}
+        {list.nextBefore && <div className="px-gutter py-3">
+          <Button busy={list.moreState === 'loading'} failed={list.moreState === 'failed'} onClick={() => void list.loadOlder()}>
+            {list.moreState === 'failed' ? 'older batches failed to load. retry' : list.moreState === 'loading' ? 'loading…' : 'load older batches'}
           </Button>
         </div>}
       </div>}
@@ -714,67 +669,38 @@ function CorrectionsTab({ filter, attempt, onFilterChange, onOpenProposal, detai
   returnTo: () => HTMLElement | null
   home: () => void
 }) {
-  const [pages, setPages] = useState<ImprovementCorrection[][]>([])
-  const [nextBefore, setNextBefore] = useState<number | null>(null)
-  const [moreState, setMoreState] = useState<'loading' | 'failed'>()
-  const [cached, setCached] = useState<{ filter: CorrectionFilter; data: ImprovementCorrectionsPage }>()
   const listRef = useRef<HTMLOListElement>(null)
-  const landingSeq = useRef<number>(undefined)
-
   const stateParam = filter === 'all' ? undefined : filter
-  const { value, error, retry, cause } = useRead(
-    (signal) => readImprovementCorrections({ state: stateParam, limit: PAGE_LIMIT }, signal),
-    `corrections-${filter}-${attempt}`,
-  )
+
+  const list = usePaginatedRead({
+    scope: `corrections:${filter}`,
+    refreshKey: attempt,
+    read: (before, signal) => readImprovementCorrections({ state: stateParam, limit: PAGE_LIMIT, before }, signal),
+    itemsOf: (page) => page.corrections,
+    nextOf: (page) => page.next_before,
+    seqOf: (item) => item.seq,
+  })
 
   useEffect(() => {
-    if (value) {
-      setCached({ filter, data: value })
-      setPages([])
-      setNextBefore(value.next_before)
-      setMoreState(undefined)
-    }
-  }, [value, filter])
+    if (list.value || list.error) returnTo()?.focus()
+  }, [list.value, list.error])
 
   useEffect(() => {
-    if (value || error) returnTo()?.focus()
-  }, [value, error])
-
-  useEffect(() => {
-    if (landingSeq.current === undefined) return
-    const target = listRef.current?.querySelector<HTMLElement>(`[data-seq="${landingSeq.current}"]`)
+    if (list.landingSeq === undefined) return
+    const target = listRef.current?.querySelector<HTMLElement>(`[data-seq="${list.landingSeq}"]`)
     if (target) {
       target.tabIndex = -1
       focusLanding(target)
     }
-    landingSeq.current = undefined
-  }, [pages])
-
-  const shown = value ?? (cached?.filter === filter ? cached.data : undefined)
-  const refreshing = !value && !error && !!shown
-  const staleError = error && !!shown
-  const corrections = shown ? [shown.corrections, ...pages].flat() : []
-
-  const loadOlder = async () => {
-    if (!nextBefore || moreState === 'loading') return
-    setMoreState('loading')
-    try {
-      const page = await readImprovementCorrections({ state: stateParam, limit: PAGE_LIMIT, before: nextBefore }, new AbortController().signal)
-      if (!page.next_before && page.corrections.length) landingSeq.current = page.corrections[0].seq
-      setPages((prev) => [...prev, page.corrections])
-      setNextBefore(page.next_before)
-      setMoreState(undefined)
-    } catch {
-      setMoreState('failed')
-    }
-  }
+    list.clearLanding()
+  }, [list.landingSeq, list.clearLanding])
 
   const filterChoices: { value: CorrectionFilter; label: string }[] = [
     { value: 'all', label: 'all' },
     ...improvementCorrectionStates.map((st) => ({ value: st, label: st })),
   ]
 
-  return <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-busy={!error && !value} aria-label="recorded corrections" tabIndex={0}>
+  return <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-busy={list.busy} aria-label="recorded corrections" tabIndex={0}>
     <div className="flex min-w-0 flex-wrap items-center gap-1 border-b border-line-soft px-gutter py-2" role="group" aria-label="filter corrections by state">
       {filterChoices.map((choice) => <Button key={choice.value} className={filterButton}
         aria-pressed={filter === choice.value}
@@ -783,22 +709,22 @@ function CorrectionsTab({ filter, attempt, onFilterChange, onOpenProposal, detai
       </Button>)}
     </div>
 
-    {staleError && <StaleBanner what="corrections" onRetry={() => { home(); retry() }} />}
+    {list.staleError && <StaleBanner what="corrections" onRetry={() => { home(); list.retry() }} />}
 
-    {error && !shown
-      ? <StateMessage role="alert" message={failure(cause, 'cannot load recorded corrections.')}
-        action={<Button onClick={() => { home(); retry() }}>retry</Button>} />
-      : !shown ? <StateMessage message="loading recorded corrections…" />
-      : !corrections.length ? <StateMessage
+    {list.error && !list.shown
+      ? <StateMessage role="alert" message={failure(list.cause, 'cannot load recorded corrections.')}
+        action={<Button onClick={() => { home(); list.retry() }}>retry</Button>} />
+      : !list.shown ? <StateMessage message="loading recorded corrections…" />
+      : !list.items.length ? <StateMessage
         message={filter === 'all' ? 'no recorded corrections yet.' : `no ${filter} corrections.`}
         action={filter !== 'all' ? <Button onClick={() => { home(); onFilterChange('all') }}>show all corrections</Button> : undefined} />
-      : <div className={refreshing ? 'opacity-60' : undefined}>
+      : <div className={list.refreshing ? 'opacity-60' : undefined}>
         <ol ref={listRef} className="m-0 list-none p-0">
-          {corrections.map((item) => <CorrectionRow key={item.id} item={item} detailUrl={detailUrl} onOpenProposal={onOpenProposal} />)}
+          {list.items.map((item) => <CorrectionRow key={item.id} item={item} detailUrl={detailUrl} onOpenProposal={onOpenProposal} />)}
         </ol>
-        {nextBefore && <div className="px-gutter py-3">
-          <Button busy={moreState === 'loading'} failed={moreState === 'failed'} onClick={() => void loadOlder()}>
-            {moreState === 'failed' ? 'older corrections failed to load. retry' : moreState === 'loading' ? 'loading…' : 'load older corrections'}
+        {list.nextBefore && <div className="px-gutter py-3">
+          <Button busy={list.moreState === 'loading'} failed={list.moreState === 'failed'} onClick={() => void list.loadOlder()}>
+            {list.moreState === 'failed' ? 'older corrections failed to load. retry' : list.moreState === 'loading' ? 'loading…' : 'load older corrections'}
           </Button>
         </div>}
       </div>}
