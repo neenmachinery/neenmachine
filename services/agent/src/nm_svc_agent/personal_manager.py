@@ -343,30 +343,17 @@ _MEDICAL_PATTERNS = (
         r"(?i)\b(?:blood\s+pressure|bp)\s*(?::|=|\bis\b)?\s*\d{2,3}\s*/\s*\d{2,3}\b|"
         r"\bblood\s+type\s*(?::|=|\bis\b)?\s*(?:AB|A|B|O)[+-]?\b"
     ),
+    # Require a clinical value, status, or treatment context, not a topic word.
     re.compile(
-        r"(?i)\b(?:medical|diagnosis|diagnosed|prognosis|prescription|prescribed|rx|"
-        r"dosage|medication|medications|meds|symptom|symptoms|allergy|allergies|"
-        r"allergic|cholesterol|(?:hb)?a1c|bmi|icd-?(?:9|10)|hipaa|mrn|"
-        r"patient\s+(?:id|number|record|chart|portal|history|notes?)|"
-        r"health\s+(?:condition|issue|record|history|profile|insurance)|"
-        r"mental\s+health|lab\s+results?|blood\s+test|biopsy|mri|ct\s+scan|x-ray|"
-        r"ultrasound|ekg|ecg|chemotherapy|chemo|radiation\s+therapy|surgery|surgical|"
-        r"hospitalized|hospitalization|hospital|inpatient|outpatient|er\s+visit|"
-        r"urgent\s+care|immunization|vaccine|vaccinated|pharmacy|"
-        r"doctor'?s?\s+(?:visit|appointment|note|office)|"
-        r"clinic\s+(?:visit|appointment|results?|notes?)|physical\s+therapy|"
-        r"therapist|therapy\s+session|psychiatrist|psychiatric|psychologist|"
-        r"cardiologist|oncologist|dermatologist|neurologist|pediatrician|"
-        r"gynecologist|ob-?gyn|urologist|endocrinologist|orthopedist|dentist|"
-        r"optometrist|insulin|inhaler|epipen|antibiotic|antidepressant|statin|"
-        r"opioid|steroid|metformin|adderall|ozempic|diabetes|diabetic|hypertension|"
-        r"asthma|cancer|tumor|leukemia|epilepsy|seizure|migraine|arthritis|"
-        r"depression|anxiety\s+disorder|bipolar|adhd|autism|ptsd|schizophrenia|hiv|"
-        r"hepatitis|pregnant|pregnancy|miscarriage|fertility|autoimmune|thyroid|"
-        r"heart\s+(?:disease|condition|attack|failure|surgery)|"
-        r"kidney\s+(?:disease|failure|stone|transplant)|"
-        r"had\s+a\s+stroke|stroke\s+(?:recovery|rehab|risk)|concussion|fracture|"
-        r"chronic\s+(?:pain|illness|condition|disease))\b"
+        r"(?i)\b(?:diagnosis|prognosis|allerg(?:y|ies)|symptoms?|prescription|dosage|"
+        r"medications?|health\s+(?:condition|history|profile)|"
+        r"patient\s+(?:id|number|record|chart|history))\b\s*(?::|=|\bis\b)\s*\w"
+    ),
+    re.compile(r"(?i)\b(?:diagnosis|allergy)\s+(?:pending|follow[ -]?up)\b"),
+    re.compile(r"(?i)\b(?:diagnosed\s+with|allergic\s+to|hospitalized\s+for)\s+\w"),
+    re.compile(
+        r"(?i)\b(?:after\s+(?:[\w-]+\s+){0,2}surgery|"
+        r"(?:pick\s+up|collect)\s+(?:[\w-]+\s+){0,2}prescription\s+refill)\b"
     ),
 )
 
@@ -382,24 +369,13 @@ _FINANCIAL_SENSITIVE_PATTERNS = (
         r"\b\d[\d,]*(?:\.\d{1,2})?\s*(?:[kmb]\s*)?"
         r"(?:usd|eur|gbp|cad|aud|chf|jpy|btc|eth|dollars|euros|pounds)\b)"
     ),
+    # Financial labels need a value; a discussion of income or credit is fine.
     re.compile(
-        r"(?i)\b(?:financial|finances|ssn|social\s+security|itin|ein|"
-        r"tax\s+(?:id|return|filing|bracket|rate|number|debt|owed|refund)|"
-        r"passport\s+(?:no\.?|number|#)|driver'?s?\s+license|iban|swift\s+code|"
-        r"bic\s+code|sort\s+code|routing\s+(?:number|no\.?|#|\d{9})|"
-        r"(?:bank|checking|savings|brokerage|retirement|investment)\s+account|"
-        r"account\s+(?:number|no\.?|#|balance)|acct\s*#?\s*\d|"
-        r"credit\s+(?:card|score|report|limit|history|bureau|line)|debit\s+card|"
-        r"card\s+number|cvv|cvc|pin\s+code|wire\s+(?:transfer|details|instructions|routing)|"
-        r"direct\s+deposit|bank\s+(?:balance|statement)|"
-        r"loan\s+(?:balance|amount|payment|rate|number|application)|"
-        r"(?:student|home|auto|car|personal|payday|business)\s+loan|mortgage|"
-        r"bankruptcy|401\(?k\)?|roth\s+ira|ira\s+account|fico|net\s+worth|salary|"
-        r"compensation|(?:annual|household|monthly)\s+income|income|w-?2|1099|"
-        r"pay\s*stub|payslip|debt|debts|trust\s+fund|portfolio\s+value|"
-        r"investment\s+portfolio|equity\s+(?:grant|stake|package|compensation)|"
-        r"stock\s+(?:options?|grant|portfolio|holdings?)|venmo|zelle|cash\s*app|"
-        r"paypal|wallet\s+address|brokerage)\b"
+        r"(?i)\b(?:ssn|social\s+security(?:\s+number)?|itin|ein|tax\s+id|"
+        r"routing(?:\s+(?:number|no\.?))?|account(?:\s+(?:number|no\.?|balance))?|"
+        r"acct|(?:card\s+number|cvv|cvc|pin\s+code)|credit\s+(?:score|limit)|fico|"
+        r"(?:bank|loan)\s+balance|net\s+worth|salary|income|debt)"
+        r"(?:\s*[:=#]\s*|\s+(?:is\s+)?)\d"
     ),
     re.compile(
         r"(?i)\b(?:political\s+(?:party|affiliation|views?|leaning)|"
@@ -624,7 +600,7 @@ _CREDENTIAL_PATTERNS = (
     re.compile(r"(?i)[?&](?:key|sig|signature)=" + _CREDENTIAL_VALUE),
     re.compile(
         rf"(?i)(?<![\w-])(?:[a-z0-9]+[_-])*{_CREDENTIAL_LABEL}[\"']?"
-        rf"\s*[:=]\s*{_CREDENTIAL_VALUE}"
+        rf"(?:\s*[:=]\s*|\s*\bis\b\s+){_CREDENTIAL_VALUE}"
     ),
     re.compile(rf"(?i)(?<![\w-])--?{_CREDENTIAL_LABEL}(?:=|\s+){_CREDENTIAL_VALUE}"),
 )

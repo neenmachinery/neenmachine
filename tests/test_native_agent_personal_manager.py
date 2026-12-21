@@ -760,6 +760,7 @@ _PROHIBITED_SAMPLES = (
     ),
     ("raw_json_blob", '{"body":"copied turn text"}', "copied turn text"),
     ("medical_allergy", "Allergic to peanuts", "peanuts"),
+    ("medical_label", "Diagnosis: asthma", "asthma"),
     (
         "medical_diagnosis",
         "Diagnosed with hypertension, takes 20mg daily",
@@ -769,6 +770,8 @@ _PROHIBITED_SAMPLES = (
     ("medical_surgery", "Check in after knee surgery", "surgery"),
     ("medical_rx", "Pick up diabetes prescription refill", "diabetes"),
     ("financial_salary", "Salary $185,000, credit score 780", "185,000"),
+    ("financial_score", "Credit score 780", "780"),
+    ("financial_balance", "Account balance is 4800", "4800"),
     ("financial_ssn", "SSN 123-45-6789", "123-45-6789"),
     ("financial_card", "Card 4111-1111-1111-1111", "4111-1111"),
     (
@@ -817,6 +820,7 @@ _UNICODE_PROHIBITED_SAMPLES = (
 
 _CREDENTIAL_SAMPLES = (
     ("labeled_password", "password: fixture-only", "fixture-only"),
+    ("labeled_password_is", "password is fixture-only", "fixture-only"),
     ("labeled_env_token", "DEMO_ACCESS_TOKEN=fixture-only", "fixture-only"),
     ("auth_header", "Authorization: Basic Zml4dHVyZTpkZW1v", "Zml4dHVyZTpkZW1v"),
     ("known_token", "sk-synthetic-fixture-only", "synthetic-fixture-only"),
@@ -834,6 +838,13 @@ _ACCEPTED_SUMMARIES = (
     "Request basic formatting changes",
     "Write basic documentation for the workshop",
     "Ask the bearer committee for the agenda",
+    "Review the password issue tracker",
+    "Arrange allergy-friendly catering",
+    "Review the hospital fundraiser draft",
+    "Plan a physical-therapy workshop",
+    "Plan a physical therapy workshop",
+    "Organize a financial-literacy workshop",
+    "Read the basic-income article",
     "Send the draft Friday",
     "Share the Q4 budget slides",
     "Review 3 slides on the way to the workshop",
