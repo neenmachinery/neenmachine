@@ -31,6 +31,7 @@ from . import (
     audit,
     context,
     improvement_tools,
+    improvements,
     media,
     message_tool,
     personal_tools,
@@ -712,7 +713,7 @@ class MainThreadRunner:
 
         await self.thread._db(row("dispatched", validated.summary), write=True)
         if isinstance(validated, message_tool.Message):
-            effect = partial(self._message, validated)
+            effect = partial(self._message, validated, active)
         elif isinstance(validated, tapback.React):
             effect = partial(self._reply_react, validated, active)
         elif isinstance(validated, watch_tools.WatchWrite):
@@ -746,7 +747,7 @@ class MainThreadRunner:
             ),
         )
 
-    async def _message(self, validated):
+    async def _message(self, validated, active=None):
         """message: commit one outbox row (and its files) for the operator now.
 
         Refused, writing nothing, while the iMessage channel is off, for a
@@ -770,6 +771,13 @@ class MainThreadRunner:
             if exc.code == "outcome_unknown":
                 return {"error": exc.code, "read_after": validated.read_after}
             return {"error": exc.code}
+        if active is not None:
+            try:
+                await asyncio.to_thread(improvements.record_turn_message, active.id, id)
+            except Exception as exc:  # noqa: BLE001 - outbox commit already succeeded
+                _LOG.warning(
+                    "improvement batch delivery link skipped: %s", type(exc).__name__
+                )
         return {"id": id, "attachments": len(files)}
 
     async def _reply_target(self, active, write):

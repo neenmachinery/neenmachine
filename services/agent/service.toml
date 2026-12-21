@@ -12,3 +12,8 @@ target = "nm_svc_agent.automations:morning_brief"
 name = "account-usage"
 cron = "*/10 * * * *"
 target = "nm_svc_agent.automations:account_usage"
+
+[[schedule]]
+name = "improvement-review"
+cron = "0 9 * * 1"
+target = "nm_svc_agent.automations:improvement_review"

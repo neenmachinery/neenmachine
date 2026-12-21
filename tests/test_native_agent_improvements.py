@@ -1,10 +1,12 @@
-"""NM-265 S1: correction ledger, audited `improvement.record` tool, active-event
-proof, idempotency, secret/size rejection, iMessage isolation, and retention."""
+"""NM-265 S1-S3: correction ledger, read API, inert proposal batches, weekly and
+on-demand review triggers, activity/watcher trace, concurrency, and retention."""
 
 import asyncio
 import json
 import logging
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -15,8 +17,16 @@ from fastapi.testclient import TestClient
 from nm_core.db import connect
 from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT
-from nm_svc_agent import improvement_tools, improvements, message_tool, redaction
-from nm_svc_agent.improvement_tools import ACTIONS, RECORD
+from nm_svc_agent import (
+    automations,
+    improvement_tools,
+    improvements,
+    message_tool,
+    redaction,
+    watch_runner,
+    watchers,
+)
+from nm_svc_agent.improvement_tools import ACTIONS, PROPOSE, RECORD
 from nm_svc_agent.improvements import ActiveEvent, ImprovementError
 from nm_svc_agent.main_thread import MainThread, ReplayTurn
 from nm_svc_agent.registry import RegistryError
@@ -1563,3 +1573,1223 @@ def test_computed_diff_streams_without_materializing_unbounded_output(monkeypatc
     assert detail["diff_truncated"] is True
     assert len(detail["diff"].encode("utf-8")) <= improvements.MAX_DIFF_BYTES
     assert yielded < total_available
+
+
+# ---- NM-265 S3: inert proposal batches, review triggers, and activity/watcher trace ----
+
+
+def draft(correction_ids, **overrides):
+    return {
+        "target_kind": "skill",
+        "target_name": "code-review",
+        "title": "Check reviewed head before merge",
+        "rationale": "Repeated merge prompts referenced branch names.",
+        "expected_benefit": "Prevent stale merges.",
+        "correction_ids": list(correction_ids),
+        "before_document": "# old skill\n",
+        "after_document": "# updated skill\nAlways verify exact reviewed head SHA.\n",
+        "base_revision": "rev-1",
+        "risk": "low",
+        "risk_notes": "Review guidance only.",
+        "checks": ["uv run pytest tests/test_native_agent_improvements.py"],
+        "rollback_plan": "Restore rev-1 via rollback.",
+    } | overrides
+
+
+async def call_propose(service, proposals, **overrides):
+    params = {"proposals": proposals} | overrides
+    validated = ACTIONS[PROPOSE].prepare(params)
+    return await runner_for_writes(service)._mutate(validated, ["h"])
+
+
+async def _record_corr(
+    main,
+    key: str,
+    *,
+    source: str = "operator_correction",
+    severity: str = "medium",
+    area: str = "code",
+    at: datetime | None = None,
+    summary: str | None = None,
+    expected: str | None = None,
+    raw_text: str | None = None,
+):
+    sent = at or datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
+    ev = await main.enqueue(
+        replace(
+            web_event(f"corr-{key}"),
+            sent_at=sent,
+            text=raw_text or f"RAW-TRANSCRIPT-{key}",
+        )
+    )
+    await running(main, ev.id)
+    stored = improvements.record(
+        observation(
+            source=source,
+            area=area,
+            severity=severity,
+            class_key=key,
+            summary=summary or f"Normalized summary for {key}.",
+            expected=expected or f"Normalized expected behavior for {key}.",
+        ),
+        await main.active(),
+        at=sent,
+    )
+    await main.transition(ev.id, "completed", "completed")
+    return stored
+
+
+def test_batch_selection_priority_caps_dedupe_active_exclusion_and_overflow():
+    from nm_svc_agent.main_api import router
+
+    t0 = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
+    main, *_ = asyncio.run(within(setup()))
+
+    async def seed():
+        # Confirmed operator corrections across severities and ages.
+        c_active = await _record_corr(main, "active.linked", severity="critical", at=t0)
+        c_terminal_reusable = await _record_corr(
+            main, "terminal.reusable", severity="high", at=t0 + timedelta(hours=1)
+        )
+        c_op_crit_old = await _record_corr(
+            main, "op.crit.old", severity="critical", at=t0 + timedelta(hours=2)
+        )
+        c_op_high_old = await _record_corr(
+            main, "op.high.old", severity="high", at=t0 + timedelta(hours=3)
+        )
+        c_op_high_new = await _record_corr(
+            main, "op.high.new", severity="high", at=t0 + timedelta(hours=4)
+        )
+        c_op_med = await _record_corr(
+            main, "op.med", severity="medium", at=t0 + timedelta(hours=5)
+        )
+        c_op_low_1 = await _record_corr(
+            main, "op.low.one", severity="low", at=t0 + timedelta(hours=6)
+        )
+        c_op_low_2 = await _record_corr(
+            main, "op.low.two", severity="low", at=t0 + timedelta(hours=7)
+        )
+        # Unconfirmed self-observed critical must STILL rank below confirmed low.
+        c_self_crit = await _record_corr(
+            main,
+            "self.crit",
+            source="self_observed",
+            severity="critical",
+            at=t0 - timedelta(days=1),
+        )
+        c_self_dup = await _record_corr(
+            main,
+            "self.dup",
+            source="self_observed",
+            severity="medium",
+            at=t0 + timedelta(hours=8),
+        )
+        return (
+            c_active,
+            c_terminal_reusable,
+            c_op_crit_old,
+            c_op_high_old,
+            c_op_high_new,
+            c_op_med,
+            c_op_low_1,
+            c_op_low_2,
+            c_self_crit,
+            c_self_dup,
+        )
+
+    (
+        c_active,
+        c_terminal_reusable,
+        c_op_crit_old,
+        c_op_high_old,
+        c_op_high_new,
+        c_op_med,
+        c_op_low_1,
+        c_op_low_2,
+        c_self_crit,
+        c_self_dup,
+    ) = asyncio.run(within(seed()))
+
+    # Link c_active to an active proposal and c_terminal_reusable to a dismissed proposal.
+    with closing(connect("agent")) as db, db:
+        p_act = _seed_proposal(db, public_id="IMP-900", state="pending")
+        p_term = _seed_proposal(db, public_id="IMP-901", state="dismissed")
+        db.execute(
+            """INSERT INTO improvement_proposal_evidence (
+                proposal_id, proposal_revision, correction_id
+            ) VALUES (?, 1, ?), (?, 1, ?)""",
+            (p_act, c_active.id, p_term, c_terminal_reusable.id),
+        )
+
+    # prepare_review excludes active-proposal corrections and ranks confirmed > severity > oldest.
+    review = improvements.prepare_review()
+    assert review["excluded_active_corrections"] == 1
+    assert [g["class_key"] for g in review["groups"]] == [
+        "op.crit.old",
+        "terminal.reusable",
+        "op.high.old",
+        "op.high.new",
+        "op.med",
+        "op.low.one",
+        "op.low.two",
+        "self.crit",
+        "self.dup",
+    ]
+
+    # Submit candidates in intentionally scrambled order to prove deterministic selection:
+    # - self_observed critical (rank below confirmed low)
+    # - duplicate skill/alpha (self_observed + confirmed high -> combined into one proposal with risk=high)
+    # - 3 skill candidates (max 2 per target kind -> 3rd overflows and stays pending)
+    # - active-only candidate (excluded)
+    # - mixed active + fresh candidate (active correction stripped, fresh correction kept)
+    # - prompt candidate (stored as blocked_engine_feature with approval_command=None)
+    # - 7 total unique candidates -> capped at 5, remaining overflow stays pending
+    candidates = [
+        draft(
+            [c_self_crit.public_id],
+            target_kind="memory",
+            target_name="self-critical-overflow",
+            title="Self-observed critical should rank below confirmed low",
+        ),
+        draft(
+            [c_self_dup.public_id],
+            target_kind="skill",
+            target_name="Skill-Alpha",
+            title="Duplicate lower-priority draft",
+            risk="high",
+            checks=["check-from-dup"],
+        ),
+        draft(
+            [c_active.public_id],
+            target_kind="code",
+            target_name="already-active-excluded",
+            title="Already linked to active proposal",
+        ),
+        draft(
+            [c_op_low_2.public_id],
+            target_kind="role",
+            target_name="role-overflow",
+            title="Sixth confirmed candidate overflows max 5",
+        ),
+        draft(
+            [c_op_med.public_id],
+            target_kind="skill",
+            target_name="skill-third-overflow",
+            title="Third skill candidate exceeds max 2 per target kind",
+        ),
+        draft(
+            [c_op_low_1.public_id],
+            target_kind="prompt",
+            target_name="resident-prompt-rule",
+            title="Held prompt overlay candidate",
+        ),
+        draft(
+            [c_op_high_new.public_id],
+            target_kind="skill",
+            target_name="skill-alpha",
+            title="Confirmed duplicate primary draft",
+            risk="low",
+            checks=["check-from-primary"],
+        ),
+        draft(
+            [c_active.public_id, c_op_high_old.public_id],
+            target_kind="code",
+            target_name="code-high-old",
+            title="Mixed active and fresh correction",
+        ),
+        draft(
+            [c_terminal_reusable.public_id],
+            target_kind="skill",
+            target_name="skill-beta",
+            title="Terminal-proposal correction is reusable",
+        ),
+        draft(
+            [c_op_crit_old.public_id],
+            target_kind="memory",
+            target_name="memory-crit-old",
+            title="Confirmed critical oldest",
+        ),
+    ]
+
+    batch = improvements.prepare_batch(
+        "2026-W52",
+        candidates,
+        trigger_kind="scheduled",
+        summary="Weekly review batch",
+        at=datetime(2026, 12, 21, 14, 0, tzinfo=UTC),
+    )
+
+    assert batch["created"] is True
+    assert batch["id"] == "BAT-001"
+    assert batch["slot"] == "2026-W52"
+    assert batch["excluded_count"] == 1
+    assert batch["combined_duplicates"] == 1
+    assert batch["overflow_count"] == 3  # skill-third, role-overflow, self-critical
+    assert len(batch["items"]) == 5
+
+    # Exact deterministic rank order:
+    # 1. memory-crit-old (confirmed critical)
+    # 2. skill-beta (confirmed high, older: +1h)
+    # 3. code-high-old (confirmed high, +3h; active correction stripped)
+    # 4. skill-alpha (confirmed high, +4h; combined with self_observed dup -> risk=high)
+    #    [skill-third-overflow skipped: skill already at 2]
+    # 5. resident-prompt-rule (confirmed low, +6h; held in blocked_engine_feature)
+    #    [role-overflow (+7h) and self-critical skipped: total already at 5]
+    assert [item["target_name"] for item in batch["items"]] == [
+        "memory-crit-old",
+        "skill-beta",
+        "code-high-old",
+        "skill-alpha",
+        "resident-prompt-rule",
+    ]
+    assert [item["position"] for item in batch["items"]] == [1, 2, 3, 4, 5]
+
+    # Verify max 2 per target kind.
+    kind_counts = {}
+    for item in batch["items"]:
+        kind_counts[item["target_kind"]] = kind_counts.get(item["target_kind"], 0) + 1
+    assert max(kind_counts.values()) <= 2
+
+    # Actionable proposals get exact inert approval command; prompt proposal is held blocked with None.
+    for item in batch["items"][:4]:
+        assert item["state"] == "pending"
+        assert item["approval_command"] == f"approve {item['proposal_id']} r1"
+    prompt_item = batch["items"][4]
+    assert prompt_item["target_kind"] == "prompt"
+    assert prompt_item["state"] == "blocked_engine_feature"
+    assert prompt_item["approval_command"] is None
+    assert batch["actionable_count"] == 4
+    assert batch["delivery_state"] == "pending"
+
+    # Combined duplicate keeps primary metadata, escalates risk, merges checks & evidence.
+    merged_detail = improvements.get_proposal(batch["items"][3]["proposal_id"])
+    assert merged_detail is not None
+    assert merged_detail["title"] == "Confirmed duplicate primary draft"
+    assert merged_detail["risk"] == "high"
+    assert merged_detail["checks"] == ["check-from-primary", "check-from-dup"]
+    assert {e["id"] for e in merged_detail["evidence"]} == {
+        c_op_high_new.public_id,
+        c_self_dup.public_id,
+    }
+
+    # Mixed active+fresh candidate excluded the active-proposal correction.
+    mixed_detail = improvements.get_proposal(batch["items"][2]["proposal_id"])
+    assert mixed_detail is not None
+    assert [e["id"] for e in mixed_detail["evidence"]] == [c_op_high_old.public_id]
+
+    # Overflow corrections remained pending and are picked up by the next batch.
+    for overflow_corr in (c_op_med, c_op_low_2, c_self_crit):
+        stored_corr = improvements.get_correction(overflow_corr.public_id)
+        assert stored_corr is not None and stored_corr.state == "pending"
+    for linked_corr in (
+        c_op_crit_old,
+        c_terminal_reusable,
+        c_op_high_old,
+        c_op_high_new,
+        c_self_dup,
+        c_op_low_1,
+    ):
+        stored_corr = improvements.get_correction(linked_corr.public_id)
+        assert stored_corr is not None and stored_corr.state == "linked"
+
+    next_batch = improvements.prepare_batch(
+        "2026-W53",
+        [
+            draft(
+                [c_op_med.public_id],
+                target_kind="skill",
+                target_name="skill-third-overflow",
+                title="Overflow picked up next week",
+            ),
+            draft(
+                [c_op_low_2.public_id],
+                target_kind="role",
+                target_name="role-overflow",
+                title="Role overflow picked up next week",
+            ),
+            draft(
+                [c_self_crit.public_id],
+                target_kind="memory",
+                target_name="self-critical-overflow",
+                title="Self-observed picked up next week",
+            ),
+        ],
+    )
+    assert [item["target_name"] for item in next_batch["items"]] == [
+        "skill-third-overflow",
+        "role-overflow",
+        "self-critical-overflow",
+    ]
+
+    # S2 read API reads the prepared batches cleanly.
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        assert (
+            client.get("/agent/api/improvements/batches/2026-W52").json()["id"]
+            == "BAT-001"
+        )
+        assert (
+            client.get("/agent/api/improvements/batches/current").json()["id"]
+            == "BAT-002"
+        )
+
+
+def test_scheduled_and_on_demand_slot_idempotency():
+    async def check():
+        main, service, _adapter, _linq, _clock = await setup()
+        c1 = await _record_corr(main, "idem.one", severity="high")
+        c2 = await _record_corr(main, "idem.two", severity="medium")
+
+        # Reserved slot 'current' is refused without writing anything.
+        with pytest.raises(ImprovementError) as reserved:
+            improvements.prepare_batch("current", [draft([c1.public_id])])
+        assert reserved.value.code == "invalid_params"
+
+        # 1. Scheduled slot idempotency.
+        first = improvements.prepare_batch(
+            "2026-W52", [draft([c1.public_id])], trigger_kind="scheduled"
+        )
+        second = improvements.prepare_batch(
+            "2026-W52",
+            [draft([c2.public_id], target_name="different-target")],
+            trigger_kind="scheduled",
+        )
+        assert first["created"] is True and second["created"] is False
+        assert second["id"] == first["id"]
+        assert second["items"] == first["items"]
+        assert improvements.get_correction(c2.public_id).state == "pending"
+
+        # 2. Active operator turn on-demand idempotency (derived stable slot).
+        web = await main.enqueue(web_event("on-demand-web"))
+        await running(main, web.id)
+        # Operator web/iMessage turns cannot spoof trigger_kind='scheduled'.
+        spoofed = await call_propose(
+            service,
+            [draft([c2.public_id], target_kind="memory", target_name="prefs-od")],
+            slot="2026-W54",
+            trigger_kind="scheduled",
+        )
+        assert spoofed["error"] == "invalid_params"
+        od1 = await call_propose(
+            service,
+            [draft([c2.public_id], target_kind="memory", target_name="prefs-od")],
+            trigger_kind="on_demand",
+        )
+        od2 = await call_propose(
+            service,
+            [draft([c2.public_id], target_kind="memory", target_name="prefs-od")],
+            trigger_kind="on_demand",
+        )
+        assert od1["created"] is True and od2["created"] is False
+        assert od1["slot"] == f"on-demand-{web.id}"
+        assert od1["main_event_id"] == web.id
+        assert od2["id"] == od1["id"] and od2["items"] == od1["items"]
+        await main.transition(web.id, "completed", "completed")
+
+        # 3. Host-event on-demand trigger idempotency -> same batch preparation path.
+        c3 = await _record_corr(main, "idem.three", severity="low")
+        r1 = await improvements.enqueue_review_trigger(
+            main.enqueue_host_event, trigger_id="manual-req-1"
+        )
+        r2 = await improvements.enqueue_review_trigger(
+            main.enqueue_host_event, trigger_id="manual-req-1"
+        )
+        assert r1.state == "accepted" and r2 == r1
+        host_delivery = await main.claim_next()
+        assert host_delivery.id == r1.id
+        await main.transition(host_delivery.id, "running")
+        trig_batch = await call_propose(
+            service,
+            [draft([c3.public_id], target_kind="role", target_name="planner")],
+        )
+        assert trig_batch["created"] is True
+        assert trig_batch["slot"] == "on-demand-manual-req-1"
+        assert trig_batch["trigger_kind"] == "on_demand"
+        assert trig_batch["main_event_id"] == host_delivery.id
+
+    asyncio.run(within(check()))
+
+
+def test_concurrent_duplicate_triggers_are_idempotent():
+    main, *_ = asyncio.run(within(setup()))
+    c1 = asyncio.run(within(_record_corr(main, "conc.one", severity="high")))
+    c2 = asyncio.run(within(_record_corr(main, "conc.two", severity="medium")))
+    candidates = [
+        draft([c1.public_id], target_kind="skill", target_name="conc-skill"),
+        draft([c2.public_id], target_kind="code", target_name="conc-code"),
+    ]
+
+    workers = 6
+    barrier = threading.Barrier(workers)
+
+    def run_once():
+        barrier.wait()
+        return improvements.prepare_batch(
+            "2026-W52", candidates, trigger_kind="scheduled"
+        )
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(lambda _: run_once(), range(workers)))
+
+    assert sum(1 for r in results if r["created"]) == 1
+    assert sum(1 for r in results if not r["created"]) == workers - 1
+    assert len({r["id"] for r in results}) == 1
+    assert len({tuple(i["proposal_id"] for i in r["items"]) for r in results}) == 1
+    assert len(rows("SELECT * FROM improvement_batches")) == 1
+    assert len(rows("SELECT * FROM improvement_proposals")) == 2
+
+    # Concurrent duplicate host-event triggers collapse to one queued host event.
+    async def check_host():
+        receipts = await asyncio.gather(
+            *(
+                improvements.enqueue_review_trigger(
+                    main.enqueue_host_event, trigger_id="conc-trig-1"
+                )
+                for _ in range(6)
+            )
+        )
+        assert all(r.state == "accepted" for r in receipts)
+        assert len({r.id for r in receipts}) == 1
+        assert (
+            len(
+                rows(
+                    "SELECT * FROM main_thread_events WHERE channel='host' AND external_message_id='improvement-review:on-demand-conc-trig-1'"
+                )
+            )
+            == 1
+        )
+
+    asyncio.run(within(check_host()))
+
+
+def test_propose_secret_oversize_and_forged_fields_write_nothing_and_audit(
+    monkeypatch, caplog
+):
+    monkeypatch.setattr(redaction, "_private", ["SUPERSECRETENVVALUE99"])
+    caplog.set_level(logging.DEBUG)
+
+    async def check():
+        main, service, _adapter, _linq, _clock = await setup()
+        c1 = await _record_corr(main, "sec.one", severity="high")
+        c2 = await _record_corr(main, "sec.two", severity="medium")
+        web = await main.enqueue(web_event("w-propose-sec"))
+        await running(main, web.id)
+
+        secret_cases = [
+            {"title": "Use sk-1234567890abcdef1234 for auth"},
+            {"rationale": "Token ghp_12345678901234567890 appeared"},
+            {"expected_benefit": "Stop texting +15555550199"},
+            {"target_name": "skill-password=hunter22"},
+            {"before_document": "key=SUPERSECRETENVVALUE99"},
+            {"after_document": "split sk-\u200b1234567890abcdef1234 hidden"},
+            {"diff": "-----BEGIN RSA PRIVATE KEY-----\nabcdef"},
+            {"base_revision": "sk-1234567890abcdef1234"},
+            {"risk_notes": "api_key=mytopsecret123"},
+            {"rollback_plan": "call +15555550199"},
+            {"checks": ["run with ghp_12345678901234567890"]},
+        ]
+        for bad in secret_cases:
+            # Mixed valid #1 + secret #2 must write NOTHING atomically.
+            res = await call_propose(
+                service,
+                [
+                    draft([c1.public_id], target_name="clean-first"),
+                    draft([c2.public_id], **bad),
+                ],
+                slot="2026-W52",
+            )
+            assert res["error"] == "secret_detected", bad
+
+        # Secret in batch summary or slot also writes nothing.
+        assert (
+            await call_propose(
+                service,
+                [draft([c1.public_id])],
+                summary="token=sk-1234567890abcdef1234",
+            )
+        )["error"] == "secret_detected"
+        assert (
+            await call_propose(
+                service, [draft([c1.public_id])], slot="ghp_12345678901234567890"
+            )
+        )["error"] == "secret_detected"
+
+        # Oversize text fields and multi-byte > 16 KiB documents write nothing.
+        multibyte_over = "é" * 9000
+        assert len(multibyte_over.encode("utf-8")) > improvements.MAX_DOCUMENT_BYTES
+        oversize_cases = [
+            {"title": "t" * (improvements.MAX_TITLE_CHARS + 1)},
+            {"rationale": "r" * (improvements.MAX_RATIONALE_CHARS + 1)},
+            {"before_document": multibyte_over},
+            {"after_document": multibyte_over},
+            {"diff": multibyte_over},
+            {"checks": [f"c-{i}" for i in range(improvements.MAX_CHECKS_ITEMS + 1)]},
+        ]
+        for bad in oversize_cases:
+            res = await call_propose(
+                service, [draft([c1.public_id], **bad)], slot="2026-W52"
+            )
+            assert res["error"] == "field_too_large", bad
+
+        assert (
+            await call_propose(
+                service,
+                [
+                    draft([c1.public_id], target_name=f"t-{i}")
+                    for i in range(improvements.MAX_PROPOSAL_CANDIDATES + 1)
+                ],
+                slot="2026-W52",
+            )
+        )["error"] == "field_too_large"
+
+        # Nonexistent correction id in a mixed batch writes nothing.
+        assert (
+            await call_propose(
+                service,
+                [
+                    draft([c1.public_id]),
+                    draft(["COR-999"], target_name="missing-corr"),
+                ],
+                slot="2026-W52",
+            )
+        )["error"] == "not_found"
+
+        # Zero rows written across every proposal/batch table; corrections still pending.
+        for table in (
+            "improvement_batches",
+            "improvement_batch_items",
+            "improvement_proposals",
+            "improvement_proposal_revisions",
+            "improvement_proposal_evidence",
+            "improvement_transitions",
+        ):
+            assert rows(f"SELECT * FROM {table}") == [], table
+        assert improvements.get_correction(c1.public_id).state == "pending"
+        assert improvements.get_correction(c2.public_id).state == "pending"
+
+        # Create one valid batch, then confirm a secret retry on the SAME slot STILL refuses.
+        created = await call_propose(service, [draft([c1.public_id])], slot="2026-W52")
+        assert created["id"] == "BAT-001" and created["created"] is True
+        bad_retry = await call_propose(
+            service,
+            [draft([c1.public_id], title="leaked sk-1234567890abcdef1234")],
+            slot="2026-W52",
+        )
+        assert bad_retry["error"] == "secret_detected"
+
+        # Audit rows recorded dispatched + result for every call, and leaked zero secrets.
+        audit_rows = rows(
+            "SELECT type,tool,summary,result FROM audit_events WHERE tool=? ORDER BY rowid",
+            (PROPOSE,),
+        )
+        expected_calls = len(secret_cases) + 2 + len(oversize_cases) + 2 + 2
+        assert len(audit_rows) == expected_calls * 2
+        audit_blob = json.dumps(audit_rows)
+        for leaked in (
+            "sk-1234567890abcdef1234",
+            "ghp_12345678901234567890",
+            "mytopsecret123",
+            "+15555550199",
+            "SUPERSECRETENVVALUE99",
+            "hunter22",
+            "PRIVATE KEY",
+        ):
+            assert leaked not in audit_blob
+
+    asyncio.run(within(check()))
+
+    # Forged host/state/approval fields are rejected at MCP schema boundary before dispatch.
+    tools = Tools({m.name: m for m in discover(REPO_ROOT)})
+    dispatched = []
+
+    async def mutate(validated, headers):
+        dispatched.append(validated.name)
+        return {"ok": True}
+
+    headers = tools.begin_main("c", mutate)[0]["headers"]
+    app = FastAPI()
+    app.post(MCP_PATH)(tools.endpoint)
+    with TestClient(app, headers=headers) as client:
+        is_err, desc = mcp_call(client, NM_DESCRIBE, {"name": PROPOSE})
+        assert is_err is False and desc["name"] == PROPOSE and desc["kind"] == "write"
+        for forged_top in (
+            {"activity_event_id": 1},
+            {"watch_hit_id": 1},
+            {"main_event_id": "forged"},
+            {"delivery_state": "sent"},
+        ):
+            is_err, body = mcp_call(
+                client,
+                NM_WRITE,
+                {"action": PROPOSE, "params": {"proposals": []} | forged_top},
+            )
+            assert is_err is True and body["error"]["code"] == "invalid_params"
+        for forged_item in (
+            {"approval_command": "approve IMP-001 r1"},
+            {"state": "approved"},
+            {"privacy_check": "passed"},
+            {"content_hash": "deadbeef"},
+            {"revision": 1},
+        ):
+            is_err, body = mcp_call(
+                client,
+                NM_WRITE,
+                {
+                    "action": PROPOSE,
+                    "params": {"proposals": [draft(["COR-001"], **forged_item)]},
+                },
+            )
+            assert is_err is True and body["error"]["code"] == "invalid_params"
+    assert dispatched == []
+
+    for leaked in (
+        "sk-1234567890abcdef1234",
+        "ghp_12345678901234567890",
+        "mytopsecret123",
+        "+15555550199",
+        "SUPERSECRETENVVALUE99",
+    ):
+        assert leaked not in caplog.text
+
+
+def test_propose_immutable_revisions_evidence_and_content_hash():
+    main, *_ = asyncio.run(within(setup()))
+    c1 = asyncio.run(within(_record_corr(main, "imm.one", severity="high")))
+    c2 = asyncio.run(within(_record_corr(main, "imm.two", severity="medium")))
+
+    batch = improvements.prepare_batch(
+        "2026-W52",
+        [
+            draft(
+                [c1.public_id, c2.public_id],
+                target_kind="skill",
+                target_name="review-head",
+                before_document="before-v1",
+                after_document="after-v1",
+            )
+        ],
+    )
+    pid_str = batch["items"][0]["proposal_id"]
+    detail = improvements.get_proposal(pid_str, revision=1)
+    assert detail is not None
+    assert detail["revision"] == 1
+    assert detail["state"] == "pending"
+    assert detail["approval_command"] == f"approve {pid_str} r1"
+    assert len(detail["content_hash"]) == 64
+    assert all(ch in "0123456789abcdef" for ch in detail["content_hash"])
+    assert {e["id"] for e in detail["evidence"]} == {c1.public_id, c2.public_id}
+    assert detail["before_document"] == "before-v1"
+    assert detail["after_document"] == "after-v1"
+
+    with closing(connect("agent")) as db:
+        for sql in (
+            "UPDATE improvement_proposal_revisions SET title='mutated'",
+            "UPDATE improvement_proposal_evidence SET proposal_revision=1",
+            "UPDATE improvement_transitions SET detail='mutated'",
+            "UPDATE improvement_batch_items SET position=2",
+        ):
+            with pytest.raises(sqlite3.IntegrityError):
+                db.execute(sql)
+
+
+def test_propose_audit_dispatched_result_and_unknown_on_cancel(monkeypatch):
+    dispatched = {"type": "dispatched", "tool": PROPOSE, "result": None}
+
+    async def check():
+        main, service, _adapter, _linq, _clock = await setup()
+        c1 = await _record_corr(main, "aud.one", severity="high")
+        web = await main.enqueue(web_event("w-aud"))
+        await running(main, web.id)
+
+        # 1. Cancelled mid-effect -> dispatched + result=unknown, writes nothing.
+        def cancelled_prepare(*args, **kwargs):
+            assert rows(
+                "SELECT type,tool,result FROM audit_events WHERE tool=? ORDER BY rowid",
+                (PROPOSE,),
+            ) == [dispatched]
+            raise asyncio.CancelledError
+
+        with monkeypatch.context() as mp:
+            mp.setattr(improvements, "prepare_batch", cancelled_prepare)
+            with pytest.raises(asyncio.CancelledError):
+                await call_propose(service, [draft([c1.public_id])], slot="2026-W52")
+        assert rows(
+            "SELECT type,tool,result FROM audit_events WHERE tool=? ORDER BY rowid",
+            (PROPOSE,),
+        ) == [dispatched, {"type": "result", "tool": PROPOSE, "result": "unknown"}]
+        assert improvements.list_batches()["batches"] == []
+
+        # 2. Normal success -> dispatched + result=done, fixed content-free summary.
+        ok = await call_propose(
+            service,
+            [draft([c1.public_id], title="SENTINEL-PROPOSAL-TITLE")],
+            slot="2026-W52",
+        )
+        assert ok["id"] == "BAT-001" and ok["created"] is True
+
+        # 3. Completed active event -> refused no_active_event, dispatched + result=failed.
+        await main.transition(web.id, "completed", "completed")
+        refused = await call_propose(service, [draft([c1.public_id])], slot="2026-W53")
+        assert refused["error"] == "no_active_event"
+
+        audit_rows = rows(
+            "SELECT type,tool,summary,result FROM audit_events WHERE tool=? ORDER BY rowid",
+            (PROPOSE,),
+        )
+        assert [(r["type"], r["result"]) for r in audit_rows] == [
+            ("dispatched", None),
+            ("result", "unknown"),
+            ("dispatched", None),
+            ("result", "done"),
+            ("dispatched", None),
+            ("result", "failed"),
+        ]
+        assert all("SENTINEL-PROPOSAL-TITLE" not in r["summary"] for r in audit_rows)
+
+    asyncio.run(within(check()))
+
+
+def test_activity_privacy_projection_and_real_ingest():
+    from nm_svc_activity import store as activity_store
+    from nm_svc_activity.app import app as activity_app
+
+    main, *_ = asyncio.run(within(setup()))
+    c1 = asyncio.run(
+        within(
+            _record_corr(
+                main,
+                "priv.one",
+                severity="high",
+                summary="SENTINEL-PRIVATE-SUMMARY embarrassing mistake",
+                expected="SENTINEL-PRIVATE-EXPECTED personal preference",
+                raw_text="SENTINEL-RAW-TRANSCRIPT private chat text",
+            )
+        )
+    )
+    batch = improvements.prepare_batch(
+        "2026-W52",
+        [
+            draft(
+                [c1.public_id],
+                target_kind="skill",
+                target_name="code-review",
+                title="SENTINEL-PROPOSAL-PROSE-TITLE",
+                rationale="SENTINEL-RATIONALE-PROSE",
+                before_document="SENTINEL-BEFORE-DOC",
+                after_document="SENTINEL-AFTER-DOC",
+            )
+        ],
+        summary="SENTINEL-BATCH-PROSE-SUMMARY",
+        activity_event_id=17,
+        watch_hit_id=5,
+        main_event_id="ev-trace-1",
+    )
+
+    event = improvements.batch_activity_event(batch)
+    assert event["source"] == "agent"
+    assert event["kind"] == "improvement_batch_ready"
+    assert event["external_id"] == "improvement_batch_ready:BAT-001"
+    assert event["extra"]["batch_id"] == "BAT-001"
+    assert event["extra"]["slot"] == "2026-W52"
+    assert event["extra"]["proposal_ids"] == "IMP-001"
+    assert event["extra"]["target_kinds"] == "skill"
+    assert event["extra"]["target_names"] == "code-review"
+    assert event["extra"]["states"] == "pending"
+    assert event["extra"]["activity_event_id"] == 17
+    assert event["extra"]["watch_hit_id"] == 5
+    assert event["extra"]["main_event_id"] == "ev-trace-1"
+
+    # Real activity ingest accepts both populated and 0-proposal batches and dedupes retries.
+    empty_batch = improvements.prepare_batch("on-demand-empty-priv", [])
+    empty_event = improvements.batch_activity_event(empty_batch)
+    assert empty_event["extra"]["proposal_count"] == 0
+    assert empty_event["extra"]["delivery_state"] == "silent"
+
+    activity_store.initialize()
+    with closing(TestClient(activity_app)) as client:
+        first = client.post("/activity/api/events", json=event)
+        again = client.post("/activity/api/events", json=event)
+        assert first.status_code == again.status_code == 200
+        assert first.json()["created"] is True
+        assert again.json() == {"id": first.json()["id"], "created": False}
+        empty_resp = client.post("/activity/api/events", json=empty_event)
+        assert empty_resp.status_code == 200 and empty_resp.json()["created"] is True
+        stored = activity_store.get_event(first.json()["id"])
+
+    serialized = json.dumps(stored)
+    for sentinel in (
+        "SENTINEL-PRIVATE-SUMMARY",
+        "SENTINEL-PRIVATE-EXPECTED",
+        "SENTINEL-RAW-TRANSCRIPT",
+        "SENTINEL-PROPOSAL-PROSE-TITLE",
+        "SENTINEL-RATIONALE-PROSE",
+        "SENTINEL-BEFORE-DOC",
+        "SENTINEL-AFTER-DOC",
+        "SENTINEL-BATCH-PROSE-SUMMARY",
+    ):
+        assert sentinel not in serialized
+
+
+class _StoreActivity:
+    """In-process adapter exposing the real activity SQLite store to watch_runner."""
+
+    def __init__(self):
+        from nm_svc_activity import store as activity_store
+
+        self._store = activity_store
+        self._store.initialize()
+
+    def ingest(self, payload: dict) -> int:
+        from nm_svc_activity.model import Event, utc_timestamp
+
+        event = Event(
+            payload["source"],
+            payload["kind"],
+            payload["title"],
+            payload.get("url"),
+            None,
+            None,
+            utc_timestamp(datetime.fromisoformat(payload["occurred_at"])),
+            payload["external_id"],
+            payload["extra"],
+        )
+        event_id, _created = self._store.ingest_event(event)
+        return event_id
+
+    async def newest(self) -> int:
+        page = self._store.list_events(
+            source=None, kinds=set(), q=None, before=None, after=0, limit=200
+        )["events"]
+        return int(page[-1]["id"]) if page else 0
+
+    async def after(self, cursor: int, limit: int) -> list[dict]:
+        return self._store.list_events(
+            source=None, kinds=set(), q=None, before=None, after=cursor, limit=limit
+        )["events"]
+
+
+async def _fail_if_judge_called(*_args, **_kwargs):
+    raise AssertionError("watcher judge must never run for improvement-review")
+
+
+def test_watcher_to_batch_trace_stable_dedupe_and_no_recursion(monkeypatch):
+    monkeypatch.setenv("NM_TZ", "America/Toronto")
+
+    async def check():
+        main, service, _adapter, _linq, _clock = await setup()
+        watchers.initialize()
+        automations.initialize()
+        automations.install_builtins()
+        activity = _StoreActivity()
+        c1 = await _record_corr(main, "watch.one", severity="high")
+
+        runner = watch_runner.Runner(
+            activity,
+            watch_runner.host_events(main.enqueue_host_event),
+            _fail_if_judge_called,
+        )
+        # First poll initializes cursor at 0.
+        assert await runner.poll() == 0
+
+        # Emit Monday 09:00 local schedule event.
+        schedule_event = automations.improvement_review_event(
+            datetime.fromisoformat("2026-12-21T09:00:00-05:00")
+        )
+        activity_id = activity.ingest(schedule_event)
+        assert await runner.poll() == 1
+
+        # Built-in watcher recorded one delivered hit with stable external_id.
+        review_watcher = next(
+            w for w in watchers.list_watchers() if w["name"] == "improvement-review"
+        )
+        hit_list = watchers.hits(review_watcher["id"])
+        assert len(hit_list) == 1
+        hit = hit_list[0]
+        assert hit["outcome"] == "delivered"
+        assert hit["activity_id"] == activity_id
+        assert hit["external_id"] == "improvement-review:2026-W52"
+        assert hit["main_event_id"] is not None
+
+        # Claim the delivered host event and call improvement.propose with NO slot/trigger_kind.
+        delivery = await main.claim_next()
+        assert delivery.id == hit["main_event_id"]
+        await main.transition(delivery.id, "running")
+
+        # Mismatched slot against active scheduled watch_hit is refused.
+        mismatch = await call_propose(service, [draft([c1.public_id])], slot="2026-W99")
+        assert mismatch["error"] == "invalid_params"
+
+        # Emit activity directly into our in-process activity store.
+        monkeypatch.setattr(automations, "emit_activity_event", activity.ingest)
+        batch = await call_propose(service, [draft([c1.public_id])])
+        assert batch["created"] is True
+        assert batch["slot"] == "2026-W52"
+        assert batch["trigger_kind"] == "scheduled"
+        assert batch["activity_event_id"] == activity_id
+        assert batch["watch_hit_id"] == hit["id"]
+        assert batch["main_event_id"] == delivery.id
+
+        # Emitted agent/improvement_batch_ready event does NOT recursively trigger watcher.
+        assert await runner.poll() == 1
+        assert len(watchers.hits(review_watcher["id"])) == 1
+
+        # Re-emitting same weekly slot dedupes at activity and produces zero new hits.
+        assert activity.ingest(schedule_event) == activity_id
+        assert await runner.poll() == 0
+        assert len(watchers.hits(review_watcher["id"])) == 1
+
+    asyncio.run(within(check()))
+
+
+def test_delivery_failure_makes_one_attempt_and_leaves_evidence_pending(monkeypatch):
+    monkeypatch.setenv("NM_TZ", "America/Toronto")
+
+    async def check():
+        main, _service, _adapter, _linq, _clock = await setup()
+        watchers.initialize()
+        automations.initialize()
+        automations.install_builtins()
+        activity = _StoreActivity()
+        c1 = await _record_corr(main, "fail.one", severity="high")
+        c2 = await _record_corr(main, "fail.two", severity="medium")
+
+        attempts = []
+
+        async def refuse_delivery(kind, payload, dedupe_key):
+            attempts.append((kind, dedupe_key))
+            return watch_runner.Refused("host_event_limit")
+
+        runner = watch_runner.Runner(activity, refuse_delivery, _fail_if_judge_called)
+        assert await runner.poll() == 0
+
+        activity.ingest(
+            automations.improvement_review_event(
+                datetime.fromisoformat("2026-12-21T09:00:00-05:00")
+            )
+        )
+        assert await runner.poll() == 1
+        # Second poll makes ZERO retry attempts (one delivery attempt only).
+        assert await runner.poll() == 0
+        assert len(attempts) == 1
+
+        review_watcher = next(
+            w for w in watchers.list_watchers() if w["name"] == "improvement-review"
+        )
+        [hit] = watchers.hits(review_watcher["id"])
+        assert hit["outcome"] == "refused_admission"
+        assert hit["detail"] == "host_event_limit"
+        assert hit["main_event_id"] is None
+
+        # Zero batches created; all evidence corrections remain pending for next week.
+        assert improvements.list_batches()["batches"] == []
+        assert improvements.get_correction(c1.public_id).state == "pending"
+        assert improvements.get_correction(c2.public_id).state == "pending"
+
+        # On-demand trigger refusal also writes no batch and leaves evidence pending.
+        async def refuse_host(kind, payload, dedupe_key):
+            return watch_runner.Refused("host_event_limit")
+
+        refused = await improvements.enqueue_review_trigger(
+            refuse_host, trigger_id="od-refused"
+        )
+        assert refused == watch_runner.Refused("host_event_limit")
+        assert improvements.list_batches()["batches"] == []
+        assert improvements.get_correction(c1.public_id).state == "pending"
+
+        # Batch finalization to 'failed' is terminal (one delivery attempt only);
+        # overflow evidence stays pending.
+        batch = improvements.prepare_batch(
+            "2026-W52", [draft([c1.public_id])], trigger_kind="scheduled"
+        )
+        failed = improvements.finalize_batch(batch["id"], "failed")
+        assert failed["delivery_state"] == "failed"
+        assert failed["delivery_message_id"] is None
+        # Idempotent retry of same terminal state succeeds.
+        assert improvements.finalize_batch(batch["id"], "failed") == failed
+        # Conflicting retry after terminal state is refused.
+        with pytest.raises(ImprovementError) as conflict:
+            improvements.finalize_batch(batch["id"], "silent")
+        assert conflict.value.code == "invalid_state"
+        assert improvements.get_correction(c2.public_id).state == "pending"
+
+    asyncio.run(within(check()))
+
+
+def test_restart_and_retry_preserve_dedupe_and_immutability(monkeypatch):
+    monkeypatch.setenv("NM_TZ", "America/Toronto")
+
+    async def check():
+        main, _service, _adapter, _linq, _clock = await setup()
+        watchers.initialize()
+        automations.initialize()
+        automations.install_builtins()
+        activity = _StoreActivity()
+        c1 = await _record_corr(main, "restart.one", severity="high")
+
+        runner = watch_runner.Runner(
+            activity,
+            watch_runner.host_events(main.enqueue_host_event),
+            _fail_if_judge_called,
+        )
+        assert await runner.poll() == 0
+        activity.ingest(
+            automations.improvement_review_event(
+                datetime.fromisoformat("2026-12-21T09:00:00-05:00")
+            )
+        )
+
+        # Simulate crash AFTER MainThread.enqueue_host_event succeeded, BEFORE watch_hits commit.
+        real_commit = watchers.commit
+
+        def crash_commit(hits, activity_id=None):
+            if hits:
+                raise RuntimeError("simulated crash before hit commit")
+            return real_commit(hits, activity_id)
+
+        monkeypatch.setattr(watchers, "commit", crash_commit)
+        with pytest.raises(RuntimeError, match="simulated crash"):
+            await runner.poll()
+
+        # Simulate full service restart: reopen MainThread, re-run initializers, poll again.
+        monkeypatch.setattr(watchers, "commit", real_commit)
+        improvements.initialize()
+        watchers.initialize()
+        automations.initialize()
+        automations.install_builtins()
+        reopened = await MainThread.open()
+        restarted_runner = watch_runner.Runner(
+            activity,
+            watch_runner.host_events(reopened.enqueue_host_event),
+            _fail_if_judge_called,
+        )
+        assert await restarted_runner.poll() == 1
+
+        # Exactly ONE host event was queued across the crash + restart!
+        host_events = rows("SELECT id FROM main_thread_events WHERE channel='host'")
+        assert len(host_events) == 1
+        review_watcher = next(
+            w for w in watchers.list_watchers() if w["name"] == "improvement-review"
+        )
+        [hit] = watchers.hits(review_watcher["id"])
+        assert hit["main_event_id"] == host_events[0]["id"]
+
+        # Create batch, restart again, retry same slot -> returns exact same batch.
+        delivery = await reopened.claim_next()
+        await reopened.transition(delivery.id, "running")
+        first = improvements.prepare_batch(
+            None, [draft([c1.public_id])], active_event=delivery
+        )
+        improvements.initialize()
+        reopened2 = await MainThread.open()
+        retry = improvements.prepare_batch(
+            None,
+            [draft([c1.public_id], title="Different retry title")],
+            active_event=await reopened2.active(),
+        )
+        assert first["created"] is True and retry["created"] is False
+        assert retry["id"] == first["id"]
+        assert retry["items"] == first["items"]
+        assert (
+            improvements.get_proposal(first["items"][0]["proposal_id"])["title"]
+            == "Check reviewed head before merge"
+        )
+
+    asyncio.run(within(check()))
+
+
+def test_no_direct_message_or_application_side_effects(monkeypatch):
+    from nm_svc_agent.main_api import router
+
+    monkeypatch.setenv("NM_AGENT_IMESSAGE_ENABLED", "true")
+    monkeypatch.setenv("NM_TZ", "America/Toronto")
+
+    async def check():
+        clock = Clock()
+        main, service, adapter, linq, _ = await setup(clock=clock)
+        watchers.initialize()
+        automations.initialize()
+        automations.install_builtins()
+        activity = _StoreActivity()
+        c1 = await _record_corr(main, "sidefx.one", severity="high")
+
+        # 1. Schedule + watcher delivery sends ZERO texts directly.
+        runner = watch_runner.Runner(
+            activity,
+            watch_runner.host_events(main.enqueue_host_event),
+            _fail_if_judge_called,
+        )
+        await runner.poll()
+        activity.ingest(
+            automations.improvement_review_event(
+                datetime.fromisoformat("2026-12-21T09:00:00-05:00")
+            )
+        )
+        await runner.poll()
+        await drain(adapter, clock)
+        assert linq.texts() == []
+        assert rows("SELECT * FROM main_thread_messages") == []
+        assert rows("SELECT * FROM main_thread_outbound") == []
+
+        # 2. improvement.propose with actionable proposal sends ZERO texts and applies NOTHING.
+        delivery = await main.claim_next()
+        await main.transition(delivery.id, "running")
+        monkeypatch.setattr(automations, "emit_activity_event", activity.ingest)
+        batch = await call_propose(service, [draft([c1.public_id])])
+        await drain(adapter, clock)
+        assert linq.texts() == []
+        assert rows("SELECT * FROM main_thread_messages") == []
+        assert batch["delivery_state"] == "pending"
+        assert batch["items"][0]["state"] == "pending"
+        assert batch["items"][0]["approval_command"] == "approve IMP-001 r1"
+
+        # 3. Only explicit message() texts the operator, and links delivery_message_id.
+        digest = (
+            "self-improvement review: 1 proposal\n"
+            "imp-001 r1 — check reviewed head before merge\n"
+            "reply approve imp-001 r1 to approve."
+        )
+        msg_receipt = await runner_for_writes(service)._mutate(
+            message_tool.prepare({"text": digest}), ["h"]
+        )
+        await drain(adapter, clock)
+        assert linq.texts() == [digest]
+        updated = improvements.get_batch(batch["id"])
+        assert updated is not None
+        assert updated["delivery_state"] == "sent"
+        assert updated["delivery_message_id"] == msg_receipt["id"]
+        await main.transition(delivery.id, "completed", "completed")
+
+        # 4. Zero-proposal review records silent batch and sends ZERO phone texts.
+        ev_silent = await main.enqueue(web_event("silent-review"))
+        await running(main, ev_silent.id)
+        silent = await call_propose(service, [], trigger_kind="on_demand")
+        await drain(adapter, clock)
+        assert silent["delivery_state"] == "silent"
+        assert silent["actionable_count"] == 0
+        assert silent["items"] == []
+        assert linq.texts() == [digest]  # unchanged
+
+    asyncio.run(within(check()))
+
+    # 5. No approval/rollback/apply MCP actions or HTTP mutation routes exist in S3.
+    for forbidden in (
+        "improvement.approve",
+        "improvement.rollback",
+        "improvement.dismiss",
+        "improvement.merge_result",
+    ):
+        assert forbidden not in ACTIONS
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        assert client.post("/agent/api/improvements/batches", json={}).status_code in (
+            404,
+            405,
+        )
+        assert client.post(
+            "/agent/api/improvements/proposals/IMP-001/approve", json={}
+        ).status_code in (404, 405)
+        assert client.post(
+            "/agent/api/improvements/proposals/IMP-001/rollback", json={}
+        ).status_code in (404, 405)

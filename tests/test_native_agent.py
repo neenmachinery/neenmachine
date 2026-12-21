@@ -86,14 +86,16 @@ def test_generic_mcp_tools_describe_and_fail_closed(mcp, monkeypatch):
         ]
         message, *generic = definitions
         size = len(json.dumps(generic))
-        assert size < 2800 and (size + 3) // 4 <= 700
+        assert size < 2900 and (size + 3) // 4 <= 725
         assert len(json.dumps(message)) < 1200
         query, write, describe = [
             entry["inputSchema"]["properties"] for entry in generic
         ]
         reads, writes = query["resource"]["enum"], write["action"]["enum"]
-        assert len(reads) == 32 and len(writes) == 24
-        assert {"reply.react", "improvement.record"} <= set(writes)
+        assert len(reads) == 32 and len(writes) == 25
+        assert {"reply.react", "improvement.record", "improvement.propose"} <= set(
+            writes
+        )
         assert {
             "person.list",
             "person.get",
@@ -365,6 +367,14 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
         "outcome: completed|refused|failed|outcome_unknown",
     ):
         assert term in dispatch
+    for term in (
+        "improvement.record",
+        "improvement.propose",
+        "improvement-review",
+        "at most five inert proposals",
+        "approve IMP-... rN",
+    ):
+        assert term in rules
     refused = render("ollama")
     assert refused.returncode != 0
     assert "NM_AGENT_PROVIDER must be codex or claude" in refused.stderr

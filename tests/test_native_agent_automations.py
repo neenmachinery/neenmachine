@@ -8,6 +8,7 @@ from nm_core.db import connect, transaction
 from nm_svc_agent import automations, watchers
 
 DAILY = parse_cron("0 8 * * *")
+WEEKLY_REVIEW = parse_cron("0 9 * * 1")
 
 
 class Ingest:
@@ -227,6 +228,14 @@ def test_builtin_keeps_an_existing_watcher_of_the_same_name(store):
         ({"source": "github", "kind": "ci_fixed"}, "failure-alerts-ci"),
         ({"source": "agent", "kind": "account_low"}, "failure-alerts-accounts"),
         ({"source": "schedule", "kind": "morning-brief"}, "morning-brief"),
+        (
+            {"source": "schedule", "kind": "improvement-review"},
+            "improvement-review",
+        ),
+        ({"source": "agent", "kind": "improvement_batch_ready"}, None),
+        ({"source": "agent", "kind": "improvement_applied"}, None),
+        ({"source": "agent", "kind": "improvement_failed"}, None),
+        ({"source": "agent", "kind": "improvement_rolled_back"}, None),
     ],
 )
 def test_builtin_filters(event, hit):
@@ -284,3 +293,95 @@ def test_edited_failure_alerts_are_never_overwritten(store):
     upgraded = watchers.get(ci["id"])
     assert upgraded["open_key"] is not None and upgraded["enabled"] is False
     assert upgraded["version"] == paused["version"] + 1
+
+
+def test_weekly_improvement_review_schedule_is_idempotent_per_local_week(store):
+    ingest = Ingest()
+    # Monday 2026-12-21 09:00 local -> 2026-W52.
+    assert automations.emit_improvement_review(
+        local("2026-12-21T09:00:00.4"), cron=WEEKLY_REVIEW, ingest=ingest
+    )
+    # Duplicate fires within the same week and Monday catch-up dedupe to one event.
+    assert not automations.emit_improvement_review(
+        local("2026-12-21T09:00:59"), cron=WEEKLY_REVIEW, ingest=ingest
+    )
+    assert not automations.emit_improvement_review(
+        local("2026-12-22T10:00:00"), cron=WEEKLY_REVIEW, ingest=ingest
+    )
+    assert not automations.catch_up_improvement_review(
+        local("2026-12-21T10:30:00"), cron=WEEKLY_REVIEW, ingest=ingest
+    )
+    [event] = ingest.events.values()
+    assert event["source"] == "schedule"
+    assert event["kind"] == "improvement-review"
+    assert event["external_id"] == "improvement-review:2026-W52"
+    assert event["extra"] == {
+        "slot": "2026-W52",
+        "scheduled_at": "2026-12-21T09:00-05:00",
+        "trigger_kind": "scheduled",
+    }
+
+    # Next Monday 2026-12-28 09:00 local -> 2026-W53.
+    assert automations.emit_improvement_review(
+        local("2026-12-28T09:00:01"), cron=WEEKLY_REVIEW, ingest=ingest
+    )
+    assert len(ingest.events) == 2
+    assert ("schedule", "improvement-review:2026-W53") in ingest.events
+
+
+def test_weekly_improvement_review_respects_nm_tz_override(store, monkeypatch):
+    # 2026-12-21T00:05:00Z is Monday 09:05 in Asia/Tokyo (+09:00),
+    # but Sunday 19:05 in America/Toronto (-05:00).
+    instant = datetime(2026, 12, 21, 0, 5, tzinfo=UTC)
+
+    monkeypatch.setenv("NM_TZ", "Asia/Tokyo")
+    tokyo_ingest = Ingest()
+    assert automations.emit_improvement_review(
+        instant, cron=WEEKLY_REVIEW, ingest=tokyo_ingest
+    )
+    [tokyo_event] = tokyo_ingest.events.values()
+    assert tokyo_event["external_id"] == "improvement-review:2026-W52"
+    assert tokyo_event["extra"]["scheduled_at"] == "2026-12-21T09:00+09:00"
+
+    monkeypatch.setenv("NM_TZ", "America/Toronto")
+    toronto_ingest = Ingest()
+    assert automations.emit_improvement_review(
+        instant, cron=WEEKLY_REVIEW, ingest=toronto_ingest
+    )
+    [toronto_event] = toronto_ingest.events.values()
+    assert toronto_event["external_id"] == "improvement-review:2026-W51"
+    assert toronto_event["extra"]["scheduled_at"] == "2026-12-14T09:00-05:00"
+
+
+@pytest.mark.parametrize(
+    ("now", "emitted"),
+    [
+        ("2026-12-21T08:59", None),  # Monday before 09:00
+        ("2026-12-21T09:00", "2026-W52"),
+        ("2026-12-21T11:59", "2026-W52"),
+        ("2026-12-21T12:00", None),  # past catch-up window
+        ("2026-12-22T09:30", None),  # Tuesday is not Monday's catch-up day
+    ],
+)
+def test_improvement_review_catch_up_only_monday_morning(store, now, emitted):
+    ingest = Ingest()
+    assert automations.catch_up_improvement_review(
+        local(now), cron=WEEKLY_REVIEW, ingest=ingest
+    ) is bool(emitted)
+    assert [e["extra"]["slot"] for e in ingest.events.values()] == (
+        [emitted] if emitted else []
+    )
+
+
+def test_improvement_review_builtin_watcher_is_filter_only(store):
+    automations.install_builtins()
+    watcher = builtin_names()["improvement-review"]
+    assert watcher["created_by"] == "operator"
+    assert watcher["filter"] == {
+        "source": "schedule",
+        "kinds": ["improvement-review"],
+        "match": {},
+        "exclude": {},
+    }
+    assert watcher["judge"] is None
+    assert watcher["open_key"] is None
