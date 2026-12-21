@@ -39,9 +39,10 @@ type Tone = 'neutral' | 'good' | 'warn' | 'bad'
 
 const PAGE_LIMIT = 20
 const PROPOSAL_ID_RE = /^IMP-[0-9]{1,18}$/
-const linkButton = `button ${buttonStyle} h-target-pointer min-h-target-pointer pointer-coarse:h-target-coarse pointer-coarse:min-h-target-coarse max-[700px]:h-target-coarse max-[700px]:min-h-target-coarse`
+const linkButton = `button ${buttonStyle} h-target-pointer min-h-target-pointer min-w-target-pointer pointer-coarse:h-target-coarse pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-[700px]:h-target-coarse max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse`
 const rowLink = 'grid min-w-0 grid-cols-[minmax(0,1fr)] min-h-[47px] gap-1 px-gutter py-2.5 text-fg no-underline outline-none focus-visible:focus-indicator focus-visible:outline-offset-[-2px] hover:bg-hover pointer-coarse:min-h-target-coarse'
-const filterButton = 'ghost h-target-pointer min-h-target-pointer max-[700px]:min-h-target-coarse pointer-coarse:min-h-target-coarse'
+const inlineLink = 'inline-flex min-h-target-pointer min-w-target-pointer touch-manipulation items-center text-fg underline decoration-line-strong underline-offset-[.2em] outline-none hover:decoration-current focus-visible:focus-indicator pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse'
+const filterButton = 'ghost h-target-pointer min-h-target-pointer min-w-target-pointer max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse'
 
 const label = (value: string) => value.replace(/_/g, ' ')
 const failure = (error: unknown, fallback: string) => error instanceof MainRefusal && error.code
@@ -234,7 +235,7 @@ function CorrectionRow({ item, detailUrl, onOpenProposal }: {
         <span>proposals:</span>
         {item.linked_proposals.map((proposalId) => <Link key={proposalId} to={detailUrl(proposalId)}
           data-proposal={proposalId} onClick={() => onOpenProposal?.(proposalId)}
-          className="inline-flex min-h-target-pointer items-center text-fg underline decoration-line-strong underline-offset-[.2em] outline-none hover:decoration-current focus-visible:focus-indicator pointer-coarse:min-h-target-coarse">
+          className={inlineLink}>
           {proposalId}
         </Link>)}
       </span>}
@@ -400,21 +401,21 @@ function ProposalDetail({ id, onBack, onOpenThread, detailUrl, batchesUrl }: {
               </dd>
             </>}
             {shown.memory && <>
-              <dt>memory entry</dt>
+              <dt className="min-[701px]:leading-target-pointer pointer-coarse:min-[701px]:leading-target-coarse">memory entry</dt>
               <dd className="m-0 flex flex-wrap items-center gap-x-3 gap-y-1 text-fg wrap-anywhere">
                 <span>{shown.memory.entry_id}{shown.memory.revision ? ` · rev ${shown.memory.revision.slice(0, 8)}` : ''}</span>
-                <Link to="/agent?memory" className="text-fg underline decoration-line-strong underline-offset-[.2em] hover:decoration-current focus-visible:focus-indicator">
+                <Link to="/agent?memory" className={inlineLink}>
                   open memory
                 </Link>
               </dd>
             </>}
             {shown.batch && <>
-              <dt>review batch</dt>
+              <dt className="min-[701px]:leading-target-pointer pointer-coarse:min-[701px]:leading-target-coarse">review batch</dt>
               <dd className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-fg wrap-anywhere">
                 <span>{shown.batch.id} ({shown.batch.slot})</span>
                 <StatusBadge tone={deliveryTone[shown.batch.delivery_state]}>{shown.batch.delivery_state}</StatusBadge>
                 <span className="text-muted">at r{shown.batch.proposal_revision} · <Ago iso={shown.batch.created_at} /></span>
-                <Link to={batchesUrl} className="text-fg underline decoration-line-strong underline-offset-[.2em] hover:decoration-current focus-visible:focus-indicator">
+                <Link to={batchesUrl} className={inlineLink}>
                   all batches
                 </Link>
               </dd>
@@ -625,7 +626,7 @@ function BatchesTab({ attempt, onOpenProposal, detailUrl, returnTo, home }: {
               <StatusBadge tone={deliveryTone[batch.delivery_state]}>{`delivery: ${batch.delivery_state}`}</StatusBadge>
               <Ago iso={batch.created_at} />
               {batch.activity_event_id != null && <Link to={`/activity?id=${batch.activity_event_id}`}
-                className="text-fg underline decoration-line-strong underline-offset-[.2em] hover:decoration-current focus-visible:focus-indicator">
+                className={inlineLink}>
                 activity #{batch.activity_event_id}
               </Link>}
               {batch.main_event_id && <span className="min-w-0 wrap-anywhere">event {batch.main_event_id}</span>}
@@ -636,7 +637,7 @@ function BatchesTab({ attempt, onOpenProposal, detailUrl, returnTo, home }: {
                 {batch.items.map((item) => <li key={`${item.position}-${item.proposal_id}`} className="min-w-0">
                   <Link to={detailUrl(item.proposal_id)} data-proposal={item.proposal_id}
                     onClick={() => onOpenProposal(item.proposal_id)}
-                    className="grid min-w-0 gap-0.5 py-1 text-fg no-underline outline-none hover:bg-hover focus-visible:focus-indicator">
+                    className="grid min-h-target-pointer min-w-0 content-center gap-0.5 py-1 text-fg no-underline outline-none hover:bg-hover focus-visible:focus-indicator pointer-coarse:min-h-target-coarse max-[700px]:min-h-target-coarse">
                     <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-2xs text-muted">
                       <span className="tabular-nums">#{item.position}</span>
                       <span className="font-medium text-fg">{item.proposal_id} r{item.proposal_revision}</span>
