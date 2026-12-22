@@ -144,6 +144,7 @@ _LOCALE_CANONICAL: dict[str, str] = {loc.lower(): loc for loc in SUPPORTED_LOCAL
 MAX_ANALYZED_PAGES = 100
 MAX_ANALYZED_CHARS = 200_000
 MAX_LABEL_MATCHES = 200
+MAX_WINDOW_CANDIDATES = 16
 LABEL_PROXIMITY_CHARS = 64
 MAX_GAP_WORDS = 3
 
@@ -640,7 +641,7 @@ _TAX_YEAR_TOKEN_RE = re.compile(
     r"(?<![0-9a-z/.\-$£€])(?P<y>[0-9o]{4})(?![0-9a-z]|[/.\-][0-9o]{1,2}[/.\-][0-9o]{1,2})"
 )
 _TAX_YEAR_RANGE_NEXT_RE = re.compile(
-    r"^\s*(?:[-/]|to|a|and|et)\s*(?P<y>[0-9o]{4})(?![0-9a-z]|[/.\-][0-9o]{1,2}[/.\-][0-9o]{1,2})"
+    r"^\s*(?:[-/,]|to|or|ou|a|and|et)\s*(?P<y>[0-9o]{4})(?![0-9a-z]|[/.\-][0-9o]{1,2}[/.\-][0-9o]{1,2})"
 )
 _TAX_YEAR_BEFORE_RE = re.compile(r"(?<![0-9a-z/.\-$£€])(?P<y>[0-9o]{4})\s*$")
 _GAP_WORD_RE = re.compile(r"[a-z0-9]+")
@@ -863,7 +864,7 @@ def _score_categories(
 
 
 def _parse_digit_token(raw: str) -> tuple[int, bool] | None:
-    if not any(ch.isdigit() for ch in raw):
+    if not raw or any(ch not in "0123456789o" for ch in raw):
         return None
     drifted = "o" in raw
     return int(raw.replace("o", "0")), drifted
@@ -960,9 +961,11 @@ def _parse_short_ambiguous(match: re.Match[str]) -> _DateParseOutcome | None:
     drifted = first_tok[1] or second_tok[1] or (year_tok is not None and year_tok[1])
     if year_group is None:
         # Require plausible MM/YY (2-digit month 1..12 and 2-digit year).
-        if not (1 <= first_tok[0] <= 12 and len(match.group("b")) == 2):
-            return None
-        return _DateParseOutcome(iso_date=None, ambiguous=True, drifted=drifted)
+        if 1 <= first_tok[0] <= 12 and len(match.group("b")) == 2:
+            return _DateParseOutcome(iso_date=None, ambiguous=True, drifted=drifted)
+        if drifted and len(match.group("a")) == 2 and len(match.group("b")) == 2:
+            return _DateParseOutcome(iso_date=None, drifted=True, impossible=True)
+        return None
     a, b = first_tok[0], second_tok[0]
     if a == 0 or b == 0 or a > 31 or b > 31 or (a > 12 and b > 12):
         return _DateParseOutcome(iso_date=None, drifted=drifted, impossible=True)
@@ -985,50 +988,73 @@ def _slice_proximity_window(text: str, start: int) -> str:
     return window
 
 
-def _is_valid_gap(prefix: str) -> bool:
+def _is_valid_gap(prefix: str, *, allow_leading_dot: bool = True) -> bool:
     if ";" in prefix:
         return False
+    check = prefix.lstrip()
+    if allow_leading_dot and check.startswith("."):
+        check = check[1:]
     # Reject sentence boundaries while allowing label abbreviations like "exp."
-    if ". " in prefix and not prefix.lstrip().startswith("."):
+    if ". " in check:
         return False
     words = _GAP_WORD_RE.findall(prefix)
     return len(words) <= MAX_GAP_WORDS
 
 
-def _find_date_in_window(
-    window: str, *, dmy_preferred: bool
+_DATE_PARSERS: tuple[tuple[re.Pattern[str], int], ...] = (
+    (_ISO_NUMERIC_RE, 0),
+    (_NAMED_YMD_RE, 1),
+    (_NAMED_DMY_RE, 1),
+    (_NAMED_MDY_RE, 1),
+    (_SLASH_NUMERIC_RE, 2),
+    (_SHORT_TWO_DIGIT_DATE_RE, 3),
+)
+
+
+def _parse_date_candidate(
+    kind: int,
+    match: re.Match[str],
+    *,
+    dmy_preferred: bool,
 ) -> _DateParseOutcome | None:
-    parsers: tuple[tuple[re.Pattern[str], int], ...] = (
-        (_ISO_NUMERIC_RE, 0),
-        (_NAMED_YMD_RE, 1),
-        (_NAMED_DMY_RE, 1),
-        (_NAMED_MDY_RE, 1),
-        (_SLASH_NUMERIC_RE, 2),
-        (_SHORT_TWO_DIGIT_DATE_RE, 3),
-    )
+    if kind == 0:
+        return _parse_iso_numeric(match)
+    if kind == 1:
+        return _parse_named_month(match)
+    if kind == 2:
+        return _parse_slash_numeric(match, dmy_preferred=dmy_preferred)
+    return _parse_short_ambiguous(match)
+
+
+def _collect_window_dates(
+    window: str, *, dmy_preferred: bool
+) -> tuple[list[_DateParseOutcome], bool]:
+    """Collect and parse every non-overlapping date-shaped candidate in one window."""
     candidates: list[tuple[int, int, int, re.Match[str]]] = []
-    for pattern, kind in parsers:
-        match = pattern.search(window)
-        if match is not None:
+    truncated = False
+    for pattern, kind in _DATE_PARSERS:
+        for count, match in enumerate(pattern.finditer(window)):
+            if count >= MAX_WINDOW_CANDIDATES:
+                truncated = True
+                break
             candidates.append(
                 (match.start(), kind, -(match.end() - match.start()), match)
             )
     candidates.sort(key=lambda item: (item[0], item[1], item[2]))
 
+    outcomes: list[_DateParseOutcome] = []
+    cursor = 0
     for start, kind, _, match in candidates:
-        if not _is_valid_gap(window[:start]):
+        if start < cursor:
             continue
-        if kind == 0:
-            outcome = _parse_iso_numeric(match)
-        elif kind == 1:
-            outcome = _parse_named_month(match)
-        elif kind == 2:
-            outcome = _parse_slash_numeric(match, dmy_preferred=dmy_preferred)
-        else:
-            outcome = _parse_short_ambiguous(match)
-        if outcome is not None:
-            return outcome
-    return None
+        if not _is_valid_gap(window[cursor:start], allow_leading_dot=not outcomes):
+            break
+        outcome = _parse_date_candidate(kind, match, dmy_preferred=dmy_preferred)
+        if outcome is None:
+            continue
+        outcomes.append(outcome)
+        cursor = match.end()
+    return outcomes, truncated
 
 
 def _extract_labeled_dates(
@@ -1052,35 +1078,27 @@ def _extract_labeled_dates(
             truncated = True
             break
         window = _slice_proximity_window(text, match.end())
-        outcome = _find_date_in_window(window, dmy_preferred=dmy_preferred)
-        if outcome is None:
-            continue
-        matched_label = True
-        ambiguous = ambiguous or outcome.ambiguous
-        drifted = drifted or outcome.drifted
-        impossible = impossible or outcome.impossible
-        if outcome.iso_date is not None:
-            found_dates.add(outcome.iso_date)
-
-    if len(found_dates) > 1:
-        return _DateFieldResult(
-            iso_date=None,
-            matched_label=matched_label,
-            ambiguous=ambiguous,
-            drifted=drifted,
-            impossible=impossible,
-            conflicting=True,
-            truncated=truncated,
+        outcomes, win_truncated = _collect_window_dates(
+            window, dmy_preferred=dmy_preferred
         )
+        truncated = truncated or win_truncated
+        for outcome in outcomes:
+            matched_label = True
+            ambiguous = ambiguous or outcome.ambiguous
+            drifted = drifted or outcome.drifted
+            impossible = impossible or outcome.impossible
+            if outcome.iso_date is not None:
+                found_dates.add(outcome.iso_date)
 
-    iso_date = next(iter(found_dates)) if found_dates else None
+    conflicting = len(found_dates) > 1
+    iso_date = None if conflicting or not found_dates else next(iter(found_dates))
     return _DateFieldResult(
         iso_date=iso_date,
         matched_label=matched_label,
         ambiguous=ambiguous,
         drifted=drifted,
         impossible=impossible,
-        conflicting=False,
+        conflicting=conflicting,
         truncated=truncated,
     )
 
@@ -1108,13 +1126,17 @@ def _scan_forward_tax_years(window: str, years: set[int]) -> tuple[bool, bool, b
     matched, drifted, impossible = _record_tax_year_candidate(tok.group("y"), years)
     if not matched:
         return False, False, False
-    tail_match = _TAX_YEAR_RANGE_NEXT_RE.match(window[tok.end() :])
-    if tail_match is not None:
+    pos = tok.end()
+    while True:
+        tail_match = _TAX_YEAR_RANGE_NEXT_RE.match(window[pos:])
+        if tail_match is None:
+            break
         _, tail_drift, tail_imp = _record_tax_year_candidate(
             tail_match.group("y"), years
         )
         drifted = drifted or tail_drift
         impossible = impossible or tail_imp
+        pos += tail_match.end()
     return True, drifted, impossible
 
 

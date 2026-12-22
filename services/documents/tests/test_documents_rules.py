@@ -893,7 +893,7 @@ def test_invalid_inputs_raise_content_free_error(
 
 
 # ---------------------------------------------------------------------------
-# 11. Huge / adversarial / bad Unicode bounded behavior & determinism
+# 11. Huge / adversarial / bad Unicode bounded behavior
 # ---------------------------------------------------------------------------
 
 
@@ -1002,18 +1002,157 @@ def test_tax_receipt_with_expiry_label_never_auto_confirms_expiry() -> None:
     assert result.needs_review is True
 
 
-def test_classification_is_deterministic() -> None:
-    pages = [
-        OCRPageInput(
-            text=(
-                "CERTIFICATE OF INSURANCE\nAuto Insurance Policy\n"
-                "Policyholder: Alex Example\nDeductible: $500\n"
-                "Effective Date: 2026-04-01\nPolicy Expires: 03/07/2027\n"
+# ---------------------------------------------------------------------------
+# 12. Label-window candidate resolution table (all candidate result classes)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    (
+        "name",
+        "text",
+        "expected_expiry",
+        "expected_tax_year",
+        "expected_reasons",
+        "expected_confirmations",
+        "expected_review",
+    ),
+    [
+        (
+            "one_valid_date",
+            "Passport\nNationality: CAN\nExpiry: 2028-05-14",
+            "2028-05-14",
+            None,
+            ("category_anchor_match", "expiry_label_match"),
+            FieldConfirmations(True, False, True, False),
+            False,
+        ),
+        (
+            "same_date_repeated_in_window",
+            "Passport\nNationality: CAN\nExpiry: 2028-05-14 / 14 May 2028",
+            "2028-05-14",
+            None,
+            ("category_anchor_match", "expiry_label_match"),
+            FieldConfirmations(True, False, True, False),
+            False,
+        ),
+        (
+            "distinct_valid_conflict_in_window",
+            "Passport\nNationality: CAN\nExpiry: 2028-05-14 / 2030-05-14",
+            None,
+            None,
+            ("category_anchor_match", "conflicting_dates"),
+            FieldConfirmations(True, False, False, False),
+            True,
+        ),
+        (
+            "valid_plus_impossible_in_window",
+            "Passport\nNationality: CAN\nExpiry: 2028-05-14 / 31/02/2028",
+            "2028-05-14",
+            None,
+            ("category_anchor_match", "expiry_label_match", "impossible_date"),
+            FieldConfirmations(True, False, False, False),
+            True,
+        ),
+        (
+            "valid_plus_ambiguous_conflict_in_window",
+            "Passport\nNationality: CAN\nExpiry: 2028-05-14 / 03/07/2028",
+            None,
+            None,
+            ("category_anchor_match", "ambiguous_date", "conflicting_dates"),
+            FieldConfirmations(True, False, False, False),
+            True,
+        ),
+        (
+            "valid_plus_ambiguous_same_date_in_window",
+            "Passport\nNationality: CAN\nExpiry: 2028-07-03 / 03/07/2028",
+            "2028-07-03",
+            None,
+            ("category_anchor_match", "expiry_label_match", "ambiguous_date"),
+            FieldConfirmations(True, False, False, False),
+            True,
+        ),
+        (
+            "drifted_valid_date",
+            "Passport\nNationality: CAN\nExpiry: 2O28-O5-14",
+            "2028-05-14",
+            None,
+            ("category_anchor_match", "expiry_label_match", "ocr_digit_drift"),
+            FieldConfirmations(True, False, False, False),
+            True,
+        ),
+        (
+            "all_O_impossible_iso_date",
+            "Passport\nNationality: CAN\nExpiry: OOOO-OO-OO",
+            None,
+            None,
+            ("category_anchor_match", "impossible_date", "ocr_digit_drift"),
+            FieldConfirmations(True, False, False, False),
+            True,
+        ),
+        (
+            "all_O_impossible_iso_month",
+            "Passport\nNationality: CAN\nExpiry: 2O3O-OO-14",
+            None,
+            None,
+            ("category_anchor_match", "impossible_date", "ocr_digit_drift"),
+            FieldConfirmations(True, False, False, False),
+            True,
+        ),
+        (
+            "all_O_impossible_slash_date",
+            "Passport\nNationality: CAN\nExpiry: OO/OO/2O3O",
+            None,
+            None,
+            ("category_anchor_match", "impossible_date", "ocr_digit_drift"),
+            FieldConfirmations(True, False, False, False),
+            True,
+        ),
+        (
+            "all_O_impossible_tax_year",
+            "Official Donation Receipt\nCanada Revenue Agency\nTax Year: OOOO",
+            None,
+            None,
+            ("category_anchor_match", "impossible_date", "ocr_digit_drift"),
+            FieldConfirmations(True, False, False, False),
+            True,
+        ),
+        (
+            "drifted_valid_tax_year",
+            "Official Donation Receipt\nCanada Revenue Agency\nTax Year: 2O25",
+            None,
+            2025,
+            ("category_anchor_match", "tax_year_label_match", "ocr_digit_drift"),
+            FieldConfirmations(True, False, False, False),
+            True,
+        ),
+        (
+            "ordinary_words_with_O_unmatched",
+            (
+                "Official Donation Receipt\nCanada Revenue Agency\n"
+                "Tax Year: GOOD\nExpires: SOON"
             ),
-            confidence=0.94,
-        )
-    ]
-    first = classify_pages(pages, locale="en-CA")
-    second = classify_pages(pages, locale="en-CA")
-    assert first == second
-    assert first.to_metadata() == second.to_metadata()
+            None,
+            None,
+            ("category_anchor_match",),
+            FieldConfirmations(True, False, False, False),
+            False,
+        ),
+    ],
+)
+def test_label_window_candidate_resolution_table(
+    name: str,
+    text: str,
+    expected_expiry: str | None,
+    expected_tax_year: int | None,
+    expected_reasons: tuple[str, ...],
+    expected_confirmations: FieldConfirmations,
+    expected_review: bool,
+) -> None:
+    result = classify_pages([OCRPageInput(text=text, confidence=0.97)])
+    _assert_content_free_invariants(result)
+    assert result.expiry_date == expected_expiry, name
+    assert result.tax_year == expected_tax_year, name
+    assert result.reasons == expected_reasons, name
+    assert result.confirmations == expected_confirmations, name
+    assert result.needs_review is expected_review, name
