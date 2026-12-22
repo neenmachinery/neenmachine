@@ -10,18 +10,32 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from nm_core.db import DatabaseBusy
 from nm_core.manifest import load_manifest
 from nm_core.scheduler import scheduled
 from nm_core.web import install_guard
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import ClientDisconnect
+from starlette.routing import Match
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .api import (
+    API_REQUEST_ERROR_RESPONSES,
+    DOCUMENT_STATE_RESPONSES,
+    DOMAIN_VALIDATION_RESPONSES,
+    ApiRequestError,
+    register_document_routes,
+)
 from .errors import (
+    DocumentNotFoundError,
+    DocumentStateError,
+    DomainValidationError,
     InvalidIntakeError,
     VaultCorruptionError,
     VaultError,
     VaultNotReadyError,
+    VersionConflictError,
 )
 from .intake import parse_intake_request, read_bounded_body, validate_magic_bytes
 from .keychain import default_key_adapter
@@ -67,8 +81,8 @@ _HTTP_STATUS_RESPONSES: dict[int, tuple[str, str]] = {
 }
 
 
-class _NoStoreMiddleware:
-    """Pure ASGI middleware setting `Cache-Control: no-store` without buffering streams."""
+class _PrivateResponseMiddleware:
+    """Disable caching and keep unexpected request errors out of server tracebacks."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -78,13 +92,30 @@ class _NoStoreMiddleware:
             await self.app(scope, receive, send)
             return
 
+        started = False
+
         async def send_no_store(message: Message) -> None:
+            nonlocal started
             if message["type"] == "http.response.start":
+                started = True
                 headers = MutableHeaders(scope=message)
                 headers["Cache-Control"] = "no-store"
             await send(message)
 
-        await self.app(scope, receive, send_no_store)
+        try:
+            await self.app(scope, receive, send_no_store)
+            return
+        except ClientDisconnect:
+            return
+        except Exception as exc:  # noqa: BLE001 - request exceptions can contain private data
+            _LOG.error("documents: internal_error error_type=%s", type(exc).__name__)
+
+        if started:
+            # Abort a partial transfer without attaching the original exception.
+            raise RuntimeError("documents response interrupted")
+        await _fixed_error(
+            500, "internal_error", "Documents service could not complete the request."
+        )(scope, receive, send_no_store)
 
 
 def _fixed_error(
@@ -102,13 +133,59 @@ def _fixed_error(
     )
 
 
+def _register_domain_exception_handlers(application: FastAPI) -> None:
+    @application.exception_handler(ApiRequestError)
+    async def on_api_request_error(
+        _request: Request, exc: ApiRequestError
+    ) -> JSONResponse:
+        status, detail = API_REQUEST_ERROR_RESPONSES.get(
+            exc.code, (422, "Invalid request.")
+        )
+        _LOG.warning("documents: request_rejected code=%s status=%d", exc.code, status)
+        return _fixed_error(status, exc.code, detail)
+
+    @application.exception_handler(DomainValidationError)
+    async def on_domain_validation(
+        _request: Request, exc: DomainValidationError
+    ) -> JSONResponse:
+        status, detail = DOMAIN_VALIDATION_RESPONSES.get(
+            exc.code, (422, "Invalid request.")
+        )
+        _LOG.warning("documents: request_rejected code=%s status=%d", exc.code, status)
+        return _fixed_error(status, exc.code, detail)
+
+    @application.exception_handler(DocumentNotFoundError)
+    async def on_not_found(
+        _request: Request, exc: DocumentNotFoundError
+    ) -> JSONResponse:
+        _LOG.warning("documents: request_rejected code=%s status=404", exc.code)
+        return _fixed_error(404, exc.code, "Document not found.")
+
+    @application.exception_handler(VersionConflictError)
+    async def on_version_conflict(
+        _request: Request, exc: VersionConflictError
+    ) -> JSONResponse:
+        _LOG.warning("documents: request_rejected code=%s status=409", exc.code)
+        return _fixed_error(409, exc.code, "Document version conflict.")
+
+    @application.exception_handler(DocumentStateError)
+    async def on_document_state(
+        _request: Request, exc: DocumentStateError
+    ) -> JSONResponse:
+        status, detail = DOCUMENT_STATE_RESPONSES.get(
+            exc.code, (409, "Document state conflict.")
+        )
+        _LOG.warning("documents: request_rejected code=%s status=%d", exc.code, status)
+        return _fixed_error(status, exc.code, detail)
+
+
 def _register_exception_handlers(application: FastAPI) -> None:
     @application.exception_handler(VaultNotReadyError)
     async def on_not_ready(_request: Request, exc: VaultNotReadyError) -> JSONResponse:
         status, detail = _NOT_READY_RESPONSES.get(
             exc.code, (503, "Vault is unavailable.")
         )
-        _LOG.warning("documents: intake_rejected code=%s status=%d", exc.code, status)
+        _LOG.warning("documents: request_rejected code=%s status=%d", exc.code, status)
         return _fixed_error(status, exc.code, detail)
 
     @application.exception_handler(InvalidIntakeError)
@@ -120,6 +197,8 @@ def _register_exception_handlers(application: FastAPI) -> None:
         )
         _LOG.warning("documents: intake_rejected code=%s status=%d", exc.code, status)
         return _fixed_error(status, exc.code, detail)
+
+    _register_domain_exception_handlers(application)
 
     @application.exception_handler(VaultCorruptionError)
     async def on_corruption(
@@ -142,25 +221,35 @@ def _register_exception_handlers(application: FastAPI) -> None:
 
     @application.exception_handler(StarletteHTTPException)
     async def on_http_error(
-        _request: Request, exc: StarletteHTTPException
+        request: Request, exc: StarletteHTTPException
     ) -> JSONResponse:
         code, detail = _HTTP_STATUS_RESPONSES.get(
             exc.status_code, ("request_error", "Request rejected.")
         )
         extra_headers: dict[str, str] = {}
-        if exc.status_code == 405 and exc.headers:
-            allow = Headers(exc.headers).get("allow")
-            if allow is not None:
-                extra_headers["Allow"] = allow
+        if exc.status_code == 405:
+            # Starlette reports only the first partial match. The collection
+            # and detail paths each have separately registered methods.
+            methods = {
+                method
+                for route in application.routes
+                if route.matches(request.scope)[0] == Match.PARTIAL
+                for method in getattr(route, "methods", ())
+            }
+            if exc.headers:
+                methods.update(Headers(exc.headers).get("allow", "").split(","))
+            extra_headers["Allow"] = ", ".join(
+                sorted(m.strip() for m in methods if m.strip())
+            )
         return _fixed_error(exc.status_code, code, detail, headers=extra_headers)
 
-    @application.exception_handler(Exception)
-    async def on_unexpected(_request: Request, exc: Exception) -> JSONResponse:
-        _LOG.error("documents: internal_error error_type=%s", type(exc).__name__)
+    @application.exception_handler(DatabaseBusy)
+    async def on_database_busy(_request: Request, _exc: DatabaseBusy) -> JSONResponse:
         return _fixed_error(
-            500,
-            "internal_error",
-            "Documents service could not complete the request.",
+            503,
+            "database_busy",
+            "database is busy; retry shortly.",
+            headers={"Retry-After": "1"},
         )
 
 
@@ -215,7 +304,7 @@ def create_app(
     application.state.processor = processor
     application.state.runner = runner
     install_guard(application, manifest.name)
-    application.add_middleware(_NoStoreMiddleware)
+    application.add_middleware(_PrivateResponseMiddleware)
     _register_exception_handlers(application)
 
     @application.get(f"{manifest.route}/healthz")
@@ -247,6 +336,7 @@ def create_app(
             headers=_NO_STORE_HEADERS,
         )
 
+    register_document_routes(application, prefix=f"{manifest.route}/api")
     return application
 
 
