@@ -485,7 +485,7 @@ _PERSONAL_STATUS = {
     "prohibited_content": 422,
     "not_found": 404,
     "conflict": 409,
-    "already_created": 409,
+    "create_id_consumed": 410,
     "ambiguous_target": 409,
     "invalid_state": 409,
     "limit": 409,

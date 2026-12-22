@@ -84,7 +84,11 @@ function Field({ label, hint, children }: {
   </div>
 }
 
-type CreateCheck<T> = { phase: 'checking' | 'absent' } | { phase: 'failed' } | { phase: 'saved'; record: T }
+type CreateCheck<T> = { phase: 'checking' | 'absent' | 'failed' | 'consumed' } | { phase: 'saved'; record: T }
+
+function isConsumedCreate(error: unknown) {
+  return error instanceof MainRefusal && error.status === 410 && error.code === 'create_id_consumed'
+}
 
 // Reconcile the exact create, not a name/summary match. A retry after a 404
 // uses the same row ID, so an original POST still committing cannot duplicate it.
@@ -109,7 +113,7 @@ function useCreateCheck<T>(read: (id: string, signal: AbortSignal) => Promise<T>
     } catch (err) {
       if (ctrl.signal.aborted) return
       const absent = err instanceof MainRefusal && err.status === 404 && err.code === 'not_found'
-      setState({ phase: absent ? 'absent' : 'failed' })
+      setState({ phase: isConsumedCreate(err) ? 'consumed' : absent ? 'absent' : 'failed' })
     } finally {
       controller.current = null
     }
@@ -119,12 +123,8 @@ function useCreateCheck<T>(read: (id: string, signal: AbortSignal) => Promise<T>
     blocked: !!state && state.phase !== 'absent',
     createId: () => id.current ??= crypto.randomUUID(),
     check,
+    markConsumed: () => setState({ phase: 'consumed' }),
   }
-}
-
-function needsCreateCheck(error: unknown) {
-  return personalErrorText(error, '').unknown
-    || (error instanceof MainRefusal && error.code === 'already_created')
 }
 
 function CreateCheckBanner<T>({ state, alertRef, onCheck, onSaved }: {
@@ -138,6 +138,7 @@ function CreateCheckBanner<T>({ state, alertRef, onCheck, onSaved }: {
     failed: 'could not check this record. your draft is kept; check again before retrying.',
     absent: 'the server did not find this record. you can safely retry this create.',
     saved: 'the server confirmed this record was saved. no need to create it again.',
+    consumed: 'this create was saved and then deleted. cancel and start a new draft to create a new record.',
   }[state.phase]
   return <div ref={alertRef} tabIndex={-1} role="status"
     className="flex min-w-0 flex-wrap items-center gap-2 border border-orange bg-canvas px-2.5 py-2 font-mono text-xs text-orange outline-none focus:focus-indicator">
@@ -371,7 +372,9 @@ export function PersonForm({
       const created = await createPerson(createCheck.createId(), built.input)
       onSaved(created, true)
     } catch (err) {
-      if (needsCreateCheck(err)) {
+      if (isConsumedCreate(err)) {
+        createCheck.markConsumed()
+      } else if (personalErrorText(err, '').unknown) {
         onUnknownWrite?.()
         await createCheck.check()
       } else {
@@ -616,7 +619,9 @@ export function CommitmentForm({
       const created = await createCommitment(createCheck.createId(), built.input)
       onSaved(created, true)
     } catch (err) {
-      if (needsCreateCheck(err)) {
+      if (isConsumedCreate(err)) {
+        createCheck.markConsumed()
+      } else if (personalErrorText(err, '').unknown) {
         onUnknownWrite?.()
         await createCheck.check()
       } else {

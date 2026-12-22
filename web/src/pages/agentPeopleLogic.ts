@@ -771,7 +771,7 @@ export function personalErrorText(error: unknown, fallback: string): PersonalErr
         retryable: false,
       }
     }
-    if (code === 'not_found') {
+    if (code === 'not_found' || code === 'create_id_consumed') {
       return {
         text: 'this record was not found. it may have been deleted.',
         conflict: false,

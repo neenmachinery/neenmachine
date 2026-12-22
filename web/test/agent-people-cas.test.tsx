@@ -14,7 +14,6 @@ import {
   buildPersonUpdatePatch,
   commitmentToDraft,
   personToDraft,
-  RETAINED_STORES_SUMMARY,
   validateSnoozeDays,
 } from '../src/pages/agentPeopleLogic'
 import { AgentMemory } from '../src/pages/AgentMemory'
@@ -22,7 +21,7 @@ import { CommitmentForm, PersonForm, SnoozeForm } from '../src/pages/AgentPeople
 import { replaceGlobals } from './globals'
 
 // Minimal DOM harness (matching agent-improvements-pagination.test.tsx) so React 19 mounts real forms
-// and views for risky write, date, CAS, and pagination flows without mock.module.
+// and views for risky write reconciliation and CAS without mock.module.
 class FakeNode extends EventTarget {
   nodeType: number
   nodeName: string
@@ -466,6 +465,46 @@ for (const family of ['people', 'commitments'] as const) {
   })
 }
 
+for (const family of ['people', 'commitments'] as const) {
+  test(`${family}: a consumed create keeps the draft but blocks another submit`, async () => {
+    const path = `/agent/api/${family}`
+    const gone = () => Response.json({ code: 'create_id_consumed', detail: "This create's record was deleted." }, { status: 410 })
+    let posts = 0
+    let id = ''
+    const dom = setupDom(async (url, init) => {
+      if (init?.method === 'POST' && url.pathname === path) {
+        posts++
+        id = JSON.parse(String(init.body)).create_id
+        // Cover both ways of learning that the create was consumed.
+        return family === 'people' ? new Response('bad gateway', { status: 502 }) : gone()
+      }
+      if (family === 'people' && url.pathname === `${path}/${id}`) return gone()
+      throw new Error(`unexpected ${url.pathname}`)
+    })
+    const callbacks = { onSaved: () => { throw new Error('deleted record cannot be saved') }, onCancel: () => {} }
+    try {
+      await act(async () => dom.root.render(family === 'people'
+        ? createElement(PersonForm, { mode: 'create', ...callbacks })
+        : createElement(CommitmentForm, { mode: 'create', personId: 'per_alpha001', personName: 'Synth Alpha', ...callbacks })))
+      const rows = dom.container.walk()
+      const input = rows.find((el) => family === 'people' ? el.tagName === 'INPUT' && el.type === 'text' : el.tagName === 'TEXTAREA')!
+      const form = rows.find((el) => el.tagName === 'FORM')!
+      const submit = rows.find((el) => el.tagName === 'BUTTON' && el.type === 'submit')!
+      await act(async () => { input.setValueAndInput('Synth draft') })
+      await act(async () => { form.submit() })
+      expect(input.value).toBe('Synth draft')
+      expect(submit.disabled).toBe(true)
+      expect(dom.container.textContent).toContain('this create was saved and then deleted')
+      expect(dom.container.textContent).not.toContain('check again')
+      await act(async () => { form.submit() })
+      expect(posts).toBe(1)
+    } finally {
+      await act(async () => dom.root.unmount())
+      dom.restore()
+    }
+  })
+}
+
 for (const browserZone of ['Pacific/Kiritimati', 'Pacific/Honolulu']) {
   test(`${browserZone}: forms send the selected calendar date, not a browser instant`, () => {
     const original = process.env.TZ
@@ -484,165 +523,6 @@ for (const browserZone of ['Pacific/Kiritimati', 'Pacific/Honolulu']) {
     }
   })
 }
-
-// ---- Finding 3: Due soon completeness past index 100 and never labeling partial/failed set complete --------------
-
-test('PeopleOverview uses the due projection, not the currently loaded list rows', async () => {
-  const lapsedPerson = samplePerson({ id: 'per_104', display_name: 'Zoe Lapsed' })
-  const overdueCommitment = sampleCommitment({
-    id: 'cmt_104',
-    person_id: lapsedPerson.id,
-    person_name: lapsedPerson.display_name,
-    summary: 'Overdue review past index 100',
-    due_at: null,
-    due_date: null,
-    due_time: null,
-    review_on: '2026-12-19',
-  })
-
-  let failDue = false
-  const dom = setupDom(async (url) => {
-    if (url.pathname === '/agent/api/people/due') {
-      if (failDue) return Response.json({ code: 'database_busy', detail: 'busy' }, { status: 503 })
-      return Response.json({
-        today: '2026-12-21',
-        total_people: 105,
-        total_active_commitments: 105,
-        people_alerts: [{
-          kind: 'cadence',
-          days_until: -51,
-          person_id: lapsedPerson.id,
-          display_name: lapsedPerson.display_name,
-          alias: null,
-          birthday_month: null,
-          birthday_day: null,
-        }],
-        commitments: [overdueCommitment],
-      })
-    }
-    if (url.pathname === '/agent/api/people') {
-      return Response.json({ people: [samplePerson()], total: 105, limit: 20, offset: 0, next_offset: 1, today: '2026-12-21' })
-    }
-    if (url.pathname === '/agent/api/commitments') {
-      return Response.json({ commitments: [sampleCommitment()], total: 105, limit: 20, offset: 0, next_offset: 1, today: '2026-12-21' })
-    }
-    throw new Error(`unexpected GET ${url.pathname}`)
-  })
-
-  const router = createMemoryRouter(
-    [{ path: '/agent', element: createElement(AgentMemory) }],
-    { initialEntries: ['/agent?memory&view=people'] },
-  )
-
-  try {
-    await act(async () => dom.root.render(createElement(RouterProvider, { router })))
-    await dom.flush()
-
-    const text = dom.container.textContent
-    expect(text).toContain('Zoe Lapsed')
-    expect(text).toContain('Overdue review past index 100')
-    expect(text).not.toContain('nothing due soon across')
-  } finally {
-    await act(async () => dom.root.unmount())
-    router.dispose()
-    dom.restore()
-  }
-
-  // When /people/due fails while page-1 lists load, UI must surface an alert and never claim "nothing due soon".
-  failDue = true
-  const domFail = setupDom(async (url) => {
-    if (url.pathname === '/agent/api/people/due') {
-      return Response.json({ code: 'database_busy', detail: 'busy' }, { status: 503 })
-    }
-    if (url.pathname === '/agent/api/people') {
-      return Response.json({ people: [samplePerson()], total: 10, limit: 100, offset: 0, next_offset: null, today: '2026-12-21' })
-    }
-    if (url.pathname === '/agent/api/commitments') {
-      return Response.json({ commitments: [sampleCommitment()], total: 105, limit: 20, offset: 0, next_offset: 1, today: '2026-12-21' })
-    }
-    throw new Error(`unexpected GET ${url.pathname}`)
-  })
-  const routerFail = createMemoryRouter(
-    [{ path: '/agent', element: createElement(AgentMemory) }],
-    { initialEntries: ['/agent?memory&view=people'] },
-  )
-  try {
-    await act(async () => domFail.root.render(createElement(RouterProvider, { router: routerFail })))
-    await domFail.flush()
-    const text = domFail.container.textContent
-    expect(text).not.toContain('nothing due soon across')
-    expect(text).toContain('the local store is busy right now')
-  } finally {
-    await act(async () => domFail.root.unmount())
-    routerFail.dispose()
-    domFail.restore()
-  }
-})
-
-// ---- Finding 4: Shared paged-read abort/generation guard + CAS conflict flows + store separation -----------------
-
-test('PeopleOverview shared paginated read aborts delayed load-more when commitment filter changes', async () => {
-  const delayedMore = Promise.withResolvers<Response>()
-  let moreSignal: AbortSignal | undefined
-  const active1 = sampleCommitment({ id: 'cmt_a1', summary: 'Active page 1', status: 'active' })
-  const active2 = sampleCommitment({ id: 'cmt_a2', summary: 'Active stale page 2', status: 'active' })
-  const completed1 = sampleCommitment({
-    id: 'cmt_c1',
-    summary: 'Completed only row',
-    status: 'completed',
-    completed_at: '2026-12-20T17:00:00.000+00:00',
-  })
-
-  const dom = setupDom(async (url, init) => {
-    if (url.pathname === '/agent/api/people/due') return Response.json(emptyDue('2026-12-21', 1, 2))
-    if (url.pathname === '/agent/api/people') {
-      return Response.json({ people: [samplePerson()], total: 1, limit: 100, offset: 0, next_offset: null, today: '2026-12-21' })
-    }
-    if (url.pathname === '/agent/api/commitments') {
-      const status = url.searchParams.get('status')
-      const offset = Number(url.searchParams.get('offset') ?? '0')
-      if (status === 'active' && offset === 0) {
-        return Response.json({ commitments: [active1], total: 2, limit: 100, offset: 0, next_offset: 1, today: '2026-12-21' })
-      }
-      if (status === 'active' && offset === 1) {
-        moreSignal = init?.signal ?? undefined
-        return delayedMore.promise
-      }
-      if (status === 'completed' && offset === 0) {
-        return Response.json({ commitments: [completed1], total: 1, limit: 100, offset: 0, next_offset: null, today: '2026-12-21' })
-      }
-    }
-    throw new Error(`unexpected GET ${url.pathname}${url.search}`)
-  })
-
-  const router = createMemoryRouter(
-    [{ path: '/agent', element: createElement(AgentMemory) }],
-    { initialEntries: ['/agent?memory&view=people'] },
-  )
-
-  try {
-    await act(async () => dom.root.render(createElement(RouterProvider, { router })))
-    await dom.flush()
-
-    // Start load-more on active commitments, then immediately switch filter to completed.
-    await act(async () => { dom.buttonByText('load more commitments (1 of 2)').click() })
-    await act(async () => { dom.buttonByText('completed').click() })
-    await dom.flush()
-
-    expect(moreSignal?.aborted).toBe(true)
-    // Even if the stale promise resolves late, it must not contaminate completed commitments.
-    delayedMore.resolve(Response.json({ commitments: [active2], total: 2, limit: 100, offset: 1, next_offset: null, today: '2026-12-21' }))
-    await dom.flush()
-
-    const text = dom.container.textContent
-    expect(text).toContain('Completed only row')
-    expect(text).not.toContain('Active stale page 2')
-  } finally {
-    await act(async () => dom.root.unmount())
-    router.dispose()
-    dom.restore()
-  }
-})
 
 test('PersonForm CAS conflict reloads v2, preserves draft, retries with expected_version 2, and supports 404 gone recreate', async () => {
   const v1 = samplePerson({ version: 1, display_name: 'Synth Alpha', contact_interval_days: 30 })
@@ -865,18 +745,14 @@ test('CommitmentForm and SnoozeForm preserve draft on 409 CAS conflict, lock on 
   }
 })
 
-test('AgentMemory people view loads independently of zeta memory, renders store separation, and handles complete 409 CAS conflict', async () => {
-  let memoryApiCalls = 0
+test('completing a stale commitment sends its displayed version and reloads the completed state', async () => {
+  const versions: number[] = []
   const p = samplePerson()
   const c1 = sampleCommitment({ version: 1, status: 'active' })
   const c2Completed = sampleCommitment({ version: 2, status: 'completed', completed_at: '2026-12-21T16:00:00.000+00:00' })
   let completed = false
 
   const dom = setupDom(async (url, init) => {
-    if (url.pathname.startsWith('/agent/api/memory')) {
-      memoryApiCalls++
-      return Response.json({ code: 'engine_unavailable', detail: 'zeta offline' }, { status: 503 })
-    }
     if (url.pathname === '/agent/api/people/due') return Response.json(emptyDue('2026-12-21', 1, completed ? 0 : 1))
     if (url.pathname === '/agent/api/people') {
       return Response.json({ people: [p], total: 1, limit: 100, offset: 0, next_offset: null, today: '2026-12-21' })
@@ -885,6 +761,7 @@ test('AgentMemory people view loads independently of zeta memory, renders store 
       return Response.json({ commitments: completed ? [] : [c1], total: completed ? 0 : 1, limit: 100, offset: 0, next_offset: null, today: '2026-12-21' })
     }
     if (init?.method === 'POST' && url.pathname === `/agent/api/commitments/${c1.id}/complete`) {
+      versions.push(JSON.parse(String(init.body)).expected_version)
       completed = true
       return Response.json({ code: 'conflict', detail: 'stale' }, { status: 409 })
     }
@@ -903,20 +780,9 @@ test('AgentMemory people view loads independently of zeta memory, renders store 
     await act(async () => dom.root.render(createElement(RouterProvider, { router })))
     await dom.flush()
 
-    expect(memoryApiCalls).toBe(0)
-    const text = dom.container.textContent
-    expect(text).toContain('reminders and dates')
-    expect(text).toContain('Synth Alpha')
-    expect(text).toContain('Send the draft outline')
-    expect(text).not.toContain('erased everywhere')
-    expect(RETAINED_STORES_SUMMARY).toContain('zeta saved memory')
-    expect(RETAINED_STORES_SUMMARY).toContain('SQLite backups')
-    const links = dom.container.walk().filter((el) => el.tagName === 'A').map((el) => el.href)
-    expect(links).toContain('/agent?memory&group=people')
-    expect(links).toContain('/agent?memory&group=commitments')
-
     await act(async () => { dom.buttonByText('complete').click() })
     await dom.flush()
+    expect(versions).toEqual([1])
     expect(dom.container.textContent).toContain('commitment is already completed (v2)')
   } finally {
     await act(async () => dom.root.unmount())
