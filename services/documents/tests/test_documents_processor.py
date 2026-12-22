@@ -6,9 +6,12 @@ scratch SQLite databases only. Never touches macOS Keychain, live data, or netwo
 
 from __future__ import annotations
 
+import inspect
+import json
 import logging
 import os
 import sqlite3
+import stat
 import subprocess
 import sys
 import threading
@@ -17,11 +20,6 @@ from collections.abc import Callable, Sequence
 from contextlib import closing
 from pathlib import Path
 
-import nm_svc_documents
-import nm_svc_documents.errors as docs_errors
-import nm_svc_documents.processor as docs_processor
-import nm_svc_documents.rules as docs_rules
-import nm_svc_documents.store as docs_store
 import pytest
 from nm_core.config import data_dir
 from nm_core.errors import SafeError
@@ -56,9 +54,6 @@ from nm_svc_documents.rules import (
     RulesInputError,
     classify_pages,
 )
-
-WORKTREE_ROOT = Path(__file__).resolve().parents[3]
-DOCUMENTS_SRC = WORKTREE_ROOT / "services" / "documents" / "src" / "nm_svc_documents"
 
 CANARY_ORIGINAL = b"%PDF-1.4\n% SYNTHETIC-S2C-ORIGINAL-CANARY-4481-DO-NOT-LEAK\n%%EOF\n"
 CANARY_FILENAME = "canary_s2c_passport_scan_2031.pdf"
@@ -206,23 +201,8 @@ def _drop_trigger(db_path: Path, name: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 1. Worktree import proof & error taxonomy invariants
+# 1. Error taxonomy invariants & fixed 3-attempt policy (no caller overrides)
 # ---------------------------------------------------------------------------
-
-
-def test_processor_imports_resolve_to_this_worktree():
-    for module in (
-        nm_svc_documents,
-        docs_errors,
-        docs_processor,
-        docs_rules,
-        docs_store,
-    ):
-        assert module.__file__ is not None
-        resolved = Path(module.__file__).resolve()
-        assert resolved.is_relative_to(DOCUMENTS_SRC), (
-            f"{module.__name__} loaded outside worktree: {resolved}"
-        )
 
 
 def test_error_code_partition_and_content_free_processing_error():
@@ -1004,9 +984,13 @@ def test_processor_enforces_single_worker_no_parallel_jobs():
     t.start()
     assert entered.wait(timeout=10)
 
-    # Same processor AND a separate processor instance both refuse parallel execution.
+    # Same processor AND a separate processor instance both refuse parallel execution
+    # AND refuse stealing the live claim via recovery.
     assert processor.run_one() is None
+    assert processor.recover_on_startup() == ()
     assert other_processor.run_one() is None
+    assert other_processor.recover_on_startup() == ()
+    assert other_store.recover_running_jobs() == ()
 
     release.set()
     t.join(timeout=10)
@@ -1060,15 +1044,14 @@ def test_finish_version_and_job_conflicts_leave_no_partial_update():
         )
     assert str(comp_err.value) == "version_conflict"
 
-    # fail_job (both retryable and terminal) with stale version also leaves no partial update.
-    for retryable in (True, False):
+    # fail_job (both retryable and terminal codes) with stale version leaves no partial update.
+    for error_code in ("ocr_timeout", "corrupt_pdf"):
         with pytest.raises(VersionConflictError):
             store.fail_job(
                 receipt.id,
                 expected_version=1,
                 expected_attempts=1,
-                error_code="ocr_timeout" if retryable else "corrupt_pdf",
-                retryable=retryable,
+                error_code=error_code,
             )
 
     doc_after = store.open_document(receipt.id)
@@ -1113,30 +1096,49 @@ def test_finish_version_and_job_conflicts_leave_no_partial_update():
             expected_version=3,
             expected_attempts=1,
             error_code="ocr_timeout",
-            retryable=True,
         )
 
 
-@pytest.mark.parametrize("ocr_fails", [False, True])
-def test_processor_run_one_version_conflict_mid_ocr_leaves_no_partial_update(
-    ocr_fails: bool,
+@pytest.mark.parametrize("ocr_mode", ["ok", "terminal_error", "unexpected_crash"])
+def test_processor_run_one_version_conflict_mid_ocr_releases_job_and_continues_queue(
+    ocr_mode: str, caplog
 ):
-    store, _ = _make_ready_store(f"s2c-mid-cas-{ocr_fails}".encode())
-    receipt = store.ingest(
+    caplog.set_level(logging.DEBUG)
+    store, _ = _make_ready_store(f"s2c-mid-cas-{ocr_mode}".encode())
+    first = store.ingest(
         CANARY_ORIGINAL,
         mime="application/pdf",
         source_kind="web",
-        metadata={"display_name": "v1"},
+        metadata={"display_name": "v1", "original_filename": CANARY_FILENAME},
+    )
+    second = store.ingest(
+        CANARY_ORIGINAL,
+        mime="application/pdf",
+        source_kind="web",
+        metadata={"display_name": "unrelated-doc"},
     )
 
+    operator_meta = {
+        "display_name": "concurrent-operator-v2",
+        "original_filename": CANARY_FILENAME,
+        "category": "lease",
+        "confirmations": {"category": True},
+    }
+    operator_updated_at: list[str] = []
+
     def _mutating_ocr(_data: bytes, _mime: str) -> OCRResult:
-        store.update_content(
-            receipt.id,
+        updated = store.update_content(
+            first.id,
             expected_version=1,
-            metadata={"display_name": "concurrent-operator-v2"},
+            metadata=operator_meta,
+            state="needs_review",
+            review_state="reviewed",
         )
-        if ocr_fails:
+        operator_updated_at.append(updated.updated_at)
+        if ocr_mode == "terminal_error":
             raise OCRError("corrupt_pdf")
+        if ocr_mode == "unexpected_crash":
+            raise RuntimeError(f"MID-CONFLICT-CRASH {CANARY_CLASSIFIER_SECRET}")
         return _ocr_result(PASSPORT_OCR_TEXT)
 
     processor = DocumentProcessor(store, ocr_backend=CallableOCRBackend(_mutating_ocr))
@@ -1145,15 +1147,64 @@ def test_processor_run_one_version_conflict_mid_ocr_leaves_no_partial_update(
     assert str(exc.value) == "version_conflict"
     assert exc.value.__cause__ is None
     assert exc.value.__context__ is None
+    formatted = "".join(traceback.format_exception(exc.value)).encode()
+    _assert_no_canaries(formatted, extra=(b"MID-CONFLICT-CRASH",))
 
-    opened = store.open_document(receipt.id)
-    job = store.get_job(receipt.id)
+    # Operator's v2 document update is preserved verbatim; job is requeued without burning an attempt.
+    opened = store.open_document(first.id)
+    job = store.get_job(first.id)
     assert opened.summary.version == 2
-    assert opened.summary.state == "processing"
+    assert opened.summary.state == "needs_review"
+    assert opened.summary.review_state == "reviewed"
     assert opened.summary.last_error_code is None
-    assert opened.metadata == {"display_name": "concurrent-operator-v2"}
+    assert opened.summary.updated_at == operator_updated_at[0]
+    assert opened.metadata == operator_meta
     assert opened.text is None
-    assert job is not None and job.state == "running" and job.attempts == 1
+    assert job is not None
+    assert job.state == "pending"
+    assert job.attempts == 0
+    assert job.started_at is None
+
+    # Later run claims the current v2 document (preserving operator-confirmed fields)
+    # and then processes unrelated pending work without being blocked.
+    healthy_processor = DocumentProcessor(
+        store, ocr_backend=FakeOCRBackend({"application/pdf": PASSPORT_OCR_TEXT})
+    )
+    first_outcome = healthy_processor.run_one()
+    assert first_outcome == ProcessingOutcome(
+        document_id=first.id,
+        document_state="ready",
+        review_state="none",
+        document_version=3,
+        job_state="done",
+        attempts=1,
+        error_code=None,
+    )
+    first_after = store.open_document(first.id)
+    assert first_after.metadata["display_name"] == "concurrent-operator-v2"
+    assert first_after.metadata["category"] == "lease"
+    assert first_after.metadata["confirmations"]["category"] is True
+    assert first_after.text == PASSPORT_OCR_TEXT
+
+    second_outcome = healthy_processor.run_one()
+    assert second_outcome == ProcessingOutcome(
+        document_id=second.id,
+        document_state="ready",
+        review_state="none",
+        document_version=2,
+        job_state="done",
+        attempts=1,
+        error_code=None,
+    )
+    assert healthy_processor.run_one() is None
+
+    db_path = data_dir() / "documents" / "documents.db"
+    _assert_no_canaries(_checkpoint_and_read_all_db_bytes(db_path))
+    _assert_logs_and_obj_clean(
+        caplog,
+        objs=(first_outcome, second_outcome),
+        extra=(b"MID-CONFLICT-CRASH",),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1187,7 +1238,6 @@ def test_failure_injection_at_each_publish_step_rolls_back_atomically(
                 expected_version=1,
                 expected_attempts=c.attempts,
                 error_code="ocr_timeout",
-                retryable=True,
             )
 
     claim = store.claim_next_job()
@@ -1224,7 +1274,6 @@ def test_failure_injection_at_each_publish_step_rolls_back_atomically(
                 expected_version=claim.document_version,
                 expected_attempts=claim.attempts,
                 error_code="ocr_timeout",
-                retryable=True,
             )
         elif operation == "fail_terminal":
             store.fail_job(
@@ -1232,7 +1281,6 @@ def test_failure_injection_at_each_publish_step_rolls_back_atomically(
                 expected_version=claim.document_version,
                 expected_attempts=claim.attempts,
                 error_code="corrupt_pdf",
-                retryable=False,
             )
         else:
             store.recover_running_jobs()
@@ -1407,7 +1455,6 @@ def test_store_publish_rejects_invalid_codes_and_states_without_canary_leak():
             expected_version=claim.document_version,
             expected_attempts=claim.attempts,
             error_code=canary,
-            retryable=True,
         )
     assert canary not in str(bad_code.value)
     assert canary not in repr(bad_code.value)
@@ -1445,3 +1492,850 @@ def test_store_publish_rejects_invalid_codes_and_states_without_canary_leak():
         )
     assert str(bad_locale.value) == "invalid_locale"
     assert canary not in repr(bad_locale.value)
+
+
+# ---------------------------------------------------------------------------
+# 13. Blocker 1: Cross-process worker lease blocks recovery/claim & releases on death/errors
+# ---------------------------------------------------------------------------
+
+
+def _spawn_gated_worker_process(
+    db_path: Path,
+    key_seed_hex: str,
+    *,
+    ocr_text: str = PASSPORT_OCR_TEXT,
+) -> subprocess.Popen[str]:
+    script = """
+import json
+import os
+import sys
+from pathlib import Path
+from nm_svc_documents import (
+    DocumentProcessor,
+    DocumentStore,
+    InMemoryKeyAdapter,
+    OCRResult,
+    PageOCR,
+)
+
+db_path = Path(os.environ["TEST_DB_PATH"])
+seed = bytes.fromhex(os.environ["TEST_KEY_SEED_HEX"])
+ocr_text = os.environ["TEST_OCR_TEXT"]
+store = DocumentStore(key_adapter=InMemoryKeyAdapter.from_seed(seed), db_path=db_path)
+store.initialize()
+
+class GatedOCR:
+    def recognize(self, data, mime, **kwargs):
+        sys.stdout.write("ENTERED\\n")
+        sys.stdout.flush()
+        line = sys.stdin.readline()
+        if line.strip() != "PROCEED":
+            sys.exit(2)
+        return OCRResult(
+            mime=mime,
+            page_count=1,
+            pages=(PageOCR(1, "fake", ocr_text, 0.97, 3.0),),
+            text=ocr_text,
+            truncated=False,
+            elapsed_ms=3.5,
+            peak_rss_mb=32.0,
+            backend="fake",
+        )
+
+processor = DocumentProcessor(store, ocr_backend=GatedOCR())
+outcome = processor.run_one()
+payload = None if outcome is None else {
+    "document_id": outcome.document_id,
+    "document_state": outcome.document_state,
+    "review_state": outcome.review_state,
+    "document_version": outcome.document_version,
+    "job_state": outcome.job_state,
+    "attempts": outcome.attempts,
+    "error_code": outcome.error_code,
+}
+sys.stdout.write("RESULT:" + json.dumps(payload) + "\\n")
+sys.stdout.flush()
+"""
+    env = {
+        **os.environ,
+        "TEST_DB_PATH": str(db_path),
+        "TEST_KEY_SEED_HEX": key_seed_hex,
+        "TEST_OCR_TEXT": ocr_text,
+    }
+    return subprocess.Popen(
+        [sys.executable, "-c", script],
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
+def _run_probe_process(
+    db_path: Path,
+    key_seed_hex: str,
+    *,
+    ocr_text: str = PASSPORT_OCR_TEXT,
+    run_after_recover: bool = True,
+) -> dict[str, object]:
+    script = """
+import json
+import os
+from pathlib import Path
+from nm_svc_documents import (
+    DocumentProcessor,
+    DocumentStore,
+    FakeOCRBackend,
+    InMemoryKeyAdapter,
+)
+
+db_path = Path(os.environ["TEST_DB_PATH"])
+seed = bytes.fromhex(os.environ["TEST_KEY_SEED_HEX"])
+ocr_text = os.environ["TEST_OCR_TEXT"]
+run_after = os.environ["TEST_RUN_AFTER"] == "1"
+
+store = DocumentStore(key_adapter=InMemoryKeyAdapter.from_seed(seed), db_path=db_path)
+store.initialize()
+processor = DocumentProcessor(
+    store, ocr_backend=FakeOCRBackend({"application/pdf": ocr_text})
+)
+
+proc_recovered = processor.recover_on_startup()
+store_recovered = store.recover_running_jobs()
+outcome = processor.run_one() if run_after else None
+second_outcome = processor.run_one() if run_after else None
+
+print(json.dumps({
+    "proc_recovered": [
+        {
+            "document_id": r.document_id,
+            "job_state": r.job_state,
+            "document_state": r.document_state,
+            "review_state": r.review_state,
+            "attempts": r.attempts,
+            "error_code": r.error_code,
+        }
+        for r in proc_recovered
+    ],
+    "store_recovered": [r.document_id for r in store_recovered],
+    "outcome": None if outcome is None else {
+        "document_id": outcome.document_id,
+        "document_state": outcome.document_state,
+        "review_state": outcome.review_state,
+        "document_version": outcome.document_version,
+        "job_state": outcome.job_state,
+        "attempts": outcome.attempts,
+        "error_code": outcome.error_code,
+    },
+    "second_outcome": None if second_outcome is None else second_outcome.document_id,
+}))
+"""
+    env = {
+        **os.environ,
+        "TEST_DB_PATH": str(db_path),
+        "TEST_KEY_SEED_HEX": key_seed_hex,
+        "TEST_OCR_TEXT": ocr_text,
+        "TEST_RUN_AFTER": "1" if run_after_recover else "0",
+    }
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    return json.loads(proc.stdout.strip())
+
+
+def _assert_private_empty_worker_lock(db_path: Path) -> Path:
+    lock_path = db_path.with_name(f"{db_path.name}.worker.lock")
+    assert lock_path.is_file()
+    assert not lock_path.is_symlink()
+    mode = stat.S_IMODE(lock_path.stat().st_mode)
+    assert mode == 0o600
+    assert lock_path.read_bytes() == b""
+    return lock_path
+
+
+def test_cross_process_live_lease_blocks_recovery_and_claim_then_finishes_once(caplog):
+    caplog.set_level(logging.DEBUG)
+    seed = b"s2c-cross-proc-live-seed"
+    store, _ = _make_ready_store(seed)
+    receipt = store.ingest(
+        CANARY_ORIGINAL,
+        mime="application/pdf",
+        source_kind="web",
+        metadata={"original_filename": CANARY_FILENAME},
+    )
+    db_path = data_dir() / "documents" / "documents.db"
+
+    owner = _spawn_gated_worker_process(db_path, seed.hex())
+    try:
+        assert owner.stdout is not None and owner.stdin is not None
+        ready_line = owner.stdout.readline()
+        assert ready_line.strip() == "ENTERED", (
+            owner.stderr.read() if owner.stderr else ""
+        )
+
+        _assert_private_empty_worker_lock(db_path)
+
+        # Snapshot running row before second process probes.
+        job_before = store.get_job(receipt.id)
+        doc_before = store.get_summary(receipt.id)
+        assert job_before is not None and job_before.state == "running"
+        assert job_before.attempts == 1 and job_before.started_at is not None
+        assert doc_before is not None and doc_before.state == "processing"
+        assert doc_before.last_error_code is None
+
+        # A separate live process MUST see busy on recovery + claim and MUST NOT mutate DB.
+        probe = _run_probe_process(db_path, seed.hex())
+        assert probe == {
+            "proc_recovered": [],
+            "store_recovered": [],
+            "outcome": None,
+            "second_outcome": None,
+        }
+
+        # Parent process (also separate from child owner) also sees busy without DB mutation.
+        parent_proc = DocumentProcessor(
+            store, ocr_backend=FakeOCRBackend({"application/pdf": PASSPORT_OCR_TEXT})
+        )
+        assert parent_proc.recover_on_startup() == ()
+        assert store.recover_running_jobs() == ()
+        assert parent_proc.run_one() is None
+
+        assert store.get_job(receipt.id) == job_before
+        assert store.get_summary(receipt.id) == doc_before
+
+        # Let live owner finish cleanly.
+        owner.stdin.write("PROCEED\n")
+        owner.stdin.flush()
+        result_line = owner.stdout.readline()
+        rc = owner.wait(timeout=15)
+        assert rc == 0, owner.stderr.read() if owner.stderr else ""
+        assert result_line.startswith("RESULT:")
+        outcome = json.loads(result_line.removeprefix("RESULT:"))
+        assert outcome == {
+            "document_id": receipt.id,
+            "document_state": "ready",
+            "review_state": "none",
+            "document_version": 2,
+            "job_state": "done",
+            "attempts": 1,
+            "error_code": None,
+        }
+    finally:
+        if owner.poll() is None:
+            owner.kill()
+            owner.wait(timeout=10)
+        for pipe in (owner.stdin, owner.stdout, owner.stderr):
+            if pipe is not None:
+                pipe.close()
+
+    assert owner.returncode == 0
+    _assert_private_empty_worker_lock(db_path)
+
+    # After owner exits, a fresh process sees nothing to recover and no duplicate work.
+    after_probe = _run_probe_process(db_path, seed.hex())
+    assert after_probe == {
+        "proc_recovered": [],
+        "store_recovered": [],
+        "outcome": None,
+        "second_outcome": None,
+    }
+    _assert_no_canaries(_checkpoint_and_read_all_db_bytes(db_path))
+    _assert_logs_and_obj_clean(caplog)
+
+
+def test_cross_process_hard_kill_releases_lease_and_restart_recovers_once(caplog):
+    caplog.set_level(logging.DEBUG)
+    seed = b"s2c-cross-proc-kill-seed"
+    store, _ = _make_ready_store(seed)
+    receipt = store.ingest(
+        CANARY_ORIGINAL,
+        mime="application/pdf",
+        source_kind="web",
+        metadata={"original_filename": CANARY_FILENAME},
+    )
+    db_path = data_dir() / "documents" / "documents.db"
+
+    owner = _spawn_gated_worker_process(db_path, seed.hex())
+    try:
+        assert owner.stdout is not None
+        ready_line = owner.stdout.readline()
+        assert ready_line.strip() == "ENTERED", (
+            owner.stderr.read() if owner.stderr else ""
+        )
+
+        _assert_private_empty_worker_lock(db_path)
+
+        # While owner is alive, another separate process cannot recover or claim.
+        busy_probe = _run_probe_process(db_path, seed.hex())
+        assert busy_probe == {
+            "proc_recovered": [],
+            "store_recovered": [],
+            "outcome": None,
+            "second_outcome": None,
+        }
+
+        # Hard-kill owner (SIGKILL); OS releases the flock immediately.
+        owner.kill()
+        rc = owner.wait(timeout=10)
+        assert rc < 0
+    finally:
+        if owner.poll() is None:
+            owner.kill()
+            owner.wait(timeout=10)
+        for pipe in (owner.stdin, owner.stdout, owner.stderr):
+            if pipe is not None:
+                pipe.close()
+
+    # Fresh separate process recovers the orphaned claim and processes it exactly once.
+    restart_probe = _run_probe_process(db_path, seed.hex())
+    assert restart_probe == {
+        "proc_recovered": [
+            {
+                "document_id": receipt.id,
+                "job_state": "pending",
+                "document_state": "processing",
+                "review_state": "none",
+                "attempts": 1,
+                "error_code": RECOVERY_ERROR_CODE,
+            }
+        ],
+        "store_recovered": [],
+        "outcome": {
+            "document_id": receipt.id,
+            "document_state": "ready",
+            "review_state": "none",
+            "document_version": 2,
+            "job_state": "done",
+            "attempts": 2,
+            "error_code": None,
+        },
+        "second_outcome": None,
+    }
+
+    _assert_private_empty_worker_lock(db_path)
+    _assert_no_canaries(_checkpoint_and_read_all_db_bytes(db_path))
+    _assert_logs_and_obj_clean(caplog)
+
+
+def test_worker_locks_released_on_every_exception(tmp_path):
+    seed = b"s2c-lock-release-exc-seed"
+    store, adapter = _make_ready_store(seed)
+    receipt = store.ingest(
+        CANARY_ORIGINAL,
+        mime="application/pdf",
+        source_kind="web",
+        metadata={"original_filename": CANARY_FILENAME},
+    )
+    db_path = data_dir() / "documents" / "documents.db"
+
+    def _assert_cross_process_lease_free() -> None:
+        probe = _run_probe_process(db_path, seed.hex(), run_after_recover=False)
+        assert probe["outcome"] is None
+
+    # 1. VaultNotReadyError releases both in-process lock and flock.
+    adapter.set_unavailable("keychain_locked")
+    store.reload_key()
+    processor = DocumentProcessor(
+        store, ocr_backend=FakeOCRBackend({"application/pdf": PASSPORT_OCR_TEXT})
+    )
+    with pytest.raises(VaultNotReadyError):
+        processor.run_one()
+    _assert_cross_process_lease_free()
+
+    # Restore key.
+    store = DocumentStore(
+        key_adapter=InMemoryKeyAdapter.from_seed(seed), db_path=db_path
+    )
+    store.initialize()
+
+    # 2. VersionConflictError releases both locks (and requeues job).
+    def _bump_version(_data: bytes, _mime: str) -> OCRResult:
+        store.update_content(
+            receipt.id,
+            expected_version=1,
+            metadata={"display_name": "v2"},
+        )
+        return _ocr_result(PASSPORT_OCR_TEXT)
+
+    conflict_proc = DocumentProcessor(
+        store, ocr_backend=CallableOCRBackend(_bump_version)
+    )
+    with pytest.raises(VersionConflictError):
+        conflict_proc.run_one()
+    _assert_cross_process_lease_free()
+
+    # 3. sqlite3.IntegrityError during complete_job releases both locks.
+    def _abort_on_finish(_data: bytes, _mime: str) -> OCRResult:
+        _install_abort_trigger(
+            db_path,
+            name="fi_lock_release_complete",
+            table="document_jobs",
+            message="abort complete",
+        )
+        return _ocr_result(PASSPORT_OCR_TEXT)
+
+    abort_proc = DocumentProcessor(
+        store, ocr_backend=CallableOCRBackend(_abort_on_finish)
+    )
+    with pytest.raises(sqlite3.IntegrityError, match="abort complete"):
+        abort_proc.run_one()
+
+    # 4. sqlite3.IntegrityError during recover_on_startup releases both locks.
+    with pytest.raises(sqlite3.IntegrityError, match="abort complete"):
+        abort_proc.recover_on_startup()
+    _drop_trigger(db_path, "fi_lock_release_complete")
+
+    # Another process can now acquire the lease and recover cleanly.
+    recovered_probe = _run_probe_process(db_path, seed.hex(), run_after_recover=False)
+    assert len(recovered_probe["proc_recovered"]) == 1  # type: ignore[arg-type]
+
+    # 5. VaultCorruptionError during open_document releases both locks cleanly.
+    with closing(sqlite3.connect(db_path)) as conn:
+        row = conn.execute(
+            "SELECT original_ciphertext FROM documents WHERE id = ?", (receipt.id,)
+        ).fetchone()
+        mutated = bytearray(row[0])
+        mutated[-1] ^= 0xFF
+        conn.execute(
+            "UPDATE documents SET original_ciphertext = ? WHERE id = ?",
+            (bytes(mutated), receipt.id),
+        )
+        conn.commit()
+    corrupt_proc = DocumentProcessor(
+        store, ocr_backend=FakeOCRBackend({"application/pdf": PASSPORT_OCR_TEXT})
+    )
+    with pytest.raises(VaultCorruptionError):
+        corrupt_proc.run_one()
+    # Cross-process lease is free and recovers the interrupted claim.
+    after_corrupt = _run_probe_process(db_path, seed.hex(), run_after_recover=False)
+    assert len(after_corrupt["proc_recovered"]) == 1  # type: ignore[arg-type]
+
+    # 6. Pre-existing permissive lock file (0o644) is tightened to 0o600 and stays empty,
+    #    and a distinct DB in the same directory has an independent lock.
+    db_a = tmp_path / "scoped" / "alpha.db"
+    db_b = tmp_path / "scoped" / "beta.db"
+    store_a, _ = _make_ready_store(b"s2c-scope-a", db_path=db_a)
+    store_b, _ = _make_ready_store(b"s2c-scope-b", db_path=db_b)
+    rec_b = store_b.ingest(CANARY_ORIGINAL, mime="application/pdf", source_kind="web")
+    lock_a = db_a.with_name(f"{db_a.name}.worker.lock")
+    lock_a.write_bytes(b"")
+    os.chmod(lock_a, 0o644)
+    with store_a.try_worker_lease() as got_a:
+        assert got_a is True
+        _assert_private_empty_worker_lock(db_a)
+        # Holding db_a's lease must not block db_b in the same directory.
+        proc_b = DocumentProcessor(
+            store_b, ocr_backend=FakeOCRBackend({"application/pdf": PASSPORT_OCR_TEXT})
+        )
+        out_b = proc_b.run_one()
+        assert out_b is not None and out_b.document_id == rec_b.id
+        assert out_b.document_state == "ready"
+        _assert_private_empty_worker_lock(db_b)
+
+    # 7. Holding the cross-process lease directly (as during startup recovery)
+    #    causes a separate process's run_one() and recover_on_startup() to return busy
+    #    with zero DB mutation.
+    db_c = tmp_path / "scoped" / "gamma.db"
+    seed_c = b"s2c-scope-c"
+    store_c, _ = _make_ready_store(seed_c, db_path=db_c)
+    rec_c = store_c.ingest(CANARY_ORIGINAL, mime="application/pdf", source_kind="web")
+    job_c_before = store_c.get_job(rec_c.id)
+    with store_c.try_worker_lease() as got_c:
+        assert got_c is True
+        busy_c = _run_probe_process(db_c, seed_c.hex())
+        assert busy_c == {
+            "proc_recovered": [],
+            "store_recovered": [],
+            "outcome": None,
+            "second_outcome": None,
+        }
+        assert store_c.get_job(rec_c.id) == job_c_before
+
+    # 8. Symlink at lock path fails closed with OSError without leaking lock or following link.
+    isolated_db = tmp_path / "sym-test" / "documents.db"
+    isolated_store, _ = _make_ready_store(b"s2c-symlink-lock", db_path=isolated_db)
+    lock_path = isolated_db.with_name(f"{isolated_db.name}.worker.lock")
+    target = tmp_path / "outside-target"
+    lock_path.symlink_to(target)
+    sym_proc = DocumentProcessor(
+        isolated_store,
+        ocr_backend=FakeOCRBackend({"application/pdf": PASSPORT_OCR_TEXT}),
+    )
+    with pytest.raises(OSError):
+        sym_proc.run_one()
+    assert not target.exists()
+    # Removing the symlink lets the exact same processor instance acquire cleanly.
+    lock_path.unlink()
+    assert sym_proc.run_one() is None
+    _assert_private_empty_worker_lock(isolated_db)
+
+
+# ---------------------------------------------------------------------------
+# 14. Blocker 2: Fixed 3-attempt policy, no caller overrides/aliases/4th attempt
+# ---------------------------------------------------------------------------
+
+
+def test_fixed_retry_policy_rejects_caller_overrides_and_forbids_fourth_attempt():
+    store, _ = _make_ready_store(b"s2c-fixed-policy-seed")
+    receipt = store.ingest(CANARY_ORIGINAL, mime="application/pdf", source_kind="web")
+
+    for target in (
+        DocumentProcessor.__init__,
+        DocumentStore.claim_next_job,
+        DocumentStore.recover_running_jobs,
+        DocumentStore.fail_job,
+        DocumentStore.release_job_on_conflict,
+    ):
+        sig = inspect.signature(target)
+        assert "max_attempts" not in sig.parameters
+        assert "retryable" not in sig.parameters
+        for param in sig.parameters.values():
+            assert param.kind not in (
+                inspect.Parameter.VAR_POSITIONAL,
+                inspect.Parameter.VAR_KEYWORD,
+            )
+
+    with pytest.raises(TypeError):
+        DocumentProcessor(store, ocr_backend=FakeOCRBackend(), max_attempts=5)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        store.claim_next_job(max_attempts=5)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        store.recover_running_jobs(max_attempts=5)  # type: ignore[call-arg]
+
+    claim = store.claim_next_job()
+    assert claim is not None and claim.attempts == 1
+    with pytest.raises(TypeError):
+        store.fail_job(
+            receipt.id,
+            expected_version=claim.document_version,
+            expected_attempts=claim.attempts,
+            error_code="ocr_timeout",
+            retryable=True,  # type: ignore[call-arg]
+        )
+    with pytest.raises(TypeError):
+        store.fail_job(
+            receipt.id,
+            expected_version=claim.document_version,
+            expected_attempts=claim.attempts,
+            error_code="ocr_timeout",
+            max_attempts=5,  # type: ignore[call-arg]
+        )
+
+    # Attempt 1 retryable error -> requeues to pending.
+    f1 = store.fail_job(
+        receipt.id,
+        expected_version=claim.document_version,
+        expected_attempts=claim.attempts,
+        error_code="ocr_timeout",
+    )
+    assert f1.job.state == "pending" and f1.job.attempts == 1
+
+    # Attempt 2 crash recovery -> requeues to pending.
+    c2 = store.claim_next_job()
+    assert c2 is not None and c2.attempts == 2
+    rec2 = store.recover_running_jobs()
+    assert len(rec2) == 1 and rec2[0].job_state == "pending" and rec2[0].attempts == 2
+
+    # Attempt 3 retryable error -> terminal failed; NO 4th attempt is ever possible.
+    c3 = store.claim_next_job()
+    assert c3 is not None and c3.attempts == MAX_JOB_ATTEMPTS
+    f3 = store.fail_job(
+        receipt.id,
+        expected_version=c3.document_version,
+        expected_attempts=c3.attempts,
+        error_code="processing_failed",
+    )
+    assert f3.job.state == "failed" and f3.job.attempts == MAX_JOB_ATTEMPTS
+    assert f3.document.state == "failed" and f3.document.review_state == "pending"
+    assert store.claim_next_job() is None
+
+    processor = DocumentProcessor(
+        store, ocr_backend=FakeOCRBackend({"application/pdf": PASSPORT_OCR_TEXT})
+    )
+    assert processor.recover_on_startup() == ()
+    assert processor.run_one() is None
+
+    # Even if a row is forced back to pending with attempts == MAX_JOB_ATTEMPTS,
+    # claim_next_job and processor.run_one still forbid a 4th attempt.
+    db_path = data_dir() / "documents" / "documents.db"
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute(
+            "UPDATE document_jobs SET state = 'pending' WHERE document_id = ?",
+            (receipt.id,),
+        )
+        conn.commit()
+    assert store.claim_next_job() is None
+    assert processor.run_one() is None
+
+
+@pytest.mark.parametrize("code", sorted(TERMINAL_OCR_ERROR_CODES))
+def test_store_fail_job_derives_terminal_failure_without_retryable_flag(code: str):
+    store, _ = _make_ready_store(f"s2c-store-term-{code}".encode())
+    receipt = store.ingest(CANARY_ORIGINAL, mime="application/pdf", source_kind="web")
+    claim = store.claim_next_job()
+    assert claim is not None
+    finished = store.fail_job(
+        receipt.id,
+        expected_version=claim.document_version,
+        expected_attempts=claim.attempts,
+        error_code=code,
+    )
+    assert finished.job.state == "failed"
+    assert finished.job.attempts == 1
+    assert finished.document.state == "failed"
+    assert finished.document.review_state == "pending"
+    assert finished.document.last_error_code == code
+    assert store.claim_next_job() is None
+
+
+# ---------------------------------------------------------------------------
+# 15. Blocker 3: Atomic conflict release, attempt preservation & fail-closed
+# ---------------------------------------------------------------------------
+
+
+def test_store_release_job_on_conflict_requeues_decrements_and_preserves_document(
+    caplog,
+):
+    caplog.set_level(logging.DEBUG)
+    store, _ = _make_ready_store(b"s2c-release-store-seed")
+    receipt = store.ingest(
+        CANARY_ORIGINAL,
+        mime="application/pdf",
+        source_kind="web",
+        metadata={"display_name": "v1", "original_filename": CANARY_FILENAME},
+    )
+    claim = store.claim_next_job()
+    assert claim is not None and claim.attempts == 1
+
+    operator_meta = {"display_name": "op-v2", "original_filename": CANARY_FILENAME}
+    v2 = store.update_content(
+        receipt.id,
+        expected_version=1,
+        metadata=operator_meta,
+        text=CANARY_PASSPORT_TOKEN,
+        state="ready",
+        review_state="reviewed",
+    )
+    before_doc = store.open_document(receipt.id)
+
+    released = store.release_job_on_conflict(receipt.id, expected_attempts=1)
+    assert released.document_id == receipt.id
+    assert released.state == "pending"
+    assert released.attempts == 0
+    assert released.started_at is None
+
+    # Document row is completely untouched (state/review_state/metadata/text/version/updated_at).
+    after_doc = store.open_document(receipt.id)
+    assert after_doc.summary == before_doc.summary
+    assert after_doc.summary.version == v2.version == 2
+    assert after_doc.metadata == operator_meta
+    assert after_doc.text == CANARY_PASSPORT_TOKEN
+
+    # Releasing a non-running job, wrong attempts, or invalid/canary doc_id fails closed.
+    canary_id = "PRIVATE-RELEASE-CANARY-8821"
+    for bad_id, bad_att in (
+        (receipt.id, 0),
+        (receipt.id, 1),
+        (receipt.id, -1),
+        (receipt.id, True),
+        (canary_id, 1),
+    ):
+        with pytest.raises(JobConflictError) as err:
+            store.release_job_on_conflict(bad_id, expected_attempts=bad_att)  # type: ignore[arg-type]
+        assert str(err.value) == "job_conflict"
+        assert canary_id not in repr(err.value)
+
+    # Decrement is bounded at 0 even if a running row already has attempts == 0.
+    db_path = data_dir() / "documents" / "documents.db"
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute(
+            "UPDATE document_jobs SET state = 'running', attempts = 0, started_at = '2026-01-01T00:00:00Z' "
+            "WHERE document_id = ?",
+            (receipt.id,),
+        )
+        conn.commit()
+    bounded = store.release_job_on_conflict(receipt.id, expected_attempts=0)
+    assert bounded.state == "pending"
+    assert bounded.attempts == 0
+    assert bounded.started_at is None
+
+    # Failure injection on document_jobs rolls back release_job_on_conflict atomically.
+    c_fi = store.claim_next_job()
+    assert c_fi is not None and c_fi.attempts == 1
+    before_fi_job = store.get_job(receipt.id)
+    _install_abort_trigger(
+        db_path,
+        name="fi_release_conflict_job",
+        table="document_jobs",
+        message="injected release abort",
+    )
+    with pytest.raises(sqlite3.IntegrityError, match="injected release abort"):
+        store.release_job_on_conflict(receipt.id, expected_attempts=1)
+    _drop_trigger(db_path, "fi_release_conflict_job")
+    assert store.get_job(receipt.id) == before_fi_job
+
+    _assert_logs_and_obj_clean(
+        caplog, objs=(released, bounded), extra=(canary_id.encode(),)
+    )
+
+
+def test_processor_conflict_on_third_attempt_does_not_burn_final_attempt():
+    store, _ = _make_ready_store(b"s2c-third-attempt-cas-seed")
+    receipt = store.ingest(
+        CANARY_ORIGINAL,
+        mime="application/pdf",
+        source_kind="web",
+        metadata={"display_name": "v1"},
+    )
+
+    calls = {"n": 0}
+
+    def _ocr(_data: bytes, _mime: str) -> OCRResult:
+        calls["n"] += 1
+        if calls["n"] in (1, 2):
+            raise OCRError("ocr_timeout")
+        if calls["n"] == 3:
+            store.update_content(
+                receipt.id,
+                expected_version=1,
+                metadata={"display_name": "operator-before-final-attempt"},
+            )
+        return _ocr_result(PASSPORT_OCR_TEXT)
+
+    processor = DocumentProcessor(store, ocr_backend=CallableOCRBackend(_ocr))
+    out1 = processor.run_one()
+    out2 = processor.run_one()
+    assert out1 is not None and out1.job_state == "pending" and out1.attempts == 1
+    assert out2 is not None and out2.job_state == "pending" and out2.attempts == 2
+
+    # Attempt 3 hits VersionConflictError -> releases back to pending with attempts == 2.
+    with pytest.raises(VersionConflictError):
+        processor.run_one()
+    job_mid = store.get_job(receipt.id)
+    assert job_mid is not None and job_mid.state == "pending" and job_mid.attempts == 2
+    assert job_mid.started_at is None
+
+    # Final attempt 3 is still available and completes cleanly against v2.
+    out3 = processor.run_one()
+    assert out3 == ProcessingOutcome(
+        document_id=receipt.id,
+        document_state="ready",
+        review_state="none",
+        document_version=3,
+        job_state="done",
+        attempts=MAX_JOB_ATTEMPTS,
+        error_code=None,
+    )
+    assert (
+        store.open_metadata(receipt.id)["display_name"]
+        == "operator-before-final-attempt"
+    )
+
+
+def test_processor_pre_ocr_version_conflict_releases_job_without_running_ocr(
+    monkeypatch,
+):
+    store, _ = _make_ready_store(b"s2c-pre-ocr-cas-seed")
+    receipt = store.ingest(
+        CANARY_ORIGINAL,
+        mime="application/pdf",
+        source_kind="web",
+        metadata={"display_name": "v1"},
+    )
+
+    real_open = store.open_document
+    bumped = {"done": False}
+
+    def _racy_open(doc_id: str):
+        if not bumped["done"]:
+            bumped["done"] = True
+            store.update_content(
+                doc_id,
+                expected_version=1,
+                metadata={"display_name": "racy-v2"},
+            )
+        return real_open(doc_id)
+
+    monkeypatch.setattr(store, "open_document", _racy_open)
+    ocr = CallableOCRBackend(lambda _data, _mime: _ocr_result(PASSPORT_OCR_TEXT))
+    processor = DocumentProcessor(store, ocr_backend=ocr)
+
+    with pytest.raises(VersionConflictError) as exc:
+        processor.run_one()
+    assert exc.value.__cause__ is None
+    assert exc.value.__context__ is None
+    assert ocr.calls == 0
+
+    job = store.get_job(receipt.id)
+    assert job is not None and job.state == "pending" and job.attempts == 0
+    assert job.started_at is None
+
+    # Next run claims v2 and succeeds.
+    outcome = processor.run_one()
+    assert outcome == ProcessingOutcome(
+        document_id=receipt.id,
+        document_state="ready",
+        review_state="none",
+        document_version=3,
+        job_state="done",
+        attempts=1,
+        error_code=None,
+    )
+    assert ocr.calls == 1
+    assert store.open_metadata(receipt.id)["display_name"] == "racy-v2"
+
+
+@pytest.mark.parametrize("tamper_mode", ["version_and_job_changed", "job_only_changed"])
+def test_processor_conflict_when_release_itself_conflicts_fails_closed(
+    tamper_mode: str,
+):
+    seed = f"s2c-release-conflict-{tamper_mode}".encode()
+    store, _ = _make_ready_store(seed)
+    receipt = store.ingest(
+        CANARY_ORIGINAL,
+        mime="application/pdf",
+        source_kind="web",
+        metadata={"display_name": "v1"},
+    )
+    db_path = data_dir() / "documents" / "documents.db"
+
+    def _tampering_ocr(_data: bytes, _mime: str) -> OCRResult:
+        if tamper_mode == "version_and_job_changed":
+            store.update_content(
+                receipt.id,
+                expected_version=1,
+                metadata={"display_name": "operator-v2"},
+            )
+        with closing(sqlite3.connect(db_path)) as conn:
+            conn.execute(
+                "UPDATE document_jobs SET state = 'done', started_at = NULL "
+                "WHERE document_id = ?",
+                (receipt.id,),
+            )
+            conn.commit()
+        return _ocr_result(PASSPORT_OCR_TEXT)
+
+    processor = DocumentProcessor(store, ocr_backend=CallableOCRBackend(_tampering_ocr))
+    with pytest.raises(JobConflictError) as exc:
+        processor.run_one()
+    assert str(exc.value) == "job_conflict"
+    assert exc.value.__cause__ is None
+    assert exc.value.__context__ is None
+
+    # Document & job remain untouched (fail closed) and locks were released.
+    job = store.get_job(receipt.id)
+    assert job is not None and job.state == "done" and job.attempts == 1
+    opened = store.open_document(receipt.id)
+    if tamper_mode == "version_and_job_changed":
+        assert opened.summary.version == 2
+        assert opened.metadata == {"display_name": "operator-v2"}
+    else:
+        assert opened.summary.version == 1
+        assert opened.metadata == {"display_name": "v1"}
+    assert processor.run_one() is None

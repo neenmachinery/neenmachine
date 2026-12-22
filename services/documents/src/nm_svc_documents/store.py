@@ -6,12 +6,15 @@ BLOBs inside `documents.db`. No plaintext temp files or sidecars are written.
 
 from __future__ import annotations
 
+import fcntl
 import logging
 import os
 import re
 import secrets
 import sqlite3
-from contextlib import closing
+import stat
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -328,12 +331,6 @@ def _validate_error_code(
     ):
         raise ValueError("last_error_code must be a fixed snake_case code")
     return last_error_code
-
-
-def _validate_max_attempts(max_attempts: int) -> int:
-    if type(max_attempts) is not int or max_attempts < 1:
-        raise ValueError("max_attempts must be a positive integer")
-    return max_attempts
 
 
 def _validate_processing_error_code(error_code: str) -> str:
@@ -664,6 +661,54 @@ class DocumentStore:
             return self._db_path
         return data_dir() / SERVICE_NAME / f"{SERVICE_NAME}.db"
 
+    def _worker_lock_path(self) -> Path:
+        db_path = self._resolved_db_path()
+        return db_path.with_name(f"{db_path.name}.worker.lock")
+
+    @contextmanager
+    def try_worker_lease(self) -> Iterator[bool]:
+        """Try to acquire the DB-scoped exclusive nonblocking cross-process worker lease.
+
+        Yields True while this caller owns the OS flock on the private mode-0600
+        empty lock file beside `documents.db`, or False when another live worker
+        or recovery operation already holds it. Always unlocks and closes the
+        descriptor on normal exit or any exception; OS process death releases
+        the lease immediately.
+        """
+        lock_path = self._worker_lock_path()
+        lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        flags = (
+            os.O_RDWR
+            | os.O_CREAT
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
+        fd = os.open(lock_path, flags, 0o600)
+        locked = False
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                os.close(fd)
+                fd = -1
+                yield False
+                return
+            locked = True
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise OSError("worker lock path is not a regular file")
+            if (st.st_mode & 0o777) != 0o600:
+                os.fchmod(fd, 0o600)
+            yield True
+        finally:
+            if fd >= 0:
+                try:
+                    if locked:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                finally:
+                    os.close(fd)
+
     def _tighten_permissions(self) -> None:
         path = self._resolved_db_path()
         try:
@@ -964,17 +1009,13 @@ class DocumentStore:
             raise JobConflictError()
         return doc_row, job_row
 
-    def claim_next_job(
-        self,
-        *,
-        max_attempts: int = MAX_JOB_ATTEMPTS,
-    ) -> ClaimedJob | None:
+    def claim_next_job(self) -> ClaimedJob | None:
         """Atomically claim the oldest pending job under BEGIN IMMEDIATE.
 
-        Enforces one active running job at a time: returns None when another job
-        is already running or no eligible pending job exists.
+        Enforces one active running job at a time and the fixed `MAX_JOB_ATTEMPTS`
+        policy: returns None when another job is already running or no eligible
+        pending job exists.
         """
-        validated_max = _validate_max_attempts(max_attempts)
         with closing(self._connect()) as db:
             self._require_ready_cipher(db)
             with transaction(db, write=True):
@@ -992,7 +1033,7 @@ class DocumentStore:
                     ORDER BY j.created_at ASC, j.rowid ASC, j.document_id ASC
                     LIMIT 1
                     """,
-                    (validated_max,),
+                    (MAX_JOB_ATTEMPTS,),
                 ).fetchone()
                 if row is None:
                     return None
@@ -1030,19 +1071,7 @@ class DocumentStore:
         )
         return claimed
 
-    def recover_running_jobs(
-        self,
-        *,
-        max_attempts: int = MAX_JOB_ATTEMPTS,
-    ) -> tuple[RecoveredJob, ...]:
-        """Atomically repair orphaned running jobs on startup/restart.
-
-        Jobs below `max_attempts` return to `pending` (`documents.state='processing'`);
-        jobs at or above `max_attempts` transition to terminal `failed`
-        (`documents.state='failed'`, `review_state='pending'`). Records only the
-        fixed content-free code `worker_interrupted`.
-        """
-        validated_max = _validate_max_attempts(max_attempts)
+    def _recover_running_jobs_leased(self) -> tuple[RecoveredJob, ...]:
         recovered: list[RecoveredJob] = []
         with closing(self._connect()) as db, transaction(db, write=True):
             rows = db.execute(
@@ -1060,7 +1089,7 @@ class DocumentStore:
             for row in rows:
                 doc_id = row["document_id"]
                 attempts = row["attempts"]
-                will_retry = attempts < validated_max
+                will_retry = attempts < MAX_JOB_ATTEMPTS
                 next_job_state, next_doc_state, next_review_state = (
                     _failure_target_states(will_retry)
                 )
@@ -1111,6 +1140,23 @@ class DocumentStore:
                 item.error_code,
             )
         return tuple(recovered)
+
+    def recover_running_jobs(self) -> tuple[RecoveredJob, ...]:
+        """Atomically repair orphaned running jobs when no live worker owns the lease.
+
+        Acquires the DB-scoped exclusive nonblocking cross-process worker lease
+        shared with `DocumentProcessor.run_one()`. Returns `()` without mutating
+        the database if a live worker or recovery operation currently holds the
+        lease. Jobs below `MAX_JOB_ATTEMPTS` return to `pending`
+        (`documents.state='processing'`); jobs at or above `MAX_JOB_ATTEMPTS`
+        transition to terminal `failed` (`documents.state='failed'`,
+        `review_state='pending'`). Records only the fixed content-free code
+        `worker_interrupted`.
+        """
+        with self.try_worker_lease() as acquired:
+            if not acquired:
+                return ()
+            return self._recover_running_jobs_leased()
 
     def complete_job(
         self,
@@ -1209,18 +1255,17 @@ class DocumentStore:
         expected_version: int,
         expected_attempts: int,
         error_code: str,
-        retryable: bool,
-        max_attempts: int = MAX_JOB_ATTEMPTS,
     ) -> JobFinishResult:
-        """Atomically publish a retryable requeue or terminal failure for a running job."""
+        """Atomically publish a retryable requeue or terminal failure for a running job.
+
+        Retryability and the fixed `MAX_JOB_ATTEMPTS = 3` cap are derived solely
+        from `error_code` and the job's current attempt count.
+        """
         if type(expected_version) is not int or expected_version < 1:
             raise VersionConflictError()
         if type(expected_attempts) is not int or expected_attempts < 1:
             raise JobConflictError()
-        if type(retryable) is not bool:
-            raise ValueError("retryable must be a bool")
         validated_error = _validate_processing_error_code(error_code)
-        validated_max = _validate_max_attempts(max_attempts)
 
         with closing(self._connect()) as db, transaction(db, write=True):
             _doc_row, job_row = self._fetch_claimed_pair(
@@ -1230,9 +1275,8 @@ class DocumentStore:
                 expected_attempts=expected_attempts,
             )
             will_retry = (
-                retryable
-                and is_retryable_error_code(validated_error)
-                and job_row["attempts"] < validated_max
+                is_retryable_error_code(validated_error)
+                and job_row["attempts"] < MAX_JOB_ATTEMPTS
             )
             next_job_state, next_doc_state, next_review_state = _failure_target_states(
                 will_retry
@@ -1280,6 +1324,54 @@ class DocumentStore:
             result.job.attempts,
         )
         return result
+
+    def release_job_on_conflict(
+        self,
+        doc_id: str,
+        *,
+        expected_attempts: int,
+    ) -> JobRecord:
+        """Atomically release a claimed running job after a version/publish conflict.
+
+        Requeues `document_jobs` to `pending`, clears `started_at`, and decrements
+        `attempts` by 1 (bounded at 0) under `BEGIN IMMEDIATE` CAS on
+        `(state='running', attempts=expected_attempts)`. Never modifies
+        `documents`, preserving concurrent operator updates verbatim. Raises
+        `JobConflictError` if the job row no longer matches the expected claim.
+        """
+        if type(doc_id) is not str or not _DOC_ID_RE.fullmatch(doc_id):
+            raise JobConflictError()
+        if type(expected_attempts) is not int or expected_attempts < 0:
+            raise JobConflictError()
+
+        with closing(self._connect()) as db, transaction(db, write=True):
+            job_row = self._fetch_job_row(db, doc_id)
+            if (
+                job_row["state"] != "running"
+                or job_row["attempts"] != expected_attempts
+            ):
+                raise JobConflictError()
+            next_attempts = max(expected_attempts - 1, 0)
+            now = _utc_now()
+            job_cursor = db.execute(
+                """
+                UPDATE document_jobs
+                SET state = 'pending', attempts = ?, started_at = NULL, updated_at = ?
+                WHERE document_id = ? AND state = 'running' AND attempts = ?
+                """,
+                (next_attempts, now, doc_id, expected_attempts),
+            )
+            if job_cursor.rowcount != 1:
+                raise JobConflictError()
+            released = _row_job(self._fetch_job_row(db, doc_id))
+
+        _LOG.info(
+            "documents: job_released doc_id=%s job_state=%s attempts=%d",
+            released.document_id,
+            released.state,
+            released.attempts,
+        )
+        return released
 
     def open_document(self, doc_id: str) -> DocumentRecord:
         """Decrypt all fields of a document atomically; fail closed on any tampering."""

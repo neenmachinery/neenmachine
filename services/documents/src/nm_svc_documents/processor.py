@@ -16,10 +16,10 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from .errors import (
+    JobConflictError,
     OCRError,
     ProcessingError,
     VersionConflictError,
-    is_retryable_error_code,
 )
 from .ocr import (
     DEFAULT_TIMEOUT_SECONDS,
@@ -40,7 +40,7 @@ from .rules import (
     classify_pages,
 )
 from .store import (
-    MAX_JOB_ATTEMPTS,
+    ClaimedJob,
     DocumentState,
     DocumentStore,
     JobFinishResult,
@@ -96,13 +96,10 @@ def _normalize_locale(locale: str) -> str:
 
 def _validate_processor_bounds(
     *,
-    max_attempts: int,
     ocr_max_bytes: int,
     ocr_max_pages: int,
     ocr_timeout_seconds: float,
 ) -> float:
-    if type(max_attempts) is not int or max_attempts < 1:
-        raise ValueError("max_attempts must be a positive integer")
     validate_ocr_request(
         b"",
         "application/pdf",
@@ -216,7 +213,6 @@ class DocumentProcessor:
         ocr_backend: OCRBackend | None = None,
         classifier: ClassifierFn | None = None,
         locale: str = DEFAULT_LOCALE,
-        max_attempts: int = MAX_JOB_ATTEMPTS,
         ocr_max_bytes: int = MAX_OCR_BYTES,
         ocr_max_pages: int = MAX_OCR_PAGES,
         ocr_timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
@@ -229,11 +225,9 @@ class DocumentProcessor:
             classifier if classifier is not None else classify_pages
         )
         self._locale = _normalize_locale(locale)
-        self._max_attempts = max_attempts
         self._ocr_max_bytes = ocr_max_bytes
         self._ocr_max_pages = ocr_max_pages
         self._ocr_timeout_seconds = _validate_processor_bounds(
-            max_attempts=max_attempts,
             ocr_max_bytes=ocr_max_bytes,
             ocr_max_pages=ocr_max_pages,
             ocr_timeout_seconds=ocr_timeout_seconds,
@@ -241,9 +235,13 @@ class DocumentProcessor:
         self._lock = threading.Lock()
 
     def recover_on_startup(self) -> tuple[RecoveredJob, ...]:
-        """Repair any orphaned running jobs from a previous worker crash."""
-        with self._lock:
-            return self._store.recover_running_jobs(max_attempts=self._max_attempts)
+        """Repair orphaned running jobs from a dead worker; return () if busy."""
+        if not self._lock.acquire(blocking=False):
+            return ()
+        try:
+            return self._store.recover_running_jobs()
+        finally:
+            self._lock.release()
 
     def _process_payload(
         self,
@@ -295,13 +293,71 @@ class DocumentProcessor:
             error_code = "processing_failed"
         raise ProcessingError(error_code) from None
 
+    def _publish_job_result(
+        self,
+        claim: ClaimedJob,
+        *,
+        error_code: str | None,
+        ocr_result: OCRResult | None,
+        merged_metadata: dict[str, Any] | None,
+        needs_review: bool,
+    ) -> JobFinishResult:
+        conflict_type: type[VersionConflictError | JobConflictError] | None = None
+        try:
+            if error_code is not None:
+                return self._store.fail_job(
+                    claim.document_id,
+                    expected_version=claim.document_version,
+                    expected_attempts=claim.attempts,
+                    error_code=error_code,
+                )
+            assert ocr_result is not None and merged_metadata is not None
+            next_state: DocumentState = "needs_review" if needs_review else "ready"
+            next_review: ReviewState = "pending" if needs_review else "none"
+            finished = self._store.complete_job(
+                claim.document_id,
+                expected_version=claim.document_version,
+                expected_attempts=claim.attempts,
+                metadata=merged_metadata,
+                text=ocr_result.text,
+                state=next_state,
+                review_state=next_review,
+            )
+        except VersionConflictError:
+            conflict_type = VersionConflictError
+        except JobConflictError:
+            conflict_type = JobConflictError
+        else:
+            _LOG.info(
+                "documents: job_completed doc_id=%s state=%s review_state=%s "
+                "version=%d pages=%d truncated=%s",
+                finished.document.id,
+                finished.document.state,
+                finished.document.review_state,
+                finished.document.version,
+                ocr_result.page_count,
+                ocr_result.truncated,
+            )
+            return finished
+
+        assert conflict_type is not None
+        self._store.release_job_on_conflict(
+            claim.document_id,
+            expected_attempts=claim.attempts,
+        )
+        raise conflict_type()
+
     def _run_one_locked(self) -> ProcessingOutcome | None:
-        claim = self._store.claim_next_job(max_attempts=self._max_attempts)
+        claim = self._store.claim_next_job()
         if claim is None:
             return None
 
         record = self._store.open_document(claim.document_id)
         if record.summary.version != claim.document_version:
+            self._store.release_job_on_conflict(
+                claim.document_id,
+                expected_attempts=claim.attempts,
+            )
             raise VersionConflictError()
 
         error_code: str | None = None
@@ -317,38 +373,12 @@ class DocumentProcessor:
         except ProcessingError as exc:
             error_code = exc.code
 
-        if error_code is not None:
-            finished = self._store.fail_job(
-                claim.document_id,
-                expected_version=claim.document_version,
-                expected_attempts=claim.attempts,
-                error_code=error_code,
-                retryable=is_retryable_error_code(error_code),
-                max_attempts=self._max_attempts,
-            )
-            return _outcome_from_finish(finished)
-
-        assert ocr_result is not None and merged_metadata is not None
-        next_state: DocumentState = "needs_review" if needs_review else "ready"
-        next_review: ReviewState = "pending" if needs_review else "none"
-        finished = self._store.complete_job(
-            claim.document_id,
-            expected_version=claim.document_version,
-            expected_attempts=claim.attempts,
-            metadata=merged_metadata,
-            text=ocr_result.text,
-            state=next_state,
-            review_state=next_review,
-        )
-        _LOG.info(
-            "documents: job_completed doc_id=%s state=%s review_state=%s "
-            "version=%d pages=%d truncated=%s",
-            finished.document.id,
-            finished.document.state,
-            finished.document.review_state,
-            finished.document.version,
-            ocr_result.page_count,
-            ocr_result.truncated,
+        finished = self._publish_job_result(
+            claim,
+            error_code=error_code,
+            ocr_result=ocr_result,
+            merged_metadata=merged_metadata,
+            needs_review=needs_review,
         )
         return _outcome_from_finish(finished)
 
@@ -357,6 +387,9 @@ class DocumentProcessor:
         if not self._lock.acquire(blocking=False):
             return None
         try:
-            return self._run_one_locked()
+            with self._store.try_worker_lease() as acquired:
+                if not acquired:
+                    return None
+                return self._run_one_locked()
         finally:
             self._lock.release()
