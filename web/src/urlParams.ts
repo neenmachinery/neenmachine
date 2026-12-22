@@ -62,6 +62,13 @@ export function applyChanges(params: URLSearchParams, changes: ParamChanges) {
 export const selectRow = (params: URLSearchParams, id: string | null): ParamChanges =>
   id === params.get('id') ? { id } : { id, tab: null }
 
+function planState(how: How, push: boolean, pendingPush: boolean, location: Location, at: Location): unknown {
+  if ('state' in how) return how.state
+  if (push && !pendingPush) return undefined
+  if (!push && pendingPush) return location.state
+  return at.state
+}
+
 // Where a write goes, or null when it must not land. Pure, so test/url-params.test.ts can drive every rule.
 export function planWrite({ entry, location, pending, own }: Snapshot, changes: ParamChanges, how: How, box: Unwritten): Plan | null {
   // The browser already shows another entry (a Back or Forward the router has not committed).
@@ -77,9 +84,7 @@ export function planWrite({ entry, location, pending, own }: Snapshot, changes: 
   }
   const to = hrefOf({ pathname: at.pathname, search: applyChanges(new URLSearchParams(at.search), all).toString() })
   const push = !!(how.push || mine?.push) && to !== hrefOf(location)
-  const state = 'state' in how ? how.state
-    : push ? (mine?.push ? at.state : undefined)
-    : mine?.push ? location.state : at.state
+  const state = planState(how, push, Boolean(mine?.push), location, at)
   return { to, push, state }
 }
 
