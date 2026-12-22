@@ -52,7 +52,9 @@ def request_detail(tmp_path, monkeypatch):
             *,
             scope=_REPO,
             title="summary",
+            actor="example",
             external_id=None,
+            extra=None,
         ):
             if source is not None:
                 with closing(connect("activity")) as db, db:
@@ -68,10 +70,10 @@ def request_detail(tmp_path, monkeypatch):
                                 title,
                                 url,
                                 scope,
-                                "example",
+                                actor,
                                 _AT,
                                 external_id or str(event_id),
-                                {},
+                                {} if extra is None else extra,
                             )
                         ],
                     )
@@ -1315,3 +1317,713 @@ def test_linear_cancels_stalled_continuation_body(request_detail, monkeypatch):
     assert response.json()["detail"] is None
     assert "unpublished parent" not in response.text
     assert reads == ["start", "cancelled"]
+
+
+_PAGE_ID = "0123456789abcdef0123456789abcdef"
+_BOARD_ID = "fedcba9876543210fedcba9876543210"
+_OP_ID = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+_CANONICAL_AT = "2026-12-01T03:00:00.000000Z"
+
+
+def _stub_loopback(monkeypatch, manifest_path, *replies):
+    from nm_svc_activity import neenmachine
+
+    requests = []
+    responses = iter(replies)
+    port = neenmachine.load_manifest(manifest_path).port
+
+    def handle(request):
+        assert (request.url.host, request.url.port) == ("127.0.0.1", port)
+        requests.append((request.method, request.url.path))
+        reply = next(responses)
+        if isinstance(reply, Exception):
+            raise reply
+        if callable(reply):
+            return reply()
+        return _json_reply(*reply)
+
+    _stub_http(monkeypatch, handle)
+    return requests
+
+
+def _page_context_payload(
+    *,
+    context_type="page_live",
+    seq=14,
+    kind="page_published",
+    author="default",
+    version=2,
+    restored_from=1,
+    note_id=7,
+    body="Check section 2",
+    live=True,
+    resolved=False,
+    page_overrides=None,
+):
+    if author == "default":
+        author = {"name": "Ada", "login": "private-page-login@example.org"}
+    object_title = "Release Notes"
+    if kind == "page_published":
+        event_title = f"published {object_title}"
+        metadata = {"version": version, "object_title": object_title}
+        change = {"type": "published", "version": version, "object_title": object_title}
+    elif kind == "page_updated":
+        event_title = f"updated {object_title}"
+        metadata = {"version": version, "object_title": object_title}
+        change = {"type": "updated", "version": version, "object_title": object_title}
+    elif kind == "page_restored":
+        event_title = f"restored {object_title} from version {restored_from}"
+        metadata = {
+            "version": version,
+            "restored_from": restored_from,
+            "object_title": object_title,
+        }
+        change = {
+            "type": "restored",
+            "version": version,
+            "restored_from": restored_from,
+            "object_title": object_title,
+        }
+    else:
+        event_title = f"noted {object_title}"
+        metadata = {
+            "version": version,
+            "note_id": note_id,
+            "object_title": object_title,
+            "body": body,
+        }
+        change = {
+            "type": "noted",
+            "version": version,
+            "object_title": object_title,
+            "note_id": note_id,
+            "body": body,
+            "live": False if context_type == "page_revoked" else live,
+            "resolved": None
+            if context_type == "page_revoked" or not live
+            else resolved,
+        }
+    page = (
+        None
+        if context_type == "page_revoked"
+        else {
+            "id": _PAGE_ID,
+            "title": "Current Release Notes",
+            "subtitle": "Latest overview",
+            "kind": "report",
+            "cover_url": f"/artifacts/api/pages/{_PAGE_ID}/cover?v=0123456789abcdef",
+            "tags": ["release", "notes"],
+            "duration_sec": 120,
+            "reading_time_min": 4,
+            "author": "Doc Author",
+            "series": {"slug": "releases", "title": "Releases", "position": 1},
+            "version": 3,
+            "updated_at": _CANONICAL_AT,
+            "url": f"https://pages.test:10000/p/{_PAGE_ID}/",
+            **(page_overrides or {}),
+        }
+    )
+    return {
+        "type": context_type,
+        "event": {
+            "id": seq,
+            "kind": kind,
+            "object_id": _PAGE_ID,
+            "event_title": event_title,
+            "author": author,
+            "occurred_at": _CANONICAL_AT,
+            "metadata": metadata,
+        },
+        "page": page,
+        "change": change,
+    }
+
+
+def _board_context_payload(
+    *,
+    context_type="board_live",
+    seq=22,
+    kind="board_updated",
+    author="default",
+    revision=4,
+    change_summary="added queue arrow",
+    board_overrides=None,
+):
+    if author == "default":
+        author = (
+            None
+            if kind in ("board_trashed", "board_restored")
+            else {"name": "Ada", "login": "private-board-login@example.org"}
+        )
+    object_title = "Architecture"
+    if kind == "board_created":
+        revision = 0
+        event_title = f"created {object_title}"
+        metadata = {"revision": 0, "object_title": object_title}
+        change = {"type": "created", "revision": 0, "object_title": object_title}
+    elif kind == "board_renamed":
+        event_title = f"renamed board to {object_title}"
+        metadata = {"revision": revision, "object_title": object_title}
+        change = {"type": "renamed", "revision": revision, "object_title": object_title}
+    elif kind == "board_updated":
+        event_title = f"updated {object_title}"
+        metadata = {
+            "revision": revision,
+            "operation_id": _OP_ID,
+            "object_title": object_title,
+            "change_summary": change_summary,
+        }
+        change = {
+            "type": "updated",
+            "revision": revision,
+            "operation_id": _OP_ID,
+            "object_title": object_title,
+            "change_summary": change_summary,
+        }
+    elif kind == "board_trashed":
+        event_title = f"moved {object_title} to trash"
+        metadata = {"revision": revision, "object_title": object_title}
+        change = {"type": "trashed", "revision": revision, "object_title": object_title}
+    else:
+        event_title = f"restored {object_title}"
+        metadata = {"revision": revision, "object_title": object_title}
+        change = {
+            "type": "restored",
+            "revision": revision,
+            "object_title": object_title,
+        }
+    if context_type == "board_purged":
+        board = None
+    elif context_type == "board_trashed":
+        board = {
+            "id": _BOARD_ID,
+            "title": "Current Architecture",
+            "revision": 5,
+            "updated_at": _CANONICAL_AT,
+            "url": "/board/trash",
+            "render_url": None,
+            **(board_overrides or {}),
+        }
+    else:
+        board = {
+            "id": _BOARD_ID,
+            "title": "Current Architecture",
+            "revision": 5,
+            "updated_at": _CANONICAL_AT,
+            "url": f"/board/{_BOARD_ID}",
+            "render_url": f"/board/api/boards/{_BOARD_ID}/render.png?revision=5",
+            **(board_overrides or {}),
+        }
+    return {
+        "type": context_type,
+        "event": {
+            "id": seq,
+            "kind": kind,
+            "object_id": _BOARD_ID,
+            "event_title": event_title,
+            "author": author,
+            "occurred_at": _CANONICAL_AT,
+            "metadata": metadata,
+        },
+        "board": board,
+        "change": change,
+    }
+
+
+@pytest.mark.parametrize(
+    ("context_type", "kind", "kwargs", "expected_type"),
+    [
+        ("page_live", "page_published", {}, "neenmachine_page_live"),
+        ("page_live", "page_updated", {"author": None}, "neenmachine_page_live"),
+        ("page_live", "page_restored", {"restored_from": 1}, "neenmachine_page_live"),
+        (
+            "page_live",
+            "page_noted",
+            {"live": True, "resolved": False},
+            "neenmachine_page_live",
+        ),
+        (
+            "page_live",
+            "page_noted",
+            {"live": True, "resolved": True},
+            "neenmachine_page_live",
+        ),
+        (
+            "page_live",
+            "page_noted",
+            {"live": False, "resolved": None},
+            "neenmachine_page_live",
+        ),
+        (
+            "page_live",
+            "page_published",
+            {
+                "page_overrides": {
+                    "subtitle": None,
+                    "kind": None,
+                    "cover_url": None,
+                    "tags": [],
+                    "duration_sec": None,
+                    "reading_time_min": None,
+                    "author": None,
+                    "series": None,
+                }
+            },
+            "neenmachine_page_live",
+        ),
+        (
+            "page_live",
+            "page_published",
+            {
+                "page_overrides": {
+                    "cover_url": "/artifacts/api/pages/"
+                    + "a" * (2048 - len("/artifacts/api/pages/"))
+                }
+            },
+            "neenmachine_page_live",
+        ),
+        ("page_revoked", "page_published", {}, "neenmachine_page_revoked"),
+        (
+            "page_revoked",
+            "page_noted",
+            {"author": None, "live": False, "resolved": None},
+            "neenmachine_page_revoked",
+        ),
+    ],
+)
+def test_page_detail_variants_project_typed_detail_without_nested_author_or_login(
+    request_detail, monkeypatch, context_type, kind, kwargs, expected_type
+):
+    from nm_svc_activity import neenmachine
+
+    snapshot = _page_context_payload(context_type=context_type, kind=kind, **kwargs)
+    producer_event = snapshot["event"]
+    actor = producer_event["author"]["name"] if producer_event["author"] else None
+    extra = neenmachine.page_event_extra(producer_event)
+    requests = _stub_loopback(
+        monkeypatch, neenmachine._ARTIFACTS_MANIFEST, (200, snapshot)
+    )
+    response = request_detail(
+        "neenmachine",
+        kind,
+        None,
+        scope="pages",
+        title=producer_event["event_title"],
+        actor=actor,
+        external_id=f"page_event:{producer_event['id']}",
+        extra=extra,
+    )
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    payload = response.json()
+    assert payload["error"] is None
+    assert "external_id" not in payload["event"] and "extra" not in payload["event"]
+    assert payload["event"]["actor"] == actor
+    assert payload["detail"] == {
+        "type": expected_type,
+        "page": snapshot["page"],
+        "change": snapshot["change"],
+    }
+    assert "event" not in payload["detail"]
+    assert "private-page-login@example.org" not in response.text
+    assert requests == [
+        ("GET", f"/artifacts/api/events/{producer_event['id']}/context")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("context_type", "kind", "expected_type"),
+    [
+        ("board_live", "board_created", "neenmachine_board_live"),
+        ("board_live", "board_renamed", "neenmachine_board_live"),
+        ("board_live", "board_updated", "neenmachine_board_live"),
+        ("board_live", "board_restored", "neenmachine_board_live"),
+        ("board_trashed", "board_trashed", "neenmachine_board_trashed"),
+        ("board_trashed", "board_updated", "neenmachine_board_trashed"),
+        ("board_purged", "board_created", "neenmachine_board_purged"),
+        ("board_purged", "board_updated", "neenmachine_board_purged"),
+    ],
+)
+def test_board_detail_variants_project_typed_detail_without_nested_author_or_login(
+    request_detail, monkeypatch, context_type, kind, expected_type
+):
+    from nm_svc_activity import neenmachine
+
+    snapshot = _board_context_payload(context_type=context_type, kind=kind)
+    producer_event = snapshot["event"]
+    actor = producer_event["author"]["name"] if producer_event["author"] else None
+    extra = neenmachine.board_event_extra(producer_event)
+    requests = _stub_loopback(monkeypatch, neenmachine._BOARD_MANIFEST, (200, snapshot))
+    response = request_detail(
+        "neenmachine",
+        kind,
+        None,
+        scope="board",
+        title=producer_event["event_title"],
+        actor=actor,
+        external_id=f"board_event:{producer_event['id']}",
+        extra=extra,
+    )
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    payload = response.json()
+    assert payload["error"] is None
+    assert "external_id" not in payload["event"] and "extra" not in payload["event"]
+    assert payload["event"]["actor"] == actor
+    assert payload["detail"] == {
+        "type": expected_type,
+        "board": snapshot["board"],
+        "change": snapshot["change"],
+    }
+    assert "event" not in payload["detail"]
+    assert "private-board-login@example.org" not in response.text
+    assert requests == [("GET", f"/board/api/events/{producer_event['id']}/context")]
+
+
+@pytest.mark.parametrize("domain", ["page", "board"])
+@pytest.mark.parametrize(
+    ("reply", "expected_status", "message_key"),
+    [
+        ((404, {"detail": "not found"}), 404, "missing"),
+        ((500, {"detail": "boom"}), 502, "failed"),
+        ((503, {"detail": "down"}), 502, "failed"),
+        ((413, {"detail": "too large"}), 502, "failed"),
+        (
+            lambda: httpx2.Response(
+                200, stream=httpx2.ByteStream(b" " * (256 * 1024 + 1))
+            ),
+            502,
+            "failed",
+        ),
+        (httpx2.ReadTimeout("fixture timeout"), 502, "failed"),
+        (httpx2.ConnectError("fixture refusal"), 502, "failed"),
+        (detail_limits.DetailTimedOut(), 502, "failed"),
+    ],
+)
+def test_page_and_board_detail_map_errors_without_caching(
+    request_detail, monkeypatch, domain, reply, expected_status, message_key
+):
+    from nm_svc_activity import neenmachine
+
+    if domain == "page":
+        manifest = neenmachine._ARTIFACTS_MANIFEST
+        kind, title, external_id = (
+            "page_published",
+            "published Release Notes",
+            "page_event:14",
+        )
+        expected_error = (
+            "Page event unavailable"
+            if message_key == "missing"
+            else "Could not load the page context."
+        )
+    else:
+        manifest = neenmachine._BOARD_MANIFEST
+        kind, title, external_id = (
+            "board_updated",
+            "updated Architecture",
+            "board_event:22",
+        )
+        expected_error = (
+            "Board event unavailable"
+            if message_key == "missing"
+            else "Could not load the board context."
+        )
+    _stub_loopback(monkeypatch, manifest, reply)
+    response = request_detail(
+        "neenmachine",
+        kind,
+        None,
+        scope="pages" if domain == "page" else "board",
+        title=title,
+        actor="Ada",
+        external_id=external_id,
+    )
+    assert response.status_code == expected_status
+    assert response.headers["cache-control"] == "no-store"
+    payload = response.json()
+    assert payload["detail"] is None and payload["error"] == expected_error
+    assert payload["event"]["kind"] == kind
+    assert not detail._cache
+
+
+@pytest.mark.parametrize(
+    ("kind", "external_id"),
+    [
+        ("page_published", "page_event:0"),
+        ("page_published", "page_event:01"),
+        ("page_published", "page_event:9223372036854775808"),
+        ("page_published", "page_event:1/2"),
+        ("board_created", "board_event:0"),
+        ("board_created", "board_event:01"),
+        ("board_created", "board_event:9223372036854775808"),
+        ("board_created", "board_event:1/2"),
+    ],
+)
+def test_page_and_board_detail_validate_sequence_before_fetch(
+    request_detail, monkeypatch, kind, external_id
+):
+    from nm_svc_activity import neenmachine
+
+    manifest = (
+        neenmachine._ARTIFACTS_MANIFEST
+        if kind.startswith("page_")
+        else neenmachine._BOARD_MANIFEST
+    )
+    requests = _stub_loopback(monkeypatch, manifest)
+    response = request_detail(
+        "neenmachine",
+        kind,
+        None,
+        scope="pages",
+        title="summary",
+        external_id=external_id,
+    )
+    assert response.status_code == 502
+    assert response.headers["cache-control"] == "no-store"
+    assert requests == []
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "extra_top_key",
+        "bad_type",
+        "overlong_cover_ascii",
+        "overlong_cover_utf8",
+        "bad_cover_scheme",
+        "bad_page_url",
+        "kind_change_mismatch",
+        "revoked_with_page",
+        "revoked_live_note",
+        "deleted_note_with_resolved",
+        "live_note_with_null_resolved",
+        "event_actor_mismatch",
+        "event_id_mismatch",
+        "extra_mismatch",
+        "invalid_nested_author",
+        "too_many_tags",
+        "duplicate_tags",
+        "bad_page_kind",
+        "bad_series",
+        "bool_version",
+        "bad_updated_at",
+        "extra_page_key",
+        "extra_change_key",
+        "non_dict_change",
+        "non_dict_metadata",
+        "title_alias",
+    ],
+)
+def test_page_detail_rejects_malformed_producer_replies(
+    request_detail, monkeypatch, mutation
+):
+    from nm_svc_activity import neenmachine
+
+    kind = (
+        "page_noted"
+        if mutation
+        in (
+            "revoked_live_note",
+            "deleted_note_with_resolved",
+            "live_note_with_null_resolved",
+        )
+        else "page_published"
+    )
+    context_type = (
+        "page_revoked"
+        if mutation in ("revoked_with_page", "revoked_live_note")
+        else "page_live"
+    )
+    snapshot = _page_context_payload(context_type=context_type, kind=kind)
+    stored_event = snapshot["event"]
+    stored_title = stored_event["event_title"]
+    stored_actor = stored_event["author"]["name"]
+    stored_extra = neenmachine.page_event_extra(stored_event)
+
+    if mutation == "extra_top_key":
+        snapshot["extra"] = 1
+    elif mutation == "bad_type":
+        snapshot["type"] = "page_unknown"
+    elif mutation == "overlong_cover_ascii":
+        snapshot["page"]["cover_url"] = "/artifacts/api/pages/" + "a" * 2048
+    elif mutation == "overlong_cover_utf8":
+        snapshot["page"]["cover_url"] = "/artifacts/api/pages/" + "🙂" * 512
+    elif mutation == "bad_cover_scheme":
+        snapshot["page"]["cover_url"] = "javascript:alert(1)"
+    elif mutation == "bad_page_url":
+        snapshot["page"]["url"] = "https://pages.test:10000/p/wrong/"
+    elif mutation == "kind_change_mismatch":
+        snapshot["change"]["type"] = "updated"
+    elif mutation == "revoked_with_page":
+        snapshot["page"] = _page_context_payload()["page"]
+    elif mutation == "revoked_live_note":
+        snapshot["change"]["live"] = True
+        snapshot["change"]["resolved"] = False
+    elif mutation == "deleted_note_with_resolved":
+        snapshot["change"]["live"] = False
+        snapshot["change"]["resolved"] = True
+    elif mutation == "live_note_with_null_resolved":
+        snapshot["change"]["live"] = True
+        snapshot["change"]["resolved"] = None
+    elif mutation == "event_actor_mismatch":
+        snapshot["event"]["author"] = {"name": "Other", "login": None}
+    elif mutation == "event_id_mismatch":
+        snapshot["event"]["id"] = 999
+    elif mutation == "extra_mismatch":
+        stored_extra = {"page_id": "f" * 32, "version": 2}
+    elif mutation == "invalid_nested_author":
+        snapshot["event"]["author"] = {"name": None, "login": None}
+    elif mutation == "too_many_tags":
+        snapshot["page"]["tags"] = [f"tag-{i}" for i in range(13)]
+    elif mutation == "duplicate_tags":
+        snapshot["page"]["tags"] = ["release", "release"]
+    elif mutation == "bad_page_kind":
+        snapshot["page"]["kind"] = "podcast"
+    elif mutation == "bad_series":
+        snapshot["page"]["series"] = {"slug": "Bad_Slug", "title": "S", "position": 1}
+    elif mutation == "bool_version":
+        snapshot["page"]["version"] = True
+    elif mutation == "bad_updated_at":
+        snapshot["page"]["updated_at"] = "not-a-timestamp"
+    elif mutation == "extra_page_key":
+        snapshot["page"]["token"] = "secret"
+    elif mutation == "extra_change_key":
+        snapshot["change"]["extra"] = True
+    elif mutation == "non_dict_change":
+        snapshot["change"] = []
+    elif mutation == "non_dict_metadata":
+        snapshot["event"]["metadata"] = []
+    elif mutation == "title_alias":
+        snapshot["event"]["title"] = snapshot["event"].pop("event_title")
+
+    _stub_loopback(monkeypatch, neenmachine._ARTIFACTS_MANIFEST, (200, snapshot))
+    response = request_detail(
+        "neenmachine",
+        kind,
+        None,
+        scope="pages",
+        title=stored_title,
+        actor=stored_actor,
+        external_id="page_event:14",
+        extra=stored_extra,
+    )
+    assert response.status_code == 502
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["detail"] is None
+    assert response.json()["error"] == "Could not load the page context."
+    assert not detail._cache
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "extra_top_key",
+        "bad_type",
+        "kind_change_mismatch",
+        "purged_with_board",
+        "trashed_with_render_url",
+        "trashed_with_live_url",
+        "live_with_wrong_url",
+        "live_with_wrong_render_url",
+        "live_with_mismatched_id",
+        "event_actor_mismatch",
+        "event_id_mismatch",
+        "extra_mismatch",
+        "invalid_nested_author",
+        "overlong_board_title_bytes",
+        "bool_revision",
+        "bad_updated_at",
+        "extra_board_key",
+        "extra_change_key",
+        "non_dict_change",
+        "non_dict_metadata",
+        "change_summary_mismatch",
+    ],
+)
+def test_board_detail_rejects_malformed_producer_replies(
+    request_detail, monkeypatch, mutation
+):
+    from nm_svc_activity import neenmachine
+
+    context_type = (
+        "board_purged"
+        if mutation == "purged_with_board"
+        else "board_trashed"
+        if mutation in ("trashed_with_render_url", "trashed_with_live_url")
+        else "board_live"
+    )
+    snapshot = _board_context_payload(context_type=context_type, kind="board_updated")
+    stored_event = snapshot["event"]
+    stored_title = stored_event["event_title"]
+    stored_actor = stored_event["author"]["name"]
+    stored_extra = neenmachine.board_event_extra(stored_event)
+
+    if mutation == "extra_top_key":
+        snapshot["extra"] = 1
+    elif mutation == "bad_type":
+        snapshot["type"] = "board_unknown"
+    elif mutation == "kind_change_mismatch":
+        snapshot["change"]["type"] = "renamed"
+    elif mutation == "purged_with_board":
+        snapshot["board"] = _board_context_payload()["board"]
+    elif mutation == "trashed_with_render_url":
+        snapshot["board"]["render_url"] = (
+            f"/board/api/boards/{_BOARD_ID}/render.png?revision=5"
+        )
+    elif mutation == "trashed_with_live_url":
+        snapshot["board"]["url"] = f"/board/{_BOARD_ID}"
+    elif mutation == "live_with_wrong_url":
+        snapshot["board"]["url"] = "/board/trash"
+    elif mutation == "live_with_wrong_render_url":
+        snapshot["board"]["render_url"] = (
+            f"/board/api/boards/{_BOARD_ID}/render.png?revision=4"
+        )
+    elif mutation == "live_with_mismatched_id":
+        other = "0" * 32
+        snapshot["board"]["id"] = other
+        snapshot["board"]["url"] = f"/board/{other}"
+        snapshot["board"]["render_url"] = (
+            f"/board/api/boards/{other}/render.png?revision=5"
+        )
+    elif mutation == "event_actor_mismatch":
+        snapshot["event"]["author"] = {"name": "Other", "login": None}
+    elif mutation == "event_id_mismatch":
+        snapshot["event"]["id"] = 999
+    elif mutation == "extra_mismatch":
+        stored_extra = {"board_id": _BOARD_ID, "revision": 4, "operation_id": "0" * 32}
+    elif mutation == "invalid_nested_author":
+        snapshot["event"]["author"] = "Ada"
+    elif mutation == "overlong_board_title_bytes":
+        snapshot["board"]["title"] = "🙂" * 201
+    elif mutation == "bool_revision":
+        snapshot["board"]["revision"] = True
+    elif mutation == "bad_updated_at":
+        snapshot["board"]["updated_at"] = "2026-12-01T03:00:00"
+    elif mutation == "extra_board_key":
+        snapshot["board"]["elements"] = []
+    elif mutation == "extra_change_key":
+        snapshot["change"]["extra"] = True
+    elif mutation == "non_dict_change":
+        snapshot["change"] = []
+    elif mutation == "non_dict_metadata":
+        snapshot["event"]["metadata"] = []
+    elif mutation == "change_summary_mismatch":
+        snapshot["change"]["change_summary"] = "different summary"
+
+    _stub_loopback(monkeypatch, neenmachine._BOARD_MANIFEST, (200, snapshot))
+    response = request_detail(
+        "neenmachine",
+        "board_updated",
+        None,
+        scope="board",
+        title=stored_title,
+        actor=stored_actor,
+        external_id="board_event:22",
+        extra=stored_extra,
+    )
+    assert response.status_code == 502
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["detail"] is None
+    assert response.json()["error"] == "Could not load the board context."
+    assert not detail._cache

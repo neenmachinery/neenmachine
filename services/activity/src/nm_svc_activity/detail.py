@@ -16,8 +16,8 @@ from nm_core.detail_limits import (
 )
 from nm_core.github import GitHub, GitHubError
 
-from . import detail_http, linear, ticket_context
-from .model import TASK_KINDS, NotConfigured
+from . import board_context, detail_http, linear, page_context, ticket_context
+from .model import BOARD_KINDS, PAGE_KINDS, TASK_KINDS, NotConfigured
 
 _TEXT_BYTES = 64 * 1024
 _PATCH_LINES = 300
@@ -593,6 +593,18 @@ def resolve(event: dict, repo_root: Path) -> tuple[int, dict]:
     return _refresh(event, repo_root)
 
 
+def _timeout_error(event: dict) -> str:
+    provider = {"github": "GitHub", "linear": "Linear"}.get(event["source"])
+    if provider:
+        return f"{provider} detail request failed"
+    if event["source"] == "neenmachine":
+        if event["kind"] in PAGE_KINDS:
+            return "Could not load the page context."
+        if event["kind"] in BOARD_KINDS:
+            return "Could not load the board context."
+    return "Could not load the ticket context."
+
+
 def _refresh(
     event: dict, repo_root: Path, *, stop_at: float | None = None
 ) -> tuple[int, dict]:
@@ -603,13 +615,10 @@ def _refresh(
         status, payload = _fetch(event, repo_root, deadline)
         deadline.remaining()
     except DetailTimedOut:
-        provider = {"github": "GitHub", "linear": "Linear"}.get(event["source"])
         return 502, {
             "event": _public_event(event),
             "detail": None,
-            "error": f"{provider} detail request failed"
-            if provider
-            else "Could not load the ticket context.",
+            "error": _timeout_error(event),
         }
     except DetailTooLarge:
         _LOG.warning(
@@ -693,6 +702,22 @@ def _fetch(event: dict, repo_root: Path, deadline: DetailDeadline) -> tuple[int,
             return 404, dict(payload, error="Ticket unavailable")
         except detail_http.DetailReadFailed, ValueError:
             return 502, dict(payload, error="Could not load the ticket context.")
+        return 200, payload
+    if source == "neenmachine" and event["kind"] in PAGE_KINDS:
+        try:
+            payload["detail"] = page_context.resolve(event, deadline=deadline)
+        except page_context.PageEventMissing:
+            return 404, dict(payload, error="Page event unavailable")
+        except detail_http.DetailReadFailed, DetailTooLarge, TypeError, ValueError:
+            return 502, dict(payload, error="Could not load the page context.")
+        return 200, payload
+    if source == "neenmachine" and event["kind"] in BOARD_KINDS:
+        try:
+            payload["detail"] = board_context.resolve(event, deadline=deadline)
+        except board_context.BoardEventMissing:
+            return 404, dict(payload, error="Board event unavailable")
+        except detail_http.DetailReadFailed, DetailTooLarge, TypeError, ValueError:
+            return 502, dict(payload, error="Could not load the board context.")
         return 200, payload
     provider = "GitHub" if source == "github" else "Linear"
     try:
