@@ -1320,14 +1320,14 @@ class MainThreadRunner:
         try:
             joined = await self._join(client, session)
             stream, idle, frames = _replay_status(joined, old_stream)
-            rows = await self._history(client, session, joined)
+            cursor = (await self.thread.checkpoint())["cursor"]
+            rows = await self._history(client, session, joined, cursor=cursor)
         except Rejected as exc:
             if _history_gap(exc):
                 raise Unavailable(
                     "active history unavailable", "history_state_unavailable"
                 ) from None
             raise
-        cursor = (await self.thread.checkpoint())["cursor"]
         active = await self.thread.active()
         steers = await self.thread.steers_for_head(active.id) if active else ()
         replay = completed_turns(
@@ -1587,7 +1587,7 @@ class MainThreadRunner:
         return status
 
     @staticmethod
-    async def _history(client, session, joined):
+    async def _history(client, session, joined, cursor=None):
         pages, seen = [], set()
         page = joined
         validator = joined["history_validator"]
@@ -1597,14 +1597,16 @@ class MainThreadRunner:
             _track_history_identities(rows, seen)
             pages.append(rows)
             before = page["next_before"]
-            if before is None:
-                break
-            if (
+            if before is not None and (
                 type(before) is not int
                 or before < 0
                 or (previous is not None and before >= previous)
             ):
                 raise ThreadInvariant("invalid paging cursor")
+            if cursor is not None and any(row["id"] == cursor for row in rows):
+                break
+            if before is None:
+                break
             previous = before
             page = await client.call(
                 "session_history",

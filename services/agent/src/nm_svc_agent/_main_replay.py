@@ -737,7 +737,16 @@ def completed_turns(
     """Coalesce an active head's predecessor with its adjacent steer-started
     successor chain into one deterministic CompositeTurn, holding the chain open
     while any mapped steer is still queued/unresolved or a successor is running."""
-    *ended, last = _segments(rows, active, idle, steers)
+    cursor_index = (
+        next(
+            (i for i in range(len(rows) - 1, -1, -1) if rows[i]["id"] == cursor),
+            None,
+        )
+        if cursor is not None
+        else None
+    )
+    replay_rows = rows[cursor_index + 1 :] if cursor_index is not None else rows
+    *ended, last = _segments(replay_rows, active, idle, steers)
     _, tail_owner, _ = last
     if tail_owner.kind == "interrupted":
         ended.append(last)
@@ -820,26 +829,12 @@ def completed_turns(
     elif active and tail_owner.dropped_steers:
         active_dropped.extend(tail_owner.dropped_steers)
 
-    past_cursor = not any(row["id"] == cursor for row in rows)
-    turns: list[CompositeTurn] = []
-    cursor_after = cursor if not past_cursor else None
-    for item, item_cursor in grouped:
-        if past_cursor:
-            turns.append(item)
-        if (
-            past_cursor
-            or cursor_after is None
-            or item_cursor == cursor
-            or any(row["id"] == cursor for row in item.rows)
-        ):
-            cursor_after = item_cursor
-        past_cursor |= (
-            any(row["id"] == cursor for row in item.rows) or item_cursor == cursor
-        )
-    if not turns and not past_cursor and cursor is not None:
-        cursor_after = cursor
+    turns = tuple(item for item, _ in grouped)
+    cursor_after = (
+        grouped[-1][1] if grouped else (cursor if cursor_index is not None else None)
+    )
     return CompositeReplay(
-        turns=tuple(turns),
+        turns=turns,
         next_cursor=cursor_after,
         tail_owner=tail_owner,
         predecessor_ended=predecessor_ended,
