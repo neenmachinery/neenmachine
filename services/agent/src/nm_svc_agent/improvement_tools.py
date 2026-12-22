@@ -42,9 +42,9 @@ PROPOSE_DESCRIPTION = (
 APPROVE_DESCRIPTION = (
     "Verify and apply one exact standalone operator approval command "
     "(`approve IMP-<id> r<revision>`) from the active web or iMessage event for a "
-    "current pending memory proposal. Takes empty `{}` params; the host derives the "
-    "proposal id and revision exclusively from the verified active event text and "
-    "applies the change through zeta serve memory CAS."
+    "current pending (or retryable pre-write blocked) memory proposal. Takes empty `{}` "
+    "params; the host derives the proposal id and revision exclusively from the verified "
+    "active event text and applies the change through zeta serve memory CAS."
 )
 
 SCHEMA = {

@@ -55,7 +55,6 @@ const proposalStateTone: Record<ImprovementProposalState, Tone> = {
   blocked: 'warn',
   blocked_engine_feature: 'neutral',
   approved: 'neutral',
-  applying: 'neutral',
   review_ready: 'good',
   applied: 'good',
   failed: 'bad',
