@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-
 import { expect, test } from 'bun:test'
 import { readdir, readFile } from 'node:fs/promises'
 import { type ReactNode, act, createElement } from 'react'
+import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { DocumentTextViewer, useDocumentText } from '../src/pages/documents/DocumentTextViewer'
@@ -906,6 +907,178 @@ test('useDocumentDraft maps only code version_conflict to conflict state and pre
     expect(draftApi!.conflict).toBeNull()
     expect(draftApi!.actionError).toBe('This document is already in trash.')
   } finally {
+    await harness.cleanup()
+  }
+})
+
+test.each([
+  { name: 'success', outcome: 'ready' },
+  { name: 'duplicate clicks and same-page input', outcome: 'ready', duplicate: true },
+  { name: 'version mismatch without a prop change', outcome: 'restart', mismatch: { version: 2 } },
+  { name: 'document mismatch', outcome: 'restart', mismatch: { document_id: DOC_B } },
+  { name: 'page mismatch', outcome: 'restart', mismatch: { page: 2 } },
+  { name: 'offset mismatch', outcome: 'restart', mismatch: { offset: 0 } },
+  { name: 'cursor is missing', outcome: 'restart', mismatch: { has_more: true } },
+  { name: 'cursor does not advance', outcome: 'restart', mismatch: { has_more: true, next_offset: 100 } },
+  { name: 'fetch throws', outcome: 'more error', fault: 'fetch throw' },
+  { name: 'fetch rejects', outcome: 'more error', fault: 'fetch reject' },
+  { name: 'transport abort with the reader still active', outcome: 'more error', fault: 'transport abort' },
+  { name: 'HTTP error', outcome: 'more error', fault: 'http' },
+  { name: 'error body rejects', outcome: 'more error', fault: 'error body' },
+  { name: 'success body rejects', outcome: 'more error', fault: 'json' },
+  { name: 'invalid response shape', outcome: 'more error', fault: 'shape' },
+  { name: 'text assembly throws after validation', outcome: 'more error', fault: 'assembly' },
+  { name: 'document switch during fetch', outcome: 'switched', change: 'doc', boundary: 'fetch' },
+  { name: 'page switch during body read', outcome: 'switched', change: 'page', boundary: 'body' },
+  { name: 'version switch during error body read', outcome: 'switched', change: 'version', boundary: 'error body' },
+  { name: 'page switch after validation, before publication', outcome: 'switched', change: 'page', boundary: 'handoff' },
+  { name: 'text availability lost during body read', outcome: 'aborted', change: 'unavailable', boundary: 'body' },
+  { name: 'unmount during fetch', outcome: 'aborted', change: 'unmount', boundary: 'fetch' },
+] as const)('OCR continuation settles through the reader interface: $name', async (row) => {
+  const headers = Promise.withResolvers<Response>()
+  const body = Promise.withResolvers<unknown>()
+  const requests: { id: string; page: number | null; offset: number; signal: AbortSignal | null | undefined }[] = []
+  const tail = makeTextRange({ offset: 100, has_more: false, next_offset: null, text: 'tail' })
+  let attempt = 0
+  let bodyStarted = false
+  let version = 1
+  const harness = createDomHarness((url, init) => {
+    const parsed = new URL(url, 'http://localhost')
+    const id = parsed.pathname.split('/').at(-2)!
+    const page = parsed.searchParams.has('page') ? Number(parsed.searchParams.get('page')) : null
+    const offset = Number(parsed.searchParams.get('offset'))
+    requests.push({ id, page, offset, signal: init?.signal })
+    if (offset === 0) {
+      const initial = requests.length === 1
+      return Response.json(makeTextRange({
+        document_id: id, page, version, has_more: initial, next_offset: initial ? 100 : null,
+        text: initial ? 'Initial chunk ' : `Fresh ${id}/${page}/${version}`,
+      }))
+    }
+    if (++attempt > 1) return Response.json(tail)
+    if ('fault' in row && row.fault === 'fetch throw') throw new Error('fetch failed synchronously')
+    return headers.promise
+  })
+
+  let reader: ReturnType<typeof useDocumentText> | undefined
+  function Reader({ docId, hasText }: { docId: string; hasText: boolean }) {
+    reader = useDocumentText({ docId, version, hasText })
+    return null
+  }
+  const render = (docId = DOC_A, hasText = true) => harness.render(<Reader docId={docId} hasText={hasText} />)
+  function expectReady(text: string, moreError: string | null = null) {
+    expect(reader!.loadState).toMatchObject({ status: 'ready', accumulated: text, loadingMore: false, moreError })
+  }
+
+  try {
+    await render()
+    expectReady('Initial chunk ')
+    await act(async () => {
+      void reader!.loadMore()
+      if ('duplicate' in row) {
+        void reader!.loadMore()
+        reader!.setSelectedPage('all')
+        reader!.setSelectedPage('all')
+      }
+    })
+    expect(requests.map(({ offset }) => offset)).toEqual([0, 100])
+    const signal = requests[1]!.signal
+    expect(signal?.aborted).toBe(false)
+
+    if ('boundary' in row && (row.boundary === 'body' || row.boundary === 'error body')) {
+      const response = new Response(null, { status: row.boundary === 'body' ? 200 : 503 })
+      response.json = () => {
+        bodyStarted = true
+        return body.promise
+      }
+      await act(async () => { headers.resolve(response) })
+      expect(bodyStarted).toBe(true)
+    }
+
+    if ('change' in row && row.boundary !== 'handoff') {
+      if (row.change === 'doc') await render(DOC_B)
+      if (row.change === 'page') await act(async () => { reader!.setSelectedPage('2') })
+      if (row.change === 'version') {
+        version = 2
+        await render()
+      }
+      if (row.change === 'unavailable') await render(DOC_A, false)
+      if (row.change === 'unmount') await harness.render(null)
+      expect(signal?.aborted).toBe(true)
+      if (row.outcome === 'switched') {
+        expectReady(`Fresh ${row.change === 'doc' ? DOC_B : DOC_A}/${row.change === 'page' ? 2 : null}/${version}`)
+      }
+    }
+
+    await act(async () => {
+      if ('fault' in row) {
+        switch (row.fault) {
+          case 'fetch throw': break
+          case 'fetch reject': headers.reject(new Error('offline')); break
+          case 'transport abort': headers.reject(new DOMException('transport aborted', 'AbortError')); break
+          case 'http': headers.resolve(Response.json({ detail: 'Try again later.' }, { status: 503 })); break
+          case 'error body': headers.resolve(new Response('not JSON', { status: 503 })); break
+          case 'json': headers.resolve(new Response('not JSON')); break
+          case 'shape': headers.resolve(Response.json({ ...tail, text: 42 })); break
+          case 'assembly': {
+            let reads = 0
+            const response = new Response()
+            response.json = async () => ({ ...tail, get text() {
+              if (++reads === 1) return 'tail'
+              throw new Error('could not read text for publication')
+            } })
+            headers.resolve(response)
+            break
+          }
+        }
+      } else if ('boundary' in row && row.boundary === 'handoff') {
+        const response = new Response()
+        response.json = async () => ({ ...tail, get text() {
+          // Validation reads text last. Commit navigation before the awaiting reader resumes.
+          queueMicrotask(() => flushSync(() => reader!.setSelectedPage('2')))
+          return 'stale tail'
+        } })
+        headers.resolve(response)
+      } else if ('boundary' in row && row.boundary === 'error body') {
+        body.resolve({ detail: 'stale error' })
+      } else if (bodyStarted) {
+        body.resolve(tail)
+      } else {
+        headers.resolve(Response.json({ ...tail, ...('mismatch' in row ? row.mismatch : {}) }))
+      }
+    })
+
+    switch (row.outcome) {
+      case 'ready': expectReady('Initial chunk tail'); break
+      case 'switched':
+        expect(signal?.aborted).toBe(true)
+        expect(requests.map(({ offset }) => offset)).toEqual([0, 100, 0])
+        expectReady(`Fresh ${row.change === 'doc' ? DOC_B : DOC_A}/${row.change === 'page' ? 2 : null}/${version}`)
+        break
+      case 'aborted':
+        if (row.change === 'unavailable') expect(reader!.loadState).toEqual({ status: 'aborted' })
+        expect(requests).toHaveLength(2)
+        break
+      case 'restart':
+        expect(reader!.loadState).toMatchObject({ status: 'error', message: expect.any(String) })
+        // Offset-zero retry may take a newer server version even while detail props lag.
+        version = 2
+        await act(async () => { reader!.retry() })
+        expectReady(`Fresh ${DOC_A}/null/2`)
+        expect(requests.map(({ offset }) => offset)).toEqual([0, 100, 0])
+        break
+      case 'more error':
+        expect(reader!.loadState).toMatchObject({
+          status: 'ready', accumulated: 'Initial chunk ', loadingMore: false, moreError: expect.any(String),
+        })
+        await act(async () => { await reader!.loadMore() })
+        expectReady('Initial chunk tail')
+        expect(requests.map(({ offset }) => offset)).toEqual([0, 100, 100])
+        break
+    }
+  } finally {
+    headers.resolve(new Response(null, { status: 503 }))
+    body.resolve(null)
     await harness.cleanup()
   }
 })

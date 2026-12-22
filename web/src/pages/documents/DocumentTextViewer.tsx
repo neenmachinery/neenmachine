@@ -1,11 +1,19 @@
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { Button, Note, Select } from '../../ui'
 import { DocumentsApiError, getDocumentText } from '../documentsApi'
 import { DEFAULT_TEXT_LIMIT, type DocumentState, type DocumentTextRange } from '../documentsTypes'
 
-export type TextLoadState =
-  | { status: 'loading' }
-  | { status: 'ready'; range: DocumentTextRange; accumulated: string; loadingMore: boolean; moreError: string | null }
+type ReadyText = {
+  status: 'ready'
+  range: DocumentTextRange
+  accumulated: string
+  loadingMore: boolean
+  moreError: string | null
+}
+
+type TextLoadState =
+  | { status: 'loading' | 'aborted' }
+  | ReadyText
   | { status: 'error'; message: string }
 
 export function useDocumentText({
@@ -17,136 +25,89 @@ export function useDocumentText({
   version: number
   hasText: boolean
 }) {
-  const [pageSelection, setPageSelection] = useState<{ docId: string; page: string }>({ docId, page: 'all' })
+  const [pageSelection, setPageSelection] = useState({ docId, page: 'all' })
   const selectedPage = pageSelection.docId === docId ? pageSelection.page : 'all'
-  const setSelectedPage = (page: string) => setPageSelection({ docId, page })
-
-  useEffect(() => {
-    setPageSelection((current) => (current.docId === docId ? current : { docId, page: 'all' }))
-  }, [docId])
+  const setSelectedPage = (page: string) => {
+    setPageSelection((current) => current.docId === docId && current.page === page ? current : { docId, page })
+  }
 
   const [reloadKey, setReloadKey] = useState(0)
-  const [loadState, setLoadState] = useState<TextLoadState>({ status: 'loading' })
+  const [loadState, setLoadState] = useState<TextLoadState>({ status: hasText ? 'loading' : 'aborted' })
+  const continueRef = useRef<((shown: TextLoadState) => Promise<void>) | null>(null)
 
-  const generationRef = useRef(0)
-  const loadMoreAbortRef = useRef<AbortController | null>(null)
-
-  useEffect(() => {
-    generationRef.current += 1
-    loadMoreAbortRef.current?.abort()
-    loadMoreAbortRef.current = null
+  // Retire the previous reader before the new selection can paint or accept input.
+  useLayoutEffect(() => {
+    setPageSelection((current) => current.docId === docId ? current : { docId, page: 'all' })
     if (!hasText) {
-      return () => {
-        generationRef.current += 1
-        loadMoreAbortRef.current?.abort()
-        loadMoreAbortRef.current = null
-      }
+      setLoadState({ status: 'aborted' })
+      return
     }
-    const requestGen = generationRef.current
+
     const controller = new AbortController()
-    const pageNum = selectedPage === 'all' ? null : Number(selectedPage)
-    setLoadState({ status: 'loading' })
-    void getDocumentText(docId, { page: pageNum, offset: 0, limit: DEFAULT_TEXT_LIMIT, signal: controller.signal }).then(
-      (range) => {
-        if (controller.signal.aborted || generationRef.current !== requestGen) return
-        setLoadState({
+    const { signal } = controller
+    const page = selectedPage === 'all' ? null : Number(selectedPage)
+    let current: TextLoadState = { status: 'loading' }
+    setLoadState(current)
+
+    function publish(next: TextLoadState) {
+      if (signal.aborted) return // Cleanup replaced this reader or removed it from the UI.
+      current = next
+      setLoadState(next)
+    }
+
+    async function loadRange(offset: number, base?: ReadyText) {
+      try {
+        const range = await getDocumentText(docId, { page, offset, limit: DEFAULT_TEXT_LIMIT, signal })
+        if (signal.aborted) return
+        if (
+          range.document_id !== docId || range.page !== page || range.offset !== offset ||
+          (base ? range.version !== base.range.version : range.version < version) ||
+          (range.has_more && (range.next_offset === null || range.next_offset <= offset))
+        ) {
+          // The service can change versions without a new detail render. Do not reuse
+          // the old prefix or cursor. Retry text starts at offset zero.
+          publish({ status: 'error', message: 'Extracted text changed or could not be continued. Retry text to reload it.' })
+          return
+        }
+        publish({
           status: 'ready',
           range,
-          accumulated: range.text ?? '',
+          accumulated: `${base?.accumulated ?? ''}${range.text ?? ''}`,
           loadingMore: false,
           moreError: null,
         })
-      },
-      (error: unknown) => {
-        if (controller.signal.aborted || generationRef.current !== requestGen) return
-        const message = error instanceof DocumentsApiError ? error.message : 'Could not load extracted OCR text.'
-        setLoadState({ status: 'error', message })
-      },
-    )
+      } catch (error: unknown) {
+        const message = error instanceof DocumentsApiError
+          ? error.message
+          : base ? 'Could not load more OCR text.' : 'Could not load extracted OCR text.'
+        publish(base
+          ? { ...base, loadingMore: false, moreError: message }
+          : { status: 'error', message })
+      }
+    }
+
+    continueRef.current = async (shown) => {
+      // Only the currently published prefix may advance. Claim it synchronously,
+      // before React paints the busy button, so repeated clicks cannot use its cursor.
+      if (shown !== current || current.status !== 'ready' || current.loadingMore || !current.range.has_more) return
+      const base = current
+      const offset = base.range.next_offset
+      if (offset === null) return // loadRange only publishes advancing cursors.
+      publish({ ...base, loadingMore: true, moreError: null })
+      await loadRange(offset, base)
+    }
+    void loadRange(0)
     return () => {
-      generationRef.current += 1
+      continueRef.current = null
       controller.abort()
-      loadMoreAbortRef.current?.abort()
-      loadMoreAbortRef.current = null
     }
   }, [docId, version, hasText, selectedPage, reloadKey])
-
-  async function loadMore() {
-    if (
-      loadState.status !== 'ready' ||
-      !loadState.range.has_more ||
-      loadState.range.next_offset === null ||
-      loadState.loadingMore ||
-      loadMoreAbortRef.current !== null
-    ) {
-      return
-    }
-    const requestGen = generationRef.current
-    const requestDocId = docId
-    const pageNum = selectedPage === 'all' ? null : Number(selectedPage)
-    const expectedRangeVersion = loadState.range.version
-    const expectedOffset = loadState.range.offset
-    const nextOffset = loadState.range.next_offset
-    const controller = new AbortController()
-    loadMoreAbortRef.current = controller
-
-    setLoadState((current) =>
-      current.status === 'ready' ? { ...current, loadingMore: true, moreError: null } : current,
-    )
-    try {
-      const nextRange = await getDocumentText(requestDocId, {
-        page: pageNum,
-        offset: nextOffset,
-        limit: DEFAULT_TEXT_LIMIT,
-        signal: controller.signal,
-      })
-      if (controller.signal.aborted || generationRef.current !== requestGen) return
-      if (
-        nextRange.document_id !== requestDocId ||
-        nextRange.version !== expectedRangeVersion ||
-        nextRange.page !== pageNum
-      ) {
-        return
-      }
-      setLoadState((current) => {
-        if (
-          current.status !== 'ready' ||
-          generationRef.current !== requestGen ||
-          current.range.document_id !== requestDocId ||
-          current.range.version !== expectedRangeVersion ||
-          current.range.page !== pageNum ||
-          current.range.offset !== expectedOffset
-        ) {
-          return current
-        }
-        return {
-          status: 'ready',
-          range: nextRange,
-          accumulated: `${current.accumulated}${nextRange.text ?? ''}`,
-          loadingMore: false,
-          moreError: null,
-        }
-      })
-    } catch (error: unknown) {
-      if (controller.signal.aborted || generationRef.current !== requestGen) return
-      const message = error instanceof DocumentsApiError ? error.message : 'Could not load more OCR text.'
-      setLoadState((current) =>
-        current.status === 'ready' && generationRef.current === requestGen
-          ? { ...current, loadingMore: false, moreError: message }
-          : current,
-      )
-    } finally {
-      if (loadMoreAbortRef.current === controller) {
-        loadMoreAbortRef.current = null
-      }
-    }
-  }
 
   return {
     selectedPage,
     setSelectedPage,
     loadState,
-    loadMore,
+    loadMore: async () => { await continueRef.current?.(loadState) },
     retry: () => setReloadKey((n) => n + 1),
   }
 }
