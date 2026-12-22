@@ -39,6 +39,21 @@ INTAKE_ERROR_CODES = frozenset(
         "invalid_review_state",
     }
 )
+OCR_CHILD_ERROR_CODES = frozenset(
+    {
+        "file_too_large",
+        "unsupported_mime",
+        "corrupt_image",
+        "image_dimensions_exceeded",
+        "corrupt_pdf",
+        "password_protected_pdf",
+        "page_limit_exceeded",
+        "render_failed",
+        "vision_failed",
+        "ocr_timeout",
+    }
+)
+OCR_ERROR_CODES = OCR_CHILD_ERROR_CODES | frozenset({"ocr_worker_failed"})
 
 
 class VaultError(SafeError):
@@ -96,4 +111,13 @@ class KeyLifecycleError(VaultError):
     def __init__(self, code: str) -> None:
         if code not in KEY_LIFECYCLE_ERROR_CODES:
             raise ValueError(f"unsupported key lifecycle error code: {code!r}")
+        super().__init__(code)
+
+
+class OCRError(VaultError):
+    """Fixed, content-free OCR error (never carries stderr, OCR text, or filenames)."""
+
+    def __init__(self, code: str) -> None:
+        if type(code) is not str or code not in OCR_ERROR_CODES:
+            raise ValueError(f"unsupported OCR error code: {code!r}")
         super().__init__(code)
