@@ -1,6 +1,7 @@
 import os
 import sqlite3
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -353,3 +354,40 @@ def test_documents_backup_snapshot_integrity_tables_and_no_plaintext_canary(
     for canary in canaries:
         assert canary.encode("utf-8") not in raw_bytes
         assert canary.lower().encode("utf-8") not in raw_bytes
+
+
+def test_backup_is_stale_reuses_complete_set_policy(roots, separate_device):
+    data, target = roots
+    now = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
+    max_age = timedelta(hours=24)
+
+    # Empty destination (or only incomplete/malformed dirs) is stale via NoCompleteBackupError.
+    (target / ".pending-leftover").mkdir()
+    (target / "nm-backup-20261301T000000.000000Z").mkdir()
+    with pytest.raises(backup.NoCompleteBackupError, match="no complete backup sets"):
+        backup.latest_backup(data, str(target))
+    assert backup.backup_is_stale(data, str(target), max_age, now=now) is True
+
+    # Strictly older than 24h is stale.
+    stale = now - timedelta(hours=24, seconds=1)
+    (target / f"nm-backup-{stale.strftime('%Y%m%dT%H%M%S.%fZ')}").mkdir()
+    assert backup.backup_is_stale(data, str(target), max_age, now=now) is True
+
+    # Exactly 24h old is not older than 24h.
+    exact = now - timedelta(hours=24)
+    (target / f"nm-backup-{exact.strftime('%Y%m%dT%H%M%S.%fZ')}").mkdir()
+    assert backup.backup_is_stale(data, str(target), max_age, now=now) is False
+
+    # Future timestamp is not treated as stale.
+    future = now + timedelta(hours=1)
+    (target / f"nm-backup-{future.strftime('%Y%m%dT%H%M%S.%fZ')}").mkdir()
+    assert backup.backup_is_stale(data, str(target), max_age, now=now) is False
+
+
+def test_backup_is_stale_propagates_destination_errors(roots):
+    data, target = roots
+    # Same device (without separate_device) propagates ValueError rather than True.
+    with pytest.raises(ValueError, match="same device"):
+        backup.backup_is_stale(data, str(target), timedelta(hours=24))
+    with pytest.raises(ValueError, match="set NM_BACKUP_DIR"):
+        backup.backup_is_stale(data, None, timedelta(hours=24))

@@ -9,7 +9,7 @@ import sqlite3
 import stat
 from collections.abc import Iterable
 from contextlib import closing, contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -25,6 +25,10 @@ _KEEP = 30
 
 class BackupError(SafeError, ValueError):
     """Fixed text, OS strerror, or SQLite messages; never paths or data."""
+
+
+class NoCompleteBackupError(BackupError):
+    """The backup destination is usable, but contains no complete sets yet."""
 
 
 @contextmanager
@@ -87,8 +91,30 @@ def latest_backup(data: Path, configured: str | None) -> datetime:
     with _destination(data, configured) as (_, fd):
         sets = _complete_sets(fd)
     if not sets:
-        raise ValueError("no complete backup sets yet; run bin/nm backup from deploy")
+        raise NoCompleteBackupError(
+            "no complete backup sets yet; run bin/nm backup from deploy"
+        )
     return sets[0][0]
+
+
+def backup_is_stale(
+    data: Path,
+    configured: str | None,
+    max_age: timedelta,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """Return True when the destination is usable and has no complete set within max_age.
+
+    Reuses latest_backup: an empty valid destination is stale, while destination
+    or OS errors propagate so callers do not treat an unmounted drive as empty.
+    """
+    try:
+        completed = latest_backup(data, configured)
+    except NoCompleteBackupError:
+        return True
+    current = datetime.now(UTC) if now is None else now
+    return current - completed > max_age
 
 
 def _snapshot(source: Path, target: Path) -> None:
