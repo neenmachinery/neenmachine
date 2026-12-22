@@ -1,6 +1,7 @@
-"""Encrypted personal documents vault service (NM-268 S1 encrypted store & key lifecycle)."""
+"""Encrypted personal documents vault service (NM-268)."""
 
 from .errors import (
+    INTAKE_ERROR_CODES,
     KEY_LIFECYCLE_ERROR_CODES,
     OCR_CHILD_ERROR_CODES,
     OCR_ERROR_CODES,
@@ -19,6 +20,20 @@ from .errors import (
     VaultNotReadyError,
     VersionConflictError,
     is_retryable_error_code,
+)
+from .intake import (
+    MAX_CONTENT_TYPE_CHARS,
+    MAX_EXTERNAL_ID_CHARS,
+    MAX_INTAKE_BYTES,
+    MAX_QUERY_BYTES,
+    IntakeParams,
+    parse_content_length,
+    parse_content_type,
+    parse_intake_query,
+    parse_intake_request,
+    read_bounded_body,
+    validate_content_encoding,
+    validate_magic_bytes,
 )
 from .keychain import (
     KEYCHAIN_ACCOUNT,
@@ -133,6 +148,7 @@ __all__ = [
     "DOCUMENT_STATES",
     "GCM_TAG_BYTES",
     "INDEX_KEY_CONTEXT",
+    "INTAKE_ERROR_CODES",
     "JOB_STATES",
     "KEYCHAIN_ACCOUNT",
     "KEYCHAIN_SERVICE",
@@ -142,13 +158,17 @@ __all__ = [
     "KEY_STATUSES",
     "KEY_WRITE_STATUSES",
     "MASTER_KEY_BYTES",
+    "MAX_CONTENT_TYPE_CHARS",
     "MAX_DOCUMENT_BYTES",
+    "MAX_EXTERNAL_ID_CHARS",
     "MAX_IMAGE_DIM",
     "MAX_IMAGE_PIXELS",
+    "MAX_INTAKE_BYTES",
     "MAX_JOB_ATTEMPTS",
     "MAX_OCR_BYTES",
     "MAX_OCR_PAGES",
     "MAX_OUTPUT_CHARS",
+    "MAX_QUERY_BYTES",
     "NONCE_BYTES",
     "OCR_ALLOWED_MIMES",
     "OCR_CHILD_ERROR_CODES",
@@ -181,6 +201,7 @@ __all__ = [
     "FakeOCRBackend",
     "InMemoryKeyAdapter",
     "IngestReceipt",
+    "IntakeParams",
     "InvalidIntakeError",
     "JobConflictError",
     "JobFinishResult",
@@ -229,7 +250,14 @@ __all__ = [
     "is_retryable_error_code",
     "make_aad",
     "parse_and_validate_wire_response",
+    "parse_content_length",
+    "parse_content_type",
+    "parse_intake_query",
+    "parse_intake_request",
     "parse_recovery_key",
+    "read_bounded_body",
     "restore_vault_key",
     "run_ocr_subprocess",
+    "validate_content_encoding",
+    "validate_magic_bytes",
 ]

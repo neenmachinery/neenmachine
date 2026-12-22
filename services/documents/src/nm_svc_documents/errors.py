@@ -30,7 +30,12 @@ INTAKE_ERROR_CODES = frozenset(
     {
         "invalid_source_kind",
         "invalid_source_ref",
+        "invalid_query",
         "unsupported_mime",
+        "mime_mismatch",
+        "unsupported_content_encoding",
+        "invalid_content_length",
+        "incomplete_body",
         "empty_document",
         "file_too_large",
         "invalid_metadata",

@@ -3,19 +3,157 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from nm_core.manifest import load_manifest
 from nm_core.scheduler import scheduled
 from nm_core.web import install_guard
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .errors import (
+    InvalidIntakeError,
+    VaultCorruptionError,
+    VaultError,
+    VaultNotReadyError,
+)
+from .intake import parse_intake_request, read_bounded_body, validate_magic_bytes
 from .keychain import default_key_adapter
 from .keys import KeyAdapter
 from .store import DocumentStore
 
+_LOG = logging.getLogger("nm_core.documents")
 manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
+
+_NO_STORE_HEADERS = {"Cache-Control": "no-store"}
+
+_NOT_READY_RESPONSES: dict[str, tuple[int, str]] = {
+    "setup_required": (503, "Vault setup is required."),
+    "key_unavailable": (503, "Vault key is unavailable."),
+}
+
+_INTAKE_ERROR_RESPONSES: dict[str, tuple[int, str]] = {
+    "invalid_source_kind": (422, "Invalid document source."),
+    "invalid_source_ref": (422, "Invalid external id."),
+    "invalid_query": (422, "Invalid query parameters."),
+    "unsupported_mime": (415, "Unsupported media type."),
+    "mime_mismatch": (415, "File content does not match declared media type."),
+    "unsupported_content_encoding": (415, "Unsupported content encoding."),
+    "empty_document": (422, "Document body is empty."),
+    "file_too_large": (413, "Document exceeds the 25 MiB limit."),
+    "invalid_content_length": (400, "Invalid Content-Length header."),
+    "incomplete_body": (400, "Incomplete request body."),
+}
+
+_HTTP_STATUS_RESPONSES: dict[int, tuple[str, str]] = {
+    400: ("bad_request", "Bad request."),
+    403: ("forbidden", "Forbidden."),
+    404: ("not_found", "Not found."),
+    405: ("method_not_allowed", "Method not allowed."),
+}
+
+
+class _NoStoreMiddleware:
+    """Pure ASGI middleware setting `Cache-Control: no-store` without buffering streams."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_no_store(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["Cache-Control"] = "no-store"
+            await send(message)
+
+        await self.app(scope, receive, send_no_store)
+
+
+def _fixed_error(
+    status_code: int,
+    code: str,
+    detail: str,
+    *,
+    headers: dict[str, str] | None = None,
+) -> JSONResponse:
+    merged = {**_NO_STORE_HEADERS, **(headers or {})}
+    return JSONResponse(
+        {"code": code, "detail": detail},
+        status_code=status_code,
+        headers=merged,
+    )
+
+
+def _register_exception_handlers(application: FastAPI) -> None:
+    @application.exception_handler(VaultNotReadyError)
+    async def on_not_ready(_request: Request, exc: VaultNotReadyError) -> JSONResponse:
+        status, detail = _NOT_READY_RESPONSES.get(
+            exc.code, (503, "Vault is unavailable.")
+        )
+        _LOG.warning("documents: intake_rejected code=%s status=%d", exc.code, status)
+        return _fixed_error(status, exc.code, detail)
+
+    @application.exception_handler(InvalidIntakeError)
+    async def on_invalid_intake(
+        _request: Request, exc: InvalidIntakeError
+    ) -> JSONResponse:
+        status, detail = _INTAKE_ERROR_RESPONSES.get(
+            exc.code, (422, "Invalid intake request.")
+        )
+        _LOG.warning("documents: intake_rejected code=%s status=%d", exc.code, status)
+        return _fixed_error(status, exc.code, detail)
+
+    @application.exception_handler(VaultCorruptionError)
+    async def on_corruption(
+        _request: Request, exc: VaultCorruptionError
+    ) -> JSONResponse:
+        _LOG.error("documents: vault_corrupted status=503")
+        return _fixed_error(503, exc.code, "Vault integrity check failed.")
+
+    @application.exception_handler(VaultError)
+    async def on_vault_error(_request: Request, exc: VaultError) -> JSONResponse:
+        _LOG.error("documents: vault_error code=%s status=500", exc.code)
+        return _fixed_error(500, exc.code, "Vault error.")
+
+    @application.exception_handler(RequestValidationError)
+    async def on_validation_error(
+        _request: Request, _exc: RequestValidationError
+    ) -> JSONResponse:
+        _LOG.warning("documents: intake_rejected code=invalid_request status=422")
+        return _fixed_error(422, "invalid_request", "Invalid request.")
+
+    @application.exception_handler(StarletteHTTPException)
+    async def on_http_error(
+        _request: Request, exc: StarletteHTTPException
+    ) -> JSONResponse:
+        code, detail = _HTTP_STATUS_RESPONSES.get(
+            exc.status_code, ("request_error", "Request rejected.")
+        )
+        extra_headers: dict[str, str] = {}
+        if exc.status_code == 405 and exc.headers:
+            allow = Headers(exc.headers).get("allow")
+            if allow is not None:
+                extra_headers["Allow"] = allow
+        return _fixed_error(exc.status_code, code, detail, headers=extra_headers)
+
+    @application.exception_handler(Exception)
+    async def on_unexpected(_request: Request, exc: Exception) -> JSONResponse:
+        _LOG.error("documents: internal_error error_type=%s", type(exc).__name__)
+        return _fixed_error(
+            500,
+            "internal_error",
+            "Documents service could not complete the request.",
+        )
 
 
 def create_app(
@@ -41,16 +179,35 @@ def create_app(
         redirect_slashes=False,
     )
     install_guard(application, manifest.name)
-
-    @application.middleware("http")
-    async def no_store(request: Request, call_next):
-        response = await call_next(request)
-        response.headers["Cache-Control"] = "no-store"
-        return response
+    application.add_middleware(_NoStoreMiddleware)
+    _register_exception_handlers(application)
 
     @application.get(f"{manifest.route}/healthz")
     async def healthz() -> dict[str, str]:
         return await asyncio.to_thread(store.health)
+
+    @application.post(f"{manifest.route}/api/documents", status_code=202)
+    async def ingest_document(request: Request) -> JSONResponse:
+        readiness = await asyncio.to_thread(store.readiness)
+        if readiness != "ready":
+            raise VaultNotReadyError(readiness)
+        params = parse_intake_request(request)
+        raw_body = await read_bounded_body(
+            request, expected_length=params.content_length
+        )
+        validate_magic_bytes(raw_body, params.mime)
+        receipt = await asyncio.to_thread(
+            store.ingest,
+            raw_body,
+            mime=params.mime,
+            source_kind=params.source,
+            source_ref=params.external_id,
+        )
+        return JSONResponse(
+            {"id": receipt.id, "status": receipt.state},
+            status_code=202,
+            headers=_NO_STORE_HEADERS,
+        )
 
     return application
 
