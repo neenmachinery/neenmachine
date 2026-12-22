@@ -1,6 +1,6 @@
 import { Component as ReactComponent, memo, type RefObject, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router'
-import { Dialog, openDialog } from '../Dialog'
+import { Dialog, modalSelector, openDialog } from '../Dialog'
 import { useUnknownResult } from '../formWrite'
 import { ListDetail, ListMore, ListRows } from '../ListDetail'
 import { SkeletonBody } from '../Skeleton'
@@ -11,10 +11,11 @@ import { CopyButton, shellQuote } from './artifactCommands'
 import { slugPattern, type Collection, type Join, type Machine, type Token } from './relayApi'
 import type { Bubble, Conversation } from './relayConversations'
 import { relayUnavailable, useRelay } from './relayQuery'
-import { setUrlParams, useUrlParams } from '../urlParams'
+import { selectRow, setUrlParams, useUrlParams } from '../urlParams'
 
 const views = ['conversations', 'joins', 'machines'] as const
-const groupHeading = (name: string, rows: readonly unknown[]) => <h2 className="group-label sticky top-0 z-[2] m-0 flex min-h-11 items-center gap-2 bg-toolbar px-gutter font-mono text-sm font-semibold capitalize">{name} <span className="text-2xs/[15px] font-normal text-muted">{rows.length} shown</span></h2>
+const groupHeading = (fallback: string) => (name: string, rows: readonly unknown[]) =>
+  <h2 tabIndex={-1} className="group-label sticky top-0 z-[2] m-0 flex min-h-11 items-center gap-2 bg-toolbar px-gutter font-mono text-sm font-semibold capitalize focus-visible:-outline-offset-2">{name || fallback} <span className="text-2xs/[15px] font-normal text-muted">{rows.length} shown</span></h2>
 type Relay = ReturnType<typeof useRelay>
 type Credential = { name: 'machines' | 'enrollment-tokens'; id: string; label: string }
 const listHref = () => null
@@ -157,7 +158,7 @@ function Conversations({ relay }: { relay: Relay }) {
     [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:[grid-area:1/2] [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:w-full
     [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:shadow-none [@media(min-width:701px)]:[&_.list-detail.open>.detail-panel]:[border-left:1px_solid_var(--color-line-soft)]
     [@media(max-width:700px)]:[&_.panel-bar]:static [@media(max-width:700px)]:[&_.panel-bar]:h-auto [@media(max-width:700px)]:[&_.panel-bar]:min-h-target-coarse`}>
-    <ListDetail items={data.threads.pairs} group={() => "Conversations"} renderGroupHeader={groupHeading} href={listHref} backLabel="back to conversations" title={pairTitle} meta={pairMeta}
+    <ListDetail items={data.threads.pairs} group={() => "Conversations"} renderGroupHeader={groupHeading('Conversations')} href={listHref} backLabel="back to conversations" title={pairTitle} meta={pairMeta}
       toolbar={<Note className="mx-0! mt-0! mb-2! max-w-none! text-xs!">bounded 24-hour transport record (delivery state and correlation ids). full execution transcripts and command output stay on each node, not in relay.</Note>}
       panel={(_, pair) => <ListRows value={() => document.querySelectorAll<HTMLElement>('.relay-chats :is(.chat-heading, .chat-missing h2)')}>
         {pair ? <Thread key={pair.id} pair={pair} relay={relay} /> : <div className="chat-missing wrap-anywhere px-gutter pt-[8px] pb-[12px]">
@@ -177,7 +178,7 @@ function Conversations({ relay }: { relay: Relay }) {
 
 function Joins({ relay }: { relay: Relay }) {
   const { joins } = relay.data!
-  return <ListDetail items={joins.items} group={() => "Joins"} renderGroupHeader={groupHeading} href={listHref} backLabel="back to joins"
+  return <ListDetail items={joins.items} group={() => "Joins"} renderGroupHeader={groupHeading('Joins')} href={listHref} backLabel="back to joins"
     toolbar={<Note className="mx-0! mt-0! mb-2! max-w-none! text-xs!">an active join holds a live lease and is reachable now. stale or absent joins do not queue work for later.</Note>}
     title={j => <span className="min-w-0 wrap-anywhere font-mono text-md">{j.address}</span>}
     meta={j => <span className="shrink-0"><StatusBadge tone={j.state === 'active' ? 'good' : 'neutral'}>{j.state === 'active' ? 'active · live' : 'stale · offline'}</StatusBadge></span>}
@@ -191,17 +192,32 @@ function Joins({ relay }: { relay: Relay }) {
 }
 
 type MachineRow = ({ machine: Machine } | { token: Token }) & { id: string; group: string }
+function machineRows(data: NonNullable<Relay['data']>): MachineRow[] {
+  const { machines, 'enrollment-tokens': tokens } = data
+  const rows = (revoked: boolean): MachineRow[] => machines.items.filter(machine => !!machine.revoked_at === revoked).map(machine => ({
+    id: `m-${machine.id}`, machine, group: revoked ? 'revoked machines' : 'active machines',
+  }))
+  return [...rows(false), ...tokens.items.map(token => ({ id: `t-${token.id}`, token, group: 'pending enrollments' })), ...rows(true)]
+}
+
+function nextRowAfterRemoval(beforeIds: readonly string[], removedId: string, afterIds: readonly string[]): string | null {
+  const remaining = new Set(afterIds)
+  const at = beforeIds.indexOf(removedId)
+  if (at >= 0) {
+    const after = beforeIds.slice(at + 1).find(id => remaining.has(id))
+    if (after) return after
+    const before = beforeIds.slice(0, at).reverse().find(id => remaining.has(id))
+    if (before) return before
+  }
+  return afterIds[0] ?? null
+}
+
 function Machines({ relay, onRevoke }: { relay: Relay; onRevoke: (credential: Credential) => void }) {
   const { machines, joins, 'enrollment-tokens': tokens } = relay.data!
-  const items = useMemo(() => {
-    const rows = (revoked: boolean) => machines.items.filter(machine => !!machine.revoked_at === revoked).map(machine => ({
-      id: `m-${machine.id}`, machine, group: revoked ? 'revoked machines' : 'active machines',
-    }))
-    return [...rows(false), ...tokens.items.map(token => ({ id: `t-${token.id}`, token, group: 'pending enrollments' })), ...rows(true)]
-  }, [machines.items, tokens.items])
+  const items = useMemo(() => machineRows(relay.data!), [machines.items, tokens.items])
   const revoke = (credential: Credential) => <Button className="danger" disabled={!relay.canWrite} aria-haspopup="dialog"
     onClick={event => openDialog(event, () => onRevoke(credential))}>revoke {credential.name === 'machines' ? 'machine' : 'token'}…</Button>
-  return <ListDetail<MachineRow> items={items} href={listHref} backLabel="back to machines" group={row => row.group} renderGroupHeader={groupHeading}
+  return <ListDetail<MachineRow> items={items} href={listHref} backLabel="back to machines" group={row => row.group} renderGroupHeader={groupHeading('machines')}
     toolbar={<Note className="mx-0! mt-0! mb-2! max-w-none! text-xs!">each enrolled machine holds one revocable credential. revoking a machine is the immediate kill switch: it ends the credential and makes all of its joins stale at once.</Note>}
     title={row => <span className="min-w-0 wrap-anywhere font-mono text-md">{'machine' in row ? row.machine.slug : 'enrollment token'}</span>}
     meta={row => <span className="text-right text-(length:--text-2xs) text-muted">{'machine' in row ? row.machine.revoked_at ? 'revoked' : 'active' : <>expires <ChatTime iso={row.token.expires_at} /></>}</span>}
@@ -239,7 +255,13 @@ function Machines({ relay, onRevoke }: { relay: Relay; onRevoke: (credential: Cr
   </ListDetail>
 }
 
-function AccessDialog({ relay, action, close }: { relay: Relay; action: 'enroll' | Credential; close: () => void }) {
+function AccessDialog({ relay, action, close, onTokenRevoked, landTokenRevokeFocus }: {
+  relay: Relay
+  action: 'enroll' | Credential
+  close: () => void
+  onTokenRevoked: (removedId: string, beforeIds: string[]) => void
+  landTokenRevokeFocus: () => void
+}) {
   const [error, setError] = useState<Error>()
   const { blocked, errorRef } = useUnknownResult<HTMLParagraphElement>(error)
   const lifetime = useRef<AbortController>(null)
@@ -249,12 +271,17 @@ function AccessDialog({ relay, action, close }: { relay: Relay; action: 'enroll'
     return () => controller.abort()
   }, [])
   const enrollment = action === 'enroll'
-  // A revoke removes its opener from the panel; focus then lands on the panel's heading, above the result. It is focused
-  // here, as the shell does: Base UI would move focus from the panel to its first control.
+  // A machine revoke removes its opener from the panel; focus then lands on the panel's heading, above the result.
+  // A token revoke removes the row itself: clear selection and land on the next row, previous row, or list heading.
   // A created token: TokenResult focuses its heading as it mounts, once the dialog has closed.
   const created = useRef(false)
+  const revokedToken = useRef(false)
   const finalFocus = (opener: HTMLElement | null) => {
     if (created.current) return false as const
+    if (revokedToken.current) {
+      queueMicrotask(landTokenRevokeFocus)
+      return false as const
+    }
     if (opener) return opener
     queueMicrotask(() => {
       const heading = document.querySelector<HTMLElement>('.relay .detail-panel h2')
@@ -278,7 +305,14 @@ function AccessDialog({ relay, action, close }: { relay: Relay; action: 'enroll'
           if (!slugPattern.test(slug) || slug.length > 32) { setError(new Error('use 1–32 lowercase letters or digits with single hyphens between groups.')); return }
           await relay.enroll(slug, signal)
           created.current = true
-        } else await relay.revoke(action.name, action.id)
+        } else {
+          const beforeIds = action.name === 'enrollment-tokens' && relay.data ? machineRows(relay.data).map(row => row.id) : null
+          await relay.revoke(action.name, action.id)
+          if (!signal.aborted && action.name === 'enrollment-tokens') {
+            revokedToken.current = true
+            onTokenRevoked(`t-${action.id}`, beforeIds ?? [])
+          }
+        }
         if (!signal.aborted) complete()
       } catch (error) {
         if (!signal.aborted) setError(error instanceof Error ? error : new Error('relay request failed.'))
@@ -314,11 +348,42 @@ export function Component() {
   const params = useUrlParams()
   const view = views.find(name => params.get('view') === name) ?? 'conversations'
   const relay = useRelay(location.key)
-  const [dialog, setDialog] = useState<{ action: 'enroll' | Credential; scope: string }>()
+  const dialogId = useRef(0)
+  const [dialog, setDialog] = useState<{ id: number; action: 'enroll' | Credential; scope: string; closing?: boolean }>()
+  const tokenRevokeFocus = useRef<{ removedId: string; beforeIds: string[] } | null>(null)
   const addMachine = useRef<HTMLButtonElement>(null)
-  const open = (action: 'enroll' | Credential) => setDialog({ action, scope: location.key })
+  const open = (action: 'enroll' | Credential) => {
+    tokenRevokeFocus.current = null
+    setDialog({ id: ++dialogId.current, action, scope: location.key })
+  }
   const unavailable = !relay.online || relay.failed
-  const currentDialog = dialog?.scope === location.key && relay.data !== null ? dialog.action : undefined
+  const currentDialog = dialog && (dialog.closing || dialog.scope === location.key) && relay.data !== null ? dialog : undefined
+  const selected = params.get('id')
+  const landTokenRevokeFocus = () => {
+    const pending = tokenRevokeFocus.current
+    if (!pending || view !== 'machines') return
+    if (document.querySelector('.relay .list-detail.open') || document.querySelector(modalSelector)) return
+    const rows = [...document.querySelectorAll<HTMLElement>('.relay .list-column .rows [data-id]')]
+    if (rows.some(row => row.dataset.id === pending.removedId)) return
+    tokenRevokeFocus.current = null
+    const nextId = nextRowAfterRemoval(pending.beforeIds, pending.removedId, rows.map(row => row.dataset.id!))
+    const target = nextId
+      ? rows.find(row => row.dataset.id === nextId) ?? null
+      : document.querySelector<HTMLElement>('.relay .list-column h2.group-label')
+    if (target) {
+      target.scrollIntoView({ block: 'nearest' })
+      focusLanding(target)
+    }
+  }
+  useEffect(() => {
+    if (view !== 'machines' || (selected && selected !== tokenRevokeFocus.current?.removedId)) tokenRevokeFocus.current = null
+    else landTokenRevokeFocus()
+  }, [view, selected, relay.data, currentDialog])
+  const onTokenRevoked = (removedId: string, beforeIds: string[]) => {
+    tokenRevokeFocus.current = { removedId, beforeIds }
+    setDialog(current => current ? { ...current, closing: true } : current)
+    if (params.get('id') === removedId) void setUrlParams(selectRow(params, null))
+  }
   const retry = <Button disabled={!relay.online} busy={relay.fetching} onClick={relay.retry}>refresh relay</Button>
   const activeJoins = relay.data ? relay.data.joins.items.filter(join => join.state === 'active').length : 0
   const activeMachines = relay.data ? relay.data.machines.items.filter(machine => !machine.revoked_at).length : 0
@@ -349,7 +414,7 @@ export function Component() {
         </div>}
       </div>
       {unavailable && <Note tone="warn" className="relay-feedback my-1! shrink-0 text-xs!" role="status"><div className="flex flex-wrap items-center gap-x-3 gap-y-1"><span>{relayUnavailable}{relay.data && ' showing saved results.'}</span>{retry}</div></Note>}
-      {relay.shown && currentDialog !== 'enroll' && <TokenResult relay={relay} done={() => {
+      {relay.shown && currentDialog?.action !== 'enroll' && <TokenResult relay={relay} done={() => {
         // The notice leaves with its done button: focus returns to the token's opener.
         if (addMachine.current) focusLanding(addMachine.current)
         relay.clear()
@@ -357,6 +422,7 @@ export function Component() {
       {relay.dismissal && <p role="status" className="list-note m-0 px-gutter py-3">{relay.dismissal}</p>}
       {viewContent ?? (relay.pending && relay.online ? <SkeletonBody shape={view === 'conversations' ? 'chat' : 'list-detail'} search={params.toString()} status={`loading ${view}…`} /> : null)}
     </>}
-    {currentDialog && <AccessDialog key={location.key} relay={relay} action={currentDialog} close={() => setDialog(undefined)} />}
+    {currentDialog && <AccessDialog key={currentDialog.id} relay={relay} action={currentDialog.action} close={() => setDialog(undefined)}
+      onTokenRevoked={onTokenRevoked} landTokenRevokeFocus={landTokenRevokeFocus} />}
   </main>
 }
