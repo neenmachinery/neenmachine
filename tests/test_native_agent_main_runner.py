@@ -96,7 +96,7 @@ class MainPeer:
         self.turn_owners = set()
         self.current_turn_id = None
         self.delivery_states = {}  # delivery_id -> "queued" | "delivered" | "dropped"
-        self.evicted_outcomes = {}  # delivery_id -> "delivered" | "dropped"
+        self.evicted_outcomes = {}  # delivery_id -> "queued" | "delivered" | "dropped"
         self.queued_steers = []  # ordered (delivery_id, text)
         self.steer_texts = {}  # delivery_id -> text
         self.steer_refuse = None  # optional (code, message) error for next steer
@@ -293,24 +293,47 @@ class MainPeer:
                     code, message = self.steer_refuse
                     self.steer_refuse = None
                     return {"error": {"code": code, "message": message}}
-                if did in self.delivery_states or did in self.evicted_outcomes:
-                    result = {"accepted": True, "session_id": "root", "duplicate": True}
+                if did in self.evicted_outcomes:
+                    return {
+                        "error": {
+                            "code": -32010,
+                            "message": "delivery id already used",
+                            "data": {"outcome": self.evicted_outcomes[did]},
+                        }
+                    }
+                if did in self.delivery_states:
+                    if self.delivery_states[did] == "dropped":
+                        result = {
+                            "accepted": False,
+                            "duplicate": True,
+                            "status": "dropped",
+                        }
+                    elif did in self.delivered:
+                        result = {
+                            "accepted": True,
+                            "session_id": "root",
+                            "duplicate": True,
+                        }
+                    else:
+                        result = {"accepted": True, "duplicate": True}
+                elif did in self.delivered:
+                    result = {
+                        "accepted": True,
+                        "session_id": "root",
+                        "duplicate": True,
+                    }
                 else:
                     if not self.running_turn:
                         return {
                             "error": {
-                                "code": -32004,
-                                "message": "no running foreground turn",
+                                "code": -32005,
+                                "message": "no turn is running",
                             }
                         }
                     self.delivery_states[did] = "queued"
                     self.steer_texts[did] = params["text"]
                     self.queued_steers.append((did, params["text"]))
-                    result = {
-                        "accepted": True,
-                        "session_id": "root",
-                        "duplicate": False,
-                    }
+                    result = {"accepted": True}
             case "clear_steering":
                 if params != {}:
                     return {
@@ -322,14 +345,11 @@ class MainPeer:
                 if self.on_clear_steering:
                     self.on_clear_steering()
                 cleared = 0
-                remaining = []
-                for did, text in self.queued_steers:
+                for did, text in list(self.queued_steers):
                     if self.delivery_states.get(did) == "queued":
-                        self.delivery_states[did] = "dropped"
+                        self.steer_texts.setdefault(did, text)
+                        self.drop_steer(did, reason="clear")
                         cleared += 1
-                    else:
-                        remaining.append((did, text))
-                self.queued_steers = remaining
                 result = {"cleared": cleared}
             case "abort":
                 expected = params.get("expected_delivery_id")
@@ -361,9 +381,26 @@ class MainPeer:
                 envelope = params["host_context"]
                 assert envelope["label"] == "channel event"
                 assert envelope["data"]["kind"] == "channel_event"
-                self.envelopes.append(envelope)
                 delivery = params["delivery_id"]
-                assert params["session_id"] == "root" and delivery not in self.delivered
+                assert params["session_id"] == "root"
+                if delivery in self.evicted_outcomes:
+                    return {
+                        "error": {
+                            "code": -32010,
+                            "message": "delivery id already used",
+                            "data": {"outcome": self.evicted_outcomes[delivery]},
+                        }
+                    }
+                if self.delivery_states.get(delivery) == "dropped":
+                    return {
+                        "result": {
+                            "accepted": False,
+                            "duplicate": True,
+                            "status": "dropped",
+                        }
+                    }
+                self.envelopes.append(envelope)
+                assert delivery not in self.delivered
                 assert self.calls[-2] == (
                     "delivery_status",
                     {"delivery_id": delivery},
@@ -4244,18 +4281,24 @@ def test_nm283_s3_mainpeer_steer_successor_history_and_composite_replay(tmp_path
                 )
             assert bad.value.code == -32602
 
-            # Accept steer 1 cleanly.
+            # Accept steer 1 cleanly; duplicate retry while queued is idempotent.
             res1 = await client.call(
                 "steer",
                 session_id="root",
                 delivery_id=r1.delivery_id,
                 text="[2026-01-01T00:00:02+00:00] s1-in-turn",
             )
-            assert res1 == {
-                "accepted": True,
-                "session_id": "root",
-                "duplicate": False,
-            }
+            assert res1 == {"accepted": True}
+            dup1 = await client.call(
+                "steer",
+                session_id="root",
+                delivery_id=r1.delivery_id,
+                text="[2026-01-01T00:00:02+00:00] s1-in-turn",
+            )
+            assert dup1 == {"accepted": True, "duplicate": True}
+            assert peer.queued_steers == [
+                (r1.delivery_id, "[2026-01-01T00:00:02+00:00] s1-in-turn")
+            ]
             await main.mark_steer_queued(s1.id)
 
             # Lose steer 2 response AFTER peer durably accepts it -> reconnect.
@@ -4461,15 +4504,52 @@ def test_nm283_s3_mainpeer_clear_steering_conditional_abort_and_lost_responses(
         finally:
             await client.close()
 
-        # Reconnect: per-ID delivery_status reveals dropped (not guessed from count).
+        # Reconnect: per-ID delivery_status + durable history reveal dropped
+        # (not guessed from count), and retrying the dropped ID stays rejected.
         client = await _connect_peer_client(path, features=[ABORT_EXPECTED])
         try:
             assert await client.call("delivery_status", delivery_id=r1.delivery_id) == {
                 "delivery_id": r1.delivery_id,
                 "status": "dropped",
             }
-            # Retrying clear_steering now returns cleared=0.
+            hist_after_clear, _ = await _fetch_peer_history(client)
+            clear_rows = [
+                row
+                for row in hist_after_clear
+                if row.get("event") == "delivery_status"
+                and row.get("delivery_id") == r1.delivery_id
+            ]
+            assert clear_rows == [
+                {
+                    "id": f"steer-drop-{r1.delivery_id}",
+                    "role": "system",
+                    "event": "delivery_status",
+                    "delivery_id": r1.delivery_id,
+                    "method": "steer",
+                    "status": "dropped",
+                    "reason": "clear",
+                    "content": [{"type": "text", "text": "s-clear-1"}],
+                }
+            ]
+            # Retrying clear_steering now returns cleared=0 and emits no extra row.
             assert await client.call("clear_steering") == {"cleared": 0}
+            # Retrying the dropped steer ID returns exact dropped duplicate with no effect.
+            assert await client.call(
+                "steer",
+                session_id="root",
+                delivery_id=r1.delivery_id,
+                text="s-clear-1",
+            ) == {"accepted": False, "duplicate": True, "status": "dropped"}
+            assert peer.queued_steers == []
+            assert (
+                sum(
+                    1
+                    for row in peer.history
+                    if row.get("event") == "delivery_status"
+                    and row.get("delivery_id") == r1.delivery_id
+                )
+                == 1
+            )
             await main.cancel_stopped_steer(s1.id, status="dropped")
 
             # Wrong expected_delivery_id (steer ID) on predecessor is skipped.
@@ -4598,13 +4678,23 @@ def test_nm283_s3_mainpeer_clear_steering_conditional_abort_and_lost_responses(
                 "root", cursor1, [rep_done2.turns[0].turn], rep_done2.next_cursor
             )
 
-            # Also verify evicted status normalization on MainPeer.
+            # Also verify evicted status and -32010 retry error on MainPeer.
             peer.evicted_outcomes["evicted-id"] = "dropped"
             assert await client.call("delivery_status", delivery_id="evicted-id") == {
                 "delivery_id": "evicted-id",
                 "status": "evicted",
                 "outcome": "dropped",
             }
+            with pytest.raises(Rejected) as evicted_err:
+                await client.call(
+                    "steer",
+                    session_id="root",
+                    delivery_id="evicted-id",
+                    text="retry evicted",
+                )
+            assert evicted_err.value.code == -32010
+            assert evicted_err.value.data == {"outcome": "dropped"}
+            assert peer.queued_steers == []
         finally:
             await client.close()
 
@@ -4622,5 +4712,253 @@ def test_nm283_s3_mainpeer_clear_steering_conditional_abort_and_lost_responses(
         assert "steer" not in called_methods
         assert "clear_steering" not in called_methods
         assert peer.sends[-1] == normal.delivery_id
+
+    run_peer(tmp_path, test, MainPeer)
+
+
+def test_nm283_s3_mainpeer_clear_dropped_and_evicted_delivery_id_semantics(tmp_path):
+    """NM-283 S3: real JSON-RPC Client coverage of pinned zeta clear_steering
+    history rows, dropped duplicate retries, lost clear_steering reconnect, and
+    evicted delivery_id -32010 responses without side effects."""
+    from nm_svc_agent import _main_replay
+    from nm_svc_agent.zeta_client import Rejected
+
+    async def test(peer, path):
+        peer.optional = [ABORT_EXPECTED]
+        peer.hold_on_send = True
+        peer.texts = False
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+
+        head = await main.enqueue(
+            inbound("h-clear", stamp=0, channel="imessage", route="chat-1")
+        )
+        claimed = await main.claim_next()
+        await main.transition(head.id, "running")
+
+        client = await _connect_peer_client(path, features=[ABORT_EXPECTED])
+        try:
+            await client.call("delivery_status", delivery_id=claimed.delivery_id)
+            await client.call(
+                "send",
+                session_id="root",
+                delivery_id=claimed.delivery_id,
+                text=claimed.text,
+                host_context=main_thread.host_context(claimed),
+            )
+
+            # Accept two steers and verify queued duplicate replay has no second effect.
+            assert await client.call(
+                "steer",
+                session_id="root",
+                delivery_id="st-clear-1",
+                text="first queued steer",
+            ) == {"accepted": True}
+            assert await client.call(
+                "steer",
+                session_id="root",
+                delivery_id="st-clear-1",
+                text="first queued steer",
+            ) == {"accepted": True, "duplicate": True}
+            assert await client.call(
+                "steer",
+                session_id="root",
+                delivery_id="st-clear-2",
+                text="second queued steer",
+            ) == {"accepted": True}
+            assert peer.queued_steers == [
+                ("st-clear-1", "first queued steer"),
+                ("st-clear-2", "second queued steer"),
+            ]
+
+            # clear_steering drops both, returns cleared=2, and emits terminal history rows.
+            assert await client.call("clear_steering") == {"cleared": 2}
+            assert peer.queued_steers == []
+            for did in ("st-clear-1", "st-clear-2"):
+                assert await client.call("delivery_status", delivery_id=did) == {
+                    "delivery_id": did,
+                    "status": "dropped",
+                }
+            hist, idle = await _fetch_peer_history(client)
+            assert idle is False
+            drop_rows = [
+                row
+                for row in hist
+                if row.get("event") == "delivery_status"
+                and row.get("delivery_id") in ("st-clear-1", "st-clear-2")
+            ]
+            assert drop_rows == [
+                {
+                    "id": "steer-drop-st-clear-1",
+                    "role": "system",
+                    "event": "delivery_status",
+                    "delivery_id": "st-clear-1",
+                    "method": "steer",
+                    "status": "dropped",
+                    "reason": "clear",
+                    "content": [{"type": "text", "text": "first queued steer"}],
+                },
+                {
+                    "id": "steer-drop-st-clear-2",
+                    "role": "system",
+                    "event": "delivery_status",
+                    "delivery_id": "st-clear-2",
+                    "method": "steer",
+                    "status": "dropped",
+                    "reason": "clear",
+                    "content": [{"type": "text", "text": "second queued steer"}],
+                },
+            ]
+            # Composite replay validates dropped rows and never marks them delivered.
+            rep = _main_replay.completed_turns_composite(
+                hist, None, claimed.delivery_id, idle, ()
+            )
+            assert rep.delivered_steers == ()
+
+            # Second clear_steering is a no-op and emits no duplicate history rows.
+            history_len = len(peer.history)
+            assert await client.call("clear_steering") == {"cleared": 0}
+            assert len(peer.history) == history_len
+
+            # Retrying a cleared/dropped steer ID returns exact dropped duplicate, no effect.
+            assert await client.call(
+                "steer",
+                session_id="root",
+                delivery_id="st-clear-1",
+                text="first queued steer",
+            ) == {"accepted": False, "duplicate": True, "status": "dropped"}
+            assert peer.queued_steers == []
+            assert len(peer.history) == history_len
+            assert await client.call("delivery_status", delivery_id="st-clear-1") == {
+                "delivery_id": "st-clear-1",
+                "status": "dropped",
+            }
+
+            # Lost clear_steering response after durable effect -> reconnect and reconcile.
+            assert await client.call(
+                "steer",
+                session_id="root",
+                delivery_id="st-clear-lost",
+                text="lost clear steer",
+            ) == {"accepted": True}
+            peer.fault = ("clear_steering", "after")
+            with pytest.raises(Unavailable):
+                await client.call("clear_steering")
+            await within(peer.fault_hit.wait())
+        finally:
+            await client.close()
+
+        client = await _connect_peer_client(path, features=[ABORT_EXPECTED])
+        try:
+            assert await client.call(
+                "delivery_status", delivery_id="st-clear-lost"
+            ) == {
+                "delivery_id": "st-clear-lost",
+                "status": "dropped",
+            }
+            hist_reconnected, _ = await _fetch_peer_history(client)
+            lost_rows = [
+                row
+                for row in hist_reconnected
+                if row.get("event") == "delivery_status"
+                and row.get("delivery_id") == "st-clear-lost"
+            ]
+            assert lost_rows == [
+                {
+                    "id": "steer-drop-st-clear-lost",
+                    "role": "system",
+                    "event": "delivery_status",
+                    "delivery_id": "st-clear-lost",
+                    "method": "steer",
+                    "status": "dropped",
+                    "reason": "clear",
+                    "content": [{"type": "text", "text": "lost clear steer"}],
+                }
+            ]
+            assert await client.call("clear_steering") == {"cleared": 0}
+            assert await client.call(
+                "steer",
+                session_id="root",
+                delivery_id="st-clear-lost",
+                text="lost clear steer",
+            ) == {"accepted": False, "duplicate": True, "status": "dropped"}
+            assert peer.queued_steers == []
+
+            # Evicted IDs (via drop_steer(evicted=True) and all retained outcomes)
+            # return JSON-RPC -32010 with data.outcome and cause no second effect.
+            assert await client.call(
+                "steer",
+                session_id="root",
+                delivery_id="st-evict-drop",
+                text="evicted dropped steer",
+            ) == {"accepted": True}
+            peer.drop_steer("st-evict-drop", reason="turn_end", evicted=True)
+            peer.evicted_outcomes["st-evict-delivered"] = "delivered"
+            peer.evicted_outcomes["st-evict-queued"] = "queued"
+
+            history_len_before_evicted = len(peer.history)
+            for ev_id, expected_outcome in (
+                ("st-evict-drop", "dropped"),
+                ("st-evict-delivered", "delivered"),
+                ("st-evict-queued", "queued"),
+            ):
+                assert await client.call("delivery_status", delivery_id=ev_id) == {
+                    "delivery_id": ev_id,
+                    "status": "evicted",
+                    "outcome": expected_outcome,
+                }
+                with pytest.raises(Rejected) as err:
+                    await client.call(
+                        "steer",
+                        session_id="root",
+                        delivery_id=ev_id,
+                        text="retry evicted",
+                    )
+                assert err.value.code == -32010
+                assert err.value.data == {"outcome": expected_outcome}
+                assert peer.queued_steers == []
+                assert len(peer.history) == history_len_before_evicted
+
+            # Lookup precedes running-turn check: both dropped and evicted retries
+            # remain deterministic after the turn finishes (session idle).
+            peer.finish_turn(f"delivery-{claimed.delivery_id}", reason="completed")
+            assert peer.running_turn is False
+            history_len_idle = len(peer.history)
+            sends_before = list(peer.sends)
+            envelopes_before = len(peer.envelopes)
+
+            assert await client.call(
+                "steer",
+                session_id="root",
+                delivery_id="st-clear-1",
+                text="retry dropped while idle",
+            ) == {"accepted": False, "duplicate": True, "status": "dropped"}
+            with pytest.raises(Rejected) as idle_evicted:
+                await client.call(
+                    "steer",
+                    session_id="root",
+                    delivery_id="st-evict-drop",
+                    text="retry evicted while idle",
+                )
+            assert idle_evicted.value.code == -32010
+            assert idle_evicted.value.data == {"outcome": "dropped"}
+
+            # Retrying an evicted ID via send also returns -32010 with no effect.
+            with pytest.raises(Rejected) as send_evicted:
+                await client.call(
+                    "send",
+                    session_id="root",
+                    delivery_id="st-evict-delivered",
+                    text="retry evicted on send",
+                    host_context=main_thread.host_context(claimed),
+                )
+            assert send_evicted.value.code == -32010
+            assert send_evicted.value.data == {"outcome": "delivered"}
+            assert peer.queued_steers == []
+            assert len(peer.history) == history_len_idle
+            assert peer.sends == sends_before
+            assert len(peer.envelopes) == envelopes_before
+        finally:
+            await client.close()
 
     run_peer(tmp_path, test, MainPeer)
