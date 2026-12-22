@@ -2066,7 +2066,7 @@ def test_hold_delays_the_claim_and_its_timer_rechecks(tmp_path):
             await asyncio.gather(task, return_exceptions=True)
         await assert_runner_closed(peer, runner)
 
-    run_peer(tmp_path, test, MainPeer)
+    run_peer(tmp_path, test, MainPeer, hang_guard=30)
 
 
 def test_a_held_text_is_sent_with_its_follow_up_as_one_delivery(tmp_path):
