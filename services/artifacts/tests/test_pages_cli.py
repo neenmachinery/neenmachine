@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import select
 import shlex
 import signal
 import socket
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import time
 from base64 import b64decode
+from contextlib import contextmanager
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
@@ -879,6 +881,82 @@ def stopped_preview(url):
             conn.connect((LOOPBACK, port))
 
 
+def _sigint_command(cmd, *, ignore_sigint=False):
+    # Set kernel SIGINT disposition before exec so Python starts with that exact
+    # inherited state, independent of pytest/xdist and without fork preexec_fn.
+    disposition = "SIG_IGN" if ignore_sigint else "SIG_DFL"
+    setup = (
+        "import os, signal, sys; "
+        f"signal.signal(signal.SIGINT, signal.{disposition}); "
+        "os.execv(sys.argv[1], sys.argv[1:])"
+    )
+    return [sys.executable, "-I", "-S", "-c", setup, *cmd]
+
+
+def _kill_and_reap(proc, *, timeout=5):
+    if proc.poll() is None:
+        proc.kill()
+    try:
+        return proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=timeout)
+        return "", ""
+
+
+def _read_preview_url(proc, *, timeout=5):
+    if not select.select([proc.stdout], [], [], timeout)[0]:
+        stdout, stderr = _kill_and_reap(proc, timeout=timeout)
+        pytest.fail(
+            f"preview did not print startup line within {timeout}s; "
+            f"stdout={stdout!r}, stderr={stderr!r}"
+        )
+    line = proc.stdout.readline()
+    if not line.startswith("preview: http://127.0.0.1:"):
+        stdout, stderr = _kill_and_reap(proc, timeout=timeout)
+        pytest.fail(
+            f"unexpected preview startup line {line!r}; "
+            f"stdout={stdout!r}, stderr={stderr!r}"
+        )
+    return line.split()[1]
+
+
+def _stop_preview_child(proc, sig, *, timeout=5):
+    if proc.poll() is None:
+        proc.send_signal(sig)
+    try:
+        return proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        stdout, stderr = _kill_and_reap(proc, timeout=timeout)
+        pytest.fail(
+            f"preview child did not exit within {timeout}s after {sig.name}; "
+            f"stdout={stdout!r}, stderr={stderr!r}"
+        )
+
+
+@contextmanager
+def _preview_child(cmd, *, env=None, ignore_sigint=False, timeout=5):
+    proc = subprocess.Popen(
+        _sigint_command(cmd, ignore_sigint=ignore_sigint),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        yield proc
+    finally:
+        try:
+            if proc.poll() is None:
+                _kill_and_reap(proc, timeout=timeout)
+            else:
+                proc.wait(timeout=timeout)
+        finally:
+            for stream in (proc.stdout, proc.stderr, proc.stdin):
+                if stream is not None and not stream.closed:
+                    stream.close()
+
+
 def test_preview_help_and_loopback_only_arguments(lesson, fake_chrome, tmp_path):
     command = [sys.executable, str(CLI)]
     for args in (["--help"], ["preview", "--help"]):
@@ -1027,27 +1105,29 @@ def test_missing_browser_leaves_ordinary_preview_and_check_working(lesson, tmp_p
         timeout=5,
     )
     assert check.returncode == 0 and check.stdout.splitlines()[-1].startswith("ok:")
-    with subprocess.Popen(
-        [*cmd, "preview", str(lesson), "--port", "0"],
-        env=env,
-        stdout=subprocess.PIPE,
-        text=True,
+    with _preview_child(
+        [*cmd, "preview", str(lesson), "--port", "0"], env=env
     ) as child:
-        try:
-            # Bound the read even if startup fails or forgets to flush.
-            import select
+        url = _read_preview_url(child)
+        with urlopen(url, timeout=5) as response:
+            assert response.read() == (lesson / "index.html").read_bytes()
+        stdout, stderr = _stop_preview_child(child, signal.SIGINT)
+    assert child.returncode == 0, stderr
+    assert stdout.splitlines() == [f"stopped {url.removesuffix(cli.PREVIEW_PREFIX)}"]
+    stopped_preview(url)
 
-            assert select.select([child.stdout], [], [], 5)[0]
-            line = child.stdout.readline()
-            assert line.startswith("preview: http://127.0.0.1:")
-            url = line.split()[1]
-            with urlopen(url, timeout=5) as response:
-                assert response.read() == (lesson / "index.html").read_bytes()
-        finally:
-            if child.poll() is None:
-                child.send_signal(signal.SIGINT)
-            stdout, _ = child.communicate(timeout=5)
-    assert child.returncode == 0 and stdout.startswith("stopped http://127.0.0.1:")
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
+def test_preview_exits_cleanly_on_signals_after_inherited_sig_ign(
+    lesson, tmp_path, sig
+):
+    env = {**os.environ, "HOME": str(tmp_path)}
+    cmd = [sys.executable, "-I", "-S", str(CLI), "preview", str(lesson), "--port", "0"]
+    with _preview_child(cmd, env=env, ignore_sigint=True) as child:
+        url = _read_preview_url(child)
+        stdout, stderr = _stop_preview_child(child, sig)
+    assert child.returncode == 0, stderr
+    assert stdout.splitlines() == [f"stopped {url.removesuffix(cli.PREVIEW_PREFIX)}"]
     stopped_preview(url)
 
 
@@ -1145,22 +1225,14 @@ def test_screenshot_cancel_kills_browser_and_child(
         "--screenshots",
         str(output),
     ]
-    with subprocess.Popen(
-        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-    ) as proc:
-        try:
-            deadline = time.monotonic() + 8
-            while True:
-                if fake_chrome.exists() and '"child"' in fake_chrome.read_text():
-                    break
-                assert time.monotonic() < deadline and proc.poll() is None
-                time.sleep(0.025)
-            proc.send_signal(sig)
-            stdout, stderr = proc.communicate(timeout=5)
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
-                proc.communicate(timeout=5)
+    with _preview_child(cmd) as proc:
+        deadline = time.monotonic() + 8
+        while True:
+            if fake_chrome.exists() and '"child"' in fake_chrome.read_text():
+                break
+            assert time.monotonic() < deadline and proc.poll() is None
+            time.sleep(0.025)
+        stdout, stderr = _stop_preview_child(proc, sig)
     assert proc.returncode == 128 + sig, stderr
     assert json.loads(stdout)["code"] == "capture_cancelled"
     runs = browser_runs(fake_chrome)

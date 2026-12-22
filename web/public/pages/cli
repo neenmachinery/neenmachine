@@ -2282,15 +2282,33 @@ def preview(path, port, screenshots=None):
         ) from None
     local = f"http://127.0.0.1:{httpd.server_address[1]}"
     httpd.RequestHandlerClass = preview_handler(path, isolation_headers(local, local))
-    try:
-        if screenshots is not None:
+    if screenshots is not None:
+        try:
             return preview_screenshots(httpd, local, screenshots)
+        finally:
+            httpd.server_close()
+    stopping = False
+
+    def stop(_signum, _frame):
+        nonlocal stopping
+        if not stopping:
+            stopping = True
+            raise KeyboardInterrupt
+
+    old_handlers = {}
+    try:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            old_handlers[sig] = signal.signal(sig, stop)
         print(f"preview: {local}{PREVIEW_PREFIX} (ctrl-c to stop)", flush=True)
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        httpd.server_close()
+        try:
+            httpd.server_close()
+        finally:
+            for sig, handler in old_handlers.items():
+                signal.signal(sig, handler)
     return {"stopped": local}
 
 
