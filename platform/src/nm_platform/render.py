@@ -13,6 +13,31 @@ from nm_core.pages import PAGES_DISPATCH, isolation_headers, pages_origins
 from .ports import listener_ports
 
 
+def main_csp(pages_origin: str | None = None) -> str:
+    """Content-Security-Policy for the main Caddy app origin."""
+    frame_src = (
+        f"frame-src 'self' {pages_origin}"
+        if pages_origin is not None
+        else "frame-src 'self'"
+    )
+    directives = [
+        "default-src 'self'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob:",
+        "font-src 'self' data: blob:",
+        "media-src 'self' blob:",
+        "connect-src 'self'",
+        "worker-src 'self' blob:",
+        frame_src,
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'self'",
+        "frame-ancestors 'self'",
+    ]
+    return "; ".join(directives)
+
+
 def _pages_site(port, upstream, origins, kit):
     policy = [
         f"header >{key} {json.dumps(value)}"
@@ -70,6 +95,12 @@ def caddyfile(
 ) -> str:
     ports = listener_ports(manifests, port, environ)
     admin, isolated = ports.admin, ports.pages
+    origins = (
+        pages_origins(environ.get("NM_PAGES_ORIGIN", ""))
+        if isolated is not None
+        else None
+    )
+    csp = main_csp(origins[0] if origins is not None else None)
     lines = [
         "{",
         "\tauto_https off",
@@ -107,7 +138,7 @@ def caddyfile(
         f"http://:{port} {{",
         f"\tbind {LOOPBACK}",
         # Not deferred, so an upstream CSP (raw `sandbox`) is added, not replaced.
-        "\theader Content-Security-Policy \"frame-ancestors 'self'\"",
+        f"\theader Content-Security-Policy {json.dumps(csp)}",
         # Caddy leaves 206 ranges unencoded; full raw artifact downloads stay unencoded
         # too, so they keep Content-Length and Accept-Ranges (size shown, resumable).
         "\t@encodable not path /artifacts/api/files/*/raw",
@@ -166,14 +197,14 @@ def caddyfile(
     if not any(service.route == "/" for service in manifests):
         lines += ['\t\trespond "Not found" 404']
     lines += ["\t}", "}"]
-    if isolated is not None:
+    if isolated is not None and origins is not None:
         upstream = next(
             service.port for service in manifests if service.name == "artifacts"
         )
         lines += _pages_site(
             isolated,
             upstream,
-            pages_origins(environ.get("NM_PAGES_ORIGIN", "")),
+            origins,
             repo.resolve() / "web/kit",
         )
     return "\n".join([*lines, ""])
