@@ -1,4 +1,4 @@
-import { readJson } from '../api'
+import { isWriteRefusal, readJson, UnknownWrite } from '../api'
 import { agentFrames } from './agentSse'
 import type { ContextRef, Conversation, Message, ReasoningDetail, StepDetail, Tool } from './agentApi'
 
@@ -92,20 +92,26 @@ async function call<T>(path: string, init: RequestInit, ms: number, read: (respo
 const get = <T,>(path: string, signal: AbortSignal, valid: (body: any) => boolean) =>
   call(path, { signal }, 10_000, (response) => readJson<T>(response, valid))
 
-// A 4xx, or a 503 with a code, is the server's answer. Anything else leaves the write unconfirmed and throws an Error.
-function post<T>(path: string, status: number, valid: (body: any) => boolean, body?: object,
-  { method = 'POST', ms = 20_000 }: { method?: string; ms?: number } = {}) {
-  return call(path, { method, ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) },
-    ms, async (response) => {
-      if (response.status === status) return readJson<T>(response, valid)
-      const error = await response.json().catch(() => null)
-      const code = text(error?.code) ? error.code : text(error?.error) ? error.error : ''
-      if ((response.status >= 400 && response.status < 500 && response.status !== 408) || (response.status === 503 && code)) {
-        throw new MainRefusal(response.status, code, error?.retryable === true,
-          text(error?.detail) ? error.detail : 'the agent refused the request.')
-      }
-      throw new Error(`unconfirmed request (${response.status})`)
-    })
+// A 4xx (except 408), or a typed 503 when not strictRefusal, is the server's answer.
+// Anything else (timeout, network drop, 5xx, 408, malformed success body) leaves the write unconfirmed and throws UnknownWrite.
+async function post<T>(path: string, status: number, valid: (body: any) => boolean, body?: object,
+  { method = 'POST', ms = 20_000, strictRefusal = false }: { method?: string; ms?: number; strictRefusal?: boolean } = {}): Promise<T> {
+  try {
+    return await call(path, { method, ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) },
+      ms, async (response) => {
+        if (response.status === status) return readJson<T>(response, valid)
+        const error = await response.json().catch(() => null)
+        const code = text(error?.code) ? error.code : text(error?.error) ? error.error : ''
+        if (isWriteRefusal(response.status) || (!strictRefusal && response.status === 503 && code)) {
+          throw new MainRefusal(response.status, code, error?.retryable === true,
+            text(error?.detail) ? error.detail : 'the agent refused the request.')
+        }
+        throw new UnknownWrite(new Error(`unconfirmed request (${response.status})`))
+      })
+  } catch (error) {
+    if (error instanceof MainRefusal || error instanceof UnknownWrite) throw error
+    throw new UnknownWrite(error)
+  }
 }
 
 export const readMain = (signal: AbortSignal) => get<MainSnapshot>('/main', signal, (body) => text(body?.conversation_id)
@@ -592,3 +598,278 @@ export const readImprovementCorrections = (
   signal,
   (body) => list(body?.corrections, isImprovementCorrection) && nullableCount(body.next_before),
 )
+
+// ---- personal manager (NM-267): structured people and commitments in agent.db ------------------------------------
+export const personalSourceChannels = ['web', 'imessage', 'email', 'operator'] as const
+export const commitmentDirections = ['operator_to_person', 'person_to_operator'] as const
+export const commitmentStatuses = ['active', 'completed', 'canceled'] as const
+export type PersonalSourceChannel = typeof personalSourceChannels[number]
+export type CommitmentDirection = typeof commitmentDirections[number]
+export type CommitmentStatus = typeof commitmentStatuses[number]
+
+export type PersonRecord = {
+  id: string
+  display_name: string
+  aliases: string[]
+  birthday_month: number | null
+  birthday_day: number | null
+  birthday_year: number | null
+  last_contact_at: string | null
+  last_contact_date: string | null
+  last_contact_source: PersonalSourceChannel | null
+  contact_interval_days: number | null
+  active_commitments: number
+  created_at: string
+  updated_at: string
+  version: number
+}
+
+export type CommitmentRecord = {
+  id: string
+  person_id: string
+  person_name: string
+  direction: CommitmentDirection
+  summary: string
+  due_at: string | null
+  due_date: string | null
+  due_time: string | null
+  review_on: string | null
+  status: CommitmentStatus
+  source_channel: PersonalSourceChannel
+  source_event_id?: string | null
+  completed_at?: string | null
+  created_at?: string
+  updated_at: string
+  version: number
+}
+
+export type PersonDetail = PersonRecord & {
+  commitments: CommitmentRecord[]
+  commitments_truncated: boolean
+  today: string
+}
+
+export type PeoplePage = {
+  people: PersonRecord[]
+  total: number
+  limit: number
+  offset: number
+  next_offset: number | null
+  today: string
+}
+
+export type CommitmentsPage = {
+  commitments: CommitmentRecord[]
+  total: number
+  limit: number
+  offset: number
+  next_offset: number | null
+  today: string
+}
+
+export type DueSoonPersonAlert = {
+  kind: 'birthday' | 'cadence'
+  days_until: number
+  person_id: string
+  display_name: string
+  alias: string | null
+  birthday_month: number | null
+  birthday_day: number | null
+}
+
+export type PeopleDue = {
+  today: string
+  total_people: number
+  total_active_commitments: number
+  people_alerts: DueSoonPersonAlert[]
+  commitments: CommitmentRecord[]
+}
+
+export type PersonCreateInput = {
+  display_name: string
+  aliases?: string[]
+  birthday_month?: number | null
+  birthday_day?: number | null
+  birthday_year?: number | null
+  last_contact_at?: string | null
+  last_contact_date?: string | null
+  contact_interval_days?: number | null
+}
+
+export type PersonUpdatePatch = {
+  display_name?: string
+  aliases?: string[]
+  birthday_month?: number | null
+  birthday_day?: number | null
+  birthday_year?: number | null
+  last_contact_at?: string | null
+  last_contact_date?: string | null
+  contact_interval_days?: number | null
+}
+
+export type CommitmentCreateInput = {
+  person_id: string
+  direction: CommitmentDirection
+  summary: string
+  due_at?: string | null
+  due_date?: string | null
+  due_time?: string | null
+  review_on?: string | null
+}
+
+export type CommitmentUpdatePatch = {
+  summary?: string
+  direction?: CommitmentDirection
+  due_at?: string | null
+  due_date?: string | null
+  due_time?: string | null
+  review_on?: string | null
+  snooze_days?: number
+  status?: 'canceled'
+}
+
+export type PersonDeleteResult = {
+  deleted: true
+  id: string
+  deleted_commitments: number
+  retained_stores: string[]
+  retention_note: string
+}
+
+export type CommitmentDeleteResult = {
+  deleted: true
+  id: string
+  retained_stores: string[]
+  retention_note: string
+}
+
+const nullableRange = (value: unknown, lo: number, hi: number) =>
+  value === null || (count(value) && value >= lo && value <= hi)
+const isSourceChannel = (value: unknown): value is PersonalSourceChannel =>
+  text(value) && (personalSourceChannels as readonly string[]).includes(value)
+const isYmd = (value: unknown): value is string => text(value) && /^\d{4}-\d{2}-\d{2}$/.test(value)
+const isHm = (value: unknown): value is string => text(value) && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)
+const isSignedInt = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value)
+
+const isPerson = (row: any): boolean => text(row?.id) && text(row.display_name)
+  && list(row.aliases, text)
+  && nullableRange(row.birthday_month, 1, 12)
+  && nullableRange(row.birthday_day, 1, 31)
+  && nullableRange(row.birthday_year, 1900, 2100)
+  && (row.last_contact_at === null ? row.last_contact_date === null : (text(row.last_contact_at) && isYmd(row.last_contact_date)))
+  && (row.last_contact_source === null || isSourceChannel(row.last_contact_source))
+  && nullableRange(row.contact_interval_days, 7, 730)
+  && count(row.active_commitments)
+  && text(row.created_at) && text(row.updated_at) && count(row.version) && row.version >= 1
+
+const isCommitmentFields = (row: any): boolean => text(row?.id) && text(row.person_id)
+  && text(row.person_name)
+  && text(row.direction) && (commitmentDirections as readonly string[]).includes(row.direction)
+  && text(row.summary)
+  && (row.due_at === null ? (row.due_date === null && row.due_time === null) : (text(row.due_at) && isYmd(row.due_date) && isHm(row.due_time)))
+  && (row.review_on === null || isYmd(row.review_on))
+  && text(row.status) && (commitmentStatuses as readonly string[]).includes(row.status)
+  && isSourceChannel(row.source_channel)
+  && text(row.updated_at) && count(row.version) && row.version >= 1
+
+const isCommitment = (row: any): boolean => isCommitmentFields(row)
+  && nullableText(row.source_event_id) && nullableText(row.completed_at) && text(row.created_at)
+
+const isDuePersonAlert = (row: any): boolean => (row?.kind === 'birthday' || row?.kind === 'cadence')
+  && isSignedInt(row.days_until) && text(row.person_id) && text(row.display_name) && nullableText(row.alias)
+  && nullableRange(row.birthday_month, 1, 12)
+  && nullableRange(row.birthday_day, 1, 31)
+
+const isPersonDetail = (body: any, id: string): boolean =>
+  isPerson(body) && body.id === id && list(body.commitments, isCommitment)
+  && flag(body.commitments_truncated) && isYmd(body.today)
+
+const peopleRead = <T,>(path: string, signal: AbortSignal, valid: (body: any) => boolean) =>
+  typedRead<T>('/people', path, signal, valid)
+const commitmentsRead = <T,>(path: string, signal: AbortSignal, valid: (body: any) => boolean) =>
+  typedRead<T>('/commitments', path, signal, valid)
+const personalWrite = <T,>(path: string, status: number, valid: (body: any) => boolean, body?: object, method = 'POST') =>
+  post<T>(path, status, valid, body, { method, strictRefusal: true })
+
+export const readPeople = (
+  options: { q?: string; limit?: number; offset?: number } = {},
+  signal: AbortSignal,
+) => peopleRead<PeoplePage>(
+  queryString({ q: options.q, limit: options.limit ?? 100, offset: options.offset }),
+  signal,
+  (body) => list(body?.people, isPerson) && count(body.total) && count(body.limit) && count(body.offset)
+    && (body.next_offset === null || (count(body.next_offset) && body.next_offset > body.offset))
+    && isYmd(body.today),
+)
+
+export const readPeopleDue = (signal: AbortSignal) =>
+  peopleRead<PeopleDue>(
+    '/due',
+    signal,
+    (body) => isYmd(body?.today) && count(body.total_people) && count(body.total_active_commitments)
+      && list(body.people_alerts, isDuePersonAlert)
+      && list(body.commitments, (row) => isCommitmentFields(row) && row.status === 'active'),
+  )
+
+export const readPerson = (id: string, signal: AbortSignal) =>
+  peopleRead<PersonDetail>(`/${encodeURIComponent(id)}`, signal, (body) => isPersonDetail(body, id))
+
+export const createPerson = (id: string, input: PersonCreateInput) =>
+  personalWrite<PersonRecord>('/people', 201, (body) => isPerson(body) && body.id === id, { ...input, create_id: id })
+
+export const updatePerson = (id: string, expectedVersion: number, patch: PersonUpdatePatch) =>
+  personalWrite<PersonRecord>(`/people/${encodeURIComponent(id)}`, 200, (body) => isPerson(body) && body.id === id,
+    { expected_version: expectedVersion, ...patch }, 'PATCH')
+
+export const deletePerson = (id: string, expectedVersion: number) =>
+  personalWrite<PersonDeleteResult>(`/people/${encodeURIComponent(id)}?expected_version=${encodeURIComponent(String(expectedVersion))}`, 200,
+    (body) => body?.deleted === true && body.id === id && count(body.deleted_commitments)
+      && list(body.retained_stores, text) && text(body.retention_note),
+    undefined, 'DELETE')
+
+export const readCommitments = (
+  options: {
+    person_id?: string
+    status?: CommitmentStatus | 'all'
+    direction?: CommitmentDirection
+    due_before?: string
+    review_before?: string
+    limit?: number
+    offset?: number
+  } = {},
+  signal: AbortSignal,
+) => commitmentsRead<CommitmentsPage>(
+  queryString({
+    person_id: options.person_id,
+    status: options.status,
+    direction: options.direction,
+    due_before: options.due_before,
+    review_before: options.review_before,
+    limit: options.limit ?? 100,
+    offset: options.offset,
+  }),
+  signal,
+  (body) => list(body?.commitments, isCommitment) && count(body.total) && count(body.limit) && count(body.offset)
+    && (body.next_offset === null || (count(body.next_offset) && body.next_offset > body.offset))
+    && isYmd(body.today),
+)
+
+export const readCommitment = (id: string, signal: AbortSignal) =>
+  commitmentsRead<CommitmentRecord>(`/${encodeURIComponent(id)}`, signal, (body) => isCommitment(body) && body.id === id)
+
+export const createCommitment = (id: string, input: CommitmentCreateInput) =>
+  personalWrite<CommitmentRecord>('/commitments', 201, (body) => isCommitment(body) && body.id === id, { ...input, create_id: id })
+
+export const updateCommitment = (id: string, expectedVersion: number, patch: CommitmentUpdatePatch) =>
+  personalWrite<CommitmentRecord>(`/commitments/${encodeURIComponent(id)}`, 200, (body) => isCommitment(body) && body.id === id,
+    { expected_version: expectedVersion, ...patch }, 'PATCH')
+
+export const completeCommitment = (id: string, expectedVersion: number) =>
+  personalWrite<CommitmentRecord>(`/commitments/${encodeURIComponent(id)}/complete`, 200,
+    (body) => isCommitment(body) && body.id === id, { expected_version: expectedVersion })
+
+export const deleteCommitment = (id: string, expectedVersion: number) =>
+  personalWrite<CommitmentDeleteResult>(`/commitments/${encodeURIComponent(id)}?expected_version=${encodeURIComponent(String(expectedVersion))}`, 200,
+    (body) => body?.deleted === true && body.id === id
+      && list(body.retained_stores, text) && text(body.retention_note),
+    undefined, 'DELETE')

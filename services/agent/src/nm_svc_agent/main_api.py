@@ -485,6 +485,7 @@ _PERSONAL_STATUS = {
     "prohibited_content": 422,
     "not_found": 404,
     "conflict": 409,
+    "create_id_consumed": 410,
     "ambiguous_target": 409,
     "invalid_state": 409,
     "limit": 409,
@@ -851,21 +852,28 @@ async def people_list(
         if v is not None
     }
     return await asyncio.to_thread(
-        personal_manager.query, req, max_limit=personal_manager.HTTP_MAX_LIST_LIMIT
+        personal_manager.http_query, req, max_limit=personal_manager.HTTP_MAX_LIST_LIMIT
     )
+
+
+@router.get("/people/due")
+async def people_due():
+    return await asyncio.to_thread(personal_manager.due_soon)
 
 
 @router.post("/people", status_code=201)
 async def people_create(request: Request):
     body = await _personal_body(request)
-    prepared = personal_manager.prepare_change(
-        {"op": "person.create", **body}, source_channel="operator"
+    prepared = await asyncio.to_thread(
+        personal_manager.prepare_http_change,
+        {"op": "person.create", **body},
+        source_channel="operator",
     )
     return await _operator_write(
         request,
         "person.create",
         "Create person record (operator)",
-        partial(personal_manager.apply_change, prepared),
+        partial(personal_manager.http_apply_change, prepared),
         read_after="person.list",
     )
 
@@ -873,21 +881,23 @@ async def people_create(request: Request):
 @router.get("/people/{id}")
 async def people_get(id: str):
     return await asyncio.to_thread(
-        personal_manager.query, {"op": "person.get", "id": id}
+        personal_manager.http_query, {"op": "person.get", "id": id}
     )
 
 
 @router.patch("/people/{id}")
 async def people_update(id: str, request: Request):
     body = await _personal_body(request, forbid_id=True)
-    prepared = personal_manager.prepare_change(
-        {"op": "person.update", "id": id, **body}, source_channel="operator"
+    prepared = await asyncio.to_thread(
+        personal_manager.prepare_http_change,
+        {"op": "person.update", "id": id, **body},
+        source_channel="operator",
     )
     return await _operator_write(
         request,
         "person.update",
         "Update person record (operator)",
-        partial(personal_manager.apply_change, prepared),
+        partial(personal_manager.http_apply_change, prepared),
         read_after="person.get",
     )
 
@@ -938,21 +948,23 @@ async def commitments_list(
         if v is not None
     }
     return await asyncio.to_thread(
-        personal_manager.query, req, max_limit=personal_manager.HTTP_MAX_LIST_LIMIT
+        personal_manager.http_query, req, max_limit=personal_manager.HTTP_MAX_LIST_LIMIT
     )
 
 
 @router.post("/commitments", status_code=201)
 async def commitments_create(request: Request):
     body = await _personal_body(request)
-    prepared = personal_manager.prepare_change(
-        {"op": "commitment.create", **body}, source_channel="operator"
+    prepared = await asyncio.to_thread(
+        personal_manager.prepare_http_change,
+        {"op": "commitment.create", **body},
+        source_channel="operator",
     )
     return await _operator_write(
         request,
         "commitment.create",
         "Create commitment record (operator)",
-        partial(personal_manager.apply_change, prepared),
+        partial(personal_manager.http_apply_change, prepared),
         read_after="commitment.list",
     )
 
@@ -960,21 +972,23 @@ async def commitments_create(request: Request):
 @router.get("/commitments/{id}")
 async def commitments_get(id: str):
     return await asyncio.to_thread(
-        personal_manager.query, {"op": "commitment.get", "id": id}
+        personal_manager.http_query, {"op": "commitment.get", "id": id}
     )
 
 
 @router.patch("/commitments/{id}")
 async def commitments_update(id: str, request: Request):
     body = await _personal_body(request, forbid_id=True)
-    prepared = personal_manager.prepare_change(
-        {"op": "commitment.update", "id": id, **body}, source_channel="operator"
+    prepared = await asyncio.to_thread(
+        personal_manager.prepare_http_change,
+        {"op": "commitment.update", "id": id, **body},
+        source_channel="operator",
     )
     return await _operator_write(
         request,
         "commitment.update",
         "Update commitment record (operator)",
-        partial(personal_manager.apply_change, prepared),
+        partial(personal_manager.http_apply_change, prepared),
         read_after="commitment.get",
     )
 
@@ -989,7 +1003,7 @@ async def commitments_complete(id: str, request: Request):
         request,
         "commitment.complete",
         "Complete commitment record (operator)",
-        partial(personal_manager.apply_change, prepared),
+        partial(personal_manager.http_apply_change, prepared),
         read_after="commitment.get",
     )
 

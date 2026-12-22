@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 from unicodedata import category, normalize
+from uuid import UUID
 
 from nm_core.cron import schedule_zone
 from nm_core.db import connect, transaction
@@ -108,6 +109,7 @@ _COMMITMENT_RETENTION_NOTE = (
 
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_TIME_RE = re.compile(r"^\d{2}:\d{2}$")
 _TIMESTAMP_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})$"
 )
@@ -452,6 +454,12 @@ _SCHEMA = (
         CHECK (version >= 1),
         CHECK ((status = 'completed') = (completed_at IS NOT NULL))
     )""",
+    # No foreign key: deleting the record must not release its UUID.
+    """CREATE TABLE IF NOT EXISTS personal_create_ids (
+        family TEXT NOT NULL CHECK (family IN ('people', 'commitments')),
+        id TEXT NOT NULL,
+        PRIMARY KEY (family, id)
+    ) WITHOUT ROWID""",
     # Identity-ready schema reserved for the later email slice (S6); no contact
     # values are accepted or stored in S1.
     """CREATE TABLE IF NOT EXISTS contact_identities (
@@ -504,7 +512,7 @@ class PersonalManagerError(Exception):
 
     `code` is one of: invalid_params, invalid_date, text_too_long,
     unsupported_control, prohibited_content, ambiguous_target, not_found,
-    conflict, invalid_state, limit. `detail` never echoes third-party content.
+    conflict, invalid_state, limit, create_id_consumed. `detail` never echoes third-party content.
     """
 
     def __init__(
@@ -554,6 +562,18 @@ def initialize() -> None:
     with closing(connect("agent")) as db, transaction(db, write=True):
         for statement in _SCHEMA:
             db.execute(statement)
+        # Adopt still-live UUIDs from a previous writer, including after a rollback.
+        for family in ("people", "commitments"):
+            db.executemany(
+                "INSERT OR IGNORE INTO personal_create_ids (family, id) VALUES (?, ?)",
+                (
+                    (family, row[0])
+                    for row in db.execute(
+                        f"SELECT id FROM {family} WHERE length(id)=36"
+                    )
+                    if _is_create_uuid(row[0])
+                ),
+            )
 
 
 def _utc_now(now: datetime | None = None) -> datetime:
@@ -967,6 +987,102 @@ def _clean_date(value: Any, field: str) -> str:
     return parsed.isoformat()
 
 
+def _clean_time(value: Any, field: str) -> tuple[int, int]:
+    if type(value) is not str:
+        raise _param_error(f"params.{field}", f"{field} must be an HH:MM time string.")
+    if len(value) > 16:
+        raise PersonalManagerError("invalid_date", f"{field} must be an HH:MM time.")
+    _check_no_controls(value, field)
+    if not _TIME_RE.fullmatch(value):
+        raise PersonalManagerError("invalid_date", f"{field} must be an HH:MM time.")
+    hour, minute = int(value[:2]), int(value[3:])
+    if hour > 23 or minute > 59:
+        raise PersonalManagerError("invalid_date", f"{field} is not a valid wall time.")
+    return hour, minute
+
+
+def _first_valid_after_gap(naive: datetime, zone: Any, post_utc: datetime) -> datetime:
+    """First valid UTC minute on or after a DST spring-forward skipped wall time."""
+    target = (naive.year, naive.month, naive.day, naive.hour, naive.minute)
+    lo = int(naive.replace(tzinfo=zone, fold=1).astimezone(UTC).timestamp()) // 60
+    hi = int(post_utc.timestamp()) // 60
+    if lo > hi:
+        lo, hi = hi, lo
+    while lo < hi:
+        mid = (lo + hi) // 2
+        local = datetime.fromtimestamp(mid * 60, tz=UTC).astimezone(zone)
+        if (local.year, local.month, local.day, local.hour, local.minute) >= target:
+            hi = mid
+        else:
+            lo = mid + 1
+    return datetime.fromtimestamp(hi * 60, tz=UTC)
+
+
+def host_local_to_utc(
+    ymd: Any,
+    hhmm: Any = None,
+    *,
+    field: str = "date",
+    time_field: str = "time",
+) -> str:
+    """Convert a host-schedule calendar date (and optional HH:MM wall time,
+    defaulting to 12:00 noon) in `schedule_zone()` to an aware UTC ISO-8601
+    timestamp. Skipped DST times move to the first valid minute; repeated times
+    use the first occurrence (`fold=0`)."""
+    parsed = date.fromisoformat(_clean_date(ymd, field))
+    hour, minute = (12, 0) if hhmm is None else _clean_time(hhmm, time_field)
+    zone = schedule_zone()
+    naive = datetime(parsed.year, parsed.month, parsed.day, hour, minute)
+    utc = naive.replace(tzinfo=zone, fold=0).astimezone(UTC)
+    rt = utc.astimezone(zone)
+    if (rt.year, rt.month, rt.day, rt.hour, rt.minute) != (
+        parsed.year,
+        parsed.month,
+        parsed.day,
+        hour,
+        minute,
+    ):
+        utc = _first_valid_after_gap(naive, zone, utc)
+        rt = utc.astimezone(zone)
+    if rt.date() != parsed:
+        raise PersonalManagerError(
+            "invalid_date",
+            f"{field} does not exist as a calendar date in the host schedule zone.",
+        )
+    if not MIN_BIRTHDAY_YEAR <= utc.year <= MAX_BIRTHDAY_YEAR:
+        raise PersonalManagerError(
+            "invalid_date",
+            f"{field} year must be between {MIN_BIRTHDAY_YEAR} and {MAX_BIRTHDAY_YEAR}.",
+        )
+    return _format_utc(utc)
+
+
+def _utc_to_host_date(timestamp: str | None, zone: Any) -> str | None:
+    if timestamp is None:
+        return None
+    return _local_timestamp_date(timestamp, zone).isoformat()
+
+
+def _utc_to_host_time(timestamp: str | None, zone: Any) -> str | None:
+    if timestamp is None:
+        return None
+    local = datetime.fromisoformat(timestamp).astimezone(zone)
+    return f"{local.hour:02d}:{local.minute:02d}"
+
+
+def _enrich_http_person(person: dict[str, Any], zone: Any) -> dict[str, Any]:
+    return person | {
+        "last_contact_date": _utc_to_host_date(person["last_contact_at"], zone)
+    }
+
+
+def _enrich_http_commitment(commitment: dict[str, Any], zone: Any) -> dict[str, Any]:
+    return commitment | {
+        "due_date": _utc_to_host_date(commitment["due_at"], zone),
+        "due_time": _utc_to_host_time(commitment["due_at"], zone),
+    }
+
+
 def _clean_source(source_channel: Any, source_event_id: Any) -> tuple[str, str | None]:
     if type(source_channel) is not str or source_channel not in SOURCE_CHANNELS:
         raise _param_error("source_channel", "Unsupported source_channel.")
@@ -1123,9 +1239,11 @@ def _active_counts(db: Any, person_ids: list[str] | None = None) -> dict[str, in
     return {row["person_id"]: row["total"] for row in rows}
 
 
-def _person_by_id(db: Any, person_id: str) -> Any:
+def _person_by_id(db: Any, person_id: str, *, report_consumed: bool = False) -> Any:
     row = db.execute("SELECT * FROM people WHERE id=?", (person_id,)).fetchone()
     if row is None:
+        if report_consumed:
+            _check_consumed(db, "people", person_id)
         raise PersonalManagerError("not_found", "Person record not found.")
     return row
 
@@ -1151,9 +1269,13 @@ def _person_by_name(db: Any, name: str) -> Any:
     return matches[0]
 
 
-def _commitment_by_id(db: Any, commitment_id: str) -> Any:
+def _commitment_by_id(
+    db: Any, commitment_id: str, *, report_consumed: bool = False
+) -> Any:
     row = db.execute(f"{_COMMITMENT_SELECT} WHERE c.id=?", (commitment_id,)).fetchone()
     if row is None:
+        if report_consumed:
+            _check_consumed(db, "commitments", commitment_id)
         raise PersonalManagerError("not_found", "Commitment record not found.")
     return row
 
@@ -1193,12 +1315,16 @@ def _handle_person_list(params: dict[str, Any], max_limit: int) -> dict[str, Any
     )
 
 
-def _handle_person_get(params: dict[str, Any], _max_limit: int) -> dict[str, Any]:
+def _handle_person_get(
+    params: dict[str, Any], _max_limit: int, *, report_consumed: bool = False
+) -> dict[str, Any]:
     _check_keys(params, frozenset({"id", "name"}))
     person_id, name = _clean_person_ref(
         params, id_key="id", name_key="name", required=True
     )
-    return _query_person_get(person_id=person_id, name=name)
+    return _query_person_get(
+        person_id=person_id, name=name, report_consumed=report_consumed
+    )
 
 
 def _handle_commitment_list(params: dict[str, Any], max_limit: int) -> dict[str, Any]:
@@ -1230,9 +1356,13 @@ def _handle_commitment_list(params: dict[str, Any], max_limit: int) -> dict[str,
     )
 
 
-def _handle_commitment_get(params: dict[str, Any], _max_limit: int) -> dict[str, Any]:
+def _handle_commitment_get(
+    params: dict[str, Any], _max_limit: int, *, report_consumed: bool = False
+) -> dict[str, Any]:
     _check_keys(params, frozenset({"id"}), required=frozenset({"id"}))
-    return _query_commitment_get(_clean_id(params["id"], "id"))
+    return _query_commitment_get(
+        _clean_id(params["id"], "id"), report_consumed=report_consumed
+    )
 
 
 _QUERY_HANDLERS: dict[str, Callable[[dict[str, Any], int], dict[str, Any]]] = {
@@ -1289,10 +1419,12 @@ def _query_person_list(*, q: str | None, limit: int, offset: int) -> dict[str, A
     }
 
 
-def _query_person_get(*, person_id: str | None, name: str | None) -> dict[str, Any]:
+def _query_person_get(
+    *, person_id: str | None, name: str | None, report_consumed: bool
+) -> dict[str, Any]:
     with closing(connect("agent")) as db, transaction(db):
         row = (
-            _person_by_id(db, person_id)
+            _person_by_id(db, person_id, report_consumed=report_consumed)
             if person_id is not None
             else _person_by_name(db, name or "")
         )
@@ -1360,9 +1492,13 @@ def _query_commitment_list(
     }
 
 
-def _query_commitment_get(commitment_id: str) -> dict[str, Any]:
+def _query_commitment_get(
+    commitment_id: str, *, report_consumed: bool
+) -> dict[str, Any]:
     with closing(connect("agent")) as db, transaction(db):
-        return _commitment_view(_commitment_by_id(db, commitment_id))
+        return _commitment_view(
+            _commitment_by_id(db, commitment_id, report_consumed=report_consumed)
+        )
 
 
 # --- Writes -------------------------------------------------------------------
@@ -1558,6 +1694,174 @@ _CHANGE_PREPARERS: dict[
 }
 
 
+def _translate_http_local_dates(command: dict[str, Any]) -> dict[str, Any]:
+    op = command.get("op")
+    translated = dict(command)
+    if op in ("person.create", "person.update") and "last_contact_date" in translated:
+        if "last_contact_at" in translated:
+            raise _param_error(
+                "params",
+                "Provide either last_contact_at or last_contact_date, not both.",
+            )
+        raw_date = translated.pop("last_contact_date")
+        translated["last_contact_at"] = (
+            None
+            if raw_date is None
+            else host_local_to_utc(raw_date, field="last_contact_date")
+        )
+    elif op in ("commitment.create", "commitment.update") and (
+        "due_date" in translated or "due_time" in translated
+    ):
+        if "due_at" in translated:
+            raise _param_error("params", "Provide either due_at or due_date, not both.")
+        has_due_date = "due_date" in translated
+        raw_date = translated.pop("due_date", None)
+        raw_time = translated.pop("due_time", None)
+        if raw_date is None:
+            if not has_due_date or raw_time is not None:
+                raise _param_error("params.due_time", "due_time requires due_date.")
+            translated["due_at"] = None
+        else:
+            translated["due_at"] = host_local_to_utc(
+                raw_date, raw_time, field="due_date", time_field="due_time"
+            )
+    return translated
+
+
+def prepare_http_change(
+    command: dict[str, Any],
+    expected_version: int | None = None,
+    *,
+    source_channel: str = "operator",
+    source_event_id: str | None = None,
+    now: datetime | None = None,
+) -> PreparedChange:
+    """Validate one HTTP write command, converting explicit host-schedule
+    calendar fields (`last_contact_date`, `due_date`, `due_time`) into canonical
+    aware UTC timestamps before delegating to `prepare_change`."""
+    if type(command) is not dict:
+        raise _param_error("params", "Command must be an object.")
+    translated = _translate_http_local_dates(command)
+    record_id = _http_create_id(translated)
+    prepared = prepare_change(
+        translated,
+        expected_version,
+        source_channel=source_channel,
+        source_event_id=source_event_id,
+        now=now,
+    )
+    if record_id is not None:
+        prepared.payload["create_id"] = record_id
+    return prepared
+
+
+def _http_create_id(command: dict[str, Any]) -> str | None:
+    if command.get("op") not in ("person.create", "commitment.create"):
+        return None
+    if "create_id" not in command:
+        return None
+    value = command.pop("create_id")
+    if _is_create_uuid(value):
+        return value
+    raise _param_error("params.create_id", "create_id must be a canonical UUIDv4.")
+
+
+def _is_create_uuid(value: Any) -> bool:
+    if type(value) is not str or len(value) != 36:
+        return False
+    try:
+        parsed = UUID(value)
+    except ValueError:
+        return False
+    return parsed.version == 4 and str(parsed) == value
+
+
+_CreateFamily = Literal["people", "commitments"]
+
+
+def _claim_create_id(db: Any, family: _CreateFamily, record_id: str) -> bool:
+    """True for a first create; commit the claim only with the record insert."""
+    return (
+        db.execute(
+            "INSERT INTO personal_create_ids (family, id) VALUES (?, ?) ON CONFLICT DO NOTHING",
+            (family, record_id),
+        ).rowcount
+        == 1
+    )
+
+
+def _check_consumed(db: Any, family: _CreateFamily, record_id: str) -> None:
+    # Called only on a record miss, in the same snapshot as that read.
+    if db.execute(
+        "SELECT 1 FROM personal_create_ids WHERE family=? AND id=?", (family, record_id)
+    ).fetchone():
+        raise PersonalManagerError(
+            "create_id_consumed", "This create's record was deleted."
+        )
+
+
+def http_query(
+    request: dict[str, Any],
+    *,
+    max_limit: int = HTTP_MAX_LIST_LIMIT,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Execute one HTTP read query and project authoritative host-schedule
+    calendar fields (`today`, `last_contact_date`, `due_date`, `due_time`)
+    without exposing any local timezone identifier."""
+    op = request.get("op") if type(request) is dict else None
+    if op == "person.get":
+        result = _handle_person_get(
+            {k: v for k, v in request.items() if k != "op"},
+            max_limit,
+            report_consumed=True,
+        )
+    elif op == "commitment.get":
+        result = _handle_commitment_get(
+            {k: v for k, v in request.items() if k != "op"},
+            max_limit,
+            report_consumed=True,
+        )
+    else:
+        result = query(request, max_limit=max_limit)
+    zone = schedule_zone()
+    today = _utc_now(now).astimezone(zone).date().isoformat()
+    if op == "person.list":
+        return result | {
+            "people": [_enrich_http_person(p, zone) for p in result["people"]],
+            "today": today,
+        }
+    if op == "person.get":
+        enriched = _enrich_http_person(result, zone)
+        return enriched | {
+            "commitments": [
+                _enrich_http_commitment(c, zone) for c in result["commitments"]
+            ],
+            "today": today,
+        }
+    if op == "commitment.list":
+        return result | {
+            "commitments": [
+                _enrich_http_commitment(c, zone) for c in result["commitments"]
+            ],
+            "today": today,
+        }
+    if op == "commitment.get":
+        return _enrich_http_commitment(result, zone) | {"today": today}
+    return result
+
+
+def http_apply_change(prepared: PreparedChange) -> dict[str, Any]:
+    """Execute one prepared HTTP write and attach host-schedule calendar fields."""
+    result = apply_change(prepared)
+    zone = schedule_zone()
+    if prepared.op in ("person.create", "person.update"):
+        return _enrich_http_person(result, zone)
+    if prepared.op in ("commitment.create", "commitment.update", "commitment.complete"):
+        return _enrich_http_commitment(result, zone)
+    return result
+
+
 def prepare_change(
     command: dict[str, Any],
     expected_version: int | None = None,
@@ -1678,8 +1982,11 @@ def _apply_person_create(
 ) -> dict[str, Any]:
     last_contact_at = payload["last_contact_at"]
     last_contact_source = channel if last_contact_at is not None else None
-    person_id = _new_id("per")
+    person_id = payload.get("create_id") or _new_id("per")
     with closing(connect("agent")) as db, transaction(db, write=True):
+        if "create_id" in payload and not _claim_create_id(db, "people", person_id):
+            row = _person_by_id(db, person_id, report_consumed=True)
+            return _person_view(row, _active_counts(db, [person_id]).get(person_id, 0))
         if db.execute("SELECT count(*) FROM people").fetchone()[0] >= MAX_PEOPLE:
             raise PersonalManagerError("limit", f"At most {MAX_PEOPLE} people records.")
         db.execute(
@@ -1810,7 +2117,7 @@ def _apply_commitment_create(
     now: datetime,
     at: str,
 ) -> dict[str, Any]:
-    commitment_id = _new_id("cmt")
+    commitment_id = payload.get("create_id") or _new_id("cmt")
     due_at = payload["due_at"]
     review_on = payload["review_on"]
     if due_at is None and review_on is None:
@@ -1819,6 +2126,12 @@ def _apply_commitment_create(
         ).isoformat()
 
     with closing(connect("agent")) as db, transaction(db, write=True):
+        if "create_id" in payload and not _claim_create_id(
+            db, "commitments", commitment_id
+        ):
+            return _commitment_view(
+                _commitment_by_id(db, commitment_id, report_consumed=True)
+            )
         if (
             db.execute("SELECT count(*) FROM commitments").fetchone()[0]
             >= MAX_COMMITMENTS
@@ -2122,3 +2435,194 @@ def due(
         )
     signals.sort(key=lambda s: (s.record_type, s.record_id, s.stage))
     return signals
+
+
+# --- Complete HTTP due-soon projection (NM-267 S4) ----------------------------
+
+
+def _due_soon_birthday_days(
+    row: Any, today: date, *, leap_day_policy: str
+) -> int | None:
+    month, day = row["birthday_month"], row["birthday_day"]
+    if month is None or day is None:
+        return None
+    occurrence = birthday_occurrence(
+        month, day, today.year, leap_day_policy=leap_day_policy
+    )
+    if occurrence < today and today.year + 1 <= MAX_BIRTHDAY_YEAR:
+        occurrence = birthday_occurrence(
+            month, day, today.year + 1, leap_day_policy=leap_day_policy
+        )
+    days = (occurrence - today).days
+    return days if 0 <= days <= 14 else None
+
+
+def _due_soon_cadence_days(row: Any, today: date, zone: Any) -> int | None:
+    interval, last_contact = row["contact_interval_days"], row["last_contact_at"]
+    if interval is None or last_contact is None:
+        return None
+    last_date = _local_timestamp_date(last_contact, zone)
+    days = (last_date + timedelta(days=interval) - today).days
+    return days if days <= (7 if interval > 7 else 0) else None
+
+
+def _due_soon_person_alerts(
+    row: Any, today: date, zone: Any, *, leap_day_policy: str
+) -> list[dict[str, Any]]:
+    birthday = _due_soon_birthday_days(row, today, leap_day_policy=leap_day_policy)
+    cadence = _due_soon_cadence_days(row, today, zone)
+    if birthday is None and cadence is None:
+        return []
+    aliases = json.loads(row["aliases_json"])
+    person = {
+        "person_id": row["id"],
+        "display_name": row["display_name"],
+        "alias": aliases[0] if aliases else None,
+    }
+    alerts = []
+    if birthday is not None:
+        alerts.append(
+            person
+            | {
+                "kind": "birthday",
+                "days_until": birthday,
+                "birthday_month": row["birthday_month"],
+                "birthday_day": row["birthday_day"],
+            }
+        )
+    if cadence is not None:
+        alerts.append(
+            person
+            | {
+                "kind": "cadence",
+                "days_until": cadence,
+                "birthday_month": None,
+                "birthday_day": None,
+            }
+        )
+    return alerts
+
+
+def _due_soon_commitment_days(row: Any, today: date, zone: Any) -> int | None:
+    if row["due_at"] is not None:
+        days = (_local_timestamp_date(row["due_at"], zone) - today).days
+        return days if days <= 7 else None
+    if row["review_on"] is not None:
+        days = (date.fromisoformat(row["review_on"]) - today).days
+        return days if days <= 1 else None
+    return None
+
+
+def due_soon(
+    now: datetime | None = None,
+    *,
+    leap_day_policy: str = "march_1",
+) -> dict[str, Any]:
+    """Complete deterministic due-soon projection across all stored people
+    (<= MAX_PEOPLE) and active commitments (<= MAX_COMMITMENTS) in host
+    schedule time (`NM_TZ` or host zone). Read-only; returns only due-soon
+    records and aggregate counts, without exposing local identifiers."""
+    if leap_day_policy not in LEAP_DAY_POLICIES:
+        raise PersonalManagerError("invalid_params", "Unsupported leap_day_policy.")
+    current_time = _utc_now(now)
+    zone = schedule_zone()
+    today = current_time.astimezone(zone).date()
+
+    return _project_due_soon(
+        _read_due_soon_snapshot(today), today, zone, leap_day_policy=leap_day_policy
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _DueSoonSnapshot:
+    total_people: int
+    total_active_commitments: int
+    people: list[Any]
+    commitments: list[Any]
+
+
+def _read_due_soon_snapshot(today: date) -> _DueSoonSnapshot:
+    with closing(connect("agent")) as db, transaction(db):
+        total_people = db.execute("SELECT count(*) FROM people").fetchone()[0]
+        total_active_commitments = db.execute(
+            "SELECT count(*) FROM commitments WHERE status='active'"
+        ).fetchone()[0]
+        person_rows = db.execute(
+            """SELECT id, display_name, aliases_json, birthday_month, birthday_day,
+                      last_contact_at, contact_interval_days
+               FROM people
+               WHERE birthday_month IS NOT NULL
+                  OR (contact_interval_days IS NOT NULL AND last_contact_at IS NOT NULL)
+               """
+        ).fetchall()
+        commitment_rows = db.execute(
+            """SELECT c.id, c.person_id, p.display_name AS person_name, c.direction,
+                      c.summary, c.due_at, c.review_on, c.status, c.source_channel,
+                      c.updated_at, c.version, c.created_at
+               FROM commitments c JOIN people p ON p.id=c.person_id
+               WHERE c.status='active'
+                 AND (c.due_at < ? OR (c.due_at IS NULL AND c.review_on <= ?))""",
+            # A conservative UTC cutoff covers every possible host offset. The
+            # exact local date is checked below before including any row.
+            (
+                (today + timedelta(days=9)).isoformat(),
+                (today + timedelta(days=1)).isoformat(),
+            ),
+        ).fetchall()
+
+    return _DueSoonSnapshot(
+        total_people, total_active_commitments, person_rows, commitment_rows
+    )
+
+
+def _project_due_soon(
+    snapshot: _DueSoonSnapshot, today: date, zone: Any, *, leap_day_policy: str
+) -> dict[str, Any]:
+    people_alerts: list[dict[str, Any]] = []
+    for row in snapshot.people:
+        people_alerts.extend(
+            _due_soon_person_alerts(row, today, zone, leap_day_policy=leap_day_policy)
+        )
+    people_alerts.sort(
+        key=lambda a: (
+            a["days_until"],
+            a["display_name"].casefold(),
+            a["person_id"],
+            0 if a["kind"] == "birthday" else 1,
+        )
+    )
+
+    urgent_commitments: list[tuple[Any, dict[str, Any]]] = []
+    for row in snapshot.commitments:
+        days = _due_soon_commitment_days(row, today, zone)
+        if days is not None:
+            sort_key = (
+                days,
+                0 if row["due_at"] is not None else 1,
+                row["due_at"] or "",
+                row["review_on"] or "",
+                row["created_at"],
+                row["id"],
+            )
+            urgent_commitments.append(
+                (
+                    sort_key,
+                    _enrich_http_commitment(
+                        {
+                            key: value
+                            for key, value in dict(row).items()
+                            if key != "created_at"
+                        },
+                        zone,
+                    ),
+                )
+            )
+    urgent_commitments.sort(key=lambda item: item[0])
+
+    return {
+        "today": today.isoformat(),
+        "total_people": snapshot.total_people,
+        "total_active_commitments": snapshot.total_active_commitments,
+        "people_alerts": people_alerts,
+        "commitments": [item for _, item in urgent_commitments],
+    }
