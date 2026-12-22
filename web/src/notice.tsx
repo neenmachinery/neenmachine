@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { toast, Toaster } from 'sonner'
 
-const noticeAction = 'button ghost flex-none min-h-target-pointer [@media(any-pointer:coarse)]:min-h-target-coarse'
+const noticeAction = 'button ghost flex-none min-h-target-pointer [@media(any-pointer:coarse)]:min-h-target-coarse [@media(any-pointer:coarse)]:min-w-target-coarse'
 
 export function Notices() {
   // Sonner injects unlayered CSS; its container's stacking and font still use its style prop.
