@@ -116,7 +116,17 @@ def bearer(request: Request):
     return digest(match[1])
 
 
+def idempotency_key(request: Request):
+    value = single(request.headers, "idempotency-key")
+    if value is None:
+        return None
+    if not re.fullmatch(ID, value):
+        raise invalid()
+    return value
+
+
 Bearer = Annotated[bytes, Depends(bearer)]
+IdempotencyKey = Annotated[str | None, Depends(idempotency_key)]
 EnrollmentBody = Annotated[Enrollment, Depends(body(Enrollment))]
 JoinBody = Annotated[Join, Depends(body(Join))]
 SendBody = Annotated[Send, Depends(body(Send))]
@@ -264,11 +274,17 @@ def create_app(store=None):
         return store.list_addresses(secret, *page(request, addresses=True))
 
     @api.post("/send", status_code=201)
-    def send(response: Response, secret: Bearer, payload: SendBody):
-        recipient, message = store.send(secret, **payload.model_dump())
-        if recipient is None:
-            response.status_code = 200
-        else:
+    def send(
+        response: Response,
+        secret: Bearer,
+        key: IdempotencyKey,
+        payload: SendBody,
+    ):
+        recipient, status, message = store.send(
+            secret, **payload.model_dump(), idempotency_key=key
+        )
+        response.status_code = status
+        if recipient is not None:
             app.state.notifier.notify(recipient)
         return message
 

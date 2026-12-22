@@ -1,5 +1,6 @@
 """Durable presence, delivery cursors and paired message retention."""
 
+import json
 import secrets
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
@@ -53,6 +54,16 @@ CREATE TABLE IF NOT EXISTS replay (
 );
 CREATE INDEX IF NOT EXISTS replay_recipient ON replay(recipient, cursor);
 CREATE INDEX IF NOT EXISTS replay_expiry ON replay(expires_at, cursor);
+CREATE TABLE IF NOT EXISTS send_receipts (
+    sender INTEGER NOT NULL REFERENCES recipient_cursors(key),
+    key TEXT NOT NULL,
+    message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    status INTEGER NOT NULL,
+    response_json TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (sender, key)
+);
+CREATE INDEX IF NOT EXISTS send_receipts_message ON send_receipts(message_id);
 CREATE VIEW IF NOT EXISTS presence AS
     SELECT j.rowid AS position, j.id, j.secret, j.address, j.lease_expires_at,
         j.highest_issued_cursor, j.recipient, c.machine_id, c.session_id,
@@ -257,39 +268,110 @@ class Store:
             )
         return join, expiry
 
-    def send(self, secret, *, id, to, kind, title, body, in_reply_to):
+    @staticmethod
+    def _delete_expired(db, message_id, now):
+        db.execute(
+            "DELETE FROM replay WHERE message_id = ? AND expires_at <= ?",
+            (message_id, now),
+        )
+        db.execute(
+            "DELETE FROM messages WHERE id = ? AND expires_at <= ?",
+            (message_id, now),
+        )
+
+    @staticmethod
+    def _check_capacity(db, added):
+        if (
+            db.execute(
+                "SELECT (SELECT count(*) FROM messages) + (SELECT count(*) FROM replay) "
+                "+ (SELECT count(*) FROM send_receipts)"
+            ).fetchone()[0]
+            + added
+            > CAP
+        ):
+            raise RelayError(503, "capacity")
+
+    def send(
+        self,
+        secret,
+        *,
+        id,
+        to,
+        kind,
+        title,
+        body,
+        in_reply_to,
+        idempotency_key=None,
+    ):
         content = (to, kind, title, body, in_reply_to)
+        request_fields = (id, *content)
         with self._transaction(write=True, prune=True) as (db, now):
             sender = self._join(db, now, secret)
+            expired_receipt_id = None
+            if idempotency_key is not None:
+                receipt = db.execute(
+                    'SELECT r.status, r.response_json, m.id, m."to", m.kind, m.title, '
+                    "m.body, m.in_reply_to, m.expires_at "
+                    "FROM send_receipts r JOIN messages m ON m.id = r.message_id "
+                    "WHERE r.sender = ? AND r.key = ?",
+                    (sender["recipient"], idempotency_key),
+                ).fetchone()
+                if receipt is not None:
+                    if receipt["expires_at"] > now:
+                        stored_fields = (
+                            receipt["id"],
+                            receipt["to"],
+                            receipt["kind"],
+                            receipt["title"],
+                            receipt["body"],
+                            receipt["in_reply_to"],
+                        )
+                        if stored_fields != request_fields:
+                            raise RelayError(409, "idempotency_conflict")
+                        return (
+                            None,
+                            receipt["status"],
+                            json.loads(receipt["response_json"]),
+                        )
+                    expired_receipt_id = receipt["id"]
             existing = db.execute(
-                'SELECT sender, "to", kind, title, body, in_reply_to, expires_at FROM messages WHERE id = ? AND expires_at > ?',
+                'SELECT sender, "to", kind, title, body, in_reply_to, expires_at '
+                "FROM messages WHERE id = ? AND expires_at > ?",
                 (id, now),
             ).fetchone()
             if existing is not None:
                 if tuple(existing)[:-1] != (sender["recipient"], *content):
                     raise RelayError(409, "id_conflict")
-                return None, record({"id": id, "expires_at": existing["expires_at"]})
+                result = record({"id": id, "expires_at": existing["expires_at"]})
+                if idempotency_key is not None:
+                    if expired_receipt_id is not None:
+                        self._delete_expired(db, expired_receipt_id, now)
+                    self._check_capacity(db, 1)
+                    db.execute(
+                        "INSERT INTO send_receipts (sender, key, message_id, status, response_json, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            sender["recipient"],
+                            idempotency_key,
+                            id,
+                            200,
+                            json.dumps(result, separators=(",", ":")),
+                            now,
+                        ),
+                    )
+                return None, 200, result
             target = db.execute(
                 f"SELECT recipient, session_id FROM presence WHERE address = ? AND {ACTIVE}",
                 (to, now),
             ).fetchone()
             if target is None:
                 raise RelayError(409, "recipient_not_joined")
-            db.execute(
-                "DELETE FROM replay WHERE message_id = ? AND expires_at <= ?", (id, now)
-            )
-            db.execute(
-                "DELETE FROM messages WHERE id = ? AND expires_at <= ?", (id, now)
-            )
-            if (
-                db.execute(
-                    "SELECT (SELECT count(*) FROM messages) + (SELECT count(*) FROM replay)"
-                ).fetchone()[0]
-                + 2
-                > CAP
-            ):
-                raise RelayError(503, "capacity")
+            self._delete_expired(db, id, now)
+            if expired_receipt_id is not None and expired_receipt_id != id:
+                self._delete_expired(db, expired_receipt_id, now)
+            self._check_capacity(db, 3 if idempotency_key is not None else 2)
             expiry = now + TTL
+            result = record({"id": id, "expires_at": expiry})
             db.execute(
                 f"INSERT INTO messages (sender, {MESSAGE_FIELDS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
@@ -311,7 +393,20 @@ class Store:
                 "INSERT INTO replay (recipient, message_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
                 (target["recipient"], id, now, expiry),
             )
-        return target["recipient"], record({"id": id, "expires_at": expiry})
+            if idempotency_key is not None:
+                db.execute(
+                    "INSERT INTO send_receipts (sender, key, message_id, status, response_json, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        sender["recipient"],
+                        idempotency_key,
+                        id,
+                        201,
+                        json.dumps(result, separators=(",", ":")),
+                        now,
+                    ),
+                )
+        return target["recipient"], 201, result
 
     def ack(self, secret, cursor):
         with self._transaction(write=True, prune=True) as (db, now):
