@@ -26,6 +26,13 @@ from .errors import (
 from .intake import parse_intake_request, read_bounded_body, validate_magic_bytes
 from .keychain import default_key_adapter
 from .keys import KeyAdapter
+from .ocr import OCRBackend
+from .processor import ClassifierFn, DocumentProcessor
+from .runner import (
+    DEFAULT_ERROR_BACKOFF_SECONDS,
+    DEFAULT_POLL_INTERVAL_SECONDS,
+    ProcessingRunner,
+)
 from .store import DocumentStore
 
 _LOG = logging.getLogger("nm_core.documents")
@@ -160,16 +167,37 @@ def create_app(
     *,
     key_adapter: KeyAdapter | None = None,
     db_path: Path | None = None,
+    ocr_backend: OCRBackend | None = None,
+    classifier: ClassifierFn | None = None,
+    poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
+    error_backoff_seconds: float = DEFAULT_ERROR_BACKOFF_SECONDS,
 ) -> FastAPI:
     adapter = key_adapter if key_adapter is not None else default_key_adapter()
     store = DocumentStore(key_adapter=adapter, db_path=db_path)
+    processor = DocumentProcessor(
+        store,
+        ocr_backend=ocr_backend,
+        classifier=classifier,
+    )
+    runner = ProcessingRunner(
+        processor,
+        poll_interval_seconds=poll_interval_seconds,
+        error_backoff_seconds=error_backoff_seconds,
+    )
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI):
+    async def lifespan(_app: FastAPI):
         await asyncio.to_thread(store.initialize)
-        app.state.store = store
         async with scheduled(manifest):
-            yield
+            readiness = await asyncio.to_thread(store.readiness)
+            if readiness == "ready":
+                runner.start()
+            else:
+                _LOG.info("documents: runner_disabled readiness=%s", readiness)
+            try:
+                yield
+            finally:
+                await asyncio.to_thread(runner.stop)
 
     application = FastAPI(
         lifespan=lifespan,
@@ -178,6 +206,9 @@ def create_app(
         openapi_url=None,
         redirect_slashes=False,
     )
+    application.state.store = store
+    application.state.processor = processor
+    application.state.runner = runner
     install_guard(application, manifest.name)
     application.add_middleware(_NoStoreMiddleware)
     _register_exception_handlers(application)
@@ -203,6 +234,8 @@ def create_app(
             source_kind=params.source,
             source_ref=params.external_id,
         )
+        if receipt.created:
+            runner.wake()
         return JSONResponse(
             {"id": receipt.id, "status": "processing"},
             status_code=202,

@@ -163,3 +163,10 @@ class ProcessingError(VaultError):
         if type(code) is not str or code not in PROCESSING_ERROR_CODES:
             raise ValueError("unsupported processing error code")
         super().__init__(code)
+
+
+class ProcessingCancelledError(VaultError):
+    """Operational cancellation signal; never persisted as a failure code."""
+
+    def __init__(self) -> None:
+        super().__init__("processing_cancelled")

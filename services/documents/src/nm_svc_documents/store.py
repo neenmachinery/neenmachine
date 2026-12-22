@@ -1141,22 +1141,32 @@ class DocumentStore:
             )
         return tuple(recovered)
 
+    def try_recover_running_jobs(self) -> tuple[RecoveredJob, ...] | None:
+        """Atomically repair orphaned running jobs when the worker lease is free.
+
+        Returns `None` without mutating the database if a live worker or recovery
+        operation currently holds the DB-scoped cross-process worker lease.
+        Otherwise repairs every `running` job: jobs below `MAX_JOB_ATTEMPTS`
+        return to `pending` (`documents.state='processing'`); jobs at or above
+        `MAX_JOB_ATTEMPTS` transition to terminal `failed`
+        (`documents.state='failed'`, `review_state='pending'`). Records only the
+        fixed content-free code `worker_interrupted`.
+        """
+        with self.try_worker_lease() as acquired:
+            if not acquired:
+                return None
+            return self._recover_running_jobs_leased()
+
     def recover_running_jobs(self) -> tuple[RecoveredJob, ...]:
         """Atomically repair orphaned running jobs when no live worker owns the lease.
 
         Acquires the DB-scoped exclusive nonblocking cross-process worker lease
         shared with `DocumentProcessor.run_one()`. Returns `()` without mutating
         the database if a live worker or recovery operation currently holds the
-        lease. Jobs below `MAX_JOB_ATTEMPTS` return to `pending`
-        (`documents.state='processing'`); jobs at or above `MAX_JOB_ATTEMPTS`
-        transition to terminal `failed` (`documents.state='failed'`,
-        `review_state='pending'`). Records only the fixed content-free code
-        `worker_interrupted`.
+        lease.
         """
-        with self.try_worker_lease() as acquired:
-            if not acquired:
-                return ()
-            return self._recover_running_jobs_leased()
+        recovered = self.try_recover_running_jobs()
+        return () if recovered is None else recovered
 
     def complete_job(
         self,
@@ -1325,20 +1335,13 @@ class DocumentStore:
         )
         return result
 
-    def release_job_on_conflict(
+    def _release_claimed_job(
         self,
         doc_id: str,
         *,
         expected_attempts: int,
+        reason: Literal["conflict", "cancelled"],
     ) -> JobRecord:
-        """Atomically release a claimed running job after a version/publish conflict.
-
-        Requeues `document_jobs` to `pending`, clears `started_at`, and decrements
-        `attempts` by 1 (bounded at 0) under `BEGIN IMMEDIATE` CAS on
-        `(state='running', attempts=expected_attempts)`. Never modifies
-        `documents`, preserving concurrent operator updates verbatim. Raises
-        `JobConflictError` if the job row no longer matches the expected claim.
-        """
         if type(doc_id) is not str or not _DOC_ID_RE.fullmatch(doc_id):
             raise JobConflictError()
         if type(expected_attempts) is not int or expected_attempts < 0:
@@ -1366,12 +1369,51 @@ class DocumentStore:
             released = _row_job(self._fetch_job_row(db, doc_id))
 
         _LOG.info(
-            "documents: job_released doc_id=%s job_state=%s attempts=%d",
+            "documents: job_released doc_id=%s reason=%s job_state=%s attempts=%d",
             released.document_id,
+            reason,
             released.state,
             released.attempts,
         )
         return released
+
+    def release_job_on_conflict(
+        self,
+        doc_id: str,
+        *,
+        expected_attempts: int,
+    ) -> JobRecord:
+        """Atomically release a claimed running job after a version/publish conflict.
+
+        Requeues `document_jobs` to `pending`, clears `started_at`, and decrements
+        `attempts` by 1 (bounded at 0) under `BEGIN IMMEDIATE` CAS on
+        `(state='running', attempts=expected_attempts)`. Never modifies
+        `documents`, preserving concurrent operator updates verbatim. Raises
+        `JobConflictError` if the job row no longer matches the expected claim.
+        """
+        return self._release_claimed_job(
+            doc_id,
+            expected_attempts=expected_attempts,
+            reason="conflict",
+        )
+
+    def release_job_on_cancel(
+        self,
+        doc_id: str,
+        *,
+        expected_attempts: int,
+    ) -> JobRecord:
+        """Atomically release a claimed running job on operational cancellation.
+
+        Requeues `document_jobs` to `pending`, clears `started_at`, and decrements
+        `attempts` by 1 (bounded at 0) under `BEGIN IMMEDIATE` CAS without
+        touching `documents` or recording any failure code.
+        """
+        return self._release_claimed_job(
+            doc_id,
+            expected_attempts=expected_attempts,
+            reason="cancelled",
+        )
 
     def open_document(self, doc_id: str) -> DocumentRecord:
         """Decrypt all fields of a document atomically; fail closed on any tampering."""
