@@ -76,8 +76,8 @@ export function StoreSeparationBar({ onOpenSavedGroup, compact = false }: {
   onOpenSavedGroup: (group: 'people' | 'commitments') => void
   compact?: boolean
 }) {
-  return <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-line-soft bg-stripe px-gutter py-2 font-mono text-xs">
-    <p className="m-0 min-w-0 flex-1 text-muted wrap-anywhere">
+  return <div className="flex min-w-0 flex-col gap-x-4 gap-y-1 border-b border-line-soft bg-stripe px-gutter py-2 font-mono text-xs min-[701px]:flex-row min-[701px]:flex-wrap min-[701px]:items-center min-[701px]:justify-between">
+    <p className="m-0 min-w-0 text-muted wrap-anywhere min-[701px]:flex-1">
       <span className="font-medium text-fg">reminders and dates</span>
       {' · '}
       {compact
