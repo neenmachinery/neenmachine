@@ -62,6 +62,7 @@ INGEST_KINDS = {
     "relay": ("message_received",),
     "webhook": ("webhook_received",),
     "email": ("email_received",),
+    "documents": ("document_failed", "expiry_due", "tax_packet_due"),
 }
 
 

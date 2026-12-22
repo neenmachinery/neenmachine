@@ -1592,24 +1592,36 @@ def test_out_of_scope_routes_do_not_exist_and_return_no_store_fixed_errors(
     with TestClient(app) as client:
         app.state.store.acknowledge_recovery()
 
-        r_list = client.get(INTAKE_URL)
+        r_put = client.put(INTAKE_URL)
         _assert_fixed_error_response(
-            r_list, status_code=405, expected_code="method_not_allowed"
+            r_put, status_code=405, expected_code="method_not_allowed"
         )
-        assert "POST" in (r_list.headers.get("allow") or "")
+        allow = {part.strip() for part in (r_put.headers.get("allow") or "").split(",")}
+        assert {"GET", "POST"} <= allow
 
         r_detail = client.get(f"{INTAKE_URL}/doc_" + "0" * 32)
         _assert_fixed_error_response(
-            r_detail, status_code=404, expected_code="not_found"
+            r_detail, status_code=404, expected_code="document_not_found"
         )
 
         r_raw = client.get(f"{INTAKE_URL}/doc_" + "0" * 32 + "/raw")
-        _assert_fixed_error_response(r_raw, status_code=404, expected_code="not_found")
+        _assert_fixed_error_response(
+            r_raw, status_code=404, expected_code="document_not_found"
+        )
 
         r_hello = client.get("/documents/api/hello")
         _assert_fixed_error_response(
             r_hello, status_code=404, expected_code="not_found"
         )
+
+        for bad_tax_path in (
+            "/documents/api/tax",
+            "/documents/api/tax/2025/download",
+        ):
+            r_tax = client.get(bad_tax_path)
+            _assert_fixed_error_response(
+                r_tax, status_code=404, expected_code="not_found"
+            )
 
         # Trailing slash is not redirected (redirect_slashes=False).
         r_slash = client.post(

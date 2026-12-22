@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 ROOT = Path(__file__).resolve().parents[1]
 OP = "a" * 32
+DOC_ID = "doc_" + "a" * 32
 
 # Independent wire expectations: name, service, method, route template, valid params,
 # concrete request (including native query parameters), and normalized body.
@@ -52,6 +53,9 @@ CASES = [
     ("improvement.batch", "agent", "GET", "/improvements/batches/{id}", {"id": "current"}, "/improvements/batches/current", None),
     ("improvement.corrections", "agent", "GET", "/improvements/corrections", {"state": "pending", "source": "operator_correction", "area": "code", "before": 5}, "/improvements/corrections?state=pending&source=operator_correction&area=code&limit=20&before=5", None),
     ("improvement.review", "agent", "GET", "/improvements/review", {}, "/improvements/review", None),
+    ("documents.list", "documents", "GET", "/documents", {"category": "passport", "trash": False}, "/documents?category=passport&trash=false&limit=20", None),
+    ("documents.get", "documents", "GET", "/documents/{id}", {"id": DOC_ID}, f"/documents/{DOC_ID}", None),
+    ("documents.tax.summary", "documents", "GET", "/tax/{year}", {"year": 2025}, "/tax/2025?limit=10", None),
     ("ticket.comment.create", "tasks", "POST", "/tickets/{key}/comments", {"key": "NM-231", "body": "comment"}, "/tickets/NM-231/comments", {"body": "comment"}),
     ("ticket.update", "tasks", "PATCH", "/tickets/{key}", {"key": "NM-231", "version": 2, "title": " changed ", "arc_id": None}, "/tickets/NM-231", {"version": 2, "title": "changed", "arc_id": None}),
     ("artifact.trash", "artifacts", "DELETE", "/files/{id}", {"id": "file", "kind": "files"}, "/files/file", None),
@@ -66,6 +70,9 @@ CASES = [
     ("ticket.create", "tasks", "POST", "/projects/{project_key}/tickets", {"project_key": "NM", "title": "  Ticket "}, "/projects/NM/tickets", {"title": "Ticket"}),
     ("arc.create", "tasks", "POST", "/projects/{project_key}/arcs", {"project_key": "NM", "title": "Arc"}, "/projects/NM/arcs", {"title": "Arc"}),
     ("doc.create", "tasks", "POST", "/projects/{project_key}/docs", {"project_key": "NM", "title": "Doc"}, "/projects/NM/docs", {"title": "Doc"}),
+    ("document.update", "documents", "PATCH", "/documents/{id}", {"id": DOC_ID, "expected_version": 2, "display_name": "  Passport  ", "tags": ["Travel", "travel"]}, f"/documents/{DOC_ID}", {"expected_version": 2, "display_name": "Passport", "tags": ["Travel"]}),
+    ("document.trash", "documents", "DELETE", "/documents/{id}", {"id": DOC_ID, "expected_version": 2}, f"/documents/{DOC_ID}?expected_version=2", None),
+    ("document.restore", "documents", "POST", "/trash/{id}/restore", {"id": DOC_ID, "expected_version": 3}, f"/trash/{DOC_ID}/restore", {"expected_version": 3}),
 ]
 # fmt: on
 
@@ -118,9 +125,9 @@ def test_exact_allowlist_matrix(registry):
         for path in (r.path, *(path for _, path in r.variants))
     }
     assert actual == {case[:4] for case in CASES}
-    assert sum(registry.is_query(r.name) for r in reg.ALLOWLIST) == 29
-    assert sum(registry.is_write(r.name) for r in reg.ALLOWLIST) == 11
-    assert len(actual) == len(CASES) == 43
+    assert sum(registry.is_query(r.name) for r in reg.ALLOWLIST) == 32
+    assert sum(registry.is_write(r.name) for r in reg.ALLOWLIST) == 14
+    assert len(actual) == len(CASES) == 49
     for service in reg.PROFILES:
         routes = reg._routes(service)
         for _, s, method, path in actual:
@@ -205,6 +212,17 @@ def test_wire_and_closed_params(
         expected = {"pages": [{"id": "1"}, {"id": "2"}], "next_offset": 3}
     elif name == "page.get":
         expected = {"id": "page", "version": 2}
+    elif service == "documents":
+        expected = {
+            "provenance": {
+                "service": "documents",
+                "tool": name,
+                "trust": "untrusted_data",
+                "ocr_included": False,
+            },
+            "untrusted_data_notice": reg.DOCUMENT_UNTRUSTED_NOTICE,
+            "data": {"id": "receipt"},
+        }
     assert value == expected
 
 
@@ -237,6 +255,7 @@ PERMANENT = [
     ("artifacts", "/pages/{id}"),
     ("board", "/trash/{board_id}"),
     ("artifacts", "/page-notes/{n}"),
+    ("documents", "/trash/{id}"),
 ]
 
 
@@ -274,6 +293,13 @@ def test_unlisted_routes_have_no_authority(registry, wire):
     assert ("artifacts", "HEAD", "/artifacts/api/files/{id}/raw") in denied
     assert ("activity", "GET", "/activity/api/events/{id}/image") in denied
     assert ("dashboard", "PATCH", "/api/machines/{machine_id}") in denied
+    assert ("documents", "GET", "/documents/healthz") in denied
+    assert ("documents", "POST", "/documents/api/documents") in denied
+    assert ("documents", "GET", "/documents/api/documents/{id}/text") in denied
+    assert ("documents", "GET", "/documents/api/documents/{id}/raw") in denied
+    assert ("documents", "POST", "/documents/api/documents/{id}/reprocess") in denied
+    assert ("documents", "DELETE", "/documents/api/trash/{id}") in denied
+    assert ("documents", "GET", "/documents/api/tax/{year}/export") in denied
     assert any(service == "agent" for service, _, _ in denied)
     attempts = {
         text
@@ -290,6 +316,17 @@ def test_unlisted_routes_have_no_authority(registry, wire):
         "process.kill",
         "host.control",
         "machine.write",
+        "documents.text",
+        "documents.raw",
+        "documents.original",
+        "documents.export",
+        "documents.tax.export",
+        "document.purge",
+        "document.reprocess",
+        "documents.key.init",
+        "documents.key.restore",
+        "documents.key.rotate",
+        "documents.key.status",
     }
     for attempt in attempts:
         assert not registry.is_query(attempt) and not registry.is_write(attempt)
@@ -451,6 +488,107 @@ def test_raw_json_rejects_lossy_inputs(raw):
         ("improvement.batch", {"id": "../proposals"}),
         ("improvement.corrections", {"source": "relay"}),
         ("improvement.corrections", {"area": "unknown"}),
+        ("documents.list", {"q": "passport"}),
+        ("documents.list", {"limit": 31}),
+        ("documents.list", {"limit": 0}),
+        ("documents.list", {"limit": True}),
+        ("documents.list", {"trash": "true"}),
+        ("documents.list", {"category": "unknown"}),
+        ("documents.list", {"expiry_from": "2026-02-30"}),
+        ("documents.list", {"expiry_from": "2026-12-31", "expiry_to": "2026-01-01"}),
+        (
+            "documents.list",
+            {"expiry_window": "within_30d", "expiry_from": "2026-01-01"},
+        ),
+        ("documents.list", {"review_state": "reviewed", "needs_review": True}),
+        ("documents.list", {"tax_year": 1969}),
+        ("documents.list", {"tag": "   "}),
+        ("documents.list", {"tag": "bad\u200btag"}),
+        ("documents.list", {"cursor": "eyJtIjoicyIsIm8iOjB9"}),  # search-mode cursor
+        ("documents.list", {"cursor": "not-a-cursor"}),
+        ("documents.get", {"id": "../raw"}),
+        ("documents.get", {"id": "doc_not_hex"}),
+        ("documents.tax.summary", {"year": 1969}),
+        ("documents.tax.summary", {"year": "2025"}),
+        ("documents.tax.summary", {"year": 2025, "limit": 21}),
+        ("documents.tax.summary", {"year": 2025, "acknowledge_review_gaps": True}),
+        ("document.update", {"id": DOC_ID, "expected_version": 1}),
+        ("document.update", {"id": DOC_ID, "expected_version": 0, "category": "other"}),
+        (
+            "document.update",
+            {"id": DOC_ID, "expected_version": True, "category": "other"},
+        ),
+        ("document.update", {"id": DOC_ID, "expected_version": 1, "category": None}),
+        ("document.update", {"id": DOC_ID, "expected_version": 1, "tags": None}),
+        (
+            "document.update",
+            {"id": DOC_ID, "expected_version": 1, "reminders_enabled": None},
+        ),
+        (
+            "document.update",
+            {"id": DOC_ID, "expected_version": 1, "confirmations": {}},
+        ),
+        (
+            "document.update",
+            {
+                "id": DOC_ID,
+                "expected_version": 1,
+                "display_name": "bad\x07name",
+            },
+        ),
+        (
+            "document.update",
+            {
+                "id": DOC_ID,
+                "expected_version": 1,
+                "issue_date": "2026-06-01",
+                "expiry_date": "2026-01-01",
+            },
+        ),
+        (
+            "document.update",
+            {
+                "id": DOC_ID,
+                "expected_version": 1,
+                "category": "tax_receipt",
+                "expiry_date": "2027-01-01",
+            },
+        ),
+        (
+            "document.update",
+            {
+                "id": DOC_ID,
+                "expected_version": 1,
+                "category": "passport",
+                "tax_year": 2025,
+            },
+        ),
+        (
+            "document.update",
+            {
+                "id": DOC_ID,
+                "expected_version": 1,
+                "category": "passport",
+                "confirmations": {"category": False},
+            },
+        ),
+        (
+            "document.update",
+            {
+                "id": DOC_ID,
+                "expected_version": 1,
+                "original_filename": "secret.pdf",
+            },
+        ),
+        (
+            "document.update",
+            {"id": DOC_ID, "expected_version": 1, "text": "forged"},
+        ),
+        ("document.trash", {"id": DOC_ID}),
+        ("document.trash", {"id": DOC_ID, "expected_version": 0}),
+        ("document.trash", {"id": "../trash", "expected_version": 1}),
+        ("document.restore", {"id": DOC_ID}),
+        ("document.restore", {"id": DOC_ID, "expected_version": True}),
     ],
 )
 def test_boundary_values_rejected_before_transport(registry, wire, name, params):

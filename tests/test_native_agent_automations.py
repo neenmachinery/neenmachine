@@ -238,6 +238,11 @@ def test_builtin_keeps_an_existing_watcher_of_the_same_name(store):
         ({"source": "agent", "kind": "improvement_applied"}, None),
         ({"source": "agent", "kind": "improvement_failed"}, None),
         ({"source": "agent", "kind": "improvement_rolled_back"}, None),
+        ({"source": "documents", "kind": "expiry_due"}, "documents-reminders"),
+        ({"source": "documents", "kind": "document_failed"}, "documents-reminders"),
+        ({"source": "documents", "kind": "tax_packet_due"}, "documents-reminders"),
+        ({"source": "documents", "kind": "other_kind"}, None),
+        ({"source": "agent", "kind": "expiry_due"}, None),
     ],
 )
 def test_builtin_filters(event, hit):
@@ -295,6 +300,54 @@ def test_edited_failure_alerts_are_never_overwritten(store):
     upgraded = watchers.get(ci["id"])
     assert upgraded["open_key"] is not None and upgraded["enabled"] is False
     assert upgraded["version"] == paused["version"] + 1
+
+
+def test_documents_reminders_builtin_is_filter_only_and_preserves_edits_and_deletions(
+    store,
+):
+    created = automations.install_builtins()
+    assert "documents-reminders" in created
+    docs_watcher = builtin_names()["documents-reminders"]
+    assert docs_watcher["created_by"] == "operator"
+    assert docs_watcher["enabled"] is True
+    assert docs_watcher["filter"] == {
+        "source": "documents",
+        "kinds": ["expiry_due", "document_failed", "tax_packet_due"],
+        "match": {},
+        "exclude": {},
+    }
+    assert docs_watcher["judge"] is None
+    assert docs_watcher["open_key"] is None
+
+    # Operator edit is preserved across restarts/re-installs.
+    edited = watchers.update(
+        docs_watcher["id"],
+        docs_watcher["version"],
+        {
+            "name": "documents-reminders",
+            "filter": {"source": "documents", "kinds": ["expiry_due"]},
+        },
+    )
+    assert automations.install_builtins() == []
+    assert watchers.get(docs_watcher["id"]) == edited
+
+    # Operator deletion is respected: deleted built-in is never recreated.
+    watchers.delete(edited["id"], edited["version"])
+    assert automations.install_builtins() == []
+    assert "documents-reminders" not in builtin_names()
+
+
+def test_documents_reminders_builtin_preserves_preexisting_same_name_watcher(store):
+    existing = watchers.create(
+        {
+            "name": "documents-reminders",
+            "filter": {"source": "documents", "kinds": ["document_failed"]},
+        },
+        created_by="operator",
+    )
+    created = automations.install_builtins()
+    assert "documents-reminders" not in created
+    assert watchers.get(existing["id"]) == existing
 
 
 def test_weekly_improvement_review_schedule_is_idempotent_per_local_week(store):

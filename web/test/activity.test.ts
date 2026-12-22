@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { kindLabel } from '../src/activityKinds'
 import { diffLines } from '../src/highlight'
 import { listSkips, stepTo } from '../src/ListDetail'
 import { applyChanges, selectRow } from '../src/urlParams'
@@ -178,4 +179,10 @@ test('timeline keeps a failed load failed while it retries, so the retry button 
   expect(state).toEqual({ query: 'a', pending: { before: '5' }, failed: true })
   state = timeline(state, { type: 'loaded', query: 'a', before: '5', page: { events: [], next: null } })
   expect(state.failed).toBe(false)
+})
+
+test('activity kind labels include the documents reminder and failure kinds', () => {
+  expect(kindLabel('document_failed')).toBe('document failed')
+  expect(kindLabel('expiry_due')).toBe('document expiry due')
+  expect(kindLabel('tax_packet_due')).toBe('tax packet due')
 })

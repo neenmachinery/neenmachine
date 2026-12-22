@@ -2339,3 +2339,275 @@ def test_processor_conflict_when_release_itself_conflicts_fails_closed(
         assert opened.summary.version == 1
         assert opened.metadata == {"display_name": "v1"}
     assert processor.run_one() is None
+
+
+# ---------------------------------------------------------------------------
+# 10. R1 reprocess preservation, retry budget, cancellation, restart & trash race
+# ---------------------------------------------------------------------------
+
+
+def test_reprocess_preserves_confirmed_fields_replaces_index_and_blocks_incompatible_proposals(
+    tmp_path,
+):
+    from nm_svc_documents import DocumentStateError
+
+    db_path = tmp_path / "r1-reprocess-preserve.db"
+    store, _ = _make_ready_store(b"r1-reproc-preserve", db_path=db_path)
+
+    # Initial ingest + process with passport OCR text.
+    receipt = store.ingest(
+        CANARY_ORIGINAL,
+        mime="application/pdf",
+        source_kind="web",
+        metadata={
+            "display_name": "Original Passport Title",
+            "original_filename": CANARY_FILENAME,
+        },
+    )
+    proc_v1 = DocumentProcessor(
+        store,
+        ocr_backend=FakeOCRBackend({"application/pdf": PASSPORT_OCR_TEXT}),
+    )
+    out1 = proc_v1.run_one()
+    assert out1 is not None and out1.document_state == "ready"
+    assert [i.id for i in store.list_documents({"q": CANARY_PASSPORT_TOKEN}).items] == [
+        receipt.id
+    ]
+
+    # Operator overrides category='other', clears expiry_date=None (explicitly confirmed absent),
+    # sets issue_date='2022-02-02', adds tags, disables reminders.
+    corrected = store.correct_document(
+        receipt.id,
+        expected_version=out1.document_version,
+        correction={
+            "display_name": "Confirmed Manual Note",
+            "category": "other",
+            "issue_date": "2022-02-02",
+            "expiry_date": None,
+            "tags": ["manual-override"],
+            "reminders_enabled": False,
+        },
+    )
+    assert corrected.metadata.confirmations.to_dict() == {
+        "category": True,
+        "issue_date": True,
+        "expiry_date": True,
+        "tax_year": False,
+    }
+
+    # Queue reprocess: clears old OCR text/terms & machine fields while keeping confirmed values.
+    reproc = store.reprocess_document(receipt.id, expected_version=corrected.version)
+    assert reproc.document.state == "processing"
+    assert reproc.document.review_state == "none"
+    assert reproc.document.last_error_code is None
+    assert reproc.job.state == "pending"
+    assert reproc.job.attempts == 0
+    # Cannot queue a second reprocess while already pending.
+    with pytest.raises(DocumentStateError) as dup_err:
+        store.reprocess_document(receipt.id, expected_version=reproc.document.version)
+    assert dup_err.value.code == "document_processing"
+    # Old OCR token removed from blind index immediately; confirmed/operator metadata stays indexed.
+    assert store.list_documents({"q": CANARY_PASSPORT_TOKEN}).items == ()
+    assert [i.id for i in store.list_documents({"q": "manual override"}).items] == [
+        receipt.id
+    ]
+
+    # Run processor with fresh OCR text that still looks like a passport (conflicting category & expiry).
+    new_token = "FRESHREPROCESSTOKEN6612"
+    new_ocr = PASSPORT_OCR_TEXT.replace(CANARY_PASSPORT_TOKEN, new_token)
+    proc_v2 = DocumentProcessor(
+        store, ocr_backend=FakeOCRBackend({"application/pdf": new_ocr})
+    )
+    out2 = proc_v2.run_one()
+    assert out2 is not None and out2.document_id == receipt.id
+
+    final = store.get_document(receipt.id)
+    # Operator-confirmed category='other', issue_date='2022-02-02', expiry_date=None all survived!
+    assert final.metadata.display_name == "Confirmed Manual Note"
+    assert final.metadata.tags == ("manual-override",)
+    assert final.metadata.reminders_enabled is False
+    assert final.metadata.category == "other"
+    assert final.metadata.issue_date == "2022-02-02"
+    assert final.metadata.expiry_date is None
+    assert final.metadata.tax_year is None
+    assert final.metadata.confirmations.category is True
+    assert final.metadata.confirmations.issue_date is True
+    assert final.metadata.confirmations.expiry_date is True
+    # Blind index updated to new OCR text + preserved metadata; old OCR token remains absent.
+    assert store.list_documents({"q": CANARY_PASSPORT_TOKEN}).items == ()
+    assert [i.id for i in store.list_documents({"q": f"{new_token} manual"}).items] == [
+        receipt.id
+    ]
+
+
+def test_reprocess_resets_retry_budget_and_handles_cancel_and_restart_recovery(
+    tmp_path,
+):
+    from nm_svc_documents import ProcessingCancelledError
+
+    db_path = tmp_path / "r1-reprocess-lifecycle.db"
+    store, _ = _make_ready_store(b"r1-reproc-lifecycle", db_path=db_path)
+
+    # 1. Document fails all 3 attempts with retryable ocr_timeout -> terminal failed.
+    receipt = store.ingest(
+        CANARY_ORIGINAL,
+        mime="application/pdf",
+        source_kind="web",
+        metadata={"display_name": "Flaky Scan"},
+    )
+
+    def _always_timeout(_data: bytes, _mime: str) -> OCRResult:
+        raise OCRError("ocr_timeout")
+
+    failing_proc = DocumentProcessor(
+        store, ocr_backend=CallableOCRBackend(_always_timeout)
+    )
+    for _ in range(MAX_JOB_ATTEMPTS):
+        failing_proc.run_one()
+    failed = store.get_document(receipt.id)
+    assert failed.state == "failed"
+    assert failed.review_state == "pending"
+    assert failed.last_error_code == "ocr_timeout"
+    assert failed.job_state == "failed"
+    assert failed.job_attempts == MAX_JOB_ATTEMPTS
+
+    # Operator confirms category='lease' even while failed, then triggers reprocess.
+    confirmed = store.correct_document(
+        receipt.id,
+        expected_version=failed.version,
+        correction={"category": "lease", "expiry_date": "2034-01-01"},
+    )
+    assert confirmed.state == "failed"
+    assert confirmed.review_state == "reviewed"
+
+    queued = store.reprocess_document(receipt.id, expected_version=confirmed.version)
+    assert queued.document.state == "processing"
+    assert queued.document.last_error_code is None
+    assert queued.job.state == "pending"
+    assert queued.job.attempts == 0
+
+    # 2. Mid-reprocess cancellation releases claim cleanly without consuming an attempt.
+    class _CancellingOCR:
+        def __init__(self, processor_ref: list[DocumentProcessor]) -> None:
+            self._ref = processor_ref
+            self.cancelled = False
+
+        def cancel(self) -> None:
+            self.cancelled = True
+
+        def reset_cancel(self) -> None:
+            self.cancelled = False
+
+        def recognize(
+            self,
+            _data: bytes,
+            _mime: str,
+            **_kwargs: object,
+        ) -> OCRResult:
+            self._ref[0].cancel()
+            raise ProcessingCancelledError()
+
+    proc_box: list[DocumentProcessor] = []
+    cancel_proc = DocumentProcessor(store, ocr_backend=_CancellingOCR(proc_box))
+    proc_box.append(cancel_proc)
+    with pytest.raises(ProcessingCancelledError):
+        cancel_proc.run_one()
+    after_cancel_job = store.get_job(receipt.id)
+    assert after_cancel_job is not None
+    assert after_cancel_job.state == "pending"
+    assert after_cancel_job.attempts == 0
+
+    # 3. Simulated crash mid-reprocess (claimed running job) recovered on startup, then
+    # retryable failure on attempt 2, then success on attempt 3 with fresh index!
+    claim = store.claim_next_job()
+    assert claim is not None and claim.attempts == 1
+    recovered = DocumentProcessor(
+        store, ocr_backend=FakeOCRBackend({"application/pdf": PASSPORT_OCR_TEXT})
+    ).recover_on_startup()
+    assert len(recovered) == 1
+    assert recovered[0].document_id == receipt.id
+    assert recovered[0].job_state == "pending"
+    assert recovered[0].error_code == RECOVERY_ERROR_CODE
+
+    attempts_seen = 0
+
+    def _fail_once_then_succeed(_data: bytes, _mime: str) -> OCRResult:
+        nonlocal attempts_seen
+        attempts_seen += 1
+        if attempts_seen == 1:
+            raise OCRError("render_failed")
+        return _ocr_result("RESIDENTIAL LEASE AGREEMENT RECOVEREDTOKEN9981")
+
+    retry_proc = DocumentProcessor(
+        store, ocr_backend=CallableOCRBackend(_fail_once_then_succeed)
+    )
+    out_retry = retry_proc.run_one()
+    assert (
+        out_retry is not None
+        and out_retry.job_state == "pending"
+        and out_retry.attempts == 2
+    )
+    out_done = retry_proc.run_one()
+    assert (
+        out_done is not None and out_done.job_state == "done" and out_done.attempts == 3
+    )
+
+    final = store.get_document(receipt.id)
+    assert final.metadata.category == "lease"
+    assert final.metadata.expiry_date == "2034-01-01"
+    assert final.metadata.confirmations.category is True
+    assert final.metadata.confirmations.expiry_date is True
+    assert [i.id for i in store.list_documents({"q": "recoveredtoken9981"}).items] == [
+        receipt.id
+    ]
+
+
+def test_trash_during_processing_conflicts_releases_skips_then_completes_after_restore(
+    tmp_path,
+):
+    db_path = tmp_path / "r1-trash-race.db"
+    store, _ = _make_ready_store(b"r1-trash-race", db_path=db_path)
+
+    doc1 = store.ingest(
+        CANARY_ORIGINAL,
+        mime="application/pdf",
+        source_kind="web",
+        metadata={"display_name": "Race Doc"},
+    )
+    doc2 = store.ingest(
+        CANARY_ORIGINAL,
+        mime="application/pdf",
+        source_kind="web",
+        metadata={"display_name": "Other Active Doc"},
+    )
+
+    trashed_holder: list[int] = []
+
+    def _trash_mid_ocr(_data: bytes, _mime: str) -> OCRResult:
+        if not trashed_holder:
+            trashed = store.trash_document(doc1.id, expected_version=doc1.version)
+            trashed_holder.append(trashed.version)
+        return _ocr_result(PASSPORT_OCR_TEXT)
+
+    proc = DocumentProcessor(store, ocr_backend=CallableOCRBackend(_trash_mid_ocr))
+    with pytest.raises(VersionConflictError):
+        proc.run_one()
+
+    # Conflict released doc1's job back to pending (attempts=0); doc1 is trashed so next run processes doc2!
+    doc1_job = store.get_job(doc1.id)
+    assert (
+        doc1_job is not None and doc1_job.state == "pending" and doc1_job.attempts == 0
+    )
+
+    out2 = proc.run_one()
+    assert out2 is not None and out2.document_id == doc2.id and out2.job_state == "done"
+    # No active pending jobs remain while doc1 is trashed.
+    assert proc.run_one() is None
+
+    # Restoring doc1 allows the worker to process and index doc1 cleanly.
+    store.restore_document(doc1.id, expected_version=trashed_holder[0])
+    out1 = proc.run_one()
+    assert out1 is not None and out1.document_id == doc1.id and out1.job_state == "done"
+    assert doc1.id in {
+        i.id for i in store.list_documents({"q": CANARY_PASSPORT_TOKEN}).items
+    }

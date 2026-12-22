@@ -73,6 +73,36 @@ TERMINAL_OCR_ERROR_CODES = frozenset(
 RETRYABLE_OCR_ERROR_CODES = OCR_ERROR_CODES - TERMINAL_OCR_ERROR_CODES
 WORKER_ERROR_CODES = frozenset({"processing_failed", "worker_interrupted"})
 PROCESSING_ERROR_CODES = OCR_ERROR_CODES | WORKER_ERROR_CODES
+DOMAIN_VALIDATION_ERROR_CODES = frozenset(
+    {
+        "unknown_field",
+        "empty_correction",
+        "invalid_display_name",
+        "invalid_category",
+        "invalid_tags",
+        "invalid_date",
+        "expiry_before_issue",
+        "category_expiry_mismatch",
+        "category_tax_year_mismatch",
+        "invalid_tax_year",
+        "invalid_confirmations",
+        "invalid_reminders_enabled",
+        "invalid_search_query",
+        "invalid_filter",
+        "invalid_pagination",
+        "invalid_text_range",
+        "invalid_purge_confirmation",
+        "invalid_retention",
+    }
+)
+DOCUMENT_STATE_ERROR_CODES = frozenset(
+    {
+        "document_trashed",
+        "document_not_trashed",
+        "document_already_trashed",
+        "document_processing",
+    }
+)
 
 
 def is_retryable_error_code(code: str) -> bool:
@@ -162,4 +192,29 @@ class ProcessingError(VaultError):
     def __init__(self, code: str) -> None:
         if type(code) is not str or code not in PROCESSING_ERROR_CODES:
             raise ValueError("unsupported processing error code")
+        super().__init__(code)
+
+
+class ProcessingCancelledError(VaultError):
+    """Operational cancellation signal; never persisted as a failure code."""
+
+    def __init__(self) -> None:
+        super().__init__("processing_cancelled")
+
+
+class DomainValidationError(VaultError):
+    """Fixed, content-free validation error for public domain requests."""
+
+    def __init__(self, code: str) -> None:
+        if type(code) is not str or code not in DOMAIN_VALIDATION_ERROR_CODES:
+            raise ValueError("unsupported domain validation error code")
+        super().__init__(code)
+
+
+class DocumentStateError(VaultError):
+    """Fixed, content-free lifecycle conflict for an invalid document transition."""
+
+    def __init__(self, code: str) -> None:
+        if type(code) is not str or code not in DOCUMENT_STATE_ERROR_CODES:
+            raise ValueError("unsupported document state error code")
         super().__init__(code)

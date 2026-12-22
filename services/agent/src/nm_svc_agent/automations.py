@@ -92,6 +92,13 @@ BUILTINS = (
         "name": PERSONAL_REMINDERS,
         "filter": {"source": "agent", "kinds": [PERSONAL_REMINDER_KIND]},
     },
+    {
+        "name": "documents-reminders",
+        "filter": {
+            "source": "documents",
+            "kinds": ["expiry_due", "document_failed", "tax_packet_due"],
+        },
+    },
 )
 
 _SCHEMA = (
