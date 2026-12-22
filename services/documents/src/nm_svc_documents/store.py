@@ -73,6 +73,7 @@ from .models import (
     validate_retention_params,
     validate_text_range_params,
 )
+from .rules import MAX_TAX_YEAR, MIN_TAX_YEAR
 from .search import (
     MAX_SEARCH_CANDIDATES,
     SearchSnippet,
@@ -266,7 +267,19 @@ _SCHEMA_STATEMENTS = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS document_jobs_state_idx ON document_jobs (state, created_at, document_id)",
+    "CREATE INDEX IF NOT EXISTS documents_active_created_idx ON documents (deleted_at, created_at, id)",
     _REMINDER_RECEIPTS_DDL.format(table="IF NOT EXISTS reminder_receipts"),
+    # Additive R6 schema for annual prior-year tax reminder idempotency receipts
+    # (content-free; never stores exported packet artifacts or document payloads).
+    # Rollback to pre-R6 is safe: older code ignores this table and `inspect_db_state`
+    # remains valid.
+    """
+    CREATE TABLE IF NOT EXISTS tax_reminder_receipts (
+        tax_year INTEGER PRIMARY KEY CHECK (tax_year >= 1970 AND tax_year <= 2100),
+        event_external_id TEXT NOT NULL UNIQUE CHECK (length(event_external_id) > 0),
+        emitted_at TEXT NOT NULL CHECK (length(emitted_at) > 0)
+    )
+    """,
 )
 
 
@@ -371,6 +384,78 @@ def _validate_reminder_receipt_inputs(
         raise ValueError("invalid reminder event_external_id")
     parse_utc_timestamp(emitted_at)
     return _validate_skipped_thresholds(emitted_threshold, skipped_thresholds)
+
+
+def _validate_tax_year_key(tax_year: int) -> int:
+    if type(tax_year) is not int or not (MIN_TAX_YEAR <= tax_year <= MAX_TAX_YEAR):
+        raise ValueError("tax_year out of bounds")
+    return tax_year
+
+
+def _validate_tax_receipt_inputs(
+    tax_year: int,
+    *,
+    event_external_id: str,
+    emitted_at: str,
+) -> int:
+    year = _validate_tax_year_key(tax_year)
+    if type(event_external_id) is not str or event_external_id != f"tax:{year}":
+        raise ValueError("invalid tax reminder event_external_id")
+    parse_utc_timestamp(emitted_at)
+    return year
+
+
+def _validate_tax_batch_args(
+    after: tuple[str, str] | None,
+    limit: int,
+) -> None:
+    if type(limit) is not int or not (1 <= limit <= _LIST_DECRYPT_BATCH * 4):
+        raise DomainValidationError("invalid_pagination")
+    if after is None:
+        return
+    if (
+        type(after) is not tuple
+        or len(after) != 2
+        or type(after[0]) is not str
+        or type(after[1]) is not str
+        or _DOC_ID_RE.fullmatch(after[1]) is None
+    ):
+        raise DomainValidationError("invalid_pagination")
+    parse_utc_timestamp(after[0])
+
+
+@dataclass(frozen=True, slots=True)
+class TaxReminderReceipt:
+    """Durable content-free receipt for one emitted annual `tax:<year>` event."""
+
+    tax_year: int
+    event_external_id: str
+    emitted_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class TaxMetadataRecord:
+    """Minimal decrypted metadata projection for tax classification (redacted repr)."""
+
+    id: str
+    state: DocumentState
+    review_state: ReviewState
+    version: int
+    source_kind: str
+    mime: str
+    ciphertext_size: int
+    created_at: str
+    updated_at: str
+    last_error_code: str | None
+    metadata: DocumentMetadata
+
+    def __repr__(self) -> str:
+        return (
+            f"TaxMetadataRecord(id={self.id!r}, state={self.state!r}, "
+            f"review_state={self.review_state!r}, version={self.version})"
+        )
+
+    __str__ = __repr__
 
 
 @dataclass(frozen=True, slots=True)
@@ -2841,4 +2926,169 @@ class DocumentStore:
                         """,
                         (doc_id, document_version, skipped),
                     )
+                return cursor.rowcount == 1
+
+    def require_ready(self) -> None:
+        """Fail closed with `VaultNotReadyError` or `VaultCorruptionError` unless ready."""
+        with closing(self._connect()) as db:
+            self._require_ready_cipher(db)
+
+    def list_active_tax_metadata_batch(
+        self,
+        *,
+        after: tuple[str, str] | None = None,
+        limit: int = _LIST_DECRYPT_BATCH,
+    ) -> tuple[TaxMetadataRecord, ...]:
+        """Return one deterministic `(created_at ASC, id ASC)` batch of active metadata.
+
+        Reads only encrypted metadata (never original BLOBs or OCR text) and closes
+        the SQLite connection before decrypting each batch.
+        """
+        _validate_tax_batch_args(after, limit)
+        with closing(self._connect()) as db:
+            cipher = self._require_ready_cipher(db)
+            if after is None:
+                rows = db.execute(
+                    f"""
+                    SELECT {_META_SELECT_COLUMNS}
+                    FROM documents AS d
+                    WHERE d.deleted_at IS NULL
+                    ORDER BY d.created_at ASC, d.id ASC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    f"""
+                    SELECT {_META_SELECT_COLUMNS}
+                    FROM documents AS d
+                    WHERE d.deleted_at IS NULL
+                      AND (d.created_at > ? OR (d.created_at = ? AND d.id > ?))
+                    ORDER BY d.created_at ASC, d.id ASC
+                    LIMIT ?
+                    """,
+                    (after[0], after[0], after[1], limit),
+                ).fetchall()
+
+        records: list[TaxMetadataRecord] = []
+        for row in rows:
+            raw_meta, _ = _open_row_metadata_and_text(cipher, row, include_text=False)
+            parsed = DocumentMetadata.from_stored(raw_meta)
+            records.append(
+                TaxMetadataRecord(
+                    id=row["id"],
+                    state=row["state"],
+                    review_state=row["review_state"],
+                    version=row["version"],
+                    source_kind=row["source_kind"],
+                    mime=row["mime"],
+                    ciphertext_size=row["ciphertext_size"],
+                    created_at=row["created_at"],
+                    updated_at=row["updated_at"],
+                    last_error_code=row["last_error_code"],
+                    metadata=parsed,
+                )
+            )
+        return tuple(records)
+
+    def open_original_for_version(
+        self,
+        doc_id: str,
+        *,
+        expected_version: int,
+        expected_mime: str | None = None,
+    ) -> bytes:
+        """Authenticate and decrypt one active document's original at an exact version.
+
+        Fails closed before returning any plaintext if the document was trashed,
+        purged, modified concurrently, has an unexpected MIME type, exceeds
+        `MAX_DOCUMENT_BYTES`, or fails AES-256-GCM authentication.
+        """
+        if type(expected_version) is not int or expected_version < 1:
+            raise VersionConflictError()
+        with closing(self._connect()) as db:
+            cipher = self._require_ready_cipher(db)
+            row = self._fetch_document_row(db, doc_id)
+        if row["deleted_at"] is not None:
+            raise DocumentStateError("document_trashed")
+        if row["version"] != expected_version:
+            raise VersionConflictError()
+        if expected_mime is not None and row["mime"] != expected_mime:
+            raise VaultCorruptionError()
+        sealed = _row_sealed(row)
+        del row
+        try:
+            dek = cipher.unwrap_key(
+                sealed.wrapped_dek, doc_id=doc_id, version=expected_version
+            )
+            original = cipher.open_field(
+                dek,
+                sealed.original,
+                doc_id=doc_id,
+                field="original",
+                version=expected_version,
+            )
+        except VaultCorruptionError:
+            _LOG.error("documents: vault_corrupted")
+            raise
+        del sealed
+        if len(original) > MAX_DOCUMENT_BYTES:
+            _LOG.error("documents: vault_corrupted")
+            raise VaultCorruptionError()
+        return original
+
+    def get_tax_reminder_receipt(self, tax_year: int) -> TaxReminderReceipt | None:
+        """Return the stored annual tax reminder receipt for `tax_year`, if any."""
+        year = _validate_tax_year_key(tax_year)
+        with closing(self._connect()) as db:
+            row = db.execute(
+                """
+                SELECT tax_year, event_external_id, emitted_at
+                FROM tax_reminder_receipts
+                WHERE tax_year = ?
+                """,
+                (year,),
+            ).fetchone()
+        if row is None:
+            return None
+        return TaxReminderReceipt(
+            tax_year=row["tax_year"],
+            event_external_id=row["event_external_id"],
+            emitted_at=row["emitted_at"],
+        )
+
+    def has_tax_reminder_receipt(self, tax_year: int) -> bool:
+        """Check whether `tax:<year>` has already been committed (requires ready vault)."""
+        year = _validate_tax_year_key(tax_year)
+        with closing(self._connect()) as db:
+            self._require_ready_cipher(db)
+            row = db.execute(
+                "SELECT 1 FROM tax_reminder_receipts WHERE tax_year = ?",
+                (year,),
+            ).fetchone()
+        return row is not None
+
+    def record_tax_reminder_receipt(
+        self,
+        tax_year: int,
+        *,
+        event_external_id: str,
+        emitted_at: str,
+    ) -> bool:
+        """Atomically record one emitted annual `tax:<year>` receipt after activity accept."""
+        year = _validate_tax_receipt_inputs(
+            tax_year, event_external_id=event_external_id, emitted_at=emitted_at
+        )
+        with closing(self._connect()) as db:
+            self._require_ready_cipher(db)
+            with transaction(db, write=True):
+                cursor = db.execute(
+                    """
+                    INSERT OR IGNORE INTO tax_reminder_receipts (
+                        tax_year, event_external_id, emitted_at
+                    ) VALUES (?, ?, ?)
+                    """,
+                    (year, event_external_id, emitted_at),
+                )
                 return cursor.rowcount == 1

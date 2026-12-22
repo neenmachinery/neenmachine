@@ -1614,11 +1614,11 @@ def test_out_of_scope_routes_do_not_exist_and_return_no_store_fixed_errors(
             r_hello, status_code=404, expected_code="not_found"
         )
 
-        for tax_path in (
-            "/documents/api/tax/2025",
-            "/documents/api/tax/2025/export",
+        for bad_tax_path in (
+            "/documents/api/tax",
+            "/documents/api/tax/2025/download",
         ):
-            r_tax = client.get(tax_path)
+            r_tax = client.get(bad_tax_path)
             _assert_fixed_error_response(
                 r_tax, status_code=404, expected_code="not_found"
             )

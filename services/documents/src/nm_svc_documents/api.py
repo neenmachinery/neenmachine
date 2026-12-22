@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
 from urllib.parse import unquote_plus
 
@@ -19,6 +19,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.datastructures import Headers
 from starlette.requests import ClientDisconnect
+from starlette.types import Send
 
 from .errors import (
     DOCUMENT_STATE_ERROR_CODES,
@@ -47,6 +48,20 @@ from .store import (
     DocumentSummary,
     ReprocessReceipt,
 )
+from .tax import (
+    DEFAULT_TAX_SUMMARY_LIMIT,
+    TAX_INDEX_ENTRY_NAME,
+    StreamingZipWriter,
+    TaxExportBlockedError,
+    TaxExportPlan,
+    TaxYearSummary,
+    build_tax_year_summary,
+    iter_tax_index_csv_chunks,
+    plan_tax_export,
+    safe_tax_download_filename,
+    validate_tax_summary_limit,
+    validate_tax_year,
+)
 
 MAX_JSON_BODY_BYTES = 64 * 1024  # 64 KiB cap for JSON metadata/control payloads
 MAX_VERSION = 2**63 - 1
@@ -74,6 +89,14 @@ API_REQUEST_ERROR_RESPONSES: dict[str, tuple[int, str]] = {
     "request_too_large": (413, "Request body exceeds the size limit."),
     "invalid_content_length": (400, "Invalid Content-Length header."),
     "incomplete_body": (400, "Incomplete request body."),
+    "review_gaps_unacknowledged": (
+        409,
+        "Review gaps must be acknowledged before exporting.",
+    ),
+    "tax_export_limit_exceeded": (
+        409,
+        "Tax export exceeds archive safety limits.",
+    ),
 }
 
 DOMAIN_VALIDATION_RESPONSES: dict[str, tuple[int, str]] = {
@@ -126,6 +149,21 @@ _TEXT_QUERY_KEYS = frozenset({"page", "offset", "limit"})
 _DELETE_QUERY_KEYS = frozenset({"expected_version"})
 _VERSION_ONLY_KEYS = frozenset({"expected_version"})
 _PURGE_BODY_KEYS = frozenset({"expected_version", "confirmation"})
+_TAX_SUMMARY_QUERY_KEYS = frozenset({"limit"})
+_TAX_EXPORT_QUERY_KEYS = frozenset({"acknowledge_review_gaps"})
+
+
+class _ClosingStreamingResponse(StreamingResponse):
+    """StreamingResponse that deterministically closes its async iterator on exit."""
+
+    async def stream_response(self, send: Send) -> None:
+        iterator = self.body_iterator
+        try:
+            await super().stream_response(send)
+        finally:
+            aclose = getattr(iterator, "aclose", None)
+            if callable(aclose):
+                await aclose()
 
 
 class ApiRequestError(VaultError):
@@ -831,11 +869,182 @@ async def purge_document(id: str, request: Request) -> JSONResponse:
     return _json_response(receipt.to_dict())
 
 
+def tax_export_response_headers(year: int) -> dict[str, str]:
+    """Build safe, generic, non-cacheable headers for streamed tax ZIP export."""
+    filename = safe_tax_download_filename(year)
+    return {
+        "Cache-Control": "no-store",
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "sandbox",
+    }
+
+
+def parse_tax_year_param(raw_year: str) -> int:
+    """Strictly parse a 4-digit calendar tax year path parameter."""
+    if type(raw_year) is not str or _FOUR_DIGIT_RE.fullmatch(raw_year) is None:
+        raise DomainValidationError("invalid_tax_year")
+    return validate_tax_year(int(raw_year))
+
+
+def parse_tax_summary_query(raw_query: bytes) -> int:
+    """Strictly parse optional `?limit=<n>` on `GET /documents/api/tax/{year}`."""
+    page_err = lambda: DomainValidationError("invalid_pagination")
+    parsed = _parse_query_map(
+        raw_query,
+        allowed_keys=_TAX_SUMMARY_QUERY_KEYS,
+        value_error_for_key=lambda _k: page_err(),
+    )
+    if "limit" not in parsed:
+        return DEFAULT_TAX_SUMMARY_LIMIT
+    limit = _parse_strict_int(
+        parsed["limit"], pattern=_POS_SMALL_INT_RE, error_factory=page_err
+    )
+    return validate_tax_summary_limit(limit)
+
+
+def parse_tax_export_query(raw_query: bytes) -> bool:
+    """Strictly parse optional `?acknowledge_review_gaps=true|false` on tax export."""
+    query_err = lambda: ApiRequestError("invalid_query")
+    parsed = _parse_query_map(
+        raw_query,
+        allowed_keys=_TAX_EXPORT_QUERY_KEYS,
+        value_error_for_key=lambda _k: query_err(),
+    )
+    if "acknowledge_review_gaps" not in parsed:
+        return False
+    raw_ack = parsed["acknowledge_review_gaps"]
+    if raw_ack == "true":
+        return True
+    if raw_ack == "false":
+        return False
+    raise ApiRequestError("invalid_query")
+
+
+def _get_tax_summary_sync(
+    store: DocumentStore, raw_year: str, raw_query: bytes
+) -> TaxYearSummary:
+    _ensure_ready(store)
+    year = parse_tax_year_param(raw_year)
+    limit = parse_tax_summary_query(raw_query)
+    return build_tax_year_summary(store, year, limit=limit)
+
+
+def _prepare_tax_export_sync(
+    store: DocumentStore, raw_year: str, raw_query: bytes
+) -> tuple[TaxExportPlan, bytes | None]:
+    _ensure_ready(store)
+    year = parse_tax_year_param(raw_year)
+    ack = parse_tax_export_query(raw_query)
+    try:
+        plan = plan_tax_export(store, year, acknowledge_review_gaps=ack)
+    except TaxExportBlockedError as exc:
+        raise ApiRequestError(exc.code) from None
+    first_original: bytes | None = None
+    if plan.entries:
+        first = plan.entries[0]
+        first_original = store.open_original_for_version(
+            first.document_id,
+            expected_version=first.version,
+            expected_mime=first.mime,
+        )
+    return plan, first_original
+
+
+async def _load_entry_original(
+    store: DocumentStore,
+    plan: TaxExportPlan,
+    idx: int,
+    first_box: list[bytes | None],
+) -> bytes:
+    if idx == 0 and first_box[0] is not None:
+        original = first_box[0]
+        first_box[0] = None
+        return original
+    entry = plan.entries[idx]
+    return await asyncio.to_thread(
+        store.open_original_for_version,
+        entry.document_id,
+        expected_version=entry.version,
+        expected_mime=entry.mime,
+    )
+
+
+async def _iter_tax_zip_stream(
+    store: DocumentStore,
+    plan: TaxExportPlan,
+    first_box: list[bytes | None],
+) -> AsyncIterator[bytes]:
+    """Stream ZIP_STORED entries + `index.csv` with <=1 decrypted original in memory."""
+    writer = StreamingZipWriter()
+    current: bytes | None = None
+    active_iter: Iterator[bytes] | None = None
+    try:
+        for idx, entry in enumerate(plan.entries):
+            current = await _load_entry_original(store, plan, idx, first_box)
+            active_iter = writer.stream_bytes(
+                entry.entry_name, current, created_at=entry.created_at
+            )
+            for chunk in active_iter:
+                yield chunk
+            active_iter.close()
+            active_iter = None
+            current = None
+
+        active_iter = writer.stream_chunks(
+            TAX_INDEX_ENTRY_NAME,
+            iter_tax_index_csv_chunks(plan.entries),
+            created_at=plan.index_timestamp,
+        )
+        for chunk in active_iter:
+            yield chunk
+        active_iter.close()
+        active_iter = None
+
+        active_iter = writer.finish()
+        for chunk in active_iter:
+            yield chunk
+        active_iter.close()
+        active_iter = None
+    finally:
+        first_box[0] = None
+        current = None
+        if active_iter is not None:
+            active_iter.close()
+        writer.close()
+
+
+async def get_tax_summary(year: str, request: Request) -> JSONResponse:
+    """Return exact annual tax bucket counts and bounded deterministic rows."""
+    store: DocumentStore = request.app.state.store
+    raw_query: bytes = request.scope.get("query_string", b"")
+    summary = await asyncio.to_thread(_get_tax_summary_sync, store, year, raw_query)
+    return _json_response(summary.to_dict())
+
+
+async def export_tax_packet(year: str, request: Request) -> Response:
+    """Stream an on-demand ZIP_STORED annual tax packet without temp files or artifacts."""
+    store: DocumentStore = request.app.state.store
+    raw_query: bytes = request.scope.get("query_string", b"")
+    plan, first_original = await asyncio.to_thread(
+        _prepare_tax_export_sync, store, year, raw_query
+    )
+    first_box: list[bytes | None] = [first_original]
+    first_original = None
+    return _ClosingStreamingResponse(
+        _iter_tax_zip_stream(store, plan, first_box),
+        status_code=200,
+        media_type="application/zip",
+        headers=tax_export_response_headers(plan.tax_year),
+    )
+
+
 def register_document_routes(application: FastAPI, *, prefix: str) -> None:
-    """Mount the strict R2 document routes without changing the intake route."""
+    """Mount the strict R2 document and R6 tax routes without changing intake."""
     documents = f"{prefix}/documents"
     detail = f"{documents}/{{id}}"
     trash = f"{prefix}/trash/{{id}}"
+    tax = f"{prefix}/tax/{{year}}"
     application.add_api_route(documents, list_documents, methods=["GET"])
     application.add_api_route(detail, get_document, methods=["GET"])
     application.add_api_route(f"{detail}/text", get_document_text, methods=["GET"])
@@ -847,3 +1056,5 @@ def register_document_routes(application: FastAPI, *, prefix: str) -> None:
     application.add_api_route(detail, trash_document, methods=["DELETE"])
     application.add_api_route(f"{trash}/restore", restore_document, methods=["POST"])
     application.add_api_route(trash, purge_document, methods=["DELETE"])
+    application.add_api_route(tax, get_tax_summary, methods=["GET"])
+    application.add_api_route(f"{tax}/export", export_tax_packet, methods=["GET"])

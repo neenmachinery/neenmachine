@@ -69,6 +69,12 @@ from .store import (
     default_db_path,
     inspect_db_state,
 )
+from .tax import (
+    TAX_REMINDER_DAY,
+    TAX_REMINDER_MONTH,
+    count_tax_year_buckets,
+    target_prior_tax_year,
+)
 
 _LOG = logging.getLogger("nm_core.documents")
 
@@ -163,6 +169,17 @@ class ExpiryDecision:
 
 
 @dataclass(frozen=True, slots=True)
+class TaxReminderScanResult:
+    """Content-free outcome for one annual prior-year tax reminder check."""
+
+    tax_year: int | None = None
+    emitted: bool = False
+    duplicate_accepted: bool = False
+    activity_error: bool = False
+    already_recorded: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class ReminderScanResult:
     """Content-free counters for one reminder and failure scan pass."""
 
@@ -173,10 +190,11 @@ class ReminderScanResult:
     skipped_thresholds: int = 0
     activity_errors: int = 0
     interrupted: bool = False
+    emitted_tax: int = 0
 
     @property
     def emitted_total(self) -> int:
-        return self.emitted_expiry + self.emitted_failed
+        return self.emitted_expiry + self.emitted_failed + self.emitted_tax
 
 
 def _validate_doc_id(document_id: str) -> str:
@@ -528,6 +546,7 @@ class _ScanProgress:
     scanned: int = 0
     emitted_expiry: int = 0
     emitted_failed: int = 0
+    emitted_tax: int = 0
     duplicate_accepted: int = 0
     skipped_thresholds: int = 0
     activity_errors: int = 0
@@ -542,6 +561,7 @@ class _ScanProgress:
             skipped_thresholds=self.skipped_thresholds,
             activity_errors=self.activity_errors,
             interrupted=self.interrupted,
+            emitted_tax=self.emitted_tax,
         )
 
 
@@ -690,6 +710,128 @@ def _process_candidate_batch(
     return False
 
 
+def scan_tax_packet_due(
+    store: DocumentStore,
+    *,
+    activity_client: ActivityIngestClient | None = None,
+    now: datetime | None = None,
+    reference_date: date | None = None,
+) -> TaxReminderScanResult:
+    """Emit one idempotent prior-year `tax:<year>` event on/after Feb 1 when docs exist.
+
+    Follows the exact R5 receipt/activity policy: posts content-free scalar counts
+    over loopback, commits the durable `tax_reminder_receipts` row only after
+    activity accepts created-or-duplicate, and leaves the receipt uncommitted on
+    activity outage so the next hourly or startup catch-up scan retries cleanly.
+    """
+    effective_now, occurred_at = _format_utc_timestamp(now)
+    ref_date = _resolve_reference_date(effective_now, reference_date)
+    store.require_ready()
+    prior_year = target_prior_tax_year(ref_date)
+    if prior_year is None:
+        return TaxReminderScanResult()
+    if store.has_tax_reminder_receipt(prior_year):
+        return TaxReminderScanResult(tax_year=prior_year, already_recorded=True)
+
+    counts = count_tax_year_buckets(store, prior_year)
+    if counts.total == 0:
+        return TaxReminderScanResult(tax_year=prior_year)
+
+    event = build_tax_packet_due_event(
+        tax_year=prior_year,
+        included_count=counts.included,
+        needs_review_count=counts.needs_review,
+        unassigned_count=counts.unassigned,
+        occurred_at=occurred_at,
+    )
+    client = (
+        activity_client if activity_client is not None else default_activity_client()
+    )
+    try:
+        receipt = _deliver_event(client, event)
+    except ActivityUnavailableError as exc:
+        _LOG.warning(
+            "documents: reminder_activity_error kind=%s code=%s retryable=%s",
+            EVENT_KIND_TAX_PACKET_DUE,
+            exc.code,
+            exc.retryable,
+        )
+        return TaxReminderScanResult(tax_year=prior_year, activity_error=True)
+
+    store.record_tax_reminder_receipt(
+        prior_year,
+        event_external_id=str(event["external_id"]),
+        emitted_at=occurred_at,
+    )
+    return TaxReminderScanResult(
+        tax_year=prior_year,
+        emitted=True,
+        duplicate_accepted=not receipt.created,
+    )
+
+
+def _emit_tax_packet_if_due(
+    store: DocumentStore,
+    client: ActivityIngestClient,
+    *,
+    effective_now: datetime,
+    ref_date: date,
+    stop_event: threading.Event | None,
+    progress: _ScanProgress,
+) -> None:
+    if _is_stopped(stop_event):
+        progress.interrupted = True
+        return
+    if target_prior_tax_year(ref_date) is None:
+        return
+    tax_result = scan_tax_packet_due(
+        store,
+        activity_client=client,
+        now=effective_now,
+        reference_date=ref_date,
+    )
+    if tax_result.emitted:
+        progress.emitted_tax += 1
+        progress.duplicate_accepted += int(tax_result.duplicate_accepted)
+    elif tax_result.activity_error:
+        progress.activity_errors += 1
+
+
+def _scan_document_candidates(
+    store: DocumentStore,
+    client: ActivityIngestClient,
+    *,
+    ref_date: date,
+    occurred_at: str,
+    stop_event: threading.Event | None,
+    progress: _ScanProgress,
+) -> bool:
+    """Scan active non-processing documents in batches; return True if aborted early."""
+    after_id = ""
+    while True:
+        if _is_stopped(stop_event):
+            progress.interrupted = True
+            return True
+        batch = store.list_reminder_candidates(
+            after_id=after_id, limit=_SCAN_BATCH_SIZE
+        )
+        if not batch:
+            return False
+        if _process_candidate_batch(
+            store,
+            client,
+            batch,
+            ref_date=ref_date,
+            occurred_at=occurred_at,
+            stop_event=stop_event,
+            progress=progress,
+        ):
+            return True
+        after_id = batch[-1].document_id
+        if len(batch) < _SCAN_BATCH_SIZE:
+            return False
+
+
 def scan_reminders(
     store: DocumentStore,
     *,
@@ -698,7 +840,7 @@ def scan_reminders(
     reference_date: date | None = None,
     stop_event: threading.Event | None = None,
 ) -> ReminderScanResult:
-    """Scan active non-processing documents and emit due failure/expiry events.
+    """Scan active non-processing documents and emit due failure/expiry/tax events.
 
     Idempotent across restarts and hourly schedules. Commits receipts only after
     the activity service accepts each event (created or duplicate). On activity
@@ -710,39 +852,33 @@ def scan_reminders(
         activity_client if activity_client is not None else default_activity_client()
     )
     progress = _ScanProgress()
-    after_id = ""
-
-    while True:
-        if _is_stopped(stop_event):
-            progress.interrupted = True
-            break
-        batch = store.list_reminder_candidates(
-            after_id=after_id, limit=_SCAN_BATCH_SIZE
-        )
-        if not batch:
-            break
-        if _process_candidate_batch(
+    aborted = _scan_document_candidates(
+        store,
+        client,
+        ref_date=ref_date,
+        occurred_at=occurred_at,
+        stop_event=stop_event,
+        progress=progress,
+    )
+    if not aborted:
+        _emit_tax_packet_if_due(
             store,
             client,
-            batch,
+            effective_now=effective_now,
             ref_date=ref_date,
-            occurred_at=occurred_at,
             stop_event=stop_event,
             progress=progress,
-        ):
-            break
-        after_id = batch[-1].document_id
-        if len(batch) < _SCAN_BATCH_SIZE:
-            break
+        )
 
     result = progress.to_result()
     if result.emitted_total or result.activity_errors:
         _LOG.info(
             "documents: reminder_scan_complete scanned=%d emitted_expiry=%d "
-            "emitted_failed=%d skipped=%d errors=%d",
+            "emitted_failed=%d emitted_tax=%d skipped=%d errors=%d",
             result.scanned,
             result.emitted_expiry,
             result.emitted_failed,
+            result.emitted_tax,
             result.skipped_thresholds,
             result.activity_errors,
         )
@@ -993,6 +1129,8 @@ __all__ = [
     "IDENTITY_LEASE_THRESHOLDS",
     "MAX_ACTIVITY_RESPONSE_BYTES",
     "REMINDER_EXPIRY_THRESHOLDS",
+    "TAX_REMINDER_DAY",
+    "TAX_REMINDER_MONTH",
     "TITLE_DOCUMENT_FAILED",
     "TITLE_EXPIRY_DUE",
     "TITLE_TAX_PACKET_DUE",
@@ -1003,6 +1141,7 @@ __all__ = [
     "ExpiryDecision",
     "LoopbackActivityClient",
     "ReminderScanResult",
+    "TaxReminderScanResult",
     "ThresholdSpec",
     "build_document_failed_event",
     "build_expiry_due_event",
@@ -1013,6 +1152,7 @@ __all__ = [
     "run_scheduled_scan",
     "run_scheduled_trash_purge",
     "scan_reminders",
+    "scan_tax_packet_due",
     "select_expiry_threshold",
     "startup_catch_up",
     "validate_catch_up_params",
