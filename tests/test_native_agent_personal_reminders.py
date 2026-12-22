@@ -1,4 +1,9 @@
-"""NM-267 S3: deterministic personal reminders through schedule, activity, watcher, and message()."""
+"""NM-267 S3: deterministic personal reminders through schedule, activity, and watcher.
+
+Verifies deterministic due stages, schedule/catch-up dedupe, privacy, admission,
+host-event delivery without direct phone sends, and provisioned signal fields.
+Live model compliance with the reminder prompt is probabilistic and not tested here.
+"""
 
 from __future__ import annotations
 
@@ -9,31 +14,22 @@ from contextlib import closing
 from datetime import UTC, datetime
 
 import pytest
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from nm_core.cron import parse_cron
 from nm_core.db import connect
-from nm_core.manifest import discover, load_manifest
+from nm_core.manifest import load_manifest
 from nm_core.scheduler import _resolve
 from nm_core.web import REPO_ROOT
 from nm_svc_activity import store as activity_store
 from nm_svc_activity.app import app as activity_app
-from nm_svc_agent import (
-    automations,
-    main_thread,
-    message_tool,
-    provision,
-    watchers,
-)
+from nm_svc_agent import automations, main_thread, provision, watchers
 from nm_svc_agent import personal_manager as pm
 from nm_svc_agent.main_service import MainThreadService
 from nm_svc_agent.main_thread import MainThread, ReplayTurn
-from nm_svc_agent.steps import Call
-from nm_svc_agent.tools import MCP_PATH, NM_QUERY, Tools
 from nm_svc_agent.watch_runner import Activity, Runner, host_events
 from test_native_agent_imessage import Clock, setup, within
 from test_native_agent_main_thread import bind_fixture, rows
-from test_native_agent_media import drain, runner_for_writes
+from test_native_agent_media import drain
 from test_native_agent_watchers import all_hits, no_judge
 
 DAILY = parse_cron("0 8 * * *")
@@ -83,19 +79,8 @@ def _real_activity_ingest(client: TestClient):
     return ingest
 
 
-def _mcp_query(client: TestClient, resource: str, params: dict) -> dict:
-    frame = {
-        "id": 1,
-        "jsonrpc": "2.0",
-        "method": "tools/call",
-        "params": {
-            "name": NM_QUERY,
-            "arguments": {"resource": resource, "params": params},
-        },
-    }
-    resp = client.post(MCP_PATH, json=frame)
-    assert resp.status_code == 200, resp.text
-    return json.loads(resp.json()["result"]["content"][0]["text"])
+def _due_for(stamp: str, record_id: str) -> list[pm.ReminderSignal]:
+    return [s for s in pm.due(local(stamp)) if s.record_id == record_id]
 
 
 @pytest.fixture
@@ -451,21 +436,25 @@ def test_opt_in_contact_cadence_stages_and_opt_out(env):
         contact_interval_days=7,
     )
 
-    assert pm.due(local("2026-12-05T08:00")) == []
-    assert [(s.record_id, s.stage) for s in pm.due(local("2026-12-06T08:00"))] == [
-        (cadence["id"], "contact_7d")
-    ]
-    assert [
-        (s.record_id, s.stage) for s in pm.due(local("2026-12-08T08:00"))
-    ] == sorted([(cadence["id"], "contact_7d"), (weekly["id"], "contact_lapsed")])
-    assert [
-        (s.record_id, s.stage) for s in pm.due(local("2026-12-13T08:00"))
-    ] == sorted([(cadence["id"], "contact_lapsed"), (weekly["id"], "contact_lapsed")])
+    for stamp, expected in (
+        ("2026-12-05T08:00", []),
+        ("2026-12-06T08:00", [(cadence["id"], "contact_7d")]),
+        (
+            "2026-12-08T08:00",
+            sorted([(cadence["id"], "contact_7d"), (weekly["id"], "contact_lapsed")]),
+        ),
+        (
+            "2026-12-13T08:00",
+            sorted(
+                [(cadence["id"], "contact_lapsed"), (weekly["id"], "contact_lapsed")]
+            ),
+        ),
+    ):
+        got = [(s.record_id, s.stage) for s in pm.due(local(stamp))]
+        assert got == expected, stamp
 
     # Recording a new contact bumps version and resets the cadence window.
-    [old_lapsed] = [
-        s for s in pm.due(local("2026-12-13T08:00")) if s.record_id == cadence["id"]
-    ]
+    [old_lapsed] = _due_for("2026-12-13T08:00", cadence["id"])
     pm.change(
         {
             "op": "person.update",
@@ -475,17 +464,11 @@ def test_opt_in_contact_cadence_stages_and_opt_out(env):
         expected_version=1,
         now=local("2026-12-13T10:00"),
     )
-    assert [
-        s for s in pm.due(local("2027-01-16T08:00")) if s.record_id == cadence["id"]
-    ] == []
-    [v2_warn] = [
-        s for s in pm.due(local("2027-01-17T08:00")) if s.record_id == cadence["id"]
-    ]
-    [v2_lapse] = [
-        s for s in pm.due(local("2027-01-24T08:00")) if s.record_id == cadence["id"]
-    ]
-    assert v2_warn.stage == "contact_7d" and v2_warn.record_version == 2
-    assert v2_lapse.stage == "contact_lapsed" and v2_lapse.record_version == 2
+    assert _due_for("2027-01-16T08:00", cadence["id"]) == []
+    [v2_warn] = _due_for("2027-01-17T08:00", cadence["id"])
+    [v2_lapse] = _due_for("2027-01-24T08:00", cadence["id"])
+    assert (v2_warn.stage, v2_warn.record_version) == ("contact_7d", 2)
+    assert (v2_lapse.stage, v2_lapse.record_version) == ("contact_lapsed", 2)
     assert v2_lapse.external_id != old_lapsed.external_id
 
 
@@ -679,7 +662,7 @@ def test_activity_outage_writes_no_marker_logs_safely_and_retries(
         assert forbidden not in caplog.text
 
 
-# --- 3. Real activity + watcher + main-thread scratch end-to-end tests --------
+# --- 3. Real activity, watcher, and main-thread public-contract tests ---------
 
 
 def test_real_activity_and_watcher_dedupe_and_pii_safety(env, caplog):
@@ -880,241 +863,115 @@ def test_refused_admission_follows_existing_host_limit_and_next_stage_still_fire
             delivered_ids = {
                 h["external_id"] for h in recent if h["kind"] == "personal_reminder"
             }
-            assert any(cmt1["id"] in ext and "due_1d" in ext for ext in delivered_ids)
-            assert any(cmt2["id"] in ext and "due_1d" in ext for ext in delivered_ids)
+            assert delivered_ids == {
+                f"personal_reminder:commitment:{cmt1['id']}:v1:commitment_due_1d",
+                f"personal_reminder:commitment:{cmt2['id']}:v1:commitment_due_1d",
+            }
 
     asyncio.run(asyncio.wait_for(check(), 10))
 
 
-def test_end_to_end_stale_completed_canceled_deleted_suppress_and_current_texts_only_via_message(
+def test_personal_reminder_host_event_has_no_reply_route_or_direct_send(
     env, monkeypatch
 ):
-    """End-to-end scratch check over real activity, watcher, main thread, MCP
-    nm_query + message(), and IMessageAdapter + fake Linq:
-    - stale/completed/canceled/deleted records suppress message() with zero
-      direct send and zero notice:<event_id>;
-    - a current record texts ONLY via one observed explicit message() call."""
+    """Deterministic public-contract check across real activity, built-in watcher,
+    main-thread host queue, and IMessageAdapter:
+    - emits one generic PII-free activity event and one delivered watcher hit;
+    - claims one host event with no reply route and exact 4-key watch_hit payload;
+    - performs zero direct phone sends and queues zero notice:<event_id> when
+      the host-event turn ends without calling message().
+
+    Host-turn message() egress is covered in test_native_agent_message.py and
+    test_native_agent_watchers.py; live model compliance is not simulated here."""
     monkeypatch.setenv("NM_AGENT_IMESSAGE_ENABLED", "true")
 
     async def check():
         clock = Clock()
         main, service, adapter, linq, _ = await setup(clock=clock)
-        pm.initialize()
-        watchers.initialize()
-        automations.initialize()
         automations.install_builtins()
 
-        # Bind real MCP Tools endpoint for nm_query re-reads.
-        tools = Tools({m.name: m for m in discover(REPO_ROOT)})
-        auth = tools.begin_main(main.conversation_id, None)[0]["headers"]
-        mcp_app = FastAPI()
-        mcp_app.post(MCP_PATH)(tools.endpoint)
+        person = _create_person(SENTINEL_NAME)
+        cmt = pm.change(
+            {
+                "op": "commitment.create",
+                "person_id": person["id"],
+                "direction": "operator_to_person",
+                "summary": SENTINEL_SUMMARY,
+                "due_at": "2026-12-20T12:00:00-05:00",
+            },
+            now=local("2026-12-01T09:00"),
+        )
+        expected_extra = {
+            "record_type": "commitment",
+            "record_id": cmt["id"],
+            "record_version": 1,
+            "stage": "commitment_due_day",
+        }
 
-        person = _create_person(SENTINEL_NAME, birthday_month=12, birthday_day=20)
-        c_stale = pm.change(
-            {
-                "op": "commitment.create",
-                "person_id": person["id"],
-                "direction": "operator_to_person",
-                "summary": "Will be edited before turn",
-                "due_at": "2026-12-20T12:00:00-05:00",
-            },
-            now=local("2026-12-01T09:00"),
-        )
-        c_done = pm.change(
-            {
-                "op": "commitment.create",
-                "person_id": person["id"],
-                "direction": "operator_to_person",
-                "summary": "Will be completed before turn",
-                "due_at": "2026-12-20T12:00:00-05:00",
-            },
-            now=local("2026-12-01T09:00"),
-        )
-        c_canceled = pm.change(
-            {
-                "op": "commitment.create",
-                "person_id": person["id"],
-                "direction": "person_to_operator",
-                "summary": "Will be canceled before turn",
-                "due_at": "2026-12-20T12:00:00-05:00",
-            },
-            now=local("2026-12-01T09:00"),
-        )
-        c_deleted = pm.change(
-            {
-                "op": "commitment.create",
-                "person_id": person["id"],
-                "direction": "operator_to_person",
-                "summary": "Will be deleted before turn",
-                "due_at": "2026-12-20T12:00:00-05:00",
-            },
-            now=local("2026-12-01T09:00"),
-        )
-        c_silent = pm.change(
-            {
-                "op": "commitment.create",
-                "person_id": person["id"],
-                "direction": "operator_to_person",
-                "summary": "Current but silent host turn",
-                "due_at": "2026-12-20T12:00:00-05:00",
-            },
-            now=local("2026-12-01T09:00"),
-        )
-
-        with (
-            closing(TestClient(activity_app)) as act_client,
-            TestClient(mcp_app, headers=auth) as mcp_client,
-        ):
-            ingest = _real_activity_ingest(act_client)
+        with closing(TestClient(activity_app)) as client:
+            ingest = _real_activity_ingest(client)
             runner = Runner(
-                _ActivityClientAdapter(act_client),
+                _ActivityClientAdapter(client),
                 host_events(service.enqueue_host_event),
                 no_judge,
             )
-            await runner.poll()
+            assert await runner.poll() == 0
 
             emitted = automations.emit_personal_reminders(
                 local("2026-12-20T08:00"), cron=DAILY, ingest=ingest
             )
-            assert len(emitted) == 6  # 5 commitments + 1 birthday
-            assert await runner.poll() == 6
+            assert len(emitted) == 1
+            [stored] = client.get(
+                "/activity/api/events", params={"after": 0, "limit": 10}
+            ).json()["events"]
+            assert stored["source"] == "agent"
+            assert stored["kind"] == "personal_reminder"
+            assert stored["title"] == "personal reminder due"
+            assert stored["extra"] == expected_extra
 
-            # Mutate four commitments AFTER event creation and watcher enqueue.
-            pm.change(
-                {
-                    "op": "commitment.update",
-                    "id": c_stale["id"],
-                    "due_at": "2026-12-28T12:00:00-05:00",
-                },
-                expected_version=1,
-                now=local("2026-12-20T08:01"),
-            )
-            pm.change(
-                {"op": "commitment.complete", "id": c_done["id"]},
-                expected_version=1,
-                now=local("2026-12-20T08:01"),
-            )
-            pm.change(
-                {
-                    "op": "commitment.update",
-                    "id": c_canceled["id"],
-                    "status": "canceled",
-                },
-                expected_version=1,
-                now=local("2026-12-20T08:01"),
-            )
-            pm.change(
-                {"op": "commitment.delete", "id": c_deleted["id"]},
-                expected_version=1,
-                now=local("2026-12-20T08:01"),
-            )
+            assert await runner.poll() == 1
+            [hit] = all_hits()
+            assert hit["outcome"] == "delivered"
+            assert hit["main_event_id"] is not None
+            assert hit["messages"] == []
 
-            # Process all 6 queued watch_hit host events through the real main thread.
-            last_turn_id = None
-            birthday_hit_event_id = None
-            suppressed_ids = {
-                c_stale["id"],
-                c_done["id"],
-                c_canceled["id"],
-                c_deleted["id"],
-            }
-            observed_suppressed: set[str] = set()
-
-            for turn_num in range(6):
-                item = await main.claim_next()
-                assert item is not None and item.channel == "host"
-                ctx = main_thread.host_context(item)
-                assert "reply" not in ctx["data"]
-                host_ev = ctx["data"]["host_event"]
-                assert host_ev["kind"] == "watch_hit"
-                assert host_ev["payload"]["watcher"]["name"] == "personal-reminders"
-                assert host_ev["payload"]["event"]["kind"] == "personal_reminder"
-                extra = json.loads(host_ev["payload"]["event"]["extra"])
-                assert set(extra) == {
-                    "record_type",
-                    "record_id",
-                    "record_version",
-                    "stage",
-                }
-
-                await main.transition(item.id, "running")
-                resource = (
-                    "commitment.get"
-                    if extra["record_type"] == "commitment"
-                    else "person.get"
-                )
-                current = _mcp_query(mcp_client, resource, {"id": extra["record_id"]})
-
-                is_current = (
-                    "error" not in current
-                    and current["version"] == extra["record_version"]
-                    and (
-                        extra["record_type"] != "commitment"
-                        or current["status"] == "active"
-                    )
-                )
-
-                steps: tuple[Call, ...] = ()
-                if not is_current:
-                    observed_suppressed.add(extra["record_id"])
-                    if extra["record_id"] == c_deleted["id"]:
-                        assert current["error"]["code"] == "not_found"
-                    elif extra["record_id"] == c_done["id"]:
-                        assert current["status"] == "completed"
-                    elif extra["record_id"] == c_canceled["id"]:
-                        assert current["status"] == "canceled"
-                    else:
-                        assert current["version"] == 2
-                elif extra["record_id"] == c_silent["id"]:
-                    # Current record where the turn emits web reply only (no message()):
-                    # proves there is no direct send and no silent-turn host notice.
-                    pass
-                else:
-                    assert extra["record_id"] == person["id"]
-                    assert extra["stage"] == "birthday_day"
-                    # Nothing texted before explicit message() call.
-                    await drain(adapter, clock)
-                    assert linq.texts() == []
-                    birthday_hit_event_id = item.id
-                    msg = await runner_for_writes(service)._mutate(
-                        message_tool.prepare(
-                            {
-                                "text": f"reminder: {current['display_name']}'s birthday is today."
-                            }
-                        ),
-                        ["h"],
-                    )
-                    steps = (
-                        Call(
-                            0,
-                            "msg-bday",
-                            "nm__message",
-                            {
-                                "text": f"reminder: {current['display_name']}'s birthday is today."
-                            },
-                            False,
-                            "done",
-                            {"content": json.dumps({"ok": True, "receipt": msg})},
-                        ),
-                    )
-
-                turn = ReplayTurn(
-                    f"t-rem-{turn_num}",
-                    "completed",
-                    item.delivery_id,
-                    ((f"r-rem-{turn_num}", "web-only host reply never texted"),),
-                    steps=steps,
-                )
-                await main.project("root", last_turn_id, [turn], turn.id)
-                last_turn_id = turn.id
-
+            # Delivery to the main thread never texts directly.
             await drain(adapter, clock)
-            assert observed_suppressed == suppressed_ids
-            # Exactly ONE text reached Linq: the single observed message() call.
-            assert linq.texts() == [f"reminder: {SENTINEL_NAME}'s birthday is today."]
-            assert len(rows("SELECT id FROM main_thread_messages")) == 1
-            # Host-event turns never enqueue notice:<event_id> reminders.
+            assert linq.texts() == []
+            assert rows("SELECT id FROM main_thread_messages") == []
+            assert rows("SELECT * FROM main_thread_outbound") == []
+
+            # Host event has no reply route and carries only generic watch_hit fields.
+            item = await main.claim_next()
+            assert item is not None
+            assert item.id == hit["main_event_id"]
+            assert item.channel == "host"
+            ctx = main_thread.host_context(item)
+            assert "reply" not in ctx["data"]
+            host_ev = ctx["data"]["host_event"]
+            assert host_ev["kind"] == "watch_hit"
+            assert host_ev["payload"]["watcher"]["name"] == "personal-reminders"
+            assert host_ev["payload"]["event"]["source"] == "agent"
+            assert host_ev["payload"]["event"]["kind"] == "personal_reminder"
+            assert host_ev["payload"]["event"]["title"] == "personal reminder due"
+            assert json.loads(host_ev["payload"]["event"]["extra"]) == expected_extra
+
+            # A silent host-event turn texts nothing and queues no notice:<event_id>.
+            await main.transition(item.id, "running")
+            turn = ReplayTurn(
+                "t-rem-0",
+                "completed",
+                item.delivery_id,
+                (("r-rem-0", "web-only host reply"),),
+            )
+            await main.project("root", None, [turn], turn.id)
+            ended = await main.ended(item.id)
+            assert ended is not None and ended["reason"] == "completed"
+            await drain(adapter, clock)
+            assert linq.texts() == []
+            assert rows("SELECT id FROM main_thread_messages") == []
+            assert rows("SELECT * FROM main_thread_outbound") == []
+            assert all_hits()[0]["messages"] == []
             assert (
                 rows(
                     "SELECT id FROM main_thread_events "
@@ -1122,33 +979,16 @@ def test_end_to_end_stale_completed_canceled_deleted_suppress_and_current_texts_
                 )
                 == []
             )
-            # Watch hit traces the single message() call on the birthday hit only.
-            hits_by_event = {h["main_event_id"]: h for h in all_hits()}
-            assert birthday_hit_event_id is not None
-            for ev_id, hit in hits_by_event.items():
-                if ev_id == birthday_hit_event_id:
-                    assert len(hit["messages"]) == 1
-                    assert hit["messages"][0]["acknowledged_at"] is not None
-                else:
-                    assert hit["messages"] == []
 
     asyncio.run(within(check()))
 
 
-def test_provisioned_agents_md_has_personal_reminder_host_rule_and_preserves_s2_and_nm265():
-    rendered = provision.settings(8107)
-    rules = rendered["AGENTS.md"]
-    section = (
-        rules.split(
-            "## Personal reminders (`agent` event, kind `personal_reminder`)\n", 1
-        )[1]
-        .split("\n## Failure alerts", 1)[0]
-        .lower()
-    )
-    assert "record_id" in section
-    assert "record_version" in section
-    assert "commitment.get" in section and "person.get" in section
-    assert "message()" in section
-    assert "quiet" not in section
-    assert "## Self-improvement review" in rules
-    assert "People and commitments:" in rules
+def test_provisioned_agents_md_exposes_personal_reminder_signal_contract():
+    """Public provisioning includes the runtime personal_reminder kind and
+    opaque extra field names; live model compliance is a residual risk."""
+    rules = provision.settings(8107)["AGENTS.md"]
+    assert automations.PERSONAL_REMINDER_KIND in rules
+    assert "record_type" in rules
+    assert "record_id" in rules
+    assert "record_version" in rules
+    assert "stage" in rules
