@@ -48,12 +48,12 @@ function useResource<T>(path: string, valid: (body: any) => boolean, item?: T) {
 
 // `seen`: the panel showed the item, so it went to Trash (a write or the change feed found it gone); a link that never
 // loaded can also be a typo or a purged item.
-function Loading<T>({ value, what, q, seen }: { value: Loaded<T>; what: ReactNode; q: string; seen: boolean }) {
+function Loading<T>({ value, what, q, seen, keyed = true, restoreLabel }: { value: Loaded<T>; what: ReactNode; q: string; seen: boolean; keyed?: boolean; restoreLabel?: string }) {
   if (value === undefined) return <p className="text-muted" role="status">loading…</p>
   // In a .tasks-panel like every loaded panel: the kind line stays under the panel bar's back button.
   if (value === 'gone') return <div className={panelStyle}>{seen
-    ? <><p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-2xs font-medium text-muted">in trash</p><p className="text-muted">{what} was moved to trash. <RestoreFromTrash q={q} />.</p></>
-    : <><p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-2xs font-medium text-muted">not found</p><p className="text-muted"><InTrashOrWrongLink what={what} q={q} />.</p></>}</div>
+    ? <><p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-2xs font-medium text-muted">in trash</p><p className="text-muted">{what} was moved to trash. <RestoreFromTrash q={q} label={restoreLabel} />.</p></>
+    : <><p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-2xs font-medium text-muted">not found</p><p className="text-muted"><InTrashOrWrongLink what={what} q={q} keyed={keyed} restoreLabel={restoreLabel} />.</p></>}</div>
   return <Note tone="danger" role="alert">{(value as { error: string }).error}</Note>
 }
 const ready = <T,>(value: Loaded<T>): value is T => value !== undefined && value !== 'gone' && !(typeof value === 'object' && value && 'error' in value)
@@ -228,7 +228,10 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: 
   const ticketList = useInfiniteQuery({ ...ticketListQuery(useQueryClient(), `/tickets?${query({ project: project.key, arc: arcId, limit: String(pageSize) })}`), enabled: arcId !== NEW })
   const tickets = ticketList.data?.[0] ?? (ticketList.isError ? { error: failure(ticketList.error) } : undefined)
   const [mode, setMode, editButton, landOnEdit] = useEditMode<'view' | 'edit'>(() => hasTaskDraft('arc', arcId) ? 'edit' : 'view')
-  const writes = useWrites('arc', () => setArc('gone'), project.key)
+  const title = useRef<string>(undefined)
+  if (ready(arc)) title.current = arc.title
+  const trashQuery = title.current ?? project.key
+  const writes = useWrites('arc', () => setArc('gone'), trashQuery)
   const ticketUrl = (id?: string) => `/tasks?${query({ view: 'tickets', project: project.key, arc: arcId, id })}`
   useEffect(() => { if (ready(arc) && arc.project.key !== project.key) onMismatch() }, [arc, project.key])
   if (arcId === NEW) return <div className={panelStyle}><Button compact type="button" className="ghost -mt-[4px] mb-[12px] mx-0" onClick={onBack}>back to project</Button>
@@ -238,7 +241,7 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: 
       onChanged()
     }} /></div>
   if (!ready(arc)) return <div className={panelStyle}><Button compact type="button" className="ghost -mt-[4px] mb-[12px] mx-0" onClick={onBack}>back to project</Button>
-    <Loading value={arc} what="this arc" q={project.key} seen={seen} /></div>
+    <Loading value={arc} what="this arc" q={trashQuery} seen={seen} keyed={false} restoreLabel={title.current ? undefined : `check ${project.key} in trash`} /></div>
 
   const patch = (fields: object, clear?: () => void) => writes.run(async () => {
     const saved = await request<Arc>('PATCH', arcPath(arc.id), isArc, { version: arc.version, ...fields })
@@ -484,7 +487,8 @@ export function DocPanel({ docId, item, onChanged, onDeleted }: { docId: string;
   if (ready(doc)) title.current = doc.title
   const trashQuery = title.current ?? params.get('project') ?? ''
   const writes = useWrites('doc', () => setDoc('gone'), trashQuery)
-  if (!ready(doc)) return <Loading value={doc} what="this doc" q={trashQuery} seen={seen} />
+  if (!ready(doc)) return <Loading value={doc} what="this doc" q={trashQuery} seen={seen} keyed={false}
+    restoreLabel={title.current ? undefined : trashQuery ? `check ${trashQuery} in trash` : 'open trash'} />
 
   const reloadCurrent = () => void reload().then((fresh) => {
     if (!fresh) return
