@@ -76,10 +76,21 @@ export function PageHistory({ page, onClose, onPreview, onRestored }: {
           <Version row={row} title={page.title} />
           {!row.current && <div className="actions flex flex-wrap items-center gap-1.5 mt-[8px]">
             <Button tabIndex={0} onClick={() => complete(() => onPreview(row.version))}>preview</Button>
-            {/* Keep both label widths reserved while the active label changes. */}
-            <Button ref={actsOnOnePress} tabIndex={0} className="[&>span[hidden]]:inline [&>span[hidden]]:invisible" busy={busy} failed={!!failure && restoring === row.version} disabled={!online || (restoreBusy && restoring !== row.version)}
+            {/* Stack rest and busy labels in one grid cell so the button keeps one width and siblings never shift. */}
+            <Button ref={actsOnOnePress} tabIndex={0}
+              className="aria-busy:opacity-100! aria-busy:cursor-progress! aria-busy:bg-selected aria-busy:border-fg forced-colors:aria-busy:text-[ButtonText]!"
+              busy={busy} aria-busy={busy || undefined} failed={!!failure && restoring === row.version}
+              disabled={!online || (restoreBusy && restoring !== row.version)}
               onClick={() => restore(page, row.version, () => { setRestored(true); complete(onRestored) })}>
-              <span hidden={busy}>restore</span><span hidden={!busy}>restoring…</span></Button>
+              <span className="inline-grid place-items-center [&>*]:[grid-area:1/1]">
+                <span aria-hidden={busy || undefined} className={busy ? 'invisible' : undefined}>restore</span>
+                <span aria-hidden={!busy || undefined} className={`inline-flex items-center justify-center gap-[6px]${busy ? '' : ' invisible'}`}>
+                  <span aria-hidden="true"
+                    className={`box-border size-[12px] flex-none rounded-[50%] border-[1.5px] border-fg/25 border-t-fg forced-colors:border-transparent forced-colors:border-t-[ButtonText] forced-colors:border-r-[ButtonText]${busy ? ' motion-safe:animate-spin motion-safe:[animation-duration:750ms] motion-reduce:border-r-fg' : ''}`} />
+                  <span>restoring…</span>
+                </span>
+              </span>
+            </Button>
             <Button tabIndex={0} className="ghost danger" disabled={!online || restoreBusy} aria-label={`delete version ${row.version}…`}
               onClick={event => setDeleting({ version: row.version, opener: event.currentTarget })}>delete…</Button>
           </div>}
