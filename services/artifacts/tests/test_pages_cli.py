@@ -881,43 +881,147 @@ def stopped_preview(url):
             conn.connect((LOOPBACK, port))
 
 
-def _sigint_command(cmd, *, ignore_sigint=False):
-    # Set kernel SIGINT disposition before exec so Python starts with that exact
+def _signal_command(cmd, *, ignore_signals=()):
+    # Set kernel signal dispositions before exec so Python starts with that exact
     # inherited state, independent of pytest/xdist and without fork preexec_fn.
-    disposition = "SIG_IGN" if ignore_sigint else "SIG_DFL"
-    setup = (
-        "import os, signal, sys; "
-        f"signal.signal(signal.SIGINT, signal.{disposition}); "
-        "os.execv(sys.argv[1], sys.argv[1:])"
+    dispositions = {signal.SIGINT: signal.SIG_DFL, signal.SIGTERM: signal.SIG_DFL}
+    for sig in ignore_signals:
+        dispositions[sig] = signal.SIG_IGN
+    setup = "; ".join(
+        [
+            "import os, signal, sys",
+            *(
+                f"signal.signal(signal.{sig.name}, signal.{disp.name})"
+                for sig, disp in dispositions.items()
+            ),
+            "os.execv(sys.argv[1], sys.argv[1:])",
+        ]
     )
     return [sys.executable, "-I", "-S", "-c", setup, *cmd]
 
 
-def _kill_and_reap(proc, *, timeout=5):
+def _close_streams(proc):
+    for stream in (proc.stdout, proc.stderr, proc.stdin):
+        if stream is not None and not stream.closed:
+            stream.close()
+
+
+def _drain_available_bytes(stream, *, max_bytes=65536):
+    if stream is None or stream.closed:
+        return b""
+    fd = stream.fileno()
+    chunks = []
+    remaining = max_bytes
+    orig_blocking = os.get_blocking(fd)
+    try:
+        os.set_blocking(fd, False)
+        while remaining > 0:
+            ready, _, _ = select.select([fd], [], [], 0)
+            if not ready:
+                break
+            try:
+                data = os.read(fd, min(32768, remaining))
+            except BlockingIOError:
+                break
+            if not data:
+                break
+            chunks.append(data)
+            remaining -= len(data)
+    finally:
+        try:
+            os.set_blocking(fd, orig_blocking)
+        except OSError:
+            pass
+    return b"".join(chunks)
+
+
+def _combine_output(captured, drained, prefix=""):
+    if isinstance(captured, bytes):
+        text = (captured + drained).decode("utf-8", errors="replace")
+    else:
+        text = (captured or "") + drained.decode("utf-8", errors="replace")
+    return prefix + text
+
+
+def _kill_and_reap(proc, *, timeout=5, stdout_prefix="", stderr_prefix="", reason=None):
     if proc.poll() is None:
         proc.kill()
     try:
-        return proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait(timeout=timeout)
-        return "", ""
+        stdout, stderr = proc.communicate(timeout=timeout)
+        return stdout_prefix + (stdout or ""), stderr_prefix + (stderr or "")
+    except subprocess.TimeoutExpired as exc:
+        reap_note = ""
+        try:
+            deadline = time.monotonic() + timeout
+            if proc.poll() is None:
+                proc.kill()
+            remaining = max(0.0, deadline - time.monotonic())
+            try:
+                proc.wait(timeout=remaining)
+            except subprocess.TimeoutExpired:
+                reap_note = (
+                    f"; direct child pid={proc.pid} did not exit within {timeout}s"
+                )
+            stdout = _combine_output(
+                exc.output, _drain_available_bytes(proc.stdout), stdout_prefix
+            )
+            stderr = _combine_output(
+                exc.stderr, _drain_available_bytes(proc.stderr), stderr_prefix
+            )
+        finally:
+            _close_streams(proc)
+        context = f"{reason}; " if reason else ""
+        pytest.fail(
+            f"{context}killed child streams stayed open after {timeout}s "
+            f"(returncode={proc.returncode}{reap_note}); "
+            f"stdout={stdout!r}, stderr={stderr!r}"
+        )
 
 
 def _read_preview_url(proc, *, timeout=5):
-    if not select.select([proc.stdout], [], [], timeout)[0]:
-        stdout, stderr = _kill_and_reap(proc, timeout=timeout)
-        pytest.fail(
-            f"preview did not print startup line within {timeout}s; "
-            f"stdout={stdout!r}, stderr={stderr!r}"
+    deadline = time.monotonic() + timeout
+    fd = proc.stdout.fileno()
+    buf = bytearray()
+    timed_out = False
+    orig_blocking = os.get_blocking(fd)
+    try:
+        os.set_blocking(fd, False)
+        while len(buf) < 4096:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                break
+            ready, _, _ = select.select([fd], [], [], remaining)
+            if not ready:
+                timed_out = True
+                break
+            try:
+                chunk = os.read(fd, 1)
+            except BlockingIOError:
+                continue
+            if not chunk:
+                break
+            buf.extend(chunk)
+            if chunk == b"\n":
+                break
+    finally:
+        try:
+            os.set_blocking(fd, orig_blocking)
+        except OSError:
+            pass
+    line = buf.decode("utf-8", errors="replace")
+    if timed_out:
+        reason = f"preview did not print startup line within {timeout}s"
+        stdout, stderr = _kill_and_reap(
+            proc, timeout=timeout, stdout_prefix=line, reason=reason
         )
-    line = proc.stdout.readline()
-    if not line.startswith("preview: http://127.0.0.1:"):
-        stdout, stderr = _kill_and_reap(proc, timeout=timeout)
-        pytest.fail(
-            f"unexpected preview startup line {line!r}; "
-            f"stdout={stdout!r}, stderr={stderr!r}"
+        pytest.fail(f"{reason}; stdout={stdout!r}, stderr={stderr!r}")
+    if not line.endswith("\n") or not line.startswith("preview: http://127.0.0.1:"):
+        reason = f"unexpected preview startup line {line!r}"
+        stdout, stderr = _kill_and_reap(
+            proc, timeout=timeout, stdout_prefix=line, reason=reason
         )
+        pytest.fail(f"{reason}; stdout={stdout!r}, stderr={stderr!r}")
     return line.split()[1]
 
 
@@ -927,17 +1031,15 @@ def _stop_preview_child(proc, sig, *, timeout=5):
     try:
         return proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        stdout, stderr = _kill_and_reap(proc, timeout=timeout)
-        pytest.fail(
-            f"preview child did not exit within {timeout}s after {sig.name}; "
-            f"stdout={stdout!r}, stderr={stderr!r}"
-        )
+        reason = f"preview child did not exit within {timeout}s after {sig.name}"
+        stdout, stderr = _kill_and_reap(proc, timeout=timeout, reason=reason)
+        pytest.fail(f"{reason}; stdout={stdout!r}, stderr={stderr!r}")
 
 
 @contextmanager
-def _preview_child(cmd, *, env=None, ignore_sigint=False, timeout=5):
+def _preview_child(cmd, *, env=None, ignore_signals=(), timeout=5):
     proc = subprocess.Popen(
-        _sigint_command(cmd, ignore_sigint=ignore_sigint),
+        _signal_command(cmd, ignore_signals=ignore_signals),
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -952,9 +1054,7 @@ def _preview_child(cmd, *, env=None, ignore_sigint=False, timeout=5):
             else:
                 proc.wait(timeout=timeout)
         finally:
-            for stream in (proc.stdout, proc.stderr, proc.stdin):
-                if stream is not None and not stream.closed:
-                    stream.close()
+            _close_streams(proc)
 
 
 def test_preview_help_and_loopback_only_arguments(lesson, fake_chrome, tmp_path):
@@ -1123,12 +1223,140 @@ def test_preview_exits_cleanly_on_signals_after_inherited_sig_ign(
 ):
     env = {**os.environ, "HOME": str(tmp_path)}
     cmd = [sys.executable, "-I", "-S", str(CLI), "preview", str(lesson), "--port", "0"]
-    with _preview_child(cmd, env=env, ignore_sigint=True) as child:
+    with _preview_child(cmd, env=env, ignore_signals=(sig,)) as child:
         url = _read_preview_url(child)
         stdout, stderr = _stop_preview_child(child, sig)
     assert child.returncode == 0, stderr
     assert stdout.splitlines() == [f"stopped {url.removesuffix(cli.PREVIEW_PREFIX)}"]
     stopped_preview(url)
+
+
+def test_read_preview_url_bounds_partial_startup_output():
+    script = (
+        "import sys, time; "
+        "sys.stdout.write('preview: partial'); sys.stdout.flush(); "
+        "sys.stderr.write('partial-startup-stderr\\n'); sys.stderr.flush(); "
+        "time.sleep(1.5); "
+        "sys.stdout.write('LATE\\n'); sys.stdout.flush()"
+    )
+    cmd = [sys.executable, "-I", "-S", "-c", script]
+    start = time.monotonic()
+    with (
+        _preview_child(cmd, timeout=0.5) as child,
+        pytest.raises(pytest.fail.Exception) as caught,
+    ):
+        _read_preview_url(child, timeout=0.2)
+    elapsed = time.monotonic() - start
+    message = str(caught.value)
+    assert elapsed < 1.0, f"blocked for {elapsed:.2f}s: {message}"
+    assert "within 0.2s" in message
+    assert "preview: partial" in message
+    assert "partial-startup-stderr" in message
+    assert "LATE" not in message
+    assert child.poll() is not None
+
+
+@pytest.mark.parametrize("sig", [None, signal.SIGINT, signal.SIGTERM])
+def test_preview_launcher_sets_inherited_signal_disposition(sig):
+    probe = [
+        sys.executable,
+        "-I",
+        "-S",
+        "-c",
+        (
+            "import json, signal; "
+            "print(json.dumps({"
+            "'SIGINT': signal.getsignal(signal.SIGINT) is signal.SIG_IGN, "
+            "'SIGTERM': signal.getsignal(signal.SIGTERM) is signal.SIG_IGN, "
+            "'SIGINT_DEFAULT': signal.getsignal(signal.SIGINT) is signal.default_int_handler, "
+            "'SIGTERM_DEFAULT': signal.getsignal(signal.SIGTERM) is signal.SIG_DFL"
+            "}))"
+        ),
+    ]
+    if sig is None:
+        wrapped = [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            (
+                "import os, signal, sys; "
+                "signal.signal(signal.SIGINT, signal.SIG_IGN); "
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                "os.execv(sys.argv[1], sys.argv[1:])"
+            ),
+            *_signal_command(probe),
+        ]
+        proc = subprocess.run(
+            wrapped, check=False, capture_output=True, text=True, timeout=5
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert json.loads(proc.stdout) == {
+            "SIGINT": False,
+            "SIGTERM": False,
+            "SIGINT_DEFAULT": True,
+            "SIGTERM_DEFAULT": True,
+        }
+        return
+    with _preview_child(probe, ignore_signals=(sig,)) as child:
+        stdout, stderr = child.communicate(timeout=5)
+    assert child.returncode == 0, stderr
+    state = json.loads(stdout)
+    other = signal.SIGTERM if sig is signal.SIGINT else signal.SIGINT
+    assert state[sig.name] is True
+    assert state[other.name] is False
+    assert state[f"{other.name}_DEFAULT"] is True
+
+
+@pytest.mark.parametrize("via", ["kill_and_reap", "stop_preview_child"])
+def test_second_timeout_reaps_child_and_preserves_diagnostics(tmp_path, via):
+    pid_file = tmp_path / "grandchild.pid"
+    script = (
+        "import os, pathlib, subprocess, sys, time; "
+        "g = subprocess.Popen([sys.executable, '-I', '-S', '-c', 'import time; time.sleep(30)']); "
+        "sys.stdout.write('child-stdout-diag\\n'); sys.stdout.flush(); "
+        "sys.stderr.write('child-stderr-diag\\n'); sys.stderr.flush(); "
+        "p = pathlib.Path(sys.argv[1]); "
+        "tmp = p.with_suffix('.tmp'); "
+        "tmp.write_text(str(g.pid)); "
+        "os.replace(tmp, p); "
+        "time.sleep(30)"
+    )
+    cmd = [sys.executable, "-I", "-S", "-c", script, str(pid_file)]
+    ignore = (signal.SIGINT,) if via == "stop_preview_child" else ()
+    try:
+        with _preview_child(cmd, ignore_signals=ignore, timeout=0.2) as child:
+            deadline = time.monotonic() + 5
+            while not pid_file.exists():
+                assert time.monotonic() < deadline and child.poll() is None
+                time.sleep(0.01)
+            start = time.monotonic()
+            with pytest.raises(pytest.fail.Exception) as caught:
+                if via == "kill_and_reap":
+                    _kill_and_reap(child, timeout=0.2)
+                else:
+                    _stop_preview_child(child, signal.SIGINT, timeout=0.2)
+            elapsed = time.monotonic() - start
+            assert elapsed < 2.0
+            assert child.poll() is not None
+            assert child.stdout.closed and child.stderr.closed
+            message = str(caught.value)
+            if via == "stop_preview_child":
+                assert "SIGINT" in message
+            assert "child-stdout-diag" in message
+            assert "child-stderr-diag" in message
+    finally:
+        if pid_file.exists():
+            try:
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    if via == "kill_and_reap":
+        r_fd, w_fd = os.pipe()
+        with os.fdopen(r_fd, "rb") as reader, os.fdopen(w_fd, "wb") as writer:
+            writer.write(b"pending-bytes")
+            writer.flush()
+            assert _drain_available_bytes(reader) == b"pending-bytes"
 
 
 @pytest.mark.parametrize("kind", ["nonempty", "file", "symlink", "missing-parent"])
