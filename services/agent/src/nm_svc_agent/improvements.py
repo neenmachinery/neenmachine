@@ -647,17 +647,26 @@ def _validate_proposal_draft(
     correction_ids = _validate_correction_ids(raw["correction_ids"])
     checks = _validate_checks(raw.get("checks", ()))
 
-    after_raw = raw["after_document"]
-    if type(after_raw) is not str:
-        raise ImprovementError("invalid_params", "after_document must be a string")
-    before_doc, after_doc, stored_diff = validate_revision_documents(
-        before_document=raw.get("before_document"),
-        after_document=after_raw,
-        diff=raw.get("diff"),
-    )
-    assert after_doc is not None
-    if not "".join(ch for ch in after_doc if unicodedata.category(ch) != "Cf").strip():
-        raise ImprovementError("invalid_params", "after_document must not be blank")
+    before_doc = raw.get("before_document")
+    after_doc = raw["after_document"]
+    stored_diff = raw.get("diff")
+    if target_kind == "memory":
+        _validate_memory_revision(
+            target_name,
+            base_revision=base_revision,
+            before_document=before_doc,
+            after_document=after_doc,
+            diff=stored_diff,
+        )
+    else:
+        if type(after_doc) is not str:
+            raise ImprovementError("invalid_params", "after_document must be a string")
+        before_doc, after_doc, stored_diff = validate_revision_documents(
+            before_document=before_doc, after_document=after_doc, diff=stored_diff
+        )
+        assert after_doc is not None
+        if _document_is_blank(after_doc):
+            raise ImprovementError("invalid_params", "after_document must not be blank")
 
     return ProposalDraft(
         target_kind=target_kind,
@@ -1161,17 +1170,27 @@ def transition_correction(
         return _row_to_correction(updated)
 
 
+def _document_is_blank(text: str) -> bool:
+    return not "".join(ch for ch in text if unicodedata.category(ch) != "Cf").strip()
+
+
 def _check_utf8_bytes(value: object, field: str, max_bytes: int) -> str | None:
     if value is None:
         return None
     if type(value) is not str:
         raise ImprovementError("invalid_params", f"{field} must be a string")
     # Every UTF-8 character encodes to >= 1 byte, so reject huge strings in O(1).
-    if len(value) > max_bytes or len(value.encode("utf-8")) > max_bytes:
-        raise ImprovementError(
-            "field_too_large", f"{field} exceeds {max_bytes} UTF-8 bytes"
-        )
-    return value
+    if len(value) <= max_bytes:
+        try:
+            if len(value.encode("utf-8")) <= max_bytes:
+                return value
+        except UnicodeEncodeError:
+            raise ImprovementError(
+                "invalid_params", f"{field} must be valid UTF-8"
+            ) from None
+    raise ImprovementError(
+        "field_too_large", f"{field} exceeds {max_bytes} UTF-8 bytes"
+    )
 
 
 def validate_revision_documents(
@@ -2034,15 +2053,20 @@ def _match_revisable_proposals(db, selected):
     return matches
 
 
+def _no_blocking_evidence(states: frozenset[str]) -> str:
+    # State names are closed, module-owned constants, not user input.
+    blocking = ", ".join(f"'{state}'" for state in sorted(states))
+    return f"""NOT EXISTS (SELECT 1 FROM improvement_proposal_evidence e
+               JOIN improvement_proposals p ON p.id=e.proposal_id
+               WHERE e.correction_id=c.id AND p.state IN ({blocking}))"""
+
+
 def _review_plan(db):
     if not _table_exists(db):
         return [], 0, 0, 0
     rows = db.execute(
-        """SELECT c.* FROM improvement_corrections c WHERE c.state='pending'
-           AND NOT EXISTS (SELECT 1 FROM improvement_proposal_evidence e
-               JOIN improvement_proposals p ON p.id=e.proposal_id
-               WHERE e.correction_id=c.id AND p.state NOT IN
-                 ('applied', 'failed', 'rolled_back', 'dismissed', 'needs_revision'))"""
+        f"""SELECT c.* FROM improvement_corrections c WHERE c.state='pending'
+           AND {_no_blocking_evidence(EVIDENCE_BLOCKING_PROPOSAL_STATES)}"""
     ).fetchall()
     selected, overflow, combined = _select_review_groups(rows)
     revisable = _match_revisable_proposals(db, selected)
@@ -2695,6 +2719,43 @@ def finalize_event_batch(db, event_id, *, message_id=None):
     )
 
 
+def _set_proposal_outcome(db, pid, revision, from_state, outcome, at):
+    """Settle a revision and reconcile its evidence in the caller's transaction."""
+    updated = db.execute(
+        """UPDATE improvement_proposals SET state=?, updated_at=?, terminal_at=?
+           WHERE id=? AND current_revision=? AND state=?""",
+        (
+            outcome,
+            at,
+            at if outcome in TERMINAL_PROPOSAL_STATES else None,
+            pid,
+            revision,
+            from_state,
+        ),
+    )
+    if updated.rowcount != 1:
+        raise ImprovementError(
+            "invalid_state", "proposal state changed during completion"
+        )
+    if outcome == "applied":
+        correction_state, terminal_at, blocking = "resolved", at, ACTIVE_PROPOSAL_STATES
+    elif outcome in ("failed", "needs_revision"):
+        correction_state, terminal_at, blocking = (
+            "pending",
+            None,
+            EVIDENCE_BLOCKING_PROPOSAL_STATES,
+        )
+    else:
+        return
+    db.execute(
+        f"""UPDATE improvement_corrections AS c SET state=?, terminal_at=?
+            WHERE state='linked' AND id IN (SELECT correction_id FROM improvement_proposal_evidence
+                WHERE proposal_id=? AND proposal_revision=?)
+            AND {_no_blocking_evidence(blocking)}""",
+        (correction_state, terminal_at, pid, revision),
+    )
+
+
 def _release_batch_evidence(db, batch_id, at):
     affected = db.execute(
         """SELECT p.id, p.current_revision, p.state
@@ -2704,10 +2765,7 @@ def _release_batch_evidence(db, batch_id, at):
         (batch_id,),
     ).fetchall()
     for pid, rev, state in affected:
-        db.execute(
-            "UPDATE improvement_proposals SET state='failed', updated_at=?, terminal_at=? WHERE id=?",
-            (at, at, pid),
-        )
+        _set_proposal_outcome(db, pid, rev, state, "failed", at)
         db.execute(
             """INSERT INTO improvement_transitions
                  (proposal_id, proposal_revision, actor, from_state, to_state, result, detail, created_at)
@@ -2715,22 +2773,13 @@ def _release_batch_evidence(db, batch_id, at):
                        'Review ended without a committed message; evidence returned to pending.', ?)""",
             (pid, rev, state, at),
         )
-        db.execute(
-            """UPDATE improvement_corrections AS c SET state='pending', terminal_at=NULL
-               WHERE state='linked' AND id IN (SELECT correction_id FROM improvement_proposal_evidence
-                   WHERE proposal_id=? AND proposal_revision=?)
-               AND NOT EXISTS (SELECT 1 FROM improvement_proposal_evidence e
-                   JOIN improvement_proposals p ON p.id=e.proposal_id
-                   WHERE e.correction_id=c.id AND p.state NOT IN ('applied','failed','rolled_back','dismissed','needs_revision'))""",
-            (pid, rev),
-        )
 
 
 # ---- NM-265 S4: exact operator approval and memory-backed application ----
 
 
 @dataclass(frozen=True, slots=True)
-class MemoryTargetPlan:
+class _MemoryTargetPlan:
     """Validated mapping from a memory proposal revision to one zeta memory op."""
 
     operation: Literal["add", "update"]
@@ -2773,10 +2822,18 @@ class MemoryApprovalClaim:
 
 @dataclass(frozen=True, slots=True)
 class MemoryApprovalOutcome:
-    """Result of Phase-1 approval: either a live apply claim or an idempotent replay."""
+    """Committed claim or idempotent replay."""
 
     claim: MemoryApprovalClaim | None = None
     replay_receipt: dict[str, object] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _MemoryApprovalRefusal:
+    """Refusal whose terminal transition committed before it left SQLite."""
+
+    code: str
+    detail: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -2834,21 +2891,9 @@ def _normalize_memory_text(
 ) -> str:
     if type(value) is not str:
         raise ImprovementError("invalid_memory_target", f"{field} must be a string")
-    if _has_secret(value):
-        raise ImprovementError(
-            "secret_detected", f"{field} holds a secret-like or sensitive value"
-        )
     normalized = value.replace("\r\n", "\n").replace("\r", "\n")
-    if not allow_blank and not normalized.strip():
+    if not allow_blank and _document_is_blank(normalized):
         raise ImprovementError("content_blank", f"{field} cannot be blank")
-    for ch in normalized:
-        if ch not in ("\n", "\t") and (
-            ord(ch) < 32 or ord(ch) == 127 or unicodedata.category(ch) == "Cc"
-        ):
-            raise ImprovementError(
-                "invalid_memory_target",
-                f"{field} contains unsupported control characters",
-            )
     if len(normalized.encode("utf-8")) > MAX_MEMORY_CONTENT_BYTES:
         raise ImprovementError(
             "content_too_long",
@@ -2857,14 +2902,18 @@ def _normalize_memory_text(
     return normalized
 
 
-def parse_memory_target(
+def _validate_memory_revision(
     target_name: object,
     *,
     before_document: object,
     after_document: object,
     base_revision: object,
-) -> MemoryTargetPlan:
-    """Map a `memory` proposal's target and documents to exact zeta add/update params."""
+    diff: object,
+) -> _MemoryTargetPlan:
+    """Validate exact hash inputs, and derive the normalized zeta write plan."""
+    before_document, after_document, _ = validate_revision_documents(
+        before_document=before_document, after_document=after_document, diff=diff
+    )
     if type(base_revision) is not str or not _MEMORY_REVISION_RE.fullmatch(
         base_revision
     ):
@@ -2872,9 +2921,20 @@ def parse_memory_target(
             "invalid_memory_target",
             "memory proposal requires a 64-hex base_revision",
         )
-    content = _normalize_memory_text(after_document, "after_document")
-    if type(target_name) is not str or not target_name:
+    if (
+        type(target_name) is not str
+        or not 0 < len(target_name) <= MAX_TARGET_NAME_CHARS
+    ):
         raise ImprovementError("invalid_memory_target", "invalid memory target_name")
+    for field, value in (
+        ("target_name", target_name),
+        ("base_revision", base_revision),
+    ):
+        if _has_secret(value):
+            raise ImprovementError(
+                "secret_detected", f"{field} holds a secret-like or sensitive value"
+            )
+    content = _normalize_memory_text(after_document, "after_document")
 
     if target_name in MESSAGING_MEMORY_KINDS:
         if before_document is not None:
@@ -2882,7 +2942,7 @@ def parse_memory_target(
                 "invalid_memory_target",
                 "add memory target must not include before_document",
             )
-        return MemoryTargetPlan(
+        return _MemoryTargetPlan(
             operation="add",
             kind=target_name,
             entry_id=None,
@@ -2906,7 +2966,7 @@ def parse_memory_target(
         before_content = _normalize_memory_text(
             before_document, "before_document", allow_blank=True
         )
-        return MemoryTargetPlan(
+        return _MemoryTargetPlan(
             operation="update",
             kind=kind,
             entry_id=entry_id,
@@ -3175,7 +3235,7 @@ def begin_memory_approval(
     *,
     audit_id: str | None = None,
     at: datetime | None = None,
-) -> MemoryApprovalOutcome:
+) -> MemoryApprovalOutcome | _MemoryApprovalRefusal:
     """Phase 1 (atomic SQLite): verify exact operator approval and claim `approved`.
 
     - `pending -> approved` claims the current memory proposal revision.
@@ -3231,33 +3291,104 @@ def begin_memory_approval(
                 "approval_text_mismatch",
                 "stored approval command does not match this proposal revision",
             )
-        expected_hash = compute_content_hash(
-            target_kind=rev["target_kind"],
-            target_name=rev["target_name"],
-            base_revision=rev["base_revision"],
-            before_document=rev["before_document"],
-            after_document=rev["after_document"],
-            diff=rev["diff"],
-        )
-        stored_hash = rev["content_hash"]
-        if (
-            type(stored_hash) is not str
-            or not stored_hash
-            or not secrets.compare_digest(stored_hash, expected_hash)
-        ):
-            raise ImprovementError(
-                "content_hash_mismatch",
-                "proposal content hash does not match stored revision documents",
-            )
-
         state = prop["state"]
-        if state == "applied":
-            plan = parse_memory_target(
+        unknown_blocked = _has_unknown_blocked(db, prop["id"], parsed_rev)
+        latest = db.execute(
+            """SELECT * FROM improvement_transitions
+               WHERE proposal_id=? AND proposal_revision=?
+               ORDER BY id DESC LIMIT 1""",
+            (prop["id"], parsed_rev),
+        ).fetchone()
+
+        if state == "approved":
+            if not _is_pre_write_interrupted_approved(
+                db,
+                latest,
+                event_id=event_id,
+                has_unknown_blocked=unknown_blocked,
+            ):
+                raise ImprovementError(
+                    "outcome_unknown",
+                    "memory apply is already in progress or its outcome is unknown; inspect improvement.get and memory",
+                )
+            from_state = "blocked"
+            expected_db_state = "approved"
+            approve_detail = "Exact operator approval command verified (retry after pre-write interruption)."
+        elif state == "blocked":
+            if unknown_blocked or (
+                latest is not None and latest["result"] == "unknown"
+            ):
+                raise ImprovementError(
+                    "outcome_unknown",
+                    "prior memory apply outcome is unknown; inspect improvement.get and memory",
+                )
+            if not _is_retryable_blocked(latest, has_unknown_blocked=unknown_blocked):
+                raise ImprovementError(
+                    "invalid_state",
+                    "proposal is blocked and must be verified or revised before approval",
+                )
+            if latest["operator_event_id"] == event_id:
+                raise ImprovementError(
+                    "invalid_state",
+                    "proposal is blocked; send a fresh exact operator approval command to retry",
+                )
+            from_state = "blocked"
+            expected_db_state = "blocked"
+            approve_detail = "Exact operator approval command verified (retry after pre-write block)."
+        elif state == "needs_revision":
+            raise ImprovementError(
+                "conflict",
+                "proposal needs revision before it can be approved; review a new revision",
+            )
+        elif state not in ("pending", "applied"):
+            raise ImprovementError("invalid_state", "proposal is not pending approval")
+        else:
+            from_state = "pending"
+            expected_db_state = "pending"
+            approve_detail = "Exact operator approval command verified."
+
+        try:
+            plan = _validate_memory_revision(
                 rev["target_name"],
                 before_document=rev["before_document"],
                 after_document=rev["after_document"],
                 base_revision=rev["base_revision"],
+                diff=rev["diff"],
             )
+            expected_hash = compute_content_hash(
+                target_kind="memory",
+                target_name=rev["target_name"],
+                base_revision=rev["base_revision"],
+                before_document=rev["before_document"],
+                after_document=rev["after_document"],
+                diff=rev["diff"],
+            )
+            stored_hash = rev["content_hash"]
+            if (
+                type(stored_hash) is not str
+                or not stored_hash.isascii()
+                or not secrets.compare_digest(stored_hash, expected_hash)
+            ):
+                raise ImprovementError(
+                    "content_hash_mismatch",
+                    "proposal content hash does not match stored revision documents",
+                )
+        except ImprovementError as exc:
+            if state != "pending":
+                raise
+            _set_proposal_outcome(db, prop["id"], parsed_rev, "pending", "failed", now)
+            db.execute(
+                """INSERT INTO improvement_transitions (
+                    proposal_id, proposal_revision, actor, operator_event_id,
+                    from_state, to_state, audit_id, result, detail, created_at
+                ) VALUES (?, ?, 'system', ?, 'pending', 'failed', ?, 'failed',
+                          'Stored memory proposal content failed validation.', ?)""",
+                (prop["id"], parsed_rev, event_id, clean_audit_id, now),
+            )
+            # Commit the terminal transition before reporting the refusal to the caller.
+            return _MemoryApprovalRefusal(exc.code, str(exc))
+
+        if state == "applied":
             applied_row = db.execute(
                 """SELECT * FROM improvement_transitions
                    WHERE proposal_id=? AND proposal_revision=?
@@ -3294,31 +3425,7 @@ def begin_memory_approval(
                 )
             )
 
-        unknown_blocked = _has_unknown_blocked(db, prop["id"], parsed_rev)
-        latest = db.execute(
-            """SELECT * FROM improvement_transitions
-               WHERE proposal_id=? AND proposal_revision=?
-               ORDER BY id DESC LIMIT 1""",
-            (prop["id"], parsed_rev),
-        ).fetchone()
-
         if state == "approved":
-            if not _is_pre_write_interrupted_approved(
-                db,
-                latest,
-                event_id=event_id,
-                has_unknown_blocked=unknown_blocked,
-            ):
-                raise ImprovementError(
-                    "outcome_unknown",
-                    "memory apply is already in progress or its outcome is unknown; inspect improvement.get and memory",
-                )
-            plan = parse_memory_target(
-                rev["target_name"],
-                before_document=rev["before_document"],
-                after_document=rev["after_document"],
-                base_revision=rev["base_revision"],
-            )
             db.execute(
                 """INSERT INTO improvement_transitions (
                     proposal_id, proposal_revision, actor, operator_event_id,
@@ -3335,53 +3442,6 @@ def begin_memory_approval(
                     now,
                 ),
             )
-            from_state = "blocked"
-            expected_db_state = "approved"
-            approve_detail = "Exact operator approval command verified (retry after pre-write interruption)."
-        elif state == "blocked":
-            if unknown_blocked or (
-                latest is not None and latest["result"] == "unknown"
-            ):
-                raise ImprovementError(
-                    "outcome_unknown",
-                    "prior memory apply outcome is unknown; inspect improvement.get and memory",
-                )
-            if not _is_retryable_blocked(latest, has_unknown_blocked=unknown_blocked):
-                raise ImprovementError(
-                    "invalid_state",
-                    "proposal is blocked and must be verified or revised before approval",
-                )
-            if latest["operator_event_id"] == event_id:
-                raise ImprovementError(
-                    "invalid_state",
-                    "proposal is blocked; send a fresh exact operator approval command to retry",
-                )
-            plan = parse_memory_target(
-                rev["target_name"],
-                before_document=rev["before_document"],
-                after_document=rev["after_document"],
-                base_revision=rev["base_revision"],
-            )
-            from_state = "blocked"
-            expected_db_state = "blocked"
-            approve_detail = "Exact operator approval command verified (retry after pre-write block)."
-        elif state == "needs_revision":
-            raise ImprovementError(
-                "conflict",
-                "proposal needs revision before it can be approved; review a new revision",
-            )
-        elif state != "pending":
-            raise ImprovementError("invalid_state", "proposal is not pending approval")
-        else:
-            plan = parse_memory_target(
-                rev["target_name"],
-                before_document=rev["before_document"],
-                after_document=rev["after_document"],
-                base_revision=rev["base_revision"],
-            )
-            from_state = "pending"
-            expected_db_state = "pending"
-            approve_detail = "Exact operator approval command verified."
 
         approved_cur = db.execute(
             """INSERT INTO improvement_transitions (
@@ -3653,52 +3713,9 @@ def finish_memory_approval(
             ),
         )
         transition_id = cur.lastrowid
-        terminal_at = now if outcome in TERMINAL_PROPOSAL_STATES else None
-        updated = db.execute(
-            """UPDATE improvement_proposals
-               SET state=?, updated_at=?, terminal_at=?
-               WHERE id=? AND current_revision=? AND state='approved'""",
-            (outcome, now, terminal_at, claim.proposal_db_id, claim.revision),
+        _set_proposal_outcome(
+            db, claim.proposal_db_id, claim.revision, "approved", outcome, now
         )
-        if updated.rowcount != 1:
-            raise ImprovementError(
-                "invalid_state", "proposal state changed during completion"
-            )
-
-        if outcome == "applied":
-            db.execute(
-                """UPDATE improvement_corrections AS c
-                   SET state='resolved', terminal_at=?
-                   WHERE state='linked'
-                     AND id IN (
-                         SELECT correction_id FROM improvement_proposal_evidence
-                         WHERE proposal_id=? AND proposal_revision=?
-                     )
-                     AND NOT EXISTS (
-                         SELECT 1 FROM improvement_proposal_evidence e
-                         JOIN improvement_proposals p ON p.id=e.proposal_id
-                         WHERE e.correction_id=c.id
-                           AND p.state NOT IN ('applied', 'failed', 'rolled_back', 'dismissed')
-                     )""",
-                (now, claim.proposal_db_id, claim.revision),
-            )
-        elif outcome in ("failed", "needs_revision"):
-            db.execute(
-                """UPDATE improvement_corrections AS c
-                   SET state='pending', terminal_at=NULL
-                   WHERE state='linked'
-                     AND id IN (
-                         SELECT correction_id FROM improvement_proposal_evidence
-                         WHERE proposal_id=? AND proposal_revision=?
-                     )
-                     AND NOT EXISTS (
-                         SELECT 1 FROM improvement_proposal_evidence e
-                         JOIN improvement_proposals p ON p.id=e.proposal_id
-                         WHERE e.correction_id=c.id
-                           AND p.state NOT IN ('applied', 'failed', 'rolled_back', 'dismissed', 'needs_revision')
-                     )""",
-                (claim.proposal_db_id, claim.revision),
-            )
 
         receipt = _approval_receipt(
             proposal_id=claim.proposal_id,
@@ -4095,6 +4112,8 @@ async def approve_memory_proposal(
             "detail": str(exc),
         }
 
+    if isinstance(phase1, _MemoryApprovalRefusal):
+        return {"error": phase1.code, "detail": phase1.detail}
     if phase1.replay_receipt is not None:
         return phase1.replay_receipt
     claim = phase1.claim

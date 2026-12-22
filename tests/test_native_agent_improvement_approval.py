@@ -863,7 +863,7 @@ def test_non_memory_proposals_refused_in_s4_with_zero_writes(monkeypatch, target
     asyncio.run(within(check()))
 
 
-def test_stale_revision_tampered_hash_and_invalid_memory_targets_write_nothing(
+def test_stale_approval_command_and_tampered_hash_write_nothing(
     monkeypatch,
 ):
     zeta = StatefulFakeZeta(revision=REV_1)
@@ -892,32 +892,6 @@ def test_stale_revision_tampered_hash_and_invalid_memory_targets_write_nothing(
         assert (await _call_approve(service))["error"] == "content_hash_mismatch"
         await main.transition(ev2, "completed", "completed")
 
-        # Structural memory target refusals.
-        bad_specs = [
-            ("IMP-022", {"target_name": "legacy"}),
-            (
-                "IMP-023",
-                {"target_name": "preferences", "before_document": "unexpected"},
-            ),
-            (
-                "IMP-024",
-                {"target_name": f"preferences:{ENTRY_1}", "before_document": None},
-            ),
-            ("IMP-025", {"base_revision": None}),
-            ("IMP-026", {"base_revision": "not-64-hex"}),
-            ("IMP-027", {"after_document": "x" * 4097}),
-        ]
-        for pid, overrides in bad_specs:
-            _seed_memory_proposal(public_id=pid, **overrides)
-            ev = await _seed_running_text(
-                main, f"approve {pid} r1", msg_id=f"bad-{pid}"
-            )
-            res = await _call_approve(service)
-            assert "error" in res, (pid, res)
-            assert improvements.get_proposal(pid)["state"] == "pending"
-            assert len(improvements.get_proposal(pid)["transitions"]) == 1
-            await main.transition(ev, "completed", "completed")
-
         assert zeta.calls == []
 
     asyncio.run(within(check()))
@@ -926,21 +900,7 @@ def test_stale_revision_tampered_hash_and_invalid_memory_targets_write_nothing(
 # ---- 5. Stale base, zeta CAS conflict, zeta errors, and await-point cancellation ----
 
 
-@pytest.mark.parametrize(
-    ("scenario", "expected_state", "expected_result", "expected_error", "expect_write"),
-    [
-        ("overview_stale_rev", "needs_revision", "stale", "conflict", False),
-        ("update_entry_missing", "needs_revision", "stale", "conflict", False),
-        ("update_body_drifted", "needs_revision", "stale", "conflict", False),
-        ("zeta_cas_conflict", "needs_revision", "stale", "conflict", True),
-        ("zeta_op_rejected", "needs_revision", "stale", "conflict", True),
-        ("zeta_secret_refused", "failed", "failed", "secret_refused", True),
-        ("overview_unavailable", "blocked", "failed", "engine_unavailable", False),
-        ("write_busy", "blocked", "failed", "memory_busy", True),
-        ("write_unavailable", "blocked", "unknown", "outcome_unknown", True),
-    ],
-)
-def test_live_recheck_and_zeta_error_transitions_never_report_applied(
+def _exercise_live_outcome(
     monkeypatch,
     scenario,
     expected_state,
@@ -982,22 +942,23 @@ def test_live_recheck_and_zeta_error_transitions_never_report_applied(
     async def check():
         main, service, *_ = await setup()
         corr = await _record_corr(main, f"err.{scenario}", area="memory")
-        _seed_memory_proposal(
-            public_id="IMP-030",
+        pid, cmd = await _propose_memory_for_review(
+            main,
+            service,
+            corr,
             target_name=f"preferences:{ENTRY_1}" if is_update else "preferences",
             before_document="Original body." if is_update else None,
-            after_document="New body.",
-            base_revision=REV_1,
-            correction_ids=(corr.id,),
         )
-        improvements.transition_correction(corr.public_id, "linked")
-        await _seed_running_text(main, "approve IMP-030 r1", msg_id=f"sc-{scenario}")
+        snapshot = _revision_snapshot()
+        original = improvements.get_proposal(pid)["transitions"]
+        await _seed_running_text(main, cmd, msg_id=f"sc-{scenario}")
+        published.clear()  # only the approval lifecycle event below
 
         res = await _call_approve(service)
         assert res.get("error") == expected_error, res
         assert bool(zeta.updates) is expect_write
 
-        detail = improvements.get_proposal("IMP-030")
+        detail = improvements.get_proposal(pid)
         assert detail["state"] == expected_state
         assert detail["state"] != "applied"
         assert detail["transitions"][-1]["from_state"] == "approved"
@@ -1009,6 +970,11 @@ def test_live_recheck_and_zeta_error_transitions_never_report_applied(
             "pending" if expected_state in ("failed", "needs_revision") else "linked"
         )
         assert improvements.get_correction(corr.public_id).state == expected_corr_state
+
+        assert _reviewable(corr.public_id) is (expected_corr_state == "pending")
+        assert _revision_snapshot() == snapshot
+        assert detail["transitions"][: len(original)] == original
+        assert zeta.entries == entries  # refusals did not alter memory
 
         # Metadata-only improvement_failed activity event emitted.
         assert len(published) == 1
@@ -1033,23 +999,12 @@ def test_live_recheck_and_zeta_error_transitions_never_report_applied(
         replay = await _call_approve(service)
         assert "error" in replay
         assert len(zeta.updates) == prior_updates
+        assert improvements.get_proposal(pid) == detail
 
     asyncio.run(within(check()))
 
 
-@pytest.mark.parametrize(
-    ("cancel_at", "phase_kind", "expected_state_after_cancel", "fresh_retry_applies"),
-    [
-        ("begin", "before_claim", "pending", True),
-        ("overview", "pre_write", "approved", True),
-        ("entry", "pre_write", "approved", True),
-        ("write_start", "post_write_barrier", "approved", False),
-        ("change", "during_write", "approved", False),
-        ("finish", "after_write", "approved", False),
-        ("activity", "post_commit", "applied", True),
-    ],
-)
-def test_cancellation_before_vs_during_and_after_external_write(
+def _exercise_cancellation(
     monkeypatch, cancel_at, phase_kind, expected_state_after_cancel, fresh_retry_applies
 ):
     is_update = cancel_at == "entry"
@@ -1063,7 +1018,7 @@ def test_cancellation_before_vs_during_and_after_external_write(
     published: list[dict[str, Any]] = []
 
     def emit(payload):
-        if cancel_at == "activity":
+        if cancel_at == "activity" and payload["kind"] == "improvement_applied":
             raise asyncio.CancelledError
         published.append(payload)
 
@@ -1072,18 +1027,16 @@ def test_cancellation_before_vs_during_and_after_external_write(
     async def check():
         main, service, *_ = await setup()
         corr = await _record_corr(main, f"cancel.{cancel_at}", area="memory")
-        _seed_memory_proposal(
-            public_id="IMP-040",
+        pid, cmd = await _propose_memory_for_review(
+            main,
+            service,
+            corr,
             target_name=f"preferences:{ENTRY_1}" if is_update else "preferences",
             before_document="Before entry body." if is_update else None,
-            after_document="Updated after cancel check.",
-            base_revision=REV_1,
-            correction_ids=(corr.id,),
         )
-        improvements.transition_correction(corr.public_id, "linked")
-        ev1 = await _seed_running_text(
-            main, "approve IMP-040 r1", msg_id=f"c-{cancel_at}"
-        )
+        snapshot = _revision_snapshot()
+        original = improvements.get_proposal(pid)["transitions"]
+        ev1 = await _seed_running_text(main, cmd, msg_id=f"c-{cancel_at}")
         runner = runner_for_writes(service)
         real_mark_started = improvements.mark_memory_write_started
 
@@ -1139,8 +1092,11 @@ def test_cancellation_before_vs_during_and_after_external_write(
             {"type": "result", "result": "unknown"},
         ]
 
-        detail = improvements.get_proposal("IMP-040")
+        detail = improvements.get_proposal(pid)
         assert detail["state"] == expected_state_after_cancel
+        assert detail["transitions"][: len(original)] == original
+        assert not _reviewable(corr.public_id)
+        assert len(zeta.updates) == int(cancel_at in ("finish", "activity"))
         if phase_kind in ("before_claim", "pre_write"):
             assert zeta.updates == []
             assert improvements.get_correction(corr.public_id).state == "linked"
@@ -1156,9 +1112,7 @@ def test_cancellation_before_vs_during_and_after_external_write(
         stub_admission(reopened)
         service.thread = reopened
         monkeypatch.setattr(automations, "emit_activity_event", published.append)
-        ev2 = await _seed_running_text(
-            reopened, "approve IMP-040 r1", msg_id=f"c2-{cancel_at}"
-        )
+        ev2 = await _seed_running_text(reopened, cmd, msg_id=f"c2-{cancel_at}")
         prior_updates = len(zeta.updates)
         replay = await _call_approve(service)
         if phase_kind == "post_commit":
@@ -1175,8 +1129,14 @@ def test_cancellation_before_vs_during_and_after_external_write(
             # Write-started barrier committed -> restart MUST refuse duplicate write!
             assert replay["error"] == "outcome_unknown"
             assert len(zeta.updates) == prior_updates
-            assert improvements.get_proposal("IMP-040")["state"] == "approved"
+            assert improvements.get_proposal(pid)["state"] == "approved"
             assert improvements.get_correction(corr.public_id).state == "linked"
+        final = improvements.get_proposal(pid)
+        assert (
+            final["transitions"][: len(detail["transitions"])] == detail["transitions"]
+        )
+        assert _revision_snapshot() == snapshot
+        assert not _reviewable(corr.public_id)
         await reopened.transition(ev2, "completed", "completed")
 
     asyncio.run(within(check()))
@@ -1542,7 +1502,7 @@ def test_mutation_sensitive_exact_text_equality_and_revision_cas_guards(monkeypa
 # ---- 10. End-to-end S1 -> S3 -> S4 workflow preserving S3 schedule/delivery ----
 
 
-def test_end_to_end_record_propose_digest_approve_and_memory_apply(monkeypatch):
+def _exercise_success(monkeypatch):
     monkeypatch.setenv("NM_AGENT_IMESSAGE_ENABLED", "true")
     zeta = StatefulFakeZeta(revision=REV_1)
     _bind_fake_zeta(monkeypatch, zeta)
@@ -1581,6 +1541,8 @@ def test_end_to_end_record_propose_digest_approve_and_memory_apply(monkeypatch):
         assert "id" in msg
         await main.transition(ev_rev, "completed", "completed")
 
+        snapshot = _revision_snapshot()
+        original = improvements.get_proposal(pid)["transitions"]
         # Operator replies with exact approval command; one explicit approval applies to memory.
         await _seed_running_text(main, cmd, channel="imessage", msg_id="e2e-app")
         receipt = await _call_approve(service)
@@ -1592,6 +1554,13 @@ def test_end_to_end_record_propose_digest_approve_and_memory_apply(monkeypatch):
             == "Always show full ticket content without collapsing."
         )
         assert improvements.get_correction(corr.public_id).state == "resolved"
+        assert not _reviewable(corr.public_id)
+        final = improvements.get_proposal(pid)
+        assert final["transitions"][: len(original)] == original
+        assert _revision_snapshot() == snapshot
+        assert (await _call_approve(service))["already_applied"] is True
+        assert improvements.get_proposal(pid) == final
+        assert len(zeta.updates) == 1
         assert [p["kind"] for p in published] == [
             "improvement_batch_ready",
             "improvement_applied",
@@ -1664,8 +1633,8 @@ def test_relay_inactive_and_stored_command_or_secret_refusals(monkeypatch):
         )
         ev_sec = await _seed_running_text(main, "approve IMP-102 r1", msg_id="sec-c")
         assert (await _call_approve(service))["error"] == "secret_detected"
-        assert improvements.get_proposal("IMP-102")["state"] == "pending"
-        assert len(improvements.get_proposal("IMP-102")["transitions"]) == 1
+        assert improvements.get_proposal("IMP-102")["state"] == "failed"
+        assert len(improvements.get_proposal("IMP-102")["transitions"]) == 2
         await main.transition(ev_sec, "completed", "completed")
 
         assert zeta.calls == []
@@ -2675,3 +2644,254 @@ def test_mutation_sensitive_guards_stored_authority_cas_add_id_and_blocked_unkno
         await main.transition(ev4, "completed", "completed")
 
     asyncio.run(within(check()))
+
+
+_PRIVATE_MEMORY_MARKER = "SYNTHETIC_PRIVATE_MEMORY_VALUE"
+_MEMORY_DRAFT = {
+    "target_kind": "memory",
+    "target_name": "preferences",
+    "base_revision": REV_1,
+    "title": "Keep details expanded",
+    "rationale": "Corrects a preference.",
+    "after_document": "Show full details.",
+}
+
+
+def _reviewable(correction_id):
+    return any(
+        c["id"] == correction_id
+        for group in improvements.prepare_review()["groups"]
+        for c in group["corrections"]
+    )
+
+
+def _revision_snapshot():
+    return tuple(
+        rows(f"SELECT * FROM improvement_{table} ORDER BY rowid")
+        for table in (
+            "proposal_revisions",
+            "proposal_evidence",
+            "batches",
+            "batch_items",
+        )
+    )
+
+
+async def _propose_memory_for_review(main, service, corr, **fields):
+    assert _reviewable(corr.public_id)
+    ev = await _seed_running_text(main, "review improvements", msg_id="matrix-review")
+    batch = await call_propose(
+        service, [_MEMORY_DRAFT | fields | {"correction_ids": [corr.public_id]}]
+    )
+    assert batch["created"] is True
+    message = await runner_for_writes(service)._mutate(
+        message_tool.prepare({"text": batch["message_text"]}), ["h"]
+    )
+    assert "id" in message
+    await main.transition(ev, "completed", "completed")
+    assert not _reviewable(corr.public_id)
+    item = batch["items"][0]
+    return item["proposal_id"], item["approval_command"]
+
+
+def _exercise_bad_memory_content(
+    monkeypatch, route, overrides, error, other_blocker=False
+):
+    monkeypatch.setattr(redaction, "_private", [_PRIVATE_MEMORY_MARKER])
+    monkeypatch.setattr(automations, "emit_activity_event", lambda _: None)
+    zeta = StatefulFakeZeta()
+    _bind_fake_zeta(monkeypatch, zeta)
+
+    async def check():
+        main, service, *_ = await setup()
+        corr = await _record_corr(main, "pref.release", area="memory")
+        assert _reviewable(corr.public_id)
+        if route == "draft":
+            other = await _record_corr(
+                main, "pref.other", area="memory", severity="critical"
+            )
+            await _seed_running_text(main, "review improvements", msg_id="review")
+            result = await call_propose(
+                service,
+                [
+                    _MEMORY_DRAFT | {"correction_ids": [other.public_id]},
+                    _MEMORY_DRAFT | overrides | {"correction_ids": [corr.public_id]},
+                ],
+            )
+            counts = tuple(
+                map(
+                    len,
+                    (
+                        *_revision_snapshot(),
+                        rows("SELECT * FROM improvement_proposals"),
+                        rows("SELECT * FROM improvement_transitions"),
+                    ),
+                )
+            )
+            assert counts == (0, 0, 0, 0, 0, 0)
+            assert improvements.get_correction(other.public_id).state == "pending"
+            assert _reviewable(other.public_id)
+        else:
+            # Only the pre-existing S3 revision is injected, not approval or settlement.
+            improvements.transition_correction(corr.public_id, "linked")
+            _seed_memory_proposal(correction_ids=(corr.id,), **overrides)
+            if other_blocker:
+                _seed_memory_proposal(public_id="IMP-002", correction_ids=(corr.id,))
+            snapshot = _revision_snapshot()
+            history = rows("SELECT * FROM improvement_transitions ORDER BY id")
+            wrong = await _seed_running_text(
+                main, "approve IMP-001 r2", msg_id="wrong-rev"
+            )
+            assert (await _call_approve(service))["error"] == "stale_revision"
+            assert rows("SELECT * FROM improvement_transitions ORDER BY id") == history
+            assert not _reviewable(corr.public_id)
+            await main.transition(wrong, "completed", "completed")
+            event = await _seed_running_text(
+                main, "approve IMP-001 r1", msg_id="approve"
+            )
+            result = await _call_approve(service)
+            [prop] = rows(
+                "SELECT * FROM improvement_proposals WHERE public_id='IMP-001'"
+            )
+            assert prop["state"] == "failed"
+            assert prop["terminal_at"] is not None
+            *prior, failed = rows("SELECT * FROM improvement_transitions ORDER BY id")
+            assert prior == history
+            assert failed["operator_event_id"] == event
+            assert failed["audit_id"]
+            assert failed["created_at"] == prop["terminal_at"]
+            assert [
+                (failed[k])
+                for k in ("actor", "from_state", "to_state", "result", "detail")
+            ] == [
+                "system",
+                "pending",
+                "failed",
+                "failed",
+                "Stored memory proposal content failed validation.",
+            ]
+            assert failed["target_revision_before"] is None
+            assert failed["memory_id"] is None
+            assert (await _call_approve(service))["error"] == "invalid_state"
+            assert rows("SELECT * FROM improvement_transitions ORDER BY id") == [
+                *history,
+                failed,
+            ]
+            assert _revision_snapshot() == snapshot
+        assert result["error"] == error
+        assert _PRIVATE_MEMORY_MARKER not in repr(result)
+        assert "approve IMP-001 r1" not in repr(result)
+        assert improvements.get_correction(corr.public_id).state == (
+            "linked" if other_blocker else "pending"
+        )
+        assert _reviewable(corr.public_id) is not other_blocker
+        assert zeta.calls == []
+        assert zeta.entries == {}
+
+    asyncio.run(within(check()))
+
+
+_BAD_MEMORY_CONTENT = [
+    ("missing-base", {"base_revision": None}, "invalid_memory_target"),
+    ("bad-base", {"base_revision": "wrong"}, "invalid_memory_target"),
+    ("bad-kind", {"target_name": "legacy"}, "invalid_memory_target"),
+    ("bad-id", {"target_name": "preferences:not-an-id"}, "invalid_memory_target"),
+    ("add-with-before", {"before_document": "Unexpected."}, "invalid_memory_target"),
+    (
+        "update-no-before",
+        {"target_name": f"preferences:{ENTRY_1}"},
+        "invalid_memory_target",
+    ),
+    ("blank-after", {"after_document": " \u200b "}, "content_blank"),
+    ("long-after", {"after_document": "é" * 2049}, "content_too_long"),
+    (
+        "long-before",
+        {"target_name": f"preferences:{ENTRY_1}", "before_document": "x" * 4097},
+        "content_too_long",
+    ),
+    ("control-after", {"after_document": "Text\x00"}, "invalid_params"),
+    (
+        "control-before",
+        {"target_name": f"preferences:{ENTRY_1}", "before_document": "Text\x7f"},
+        "invalid_params",
+    ),
+    ("control-diff", {"diff": "Text\x07"}, "invalid_params"),
+    ("secret-after", {"after_document": _PRIVATE_MEMORY_MARKER}, "secret_detected"),
+    (
+        "secret-before",
+        {
+            "target_name": f"preferences:{ENTRY_1}",
+            "before_document": _PRIVATE_MEMORY_MARKER,
+        },
+        "secret_detected",
+    ),
+    ("secret-diff", {"diff": _PRIVATE_MEMORY_MARKER}, "secret_detected"),
+    ("long-diff", {"diff": "é" * 8193}, "field_too_large"),
+]
+
+
+@pytest.mark.parametrize(
+    "exercise, args",
+    [
+        pytest.param(_exercise_success, (), id="success"),
+        *(
+            pytest.param(
+                _exercise_bad_memory_content,
+                (route, overrides, error),
+                id=f"{route}-{name}",
+            )
+            for name, overrides, error in _BAD_MEMORY_CONTENT
+            for route in (["draft", "stored"] if name != "long-diff" else ["draft"])
+        ),
+        pytest.param(
+            _exercise_bad_memory_content,
+            ("stored", {"content_hash": "é" * 64}, "content_hash_mismatch"),
+            id="stored-hash",
+        ),
+        pytest.param(
+            _exercise_bad_memory_content,
+            ("stored", {"after_document": None}, "invalid_memory_target"),
+            id="stored-no-after",
+        ),
+        pytest.param(
+            _exercise_bad_memory_content,
+            ("stored", {"base_revision": None}, "invalid_memory_target", True),
+            id="stored-shared-evidence",
+        ),
+        *(
+            pytest.param(_exercise_live_outcome, case, id=case[0])
+            for case in [
+                ("overview_stale_rev", "needs_revision", "stale", "conflict", False),
+                ("update_entry_missing", "needs_revision", "stale", "conflict", False),
+                ("update_body_drifted", "needs_revision", "stale", "conflict", False),
+                ("zeta_cas_conflict", "needs_revision", "stale", "conflict", True),
+                ("zeta_op_rejected", "needs_revision", "stale", "conflict", True),
+                ("zeta_secret_refused", "failed", "failed", "secret_refused", True),
+                (
+                    "overview_unavailable",
+                    "blocked",
+                    "failed",
+                    "engine_unavailable",
+                    False,
+                ),
+                ("write_busy", "blocked", "failed", "memory_busy", True),
+                ("write_unavailable", "blocked", "unknown", "outcome_unknown", True),
+            ]
+        ),
+        *(
+            pytest.param(_exercise_cancellation, case, id=f"cancel-{case[0]}")
+            for case in [
+                ("begin", "before_claim", "pending", True),
+                ("overview", "pre_write", "approved", True),
+                ("entry", "pre_write", "approved", True),
+                ("write_start", "post_write_barrier", "approved", False),
+                ("change", "during_write", "approved", False),
+                ("finish", "after_write", "approved", False),
+                ("activity", "post_commit", "applied", True),
+            ]
+        ),
+    ],
+)
+def test_memory_proposal_lifecycle(monkeypatch, exercise, args):
+    monkeypatch.setenv("NM_AGENT_IMESSAGE_ENABLED", "true")
+    exercise(monkeypatch, *args)
