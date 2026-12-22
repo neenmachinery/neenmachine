@@ -287,9 +287,13 @@ def _emit_personal_reminders_slot(
     ingest=_ingest,
     leap_day_policy: str = "march_1",
 ) -> list[str]:
-    """Emit due personal reminder signals for `slot`, returning newly created
-    external_ids. Writes no local marker so an activity outage fails cleanly
-    and a later rerun retries the exact same fixed external_ids."""
+    """Prune expired terminal commitments and emit due personal reminder signals
+    for `slot`, returning newly created external_ids. Writes no local reminder
+    marker so an activity outage fails cleanly and a later rerun retries the
+    exact same fixed external_ids."""
+    pruned = personal_manager.prune_commitments(slot)
+    if pruned:
+        _LOG.info("personal commitments pruned: count=%d", pruned)
     signals = personal_manager.due(slot, leap_day_policy=leap_day_policy)
     created: list[str] = []
     for signal in signals:

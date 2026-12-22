@@ -17,10 +17,13 @@ from collections import deque
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from uuid import uuid4
 
-from nm_core.agent import ACCOUNT_PROVIDERS
+from nm_core.agent import ACCOUNT_PROVIDERS, zeta_environment
+from nm_core.config import data_dir
 from nm_core.db import DatabaseBusy
+from nm_core.storage_encryption import provisioned_personal_capture_state
 
 from . import accounts, context
 from .conversations import (
@@ -89,6 +92,17 @@ def engine_unavailable(retryable):
         "The agent engine is unavailable.",
         metadata={"retryable": retryable},
     )
+
+
+def _personal_capture_status() -> dict[str, object]:
+    """Read-only provisioned personal-capture state from AGENTS.md (no identifiers)."""
+    agents_md = Path(zeta_environment(data_dir())["ZETA_HOME"]) / "AGENTS.md"
+    state = provisioned_personal_capture_state(agents_md)
+    if state == "enabled":
+        return {"automatic": True, "state": "enabled"}
+    if state in ("disabled", "absent"):
+        return {"automatic": False, "state": "disabled"}
+    return {"automatic": None, "state": "unknown"}
 
 
 def _runner_status(block):
@@ -481,6 +495,7 @@ class MainThreadService:
             "status": status,
             "zeta_revision": self.revision,
             "channels": {"imessage": self.imessage.status()},
+            "personal_capture": _personal_capture_status(),
             "resident": {
                 "controllers": int(connected) + int(second),
                 "controller_limit": 2,

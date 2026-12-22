@@ -63,8 +63,18 @@ def imessage_state(status):
     )
 
 
+def personal_capture_state(status):
+    """Informational only. Closed allowlist; never print arbitrary strings."""
+    block = status.get("personal_capture")
+    state = block.get("state") if isinstance(block, dict) else None
+    return state if state in ("enabled", "disabled") else "unknown"
+
+
 def describe(status):
-    return f"{_describe_engine(status)}; imessage: {imessage_state(status)}"
+    return (
+        f"{_describe_engine(status)}; imessage: {imessage_state(status)}; "
+        f"personal capture: {personal_capture_state(status)}"
+    )
 
 
 def _describe_engine(status):

@@ -54,6 +54,9 @@ MAX_CONTACT_INTERVAL_DAYS = 730
 MIN_SNOOZE_DAYS = 1
 MAX_SNOOZE_DAYS = 365
 DEFAULT_REVIEW_DAYS = 7
+COMMITMENT_RETENTION_DAYS = 90
+COMMITMENT_RETENTION = timedelta(days=COMMITMENT_RETENTION_DAYS)
+_DELETE_CHUNK = 400
 
 # Bounded list defaults so model-facing reads never expose excess data.
 DEFAULT_LIST_LIMIT = 20
@@ -2435,6 +2438,63 @@ def due(
         )
     signals.sort(key=lambda s: (s.record_type, s.record_id, s.stage))
     return signals
+
+
+# --- Deterministic 90-day retention cleanup (NM-267 S5) -----------------------
+
+
+def _parse_utc_timestamp(raw: Any) -> datetime | None:
+    if type(raw) is not str or not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(UTC)
+
+
+def prune_commitments(now: datetime | None = None) -> int:
+    """Hard-delete completed and canceled commitments older than 90 days.
+
+    Age is measured from `completed_at` for completed rows and `updated_at`
+    for canceled rows, comparing true aware UTC instants against
+    `now - COMMITMENT_RETENTION` (strictly older than 90 days; exact 90-day
+    boundary rows are kept). Active commitments, people rows, and durable
+    `personal_create_ids` claims are never removed.
+    """
+    cutoff = _utc_now(now) - COMMITMENT_RETENTION
+    with closing(connect("agent")) as db, transaction(db, write=True):
+        rows = db.execute(
+            """SELECT id, status, completed_at, updated_at
+               FROM commitments
+               WHERE status IN ('completed', 'canceled')
+               ORDER BY id ASC"""
+        ).fetchall()
+        expired = [
+            row["id"]
+            for row in rows
+            if (
+                stamp := _parse_utc_timestamp(
+                    row["completed_at"]
+                    if row["status"] == "completed"
+                    else row["updated_at"]
+                )
+            )
+            is not None
+            and stamp < cutoff
+        ]
+        deleted = 0
+        for start in range(0, len(expired), _DELETE_CHUNK):
+            chunk = expired[start : start + _DELETE_CHUNK]
+            marks = ",".join("?" for _ in chunk)
+            deleted += db.execute(
+                f"""DELETE FROM commitments
+                    WHERE id IN ({marks}) AND status IN ('completed', 'canceled')""",
+                chunk,
+            ).rowcount
+    return deleted
 
 
 # --- Complete HTTP due-soon projection (NM-267 S4) ----------------------------

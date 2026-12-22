@@ -11,13 +11,18 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
-from nm_core.agent import WEBHOOK_HTTPS, mcp_env_path
+from nm_core.agent import WEBHOOK_HTTPS, mcp_env_path, zeta_environment
 from nm_core.backup import latest_backup
 from nm_core.config import data_dir as service_data_dir
 from nm_core.config import load_env, read_env
 from nm_core.github import GitHub, GitHubError
 from nm_core.manifest import LOOPBACK, Manifest
 from nm_core.pages import isolation_headers, pages_origins
+from nm_core.storage_encryption import (
+    check_storage_encryption,
+    format_volume_encryption,
+    provisioned_personal_capture_state,
+)
 
 from . import agent_status, documents_key, mcp_env
 from .ports import GATEWAY_HTTPS, PAGES_HTTPS, gateway_port, listener_ports
@@ -172,6 +177,46 @@ def unexpected_serve(status: dict, plan: ServePlan) -> list[str]:
         if value and key not in {"TCP", "Web", "Foreground", "Services", "AllowFunnel"}
     )
     return offenders
+
+
+def _check_agent_storage_encryption(
+    data: Path,
+    backup_dir: str | None,
+    report: Callable[[str, bool, str, str], None],
+) -> None:
+    """Read-only host/backup volume encryption report and capture-gate check."""
+    encryption = check_storage_encryption(data, backup_dir)
+    print(
+        f"agent host volume encryption: "
+        f"{format_volume_encryption(encryption.host)} (informational)"
+    )
+    print(
+        f"agent backup volume encryption: "
+        f"{format_volume_encryption(encryption.backup)} (informational)"
+    )
+    agents_md = Path(zeta_environment(data)["ZETA_HOME"]) / "AGENTS.md"
+    capture = provisioned_personal_capture_state(agents_md)
+    if capture == "enabled":
+        report(
+            "agent personal automatic capture",
+            encryption.verified,
+            "enabled (host and backup volumes encrypted)",
+            "enabled without verified host and backup volume encryption; run bin/nm up agent",
+        )
+    elif capture in ("disabled", "absent"):
+        detail = (
+            "disabled (host and backup volumes encrypted; run bin/nm up agent to enable)"
+            if encryption.verified
+            else "disabled (volume encryption not verified)"
+        )
+        report("agent personal automatic capture", True, detail, "")
+    else:
+        report(
+            "agent personal automatic capture",
+            False,
+            "",
+            "unrecognized AGENTS.md capture policy; run bin/nm up agent",
+        )
 
 
 def doctor(
@@ -402,8 +447,9 @@ def doctor(
         # Written by the Linq subscription, which needs the Funnel first.
         secret = "present" if env.get("LINQ_WEBHOOK_SECRET") else "missing"
         print(f"agent LINQ_WEBHOOK_SECRET: {secret} (informational)")
+        agent_data = repo / service_data_dir(environ=env)
         # Names only: the engine's MCP secrets are never printed.
-        secrets = mcp_env_path(repo / service_data_dir(environ=env))
+        secrets = mcp_env_path(agent_data)
         try:
             names = sorted(mcp_env.read(secrets))
             report(
@@ -414,6 +460,7 @@ def doctor(
             )
         except ValueError as exc:
             report("agent mcp.env", False, "", str(exc))
+        _check_agent_storage_encryption(agent_data, env.get("NM_BACKUP_DIR"), report)
 
     try:
         inspect_job = job_inspector()
