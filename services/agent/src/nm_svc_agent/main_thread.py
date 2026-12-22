@@ -135,7 +135,7 @@ class Outbound:
     media: Media | None = None
     reaction: str | None = None  # a tapback type, sent to `reply_to`
     reply_to: str | None = None  # the Linq message id it replies to
-    # Dormant NM-283 S3 release fields (populated only by release-aware outbox).
+    # Coalesced iMessage reply release fields (populated for release bundles).
     release_id: str | None = None
     release_media: tuple[Media, ...] = ()
 
@@ -411,8 +411,8 @@ _SCHEMA = (
         event_id TEXT PRIMARY KEY REFERENCES main_thread_events(id),
         head_id TEXT NOT NULL REFERENCES main_thread_events(id)
     )""",
-    # Authoritative steer mapping for active-head follow-up texts (dormant in
-    # NM-283 S2; activated in S4). Retained permanently for status/replay.
+    # Authoritative steer mapping for active-head follow-up texts; retained
+    # permanently for status reconciliation and replay.
     """CREATE TABLE IF NOT EXISTS main_thread_steers (
         event_id TEXT PRIMARY KEY REFERENCES main_thread_events(id),
         head_id TEXT NOT NULL REFERENCES main_thread_events(id),
@@ -427,16 +427,14 @@ _SCHEMA = (
     )""",
     """CREATE INDEX IF NOT EXISTS main_thread_steers_head
         ON main_thread_steers(head_id, state)""",
-    # Held `message()` rows belonging to an active iMessage logical head
-    # (dormant in NM-283 S2; activated in S4).
+    # Held `message()` rows belonging to an active iMessage logical head.
     """CREATE TABLE IF NOT EXISTS main_thread_message_holds (
         message_id TEXT PRIMARY KEY REFERENCES main_thread_messages(id),
         head_id TEXT NOT NULL REFERENCES main_thread_events(id)
     )""",
     """CREATE INDEX IF NOT EXISTS main_thread_message_holds_head
         ON main_thread_message_holds(head_id)""",
-    # One deterministic physical reply bundle per iMessage logical head
-    # (dormant in NM-283 S2; activated in S4).
+    # One deterministic physical reply bundle per iMessage logical head.
     """CREATE TABLE IF NOT EXISTS main_thread_reply_releases (
         id TEXT PRIMARY KEY,
         head_id TEXT NOT NULL UNIQUE REFERENCES main_thread_events(id),
@@ -925,31 +923,45 @@ def _reply_to(db, event_id) -> str:
     return _texted_message(row)
 
 
-# The iMessage outbox: the host's event rows (notices, tapbacks), each
-# `message` text, and each message attachment after its text, in the order
-# they were committed. A row's id is unique across the three tables.
+# The iMessage outbox: host event rows (notices, tapbacks), unheld direct
+# `message` texts and their attachments (web/host/wake/legacy rows), and
+# coalesced released iMessage reply bundles. Held source rows and media are
+# excluded so only the deterministic release bundle is ever exposed.
 _OUTBOX = """SELECT * FROM (
     SELECT o.id,o.event_id,e.external_thread,o.payload,e.format,e.verbosity,
         e.max_chunk_chars,NULL AS media,NULL AS artifact_id,NULL AS name,
         NULL AS mime,NULL AS size,r.reaction,
         CASE WHEN r.id IS NOT NULL THEN e.external_message_id END AS reply_to,
+        NULL AS release_id,
         coalesce(o.created_at,'') AS at,0 AS rank,o.seq,o.acknowledged_at AS acked
     FROM main_thread_outbound o JOIN main_thread_events e ON e.id=o.event_id
     LEFT JOIN main_thread_reactions r ON r.id=o.reaction_id
     WHERE o.channel='imessage'
     UNION ALL
-    SELECT id,NULL,NULL,text,:format,:verbosity,0,NULL,NULL,NULL,NULL,NULL,NULL,
-        reply_to,created_at,0,seq,acknowledged_at
-    FROM main_thread_messages
+    SELECT m.id,NULL,NULL,m.text,:format,:verbosity,0,NULL,NULL,NULL,NULL,NULL,NULL,
+        m.reply_to,NULL,m.created_at,0,m.seq,m.acknowledged_at
+    FROM main_thread_messages m
+    WHERE NOT EXISTS (
+        SELECT 1 FROM main_thread_message_holds h WHERE h.message_id=m.id
+    )
     UNION ALL
     SELECT a.id,NULL,NULL,'attached '||a.name,:format,:verbosity,0,a.id,
-        a.artifact_id,a.name,a.mime,a.size,NULL,m.reply_to,m.created_at,1,a.seq,
+        a.artifact_id,a.name,a.mime,a.size,NULL,m.reply_to,NULL,m.created_at,1,a.seq,
         a.acknowledged_at
     FROM main_thread_message_media a JOIN main_thread_messages m ON m.id=a.message_id
+    WHERE NOT EXISTS (
+        SELECT 1 FROM main_thread_message_holds h WHERE h.message_id=a.message_id
+    )
+    UNION ALL
+    SELECT rel.id,rel.head_id,e.external_thread,'',:format,:verbosity,0,
+        NULL,NULL,NULL,NULL,NULL,NULL,rel.reply_to,rel.id,
+        rel.released_at,0,rel.rowid,rel.acknowledged_at
+    FROM main_thread_reply_releases rel
+    JOIN main_thread_events e ON e.id=rel.head_id
 ) WHERE {where} ORDER BY at,rank,seq LIMIT 1"""
 
 
-def _outbound(where, params):
+def _outbound(where, params) -> Outbound | None:
     """One outbox row with the presentation it is texted with, or None."""
     with closing(connect("agent")) as db, transaction(db):
         row = db.execute(
@@ -962,13 +974,29 @@ def _outbound(where, params):
         ).fetchone()
         if row is None:
             return None
+        presentation = Presentation(
+            format=row["format"],
+            verbosity=row["verbosity"],
+            max_chunk_chars=row["max_chunk_chars"],
+        )
+        if row["release_id"] is not None:
+            sources = _load_held_sources(db, row["event_id"])
+            bundle = assemble_reply_release(row["event_id"], sources)
+            return Outbound(
+                row["id"],
+                row["event_id"],
+                row["external_thread"],
+                bundle.text,
+                presentation,
+                None,
+                None,
+                row["reply_to"],
+                release_id=bundle.release_id,
+                release_media=bundle.media,
+            )
         return Outbound(
             *row[:4],
-            Presentation(
-                format=row["format"],
-                verbosity=row["verbosity"],
-                max_chunk_chars=row["max_chunk_chars"],
-            ),
+            presentation,
             Media(*row[7:12]) if row["media"] else None,
             row["reaction"],
             row["reply_to"],
@@ -1122,10 +1150,12 @@ class MainThread:
         )
 
     async def add_message(self, text, reply_to, attachments, *, event_id=None) -> str:
-        """Commit one `message`: its text and attachments as outbox rows, in
-        one transaction, bound to the event active now (if any) for its
-        transcript place. `reply_to` is an event id (`_reply_to`). Returns its
-        id; raises ReplyRefused and writes nothing for a bad `reply_to`."""
+        """Commit one `message`: its text and attachments in one transaction,
+        bound to the event active now (if any). Under an active iMessage head,
+        enforces aggregate UTF-16 and part-count provider limits atomically and
+        inserts a hold row so final release coalesces all calls of the composite
+        turn into one physical bundle. Calls from web, host, and wake turns are
+        not held."""
         id = uuid4().hex
 
         def write(db):
@@ -1134,11 +1164,23 @@ class MainThread:
             if event_id is not None and (active is None or active.id != event_id):
                 raise ReplyRefused("no_active_event")
             improvements.check_review_message(db, active, text, bool(attachments))
+            held = active is not None and active.channel == "imessage"
+            if held:
+                existing_texts, existing_media = _held_aggregates(db, active.id)
+                if code := aggregate_refusal(
+                    existing_texts, text, existing_media, len(attachments)
+                ):
+                    raise ReplyRefused(code)
             db.execute(
                 """INSERT INTO main_thread_messages(id,text,reply_to,event_id,created_at)
                 VALUES (?,?,?,?,?)""",
                 (id, text, target, active.id if active else None, now()),
             )
+            if held:
+                db.execute(
+                    "INSERT INTO main_thread_message_holds(message_id,head_id) VALUES (?,?)",
+                    (id, active.id),
+                )
             for fields in attachments:
                 db.execute(
                     """INSERT INTO main_thread_message_media
@@ -1158,12 +1200,20 @@ class MainThread:
 
         return await self._db(write, write=True)
 
-    async def check_message_attachments(self, text, *, event_id):
+    async def check_message_attachments(
+        self, text, *, attachment_count: int = 0, event_id=None
+    ):
         def read(db):
             active = _active(db)
             if event_id is not None and (active is None or active.id != event_id):
                 raise ReplyRefused("no_active_event")
             improvements.check_review_message(db, active, text, True)
+            if active is not None and active.channel == "imessage":
+                existing_texts, existing_media = _held_aggregates(db, active.id)
+                if code := aggregate_refusal(
+                    existing_texts, text, existing_media, attachment_count
+                ):
+                    raise ReplyRefused(code)
 
         await self._db(read)
 
@@ -1427,13 +1477,18 @@ class MainThread:
         return await self._db(write, write=True)
 
     async def will_join(self, event_id: str) -> bool:
-        """True if `event_id` is already joined to a turn, or is queued in the
-        contiguous same-chat non-tapback run behind the oldest queued iMessage
-        text head while no event is active. Read-only, in one transaction."""
+        """True if `event_id` is already pre-claim joined to a turn, or is queued
+        in the contiguous same-chat non-tapback run behind the oldest queued
+        iMessage text head while no event is active. Read-only, in one transaction."""
 
         def read(db):
             if db.execute(
-                "SELECT 1 FROM main_thread_joins WHERE event_id=?", (event_id,)
+                """SELECT 1 FROM main_thread_joins j
+                WHERE j.event_id=?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM main_thread_steers s WHERE s.event_id=j.event_id
+                  )""",
+                (event_id,),
             ).fetchone():
                 return True
             if _active(db) is not None:
@@ -1445,6 +1500,29 @@ class MainThread:
             if head is None or head[0] == event_id:
                 return False
             return event_id in _join_run(db, head[0])
+
+        return await self._db(read)
+
+    async def is_steer(self, event_id: str) -> bool:
+        """True when `event_id` has a steer mapping row."""
+        return await self._db(
+            lambda db: bool(
+                db.execute(
+                    "SELECT 1 FROM main_thread_steers WHERE event_id=?", (event_id,)
+                ).fetchone()
+            )
+        )
+
+    async def steer_text(self, event_id: str) -> str:
+        """Timestamped durable source text for a JSON-RPC `steer` call."""
+
+        def read(db):
+            row = db.execute(
+                "SELECT sent_at,text FROM main_thread_events WHERE id=?", (event_id,)
+            ).fetchone()
+            if row is None:
+                raise ThreadInvariant("unknown steer event")
+            return f"[{row['sent_at']}] {row['text']}"
 
         return await self._db(read)
 
@@ -1462,6 +1540,16 @@ class MainThread:
             raise ValueError("An iMessage stop needs its thread.")
 
         def write(db):
+            if expect == "running":
+                return (
+                    _request_stop(
+                        db,
+                        event_id,
+                        channel=channel,
+                        external_thread=external_thread,
+                    )
+                    is not None
+                )
             row = db.execute(
                 "SELECT state,channel,external_thread FROM main_thread_events WHERE id=?",
                 (event_id,),
@@ -1472,14 +1560,10 @@ class MainThread:
                 != (channel, external_thread)
             ):
                 return False
-            if expect == "queued":
-                if row["state"] != "queued":
-                    raise StopRefused("not_queued")
-                _transition(db, event_id, "cancelled", "cancelled_before_send", channel)
-                return True
-            # A joined text is part of its head's turn: stopping it stops that turn.
-            head = _head(db, event_id) if row["state"] == "joined" else event_id
-            return _abort(db, head, channel)
+            if row["state"] != "queued":
+                raise StopRefused("not_queued")
+            _transition(db, event_id, "cancelled", "cancelled_before_send", channel)
+            return True
 
         return await self._db(write, write=True)
 
@@ -1581,7 +1665,9 @@ class MainThread:
         await self._db(lambda db: _transition(db, event_id, state, reason), write=True)
 
     async def project(self, session, cursor, turns, next_cursor):
-        """Commit replayed turns and the cursor after them, in one transaction."""
+        """Atomically commit replayed turns (including composite steer chains),
+        create or drop any held reply release, mark delivered steers projected,
+        and advance the replay cursor."""
 
         def write(db):
             row = db.execute("""SELECT r.cursor,c.zeta_session FROM main_thread_runner r
@@ -1597,8 +1683,7 @@ class MainThread:
 
         return await self._db(write, write=True)
 
-    # Dormant NM-283 S2 transaction helpers: directly unit-tested here and
-    # unreachable from production control flow until Slice 4 activation.
+    # Steer lifecycle, logical-head stop ownership, and reply release operations.
 
     async def reserve_steer(self, head_id: str) -> Steer | None:
         """Atomically reserve the first consecutive queued same-chat non-tapback
@@ -1823,37 +1908,12 @@ class MainThread:
         if channel == "imessage" and not external_thread:
             raise ValueError("An iMessage stop needs its thread.")
 
-        def write(db):
-            row = db.execute(
-                "SELECT id,state,channel,external_thread FROM main_thread_events WHERE id=?",
-                (event_id,),
-            ).fetchone()
-            if row is None or (
-                channel != "web"
-                and (row["channel"], row["external_thread"])
-                != (channel, external_thread)
-            ):
-                return None
-            head_id = _logical_head_for_stop(db, event_id, row["state"])
-            head_row = db.execute(
-                "SELECT id,state,channel,external_thread FROM main_thread_events WHERE id=?",
-                (head_id,),
-            ).fetchone()
-            if head_row is None or (
-                channel != "web"
-                and (head_row["channel"], head_row["external_thread"])
-                != (channel, external_thread)
-            ):
-                return None
-            _abort(db, head_id, channel)
-            requested_by = _stop_requester(db, head_id)
-            return StopRequest(
-                head_id=head_id,
-                requested_by=requested_by,
-                steers=_steers_for_head(db, head_id),
-            )
-
-        return await self._db(write, write=True)
+        return await self._db(
+            lambda db: _request_stop(
+                db, event_id, channel=channel, external_thread=external_thread
+            ),
+            write=True,
+        )
 
     async def stop_chat(self, external_thread: str) -> ChatStop:
         """Atomically stop an iMessage chat: durably request stop for each
@@ -1934,67 +1994,6 @@ class MainThread:
 
         return await self._db(write, write=True)
 
-    async def add_held_message(
-        self, text: str, reply_to: str | None, attachments: Sequence[Mapping]
-    ) -> str:
-        """Prospective aggregate-checked held `message()` insert for an active
-        iMessage head. Refuses atomically (writing no message, hold, or media
-        row) if per-call or aggregate provider limits are exceeded."""
-        id = uuid4().hex
-
-        def write(db):
-            target = None if reply_to is None else _reply_to(db, reply_to)
-            active = _active(db)
-            if active is None or active.channel != "imessage":
-                raise ThreadInvariant("held message requires an active iMessage head")
-            existing_texts = [
-                row["text"]
-                for row in db.execute(
-                    """SELECT m.text
-                    FROM main_thread_message_holds h
-                    JOIN main_thread_messages m ON m.id=h.message_id
-                    WHERE h.head_id=?
-                    ORDER BY m.seq""",
-                    (active.id,),
-                )
-            ]
-            existing_media = db.execute(
-                """SELECT COUNT(*)
-                FROM main_thread_message_media a
-                JOIN main_thread_message_holds h ON h.message_id=a.message_id
-                WHERE h.head_id=?""",
-                (active.id,),
-            ).fetchone()[0]
-            if code := aggregate_refusal(
-                existing_texts, text, existing_media, len(attachments)
-            ):
-                raise ReplyRefused(code)
-            db.execute(
-                """INSERT INTO main_thread_messages(id,text,reply_to,event_id,created_at)
-                VALUES (?,?,?,?,?)""",
-                (id, text, target, active.id, now()),
-            )
-            db.execute(
-                "INSERT INTO main_thread_message_holds(message_id,head_id) VALUES (?,?)",
-                (id, active.id),
-            )
-            for fields in attachments:
-                db.execute(
-                    """INSERT INTO main_thread_message_media
-                    (id,message_id,artifact_id,name,mime,size) VALUES (?,?,?,?,?,?)""",
-                    (
-                        uuid4().hex,
-                        id,
-                        fields["artifact_id"],
-                        fields["name"],
-                        fields["mime"],
-                        fields["size"],
-                    ),
-                )
-            return id
-
-        return await self._db(write, write=True)
-
     async def drop_held_release(self, head_id: str) -> ReplyRelease | None:
         """Atomically record a dropped acknowledged release for `head_id` (if it
         has held messages or an open release) and acknowledge every held source
@@ -2045,43 +2044,9 @@ class MainThread:
             requester = _stop_requester(db, head_id)
             if requester is None:
                 raise ThreadInvariant("stop not requested for head")
-            steers = _steers_for_head(db, head_id)
-            for steer in steers:
-                if steer.state in ("reserved", "queued"):
-                    raise ThreadInvariant("unreconciled steer remains")
-                if steer.state == "dropped":
-                    ev = db.execute(
-                        "SELECT state FROM main_thread_events WHERE id=?",
-                        (steer.event_id,),
-                    ).fetchone()
-                    if ev is not None and ev["state"] == "queued":
-                        raise ThreadInvariant("unreconciled dropped steer remains")
-                if steer.state in ("delivered", "projected"):
-                    joined = db.execute(
-                        "SELECT head_id FROM main_thread_joins WHERE event_id=?",
-                        (steer.event_id,),
-                    ).fetchone()
-                    if joined is None or joined["head_id"] != head_id:
-                        raise ThreadInvariant("delivered steer missing join row")
-            # Keep already-cancelled mapped steers aligned with the final
-            # persisted requester (e.g. when web upgraded an iMessage stop).
-            db.execute(
-                """UPDATE main_thread_terminals
-                SET requested_by=?
-                WHERE reason='user_stop'
-                  AND event_id IN (
-                      SELECT event_id FROM main_thread_steers
-                      WHERE head_id=? AND state='cancelled'
-                  )""",
-                (requester, head_id),
-            )
-            _transition(db, head_id, "cancelled", "user_stop", requester)
-            return _drop_held_release(db, head_id)
+            return _finalize_stopped_head(db, head_id, requester)
 
         return await self._db(write, write=True)
-
-    # Dormant NM-283 S3 release, composite-projection, stop-plan, and
-    # release-aware outbox helpers (unreachable from production until S4).
 
     async def stop_plan(self, head_id: str) -> StopPlan | None:
         """Read-only durable ownership view for stopping `head_id`."""
@@ -2091,43 +2056,6 @@ class MainThread:
         """Idempotently create one deterministic reply release for `head_id`'s
         held messages in `main_thread_messages.seq` order, or None if none exist."""
         return await self._db(lambda db: _create_reply_release(db, head_id), write=True)
-
-    async def project_composite(self, session, cursor, turns, next_cursor):
-        """Atomically commit replayed turns (including composite steer chains),
-        create or drop any held reply release, mark delivered steers projected,
-        and advance the replay cursor."""
-
-        def write(db):
-            row = db.execute("""SELECT r.cursor,c.zeta_session FROM main_thread_runner r
-                JOIN main_thread m USING(singleton) JOIN conversations c ON c.id=m.conversation_id""").fetchone()
-            if tuple(row) != (cursor, session):
-                raise ThreadInvariant("stale replay checkpoint")
-            for turn in turns:
-                _project_turn_composite(db, self.conversation_id, session, turn)
-            db.execute(
-                "UPDATE main_thread_runner SET cursor=?,phase='subscribed'",
-                (next_cursor,),
-            )
-
-        return await self._db(write, write=True)
-
-    async def next_outbound_with_releases(self, channel: Channel) -> Outbound | None:
-        """Release-aware outbox read: excludes held source rows/media, surfaces
-        each unacknowledged reply release as one Outbound bundle, and preserves
-        legacy unheld messages/media/notices/reactions unchanged."""
-        if channel != "imessage":
-            return None
-        return await asyncio.to_thread(_outbound_with_releases, "acked IS NULL", {})
-
-    async def outbound_with_releases(
-        self, channel: Channel, outbound_id: str
-    ) -> Outbound | None:
-        """Read one release-aware outbox item by id (acknowledged or not)."""
-        if channel != "imessage":
-            return None
-        return await asyncio.to_thread(
-            _outbound_with_releases, "id=:id", {"id": outbound_id}
-        )
 
 
 def aggregate_refusal(
@@ -2259,9 +2187,107 @@ def _create_reply_release(db, head_id: str) -> ReplyRelease | None:
     return _release_row(row)
 
 
+def _held_aggregates(db, head_id: str) -> tuple[list[str], int]:
+    existing_texts = [
+        row["text"]
+        for row in db.execute(
+            """SELECT m.text
+            FROM main_thread_message_holds h
+            JOIN main_thread_messages m ON m.id=h.message_id
+            WHERE h.head_id=?
+            ORDER BY m.seq""",
+            (head_id,),
+        )
+    ]
+    existing_media = db.execute(
+        """SELECT COUNT(*)
+        FROM main_thread_message_media a
+        JOIN main_thread_message_holds h ON h.message_id=a.message_id
+        WHERE h.head_id=?""",
+        (head_id,),
+    ).fetchone()[0]
+    return existing_texts, existing_media
+
+
+def _request_stop(
+    db,
+    event_id: str,
+    *,
+    channel: Literal["web", "imessage"],
+    external_thread: str | None = None,
+) -> StopRequest | None:
+    row = db.execute(
+        "SELECT id,state,channel,external_thread FROM main_thread_events WHERE id=?",
+        (event_id,),
+    ).fetchone()
+    if row is None or (
+        channel != "web"
+        and (row["channel"], row["external_thread"]) != (channel, external_thread)
+    ):
+        return None
+    head_id = _logical_head_for_stop(db, event_id, row["state"])
+    head_row = db.execute(
+        "SELECT id,state,channel,external_thread FROM main_thread_events WHERE id=?",
+        (head_id,),
+    ).fetchone()
+    if head_row is None or (
+        channel != "web"
+        and (head_row["channel"], head_row["external_thread"])
+        != (channel, external_thread)
+    ):
+        return None
+    _abort(db, head_id, channel)
+    requested_by = _stop_requester(db, head_id)
+    return StopRequest(
+        head_id=head_id,
+        requested_by=requested_by,
+        steers=_steers_for_head(db, head_id),
+    )
+
+
+def _sync_cancelled_steer_requesters(db, head_id: str, requester: str) -> None:
+    db.execute(
+        """UPDATE main_thread_terminals
+        SET requested_by=?
+        WHERE reason='user_stop'
+          AND event_id IN (
+              SELECT event_id FROM main_thread_steers
+              WHERE head_id=? AND state='cancelled'
+          )""",
+        (requester, head_id),
+    )
+
+
+def _finalize_stopped_head(db, head_id: str, requester: str) -> ReplyRelease | None:
+    steers = _steers_for_head(db, head_id)
+    for steer in steers:
+        if steer.state in ("reserved", "queued"):
+            raise ThreadInvariant("unreconciled steer remains")
+        if steer.state == "dropped":
+            ev = db.execute(
+                "SELECT state FROM main_thread_events WHERE id=?",
+                (steer.event_id,),
+            ).fetchone()
+            if ev is not None and ev["state"] == "queued":
+                raise ThreadInvariant("unreconciled dropped steer remains")
+        if steer.state in ("delivered", "projected"):
+            joined = db.execute(
+                "SELECT head_id FROM main_thread_joins WHERE event_id=?",
+                (steer.event_id,),
+            ).fetchone()
+            if joined is None or joined["head_id"] != head_id:
+                raise ThreadInvariant("delivered steer missing join row")
+    _sync_cancelled_steer_requesters(db, head_id, requester)
+    _transition(db, head_id, "cancelled", "user_stop", requester)
+    return _drop_held_release(db, head_id)
+
+
 def _stop_plan(db, head_id: str) -> StopPlan | None:
     head = db.execute(
-        "SELECT id,delivery_id,state FROM main_thread_events WHERE id=?",
+        """SELECT e.id,coalesce(r.delivery_id,e.delivery_id) AS delivery_id,e.state
+        FROM main_thread_events e
+        LEFT JOIN main_thread_usage_retries r ON r.event_id=e.id
+        WHERE e.id=?""",
         (head_id,),
     ).fetchone()
     if head is None:
@@ -2312,20 +2338,18 @@ def _stop_plan(db, head_id: str) -> StopPlan | None:
     )
 
 
-def _project_turn_composite(db, conversation, session, turn) -> None:
-    _project_turn(db, conversation, session, turn)
-    if not turn.delivery_id:
-        return
+def _finalize_composite_projection(db, head_id: str) -> None:
     event = db.execute(
-        """SELECT e.id,e.state
-        FROM main_thread_events e LEFT JOIN main_thread_usage_retries r ON r.event_id=e.id
-        WHERE e.delivery_id=? OR r.delivery_id=?""",
-        (turn.delivery_id, turn.delivery_id),
+        "SELECT state FROM main_thread_events WHERE id=?", (head_id,)
     ).fetchone()
     if event is None or event["state"] not in ("completed", "failed", "cancelled"):
         return
-    head_id = event["id"]
-    if turn.terminal == "user_stop" and _stop_requester(db, head_id) is not None:
+    term = db.execute(
+        "SELECT reason,requested_by FROM main_thread_terminals WHERE event_id=?",
+        (head_id,),
+    ).fetchone()
+    if term is not None and term["reason"] == "user_stop" and term["requested_by"]:
+        _sync_cancelled_steer_requesters(db, head_id, term["requested_by"])
         _drop_held_release(db, head_id)
     else:
         _create_reply_release(db, head_id)
@@ -2335,84 +2359,6 @@ def _project_turn_composite(db, conversation, session, turn) -> None:
         WHERE head_id=? AND state='delivered'""",
         (now(), head_id),
     )
-
-
-# Dormant NM-283 S3 release-aware outbox query (activated in S4).
-_OUTBOX_WITH_RELEASES = """SELECT * FROM (
-    SELECT o.id,o.event_id,e.external_thread,o.payload,e.format,e.verbosity,
-        e.max_chunk_chars,NULL AS media,NULL AS artifact_id,NULL AS name,
-        NULL AS mime,NULL AS size,r.reaction,
-        CASE WHEN r.id IS NOT NULL THEN e.external_message_id END AS reply_to,
-        NULL AS release_id,
-        coalesce(o.created_at,'') AS at,0 AS rank,o.seq,o.acknowledged_at AS acked
-    FROM main_thread_outbound o JOIN main_thread_events e ON e.id=o.event_id
-    LEFT JOIN main_thread_reactions r ON r.id=o.reaction_id
-    WHERE o.channel='imessage'
-    UNION ALL
-    SELECT m.id,NULL,NULL,m.text,:format,:verbosity,0,NULL,NULL,NULL,NULL,NULL,NULL,
-        m.reply_to,NULL,m.created_at,0,m.seq,m.acknowledged_at
-    FROM main_thread_messages m
-    WHERE NOT EXISTS (
-        SELECT 1 FROM main_thread_message_holds h WHERE h.message_id=m.id
-    )
-    UNION ALL
-    SELECT a.id,NULL,NULL,'attached '||a.name,:format,:verbosity,0,a.id,
-        a.artifact_id,a.name,a.mime,a.size,NULL,m.reply_to,NULL,m.created_at,1,a.seq,
-        a.acknowledged_at
-    FROM main_thread_message_media a JOIN main_thread_messages m ON m.id=a.message_id
-    WHERE NOT EXISTS (
-        SELECT 1 FROM main_thread_message_holds h WHERE h.message_id=a.message_id
-    )
-    UNION ALL
-    SELECT rel.id,rel.head_id,e.external_thread,'',:format,:verbosity,0,
-        NULL,NULL,NULL,NULL,NULL,NULL,rel.reply_to,rel.id,
-        rel.released_at,0,rel.rowid,rel.acknowledged_at
-    FROM main_thread_reply_releases rel
-    JOIN main_thread_events e ON e.id=rel.head_id
-) WHERE {where} ORDER BY at,rank,seq LIMIT 1"""
-
-
-def _outbound_with_releases(where, params) -> Outbound | None:
-    """Release-aware outbox loader: coalesces released held calls into one
-    Outbound bundle while preserving unheld legacy rows unchanged."""
-    with closing(connect("agent")) as db, transaction(db):
-        row = db.execute(
-            _OUTBOX_WITH_RELEASES.format(where=where),
-            params
-            | {
-                "format": MESSAGE_PRESENTATION.format,
-                "verbosity": MESSAGE_PRESENTATION.verbosity,
-            },
-        ).fetchone()
-        if row is None:
-            return None
-        presentation = Presentation(
-            format=row["format"],
-            verbosity=row["verbosity"],
-            max_chunk_chars=row["max_chunk_chars"],
-        )
-        if row["release_id"] is not None:
-            sources = _load_held_sources(db, row["event_id"])
-            bundle = assemble_reply_release(row["event_id"], sources)
-            return Outbound(
-                row["id"],
-                row["event_id"],
-                row["external_thread"],
-                bundle.text,
-                presentation,
-                None,
-                None,
-                row["reply_to"],
-                release_id=bundle.release_id,
-                release_media=bundle.media,
-            )
-        return Outbound(
-            *row[:4],
-            presentation,
-            Media(*row[7:12]) if row["media"] else None,
-            row["reaction"],
-            row["reply_to"],
-        )
 
 
 def _steer_delivery_id(event_id: str) -> str:
@@ -2672,12 +2618,6 @@ def _join_run(db, head):
     return run
 
 
-def _head(db, event):
-    return db.execute(
-        "SELECT head_id FROM main_thread_joins WHERE event_id=?", (event,)
-    ).fetchone()[0]
-
-
 def _abort(db, event, channel):
     if db.execute(
         "SELECT state FROM main_thread_events WHERE id=?", (event,)
@@ -2792,6 +2732,17 @@ def _project_turn(db, conversation, session, turn):
             "cancelled",
         ):
             raise ThreadInvariant("unconfirmed history delivery")
+        # A stop committed before composite projection wins even if the
+        # provider ended naturally while clear or conditional abort raced it.
+        if (
+            turn.terminal != "user_stop"
+            and _stop_requester(db, event["id"])
+            and db.execute(
+                "SELECT 1 FROM main_thread_steers WHERE head_id=? LIMIT 1",
+                (event["id"],),
+            ).fetchone()
+        ):
+            turn = replace(turn, terminal="user_stop")
         # The turn's texts, each as its own message: its head, then any joined.
         for text, delivery in (
             (event["text"], event["delivery_id"]),
@@ -2818,6 +2769,7 @@ def _project_turn(db, conversation, session, turn):
                         STOP_NOTICES[requester],
                     )
                 _transition(db, event["id"], "cancelled", "user_stop")
+                _finalize_composite_projection(db, event["id"])
                 return
             if limit.alternative and not event["retry"]:
                 # Cursor and successor delivery identity commit together. Neither a
@@ -2839,6 +2791,7 @@ def _project_turn(db, conversation, session, turn):
                     limit.notice,
                     "account_limit",
                 )
+                _finalize_composite_projection(db, event["id"])
             return
     texted = bool(event) and event["channel"] == "imessage"
     # A crash interrupted this text turn, or web stopped it: the sender gets
@@ -2927,11 +2880,13 @@ def _project_turn(db, conversation, session, turn):
                 turn.usage_limit.notice,
                 "account_limit",
             )
+            _finalize_composite_projection(db, event["id"])
             return
         if turn.terminal == "disconnect":
             _failure_reply(
                 db, conversation, event["id"], "imessage", FAILURE_NOTICE, "disconnect"
             )
+            _finalize_composite_projection(db, event["id"])
             return
     if reason in ("completed", "error") and improvements.has_review_batch(
         db, event["id"]
@@ -2939,9 +2894,11 @@ def _project_turn(db, conversation, session, turn):
         # A review batch is a one-attempt digest, not an ordinary missing text
         # reply. Never enqueue a second turn to deliver it.
         _transition(db, event["id"], state, reason)
+        _finalize_composite_projection(db, event["id"])
         return
     if texted and reason in ("completed", "error") and not messaged:
         _transition(db, event["id"], state, reason)
+        _finalize_composite_projection(db, event["id"])
         _remind(db, conversation, event["id"])
         return
     if event["channel"] == "host" and not messaged and _is_notice(db, event["id"]):
@@ -2957,6 +2914,7 @@ def _project_turn(db, conversation, session, turn):
             ),
         )
         _transition(db, event["id"], state, reason)
+        _finalize_composite_projection(db, event["id"])
         return
     if not (turn.replies or items or notice or requested):
         # zeta can end a turn with no text, or as user_stop with nobody asking,
@@ -2970,8 +2928,10 @@ def _project_turn(db, conversation, session, turn):
             FAILURE_NOTICE,
             "no_reply" if turn.terminal == "completed" else turn.terminal,
         )
+        _finalize_composite_projection(db, event["id"])
         return
     _transition(db, event["id"], state, reason)
+    _finalize_composite_projection(db, event["id"])
 
 
 def _remind(db, conversation, event_id):

@@ -79,7 +79,6 @@ from .main_thread import (
     STOP_REASONS,
     ChannelEvent,
     Presentation,
-    StopRefused,
     ThreadInvariant,
     _receipt,
 )
@@ -1404,8 +1403,7 @@ _ADAPTER_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS imessage_attachment_trash (
         attachment_id TEXT PRIMARY KEY, delete_after TEXT NOT NULL
     )""",
-    # Per-medium upload/drop durability for one coalesced multipart reply
-    # release (dormant in NM-283 S2; activated in S4).
+    # Per-medium upload/drop durability for one coalesced multipart reply release.
     """CREATE TABLE IF NOT EXISTS imessage_release_media (
         release_id TEXT NOT NULL,
         message_media_id TEXT NOT NULL,
@@ -1497,9 +1495,14 @@ def _track(db, outbound, part, message_id, attachment, now):
     )
 
 
-# How many texts a turn has queued: its host rows and its `message` calls.
+# How many texts a turn has queued: its host rows, unheld `message` calls, and
+# any non-dropped coalesced reply release.
 _TURN_TEXTS = """(SELECT count(*) FROM main_thread_outbound WHERE event_id={0})
-    + (SELECT count(*) FROM main_thread_messages WHERE event_id={0})"""
+    + (SELECT count(*) FROM main_thread_messages m
+       WHERE m.event_id={0}
+         AND NOT EXISTS (SELECT 1 FROM main_thread_message_holds h WHERE h.message_id=m.id))
+    + (SELECT count(*) FROM main_thread_reply_releases r
+       WHERE r.head_id={0} AND coalesce(r.outcome,'')!='dropped')"""
 
 
 def _typing_view(db):
@@ -1520,7 +1523,7 @@ def _typing_end(db, event):
         f"""SELECT {_TURN_TEXTS.format("?")},
             EXISTS(SELECT 1 FROM main_thread_terminals WHERE event_id=? AND reason IN
             ({",".join("?" * len(STOP_REASONS))}))""",
-        (event, event, event, *STOP_REASONS),
+        (event, event, event, event, *STOP_REASONS),
     ).fetchone()
     return row[0], bool(row[1])
 
@@ -1628,7 +1631,7 @@ class _Voice:
 class IMessageAdapter:
     """The poll adapter on the main-thread service.
 
-    `service` is the MainThreadService: `enqueue`, `cancel`, `abort`, and its
+    `service` is the MainThreadService: `enqueue`, `stop_chat`, and its
     thread's `queue`, `next_outbound`, and `ack_outbound`. A text has the same
     authority as a web message; there are no approvals, so "yes" is plain text.
     """
@@ -2243,8 +2246,8 @@ class IMessageAdapter:
         if (
             waiting
             and (waiting["position"] > 1 or state["active"] is not None)
-            and not await thread.will_join(receipt.id)
-        ):
+            or (waiting is None and await thread.is_steer(receipt.id))
+        ) and not await thread.will_join(receipt.id):
             await self._notice(chat, digest, "queued")
 
     async def _media_lines(self, chat, digest, message) -> list[str]:
@@ -2312,25 +2315,9 @@ class IMessageAdapter:
         return reply_context(record, chat)
 
     async def _stop(self, chat) -> bool:
-        """Stop this chat's events. The core refuses any other thread's or web event."""
-        state = await self.service.thread.queue()
-        items = [state["active"]] if state["active"] else []
-        stopped = False
-        for item in items + state["queue"]:
-            if item["channel"] != "imessage":
-                continue
-            scope = {"channel": "imessage", "external_thread": chat}
-            try:
-                if item["state"] == "queued":
-                    try:
-                        stopped |= await self.service.cancel(item["event_id"], **scope)
-                        continue
-                    except StopRefused:
-                        pass  # dispatched since the read: abort it instead
-                stopped |= await self.service.abort(item["event_id"], **scope)
-            except StopRefused:
-                continue  # ended since the read
-        return stopped
+        """Atomically stop this chat's events, including hidden steering sources."""
+        result = await self.service.stop_chat(chat)
+        return bool(result.cancelled_queued or result.stopped_heads)
 
     # notices and outbound
 
@@ -2431,6 +2418,10 @@ class IMessageAdapter:
             if out.id in done:
                 return
             done.add(out.id)
+            if out.release_id is not None:
+                if await self.send_reply(out) == "wait":
+                    return
+                continue
             digest = self._digest("chat", out.external_thread)
             sync = await self._db(
                 lambda db, chat=digest: _sync(db, chat, self._enabled_at), True
@@ -2773,8 +2764,7 @@ class IMessageAdapter:
         self._counts["dropped"] += 1
         return "dropped"
 
-    # Dormant NM-283 S3 multipart reply release workflow (unreachable from
-    # production control flow until Slice 4 activation).
+    # Coalesced multipart reply release workflow (NM-283).
 
     async def send_reply(
         self, out, media_items=None
@@ -2819,7 +2809,7 @@ class IMessageAdapter:
         key = release_idempotency_key(release_id)
         target_reply = _reply_to(out)
         try:
-            await self._call(
+            sent_msg_id = await self._call(
                 self._linq.send_multipart,
                 out.external_thread,
                 out.payload,
@@ -2844,16 +2834,17 @@ class IMessageAdapter:
         self._sent_at[out.external_thread] = self._now()
         self._counts["outbound_sent"] += 1
         delete_after = _iso(self._now() + DELETE_AFTER_SEND)
-        if uploaded_ids:
+        tracked_attachments = ",".join(uploaded_ids) or None
 
-            def schedule_trash(db):
-                for attachment_id in uploaded_ids:
-                    db.execute(
-                        "INSERT OR IGNORE INTO imessage_attachment_trash VALUES (?,?)",
-                        (attachment_id, delete_after),
-                    )
+        def record_sent(db):
+            for attachment_id in uploaded_ids:
+                db.execute(
+                    "INSERT OR IGNORE INTO imessage_attachment_trash VALUES (?,?)",
+                    (attachment_id, delete_after),
+                )
+            _track(db, release_id, 0, sent_msg_id, tracked_attachments, self._now())
 
-            await self._db(schedule_trash, True)
+        await self._db(record_sent, True)
         await self.service.thread.ack_reply_release(release_id, outcome="sent")
         await self._cleanup_release_media(release_id)
         return "sent"
@@ -3215,10 +3206,12 @@ class IMessageAdapter:
                     (sent, _iso(self._now()), out.id, part),
                 )
                 if attachment is not None:  # held for its own DELETE_AFTER_SEND
-                    db.execute(
-                        "UPDATE imessage_attachment_trash SET delete_after=? WHERE attachment_id=?",
-                        (_iso(self._now() + DELETE_AFTER_SEND), attachment),
-                    )
+                    later = _iso(self._now() + DELETE_AFTER_SEND)
+                    for aid in (a for a in attachment.split(",") if a):
+                        db.execute(
+                            "UPDATE imessage_attachment_trash SET delete_after=? WHERE attachment_id=?",
+                            (later, aid),
+                        )
 
             await self._db(track, True)
         return True
@@ -3239,12 +3232,18 @@ class IMessageAdapter:
             return "give_up"
         if attachment is None:
             return "send"
-        # A file is sent again only while Linq still holds it.
+        att_ids = [a for a in attachment.split(",") if a]
+        if not att_ids:
+            return "send"
+        # Files are sent again only while Linq still holds every uploaded attachment.
         held = await self._db(
-            lambda db: db.execute(
-                "SELECT 1 FROM imessage_attachment_trash WHERE attachment_id=?",
-                (attachment,),
-            ).fetchone()
+            lambda db: (
+                db.execute(
+                    f"SELECT count(*) FROM imessage_attachment_trash WHERE attachment_id IN ({','.join('?' * len(att_ids))})",
+                    att_ids,
+                ).fetchone()[0]
+                == len(att_ids)
+            )
         )
         return "send" if held else "give_up"
 
@@ -3253,7 +3252,17 @@ class IMessageAdapter:
         when Linq refuses it for good, None to wait."""
         key = idempotency_key(f"retry-{out.id}", part)
         try:
-            if attachment is not None:
+            if out.release_id is not None:
+                att_ids = tuple(a for a in (attachment or "").split(",") if a)
+                sent = await self._call(
+                    self._linq.send_multipart,
+                    out.external_thread,
+                    out.payload,
+                    att_ids,
+                    key,
+                    _reply_to(out),
+                )
+            elif attachment is not None:
                 sent = await self._call(
                     self._linq.send_media,
                     out.external_thread,

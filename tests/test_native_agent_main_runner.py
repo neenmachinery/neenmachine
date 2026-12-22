@@ -82,9 +82,17 @@ class MainPeer:
         self.day = "2026-01-01"
         self.tokens = 0
         self.streams = 0
+        self.stream_seq = 0
         self.fault = None
         self.fault_hit = asyncio.Event()
         self.release = asyncio.Event()
+        self.send_hit = asyncio.Event()
+        self.steer_hit = asyncio.Event()
+        self.clear_hit = asyncio.Event()
+        self.clear_counts = []
+        self.abort_hit = asyncio.Event()
+        self.subscribed = asyncio.Event()
+        self.auto_abort_live = False
         self.on_send = None
         self.texts = True  # a sent text turn's model calls message()
         self.clients = 0
@@ -116,7 +124,6 @@ class MainPeer:
         await writer.drain()
 
     async def handle(self, reader, writer):
-        self.writer = writer
         self.clients += 1
         self.closed.clear()
         try:
@@ -136,24 +143,20 @@ class MainPeer:
                 if fault:
                     self.fault_hit.set()
                     return
+                if method == "session_history_and_subscribe" and "result" in result:
+                    self.writer = writer
                 await self.write(
                     writer, {"jsonrpc": "2.0", "id": frame["id"], **result}
                 )
+                if (
+                    method == "abort"
+                    and self.auto_abort_live
+                    and result.get("result", {}).get("aborted") is True
+                ):
+                    await self.push_live("turn_aborted")
                 if method == "session_history_and_subscribe" and self.hold_turn:
                     self.hold_turn = False
-                    await self.write(
-                        writer,
-                        {
-                            "jsonrpc": "2.0",
-                            "method": "event",
-                            "params": {
-                                "event": "agent_end",
-                                "seq": 1,
-                                "stream_id": f"stream-{self.streams}",
-                                "session_id": "root",
-                            },
-                        },
-                    )
+                    await self.push_live("agent_end")
         finally:
             writer.close()
             self.clients -= 1
@@ -161,7 +164,8 @@ class MainPeer:
                 self.closed.set()
             await writer.wait_closed()
 
-    async def live_terminal(self, event="agent_end"):
+    async def push_live(self, event, **fields):
+        self.stream_seq += 1
         await self.write(
             self.writer,
             {
@@ -169,12 +173,16 @@ class MainPeer:
                 "method": "event",
                 "params": {
                     "event": event,
-                    "seq": 1,
+                    "seq": self.stream_seq,
                     "session_id": "root",
                     "stream_id": f"stream-{self.streams}",
+                    **fields,
                 },
             },
         )
+
+    async def live_terminal(self, event="agent_end"):
+        await self.push_live(event)
 
     def apply(self, method, params):
         match method:
@@ -287,6 +295,7 @@ class MainPeer:
                     }
                 assert params["session_id"] == "root"
                 did = params["delivery_id"]
+                self.steer_hit.set()
                 if self.on_steer:
                     self.on_steer(params)
                 if self.steer_refuse is not None:
@@ -342,6 +351,7 @@ class MainPeer:
                             "message": "clear_steering takes no params",
                         }
                     }
+                self.clear_hit.set()
                 if self.on_clear_steering:
                     self.on_clear_steering()
                 cleared = 0
@@ -350,6 +360,7 @@ class MainPeer:
                         self.steer_texts.setdefault(did, text)
                         self.drop_steer(did, reason="clear")
                         cleared += 1
+                self.clear_counts.append(cleared)
                 result = {"cleared": cleared}
             case "abort":
                 expected = params.get("expected_delivery_id")
@@ -359,6 +370,7 @@ class MainPeer:
                     {"expected_delivery_id": expected} if expected is not None else {}
                 ):
                     return {"error": {"code": -32602, "message": "invalid params"}}
+                self.abort_hit.set()
                 if not self.running_turn:
                     result = {"aborted": False, "skipped": "no_turn"}
                 elif expected is not None and expected not in self.turn_owners:
@@ -429,6 +441,7 @@ class MainPeer:
                             main_end(turn),
                         ]
                     )
+                self.send_hit.set()
                 result = {"accepted": True, "session_id": "root"}
             case "session_history_and_subscribe" | "session_history":
                 end = (
@@ -451,6 +464,8 @@ class MainPeer:
                 }
                 if method.endswith("subscribe"):
                     self.streams += 1
+                    self.stream_seq = 0
+                    self.subscribed.set()
                     result.update(
                         replay={
                             "stream_id": f"stream-{self.streams}",
@@ -4342,7 +4357,7 @@ def test_nm283_s3_mainpeer_steer_successor_history_and_composite_replay(tmp_path
             # Predecessor ended, but s2 is still queued -> composite holds open.
             hist, idle = await _fetch_peer_history(client)
             steers = await main.steers_for_head(head.id)
-            rep_held = _main_replay.completed_turns_composite(
+            rep_held = _main_replay.completed_turns(
                 hist, None, claimed.delivery_id, idle, steers
             )
             assert rep_held.turns == ()
@@ -4356,7 +4371,7 @@ def test_nm283_s3_mainpeer_steer_successor_history_and_composite_replay(tmp_path
             assert owners == (r2.delivery_id,)
             hist, idle = await _fetch_peer_history(client)
             assert idle is False
-            rep_open = _main_replay.completed_turns_composite(
+            rep_open = _main_replay.completed_turns(
                 hist, None, claimed.delivery_id, idle, steers
             )
             assert rep_open.turns == ()
@@ -4385,7 +4400,7 @@ def test_nm283_s3_mainpeer_steer_successor_history_and_composite_replay(tmp_path
             await main.settle_steer_delivered(s1.id)
             await main.settle_steer_delivered(s2.id)
             steers = await main.steers_for_head(head.id)
-            rep_done = _main_replay.completed_turns_composite(
+            rep_done = _main_replay.completed_turns(
                 hist, None, claimed.delivery_id, idle, steers
             )
             assert len(rep_done.turns) == 1
@@ -4406,10 +4421,8 @@ def test_nm283_s3_mainpeer_steer_successor_history_and_composite_replay(tmp_path
             assert rep_done.next_cursor == "end-succ-1"
 
             # Project deterministically and verify restart replay is a no-op.
-            await main.project_composite(
-                "root", None, [comp.turn], rep_done.next_cursor
-            )
-            rep_after = _main_replay.completed_turns_composite(
+            await main.project("root", None, [comp.turn], rep_done.next_cursor)
+            rep_after = _main_replay.completed_turns(
                 hist,
                 rep_done.next_cursor,
                 claimed.delivery_id,
@@ -4482,7 +4495,7 @@ def test_nm283_s3_mainpeer_clear_steering_conditional_abort_and_lost_responses(
             # Pure stop plan: need_clear_steering=True, predecessor owner proven.
             hist, idle = await _fetch_peer_history(client)
             sp = await main.stop_plan(head1.id)
-            rep = _main_replay.completed_turns_composite(
+            rep = _main_replay.completed_turns(
                 hist, None, sp.head_delivery_id, idle, sp.steers
             )
             dec = _main_replay.plan_stop(
@@ -4577,7 +4590,7 @@ def test_nm283_s3_mainpeer_clear_steering_conditional_abort_and_lost_responses(
             hist, idle = await _fetch_peer_history(client)
             assert idle is True
             sp = await main.stop_plan(head1.id)
-            rep = _main_replay.completed_turns_composite(
+            rep = _main_replay.completed_turns(
                 hist, None, sp.head_delivery_id, idle, sp.steers
             )
             dec = _main_replay.plan_stop(
@@ -4588,9 +4601,7 @@ def test_nm283_s3_mainpeer_clear_steering_conditional_abort_and_lost_responses(
             )
             assert dec.ready_to_finalize is True
             assert len(rep.turns) == 1 and rep.turns[0].turn.terminal == "user_stop"
-            await main.project_composite(
-                "root", None, [rep.turns[0].turn], rep.next_cursor
-            )
+            await main.project("root", None, [rep.turns[0].turn], rep.next_cursor)
             cursor1 = rep.next_cursor
 
             # Case 2: steer-owned continuation running after clear raced with delivery.
@@ -4631,7 +4642,7 @@ def test_nm283_s3_mainpeer_clear_steering_conditional_abort_and_lost_responses(
 
             hist, idle = await _fetch_peer_history(client)
             sp2 = await main.stop_plan(head2.id)
-            rep2 = _main_replay.completed_turns_composite(
+            rep2 = _main_replay.completed_turns(
                 hist, cursor1, sp2.head_delivery_id, idle, sp2.steers
             )
             dec2 = _main_replay.plan_stop(
@@ -4665,7 +4676,7 @@ def test_nm283_s3_mainpeer_clear_steering_conditional_abort_and_lost_responses(
             await main.settle_steer_delivered(s2.id)
             hist_done2, idle_done2 = await _fetch_peer_history(client)
             assert idle_done2 is True
-            rep_done2 = _main_replay.completed_turns_composite(
+            rep_done2 = _main_replay.completed_turns(
                 hist_done2,
                 cursor1,
                 sp2.head_delivery_id,
@@ -4674,7 +4685,7 @@ def test_nm283_s3_mainpeer_clear_steering_conditional_abort_and_lost_responses(
             )
             assert len(rep_done2.turns) == 1
             assert rep_done2.turns[0].turn.terminal == "user_stop"
-            await main.project_composite(
+            await main.project(
                 "root", cursor1, [rep_done2.turns[0].turn], rep_done2.next_cursor
             )
 
@@ -4810,7 +4821,7 @@ def test_nm283_s3_mainpeer_clear_dropped_and_evicted_delivery_id_semantics(tmp_p
                 },
             ]
             # Composite replay validates dropped rows and never marks them delivered.
-            rep = _main_replay.completed_turns_composite(
+            rep = _main_replay.completed_turns(
                 hist, None, claimed.delivery_id, idle, ()
             )
             assert rep.delivered_steers == ()
@@ -4960,5 +4971,1722 @@ def test_nm283_s3_mainpeer_clear_dropped_and_evicted_delivery_id_semantics(tmp_p
             assert len(peer.envelopes) == envelopes_before
         finally:
             await client.close()
+
+    run_peer(tmp_path, test, MainPeer)
+
+
+# NM-283 Slice 4: End-to-end real MainPeer + fake Linq activation journeys.
+
+
+class _StubTools:
+    """Minimal MCP binding surface so tests invoke real runner._mutate(message())."""
+
+    def begin_main(self, conversation_id, mutate):
+        return {"url": "http://127.0.0.1:0/mcp", "token": "t"}
+
+    def end_main(self):
+        pass
+
+    def valid(self, headers):
+        return True
+
+
+def _s4_message_call_rows(call_id, text, receipt, *, turn_text=None, thinking=None):
+    """Real zeta history rows for a message() tool call and its MCP receipt."""
+    parts = []
+    if thinking:
+        parts.append({"type": "thinking", "text": thinking})
+    if turn_text:
+        parts.append({"type": "text", "text": turn_text})
+    parts.append(
+        {
+            "type": "tool_use",
+            "tool_call": {
+                "id": call_id,
+                "name": "nm__message",
+                "arguments": {"text": text},
+                "arguments_truncated": False,
+            },
+        }
+    )
+    return [
+        {"id": f"asst-{call_id}", "role": "assistant", "content": parts},
+        {
+            "id": f"res-{call_id}",
+            "role": "tool",
+            "tool_result": {
+                "tool_call_id": call_id,
+                "content": json.dumps({"ok": True, "receipt": receipt}),
+                "is_error": False,
+            },
+        },
+    ]
+
+
+async def _s4_call_message(runner, text, *, reply_to=None, attachments=()):
+    from nm_svc_agent import message_tool
+
+    arguments = {"text": text}
+    if reply_to is not None:
+        arguments["reply_to"] = reply_to
+    if attachments:
+        arguments["attachments"] = list(attachments)
+    validated = message_tool.prepare(arguments)
+    return await runner._mutate(validated, ["h"])
+
+
+async def _s4_wait_condition(predicate, timeout=5.0):
+    async def loop():
+        while not predicate():
+            await asyncio.sleep(0.005)
+
+    await asyncio.wait_for(loop(), timeout)
+
+
+def _watch_continuation(runner):
+    """Set when the runner enters `_wait_for_continuation` (replay settled)."""
+    waiting = asyncio.Event()
+    original = runner._wait_for_continuation
+
+    async def wait(*args, **kwargs):
+        waiting.set()
+        return await original(*args, **kwargs)
+
+    runner._wait_for_continuation = wait
+    return waiting
+
+
+def _s4_setup_artifacts(monkeypatch, store):
+    from nm_svc_agent import media as media_mod
+
+    def artifact(aid):
+        if aid not in store:
+            raise media_mod.Refused("not_found")
+        meta, _ = store[aid]
+        return meta
+
+    monkeypatch.setattr(media_mod, "artifact", artifact)
+    monkeypatch.setattr(
+        media_mod, "content", lambda aid: store[aid][1] if aid in store else None
+    )
+
+
+async def _s4_make_stack(peer, path, *, clock=None, linq=None, with_tools=True):
+    from nm_svc_agent.imessage import IMessageAdapter
+    from nm_svc_agent.main_service import MainThreadService
+    from test_native_agent_imessage import ENV, Clock, MultipartFakeLinq
+
+    clock = clock or Clock()
+    linq = linq or MultipartFakeLinq(clock)
+    main = await MainThread.open()
+    service = await MainThreadService.open(
+        main, path, tools=_StubTools() if with_tools else None
+    )
+    adapter = IMessageAdapter(
+        service, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
+    )
+    service.imessage = adapter
+    service.runner._hold = adapter.dispatch_hold
+    return main, service, adapter, linq, clock, service.runner
+
+
+def test_imessage_running_turn_text_is_steered_into_one_composite_reply(
+    tmp_path, monkeypatch
+):
+    """NM-283 S4 Journey 3: same-chat text admitted during a running iMessage
+    turn is steered via real JSON-RPC steer (no host_context), settles to
+    joined/delivered/projected, coalesces multiple held message() calls with
+    media into one multipart Linq POST, keeps immediate acknowledgements
+    separate, and never steers non-matching boundaries."""
+    from nm_svc_agent import imessage, tapback
+    from nm_svc_agent.main_thread import release_id_for_head
+    from test_native_agent_imessage import (
+        CHAT,
+        OTHER_CHAT,
+        READ,
+        _legacy_pre_nm283_outbox_next,
+        chat,
+        cosmetics,
+    )
+
+    monkeypatch.setenv("NM_AGENT_IMESSAGE_ENABLED", "true")
+    artifacts = {
+        "art-1": (
+            {"id": "art-1", "name": "a.png", "mime": "image/png", "size": 5},
+            b"img-1",
+        ),
+        "art-2": (
+            {"id": "art-2", "name": "b.pdf", "mime": "application/pdf", "size": 5},
+            b"pdf-2",
+        ),
+    }
+    _s4_setup_artifacts(monkeypatch, artifacts)
+
+    async def test(peer, path):
+        peer.optional = [ABORT_EXPECTED]
+        peer.hold_on_send = True
+        peer.texts = False
+        boot = await MainThread.open()
+        await open_root(peer, path, boot)
+
+        main, service, adapter, linq, clock, runner = await _s4_make_stack(peer, path)
+        linq.chats.append(chat(id=OTHER_CHAT))
+        linq.messages[OTHER_CHAT] = []
+        await adapter.poll()
+        clock.advance(minutes=1)
+
+        idle = _watch_idle(runner)
+        stop = asyncio.Event()
+        task = asyncio.create_task(runner.run(stop))
+        try:
+            await within(runner.attached.wait())
+            await within(idle.wait())
+
+            # Admit head text and advance past 3s debounce so it claims & runs.
+            idle.clear()
+            peer.send_hit.clear()
+            head_ext = linq.inbound(1, "head text", at=clock())
+            await adapter.poll()
+            await cosmetics(adapter)
+            clock.advance(seconds=3)
+            runner.wake.set()
+            await within(peer.send_hit.wait())
+            await _s4_wait_condition(
+                lambda: (
+                    rows("SELECT state FROM main_thread_events ORDER BY seq")[0][
+                        "state"
+                    ]
+                    == "running"
+                )
+            )
+            head_row = rows("SELECT * FROM main_thread_events ORDER BY seq")[0]
+            head_id = head_row["id"]
+
+            # Agent makes first held message() call with reply_to + media 1.
+            r1 = await _s4_call_message(
+                runner,
+                "first part",
+                reply_to=head_id,
+                attachments=[{"artifact_id": "art-1"}],
+            )
+            assert r1 == {"id": r1["id"], "attachments": 1}
+            assert rows("SELECT message_id,head_id FROM main_thread_message_holds") == [
+                {"message_id": r1["id"], "head_id": head_id}
+            ]
+            assert await main.next_outbound("imessage") is None
+            assert rows("SELECT * FROM main_thread_reply_releases") == []
+
+            # While head runs, admit same-chat follow-up, then boundary events
+            # (web, other chat, tapback) that must never steer.
+            peer.steer_hit.clear()
+            clock.advance(seconds=1)
+            linq.inbound(2, "in-turn follow-up", at=clock())
+            await adapter.poll()
+            await cosmetics(adapter)
+            await within(peer.steer_hit.wait())
+            await _s4_wait_condition(
+                lambda: (
+                    rows("SELECT state FROM main_thread_steers")
+                    == [{"state": "queued"}]
+                )
+            )
+
+            # Immediate acknowledgements: 2 read receipts + 1 queued notice for follow-up.
+            assert linq.actions == [READ, READ]
+            queued_posts = [
+                p
+                for p in linq.multipart_posts
+                if p[2] == [{"type": "text", "value": "queued behind current work"}]
+            ]
+            assert len(queued_posts) == 1
+
+            # Enqueue boundary events behind running head: web, other chat, tapback.
+            web_ev = await service.enqueue(inbound("web-later", stamp=10))
+            clock.advance(seconds=1)
+            linq.inbound(3, "other chat", at=clock(), chat_id=OTHER_CHAT)
+            await adapter.poll()
+            tap_ev = await service.enqueue(
+                inbound(
+                    f"{tapback.EVENT_PREFIX}tap1",
+                    stamp=12,
+                    channel="imessage",
+                    route=CHAT,
+                )
+            )
+            runner.wake.set()
+            await asyncio.sleep(0.05)
+
+            # Only the single same-chat follow-up was steered; exact RPC shape (no host_context).
+            steer_calls = [p for m, p in peer.calls if m == "steer"]
+            assert len(steer_calls) == 1
+            steer_row = rows("SELECT * FROM main_thread_steers")[0]
+            follow_row = rows(
+                "SELECT * FROM main_thread_events WHERE id=?", (steer_row["event_id"],)
+            )[0]
+            assert steer_calls[0] == {
+                "session_id": "root",
+                "delivery_id": steer_row["delivery_id"],
+                "text": f"[{follow_row['sent_at']}] in-turn follow-up",
+            }
+            assert "host_context" not in steer_calls[0]
+            assert steer_row["delivery_id"] != follow_row["delivery_id"]
+            assert follow_row["state"] == "steering"
+
+            # Deliver steer in-turn, agent makes second held message() call + media 2.
+            peer.deliver_steer_in_turn(steer_row["delivery_id"])
+            r2 = await _s4_call_message(
+                runner,
+                "second part",
+                attachments=[{"artifact_id": "art-2"}],
+            )
+            assert r2 == {"id": r2["id"], "attachments": 1}
+
+            # Finish predecessor turn and emit live agent_end.
+            pred_turn = f"delivery-{head_row['delivery_id']}"
+            peer.finish_turn(
+                pred_turn,
+                reason="completed",
+                rows_before_end=[
+                    *_s4_message_call_rows(
+                        "call-m1",
+                        "first part",
+                        r1,
+                        turn_text="pred web reply",
+                        thinking="pred thought",
+                    ),
+                    *_s4_message_call_rows(
+                        "call-m2",
+                        "second part",
+                        r2,
+                        turn_text="after steer reply",
+                        thinking="after steer thought",
+                    ),
+                ],
+            )
+            # Let non-steered queued items finish cleanly after head settles.
+            peer.hold_on_send = False
+            await peer.live_terminal("agent_end")
+            await _s4_wait_condition(
+                lambda: (
+                    rows("SELECT state FROM main_thread_events WHERE id=?", (head_id,))[
+                        0
+                    ]["state"]
+                    == "completed"
+                )
+            )
+
+            # Assert durable state for head + steered follow-up.
+            assert rows("SELECT event_id,head_id FROM main_thread_joins") == [
+                {"event_id": follow_row["id"], "head_id": head_id}
+            ]
+            st_done = rows("SELECT * FROM main_thread_steers")[0]
+            assert (st_done["state"], st_done["outcome"]) == ("projected", "delivered")
+            assert st_done["settled_at"] and st_done["projected_at"]
+            for eid in (head_id, follow_row["id"]):
+                assert rows(
+                    "SELECT state FROM main_thread_events WHERE id=?", (eid,)
+                ) == [{"state": "completed"}]
+                assert rows(
+                    "SELECT reason FROM main_thread_terminals WHERE event_id=?", (eid,)
+                ) == [{"reason": "completed"}]
+            # Each source event has exactly one receipt.
+            assert (
+                len(
+                    rows(
+                        "SELECT id FROM main_thread_receipts WHERE event_id IN (?,?)",
+                        (head_id, follow_row["id"]),
+                    )
+                )
+                == 2
+            )
+            # Transcript preserves both user inputs and both individual message() calls.
+            user_msgs = rows(
+                "SELECT text,delivery_id FROM messages WHERE role='user' ORDER BY rowid"
+            )[:2]
+            assert user_msgs == [
+                {"text": "head text", "delivery_id": head_row["delivery_id"]},
+                {"text": "in-turn follow-up", "delivery_id": follow_row["delivery_id"]},
+            ]
+            sent_rows = rows(
+                "SELECT text,state FROM messages WHERE role='assistant' AND state='sent' ORDER BY rowid"
+            )
+            assert sent_rows == [
+                {"text": "first part", "state": "sent"},
+                {"text": "attached a.png", "state": "sent"},
+                {"text": "second part", "state": "sent"},
+                {"text": "attached b.pdf", "state": "sent"},
+            ]
+            # Exactly one deterministic release row exists before drain.
+            rel_id = release_id_for_head(head_id)
+            rel_rows = rows("SELECT * FROM main_thread_reply_releases")
+            assert len(rel_rows) == 1
+            assert rel_rows[0]["id"] == rel_id
+            assert rel_rows[0]["reply_to"] == head_ext
+            assert rel_rows[0]["outcome"] is None
+
+            # Boundary events ran separately, never joined or steered.
+            assert web_ev.id not in {
+                r["event_id"] for r in rows("SELECT event_id FROM main_thread_steers")
+            }
+            assert tap_ev.id not in {
+                r["event_id"] for r in rows("SELECT event_id FROM main_thread_steers")
+            }
+        finally:
+            stop.set()
+            if not task.done():
+                try:
+                    await asyncio.wait_for(task, 5)
+                except TimeoutError:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+        await assert_runner_closed(peer, runner)
+
+        # Drain outbox: exactly ONE multipart Linq POST for the composite reply.
+        clock.advance(seconds=5)
+        await adapter.drain()
+        rel_key = imessage.release_idempotency_key(rel_id)
+        release_posts = [p for p in linq.multipart_posts if p[0] == rel_key]
+        assert len(release_posts) == 1
+        att1_id, att2_id = linq.create_calls[0][0], linq.create_calls[1][0]
+        assert release_posts[0] == (
+            rel_key,
+            CHAT,
+            [
+                {"type": "text", "value": "first part\n\nsecond part"},
+                {"type": "media", "attachment_id": att1_id},
+                {"type": "media", "attachment_id": att2_id},
+            ],
+            head_ext,
+        )
+        # Atomic ack of release + all held source messages/media; legacy outbox empty.
+        rel_done = rows(
+            "SELECT outcome,acknowledged_at FROM main_thread_reply_releases WHERE id=?",
+            (rel_id,),
+        )[0]
+        assert rel_done["outcome"] == "sent" and rel_done["acknowledged_at"]
+        for row in rows("SELECT acknowledged_at FROM main_thread_messages"):
+            assert row["acknowledged_at"] == rel_done["acknowledged_at"]
+        for row in rows("SELECT acknowledged_at FROM main_thread_message_media"):
+            assert row["acknowledged_at"] == rel_done["acknowledged_at"]
+        assert rows("SELECT * FROM imessage_release_media") == []
+        assert {
+            r["attachment_id"]
+            for r in rows("SELECT attachment_id FROM imessage_attachment_trash")
+        } == {att1_id, att2_id}
+        assert await main.next_outbound("imessage") is None
+        assert _legacy_pre_nm283_outbox_next() is None
+
+    run_peer(tmp_path, test, MainPeer)
+
+
+@pytest.mark.parametrize("case", ["refused_unknown", "dropped", "evicted_dropped"])
+def test_imessage_steer_refused_falls_back_to_next_claim_never_alone(
+    tmp_path, monkeypatch, case
+):
+    """NM-283 S4 Journey 6: refusal+unknown, accepted+dropped, and
+    evicted(outcome=dropped) without stop retain the dropped steer mapping,
+    return the source to queued without letting newer texts jump ahead, and
+    join source + follow-up in the next ordinary claim using source's original
+    delivery_id."""
+    from test_native_agent_imessage import cosmetics
+
+    monkeypatch.setenv("NM_AGENT_IMESSAGE_ENABLED", "true")
+
+    async def test(peer, path):
+        peer.optional = [ABORT_EXPECTED]
+        peer.hold_on_send = True
+        peer.texts = False
+        boot = await MainThread.open()
+        await open_root(peer, path, boot)
+
+        _main, _service, adapter, linq, clock, runner = await _s4_make_stack(peer, path)
+        await adapter.poll()
+        clock.advance(minutes=1)
+
+        idle = _watch_idle(runner)
+        stop = asyncio.Event()
+        task = asyncio.create_task(runner.run(stop))
+        try:
+            await within(runner.attached.wait())
+            await within(idle.wait())
+
+            # Start head turn.
+            idle.clear()
+            peer.send_hit.clear()
+            linq.inbound(1, "head", at=clock())
+            await adapter.poll()
+            await cosmetics(adapter)
+            clock.advance(seconds=3)
+            runner.wake.set()
+            await within(peer.send_hit.wait())
+            await _s4_wait_condition(
+                lambda: (
+                    rows("SELECT state FROM main_thread_events ORDER BY seq")[0][
+                        "state"
+                    ]
+                    == "running"
+                )
+            )
+            head_row = rows("SELECT * FROM main_thread_events ORDER BY seq")[0]
+
+            if case == "refused_unknown":
+                peer.steer_refuse = (-32005, "no turn is running")
+
+            peer.steer_hit.clear()
+            clock.advance(seconds=1)
+            linq.inbound(2, "fallback-first", at=clock())
+            await adapter.poll()
+            await within(peer.steer_hit.wait())
+
+            if case == "refused_unknown":
+                await _s4_wait_condition(
+                    lambda: (
+                        rows("SELECT state FROM main_thread_steers")
+                        == [{"state": "dropped"}]
+                    )
+                )
+            else:
+                await _s4_wait_condition(
+                    lambda: (
+                        rows("SELECT state FROM main_thread_steers")
+                        == [{"state": "queued"}]
+                    )
+                )
+
+            steer_row = rows("SELECT * FROM main_thread_steers")[0]
+
+            if case in ("dropped", "evicted_dropped"):
+                peer.drop_steer(
+                    steer_row["delivery_id"],
+                    reason="turn_end",
+                    evicted=(case == "evicted_dropped"),
+                )
+
+            # Admit a second same-chat follow-up BEFORE head ends.
+            clock.advance(seconds=1)
+            linq.inbound(3, "fallback-second", at=clock())
+            await adapter.poll()
+            runner.wake.set()
+            # Second text must NOT jump ahead of the refused/dropped source.
+            await _s4_wait_condition(
+                lambda: (
+                    rows("SELECT state FROM main_thread_steers")
+                    == [{"state": "dropped"}]
+                )
+            )
+            await asyncio.sleep(0.05)
+            assert len(rows("SELECT * FROM main_thread_steers")) == 1
+
+            # Finish head turn -> dropped steer reconciles back to queued,
+            # then ordinary claim joins fallback-first + fallback-second!
+            pred_turn = f"delivery-{head_row['delivery_id']}"
+            peer.finish_turn(
+                pred_turn,
+                reason="completed",
+                rows_before_end=[main_reply(pred_turn, "head done")],
+            )
+            peer.hold_on_send = False
+            peer.send_hit.clear()
+            await peer.live_terminal("agent_end")
+
+            # Wait until head completes, then advance clock past fallback burst debounce.
+            await _s4_wait_condition(
+                lambda: (
+                    rows(
+                        "SELECT state FROM main_thread_events WHERE id=?",
+                        (head_row["id"],),
+                    )[0]["state"]
+                    == "completed"
+                )
+            )
+            clock.advance(seconds=5)
+            runner.wake.set()
+            await within(peer.send_hit.wait())
+            await _s4_wait_condition(
+                lambda: all(
+                    r["state"] == "completed"
+                    for r in rows(
+                        "SELECT state FROM main_thread_events WHERE channel='imessage'"
+                    )
+                )
+            )
+
+            # Verify fallback used original delivery_id and joined both texts in ONE send.
+            imsg_events = rows(
+                "SELECT id,delivery_id,sent_at,state FROM main_thread_events "
+                "WHERE channel='imessage' ORDER BY seq"
+            )
+            assert len(imsg_events) == 3
+            h_ev, fb1_ev, fb2_ev = imsg_events
+            assert peer.sends[:2] == [h_ev["delivery_id"], fb1_ev["delivery_id"]]
+            assert steer_row["delivery_id"] not in peer.sends
+            fb_send = [p for m, p in peer.calls if m == "send"][1]
+            assert fb_send["delivery_id"] == fb1_ev["delivery_id"]
+            assert fb_send["text"].splitlines() == [
+                f"[{fb1_ev['sent_at']}] fallback-first",
+                f"[{fb2_ev['sent_at']}] fallback-second",
+            ]
+            # Dropped steer mapping retained permanently; fb2 joined to fb1 (never head).
+            final_steer = rows(
+                "SELECT state,outcome,settled_at,projected_at FROM main_thread_steers WHERE event_id=?",
+                (fb1_ev["id"],),
+            )[0]
+            assert (final_steer["state"], final_steer["outcome"]) == (
+                "dropped",
+                "dropped",
+            )
+            assert final_steer["settled_at"] is not None
+            assert final_steer["projected_at"] is None
+            assert rows(
+                "SELECT event_id,head_id FROM main_thread_joins ORDER BY rowid"
+            ) == [{"event_id": fb2_ev["id"], "head_id": fb1_ev["id"]}]
+        finally:
+            stop.set()
+            if not task.done():
+                try:
+                    await asyncio.wait_for(task, 5)
+                except TimeoutError:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+        await assert_runner_closed(peer, runner)
+
+    run_peer(tmp_path, test, MainPeer)
+
+
+def test_imessage_steer_accepted_lost_response_reconciles_exactly_once_after_restart(
+    tmp_path, monkeypatch
+):
+    """NM-283 S4 Journeys 7 & 8:
+    (A) Lost steer RPC response after peer durably accepted keeps mapping
+    reserved across disconnect; restarted runner reconciles delivery_status=queued
+    without resending steer or falling back.
+    (B) Restart after delivered settlement and before projection (plus stale
+    cursor replay) projects transcript, release, and physical Linq reply once."""
+    from nm_svc_agent import imessage
+    from nm_svc_agent.main_thread import release_id_for_head
+    from test_native_agent_imessage import CHAT, _legacy_pre_nm283_outbox_next
+
+    monkeypatch.setenv("NM_AGENT_IMESSAGE_ENABLED", "true")
+
+    async def test(peer, path):
+        peer.optional = [ABORT_EXPECTED]
+        peer.hold_on_send = True
+        peer.texts = False
+        boot = await MainThread.open()
+        await open_root(peer, path, boot)
+
+        _main1, _service1, adapter1, linq, clock, runner1 = await _s4_make_stack(
+            peer, path
+        )
+        await adapter1.poll()
+        clock.advance(minutes=1)
+
+        # Phase 1: start head, lose steer response AFTER peer commits acceptance.
+        idle1 = _watch_idle(runner1)
+        stop1 = asyncio.Event()
+        task1 = asyncio.create_task(runner1.run(stop1))
+        try:
+            await within(runner1.attached.wait())
+            await within(idle1.wait())
+
+            peer.send_hit.clear()
+            linq.inbound(1, "head-lost", at=clock())
+            await adapter1.poll()
+            clock.advance(seconds=3)
+            runner1.wake.set()
+            await within(peer.send_hit.wait())
+            await _s4_wait_condition(
+                lambda: (
+                    rows("SELECT state FROM main_thread_events ORDER BY seq")[0][
+                        "state"
+                    ]
+                    == "running"
+                )
+            )
+            head_row = rows("SELECT * FROM main_thread_events ORDER BY seq")[0]
+            head_id = head_row["id"]
+
+            r1 = await _s4_call_message(runner1, "answer after lost steer ack")
+            assert r1 == {"id": r1["id"], "attachments": 0}
+
+            peer.fault = ("steer", "after")
+            peer.fault_hit.clear()
+            clock.advance(seconds=1)
+            linq.inbound(2, "lost-steer-text", at=clock())
+            await adapter1.poll()
+            await within(peer.fault_hit.wait())
+            # Runner blocks/exits on disconnect with steer still `reserved` locally.
+            await within(task1)
+        finally:
+            stop1.set()
+            if not task1.done():
+                task1.cancel()
+                await asyncio.gather(task1, return_exceptions=True)
+        await assert_runner_closed(peer, runner1)
+
+        steer_before = rows("SELECT * FROM main_thread_steers")
+        assert len(steer_before) == 1
+        assert steer_before[0]["state"] == "reserved"
+        steer_did = steer_before[0]["delivery_id"]
+        steer_eid = steer_before[0]["event_id"]
+        assert peer.delivery_states[steer_did] == "queued"
+        assert rows("SELECT * FROM main_thread_reply_releases") == []
+
+        # Phase 2: restart fresh runner; it reconciles delivery_status=queued ->
+        # state='queued' with ZERO second steer RPC and ZERO fallback send.
+        main2, _service2, adapter2, _, _, runner2 = await _s4_make_stack(
+            peer, path, clock=clock, linq=linq
+        )
+        await adapter2.poll()
+        stop2 = asyncio.Event()
+        task2 = asyncio.create_task(runner2.run(stop2))
+        try:
+            await _s4_wait_condition(
+                lambda: (
+                    rows("SELECT state FROM main_thread_steers")[0]["state"] == "queued"
+                )
+            )
+            assert sum(1 for m, _ in peer.calls if m == "steer") == 1
+            assert peer.sends == [head_row["delivery_id"]]
+            assert rows("SELECT * FROM main_thread_reply_releases") == []
+
+            # Deliver steer in-turn, let history record it, then crash BEFORE projection!
+            peer.deliver_steer_in_turn(steer_did)
+            await main2.settle_steer_delivered(steer_eid)
+            pred_turn = f"delivery-{head_row['delivery_id']}"
+            peer.finish_turn(
+                pred_turn,
+                reason="completed",
+                rows_before_end=_s4_message_call_rows(
+                    "call-lost",
+                    "answer after lost steer ack",
+                    r1,
+                    turn_text="web reply",
+                ),
+            )
+        finally:
+            stop2.set()
+            task2.cancel()
+            await asyncio.gather(task2, return_exceptions=True)
+        await assert_runner_closed(peer, runner2)
+
+        assert rows("SELECT state FROM main_thread_steers") == [{"state": "delivered"}]
+        assert rows("SELECT event_id,head_id FROM main_thread_joins") == [
+            {"event_id": steer_eid, "head_id": head_id}
+        ]
+        assert rows("SELECT * FROM main_thread_reply_releases") == []
+
+        # Phase 3: restart runner after delivered settlement -> projects once!
+        _main3, _service3, adapter3, _, _, runner3 = await _s4_make_stack(
+            peer, path, clock=clock, linq=linq
+        )
+        await adapter3.poll()
+        await within(runner3.run(until_idle()))
+        await assert_runner_closed(peer, runner3)
+
+        assert sum(1 for m, _ in peer.calls if m == "steer") == 1
+        assert peer.sends == [head_row["delivery_id"]]
+        assert rows("SELECT state FROM main_thread_steers") == [{"state": "projected"}]
+        assert rows("SELECT state FROM main_thread_events ORDER BY seq") == [
+            {"state": "completed"},
+            {"state": "completed"},
+        ]
+        rel_id = release_id_for_head(head_id)
+        assert len(rows("SELECT * FROM main_thread_reply_releases")) == 1
+        msg_snapshot = rows("SELECT id,role,text,state FROM messages ORDER BY rowid")
+
+        # Re-run a fourth runner after simulating a lost projection ack (stale cursor=None).
+        with closing(connect("agent")) as db:
+            db.execute("UPDATE main_thread_runner SET cursor=NULL")
+            db.commit()
+        main4, _, _, _, _, runner4 = await _s4_make_stack(
+            peer, path, clock=clock, linq=linq
+        )
+        await within(runner4.run(until_idle()))
+        await assert_runner_closed(peer, runner4)
+        assert (
+            rows("SELECT id,role,text,state FROM messages ORDER BY rowid")
+            == msg_snapshot
+        )
+        assert len(rows("SELECT * FROM main_thread_reply_releases")) == 1
+        assert rows("SELECT * FROM main_thread_events WHERE channel='host'") == []
+
+        # Drain: exactly one physical reply bundle on fake Linq.
+        clock.advance(seconds=5)
+        await adapter3.drain()
+        rel_key = imessage.release_idempotency_key(rel_id)
+        release_posts = [p for p in linq.multipart_posts if p[0] == rel_key]
+        assert release_posts == [
+            (
+                rel_key,
+                CHAT,
+                [{"type": "text", "value": "answer after lost steer ack"}],
+                None,
+            )
+        ]
+        assert await main4.next_outbound("imessage") is None
+        assert _legacy_pre_nm283_outbox_next() is None
+
+    run_peer(tmp_path, test, MainPeer)
+
+
+def test_imessage_unread_successor_waits_for_one_final_reply_release(
+    tmp_path, monkeypatch
+):
+    """NM-283 S4 Journey 4: unread accepted steer keeps predecessor unprojected
+    and cursor unadvanced after predecessor terminal; successor continuation
+    calls message() with attachments inside the same logical composite turn;
+    only after successor terminal do one projection, one release, and one
+    multipart fake-Linq POST occur, with zero wake projection."""
+    from nm_svc_agent import imessage
+    from nm_svc_agent.main_thread import release_id_for_head
+    from test_native_agent_imessage import CHAT, _legacy_pre_nm283_outbox_next
+
+    monkeypatch.setenv("NM_AGENT_IMESSAGE_ENABLED", "true")
+    artifacts = {
+        "art-s": (
+            {"id": "art-s", "name": "succ.png", "mime": "image/png", "size": 6},
+            b"succ-1",
+        )
+    }
+    _s4_setup_artifacts(monkeypatch, artifacts)
+
+    async def test(peer, path):
+        peer.optional = [ABORT_EXPECTED]
+        peer.hold_on_send = True
+        peer.texts = False
+        boot = await MainThread.open()
+        await open_root(peer, path, boot)
+
+        main, _service, adapter, linq, clock, runner = await _s4_make_stack(peer, path)
+        await adapter.poll()
+        clock.advance(minutes=1)
+
+        idle = _watch_idle(runner)
+        stop = asyncio.Event()
+        task = asyncio.create_task(runner.run(stop))
+        try:
+            await within(runner.attached.wait())
+            await within(idle.wait())
+
+            # Start predecessor turn and call first held message().
+            peer.send_hit.clear()
+            head_ext = linq.inbound(1, "pred text", at=clock())
+            await adapter.poll()
+            clock.advance(seconds=3)
+            runner.wake.set()
+            await within(peer.send_hit.wait())
+            await _s4_wait_condition(
+                lambda: (
+                    rows("SELECT state FROM main_thread_events ORDER BY seq")[0][
+                        "state"
+                    ]
+                    == "running"
+                )
+            )
+            head_row = rows("SELECT * FROM main_thread_events ORDER BY seq")[0]
+            head_id = head_row["id"]
+            r1 = await _s4_call_message(runner, "pred msg", reply_to=head_id)
+            assert r1 == {"id": r1["id"], "attachments": 0}
+
+            # Admit unread follow-up while predecessor streams; steer accepts.
+            peer.steer_hit.clear()
+            clock.advance(seconds=1)
+            linq.inbound(2, "unread steer", at=clock())
+            await adapter.poll()
+            await within(peer.steer_hit.wait())
+            await _s4_wait_condition(
+                lambda: (
+                    rows("SELECT state FROM main_thread_steers")
+                    == [{"state": "queued"}]
+                )
+            )
+            steer_row = rows("SELECT * FROM main_thread_steers")[0]
+
+            # Emit predecessor terminal BEFORE successor starts (unread steer still queued).
+            pred_turn = f"delivery-{head_row['delivery_id']}"
+            peer.finish_turn(
+                pred_turn,
+                reason="completed",
+                rows_before_end=_s4_message_call_rows(
+                    "call-p1", "pred msg", r1, turn_text="pred web", thinking="t-pred"
+                ),
+            )
+            waiting_cont = _watch_continuation(runner)
+            await peer.live_terminal("agent_end")
+            await within(waiting_cont.wait())
+
+            # CRITICAL INVARIANT: head still running, cursor NOT advanced, no release, no outbox!
+            assert rows(
+                "SELECT state FROM main_thread_events WHERE id=?", (head_id,)
+            ) == [{"state": "running"}]
+            assert (await main.checkpoint())["cursor"] is None
+            assert rows("SELECT * FROM main_thread_reply_releases") == []
+            assert await main.next_outbound("imessage") is None
+            rel_id = release_id_for_head(head_id)
+            rel_key = imessage.release_idempotency_key(rel_id)
+            assert not [p for p in linq.multipart_posts if p[0] == rel_key]
+
+            # Start steer-owned successor continuation; call second held message() with media.
+            owners = peer.start_successor("succ-turn-1")
+            assert owners == (steer_row["delivery_id"],)
+            await peer.push_live(
+                "turn_start", data={"turn": 2, "turn_id": "succ-turn-1", "cause": None}
+            )
+            await _s4_wait_condition(
+                lambda: (
+                    rows(
+                        "SELECT state FROM main_thread_steers WHERE event_id=?",
+                        (steer_row["event_id"],),
+                    )
+                    == [{"state": "delivered"}]
+                    and runner._composite_turn_id == pred_turn
+                )
+            )
+            # Still open during successor execution: no release or premature projection.
+            assert rows(
+                "SELECT state FROM main_thread_events WHERE id=?", (head_id,)
+            ) == [{"state": "running"}]
+            assert rows("SELECT * FROM main_thread_reply_releases") == []
+            assert await main.next_outbound("imessage") is None
+
+            r2 = await _s4_call_message(
+                runner, "succ msg", attachments=[{"artifact_id": "art-s"}]
+            )
+            assert r2 == {"id": r2["id"], "attachments": 1}
+
+            # Finish successor -> ONE composite projection, ONE release, cursor advances!
+            peer.finish_turn(
+                "succ-turn-1",
+                reason="completed",
+                rows_before_end=_s4_message_call_rows(
+                    "call-s1", "succ msg", r2, turn_text="succ web", thinking="t-succ"
+                ),
+            )
+            idle.clear()
+            await peer.live_terminal("agent_end")
+            await within(idle.wait())
+
+            assert (await main.checkpoint())["cursor"] == "end-succ-turn-1"
+            assert rows("SELECT state FROM main_thread_events ORDER BY seq") == [
+                {"state": "completed"},
+                {"state": "completed"},
+            ]
+            assert rows("SELECT event_id,head_id FROM main_thread_joins") == [
+                {"event_id": steer_row["event_id"], "head_id": head_id}
+            ]
+            assert rows("SELECT state,outcome FROM main_thread_steers") == [
+                {"state": "projected", "outcome": "delivered"}
+            ]
+            # No wake projection; both user inputs and both message() calls in transcript.
+            assert [
+                r["id"]
+                for r in rows(
+                    "SELECT id FROM messages WHERE role='reasoning' ORDER BY rowid"
+                )
+            ] == [
+                reasoning_id("root", pred_turn, 0),
+                reasoning_id("root", pred_turn, 1),
+            ]
+            assert rows(
+                "SELECT text,state FROM messages WHERE role='assistant' ORDER BY rowid"
+            ) == [
+                {"text": "pred web", "state": None},
+                {"text": "pred msg", "state": "sent"},
+                {"text": "succ web", "state": None},
+                {"text": "succ msg", "state": "sent"},
+                {"text": "attached succ.png", "state": "sent"},
+            ]
+            assert len(rows("SELECT * FROM main_thread_reply_releases")) == 1
+        finally:
+            stop.set()
+            if not task.done():
+                try:
+                    await asyncio.wait_for(task, 5)
+                except TimeoutError:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+        await assert_runner_closed(peer, runner)
+
+        # Drain -> single multipart POST with both texts coalesced + ordered media.
+        clock.advance(seconds=5)
+        await adapter.drain()
+        att_id = linq.create_calls[0][0]
+        release_posts = [p for p in linq.multipart_posts if p[0] == rel_key]
+        assert release_posts == [
+            (
+                rel_key,
+                CHAT,
+                [
+                    {"type": "text", "value": "pred msg\n\nsucc msg"},
+                    {"type": "media", "attachment_id": att_id},
+                ],
+                head_ext,
+            )
+        ]
+        assert await main.next_outbound("imessage") is None
+        assert _legacy_pre_nm283_outbox_next() is None
+
+    run_peer(tmp_path, test, MainPeer)
+
+
+@pytest.mark.parametrize("channel", ["imessage", "web"])
+@pytest.mark.parametrize(
+    "timing",
+    ["before_pred_end_lost_rpcs", "pred_ended_before_succ", "continuation_race"],
+)
+def test_imessage_stop_clears_or_settles_mapped_steers_without_successor_or_fallback(
+    tmp_path, monkeypatch, channel, timing
+):
+    """NM-283 S4 Journey 5: parameterized iMessage conversational stop and web
+    abort across (a) before predecessor terminal with lost clear_steering + lost
+    conditional abort responses, (b) predecessor terminal before successor start,
+    and (c) continuation-running race where clear_steering returns cleared=0 and
+    conditional abort must name the mapped steer owner (not head)."""
+    from nm_svc_agent import imessage
+    from nm_svc_agent.main_thread import release_id_for_head
+    from test_native_agent_imessage import _legacy_pre_nm283_outbox_next
+
+    monkeypatch.setenv("NM_AGENT_IMESSAGE_ENABLED", "true")
+    _s4_setup_artifacts(
+        monkeypatch,
+        {
+            "stop-art": (
+                {"id": "stop-art", "name": "stop.png", "mime": "image/png", "size": 3},
+                b"png",
+            ),
+        },
+    )
+
+    async def test(peer, path):
+        peer.optional = [ABORT_EXPECTED]
+        peer.hold_on_send = True
+        peer.auto_abort_live = True
+        peer.texts = False
+        boot = await MainThread.open()
+        await open_root(peer, path, boot)
+
+        main, service, adapter, linq, clock, runner = await _s4_make_stack(peer, path)
+        await adapter.poll()
+        clock.advance(minutes=1)
+
+        expected_notice = "stopped" if channel == "imessage" else "stopped from web"
+
+        async def issue_stop(active_adapter, active_service, steer_event_id):
+            if channel == "imessage":
+                clock.advance(seconds=1)
+                linq.inbound(99, "stop", at=clock())
+                await active_adapter.poll()
+            else:
+                # Web stop via hidden `steering` source maps to logical head!
+                assert await active_service.abort(steer_event_id, channel="web")
+
+        idle = _watch_idle(runner)
+        waiting_cont = _watch_continuation(runner)
+        stop = asyncio.Event()
+        task = asyncio.create_task(runner.run(stop))
+        try:
+            await within(runner.attached.wait())
+            await within(idle.wait())
+
+            # Start head, make one held message() call, accept one unread steer.
+            peer.send_hit.clear()
+            linq.inbound(1, "head-stop", at=clock())
+            await adapter.poll()
+            clock.advance(seconds=3)
+            runner.wake.set()
+            await within(peer.send_hit.wait())
+            await _s4_wait_condition(
+                lambda: (
+                    rows("SELECT state FROM main_thread_events ORDER BY seq")[0][
+                        "state"
+                    ]
+                    == "running"
+                )
+            )
+            head_row = rows("SELECT * FROM main_thread_events ORDER BY seq")[0]
+            head_id = head_row["id"]
+            pred_turn = f"delivery-{head_row['delivery_id']}"
+            held_receipt = await _s4_call_message(
+                runner,
+                "must never be released",
+                reply_to=head_id,
+                attachments=[{"artifact_id": "stop-art"}],
+            )
+            assert held_receipt == {"id": held_receipt["id"], "attachments": 1}
+            assert await main.next_outbound("imessage") is None
+
+            peer.steer_hit.clear()
+            clock.advance(seconds=1)
+            linq.inbound(2, "hidden-steering-text", at=clock())
+            await adapter.poll()
+            await within(peer.steer_hit.wait())
+            await _s4_wait_condition(
+                lambda: (
+                    rows("SELECT state FROM main_thread_steers")
+                    == [{"state": "queued"}]
+                )
+            )
+            steer_row = rows("SELECT * FROM main_thread_steers")[0]
+            steer_eid = steer_row["event_id"]
+            steer_did = steer_row["delivery_id"]
+            assert rows(
+                "SELECT state FROM main_thread_events WHERE id=?", (steer_eid,)
+            ) == [{"state": "steering"}]
+
+            if timing == "before_pred_end_lost_rpcs":
+                # Lose clear_steering response AFTER peer clears the queued steer.
+                peer.fault = ("clear_steering", "after")
+                peer.fault_hit.clear()
+                await issue_stop(adapter, service, steer_eid)
+                await within(peer.fault_hit.wait())
+                await within(task)
+            elif timing == "pred_ended_before_succ":
+                # Predecessor ends completed while unread steer stays queued.
+                peer.finish_turn(
+                    pred_turn,
+                    reason="completed",
+                    rows_before_end=_s4_message_call_rows(
+                        "call-held", "must never be released", held_receipt
+                    ),
+                )
+                waiting_cont.clear()
+                await peer.live_terminal("agent_end")
+                await within(waiting_cont.wait())
+                # Now request stop before any successor starts!
+                idle.clear()
+                await issue_stop(adapter, service, steer_eid)
+                await within(idle.wait())
+            else:
+                # The clear reaches the peer with a queued steer; delivery wins
+                # immediately before the peer attempts to remove it.
+                def delivery_wins_clear():
+                    peer.finish_turn(
+                        pred_turn,
+                        reason="completed",
+                        rows_before_end=_s4_message_call_rows(
+                            "call-held", "must never be released", held_receipt
+                        ),
+                    )
+                    assert peer.start_successor("succ-race-1") == (steer_did,)
+
+                peer.on_clear_steering = delivery_wins_clear
+                peer.fault = ("abort", "after")
+                peer.fault_hit.clear()
+                await issue_stop(adapter, service, steer_eid)
+                await within(peer.fault_hit.wait())
+                await within(task)
+        finally:
+            stop.set()
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        await assert_runner_closed(peer, runner)
+
+        if timing == "before_pred_end_lost_rpcs":
+            # Restart after lost clear_steering; now lose conditional abort response too!
+            peer.fault = ("abort", "after")
+            peer.fault_hit.clear()
+            _, _, _, _, _, runner2 = await _s4_make_stack(
+                peer, path, clock=clock, linq=linq
+            )
+            await within(runner2.run(until_idle()))
+            await assert_runner_closed(peer, runner2)
+            assert peer.aborted_deliveries == [head_row["delivery_id"]]
+
+            # Final restart reconciles aborted predecessor terminal cleanly.
+            _, _, _, _, _, runner3 = await _s4_make_stack(
+                peer, path, clock=clock, linq=linq
+            )
+            await within(runner3.run(until_idle()))
+            await assert_runner_closed(peer, runner3)
+        elif timing == "continuation_race":
+            # Conditional abort MUST have named the mapped steer owner, NEVER head!
+            assert peer.aborted_deliveries == [steer_did]
+            assert head_row["delivery_id"] not in peer.aborted_deliveries
+            # Restart reconciles aborted continuation terminal cleanly.
+            _, _, _, _, _, runner2 = await _s4_make_stack(
+                peer, path, clock=clock, linq=linq
+            )
+            await within(runner2.run(until_idle()))
+            await assert_runner_closed(peer, runner2)
+
+        # Verify wire ordering & per-ID status checks.
+        methods = [m for m, _ in peer.calls]
+        clear_index = methods.index("clear_steering")
+        assert peer.calls[clear_index] == ("clear_steering", {})
+        assert peer.clear_counts == [0 if timing == "continuation_race" else 1]
+        assert ("delivery_status", {"delivery_id": steer_did}) in peer.calls[
+            clear_index + 1 :
+        ]
+        if "abort" in methods:
+            assert clear_index < methods.index("abort")
+        if timing == "continuation_race":
+            abort_params = [p for m, p in peer.calls if m == "abort"]
+            assert abort_params == [
+                {"scope": "foreground", "expected_delivery_id": steer_did}
+            ]
+
+        # Durable state assertions: head & mapped source both cancelled/user_stop/requester.
+        assert peer.sends == [head_row["delivery_id"]], "zero fallback send"
+        assert rows("SELECT * FROM main_thread_aborts") == []
+        for eid in (head_id, steer_eid):
+            assert rows("SELECT state FROM main_thread_events WHERE id=?", (eid,)) == [
+                {"state": "cancelled"}
+            ]
+            assert rows(
+                "SELECT reason,requested_by FROM main_thread_terminals WHERE event_id=?",
+                (eid,),
+            ) == [{"reason": "user_stop", "requested_by": channel}]
+
+        if timing == "continuation_race":
+            assert rows("SELECT event_id,head_id FROM main_thread_joins") == [
+                {"event_id": steer_eid, "head_id": head_id}
+            ]
+            assert rows("SELECT state FROM main_thread_steers") == [
+                {"state": "projected"}
+            ]
+        else:
+            assert rows("SELECT * FROM main_thread_joins") == []
+            assert rows("SELECT state FROM main_thread_steers") == [
+                {"state": "cancelled"}
+            ]
+
+        # Held reply release dropped & atomically acknowledged with source messages.
+        rel_id = release_id_for_head(head_id)
+        rel_row = rows(
+            "SELECT * FROM main_thread_reply_releases WHERE id=?", (rel_id,)
+        )[0]
+        assert rel_row["outcome"] == "dropped" and rel_row["acknowledged_at"]
+        assert rows(
+            "SELECT acknowledged_at FROM main_thread_messages WHERE id=?",
+            (held_receipt["id"],),
+        ) == [{"acknowledged_at": rel_row["acknowledged_at"]}]
+
+        assert rows(
+            "SELECT acknowledged_at FROM main_thread_message_media WHERE message_id=?",
+            (held_receipt["id"],),
+        ) == [{"acknowledged_at": rel_row["acknowledged_at"]}]
+        assert rows("SELECT * FROM imessage_release_media") == []
+        assert linq.create_calls == []
+
+        # Drain: fixed stop notice sent byte-for-byte; held reply NEVER posted!
+        clock.advance(seconds=5)
+        await adapter.drain()
+        rel_key = imessage.release_idempotency_key(rel_id)
+        assert not [p for p in linq.multipart_posts if p[0] == rel_key]
+        stop_posts = [
+            p
+            for p in linq.multipart_posts
+            if p[2] == [{"type": "text", "value": expected_notice}]
+        ]
+        assert len(stop_posts) == 1
+        assert await main.next_outbound("imessage") is None
+        assert _legacy_pre_nm283_outbox_next() is None
+
+        # Replay cursor advanced past the chain: another restart is a clean no-op.
+        cursor_done = (await main.checkpoint())["cursor"]
+        assert cursor_done is not None
+        _, _, _, _, _, runner_final = await _s4_make_stack(
+            peer, path, clock=clock, linq=linq
+        )
+        await within(runner_final.run(until_idle()))
+        await assert_runner_closed(peer, runner_final)
+        assert (await main.checkpoint())["cursor"] == cursor_done
+        assert peer.sends == [head_row["delivery_id"]]
+
+    run_peer(tmp_path, test, MainPeer)
+
+
+def test_imessage_release_restart_after_upload_and_lost_final_post_is_exactly_once(
+    tmp_path, monkeypatch
+):
+    """NM-283 S4 Journeys 10 & 11: real MainPeer + MultipartFakeLinq end-to-end
+    release with multiple media: restart after media 1 uploads skips re-upload,
+    lost final POST response retries byte-identical body with same stable key
+    (1 unique Linq message), permanent sibling failure sends surviving media
+    with one host notice, and all-media failure still sends coalesced text."""
+    from nm_svc_agent import imessage
+    from nm_svc_agent.main_thread import release_id_for_head
+    from test_native_agent_imessage import (
+        CHAT,
+        _legacy_pre_nm283_outbox_next,
+        error,
+        notices,
+    )
+
+    monkeypatch.setenv("NM_AGENT_IMESSAGE_ENABLED", "true")
+    artifacts = {
+        "art-1": (
+            {"id": "art-1", "name": "one.png", "mime": "image/png", "size": 5},
+            b"one-1",
+        ),
+        "art-2": (
+            {"id": "art-2", "name": "two.pdf", "mime": "application/pdf", "size": 5},
+            b"two-2",
+        ),
+        "art-3": (
+            {"id": "art-3", "name": "three.png", "mime": "image/png", "size": 7},
+            b"three-3",
+        ),
+    }
+    _s4_setup_artifacts(monkeypatch, artifacts)
+
+    async def test(peer, path):
+        peer.optional = [ABORT_EXPECTED]
+        peer.hold_on_send = True
+        peer.texts = False
+        boot = await MainThread.open()
+        await open_root(peer, path, boot)
+
+        main, _service, adapter, linq, clock, runner = await _s4_make_stack(peer, path)
+        await adapter.poll()
+        clock.advance(minutes=1)
+
+        idle = _watch_idle(runner)
+        stop = asyncio.Event()
+        task = asyncio.create_task(runner.run(stop))
+        try:
+            await within(runner.attached.wait())
+            await within(idle.wait())
+
+            # Turn 1: two held message() calls with 2 media -> release -> restart mid-upload + lost POST.
+            peer.send_hit.clear()
+            head1_ext = linq.inbound(1, "send files", at=clock())
+            await adapter.poll()
+            clock.advance(seconds=3)
+            runner.wake.set()
+            await within(peer.send_hit.wait())
+            await _s4_wait_condition(
+                lambda: (
+                    rows("SELECT state FROM main_thread_events ORDER BY seq")[0][
+                        "state"
+                    ]
+                    == "running"
+                )
+            )
+            head1 = rows("SELECT * FROM main_thread_events ORDER BY seq")[0]
+            m1 = await _s4_call_message(
+                runner,
+                "alpha",
+                reply_to=head1["id"],
+                attachments=[{"artifact_id": "art-1"}],
+            )
+            m2 = await _s4_call_message(
+                runner, "beta", attachments=[{"artifact_id": "art-2"}]
+            )
+            t1 = f"delivery-{head1['delivery_id']}"
+            peer.finish_turn(
+                t1,
+                reason="completed",
+                rows_before_end=[
+                    *_s4_message_call_rows("c1", "alpha", m1),
+                    *_s4_message_call_rows("c2", "beta", m2),
+                ],
+            )
+            idle.clear()
+            await peer.live_terminal("agent_end")
+            await within(idle.wait())
+
+            # Media 1 PUT succeeds, media 2 PUT fails transiently -> wait.
+            linq.put_errors = [(200, b""), (503, b"")]
+            await adapter.drain()
+            assert len(linq.create_calls) == 2
+            att1_id, att2_orphan = linq.create_calls[0][0], linq.create_calls[1][0]
+            rel1_id = release_id_for_head(head1["id"])
+            rel1_key = imessage.release_idempotency_key(rel1_id)
+            assert not [p for p in linq.multipart_posts if p[0] == rel1_key]
+            assert rows(
+                "SELECT phase FROM imessage_release_media WHERE release_id=? ORDER BY rowid",
+                (rel1_id,),
+            ) == [{"phase": "uploaded"}, {"phase": "created"}]
+
+            # Restart adapter: media 1 NOT recreated/re-uploaded; media 2 replaced;
+            # then LOSE final POST responses AFTER fake Linq accepts!
+            _, _, adapter2, _, _, _ = await _s4_make_stack(
+                peer, path, clock=clock, linq=linq
+            )
+            clock.advance(minutes=1)
+            await adapter2.poll()
+            linq.lose_post_responses = imessage.RETRIES + 1
+            await adapter2.drain()
+            assert len(linq.create_calls) == 3
+            att2_new = linq.create_calls[2][0]
+            assert linq.put_calls == [(att2_new, b"two-2")]
+            assert rel1_key in linq.multipart_sent
+            assert rows(
+                "SELECT acknowledged_at FROM main_thread_reply_releases WHERE id=?",
+                (rel1_id,),
+            ) == [{"acknowledged_at": None}]
+
+            # Restart adapter AGAIN after lost POST: zero new uploads, byte-identical POST!
+            _, _, adapter3, _, _, _ = await _s4_make_stack(
+                peer, path, clock=clock, linq=linq
+            )
+            clock.advance(minutes=1)
+            await adapter3.poll()
+            await adapter3.drain()
+            assert len(linq.create_calls) == 3
+            assert len(linq.put_calls) == 1
+            rel1_posts = [p for p in linq.multipart_posts if p[0] == rel1_key]
+            assert len(rel1_posts) == imessage.RETRIES + 2
+            assert all(p == rel1_posts[0] for p in rel1_posts)
+            assert rel1_posts[0] == (
+                rel1_key,
+                CHAT,
+                [
+                    {"type": "text", "value": "alpha\n\nbeta"},
+                    {"type": "media", "attachment_id": att1_id},
+                    {"type": "media", "attachment_id": att2_new},
+                ],
+                head1_ext,
+            )
+            assert len(linq.multipart_sent) == 1
+            assert rows("SELECT * FROM imessage_release_media") == []
+            # Orphaned attachment from the interrupted `created` phase was swept
+            # on restart; the two sent attachments wait in trash for DELETE_AFTER_SEND.
+            assert att2_orphan in linq.delete_calls
+            assert {
+                r["attachment_id"]
+                for r in rows("SELECT attachment_id FROM imessage_attachment_trash")
+            } == {att1_id, att2_new}
+            assert await main.next_outbound("imessage") is None
+            assert _legacy_pre_nm283_outbox_next() is None
+
+            # Turn 2: permanent failure on middle medium (art-2 removed before drain) ->
+            # sends text + art-1 + art-3 in source order + one host notice.
+            peer.send_hit.clear()
+            clock.advance(minutes=1)
+            linq.inbound(2, "three files", at=clock())
+            await adapter3.poll()
+            clock.advance(seconds=3)
+            runner.wake.set()
+            await within(peer.send_hit.wait())
+            await _s4_wait_condition(
+                lambda: (
+                    rows("SELECT state FROM main_thread_events ORDER BY seq")[-1][
+                        "state"
+                    ]
+                    == "running"
+                )
+            )
+            head2 = rows("SELECT * FROM main_thread_events ORDER BY seq")[-1]
+            m3 = await _s4_call_message(
+                runner,
+                "partial media",
+                attachments=[
+                    {"artifact_id": "art-1"},
+                    {"artifact_id": "art-2"},
+                    {"artifact_id": "art-3"},
+                ],
+            )
+            t2 = f"delivery-{head2['delivery_id']}"
+            peer.finish_turn(
+                t2,
+                reason="completed",
+                rows_before_end=_s4_message_call_rows("c3", "partial media", m3),
+            )
+            idle.clear()
+            await peer.live_terminal("agent_end")
+            await within(idle.wait())
+
+            # Remove art-2 before upload -> permanent artifact_gone for medium 2 only.
+            saved_art2 = artifacts.pop("art-2")
+            clock.advance(seconds=5)
+            await adapter3.drain()
+            artifacts["art-2"] = saved_art2
+
+            rel2_id = release_id_for_head(head2["id"])
+            rel2_key = imessage.release_idempotency_key(rel2_id)
+            rel2_posts = [p for p in linq.multipart_posts if p[0] == rel2_key]
+            att_h2_1, att_h2_3 = linq.create_calls[3][0], linq.create_calls[4][0]
+            assert rel2_posts == [
+                (
+                    rel2_key,
+                    CHAT,
+                    [
+                        {"type": "text", "value": "partial media"},
+                        {"type": "media", "attachment_id": att_h2_1},
+                        {"type": "media", "attachment_id": att_h2_3},
+                    ],
+                    None,
+                )
+            ]
+            assert notices() == ["imessage delivery failed: partial media"]
+
+            # Turn 3: all media permanently fail (400 UNDELIVERABLE) -> text still sent!
+            peer.send_hit.clear()
+            clock.advance(minutes=1)
+            linq.inbound(3, "all fail", at=clock())
+            await adapter3.poll()
+            clock.advance(seconds=3)
+            runner.wake.set()
+            await within(peer.send_hit.wait())
+            await _s4_wait_condition(
+                lambda: (
+                    rows("SELECT state FROM main_thread_events ORDER BY seq")[-1][
+                        "state"
+                    ]
+                    == "running"
+                )
+            )
+            head3 = rows("SELECT * FROM main_thread_events ORDER BY seq")[-1]
+            m4 = await _s4_call_message(
+                runner, "text still goes", attachments=[{"artifact_id": "art-1"}]
+            )
+            t3 = f"delivery-{head3['delivery_id']}"
+            peer.finish_turn(
+                t3,
+                reason="completed",
+                rows_before_end=_s4_message_call_rows("c4", "text still goes", m4),
+            )
+            idle.clear()
+            await peer.live_terminal("agent_end")
+            await within(idle.wait())
+
+            linq.put_errors = [(400, error(400, 1004))]
+            clock.advance(seconds=5)
+            await adapter3.drain()
+            rel3_id = release_id_for_head(head3["id"])
+            rel3_key = imessage.release_idempotency_key(rel3_id)
+            rel3_posts = [p for p in linq.multipart_posts if p[0] == rel3_key]
+            assert rel3_posts == [
+                (rel3_key, CHAT, [{"type": "text", "value": "text still goes"}], None)
+            ]
+            assert await main.next_outbound("imessage") is None
+            assert _legacy_pre_nm283_outbox_next() is None
+        finally:
+            stop.set()
+            if not task.done():
+                try:
+                    await asyncio.wait_for(task, 5)
+                except TimeoutError:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+        await assert_runner_closed(peer, runner)
+
+    run_peer(tmp_path, test, MainPeer)
+
+
+def test_imessage_composite_forgot_to_reply_notice_is_once(tmp_path, monkeypatch):
+    """NM-283 S4: a composite burst (claim-joined + steered unread successor)
+    that makes zero message() calls enqueues exactly ONE forgot-to-reply host
+    notice keyed by notice:<head_id>, never for joined/steered sources; and a
+    composite burst that calls message() only in the successor gets zero notice."""
+    from nm_svc_agent import imessage
+    from nm_svc_agent.main_thread import release_id_for_head
+    from test_native_agent_imessage import CHAT, _legacy_pre_nm283_outbox_next
+
+    monkeypatch.setenv("NM_AGENT_IMESSAGE_ENABLED", "true")
+
+    async def test(peer, path):
+        peer.optional = [ABORT_EXPECTED]
+        peer.hold_on_send = True
+        peer.texts = False
+        boot = await MainThread.open()
+        await open_root(peer, path, boot)
+
+        main, _service, adapter, linq, clock, runner = await _s4_make_stack(peer, path)
+        await adapter.poll()
+        clock.advance(minutes=1)
+
+        idle = _watch_idle(runner)
+        waiting_cont = _watch_continuation(runner)
+        stop = asyncio.Event()
+        task = asyncio.create_task(runner.run(stop))
+        try:
+            await within(runner.attached.wait())
+            await within(idle.wait())
+
+            # Composite burst 1: head + claim-joined + unread-steer successor, ZERO message() calls.
+            peer.send_hit.clear()
+            linq.inbound(1, "silent-head", at=clock())
+            await adapter.poll()
+            clock.advance(seconds=1)
+            linq.inbound(2, "silent-joined", at=clock())
+            await adapter.poll()
+            clock.advance(seconds=3)
+            runner.wake.set()
+            await within(peer.send_hit.wait())
+            await _s4_wait_condition(
+                lambda: (
+                    rows("SELECT state FROM main_thread_events ORDER BY seq")[0][
+                        "state"
+                    ]
+                    == "running"
+                )
+            )
+            ev_head, ev_join = rows("SELECT * FROM main_thread_events ORDER BY seq")
+
+            # Steer third text while head runs.
+            peer.steer_hit.clear()
+            clock.advance(seconds=1)
+            linq.inbound(3, "silent-steered", at=clock())
+            await adapter.poll()
+            await within(peer.steer_hit.wait())
+            await _s4_wait_condition(
+                lambda: (
+                    rows("SELECT state FROM main_thread_steers")
+                    == [{"state": "queued"}]
+                )
+            )
+            steer_row = rows("SELECT * FROM main_thread_steers")[0]
+
+            # Finish predecessor silently -> still held open, zero notice yet!
+            pred_turn = f"delivery-{ev_head['delivery_id']}"
+            peer.finish_turn(
+                pred_turn,
+                reason="completed",
+                rows_before_end=[main_reply(pred_turn, "pred web only")],
+            )
+            waiting_cont.clear()
+            await peer.live_terminal("agent_end")
+            await within(waiting_cont.wait())
+            assert rows("SELECT * FROM main_thread_events WHERE channel='host'") == []
+
+            # Start and finish successor silently -> ONE notice:<head_id> queued & dispatched!
+            peer.start_successor("succ-silent")
+            await peer.push_live(
+                "turn_start", data={"turn": 2, "turn_id": "succ-silent", "cause": None}
+            )
+            await _s4_wait_condition(
+                lambda: (
+                    rows(
+                        "SELECT state FROM main_thread_steers WHERE event_id=?",
+                        (steer_row["event_id"],),
+                    )
+                    == [{"state": "delivered"}]
+                    and runner._composite_turn_id == pred_turn
+                )
+            )
+            peer.finish_turn(
+                "succ-silent",
+                reason="completed",
+                rows_before_end=[main_reply("succ-silent", "succ web only")],
+            )
+            # Let the reminder host turn finish silently too (auto-complete).
+            peer.hold_on_send = False
+            idle.clear()
+            await peer.live_terminal("agent_end")
+            await within(idle.wait())
+
+            host_rows = rows(
+                "SELECT id,external_message_id,state FROM main_thread_events WHERE channel='host'"
+            )
+            assert len(host_rows) == 1
+            assert host_rows[0]["external_message_id"] == f"notice:{ev_head['id']}"
+            assert host_rows[0]["state"] == "completed"
+            for eid in (ev_head["id"], ev_join["id"], steer_row["event_id"]):
+                assert rows(
+                    "SELECT state FROM main_thread_events WHERE id=?", (eid,)
+                ) == [{"state": "completed"}]
+                assert rows(
+                    "SELECT reason FROM main_thread_terminals WHERE event_id=?", (eid,)
+                ) == [{"reason": "completed"}]
+            assert rows("SELECT text FROM messages WHERE role='notice'") == [
+                {
+                    "text": "the reminder turn ended without a message; nothing was texted"
+                }
+            ]
+            assert rows("SELECT * FROM main_thread_reply_releases") == []
+
+            # Composite burst 2: predecessor silent, successor calls message() -> ZERO notice!
+            peer.hold_on_send = True
+            peer.send_hit.clear()
+            clock.advance(minutes=1)
+            linq.inbound(4, "head-2", at=clock())
+            await adapter.poll()
+            clock.advance(seconds=3)
+            runner.wake.set()
+            await within(peer.send_hit.wait())
+            await _s4_wait_condition(
+                lambda: (
+                    rows(
+                        "SELECT state FROM main_thread_events WHERE channel='imessage' ORDER BY seq"
+                    )[-1]["state"]
+                    == "running"
+                )
+            )
+            head2 = rows(
+                "SELECT * FROM main_thread_events WHERE channel='imessage' ORDER BY seq"
+            )[-1]
+            peer.steer_hit.clear()
+            clock.advance(seconds=1)
+            linq.inbound(5, "steer-2", at=clock())
+            await adapter.poll()
+            await within(peer.steer_hit.wait())
+            await _s4_wait_condition(
+                lambda: (
+                    rows(
+                        "SELECT state FROM main_thread_steers WHERE head_id=?",
+                        (head2["id"],),
+                    )
+                    == [{"state": "queued"}]
+                )
+            )
+            pred2 = f"delivery-{head2['delivery_id']}"
+            peer.finish_turn(
+                pred2,
+                reason="completed",
+                rows_before_end=[main_reply(pred2, "waiting")],
+            )
+            waiting_cont.clear()
+            await peer.live_terminal("agent_end")
+            await within(waiting_cont.wait())
+
+            peer.start_successor("succ-2")
+            await peer.push_live(
+                "turn_start", data={"turn": 2, "turn_id": "succ-2", "cause": None}
+            )
+            await _s4_wait_condition(
+                lambda: (
+                    rows(
+                        "SELECT state FROM main_thread_steers WHERE head_id=?",
+                        (head2["id"],),
+                    )
+                    == [{"state": "delivered"}]
+                    and runner._composite_turn_id == pred2
+                )
+            )
+            rec2 = await _s4_call_message(runner, "replied in successor")
+            peer.finish_turn(
+                "succ-2",
+                reason="completed",
+                rows_before_end=_s4_message_call_rows(
+                    "c-succ-2", "replied in successor", rec2
+                ),
+            )
+            idle.clear()
+            await peer.live_terminal("agent_end")
+            await within(idle.wait())
+
+            # Still only the 1 notice from burst 1; zero notice for burst 2!
+            assert (
+                len(rows("SELECT id FROM main_thread_events WHERE channel='host'")) == 1
+            )
+            clock.advance(seconds=5)
+            await adapter.drain()
+            rel2_key = imessage.release_idempotency_key(
+                release_id_for_head(head2["id"])
+            )
+            assert [p for p in linq.multipart_posts if p[0] == rel2_key] == [
+                (
+                    rel2_key,
+                    CHAT,
+                    [{"type": "text", "value": "replied in successor"}],
+                    None,
+                )
+            ]
+            assert await main.next_outbound("imessage") is None
+            assert _legacy_pre_nm283_outbox_next() is None
+        finally:
+            stop.set()
+            if not task.done():
+                try:
+                    await asyncio.wait_for(task, 5)
+                except TimeoutError:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+        await assert_runner_closed(peer, runner)
 
     run_peer(tmp_path, test, MainPeer)

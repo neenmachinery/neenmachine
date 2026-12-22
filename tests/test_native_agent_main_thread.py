@@ -221,13 +221,13 @@ def test_channels_share_main_and_outbound_replay_keeps_original_owner():
         # The web transcript is the web delivery: no web outbound rows.
         assert await main.next_outbound("web") is None
         text_out = await main.next_outbound("imessage")
-        assert text_out.payload == "text payload"
+        assert text_out.payload == "text payload\n\nanother reply"
         assert text_out.presentation == MESSAGE_PRESENTATION
         assert not await main.ack_outbound("web", text_out.id)
-        assert await main.ack_outbound("imessage", text_out.id)
-        assert await main.ack_outbound("imessage", text_out.id)
+        assert await main.ack_reply_release(text_out.id, outcome="sent")
+        assert await main.ack_reply_release(text_out.id, outcome="sent")
         main = await MainThread.open()
-        assert (await main.next_outbound("imessage")).payload == "another reply"
+        assert await main.next_outbound("imessage") is None
         assert await main.next_outbound("web") is None
 
     asyncio.run(check())
@@ -1238,8 +1238,8 @@ def test_nm283_s2_atomic_dropped_release_and_source_acknowledgement():
                 "size": 456,
             }
         ]
-        m1 = await main.add_held_message("first held", head.id, media_1)
-        m2 = await main.add_held_message("second held", None, media_2)
+        m1 = await main.add_message("first held", head.id, media_1)
+        m2 = await main.add_message("second held", None, media_2)
         await main.request_stop(head.id, channel="web")
 
         # Inject a failure during source media ack: entire stop+drop rolls back.
@@ -1306,7 +1306,7 @@ def test_nm283_s2_atomic_dropped_release_and_source_acknowledgement():
         )
         await main.claim_next()
         await main.transition(head2.id, "running")
-        m3 = await main.add_held_message("bundle text", None, media_1)
+        m3 = await main.add_message("bundle text", None, media_1)
         rel2_id = release_id_for_head(head2.id)
         with closing(connect("agent")) as db, transaction(db, write=True):
             db.execute(
@@ -1446,7 +1446,7 @@ def test_nm283_s3_composite_replay_in_turn_and_unread_successor_coalescing():
         assistant_row("r-p2", thinking="after steer", text="after steer reply"),
         end_row("t-pred"),
     ]
-    rep = _main_replay.completed_turns_composite(
+    rep = _main_replay.completed_turns(
         in_turn_rows, "end-t-prev", head_del, True, (s1,)
     )
     assert len(rep.turns) == 1
@@ -1464,7 +1464,7 @@ def test_nm283_s3_composite_replay_in_turn_and_unread_successor_coalescing():
     # 2. Predecessor ended with an unread queued steer s2 -> held open, cursor fixed.
     s2 = make_steer("e-s2", "e-head", "steer-2", state="queued")
     s3 = make_steer("e-s3", "e-head", "steer-3", state="queued")
-    rep_held = _main_replay.completed_turns_composite(
+    rep_held = _main_replay.completed_turns(
         in_turn_rows, "end-t-prev", head_del, True, (s1, s2, s3)
     )
     assert rep_held.turns == ()
@@ -1481,7 +1481,7 @@ def test_nm283_s3_composite_replay_in_turn_and_unread_successor_coalescing():
         *steer_rows("steer-3", "third"),
         assistant_row("r-s1", thinking="succ thought", text="succ partial"),
     ]
-    rep_open = _main_replay.completed_turns_composite(
+    rep_open = _main_replay.completed_turns(
         open_succ_rows, "end-t-prev", head_del, False, (s1, s2, s3)
     )
     assert rep_open.turns == ()
@@ -1504,7 +1504,7 @@ def test_nm283_s3_composite_replay_in_turn_and_unread_successor_coalescing():
         assistant_row("r-s2", thinking="hop2 thought", text="final reply"),
         end_row("t-succ-2", reason="error"),
     ]
-    rep_multi = _main_replay.completed_turns_composite(
+    rep_multi = _main_replay.completed_turns(
         multi_hop_rows, "end-t-prev", head_del, True, (s1, s2, s3, s4)
     )
     assert len(rep_multi.turns) == 1
@@ -1543,7 +1543,7 @@ def test_nm283_s3_composite_replay_in_turn_and_unread_successor_coalescing():
         assistant_row("r-wake", text="wake text"),
         end_row("w-after", reason="completed"),
     ]
-    rep_int = _main_replay.completed_turns_composite(
+    rep_int = _main_replay.completed_turns(
         interrupted_rows, "end-t-prev", head_del, True, (s1, s2, s3)
     )
     assert len(rep_int.turns) == 2
@@ -1565,7 +1565,7 @@ def test_nm283_s3_composite_replay_in_turn_and_unread_successor_coalescing():
         assistant_row("r-stray", text="stray reply"),
         end_row("t-stray"),
     ]
-    rep_unmapped = _main_replay.completed_turns_composite(
+    rep_unmapped = _main_replay.completed_turns(
         unmapped_rows, "end-t-prev", head_del, True, (s1,)
     )
     assert len(rep_unmapped.turns) == 2
@@ -1582,7 +1582,7 @@ def test_nm283_s3_composite_replay_in_turn_and_unread_successor_coalescing():
         end_row("t-dup"),
     ]
     with pytest.raises(ThreadInvariant, match="duplicate history tool call"):
-        _main_replay.completed_turns_composite(
+        _main_replay.completed_turns(
             dup_call_rows, "end-t-prev", head_del, True, (s1, s2)
         )
 
@@ -1612,7 +1612,7 @@ def test_nm283_s3_deterministic_composite_projection_across_restart():
         steer = await main.reserve_steer(head.id)
         await main.mark_steer_queued(s1.id)
 
-        m1 = await main.add_held_message(
+        m1 = await main.add_message(
             "part one",
             head.id,
             [
@@ -1624,7 +1624,7 @@ def test_nm283_s3_deterministic_composite_projection_across_restart():
                 }
             ],
         )
-        m2 = await main.add_held_message(
+        m2 = await main.add_message(
             "part two",
             None,
             [
@@ -1733,7 +1733,7 @@ def test_nm283_s3_deterministic_composite_projection_across_restart():
         ]
 
         # Before successor terminal, no release and no release-aware outbox item.
-        pre_rep = _main_replay.completed_turns_composite(
+        pre_rep = _main_replay.completed_turns(
             hist[:-1],
             None,
             claimed.delivery_id,
@@ -1741,16 +1741,16 @@ def test_nm283_s3_deterministic_composite_projection_across_restart():
             await main.steers_for_head(head.id),
         )
         assert pre_rep.turns == ()
-        assert await main.next_outbound_with_releases("imessage") is None
+        assert await main.next_outbound("imessage") is None
         assert rows("SELECT * FROM main_thread_reply_releases") == []
 
-        # Settle delivered steer -> joined, then project_composite.
+        # Settle delivered steer -> joined, then project.
         await main.settle_steer_delivered(s1.id)
-        rep = _main_replay.completed_turns_composite(
+        rep = _main_replay.completed_turns(
             hist, None, claimed.delivery_id, True, await main.steers_for_head(head.id)
         )
         assert len(rep.turns) == 1
-        await main.project_composite("root", None, [rep.turns[0].turn], rep.next_cursor)
+        await main.project("root", None, [rep.turns[0].turn], rep.next_cursor)
 
         snapshot_messages = rows(
             "SELECT id,role,text,delivery_id,state FROM messages ORDER BY rowid"
@@ -1786,14 +1786,14 @@ def test_nm283_s3_deterministic_composite_projection_across_restart():
         stub_admission(restarted)
         with closing(connect("agent")) as db, transaction(db, write=True):
             db.execute("UPDATE main_thread_runner SET cursor=NULL")
-        rep_again = _main_replay.completed_turns_composite(
+        rep_again = _main_replay.completed_turns(
             hist,
             None,
             claimed.delivery_id,
             True,
             await restarted.steers_for_head(head.id),
         )
-        await restarted.project_composite(
+        await restarted.project(
             "root", None, [rep_again.turns[0].turn], rep_again.next_cursor
         )
         assert (
@@ -1811,9 +1811,7 @@ def test_nm283_s3_deterministic_composite_projection_across_restart():
         silent_turn = ReplayTurn(
             "t-silent", "completed", silent_claimed.delivery_id, (("rs", "web only"),)
         )
-        await restarted.project_composite(
-            "root", rep.next_cursor, [silent_turn], "end-silent"
-        )
+        await restarted.project("root", rep.next_cursor, [silent_turn], "end-silent")
         assert rows(
             "SELECT external_message_id FROM main_thread_events WHERE channel='host'"
         ) == [{"external_message_id": f"notice:{silent_head.id}"}]
@@ -1888,7 +1886,7 @@ def test_nm283_s3_pure_stop_planning_owner_distinction_and_fail_closed():
                 "content": [],
             },
         ]
-        rep_a = _main_replay.completed_turns_composite(
+        rep_a = _main_replay.completed_turns(
             pred_open, None, sp.head_delivery_id, False, sp.steers
         )
         dec_a = _main_replay.plan_stop(
@@ -1978,7 +1976,7 @@ def test_nm283_s3_pure_stop_planning_owner_distinction_and_fail_closed():
                 "content": [],
             },
         ]
-        rep_b = _main_replay.completed_turns_composite(
+        rep_b = _main_replay.completed_turns(
             cont_open, None, sp.head_delivery_id, False, sp.steers
         )
         dec_b = _main_replay.plan_stop(
@@ -2024,7 +2022,7 @@ def test_nm283_s3_pure_stop_planning_owner_distinction_and_fail_closed():
                 "data": {"turn": 2, "turn_id": "tu", "cause": None},
             },
         ]
-        rep_c = _main_replay.completed_turns_composite(
+        rep_c = _main_replay.completed_turns(
             uncertain, None, sp.head_delivery_id, False, sp.steers
         )
         dec_c = _main_replay.plan_stop(
@@ -2044,7 +2042,7 @@ def test_nm283_s3_pure_stop_planning_owner_distinction_and_fail_closed():
         await main.cancel_stopped_steer(s3.id, status="dropped")
         await main.cancel_stopped_steer(s_fb.id, status="dropped")
         sp_done = await main.stop_plan(head.id)
-        rep_d = _main_replay.completed_turns_composite(
+        rep_d = _main_replay.completed_turns(
             [
                 *pred_open,
                 {
@@ -2203,7 +2201,7 @@ def test_nm283_s3_immutable_release_assembly_outbox_and_legacy_rollback_compat()
         )
         await main.claim_next()
         await main.transition(head1.id, "running")
-        await main.add_held_message(
+        await main.add_message(
             "held one",
             None,
             [
@@ -2215,7 +2213,7 @@ def test_nm283_s3_immutable_release_assembly_outbox_and_legacy_rollback_compat()
                 }
             ],
         )
-        await main.add_held_message(
+        await main.add_message(
             "held two",
             head1.id,
             [
@@ -2233,18 +2231,18 @@ def test_nm283_s3_immutable_release_assembly_outbox_and_legacy_rollback_compat()
                 },
             ],
         )
-        await main.add_held_message("held three", head1_ref.id, [])
+        await main.add_message("held three", head1_ref.id, [])
 
         # Release-aware outbox sees ONLY the legacy unheld text + media while held
         # messages are unreleased (never leaks held rows).
-        out_leg_text = await main.next_outbound_with_releases("imessage")
+        out_leg_text = await main.next_outbound("imessage")
         assert out_leg_text is not None
         assert out_leg_text.id == legacy_msg_id
         assert out_leg_text.release_id is None
         assert out_leg_text.release_media == ()
         assert await main.ack_outbound("imessage", legacy_msg_id) is True
 
-        out_leg_media = await main.next_outbound_with_releases("imessage")
+        out_leg_media = await main.next_outbound("imessage")
         assert out_leg_media is not None
         assert out_leg_media.media is not None
         assert out_leg_media.media.artifact_id == "art-leg"
@@ -2252,13 +2250,13 @@ def test_nm283_s3_immutable_release_assembly_outbox_and_legacy_rollback_compat()
         assert await main.ack_outbound("imessage", out_leg_media.id) is True
 
         # Held calls remain invisible to release-aware outbox until release exists.
-        assert await main.next_outbound_with_releases("imessage") is None
+        assert await main.next_outbound("imessage") is None
 
         # Create release -> appears as ONE Outbound bundle with ordered text & media.
         rel = await main.create_reply_release(head1.id)
         assert rel is not None and rel.id == release_id_for_head(head1.id)
         assert await main.create_reply_release(head1.id) == rel  # idempotent
-        bundled = await main.next_outbound_with_releases("imessage")
+        bundled = await main.next_outbound("imessage")
         assert bundled is not None
         assert bundled.id == rel.id
         assert bundled.release_id == rel.id
@@ -2272,12 +2270,12 @@ def test_nm283_s3_immutable_release_assembly_outbox_and_legacy_rollback_compat()
             "art-same",
         ]
         # Lookup by id works too.
-        assert await main.outbound_with_releases("imessage", rel.id) == bundled
+        assert await main.outbound("imessage", rel.id) == bundled
 
         # Terminal sent ack empties BOTH release-aware outbox AND copied pre-NM-283 _OUTBOX.
         acked = await main.ack_reply_release(rel.id, outcome="sent")
         assert acked is not None and acked.outcome == "sent" and acked.acknowledged_at
-        assert await main.next_outbound_with_releases("imessage") is None
+        assert await main.next_outbound("imessage") is None
         assert await main.next_outbound("imessage") is None
         assert legacy_next() is None
 
@@ -2288,290 +2286,17 @@ def test_nm283_s3_immutable_release_assembly_outbox_and_legacy_rollback_compat()
         )
         await main.claim_next()
         await main.transition(head2.id, "running")
-        await main.add_held_message(
+        await main.add_message(
             "dropped bundle",
             head2.id,
             [{"artifact_id": "art-d", "name": "d.png", "mime": "image/png", "size": 7}],
         )
         rel2 = await main.create_reply_release(head2.id)
-        assert (await main.next_outbound_with_releases("imessage")).id == rel2.id
+        assert (await main.next_outbound("imessage")).id == rel2.id
         dropped = await main.ack_reply_release(rel2.id, outcome="dropped")
         assert dropped is not None and dropped.outcome == "dropped"
-        assert await main.next_outbound_with_releases("imessage") is None
+        assert await main.next_outbound("imessage") is None
         assert await main.next_outbound("imessage") is None
         assert legacy_next() is None
 
     asyncio.run(asyncio.wait_for(check(), 10))
-
-
-def test_nm283_s2_dormant_helpers_unreachable_from_production_code():
-    """Architecture / call-site gate: NM-283 S2 & S3 dormant helpers and tables
-    may only be referenced from their own dormant definitions and focused tests
-    until Slice 4 activation."""
-    import ast
-    from pathlib import Path
-
-    from nm_svc_agent import imessage, imessage_contract, main_thread
-
-    # Dependency direction & shared contract identity.
-    assert imessage.utf16_units is imessage_contract.utf16_units
-    assert main_thread.utf16_units is imessage_contract.utf16_units
-    assert (
-        imessage.MAX_TEXT_UNITS
-        == main_thread.MAX_TEXT_UNITS
-        == imessage_contract.MAX_TEXT_UNITS
-        == 10_000
-    )
-
-    repo_root = Path(__file__).resolve().parents[1]
-    agent_src = repo_root / "services" / "agent" / "src" / "nm_svc_agent"
-    tests_dir = repo_root / "tests"
-
-    # imessage_contract.py must remain strictly dependency-neutral (stdlib only).
-    contract_tree = ast.parse((agent_src / "imessage_contract.py").read_text())
-    for node in ast.walk(contract_tree):
-        if isinstance(node, ast.ImportFrom):
-            assert node.level == 0, "imessage_contract.py must not use relative imports"
-            mod = node.module or ""
-            assert not mod.startswith(("nm_svc_agent", "nm_core", "nm_platform"))
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                assert not alias.name.startswith(
-                    ("nm_svc_agent", "nm_core", "nm_platform")
-                )
-
-    # main_thread.py and _main_replay.py must never import imessage.py.
-    for mod_name in ("main_thread.py", "_main_replay.py"):
-        mod_tree = ast.parse((agent_src / mod_name).read_text())
-        for node in ast.walk(mod_tree):
-            if isinstance(node, ast.ImportFrom):
-                assert node.module != "imessage"
-                assert all(alias.name != "imessage" for alias in node.names)
-            elif isinstance(node, ast.Import):
-                assert all(not alias.name.endswith("imessage") for alias in node.names)
-
-    dormant_main_thread = frozenset(
-        {
-            # S2
-            "reserve_steer",
-            "mark_steer_queued",
-            "settle_steer_delivered",
-            "settle_steer_dropped",
-            "cancel_stopped_steer",
-            "mark_steers_projected",
-            "steers_for_head",
-            "request_stop",
-            "stop_chat",
-            "add_held_message",
-            "drop_held_release",
-            "ack_reply_release",
-            "finalize_stopped_head",
-            "release_id_for_head",
-            "aggregate_refusal",
-            "join_reply_texts",
-            "_steer_delivery_id",
-            "_steer_row",
-            "_steer_by_event",
-            "_steers_for_head",
-            "_release_row",
-            "_logical_head_for_stop",
-            "_cancel_steer_under_stop",
-            "_ack_held_sources",
-            "_drop_held_release",
-            # S3
-            "stop_plan",
-            "create_reply_release",
-            "project_composite",
-            "next_outbound_with_releases",
-            "outbound_with_releases",
-            "assemble_reply_release",
-            "_load_held_sources",
-            "_create_reply_release",
-            "_stop_plan",
-            "_project_turn_composite",
-            "_OUTBOX_WITH_RELEASES",
-            "_outbound_with_releases",
-        }
-    )
-    dormant_replay = frozenset(
-        {
-            "CompositeOwner",
-            "CompositeTurn",
-            "CompositeReplay",
-            "StopDecision",
-            "_unique_order",
-            "_steered_composite",
-            "_opening_steers",
-            "_merge_composite_steps",
-            "_first_mapped_steer_index",
-            "_successor_part",
-            "_delivery_part_composite",
-            "_wake_part_composite",
-            "classify_segment_composite",
-            "_segments_composite",
-            "_has_unresolved_steer",
-            "_build_single_turn",
-            "_coalesce_chain",
-            "completed_turns_composite",
-            "plan_stop",
-        }
-    )
-    dormant_imessage = frozenset(
-        {
-            "release_idempotency_key",
-            "build_multipart_message_body",
-            "send_multipart",
-            "send_reply",
-            "_init_release_media",
-            "_advance_release_medium",
-            "_retry_or_drop_release_medium",
-            "_drop_release_medium",
-            "_release_uploaded_ids",
-            "_drop_whole_release",
-            "_cleanup_release_media",
-        }
-    )
-    dormant_helpers = dormant_main_thread | dormant_replay | dormant_imessage
-    dormant_tables = (
-        "main_thread_steers",
-        "main_thread_message_holds",
-        "main_thread_reply_releases",
-        "imessage_release_media",
-    )
-
-    def referenced_names(node: ast.AST) -> set[str]:
-        found = set()
-        for child in ast.walk(node):
-            if isinstance(child, ast.Name):
-                found.add(child.id)
-            elif isinstance(child, ast.Attribute):
-                found.add(child.attr)
-            elif isinstance(child, ast.ImportFrom):
-                for alias in child.names:
-                    found.add(alias.name)
-        return found
-
-    def string_literals(node: ast.AST) -> list[str]:
-        return [
-            child.value
-            for child in ast.walk(node)
-            if isinstance(child, ast.Constant) and isinstance(child.value, str)
-        ]
-
-    def check_module_body(
-        mod_name: str,
-        tree: ast.Module,
-        *,
-        allowed_defs: frozenset[str],
-        allowed_assigns: frozenset[str] = frozenset(),
-        allowed_classes: dict[str, frozenset[str]] | None = None,
-        allowed_import_modules: frozenset[str] = frozenset(),
-    ):
-        allowed_classes = allowed_classes or {}
-        for stmt in tree.body:
-            if isinstance(stmt, ast.Assign) and all(
-                isinstance(t, ast.Name) and t.id in allowed_assigns
-                for t in stmt.targets
-            ):
-                continue
-            if (
-                isinstance(stmt, ast.ImportFrom)
-                and stmt.module in allowed_import_modules
-            ):
-                continue
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                if stmt.name in allowed_defs:
-                    continue
-                hits = referenced_names(stmt) & dormant_helpers
-                assert not hits, f"{mod_name}.{stmt.name} calls dormant helpers: {hits}"
-                for text in string_literals(stmt):
-                    for table in dormant_tables:
-                        assert table not in text, (
-                            f"{mod_name}.{stmt.name} references dormant table {table}"
-                        )
-            elif isinstance(stmt, ast.ClassDef):
-                if stmt.name in allowed_defs:
-                    continue
-                class_allowed = allowed_classes.get(stmt.name, frozenset())
-                for member in stmt.body:
-                    if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        if member.name in class_allowed:
-                            continue
-                        hits = referenced_names(member) & dormant_helpers
-                        assert not hits, (
-                            f"{mod_name}.{stmt.name}.{member.name} calls dormant helpers: {hits}"
-                        )
-                        for text in string_literals(member):
-                            for table in dormant_tables:
-                                assert table not in text, (
-                                    f"{mod_name}.{stmt.name}.{member.name} references dormant table {table}"
-                                )
-                    else:
-                        hits = referenced_names(member) & dormant_helpers
-                        assert not hits, (
-                            f"{mod_name}.{stmt.name} body references dormant helpers: {hits}"
-                        )
-                        for text in string_literals(member):
-                            for table in dormant_tables:
-                                assert table not in text, (
-                                    f"{mod_name}.{stmt.name} body references dormant table {table}"
-                                )
-            else:
-                hits = referenced_names(stmt) & dormant_helpers
-                assert not hits, (
-                    f"{mod_name} top-level statement references dormant helpers: {hits}"
-                )
-                for text in string_literals(stmt):
-                    for table in dormant_tables:
-                        assert table not in text, (
-                            f"{mod_name} top-level statement references dormant table {table}"
-                        )
-
-    # 1. Inspect every production file in services/agent/src/nm_svc_agent/.
-    for path in sorted(agent_src.glob("*.py")):
-        tree = ast.parse(path.read_text())
-        if path.name == "imessage_contract.py":
-            check_module_body(
-                path.name, tree, allowed_defs=frozenset({"join_reply_texts"})
-            )
-        elif path.name == "main_thread.py":
-            check_module_body(
-                path.name,
-                tree,
-                allowed_defs=dormant_main_thread,
-                allowed_assigns=frozenset({"_SCHEMA", "_OUTBOX_WITH_RELEASES"}),
-                allowed_classes={"MainThread": dormant_main_thread},
-                allowed_import_modules=frozenset({"imessage_contract"}),
-            )
-        elif path.name == "_main_replay.py":
-            check_module_body(path.name, tree, allowed_defs=dormant_replay)
-        elif path.name == "imessage.py":
-            check_module_body(
-                path.name,
-                tree,
-                allowed_defs=dormant_imessage,
-                allowed_assigns=frozenset({"_ADAPTER_SCHEMA"}),
-                allowed_classes={
-                    "Linq": dormant_imessage,
-                    "IMessageAdapter": dormant_imessage,
-                },
-            )
-        else:
-            check_module_body(path.name, tree, allowed_defs=frozenset())
-
-    # 2. Across tests/, only the focused NM-283 test modules may reference
-    # dormant helpers until Slice 4.
-    allowed_test_files = {
-        "test_native_agent_main_thread.py",
-        "test_native_agent_message.py",
-        "test_native_agent_imessage.py",
-        "test_native_agent_main_runner.py",
-    }
-    for path in sorted(tests_dir.glob("*.py")):
-        if path.name in allowed_test_files:
-            continue
-        tree = ast.parse(path.read_text())
-        hits = referenced_names(tree) & dormant_helpers
-        assert not hits, (
-            f"Non-focused test file {path.name} references dormant helpers: {hits}"
-        )
