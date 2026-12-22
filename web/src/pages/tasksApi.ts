@@ -1,6 +1,8 @@
 // The /tasks/api interface as the page uses it: shapes, runtime checks of every success response, and
 // errors that keep the API's code (stale_update, *_not_found) and the current resource of a conflict.
 
+import { isWriteRefusal, UnknownWrite } from '../api'
+
 export const api = '/tasks/api'
 export const statuses = ['backlog', 'todo', 'in_progress', 'done', 'canceled'] as const
 export const priorities = ['none', 'low', 'medium', 'high', 'urgent'] as const
@@ -105,6 +107,35 @@ export class ApiError extends Error {
 export const unreachable = 'cannot reach the tasks service. check the connection and try again.'
 // The text to show for a failed request: fetch throws TypeError when the network fails.
 export const failure = (error: unknown) => (error instanceof TypeError ? unreachable : (error as Error).message)
+
+const safeTaskDetail = (message: string) =>
+  /\btasks\b/i.test(message) && !/[<>]/.test(message) && !/^request failed\b/i.test(message)
+const cleanSentence = (message: string) => `${message.replace(/[\s.!?…]+$/, '')}.`
+
+// A failed write's message, ending in one full stop. A refusal (4xx) did not write: "could not save NM-1: <reason>.".
+// Any other failure (5xx, no response, an answer the page cannot read) may have written, so the result is unknown;
+// preserve the tasks-service cause without leaking generic "request failed" or raw HTML.
+export function writeFailure(doing: string, error: unknown) {
+  if (error instanceof ApiError && isWriteRefusal(error.status)) {
+    const unsafe = /[<>]/.test(error.message) || /^request failed\s*\(\d+\)$/i.test(error.message)
+    const reason = unsafe ? `the tasks service rejected the request (${error.status})` : error.message.replace(/[\s.!?…]+$/, '')
+    return `could not ${doing}: ${reason}.`
+  }
+  const unknown = error instanceof UnknownWrite ? error : new UnknownWrite(error)
+  const cause = error instanceof UnknownWrite ? error.cause : error
+  const tail = unknown.message.endsWith('write not confirmed. current state refreshed.')
+    ? 'write not confirmed. current state refreshed.'
+    : 'status unknown. refresh before retrying.'
+  let reason: string
+  if (cause instanceof TypeError) reason = 'cannot reach the tasks service.'
+  else if (cause instanceof SyntaxError) reason = 'the tasks service sent a response this page cannot read.'
+  else if (cause instanceof DOMException && cause.name === 'TimeoutError') reason = 'the tasks service did not respond in time.'
+  else if (cause instanceof ApiError) {
+    reason = safeTaskDetail(cause.message) ? cleanSentence(cause.message) : `the tasks service returned an error (${cause.status}).`
+  } else if (cause instanceof Error && safeTaskDetail(cause.message)) reason = cleanSentence(cause.message)
+  else reason = 'the tasks service did not confirm the request.'
+  return `tried to ${doing}: ${reason} ${tail}`
+}
 
 async function refused(response: Response): Promise<ApiError> {
   let body: any = null

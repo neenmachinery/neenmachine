@@ -422,6 +422,202 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await page.close()
       }
     }
+
+    // NM-225: unknown/500 write failure context, long title/name allocation at 1440 & 390, and failed-save scroll+focus.
+    {
+      const longProject = 'LongUnbrokenProjectName_' + 'p'.repeat(150)
+      const longArc = 'LongUnbrokenArcTitle_' + 'a'.repeat(150)
+      const longTitle = 'LongUnbrokenTicketTitle_' + 't'.repeat(150)
+      const longDoc = 'LongUnbrokenDocTitle_' + 'd'.repeat(150)
+      const longRef = { id: 'a'.repeat(32), key: 'UX', name: longProject }
+      const longProj = { ...project, ...longRef, doc_count: 1 }
+      const longArcObj = { ...arcs[1], title: longArc, project: longRef }
+      const longDocObj = {
+        id: 'd'.repeat(32), title: longDoc, body: 'doc body', project: longRef,
+        created_at: stamp, updated_at: stamp, created_by: person, updated_by: person,
+      }
+      const longTicket = {
+        ...tickets[0], title: longTitle, project: longRef,
+        arc: { id: longArcObj.id, title: longArcObj.title, status: longArcObj.status },
+      }
+      const longResponses = {
+        ...responses,
+        '/tasks/api/projects': { items: [longProj], total: 1, limit: 50, offset: 0 },
+        '/tasks/api/projects/UX': longProj,
+        '/tasks/api/projects/UX/arcs': { items: [longArcObj], total: 1, limit: 50, offset: 0 },
+        '/tasks/api/projects/UX/docs': { items: [longDocObj], total: 1, limit: 50, offset: 0 },
+        '/tasks/api/tickets': { items: [longTicket], next_cursor: null, has_more: false },
+        '/tasks/api/tickets/UX-1': longTicket,
+      }
+
+      // Clause 1 + Clause 3: write failure context (offline + 500 HTML) and failed-save scroll + focus on Save.
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
+      try {
+        const mode = `${engine}/1440/nm225`
+        page.setDefaultTimeout(5000)
+        page.on('dialog', dialog => dialog.accept())
+        let writeMode = 'offline'
+        await page.route('**/api/**', route => {
+          const req = route.request()
+          if (req.method() !== 'GET') {
+            if (writeMode === 'offline') return route.abort('failed')
+            return route.fulfill({ status: 500, contentType: 'text/html', body: '<html><body><h1>500 Internal Server Error</h1></body></html>' })
+          }
+          const json = longResponses[new URL(req.url()).pathname]
+          return json ? route.fulfill({ json }) : route.abort()
+        })
+
+        // 1a. Project edit offline preserves tasks-service unreachable hint and project key.
+        await page.goto(`${base}/tasks?view=projects&id=UX`)
+        await page.getByRole('button', { name: 'edit', exact: true }).click()
+        await page.locator('#project-description').fill('offline edit')
+        writeMode = 'offline'
+        await page.getByRole('button', { name: 'save', exact: true }).click()
+        const projectError = page.locator('form.form .form-error')
+        await projectError.filter({ hasText: /./ }).waitFor()
+        const projOfflineText = await projectError.innerText()
+        if (!/UX/.test(projOfflineText) || !/cannot reach the tasks service/i.test(projOfflineText) || /request failed/i.test(projOfflineText)) {
+          failures.push(`${mode}: project offline error lost service/entity context: ${JSON.stringify(projOfflineText)}`)
+        }
+
+        // 1b. Project edit 500 HTML preserves tasks-service context without generic "request failed" or raw HTML.
+        writeMode = 'html500'
+        await page.getByRole('button', { name: 'save', exact: true }).click()
+        await projectError.filter({ hasText: /500/ }).waitFor()
+        const proj500Text = await projectError.innerText()
+        if (!/UX/.test(proj500Text) || !/tasks service/i.test(proj500Text) || /request failed/i.test(proj500Text) || /</.test(proj500Text)) {
+          failures.push(`${mode}: project 500 error lost service/entity context or leaked raw text: ${JSON.stringify(proj500Text)}`)
+        }
+
+        // 1c. Ticket inline status change toast names the ticket and service on offline drop.
+        await page.goto(`${base}/tasks?id=UX-1`)
+        writeMode = 'offline'
+        await page.getByRole('combobox', { name: /status/ }).click()
+        await page.getByRole('option', { name: 'done' }).click()
+        const toast = page.locator('[data-sonner-toaster] [data-title]').first()
+        await toast.waitFor()
+        const toastText = await toast.innerText()
+        if (!/UX-1/.test(toastText) || !/cannot reach the tasks service/i.test(toastText)) {
+          failures.push(`${mode}: status toast lost ticket key or service context: ${JSON.stringify(toastText)}`)
+        }
+
+        // 1d + 3a. Ticket edit save 500 HTML: error preserves UX-1 + tasks service, focus stays on Save, and both error and Save scroll into view.
+        await page.getByRole('button', { name: 'edit', exact: true }).click()
+        await page.locator('#ticket-title').waitFor()
+        writeMode = 'html500'
+        await page.evaluate(() => {
+          const panel = document.querySelector('.detail-panel')
+          const btn = document.querySelector('form.form button[type="submit"]')
+          const pr = panel.getBoundingClientRect(), br = btn.getBoundingClientRect()
+          panel.scrollTop += br.bottom - pr.bottom + 2
+        })
+        const saveBtn = page.getByRole('button', { name: 'save', exact: true })
+        await saveBtn.focus()
+        await saveBtn.press('Enter')
+        const ticketError = page.locator('form.form .form-error')
+        await ticketError.filter({ hasText: /./ }).waitFor()
+        const ticket500Text = await ticketError.innerText()
+        if (!/UX-1/.test(ticket500Text) || !/tasks service/i.test(ticket500Text) || /request failed/i.test(ticket500Text) || /</.test(ticket500Text)) {
+          failures.push(`${mode}: ticket edit 500 error lost service/entity context: ${JSON.stringify(ticket500Text)}`)
+        }
+        const editCheck = await page.evaluate(() => {
+          const panel = document.querySelector('.detail-panel')
+          const btn = document.querySelector('form.form button[type="submit"]')
+          const err = document.querySelector('form.form .form-error')
+          const pr = panel.getBoundingClientRect(), br = btn.getBoundingClientRect(), er = err.getBoundingClientRect()
+          return {
+            activeIsSave: document.activeElement === btn,
+            saveInView: br.top >= pr.top && br.bottom <= pr.bottom + 1,
+            errInView: er.top >= pr.top && er.bottom <= pr.bottom + 1,
+            panelBottom: Math.round(pr.bottom), saveBottom: Math.round(br.bottom), errTop: Math.round(er.top),
+          }
+        })
+        if (!editCheck.activeIsSave) failures.push(`${mode}: failed ticket save moved focus away from Save`)
+        if (!editCheck.saveInView || !editCheck.errInView) {
+          failures.push(`${mode}: failed ticket save did not scroll Save and error into view together (${JSON.stringify(editCheck)})`)
+        }
+
+        // 3b. Ticket create form failure also keeps focus on submit and scrolls submit + error into view.
+        await page.goto(`${base}/tasks?id=new`)
+        await page.locator('#ticket-title').fill('new ticket draft')
+        await page.evaluate(() => {
+          const panel = document.querySelector('.detail-panel')
+          const btn = document.querySelector('form.form button[type="submit"]')
+          const pr = panel.getBoundingClientRect(), br = btn.getBoundingClientRect()
+          panel.scrollTop += br.bottom - pr.bottom + 2
+        })
+        const createBtn = page.getByRole('button', { name: 'create ticket', exact: true })
+        await createBtn.focus()
+        await createBtn.press('Enter')
+        await ticketError.filter({ hasText: /./ }).waitFor()
+        const createText = await ticketError.innerText()
+        if (!/UX/.test(createText) || !/tasks service/i.test(createText) || /request failed/i.test(createText)) {
+          failures.push(`${mode}: ticket create 500 error lost service/project context: ${JSON.stringify(createText)}`)
+        }
+        const createCheck = await page.evaluate(() => {
+          const panel = document.querySelector('.detail-panel')
+          const btn = document.querySelector('form.form button[type="submit"]')
+          const err = document.querySelector('form.form .form-error')
+          const pr = panel.getBoundingClientRect(), br = btn.getBoundingClientRect(), er = err.getBoundingClientRect()
+          return {
+            activeIsSubmit: document.activeElement === btn,
+            submitInView: br.top >= pr.top && br.bottom <= pr.bottom + 1,
+            errInView: er.top >= pr.top && er.bottom <= pr.bottom + 1,
+          }
+        })
+        if (!createCheck.activeIsSubmit || !createCheck.submitInView || !createCheck.errInView) {
+          failures.push(`${mode}: failed ticket create did not keep focus and scroll submit+error into view (${JSON.stringify(createCheck)})`)
+        }
+      } finally {
+        await page.unrouteAll({ behavior: 'ignoreErrors' })
+        await page.close()
+      }
+
+      // Clause 2: long titles/names allocate safely at 1440 and 390 without horizontal overflow or off-screen actions.
+      for (const width of [1440, 390]) {
+        const phone = width === 390
+        const page = await browser.newPage({ viewport: { width, height: phone ? 844 : 900 }, isMobile: phone, hasTouch: phone, serviceWorkers: 'block' })
+        try {
+          const mode = `${engine}/${width}/nm225-long`
+          page.setDefaultTimeout(5000)
+          await page.route('**/api/**', route => {
+            if (route.request().method() !== 'GET') return route.abort()
+            const json = longResponses[new URL(route.request().url()).pathname]
+            return json ? route.fulfill({ json }) : route.abort()
+          })
+          for (const [viewName, url] of [
+            ['ticket-view', '/tasks?id=UX-1'],
+            ['ticket-create', '/tasks?id=new'],
+            ['project-view', '/tasks?view=projects&id=UX'],
+            ['doc-view', `/tasks?view=docs&project=UX&id=${longDocObj.id}`],
+          ]) {
+            await page.goto(base + url)
+            await page.locator('.detail-panel').waitFor()
+            await page.locator('.detail-panel h2').first().waitFor()
+            const layout = await page.evaluate(vw => {
+              const panel = document.querySelector('.detail-panel')
+              const list = document.querySelector('.list-column')
+              const actions = [...document.querySelectorAll('.detail-panel .actions button, .detail-panel .actions a, .detail-panel form button[type="submit"]')]
+                .map(el => ({ text: el.textContent?.trim(), right: Math.round(el.getBoundingClientRect().right), left: Math.round(el.getBoundingClientRect().left) }))
+              return {
+                docOverflow: document.documentElement.scrollWidth > vw,
+                panelOverflow: panel ? panel.scrollWidth > panel.clientWidth + 1 : false,
+                panelScrollW: panel?.scrollWidth, panelClientW: panel?.clientWidth,
+                listOverflow: list ? list.scrollWidth > list.clientWidth + 1 : false,
+                offscreen: actions.filter(a => a.right > vw + 1 || a.left < -1),
+              }
+            }, width)
+            if (layout.docOverflow || layout.panelOverflow || layout.listOverflow || layout.offscreen.length) {
+              failures.push(`${mode} ${viewName}: overflow or offscreen actions (${JSON.stringify(layout)})`)
+            }
+          }
+        } finally {
+          await page.unrouteAll({ behavior: 'ignoreErrors' })
+          await page.close()
+        }
+      }
+      console.log(`${engine}: NM-225 write-failure, long-title, and failed-save scroll checks ran`)
+    }
   } finally {
     await browser.close()
   }

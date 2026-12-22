@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
 import { notice } from '../notice'
-import { ApiError, failure, get, isPage, isRestoredTask, isTicket, isTrashEntry, type Page, query, request, type RestoredTask, type Ticket, ticketPath, type TrashEntry } from './tasksApi'
+import { ApiError, failure, get, isPage, isRestoredTask, isTicket, isTrashEntry, type Page, query, request, type RestoredTask, type Ticket, ticketPath, type TrashEntry, writeFailure } from './tasksApi'
 import { refreshTickets } from './tasksQuery'
 
 const trashKey = ['tasks-trash'] as const
@@ -67,7 +67,8 @@ export function useTaskTrash() {
       }
     } catch (error) {
       set(id, error instanceof ApiError && error.code === 'trash_batch_not_found' ? { kind: 'missing' }
-        : { kind: error instanceof ApiError && error.code === 'project_in_trash' ? 'blocked' : 'error', message: failure(error) })
+        : { kind: error instanceof ApiError && error.code === 'project_in_trash' ? 'blocked' : 'error',
+          message: error instanceof ApiError && error.code === 'project_in_trash' ? failure(error) : writeFailure(`restore ${trashedName(batch)}`, error) })
     } finally {
       pending.current.delete(id)
     }
@@ -114,7 +115,7 @@ async function restoreFromTrash(entry: TrashEntry) {
     notice.success(`restored ${name}.`, { id })
     return task
   } catch (error) {
-    notice.error(error instanceof ApiError && error.code === 'trash_batch_not_found' ? `${name} is no longer in trash.` : failure(error), { id })
+    notice.error(error instanceof ApiError && error.code === 'trash_batch_not_found' ? `${name} is no longer in trash.` : writeFailure(`restore ${name}`, error), { id })
     return null
   }
 }

@@ -1,5 +1,4 @@
 import { Dialog } from '../Dialog'
-import { isWriteRefusal, UnknownWrite } from '../api'
 import { holdFocusForWrite } from '../formWrite'
 import { type FormEvent, type KeyboardEvent as KeyEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router'
@@ -7,9 +6,11 @@ import { draftKey, hasSessionDraft, readSessionDraft, useDraftScope, useDraftUnl
 import { Time } from '../Time'
 import { Markdown } from '../Markdown'
 import { NameField, Input, Button, Note, buttonStyle, composing } from '../ui'
-import { ApiError, type Arc, arcStatuses, type ArcStatus, type Doc, failure, formatLinks, get, invalidField, isArc, isDoc, isPage, isProject, isTicket, type Page, parseLabels, parseLinks, priorities, type Priority, type Project, projectPath, request, type Status, statuses, type Ticket, type TrashEntry } from './tasksApi'
+import { ApiError, type Arc, arcStatuses, type ArcStatus, type Doc, failure, formatLinks, get, invalidField, isArc, isDoc, isPage, isProject, isTicket, type Page, parseLabels, parseLinks, priorities, type Priority, type Project, projectPath, request, type Status, statuses, type Ticket, type TrashEntry, writeFailure } from './tasksApi'
 import { moveToTrash } from './tasksTrashQuery'
 import { pageSize, NEW, statusName, plural, taskTrashPath } from './tasksFilters'
+
+export { writeFailure }
 
 // Delete moves an item to Trash, so an item the API no longer finds is there: the way back is Trash, searched for `q`.
 export function RestoreFromTrash({ q, label = 'restore it from trash' }: { q: string; label?: string }) {
@@ -57,11 +58,20 @@ export function useWrites(what: string, onGone: () => void, trashQuery: string) 
   return { busy, error, setError, conflict, setConflict, form, run, reset: () => { setError(''); setConflict(null) } }
 }
 
-// A failed write's message, ending in one full stop. A refusal (4xx) did not write: "could not save the arc: <reason>.".
-// Any other failure (5xx, no response, an answer the page cannot read) may have written, so the result is unknown.
-export function writeFailure(doing: string, error: unknown) {
-  if (error instanceof ApiError && isWriteRefusal(error.status)) return `could not ${doing}: ${error.message.replace(/[\s.!?…]+$/, '')}.`
-  return `tried to ${doing}: ${(error instanceof UnknownWrite ? error : new UnknownWrite(error)).message}`
+// After a failed form write, keep focus on the submit button and scroll the inline error and submit row into view together.
+function useRevealFormError(error: ReactNode, pending: boolean) {
+  const footer = useRef<HTMLDivElement>(null)
+  const revealed = useRef<ReactNode>(null)
+  useLayoutEffect(() => {
+    if (!error) { revealed.current = null; return }
+    if (pending || revealed.current === error) return
+    revealed.current = error
+    const box = footer.current
+    if (!box) return
+    const active = document.activeElement
+    if (!active || active === document.body || box.contains(active)) box.scrollIntoView({ block: 'nearest' })
+  }, [error, pending])
+  return footer
 }
 
 function focusInvalid(form: HTMLFormElement | null, error: unknown) {
@@ -164,16 +174,18 @@ export function ArcForm({ arc, project, busy, error, formRef, onSubmit, onCancel
       requireSaved(saved?.project.key === project.key && !!saved.id)
       confirmed()
       onSaved?.(saved)
-    }, 'create the arc')
+    }, fields.title.trim() ? `create arc “${fields.title.trim()}” in ${project.key}` : `create an arc in ${project.key}`)
   }
   const pending = busy ?? writes.busy
+  const activeError = error ?? writes.error
+  const footer = useRevealFormError(activeError, pending)
   return <form ref={formRef ?? writes.form} className="form gap-[16px] mt-[4px] [&>h2]:m-0 [&_:is(.button,.input,select)]:min-h-(--spacing-target-coarse) [&_:is(.button,.input,select)]:min-w-(--spacing-target-coarse)" onSubmit={submit} onKeyDown={submitKey}>
     {!arc && <h2>new arc in {project.key}</h2>}
     <DraftReview draft={draft} /><fieldset className="grid gap-[16px] min-w-0 border-0 p-0 m-0" disabled={pending || !!draft.stale}>
     <div className="grid min-w-0 gap-1.5"><label className="flex justify-between gap-4 font-mono text-2xs font-medium text-muted" htmlFor="arc-title">title</label>
       <NameField id="arc-title" name="title" required maxLength={200} value={draft.values.title} onChange={draft.input} autoFocus autoComplete="off" /></div>
     <div className="grid min-w-0 gap-1.5"><label className="flex justify-between gap-4 font-mono text-2xs font-medium text-muted" htmlFor="arc-status">status</label>
-      <select id="arc-status" className="box-border h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) appearance-none rounded-control border border-line-control bg-canvas bg-no-repeat bg-position-[right_8px_center] [background-image:url(data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='10'%20height='10'%20viewBox='0%200%2010%2010'%3E%3Cpath%20d='M2%203.5%205%206.5%208%203.5'%20fill='none'%20stroke='%23888'%20stroke-width='1.4'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E)] pl-[8px] pr-[26px] cursor-pointer font-mono text-xs text-fg [&>option]:bg-canvas [&>option]:text-fg focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="status" value={draft.values.status} onChange={draft.input} autoComplete="off">
+      <select id="arc-status" className="box-border h-(--spacing-target-coarse) w-full max-w-full min-w-(--spacing-target-coarse) appearance-none rounded-control border border-line-control bg-canvas bg-no-repeat bg-position-[right_8px_center] [background-image:url(data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='10'%20height='10'%20viewBox='0%200%2010%2010'%3E%3Cpath%20d='M2%203.5%205%206.5%208%203.5'%20fill='none'%20stroke='%23888'%20stroke-width='1.4'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E)] pl-[8px] pr-[26px] cursor-pointer font-mono text-xs text-fg [&>option]:bg-canvas [&>option]:text-fg focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="status" value={draft.values.status} onChange={draft.input} autoComplete="off">
         {arcStatuses.map((status) => <option key={status} value={status}>{statusName(status)}</option>)}
       </select></div>
     <div className="grid min-w-0 gap-1.5"><div className="flex justify-between gap-4 font-mono text-2xs font-medium text-muted"><label htmlFor="arc-description">description <span className="text-muted font-normal">markdown</span></label>
@@ -182,9 +194,11 @@ export function ArcForm({ arc, project, busy, error, formRef, onSubmit, onCancel
       <textarea id="arc-description" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-mono text-base text-fg placeholder:text-muted [@media(max-width:700px)]:text-input-touch pointer-coarse:text-input-touch focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="description" rows={10} maxLength={20_000} value={description} onChange={draft.input} hidden={preview} />
       {preview && (description ? <div className="min-h-[8rem] px-[12px] border border-line-control rounded-control"><Markdown text={description} /></div> : <p className="text-muted mt-[1.25rem] mb-0 mx-0">nothing to preview.</p>)}</div>
     </fieldset>
-    <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{error ?? writes.error}</p>
-    <div className="flex items-center gap-3"><Button type="submit" className="primary" busy={pending} disabled={!!draft.stale}>{pending ? 'saving…' : arc ? 'save' : 'create arc'}</Button>
-      {onCancel && !draft.stale && <Button compact type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}</div>
+    <div ref={footer} className="grid gap-[16px] scroll-mb-4">
+      <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{activeError}</p>
+      <div className="flex items-center gap-3"><Button type="submit" className="primary" busy={pending} disabled={!!draft.stale}>{pending ? 'saving…' : arc ? 'save' : 'create arc'}</Button>
+        {onCancel && !draft.stale && <Button compact type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}</div>
+    </div>
   </form>
 }
 
@@ -205,7 +219,7 @@ export function DeleteProject({ project, onClose, onDeleted, onChanged }: { proj
       if (error instanceof ApiError && error.code === 'stale_update' && isProject(error.current)) {
         onChanged(error.current as Project)
         setChanged(true)
-      } else setError(writeFailure('move the project to trash', error))
+      } else setError(writeFailure(`move project ${project.key} to trash`, error))
     }
     setBusy(false)
   }
@@ -247,9 +261,11 @@ export function ProjectForm({ project, busy, error, formRef, onSubmit, onCancel,
       requireSaved(saved?.key === key && !!saved.id)
       confirmed()
       onSaved?.(saved)
-    }, 'create the project')
+    }, draft.values.key ? `create project ${draft.values.key}` : 'create the project')
   }
   const pending = busy ?? writes.busy
+  const activeError = error ?? writes.error
+  const footer = useRevealFormError(activeError, pending)
   return (
     <form ref={formRef ?? writes.form} className="form gap-[16px] mt-[4px] [&>h2]:m-0 [&_:is(.button,.input,select)]:min-h-(--spacing-target-coarse) [&_:is(.button,.input,select)]:min-w-(--spacing-target-coarse)" onSubmit={submit} onKeyDown={submitKey}>
       {!project && <h2>new project</h2>}
@@ -271,10 +287,12 @@ export function ProjectForm({ project, busy, error, formRef, onSubmit, onCancel,
         <textarea id="project-description" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-mono text-base text-fg placeholder:text-muted [@media(max-width:700px)]:text-input-touch pointer-coarse:text-input-touch focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="description" rows={5} maxLength={20_000} value={draft.values.description} onChange={draft.input} />
       </div>
       </fieldset>
-      <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{error ?? writes.error}</p>
-      <div className="flex items-center gap-3">
-        <Button type="submit" className="primary" busy={pending} disabled={!!draft.stale}>{pending ? 'saving…' : project ? 'save' : 'create project'}</Button>
-        {onCancel && !draft.stale && <Button compact type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}
+      <div ref={footer} className="grid gap-[16px] scroll-mb-4">
+        <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{activeError}</p>
+        <div className="flex items-center gap-3">
+          <Button type="submit" className="primary" busy={pending} disabled={!!draft.stale}>{pending ? 'saving…' : project ? 'save' : 'create project'}</Button>
+          {onCancel && !draft.stale && <Button compact type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}
+        </div>
       </div>
     </form>
   )
@@ -312,6 +330,9 @@ export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, 
   })
   const { project: chosenProject, arc_id: chosenArc } = draft.values
   const availableArcs = useProjectArcs(chosenProject, chosenProject === initialProject ? initialArcs : undefined)
+  const pending = busy ?? writes.busy
+  const activeError = error ?? writes.error
+  const footer = useRevealFormError(activeError, pending)
   if (projects && !projects.length) {
     return <>
       <h2>new ticket</h2>
@@ -337,9 +358,8 @@ export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, 
       requireSaved(saved?.project.key === chosenProject && !!saved.id)
       confirmed()
       onSaved?.(saved)
-    }, 'create the ticket')
+    }, chosenProject ? `create a ticket in ${chosenProject}` : 'create the ticket')
   }
-  const pending = busy ?? writes.busy
   const listedArcs = Array.isArray(availableArcs) ? availableArcs : []
   return (
     <form ref={formRef ?? writes.form} className="form gap-[16px] mt-[4px] [&>h2]:m-0 [&_:is(.button,.input,select)]:min-h-(--spacing-target-coarse) [&_:is(.button,.input,select)]:min-w-(--spacing-target-coarse)" onSubmit={submit} onKeyDown={submitKey}>
@@ -348,7 +368,7 @@ export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, 
       {projects && (
         <div className="grid min-w-0 gap-1.5">
           <label className="flex justify-between gap-4 font-mono text-2xs font-medium text-muted" htmlFor="ticket-project">project</label>
-          <select id="ticket-project" className="box-border h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) appearance-none rounded-control border border-line-control bg-canvas bg-no-repeat bg-position-[right_8px_center] [background-image:url(data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='10'%20height='10'%20viewBox='0%200%2010%2010'%3E%3Cpath%20d='M2%203.5%205%206.5%208%203.5'%20fill='none'%20stroke='%23888'%20stroke-width='1.4'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E)] pl-[8px] pr-[26px] cursor-pointer font-mono text-xs text-fg [&>option]:bg-canvas [&>option]:text-fg focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="project" value={chosenProject} autoComplete="off" onChange={(event) => { draft.change({ project: event.target.value, arc_id: '' }) }}>
+          <select id="ticket-project" className="box-border h-(--spacing-target-coarse) w-full max-w-full min-w-(--spacing-target-coarse) appearance-none rounded-control border border-line-control bg-canvas bg-no-repeat bg-position-[right_8px_center] [background-image:url(data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='10'%20height='10'%20viewBox='0%200%2010%2010'%3E%3Cpath%20d='M2%203.5%205%206.5%208%203.5'%20fill='none'%20stroke='%23888'%20stroke-width='1.4'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E)] pl-[8px] pr-[26px] cursor-pointer font-mono text-xs text-fg [&>option]:bg-canvas [&>option]:text-fg focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="project" value={chosenProject} autoComplete="off" onChange={(event) => { draft.change({ project: event.target.value, arc_id: '' }) }}>
             {!projects.some(item => item.key === chosenProject) && <option value={chosenProject} disabled>{chosenProject} (unavailable)</option>}
             {projects.map(({ key, name }) => <option key={key} value={key}>{name} ({key})</option>)}
           </select>
@@ -356,7 +376,7 @@ export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, 
       )}
       <div className="grid min-w-0 gap-1.5">
         <label className="flex justify-between gap-4 font-mono text-2xs font-medium text-muted" htmlFor="ticket-arc">arc</label>
-        <select id="ticket-arc" className="box-border h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) appearance-none rounded-control border border-line-control bg-canvas bg-no-repeat bg-position-[right_8px_center] [background-image:url(data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='10'%20height='10'%20viewBox='0%200%2010%2010'%3E%3Cpath%20d='M2%203.5%205%206.5%208%203.5'%20fill='none'%20stroke='%23888'%20stroke-width='1.4'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E)] pl-[8px] pr-[26px] cursor-pointer font-mono text-xs text-fg [&>option]:bg-canvas [&>option]:text-fg focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="arc_id" value={chosenArc} onChange={draft.input} autoComplete="off">
+        <select id="ticket-arc" className="box-border h-(--spacing-target-coarse) w-full max-w-full min-w-(--spacing-target-coarse) appearance-none rounded-control border border-line-control bg-canvas bg-no-repeat bg-position-[right_8px_center] [background-image:url(data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='10'%20height='10'%20viewBox='0%200%2010%2010'%3E%3Cpath%20d='M2%203.5%205%206.5%208%203.5'%20fill='none'%20stroke='%23888'%20stroke-width='1.4'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E)] pl-[8px] pr-[26px] cursor-pointer font-mono text-xs text-fg [&>option]:bg-canvas [&>option]:text-fg focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="arc_id" value={chosenArc} onChange={draft.input} autoComplete="off">
           <option value="">unassigned</option>
           {ticket?.arc && !listedArcs.some(({ id }) => id === ticket.arc?.id) && <option value={ticket.arc.id}>{ticket.arc.title} ({statusName(ticket.arc.status)})</option>}
           {chosenArc && chosenArc !== ticket?.arc?.id && !listedArcs.some(item => item.id === chosenArc) && <option value={chosenArc} onChange={draft.input}>saved arc ({chosenArc})</option>}
@@ -397,10 +417,12 @@ export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, 
         <p id="ticket-links-hint" className="text-muted m-0 text-2xs/[15px]">one per line: an https:// URL or a /path, then an optional title.</p>
       </div>
       </fieldset>
-      <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{error ?? writes.error}</p>
-      <div className="flex items-center gap-3">
-        <Button type="submit" className="primary" busy={pending} disabled={gone || !!draft.stale || !chosenProject || !!projects && !projects.some(item => item.key === chosenProject)}>{pending ? 'saving…' : ticket ? 'save' : 'create ticket'}</Button>
-        {onCancel && !draft.stale && <Button compact type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}
+      <div ref={footer} className="grid gap-[16px] scroll-mb-4">
+        <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{activeError}</p>
+        <div className="flex items-center gap-3">
+          <Button type="submit" className="primary" busy={pending} disabled={gone || !!draft.stale || !chosenProject || !!projects && !projects.some(item => item.key === chosenProject)}>{pending ? 'saving…' : ticket ? 'save' : 'create ticket'}</Button>
+          {onCancel && !draft.stale && <Button compact type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}
+        </div>
       </div>
     </form>
   )
@@ -428,9 +450,11 @@ export function DocForm({ doc, project, busy, error, formRef, onSubmit, onCancel
       requireSaved(saved?.project.key === project && !!saved.id)
       confirmed()
       onSaved?.(saved)
-    }, 'create the doc')
+    }, fields.title.trim() ? `create doc “${fields.title.trim()}” in ${project}` : `create a doc in ${project}`)
   }
   const pending = busy ?? writes.busy
+  const activeError = error ?? writes.error
+  const footer = useRevealFormError(activeError, pending)
   return (
     <form ref={formRef ?? writes.form} className="form gap-[16px] mt-[4px] [&>h2]:m-0 [&_:is(.button,.input,select)]:min-h-(--spacing-target-coarse) [&_:is(.button,.input,select)]:min-w-(--spacing-target-coarse)" onSubmit={submit} onKeyDown={submitKey}>
       {!doc && <h2>new doc in {project}</h2>}
@@ -452,10 +476,12 @@ export function DocForm({ doc, project, busy, error, formRef, onSubmit, onCancel
         {preview && (body ? <div className="min-h-[8rem] px-[12px] border border-line-control rounded-control"><Markdown text={body} /></div> : <p className="text-muted mt-[1.25rem] mb-0 mx-0">nothing to preview.</p>)}
       </div>
       </fieldset>
-      <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{error ?? writes.error}</p>
-      <div className="flex items-center gap-3">
-        <Button type="submit" className="primary" busy={pending} disabled={!!draft.stale}>{pending ? 'saving…' : doc ? 'save' : 'create doc'}</Button>
-        {onCancel && !draft.stale && <Button compact type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}
+      <div ref={footer} className="grid gap-[16px] scroll-mb-4">
+        <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{activeError}</p>
+        <div className="flex items-center gap-3">
+          <Button type="submit" className="primary" busy={pending} disabled={!!draft.stale}>{pending ? 'saving…' : doc ? 'save' : 'create doc'}</Button>
+          {onCancel && !draft.stale && <Button compact type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}
+        </div>
       </div>
     </form>
   )

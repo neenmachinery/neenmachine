@@ -6,7 +6,7 @@ import { Link } from 'react-router'
 import { ListDetail, ListMore } from '../ListDetail'
 import { Ago } from '../Time'
 import { Button, Glyph, Input, Note, Select, StatusBadge, buttonStyle } from '../ui'
-import { type Arc, type Doc, failure, get, isArc, isDoc, isPage, isProject, parseLabels, projectPath, type Page, type Priority, type Project, type Status, type Ticket, type TicketSummary, type TrashEntry } from './tasksApi'
+import { type Arc, type Doc, failure, get, isArc, isDoc, isPage, isProject, parseLabels, projectPath, type Page, type Priority, type Project, type Status, type Ticket, type TicketSummary, type TrashEntry, writeFailure } from './tasksApi'
 import { NEW, validLabel, statusName, type Filters, plural, statusOptions, priorityOptions } from './tasksFilters'
 import { ProjectForm, TicketForm, DocForm, InTrashOrWrongLink } from './tasksForms'
 import { ProjectPanel, TicketPanel, DocPanel } from './tasksPanels'
@@ -98,7 +98,7 @@ export function Tickets({ path, filters, projects, arcs, anchor, filterControl, 
   // Keep each ticket one hit target; the title moves below key and priority on narrow lists.
   return (<div ref={box} className={`tasks-tickets contents [&_.list-detail]:grid-rows-[minmax(0,1fr)_auto] [&_.list-column]:[grid-area:1/1] [&_.list-bulk]:static [&_.list-bulk]:[grid-area:2/1] [&_.list-bulk_.button]:min-w-target-pointer [&_.list-detail]:border [&_.list-detail]:border-line-strong [&_.list-bulk]:border-t [&_.list-bulk]:border-line-strong [&_.list-bulk]:bg-toolbar [&_.list-bulk]:pb-[max(6px,env(safe-area-inset-bottom))] [&_.list-select-mode]:border [&_.list-select-mode]:border-line-control max-[350px]:[&_.list-bulk:not([data-idle])]:gap-1 max-[350px]:[&_.list-bulk:not([data-idle])]:px-1.5 max-[350px]:[&_.list-bulk:not([data-idle])]:text-2xs/[15px] max-[350px]:[&_.list-bulk:not([data-idle])_.button]:px-[5px] [@media(max-width:700px),(pointer:coarse)]:[&_.list-column]:[-webkit-touch-callout:none] [@media(max-width:700px),(pointer:coarse)]:[&_.list-column]:[-webkit-tap-highlight-color:transparent] [@media(min-width:1101px)]:[&_.detail-panel]:[grid-row:1/3] [@media(max-width:1100px)]:[&_.list-detail.open>.detail-panel]:[grid-row:1/3]
     [&_.row]:grid-cols-1 [&_.row>[data-id]]:box-border [&_.row>[data-id]]:grid [&_.row>[data-id]]:grid-cols-[104px_minmax(0,1fr)_108px] [&_.row>[data-id]]:gap-x-[16px] [&_.row>[data-id]]:py-[12.5px]
-    [@container(max-width:600px)]:[&_.row>[data-id]]:grid-cols-[auto_1fr] [@container(max-width:600px)]:[&_.row>[data-id]]:gap-y-1 [@container(max-width:600px)]:[&_.row>[data-id]]:px-[11px] [@container(max-width:600px)]:[&_.row>[data-id]>span[aria-hidden=true]:first-child]:w-[11px]`}>
+    [@container(max-width:600px)]:[&_.row>[data-id]]:grid-cols-[auto_minmax(0,1fr)] [@container(max-width:600px)]:[&_.row>[data-id]]:gap-y-1 [@container(max-width:600px)]:[&_.row>[data-id]]:px-[11px] [@container(max-width:600px)]:[&_.row>[data-id]>span[aria-hidden=true]:first-child]:w-[11px]`}>
     <ListDetail items={rows} busy={paging.stale} backLabel="back to tickets" backFocus={backFocus} group={({ ticket }) => statusName(ticket.queueStatus)}
       renderGroupHeader={(name, rows, first) => <>
         <GroupBar name={name || (filters.view === 'history' ? 'History' : filters.view === 'active' ? 'Active' : 'Tickets')} count={hideCount ? undefined : rows.length} controls={first && filterControl} />
@@ -187,8 +187,9 @@ function BulkFailure({ error, failed, rows, keys, onRetry }:
   const rest = failed.filter(({ id }) => shown.has(id))
   // Offered only while the selection is still the failed request's rows in this view.
   const retry = rest.length > 0 && rest.length === keys.size && rest.every(({ key }) => keys.has(key))
+  const target = failed.length === 1 ? failed[0].key : plural(failed.length, 'ticket')
   return <div className="tasks-bulk-message basis-full min-w-0 m-0 wrap-anywhere [&_[role=alert]]:text-danger [&_[role=alert]]:font-medium [&_.button]:ms-[6px]">
-    <span role="alert">{failure(error)}{gone.length > 0 && ` ${gone.map(({ key }) => key).join(', ')} ${gone.length === 1 ? 'is' : 'are'} no longer in the loaded rows.`}</span>
+    <span role="alert">{writeFailure(`update ${target}`, error)}{gone.length > 0 && ` ${gone.map(({ key }) => key).join(', ')} ${gone.length === 1 ? 'is' : 'are'} no longer in the loaded rows.`}</span>
     {retry && <Button onClick={() => onRetry(rest)}>{gone.length ? `reapply to the other ${plural(rest.length, 'ticket')}` : 'reload and reapply'}</Button>}
   </div>
 }
