@@ -23,15 +23,14 @@ import {
   REVIEW_FILTERS,
   TRASH_RETENTION_DAYS,
   UPLOAD_ACCEPT,
-  type DocumentCategory,
   type DocumentListItem,
   type DocumentSummary,
   type DocumentUrlFilters,
   type DocumentView,
   type PurgeReceipt,
-  type ReviewFilter,
   categoryLabel,
   countActiveFilters,
+  defaultTaxYear,
   documentTitle,
   expiryWindowLabel,
   filterParamChanges,
@@ -74,6 +73,21 @@ function relevantDateLabel(item: DocumentListItem): string | null {
   return null
 }
 
+function viewDescription(view: DocumentView): string {
+  if (view === 'tax') {
+    return 'Annual tax review · lists documents assigned to this year for streamed ZIP export (no-store).'
+  }
+  if (view === 'trash') {
+    return `Encrypted trash · items stay recoverable for ${TRASH_RETENTION_DAYS} days before automatic purge.`
+  }
+  return 'Encrypted local vault · local OCR · up to 10 files (25 MiB max each).'
+}
+
+function seedTaxYearValue(filterTaxYear: string, lastTaxYear: string | null): string {
+  if (filterTaxYear && validateTaxYearInput(filterTaxYear).year !== null) return filterTaxYear
+  return lastTaxYear ?? String(defaultTaxYear())
+}
+
 export function Component() {
   const queryClient = useQueryClient()
   const params = useUrlParams()
@@ -88,7 +102,11 @@ export function Component() {
   useEffect(() => {
     if (view !== 'tax') return
     const rawYear = (params.get('year') ?? '').trim()
-    if (rawYear && validateTaxYearInput(rawYear).year !== null) {
+    if (!rawYear) {
+      void setUrlParams({ view: 'tax', year: String(defaultTaxYear()) }, { push: false })
+      return
+    }
+    if (validateTaxYearInput(rawYear).year !== null) {
       lastTaxYearRef.current = rawYear
     }
   }, [view, params])
@@ -279,8 +297,7 @@ export function Component() {
 
   const handleViewChange = (next: DocumentView) => {
     if (next === 'tax') {
-      const filterYear = filters.taxYear && validateTaxYearInput(filters.taxYear).year !== null ? filters.taxYear : null
-      const seeded = filterYear ?? lastTaxYearRef.current
+      const seeded = seedTaxYearValue(filters.taxYear, lastTaxYearRef.current)
       void setUrlParams({ view: 'tax', trash: null, id: null, year: seeded }, { push: true })
       return
     }
@@ -299,9 +316,7 @@ export function Component() {
     void setUrlParams({ view: null, year: null, trash: null, id }, { push: true })
   }
 
-  const handleOpenVaultFromTax = (
-    filter?: { category?: DocumentCategory | ''; review?: ReviewFilter | ''; taxYear?: string },
-  ) => {
+  const handleOpenVaultFromTax = () => {
     void setUrlParams(
       {
         view: null,
@@ -309,10 +324,10 @@ export function Component() {
         trash: null,
         id: null,
         q: null,
-        category: filter?.category || null,
-        review: filter?.review || null,
+        category: null,
+        review: null,
         expiry: null,
-        tax_year: filter?.taxYear || null,
+        tax_year: null,
       },
       { push: true },
     )
@@ -458,13 +473,7 @@ export function Component() {
       <div className="shrink-0 border-b border-line-soft px-gutter pt-4 pb-3 max-[700px]:pt-3">
         <PageHeader
           title="Documents"
-          description={
-            view === 'tax'
-              ? 'Annual tax review · lists documents assigned to this year for streamed ZIP export (no-store).'
-              : view === 'trash'
-                ? `Encrypted trash · items stay recoverable for ${TRASH_RETENTION_DAYS} days before automatic purge.`
-                : 'Encrypted local vault · local OCR · up to 10 files (25 MiB max each).'
-          }
+          description={viewDescription(view)}
           action={
             <div className="flex items-center gap-2">
               <input

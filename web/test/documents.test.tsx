@@ -6,6 +6,7 @@ import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { DocumentTextViewer, useDocumentText } from '../src/pages/documents/DocumentTextViewer'
+import { TaxView } from '../src/pages/documents/TaxView'
 import { UploadPanel } from '../src/pages/documents/UploadPanel'
 import { VaultStatusState } from '../src/pages/documents/VaultStatusState'
 import {
@@ -15,12 +16,16 @@ import {
 } from '../src/pages/documents/useDocumentDraft'
 import { useDocumentsList } from '../src/pages/documents/useDocumentsList'
 import { useDocumentUploads } from '../src/pages/documents/useDocumentUploads'
+import { buildTaxGapSnapshotKey, useTaxReview } from '../src/pages/documents/useTaxReview'
 import {
   type DocumentDetail,
   type DocumentListItem,
   type DocumentTextRange,
   type DocumentUrlFilters,
+  type TaxDocumentItem,
+  type TaxYearSummary,
   type UploadBatchItem,
+  defaultTaxYear,
   parseUrlFilters,
 } from '../src/pages/documentsTypes'
 import { replaceGlobals } from './globals'
@@ -109,6 +114,10 @@ class FakeElement extends FakeNode {
   href = ''
   className = ''
   id = ''
+  scrollCalls: Array<ScrollIntoViewOptions | boolean | undefined> = []
+  focusCalls: Array<FocusOptions | undefined> = []
+  contentWindow: { location?: { href?: string } } | null = null
+  contentDocument: { body?: { textContent?: string } } | null = null
 
   constructor(tag: string, doc: FakeDocument) {
     const upper = tag.toUpperCase()
@@ -160,6 +169,7 @@ class FakeElement extends FakeNode {
     if (name === 'class') this.className = s
     if (name === 'href') this.href = s
     if (name === 'type') this.type = s
+    if (name === 'disabled') this.disabled = true
     if (name === 'tabindex') this.tabIndex = Number(s)
   }
   setAttributeNS(_ns: string | null, name: string, value: string) {
@@ -169,6 +179,7 @@ class FakeElement extends FakeNode {
     this.attrs.delete(name)
     if (name === 'id') this.id = ''
     if (name === 'class') this.className = ''
+    if (name === 'disabled') this.disabled = false
   }
   getAttribute(name: string): string | null {
     return this.attrs.get(name) ?? null
@@ -177,11 +188,15 @@ class FakeElement extends FakeNode {
     return this.attrs.has(name)
   }
 
-  focus() {
+  focus(options?: FocusOptions) {
+    this.focusCalls.push(options)
     this.ownerDocument.activeElement = this
   }
   blur() {
     if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = this.ownerDocument.body
+  }
+  scrollIntoView(options?: ScrollIntoViewOptions | boolean) {
+    this.scrollCalls.push(options)
   }
 
   walk(): FakeElement[] {
@@ -1325,8 +1340,534 @@ test('documents web sources use no persistent browser storage, no complete-retur
     expect(source).not.toMatch(/\bcomplete\s+return\b/i)
     expect(source).not.toMatch(/\boriginal_filename\b/)
     expect(source).not.toMatch(/\bdangerouslySetInnerHTML\b/)
-    if (file.pathname.endsWith('/TaxView.tsx')) {
+    if (file.pathname.endsWith('/TaxView.tsx') || file.pathname.endsWith('/useTaxReview.ts')) {
       expect(source).not.toMatch(/\bcreateObjectURL\b|\bnew\s+Blob\b/)
     }
+  }
+})
+
+function makeTaxItem(id: string, overrides: Partial<TaxDocumentItem> = {}): TaxDocumentItem {
+  return {
+    id,
+    state: 'needs_review',
+    review_state: 'pending',
+    version: 1,
+    source_kind: 'web',
+    mime: 'application/pdf',
+    created_at: NOW,
+    updated_at: NOW,
+    last_error_code: null,
+    display_name: `Tax ${id.slice(4, 8)}`,
+    category: 'tax_receipt',
+    issue_date: '2025-03-01',
+    expiry_date: null,
+    tax_year: 2025,
+    confirmations: { category: false, issue_date: false, expiry_date: false, tax_year: false },
+    needs_review: true,
+    reasons: ['low_category_confidence'],
+    entry_name: null,
+    ...overrides,
+  }
+}
+
+function makeTaxSummary(overrides: Partial<TaxYearSummary> = {}): TaxYearSummary {
+  return {
+    tax_year: 2025,
+    scope_notice: 'Lists documents assigned to this year in the local vault. Review gaps and missing records must be verified by the operator.',
+    counts: { included: 1, needs_review: 1, unassigned: 0 },
+    has_review_gaps: true,
+    export_requires_acknowledgement: true,
+    limit: 200,
+    included: [
+      makeTaxItem(DOC_A, {
+        state: 'ready',
+        review_state: 'reviewed',
+        needs_review: false,
+        reasons: [],
+        confirmations: { category: true, issue_date: true, expiry_date: false, tax_year: true },
+        entry_name: `tax_receipt-${DOC_A}.pdf`,
+      }),
+    ],
+    needs_review: [makeTaxItem(DOC_B)],
+    unassigned: [],
+    truncated: { included: false, needs_review: false, unassigned: false, scan: false },
+    ...overrides,
+  }
+}
+
+test('useTaxReview binds acknowledgement to exact settled gap snapshot, disables export while fetching, and resets on refresh/invalidation/same-count replacement', async () => {
+  const DOC_C = 'doc_cccccccccccccccccccccccccccccccc'
+  const firstGap = makeTaxItem(DOC_B, { version: 1, display_name: 'Old Gap' })
+  const replacementGap = makeTaxItem(DOC_C, { version: 1, display_name: 'Replacement Gap' })
+  const snap1 = makeTaxSummary({ needs_review: [firstGap], counts: { included: 1, needs_review: 1, unassigned: 0 } })
+  const snap2SameCountReplacement = makeTaxSummary({
+    needs_review: [replacementGap],
+    counts: { included: 1, needs_review: 1, unassigned: 0 },
+  })
+  expect(buildTaxGapSnapshotKey(snap1)).not.toBe(buildTaxGapSnapshotKey(snap2SameCountReplacement))
+
+  let call = 0
+  const heldRefresh = Promise.withResolvers<Response>()
+  const heldInvalidation = Promise.withResolvers<Response>()
+  const harness = createDomHarness((url) => {
+    expect(url).toBe('/documents/api/tax/2025')
+    call += 1
+    if (call === 1) return Response.json(snap1)
+    if (call === 2) return heldRefresh.promise
+    if (call === 3) return heldInvalidation.promise
+    return Response.json({ code: 'database_busy', detail: 'Busy' }, { status: 503 })
+  })
+
+  let api: ReturnType<typeof useTaxReview> | undefined
+  function Harness() {
+    api = useTaxReview({
+      activeYear: 2025,
+      enabled: true,
+      inputError: null,
+      onVaultNotReady: () => {},
+    })
+    return null
+  }
+
+  try {
+    await harness.render(createElement(Harness))
+    await harness.flush()
+    expect(api!.requiresAcknowledgement).toBe(true)
+    expect(api!.acknowledged).toBe(false)
+    expect(api!.canExport).toBe(false)
+
+    // Acknowledge exact settled snapshot #1.
+    await act(async () => {
+      api!.setAcknowledged(true)
+    })
+    expect(api!.acknowledged).toBe(true)
+    expect(api!.canExport).toBe(true)
+    expect(api!.exportHref).toBe('/documents/api/tax/2025/export?acknowledge_review_gaps=true')
+
+    // 1. Explicit refresh disables export & invalidates acknowledgement immediately while in flight.
+    await act(async () => {
+      api!.refresh()
+    })
+    expect(api!.taxQuery.isFetching).toBe(true)
+    expect(api!.acknowledged).toBe(false)
+    expect(api!.canAcknowledge).toBe(false)
+    expect(api!.canExport).toBe(false)
+    expect(api!.exportDisabledReason).toContain('Refreshing')
+
+    // Even when refresh settles with a same-count replacement (1 needs_review -> 1 different doc), must re-acknowledge!
+    await act(async () => {
+      heldRefresh.resolve(Response.json(snap2SameCountReplacement))
+    })
+    await harness.flush()
+    expect(api!.summary?.needs_review[0]?.id).toBe(DOC_C)
+    expect(api!.acknowledged).toBe(false)
+    expect(api!.canExport).toBe(false)
+
+    // Re-acknowledge snapshot #2, then verify direct cache same-count replacement (version bump) also invalidates!
+    await act(async () => {
+      api!.setAcknowledged(true)
+    })
+    expect(api!.acknowledged).toBe(true)
+    expect(api!.canExport).toBe(true)
+
+    const snap2VersionBump = makeTaxSummary({
+      needs_review: [makeTaxItem(DOC_C, { version: 2, display_name: 'Replacement Gap v2' })],
+      counts: { included: 1, needs_review: 1, unassigned: 0 },
+    })
+    await act(async () => {
+      harness.queryClient.setQueryData(['documents', 'tax', 2025], snap2VersionBump)
+    })
+    await harness.flush()
+    expect(api!.acknowledged).toBe(false)
+    expect(api!.canExport).toBe(false)
+
+    // 2. Re-acknowledge, then trigger TanStack Query invalidation (e.g. vault upload/edit).
+    await act(async () => {
+      api!.setAcknowledged(true)
+    })
+    expect(api!.acknowledged).toBe(true)
+
+    let invalidationPromise: Promise<void>
+    await act(async () => {
+      invalidationPromise = harness.queryClient.invalidateQueries({ queryKey: ['documents', 'tax'] })
+    })
+    await harness.flush()
+    expect(api!.taxQuery.isFetching).toBe(true)
+    expect(api!.acknowledged).toBe(false)
+    expect(api!.canExport).toBe(false)
+
+    // Even when invalidation settles with identical counts & item, prior acknowledgement stays invalidated.
+    await act(async () => {
+      heldInvalidation.resolve(Response.json(snap2VersionBump))
+      await invalidationPromise!
+    })
+    await harness.flush()
+    expect(api!.acknowledged).toBe(false)
+    expect(api!.canExport).toBe(false)
+
+    // 3. Failed refresh with cached summary keeps acknowledgement cleared and export disabled.
+    await act(async () => {
+      api!.setAcknowledged(true)
+    })
+    expect(api!.canExport).toBe(true)
+    await act(async () => {
+      api!.refresh()
+    })
+    await harness.flush()
+    expect(api!.taxQuery.isError).toBe(true)
+    expect(api!.acknowledged).toBe(false)
+    expect(api!.canExport).toBe(false)
+  } finally {
+    heldRefresh.resolve(new Response(null, { status: 503 }))
+    heldInvalidation.resolve(new Response(null, { status: 503 }))
+    await harness.cleanup()
+  }
+})
+
+test('useTaxReview enforces >1000 included export block and pages truncated candidate-only buckets cleanly', async () => {
+  const DOC_C = 'doc_cccccccccccccccccccccccccccccccc'
+  const DOC_D = 'doc_dddddddddddddddddddddddddddddddd'
+  const requests: string[] = []
+  const heldPage2 = Promise.withResolvers<Response>()
+  let page2Signal: AbortSignal | undefined
+
+  const summary1000 = makeTaxSummary({
+    counts: { included: 1000, needs_review: 0, unassigned: 0 },
+    has_review_gaps: false,
+    export_requires_acknowledgement: false,
+    needs_review: [],
+    unassigned: [],
+  })
+  const summary1001 = makeTaxSummary({
+    tax_year: 2023,
+    counts: { included: 1001, needs_review: 0, unassigned: 0 },
+    has_review_gaps: false,
+    export_requires_acknowledgement: false,
+    needs_review: [],
+    unassigned: [],
+  })
+  const summaryTruncatedUnassigned = makeTaxSummary({
+    tax_year: 2024,
+    limit: 1,
+    counts: { included: 1, needs_review: 0, unassigned: 2 },
+    has_review_gaps: true,
+    export_requires_acknowledgement: true,
+    needs_review: [],
+    unassigned: [makeTaxItem(DOC_B, { tax_year: null, category: 'tax_receipt' })],
+    truncated: { included: false, needs_review: false, unassigned: true, scan: false },
+  })
+  const unassignedPage2 = makeTaxSummary({
+    tax_year: 2024,
+    limit: 1,
+    counts: { included: 1, needs_review: 0, unassigned: 2 },
+    has_review_gaps: true,
+    export_requires_acknowledgement: true,
+    included: [],
+    needs_review: [],
+    // Candidate-only row (`category: null`) unreachable via exact `category=tax_receipt` filter!
+    unassigned: [makeTaxItem(DOC_C, { tax_year: null, category: null, display_name: 'Candidate Only' })],
+    truncated: { included: true, needs_review: false, unassigned: false, scan: false },
+  })
+
+  const summary2022 = makeTaxSummary({
+    tax_year: 2022,
+    limit: 1,
+    counts: { included: 1, needs_review: 0, unassigned: 2 },
+    has_review_gaps: true,
+    export_requires_acknowledgement: true,
+    needs_review: [],
+    unassigned: [makeTaxItem(DOC_D, { tax_year: null, category: null })],
+    truncated: { included: false, needs_review: false, unassigned: true, scan: false },
+  })
+  const routeHandlers: Record<string, (init?: RequestInit) => Response | Promise<Response>> = {
+    '/documents/api/tax/2025': () => Response.json(summary1000),
+    '/documents/api/tax/2023': () => Response.json(summary1001),
+    '/documents/api/tax/2024': () => Response.json(summaryTruncatedUnassigned),
+    '/documents/api/tax/2022': () => Response.json(summary2022),
+    '/documents/api/tax/2024?limit=1&bucket=unassigned&offset=1': (init) => {
+      page2Signal = init?.signal ?? undefined
+      return heldPage2.promise
+    },
+  }
+
+  const harness = createDomHarness((url, init) => {
+    requests.push(url)
+    const handler = routeHandlers[url]
+    if (!handler) throw new Error(`Unexpected tax URL: ${url}`)
+    return handler(init)
+  })
+
+  let api: ReturnType<typeof useTaxReview> | undefined
+  function Harness({ year }: { year: number }) {
+    api = useTaxReview({ activeYear: year, enabled: true, inputError: null, onVaultNotReady: () => {} })
+    return null
+  }
+
+  try {
+    // 1. Exactly 1,000 included with no gaps is allowed.
+    await harness.render(createElement(Harness, { year: 2025 }))
+    await harness.flush()
+    expect(api!.canExport).toBe(true)
+    expect(api!.exportDisabledReason).toBeNull()
+
+    // 2. 1,001 included disables export with accurate blocked copy.
+    await harness.render(createElement(Harness, { year: 2023 }))
+    await harness.flush()
+    expect(api!.canExport).toBe(false)
+    expect(api!.exportDisabledReason).toContain('1,001')
+    expect(api!.exportDisabledReason).toContain('1,000')
+
+    // 3. Truncated unassigned bucket pages candidate-only rows and invalidates prior acknowledgement.
+    await harness.render(createElement(Harness, { year: 2024 }))
+    await harness.flush()
+    expect(api!.buckets.unassigned.items.map((item) => item.id)).toEqual([DOC_B])
+    expect(api!.buckets.unassigned.hasMore).toBe(true)
+
+    await act(async () => {
+      api!.setAcknowledged(true)
+    })
+    expect(api!.acknowledged).toBe(true)
+
+    let loadPromise: Promise<void>
+    await act(async () => {
+      loadPromise = api!.loadMoreBucket('unassigned')
+    })
+    // Loading more gap rows immediately invalidates acknowledgement and disables export while in flight.
+    expect(api!.acknowledged).toBe(false)
+    expect(api!.canExport).toBe(false)
+    expect(page2Signal?.aborted).toBe(false)
+
+    await act(async () => {
+      heldPage2.resolve(Response.json(unassignedPage2))
+      await loadPromise!
+    })
+    await harness.flush()
+    expect(api!.buckets.unassigned.items.map((item) => item.id)).toEqual([DOC_B, DOC_C])
+    expect(api!.buckets.unassigned.items[1]?.category).toBeNull()
+    expect(api!.buckets.unassigned.hasMore).toBe(false)
+    expect(api!.acknowledged).toBe(false)
+
+    // 4. Switching year resets bucket pages cleanly.
+    await harness.render(createElement(Harness, { year: 2022 }))
+    await harness.flush()
+    expect(api!.buckets.unassigned.items.map((item) => item.id)).toEqual([DOC_D])
+  } finally {
+    heldPage2.resolve(new Response(null, { status: 503 }))
+    await harness.cleanup()
+  }
+})
+
+test('TaxView seeds canonical year when absent, blocks >1000 export, uses scroll-margin jump focus, and avoids broken vault links', async () => {
+  const yearWrites: Array<{ year: number; push: boolean }> = []
+  const openedDocs: string[] = []
+  const summary = makeTaxSummary({
+    tax_year: defaultTaxYear(),
+    limit: 1,
+    counts: { included: 1001, needs_review: 1, unassigned: 2 },
+    has_review_gaps: true,
+    export_requires_acknowledgement: true,
+    unassigned: [makeTaxItem(DOC_B, { tax_year: null, category: null, display_name: 'Candidate Receipt' })],
+    truncated: { included: true, needs_review: false, unassigned: true, scan: false },
+  })
+
+  const harness = createDomHarness((url) => {
+    if (url === `/documents/api/tax/${defaultTaxYear()}`) return Response.json(summary)
+    throw new Error(`Unexpected TaxView URL: ${url}`)
+  })
+
+  try {
+    // Render with ?view=tax (no explicit year) -> must seed defaultTaxYear via replace (push: false).
+    await harness.render(
+      createElement(TaxView, {
+        params: new URLSearchParams('view=tax'),
+        enabled: true,
+        onOpenDocument: (id) => openedDocs.push(id),
+        onOpenVault: () => {},
+        onUploadClick: () => {},
+        onVaultNotReady: () => {},
+        onYearChange: (year, push) => yearWrites.push({ year, push }),
+      }),
+    )
+    await harness.flush()
+
+    expect(yearWrites).toEqual([{ year: defaultTaxYear(), push: false }])
+
+    // >1000 included disables Export button and shows accurate blocked copy.
+    const text = harness.container.textContent
+    expect(text).toContain('export limit reached')
+    expect(text).toContain('1,001')
+    expect(text).toContain('1,000')
+    expect(text).not.toContain('Open tax receipts in Vault')
+    expect(text).not.toContain('Open the vault filter')
+    expect(text).not.toContain('Review in Vault')
+
+    const exportBtn = harness.container
+      .walk()
+      .find((el) => el.tagName === 'BUTTON' && el.textContent.includes('Export ZIP'))
+    expect(exportBtn?.disabled).toBe(true)
+
+    // Jump headings carry sticky-toolbar scroll-margin classes and focus lands cleanly without hash mutation.
+    const unassignedHeading = harness.container
+      .walk()
+      .find((el) => el.tagName === 'H2' && el.id === 'tax-section-unassigned')
+    expect(unassignedHeading).toBeDefined()
+    expect(unassignedHeading!.tabIndex).toBe(-1)
+    expect(unassignedHeading!.className).toContain('scroll-mt-[84px]')
+    expect(unassignedHeading!.className).toContain('max-[700px]:scroll-mt-[132px]')
+    expect(unassignedHeading!.className).toContain('pointer-coarse:scroll-mt-[132px]')
+
+    const jumpUnassignedBtn = harness.container
+      .walk()
+      .find((el) => el.tagName === 'BUTTON' && el.textContent.trim().startsWith('Unassigned ('))
+    expect(jumpUnassignedBtn).toBeDefined()
+    await act(async () => {
+      jumpUnassignedBtn!.click()
+    })
+    expect(unassignedHeading!.scrollCalls).toEqual([{ block: 'start' }])
+    expect(unassignedHeading!.focusCalls).toEqual([{ preventScroll: true }])
+
+    // Clicking a candidate-only row opens it in Vault detail.
+    const rowBtn = harness.container
+      .walk()
+      .find((el) => el.tagName === 'BUTTON' && el.textContent.includes('Candidate Receipt'))
+    expect(rowBtn).toBeDefined()
+    await act(async () => {
+      rowBtn!.click()
+    })
+    expect(openedDocs).toEqual([DOC_B])
+
+    // Explicit invalid year in URL is NOT overwritten and issues no API request.
+    yearWrites.length = 0
+    await harness.render(
+      createElement(TaxView, {
+        params: new URLSearchParams('view=tax&year=1969'),
+        enabled: true,
+        onOpenDocument: () => {},
+        onOpenVault: () => {},
+        onUploadClick: () => {},
+        onVaultNotReady: () => {},
+        onYearChange: (year, push) => yearWrites.push({ year, push }),
+      }),
+    )
+    await harness.flush()
+    expect(yearWrites).toEqual([])
+    expect(harness.container.textContent).toContain('invalid tax year')
+  } finally {
+    await harness.cleanup()
+  }
+})
+
+test('useTaxReview handles native export frame errors (409 reset, 503 not-ready, cross-origin interrupt) and concurrent count drift on bucket paging', async () => {
+  const notReadyCodes: string[] = []
+  let summaryFetchCount = 0
+  const baseSummary = makeTaxSummary({
+    tax_year: 2025,
+    limit: 1,
+    counts: { included: 1, needs_review: 1, unassigned: 2 },
+    has_review_gaps: true,
+    export_requires_acknowledgement: true,
+    unassigned: [makeTaxItem(DOC_B, { tax_year: null, category: null })],
+    truncated: { included: false, needs_review: false, unassigned: true, scan: false },
+  })
+  const driftedPage2 = makeTaxSummary({
+    tax_year: 2025,
+    limit: 1,
+    counts: { included: 1, needs_review: 1, unassigned: 3 },
+    has_review_gaps: true,
+    export_requires_acknowledgement: true,
+    included: [],
+    needs_review: [],
+    unassigned: [makeTaxItem('doc_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', { tax_year: null, category: null })],
+    truncated: { included: true, needs_review: true, unassigned: true, scan: false },
+  })
+
+  const harness = createDomHarness((url) => {
+    if (url === '/documents/api/tax/2025') {
+      summaryFetchCount += 1
+      return Response.json(baseSummary)
+    }
+    if (url === '/documents/api/tax/2025?limit=1&bucket=unassigned&offset=1') {
+      return Response.json(driftedPage2)
+    }
+    throw new Error(`Unexpected URL: ${url}`)
+  })
+
+  let api: ReturnType<typeof useTaxReview> | undefined
+  function Harness() {
+    api = useTaxReview({
+      activeYear: 2025,
+      enabled: true,
+      inputError: null,
+      onVaultNotReady: (err) => notReadyCodes.push(err.code),
+    })
+    return createElement('div', null, [
+      createElement('iframe', { key: 'f', ref: api.exportFrameRef, name: api.exportFrameName }),
+      api.exportHref
+        ? createElement('a', { key: 'a', ref: api.exportLinkRef, href: api.exportHref, target: api.exportFrameName })
+        : null,
+    ])
+  }
+
+  try {
+    await harness.render(createElement(Harness))
+    await harness.flush()
+    expect(summaryFetchCount).toBe(1)
+
+    // 1. Acknowledge & start export -> 409 review_gaps_unacknowledged resets ack and refetches.
+    await act(async () => {
+      api!.setAcknowledged(true)
+    })
+    await act(async () => {
+      api!.startExport()
+    })
+    expect(api!.exportState.status).toBe('started')
+    const frame = api!.exportFrameRef.current as unknown as FakeElement
+    frame.contentWindow = { location: { href: 'http://localhost/documents/api/tax/2025/export' } }
+    frame.contentDocument = { body: { textContent: '{"code":"review_gaps_unacknowledged","detail":"Gaps"}' } }
+    await act(async () => {
+      api!.handleExportFrameLoad()
+    })
+    await harness.flush()
+    expect(api!.exportState).toMatchObject({ status: 'error', code: 'review_gaps_unacknowledged' })
+    expect(api!.acknowledged).toBe(false)
+    expect(summaryFetchCount).toBe(2)
+
+    // 2. 503 key_unavailable escalates to onVaultNotReady.
+    await act(async () => {
+      api!.setAcknowledged(true)
+    })
+    await act(async () => {
+      api!.startExport()
+    })
+    frame.contentDocument = { body: { textContent: '{"code":"key_unavailable","detail":"Locked"}' } }
+    await act(async () => {
+      api!.handleExportFrameLoad()
+    })
+    expect(notReadyCodes).toEqual(['key_unavailable'])
+    expect(api!.exportState).toMatchObject({ status: 'error', code: 'key_unavailable' })
+
+    // 3. Cross-origin browser error page maps to download_interrupted.
+    await act(async () => {
+      api!.startExport()
+    })
+    Object.defineProperty(frame, 'contentWindow', {
+      configurable: true,
+      get() {
+        throw new DOMException('Blocked cross-origin frame', 'SecurityError')
+      },
+    })
+    await act(async () => {
+      api!.handleExportFrameLoad()
+    })
+    expect(api!.exportState).toMatchObject({ status: 'error', code: 'download_interrupted' })
+
+    // 4. Concurrent count drift during loadMoreBucket triggers a fresh summary refetch.
+    await act(async () => {
+      await api!.loadMoreBucket('unassigned')
+    })
+    await harness.flush()
+    expect(summaryFetchCount).toBe(3)
+  } finally {
+    await harness.cleanup()
   }
 })

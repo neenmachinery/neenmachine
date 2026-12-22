@@ -6,30 +6,39 @@ import {
   fetchVaultHealth,
   getDocument,
   getDocumentText,
+  getTaxSummary,
   isNotReadyError,
   isVersionConflictError,
   listDocuments,
+  parseTaxExportFrameError,
   patchDocument,
   purgeDocument,
   reprocessDocument,
   restoreDocument,
+  taxExportUrl,
   trashDocument,
   uploadDocument,
 } from '../src/pages/documentsApi'
 import {
+  MAX_TAX_YEAR,
   MAX_UPLOAD_BYTES,
+  MIN_TAX_YEAR,
   type DocumentDetail,
   type DocumentListItem,
   type DocumentUrlFilters,
+  type TaxYearSummary,
   buildCorrectionPatch,
   clientUploadHint,
   countActiveFilters,
+  defaultTaxYear,
   describeConflictChanges,
   documentTitle,
   draftFromDetail,
   filterParamChanges,
   filtersToApiParams,
+  parseTaxYearParam,
   parseUrlFilters,
+  validateTaxYearInput,
 } from '../src/pages/documentsTypes'
 
 const realFetch = globalThis.fetch
@@ -475,4 +484,86 @@ test('correction patch validates combinations, auto-clears incompatible fields, 
   // documentTitle falls back to category + opaque short id without filenames or numbers.
   expect(documentTitle({ id: DOC_ID, display_name: null, category: 'passport' })).toBe('Passport · 01234567')
   expect(documentTitle({ id: DOC_ID, display_name: null, category: null })).toBe('Document · 01234567')
+})
+
+test('getTaxSummary encodes bucket/offset/limit with no-store and tax URL helpers validate bounds', async () => {
+  const summary: TaxYearSummary = {
+    tax_year: 2025,
+    scope_notice: 'Lists documents assigned to this year in the local vault.',
+    counts: { included: 1, needs_review: 1, unassigned: 3 },
+    has_review_gaps: true,
+    export_requires_acknowledgement: true,
+    limit: 2,
+    included: [],
+    needs_review: [],
+    unassigned: [
+      {
+        id: DOC_ID,
+        state: 'needs_review',
+        review_state: 'pending',
+        version: 1,
+        source_kind: 'web',
+        mime: 'application/pdf',
+        created_at: NOW,
+        updated_at: NOW,
+        last_error_code: null,
+        display_name: 'Candidate Receipt',
+        category: null,
+        issue_date: null,
+        expiry_date: null,
+        tax_year: null,
+        confirmations: { category: false, issue_date: false, expiry_date: false, tax_year: false },
+        needs_review: true,
+        reasons: ['low_category_confidence'],
+        entry_name: null,
+      },
+    ],
+    truncated: { included: true, needs_review: true, unassigned: false, scan: false },
+  }
+
+  mockFetch((url, init) => {
+    expect(init?.cache).toBe('no-store')
+    const parsed = new URL(url, 'http://127.0.0.1')
+    expect(parsed.pathname).toBe('/documents/api/tax/2025')
+    expect(parsed.searchParams.get('limit')).toBe('2')
+    expect(parsed.searchParams.get('bucket')).toBe('unassigned')
+    expect(parsed.searchParams.get('offset')).toBe('2')
+    return Response.json(summary)
+  })
+  expect(await getTaxSummary(2025, { limit: 2, bucket: 'unassigned', offset: 2 })).toEqual(summary)
+
+  await expect(getTaxSummary(MIN_TAX_YEAR - 1)).rejects.toMatchObject({ code: 'invalid_tax_year', status: 422 })
+  await expect(getTaxSummary(MAX_TAX_YEAR + 1)).rejects.toMatchObject({ code: 'invalid_tax_year', status: 422 })
+
+  expect(taxExportUrl(2025, false)).toBe('/documents/api/tax/2025/export')
+  expect(taxExportUrl(2025, true)).toBe('/documents/api/tax/2025/export?acknowledge_review_gaps=true')
+  expect(() => taxExportUrl(1969, false)).toThrow(RangeError)
+
+  expect(parseTaxExportFrameError('{"code":"review_gaps_unacknowledged","detail":"Raw"}')).toEqual({
+    code: 'review_gaps_unacknowledged',
+    message: 'Review gaps must be acknowledged before exporting.',
+  })
+  expect(parseTaxExportFrameError('<html>502 Bad Gateway</html>')).toBeNull()
+
+  const fixedNow = new Date('2026-06-15T12:00:00Z')
+  expect(defaultTaxYear(fixedNow)).toBe(2025)
+  expect(parseTaxYearParam(new URLSearchParams('view=tax'), fixedNow)).toEqual({
+    year: 2025,
+    raw: '2025',
+    error: null,
+    explicit: false,
+  })
+  expect(parseTaxYearParam(new URLSearchParams('view=tax&year=2024'), fixedNow)).toEqual({
+    year: 2024,
+    raw: '2024',
+    error: null,
+    explicit: true,
+  })
+  expect(parseTaxYearParam(new URLSearchParams('view=tax&year=1969'), fixedNow)).toMatchObject({
+    year: null,
+    raw: '1969',
+    explicit: true,
+  })
+  expect(validateTaxYearInput('2101').year).toBeNull()
+  expect(validateTaxYearInput('1970')).toEqual({ year: 1970, error: null })
 })

@@ -2613,3 +2613,146 @@ def test_real_scheduler_emits_annual_tax_event_once_on_feb_1(
     assert activity.stored[0]["external_id"] == "tax:2026"
     assert len(activity.calls) == 1
     assert store.get_tax_reminder_receipt(2026) is not None
+
+
+def test_tax_summary_bucket_paging_reaches_candidate_only_and_review_rows(
+    tmp_path: Path,
+):
+    store, adapter, db_path = _make_ready_store(tmp_path, name="paged.db")
+    inc_ids = [
+        _seed_doc(
+            store,
+            display_name=f"Confirmed {i}",
+            tax_year=2025,
+            created_at=f"2026-02-0{i + 1}T10:00:00.000000Z",
+        ).id
+        for i in range(3)
+    ]
+    rev_ids = [
+        _seed_doc(
+            store,
+            display_name="Processing 2025",
+            state="processing",
+            review_state="none",
+            needs_review=False,
+            tax_year=2025,
+            created_at="2026-02-10T10:00:00.000000Z",
+        ).id,
+        _seed_doc(
+            store,
+            display_name="Unconfirmed Year 2025",
+            state="ready",
+            review_state="reviewed",
+            needs_review=False,
+            tax_year=2025,
+            tax_year_confirmed=False,
+            created_at="2026-02-11T10:00:00.000000Z",
+        ).id,
+        _seed_doc(
+            store,
+            display_name="Wrong Category 2025",
+            state="ready",
+            review_state="reviewed",
+            needs_review=False,
+            category="other",
+            tax_year=2025,
+            created_at="2026-02-12T10:00:00.000000Z",
+        ).id,
+    ]
+    un_ids = [
+        _seed_doc(
+            store,
+            display_name="Unassigned Tax Receipt",
+            category="tax_receipt",
+            tax_year=None,
+            tax_year_confirmed=False,
+            created_at="2026-02-20T10:00:00.000000Z",
+        ).id,
+        _seed_doc(
+            store,
+            display_name="Candidate Only Uncategorized",
+            category=None,
+            category_confirmed=False,
+            tax_year=None,
+            tax_year_confirmed=False,
+            candidates=[{"category": "tax_receipt", "score": 3}],
+            created_at="2026-02-21T10:00:00.000000Z",
+        ).id,
+        _seed_doc(
+            store,
+            display_name="Candidate Only Other",
+            category="other",
+            category_confirmed=False,
+            tax_year=None,
+            tax_year_confirmed=False,
+            candidates=[{"category": "tax_receipt", "score": 2}],
+            created_at="2026-02-22T10:00:00.000000Z",
+        ).id,
+    ]
+
+    app = create_app(key_adapter=adapter, db_path=db_path)
+    with TestClient(app) as client:
+        page1 = client.get(f"{TAX_URL}/2025?limit=2")
+        assert page1.status_code == 200
+        assert page1.headers["cache-control"] == "no-store"
+        b1 = page1.json()
+        assert b1["counts"] == {"included": 3, "needs_review": 3, "unassigned": 3}
+        assert [r["id"] for r in b1["unassigned"]] == un_ids[:2]
+        assert b1["truncated"] == {
+            "included": True,
+            "needs_review": True,
+            "unassigned": True,
+            "scan": False,
+        }
+
+        # Page 2 of unassigned reaches candidate-only row (`category="other"`).
+        un_p2 = client.get(f"{TAX_URL}/2025?bucket=unassigned&offset=2&limit=2")
+        assert un_p2.status_code == 200
+        assert un_p2.headers["cache-control"] == "no-store"
+        un_body = un_p2.json()
+        assert un_body["counts"] == {"included": 3, "needs_review": 3, "unassigned": 3}
+        assert un_body["included"] == []
+        assert un_body["needs_review"] == []
+        assert [r["id"] for r in un_body["unassigned"]] == [un_ids[2]]
+        assert un_body["unassigned"][0]["category"] == "other"
+        assert un_body["truncated"]["unassigned"] is False
+        assert CANARY_FILENAME not in un_p2.text
+        assert CANARY_OCR not in un_p2.text
+
+        # Page 2 of needs_review reaches non-flag review row (`category="other"`, `needs_review=False`).
+        rev_p2 = client.get(f"{TAX_URL}/2025?bucket=needs_review&offset=2&limit=2")
+        assert rev_p2.status_code == 200
+        rev_body = rev_p2.json()
+        assert [r["id"] for r in rev_body["needs_review"]] == [rev_ids[2]]
+        assert rev_body["truncated"]["needs_review"] is False
+
+        # Middle/final/past-end offsets for included.
+        inc_mid = client.get(f"{TAX_URL}/2025?bucket=included&offset=1&limit=1").json()
+        assert [r["id"] for r in inc_mid["included"]] == [inc_ids[1]]
+        assert inc_mid["truncated"]["included"] is True
+        inc_tail = client.get(f"{TAX_URL}/2025?bucket=included&offset=2&limit=5").json()
+        assert [r["id"] for r in inc_tail["included"]] == [inc_ids[2]]
+        assert inc_tail["truncated"]["included"] is False
+        inc_past = client.get(
+            f"{TAX_URL}/2025?bucket=included&offset=10&limit=5"
+        ).json()
+        assert inc_past["included"] == []
+        assert inc_past["truncated"]["included"] is False
+
+        # Strict 422 validation on bucket/offset query params.
+        for bad_query, code in [
+            ("offset=1", "invalid_query"),
+            ("offset=0", "invalid_query"),
+            ("bucket=bogus", "invalid_filter"),
+            ("bucket=unassigned&offset=-1", "invalid_pagination"),
+            ("bucket=unassigned&offset=abc", "invalid_pagination"),
+            ("bucket=unassigned&offset=100001", "invalid_pagination"),
+            ("bucket=included&bucket=unassigned", "invalid_query"),
+            ("bucket=included&offset=0&offset=1", "invalid_query"),
+        ]:
+            resp = client.get(f"{TAX_URL}/2025?{bad_query}")
+            _assert_error(resp, 422, code)
+
+    with pytest.raises(DomainValidationError) as err_off:
+        build_tax_year_summary(store, 2025, offset=1)
+    assert err_off.value.code == "invalid_pagination"

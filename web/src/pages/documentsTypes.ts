@@ -66,6 +66,7 @@ export const MAX_TAX_YEAR = 2100
 export const DEFAULT_LIST_LIMIT = 50
 export const DEFAULT_TEXT_LIMIT = 20_000
 export const DEFAULT_TAX_SUMMARY_LIMIT = 200
+export const MAX_TAX_EXPORT_DOCUMENTS = 1_000
 export const TRASH_RETENTION_DAYS = 30
 
 export const TAX_FALLBACK_SCOPE_NOTICE =
@@ -274,6 +275,7 @@ export type DocumentUrlFilters = {
 }
 
 export type DocumentView = 'vault' | 'tax' | 'trash'
+export type TaxBucketKey = 'included' | 'needs_review' | 'unassigned'
 
 export type TaxYearCounts = {
   included: number
@@ -551,14 +553,14 @@ export function validateTaxYearInput(raw: string): { year: number | null; error:
 export function parseTaxYearParam(
   params: URLSearchParams,
   now: Date = new Date(),
-): { year: number | null; raw: string; error: string | null } {
+): { year: number | null; raw: string; error: string | null; explicit: boolean } {
   const raw = (params.get('year') ?? '').trim()
   if (!raw) {
     const fallback = defaultTaxYear(now)
-    return { year: fallback, raw: String(fallback), error: null }
+    return { year: fallback, raw: String(fallback), error: null, explicit: false }
   }
   const validated = validateTaxYearInput(raw)
-  return { year: validated.year, raw, error: validated.error }
+  return { year: validated.year, raw, error: validated.error, explicit: true }
 }
 
 export function taxDownloadFilename(year: number): string {

@@ -22,6 +22,7 @@ import {
   type PurgeReceipt,
   type ReprocessReceipt,
   type SearchSnippet,
+  type TaxBucketKey,
   type TaxDocumentItem,
   type TaxTruncatedFlags,
   type TaxYearCounts,
@@ -294,24 +295,38 @@ function isTaxTruncatedFlags(value: unknown): value is TaxTruncatedFlags {
   )
 }
 
-export function isTaxDocumentItem(value: unknown): value is TaxDocumentItem {
+function hasTaxItemIdentity(value: Record<string, unknown>): boolean {
   return (
-    isRecord(value) &&
     typeof value.id === 'string' &&
     value.id.length > 0 &&
     isState(value.state) &&
     isReviewState(value.review_state) &&
-    isPositiveInt(value.version) &&
+    isPositiveInt(value.version)
+  )
+}
+
+function hasTaxItemOrigin(value: Record<string, unknown>): boolean {
+  return (
     typeof value.source_kind === 'string' &&
     typeof value.mime === 'string' &&
     typeof value.created_at === 'string' &&
     typeof value.updated_at === 'string' &&
-    isNullableString(value.last_error_code) &&
+    isNullableString(value.last_error_code)
+  )
+}
+
+function hasTaxItemDates(value: Record<string, unknown>): boolean {
+  return (
     isNullableString(value.display_name) &&
     (value.category === null || isCategory(value.category)) &&
     isNullableString(value.issue_date) &&
     isNullableString(value.expiry_date) &&
-    (value.tax_year === null || isNonNegInt(value.tax_year)) &&
+    (value.tax_year === null || isNonNegInt(value.tax_year))
+  )
+}
+
+function hasTaxItemReview(value: Record<string, unknown>): boolean {
+  return (
     isConfirmations(value.confirmations) &&
     typeof value.needs_review === 'boolean' &&
     isStringArray(value.reasons) &&
@@ -319,24 +334,47 @@ export function isTaxDocumentItem(value: unknown): value is TaxDocumentItem {
   )
 }
 
-export function isTaxYearSummary(value: unknown): value is TaxYearSummary {
+export function isTaxDocumentItem(value: unknown): value is TaxDocumentItem {
   return (
     isRecord(value) &&
+    hasTaxItemIdentity(value) &&
+    hasTaxItemOrigin(value) &&
+    hasTaxItemDates(value) &&
+    hasTaxItemReview(value)
+  )
+}
+
+function isTaxDocumentList(value: unknown): value is TaxDocumentItem[] {
+  return Array.isArray(value) && value.every(isTaxDocumentItem)
+}
+
+function hasTaxSummaryHeader(value: Record<string, unknown>): boolean {
+  return (
     isNonNegInt(value.tax_year) &&
     value.tax_year >= MIN_TAX_YEAR &&
     value.tax_year <= MAX_TAX_YEAR &&
     typeof value.scope_notice === 'string' &&
-    isTaxYearCounts(value.counts) &&
+    isTaxYearCounts(value.counts)
+  )
+}
+
+function hasTaxSummaryFlags(value: Record<string, unknown>): boolean {
+  return (
     typeof value.has_review_gaps === 'boolean' &&
     typeof value.export_requires_acknowledgement === 'boolean' &&
     isPositiveInt(value.limit) &&
-    Array.isArray(value.included) &&
-    value.included.every(isTaxDocumentItem) &&
-    Array.isArray(value.needs_review) &&
-    value.needs_review.every(isTaxDocumentItem) &&
-    Array.isArray(value.unassigned) &&
-    value.unassigned.every(isTaxDocumentItem) &&
     isTaxTruncatedFlags(value.truncated)
+  )
+}
+
+export function isTaxYearSummary(value: unknown): value is TaxYearSummary {
+  return (
+    isRecord(value) &&
+    hasTaxSummaryHeader(value) &&
+    hasTaxSummaryFlags(value) &&
+    isTaxDocumentList(value.included) &&
+    isTaxDocumentList(value.needs_review) &&
+    isTaxDocumentList(value.unassigned)
   )
 }
 
@@ -418,7 +456,7 @@ export function parseTaxExportFrameError(bodyText: string): { code: string; mess
 
 export function getTaxSummary(
   year: number,
-  options: { limit?: number; signal?: AbortSignal } = {},
+  options: { limit?: number; bucket?: TaxBucketKey; offset?: number; signal?: AbortSignal } = {},
 ): Promise<TaxYearSummary> {
   if (!Number.isInteger(year) || year < MIN_TAX_YEAR || year > MAX_TAX_YEAR) {
     return Promise.reject(
@@ -432,6 +470,10 @@ export function getTaxSummary(
   }
   const params = new URLSearchParams()
   if (options.limit != null) params.set('limit', String(options.limit))
+  if (options.bucket != null) {
+    params.set('bucket', options.bucket)
+    if (options.offset != null) params.set('offset', String(options.offset))
+  }
   const qs = params.toString()
   return requestJson(
     `${DOCUMENTS_API}/tax/${year}${qs ? `?${qs}` : ''}`,
