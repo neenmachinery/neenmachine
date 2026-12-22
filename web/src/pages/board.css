@@ -26,10 +26,29 @@
 
   @media (max-width: 700px), (pointer: coarse) {
     .board-canvas .excalidraw label.ToolIcon,
+    .board-canvas .excalidraw .undo-redo-buttons button,
     .board-canvas .excalidraw .App-bottom-bar button { min-width: 44px; min-height: 44px; }
   }
-  /* Zen mode slides these controls outside the desktop editor. Remove the hidden tab stops. */
-  .board-canvas .excalidraw .undo-redo-buttons.layer-ui__wrapper__footer-left--transition-bottom { display: none; }
+  /* Keep desktop undo/redo inside the viewport beside zoom controls instead of letting zen mode slide them below it. */
+  .board-canvas .excalidraw .undo-redo-buttons.layer-ui__wrapper__footer-left--transition-bottom {
+    transform: none;
+    margin-inline-start: 140px;
+    --color-surface-low: var(--color-toolbar);
+    --color-disabled: color-mix(in srgb, var(--color-fg) 45%, var(--color-toolbar));
+    box-shadow: none;
+  }
+  .board-canvas .excalidraw .undo-redo-buttons button {
+    width: auto;
+    height: auto;
+    min-width: 40px;
+    min-height: 40px;
+    color: var(--color-fg);
+  }
+  .board-canvas .excalidraw .undo-redo-buttons button:focus-visible {
+    outline: 2px solid var(--color-fg);
+    outline-offset: -2px;
+    box-shadow: none;
+  }
   .board-canvas .excalidraw .layer-ui__wrapper__footer-left--transition-left .visually-hidden { margin: 0; }
 
   @media (max-width: 700px) {
