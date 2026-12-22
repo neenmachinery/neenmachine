@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -42,6 +43,14 @@ from .keychain import default_key_adapter
 from .keys import KeyAdapter
 from .ocr import CancellableOCRBackend
 from .processor import ClassifierFn, DocumentProcessor
+from .reminders import (
+    DEFAULT_CATCH_UP_ATTEMPTS,
+    DEFAULT_CATCH_UP_RETRY_SECONDS,
+    ActivityIngestClient,
+    default_activity_client,
+    startup_catch_up,
+    validate_catch_up_params,
+)
 from .runner import (
     DEFAULT_ERROR_BACKOFF_SECONDS,
     DEFAULT_POLL_INTERVAL_SECONDS,
@@ -253,16 +262,82 @@ def _register_exception_handlers(application: FastAPI) -> None:
         )
 
 
+async def _stop_catch_up_task(
+    task: asyncio.Task[object],
+    *,
+    stop: asyncio.Event,
+    thread_stop: threading.Event,
+    timeout_seconds: float,
+) -> None:
+    thread_stop.set()
+    stop.set()
+    try:
+        await asyncio.wait_for(task, timeout=timeout_seconds)
+    except TimeoutError:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    except Exception as exc:  # noqa: BLE001 - content-free shutdown isolation
+        _LOG.warning(
+            "documents: startup_catch_up_shutdown_error error_type=%s",
+            type(exc).__name__,
+        )
+
+
+@asynccontextmanager
+async def _startup_catch_up_lifecycle(
+    app_instance: FastAPI,
+    *,
+    store: DocumentStore,
+    enabled: bool,
+    activity_client: ActivityIngestClient | None,
+    attempts: int,
+    retry_seconds: float,
+    stop_timeout_seconds: float,
+):
+    if not enabled or activity_client is None:
+        app_instance.state.reminder_catch_up_task = None
+        yield
+        return
+    catch_up_stop = asyncio.Event()
+    catch_up_thread_stop = threading.Event()
+    catch_up_task = asyncio.create_task(
+        startup_catch_up(
+            store,
+            catch_up_stop,
+            thread_stop=catch_up_thread_stop,
+            activity_client=activity_client,
+            attempts=attempts,
+            retry_seconds=retry_seconds,
+        )
+    )
+    app_instance.state.reminder_catch_up_task = catch_up_task
+    try:
+        yield
+    finally:
+        await _stop_catch_up_task(
+            catch_up_task,
+            stop=catch_up_stop,
+            thread_stop=catch_up_thread_stop,
+            timeout_seconds=stop_timeout_seconds,
+        )
+
+
 def create_app(
     *,
     key_adapter: KeyAdapter | None = None,
     db_path: Path | None = None,
     ocr_backend: CancellableOCRBackend | None = None,
     classifier: ClassifierFn | None = None,
+    activity_client: ActivityIngestClient | None = None,
+    reminder_catch_up_attempts: int = DEFAULT_CATCH_UP_ATTEMPTS,
+    reminder_catch_up_retry_seconds: float = DEFAULT_CATCH_UP_RETRY_SECONDS,
     poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
     error_backoff_seconds: float = DEFAULT_ERROR_BACKOFF_SECONDS,
     stop_timeout_seconds: float = DEFAULT_STOP_TIMEOUT_SECONDS,
 ) -> FastAPI:
+    validated_attempts, validated_retry_seconds = validate_catch_up_params(
+        reminder_catch_up_attempts, reminder_catch_up_retry_seconds
+    )
     adapter = key_adapter if key_adapter is not None else default_key_adapter()
     store = DocumentStore(key_adapter=adapter, db_path=db_path)
     processor = DocumentProcessor(
@@ -276,9 +351,16 @@ def create_app(
         error_backoff_seconds=error_backoff_seconds,
         stop_timeout_seconds=stop_timeout_seconds,
     )
+    # Only bind default loopback activity client for the standard service DB
+    # path (`db_path is None`); isolated test apps inject `activity_client`.
+    reminder_client = (
+        activity_client
+        if activity_client is not None
+        else (default_activity_client() if db_path is None else None)
+    )
 
     @asynccontextmanager
-    async def lifespan(_app: FastAPI):
+    async def lifespan(app_instance: FastAPI):
         await asyncio.to_thread(store.initialize)
         async with scheduled(manifest):
             readiness = await asyncio.to_thread(store.readiness)
@@ -287,7 +369,16 @@ def create_app(
             else:
                 _LOG.info("documents: runner_disabled readiness=%s", readiness)
             try:
-                yield
+                async with _startup_catch_up_lifecycle(
+                    app_instance,
+                    store=store,
+                    enabled=readiness == "ready",
+                    activity_client=reminder_client,
+                    attempts=validated_attempts,
+                    retry_seconds=validated_retry_seconds,
+                    stop_timeout_seconds=stop_timeout_seconds,
+                ):
+                    yield
             finally:
                 # A stop timeout is a lifespan failure, not a successful shutdown.
                 # The runner logs it and its daemon thread cannot hold up process exit.
@@ -303,6 +394,8 @@ def create_app(
     application.state.store = store
     application.state.processor = processor
     application.state.runner = runner
+    application.state.activity_client = reminder_client
+    application.state.reminder_catch_up_task = None
     install_guard(application, manifest.name)
     application.add_middleware(_PrivateResponseMiddleware)
     _register_exception_handlers(application)

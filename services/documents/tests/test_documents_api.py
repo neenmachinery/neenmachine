@@ -15,6 +15,7 @@ from starlette.datastructures import Headers
 
 DOCS = "/documents/api/documents"
 TRASH = "/documents/api/trash"
+TAX = "/documents/api/tax"
 MISSING = "doc_" + "0" * 32
 KEY = b"synthetic-r2-key-canary-12345678"
 FILENAME = "SYNTHETIC-FILENAME-CANARY.pdf"
@@ -79,6 +80,7 @@ def test_route_inventory_and_reads_do_not_mutate(vault):
     app, client = vault
     path = f"{DOCS}/{{id}}"
     trash = f"{TRASH}/{{id}}"
+    tax = f"{TAX}/{{year}}"
     assert {
         (method, route.path) for route in app.routes for method in route.methods
     } == {
@@ -93,6 +95,8 @@ def test_route_inventory_and_reads_do_not_mutate(vault):
         ("DELETE", path),
         ("POST", trash + "/restore"),
         ("DELETE", trash),
+        ("GET", tax),
+        ("GET", tax + "/export"),
     }
     for suffix in ("", "/raw", "/text"):
         _error(client.get(f"{DOCS}/{MISSING}{suffix}"), 404, "document_not_found")
@@ -437,6 +441,8 @@ def test_not_ready_gates_all_routes(tmp_path, mode):
             ("DELETE", path),
             ("POST", trash + "/restore"),
             ("DELETE", trash),
+            ("GET", f"{TAX}/2025"),
+            ("GET", f"{TAX}/2025/export"),
         ):
             _error(client.request(method, url), 503, code)
 
@@ -562,7 +568,54 @@ def test_corrupted_metadata_refuses_list_detail_and_text(vault, tmp_path):
             (doc_id,),
         )
     path = f"{DOCS}/{doc_id}"
-    for url in (DOCS, f"{DOCS}?q=quartz", path, f"{path}/text"):
+    for url in (
+        DOCS,
+        f"{DOCS}?q=quartz",
+        path,
+        f"{path}/text",
+        f"{TAX}/2025",
+        f"{TAX}/2025/export",
+    ):
         response = client.get(url)
         _error(response, 503, "vault_corrupted")
         assert TITLE not in response.text and OCR not in response.text
+
+
+def test_tax_routes_summary_export_methods_and_no_store(vault):
+    app, client = vault
+    doc_id = _seed(app)
+    version = client.get(f"{DOCS}/{doc_id}").json()["version"]
+    patched = client.patch(
+        f"{DOCS}/{doc_id}",
+        json={
+            "expected_version": version,
+            "category": "tax_receipt",
+            "tax_year": 2025,
+        },
+    )
+    assert patched.status_code == 200
+
+    summary = client.get(f"{TAX}/2025")
+    assert summary.status_code == 200
+    assert summary.headers["cache-control"] == "no-store"
+    body = summary.json()
+    assert body["counts"] == {"included": 1, "needs_review": 0, "unassigned": 0}
+    assert body["included"][0]["id"] == doc_id
+    assert FILENAME not in summary.text and OCR not in summary.text
+
+    exported = client.get(f"{TAX}/2025/export")
+    assert exported.status_code == 200
+    assert exported.headers["cache-control"] == "no-store"
+    assert exported.headers["content-type"] == "application/zip"
+    assert (
+        exported.headers["content-disposition"]
+        == 'attachment; filename="tax-packet-2025.zip"'
+    )
+    assert FILENAME.encode() not in exported.content
+    assert OCR.encode() not in exported.content
+
+    for method in ("POST", "PUT", "PATCH", "DELETE"):
+        _error(client.request(method, f"{TAX}/2025"), 405, "method_not_allowed")
+        _error(client.request(method, f"{TAX}/2025/export"), 405, "method_not_allowed")
+    _error(client.get(f"{TAX}/1969"), 422, "invalid_tax_year")
+    _error(client.get(f"{TAX}/2025/export?unknown=" + INVALID), 422, "invalid_query")

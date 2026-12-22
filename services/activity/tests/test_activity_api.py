@@ -1,5 +1,6 @@
 from contextlib import closing
 
+import pytest
 from fastapi.testclient import TestClient
 from nm_core.db import connect
 from nm_svc_activity import store
@@ -44,3 +45,106 @@ def test_kind_list_combines_with_search_source_and_cursor(tmp_path, monkeypatch)
         assert (
             client.get(route, params={"kind": "pr_opened,unknown"}).status_code == 400
         )
+
+
+@pytest.mark.parametrize(
+    ("kind", "external_id", "title", "extra"),
+    [
+        (
+            "document_failed",
+            "failed:doc_" + "a" * 32 + ":1",
+            "Document processing failed",
+            {"document_id": "doc_" + "a" * 32, "reason": "password_protected_pdf"},
+        ),
+        (
+            "expiry_due",
+            "expiry:doc_" + "b" * 32 + ":2:30d",
+            "Document expiry reminder due",
+            {
+                "document_id": "doc_" + "b" * 32,
+                "category": "passport",
+                "expiry_date": "2027-01-30",
+                "threshold": "30d",
+            },
+        ),
+        (
+            "tax_packet_due",
+            "tax:2026",
+            "Annual tax packet due",
+            {
+                "tax_year": 2026,
+                "included_count": 5,
+                "needs_review_count": 1,
+                "unassigned_count": 0,
+            },
+        ),
+    ],
+)
+def test_documents_ingest_kinds_dedupe_and_filter(
+    tmp_path, monkeypatch, kind, external_id, title, extra
+):
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    store.initialize()
+    payload = {
+        "source": "documents",
+        "kind": kind,
+        "title": title,
+        "occurred_at": "2027-01-10T14:00:00.000000Z",
+        "external_id": external_id,
+        "extra": extra,
+    }
+    with closing(TestClient(app)) as client:
+        route = "/activity/api/events"
+        first = client.post(route, json=payload)
+        duplicate = client.post(route, json={**payload, "title": "ignored"})
+        assert first.status_code == duplicate.status_code == 200
+        assert first.headers["cache-control"] == "no-store"
+        assert first.json()["created"] is True
+        assert duplicate.json() == {"id": first.json()["id"], "created": False}
+
+        listed = client.get(
+            route, params={"source": "documents", "kind": kind, "after": 0}
+        )
+        assert listed.status_code == 200
+        assert listed.headers["cache-control"] == "no-store"
+        [event] = listed.json()["events"]
+        assert event["source"] == "documents"
+        assert event["kind"] == kind
+        assert event["external_id"] == external_id
+        assert event["extra"] == extra
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"source": "documents", "kind": "unknown_kind"},
+        {"source": "agent", "kind": "expiry_due"},
+        {"source": "schedule", "kind": "document_failed"},
+        {
+            "source": "documents",
+            "kind": "tax_packet_due",
+            "extra": {"nested": {"a": 1}},
+        },
+        {
+            "source": "documents",
+            "kind": "expiry_due",
+            "extra": {"secret_token": "ghp_" + "a" * 30},
+        },
+    ],
+)
+def test_documents_ingest_rejects_invalid_kind_source_or_extra(
+    tmp_path, monkeypatch, body
+):
+    monkeypatch.setenv("NM_DATA_DIR", str(tmp_path))
+    store.initialize()
+    base = {
+        "source": "documents",
+        "kind": "expiry_due",
+        "title": "Document expiry reminder due",
+        "occurred_at": "2027-01-10T14:00:00.000000Z",
+        "external_id": "expiry:doc_" + "c" * 32 + ":1:7d",
+        "extra": {"document_id": "doc_" + "c" * 32},
+    }
+    with closing(TestClient(app)) as client:
+        resp = client.post("/activity/api/events", json={**base, **body})
+        assert resp.status_code == 422

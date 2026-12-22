@@ -10,6 +10,7 @@ const labels: ReadonlyMap<string, string> = new Map(Object.entries({
   artifact_uploaded: 'artifact uploaded',
   ticket_created: 'ticket created', ticket_status_changed: 'ticket status changed',
   ticket_commented: 'ticket comment', project_deleted: 'project deleted',
+  document_failed: 'document failed', expiry_due: 'document expiry due', tax_packet_due: 'tax packet due',
 }))
 
 export const kindLabel = (kind: string) => labels.get(kind) ?? kind.replaceAll('_', ' ')

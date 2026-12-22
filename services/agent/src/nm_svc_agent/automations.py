@@ -80,6 +80,13 @@ BUILTINS = (
         "name": "failure-alerts-accounts",
         "filter": {"source": "agent", "kinds": ["account_low"]},
     },
+    {
+        "name": "documents-reminders",
+        "filter": {
+            "source": "documents",
+            "kinds": ["expiry_due", "document_failed", "tax_packet_due"],
+        },
+    },
 )
 
 _SCHEMA = (
