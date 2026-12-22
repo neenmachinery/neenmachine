@@ -983,53 +983,51 @@ function withTimeout(promise, ms, message) {
   ]).finally(() => clearTimeout(timer))
 }
 
-// Owns one intercepted Playwright route with bounded start/completion waits, deterministic release,
-// and idempotent cleanup so a stalled or canceled request cannot hang CI or context.close().
+// Owns one intercepted Playwright route and drains its handler before context teardown.
 async function holdRoute(page, { url, match = () => true, respond, label = 'held route', timeout = heldRouteTimeoutMs }) {
   const started = Promise.withResolvers()
   const released = Promise.withResolvers()
   const completed = Promise.withResolvers()
-  let intercepted = false
-  let finished = false
+  const stopped = Promise.withResolvers()
+  let activeRoute = null
+  let responded = false
   let closed = false
-  let respondError = null
+  let respondFailure = null
   let cleanupPromise = null
 
   const handler = async (route) => {
-    if (closed || intercepted || !match(route.request())) {
+    if (closed || activeRoute || !match(route.request())) {
       await route.fallback().catch(() => {})
       return
     }
-    intercepted = true
+    activeRoute = route
     started.resolve(route.request())
     try {
       await released.promise
-      if (closed) {
-        await route.abort().catch(() => {})
-        return
-      }
-      await respond(route)
+      if (closed) return
+      await Promise.race([respond(route), stopped.promise])
+      responded = !closed
     } catch (error) {
-      if (!closed) respondError = error
-      await route.abort().catch(() => {})
+      if (!closed) respondFailure = { error }
     } finally {
-      finished = true
       completed.resolve()
     }
   }
 
   await page.route(url, handler)
 
-  const unroute = () => page.unroute(url, handler).catch(() => {})
-
-  const cleanup = (waitForFinish = true) => {
+  const cleanup = () => {
     if (cleanupPromise) return cleanupPromise
     closed = true
-    released.resolve()
     cleanupPromise = (async () => {
-      await unroute()
-      if (waitForFinish && intercepted && !finished) {
-        await withTimeout(completed.promise, timeout, `${label}: held route cleanup timed out after ${timeout}ms`).catch(() => {})
+      const abort = activeRoute && !responded ? activeRoute.abort() : null
+      const unroute = page.unroute(url, handler)
+      await withTimeout(Promise.allSettled([abort, unroute]), timeout, `${label}: abort/unroute timed out after ${timeout}ms`).catch(() => {})
+      // Abort may not settle an in-flight fulfill. End the handler's wait even then.
+      stopped.resolve()
+      released.resolve()
+      if (activeRoute) {
+        await withTimeout(completed.promise, timeout, `${label}: held route cleanup timed out after ${timeout}ms`)
       }
     })()
     return cleanupPromise
@@ -1040,23 +1038,21 @@ async function holdRoute(page, { url, match = () => true, respond, label = 'held
       try {
         return await withTimeout(started.promise, timeout, `${label}: held request did not start within ${timeout}ms`)
       } catch (error) {
-        await cleanup(true)
+        await cleanup()
         throw error
       }
     },
     async release() {
-      if (closed) return
+      if (closed) return cleanupPromise
       released.resolve()
       try {
-        if (intercepted) {
+        if (activeRoute) {
           await withTimeout(completed.promise, timeout, `${label}: held request did not complete within ${timeout}ms`)
         }
-      } catch (error) {
-        await cleanup(false)
-        throw error
+      } finally {
+        await cleanup()
       }
-      await cleanup(false)
-      if (respondError) throw respondError
+      if (respondFailure) throw respondFailure.error
     },
     cleanup,
   }
