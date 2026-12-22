@@ -38,7 +38,14 @@ from . import (
     tapback,
     watch_tools,
 )
-from ._main_replay import completed_turns, plan_stop, tool_identity, tool_status
+from ._main_replay import (
+    completed_turns,
+    cursor_group_end,
+    plan_stop,
+    tool_identity,
+    tool_status,
+    valid_approval_request_id,
+)
 from .conversations import key, now
 from .main_thread import (
     ReplyRefused,
@@ -487,7 +494,7 @@ def _track_history_identities(rows, seen):
     # The exact approval-history projection uses the enclosing message
     # id for each request row; request_id disambiguates those shadows.
     identities = [
-        (row["id"], row.get("request_id"))
+        (row["id"], valid_approval_request_id(row))
         if row.get("event") == "approval_request"
         else (row["id"], None)
         for row in rows
@@ -1592,6 +1599,7 @@ class MainThreadRunner:
         page = joined
         validator = joined["history_validator"]
         previous = None
+        pending_cursor = False
         while True:
             rows = page["messages"]
             _track_history_identities(rows, seen)
@@ -1603,8 +1611,16 @@ class MainThreadRunner:
                 or (previous is not None and before >= previous)
             ):
                 raise ThreadInvariant("invalid paging cursor")
-            if cursor is not None and any(row["id"] == cursor for row in rows):
-                break
+            if cursor is not None and (
+                pending_cursor or any(row["id"] == cursor for row in rows)
+            ):
+                retained = [row for p in reversed(pages) for row in p]
+                if (
+                    cursor_group_end(retained, cursor, complete=before is None)
+                    is not None
+                ):
+                    return retained
+                pending_cursor = True
             if before is None:
                 break
             previous = before

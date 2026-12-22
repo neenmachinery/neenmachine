@@ -7081,3 +7081,363 @@ def test_history_paging_overlap_page_still_fails_closed_on_invalid_page(
         )
 
     run_peer(tmp_path, test, CorruptOverlapPeer)
+
+
+def test_history_paging_detached_same_id_approval_shadow_fails_closed(tmp_path):
+    """A detached approval_request shadow reusing the durable cursor id after
+    a valid turn and budget event must fail closed instead of stopping paging
+    and silently discarding the intervening turn and budget warning."""
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        for i in range(2):
+            await main.enqueue(inbound(f"prior-{i}", stamp=i, channel="web"))
+        await runner_for(main, path).run(until_idle())
+        prior_cursor = (await main.checkpoint())["cursor"]
+        prior_messages = len(rows("SELECT id FROM messages"))
+
+        shadow_call = tool_use("c-shadow")["content"][0]["tool_call"]
+        peer.history.extend(
+            [
+                warning_row("detached-shadow-70", budget_snapshot(3_600_000), 70),
+                *main_wake("wake-between"),
+                {
+                    "id": prior_cursor,
+                    "role": "system",
+                    "event": "approval_request",
+                    "request_id": "req-detached-shadow",
+                    "tool_call": shadow_call,
+                    "delegated": False,
+                },
+            ]
+        )
+
+        peer.calls.clear()
+        await runner_for(main, path).run(until_idle())
+
+        checkpoint = await main.checkpoint()
+        assert checkpoint["block"] == "reconciliation_invalid"
+        assert checkpoint["cursor"] == prior_cursor
+        assert len(rows("SELECT id FROM messages")) == prior_messages
+        assert await main.warnings() == []
+
+    run_peer(tmp_path, test, MainPeer)
+
+
+def test_history_paging_completed_turns_rejects_detached_same_id_approval_shadow():
+    """Direct replay over [real cursor, budget event, complete turn, detached
+    same-id approval shadow] must fail closed rather than returning empty turns
+    and the old cursor."""
+    from nm_svc_agent import _main_replay
+
+    prior_cursor = "end-t1"
+    shadow_call = tool_use("c-shadow")["content"][0]["tool_call"]
+    history = [
+        *delivery_rows("t1", "d1"),
+        main_reply("t1", "first"),
+        main_end("t1"),
+        warning_row("detached-shadow-70", budget_snapshot(3_600_000), 70),
+        *delivery_rows("t2", "d2"),
+        main_reply("t2", "second"),
+        main_end("t2"),
+        {
+            "id": prior_cursor,
+            "role": "system",
+            "event": "approval_request",
+            "request_id": "req-detached-shadow",
+            "tool_call": shadow_call,
+            "delegated": False,
+        },
+    ]
+    with pytest.raises(main_thread.ThreadInvariant):
+        _main_replay.completed_turns(history, prior_cursor, "d2", True)
+
+
+def test_history_paging_detached_shadow_at_page_start_fails_closed_after_paging(
+    tmp_path,
+):
+    """When a detached same-id approval shadow lands at index 0 of the newest
+    page, paging continues to the preceding page and then rejects the detached
+    shadow fail-closed rather than accepting or silently dropping prior rows."""
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        for i in range(2):
+            await main.enqueue(inbound(f"prior-{i}", stamp=i, channel="web"))
+        await runner_for(main, path).run(until_idle())
+        prior_cursor = (await main.checkpoint())["cursor"]
+        prior_messages = len(rows("SELECT id FROM messages"))
+
+        shadow_call = tool_use("c-page0")["content"][0]["tool_call"]
+        # 6 prior rows + 6 new rows (warning + 5-row wake) = 12; shadow lands at
+        # index 12 (index 0 of newest 2-row page [12:14]).
+        peer.history.extend(
+            [
+                warning_row("detached-page0-70", budget_snapshot(3_600_000), 70),
+                *main_wake("wake-page0"),
+                {
+                    "id": prior_cursor,
+                    "role": "system",
+                    "event": "approval_request",
+                    "request_id": "req-page0-detached",
+                    "tool_call": shadow_call,
+                    "delegated": False,
+                },
+                {"id": "trailing-note", "role": "system", "content": []},
+            ]
+        )
+        assert len(peer.history) == 14
+        assert peer.history[12]["id"] == prior_cursor
+
+        peer.calls.clear()
+        await runner_for(main, path).run(until_idle())
+
+        cont_befores = [
+            params["before"]
+            for method, params in peer.calls
+            if method == "session_history"
+        ]
+        # Must fetch preceding page [10:12] before proving index-12 shadow is detached.
+        assert cont_befores == [12]
+        checkpoint = await main.checkpoint()
+        assert checkpoint["block"] == "reconciliation_invalid"
+        assert checkpoint["cursor"] == prior_cursor
+        assert len(rows("SELECT id FROM messages")) == prior_messages
+        assert await main.warnings() == []
+
+    run_peer(tmp_path, test, MainPeer)
+
+
+def test_history_paging_valid_adjacent_approval_lifecycle_group_across_pages(tmp_path):
+    """An interrupted turn whose durable cursor points to an assistant anchor
+    followed immediately by multiple adjacent same-id approval_request shadows
+    is paged back across page boundaries to the anchor, validated as one atomic
+    group, skips older pages, and projects the following budget event and turn."""
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        for i in range(2):
+            await main.enqueue(inbound(f"old-{i}", stamp=i, channel="web"))
+        await runner_for(main, path).run(until_idle())
+        assert len(peer.history) == 6
+
+        third = await main.enqueue(inbound("carrier-crash", stamp=2, channel="web"))
+        await main.claim_next()
+        await main.transition(third.id, "running")
+        peer.delivered.add(third.delivery_id)
+        peer.delivery_states[third.delivery_id] = "delivered"
+        t3 = f"delivery-{third.delivery_id}"
+        use_a = tool_use("c3a", "nm__nm_query", {"resource": "tickets.list"})
+        use_b = tool_use("c3b", "nm__nm_query", {"resource": "pages.list"})
+        carrier_id = f"carrier-{t3}"
+        peer.history.extend(
+            [
+                *delivery_rows(t3, third.delivery_id),
+                use_a,
+                use_b,
+                {
+                    "id": carrier_id,
+                    "role": "assistant",
+                    "content": [use_a["content"][0], use_b["content"][0]],
+                },
+                {
+                    "id": carrier_id,
+                    "role": "system",
+                    "event": "approval_request",
+                    "request_id": "c3a",
+                    "tool_call": use_a["content"][0]["tool_call"],
+                    "delegated": False,
+                },
+                {
+                    "id": carrier_id,
+                    "role": "system",
+                    "event": "approval_request",
+                    "request_id": "c3b",
+                    "tool_call": use_b["content"][0]["tool_call"],
+                    "delegated": False,
+                },
+            ]
+        )
+        assert len(peer.history) == 12
+
+        await runner_for(main, path).run(until_idle())
+        assert (await main.checkpoint())["block"] is None
+        assert (await main.checkpoint())["cursor"] == carrier_id
+
+        # 1. Idle re-replay: newest page [10:12] holds only the two approval shadows;
+        # paging continues one page to [8:10] to find the assistant anchor at index 9.
+        peer.calls.clear()
+        await runner_for(main, path).run(until_idle())
+        cont_befores = [
+            params["before"]
+            for method, params in peer.calls
+            if method == "session_history"
+        ]
+        assert cont_befores == [10]
+        assert (await main.checkpoint())["block"] is None
+        assert (await main.checkpoint())["cursor"] == carrier_id
+
+        # 2. A budget warning and a complete turn arrive after the atomic group.
+        fourth = await main.enqueue(inbound("after-group", stamp=3, channel="web"))
+        await main.claim_next()
+        await main.transition(fourth.id, "running")
+        peer.delivered.add(fourth.delivery_id)
+        peer.delivery_states[fourth.delivery_id] = "delivered"
+        t4 = f"delivery-{fourth.delivery_id}"
+        peer.history.extend(
+            [
+                warning_row("after-group-70", budget_snapshot(3_600_000), 70),
+                *delivery_rows(t4, fourth.delivery_id),
+                main_reply(t4, "projected after group"),
+                main_end(t4),
+            ]
+        )
+        assert len(peer.history) == 16
+
+        peer.calls.clear()
+        await runner_for(main, path).run(until_idle())
+        cont_befores = [
+            params["before"]
+            for method, params in peer.calls
+            if method == "session_history"
+        ]
+        # joined [14:16], then [12:14], [10:12] (shadows only), [8:10] (anchor at 9).
+        # Older pages [6:8]..[0:2] are never requested.
+        assert cont_befores == [14, 12, 10]
+        assert (await main.checkpoint())["block"] is None
+        assert (await main.checkpoint())["cursor"] == f"end-{t4}"
+        assert rows(
+            "SELECT reason FROM main_thread_terminals WHERE event_id=?", (fourth.id,)
+        ) == [{"reason": "completed"}]
+        replies = [
+            r["text"]
+            for r in rows(
+                "SELECT text FROM messages WHERE role='assistant' AND state IS NULL ORDER BY rowid"
+            )
+        ]
+        assert replies[-1] == "projected after group"
+        assert [w["percent"] for w in await main.warnings()] == [70]
+
+    run_peer(tmp_path, test, MainPeer)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "detached_after_valid_group",
+        "shadow_before_anchor_adjacent",
+        "shadow_before_anchor_detached",
+        "orphan_shadow_at_start",
+        "orphan_shadow_middle",
+        "non_assistant_anchor_with_shadow",
+        "duplicate_non_approval_anchor",
+        "duplicate_shadow_request_id",
+        "empty_shadow_request_id",
+        "missing_shadow_request_id",
+        "non_string_shadow_request_id",
+        "assistant_role_shadow",
+    ],
+)
+def test_history_paging_cursor_group_rejects_malformed_approval_shapes(case):
+    """Every detached, non-adjacent, preceding, orphan, non-assistant-anchored,
+    duplicate, or malformed same-id approval shadow fails closed."""
+    from nm_svc_agent import _main_replay
+
+    use = tool_use("c1", "nm__nm_query", {"resource": "tickets.list"})
+    call = use["content"][0]["tool_call"]
+    cursor = "carrier-1"
+    anchor = {"id": cursor, "role": "assistant", "content": [use["content"][0]]}
+    next_turn = [
+        *delivery_rows("t2", "d2"),
+        main_reply("t2", "after"),
+        main_end("t2"),
+    ]
+
+    def shadow(req_id="req-1", *, role="system"):
+        row = {
+            "id": cursor,
+            "event": "approval_request",
+            "request_id": req_id,
+            "tool_call": call,
+            "delegated": False,
+        }
+        if role is not None:
+            row["role"] = role
+        return row
+
+    if case == "detached_after_valid_group":
+        history = [anchor, shadow("req-1"), *next_turn, shadow("req-2")]
+    elif case == "shadow_before_anchor_adjacent":
+        history = [shadow("req-1"), anchor, *next_turn]
+    elif case == "shadow_before_anchor_detached":
+        history = [
+            shadow("req-1"),
+            {"id": "sep", "role": "system", "content": []},
+            anchor,
+            *next_turn,
+        ]
+    elif case == "orphan_shadow_at_start":
+        history = [shadow("req-1"), *next_turn]
+    elif case == "orphan_shadow_middle":
+        history = [
+            {"id": "sep", "role": "system", "content": []},
+            shadow("req-1"),
+            *next_turn,
+        ]
+    elif case == "non_assistant_anchor_with_shadow":
+        history = [main_end("t1") | {"id": cursor}, shadow("req-1"), *next_turn]
+    elif case == "duplicate_non_approval_anchor":
+        history = [anchor, *next_turn, {"id": cursor, "role": "system", "content": []}]
+    elif case == "duplicate_shadow_request_id":
+        history = [anchor, shadow("req-1"), shadow("req-1"), *next_turn]
+    elif case == "empty_shadow_request_id":
+        history = [anchor, shadow(""), *next_turn]
+    elif case == "missing_shadow_request_id":
+        bad = shadow("req-1")
+        del bad["request_id"]
+        history = [anchor, bad, *next_turn]
+    elif case == "non_string_shadow_request_id":
+        history = [anchor, shadow(123), *next_turn]
+    elif case == "assistant_role_shadow":
+        history = [anchor, shadow("req-1", role="assistant"), *next_turn]
+    else:
+        raise AssertionError(case)
+
+    with pytest.raises(main_thread.ThreadInvariant):
+        _main_replay.completed_turns(history, cursor, "d2", True)
+
+
+def test_history_paging_orphan_cursor_shadow_at_session_start_blocks(tmp_path):
+    """An orphan same-id approval shadow at index 0 of the entire session (no
+    non-approval anchor anywhere back to next_before=None) must fail closed."""
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        await main.enqueue(inbound("seed", stamp=0, channel="web"))
+        await runner_for(main, path).run(until_idle())
+        prior_cursor = (await main.checkpoint())["cursor"]
+
+        shadow_call = tool_use("c-orphan")["content"][0]["tool_call"]
+        # Replace history with an orphan shadow at index 0 + a new wake turn.
+        peer.history[:] = [
+            {
+                "id": prior_cursor,
+                "role": "system",
+                "event": "approval_request",
+                "request_id": "req-orphan",
+                "tool_call": shadow_call,
+                "delegated": False,
+            },
+            *main_wake("wake-orphan"),
+        ]
+
+        await runner_for(main, path).run(until_idle())
+        checkpoint = await main.checkpoint()
+        assert checkpoint["block"] == "reconciliation_invalid"
+        assert checkpoint["cursor"] == prior_cursor
+
+    run_peer(tmp_path, test, MainPeer)

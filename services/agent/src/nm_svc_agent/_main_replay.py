@@ -727,6 +727,67 @@ def _coalesce_chain(
     )
 
 
+def _is_approval_shadow(row: dict) -> bool:
+    return row.get("event") == "approval_request"
+
+
+def valid_approval_request_id(row: dict) -> str:
+    """Validate an `approval_request` history row and return its request_id."""
+    request_id = row.get("request_id")
+    if (
+        row.get("role") not in (None, "system")
+        or not isinstance(request_id, str)
+        or not 0 < len(request_id) <= 256
+    ):
+        raise ThreadInvariant("invalid approval request identity")
+    return request_id
+
+
+def cursor_group_end(
+    rows: Sequence[dict], cursor: str | None, *, complete: bool = True
+) -> int | None:
+    """Return the end index of the validated atomic cursor group in `rows`, or None.
+
+    A valid cursor group is one non-approval anchor row with `id == cursor`,
+    optionally followed immediately by contiguous `approval_request` shadows
+    sharing that `id` (with distinct valid `request_id`s) when the anchor is an
+    assistant row. Detached, non-adjacent, preceding, duplicate-anchor, or
+    orphan approval shadows fail closed with `ThreadInvariant`.
+
+    When `complete=False` (mid-paging), a contiguous prefix of valid approval
+    shadows starting at index 0 returns `None` so backward paging continues
+    until an older page supplies the adjacent anchor or proves detachment.
+    """
+    if cursor is None:
+        return None
+    matches = [i for i, row in enumerate(rows) if row["id"] == cursor]
+    if not matches:
+        return None
+    anchors: list[int] = []
+    shadow_requests: set[str] = set()
+    for i in matches:
+        row = rows[i]
+        if _is_approval_shadow(row):
+            request_id = valid_approval_request_id(row)
+            if request_id in shadow_requests:
+                raise ThreadInvariant("duplicate history identity")
+            shadow_requests.add(request_id)
+        else:
+            anchors.append(i)
+    if len(anchors) > 1:
+        raise ThreadInvariant("duplicate history identity")
+    if not anchors:
+        if not complete and matches == list(range(len(matches))):
+            return None
+        raise ThreadInvariant("detached cursor approval shadow")
+    anchor = anchors[0]
+    if matches != list(range(anchor, anchor + len(matches))):
+        raise ThreadInvariant("detached cursor approval shadow")
+    if shadow_requests and rows[anchor].get("role") != "assistant":
+        raise ThreadInvariant("invalid cursor approval anchor")
+    return matches[-1]
+
+
 def completed_turns(
     rows: Sequence[dict],
     cursor: str | None,
@@ -737,14 +798,7 @@ def completed_turns(
     """Coalesce an active head's predecessor with its adjacent steer-started
     successor chain into one deterministic CompositeTurn, holding the chain open
     while any mapped steer is still queued/unresolved or a successor is running."""
-    cursor_index = (
-        next(
-            (i for i in range(len(rows) - 1, -1, -1) if rows[i]["id"] == cursor),
-            None,
-        )
-        if cursor is not None
-        else None
-    )
+    cursor_index = cursor_group_end(rows, cursor, complete=True)
     replay_rows = rows[cursor_index + 1 :] if cursor_index is not None else rows
     *ended, last = _segments(replay_rows, active, idle, steers)
     _, tail_owner, _ = last
