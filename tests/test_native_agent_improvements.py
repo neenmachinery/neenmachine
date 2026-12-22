@@ -2482,9 +2482,8 @@ def test_no_direct_message_or_application_side_effects(monkeypatch):
 
     asyncio.run(within(check()))
 
-    # 5. No approval/rollback/apply MCP actions or HTTP mutation routes exist in S3.
+    # 5. No rollback/dismiss/merge MCP actions or direct HTTP approval/rollback routes exist.
     for forbidden in (
-        "improvement.approve",
         "improvement.rollback",
         "improvement.dismiss",
         "improvement.merge_result",

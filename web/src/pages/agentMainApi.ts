@@ -386,7 +386,7 @@ export const readRequestInboxDetail = (id: string, signal: AbortSignal) =>
 export const improvementTargetKinds = ['memory', 'skill', 'role', 'prompt', 'code'] as const
 export const improvementProposalStates = [
   'pending', 'needs_revision', 'blocked', 'blocked_engine_feature',
-  'approved', 'review_ready', 'applied', 'failed', 'rolled_back', 'dismissed',
+  'approved', 'applying', 'review_ready', 'applied', 'failed', 'rolled_back', 'dismissed',
 ] as const
 export const improvementFilterStates = ['pending', 'applied', 'failed', 'rolled_back', 'dismissed'] as const
 export const improvementCorrectionStates = ['pending', 'linked', 'resolved', 'dismissed'] as const
