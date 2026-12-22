@@ -38,7 +38,14 @@ from . import (
     tapback,
     watch_tools,
 )
-from ._main_replay import completed_turns, plan_stop, tool_identity, tool_status
+from ._main_replay import (
+    completed_turns,
+    cursor_group_end,
+    plan_stop,
+    tool_identity,
+    tool_status,
+    valid_approval_request_id,
+)
 from .conversations import key, now
 from .main_thread import (
     ReplyRefused,
@@ -487,7 +494,7 @@ def _track_history_identities(rows, seen):
     # The exact approval-history projection uses the enclosing message
     # id for each request row; request_id disambiguates those shadows.
     identities = [
-        (row["id"], row.get("request_id"))
+        (row["id"], valid_approval_request_id(row))
         if row.get("event") == "approval_request"
         else (row["id"], None)
         for row in rows
@@ -1320,14 +1327,14 @@ class MainThreadRunner:
         try:
             joined = await self._join(client, session)
             stream, idle, frames = _replay_status(joined, old_stream)
-            rows = await self._history(client, session, joined)
+            cursor = (await self.thread.checkpoint())["cursor"]
+            rows = await self._history(client, session, joined, cursor=cursor)
         except Rejected as exc:
             if _history_gap(exc):
                 raise Unavailable(
                     "active history unavailable", "history_state_unavailable"
                 ) from None
             raise
-        cursor = (await self.thread.checkpoint())["cursor"]
         active = await self.thread.active()
         steers = await self.thread.steers_for_head(active.id) if active else ()
         replay = completed_turns(
@@ -1587,24 +1594,35 @@ class MainThreadRunner:
         return status
 
     @staticmethod
-    async def _history(client, session, joined):
+    async def _history(client, session, joined, cursor=None):
         pages, seen = [], set()
         page = joined
         validator = joined["history_validator"]
         previous = None
+        pending_cursor = False
         while True:
             rows = page["messages"]
             _track_history_identities(rows, seen)
             pages.append(rows)
             before = page["next_before"]
-            if before is None:
-                break
-            if (
+            if before is not None and (
                 type(before) is not int
                 or before < 0
                 or (previous is not None and before >= previous)
             ):
                 raise ThreadInvariant("invalid paging cursor")
+            if cursor is not None and (
+                pending_cursor or any(row["id"] == cursor for row in rows)
+            ):
+                retained = [row for p in reversed(pages) for row in p]
+                if (
+                    cursor_group_end(retained, cursor, complete=before is None)
+                    is not None
+                ):
+                    return retained
+                pending_cursor = True
+            if before is None:
+                break
             previous = before
             page = await client.call(
                 "session_history",
