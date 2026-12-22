@@ -317,9 +317,9 @@ async function scenarios(browser, origin, viewport) {
   const engine = browser.browserType().name()
   const phone = viewport.width < 700
   const label = (name) => `${engine} ${viewport.width} ${name}`
-  const step = async (name, run, fixture) => {
+  const step = async (name, run, fixture, colorScheme = 'light') => {
     reset(fixture)
-    const { context, page, errors } = await open(browser, viewport, 'light', origin)
+    const { context, page, errors } = await open(browser, viewport, colorScheme, origin)
     try {
       await run(page)
       assert.deepEqual(await overflow(page), [], `${label(name)}: horizontal overflow`)
@@ -1076,7 +1076,46 @@ async function scenarios(browser, origin, viewport) {
     assert.notEqual(bg, 'transparent', 'jump button background must not be transparent')
     assert.ok(!/^rgba\([^)]*,\s*0\s*\)$/.test(bg), `jump button background is opaque (${bg})`)
     if (phone) {
-      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+      const waitForStableJumpGeometry = async () => {
+        await jump.waitFor({ state: 'visible' })
+        await page.evaluate(async () => {
+          const deadline = performance.now() + 3000
+          const snap = () => {
+            const hist = document.querySelector('.agent-history')
+            const btn = document.querySelector('button[aria-label="Jump to bottom"]')
+            if (!hist || !btn) return null
+            const h = hist.getBoundingClientRect()
+            const j = btn.getBoundingClientRect()
+            if (j.width <= 0 || j.height <= 0 || h.width <= 0 || h.height <= 0) return null
+            return [
+              Math.round(hist.scrollTop),
+              hist.clientHeight,
+              hist.scrollHeight,
+              Math.round(h.top),
+              Math.round(h.bottom),
+              Math.round(j.top),
+              Math.round(j.bottom),
+              Math.round(j.width),
+              Math.round(j.height),
+            ].join(':')
+          }
+          let prev = null
+          let stable = 0
+          while (performance.now() < deadline) {
+            await new Promise((resolve) => requestAnimationFrame(resolve))
+            const cur = snap()
+            if (cur && cur === prev) {
+              stable += 1
+              if (stable >= 2) return
+            } else {
+              prev = cur
+              stable = 0
+            }
+          }
+          throw new Error(`jump geometry did not stabilize within 3000ms (last=${prev})`)
+        })
+      }
+      await waitForStableJumpGeometry()
       const box = await jump.boundingBox()
       assert.ok(box && box.width >= 44 && box.height >= 44, `jump button is a 44x44 touch target (${box?.width}x${box?.height})`)
       const measureOverlap = () => page.evaluate(() => {
@@ -1100,8 +1139,8 @@ async function scenarios(browser, origin, viewport) {
       assert.deepEqual(atTop.intersecting, [], `jump button (${atTop.jumpTop}..${atTop.jumpBottom}) overlaps transcript content at top (historyBottom=${atTop.historyBottom}): ${JSON.stringify(atTop.intersecting)}`)
       assert.ok(atTop.jumpTop >= atTop.historyBottom - 1, `jump button top (${atTop.jumpTop}) must not intrude above transcript viewport bottom (${atTop.historyBottom})`)
       await history(page).evaluate((el) => { el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - 60) })
-      await page.waitForTimeout(150)
-      await jump.waitFor()
+      await waitForStableJumpGeometry()
+      assert.ok(await history(page).evaluate((el) => el.scrollTop > 0 && el.scrollHeight - el.clientHeight - el.scrollTop > 0), 'near-bottom scroll position stays above bottom')
       const nearBottom = await measureOverlap()
       assert.deepEqual(nearBottom.intersecting, [], `jump button (${nearBottom.jumpTop}..${nearBottom.jumpBottom}) overlaps last visible transcript text (historyBottom=${nearBottom.historyBottom}): ${JSON.stringify(nearBottom.intersecting)}`)
       assert.ok(nearBottom.jumpTop >= nearBottom.historyBottom - 1, `jump button top (${nearBottom.jumpTop}) must not intrude above transcript viewport bottom (${nearBottom.historyBottom})`)
@@ -1195,37 +1234,40 @@ async function scenarios(browser, origin, viewport) {
     assert.deepEqual(fx.writes, [])
   })
 
-  await step('tools panel (/agent?tools): opens via UI, validates panel, focus returns on close', async (page) => {
-    if (phone) {
-      await page.getByRole('button', { name: 'agent panels' }).focus()
+  for (const colorScheme of ['light', 'dark']) {
+    await step(`tools panel (/agent?tools, ${colorScheme}): opens via UI, validates panel, focus returns on close`, async (page) => {
+      assert.equal(await page.evaluate((scheme) => matchMedia(`(prefers-color-scheme: ${scheme})`).matches, colorScheme), true, `color scheme is ${colorScheme}`)
+      if (phone) {
+        await page.getByRole('button', { name: 'agent panels' }).focus()
+        await page.keyboard.press('Enter')
+        await page.getByRole('menuitem', { name: 'tools' }).focus()
+        await page.keyboard.press('Enter')
+      } else {
+        await page.getByRole('link', { name: 'tools' }).focus()
+        await page.keyboard.press('Enter')
+      }
+      await page.waitForFunction(() => document.activeElement?.id === 'agent-tools-title')
+      assert.equal(new URL(page.url()).searchParams.has('tools'), true, 'URL reflects /agent?tools')
+      assert.equal(await page.evaluate(() => getComputedStyle(document.activeElement).outlineOffset), '3px', 'tools heading ring keeps off its glyphs')
+      await page.getByRole('heading', { name: /tools\s+mcp servers/, level: 2 }).waitFor()
+      await page.getByRole('region', { name: 'mcp servers', exact: true }).waitFor()
+      await page.locator('li[data-server="nm"]').getByText('managed, read-only').waitFor()
+      assert.equal(await page.locator('li[data-server="nm"] button').count(), 0, 'nm is read-only with no action buttons')
+      await page.locator('li[data-server="docs"]').getByText('4 tools').waitFor()
+      await page.locator('li[data-server="docs"]').getByText('headers: Authorization').waitFor()
+      await page.locator('li[data-server="linear"]').getByText('oauth').waitFor()
+      assert.deepEqual(await overflow(page), [], `tools panel (${colorScheme}) overflow`)
+      assert.deepEqual(await fonts(page), [], `tools panel (${colorScheme}) fonts`)
+      const back = page.getByRole('button', { name: 'back to main agent' })
+      await back.focus()
       await page.keyboard.press('Enter')
-      await page.getByRole('menuitem', { name: 'tools' }).focus()
-      await page.keyboard.press('Enter')
-    } else {
-      await page.getByRole('link', { name: 'tools' }).focus()
-      await page.keyboard.press('Enter')
-    }
-    await page.waitForFunction(() => document.activeElement?.id === 'agent-tools-title')
-    assert.equal(new URL(page.url()).searchParams.has('tools'), true, 'URL reflects /agent?tools')
-    assert.equal(await page.evaluate(() => getComputedStyle(document.activeElement).outlineOffset), '3px', 'tools heading ring keeps off its glyphs')
-    await page.getByRole('heading', { name: /tools\s+mcp servers/, level: 2 }).waitFor()
-    await page.getByRole('region', { name: 'mcp servers', exact: true }).waitFor()
-    await page.locator('li[data-server="nm"]').getByText('managed, read-only').waitFor()
-    assert.equal(await page.locator('li[data-server="nm"] button').count(), 0, 'nm is read-only with no action buttons')
-    await page.locator('li[data-server="docs"]').getByText('4 tools').waitFor()
-    await page.locator('li[data-server="docs"]').getByText('headers: Authorization').waitFor()
-    await page.locator('li[data-server="linear"]').getByText('oauth').waitFor()
-    assert.deepEqual(await overflow(page), [], 'tools panel overflow')
-    assert.deepEqual(await fonts(page), [], 'tools panel fonts')
-    const back = page.getByRole('button', { name: 'back to main agent' })
-    await back.focus()
-    await page.keyboard.press('Enter')
-    await page.waitForFunction(() => !new URL(location.href).searchParams.has('tools'))
-    await page.waitForFunction((isPhone) => isPhone
-      ? document.activeElement?.getAttribute('aria-label') === 'agent panels'
-      : document.activeElement?.textContent === 'tools', phone)
-    assert.deepEqual(fx.writes, [])
-  })
+      await page.waitForFunction(() => !new URL(location.href).searchParams.has('tools'))
+      await page.waitForFunction((isPhone) => isPhone
+        ? document.activeElement?.getAttribute('aria-label') === 'agent panels'
+        : document.activeElement?.textContent === 'tools', phone)
+      assert.deepEqual(fx.writes, [])
+    }, undefined, colorScheme)
+  }
 }
 
 // Once per engine: the load-error composer line, and the 700/701 px split under a block.
