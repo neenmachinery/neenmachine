@@ -861,7 +861,7 @@ export function Component() {
         setFilter({ source: next, kind: nextKind === keyActivity ? null : nextKind })
       }} />
       <Select label="kind" value={kind} options={kindOptions} active={kind !== keyActivity} onValueChange={next => setFilter({ kind: next === keyActivity ? null : next })} />
-      {(source || kind !== keyActivity) && <Button className="ghost h-auto min-w-control min-h-control px-[6px] py-0 font-normal wrap-anywhere" compact onClick={e => {
+      {(source || kind !== keyActivity) && <Button className="ghost h-auto min-w-control min-h-control px-[6px] py-0 font-normal wrap-anywhere" onClick={e => {
         // The button goes away: focus moves to the first filter, not the page.
         e.currentTarget.parentElement?.querySelector('button')?.focus()
         setFilter({ source: null, kind: null })

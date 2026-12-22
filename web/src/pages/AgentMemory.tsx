@@ -1137,7 +1137,7 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
                 {kind.name} <span className="font-normal text-muted tabular-nums">{kind.matchCount}</span>
               </h2>
               {kind.description && <span className="min-w-0 text-xs text-muted wrap-anywhere max-[700px]:hidden">{kind.description}</span>}
-              {kind.addable && <Button compact ref={(el) => registerAddButton(kind.key, el)}
+              {kind.addable && <Button ref={(el) => registerAddButton(kind.key, el)}
                 className={headerAddButtonStyle}
                 aria-pressed={!!addingHere}
                 aria-controls={addingHere ? `memory-add-${kind.key}` : undefined}

@@ -46,11 +46,3 @@ test('Button blocks duplicate presses while busy and invokes onClick when idle',
   expect(clicks).toBe(1)
   expect(prevented).toBe(false)
 })
-
-test('Button compact prop stays intact without dropping aria-busy', () => {
-  const html = renderButton(<Button compact busy>retry</Button>)
-  expect(html).toContain('aria-busy="true"')
-  expect(html).toContain('aria-disabled="true"')
-  expect(html).toContain('h-control')
-  expect(html).not.toContain('data-ui="button"')
-})

@@ -65,7 +65,7 @@ function Conflict({ what, editing, reloaded = false, onReload, children }: { wha
     <Note tone="warn" className={conflictStyle} role="alert">
       {reloaded ? <p>loaded the current {what}. review it before saving your draft.</p>
         : <p>this {what} changed since you opened it. {editing ? 'your draft is kept.' : 'reload it, then try again.'}</p>}
-      {!reloaded && <Button compact type="button" onClick={onReload}>reload current</Button>}
+      {!reloaded && <Button type="button" onClick={onReload}>reload current</Button>}
       {reloaded && children}
     </Note>
   )
@@ -155,9 +155,9 @@ export function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { proje
         <Audit value={project} />
         <Actions>
           <Link data-primitive="" className={`${buttonStyle} button primary h-control`} to={tickets}>open tickets</Link>
-          <Button compact ref={editButton} type="button" onClick={() => setMode('edit')}>edit</Button>
-          <Button compact busy={writes.busy} onClick={() => void patch({ archived: !project.archived }, undefined, `${project.archived ? 'unarchive' : 'archive'} the project`)}>{writes.busy ? project.archived ? 'unarchiving…' : 'archiving…' : project.archived ? 'unarchive' : 'archive'}</Button>
-          <Button compact type="button" className="danger" aria-haspopup="dialog" onClick={(event) => openDialog(event, () => setMode('delete'))}>move to trash</Button>
+          <Button ref={editButton} type="button" onClick={() => setMode('edit')}>edit</Button>
+          <Button busy={writes.busy} onClick={() => void patch({ archived: !project.archived }, undefined, `${project.archived ? 'unarchive' : 'archive'} the project`)}>{writes.busy ? project.archived ? 'unarchiving…' : 'archiving…' : project.archived ? 'unarchive' : 'archive'}</Button>
+          <Button type="button" className="danger" aria-haspopup="dialog" onClick={(event) => openDialog(event, () => setMode('delete'))}>move to trash</Button>
         </Actions>
         {writes.conflict && <Conflict what="project" editing={false} onReload={() => void reload().then(() => { writes.reset(); landOnEdit() })} />}
         <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{writes.error}</p>
@@ -213,7 +213,7 @@ function ProjectOverview({ project, reload, focus }: { project: Project; reload:
       {unassigned.items.map((ticket) => <li key={ticket.id}><Link to={`/tasks?view=tickets&project=${encodeURIComponent(project.key)}&arc=none&id=${encodeURIComponent(ticket.key)}`}>
         <StatusGlyph status={ticket.status} /><span className="font-mono text-2xs shrink-0 text-muted font-normal">{ticket.key}</span><span className="row-title wrap-anywhere">{ticket.title}</span>
       </Link></li>)}
-    </ul> : tickets.isError ? <p className="font-medium" role="alert">{failure(tickets.error)} <Button compact onClick={() => void tickets.refetch()}>retry</Button></p>
+    </ul> : tickets.isError ? <p className="font-medium" role="alert">{failure(tickets.error)} <Button onClick={() => void tickets.refetch()}>retry</Button></p>
       : <p className="text-muted mt-[1.25rem] mb-0 mx-0">{tickets.isPending ? 'loading tickets…' : 'no unassigned tickets.'}</p>}
   </>
 }
@@ -241,13 +241,13 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: 
   const writes = useWrites('arc', () => setArc('gone'), trashQuery)
   const ticketUrl = (id?: string) => `/tasks?${query({ view: 'tickets', project: project.key, arc: arcId, id })}`
   useEffect(() => { if (ready(arc) && arc.project.key !== project.key) onMismatch() }, [arc, project.key])
-  if (arcId === NEW) return <div className={panelStyle}><Button compact type="button" className="ghost -mt-[4px] mb-[12px] mx-0" onClick={onBack}>back to project</Button>
+  if (arcId === NEW) return <div className={panelStyle}><Button type="button" className="ghost -mt-[4px] mb-[12px] mx-0" onClick={onBack}>back to project</Button>
     <ArcForm project={project} onSaved={(saved) => {
       notice.success(`created arc ${saved.title}.`)
       void setUrlParams({ arc: saved.id })
       onChanged()
     }} /></div>
-  if (!ready(arc)) return <div className={panelStyle}><Button compact type="button" className="ghost -mt-[4px] mb-[12px] mx-0" onClick={onBack}>back to project</Button>
+  if (!ready(arc)) return <div className={panelStyle}><Button type="button" className="ghost -mt-[4px] mb-[12px] mx-0" onClick={onBack}>back to project</Button>
     <Loading value={arc} what="this arc" q={trashQuery} seen={seen} keyed={false} restoreLabel={title.current ? undefined : `check ${project.key} in trash`} /></div>
 
   const patch = (fields: object, clear?: () => void) => writes.run(async () => {
@@ -268,7 +268,7 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: 
   // The page is in queue order, so only the last loaded group can be partial.
   const partial = loaded?.has_more ? loaded.items.at(-1)?.status : undefined
   return <div className={panelStyle}>
-    <Button compact type="button" className="ghost -mt-[4px] mb-[12px] mx-0" onClick={onBack}>back to project</Button>
+    <Button type="button" className="ghost -mt-[4px] mb-[12px] mx-0" onClick={onBack}>back to project</Button>
     <p className="event-kind mb-2 mt-0 flex items-center gap-2 font-mono text-2xs font-medium text-muted"><ArcStatusGlyph status={arc.status} /> arc <span className="font-mono text-2xs shrink-0 text-muted font-normal">{project.key}</span></p>
     {mode === 'edit' ? <>
       {writes.conflict && <Conflict what="arc" editing reloaded={writes.conflict === 'reloaded'} onReload={reloadCurrent} />}
@@ -289,8 +289,8 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: 
             </Link></li>)}</ul>
           </section>)}</div> : <p className="text-muted mt-[1.25rem] mb-0 mx-0">no tickets in this arc.</p>}
       {tickets && !('error' in tickets) && tickets.has_more && <Link className="inline-block mt-[12px]" to={ticketUrl()}>view all tickets</Link>}
-      <Actions><Button compact ref={editButton} type="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</Button>
-        <Button compact className="danger" busy={writes.busy}
+      <Actions><Button ref={editButton} type="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</Button>
+        <Button className="danger" busy={writes.busy}
           onClick={() => void writes.run(async () => onTrashed(await moveToTrash(`${arcPath(arc.id)}?version=${arc.version}`)), 'move the arc to trash')}>{writes.busy ? 'moving to trash…' : 'move to trash'}</Button></Actions>
       {writes.conflict && <Conflict what="arc" editing={false} onReload={reloadCurrent} />}
       <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{writes.error}</p>
@@ -366,7 +366,7 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
         {deleted ? <Note tone="warn" className={conflictStyle} role="status"><p>{ticket.key} was moved to trash elsewhere, so it cannot be saved. your draft stays in the form: <RestoreFromTrash q={ticket.key} /> to save it, or copy it into a new ticket.</p></Note>
           : !writes.conflict && serverVersion > ticket.version && <Note tone="warn" className={conflictStyle} role="status">
             <p>newer server version available. your draft is kept; reload the server version to review the difference.</p>
-            <Button compact type="button" onClick={reloadCurrent}>reload current</Button>
+            <Button type="button" onClick={reloadCurrent}>reload current</Button>
           </Note>}
       </> : <>
         <h2>{ticket.title}</h2>
@@ -390,8 +390,8 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
         )}
         <Audit value={ticket} />
         <Actions>
-          <Button compact ref={editButton} type="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</Button>
-          <Button compact className="danger" busy={writes.busy}
+          <Button ref={editButton} type="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</Button>
+          <Button className="danger" busy={writes.busy}
             onClick={() => void writes.run(async () => onDeleted(await moveToTrash(`${ticketPath(ticket.key)}?version=${ticket.version}`)), 'move the ticket to trash')}>{writes.busy ? 'moving to trash…' : 'move to trash'}</Button>
         </Actions>
       </>}
@@ -478,8 +478,8 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
         <label className="sr-only" htmlFor={`comment-${ticket.id}`}>comment</label>
         <textarea ref={textarea} id={`comment-${ticket.id}`} data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-mono text-base text-fg placeholder:text-muted [@media(max-width:700px)]:text-input-touch pointer-coarse:text-input-touch focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" rows={3} required placeholder="add a comment (markdown)" value={draft.body} onChange={(event) => draft.change(event.target.value)} />
         <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{draft.error}</p>
-        <div className="flex items-center gap-3"><Button compact type="submit" disabled={!draft.body.trim()}>comment</Button>
-          {draft.body && <Button compact type="button" className="ghost" onClick={() => draft.change('')}>discard draft</Button>}</div>
+        <div className="flex items-center gap-3"><Button type="submit" disabled={!draft.body.trim()}>comment</Button>
+          {draft.body && <Button type="button" className="ghost" onClick={() => draft.change('')}>discard draft</Button>}</div>
       </form>
     </section>
   )
@@ -526,8 +526,8 @@ export function DocPanel({ docId, item, onChanged, onDeleted }: { docId: string;
         {writes.conflict && <Conflict what="doc" editing={false} onReload={reloadCurrent} />}
         <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{writes.error}</p>
         <Actions>
-          <Button compact ref={editButton} type="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</Button>
-          <Button compact className="danger" busy={writes.busy}
+          <Button ref={editButton} type="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</Button>
+          <Button className="danger" busy={writes.busy}
             onClick={() => void writes.run(async () => onDeleted(await moveToTrash(`${docPath(doc.id)}?${new URLSearchParams({ updated_at: doc.updated_at })}`)), 'move the doc to trash')}>{writes.busy ? 'moving to trash…' : 'move to trash'}</Button>
         </Actions>
       </>}

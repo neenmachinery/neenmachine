@@ -177,14 +177,14 @@ export function ArcForm({ arc, project, busy, error, formRef, onSubmit, onCancel
         {arcStatuses.map((status) => <option key={status} value={status}>{statusName(status)}</option>)}
       </select></div>
     <div className="grid min-w-0 gap-1.5"><div className="flex justify-between gap-4 font-mono text-2xs font-medium text-muted"><label htmlFor="arc-description">description <span className="text-muted font-normal">markdown</span></label>
-      <span className="flex gap-[2px] [&_.button]:h-(--spacing-target-coarse) [&_.button]:px-[6px] [&_.button]:text-2xs/[15px] pointer-coarse:[&_.button]:px-[12px] pointer-coarse:[&_.button]:text-(length:--text-base)"><Button compact type="button" className="ghost" aria-pressed={!preview} onClick={() => setPreview(false)}>write</Button>
-        <Button compact type="button" className="ghost" aria-pressed={preview} onClick={() => setPreview(true)}>preview</Button></span></div>
+      <span className="flex gap-[2px] [&_.button]:h-(--spacing-target-coarse) [&_.button]:px-[6px] [&_.button]:text-2xs/[15px] pointer-coarse:[&_.button]:px-[12px] pointer-coarse:[&_.button]:text-(length:--text-base)"><Button type="button" className="ghost" aria-pressed={!preview} onClick={() => setPreview(false)}>write</Button>
+        <Button type="button" className="ghost" aria-pressed={preview} onClick={() => setPreview(true)}>preview</Button></span></div>
       <textarea id="arc-description" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-mono text-base text-fg placeholder:text-muted [@media(max-width:700px)]:text-input-touch pointer-coarse:text-input-touch focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="description" rows={10} maxLength={20_000} value={description} onChange={draft.input} hidden={preview} />
       {preview && (description ? <div className="min-h-[8rem] px-[12px] border border-line-control rounded-control"><Markdown text={description} /></div> : <p className="text-muted mt-[1.25rem] mb-0 mx-0">nothing to preview.</p>)}</div>
     </fieldset>
     <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{error ?? writes.error}</p>
     <div className="flex items-center gap-3"><Button type="submit" className="primary" busy={pending} disabled={!!draft.stale}>{pending ? 'saving…' : arc ? 'save' : 'create arc'}</Button>
-      {onCancel && !draft.stale && <Button compact type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}</div>
+      {onCancel && !draft.stale && <Button type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}</div>
   </form>
 }
 
@@ -274,7 +274,7 @@ export function ProjectForm({ project, busy, error, formRef, onSubmit, onCancel,
       <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{error ?? writes.error}</p>
       <div className="flex items-center gap-3">
         <Button type="submit" className="primary" busy={pending} disabled={!!draft.stale}>{pending ? 'saving…' : project ? 'save' : 'create project'}</Button>
-        {onCancel && !draft.stale && <Button compact type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}
+        {onCancel && !draft.stale && <Button type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}
       </div>
     </form>
   )
@@ -400,7 +400,7 @@ export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, 
       <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{error ?? writes.error}</p>
       <div className="flex items-center gap-3">
         <Button type="submit" className="primary" busy={pending} disabled={gone || !!draft.stale || !chosenProject || !!projects && !projects.some(item => item.key === chosenProject)}>{pending ? 'saving…' : ticket ? 'save' : 'create ticket'}</Button>
-        {onCancel && !draft.stale && <Button compact type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}
+        {onCancel && !draft.stale && <Button type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}
       </div>
     </form>
   )
@@ -443,8 +443,8 @@ export function DocForm({ doc, project, busy, error, formRef, onSubmit, onCancel
         <div className="flex justify-between gap-4 font-mono text-2xs font-medium text-muted">
           <label htmlFor="doc-body">body <span className="text-muted font-normal">markdown</span></label>
           <span className="flex gap-[2px] [&_.button]:h-(--spacing-target-coarse) [&_.button]:px-[6px] [&_.button]:text-2xs/[15px] pointer-coarse:[&_.button]:px-[12px] pointer-coarse:[&_.button]:text-(length:--text-base)">
-            <Button compact type="button" className="ghost" aria-pressed={!preview} onClick={() => setPreview(false)}>write</Button>
-            <Button compact type="button" className="ghost" aria-pressed={preview} onClick={() => setPreview(true)}>preview</Button>
+            <Button type="button" className="ghost" aria-pressed={!preview} onClick={() => setPreview(false)}>write</Button>
+            <Button type="button" className="ghost" aria-pressed={preview} onClick={() => setPreview(true)}>preview</Button>
           </span>
         </div>
         {/* Hidden, not removed, so the draft and its undo history stay. */}
@@ -455,7 +455,7 @@ export function DocForm({ doc, project, busy, error, formRef, onSubmit, onCancel
       <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{error ?? writes.error}</p>
       <div className="flex items-center gap-3">
         <Button type="submit" className="primary" busy={pending} disabled={!!draft.stale}>{pending ? 'saving…' : doc ? 'save' : 'create doc'}</Button>
-        {onCancel && !draft.stale && <Button compact type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}
+        {onCancel && !draft.stale && <Button type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}
       </div>
     </form>
   )
@@ -468,8 +468,8 @@ export function TaskDraftGuard({ navigation, clear, flush }: DraftGuard) {
     initialFocus="cancel" onOpenChange={navigation.cancel} finalFocus={navigation.finalFocus}>
     {(cancel, complete) => <div className="actions flex flex-wrap items-center gap-1.5 gap-[6px] mt-[16px] mb-0 mx-0">
       {cancel}
-      <Button compact type="button" className="ghost" onClick={() => complete(navigation.proceed(clear))}>discard</Button>
-      <Button compact type="button" className="primary" onClick={() => complete(navigation.proceed(flush))}>leave and keep draft</Button>
+      <Button type="button" className="ghost" onClick={() => complete(navigation.proceed(clear))}>discard</Button>
+      <Button type="button" className="primary" onClick={() => complete(navigation.proceed(flush))}>leave and keep draft</Button>
     </div>}
   </Dialog>
 }
