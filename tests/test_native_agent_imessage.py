@@ -2771,3 +2771,598 @@ def test_nm283_s2_contract_relocation_and_release_media_schema():
         assert (
             db.execute("SELECT COUNT(*) FROM imessage_release_media").fetchone()[0] == 1
         )
+
+
+class MultipartFakeLinq(FakeLinq):
+    """Stateful fake Linq supporting pre-upload create/PUT/DELETE and multipart
+    message POSTs with idempotency-key deduplication and injected faults."""
+
+    def __init__(self, clock):
+        super().__init__()
+        self.clock = clock
+        self.create_calls = []  # (attachment_id, payload)
+        self.put_calls = []  # (attachment_id, bytes)
+        self.delete_calls = []  # attachment_id
+        self.multipart_posts = []  # every POST (key, chat_id, parts, reply_to)
+        self.multipart_sent = {}  # key -> (message_id, chat_id, parts, reply_to)
+        self.create_errors = []  # queued (status, payload) or Exception for POST /attachments
+        self.put_errors = []  # queued (status, payload) or Exception for PUT upload
+        self.post_errors = []  # queued (status, payload) or Exception for POST /messages
+        self.lose_post_responses = 0
+        self._att_seq = 0
+
+    def __call__(self, method, target, body, headers, deadline=None, host=None):
+        path = target.split("?")[0]
+        if host is not None:
+            assert method == "PUT" and "Authorization" not in headers
+            att_id = path.rsplit("/", 1)[-1]
+            if self.put_errors:
+                err = self.put_errors.pop(0)
+                if isinstance(err, Exception):
+                    raise err
+                status, payload = err
+                data = (
+                    payload
+                    if isinstance(payload, bytes)
+                    else json.dumps(payload).encode()
+                )
+                return status, {}, data
+            self.put_calls.append((att_id, body))
+            return 200, {}, b""
+        path = path.removeprefix("/api/partner/v3")
+        if method == "POST" and path == "/attachments":
+            if self.create_errors:
+                err = self.create_errors.pop(0)
+                if isinstance(err, Exception):
+                    raise err
+                status, payload = err
+                return status, {}, json.dumps(payload).encode()
+            sent = json.loads(body)
+            self._att_seq += 1
+            att_id = f"a77ac400-1111-4222-8333-{self._att_seq:012d}"
+            self.create_calls.append((att_id, sent))
+            expires = self.clock() + timedelta(minutes=15)
+            return (
+                201,
+                {},
+                json.dumps(
+                    {
+                        "attachment_id": att_id,
+                        "upload_url": f"https://uploads.example.test/up/{att_id}?sig=ok",
+                        "http_method": "PUT",
+                        "expires_at": expires.isoformat().replace("+00:00", "Z"),
+                        "required_headers": {
+                            "Content-Type": sent["content_type"],
+                            "Content-Length": str(sent["size_bytes"]),
+                        },
+                    }
+                ).encode(),
+            )
+        if method == "DELETE" and path.startswith("/attachments/"):
+            att_id = path.rsplit("/", 1)[-1]
+            self.delete_calls.append(att_id)
+            return 204, {}, b""
+        if method == "POST" and path.endswith("/messages"):
+            if self.post_errors:
+                err = self.post_errors.pop(0)
+                if isinstance(err, Exception):
+                    raise err
+                status, payload = err
+                return status, {}, json.dumps(payload).encode()
+            chat_id = path.split("/")[2]
+            payload = json.loads(body)["message"]
+            key = payload["idempotency_key"]
+            parts = payload["parts"]
+            reply_to = (payload.get("reply_to") or {}).get("message_id")
+            self.multipart_posts.append((key, chat_id, parts, reply_to))
+            if key not in self.multipart_sent:
+                msg_id = str(uuid5(NAMESPACE_URL, f"mp:{key}"))
+                self.multipart_sent[key] = (msg_id, chat_id, parts, reply_to)
+            else:
+                msg_id = self.multipart_sent[key][0]
+            if self.lose_post_responses > 0:
+                self.lose_post_responses -= 1
+                raise TimeoutError("lost response after Linq accepted")
+            return (
+                200,
+                {},
+                json.dumps({"chat_id": chat_id, "message": {"id": msg_id}}).encode(),
+            )
+        return super().__call__(method, target, body, headers, deadline)
+
+
+def _legacy_pre_nm283_outbox_next():
+    """Exact copy of pre-NM-283 _OUTBOX query for rollback-safety assertions."""
+    sql = """SELECT * FROM (
+        SELECT o.id,o.event_id,e.external_thread,o.payload,e.format,e.verbosity,
+            e.max_chunk_chars,NULL AS media,NULL AS artifact_id,NULL AS name,
+            NULL AS mime,NULL AS size,r.reaction,
+            CASE WHEN r.id IS NOT NULL THEN e.external_message_id END AS reply_to,
+            coalesce(o.created_at,'') AS at,0 AS rank,o.seq,o.acknowledged_at AS acked
+        FROM main_thread_outbound o JOIN main_thread_events e ON e.id=o.event_id
+        LEFT JOIN main_thread_reactions r ON r.id=o.reaction_id
+        WHERE o.channel='imessage'
+        UNION ALL
+        SELECT id,NULL,NULL,text,:format,:verbosity,0,NULL,NULL,NULL,NULL,NULL,NULL,
+            reply_to,created_at,0,seq,acknowledged_at
+        FROM main_thread_messages
+        UNION ALL
+        SELECT a.id,NULL,NULL,'attached '||a.name,:format,:verbosity,0,a.id,
+            a.artifact_id,a.name,a.mime,a.size,NULL,m.reply_to,m.created_at,1,a.seq,
+            a.acknowledged_at
+        FROM main_thread_message_media a JOIN main_thread_messages m ON m.id=a.message_id
+    ) WHERE acked IS NULL ORDER BY at,rank,seq LIMIT 1"""
+    with closing(connect("agent")) as db, transaction(db):
+        return db.execute(
+            sql,
+            {
+                "format": main_thread.MESSAGE_PRESENTATION.format,
+                "verbosity": main_thread.MESSAGE_PRESENTATION.verbosity,
+            },
+        ).fetchone()
+
+
+def test_nm283_s3_pure_multipart_request_construction_and_linq_send_multipart():
+    """NM-283 S3: pure multipart payload builder and Linq.send_multipart enforce
+    exact UTF-16, 100-part, UUID, and idempotency-key contracts while leaving
+    legacy send_text/send_media untouched."""
+    a1 = "11111111-1111-4111-8111-111111111111"
+    a2 = "22222222-2222-4222-8222-222222222222"
+    rel_key = imessage.release_idempotency_key("rel-abc")
+    assert rel_key == imessage.idempotency_key("rel-abc", 0)
+    assert "rel-abc" not in rel_key
+
+    body = imessage.build_multipart_message_body(
+        "first\n\nsecond", (a1, a2), rel_key, reply_to=MESSAGE
+    )
+    assert body == {
+        "message": {
+            "parts": [
+                {"type": "text", "value": "first\n\nsecond"},
+                {"type": "media", "attachment_id": a1},
+                {"type": "media", "attachment_id": a2},
+            ],
+            "idempotency_key": rel_key,
+            "reply_to": {"message_id": MESSAGE},
+        }
+    }
+    # No reply_to key when omitted.
+    assert (
+        "reply_to"
+        not in imessage.build_multipart_message_body("ok", (), rel_key)["message"]
+    )
+
+    # Exact boundaries: 10_000 UTF-16 units OK, 10_001 rejected; 99 media OK, 100 rejected.
+    assert imessage.build_multipart_message_body("😀" * 5000, (), rel_key)
+    with pytest.raises(ValueError, match="text length out of range"):
+        imessage.build_multipart_message_body("😀" * 5000 + "a", (), rel_key)
+    with pytest.raises(ValueError, match="text length out of range"):
+        imessage.build_multipart_message_body("", (), rel_key)
+
+    uuids_99 = tuple(f"11111111-1111-4111-8111-{i:012d}" for i in range(99))
+    built_99 = imessage.build_multipart_message_body("ok", uuids_99, rel_key)
+    assert len(built_99["message"]["parts"]) == 100
+    with pytest.raises(ValueError, match="too many message parts"):
+        imessage.build_multipart_message_body("ok", (*uuids_99, a1), rel_key)
+    with pytest.raises(ValueError, match="attachment ids must be UUIDs"):
+        imessage.build_multipart_message_body("ok", ("not-a-uuid",), rel_key)
+    with pytest.raises(ValueError, match="reply_to must be a UUID"):
+        imessage.build_multipart_message_body("ok", (), rel_key, reply_to="bad")
+
+    # Linq.send_multipart enforces GET-only SendDisabled and sends exact body.
+    clock = Clock()
+    linq = MultipartFakeLinq(clock)
+    ro_client = Linq(config(), transport=linq, sleep=lambda _: None, allow_send=False)
+    with pytest.raises(SendDisabled):
+        ro_client.send_multipart(CHAT, "hi", (a1,), rel_key)
+    rw_client = Linq(config(), transport=linq, sleep=lambda _: None)
+    msg_id = rw_client.send_multipart(
+        CHAT, "hi\n\nbye", (a1, a2), rel_key, reply_to=MESSAGE
+    )
+    assert msg_id == linq.multipart_sent[rel_key][0]
+    assert linq.multipart_posts == [
+        (
+            rel_key,
+            CHAT,
+            [
+                {"type": "text", "value": "hi\n\nbye"},
+                {"type": "media", "attachment_id": a1},
+                {"type": "media", "attachment_id": a2},
+            ],
+            MESSAGE,
+        )
+    ]
+
+
+def test_nm283_s3_send_reply_restart_after_one_upload_and_created_reset(monkeypatch):
+    """NM-283 S3: restart after media 1 is uploaded and media 2 is only created
+    skips media 1 (no re-create/re-upload), trashes media 2's orphaned created
+    attachment and resets it to pending, then sends one ordered multipart POST
+    and atomically acknowledges release + all held source rows."""
+    from nm_svc_agent import media as media_mod
+
+    store = {"art-1": b"bytes-one", "art-2": b"bytes-two"}
+    monkeypatch.setattr(media_mod, "content", lambda aid: store.get(aid))
+
+    async def check():
+        clock = Clock()
+        linq = MultipartFakeLinq(clock)
+        main, service, adapter, _, _ = await setup(linq, clock)
+        clock.advance(minutes=1)
+        head_ext = linq.inbound(1, "hello", at=clock())
+        await adapter.poll()
+        head_id = rows("SELECT id FROM main_thread_events ORDER BY seq")[0]["id"]
+        await main.claim_next()
+        await main.transition(head_id, "running")
+
+        m1 = await main.add_held_message(
+            "part one",
+            head_id,
+            [
+                {
+                    "artifact_id": "art-1",
+                    "name": "one.png",
+                    "mime": "image/png",
+                    "size": 9,
+                }
+            ],
+        )
+        m2 = await main.add_held_message(
+            "part two",
+            None,
+            [
+                {
+                    "artifact_id": "art-2",
+                    "name": "two.pdf",
+                    "mime": "application/pdf",
+                    "size": 9,
+                }
+            ],
+        )
+        rel = await main.create_reply_release(head_id)
+        out = await main.next_outbound_with_releases("imessage")
+        assert out is not None and out.release_id == rel.id
+        assert len(out.release_media) == 2
+
+        # Media 1 PUT succeeds; media 2 PUT fails transiently after create committed.
+        linq.put_errors = [(200, b""), (503, b"")]
+        assert await adapter.send_reply(out) == "wait"
+        assert len(linq.create_calls) == 2
+        att1_id, att2_orphan_id = linq.create_calls[0][0], linq.create_calls[1][0]
+        assert len(linq.multipart_posts) == 0
+        assert rows("SELECT acknowledged_at FROM main_thread_reply_releases") == [
+            {"acknowledged_at": None}
+        ]
+        phases = {
+            r["message_media_id"]: (r["phase"], r["attachment_id"], r["failures"])
+            for r in rows("SELECT * FROM imessage_release_media")
+        }
+        assert phases[out.release_media[0].id] == ("uploaded", att1_id, 0)
+        assert phases[out.release_media[1].id] == ("created", att2_orphan_id, 1)
+        assert rows("SELECT * FROM imessage_attachment_trash") == []
+
+        # Simulated process restart: fresh adapter (empty _release_uploads cache).
+        restarted = IMessageAdapter(
+            service, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
+        )
+        clock.advance(minutes=1)
+        await restarted.poll()
+        assert await restarted.send_reply(out) == "sent"
+
+        # Media 1 was NEVER recreated or re-uploaded; media 2 was reset & replaced.
+        assert len(linq.create_calls) == 3
+        att2_new_id = linq.create_calls[2][0]
+        assert linq.put_calls == [(att2_new_id, b"bytes-two")]
+        # Exact single multipart POST with text + [att1, att2_new] in source order.
+        expected_key = imessage.release_idempotency_key(rel.id)
+        assert linq.multipart_posts == [
+            (
+                expected_key,
+                CHAT,
+                [
+                    {"type": "text", "value": "part one\n\npart two"},
+                    {"type": "media", "attachment_id": att1_id},
+                    {"type": "media", "attachment_id": att2_new_id},
+                ],
+                head_ext,
+            )
+        ]
+        # Atomic terminal ack: release + all held source messages & media share ack time.
+        rel_row = rows(
+            "SELECT * FROM main_thread_reply_releases WHERE id=?", (rel.id,)
+        )[0]
+        assert rel_row["outcome"] == "sent" and rel_row["acknowledged_at"]
+        for r in rows(
+            "SELECT acknowledged_at FROM main_thread_messages WHERE id IN (?,?)",
+            (m1, m2),
+        ):
+            assert r["acknowledged_at"] == rel_row["acknowledged_at"]
+        for r in rows(
+            "SELECT acknowledged_at FROM main_thread_message_media WHERE message_id IN (?,?)",
+            (m1, m2),
+        ):
+            assert r["acknowledged_at"] == rel_row["acknowledged_at"]
+        # Adapter progress rows cleaned up; orphan + uploaded attachments scheduled for trash.
+        assert rows("SELECT * FROM imessage_release_media") == []
+        trashed = {
+            r["attachment_id"]
+            for r in rows("SELECT attachment_id FROM imessage_attachment_trash")
+        }
+        assert trashed == {att2_orphan_id, att1_id, att2_new_id}
+        # Both new release-aware outbox and copied pre-NM-283 legacy outbox are empty.
+        assert await main.next_outbound_with_releases("imessage") is None
+        assert await main.next_outbound("imessage") is None
+        assert _legacy_pre_nm283_outbox_next() is None
+
+    asyncio.run(within(check()))
+
+
+def test_nm283_s3_send_reply_lost_final_post_response_idempotency(monkeypatch):
+    """NM-283 S3: a timeout / lost final POST response retains uploaded media
+    rows, skips re-upload on restart, retries byte-identical body with the same
+    stable release idempotency key, and produces exactly one Linq message."""
+    from nm_svc_agent import media as media_mod
+
+    store = {"art-1": b"payload-1"}
+    monkeypatch.setattr(media_mod, "content", lambda aid: store.get(aid))
+
+    async def check():
+        clock = Clock()
+        linq = MultipartFakeLinq(clock)
+        main, service, adapter, _, _ = await setup(linq, clock)
+        clock.advance(minutes=1)
+        head_ext = linq.inbound(1, "q", at=clock())
+        await adapter.poll()
+        head_id = rows("SELECT id FROM main_thread_events ORDER BY seq")[0]["id"]
+        await main.claim_next()
+        await main.transition(head_id, "running")
+        await main.add_held_message(
+            "bundle answer",
+            head_id,
+            [{"artifact_id": "art-1", "name": "f.png", "mime": "image/png", "size": 9}],
+        )
+        await main.create_reply_release(head_id)
+        out = await main.next_outbound_with_releases("imessage")
+
+        # Lose final POST responses (exhausting Linq._request retries) AFTER fake
+        # Linq accepted the message on the very first POST.
+        linq.lose_post_responses = imessage.RETRIES + 1
+        assert await adapter.send_reply(out) == "wait"
+        assert len(linq.create_calls) == 1 and len(linq.put_calls) == 1
+        assert len(linq.multipart_posts) == imessage.RETRIES + 1
+        assert len(linq.multipart_sent) == 1
+        # Not acknowledged yet; uploaded attachment NOT trashed; progress retained.
+        assert rows("SELECT acknowledged_at FROM main_thread_reply_releases") == [
+            {"acknowledged_at": None}
+        ]
+        assert rows("SELECT phase FROM imessage_release_media") == [
+            {"phase": "uploaded"}
+        ]
+        assert rows("SELECT * FROM imessage_attachment_trash") == []
+
+        # Restart and retry after backoff: zero new uploads, identical POST body/key.
+        restarted = IMessageAdapter(
+            service, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
+        )
+        clock.advance(minutes=1)
+        await restarted.poll()
+        assert await restarted.send_reply(out) == "sent"
+        assert len(linq.create_calls) == 1 and len(linq.put_calls) == 1
+        assert len(linq.multipart_posts) == imessage.RETRIES + 2
+        assert all(p == linq.multipart_posts[0] for p in linq.multipart_posts)
+        assert linq.multipart_posts[0][3] == head_ext
+        # Exactly one unique Linq message created across all retries + restart.
+        assert len(linq.multipart_sent) == 1
+        assert rows("SELECT * FROM imessage_release_media") == []
+        assert await main.next_outbound_with_releases("imessage") is None
+        assert _legacy_pre_nm283_outbox_next() is None
+
+    asyncio.run(within(check()))
+
+
+def test_nm283_s3_send_reply_permanent_sibling_failure_all_dropped_and_whole_drop(
+    monkeypatch, caplog
+):
+    """NM-283 S3: (A) one permanently failed medium (artifact_gone or
+    UNDELIVERABLE or MEDIA_ATTEMPTS exhausted) drops only itself, trashes any
+    created attachment, emits one host _note (no iMessage), and sends text plus
+    uploaded siblings in source order; (B) all media dropped still sends the
+    coalesced text; (C) permanent whole-release refusal atomically acks release
+    and all held source rows so both new and legacy outboxes are empty;
+    (D) legacy unheld message+media via adapter.drain() remains unchanged."""
+    from nm_svc_agent import media as media_mod
+
+    caplog.set_level(logging.WARNING)
+    store = {
+        "art-1": b"one",
+        "art-3": b"three",
+        "art-leg": b"legacy",
+        "art-drop": b"drop",
+    }
+    monkeypatch.setattr(media_mod, "content", lambda aid: store.get(aid))
+
+    async def check():
+        clock = Clock()
+        linq = MultipartFakeLinq(clock)
+        main, _service, adapter, _, _ = await setup(linq, clock)
+
+        # Subcase A: 3 media; m1 uploads, m2 fails permanently (missing artifact), m3 uploads.
+        clock.advance(minutes=1)
+        linq.inbound(1, "sub-a", at=clock())
+        await adapter.poll()
+        h1 = rows("SELECT id FROM main_thread_events ORDER BY seq")[-1]["id"]
+        await main.claim_next()
+        await main.transition(h1, "running")
+        await main.add_held_message(
+            "alpha",
+            None,
+            [
+                {
+                    "artifact_id": "art-1",
+                    "name": "1.png",
+                    "mime": "image/png",
+                    "size": 3,
+                },
+                {
+                    "artifact_id": "art-missing",
+                    "name": "2.png",
+                    "mime": "image/png",
+                    "size": 3,
+                },
+            ],
+        )
+        await main.add_held_message(
+            "beta",
+            None,
+            [{"artifact_id": "art-3", "name": "3.png", "mime": "image/png", "size": 5}],
+        )
+        rel1 = await main.create_reply_release(h1)
+        out1 = await main.next_outbound_with_releases("imessage")
+        assert await adapter.send_reply(out1) == "sent"
+        att1 = linq.create_calls[0][0]
+        att3 = linq.create_calls[1][0]
+        key1 = imessage.release_idempotency_key(rel1.id)
+        assert linq.multipart_posts[-1] == (
+            key1,
+            CHAT,
+            [
+                {"type": "text", "value": "alpha\n\nbeta"},
+                {"type": "media", "attachment_id": att1},
+                {"type": "media", "attachment_id": att3},
+            ],
+            None,
+        )
+        # Exactly one host notice; zero extra iMessage failure texts.
+        assert notices() == ["imessage delivery failed: alpha beta"]
+        assert len(linq.multipart_sent) == 1
+        assert await main.next_outbound_with_releases("imessage") is None
+        assert _legacy_pre_nm283_outbox_next() is None
+        await main.transition(h1, "completed", "completed")
+
+        # Subcase B: all media fail (one UNDELIVERABLE 400 on PUT, one exhausted 8 attempts)
+        # -> coalesced text is still sent as a 1-part bundle, host notice once.
+        clock.advance(minutes=1)
+        linq.inbound(2, "sub-b", at=clock())
+        await adapter.poll()
+        h2 = rows("SELECT id FROM main_thread_events ORDER BY seq")[-1]["id"]
+        await main.claim_next()
+        await main.transition(h2, "running")
+        await main.add_held_message(
+            "text survives",
+            None,
+            [
+                {
+                    "artifact_id": "art-1",
+                    "name": "u.png",
+                    "mime": "image/png",
+                    "size": 3,
+                },
+                {
+                    "artifact_id": "art-3",
+                    "name": "e.png",
+                    "mime": "image/png",
+                    "size": 5,
+                },
+            ],
+        )
+        rel2 = await main.create_reply_release(h2)
+        out2 = await main.next_outbound_with_releases("imessage")
+        # Medium 1 PUT gets permanent 400 UNDELIVERABLE; medium 2 fails create 8 times.
+        linq.put_errors = [(400, error(400, 1004))]
+        linq.create_errors = [(500, error(500, 3006))] * imessage.MEDIA_ATTEMPTS
+        # First 7 retryable attempts return "wait"; 8th drops medium 2 and sends text-only.
+        for _ in range(imessage.MEDIA_ATTEMPTS - 1):
+            assert await adapter.send_reply(out2) == "wait"
+            clock.advance(minutes=10)
+        assert await adapter.send_reply(out2) == "sent"
+        # Medium 1's created attachment (which failed PUT with 400) was trashed.
+        m1_created_att = linq.create_calls[2][0]
+        trashed = {
+            r["attachment_id"]
+            for r in rows("SELECT attachment_id FROM imessage_attachment_trash")
+        }
+        assert m1_created_att in trashed
+        key2 = imessage.release_idempotency_key(rel2.id)
+        assert linq.multipart_posts[-1] == (
+            key2,
+            CHAT,
+            [{"type": "text", "value": "text survives"}],
+            None,
+        )
+        # Exactly one host notice for rel2 despite two dropped media.
+        assert notices() == [
+            "imessage delivery failed: alpha beta",
+            "imessage delivery failed: text survives",
+        ]
+        assert await main.next_outbound_with_releases("imessage") is None
+        assert _legacy_pre_nm283_outbox_next() is None
+        await main.transition(h2, "completed", "completed")
+
+        # Subcase C: permanent whole-release refusal on final POST -> dropped +
+        # atomic ack of release and all source rows; both outboxes empty.
+        clock.advance(minutes=1)
+        linq.inbound(3, "sub-c", at=clock())
+        await adapter.poll()
+        h3 = rows("SELECT id FROM main_thread_events ORDER BY seq")[-1]["id"]
+        await main.claim_next()
+        await main.transition(h3, "running")
+        m_drop = await main.add_held_message(
+            "whole drop",
+            None,
+            [
+                {
+                    "artifact_id": "art-drop",
+                    "name": "d.png",
+                    "mime": "image/png",
+                    "size": 4,
+                }
+            ],
+        )
+        rel3 = await main.create_reply_release(h3)
+        out3 = await main.next_outbound_with_releases("imessage")
+        linq.post_errors = [(403, error(403, 2024))]
+        assert await adapter.send_reply(out3) == "dropped"
+        rel3_row = rows(
+            "SELECT * FROM main_thread_reply_releases WHERE id=?", (rel3.id,)
+        )[0]
+        assert rel3_row["outcome"] == "dropped" and rel3_row["acknowledged_at"]
+        assert rows(
+            "SELECT acknowledged_at FROM main_thread_messages WHERE id=?", (m_drop,)
+        ) == [{"acknowledged_at": rel3_row["acknowledged_at"]}]
+        assert rows(
+            "SELECT acknowledged_at FROM main_thread_message_media WHERE message_id=?",
+            (m_drop,),
+        ) == [{"acknowledged_at": rel3_row["acknowledged_at"]}]
+        assert rows("SELECT * FROM imessage_release_media") == []
+        assert await main.next_outbound_with_releases("imessage") is None
+        assert await main.next_outbound("imessage") is None
+        assert _legacy_pre_nm283_outbox_next() is None
+        await main.transition(h3, "completed", "completed")
+
+        # Subcase D: legacy unheld add_message + media via existing drain() is unchanged
+        # (sends 2 separate one-part POSTs: text first, then media).
+        clock.advance(minutes=1)
+        await main.add_message(
+            "legacy single",
+            None,
+            [
+                {
+                    "artifact_id": "art-leg",
+                    "name": "leg.png",
+                    "mime": "image/png",
+                    "size": 6,
+                }
+            ],
+        )
+        posts_before = len(linq.multipart_posts)
+        await adapter.drain()
+        clock.advance(seconds=4)
+        await adapter.drain()
+        assert await main.next_outbound("imessage") is None
+        legacy_posts = linq.multipart_posts[posts_before:]
+        assert len(legacy_posts) == 2
+        assert legacy_posts[0][2] == [{"type": "text", "value": "legacy single"}]
+        assert len(legacy_posts[1][2]) == 1 and legacy_posts[1][2][0]["type"] == "media"
+
+    asyncio.run(within(check()))
+    leaks(caplog.text)
