@@ -540,11 +540,38 @@ const remove = (client: QueryClient, id: string) => mapRows(client, (row) => row
 
 // Delete (from a rollback revision, which deletes hard), trash and purge all take the entity out of every list.
 const gone = ({ op }: TaskChange) => op === 'delete' || op === 'trash' || op === 'purge'
+export const isGoneChange = (change: Pick<TaskChange, 'op'>) => gone(change as TaskChange)
+
+export type TaskChangeEvent =
+  | { kind: 'changes'; changes: readonly TaskChange[] }
+  | { kind: 'reset' }
+
+const changeListeners = new WeakMap<QueryClient, Set<(event: TaskChangeEvent) => void>>()
+function emitTaskChanges(client: QueryClient, event: TaskChangeEvent) {
+  const listeners = changeListeners.get(client)
+  if (!listeners) return
+  for (const listener of listeners) listener(event)
+}
+export function subscribeTaskChanges(client: QueryClient, listener: (event: TaskChangeEvent) => void) {
+  let listeners = changeListeners.get(client)
+  if (!listeners) changeListeners.set(client, (listeners = new Set()))
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+    if (!listeners.size) changeListeners.delete(client)
+  }
+}
+export function useTaskChangeListener(listener: (event: TaskChangeEvent) => void) {
+  const client = useQueryClient()
+  const current = useRef(listener)
+  current.current = listener
+  useEffect(() => subscribeTaskChanges(client, (event) => current.current(event)), [client])
+}
 
 type Batch = {
   client: QueryClient; dirty: (key: string) => boolean; signal?: AbortSignal
   // Tickets changed by this batch with their newest version; moved is the subset that changes an active list.
-  changed: Map<string, number>; moved: Map<string, number>
+  changed: Map<string, number>; moved: Map<string, number>; goneArcs: Set<string>
 }
 
 // A project rename shows on its cached rows at once.
@@ -573,14 +600,22 @@ async function holding(route: string, search: string, ids: string[], signal?: Ab
 // joins or leaves the arc is checked against the active lists (an arc=none or arc=ID filter moves it).
 // A rename shows at once; a trashed, purged or deleted arc leaves its tickets unassigned; a restored arc labels
 // the loaded unassigned tickets the server says belong to it.
-async function changeArc({ client, signal, changed }: Batch, change: TaskChange) {
+async function changeArc({ client, signal, changed, goneArcs }: Batch, change: TaskChange) {
   const rows = ticketQueries(client).flatMap(rowsIn)
   const check = (moving: TicketSummary[]) => {
     for (const { id, version } of moving) changed.set(id, Math.max(changed.get(id) ?? 0, version))
   }
   if (gone(change)) {
+    goneArcs.add(change.entity_id)
     check(rows.filter(({ arc }) => arc?.id === change.entity_id))
     mapRows(client, (row) => row.arc?.id === change.entity_id ? { ...row, arc: null } : row)
+    // A list filtered to this trashed arc is now missing: empty it without issuing a 404 read.
+    for (const query of ticketQueries(client).filter(isList)) {
+      const [, search] = String(query.queryKey[2]).split('?')
+      if (new URLSearchParams(search).get('arc') === change.entity_id) {
+        rewrite(client, query, (raw) => raw.kind === 'list' ? { ...raw, value: null } : raw)
+      }
+    }
     // The server cannot name a trashed arc's tickets, so each unassigned list of its project reads its window once:
     // the rows it now holds but has not loaded joined it.
     for (const query of ticketQueries(client).filter((query) => isList(query) && query.isActive())) {
@@ -596,6 +631,10 @@ async function changeArc({ client, signal, changed }: Batch, change: TaskChange)
     return
   }
   if (change.op === 'restore') {
+    await client.invalidateQueries({
+      queryKey: [...root, 'list'],
+      predicate: (query) => new URLSearchParams(String(query.queryKey[2]).split('?')[1]).get('arc') === change.entity_id,
+    })
     const unassigned = rows.filter(({ arc, project }) => !arc && project.id === change.project_id)
     if (!unassigned.length) return
     const fresh = await orGone(get<Arc>(arcPath(change.entity_id), isArc, signal), 'arc_not_found')
@@ -647,11 +686,13 @@ async function changeTicket(batch: Batch, change: TaskChange) {
 
 // Each active list asks the server which changed tickets it holds within its loaded pages. A ticket in that range
 // that the list has not loaded, or a loaded one that left it (another filter, past the last page), changes the list.
-async function countMoves({ client, signal, changed, moved }: Batch) {
+async function countMoves({ client, signal, changed, moved, goneArcs }: Batch) {
   if (!changed.size) return
   const ids = [...changed.keys()]
   for (const query of ticketQueries(client).filter((query) => isList(query) && query.isActive())) {
     const [route, search] = String(query.queryKey[2]).split('?')
+    const arc = new URLSearchParams(search).get('arc')
+    if (arc && goneArcs.has(arc)) continue
     const held = await holding(route, search, ids, signal)
     const next = (query.state.data as InfiniteData<ListRead> | undefined)?.pages.at(-1)?.raw.value?.next_cursor
     const beyond = held.size && next ? await holding(route, search, [...held], signal, next) : new Set<string>()
@@ -667,11 +708,12 @@ const handlers: Partial<Record<TaskChange['entity_type'], (batch: Batch, change:
 // Merge one batch into the ticket caches. Returns the tickets (with their versions) whose change would insert, move or
 // remove a row of the active list: the caller shows those now or buffers them. Everything else applies at once.
 export async function applyTaskChanges(client: QueryClient, changes: TaskChange[], dirty: (key: string) => boolean, signal?: AbortSignal) {
-  const batch: Batch = { client, dirty, signal, changed: new Map(), moved: new Map() }
+  const batch: Batch = { client, dirty, signal, changed: new Map(), moved: new Map(), goneArcs: new Set() }
   const latest = new Map(changes.map((change) => [`${change.entity_type}:${change.entity_id}`, change]))
   for (const change of latest.values()) await handlers[change.entity_type]?.(batch, change)
   if (changes.some(({ entity_type }) => entity_type === 'view')) await refreshViews(client)
   await countMoves(batch)
+  if (latest.size) emitTaskChanges(client, { kind: 'changes', changes: [...latest.values()] })
   return batch.moved
 }
 
@@ -705,7 +747,10 @@ export function taskChangeFeed(client: QueryClient, start: number | null, { dirt
     shown = JSON.stringify(state)
     onState(state)
   }
-  const reconcile = () => client.invalidateQueries({ queryKey: [...root, 'list'] })
+  const reconcile = (skipArcs?: ReadonlySet<string>) => client.invalidateQueries({
+    queryKey: [...root, 'list'],
+    predicate: skipArcs?.size ? (query) => !skipArcs.has(new URLSearchParams(String(query.queryKey[2]).split('?')[1]).get('arc') ?? '') : undefined,
+  })
 
   async function drain() {
     do {
@@ -714,12 +759,20 @@ export function taskChangeFeed(client: QueryClient, start: number | null, { dirt
         // The changes since this tab's reads are gone: reread every active task query, then go on from the high water.
         pending.clear()
         await Promise.all([client.invalidateQueries({ queryKey: root }), refreshViews(client)])
+        emitTaskChanges(client, { kind: 'reset' })
       } else if (cursor !== null) {
         const moved = await applyTaskChanges(client, page.items, dirty, abort.signal)
-        for (const change of page.items) if (change.entity_type === 'ticket' && gone(change)) pending.delete(change.entity_id)
+        const goneArcs = new Set<string>()
+        for (const change of page.items) {
+          if (change.entity_type === 'arc') {
+            if (gone(change)) goneArcs.add(change.entity_id)
+            else goneArcs.delete(change.entity_id)
+          }
+          if (change.entity_type === 'ticket' && gone(change)) pending.delete(change.entity_id)
+        }
         if (moved.size && atTop()) {
           pending.clear()
-          await reconcile()
+          await reconcile(goneArcs)
         } else for (const [id, version] of moved) pending.set(id, { version, at: performance.now() })
       }
       cursor = page.next_cursor

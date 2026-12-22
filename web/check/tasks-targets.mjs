@@ -27,6 +27,7 @@ const responses = {
   '/tasks/api/projects/UX': project,
   '/tasks/api/projects/UX/docs': { items: [], total: 0, limit: 50, offset: 0 },
   '/tasks/api/projects/UX/arcs': { items: arcs, total: arcs.length, limit: 50, offset: 0 },
+  [`/tasks/api/arcs/${arcs[1].id}`]: arcs[1],
   '/tasks/api/views': { items: [], total: 0, limit: 100, offset: 0 },
   '/tasks/api/tickets/UX-1': tickets[0],
   '/tasks/api/tickets/UX-1/comments': { items: [], total: 0, limit: 500, offset: 0 },
@@ -419,6 +420,71 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         assert.equal(await viewAll.count(), 0, `${mode}: view all is hidden when unassigned tickets are empty`)
         console.log(`${mode}: unassigned link and arc progress semantics passed`)
       } finally {
+        await page.close()
+      }
+    }
+
+    // NM-113 Clause 1: arc detail back-to-projects and back-to-project buttons never overlap at 1440 or 390.
+    for (const width of [1440, 390]) {
+      const phone = width <= 700
+      const mode = `${engine}/${width}/${phone ? 'coarse' : 'fine'}/arc-back-buttons`
+      const page = await browser.newPage({ viewport: { width, height: phone ? 844 : 900 }, isMobile: phone, hasTouch: phone, serviceWorkers: 'block' })
+      try {
+        page.setDefaultTimeout(5000)
+        await page.route('**/api/**', route => {
+          if (route.request().method() !== 'GET') return route.abort()
+          const json = responses[new URL(route.request().url()).pathname]
+          return json ? route.fulfill({ json }) : route.abort()
+        })
+        for (const [label, url, heading] of [
+          ['loaded-arc', `/tasks?view=projects&id=UX&arc=${arcs[1].id}`, arcs[1].title],
+          ['new-arc', '/tasks?view=projects&id=UX&arc=new', 'new arc in UX'],
+        ]) {
+          await page.goto(base + url)
+          const panel = page.locator('.detail-panel')
+          await panel.getByRole('heading', { name: heading, exact: true }).waitFor()
+          const backToProjects = panel.locator('.panel-bar').getByRole('button', { name: /back to projects/ })
+          const backToProject = panel.locator('.tasks-panel').getByRole('button', { name: 'back to project', exact: true })
+          await backToProjects.waitFor()
+          await backToProject.waitFor()
+          const minimum = phone ? 44 : 40
+          const check = await page.evaluate(() => {
+            const bar = document.querySelector('.detail-panel .panel-bar')
+            const b1 = bar?.querySelector('button')
+            const b2 = [...document.querySelectorAll('.detail-panel .tasks-panel button')].find(b => b.textContent?.trim() === 'back to project')
+            const rBar = bar?.getBoundingClientRect()
+            const r1 = b1?.getBoundingClientRect()
+            const r2 = b2?.getBoundingClientRect()
+            const hit = (node, r) => [
+              [r.left + r.width / 2, r.top + 1],
+              [r.left + r.width / 2, r.bottom - 1],
+              [r.left + 1, r.top + r.height / 2],
+              [r.right - 1, r.top + r.height / 2],
+            ].every(([x, y]) => node.contains(document.elementFromPoint(x, y)))
+            return {
+              gapY: r1 && r2 ? Math.round((r2.top - r1.bottom) * 10) / 10 : null,
+              barContainsBack: !!(rBar && r1 && r1.top >= rBar.top - 0.5 && r1.bottom <= rBar.bottom + 0.5),
+              h1: r1 ? Math.round(r1.height) : 0,
+              h2: r2 ? Math.round(r2.height) : 0,
+              hit1: !!(b1 && r1 && hit(b1, r1)),
+              hit2: !!(b2 && r2 && hit(b2, r2)),
+              overflow: Math.max(document.body.scrollWidth, document.documentElement.scrollWidth),
+            }
+          })
+          if (check.gapY === null || check.gapY < 4 || !check.barContainsBack) {
+            failures.push(`${mode} ${label}: back buttons overlap or overflow panel bar (${JSON.stringify(check)})`)
+          }
+          if (check.h1 < minimum || check.h2 < minimum || !check.hit1 || !check.hit2) {
+            failures.push(`${mode} ${label}: back buttons failed hit target check (${JSON.stringify(check)})`)
+          }
+          if (check.overflow > width) failures.push(`${mode} ${label}: horizontal overflow ${check.overflow}px > ${width}px`)
+        }
+        await page.locator('.tasks-panel').getByRole('button', { name: 'back to project', exact: true }).click()
+        await page.waitForURL(url => !url.searchParams.has('arc'))
+        await page.locator('.detail-panel').getByRole('heading', { name: ref.name, exact: true }).waitFor()
+        console.log(`${mode}: arc back buttons separated and hittable`)
+      } finally {
+        await page.unrouteAll({ behavior: 'ignoreErrors' })
         await page.close()
       }
     }
