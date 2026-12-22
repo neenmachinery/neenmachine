@@ -299,6 +299,40 @@ test('patchDocument sends If-Match and expected_version and detects 409 version 
     caught = err
   }
   expect(isVersionConflictError(caught)).toBe(true)
+
+  // Only code `version_conflict` maps to edit conflict; other typed 409s are preserved.
+  for (const [code, expectedMessage] of [
+    ['document_trashed', 'Restore this document from trash before editing or reprocessing it.'],
+    ['document_not_trashed', 'This document is not in trash.'],
+    ['document_already_trashed', 'This document is already in trash.'],
+    ['document_processing', 'This document is already processing locally.'],
+  ] as const) {
+    mockFetch(() => Response.json({ code, detail: 'Raw detail.' }, { status: 409 }))
+    let typed409: unknown
+    try {
+      await patchDocument(DOC_ID, 2, { display_name: 'Other 409' })
+    } catch (err) {
+      typed409 = err
+    }
+    expect(typed409).toBeInstanceOf(DocumentsApiError)
+    expect((typed409 as DocumentsApiError).status).toBe(409)
+    expect((typed409 as DocumentsApiError).code).toBe(code)
+    expect((typed409 as DocumentsApiError).message).toBe(expectedMessage)
+    expect(isVersionConflictError(typed409)).toBe(false)
+  }
+
+  // Non-JSON 409 also does not falsely map to version_conflict.
+  mockFetch(() => new Response('Conflict', { status: 409 }))
+  let plain409: unknown
+  try {
+    await patchDocument(DOC_ID, 2, { display_name: 'Plain 409' })
+  } catch (err) {
+    plain409 = err
+  }
+  expect(plain409).toBeInstanceOf(DocumentsApiError)
+  expect((plain409 as DocumentsApiError).status).toBe(409)
+  expect((plain409 as DocumentsApiError).code).toBe('http_409')
+  expect(isVersionConflictError(plain409)).toBe(false)
 })
 
 test('reprocess, trash, restore, and purge follow exact R2 routes and CAS contracts', async () => {

@@ -624,9 +624,29 @@ function sameStringList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((item, index) => item === b[index])
 }
 
+export function draftsEqual(a: DocumentEditDraft, b: DocumentEditDraft): boolean {
+  return (
+    a.displayName === b.displayName &&
+    a.category === b.category &&
+    a.tagsInput === b.tagsInput &&
+    a.issueDate === b.issueDate &&
+    a.expiryDate === b.expiryDate &&
+    a.taxYear === b.taxYear &&
+    a.remindersEnabled === b.remindersEnabled &&
+    a.confirmations.category === b.confirmations.category &&
+    a.confirmations.issue_date === b.confirmations.issue_date &&
+    a.confirmations.expiry_date === b.confirmations.expiry_date &&
+    a.confirmations.tax_year === b.confirmations.tax_year
+  )
+}
+
 export function isDraftDirty(detail: DocumentDetail, draft: DocumentEditDraft): boolean {
   const built = buildCorrectionPatch(detail, draft)
   return built.error !== null || built.patch !== null
+}
+
+export function hasDraftEdits(detail: DocumentDetail, draft: DocumentEditDraft): boolean {
+  return isDraftDirty(detail, draft) || !draftsEqual(draftFromDetail(detail), draft)
 }
 
 export function buildCorrectionPatch(

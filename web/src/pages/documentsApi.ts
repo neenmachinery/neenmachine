@@ -50,7 +50,7 @@ export function isNotReadyError(error: unknown): error is DocumentsApiError {
 }
 
 export function isVersionConflictError(error: unknown): error is DocumentsApiError {
-  return error instanceof DocumentsApiError && (error.code === 'version_conflict' || error.status === 409)
+  return error instanceof DocumentsApiError && error.code === 'version_conflict'
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

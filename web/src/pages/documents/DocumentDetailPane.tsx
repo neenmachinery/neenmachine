@@ -1,22 +1,9 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { type FormEvent, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useId, useRef, useState } from 'react'
 import { Dialog, openDialog } from '../../Dialog'
-import { holdFocusForWrite } from '../../formWrite'
-import { notice } from '../../notice'
 import { size } from '../../size'
 import { Time } from '../../Time'
 import { Button, Checkbox, type ChoiceOption, Facts, Input, NameField, Note, Select, StatusBadge } from '../../ui'
-import {
-  DocumentsApiError,
-  getDocument,
-  isNotReadyError,
-  isVersionConflictError,
-  patchDocument,
-  purgeDocument,
-  reprocessDocument,
-  restoreDocument,
-  trashDocument,
-} from '../documentsApi'
+import { DocumentsApiError } from '../documentsApi'
 import {
   DOCUMENT_CATEGORIES,
   MAX_DISPLAY_NAME_CHARS,
@@ -24,17 +11,12 @@ import {
   type ConfirmableField,
   type DocumentCategory,
   type DocumentDetail,
-  type DocumentEditDraft,
   type DocumentListItem,
   type DocumentSummary,
   type PurgeReceipt,
-  buildCorrectionPatch,
   categoryLabel,
-  describeConflictChanges,
   documentTitle,
-  draftFromDetail,
   errorMessageForCode,
-  isDraftDirty,
   mimeLabel,
   purgeConfirmationToken,
   reasonLabel,
@@ -45,12 +27,7 @@ import {
 } from '../documentsTypes'
 import { DocumentPreview } from './DocumentPreview'
 import { DocumentTextViewer } from './DocumentTextViewer'
-
-type ConflictState = {
-  previous: DocumentDetail
-  latest: DocumentDetail
-  changedFields: string[]
-}
+import { type DocumentDraftStore, useDocumentDraft } from './useDocumentDraft'
 
 const CATEGORY_OPTIONS: ChoiceOption[] = DOCUMENT_CATEGORIES.map((category) => ({
   value: category,
@@ -82,6 +59,7 @@ function formatConfidence(value: number | null): string | null {
 export function DocumentDetailPane({
   docId,
   listItem,
+  draftStore,
   onChanged,
   onTrashed,
   onRestored,
@@ -90,281 +68,35 @@ export function DocumentDetailPane({
 }: {
   docId: string
   listItem?: DocumentListItem
+  draftStore: DocumentDraftStore
   onChanged: () => void
   onTrashed: (summary: DocumentSummary) => void
   onRestored: (summary: DocumentSummary) => void
   onPurged: (receipt: PurgeReceipt) => void
   onVaultNotReady: (error: DocumentsApiError) => void
 }) {
-  const queryClient = useQueryClient()
   const formId = useId()
   const formRef = useRef<HTMLFormElement>(null)
   const conflictRef = useRef<HTMLDivElement>(null)
-
-  const detailQuery = useQuery({
-    queryKey: ['documents', 'detail', docId],
-    queryFn: ({ signal }) => getDocument(docId, signal),
-    gcTime: 0,
-    retry: false,
-    refetchInterval: (query) => (query.state.data?.state === 'processing' ? 2500 : false),
-  })
-
-  const detail = detailQuery.data ?? null
-
-  const [draft, setDraft] = useState<DocumentEditDraft | null>(null)
-  const [syncedVersion, setSyncedVersion] = useState<number | null>(null)
-  const [saving, setSaving] = useState(false)
-  const [formError, setFormError] = useState<string | null>(null)
-  const [conflict, setConflict] = useState<ConflictState | null>(null)
-  const [actionBusy, setActionBusy] = useState<'reprocess' | 'trash' | 'restore' | 'confirm' | null>(null)
-  const [actionError, setActionError] = useState<string | null>(null)
   const [purgeOpen, setPurgeOpen] = useState(false)
   const [purgeInput, setPurgeInput] = useState('')
-  const [purgeBusy, setPurgeBusy] = useState(false)
-  const [purgeError, setPurgeError] = useState<string | null>(null)
 
-  // Surface vault not-ready errors from detail fetch.
-  useEffect(() => {
-    if (detailQuery.error && isNotReadyError(detailQuery.error)) {
-      onVaultNotReady(detailQuery.error)
-    }
-  }, [detailQuery.error, onVaultNotReady])
+  const focusConflict = useCallback(() => {
+    conflictRef.current?.focus()
+  }, [])
 
-  // Notify list when a processing document finishes in the background.
-  const prevStateRef = useRef<string | null>(null)
-  useEffect(() => {
-    if (!detail) return
-    if (prevStateRef.current === 'processing' && detail.state !== 'processing') {
-      onChanged()
-    }
-    prevStateRef.current = detail.state
-  }, [detail?.state, onChanged])
+  const controller = useDocumentDraft({
+    docId,
+    draftStore,
+    onChanged,
+    onTrashed,
+    onRestored,
+    onPurged,
+    onVaultNotReady,
+    onConflictFocus: focusConflict,
+  })
 
-  // Keep draft synchronized with server detail unless the user has unsaved edits or an active conflict.
-  useEffect(() => {
-    if (!detail) return
-    if (draft === null) {
-      setDraft(draftFromDetail(detail))
-      setSyncedVersion(detail.version)
-      return
-    }
-    if (detail.version !== syncedVersion) {
-      if (conflict) return
-      const dirty = isDraftDirty(detail, draft)
-      if (!dirty) {
-        setDraft(draftFromDetail(detail))
-        setSyncedVersion(detail.version)
-      }
-    }
-  }, [detail, draft, syncedVersion, conflict])
-
-  async function reloadAfterConflict(previous: DocumentDetail): Promise<DocumentDetail | null> {
-    try {
-      const latest = await getDocument(docId)
-      queryClient.setQueryData(['documents', 'detail', docId], latest)
-      const changedFields = describeConflictChanges(previous, latest)
-      setConflict({ previous, latest, changedFields })
-      setFormError(null)
-      onChanged()
-      queueMicrotask(() => conflictRef.current?.focus())
-      return latest
-    } catch (error) {
-      if (isNotReadyError(error)) onVaultNotReady(error)
-      setFormError('This document changed on the server and could not be reloaded. Retry shortly.')
-      return null
-    }
-  }
-
-  async function submitDraft(targetDetail: DocumentDetail, currentDraft: DocumentEditDraft) {
-    const built = buildCorrectionPatch(targetDetail, currentDraft)
-    if (built.error) {
-      setFormError(built.error)
-      return
-    }
-    if (!built.patch) {
-      if (conflict) {
-        setConflict(null)
-        setDraft(draftFromDetail(targetDetail))
-        setSyncedVersion(targetDetail.version)
-        notice.success('Latest server version already matches your draft.')
-      } else {
-        setFormError('Make a change or confirm a field before saving.')
-      }
-      return
-    }
-
-    holdFocusForWrite(formRef.current)
-    setSaving(true)
-    setFormError(null)
-    setActionError(null)
-    try {
-      const updated = await patchDocument(targetDetail.id, targetDetail.version, built.patch)
-      queryClient.setQueryData(['documents', 'detail', docId], updated)
-      setDraft(draftFromDetail(updated))
-      setSyncedVersion(updated.version)
-      setConflict(null)
-      onChanged()
-      notice.success(`Saved document (v${updated.version}).`)
-    } catch (error) {
-      if (isNotReadyError(error)) {
-        onVaultNotReady(error)
-        return
-      }
-      if (isVersionConflictError(error)) {
-        await reloadAfterConflict(targetDetail)
-        return
-      }
-      setFormError(error instanceof DocumentsApiError ? error.message : 'Could not save document changes.')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  async function handleQuickConfirm(fields: ConfirmableField[]) {
-    if (!detail || detail.deleted_at || actionBusy || saving || fields.length === 0) return
-    setActionBusy('confirm')
-    setActionError(null)
-    setFormError(null)
-    const confirmations: Partial<Record<ConfirmableField, boolean>> = {}
-    for (const field of fields) confirmations[field] = true
-    try {
-      const updated = await patchDocument(detail.id, detail.version, { confirmations })
-      queryClient.setQueryData(['documents', 'detail', docId], updated)
-      if (!draft || !isDraftDirty(detail, draft)) {
-        setDraft(draftFromDetail(updated))
-        setSyncedVersion(updated.version)
-      } else {
-        setDraft((current) =>
-          current
-            ? { ...current, confirmations: { ...current.confirmations, ...confirmations } }
-            : draftFromDetail(updated),
-        )
-        setSyncedVersion(updated.version)
-      }
-      setConflict(null)
-      onChanged()
-      notice.success(
-        fields.length === 1
-          ? `Confirmed ${CONFIRM_FIELD_LABELS[fields[0]]}.`
-          : `Confirmed ${fields.length} fields.`,
-      )
-    } catch (error) {
-      if (isNotReadyError(error)) {
-        onVaultNotReady(error)
-        return
-      }
-      if (isVersionConflictError(error)) {
-        await reloadAfterConflict(detail)
-        return
-      }
-      setActionError(error instanceof DocumentsApiError ? error.message : 'Could not confirm field.')
-    } finally {
-      setActionBusy(null)
-    }
-  }
-
-  async function handleReprocess() {
-    if (!detail || detail.deleted_at || detail.state === 'processing' || actionBusy || saving) return
-    setActionBusy('reprocess')
-    setActionError(null)
-    try {
-      await reprocessDocument(detail.id, detail.version)
-      await detailQuery.refetch()
-      onChanged()
-      notice.success('Queued local reprocessing. Confirmed fields will be preserved.')
-    } catch (error) {
-      if (isNotReadyError(error)) {
-        onVaultNotReady(error)
-        return
-      }
-      if (isVersionConflictError(error)) {
-        await reloadAfterConflict(detail)
-        return
-      }
-      setActionError(error instanceof DocumentsApiError ? error.message : 'Could not queue reprocessing.')
-    } finally {
-      setActionBusy(null)
-    }
-  }
-
-  async function handleTrash() {
-    if (!detail || detail.deleted_at || actionBusy || saving) return
-    setActionBusy('trash')
-    setActionError(null)
-    try {
-      const summary = await trashDocument(detail.id, detail.version)
-      onTrashed(summary)
-    } catch (error) {
-      if (isNotReadyError(error)) {
-        onVaultNotReady(error)
-        return
-      }
-      if (isVersionConflictError(error)) {
-        await reloadAfterConflict(detail)
-        return
-      }
-      setActionError(error instanceof DocumentsApiError ? error.message : 'Could not move document to trash.')
-    } finally {
-      setActionBusy(null)
-    }
-  }
-
-  async function handleRestore() {
-    if (!detail || !detail.deleted_at || actionBusy || saving) return
-    setActionBusy('restore')
-    setActionError(null)
-    try {
-      const summary = await restoreDocument(detail.id, detail.version)
-      onRestored(summary)
-    } catch (error) {
-      if (isNotReadyError(error)) {
-        onVaultNotReady(error)
-        return
-      }
-      if (isVersionConflictError(error)) {
-        await reloadAfterConflict(detail)
-        return
-      }
-      setActionError(error instanceof DocumentsApiError ? error.message : 'Could not restore document.')
-    } finally {
-      setActionBusy(null)
-    }
-  }
-
-  async function handlePurge(event: FormEvent, complete: (afterClose?: () => void) => void) {
-    event.preventDefault()
-    if (!detail || !detail.deleted_at || purgeBusy) return
-    const expectedToken = purgeConfirmationToken(detail.id)
-    if (purgeInput.trim() !== expectedToken) {
-      setPurgeError(`Type ${expectedToken} exactly to confirm permanent deletion.`)
-      return
-    }
-    setPurgeBusy(true)
-    setPurgeError(null)
-    try {
-      const receipt = await purgeDocument(detail.id, detail.version, expectedToken)
-      complete(() => onPurged(receipt))
-    } catch (error) {
-      if (isNotReadyError(error)) {
-        onVaultNotReady(error)
-        return
-      }
-      if (isVersionConflictError(error)) {
-        const latest = await reloadAfterConflict(detail)
-        setPurgeError(
-          latest
-            ? `Document changed to v${latest.version}. Review the current state before deleting permanently.`
-            : 'Document changed on the server. Reload before deleting permanently.',
-        )
-        return
-      }
-      setPurgeError(error instanceof DocumentsApiError ? error.message : 'Could not permanently delete document.')
-    } finally {
-      setPurgeBusy(false)
-    }
-  }
-
-  if (detailQuery.isLoading && !detail) {
+  if (controller.isLoading && !controller.detail) {
     return (
       <article className="min-w-0 wrap-anywhere">
         <h2>{listItem ? documentTitle(listItem) : 'Document'}</h2>
@@ -375,8 +107,8 @@ export function DocumentDetailPane({
     )
   }
 
-  if (detailQuery.isError && !detail) {
-    const err = detailQuery.error
+  if (controller.isError && !controller.detail) {
+    const err = controller.error
     const isMissing = err instanceof DocumentsApiError && err.status === 404
     return (
       <article className="min-w-0 wrap-anywhere">
@@ -386,20 +118,18 @@ export function DocumentDetailPane({
             {err instanceof DocumentsApiError ? err.message : 'Could not load document details.'}
           </p>
         </Note>
-        {!isMissing && (
-          <Button onClick={() => void detailQuery.refetch()}>Retry</Button>
-        )}
+        {!isMissing && <Button onClick={() => void controller.refetch()}>Retry</Button>}
       </article>
     )
   }
 
-  if (!detail || !draft) return null
+  const { detail, baseDetail, draft, conflict, dirty, saving, actionBusy, purgeBusy } = controller
+  if (!detail || !baseDetail || !draft) return null
 
   const title = documentTitle(detail)
   const trashed = detail.deleted_at !== null
   const pendingConfirmations = unconfirmedFields(detail)
-  const dirty = isDraftDirty(detail, draft)
-  const effectiveCategory = draft.category || detail.metadata.category
+  const effectiveCategory = draft.category || baseDetail.metadata.category
   const canHaveExpiry = supportsExpiry(effectiveCategory)
   const canHaveTaxYear = supportsTaxYear(effectiveCategory)
   const expectedPurgeToken = purgeConfirmationToken(detail.id)
@@ -474,15 +204,11 @@ export function DocumentDetailPane({
                   className="ghost"
                   disabled={formDisabled}
                   onClick={() =>
-                    setDraft((current) =>
-                      current
-                        ? {
-                            ...current,
-                            category: candidate.category,
-                            confirmations: { ...current.confirmations, category: true },
-                          }
-                        : current,
-                    )
+                    controller.updateDraft((current) => ({
+                      ...current,
+                      category: candidate.category,
+                      confirmations: { ...current.confirmations, category: true },
+                    }))
                   }
                 >
                   {categoryLabel(candidate.category)} ({candidate.score})
@@ -507,7 +233,7 @@ export function DocumentDetailPane({
                 key={field}
                 busy={actionBusy === 'confirm'}
                 disabled={saving || (actionBusy !== null && actionBusy !== 'confirm')}
-                onClick={() => void handleQuickConfirm([field])}
+                onClick={() => void controller.quickConfirm([field])}
               >
                 Confirm {CONFIRM_FIELD_LABELS[field]}
               </Button>
@@ -517,7 +243,7 @@ export function DocumentDetailPane({
                 className="primary"
                 busy={actionBusy === 'confirm'}
                 disabled={saving || (actionBusy !== null && actionBusy !== 'confirm')}
-                onClick={() => void handleQuickConfirm(pendingConfirmations)}
+                onClick={() => void controller.quickConfirm(pendingConfirmations)}
               >
                 Confirm all
               </Button>
@@ -531,29 +257,24 @@ export function DocumentDetailPane({
           <Note tone="warn" role="alert" label="version conflict" className="my-3!">
             <p className="m-0 text-xs">
               This document was updated to <strong>v{conflict.latest.version}</strong> while you were editing
-              {conflict.changedFields.length > 0
-                ? ` (${conflict.changedFields.join(', ')} changed)`
-                : ''}
-              . Your unsaved draft is preserved below.
+              {conflict.changedFields.length > 0 ? ` (${conflict.changedFields.join(', ')} changed)` : ''}. Your
+              unsaved draft is preserved below.
             </p>
             <div className="mt-2.5 flex flex-wrap gap-2">
               <Button
                 className="primary"
                 busy={saving}
                 disabled={conflict.latest.deleted_at !== null}
-                onClick={() => void submitDraft(conflict.latest, draft)}
+                onClick={() =>
+                  void controller.saveDraft({ targetOverride: conflict.latest, formElement: formRef.current })
+                }
               >
                 {saving ? 'Saving…' : `Save my draft to v${conflict.latest.version}`}
               </Button>
               <Button
                 className="ghost"
                 disabled={saving}
-                onClick={() => {
-                  setDraft(draftFromDetail(conflict.latest))
-                  setSyncedVersion(conflict.latest.version)
-                  setConflict(null)
-                  setFormError(null)
-                }}
+                onClick={() => controller.resetDraftTo(conflict.latest)}
               >
                 Load latest v{conflict.latest.version}
               </Button>
@@ -576,7 +297,7 @@ export function DocumentDetailPane({
           className="flex flex-col gap-3"
           onSubmit={(event) => {
             event.preventDefault()
-            void submitDraft(conflict ? conflict.latest : detail, draft)
+            void controller.saveDraft({ formElement: formRef.current })
           }}
         >
           <fieldset className="m-0 flex flex-col gap-3 border-0 p-0" disabled={formDisabled}>
@@ -592,10 +313,9 @@ export function DocumentDetailPane({
                 placeholder="e.g. 2025 Passport…"
                 className="w-full border border-line-strong! bg-canvas!"
                 value={draft.displayName}
-                onChange={(event) => {
-                  setDraft((current) => (current ? { ...current, displayName: event.target.value } : current))
-                  setFormError(null)
-                }}
+                onChange={(event) =>
+                  controller.updateDraft((current) => ({ ...current, displayName: event.target.value }))
+                }
               />
             </div>
 
@@ -618,25 +338,23 @@ export function DocumentDetailPane({
                     disabled={formDisabled}
                     onValueChange={(next) => {
                       const cat = next as DocumentCategory
-                      setDraft((current) =>
-                        current
-                          ? {
-                              ...current,
-                              category: cat,
-                              expiryDate: supportsExpiry(cat) ? current.expiryDate : '',
-                              taxYear: supportsTaxYear(cat) ? current.taxYear : '',
-                              confirmations: { ...current.confirmations, category: true },
-                            }
-                          : current,
-                      )
-                      setFormError(null)
+                      controller.updateDraft((current) => ({
+                        ...current,
+                        category: cat,
+                        expiryDate: supportsExpiry(cat) ? current.expiryDate : '',
+                        taxYear: supportsTaxYear(cat) ? current.taxYear : '',
+                        confirmations: { ...current.confirmations, category: true },
+                      }))
                     }}
                   />
                 </div>
               </div>
 
               <div className="flex min-w-0 flex-col gap-1">
-                <label htmlFor={`${formId}-issue`} className="flex items-center justify-between gap-2 font-mono text-2xs text-muted">
+                <label
+                  htmlFor={`${formId}-issue`}
+                  className="flex items-center justify-between gap-2 font-mono text-2xs text-muted"
+                >
                   <span>Issue date</span>
                   {detail.metadata.issue_date && (
                     <span className={detail.metadata.confirmations.issue_date ? 'text-positive' : 'text-orange'}>
@@ -652,17 +370,19 @@ export function DocumentDetailPane({
                   placeholder="YYYY-MM-DD"
                   className="w-full border border-line-strong! bg-canvas!"
                   value={draft.issueDate}
-                  onChange={(event) => {
-                    setDraft((current) => (current ? { ...current, issueDate: event.target.value } : current))
-                    setFormError(null)
-                  }}
+                  onChange={(event) =>
+                    controller.updateDraft((current) => ({ ...current, issueDate: event.target.value }))
+                  }
                 />
               </div>
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="flex min-w-0 flex-col gap-1">
-                <label htmlFor={`${formId}-expiry`} className="flex items-center justify-between gap-2 font-mono text-2xs text-muted">
+                <label
+                  htmlFor={`${formId}-expiry`}
+                  className="flex items-center justify-between gap-2 font-mono text-2xs text-muted"
+                >
                   <span>Expiry date</span>
                   {detail.metadata.expiry_date && (
                     <span className={detail.metadata.confirmations.expiry_date ? 'text-positive' : 'text-orange'}>
@@ -679,15 +399,17 @@ export function DocumentDetailPane({
                   disabled={formDisabled || !canHaveExpiry}
                   className="w-full border border-line-strong! bg-canvas!"
                   value={canHaveExpiry ? draft.expiryDate : ''}
-                  onChange={(event) => {
-                    setDraft((current) => (current ? { ...current, expiryDate: event.target.value } : current))
-                    setFormError(null)
-                  }}
+                  onChange={(event) =>
+                    controller.updateDraft((current) => ({ ...current, expiryDate: event.target.value }))
+                  }
                 />
               </div>
 
               <div className="flex min-w-0 flex-col gap-1">
-                <label htmlFor={`${formId}-tax-year`} className="flex items-center justify-between gap-2 font-mono text-2xs text-muted">
+                <label
+                  htmlFor={`${formId}-tax-year`}
+                  className="flex items-center justify-between gap-2 font-mono text-2xs text-muted"
+                >
                   <span>Tax year</span>
                   {detail.metadata.tax_year !== null && (
                     <span className={detail.metadata.confirmations.tax_year ? 'text-positive' : 'text-orange'}>
@@ -706,10 +428,9 @@ export function DocumentDetailPane({
                   disabled={formDisabled || !canHaveTaxYear}
                   className="w-full border border-line-strong! bg-canvas!"
                   value={canHaveTaxYear ? draft.taxYear : ''}
-                  onChange={(event) => {
-                    setDraft((current) => (current ? { ...current, taxYear: event.target.value } : current))
-                    setFormError(null)
-                  }}
+                  onChange={(event) =>
+                    controller.updateDraft((current) => ({ ...current, taxYear: event.target.value }))
+                  }
                 />
               </div>
             </div>
@@ -725,10 +446,9 @@ export function DocumentDetailPane({
                 placeholder="e.g. renewal, travel, 2025…"
                 className="w-full border border-line-strong! bg-canvas!"
                 value={draft.tagsInput}
-                onChange={(event) => {
-                  setDraft((current) => (current ? { ...current, tagsInput: event.target.value } : current))
-                  setFormError(null)
-                }}
+                onChange={(event) =>
+                  controller.updateDraft((current) => ({ ...current, tagsInput: event.target.value }))
+                }
               />
             </div>
 
@@ -736,16 +456,15 @@ export function DocumentDetailPane({
               checked={draft.remindersEnabled}
               disabled={formDisabled}
               label="Enable expiry reminders for confirmed expiry dates"
-              onCheckedChange={(checked) => {
-                setDraft((current) => (current ? { ...current, remindersEnabled: checked } : current))
-                setFormError(null)
-              }}
+              onCheckedChange={(checked) =>
+                controller.updateDraft((current) => ({ ...current, remindersEnabled: checked }))
+              }
             />
           </fieldset>
 
-          {formError && (
+          {controller.formError && (
             <p className="m-0 font-mono text-xs text-danger" role="alert">
-              {formError}
+              {controller.formError}
             </p>
           )}
 
@@ -763,11 +482,7 @@ export function DocumentDetailPane({
                 <Button
                   className="ghost"
                   disabled={saving}
-                  onClick={() => {
-                    setDraft(draftFromDetail(conflict ? conflict.latest : detail))
-                    setSyncedVersion((conflict ? conflict.latest : detail).version)
-                    setFormError(null)
-                  }}
+                  onClick={() => controller.resetDraftTo(conflict ? conflict.latest : detail)}
                 >
                   Reset draft
                 </Button>
@@ -815,9 +530,9 @@ export function DocumentDetailPane({
           ]}
         />
 
-        {actionError && (
+        {controller.actionError && (
           <p className="mb-3 font-mono text-xs text-danger" role="alert">
-            {actionError}
+            {controller.actionError}
           </p>
         )}
 
@@ -827,7 +542,7 @@ export function DocumentDetailPane({
               <Button
                 busy={actionBusy === 'reprocess'}
                 disabled={detail.state === 'processing' || saving || (actionBusy !== null && actionBusy !== 'reprocess')}
-                onClick={() => void handleReprocess()}
+                onClick={() => void controller.reprocess()}
               >
                 {actionBusy === 'reprocess' ? 'Queuing…' : 'Reprocess locally'}
               </Button>
@@ -835,7 +550,7 @@ export function DocumentDetailPane({
                 className="danger"
                 busy={actionBusy === 'trash'}
                 disabled={saving || (actionBusy !== null && actionBusy !== 'trash')}
-                onClick={() => void handleTrash()}
+                onClick={() => void controller.trash()}
               >
                 {actionBusy === 'trash' ? 'Moving to trash…' : 'Move to trash'}
               </Button>
@@ -846,7 +561,7 @@ export function DocumentDetailPane({
                 className="primary"
                 busy={actionBusy === 'restore'}
                 disabled={actionBusy !== null && actionBusy !== 'restore'}
-                onClick={() => void handleRestore()}
+                onClick={() => void controller.restore()}
               >
                 {actionBusy === 'restore' ? 'Restoring…' : 'Restore from trash'}
               </Button>
@@ -855,7 +570,7 @@ export function DocumentDetailPane({
                 disabled={actionBusy !== null}
                 onClick={(event) => {
                   setPurgeInput('')
-                  setPurgeError(null)
+                  controller.setPurgeError(null)
                   openDialog(event, () => setPurgeOpen(true))
                 }}
               >
@@ -872,7 +587,7 @@ export function DocumentDetailPane({
           setPurgeOpen(open)
           if (!open) {
             setPurgeInput('')
-            setPurgeError(null)
+            controller.setPurgeError(null)
           }
         }}
         title="Delete document permanently?"
@@ -892,7 +607,13 @@ export function DocumentDetailPane({
         }
       >
         {(cancel, complete) => (
-          <form onSubmit={(event) => void handlePurge(event, complete)} className="flex flex-col gap-3">
+          <form
+            onSubmit={(event) => {
+              event.preventDefault()
+              void controller.purge(purgeInput, complete)
+            }}
+            className="flex flex-col gap-3"
+          >
             <div className="flex flex-col gap-1">
               <label htmlFor={`${formId}-purge-confirm`} className="font-mono text-2xs text-muted">
                 Type <code>{expectedPurgeToken}</code> to confirm
@@ -908,13 +629,13 @@ export function DocumentDetailPane({
                 disabled={purgeBusy}
                 onChange={(event) => {
                   setPurgeInput(event.target.value)
-                  setPurgeError(null)
+                  controller.setPurgeError(null)
                 }}
               />
             </div>
-            {purgeError && (
+            {controller.purgeError && (
               <p className="form-error font-mono text-xs text-danger" role="alert">
-                {purgeError}
+                {controller.purgeError}
               </p>
             )}
             <div className="actions flex flex-wrap justify-end gap-2">

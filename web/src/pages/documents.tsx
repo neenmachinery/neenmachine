@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { type ChangeEvent, type DragEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { FilterDisclosure } from '../FilterDisclosure'
 import { ListDetail, ListMore } from '../ListDetail'
@@ -16,30 +16,18 @@ import {
   StatusBadge,
 } from '../ui'
 import { selectRow, setUrlParams, useUrlParams, useUrlSearch } from '../urlParams'
+import { DocumentsApiError, fetchVaultHealth, isNotReadyError, restoreDocument } from './documentsApi'
 import {
-  DocumentsApiError,
-  fetchVaultHealth,
-  isNotReadyError,
-  listDocuments,
-  restoreDocument,
-  uploadDocument,
-} from './documentsApi'
-import {
-  DEFAULT_LIST_LIMIT,
   DOCUMENT_CATEGORIES,
   EXPIRY_WINDOWS,
-  MAX_UPLOAD_SELECTION,
   REVIEW_FILTERS,
   TRASH_RETENTION_DAYS,
   UPLOAD_ACCEPT,
   type DocumentListItem,
-  type DocumentListPage,
   type DocumentSummary,
   type DocumentUrlFilters,
   type PurgeReceipt,
-  type UploadBatchItem,
   categoryLabel,
-  clientUploadHint,
   countActiveFilters,
   documentTitle,
   expiryWindowLabel,
@@ -54,6 +42,9 @@ import {
 import { DocumentDetailPane } from './documents/DocumentDetailPane'
 import { UploadPanel } from './documents/UploadPanel'
 import { type VaultBlockedReason, VaultStatusState } from './documents/VaultStatusState'
+import { useDocumentDraftStore } from './documents/useDocumentDraft'
+import { useDocumentsList } from './documents/useDocumentsList'
+import { useDocumentUploads } from './documents/useDocumentUploads'
 
 const CATEGORY_FILTER_OPTIONS: ChoiceOption[] = [
   { value: '', label: 'All categories' },
@@ -77,18 +68,9 @@ function relevantDateLabel(item: DocumentListItem): string | null {
   return null
 }
 
-function makeExternalId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `web-${crypto.randomUUID()}`
-  }
-  return `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
-}
-
 export function Component() {
-  const queryClient = useQueryClient()
   const params = useUrlParams()
   const filters = useMemo(() => parseUrlFilters(params), [params])
-  const selectedId = params.get('id')
   const mainRef = useRef<HTMLElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const uploadButtonRef = useRef<HTMLButtonElement>(null)
@@ -115,27 +97,15 @@ export function Component() {
   const healthReadiness = healthQuery.data?.readiness ?? null
   const vaultReady = healthReadiness === 'ready' && blockedOverride === null
 
-  // In-memory pagination state reset whenever URL filters change.
-  const filterKey = useMemo(() => JSON.stringify(filters), [filters])
-  const [extraPages, setExtraPages] = useState<DocumentListPage[]>([])
-  const [moreStatus, setMoreStatus] = useState<string>('idle')
+  const draftStore = useDocumentDraftStore()
 
+  // Clear in-memory decrypted drafts if the vault transitions out of ready.
   useEffect(() => {
-    setExtraPages([])
-    setMoreStatus('idle')
-  }, [filterKey])
+    if (blockedOverride !== null || (healthReadiness !== null && healthReadiness !== 'ready')) {
+      draftStore.clearAll()
+    }
+  }, [blockedOverride, healthReadiness, draftStore])
 
-  const listQuery = useQuery({
-    queryKey: ['documents', 'list', filters],
-    queryFn: ({ signal }) => listDocuments(filters, { limit: DEFAULT_LIST_LIMIT, signal }),
-    enabled: vaultReady,
-    gcTime: 0,
-    retry: false,
-    refetchInterval: (query) =>
-      query.state.data?.items.some((item) => item.state === 'processing') ? 3000 : false,
-  })
-
-  // Handle mid-session vault readiness loss from list query.
   const handleVaultNotReady = useCallback((error: DocumentsApiError) => {
     if (error.code === 'setup_required') {
       setBlockedOverride({ reason: 'setup_required', message: error.message })
@@ -146,157 +116,28 @@ export function Component() {
     }
   }, [])
 
-  useEffect(() => {
-    if (listQuery.error && isNotReadyError(listQuery.error)) {
-      handleVaultNotReady(listQuery.error)
-    }
-  }, [listQuery.error, handleVaultNotReady])
+  const list = useDocumentsList({
+    filters,
+    enabled: vaultReady,
+    onVaultNotReady: handleVaultNotReady,
+  })
 
-  // Upload queue (in-memory only, serial 1-at-a-time, max 10 per selection).
-  const [uploadItems, setUploadItems] = useState<UploadBatchItem[]>([])
-  const [droppedUploads, setDroppedUploads] = useState(0)
-  const uploadItemsRef = useRef<UploadBatchItem[]>([])
-  uploadItemsRef.current = uploadItems
-  const uploadRunningRef = useRef(false)
-  const uploadAbortRef = useRef<AbortController | null>(null)
-
-  useEffect(() => {
-    return () => {
-      uploadAbortRef.current?.abort()
-    }
-  }, [])
-
-  const refreshList = useCallback(() => {
-    setExtraPages([])
-    setMoreStatus('idle')
-    void queryClient.invalidateQueries({ queryKey: ['documents', 'list'] })
-  }, [queryClient])
-
-  const pumpUploads = useCallback(async () => {
-    if (uploadRunningRef.current) return
-    uploadRunningRef.current = true
-    let anyAccepted = false
-    try {
-      while (true) {
-        const next = uploadItemsRef.current.find((item) => item.status === 'queued')
-        if (!next) break
-        if (!next.mime) {
-          setUploadItems((current) =>
-            current.map((item) =>
-              item.clientId === next.clientId
-                ? { ...item, status: 'rejected', errorCode: 'unsupported_mime', message: 'Unsupported file type.' }
-                : item,
-            ),
-          )
-          continue
-        }
-
-        const controller = new AbortController()
-        uploadAbortRef.current = controller
-        setUploadItems((current) =>
-          current.map((item) =>
-            item.clientId === next.clientId ? { ...item, status: 'uploading', message: null, errorCode: null } : item,
-          ),
-        )
-
-        try {
-          const receipt = await uploadDocument(next.file, {
-            mime: next.mime,
-            externalId: next.externalId,
-            signal: controller.signal,
-          })
-          anyAccepted = true
-          setUploadItems((current) =>
-            current.map((item) =>
-              item.clientId === next.clientId
-                ? {
-                    ...item,
-                    status: 'processing',
-                    documentId: receipt.id,
-                    errorCode: null,
-                    message: 'Encrypted and queued for local OCR.',
-                  }
-                : item,
-            ),
-          )
-        } catch (error) {
-          if (controller.signal.aborted) break
-          if (isNotReadyError(error)) {
-            handleVaultNotReady(error)
-          }
-          const code = error instanceof DocumentsApiError ? error.code : 'upload_failed'
-          const message =
-            error instanceof DocumentsApiError ? error.message : 'Upload failed before the vault confirmed receipt.'
-          setUploadItems((current) =>
-            current.map((item) =>
-              item.clientId === next.clientId
-                ? { ...item, status: 'failed', errorCode: code, message }
-                : item,
-            ),
-          )
-        } finally {
-          if (uploadAbortRef.current === controller) uploadAbortRef.current = null
-        }
-      }
-    } finally {
-      uploadRunningRef.current = false
-      if (anyAccepted) {
-        refreshList()
-      }
-    }
-  }, [handleVaultNotReady, refreshList])
-
-  const enqueueFiles = useCallback(
-    (incoming: File[]) => {
-      if (!incoming.length) return
-      const accepted = incoming.slice(0, MAX_UPLOAD_SELECTION)
-      const overflow = Math.max(0, incoming.length - MAX_UPLOAD_SELECTION)
-      const batch: UploadBatchItem[] = accepted.map((file, index) => {
-        const hint = clientUploadHint(file)
-        const externalId = makeExternalId()
-        return {
-          clientId: `${externalId}-${index}`,
-          label: file.name || `File ${index + 1}`,
-          sizeBytes: file.size,
-          mime: hint.mime,
-          externalId,
-          file,
-          status: hint.rejection ? 'rejected' : 'queued',
-          documentId: null,
-          errorCode: hint.rejection?.code ?? null,
-          message: hint.rejection?.message ?? null,
-        }
-      })
-      setDroppedUploads(overflow)
-      setUploadItems((current) => [...batch, ...current])
-      queueMicrotask(() => void pumpUploads())
-    },
-    [pumpUploads],
-  )
+  const uploads = useDocumentUploads({
+    onBatchAccepted: list.refreshList,
+    onVaultNotReady: handleVaultNotReady,
+  })
 
   const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
     const files = event.target.files ? Array.from(event.target.files) : []
     event.target.value = ''
-    enqueueFiles(files)
-  }
-
-  const handleRetryUpload = (clientId: string) => {
-    setUploadItems((current) =>
-      current.map((item) =>
-        item.clientId === clientId && item.status === 'failed' && item.mime !== null
-          ? { ...item, status: 'queued', errorCode: null, message: null }
-          : item,
-      ),
-    )
-    queueMicrotask(() => void pumpUploads())
+    uploads.enqueueFiles(files)
   }
 
   const handleDrop = (event: DragEvent<HTMLElement>) => {
     event.preventDefault()
     setDragging(false)
     if (!vaultReady) return
-    const files = Array.from(event.dataTransfer.files)
-    enqueueFiles(files)
+    uploads.enqueueFiles(Array.from(event.dataTransfer.files))
   }
 
   const updateFilters = useCallback(
@@ -343,10 +184,7 @@ export function Component() {
     return (
       <main className="documents mx-auto box-border flex w-full max-w-data flex-col px-12 pt-6 pb-12 max-[900px]:px-5 max-[700px]:pt-3">
         <title>documents · neenmachine</title>
-        <PageHeader
-          title="Documents"
-          description="Encrypted personal document vault."
-        />
+        <PageHeader title="Documents" description="Encrypted personal document vault." />
         <p className="mt-4 font-mono text-xs text-muted" role="status">
           Checking vault readiness…
         </p>
@@ -370,71 +208,26 @@ export function Component() {
   }
 
   if (healthReadiness === 'setup_required') {
-    return (
-      <VaultStatusState
-        reason="setup_required"
-        busy={healthQuery.isFetching}
-        onRetry={recheckReadiness}
-      />
-    )
+    return <VaultStatusState reason="setup_required" busy={healthQuery.isFetching} onRetry={recheckReadiness} />
   }
 
   if (healthReadiness === 'key_unavailable') {
-    return (
-      <VaultStatusState
-        reason="key_unavailable"
-        busy={healthQuery.isFetching}
-        onRetry={recheckReadiness}
-      />
-    )
+    return <VaultStatusState reason="key_unavailable" busy={healthQuery.isFetching} onRetry={recheckReadiness} />
   }
 
-  const firstPage = listQuery.data ?? null
-  const allPages = firstPage ? [firstPage, ...extraPages] : []
-  const items: DocumentListItem[] = []
-  const seenIds = new Set<string>()
-  for (const page of allPages) {
-    for (const item of page.items) {
-      if (!seenIds.has(item.id)) {
-        seenIds.add(item.id)
-        items.push(item)
-      }
-    }
-  }
-  const lastPage = allPages.at(-1) ?? null
-  const hasMore = Boolean(lastPage?.has_more && lastPage.next_cursor)
-  const candidatesTruncated = Boolean(firstPage?.candidates_truncated)
   const activeFilterCount = countActiveFilters(filters)
   const hasSearch = Boolean(filters.q.trim())
 
-  async function handleLoadMore() {
-    if (!lastPage?.next_cursor || moreStatus === 'loading') return
-    const currentFilterKey = filterKey
-    setMoreStatus('loading')
-    try {
-      const next = await listDocuments(filters, { cursor: lastPage.next_cursor, limit: DEFAULT_LIST_LIMIT })
-      if (currentFilterKey !== filterKey) return
-      setExtraPages((current) => [...current, next])
-      setMoreStatus('idle')
-    } catch (error) {
-      if (isNotReadyError(error)) {
-        handleVaultNotReady(error)
-        return
-      }
-      setMoreStatus(error instanceof DocumentsApiError ? error.message : 'Could not load more documents.')
-    }
-  }
-
   const handleTrashed = (summary: DocumentSummary) => {
     void setUrlParams(selectRow(params, null))
-    refreshList()
+    list.refreshList()
     notice.undo('Moved document to trash (kept for 30 days).', {
       id: `doc-trash-${summary.id}`,
       duration: 6000,
       undo: () => {
         void restoreDocument(summary.id, summary.version).then(
           () => {
-            refreshList()
+            list.refreshList()
             notice.success('Restored document from trash.')
           },
           (error) => {
@@ -447,7 +240,7 @@ export function Component() {
 
   const handleRestored = (summary: DocumentSummary) => {
     void setUrlParams({ id: null, trash: null }, { push: false })
-    refreshList()
+    list.refreshList()
     notice.success('Restored document to vault.', {
       action: {
         label: 'Open',
@@ -458,7 +251,7 @@ export function Component() {
 
   const handlePurged = (receipt: PurgeReceipt) => {
     void setUrlParams(selectRow(params, null))
-    refreshList()
+    list.refreshList()
     notice.success(receipt.backup_notice, { duration: 6000 })
   }
 
@@ -581,7 +374,7 @@ export function Component() {
           </Button>
         </div>
       )}
-      {candidatesTruncated && (
+      {list.candidatesTruncated && (
         <div className="border-t border-line-soft bg-canvas px-gutter py-2">
           <Note tone="warn" className="my-0!">
             <p className="m-0 text-xs">
@@ -642,22 +435,19 @@ export function Component() {
       </div>
 
       <UploadPanel
-        items={uploadItems}
-        droppedCount={droppedUploads}
-        onRetry={handleRetryUpload}
+        items={uploads.items}
+        droppedCount={uploads.droppedCount}
+        onRetry={uploads.retryItem}
         onOpenDocument={(id) => void setUrlParams({ trash: null, id }, { push: true })}
-        onDismiss={() => {
-          setUploadItems([])
-          setDroppedUploads(0)
-        }}
+        onDismiss={uploads.dismiss}
       />
 
       <ListDetail
-        items={items}
+        items={list.items}
         backLabel="documents"
         backFocus={uploadButtonRef}
         toolbar={toolbar}
-        busy={listQuery.isFetching && !listQuery.isLoading && items.length > 0 && !extraPages.length}
+        busy={list.isFetching && !list.isLoading && list.items.length > 0 && !list.hasExtraPages}
         href={() => null}
         title={(item) => {
           const dateHint = relevantDateLabel(item)
@@ -692,7 +482,8 @@ export function Component() {
             key={id}
             docId={id}
             listItem={item}
-            onChanged={refreshList}
+            draftStore={draftStore}
+            onChanged={list.refreshList}
             onTrashed={handleTrashed}
             onRestored={handleRestored}
             onPurged={handlePurged}
@@ -700,30 +491,26 @@ export function Component() {
           />
         )}
       >
-        {listQuery.isLoading && items.length === 0 && (
+        {list.isLoading && list.items.length === 0 && (
           <p className="list-note m-0 px-gutter py-4 font-mono text-xs text-muted" role="status">
             Loading documents…
           </p>
         )}
 
-        {listQuery.isError && !isNotReadyError(listQuery.error) && (
+        {list.isError && !isNotReadyError(list.error) && (
           <div className="px-gutter py-3">
             <Note tone="danger" role="alert" className="my-0!">
               <p className="m-0 text-xs">
-                {listQuery.error instanceof DocumentsApiError
-                  ? listQuery.error.message
-                  : 'Could not load documents.'}
+                {list.error instanceof DocumentsApiError ? list.error.message : 'Could not load documents.'}
               </p>
               <div className="mt-2">
-                <Button onClick={() => void listQuery.refetch()}>
-                  Retry
-                </Button>
+                <Button onClick={() => void list.refetch()}>Retry</Button>
               </div>
             </Note>
           </div>
         )}
 
-        {!listQuery.isLoading && !listQuery.isError && items.length === 0 && (
+        {!list.isLoading && !list.isError && list.items.length === 0 && (
           <div className="px-gutter py-6">
             {hasAnyQueryOrFilter(filters) ? (
               <div className="flex max-w-reading flex-col items-start gap-2.5">
@@ -754,15 +541,15 @@ export function Component() {
           </div>
         )}
 
-        {items.length > 0 && (
+        {list.items.length > 0 && (
           <ListMore
-            more={hasMore ? moreStatus : 'done'}
+            more={list.hasMore ? list.moreStatus : 'done'}
             label="Show more documents"
             loading="Loading more…"
-            onLoad={() => void handleLoadMore()}
+            onLoad={() => void list.loadMore()}
           >
             <span className="font-mono text-2xs text-muted tabular-nums">
-              {items.length.toLocaleString('en-US')} shown{selectedId ? '' : ''}
+              {list.items.length.toLocaleString('en-US')} shown
             </span>
           </ListMore>
         )}

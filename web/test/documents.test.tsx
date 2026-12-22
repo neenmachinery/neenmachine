@@ -1,9 +1,378 @@
+import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query'
 import { expect, test } from 'bun:test'
 import { readdir, readFile } from 'node:fs/promises'
+import { type ReactNode, act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { DocumentTextViewer, useDocumentText } from '../src/pages/documents/DocumentTextViewer'
 import { UploadPanel } from '../src/pages/documents/UploadPanel'
 import { VaultStatusState } from '../src/pages/documents/VaultStatusState'
-import type { UploadBatchItem } from '../src/pages/documentsTypes'
+import {
+  type DocumentDraftStore,
+  useDocumentDraft,
+  useDocumentDraftStore,
+} from '../src/pages/documents/useDocumentDraft'
+import { useDocumentsList } from '../src/pages/documents/useDocumentsList'
+import { useDocumentUploads } from '../src/pages/documents/useDocumentUploads'
+import {
+  type DocumentDetail,
+  type DocumentListItem,
+  type DocumentTextRange,
+  type DocumentUrlFilters,
+  type UploadBatchItem,
+  parseUrlFilters,
+} from '../src/pages/documentsTypes'
+import { replaceGlobals } from './globals'
+
+// Minimal DOM harness so React 19 createRoot mounts hooks/components and dispatches click events cleanly.
+class FakeNode extends EventTarget {
+  nodeType: number
+  nodeName: string
+  ownerDocument: FakeDocument
+  parentNode: FakeElement | null = null
+  childNodes: FakeNode[] = []
+
+  constructor(nodeType: number, nodeName: string, doc: FakeDocument) {
+    super()
+    this.nodeType = nodeType
+    this.nodeName = nodeName
+    this.ownerDocument = doc
+  }
+
+  get firstChild(): FakeNode | null {
+    return this.childNodes[0] ?? null
+  }
+  get lastChild(): FakeNode | null {
+    return this.childNodes.at(-1) ?? null
+  }
+  get nextSibling(): FakeNode | null {
+    if (!this.parentNode) return null
+    const i = this.parentNode.childNodes.indexOf(this)
+    return i >= 0 ? (this.parentNode.childNodes[i + 1] ?? null) : null
+  }
+  get previousSibling(): FakeNode | null {
+    if (!this.parentNode) return null
+    const i = this.parentNode.childNodes.indexOf(this)
+    return i > 0 ? (this.parentNode.childNodes[i - 1] ?? null) : null
+  }
+  get isConnected(): boolean {
+    let cur: FakeNode | null = this
+    while (cur) {
+      if (cur === this.ownerDocument.documentElement) return true
+      cur = cur.parentNode
+    }
+    return false
+  }
+  get textContent(): string {
+    return ''
+  }
+  set textContent(_: string) {}
+}
+
+class FakeText extends FakeNode {
+  data: string
+  constructor(data: string, doc: FakeDocument) {
+    super(3, '#text', doc)
+    this.data = data
+  }
+  get nodeValue(): string {
+    return this.data
+  }
+  set nodeValue(value: string) {
+    this.data = value
+  }
+  override get textContent(): string {
+    return this.data
+  }
+  override set textContent(value: string) {
+    this.data = value
+  }
+}
+
+class FakeComment extends FakeNode {
+  data: string
+  constructor(data: string, doc: FakeDocument) {
+    super(8, '#comment', doc)
+    this.data = data
+  }
+}
+
+class FakeElement extends FakeNode {
+  tagName: string
+  namespaceURI = 'http://www.w3.org/1999/xhtml'
+  attrs = new Map<string, string>()
+  style: Record<string, string> = {}
+  tabIndex = 0
+  disabled = false
+  type = ''
+  href = ''
+  className = ''
+  id = ''
+
+  constructor(tag: string, doc: FakeDocument) {
+    const upper = tag.toUpperCase()
+    super(1, upper, doc)
+    this.tagName = upper
+  }
+
+  get children(): FakeElement[] {
+    return this.childNodes.filter((n): n is FakeElement => n instanceof FakeElement)
+  }
+
+  override get textContent(): string {
+    return this.childNodes.map((n) => n.textContent).join('')
+  }
+  override set textContent(value: string) {
+    for (const child of this.childNodes) child.parentNode = null
+    this.childNodes = value ? [new FakeText(value, this.ownerDocument)] : []
+    if (this.childNodes[0]) this.childNodes[0].parentNode = this
+  }
+
+  appendChild<T extends FakeNode>(child: T): T {
+    if (child.parentNode) child.parentNode.removeChild(child)
+    child.parentNode = this
+    this.childNodes.push(child)
+    return child
+  }
+
+  insertBefore<T extends FakeNode>(child: T, ref: FakeNode | null): T {
+    if (!ref) return this.appendChild(child)
+    if (child.parentNode) child.parentNode.removeChild(child)
+    const idx = this.childNodes.indexOf(ref)
+    if (idx < 0) return this.appendChild(child)
+    child.parentNode = this
+    this.childNodes.splice(idx, 0, child)
+    return child
+  }
+
+  removeChild<T extends FakeNode>(child: T): T {
+    const idx = this.childNodes.indexOf(child)
+    if (idx >= 0) this.childNodes.splice(idx, 1)
+    child.parentNode = null
+    return child
+  }
+
+  setAttribute(name: string, value: string) {
+    const s = String(value)
+    this.attrs.set(name, s)
+    if (name === 'id') this.id = s
+    if (name === 'class') this.className = s
+    if (name === 'href') this.href = s
+    if (name === 'type') this.type = s
+    if (name === 'tabindex') this.tabIndex = Number(s)
+  }
+  setAttributeNS(_ns: string | null, name: string, value: string) {
+    this.setAttribute(name, value)
+  }
+  removeAttribute(name: string) {
+    this.attrs.delete(name)
+    if (name === 'id') this.id = ''
+    if (name === 'class') this.className = ''
+  }
+  getAttribute(name: string): string | null {
+    return this.attrs.get(name) ?? null
+  }
+  hasAttribute(name: string): boolean {
+    return this.attrs.has(name)
+  }
+
+  focus() {
+    this.ownerDocument.activeElement = this
+  }
+  blur() {
+    if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = this.ownerDocument.body
+  }
+
+  walk(): FakeElement[] {
+    const out: FakeElement[] = []
+    for (const child of this.children) out.push(child, ...child.walk())
+    return out
+  }
+
+  click() {
+    const event = new Event('click', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'target', { value: this })
+    let cur: FakeNode | null = this
+    while (cur) {
+      Object.defineProperty(event, 'currentTarget', { configurable: true, value: cur })
+      cur.dispatchEvent(event)
+      cur = cur.parentNode
+    }
+  }
+}
+
+class FakeDocument extends FakeNode {
+  documentElement: FakeElement
+  body: FakeElement
+  activeElement: FakeElement | null = null
+  defaultView: Record<string, unknown> = {}
+
+  constructor() {
+    super(9, '#document', null as unknown as FakeDocument)
+    this.ownerDocument = this
+    this.documentElement = new FakeElement('html', this)
+    this.body = new FakeElement('body', this)
+    this.documentElement.appendChild(this.body)
+  }
+
+  createElement(tag: string) {
+    return new FakeElement(tag, this)
+  }
+  createElementNS(_ns: string, tag: string) {
+    return new FakeElement(tag, this)
+  }
+  createTextNode(text: string) {
+    return new FakeText(text, this)
+  }
+  createComment(text: string) {
+    return new FakeComment(text, this)
+  }
+}
+
+function createDomHarness(
+  fetchImpl: (url: string, init: RequestInit | undefined) => Response | Promise<Response>,
+) {
+  const doc = new FakeDocument()
+  const container = doc.createElement('div')
+  doc.body.appendChild(container)
+  const win = Object.assign(new EventTarget(), {
+    document: doc,
+    Element: FakeElement,
+    HTMLElement: FakeElement,
+    HTMLIFrameElement: class {},
+    Node: FakeNode,
+    location: new URL('http://localhost/documents'),
+    navigator: { onLine: true },
+  })
+  doc.defaultView = win
+
+  const restore = replaceGlobals({
+    window: win,
+    document: doc,
+    HTMLElement: FakeElement,
+    Element: FakeElement,
+    Node: FakeNode,
+    IS_REACT_ACT_ENVIRONMENT: true,
+    fetch: (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      return Promise.resolve(fetchImpl(url, init))
+    },
+  })
+
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, gcTime: 0 },
+    },
+  })
+  const root = createRoot(container as unknown as Element)
+  const flush = () => act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  const render = async (node: ReactNode) => {
+    await act(async () => {
+      root.render(createElement(QueryClientProvider, { client: queryClient }, node))
+    })
+  }
+  const cleanup = async () => {
+    await act(async () => {
+      root.unmount()
+    })
+    queryClient.clear()
+    restore()
+  }
+
+  return { container, queryClient, render, flush, cleanup }
+}
+
+const NOW = '2026-12-21T10:00:00Z'
+const DOC_A = 'doc_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+const DOC_B = 'doc_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+
+function makeListItem(id: string, overrides: Partial<DocumentListItem> = {}): DocumentListItem {
+  return {
+    id,
+    state: 'ready',
+    review_state: 'reviewed',
+    version: 1,
+    source_kind: 'web',
+    mime: 'application/pdf',
+    ciphertext_size: 2048,
+    created_at: NOW,
+    updated_at: NOW,
+    deleted_at: null,
+    last_error_code: null,
+    has_text: true,
+    display_name: `Doc ${id.slice(4, 8)}`,
+    category: 'passport',
+    tags: [],
+    issue_date: '2025-01-01',
+    expiry_date: '2028-01-01',
+    tax_year: null,
+    confirmations: { category: true, issue_date: true, expiry_date: true, tax_year: false },
+    reminders_enabled: true,
+    needs_review: false,
+    confidence: 0.95,
+    page_count: 1,
+    snippet: null,
+    ...overrides,
+  }
+}
+
+function makeDetail(id: string, overrides: Partial<DocumentDetail> = {}): DocumentDetail {
+  return {
+    id,
+    state: 'needs_review',
+    review_state: 'pending',
+    version: 1,
+    source_kind: 'web',
+    mime: 'application/pdf',
+    ciphertext_size: 4096,
+    created_at: NOW,
+    updated_at: NOW,
+    deleted_at: null,
+    last_error_code: null,
+    has_text: true,
+    job_state: 'done',
+    job_attempts: 1,
+    metadata: {
+      display_name: 'Passport Original',
+      category: 'passport',
+      tags: ['travel'],
+      issue_date: '2025-01-01',
+      expiry_date: '2028-01-01',
+      tax_year: null,
+      confirmations: { category: true, issue_date: true, expiry_date: false, tax_year: false },
+      reminders_enabled: true,
+      confidence: 0.72,
+      category_confidence: 0.88,
+      ocr_confidence: 0.92,
+      needs_review: true,
+      reasons: ['ambiguous_date'],
+      candidates: [{ category: 'passport', score: 9 }],
+      rules_version: 'nm-rules-v1',
+      ocr: null,
+    },
+    ...overrides,
+  }
+}
+
+function makeTextRange(overrides: Partial<DocumentTextRange> = {}): DocumentTextRange {
+  return {
+    document_id: DOC_A,
+    version: 1,
+    page: null,
+    page_count: 2,
+    offset: 0,
+    limit: 20000,
+    total_chars: 200,
+    returned_chars: 100,
+    has_more: true,
+    next_offset: 100,
+    truncated: false,
+    text: 'Initial chunk ',
+    ...overrides,
+  }
+}
 
 test('setup_required state disables intake, shows local CLI commands, and has no inputs or key entry', () => {
   const html = renderToStaticMarkup(<VaultStatusState reason="setup_required" />)
@@ -102,6 +471,669 @@ test('UploadPanel renders durable per-file states, 10-file overflow warning, and
   expect(html).toContain('At most 10 files can be uploaded per selection')
   expect(html).toContain('2 extra files were not queued')
   expect(html).not.toMatch(/\b\d{1,3}%/)
+})
+
+test('useDocumentsList cancels and discards held load-more responses across filter changes and A->B->A switches', async () => {
+  const heldAllPage2 = Promise.withResolvers<Response>()
+  const heldPassportError = Promise.withResolvers<Response>()
+  let allPage2Signal: AbortSignal | undefined
+  let passportPage2Signal: AbortSignal | undefined
+  let allPage1Calls = 0
+
+  const harness = createDomHarness((url, init) => {
+    const parsed = new URL(url, 'http://localhost')
+    const category = parsed.searchParams.get('category') ?? ''
+    const cursor = parsed.searchParams.get('cursor')
+    if (category === '' && !cursor) {
+      allPage1Calls += 1
+      return Response.json({
+        items: [makeListItem(allPage1Calls === 1 ? 'doc_a1' : 'doc_a1_fresh', { display_name: 'All Page 1' })],
+        limit: 50,
+        has_more: true,
+        next_cursor: 'cur_all_2',
+        candidates_truncated: false,
+      })
+    }
+    if (category === '' && cursor === 'cur_all_2') {
+      allPage2Signal = init?.signal ?? undefined
+      return heldAllPage2.promise
+    }
+    if (category === 'passport' && !cursor) {
+      return Response.json({
+        items: [makeListItem('doc_p1', { category: 'passport', display_name: 'Passport Only' })],
+        limit: 50,
+        has_more: true,
+        next_cursor: 'cur_pass_2',
+        candidates_truncated: false,
+      })
+    }
+    if (category === 'passport' && cursor === 'cur_pass_2') {
+      passportPage2Signal = init?.signal ?? undefined
+      return heldPassportError.promise
+    }
+    throw new Error(`Unexpected list URL: ${url}`)
+  })
+
+  let listApi: ReturnType<typeof useDocumentsList> | undefined
+  function Harness({ filters }: { filters: DocumentUrlFilters }) {
+    listApi = useDocumentsList({ filters, enabled: true, onVaultNotReady: () => {} })
+    return null
+  }
+
+  const allFilters = parseUrlFilters(new URLSearchParams())
+  const passportFilters = parseUrlFilters(new URLSearchParams('category=passport'))
+
+  try {
+    await harness.render(createElement(Harness, { filters: allFilters }))
+    await harness.flush()
+    expect(listApi!.items.map((item) => item.id)).toEqual(['doc_a1'])
+
+    // Start load-more under "All" and keep request in flight.
+    let allMorePromise: Promise<void>
+    await act(async () => {
+      allMorePromise = listApi!.loadMore()
+    })
+    expect(allPage2Signal).toBeDefined()
+    expect(allPage2Signal?.aborted).toBe(false)
+    expect(listApi!.moreStatus).toBe('loading')
+
+    // Change filter to "passport" before old load-more completes.
+    await harness.render(createElement(Harness, { filters: passportFilters }))
+    await harness.flush()
+    expect(allPage2Signal?.aborted).toBe(true)
+    expect(listApi!.items.map((item) => item.id)).toEqual(['doc_p1'])
+    expect(listApi!.moreStatus).toBe('idle')
+
+    // Start a load-more under "passport" that will later fail after switching back to "All".
+    let passportMorePromise: Promise<void>
+    await act(async () => {
+      passportMorePromise = listApi!.loadMore()
+    })
+    expect(passportPage2Signal?.aborted).toBe(false)
+
+    // Switch back to "All" (A -> B -> A) while BOTH old load-more requests are still held.
+    await harness.render(createElement(Harness, { filters: allFilters }))
+    await harness.flush()
+    expect(passportPage2Signal?.aborted).toBe(true)
+    expect(listApi!.items.map((item) => item.id)).toEqual(['doc_a1_fresh'])
+
+    // Resolve the original "All" load-more late AND reject the "passport" load-more late.
+    await act(async () => {
+      heldAllPage2.resolve(
+        Response.json({
+          items: [makeListItem('doc_stale_all_2', { display_name: 'Stale Page 2' })],
+          limit: 50,
+          has_more: false,
+          next_cursor: null,
+          candidates_truncated: false,
+        }),
+      )
+      heldPassportError.resolve(
+        Response.json({ code: 'database_busy', detail: 'Stale error' }, { status: 503 }),
+      )
+      await Promise.all([allMorePromise!, passportMorePromise!])
+    })
+    await harness.flush()
+
+    // Neither stale response nor stale error contaminates the active list.
+    expect(listApi!.items.map((item) => item.id)).toEqual(['doc_a1_fresh'])
+    expect(listApi!.moreStatus).toBe('idle')
+  } finally {
+    await harness.cleanup()
+  }
+})
+
+test('useDocumentDraft pins dirty draft base version across focus and polling refetches so CAS yields 409', async () => {
+  let serverDetail = makeDetail(DOC_A, {
+    state: 'processing',
+    review_state: 'none',
+    version: 1,
+    metadata: {
+      ...makeDetail(DOC_A).metadata,
+      display_name: 'Scan v1',
+      category: null,
+      expiry_date: null,
+    },
+  })
+  const patchRequests: Array<{ ifMatch: string | null; body: Record<string, unknown> }> = []
+  let changedCalls = 0
+
+  const harness = createDomHarness((url, init) => {
+    const method = init?.method ?? 'GET'
+    if (url === `/documents/api/documents/${DOC_A}` && method === 'GET') {
+      return Response.json(serverDetail)
+    }
+    if (url === `/documents/api/documents/${DOC_A}` && method === 'PATCH') {
+      const headers = init?.headers as Record<string, string>
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+      patchRequests.push({ ifMatch: headers['If-Match'] ?? null, body })
+      if (body.expected_version !== serverDetail.version) {
+        return Response.json({ code: 'version_conflict', detail: 'Document version conflict.' }, { status: 409 })
+      }
+      serverDetail = {
+        ...serverDetail,
+        version: serverDetail.version + 1,
+        metadata: {
+          ...serverDetail.metadata,
+          display_name: (body.display_name as string | null) ?? serverDetail.metadata.display_name,
+        },
+      }
+      return Response.json(serverDetail)
+    }
+    throw new Error(`Unexpected request: ${method} ${url}`)
+  })
+
+  let draftApi: ReturnType<typeof useDocumentDraft> | undefined
+  function Harness() {
+    const store = useDocumentDraftStore()
+    draftApi = useDocumentDraft({
+      docId: DOC_A,
+      draftStore: store,
+      onChanged: () => {
+        changedCalls += 1
+      },
+      onTrashed: () => {},
+      onRestored: () => {},
+      onPurged: () => {},
+      onVaultNotReady: () => {},
+    })
+    return null
+  }
+
+  try {
+    await harness.render(createElement(Harness))
+    await harness.flush()
+    expect(draftApi!.detail?.version).toBe(1)
+    expect(draftApi!.baseDetail?.version).toBe(1)
+    expect(draftApi!.dirty).toBe(false)
+
+    // User begins editing display name while document is still v1 (processing).
+    await act(async () => {
+      draftApi!.updateDraft((current) => ({ ...current, displayName: 'My Unsaved Passport Name' }))
+    })
+    expect(draftApi!.dirty).toBe(true)
+
+    // 1. Background processing poll updates server to v2 (ready + extracted category/expiry).
+    serverDetail = makeDetail(DOC_A, {
+      state: 'ready',
+      review_state: 'reviewed',
+      version: 2,
+      metadata: {
+        ...makeDetail(DOC_A).metadata,
+        display_name: 'OCR Title v2',
+        category: 'passport',
+        expiry_date: '2029-05-01',
+      },
+    })
+    await act(async () => {
+      await harness.queryClient.refetchQueries({ queryKey: ['documents', 'detail', DOC_A] })
+    })
+    await harness.flush()
+
+    // Background refetch updated detail to v2 and notified list, but draft stays pinned to v1 base.
+    expect(changedCalls).toBe(1)
+    expect(draftApi!.detail?.version).toBe(2)
+    expect(draftApi!.baseDetail?.version).toBe(1)
+    expect(draftApi!.draft?.displayName).toBe('My Unsaved Passport Name')
+
+    // 2. Window focus refetch returns v3 on server; draft MUST still remain pinned to v1 base.
+    serverDetail = {
+      ...serverDetail,
+      version: 3,
+      metadata: { ...serverDetail.metadata, display_name: 'Another Editor v3' },
+    }
+    await act(async () => {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+    })
+    await harness.flush()
+    expect(draftApi!.detail?.version).toBe(3)
+    expect(draftApi!.baseDetail?.version).toBe(1)
+    expect(draftApi!.draft?.displayName).toBe('My Unsaved Passport Name')
+
+    // Submitting the dirty draft MUST submit expected_version: 1 (not 3), yielding 409 version_conflict.
+    await act(async () => {
+      await draftApi!.saveDraft()
+    })
+    await harness.flush()
+    expect(patchRequests).toHaveLength(1)
+    expect(patchRequests[0]).toEqual({
+      ifMatch: '"v1"',
+      body: { expected_version: 1, display_name: 'My Unsaved Passport Name' },
+    })
+    expect(draftApi!.conflict).not.toBeNull()
+    expect(draftApi!.conflict?.previous.version).toBe(1)
+    expect(draftApi!.conflict?.latest.version).toBe(3)
+    expect(draftApi!.conflict?.changedFields).toContain('display name')
+    expect(draftApi!.conflict?.changedFields).toContain('category')
+    expect(draftApi!.draft?.displayName).toBe('My Unsaved Passport Name')
+
+    // Explicitly saving the preserved draft to v3 succeeds and advances baseDetail to v4.
+    await act(async () => {
+      await draftApi!.saveDraft({ targetOverride: draftApi!.conflict!.latest })
+    })
+    await harness.flush()
+    expect(patchRequests).toHaveLength(2)
+    expect(patchRequests[1].ifMatch).toBe('"v3"')
+    expect(patchRequests[1].body.expected_version).toBe(3)
+    expect(draftApi!.conflict).toBeNull()
+    expect(draftApi!.baseDetail?.version).toBe(4)
+    expect(draftApi!.draft?.displayName).toBe('My Unsaved Passport Name')
+    expect(draftApi!.dirty).toBe(false)
+
+    // Non-regression: a clean draft DOES sync smoothly when a background refetch returns v5.
+    serverDetail = {
+      ...serverDetail,
+      version: 5,
+      metadata: { ...serverDetail.metadata, display_name: 'Clean Synced v5' },
+    }
+    await act(async () => {
+      await harness.queryClient.refetchQueries({ queryKey: ['documents', 'detail', DOC_A] })
+    })
+    await harness.flush()
+    expect(draftApi!.baseDetail?.version).toBe(5)
+    expect(draftApi!.draft?.displayName).toBe('Clean Synced v5')
+    expect(draftApi!.dirty).toBe(false)
+  } finally {
+    await harness.cleanup()
+  }
+})
+
+test('useDocumentDraft preserves in-memory drafts across selection, filter, and back navigation without browser storage', async () => {
+  const docs = new Map<string, DocumentDetail>([
+    [DOC_A, makeDetail(DOC_A, { version: 1, metadata: { ...makeDetail(DOC_A).metadata, display_name: 'Doc A v1' } })],
+    [DOC_B, makeDetail(DOC_B, { version: 2, metadata: { ...makeDetail(DOC_B).metadata, display_name: 'Doc B v2' } })],
+  ])
+
+  const harness = createDomHarness((url, init) => {
+    const method = init?.method ?? 'GET'
+    if (method === 'GET' && url === `/documents/api/documents/${DOC_A}`) return Response.json(docs.get(DOC_A)!)
+    if (method === 'GET' && url === `/documents/api/documents/${DOC_B}`) return Response.json(docs.get(DOC_B)!)
+    if (method === 'DELETE' && url.startsWith(`/documents/api/documents/${DOC_A}`)) {
+      const current = docs.get(DOC_A)!
+      return Response.json({
+        id: current.id,
+        state: current.state,
+        review_state: current.review_state,
+        version: current.version + 1,
+        source_kind: current.source_kind,
+        mime: current.mime,
+        ciphertext_size: current.ciphertext_size,
+        created_at: current.created_at,
+        updated_at: current.updated_at,
+        deleted_at: NOW,
+        last_error_code: null,
+      })
+    }
+    throw new Error(`Unexpected request: ${method} ${url}`)
+  })
+
+  let sharedStore: DocumentDraftStore | undefined
+  let draftApi: ReturnType<typeof useDocumentDraft> | undefined
+
+  function DetailHarness({ docId, draftStore }: { docId: string; draftStore: DocumentDraftStore }) {
+    draftApi = useDocumentDraft({
+      docId,
+      draftStore,
+      onChanged: () => {},
+      onTrashed: () => {},
+      onRestored: () => {},
+      onPurged: () => {},
+      onVaultNotReady: () => {},
+    })
+    return null
+  }
+
+  function PageHarness({ selectedId }: { selectedId: string | null }) {
+    const store = useDocumentDraftStore()
+    sharedStore = store
+    return selectedId ? createElement(DetailHarness, { key: selectedId, docId: selectedId, draftStore: store }) : null
+  }
+
+  try {
+    // 1. Open doc A and make unsaved edits.
+    await harness.render(createElement(PageHarness, { selectedId: DOC_A }))
+    await harness.flush()
+    await act(async () => {
+      draftApi!.updateDraft((current) => ({
+        ...current,
+        displayName: 'Draft A Preserved',
+        tagsInput: 'travel, urgent',
+      }))
+    })
+    expect(draftApi!.dirty).toBe(true)
+
+    // 2. Switch selection to doc B and edit doc B as well.
+    await harness.render(createElement(PageHarness, { selectedId: DOC_B }))
+    await harness.flush()
+    expect(draftApi!.draft?.displayName).toBe('Doc B v2')
+    await act(async () => {
+      draftApi!.updateDraft((current) => ({ ...current, displayName: 'Draft B Preserved' }))
+    })
+
+    // 3. Simulate Back / Escape / filter change closing detail panel (selectedId = null).
+    await harness.render(createElement(PageHarness, { selectedId: null }))
+    await harness.flush()
+
+    // 4. Re-open doc A (even if server moved to v2 while away!) -> draft & v1 base are restored intact.
+    docs.set(DOC_A, makeDetail(DOC_A, { version: 2, metadata: { ...makeDetail(DOC_A).metadata, display_name: 'Doc A Server v2' } }))
+    await harness.render(createElement(PageHarness, { selectedId: DOC_A }))
+    await harness.flush()
+    expect(draftApi!.detail?.version).toBe(2)
+    expect(draftApi!.baseDetail?.version).toBe(1)
+    expect(draftApi!.draft?.displayName).toBe('Draft A Preserved')
+    expect(draftApi!.draft?.tagsInput).toBe('travel, urgent')
+    expect(draftApi!.dirty).toBe(true)
+
+    // 5. Re-open doc B -> doc B draft is also preserved.
+    await harness.render(createElement(PageHarness, { selectedId: DOC_B }))
+    await harness.flush()
+    expect(draftApi!.draft?.displayName).toBe('Draft B Preserved')
+    expect(draftApi!.baseDetail?.version).toBe(2)
+
+    // 6. Trashing doc A clears doc A's stored draft; vault lock (clearAll) clears remaining drafts.
+    await harness.render(createElement(PageHarness, { selectedId: DOC_A }))
+    await harness.flush()
+    await act(async () => {
+      await draftApi!.trash()
+    })
+    expect(sharedStore!.get(DOC_A)).toBeUndefined()
+    expect(sharedStore!.get(DOC_B)).toBeDefined()
+
+    sharedStore!.clearAll()
+    expect(sharedStore!.get(DOC_B)).toBeUndefined()
+  } finally {
+    await harness.cleanup()
+  }
+})
+
+test('useDocumentDraft maps only code version_conflict to conflict state and preserves other typed 409s', async () => {
+  const detail = makeDetail(DOC_A, { version: 2 })
+  let next409Code = 'document_trashed'
+
+  const harness = createDomHarness((url, init) => {
+    const method = init?.method ?? 'GET'
+    if (method === 'GET' && url === `/documents/api/documents/${DOC_A}`) {
+      return Response.json(detail)
+    }
+    return Response.json({ code: next409Code, detail: `Server returned ${next409Code}.` }, { status: 409 })
+  })
+
+  let draftApi: ReturnType<typeof useDocumentDraft> | undefined
+  function Harness() {
+    const store = useDocumentDraftStore()
+    draftApi = useDocumentDraft({
+      docId: DOC_A,
+      draftStore: store,
+      onChanged: () => {},
+      onTrashed: () => {},
+      onRestored: () => {},
+      onPurged: () => {},
+      onVaultNotReady: () => {},
+    })
+    return null
+  }
+
+  try {
+    await harness.render(createElement(Harness))
+    await harness.flush()
+    await act(async () => {
+      draftApi!.updateDraft((current) => ({ ...current, displayName: 'Edited Name' }))
+    })
+
+    // 409 document_trashed on save -> formError set, NO version conflict state.
+    next409Code = 'document_trashed'
+    await act(async () => {
+      await draftApi!.saveDraft()
+    })
+    expect(draftApi!.conflict).toBeNull()
+    expect(draftApi!.formError).toBe('Restore this document from trash before editing or reprocessing it.')
+    expect(draftApi!.draft?.displayName).toBe('Edited Name')
+
+    // 409 document_processing on reprocess -> actionError set, NO version conflict state.
+    next409Code = 'document_processing'
+    await act(async () => {
+      await draftApi!.reprocess()
+    })
+    expect(draftApi!.conflict).toBeNull()
+    expect(draftApi!.actionError).toBe('This document is already processing locally.')
+
+    // 409 document_already_trashed on trash -> actionError set, NO version conflict state.
+    next409Code = 'document_already_trashed'
+    await act(async () => {
+      await draftApi!.trash()
+    })
+    expect(draftApi!.conflict).toBeNull()
+    expect(draftApi!.actionError).toBe('This document is already in trash.')
+  } finally {
+    await harness.cleanup()
+  }
+})
+
+test('useDocumentText and DocumentTextViewer abort and ignore held load-more across page, docId, and version switches', async () => {
+  const heldPage1More = Promise.withResolvers<Response>()
+  const heldDocAMore = Promise.withResolvers<Response>()
+  const heldV1More = Promise.withResolvers<Response>()
+  let page1MoreSignal: AbortSignal | undefined
+  let docAMoreSignal: AbortSignal | undefined
+  let v1MoreSignal: AbortSignal | undefined
+  let docAVersion = 1
+
+  const harness = createDomHarness((url, init) => {
+    const parsed = new URL(url, 'http://localhost')
+    const page = parsed.searchParams.get('page')
+    const offset = Number(parsed.searchParams.get('offset') ?? '0')
+
+    if (parsed.pathname === `/documents/api/documents/${DOC_A}/text`) {
+      if (page === '1' && offset === 0) {
+        return Response.json(makeTextRange({ document_id: DOC_A, version: 1, page: 1, offset: 0, has_more: true, next_offset: 100, text: 'Page 1 start ' }))
+      }
+      if (page === '1' && offset === 100) {
+        page1MoreSignal = init?.signal ?? undefined
+        return heldPage1More.promise
+      }
+      if (page === '2' && offset === 0) {
+        return Response.json(makeTextRange({ document_id: DOC_A, version: 1, page: 2, offset: 0, has_more: false, next_offset: null, text: 'Page 2 clean' }))
+      }
+      if (page === null && offset === 0 && docAVersion === 1) {
+        return Response.json(makeTextRange({ document_id: DOC_A, version: 1, page: null, page_count: 1, offset: 0, has_more: true, next_offset: 100, text: 'Doc A v1 start ' }))
+      }
+      if (page === null && offset === 100 && docAVersion === 1) {
+        if (!docAMoreSignal) {
+          docAMoreSignal = init?.signal ?? undefined
+          return heldDocAMore.promise
+        }
+        v1MoreSignal = init?.signal ?? undefined
+        return heldV1More.promise
+      }
+      if (page === null && offset === 0 && docAVersion === 2) {
+        return Response.json(makeTextRange({ document_id: DOC_A, version: 2, page: null, page_count: 1, offset: 0, has_more: false, next_offset: null, text: 'Doc A v2 clean' }))
+      }
+    }
+    if (parsed.pathname === `/documents/api/documents/${DOC_B}/text` && offset === 0) {
+      return Response.json(makeTextRange({ document_id: DOC_B, version: 1, page: null, page_count: 1, offset: 0, has_more: false, next_offset: null, text: 'Doc B clean' }))
+    }
+    throw new Error(`Unexpected text URL: ${url}`)
+  })
+
+  let textApi: ReturnType<typeof useDocumentText> | undefined
+  function TextHookHarness({ docId, version }: { docId: string; version: number }) {
+    textApi = useDocumentText({ docId, version, hasText: true })
+    return null
+  }
+
+  try {
+    // 1. Page switch race: hold page 1 load-more, switch to page 2, resolve old page 1 late.
+    await harness.render(createElement(TextHookHarness, { docId: DOC_A, version: 1 }))
+    await harness.flush()
+    await act(async () => {
+      textApi!.setSelectedPage('1')
+    })
+    await harness.flush()
+    expect(textApi!.loadState.status === 'ready' && textApi!.loadState.accumulated).toBe('Page 1 start ')
+
+    let page1MorePromise: Promise<void>
+    await act(async () => {
+      page1MorePromise = textApi!.loadMore()
+    })
+    expect(page1MoreSignal?.aborted).toBe(false)
+
+    await act(async () => {
+      textApi!.setSelectedPage('2')
+    })
+    await harness.flush()
+    expect(page1MoreSignal?.aborted).toBe(true)
+    expect(textApi!.loadState.status === 'ready' && textApi!.loadState.accumulated).toBe('Page 2 clean')
+
+    await act(async () => {
+      heldPage1More.resolve(
+        Response.json(makeTextRange({ document_id: DOC_A, version: 1, page: 1, offset: 100, has_more: false, next_offset: null, text: 'STALE PAGE 1 TAIL' })),
+      )
+      await page1MorePromise!
+    })
+    await harness.flush()
+    expect(textApi!.loadState.status === 'ready' && textApi!.loadState.accumulated).toBe('Page 2 clean')
+
+    // 2. Document switch race through rendered DocumentTextViewer button click.
+    await harness.render(
+      createElement(DocumentTextViewer, {
+        docId: DOC_A,
+        version: 1,
+        docState: 'ready',
+        hasText: true,
+        pageCountHint: 1,
+      }),
+    )
+    await harness.flush()
+    const loadMoreBtn = harness.container
+      .walk()
+      .find((el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Load more text')
+    expect(loadMoreBtn).toBeDefined()
+    await act(async () => {
+      loadMoreBtn!.click()
+    })
+    expect(docAMoreSignal?.aborted).toBe(false)
+
+    // Switch docId from DOC_A to DOC_B while DOC_A's load-more is held.
+    await harness.render(
+      createElement(DocumentTextViewer, {
+        docId: DOC_B,
+        version: 1,
+        docState: 'ready',
+        hasText: true,
+        pageCountHint: 1,
+      }),
+    )
+    await harness.flush()
+    expect(docAMoreSignal?.aborted).toBe(true)
+
+    await act(async () => {
+      heldDocAMore.resolve(
+        Response.json(makeTextRange({ document_id: DOC_A, version: 1, page: null, page_count: 1, offset: 100, has_more: false, next_offset: null, text: 'STALE DOC A TAIL' })),
+      )
+    })
+    await harness.flush()
+    const preAfterDocSwitch = harness.container.walk().find((el) => el.tagName === 'PRE')
+    expect(preAfterDocSwitch?.textContent).toBe('Doc B clean')
+
+    // 3. Version bump race: hold v1 load-more, bump version to 2, reject old v1 late.
+    await harness.render(
+      createElement(DocumentTextViewer, {
+        docId: DOC_A,
+        version: 1,
+        docState: 'ready',
+        hasText: true,
+        pageCountHint: 1,
+      }),
+    )
+    await harness.flush()
+    const v1Btn = harness.container
+      .walk()
+      .find((el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Load more text')
+    await act(async () => {
+      v1Btn!.click()
+    })
+    expect(v1MoreSignal?.aborted).toBe(false)
+
+    docAVersion = 2
+    await harness.render(
+      createElement(DocumentTextViewer, {
+        docId: DOC_A,
+        version: 2,
+        docState: 'ready',
+        hasText: true,
+        pageCountHint: 1,
+      }),
+    )
+    await harness.flush()
+    expect(v1MoreSignal?.aborted).toBe(true)
+
+    await act(async () => {
+      heldV1More.resolve(Response.json({ code: 'database_busy', detail: 'Stale v1 error' }, { status: 503 }))
+    })
+    await harness.flush()
+    const preAfterVersionSwitch = harness.container.walk().find((el) => el.tagName === 'PRE')
+    expect(preAfterVersionSwitch?.textContent).toBe('Doc A v2 clean')
+    expect(harness.container.textContent).not.toContain('Stale v1 error')
+  } finally {
+    await harness.cleanup()
+  }
+})
+
+test('useDocumentUploads enforces 10-file cap, serial upload with retry, and aborts on unmount', async () => {
+  let attempt = 0
+  let acceptedBatches = 0
+
+  const harness = createDomHarness((url, init) => {
+    expect(init?.method).toBe('POST')
+    expect(url).toContain('/documents/api/documents?source=web')
+    attempt += 1
+    if (attempt === 1) {
+      return Response.json({ code: 'database_busy', detail: 'Busy' }, { status: 503 })
+    }
+    return Response.json({ id: DOC_A, status: 'processing' }, { status: 202 })
+  })
+
+  let uploadApi: ReturnType<typeof useDocumentUploads> | undefined
+  function Harness() {
+    uploadApi = useDocumentUploads({
+      onBatchAccepted: () => {
+        acceptedBatches += 1
+      },
+      onVaultNotReady: () => {},
+    })
+    return null
+  }
+
+  try {
+    await harness.render(createElement(Harness))
+    const files = Array.from({ length: 12 }, (_, idx) =>
+      idx === 0
+        ? new File(['%PDF-1.4'], 'retry-me.pdf', { type: 'application/pdf' })
+        : new File([], `empty-${idx}.pdf`, { type: 'application/pdf' }),
+    )
+    await act(async () => {
+      uploadApi!.enqueueFiles(files)
+    })
+    await harness.flush()
+
+    expect(uploadApi!.droppedCount).toBe(2)
+    expect(uploadApi!.items).toHaveLength(10)
+    const first = uploadApi!.items[0]
+    expect(first.status).toBe('failed')
+    expect(first.errorCode).toBe('database_busy')
+    expect(acceptedBatches).toBe(0)
+
+    await act(async () => {
+      uploadApi!.retryItem(first.clientId)
+    })
+    await harness.flush()
+    expect(uploadApi!.items[0].status).toBe('processing')
+    expect(uploadApi!.items[0].documentId).toBe(DOC_A)
+    expect(acceptedBatches).toBe(1)
+  } finally {
+    await harness.cleanup()
+  }
 })
 
 test('documents web sources use no persistent browser storage, no tax packet UI, and no original_filename display', async () => {
