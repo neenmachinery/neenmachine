@@ -130,6 +130,28 @@ function waitTurn(previous: Promise<void>, signal?: AbortSignal): Promise<void> 
   })
 }
 
+async function sendTicketPatch(lane: TicketLane, change: Change): Promise<Ticket> {
+  const { ticket, fields, signal } = change
+  // Rebase only within this ticket's own contiguous chain of successful PATCHes;
+  // external 409s clear the chain so genuine stale updates still report conflict.
+  const version = lane.chain && ticket.version >= lane.chain.base && ticket.version < lane.chain.version
+    ? lane.chain.version : ticket.version
+  const timeout = AbortSignal.timeout(15_000)
+  try {
+    const saved = await request<Ticket>('PATCH', ticketPath(ticket.key), (body) => isTicket(body) && body.id === ticket.id,
+      { ...fields, version }, signal ? AbortSignal.any([signal, timeout]) : timeout)
+    if (!saved) throw new Error('the tasks service sent a response this page cannot read.')
+    if (saved.version <= version) return saved
+    const base = lane.chain?.version === version ? lane.chain.base : version
+    lane.chain = { base, version: saved.version }
+    return saved
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409) lane.chain = null
+    if (error instanceof ApiError && isWriteRefusal(error.status)) throw error
+    throw new UnknownWrite(error)
+  }
+}
+
 // Every ticket write from the detail: each sent field shows at once, writes for one ticket
 // serialize and rebase onto its newest confirmed version, and refused writes roll back.
 export function ticketChange(client: QueryClient) {
@@ -159,36 +181,16 @@ export function ticketChange(client: QueryClient) {
       return { patch, lane }
     },
     mutationFn: async (change: Change) => {
-      const { ticket, fields, signal } = change
-      const lane = laneFor(client, ticket.id)
+      const lane = laneFor(client, change.ticket.id)
       const queued = slots.get(change)
       const slot = queued?.shift()
       if (queued && !queued.length) slots.delete(change)
       let acquired = false
       try {
-        if (slot) await waitTurn(slot.previous, signal)
+        if (slot) await waitTurn(slot.previous, change.signal)
         acquired = true
-        signal?.throwIfAborted()
-        // Rebase only within this ticket's own contiguous chain of successful PATCHes;
-        // external 409s clear the chain so genuine stale updates still report conflict.
-        const version = lane.chain && ticket.version >= lane.chain.base && ticket.version < lane.chain.version
-          ? lane.chain.version : ticket.version
-        const timeout = AbortSignal.timeout(15_000)
-        try {
-          const saved = await request<Ticket>('PATCH', ticketPath(ticket.key), (body) => isTicket(body) && body.id === ticket.id,
-            { ...fields, version }, signal ? AbortSignal.any([signal, timeout]) : timeout)
-          if (!saved) throw new Error('the tasks service sent a response this page cannot read.')
-          if (saved.version > version) {
-            lane.chain = lane.chain && version === lane.chain.version
-              ? { base: lane.chain.base, version: saved.version }
-              : { base: version, version: saved.version }
-          }
-          return saved
-        } catch (error) {
-          if (error instanceof ApiError && error.status === 409) lane.chain = null
-          if (error instanceof ApiError && isWriteRefusal(error.status)) throw error
-          throw new UnknownWrite(error)
-        }
+        change.signal?.throwIfAborted()
+        return await sendTicketPatch(lane, change)
       } finally {
         if (slot) {
           if (acquired) slot.release()
