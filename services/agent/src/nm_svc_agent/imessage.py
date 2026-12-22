@@ -74,6 +74,7 @@ from nm_core.agent import LINQ_WEBHOOK_PATH
 from nm_core.db import connect, transaction
 
 from . import inbox, media, tapback
+from .documents_client import DocumentsClient
 from .main_thread import (
     STOP_REASONS,
     ChannelEvent,
@@ -1544,7 +1545,7 @@ class _Voice:
     """A message with a voice note, saved and transcribed off the adapter loop."""
 
     task: asyncio.Task  # inbox.save; its result is the message's media lines
-    cancel: Event  # set at shutdown: kills the transcription child
+    cancel: inbox.Cancel  # set at shutdown: kills transcription / closes connections
     chat: str
     message: Inbound
 
@@ -1567,10 +1568,19 @@ class IMessageAdapter:
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         media_opener: Callable = inbox.CdnResponse,
         transcriber: Transcriber | None = None,
+        documents_client: DocumentsClient | None = None,
     ):
         self.service = service
         self._media_opener = media_opener
         self._transcriber = transcriber or Transcriber()
+        if documents_client is not None:
+            self._documents_client = documents_client
+        else:
+            manifests = getattr(getattr(service, "tools", None), "manifests", None)
+            manifest = (
+                manifests.get("documents") if isinstance(manifests, Mapping) else None
+            )
+            self._documents_client = DocumentsClient(manifest=manifest)
         self._pruned_at: datetime | None = None
         self._environ = environ
         self._transport = transport
@@ -2153,16 +2163,25 @@ class IMessageAdapter:
             await self._notice(chat, digest, "queued")
 
     async def _media_lines(self, chat, digest, message) -> list[str]:
-        """Save a message's media; one event line per part.
+        """Save or vault a message's media; one event line per part.
 
-        The digest names the directory, so a re-poll reuses saved files. A
-        message with a voice note is saved and transcribed in a task off the
-        loop, so replies, typing, and other chats go on: this raises _Pending
-        until its task is done, and at most one such task runs."""
+        Document MIME types stream in bounded memory directly to `documents`
+        with a stable opaque external id and never write to the plaintext inbox.
+        Non-document parts use `digest` to name their inbox directory, so a
+        re-poll reuses saved files. A message with a voice note runs off the
+        adapter loop, so replies, typing, and other chats go on: this raises
+        _Pending until its task is done, and at most one such task runs."""
         items = message.media
         if not any((m.mime_type or "").startswith("audio/") for m in items):
-            return await self._blocking(
-                inbox.save, items, digest, opener=self._media_opener
+            cancel = inbox.Cancel()
+            return await self._blocking_cancellable(
+                cancel,
+                inbox.save,
+                items,
+                digest,
+                opener=self._media_opener,
+                documents=self._documents_client,
+                cancel=cancel,
             )
         if (voice := self._voices.get(digest)) is not None:
             if not voice.task.done():
@@ -2174,14 +2193,19 @@ class IMessageAdapter:
                 raise
         if any(not voice.task.done() for voice in self._voices.values()):
             raise _Pending  # one voice note at a time
-        cancel = Event()
+        cancel = inbox.Cancel()
         task = asyncio.create_task(
-            self._blocking(
+            self._blocking_cancellable(
+                cancel,
                 inbox.save,
                 items,
                 digest,
                 opener=self._media_opener,
-                transcribe=lambda path: self._transcriber.transcribe(path, cancel),
+                documents=self._documents_client,
+                transcribe=lambda path: self._transcriber.transcribe(
+                    path, cancel.event
+                ),
+                cancel=cancel,
             )
         )
         task.add_done_callback(lambda _: self.wake())
@@ -2949,6 +2973,16 @@ class IMessageAdapter:
         try:
             return await asyncio.shield(task)
         except asyncio.CancelledError:
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+
+    async def _blocking_cancellable(self, _cancel, _function, /, *args, **kwargs):
+        """Run in a worker thread; on cancel, trip `_cancel` and join the worker."""
+        task = asyncio.create_task(asyncio.to_thread(_function, *args, **kwargs))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            _cancel.set()
             await asyncio.gather(task, return_exceptions=True)
             raise
 

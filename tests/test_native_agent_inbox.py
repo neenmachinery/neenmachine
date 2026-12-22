@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 from nm_core.config import data_dir
-from nm_svc_agent import imessage, inbox, transcribe
+from nm_svc_agent import documents_client, imessage, inbox, transcribe
 from nm_svc_agent.imessage import IMessageAdapter, inbound
 from nm_svc_agent.transcribe import Transcriber
 from test_native_agent_imessage import (
@@ -37,6 +37,10 @@ from test_native_agent_main_thread import rows
 TOKEN = "SENTINELSIG"
 PHOTO = f"https://cdn.linqapp.com/attachments/p1/a1/SENTINEL-NAME.jpg?signature={TOKEN}"
 JPEG = b"\xff\xd8\xff" + b"j" * 5000
+CSV_URL = (
+    f"https://cdn.linqapp.com/attachments/p1/a1/SENTINEL-NAME.csv?signature={TOKEN}"
+)
+CSV = b"a,b\n" + b"1,2\n" * 1250
 
 
 @pytest.fixture(autouse=True)
@@ -46,6 +50,7 @@ def _no_network(monkeypatch):
 
     monkeypatch.setattr(imessage, "HTTPSConnection", refuse)
     monkeypatch.setattr(inbox, "HTTPSConnection", refuse)
+    monkeypatch.setattr(documents_client, "HTTPConnection", refuse)
 
 
 class Response:
@@ -135,11 +140,11 @@ def test_inbound_media_kind_and_lenient_parts():
     assert "SENTINEL" not in repr(photo) + repr(photo.media)
 
 
-def test_image_only_message_becomes_an_event_with_a_private_file():
+def test_non_document_media_becomes_an_event_with_a_private_file():
     async def check():
-        cdn = CDN(**{"a1/SENTINEL-NAME.jpg": (200, JPEG)})
+        cdn = CDN(**{"a1/SENTINEL-NAME.csv": (200, CSV)})
         _, _, adapter, linq, clock = await setup(cdn)
-        media_only(linq, clock, 1, part())
+        media_only(linq, clock, 1, part(CSV_URL, "text/csv", len(CSV)))
         await adapter.poll()
         [event] = events()
         assert event["state"] in ("queued", "active")
@@ -147,12 +152,12 @@ def test_image_only_message_becomes_an_event_with_a_private_file():
         assert head == "(no text)"
         root = data_dir() / "agent" / "inbox"
         [folder] = list(root.iterdir())
-        path = folder / "1.jpeg"
-        assert line == f"[attachment 1: image/jpeg, 5 KB, path {path}]"
-        assert path.read_bytes() == JPEG
+        path = folder / "1.csv"
+        assert line == f"[attachment 1: text/csv, 5 KB, path {path}]"
+        assert path.read_bytes() == CSV
         assert (mode(root), mode(folder), mode(path)) == (0o700, 0o700, 0o600)
-        assert os.listdir(folder) == ["1.jpeg"]
-        assert cdn.calls == [PHOTO.removeprefix("https://cdn.linqapp.com")]
+        assert os.listdir(folder) == ["1.csv"]
+        assert cdn.calls == [CSV_URL.removeprefix("https://cdn.linqapp.com")]
         assert all(r.closed for r in cdn.responses)
         assert linq.texts() == []  # no refusal notice
 
@@ -405,40 +410,48 @@ def test_fetch_keeps_only_files_that_match_the_pin(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "url",
     [
-        "https://evil.example/attachments/p1/a1/x.jpg",
-        "http://cdn.linqapp.com/attachments/p1/a1/x.jpg",
-        "https://cdn.linqapp.com:8443/attachments/p1/a1/x.jpg",
-        "https://user@cdn.linqapp.com/attachments/p1/a1/x.jpg",
-        "https://cdn.linqapp.com.evil.example/attachments/p1/a1/x.jpg",
+        "https://evil.example/attachments/p1/a1/x.csv",
+        "http://cdn.linqapp.com/attachments/p1/a1/x.csv",
+        "https://cdn.linqapp.com:8443/attachments/p1/a1/x.csv",
+        "https://user@cdn.linqapp.com/attachments/p1/a1/x.csv",
+        "https://cdn.linqapp.com.evil.example/attachments/p1/a1/x.csv",
         "https://169.254.169.254/latest/meta-data",
         "file:///etc/passwd",
     ],
 )
 def test_only_the_cdn_host_is_ever_contacted(url, tmp_path):
     cdn = CDN()
-    lines = inbox.save([inbox.media(part(url))], "a" * 32, inbox=tmp_path, opener=cdn)
+    lines = inbox.save(
+        [inbox.media(part(url, mime="text/csv"))], "a" * 32, inbox=tmp_path, opener=cdn
+    )
     assert cdn.calls == []
-    assert lines == ["[attachment 1: image/jpeg, could not be saved]"]
+    assert lines == ["[attachment 1: text/csv, could not be saved]"]
     assert list((tmp_path / ("a" * 32)).iterdir()) == []
 
 
 def test_redirects_stay_on_the_cdn_host(tmp_path):
-    off = CDN(**{"a1/x.jpg": (302, b"", {"location": "https://evil.example/x.jpg"})})
-    url = "https://cdn.linqapp.com/attachments/p1/a1/x.jpg"
-    lines = inbox.save([inbox.media(part(url))], "a" * 32, inbox=tmp_path, opener=off)
-    assert lines == ["[attachment 1: image/jpeg, could not be saved]"]
-    assert off.calls == ["/attachments/p1/a1/x.jpg"]  # the second hop never opened
+    off = CDN(**{"a1/x.csv": (302, b"", {"location": "https://evil.example/x.csv"})})
+    url = "https://cdn.linqapp.com/attachments/p1/a1/x.csv"
+    lines = inbox.save(
+        [inbox.media(part(url, mime="text/csv"))], "a" * 32, inbox=tmp_path, opener=off
+    )
+    assert lines == ["[attachment 1: text/csv, could not be saved]"]
+    assert off.calls == ["/attachments/p1/a1/x.csv"]  # the second hop never opened
     same = CDN(
         **{
-            "a1/x.jpg": (302, b"", {"location": "/attachments/p1/a1/y.jpg?s=1"}),
-            "a1/y.jpg": (200, JPEG),
+            "a1/x.csv": (302, b"", {"location": "/attachments/p1/a1/y.csv?s=1"}),
+            "a1/y.csv": (200, CSV),
         }
     )
-    lines = inbox.save([inbox.media(part(url))], "b" * 32, inbox=tmp_path, opener=same)
-    assert same.calls == ["/attachments/p1/a1/x.jpg", "/attachments/p1/a1/y.jpg?s=1"]
-    assert (tmp_path / ("b" * 32) / "1.jpeg").read_bytes() == JPEG
-    loop = CDN(**{"a1/x.jpg": (302, b"", {"location": "/attachments/p1/a1/x.jpg"})})
-    lines = inbox.save([inbox.media(part(url))], "c" * 32, inbox=tmp_path, opener=loop)
+    lines = inbox.save(
+        [inbox.media(part(url, mime="text/csv"))], "b" * 32, inbox=tmp_path, opener=same
+    )
+    assert same.calls == ["/attachments/p1/a1/x.csv", "/attachments/p1/a1/y.csv?s=1"]
+    assert (tmp_path / ("b" * 32) / "1.csv").read_bytes() == CSV
+    loop = CDN(**{"a1/x.csv": (302, b"", {"location": "/attachments/p1/a1/x.csv"})})
+    lines = inbox.save(
+        [inbox.media(part(url, mime="text/csv"))], "c" * 32, inbox=tmp_path, opener=loop
+    )
     assert "could not be saved" in lines[0]
     assert len(loop.calls) == inbox.MAX_REDIRECTS + 1
 
@@ -451,70 +464,87 @@ def endless():
 def test_caps_are_enforced_while_reading(tmp_path, monkeypatch):
     monkeypatch.setattr(inbox, "FILE_CAP", 10_000)
     monkeypatch.setattr(inbox, "MESSAGE_CAP", 15_000)
-    url = "https://cdn.linqapp.com/attachments/p1/a1/x.jpg"
+    url = "https://cdn.linqapp.com/attachments/p1/a1/x.csv"
     # No content-length and an endless body: the read stops just past the cap.
-    cdn = CDN(**{"a1/x.jpg": lambda left: Response(200, endless(), left=left)})
+    cdn = CDN(**{"a1/x.csv": lambda left: Response(200, endless(), left=left)})
     lines = inbox.save(
-        [inbox.media(part(url, size=1))], "a" * 32, inbox=tmp_path, opener=cdn
+        [inbox.media(part(url, mime="text/csv", size=1))],
+        "a" * 32,
+        inbox=tmp_path,
+        opener=cdn,
     )
-    assert lines == ["[attachment 1: image/jpeg, could not be saved]"]
+    assert lines == ["[attachment 1: text/csv, could not be saved]"]
     assert cdn.responses[0].reads == 11
     assert list((tmp_path / ("a" * 32)).iterdir()) == []  # no file, no .part
     # A declared length over the cap is refused before the body is read.
-    big = CDN(**{"a1/x.jpg": (200, b"x" * 20, {"content-length": "10001"})})
-    inbox.save([inbox.media(part(url, size=1))], "b" * 32, inbox=tmp_path, opener=big)
+    big = CDN(**{"a1/x.csv": (200, b"x" * 20, {"content-length": "10001"})})
+    inbox.save(
+        [inbox.media(part(url, mime="text/csv", size=1))],
+        "b" * 32,
+        inbox=tmp_path,
+        opener=big,
+    )
     assert big.responses[0].reads == 0
     # Per message: the second 8,000 byte file passes its own cap but not the
     # message budget left after the first, and stops mid-stream.
     two = CDN(
         **{
-            "a1/x.jpg": (200, b"1" * 8000),
-            "a1/y.jpg": (200, b"2" * 8000),
+            "a1/x.csv": (200, b"1" * 8000),
+            "a1/y.csv": (200, b"2" * 8000),
         }
     )
-    y = url.replace("x.jpg", "y.jpg")
+    y = url.replace("x.csv", "y.csv")
     lines = inbox.save(
-        [inbox.media(part(url, size=1)), inbox.media(part(y, size=1))],
+        [
+            inbox.media(part(url, mime="text/csv", size=1)),
+            inbox.media(part(y, mime="text/csv", size=1)),
+        ],
         "c" * 32,
         inbox=tmp_path,
         opener=two,
     )
-    assert lines[0].startswith("[attachment 1: image/jpeg, 8 KB, path ")
-    assert lines[1] == "[attachment 2: image/jpeg, could not be saved]"
-    assert sorted(os.listdir(tmp_path / ("c" * 32))) == ["1.jpeg"]
+    assert lines[0].startswith("[attachment 1: text/csv, 8 KB, path ")
+    assert lines[1] == "[attachment 2: text/csv, could not be saved]"
+    assert sorted(os.listdir(tmp_path / ("c" * 32))) == ["1.csv"]
     # A declared size over the remaining budget is not even requested.
     lines = inbox.save(
-        [inbox.media(part(url, size=1)), inbox.media(part(y, size=9000))],
+        [
+            inbox.media(part(url, mime="text/csv", size=1)),
+            inbox.media(part(y, mime="text/csv", size=9000)),
+        ],
         "d" * 32,
         inbox=tmp_path,
         opener=two,
     )
-    assert two.calls[-1] == "/attachments/p1/a1/x.jpg"
+    assert two.calls[-1] == "/attachments/p1/a1/x.csv"
 
 
 def test_a_body_shorter_than_its_content_length_is_not_saved(tmp_path):
     # The peer closes early: read returns b"" after 3,000 of 5,000 bytes.
-    url = "https://cdn.linqapp.com/attachments/p1/a1/x.jpg"
-    cdn = CDN(**{"a1/x.jpg": (200, b"x" * 3000, {"content-length": "5000"})})
+    url = "https://cdn.linqapp.com/attachments/p1/a1/x.csv"
+    cdn = CDN(**{"a1/x.csv": (200, b"x" * 3000, {"content-length": "5000"})})
     lines = inbox.save(
-        [inbox.media(part(url, size=None))], "a" * 32, inbox=tmp_path, opener=cdn
+        [inbox.media(part(url, mime="text/csv", size=None))],
+        "a" * 32,
+        inbox=tmp_path,
+        opener=cdn,
     )
-    assert lines == ["[attachment 1: image/jpeg, could not be saved]"]
+    assert lines == ["[attachment 1: text/csv, could not be saved]"]
     assert list((tmp_path / ("a" * 32)).iterdir()) == []  # no file, no .part
 
 
 def test_each_download_has_a_deadline(tmp_path):
     ticks = iter(range(0, 10_000, 30))
-    url = "https://cdn.linqapp.com/attachments/p1/a1/x.jpg"
-    cdn = CDN(**{"a1/x.jpg": lambda left: Response(200, endless(), left=left)})
+    url = "https://cdn.linqapp.com/attachments/p1/a1/x.csv"
+    cdn = CDN(**{"a1/x.csv": lambda left: Response(200, endless(), left=left)})
     lines = inbox.save(
-        [inbox.media(part(url, size=1))],
+        [inbox.media(part(url, mime="text/csv", size=1))],
         "a" * 32,
         inbox=tmp_path,
         opener=cdn,
         clock=lambda: next(ticks),
     )
-    assert lines == ["[attachment 1: image/jpeg, could not be saved]"]
+    assert lines == ["[attachment 1: text/csv, could not be saved]"]
     assert cdn.responses[0].reads <= inbox.DEADLINE_SECONDS // 30
     assert list((tmp_path / ("a" * 32)).iterdir()) == []
 
@@ -541,13 +571,17 @@ def test_unsupported_types_keep_the_notice_and_are_listed_beside_text():
 
 def test_a_failed_download_keeps_the_text_and_later_events():
     async def check():
-        cdn = CDN(**{"a1/SENTINEL-NAME.jpg": TimeoutError("slow")})
+        cdn = CDN(**{"a1/SENTINEL-NAME.csv": TimeoutError("slow")})
         _, _, adapter, linq, clock = await setup(cdn)
-        linq.inbound(1, at=clock(), parts=[{"type": "text", "value": "look"}, part()])
+        linq.inbound(
+            1,
+            at=clock(),
+            parts=[{"type": "text", "value": "look"}, part(CSV_URL, "text/csv", 100)],
+        )
         linq.inbound(2, "next one", at=clock() + timedelta(seconds=1))
         await adapter.poll()
         assert [e["text"] for e in events()] == [
-            "look\n[attachment 1: image/jpeg, could not be saved]",
+            "look\n[attachment 1: text/csv, could not be saved]",
             "next one",
         ]
         assert adapter.status()["state"] == "ready"
@@ -557,9 +591,9 @@ def test_a_failed_download_keeps_the_text_and_later_events():
 
 def test_a_repoll_or_a_crash_before_enqueue_downloads_once():
     async def check():
-        cdn = CDN(**{"a1/SENTINEL-NAME.jpg": (200, JPEG)})
+        cdn = CDN(**{"a1/SENTINEL-NAME.csv": (200, CSV)})
         main, service, adapter, linq, clock = await setup(cdn)
-        media_only(linq, clock, 1, part())
+        media_only(linq, clock, 1, part(CSV_URL, "text/csv", len(CSV)))
 
         async def crash(event):
             raise RuntimeError("process died")
@@ -569,7 +603,7 @@ def test_a_repoll_or_a_crash_before_enqueue_downloads_once():
         assert events() == [] and len(cdn.calls) == 1
         # A stale partial file from a killed download is never taken as done.
         [folder] = list((data_dir() / "agent" / "inbox").iterdir())
-        (folder / "2.jpeg.part").write_bytes(b"half")
+        (folder / "2.csv.part").write_bytes(b"half")
         service.runner.enqueue = main.enqueue
         restarted = IMessageAdapter(
             service,
@@ -582,7 +616,7 @@ def test_a_repoll_or_a_crash_before_enqueue_downloads_once():
         await restarted.poll()
         await restarted.poll()  # the webhook wake and the backstop poll
         assert len(events()) == 1 and len(cdn.calls) == 1
-        assert f"path {folder / '1.jpeg'}" in events()[0]["text"]
+        assert f"path {folder / '1.csv'}" in events()[0]["text"]
         assert len(rows("SELECT * FROM imessage_admission")) == 1
 
     asyncio.run(within(check()))
@@ -590,9 +624,9 @@ def test_a_repoll_or_a_crash_before_enqueue_downloads_once():
 
 def test_prune_deletes_message_folders_after_30_days():
     async def check():
-        cdn = CDN(**{"a1/SENTINEL-NAME.jpg": (200, JPEG)})
+        cdn = CDN(**{"a1/SENTINEL-NAME.csv": (200, CSV)})
         _, _, adapter, linq, clock = await setup(cdn)
-        media_only(linq, clock, 1, part())
+        media_only(linq, clock, 1, part(CSV_URL, "text/csv", len(CSV)))
         await adapter.poll()
         root = data_dir() / "agent" / "inbox"
         [folder] = list(root.iterdir())
@@ -619,8 +653,8 @@ def test_logs_carry_no_url_filename_or_chat(caplog):
     async def check():
         cdn = CDN(
             **{
-                "a1/SENTINEL-NAME.jpg": (200, JPEG),
-                "a1/bad.jpg": (
+                "a1/SENTINEL-NAME.csv": (200, CSV),
+                "a1/bad.csv": (
                     302,
                     b"",
                     {"location": f"https://evil.example/?{TOKEN}"},
@@ -628,9 +662,14 @@ def test_logs_carry_no_url_filename_or_chat(caplog):
             }
         )
         _, _, adapter, linq, clock = await setup(cdn)
-        bad = PHOTO.replace("SENTINEL-NAME.jpg", "bad.jpg")
+        bad = CSV_URL.replace("SENTINEL-NAME.csv", "bad.csv")
         media_only(
-            linq, clock, 1, part(), part(bad), part(f"https://evil.example/{TOKEN}")
+            linq,
+            clock,
+            1,
+            part(CSV_URL, "text/csv", len(CSV)),
+            part(bad, "text/csv", 100),
+            part(f"https://evil.example/{TOKEN}", "text/csv", 100),
         )
         await adapter.poll()
         assert len(events()) == 1
