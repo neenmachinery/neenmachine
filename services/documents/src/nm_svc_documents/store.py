@@ -112,6 +112,15 @@ _META_SELECT_COLUMNS = (
     "d.text_nonce, d.text_ciphertext, d.last_error_code, "
     "length(d.original_ciphertext) AS original_blob_len"
 )
+_TAX_META_SELECT_COLUMNS = (
+    "d.id, d.state, d.review_state, d.created_at, d.updated_at, d.deleted_at, "
+    "d.version, d.source_kind, d.mime, d.ciphertext_size, "
+    "d.wrapped_dek, d.wrap_nonce, d.metadata_nonce, d.metadata_ciphertext, "
+    "CASE WHEN d.text_nonce IS NULL THEN NULL ELSE 1 END AS text_nonce, "
+    "CASE WHEN d.text_ciphertext IS NULL THEN NULL ELSE 1 END AS text_ciphertext, "
+    "d.last_error_code, "
+    "length(d.original_ciphertext) AS original_blob_len"
+)
 
 SourceKind = Literal["web", "imessage"]
 DocumentState = Literal["processing", "ready", "needs_review", "failed"]
@@ -2950,7 +2959,7 @@ class DocumentStore:
             if after is None:
                 rows = db.execute(
                     f"""
-                    SELECT {_META_SELECT_COLUMNS}
+                    SELECT {_TAX_META_SELECT_COLUMNS}
                     FROM documents AS d
                     WHERE d.deleted_at IS NULL
                     ORDER BY d.created_at ASC, d.id ASC
@@ -2961,14 +2970,14 @@ class DocumentStore:
             else:
                 rows = db.execute(
                     f"""
-                    SELECT {_META_SELECT_COLUMNS}
+                    SELECT {_TAX_META_SELECT_COLUMNS}
                     FROM documents AS d
                     WHERE d.deleted_at IS NULL
-                      AND (d.created_at > ? OR (d.created_at = ? AND d.id > ?))
+                      AND (d.created_at, d.id) > (?, ?)
                     ORDER BY d.created_at ASC, d.id ASC
                     LIMIT ?
                     """,
-                    (after[0], after[0], after[1], limit),
+                    (after[0], after[1], limit),
                 ).fetchall()
 
         records: list[TaxMetadataRecord] = []

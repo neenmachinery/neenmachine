@@ -61,11 +61,16 @@ from nm_svc_documents.reminders import (
 )
 from nm_svc_documents.store import MAX_DOCUMENT_BYTES, DocumentStore, inspect_db_state
 from nm_svc_documents.tax import (
+    MAX_TAX_EXPORT_BYTES,
+    MAX_TAX_SCAN_ROWS,
     TAX_INDEX_CSV_COLUMNS,
     TAX_INDEX_ENTRY_NAME,
     StreamingZipWriter,
     TaxExportBlockedError,
+    TaxExportEntry,
     build_tax_year_summary,
+    calculate_tax_index_csv_bytes,
+    calculate_tax_zip_size,
     iter_tax_index_csv_chunks,
     iter_tax_zip_bytes,
     plan_tax_export,
@@ -1447,6 +1452,596 @@ def test_export_caps_fail_closed_before_streaming(tmp_path: Path):
     with pytest.raises(TaxExportBlockedError) as err_scan:
         plan_tax_export(store, 2025, max_scan_rows=2)
     assert err_scan.value.code == "tax_export_limit_exceeded"
+
+    with pytest.raises(TaxExportBlockedError) as err_cd:
+        plan_tax_export(store, 2025, max_cd_bytes=64)
+    assert err_cd.value.code == "tax_export_limit_exceeded"
+
+
+def _make_bulk_tax_metadata(
+    *,
+    display_name: str,
+    tax_year: int | None,
+    tax_year_confirmed: bool,
+    needs_review: bool,
+) -> dict[str, Any]:
+    return {
+        "display_name": display_name,
+        "original_filename": CANARY_FILENAME,
+        "category": "tax_receipt",
+        "issue_date": "2026-02-10",
+        "expiry_date": None,
+        "tax_year": tax_year,
+        "tags": ["synthetic-tax"],
+        "reminders_enabled": True,
+        "needs_review": needs_review,
+        "reasons": ["low_ocr_confidence"] if needs_review else [],
+        "candidates": [],
+        "confirmations": {
+            "category": True,
+            "issue_date": True,
+            "expiry_date": False,
+            "tax_year": tax_year_confirmed,
+        },
+    }
+
+
+def _bulk_insert_encrypted_tax_docs(
+    store: DocumentStore,
+    db_path: Path,
+    specs: list[tuple[str, str, str, str, str | None, dict[str, Any], str]],
+) -> None:
+    cipher = store._cipher
+    assert cipher is not None
+    rows: list[tuple[Any, ...]] = []
+    for doc_id, state, review_state, created_at, deleted_at, metadata, text in specs:
+        sealed = cipher.seal_document(
+            doc_id=doc_id,
+            version=1,
+            original=PDF_BYTES,
+            metadata=metadata,
+            text=text,
+        )
+        assert sealed.text is not None
+        rows.append(
+            (
+                doc_id,
+                state,
+                review_state,
+                created_at,
+                created_at,
+                deleted_at,
+                1,
+                "web",
+                None,
+                "application/pdf",
+                len(sealed.original.ciphertext),
+                sealed.wrapped_dek.ciphertext,
+                sealed.wrapped_dek.nonce,
+                sealed.original.nonce,
+                sealed.original.ciphertext,
+                sealed.metadata.nonce,
+                sealed.metadata.ciphertext,
+                sealed.text.nonce,
+                sealed.text.ciphertext,
+                None,
+            )
+        )
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.executemany(
+            """
+            INSERT INTO documents (
+                id, state, review_state, created_at, updated_at, deleted_at,
+                version, source_kind, source_digest, mime, ciphertext_size,
+                wrapped_dek, wrap_nonce, original_nonce, original_ciphertext,
+                metadata_nonce, metadata_ciphertext, text_nonce, text_ciphertext,
+                last_error_code
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+
+
+def _build_over_5000_tax_specs() -> tuple[
+    list[tuple[str, str, str, str, str | None, dict[str, Any], str]],
+    list[str],
+    list[str],
+    list[str],
+]:
+    ocr_pad = (
+        "SYNTHETIC-BULK-OCR " * 110
+    )  # ~2 KiB encrypted OCR per row (~10 MiB total)
+    meta_2024 = _make_bulk_tax_metadata(
+        display_name="2024 Prior Slip",
+        tax_year=2024,
+        tax_year_confirmed=True,
+        needs_review=False,
+    )
+    meta_inc = _make_bulk_tax_metadata(
+        display_name="2025 Confirmed Slip",
+        tax_year=2025,
+        tax_year_confirmed=True,
+        needs_review=False,
+    )
+    meta_rev = _make_bulk_tax_metadata(
+        display_name="2025 Late Review Gap",
+        tax_year=2025,
+        tax_year_confirmed=False,
+        needs_review=True,
+    )
+    meta_un = _make_bulk_tax_metadata(
+        display_name="Late Unassigned Slip",
+        tax_year=None,
+        tax_year_confirmed=False,
+        needs_review=False,
+    )
+    specs: list[tuple[str, str, str, str, str | None, dict[str, Any], str]] = []
+    first_five_included: list[str] = []
+    late_review_ids: list[str] = []
+    late_unassigned_ids: list[str] = []
+
+    # 2,500 other-year docs + 2,500 included 2025 docs = 5,000 rows (with shared timestamps
+    # spanning 64-row keyset batch boundaries).
+    for idx in range(2_500):
+        doc_id = f"doc_{idx:032x}"
+        ts = f"2026-01-01T00:{idx // 128:02d}:00.000000Z"
+        specs.append((doc_id, "ready", "none", ts, None, meta_2024, ocr_pad))
+    for idx in range(2_500, 5_000):
+        doc_id = f"doc_{idx:032x}"
+        ts = f"2026-02-01T00:{(idx - 2_500) // 128:02d}:00.000000Z"
+        specs.append((doc_id, "ready", "none", ts, None, meta_inc, ocr_pad))
+        if len(first_five_included) < 5:
+            first_five_included.append(doc_id)
+
+    # 10 active rows strictly beyond MAX_TAX_SCAN_ROWS (5,000): 5 included, 3 review, 2 unassigned.
+    for idx in range(5_000, 5_005):
+        doc_id = f"doc_{idx:032x}"
+        specs.append(
+            (
+                doc_id,
+                "ready",
+                "none",
+                "2026-03-01T00:00:00.000000Z",
+                None,
+                meta_inc,
+                ocr_pad,
+            )
+        )
+    for idx in range(5_005, 5_008):
+        doc_id = f"doc_{idx:032x}"
+        late_review_ids.append(doc_id)
+        specs.append(
+            (
+                doc_id,
+                "needs_review",
+                "pending",
+                "2026-03-02T00:00:00.000000Z",
+                None,
+                meta_rev,
+                ocr_pad,
+            )
+        )
+    for idx in range(5_008, 5_010):
+        doc_id = f"doc_{idx:032x}"
+        late_unassigned_ids.append(doc_id)
+        specs.append(
+            (
+                doc_id,
+                "ready",
+                "none",
+                "2026-03-03T00:00:00.000000Z",
+                None,
+                meta_un,
+                ocr_pad,
+            )
+        )
+    # 5 trashed 2025 rows must be excluded from exact counts.
+    for idx in range(5_010, 5_015):
+        doc_id = f"doc_{idx:032x}"
+        specs.append(
+            (
+                doc_id,
+                "ready",
+                "none",
+                "2026-03-04T00:00:00.000000Z",
+                "2026-03-05T00:00:00.000000Z",
+                meta_inc,
+                ocr_pad,
+            )
+        )
+    return specs, first_five_included, late_review_ids, late_unassigned_ids
+
+
+def test_tax_summary_scans_beyond_5000_active_docs_with_exact_counts_and_bounded_memory(
+    tmp_path: Path,
+):
+    store, adapter, db_path = _make_ready_store(tmp_path, name="over-5000.db")
+    specs, first_five_included, late_review_ids, late_unassigned_ids = (
+        _build_over_5000_tax_specs()
+    )
+    assert MAX_TAX_SCAN_ROWS == 5_000
+    _bulk_insert_encrypted_tax_docs(store, db_path, specs)
+
+    # 1. Public HTTP interface returns exact counts past 5,000 rows with bounded payloads.
+    app = create_app(key_adapter=adapter, db_path=db_path)
+    with TestClient(app) as client:
+        resp = client.get(f"{TAX_URL}/2025?limit=5")
+        assert resp.status_code == 200
+        assert resp.headers["cache-control"] == "no-store"
+        body = resp.json()
+        assert body["counts"] == {"included": 2_505, "needs_review": 3, "unassigned": 2}
+        assert body["has_review_gaps"] is True
+        assert body["export_requires_acknowledgement"] is True
+        assert body["limit"] == 5
+        assert [row["id"] for row in body["included"]] == first_five_included
+        assert [row["id"] for row in body["needs_review"]] == late_review_ids
+        assert [row["id"] for row in body["unassigned"]] == late_unassigned_ids
+        assert body["truncated"] == {
+            "included": True,
+            "needs_review": False,
+            "unassigned": False,
+            "scan": False,
+        }
+
+        # Export still fails explicitly beyond MAX_TAX_SCAN_ROWS.
+        export_resp = client.get(f"{TAX_URL}/2025/export?acknowledge_review_gaps=true")
+        _assert_error(export_resp, 409, "tax_export_limit_exceeded")
+
+    # 2. Public Python interface keeps peak heap tightly bounded across >5,000 rows & ~10 MiB OCR.
+    gc.collect()
+    tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        summary = build_tax_year_summary(store, 2025, limit=5)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert summary.counts.included == 2_505
+    assert summary.counts.needs_review == 3
+    assert summary.counts.unassigned == 2
+    assert summary.counts.scan_truncated is False
+    assert len(summary.included) == 5
+    assert len(summary.needs_review) == 3
+    assert len(summary.unassigned) == 2
+    assert peak < 4 * 1024 * 1024, (
+        f"summary scan peak memory {peak} was not bounded across >5,000 rows"
+    )
+
+    # 3. Corruption strictly beyond row 5,000 still fails closed with 503 vault_corrupted.
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        raw = conn.execute(
+            "SELECT metadata_ciphertext FROM documents WHERE id = ?",
+            (late_review_ids[0],),
+        ).fetchone()[0]
+        conn.execute(
+            "UPDATE documents SET metadata_ciphertext = ? WHERE id = ?",
+            (bytes([raw[0] ^ 0xFF]) + raw[1:], late_review_ids[0]),
+        )
+    with TestClient(app) as client:
+        _assert_error(client.get(f"{TAX_URL}/2025?limit=5"), 503, "vault_corrupted")
+
+
+def _assert_finish_rejects_1016_over_1000(
+    entry_name: str,
+    payload: bytes,
+    index_bytes: bytes,
+    *,
+    created_at: str,
+    chunk_bytes: int | None = None,
+) -> None:
+    writer = StreamingZipWriter(max_archive_bytes=1_000, chunk_bytes=chunk_bytes)
+    pre_finish = bytearray()
+    for chunk in writer.stream_bytes(entry_name, payload, created_at=created_at):
+        pre_finish.extend(chunk)
+    for chunk in writer.stream_bytes(
+        TAX_INDEX_ENTRY_NAME, index_bytes, created_at="2025-12-31T00:00:00.000000Z"
+    ):
+        pre_finish.extend(chunk)
+    assert len(pre_finish) == 841
+    assert writer.bytes_written == 841
+
+    trailer = bytearray()
+    with pytest.raises(TaxExportBlockedError) as err:
+        for chunk in writer.finish():
+            trailer.extend(chunk)
+    assert err.value.code == "tax_export_limit_exceeded"
+    assert trailer == b""
+    assert writer.bytes_written == 841
+    assert writer.is_closed is True
+    assert writer.entry_count == 0
+    assert writer.central_directory_bytes == 0
+
+
+def test_complete_zip_bound_preflight_1016_over_1000_and_finish_advance_offset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Regression: 424-byte doc produces exact 1,016-byte complete ZIP (> 1,000 limit).
+
+    Prior code passed preflight (424 <= 1,000), streamed 841 pre-finish bytes, and
+    bypassed `_advance_offset` in `finish()` to emit 1,016 > 1,000 bytes. New code
+    refuses before streaming and also enforces `finish()` via `_advance_offset`.
+    """
+    store, adapter, db_path = _make_ready_store(tmp_path, name="bound-1016.db")
+    payload = b"%PDF-1.7\n" + b"X" * 415  # 424 bytes plaintext
+    assert len(payload) == 424
+    created_at = "2026-02-01T10:00:00.000000Z"
+    doc = _seed_doc(
+        store,
+        body=payload,
+        display_name="2025 T4",
+        issue_date="2026-02-10",
+        tax_year=2025,
+        created_at=created_at,
+    )
+
+    unrestricted_plan = plan_tax_export(store, 2025)
+    breakdown = calculate_tax_zip_size(unrestricted_plan.entries)
+    assert breakdown.index_csv_bytes == 264
+    assert breakdown.central_directory_offset == 841
+    assert breakdown.central_directory_bytes == 153
+    assert breakdown.total_archive_bytes == 1_016
+    assert unrestricted_plan.estimated_total_bytes == 1_016
+    assert unrestricted_plan.index_csv_bytes == 264
+    assert unrestricted_plan.central_directory_bytes == 153
+
+    full_zip = b"".join(iter_tax_zip_bytes(store, unrestricted_plan))
+    assert len(full_zip) == 1_016
+
+    # 1. Preflight refuses at 1,000 before opening any original or starting HTTP stream.
+    with pytest.raises(TaxExportBlockedError) as err_plan:
+        plan_tax_export(store, 2025, max_total_bytes=1_000)
+    assert err_plan.value.code == "tax_export_limit_exceeded"
+
+    opened_ids: list[str] = []
+    real_open = DocumentStore.open_original_for_version
+
+    def tracking_open(self: DocumentStore, doc_id: str, **kwargs: Any) -> bytes:
+        opened_ids.append(doc_id)
+        return real_open(self, doc_id, **kwargs)
+
+    monkeypatch.setattr(documents_tax, "MAX_TAX_EXPORT_BYTES", 1_000)
+    monkeypatch.setattr(DocumentStore, "open_original_for_version", tracking_open)
+    app = create_app(key_adapter=adapter, db_path=db_path)
+    with TestClient(app) as client:
+        refused = client.get(f"{TAX_URL}/2025/export")
+        _assert_error(refused, 409, "tax_export_limit_exceeded")
+        assert "content-disposition" not in refused.headers
+        assert b"PK\x03\x04" not in refused.content
+        assert opened_ids == []
+
+    # 2. Direct StreamingZipWriter (bypassing preflight) still fails closed in finish().
+    entry_name = safe_tax_entry_name(doc.id, "tax_receipt", "application/pdf")
+    index_bytes = b"".join(iter_tax_index_csv_chunks(unrestricted_plan.entries))
+    assert len(index_bytes) == 264
+    _assert_finish_rejects_1016_over_1000(
+        entry_name, payload, index_bytes, created_at=created_at
+    )
+    _assert_finish_rejects_1016_over_1000(
+        entry_name, payload, index_bytes, created_at=created_at, chunk_bytes=64
+    )
+
+    # 3. Verify finish() routes every emitted trailer chunk through `_advance_offset`.
+    advance_calls: list[tuple[int, int]] = []
+    real_advance = StreamingZipWriter._advance_offset
+
+    def tracking_advance(
+        self: StreamingZipWriter, delta: int, *, reserve: int = 0
+    ) -> None:
+        advance_calls.append((delta, reserve))
+        real_advance(self, delta, reserve=reserve)
+
+    monkeypatch.setattr(StreamingZipWriter, "_advance_offset", tracking_advance)
+    exact_writer = StreamingZipWriter(max_archive_bytes=1_016, chunk_bytes=64)
+    chunks = list(exact_writer.stream_bytes(entry_name, payload, created_at=created_at))
+    chunks.extend(
+        exact_writer.stream_bytes(
+            TAX_INDEX_ENTRY_NAME,
+            index_bytes,
+            created_at="2025-12-31T00:00:00.000000Z",
+        )
+    )
+    calls_before_finish = len(advance_calls)
+    chunks.extend(exact_writer.finish())
+    finish_calls = advance_calls[calls_before_finish:]
+    assert finish_calls[0] == (0, 175)
+    assert sum(delta for delta, _ in finish_calls) == 175
+    assert exact_writer.bytes_written == 1_016
+    assert len(b"".join(chunks)) == 1_016
+
+
+def test_complete_zip_near_bound_success_and_deterministic_index_cases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # Case 1: Empty year (0 docs, index.csv header-only = 116 bytes, complete ZIP = 248 bytes).
+    empty_store, empty_adapter, empty_db = _make_ready_store(
+        tmp_path, name="empty-bound.db"
+    )
+    empty_plan = plan_tax_export(empty_store, 2025)
+    assert empty_plan.index_csv_bytes == 116
+    assert empty_plan.central_directory_bytes == 55
+    assert empty_plan.estimated_total_bytes == 248
+
+    empty_app = create_app(key_adapter=empty_adapter, db_path=empty_db)
+    with TestClient(empty_app) as client:
+        monkeypatch.setattr(documents_tax, "MAX_TAX_EXPORT_BYTES", 247)
+        _assert_error(
+            client.get(f"{TAX_URL}/2025/export"), 409, "tax_export_limit_exceeded"
+        )
+        monkeypatch.setattr(documents_tax, "MAX_TAX_EXPORT_BYTES", 248)
+        ok_empty = client.get(f"{TAX_URL}/2025/export")
+        assert ok_empty.status_code == 200
+        assert len(ok_empty.content) == 248
+        _verify_zip_with_system_tools(
+            tmp_path,
+            ok_empty.content,
+            {TAX_INDEX_ENTRY_NAME: (",".join(TAX_INDEX_CSV_COLUMNS) + "\r\n").encode()},
+        )
+
+    # Case 2: Exact 1,000-byte near-bound success (408-byte PDF -> total = 1,000) vs 999 refusal.
+    near_store, near_adapter, near_db = _make_ready_store(tmp_path, name="near-1000.db")
+    near_payload = b"%PDF-1.7\n" + b"N" * 399  # 408 bytes plaintext
+    near_doc = _seed_doc(
+        near_store,
+        body=near_payload,
+        display_name="2025 T4",
+        issue_date="2026-02-10",
+        tax_year=2025,
+        created_at="2026-02-01T10:00:00.000000Z",
+    )
+    near_plan = plan_tax_export(near_store, 2025, max_total_bytes=1_000)
+    assert near_plan.estimated_total_bytes == 1_000
+    near_app = create_app(key_adapter=near_adapter, db_path=near_db)
+    with TestClient(near_app) as client:
+        monkeypatch.setattr(documents_tax, "MAX_TAX_EXPORT_BYTES", 999)
+        _assert_error(
+            client.get(f"{TAX_URL}/2025/export"), 409, "tax_export_limit_exceeded"
+        )
+        monkeypatch.setattr(documents_tax, "MAX_TAX_EXPORT_BYTES", 1_000)
+        ok_near = client.get(f"{TAX_URL}/2025/export")
+        assert ok_near.status_code == 200
+        assert len(ok_near.content) == 1_000
+        expected_csv = b"".join(iter_tax_index_csv_chunks(near_plan.entries))
+        _verify_zip_with_system_tools(
+            tmp_path,
+            ok_near.content,
+            {
+                safe_tax_entry_name(
+                    near_doc.id, "tax_receipt", "application/pdf"
+                ): near_payload,
+                TAX_INDEX_ENTRY_NAME: expected_csv,
+            },
+        )
+
+    # Case 3: Deterministic index.csv with UTF-8, quoting, newlines, formula prefix, varied MIMEs.
+    idx_store, idx_adapter, idx_db = _make_ready_store(tmp_path, name="index-det.db")
+    doc_utf8 = _seed_doc(
+        idx_store,
+        body=WEBP_BYTES,
+        mime="image/webp",
+        display_name='Café "2025", 日本語\nLine 2',
+        tax_year=2025,
+        created_at="2026-02-01T00:00:00.000000Z",
+    )
+    doc_formula = _seed_doc(
+        idx_store,
+        body=PDF_BYTES,
+        mime="application/pdf",
+        display_name="=SUM(A1:A2)",
+        tax_year=2025,
+        created_at="2026-02-02T00:00:00.000000Z",
+    )
+    monkeypatch.setattr(documents_tax, "MAX_TAX_EXPORT_BYTES", MAX_TAX_EXPORT_BYTES)
+    idx_plan = plan_tax_export(idx_store, 2025)
+    raw_idx_csv = b"".join(iter_tax_index_csv_chunks(idx_plan.entries))
+    assert calculate_tax_index_csv_bytes(idx_plan.entries) == len(raw_idx_csv)
+    assert idx_plan.index_csv_bytes == len(raw_idx_csv)
+    exact_idx_total = idx_plan.estimated_total_bytes
+
+    idx_app = create_app(key_adapter=idx_adapter, db_path=idx_db)
+    with TestClient(idx_app) as client:
+        monkeypatch.setattr(documents_tax, "MAX_TAX_EXPORT_BYTES", exact_idx_total - 1)
+        _assert_error(
+            client.get(f"{TAX_URL}/2025/export"), 409, "tax_export_limit_exceeded"
+        )
+        monkeypatch.setattr(documents_tax, "MAX_TAX_EXPORT_BYTES", exact_idx_total)
+        ok_idx = client.get(f"{TAX_URL}/2025/export")
+        assert ok_idx.status_code == 200
+        assert len(ok_idx.content) == exact_idx_total
+        _verify_zip_with_system_tools(
+            tmp_path,
+            ok_idx.content,
+            {
+                safe_tax_entry_name(
+                    doc_utf8.id, "tax_receipt", "image/webp"
+                ): WEBP_BYTES,
+                safe_tax_entry_name(
+                    doc_formula.id, "tax_receipt", "application/pdf"
+                ): PDF_BYTES,
+                TAX_INDEX_ENTRY_NAME: raw_idx_csv,
+            },
+        )
+
+        # Adding 1 byte to display_name (same original bytes) flips exact_idx_total to 409.
+        idx_store.correct_document(
+            doc_formula.id,
+            expected_version=doc_formula.version,
+            correction={"display_name": "=SUM(A1:A2)!"},
+        )
+        _assert_error(
+            client.get(f"{TAX_URL}/2025/export"), 409, "tax_export_limit_exceeded"
+        )
+        monkeypatch.setattr(documents_tax, "MAX_TAX_EXPORT_BYTES", exact_idx_total + 1)
+        ok_plus_one = client.get(f"{TAX_URL}/2025/export")
+        assert ok_plus_one.status_code == 200
+        assert len(ok_plus_one.content) == exact_idx_total + 1
+
+
+def test_complete_zip_2gib_default_boundary_includes_overhead_and_index():
+    """Plaintext totaling exact 2 GiB fails closed once ZIP overhead and index.csv are included."""
+    full_chunks = MAX_TAX_EXPORT_BYTES // MAX_DOCUMENT_BYTES  # 81 x 25 MiB
+    rem_bytes = MAX_TAX_EXPORT_BYTES - full_chunks * MAX_DOCUMENT_BYTES
+
+    def _entry(idx: int, size: int) -> TaxExportEntry:
+        doc_id = f"doc_{idx:032x}"
+        return TaxExportEntry(
+            entry_name=f"tax_receipt-{doc_id}.pdf",
+            document_id=doc_id,
+            version=1,
+            mime="application/pdf",
+            estimated_plaintext_bytes=size,
+            category="tax_receipt",
+            display_name=f"2025 Slip {idx:03d}",
+            issue_date="2026-02-10",
+            expiry_date=None,
+            tax_year=2025,
+            review_state="none",
+            source_kind="web",
+            created_at="2026-02-01T00:00:00.000000Z",
+            created_date="2026-02-01",
+        )
+
+    base_entries = [_entry(i, MAX_DOCUMENT_BYTES) for i in range(full_chunks)]
+    entries_exact_plaintext = [*base_entries, _entry(full_chunks, rem_bytes)]
+    assert (
+        sum(e.estimated_plaintext_bytes for e in entries_exact_plaintext)
+        == MAX_TAX_EXPORT_BYTES
+    )
+
+    size_over = calculate_tax_zip_size(entries_exact_plaintext)
+    overhead = size_over.total_archive_bytes - MAX_TAX_EXPORT_BYTES
+    assert overhead > 0
+    with pytest.raises(TaxExportBlockedError) as err_over:
+        documents_tax._check_export_size_bounds(
+            entry_count=len(entries_exact_plaintext) + 1,
+            size=size_over,
+            max_total_bytes=MAX_TAX_EXPORT_BYTES,
+            max_cd_bytes=documents_tax.MAX_CENTRAL_DIRECTORY_BYTES,
+        )
+    assert err_over.value.code == "tax_export_limit_exceeded"
+
+    # Trim last entry by exact overhead -> fits exact 2 GiB; +1 byte refuses.
+    entries_exact_2gib = [*base_entries, _entry(full_chunks, rem_bytes - overhead)]
+    size_exact = calculate_tax_zip_size(entries_exact_2gib)
+    assert size_exact.total_archive_bytes == MAX_TAX_EXPORT_BYTES
+    documents_tax._check_export_size_bounds(
+        entry_count=len(entries_exact_2gib) + 1,
+        size=size_exact,
+        max_total_bytes=MAX_TAX_EXPORT_BYTES,
+        max_cd_bytes=documents_tax.MAX_CENTRAL_DIRECTORY_BYTES,
+    )
+
+    entries_plus_one = [*base_entries, _entry(full_chunks, rem_bytes - overhead + 1)]
+    size_plus_one = calculate_tax_zip_size(entries_plus_one)
+    assert size_plus_one.total_archive_bytes == MAX_TAX_EXPORT_BYTES + 1
+    with pytest.raises(TaxExportBlockedError) as err_plus_one:
+        documents_tax._check_export_size_bounds(
+            entry_count=len(entries_plus_one) + 1,
+            size=size_plus_one,
+            max_total_bytes=MAX_TAX_EXPORT_BYTES,
+            max_cd_bytes=documents_tax.MAX_CENTRAL_DIRECTORY_BYTES,
+        )
+    assert err_plus_one.value.code == "tax_export_limit_exceeded"
 
 
 # ---------------------------------------------------------------------------

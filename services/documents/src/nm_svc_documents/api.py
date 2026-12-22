@@ -976,7 +976,11 @@ async def _iter_tax_zip_stream(
     first_box: list[bytes | None],
 ) -> AsyncIterator[bytes]:
     """Stream ZIP_STORED entries + `index.csv` with <=1 decrypted original in memory."""
-    writer = StreamingZipWriter()
+    writer = StreamingZipWriter(
+        max_entries=max(1, len(plan.entries) + 1),
+        max_archive_bytes=plan.max_archive_bytes,
+        max_cd_bytes=plan.max_cd_bytes,
+    )
     current: bytes | None = None
     active_iter: Iterator[bytes] | None = None
     try:

@@ -108,7 +108,14 @@ _ZIP_VERSION_MADE_BY = (3 << 8) | 20  # Unix host + ZIP 2.0
 _ZIP_FLAGS_DATA_DESCRIPTOR_UTF8 = 0x0808  # bit 3 (data descriptor) | bit 11 (UTF-8)
 _ZIP_METHOD_STORED = 0
 _ZIP_EXTERNAL_ATTR_FILE = 0o100644 << 16
+_ZIP_LOCAL_HEADER_FIXED_BYTES = 30
+_ZIP_DATA_DESCRIPTOR_BYTES = 16
 _ZIP_CD_FIXED_BYTES = 46
+_ZIP_EOCD_BYTES = 22
+assert _ZIP_LOCAL_HEADER_FIXED_BYTES == struct.calcsize("<4sHHHHHIIIHH")
+assert _ZIP_DATA_DESCRIPTOR_BYTES == struct.calcsize("<4sIII")
+assert _ZIP_CD_FIXED_BYTES == struct.calcsize("<4sHHHHHHIIIHHHHHII")
+assert _ZIP_EOCD_BYTES == struct.calcsize("<4sHHHHIIH")
 _ZIP32_MAX_U16 = 0xFFFF
 _ZIP32_MAX_U32 = 0xFFFFFFFF
 
@@ -369,6 +376,16 @@ class TaxExportEntry:
 
 
 @dataclass(frozen=True, slots=True)
+class TaxZipSizeBreakdown:
+    """Exact deterministic byte breakdown of a complete streamed `ZIP_STORED` archive."""
+
+    index_csv_bytes: int
+    central_directory_offset: int
+    central_directory_bytes: int
+    total_archive_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
 class TaxExportPlan:
     """Validated export manifest created before streaming any ZIP bytes."""
 
@@ -377,6 +394,10 @@ class TaxExportPlan:
     entries: tuple[TaxExportEntry, ...]
     estimated_total_bytes: int
     index_timestamp: str
+    index_csv_bytes: int = 0
+    central_directory_bytes: int = 0
+    max_archive_bytes: int = MAX_TAX_EXPORT_BYTES
+    max_cd_bytes: int = MAX_CENTRAL_DIRECTORY_BYTES
 
     @property
     def has_review_gaps(self) -> bool:
@@ -519,9 +540,13 @@ def build_tax_year_summary(
     year: int,
     *,
     limit: int = DEFAULT_TAX_SUMMARY_LIMIT,
-    max_scan_rows: int = MAX_TAX_SCAN_ROWS,
 ) -> TaxYearSummary:
-    """Compute exact counts and bounded deterministic rows for one calendar tax year."""
+    """Compute exact counts and bounded deterministic rows for one calendar tax year.
+
+    Scans all active non-trashed documents in fixed-size metadata batches so
+    bucket counts and review-gap flags remain exact at any vault size while
+    retaining at most `limit` items per bucket in memory.
+    """
     validated_year = validate_tax_year(year)
     validated_limit = validate_tax_summary_limit(limit)
     included_rows: list[TaxDocumentItem] = []
@@ -531,9 +556,7 @@ def build_tax_year_summary(
     review_count = 0
     unassigned_count = 0
 
-    records, truncated_flag = _iter_active_tax_records(
-        store, max_scan_rows=max_scan_rows
-    )
+    records, _ = _iter_active_tax_records(store, max_scan_rows=None)
     for record in records:
         bucket = classify_tax_document(record, validated_year)
         if bucket == "included":
@@ -553,7 +576,7 @@ def build_tax_year_summary(
         included=included_count,
         needs_review=review_count,
         unassigned=unassigned_count,
-        scan_truncated=truncated_flag[0],
+        scan_truncated=False,
     )
     return TaxYearSummary(
         tax_year=validated_year,
@@ -599,18 +622,135 @@ def _check_entry_name_collisions(entries: Sequence[TaxExportEntry]) -> None:
         seen.add(folded)
 
 
+def _resolve_int_bound(
+    value: int | None,
+    default: int,
+    *,
+    low: int,
+    high: int | None,
+    label: str,
+) -> int:
+    resolved = default if value is None else value
+    if (
+        type(resolved) is not int
+        or resolved < low
+        or (high is not None and resolved > high)
+    ):
+        raise ValueError(f"{label} out of range")
+    return resolved
+
+
+def _resolve_export_limits(
+    *,
+    max_scan_rows: int | None,
+    max_documents: int | None,
+    max_total_bytes: int | None,
+    max_cd_bytes: int | None,
+) -> tuple[int, int, int, int]:
+    return (
+        _resolve_int_bound(
+            max_scan_rows, MAX_TAX_SCAN_ROWS, low=1, high=None, label="max_scan_rows"
+        ),
+        _resolve_int_bound(
+            max_documents,
+            MAX_TAX_EXPORT_DOCUMENTS,
+            low=0,
+            high=None,
+            label="max_documents",
+        ),
+        _resolve_int_bound(
+            max_total_bytes,
+            MAX_TAX_EXPORT_BYTES,
+            low=1,
+            high=_ZIP32_MAX_U32,
+            label="max_total_bytes",
+        ),
+        _resolve_int_bound(
+            max_cd_bytes,
+            MAX_CENTRAL_DIRECTORY_BYTES,
+            low=64,
+            high=_ZIP32_MAX_U32,
+            label="max_cd_bytes",
+        ),
+    )
+
+
+def calculate_tax_index_csv_bytes(entries: Sequence[TaxExportEntry]) -> int:
+    """Return the exact deterministic UTF-8 byte length of `index.csv`."""
+    total = len(_encode_csv_row(TAX_INDEX_CSV_COLUMNS))
+    for entry in entries:
+        total += len(_encode_csv_row(entry.to_csv_row()))
+    return total
+
+
+def _entry_zip_sizes(name: str, payload_bytes: int) -> tuple[int, int]:
+    name_len = len(name.encode("utf-8", errors="strict"))
+    local_bytes = (
+        _ZIP_LOCAL_HEADER_FIXED_BYTES
+        + name_len
+        + payload_bytes
+        + _ZIP_DATA_DESCRIPTOR_BYTES
+    )
+    cd_bytes = _ZIP_CD_FIXED_BYTES + name_len
+    return local_bytes, cd_bytes
+
+
+def calculate_tax_zip_size(entries: Sequence[TaxExportEntry]) -> TaxZipSizeBreakdown:
+    """Compute exact deterministic complete ZIP byte counts for `entries` + `index.csv`."""
+    cd_offset = 0
+    cd_bytes = 0
+    for entry in entries:
+        local_len, entry_cd_len = _entry_zip_sizes(
+            entry.entry_name, entry.estimated_plaintext_bytes
+        )
+        cd_offset += local_len
+        cd_bytes += entry_cd_len
+
+    index_csv_bytes = calculate_tax_index_csv_bytes(entries)
+    index_local_len, index_cd_len = _entry_zip_sizes(
+        TAX_INDEX_ENTRY_NAME, index_csv_bytes
+    )
+    cd_offset += index_local_len
+    cd_bytes += index_cd_len
+
+    return TaxZipSizeBreakdown(
+        index_csv_bytes=index_csv_bytes,
+        central_directory_offset=cd_offset,
+        central_directory_bytes=cd_bytes,
+        total_archive_bytes=cd_offset + cd_bytes + _ZIP_EOCD_BYTES,
+    )
+
+
+def _check_export_size_bounds(
+    *,
+    entry_count: int,
+    size: TaxZipSizeBreakdown,
+    max_total_bytes: int,
+    max_cd_bytes: int,
+) -> None:
+    if (
+        entry_count > _ZIP32_MAX_U16
+        or size.index_csv_bytes > MAX_DOCUMENT_BYTES
+        or size.central_directory_bytes > max_cd_bytes
+        or size.central_directory_bytes > _ZIP32_MAX_U32
+        or size.central_directory_offset > _ZIP32_MAX_U32
+        or size.total_archive_bytes > max_total_bytes
+        or size.total_archive_bytes > _ZIP32_MAX_U32
+    ):
+        raise TaxExportBlockedError("tax_export_limit_exceeded")
+
+
 def _collect_export_candidates(
     store: DocumentStore,
     year: int,
     *,
     max_scan_rows: int,
     max_documents: int,
-) -> tuple[TaxYearCounts, list[TaxExportEntry], int]:
+) -> tuple[TaxYearCounts, list[TaxExportEntry]]:
     entries: list[TaxExportEntry] = []
     included_count = 0
     review_count = 0
     unassigned_count = 0
-    estimated_bytes = 0
 
     records, truncated_flag = _iter_active_tax_records(
         store, max_scan_rows=max_scan_rows
@@ -620,9 +760,7 @@ def _collect_export_candidates(
         if bucket == "included":
             included_count += 1
             if len(entries) <= max_documents:
-                entry = _build_export_entry(record)
-                entries.append(entry)
-                estimated_bytes += entry.estimated_plaintext_bytes
+                entries.append(_build_export_entry(record))
         elif bucket == "needs_review":
             review_count += 1
         elif bucket == "unassigned":
@@ -634,7 +772,7 @@ def _collect_export_candidates(
         unassigned=unassigned_count,
         scan_truncated=truncated_flag[0],
     )
-    return counts, entries, estimated_bytes
+    return counts, entries
 
 
 def plan_tax_export(
@@ -642,34 +780,52 @@ def plan_tax_export(
     year: int,
     *,
     acknowledge_review_gaps: bool = False,
-    max_scan_rows: int = MAX_TAX_SCAN_ROWS,
-    max_documents: int = MAX_TAX_EXPORT_DOCUMENTS,
-    max_total_bytes: int = MAX_TAX_EXPORT_BYTES,
+    max_scan_rows: int | None = None,
+    max_documents: int | None = None,
+    max_total_bytes: int | None = None,
+    max_cd_bytes: int | None = None,
 ) -> TaxExportPlan:
     """Validate preconditions and build a deterministic export manifest before streaming."""
     validated_year = validate_tax_year(year)
     if type(acknowledge_review_gaps) is not bool:
         raise DomainValidationError("invalid_filter")
-
-    counts, entries, estimated_bytes = _collect_export_candidates(
-        store,
-        validated_year,
+    scan_limit, doc_limit, byte_limit, cd_limit = _resolve_export_limits(
         max_scan_rows=max_scan_rows,
         max_documents=max_documents,
+        max_total_bytes=max_total_bytes,
+        max_cd_bytes=max_cd_bytes,
+    )
+
+    counts, entries = _collect_export_candidates(
+        store,
+        validated_year,
+        max_scan_rows=scan_limit,
+        max_documents=doc_limit,
     )
     if counts.scan_truncated:
         raise TaxExportBlockedError("tax_export_limit_exceeded")
     if counts.has_review_gaps and not acknowledge_review_gaps:
         raise TaxExportBlockedError("review_gaps_unacknowledged")
-    if len(entries) > max_documents or estimated_bytes > max_total_bytes:
+    if len(entries) > doc_limit:
         raise TaxExportBlockedError("tax_export_limit_exceeded")
     _check_entry_name_collisions(entries)
+    size = calculate_tax_zip_size(entries)
+    _check_export_size_bounds(
+        entry_count=len(entries) + 1,
+        size=size,
+        max_total_bytes=byte_limit,
+        max_cd_bytes=cd_limit,
+    )
     return TaxExportPlan(
         tax_year=validated_year,
         counts=counts,
         entries=tuple(entries),
-        estimated_total_bytes=estimated_bytes,
+        estimated_total_bytes=size.total_archive_bytes,
         index_timestamp=f"{validated_year}-12-31T00:00:00.000000Z",
+        index_csv_bytes=size.index_csv_bytes,
+        central_directory_bytes=size.central_directory_bytes,
+        max_archive_bytes=byte_limit,
+        max_cd_bytes=cd_limit,
     )
 
 
@@ -735,27 +891,47 @@ class StreamingZipWriter:
     def __init__(
         self,
         *,
-        max_entries: int = MAX_TAX_EXPORT_DOCUMENTS + 1,
-        max_entry_bytes: int = MAX_DOCUMENT_BYTES,
-        max_archive_bytes: int = MAX_TAX_EXPORT_BYTES,
-        max_cd_bytes: int = MAX_CENTRAL_DIRECTORY_BYTES,
-        chunk_bytes: int = ZIP_STREAM_CHUNK_BYTES,
+        max_entries: int | None = None,
+        max_entry_bytes: int | None = None,
+        max_archive_bytes: int | None = None,
+        max_cd_bytes: int | None = None,
+        chunk_bytes: int | None = None,
     ) -> None:
-        if not (1 <= max_entries <= _ZIP32_MAX_U16):
-            raise ValueError("max_entries out of ZIP32 range")
-        if not (1 <= max_entry_bytes <= _ZIP32_MAX_U32):
-            raise ValueError("max_entry_bytes out of ZIP32 range")
-        if not (1 <= max_archive_bytes <= _ZIP32_MAX_U32):
-            raise ValueError("max_archive_bytes out of ZIP32 range")
-        if not (64 <= max_cd_bytes <= _ZIP32_MAX_U32):
-            raise ValueError("max_cd_bytes out of range")
-        if chunk_bytes < 1:
-            raise ValueError("chunk_bytes must be positive")
-        self._max_entries = max_entries
-        self._max_entry_bytes = max_entry_bytes
-        self._max_archive_bytes = max_archive_bytes
-        self._max_cd_bytes = max_cd_bytes
-        self._chunk_bytes = chunk_bytes
+        self._max_entries = _resolve_int_bound(
+            max_entries,
+            MAX_TAX_EXPORT_DOCUMENTS + 1,
+            low=1,
+            high=_ZIP32_MAX_U16,
+            label="max_entries",
+        )
+        self._max_entry_bytes = _resolve_int_bound(
+            max_entry_bytes,
+            MAX_DOCUMENT_BYTES,
+            low=1,
+            high=_ZIP32_MAX_U32,
+            label="max_entry_bytes",
+        )
+        self._max_archive_bytes = _resolve_int_bound(
+            max_archive_bytes,
+            MAX_TAX_EXPORT_BYTES,
+            low=1,
+            high=_ZIP32_MAX_U32,
+            label="max_archive_bytes",
+        )
+        self._max_cd_bytes = _resolve_int_bound(
+            max_cd_bytes,
+            MAX_CENTRAL_DIRECTORY_BYTES,
+            low=64,
+            high=_ZIP32_MAX_U32,
+            label="max_cd_bytes",
+        )
+        self._chunk_bytes = _resolve_int_bound(
+            chunk_bytes,
+            ZIP_STREAM_CHUNK_BYTES,
+            low=1,
+            high=None,
+            label="chunk_bytes",
+        )
         self._records: list[_CentralDirRecord] = []
         self._seen_names: set[str] = set()
         self._cd_bytes = 0
@@ -780,9 +956,12 @@ class StreamingZipWriter:
     def is_closed(self) -> bool:
         return self._closed
 
-    def _prepare_entry(self, name: str) -> tuple[bytes, str]:
+    def _ensure_open(self, message: str) -> None:
         if self._closed or self._finalized or self._aborted:
-            raise RuntimeError("zip writer is not open for new entries")
+            raise RuntimeError(message)
+
+    def _prepare_entry(self, name: str) -> tuple[bytes, str]:
+        self._ensure_open("zip writer is not open for new entries")
         safe_name = validate_zip_entry_name(name)
         folded = safe_name.casefold()
         if folded in self._seen_names:
@@ -797,9 +976,15 @@ class StreamingZipWriter:
             raise TaxExportBlockedError("tax_export_limit_exceeded")
         return name_bytes, folded
 
-    def _advance_offset(self, delta: int) -> None:
+    def _advance_offset(self, delta: int, *, reserve: int = 0) -> None:
         next_offset = self._offset + delta
-        if next_offset > self._max_archive_bytes or next_offset > _ZIP32_MAX_U32:
+        projected = next_offset + reserve
+        if (
+            next_offset > self._max_archive_bytes
+            or next_offset > _ZIP32_MAX_U32
+            or projected > self._max_archive_bytes
+            or projected > _ZIP32_MAX_U32
+        ):
             self._aborted = True
             raise TaxExportBlockedError("tax_export_limit_exceeded")
         self._offset = next_offset
@@ -893,6 +1078,7 @@ class StreamingZipWriter:
     ) -> Iterator[bytes]:
         """Yield one in-memory entry in bounded chunks without copying the whole payload."""
         if len(data) > self._max_entry_bytes:
+            self._aborted = True
             raise TaxExportBlockedError("tax_export_limit_exceeded")
         slices = (
             data[offset : offset + self._chunk_bytes]
@@ -925,18 +1111,45 @@ class StreamingZipWriter:
             + rec.name_bytes
         )
 
-    def finish(self) -> Iterator[bytes]:
-        """Yield the central directory and EOCD record, then release writer state."""
-        if self._closed or self._finalized or self._aborted:
-            raise RuntimeError("zip writer cannot be finalized")
+    def _pack_eocd(self, cd_size: int, cd_offset: int) -> bytes:
+        return struct.pack(
+            "<4sHHHHIIH",
+            _ZIP_EOCD_SIG,
+            0,
+            0,
+            len(self._records),
+            len(self._records),
+            cd_size,
+            cd_offset,
+            0,
+        )
+
+    def _validate_finish_bounds(self) -> int:
         cd_offset = self._offset
-        if cd_offset > _ZIP32_MAX_U32 or len(self._records) > _ZIP32_MAX_U16:
+        cd_expected = self._cd_bytes
+        if (
+            cd_offset > _ZIP32_MAX_U32
+            or cd_expected > _ZIP32_MAX_U32
+            or len(self._records) > _ZIP32_MAX_U16
+        ):
             self._aborted = True
             raise TaxExportBlockedError("tax_export_limit_exceeded")
+        self._advance_offset(0, reserve=cd_expected + _ZIP_EOCD_BYTES)
+        return cd_offset
 
+    def _flush_trailer_chunk(self, buf: bytearray) -> bytes:
+        self._advance_offset(len(buf))
+        chunk = bytes(buf)
+        buf.clear()
+        return chunk
+
+    def finish(self) -> Iterator[bytes]:
+        """Yield the central directory and EOCD record, then release writer state."""
+        self._ensure_open("zip writer cannot be finalized")
         buf = bytearray()
-        cd_size = 0
         try:
+            cd_offset = self._validate_finish_bounds()
+            cd_size = 0
             for rec in self._records:
                 encoded = self._pack_cd_record(rec)
                 cd_size += len(encoded)
@@ -944,25 +1157,13 @@ class StreamingZipWriter:
                     self._aborted = True
                     raise TaxExportBlockedError("tax_export_limit_exceeded")
                 if buf and len(buf) + len(encoded) > self._chunk_bytes:
-                    self._offset += len(buf)
-                    yield bytes(buf)
-                    buf.clear()
+                    yield self._flush_trailer_chunk(buf)
                 buf.extend(encoded)
-            eocd = struct.pack(
-                "<4sHHHHIIH",
-                _ZIP_EOCD_SIG,
-                0,
-                0,
-                len(self._records),
-                len(self._records),
-                cd_size,
-                cd_offset,
-                0,
-            )
+            eocd = self._pack_eocd(cd_size, cd_offset)
+            if buf and len(buf) + len(eocd) > self._chunk_bytes:
+                yield self._flush_trailer_chunk(buf)
             buf.extend(eocd)
-            self._offset += len(buf)
-            yield bytes(buf)
-            buf.clear()
+            yield self._flush_trailer_chunk(buf)
             self._finalized = True
         finally:
             buf.clear()
@@ -998,7 +1199,15 @@ def iter_tax_zip_bytes(
     writer: StreamingZipWriter | None = None,
 ) -> Iterator[bytes]:
     """Stream one tax packet ZIP synchronously, keeping <=1 decrypted original resident."""
-    zip_writer = writer if writer is not None else StreamingZipWriter()
+    zip_writer = (
+        writer
+        if writer is not None
+        else StreamingZipWriter(
+            max_entries=max(1, len(plan.entries) + 1),
+            max_archive_bytes=plan.max_archive_bytes,
+            max_cd_bytes=plan.max_cd_bytes,
+        )
+    )
     pending_first = first_original
     first_original = None
     current: bytes | None = None
@@ -1062,7 +1271,10 @@ __all__ = [
     "TaxExportPlan",
     "TaxYearCounts",
     "TaxYearSummary",
+    "TaxZipSizeBreakdown",
     "build_tax_year_summary",
+    "calculate_tax_index_csv_bytes",
+    "calculate_tax_zip_size",
     "classify_tax_document",
     "count_tax_year_buckets",
     "iter_tax_index_csv_chunks",
