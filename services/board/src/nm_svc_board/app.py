@@ -50,7 +50,7 @@ async def lifespan(app: FastAPI):
     app.state.presence = Presence(loop.time, loop.call_later)
     app.state.notifier = Notifier(app.state.presence)
     logger.info(
-        "board startup ready: orphan_cleanup=%d schema=v3 integrity=ok foreign_keys=ok",
+        "board startup ready: orphan_cleanup=%d schema=v4 integrity=ok foreign_keys=ok",
         len(cleanup),
     )
     try:
@@ -233,6 +233,55 @@ def _single_query(request: Request) -> None:
     for name in request.query_params:
         if len(request.query_params.getlist(name)) != 1:
             raise BoardError(422, "invalid_request", f"{name}: must be supplied once")
+
+
+def _require_loopback(request: Request) -> None:
+    # Caddy always sets X-Forwarded-Host. Only direct loopback service callers use these reads.
+    if "x-forwarded-host" in request.headers:
+        raise BoardError(404, "event_not_found", "board activity event was not found.")
+
+
+def _event_after(value: str) -> int:
+    if re.fullmatch(r"0|[1-9][0-9]{0,18}", value) and int(value) <= MAX_INTEGER:
+        return int(value)
+    raise BoardError(
+        400,
+        "bad_cursor",
+        f"after must be a canonical decimal integer from 0 to {MAX_INTEGER}.",
+    )
+
+
+def _event_limit(value: str) -> int:
+    if re.fullmatch(r"[1-9][0-9]{0,2}", value):
+        parsed = int(value)
+        if 1 <= parsed <= storage.ACTIVITY_FEED_LIMIT:
+            return parsed
+    raise BoardError(
+        422,
+        "invalid_request",
+        f"limit: must be an integer from 1 to {storage.ACTIVITY_FEED_LIMIT}",
+    )
+
+
+@api.get("/events")
+def activity_events(
+    request: Request,
+    after: str = "0",
+    limit: str = str(storage.ACTIVITY_FEED_LIMIT),
+):
+    _require_loopback(request)
+    _single_query(request)
+    return storage.list_activity_events(_event_after(after), _event_limit(limit))
+
+
+@api.get("/events/{event_id}/context")
+def activity_event_context(event_id: str, request: Request):
+    _require_loopback(request)
+    if not (
+        re.fullmatch(r"[1-9][0-9]{0,18}", event_id) and int(event_id) <= MAX_INTEGER
+    ):
+        raise BoardError(404, "event_not_found", "board activity event was not found.")
+    return storage.activity_event_context(int(event_id))
 
 
 @api.get("/boards", dependencies=[Depends(_single_query)])

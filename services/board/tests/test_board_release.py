@@ -418,7 +418,7 @@ def test_rejects_cutover_drift(source, rehearsal, monkeypatch, sql, expected):
     monkeypatch.setattr(migration, "migrate", corrupt)
     with pytest.raises(driver["CheckFailed"], match=f"^{expected}$"):
         rehearse(source[0])
-    assert migration._schema(source[1]) == migration._known()[0]
+    assert migration._schema(source[1]) == migration._known().v1
 
 
 def test_rejects_second_migration_drift(source, rehearsal, monkeypatch):
@@ -427,7 +427,7 @@ def test_rejects_second_migration_drift(source, rehearsal, monkeypatch):
 
     def corrupt_on_rerun(*, database):
         with closing(storage._connection(database)) as db:
-            if migration._schema(db) == migration._known()[3]:
+            if migration._schema(db) == migration._known().v4:
                 with db:
                     db.execute("DELETE FROM board_operations WHERE cursor = 1")
         return original(database=database)

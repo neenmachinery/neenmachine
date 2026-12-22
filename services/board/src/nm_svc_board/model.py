@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from typing import Annotated, Any
+from unicodedata import category
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
@@ -53,6 +54,8 @@ class BoardTitle(Payload):
             raise ValueError("must be valid Unicode") from exc
         if size > 800:
             raise ValueError("must be at most 800 UTF-8 bytes")
+        if any(category(char) in {"Cc", "Cf", "Cs"} for char in value):
+            raise ValueError("must not contain control or format characters")
         return value
 
 
