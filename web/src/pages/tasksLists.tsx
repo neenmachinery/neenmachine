@@ -44,10 +44,10 @@ function Cell({ iso }: { iso: string }) {
   return <span className="cell wrap-anywhere text-end text-(length:--text-2xs) text-muted time [@container(max-width:300px)]:hidden w-[5.5rem] [@media(min-width:701px)]:[@container(max-width:700px)]:[.list-detail.open_&]:block [@media(min-width:701px)]:[@container(max-width:520px)]:[.list-detail.open_&]:hidden"><Ago iso={iso} /></span>
 }
 
-function GroupBar({ name, count, controls }: { name: string; count: number; controls?: ReactNode }) {
+function GroupBar({ name, count, controls }: { name: string; count?: number; controls?: ReactNode }) {
   return <div data-task-group="" className="sticky top-0 z-[2] flex min-h-[50px] flex-wrap items-center justify-between gap-x-2 bg-toolbar px-[16px] font-mono max-[700px]:px-[11px]">
     <h2 className="m-0 flex min-h-9 items-center gap-2 font-mono text-sm font-semibold capitalize">
-      {name}<span className="text-2xs/[15px] font-normal text-muted normal-case tabular-nums">{count} shown</span>
+      {name}{count !== undefined && <span className="text-2xs/[15px] font-normal text-muted normal-case tabular-nums">{count} shown</span>}
     </h2>
     {controls && <div className="ml-auto [&_button]:capitalize">{controls}</div>}
   </div>
@@ -85,6 +85,8 @@ export function Tickets({ path, filters, projects, arcs, anchor, filterControl, 
   // Tickets are selected by their human key, so `?id=NM-12` opens even when NM-12 is not loaded.
   // Pages arrive in queue order (status group, most urgent, newest), so new rows append below the reader.
   const rows = useMemo(() => paging.items.map((ticket) => ({ id: ticket.key, ticket })), [paging.items])
+  const unresolved = paging.loading || (paging.stale && rows.length === 0)
+  const hideCount = unresolved || !!paging.error
   const rowAt = (id: string) => box.current?.querySelector<HTMLElement>(`.rows [data-id="${CSS.escape(id)}"]`)
   useLayoutEffect(() => {
     // After `N updates`, the row that was first on screen returns to the same place (after ListDetail's own adjustment).
@@ -97,9 +99,9 @@ export function Tickets({ path, filters, projects, arcs, anchor, filterControl, 
   return (<div ref={box} className={`tasks-tickets contents [&_.list-detail]:grid-rows-[minmax(0,1fr)_auto] [&_.list-column]:[grid-area:1/1] [&_.list-bulk]:static [&_.list-bulk]:[grid-area:2/1] [&_.list-bulk_.button]:min-w-target-pointer [&_.list-detail]:border [&_.list-detail]:border-line-strong [&_.list-bulk]:border-t [&_.list-bulk]:border-line-strong [&_.list-bulk]:bg-toolbar [&_.list-bulk]:pb-[max(6px,env(safe-area-inset-bottom))] [&_.list-select-mode]:border [&_.list-select-mode]:border-line-control max-[350px]:[&_.list-bulk:not([data-idle])]:gap-1 max-[350px]:[&_.list-bulk:not([data-idle])]:px-1.5 max-[350px]:[&_.list-bulk:not([data-idle])]:text-2xs/[15px] max-[350px]:[&_.list-bulk:not([data-idle])_.button]:px-[5px] [@media(max-width:700px),(pointer:coarse)]:[&_.list-column]:[-webkit-touch-callout:none] [@media(max-width:700px),(pointer:coarse)]:[&_.list-column]:[-webkit-tap-highlight-color:transparent] [@media(min-width:1101px)]:[&_.detail-panel]:[grid-row:1/3] [@media(max-width:1100px)]:[&_.list-detail.open>.detail-panel]:[grid-row:1/3]
     [&_.row]:grid-cols-1 [&_.row>[data-id]]:box-border [&_.row>[data-id]]:grid [&_.row>[data-id]]:grid-cols-[104px_minmax(0,1fr)_108px] [&_.row>[data-id]]:gap-x-[16px] [&_.row>[data-id]]:py-[12.5px]
     [@container(max-width:600px)]:[&_.row>[data-id]]:grid-cols-[auto_1fr] [@container(max-width:600px)]:[&_.row>[data-id]]:gap-y-1 [@container(max-width:600px)]:[&_.row>[data-id]]:px-[11px] [@container(max-width:600px)]:[&_.row>[data-id]>span[aria-hidden=true]:first-child]:w-[11px]`}>
-    <ListDetail items={rows} backLabel="back to tickets" backFocus={backFocus} group={({ ticket }) => statusName(ticket.queueStatus)}
+    <ListDetail items={rows} busy={paging.stale} backLabel="back to tickets" backFocus={backFocus} group={({ ticket }) => statusName(ticket.queueStatus)}
       renderGroupHeader={(name, rows, first) => <>
-        <GroupBar name={name || (filters.view === 'history' ? 'History' : filters.view === 'active' ? 'Active' : 'Tickets')} count={rows.length} controls={first && filterControl} />
+        <GroupBar name={name || (filters.view === 'history' ? 'History' : filters.view === 'active' ? 'Active' : 'Tickets')} count={hideCount ? undefined : rows.length} controls={first && filterControl} />
         {first && rows.length > 0 && <div aria-hidden="true" className="grid h-[41px] grid-cols-[104px_minmax(0,1fr)_108px] items-center gap-x-[16px] border-b border-line-strong px-[16px] font-mono text-2xs/[15px] text-muted [@container(max-width:600px)]:hidden">
           <span>Key</span><span>Title</span><span>Priority</span>
         </div>}
@@ -120,9 +122,9 @@ export function Tickets({ path, filters, projects, arcs, anchor, filterControl, 
       panel={(id) => id === NEW
         ? <TicketForm key={JSON.stringify([filters.project, filters.arc])} projects={projects} project={filters.project} arcs={arcs} arc={filters.arc} onSaved={onCreated} />
         : <TicketPanel key={id} ticketKey={id} onChanged={onChanged} onDeleted={onDeleted} />}>
-      <p className="sr-only" aria-live="polite">{plural(rows.length, 'ticket')}{paging.hasMore ? ' shown, more available' : ''}</p>
+      <p className="sr-only" aria-live="polite">{hideCount ? '' : `${plural(rows.length, 'ticket')}${paging.hasMore ? ' shown, more available' : ''}`}</p>
       {paging.error ? <Note tone="danger" role="alert" className="mx-gutter">{failure(paging.error)}</Note>
-        : paging.loading ? <p className="list-note m-0 max-w-reading px-gutter py-3 text-sm text-muted" role="status">loading…</p>
+        : unresolved ? <p className="list-note m-0 max-w-reading px-gutter py-3 text-sm text-muted" role="status">loading…</p>
         : paging.missing ? <p className="list-note m-0 max-w-reading px-gutter py-3 text-sm text-muted">{filters.arc && filters.arc !== 'none' ? <>arc unavailable. <Link to={`/tasks?${new URLSearchParams({ view: filters.view, ...(filters.project ? { project: filters.project } : {}) })}`}>clear arc filter</Link>.</> : <><InTrashOrWrongLink what={`project ${filters.project}`} q={filters.project ?? ''} />, or see <Link to="/tasks?view=tickets">all tickets</Link>.</>}</p>
         : rows.length === 0 && (filtered || projects.length
           ? <p className="list-note m-0 max-w-reading px-gutter py-3 text-sm text-muted">{filtered ? 'no tickets match these filters.' : filters.view === 'history' ? 'no tickets in history yet. done and canceled tickets move here after seven days.' : 'no tickets in this queue. choose new ticket to add one.'}</p>

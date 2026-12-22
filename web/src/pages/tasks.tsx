@@ -1,6 +1,6 @@
 import { FilterDisclosure } from '../FilterDisclosure'
 import { useQueryClient } from '@tanstack/react-query'
-import { feedRunning, refreshTickets, useTaskChanges } from './tasksQuery'
+import { feedRunning, preloadTicketList, refreshTickets, useTaskChanges } from './tasksQuery'
 import { type MouseEvent, type Ref, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { data, type LoaderFunctionArgs, type ShouldRevalidateFunctionArgs, useLoaderData, useLocation, useNavigation, useNavigationType, useRevalidator } from 'react-router'
 import { notice } from '../notice'
@@ -52,13 +52,30 @@ async function loadTasks(signal: AbortSignal, filters: ReturnType<typeof readFil
   const path = tickets
     ? ticketListPath(filters)
     : `${projectPath(project)}/docs?${query({ q, limit: String(pageSize) })}`
+  // Start the ticket page as soon as the initial change cursor is established (or at once when a feed
+  // already owns the cursor), in parallel with independent project and arc reads.
+  let cancelled = false
+  let cancelPreload: (() => void) | undefined
+  const startTickets = () => {
+    if (!cancelled && !signal.aborted) cancelPreload = preloadTicketList(path, signal)?.cancel
+  }
+  if (tickets) {
+    if (reading) void reading.then(startTickets)
+    else startTickets()
+  }
   // shortcut: the project pickers load the first 500 projects; page them when there are more.
-  const [projects, rows, arcs] = await Promise.all([
-    get<Page<Project>>('/projects?archived=all&limit=500', isPage(isProject), signal),
-    tickets || !project ? null : orMissing(get<Page<Doc>>(path, isPage(isDoc), signal)),
-    tickets && project ? orMissing(get<Page<Arc>>(`${projectPath(project)}/arcs?limit=${pageSize}`, isPage(isArc), signal)) : null,
-  ])
-  return { filters, trash: false as const, path, cursor: await reading, projects: projects.items, arcs: arcs?.items, list: rows }
+  try {
+    const [projects, rows, arcs] = await Promise.all([
+      get<Page<Project>>('/projects?archived=all&limit=500', isPage(isProject), signal),
+      tickets || !project ? null : orMissing(get<Page<Doc>>(path, isPage(isDoc), signal)),
+      tickets && project ? orMissing(get<Page<Arc>>(`${projectPath(project)}/arcs?limit=${pageSize}`, isPage(isArc), signal)) : null,
+    ])
+    return { filters, trash: false as const, path, cursor: await reading, projects: projects.items, arcs: arcs?.items, list: rows }
+  } catch (error) {
+    cancelled = true
+    cancelPreload?.()
+    throw error
+  }
 }
 
 // Moving the selection (`?id=`) keeps the loaded rows and their "more" pages; other changes reload.
