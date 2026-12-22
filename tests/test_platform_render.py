@@ -59,6 +59,7 @@ def test_gateway_proxies_only_service_api_before_web_app(tmp_path):
         f"\tlog {{\n\t\toutput file {caddy_log} {{\n"
         "\t\t\troll_size 5MiB\n\t\t\troll_keep 3\n\t\t}\n"
         "\t\tformat filter {\n\t\t\twrap json\n"
+        "\t\t\trequest>uri delete\n"
         "\t\t\trequest>headers>Tailscale-User-Login delete\n"
         "\t\t\trequest>headers>Tailscale-User-Name delete\n"
         "\t\t\trequest>headers>Tailscale-User-Profile-Pic delete\n\t\t}\n\t}\n}\n\n"
@@ -364,6 +365,54 @@ def test_jobs_up_restarts_unchanged_running_service(tmp_path, monkeypatch):
     assert calls == [("kickstart", "-k", f"gui/{os.getuid()}/{label}")]
 
 
+def test_caddyfile_redacts_request_uri_and_preserves_method_host_and_identity_filters(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("NM_PAGES_ORIGIN", "https://pages.test:10000")
+    expected_filter = (
+        "\t\tformat filter {\n"
+        "\t\t\twrap json\n"
+        "\t\t\trequest>uri delete\n"
+        "\t\t\trequest>headers>Tailscale-User-Login delete\n"
+        "\t\t\trequest>headers>Tailscale-User-Name delete\n"
+        "\t\t\trequest>headers>Tailscale-User-Profile-Pic delete\n"
+        "\t\t}\n"
+    )
+    configs = [
+        caddyfile([manifest("documents", "/documents", 8104)], 8080, tmp_path),
+        caddyfile([manifest("hello", "/hello", 8101)], 8080, tmp_path),
+        caddyfile([manifest("artifacts", "/artifacts", 8102)], 8080, tmp_path),
+    ]
+    for config in configs:
+        assert expected_filter in config
+        assert "request>method" not in config
+        assert "request>host" not in config
+    assert "\t\texclude http.log.error.pages\n" in configs[2]
+
+    if CADDY is not None:
+        result = subprocess.run(
+            [CADDY, "adapt", "--config", "-", "--adapter", "caddyfile"],
+            input=configs[0],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert result.returncode == 0, result.stderr
+        adapted = json.loads(result.stdout)
+        encoder = adapted["logging"]["logs"]["default"]["encoder"]
+        assert encoder == {
+            "format": "filter",
+            "wrap": {"format": "json"},
+            "fields": {
+                "request>uri": {"filter": "delete"},
+                "request>headers>Tailscale-User-Login": {"filter": "delete"},
+                "request>headers>Tailscale-User-Name": {"filter": "delete"},
+                "request>headers>Tailscale-User-Profile-Pic": {"filter": "delete"},
+            },
+        }
+
+
 @pytest.mark.skipif(CADDY is None, reason="caddy is not installed")
 def test_caddy_log_omits_tailnet_identity_on_upstream_errors(tmp_path):
     identity = {
@@ -377,7 +426,11 @@ def test_caddy_log_omits_tailnet_identity_on_upstream_errors(tmp_path):
     with scratch_gateway([manifest("hello", "/hello", dead)], tmp_path) as gateway:
         connection = HTTPConnection(LOOPBACK, gateway.port, timeout=2)
         try:
-            connection.request("GET", "/hello/api/status", headers=identity)
+            connection.request(
+                "GET",
+                "/hello/api/status?token=secret-token-value",
+                headers={"Host": "gateway.example.test", **identity},
+            )
             assert connection.getresponse().status == 502
         finally:
             connection.close()
@@ -387,6 +440,65 @@ def test_caddy_log_omits_tailnet_identity_on_upstream_errors(tmp_path):
         ):
             assert time.monotonic() < deadline, text
             time.sleep(0.05)
-    assert "/hello/api/status" in text
+    entries = [json.loads(line) for line in text.splitlines() if '"status":502' in line]
+    assert entries, text
+    req = entries[-1]["request"]
+    assert req["method"] == "GET"
+    assert req["host"] == "gateway.example.test"
+    assert "uri" not in req
+    assert "/hello/api/status" not in text
+    assert "secret-token-value" not in text
     leaked = [value for value in identity.values() if value in text]
     assert not leaked, text
+
+
+@pytest.mark.skipif(CADDY is None, reason="caddy is not installed")
+def test_caddy_error_log_omits_request_uri_query_and_preserves_method_host(tmp_path):
+    canary = "imsg-private-external-id-canary-9981"
+    identity = {
+        "Tailscale-User-Login": "fixture-login@example.test",
+        "Tailscale-User-Name": "Fixture Name",
+        "Tailscale-User-Profile-Pic": "https://example.test/fixture-picture.png",
+    }
+    with socket.socket() as sock:  # a closed loopback port: a dead upstream
+        sock.bind((LOOPBACK, 0))
+        dead = sock.getsockname()[1]
+    with scratch_gateway(
+        [manifest("documents", "/documents", dead)], tmp_path
+    ) as gateway:
+        connection = HTTPConnection(LOOPBACK, gateway.port, timeout=2)
+        try:
+            connection.request(
+                "POST",
+                f"/documents/api/documents?source=imessage&external_id={canary}",
+                headers={"Host": "vault.example.test", **identity},
+            )
+            assert connection.getresponse().status == 502
+        finally:
+            connection.close()
+        deadline = time.monotonic() + 5
+        while '"status":502' not in (
+            text := gateway.log.read_text() if gateway.log.exists() else ""
+        ):
+            assert time.monotonic() < deadline, text
+            time.sleep(0.05)
+    entries = [json.loads(line) for line in text.splitlines() if '"status":502' in line]
+    assert entries, text
+    req = entries[-1]["request"]
+    assert req["method"] == "POST"
+    assert req["host"] == "vault.example.test"
+    assert "uri" not in req
+    assert canary not in text
+    assert "external_id" not in text
+    assert "/documents/api/documents" not in text
+    for header_name in (
+        "Tailscale-User-Login",
+        "Tailscale-User-Name",
+        "Tailscale-User-Profile-Pic",
+    ):
+        assert header_name not in req.get("headers", {})
+    leaked = [value for value in identity.values() if value in text]
+    assert not leaked, text
+    stderr_text = (tmp_path / "caddy.err.log").read_text()
+    assert canary not in stderr_text
+    assert not any(value in stderr_text for value in identity.values()), stderr_text

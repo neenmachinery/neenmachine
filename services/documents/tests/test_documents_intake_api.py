@@ -1282,7 +1282,7 @@ def test_duplicate_external_id_returns_same_id_without_duplicate_rows_or_jobs(
         assert r_no_id_1.json()["id"] != r_no_id_2.json()["id"]
         assert _row_counts(db_path) == (4, 4)
 
-        # Duplicate retry after doc already transitioned returns its current status & same id.
+        # Duplicate retry after doc already transitioned still returns exact processing receipt.
         app.state.store.update_content(
             doc_id, expected_version=1, state="ready", review_state="none"
         )
@@ -1293,7 +1293,10 @@ def test_duplicate_external_id_returns_same_id_without_duplicate_rows_or_jobs(
             headers={"Content-Type": "application/pdf"},
         )
         assert r_after.status_code == 202
-        assert r_after.json() == {"id": doc_id, "status": "ready"}
+        assert r_after.headers.get("cache-control") == "no-store"
+        assert r_after.json() == {"id": doc_id, "status": "processing"}
+        summary_after = app.state.store.get_summary(doc_id)
+        assert summary_after is not None and summary_after.state == "ready"
         assert _row_counts(db_path) == (4, 4)
 
     _assert_no_canary_leak(
@@ -1301,6 +1304,66 @@ def test_duplicate_external_id_returns_same_id_without_duplicate_rows_or_jobs(
         db_path=db_path,
         canaries=(EXT_ID_CANARY, b"FIRST-BODY-CANARY", BODY_CANARY),
     )
+
+
+@pytest.mark.parametrize(
+    ("target_state", "review_state", "error_code"),
+    [
+        ("ready", "none", None),
+        ("needs_review", "pending", None),
+        ("failed", "pending", "corrupt_pdf"),
+    ],
+)
+def test_duplicate_intake_always_returns_processing_for_transitioned_documents(
+    tmp_path: Path,
+    target_state: Any,
+    review_state: Any,
+    error_code: str | None,
+):
+    app, _, db_path = _make_ready_app(tmp_path)
+    pdf = _minimal_pdf(b"1.4", b"TRANSITIONED-DUP-CANARY")
+    ext_id = f"imsg:transitioned:{target_state}"
+
+    with TestClient(app) as client:
+        app.state.store.acknowledge_recovery()
+        r1 = client.post(
+            INTAKE_URL,
+            params={"source": "imessage", "external_id": ext_id},
+            content=pdf,
+            headers={"Content-Type": "application/pdf"},
+        )
+        assert r1.status_code == 202
+        assert r1.headers.get("cache-control") == "no-store"
+        doc_id = r1.json()["id"]
+        assert r1.json() == {"id": doc_id, "status": "processing"}
+
+        app.state.store.update_content(
+            doc_id,
+            expected_version=1,
+            state=target_state,
+            review_state=review_state,
+            last_error_code=error_code,
+        )
+
+        r_dup = client.post(
+            INTAKE_URL,
+            params={"source": "imessage", "external_id": ext_id},
+            content=_minimal_pdf(b"1.4", b"DUPLICATE-RETRY-BODY"),
+            headers={"Content-Type": "application/pdf"},
+        )
+        assert r_dup.status_code == 202
+        assert r_dup.headers.get("cache-control") == "no-store"
+        assert r_dup.json() == {"id": doc_id, "status": "processing"}
+
+        summary = app.state.store.get_summary(doc_id)
+        assert summary is not None
+        assert summary.state == target_state
+        assert summary.review_state == review_state
+        assert summary.last_error_code == error_code
+        assert summary.version == 2
+        assert app.state.store.open_original(doc_id) == pdf
+
+    assert _row_counts(db_path) == (1, 1)
 
 
 def test_concurrent_duplicate_intake_requests_deduplicate_to_single_id(tmp_path: Path):

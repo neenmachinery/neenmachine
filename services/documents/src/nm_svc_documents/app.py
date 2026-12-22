@@ -204,7 +204,7 @@ def create_app(
             source_ref=params.external_id,
         )
         return JSONResponse(
-            {"id": receipt.id, "status": receipt.state},
+            {"id": receipt.id, "status": "processing"},
             status_code=202,
             headers=_NO_STORE_HEADERS,
         )
