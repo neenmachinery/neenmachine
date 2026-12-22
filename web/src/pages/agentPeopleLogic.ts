@@ -1,10 +1,14 @@
-// Pure validation, patch diffing, date/reminder helpers, URL builders, and CAS conflict formatting
+// Pure validation, patch diffing, host-calendar date helpers, URL builders, and CAS conflict formatting
 // for structured people and commitments in /agent?memory&view=people (NM-267 S4).
+// All calendar arithmetic operates solely on server-provided host YYYY-MM-DD dates using Date.UTC;
+// never guesses browser-local timezone or converts calendar dates through local browser offsets.
+import { UnknownWrite } from '../api'
 import {
   type CommitmentCreateInput,
   type CommitmentDirection,
   type CommitmentRecord,
   type CommitmentUpdatePatch,
+  type DueSoonPersonAlert,
   MainRefusal,
   type PersonalSourceChannel,
   type PersonCreateInput,
@@ -65,6 +69,7 @@ export function memoryUrl(options: {
 
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
 const TIME_RE = /^(\d{2}):(\d{2})$/
+
 // Control/format/line-separator characters rejected by personal_manager._check_no_controls.
 function hasForbiddenControl(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
@@ -106,60 +111,37 @@ export function parseDateParts(raw: string): { year: number; month: number; day:
   return { year, month, day }
 }
 
-export function localTodayIso(now = new Date()): string {
-  return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`
-}
-
-export function isoTimestampToLocalDate(iso: string | null): string {
-  if (!iso) return ''
-  const parsed = new Date(iso)
-  if (Number.isNaN(parsed.getTime())) return ''
-  return `${parsed.getFullYear()}-${pad2(parsed.getMonth() + 1)}-${pad2(parsed.getDate())}`
-}
-
-export function isoTimestampToLocalTime(iso: string | null): string {
-  if (!iso) return ''
-  const parsed = new Date(iso)
-  if (Number.isNaN(parsed.getTime())) return ''
-  return `${pad2(parsed.getHours())}:${pad2(parsed.getMinutes())}`
-}
-
-// Convert a local calendar date (and optional local HH:MM, defaulting to 12:00 noon so local-date
-// conversion in personal_manager never shifts across midnight) into a UTC ISO-8601 timestamp.
-export function localDateTimeToIso(dateStr: string, timeStr = '12:00'): string | null {
-  const parts = parseDateParts(dateStr)
-  if (!parts) return null
-  const trimmedTime = timeStr.trim() || '12:00'
-  const tMatch = TIME_RE.exec(trimmedTime)
-  if (!tMatch) return null
-  const hour = Number(tMatch[1])
-  const minute = Number(tMatch[2])
+export function parseTimeParts(raw: string): { hour: number; minute: number } | null {
+  const match = TIME_RE.exec(raw.trim())
+  if (!match) return null
+  const hour = Number(match[1])
+  const minute = Number(match[2])
   if (hour > 23 || minute > 59) return null
-  const dt = new Date(parts.year, parts.month - 1, parts.day, hour, minute, 0, 0)
-  if (Number.isNaN(dt.getTime())) return null
-  const utcYear = dt.getUTCFullYear()
-  if (utcYear < MIN_BIRTHDAY_YEAR || utcYear > MAX_BIRTHDAY_YEAR) return null
-  return dt.toISOString()
+  return { hour, minute }
 }
 
 function dayNumber(year: number, month: number, day: number): number {
   return Math.floor(Date.UTC(year, month - 1, day) / 86_400_000)
 }
 
-function localDayNumber(now = new Date()): number {
-  return dayNumber(now.getFullYear(), now.getMonth() + 1, now.getDate())
+function ymdDayNumber(ymd: string): number | null {
+  const parts = parseDateParts(ymd)
+  return parts ? dayNumber(parts.year, parts.month, parts.day) : null
 }
 
-export function formatCalendarDate(ymd: string, now = new Date()): string {
+export function addDaysToYmd(ymd: string, days: number): string {
+  const parts = parseDateParts(ymd)
+  if (!parts) return ''
+  const next = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + days))
+  return `${next.getUTCFullYear()}-${pad2(next.getUTCMonth() + 1)}-${pad2(next.getUTCDate())}`
+}
+
+export function formatCalendarDate(ymd: string, hostToday?: string): string {
   const parts = parseDateParts(ymd)
   if (!parts) return ymd
   const base = `${MONTH_SHORT[parts.month - 1]} ${parts.day}`
-  return parts.year === now.getFullYear() ? base : `${base}, ${parts.year}`
-}
-
-export function formatTimestampDate(iso: string, now = new Date()): string {
-  const ymd = isoTimestampToLocalDate(iso)
-  return ymd ? formatCalendarDate(ymd, now) : iso
+  const refYear = hostToday ? parseDateParts(hostToday)?.year : undefined
+  return refYear !== undefined && parts.year === refYear ? base : `${base}, ${parts.year}`
 }
 
 export function formatBirthday(
@@ -181,25 +163,41 @@ export function birthdayOccurrenceDay(month: number, day: number, year: number):
   return { year, month, day }
 }
 
-export function daysUntilBirthday(month: number, day: number, now = new Date()): number {
-  const todayNum = localDayNumber(now)
-  const year = now.getFullYear()
-  let occ = birthdayOccurrenceDay(month, day, year)
+export function daysUntilBirthday(month: number, day: number, hostToday: string): number | null {
+  const todayParts = parseDateParts(hostToday)
+  if (!todayParts) return null
+  const todayNum = dayNumber(todayParts.year, todayParts.month, todayParts.day)
+  let occ = birthdayOccurrenceDay(month, day, todayParts.year)
   let occNum = dayNumber(occ.year, occ.month, occ.day)
   if (occNum < todayNum) {
-    occ = birthdayOccurrenceDay(month, day, year + 1)
+    occ = birthdayOccurrenceDay(month, day, todayParts.year + 1)
     occNum = dayNumber(occ.year, occ.month, occ.day)
   }
   return occNum - todayNum
 }
 
-export function birthdayUpcomingLabel(month: number | null, day: number | null, now = new Date()): string | null {
-  if (month === null || day === null) return null
-  const days = daysUntilBirthday(month, day, now)
+export function birthdayUpcomingLabel(month: number | null, day: number | null, hostToday?: string): string | null {
+  if (month === null || day === null || !hostToday) return null
+  const days = daysUntilBirthday(month, day, hostToday)
+  if (days === null || days > 14) return null
   if (days === 0) return 'birthday today'
   if (days === 1) return 'birthday tomorrow'
-  if (days <= 14) return `birthday in ${days}d`
-  return null
+  return `birthday in ${days}d`
+}
+
+export function formatDuePersonAlert(alert: DueSoonPersonAlert): { tone: 'neutral' | 'warn'; label: string } {
+  if (alert.kind === 'birthday') {
+    const lead = alert.days_until === 0 ? 'birthday today'
+      : alert.days_until === 1 ? 'birthday tomorrow'
+      : `birthday in ${alert.days_until}d`
+    const bday = formatBirthday(alert.birthday_month, alert.birthday_day, null)
+    return { tone: alert.days_until <= 2 ? 'warn' : 'neutral', label: bday ? `${lead} · ${bday}` : lead }
+  }
+  if (alert.days_until <= 0) {
+    const overdue = -alert.days_until
+    return { tone: 'warn', label: overdue === 0 ? 'check-in due today' : `lapsed ${overdue}d` }
+  }
+  return { tone: 'neutral', label: `check-in in ${alert.days_until}d` }
 }
 
 export type CadenceStatus = {
@@ -210,14 +208,14 @@ export type CadenceStatus = {
 }
 
 export function cadenceStatus(
-  lastContactAt: string | null,
+  lastContactDate: string | null,
   intervalDays: number | null,
-  now = new Date(),
+  hostToday?: string,
 ): CadenceStatus {
   if (intervalDays === null) {
     return { state: 'none', label: 'off (opt-in)', detail: 'opt-in contact reminders are off', urgent: false }
   }
-  if (!lastContactAt) {
+  if (!lastContactDate) {
     return {
       state: 'waiting',
       label: `every ${intervalDays}d`,
@@ -225,13 +223,12 @@ export function cadenceStatus(
       urgent: false,
     }
   }
-  const ymd = isoTimestampToLocalDate(lastContactAt)
-  const parts = parseDateParts(ymd)
-  if (!parts) {
+  const lastNum = ymdDayNumber(lastContactDate)
+  const todayNum = hostToday ? ymdDayNumber(hostToday) : null
+  if (lastNum === null || todayNum === null) {
     return { state: 'ok', label: `every ${intervalDays}d`, detail: `every ${intervalDays} days`, urgent: false }
   }
-  const lapseNum = dayNumber(parts.year, parts.month, parts.day) + intervalDays
-  const diff = lapseNum - localDayNumber(now)
+  const diff = lastNum + intervalDays - todayNum
   if (diff <= 0) {
     const overdue = -diff
     const short = overdue === 0 ? 'check-in due today' : `lapsed ${overdue}d`
@@ -266,29 +263,28 @@ export type CommitmentScheduleInfo = {
 }
 
 export function commitmentScheduleInfo(
-  commitment: Pick<CommitmentRecord, 'due_at' | 'review_on' | 'status'>,
-  now = new Date(),
+  commitment: Pick<CommitmentRecord, 'due_date' | 'review_on' | 'status'>,
+  hostToday?: string,
 ): CommitmentScheduleInfo {
   if (commitment.status === 'completed') return { tone: 'good', label: 'completed', urgent: false }
   if (commitment.status === 'canceled') return { tone: 'neutral', label: 'canceled', urgent: false }
-  const todayNum = localDayNumber(now)
-  if (commitment.due_at) {
-    const ymd = isoTimestampToLocalDate(commitment.due_at)
-    const parts = parseDateParts(ymd)
-    const short = parts ? formatCalendarDate(ymd, now) : commitment.due_at
-    const secondary = commitment.review_on ? `review ${formatCalendarDate(commitment.review_on, now)}` : undefined
-    if (!parts) return { tone: 'neutral', label: `due ${short}`, secondary, urgent: false }
-    const diff = dayNumber(parts.year, parts.month, parts.day) - todayNum
+  const todayNum = hostToday ? ymdDayNumber(hostToday) : null
+  if (commitment.due_date) {
+    const dueNum = ymdDayNumber(commitment.due_date)
+    const short = formatCalendarDate(commitment.due_date, hostToday)
+    const secondary = commitment.review_on ? `review ${formatCalendarDate(commitment.review_on, hostToday)}` : undefined
+    if (dueNum === null || todayNum === null) return { tone: 'neutral', label: `due ${short}`, secondary, urgent: false }
+    const diff = dueNum - todayNum
     if (diff < 0) return { tone: 'bad', label: `overdue ${-diff}d · ${short}`, secondary, urgent: true }
     if (diff === 0) return { tone: 'warn', label: `due today · ${short}`, secondary, urgent: true }
     if (diff <= 7) return { tone: 'warn', label: `due in ${diff}d · ${short}`, secondary, urgent: true }
     return { tone: 'neutral', label: `due ${short}`, secondary, urgent: false }
   }
   if (commitment.review_on) {
-    const parts = parseDateParts(commitment.review_on)
-    const short = formatCalendarDate(commitment.review_on, now)
-    if (!parts) return { tone: 'neutral', label: `review ${short}`, urgent: false }
-    const diff = dayNumber(parts.year, parts.month, parts.day) - todayNum
+    const revNum = ymdDayNumber(commitment.review_on)
+    const short = formatCalendarDate(commitment.review_on, hostToday)
+    if (revNum === null || todayNum === null) return { tone: 'neutral', label: `review ${short}`, urgent: false }
+    const diff = revNum - todayNum
     if (diff < 0) return { tone: 'warn', label: `review overdue ${-diff}d · ${short}`, urgent: true }
     if (diff === 0) return { tone: 'warn', label: `review today · ${short}`, urgent: true }
     if (diff === 1) return { tone: 'neutral', label: `review tomorrow · ${short}`, urgent: true }
@@ -298,53 +294,9 @@ export function commitmentScheduleInfo(
   return { tone: 'neutral', label: 'no date', urgent: false }
 }
 
-export function snoozeTargetDate(days: number, now = new Date()): string {
-  const target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days)
-  return `${target.getFullYear()}-${pad2(target.getMonth() + 1)}-${pad2(target.getDate())}`
-}
-
-export type DueSoonPersonAlert = {
-  kind: 'birthday' | 'cadence'
-  person: PersonRecord
-  tone: 'neutral' | 'warn' | 'bad'
-  label: string
-  daysSort: number
-}
-
-export function collectDueSoonPeople(people: readonly PersonRecord[], now = new Date()): DueSoonPersonAlert[] {
-  const alerts: DueSoonPersonAlert[] = []
-  for (const person of people) {
-    if (person.birthday_month !== null && person.birthday_day !== null) {
-      const bdayLabel = birthdayUpcomingLabel(person.birthday_month, person.birthday_day, now)
-      if (bdayLabel) {
-        const days = daysUntilBirthday(person.birthday_month, person.birthday_day, now)
-        alerts.push({
-          kind: 'birthday',
-          person,
-          tone: days <= 2 ? 'warn' : 'neutral',
-          label: `${bdayLabel} · ${formatBirthday(person.birthday_month, person.birthday_day, null)}`,
-          daysSort: days,
-        })
-      }
-    }
-    const cadence = cadenceStatus(person.last_contact_at, person.contact_interval_days, now)
-    if (cadence.urgent) {
-      const ymd = isoTimestampToLocalDate(person.last_contact_at)
-      const parts = parseDateParts(ymd)
-      const daysSort = parts && person.contact_interval_days !== null
-        ? dayNumber(parts.year, parts.month, parts.day) + person.contact_interval_days - localDayNumber(now)
-        : 0
-      alerts.push({
-        kind: 'cadence',
-        person,
-        tone: cadence.state === 'lapsed' ? 'warn' : 'neutral',
-        label: cadence.label,
-        daysSort,
-      })
-    }
-  }
-  alerts.sort((a, b) => a.daysSort - b.daysSort || a.person.display_name.localeCompare(b.person.display_name))
-  return alerts
+export function snoozeTargetDate(days: number, hostToday?: string): string {
+  if (!hostToday) return ''
+  return addDaysToYmd(hostToday, days)
 }
 
 export function directionLabel(direction: CommitmentDirection): string {
@@ -378,7 +330,7 @@ export function personToDraft(person?: PersonRecord): PersonDraft {
     birthdayMonth: person?.birthday_month != null ? String(person.birthday_month) : '',
     birthdayDay: person?.birthday_day != null ? String(person.birthday_day) : '',
     birthdayYear: person?.birthday_year != null ? String(person.birthday_year) : '',
-    lastContactDate: isoTimestampToLocalDate(person?.last_contact_at ?? null),
+    lastContactDate: person?.last_contact_date ?? '',
     contactIntervalDays: person?.contact_interval_days != null ? String(person.contact_interval_days) : '',
   }
 }
@@ -422,8 +374,32 @@ type ValidatedPersonFields = {
   birthday_day: number | null
   birthday_year: number | null
   last_contact_date: string
-  last_contact_at: string | null
   contact_interval_days: number | null
+}
+
+function validateBirthdayDraft(
+  monthRaw: string,
+  dayRaw: string,
+  yearRaw: string,
+): { ok: true; month: number | null; day: number | null; year: number | null } | { ok: false; error: string } {
+  if (!monthRaw && !dayRaw && !yearRaw) return { ok: true, month: null, day: null, year: null }
+  if (!monthRaw || !dayRaw) return { ok: false, error: 'birthday month and day must be set together.' }
+  const month = parseStrictInt(monthRaw)
+  const day = parseStrictInt(dayRaw)
+  if (month === null || month < 1 || month > 12) return { ok: false, error: 'birthday month must be between 1 and 12.' }
+  if (day === null || day < 1 || day > 31) return { ok: false, error: 'birthday day must be between 1 and 31.' }
+  let year: number | null = null
+  if (yearRaw) {
+    year = parseStrictInt(yearRaw)
+    if (year === null || year < MIN_BIRTHDAY_YEAR || year > MAX_BIRTHDAY_YEAR) {
+      return { ok: false, error: `birthday year must be between ${MIN_BIRTHDAY_YEAR} and ${MAX_BIRTHDAY_YEAR}.` }
+    }
+  }
+  // Use leap year 2000 when year is omitted so Feb 29 is valid without a birth year.
+  if (!isValidCalendarDate(year ?? 2000, month, day)) {
+    return { ok: false, error: 'invalid calendar date for birthday.' }
+  }
+  return { ok: true, month, day, year }
 }
 
 function validatePersonFields(draft: PersonDraft): { ok: true; value: ValidatedPersonFields } | { ok: false; error: string } {
@@ -439,37 +415,12 @@ function validatePersonFields(draft: PersonDraft): { ok: true; value: ValidatedP
   const parsedAliases = parseAliasesText(draft.aliasesText)
   if (!parsedAliases.ok) return parsedAliases
 
-  const monthRaw = draft.birthdayMonth.trim()
-  const dayRaw = draft.birthdayDay.trim()
-  const yearRaw = draft.birthdayYear.trim()
-  let month: number | null = null
-  let day: number | null = null
-  let year: number | null = null
-  if (monthRaw || dayRaw || yearRaw) {
-    if (!monthRaw || !dayRaw) {
-      return { ok: false, error: 'birthday month and day must be set together.' }
-    }
-    month = parseStrictInt(monthRaw)
-    day = parseStrictInt(dayRaw)
-    if (month === null || month < 1 || month > 12) return { ok: false, error: 'birthday month must be between 1 and 12.' }
-    if (day === null || day < 1 || day > 31) return { ok: false, error: 'birthday day must be between 1 and 31.' }
-    if (yearRaw) {
-      year = parseStrictInt(yearRaw)
-      if (year === null || year < MIN_BIRTHDAY_YEAR || year > MAX_BIRTHDAY_YEAR) {
-        return { ok: false, error: `birthday year must be between ${MIN_BIRTHDAY_YEAR} and ${MAX_BIRTHDAY_YEAR}.` }
-      }
-    }
-    // Use leap year 2000 when year is omitted so Feb 29 is valid without a birth year.
-    if (!isValidCalendarDate(year ?? 2000, month, day)) {
-      return { ok: false, error: 'invalid calendar date for birthday.' }
-    }
-  }
+  const bday = validateBirthdayDraft(draft.birthdayMonth.trim(), draft.birthdayDay.trim(), draft.birthdayYear.trim())
+  if (!bday.ok) return bday
 
   const lastContactDate = draft.lastContactDate.trim()
-  let lastContactAt: string | null = null
-  if (lastContactDate) {
-    lastContactAt = localDateTimeToIso(lastContactDate, '12:00')
-    if (!lastContactAt) return { ok: false, error: 'last contact date must be a valid YYYY-MM-DD calendar date.' }
+  if (lastContactDate && !parseDateParts(lastContactDate)) {
+    return { ok: false, error: 'last contact date must be a valid YYYY-MM-DD calendar date.' }
   }
 
   const cadenceRaw = draft.contactIntervalDays.trim()
@@ -486,11 +437,10 @@ function validatePersonFields(draft: PersonDraft): { ok: true; value: ValidatedP
     value: {
       display_name: displayName,
       aliases: parsedAliases.aliases,
-      birthday_month: month,
-      birthday_day: day,
-      birthday_year: year,
+      birthday_month: bday.month,
+      birthday_day: bday.day,
+      birthday_year: bday.year,
       last_contact_date: lastContactDate,
-      last_contact_at: lastContactAt,
       contact_interval_days: cadence,
     },
   }
@@ -507,7 +457,7 @@ export function buildPersonCreateInput(draft: PersonDraft): { ok: true; input: P
     input.birthday_day = v.birthday_day
     if (v.birthday_year !== null) input.birthday_year = v.birthday_year
   }
-  if (v.last_contact_at !== null) input.last_contact_at = v.last_contact_at
+  if (v.last_contact_date) input.last_contact_date = v.last_contact_date
   if (v.contact_interval_days !== null) input.contact_interval_days = v.contact_interval_days
   return { ok: true, input }
 }
@@ -515,7 +465,7 @@ export function buildPersonCreateInput(draft: PersonDraft): { ok: true; input: P
 const sameStrings = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((item, idx) => item === b[idx])
 
-// Diff against `current` so untouched fields (especially `last_contact_at`) are omitted and
+// Diff against `current` so untouched fields (especially `last_contact_date`) are omitted and
 // `last_contact_source` (e.g. `imessage`) is preserved when editing unrelated fields.
 export function buildPersonUpdatePatch(
   draft: PersonDraft,
@@ -548,9 +498,9 @@ export function buildPersonUpdatePatch(
     }
     changed.push('birthday')
   }
-  const currentContactDate = isoTimestampToLocalDate(current.last_contact_at)
+  const currentContactDate = current.last_contact_date ?? ''
   if (v.last_contact_date !== currentContactDate) {
-    patch.last_contact_at = v.last_contact_at
+    patch.last_contact_date = v.last_contact_date || null
     changed.push('last contact')
   }
   if (v.contact_interval_days !== current.contact_interval_days) {
@@ -561,7 +511,7 @@ export function buildPersonUpdatePatch(
   return { ok: true, patch, changedFields: changed }
 }
 
-export function describePersonChanges(before: PersonRecord, after: PersonRecord, now = new Date()): string[] {
+export function describePersonChanges(before: PersonRecord, after: PersonRecord, hostToday?: string): string[] {
   const changes: string[] = []
   if (before.display_name !== after.display_name) {
     changes.push(`name: “${after.display_name}”`)
@@ -579,8 +529,8 @@ export function describePersonChanges(before: PersonRecord, after: PersonRecord,
   }
   if (before.last_contact_at !== after.last_contact_at || before.last_contact_source !== after.last_contact_source) {
     changes.push(
-      after.last_contact_at
-        ? `last contact: ${formatTimestampDate(after.last_contact_at, now)}${after.last_contact_source ? ` (${sourceChannelLabel(after.last_contact_source)})` : ''}`
+      after.last_contact_date
+        ? `last contact: ${formatCalendarDate(after.last_contact_date, hostToday)}${after.last_contact_source ? ` (${sourceChannelLabel(after.last_contact_source)})` : ''}`
         : 'last contact: cleared',
     )
   }
@@ -594,14 +544,14 @@ export function describePersonChanges(before: PersonRecord, after: PersonRecord,
   return changes
 }
 
-export function describePersonSnapshot(person: PersonRecord, now = new Date()): string {
+export function describePersonSnapshot(person: PersonRecord, hostToday?: string): string {
   const parts = [`v${person.version}`, `name “${person.display_name}”`]
   if (person.aliases.length) parts.push(`aliases: ${person.aliases.join(', ')}`)
   const bday = formatBirthday(person.birthday_month, person.birthday_day, person.birthday_year)
   if (bday) parts.push(`birthday ${bday}`)
-  if (person.last_contact_at) {
+  if (person.last_contact_date) {
     const src = person.last_contact_source ? ` (${sourceChannelLabel(person.last_contact_source)})` : ''
-    parts.push(`last contact ${formatTimestampDate(person.last_contact_at, now)}${src}`)
+    parts.push(`last contact ${formatCalendarDate(person.last_contact_date, hostToday)}${src}`)
   }
   if (person.contact_interval_days !== null) parts.push(`cadence every ${person.contact_interval_days}d`)
   return parts.join(' · ')
@@ -621,8 +571,8 @@ export function commitmentToDraft(commitment?: CommitmentRecord): CommitmentDraf
   return {
     direction: commitment?.direction ?? 'operator_to_person',
     summary: commitment?.summary ?? '',
-    dueDate: isoTimestampToLocalDate(commitment?.due_at ?? null),
-    dueTime: commitment?.due_at ? isoTimestampToLocalTime(commitment.due_at) : '',
+    dueDate: commitment?.due_date ?? '',
+    dueTime: commitment?.due_time ?? '',
     reviewOn: commitment?.review_on ?? '',
     cancel: commitment?.status === 'canceled',
   }
@@ -633,7 +583,6 @@ type ValidatedCommitmentFields = {
   summary: string
   dueDate: string
   dueTime: string
-  dueAt: string | null
   reviewOn: string | null
   cancel: boolean
 }
@@ -653,10 +602,11 @@ function validateCommitmentFields(draft: CommitmentDraft): { ok: true; value: Va
   if (dueTime && !dueDate) {
     return { ok: false, error: 'enter a due date before setting a due time.' }
   }
-  let dueAt: string | null = null
-  if (dueDate) {
-    dueAt = localDateTimeToIso(dueDate, dueTime || '12:00')
-    if (!dueAt) return { ok: false, error: 'due date must be a valid YYYY-MM-DD calendar date (and optional HH:MM time).' }
+  if (dueDate && !parseDateParts(dueDate)) {
+    return { ok: false, error: 'due date must be a valid YYYY-MM-DD calendar date (and optional HH:MM time).' }
+  }
+  if (dueTime && !parseTimeParts(dueTime)) {
+    return { ok: false, error: 'due time must be a valid HH:MM time.' }
   }
 
   const reviewRaw = draft.reviewOn.trim()
@@ -673,7 +623,6 @@ function validateCommitmentFields(draft: CommitmentDraft): { ok: true; value: Va
       summary,
       dueDate,
       dueTime,
-      dueAt,
       reviewOn,
       cancel: draft.cancel,
     },
@@ -692,9 +641,32 @@ export function buildCommitmentCreateInput(
     direction: v.direction,
     summary: v.summary,
   }
-  if (v.dueAt !== null) input.due_at = v.dueAt
+  if (v.dueDate) {
+    input.due_date = v.dueDate
+    if (v.dueTime) input.due_time = v.dueTime
+  }
   if (v.reviewOn !== null) input.review_on = v.reviewOn
   return { ok: true, input }
+}
+
+function applyDueChange(
+  v: ValidatedCommitmentFields,
+  current: CommitmentRecord,
+  patch: CommitmentUpdatePatch,
+  changed: string[],
+): boolean {
+  const currentDueDate = current.due_date ?? ''
+  const currentDueTime = current.due_time ?? ''
+  const dueChanged = v.dueDate !== currentDueDate || (v.dueDate !== '' && (v.dueTime || '12:00') !== currentDueTime)
+  if (!dueChanged) return current.due_date !== null
+  if (v.dueDate) {
+    patch.due_date = v.dueDate
+    if (v.dueTime) patch.due_time = v.dueTime
+  } else {
+    patch.due_date = null
+  }
+  changed.push('due date')
+  return v.dueDate !== ''
 }
 
 export function buildCommitmentUpdatePatch(
@@ -716,18 +688,9 @@ export function buildCommitmentUpdatePatch(
     changed.push('direction')
   }
 
-  const currentDueDate = isoTimestampToLocalDate(current.due_at)
-  const currentDueTime = current.due_at ? isoTimestampToLocalTime(current.due_at) : ''
-  const dueChanged = v.dueDate !== currentDueDate || (v.dueDate !== '' && (v.dueTime || '12:00') !== currentDueTime)
-  if (dueChanged) {
-    patch.due_at = v.dueAt
-    changed.push('due date')
-  }
-
-  const effectiveDue = dueChanged ? v.dueAt : current.due_at
-  const currentReview = current.review_on ?? null
-  if (v.reviewOn !== currentReview) {
-    if (v.reviewOn === null && effectiveDue === null && !v.cancel) {
+  const effectiveHasDue = applyDueChange(v, current, patch, changed)
+  if (v.reviewOn !== (current.review_on ?? null)) {
+    if (v.reviewOn === null && !effectiveHasDue && !v.cancel) {
       return { ok: false, error: 'an active undated commitment needs a review date or a due date.' }
     }
     patch.review_on = v.reviewOn
@@ -751,24 +714,24 @@ export function validateSnoozeDays(raw: string): { ok: true; days: number } | { 
   return { ok: true, days }
 }
 
-export function describeCommitmentChanges(before: CommitmentRecord, after: CommitmentRecord, now = new Date()): string[] {
+export function describeCommitmentChanges(before: CommitmentRecord, after: CommitmentRecord, hostToday?: string): string[] {
   const changes: string[] = []
   if (before.summary !== after.summary) changes.push('summary updated')
   if (before.direction !== after.direction) changes.push(`direction: ${directionLabel(after.direction)}`)
   if (before.due_at !== after.due_at) {
-    changes.push(after.due_at ? `due: ${formatTimestampDate(after.due_at, now)}` : 'due date cleared')
+    changes.push(after.due_date ? `due: ${formatCalendarDate(after.due_date, hostToday)}` : 'due date cleared')
   }
   if (before.review_on !== after.review_on) {
-    changes.push(after.review_on ? `review: ${formatCalendarDate(after.review_on, now)}` : 'review date cleared')
+    changes.push(after.review_on ? `review: ${formatCalendarDate(after.review_on, hostToday)}` : 'review date cleared')
   }
   if (before.status !== after.status) changes.push(`status: ${after.status}`)
   return changes
 }
 
-export function describeCommitmentSnapshot(commitment: CommitmentRecord, now = new Date()): string {
+export function describeCommitmentSnapshot(commitment: CommitmentRecord, hostToday?: string): string {
   const parts = [`v${commitment.version}`, commitment.status, directionShortLabel(commitment.direction)]
-  if (commitment.due_at) parts.push(`due ${formatTimestampDate(commitment.due_at, now)}`)
-  if (commitment.review_on) parts.push(`review ${formatCalendarDate(commitment.review_on, now)}`)
+  if (commitment.due_date) parts.push(`due ${formatCalendarDate(commitment.due_date, hostToday)}`)
+  if (commitment.review_on) parts.push(`review ${formatCalendarDate(commitment.review_on, hostToday)}`)
   const shortSummary = commitment.summary.length > 80 ? `${commitment.summary.slice(0, 80)}…` : commitment.summary
   parts.push(`“${shortSummary}”`)
   return parts.join(' · ')
@@ -779,11 +742,22 @@ export type PersonalErrorInfo = {
   conflict: boolean
   notFound: boolean
   invalidState: boolean
+  unknown: boolean
   retryable: boolean
 }
 
 // Safe user-facing refusal mapping. Server details are already content-free; normalize casing cleanly.
 export function personalErrorText(error: unknown, fallback: string): PersonalErrorInfo {
+  if (error instanceof UnknownWrite) {
+    return {
+      text: error.message,
+      conflict: false,
+      notFound: false,
+      invalidState: false,
+      unknown: true,
+      retryable: false,
+    }
+  }
   if (error instanceof MainRefusal && error.code) {
     const code = error.code
     const detail = error.message ? error.message.charAt(0).toLowerCase() + error.message.slice(1) : fallback
@@ -793,6 +767,7 @@ export function personalErrorText(error: unknown, fallback: string): PersonalErr
         conflict: true,
         notFound: false,
         invalidState: false,
+        unknown: false,
         retryable: false,
       }
     }
@@ -802,6 +777,7 @@ export function personalErrorText(error: unknown, fallback: string): PersonalErr
         conflict: false,
         notFound: true,
         invalidState: false,
+        unknown: false,
         retryable: false,
       }
     }
@@ -811,6 +787,7 @@ export function personalErrorText(error: unknown, fallback: string): PersonalErr
         conflict: false,
         notFound: false,
         invalidState: true,
+        unknown: false,
         retryable: false,
       }
     }
@@ -820,6 +797,7 @@ export function personalErrorText(error: unknown, fallback: string): PersonalErr
         conflict: false,
         notFound: false,
         invalidState: false,
+        unknown: false,
         retryable: true,
       }
     }
@@ -828,6 +806,7 @@ export function personalErrorText(error: unknown, fallback: string): PersonalErr
       conflict: false,
       notFound: false,
       invalidState: false,
+      unknown: false,
       retryable: error.retryable,
     }
   }
@@ -836,6 +815,7 @@ export function personalErrorText(error: unknown, fallback: string): PersonalErr
     conflict: false,
     notFound: false,
     invalidState: false,
+    unknown: false,
     retryable: true,
   }
 }

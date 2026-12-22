@@ -108,6 +108,7 @@ _COMMITMENT_RETENTION_NOTE = (
 
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_TIME_RE = re.compile(r"^\d{2}:\d{2}$")
 _TIMESTAMP_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})$"
 )
@@ -967,6 +968,102 @@ def _clean_date(value: Any, field: str) -> str:
     return parsed.isoformat()
 
 
+def _clean_time(value: Any, field: str) -> tuple[int, int]:
+    if type(value) is not str:
+        raise _param_error(f"params.{field}", f"{field} must be an HH:MM time string.")
+    if len(value) > 16:
+        raise PersonalManagerError("invalid_date", f"{field} must be an HH:MM time.")
+    _check_no_controls(value, field)
+    if not _TIME_RE.fullmatch(value):
+        raise PersonalManagerError("invalid_date", f"{field} must be an HH:MM time.")
+    hour, minute = int(value[:2]), int(value[3:])
+    if hour > 23 or minute > 59:
+        raise PersonalManagerError("invalid_date", f"{field} is not a valid wall time.")
+    return hour, minute
+
+
+def _first_valid_after_gap(naive: datetime, zone: Any, post_utc: datetime) -> datetime:
+    """First valid UTC minute on or after a DST spring-forward skipped wall time."""
+    target = (naive.year, naive.month, naive.day, naive.hour, naive.minute)
+    lo = int(naive.replace(tzinfo=zone, fold=1).astimezone(UTC).timestamp()) // 60
+    hi = int(post_utc.timestamp()) // 60
+    if lo > hi:
+        lo, hi = hi, lo
+    while lo < hi:
+        mid = (lo + hi) // 2
+        local = datetime.fromtimestamp(mid * 60, tz=UTC).astimezone(zone)
+        if (local.year, local.month, local.day, local.hour, local.minute) >= target:
+            hi = mid
+        else:
+            lo = mid + 1
+    return datetime.fromtimestamp(hi * 60, tz=UTC)
+
+
+def host_local_to_utc(
+    ymd: Any,
+    hhmm: Any = None,
+    *,
+    field: str = "date",
+    time_field: str = "time",
+) -> str:
+    """Convert a host-schedule calendar date (and optional HH:MM wall time,
+    defaulting to 12:00 noon) in `schedule_zone()` to an aware UTC ISO-8601
+    timestamp. Skipped DST times move to the first valid minute; repeated times
+    use the first occurrence (`fold=0`)."""
+    parsed = date.fromisoformat(_clean_date(ymd, field))
+    hour, minute = (12, 0) if hhmm is None else _clean_time(hhmm, time_field)
+    zone = schedule_zone()
+    naive = datetime(parsed.year, parsed.month, parsed.day, hour, minute)
+    utc = naive.replace(tzinfo=zone, fold=0).astimezone(UTC)
+    rt = utc.astimezone(zone)
+    if (rt.year, rt.month, rt.day, rt.hour, rt.minute) != (
+        parsed.year,
+        parsed.month,
+        parsed.day,
+        hour,
+        minute,
+    ):
+        utc = _first_valid_after_gap(naive, zone, utc)
+        rt = utc.astimezone(zone)
+    if rt.date() != parsed:
+        raise PersonalManagerError(
+            "invalid_date",
+            f"{field} does not exist as a calendar date in the host schedule zone.",
+        )
+    if not MIN_BIRTHDAY_YEAR <= utc.year <= MAX_BIRTHDAY_YEAR:
+        raise PersonalManagerError(
+            "invalid_date",
+            f"{field} year must be between {MIN_BIRTHDAY_YEAR} and {MAX_BIRTHDAY_YEAR}.",
+        )
+    return _format_utc(utc)
+
+
+def _utc_to_host_date(timestamp: str | None, zone: Any) -> str | None:
+    if timestamp is None:
+        return None
+    return _local_timestamp_date(timestamp, zone).isoformat()
+
+
+def _utc_to_host_time(timestamp: str | None, zone: Any) -> str | None:
+    if timestamp is None:
+        return None
+    local = datetime.fromisoformat(timestamp).astimezone(zone)
+    return f"{local.hour:02d}:{local.minute:02d}"
+
+
+def _enrich_http_person(person: dict[str, Any], zone: Any) -> dict[str, Any]:
+    return person | {
+        "last_contact_date": _utc_to_host_date(person["last_contact_at"], zone)
+    }
+
+
+def _enrich_http_commitment(commitment: dict[str, Any], zone: Any) -> dict[str, Any]:
+    return commitment | {
+        "due_date": _utc_to_host_date(commitment["due_at"], zone),
+        "due_time": _utc_to_host_time(commitment["due_at"], zone),
+    }
+
+
 def _clean_source(source_channel: Any, source_event_id: Any) -> tuple[str, str | None]:
     if type(source_channel) is not str or source_channel not in SOURCE_CHANNELS:
         raise _param_error("source_channel", "Unsupported source_channel.")
@@ -1558,6 +1655,112 @@ _CHANGE_PREPARERS: dict[
 }
 
 
+def _translate_http_local_dates(command: dict[str, Any]) -> dict[str, Any]:
+    op = command.get("op")
+    translated = dict(command)
+    if op in ("person.create", "person.update") and "last_contact_date" in translated:
+        if "last_contact_at" in translated:
+            raise _param_error(
+                "params",
+                "Provide either last_contact_at or last_contact_date, not both.",
+            )
+        raw_date = translated.pop("last_contact_date")
+        translated["last_contact_at"] = (
+            None
+            if raw_date is None
+            else host_local_to_utc(raw_date, field="last_contact_date")
+        )
+    elif op in ("commitment.create", "commitment.update") and (
+        "due_date" in translated or "due_time" in translated
+    ):
+        if "due_at" in translated:
+            raise _param_error("params", "Provide either due_at or due_date, not both.")
+        has_due_date = "due_date" in translated
+        raw_date = translated.pop("due_date", None)
+        raw_time = translated.pop("due_time", None)
+        if raw_date is None:
+            if not has_due_date or raw_time is not None:
+                raise _param_error("params.due_time", "due_time requires due_date.")
+            translated["due_at"] = None
+        else:
+            translated["due_at"] = host_local_to_utc(
+                raw_date, raw_time, field="due_date", time_field="due_time"
+            )
+    return translated
+
+
+def prepare_http_change(
+    command: dict[str, Any],
+    expected_version: int | None = None,
+    *,
+    source_channel: str = "operator",
+    source_event_id: str | None = None,
+    now: datetime | None = None,
+) -> PreparedChange:
+    """Validate one HTTP write command, converting explicit host-schedule
+    calendar fields (`last_contact_date`, `due_date`, `due_time`) into canonical
+    aware UTC timestamps before delegating to `prepare_change`."""
+    if type(command) is not dict:
+        raise _param_error("params", "Command must be an object.")
+    translated = _translate_http_local_dates(command)
+    return prepare_change(
+        translated,
+        expected_version,
+        source_channel=source_channel,
+        source_event_id=source_event_id,
+        now=now,
+    )
+
+
+def http_query(
+    request: dict[str, Any],
+    *,
+    max_limit: int = HTTP_MAX_LIST_LIMIT,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Execute one HTTP read query and project authoritative host-schedule
+    calendar fields (`today`, `last_contact_date`, `due_date`, `due_time`)
+    without exposing any local timezone identifier."""
+    result = query(request, max_limit=max_limit)
+    zone = schedule_zone()
+    today = _utc_now(now).astimezone(zone).date().isoformat()
+    op = request.get("op")
+    if op == "person.list":
+        return result | {
+            "people": [_enrich_http_person(p, zone) for p in result["people"]],
+            "today": today,
+        }
+    if op == "person.get":
+        enriched = _enrich_http_person(result, zone)
+        return enriched | {
+            "commitments": [
+                _enrich_http_commitment(c, zone) for c in result["commitments"]
+            ],
+            "today": today,
+        }
+    if op == "commitment.list":
+        return result | {
+            "commitments": [
+                _enrich_http_commitment(c, zone) for c in result["commitments"]
+            ],
+            "today": today,
+        }
+    if op == "commitment.get":
+        return _enrich_http_commitment(result, zone) | {"today": today}
+    return result
+
+
+def http_apply_change(prepared: PreparedChange) -> dict[str, Any]:
+    """Execute one prepared HTTP write and attach host-schedule calendar fields."""
+    result = apply_change(prepared)
+    zone = schedule_zone()
+    if prepared.op in ("person.create", "person.update"):
+        return _enrich_http_person(result, zone)
+    if prepared.op in ("commitment.create", "commitment.update", "commitment.complete"):
+        return _enrich_http_commitment(result, zone)
+    return result
+
+
 def prepare_change(
     command: dict[str, Any],
     expected_version: int | None = None,
@@ -2122,3 +2325,146 @@ def due(
         )
     signals.sort(key=lambda s: (s.record_type, s.record_id, s.stage))
     return signals
+
+
+# --- Complete HTTP due-soon projection (NM-267 S4) ----------------------------
+
+
+def _due_soon_person_alerts(
+    row: Any, today: date, zone: Any, *, leap_day_policy: str
+) -> list[dict[str, Any]]:
+    alerts: list[dict[str, Any]] = []
+    aliases: list[str] | None = None
+    if row["birthday_month"] is not None and row["birthday_day"] is not None:
+        occ = birthday_occurrence(
+            row["birthday_month"],
+            row["birthday_day"],
+            today.year,
+            leap_day_policy=leap_day_policy,
+        )
+        if occ < today and today.year + 1 <= MAX_BIRTHDAY_YEAR:
+            occ = birthday_occurrence(
+                row["birthday_month"],
+                row["birthday_day"],
+                today.year + 1,
+                leap_day_policy=leap_day_policy,
+            )
+        days_until = (occ - today).days
+        if 0 <= days_until <= 14:
+            aliases = json.loads(row["aliases_json"])
+            alerts.append(
+                {
+                    "kind": "birthday",
+                    "days_until": days_until,
+                    "person_id": row["id"],
+                    "display_name": row["display_name"],
+                    "aliases": aliases,
+                    "birthday_month": row["birthday_month"],
+                    "birthday_day": row["birthday_day"],
+                    "contact_interval_days": None,
+                    "last_contact_date": None,
+                }
+            )
+    if row["contact_interval_days"] is not None and row["last_contact_at"] is not None:
+        last_date = _local_timestamp_date(row["last_contact_at"], zone)
+        interval = row["contact_interval_days"]
+        days_until = (last_date + timedelta(days=interval) - today).days
+        if days_until <= 0 or (interval > 7 and days_until <= 7):
+            if aliases is None:
+                aliases = json.loads(row["aliases_json"])
+            alerts.append(
+                {
+                    "kind": "cadence",
+                    "days_until": days_until,
+                    "person_id": row["id"],
+                    "display_name": row["display_name"],
+                    "aliases": aliases,
+                    "birthday_month": None,
+                    "birthday_day": None,
+                    "contact_interval_days": interval,
+                    "last_contact_date": last_date.isoformat(),
+                }
+            )
+    return alerts
+
+
+def _due_soon_commitment_days(row: Any, today: date, zone: Any) -> int | None:
+    if row["due_at"] is not None:
+        days = (_local_timestamp_date(row["due_at"], zone) - today).days
+        return days if days <= 7 else None
+    if row["review_on"] is not None:
+        days = (date.fromisoformat(row["review_on"]) - today).days
+        return days if days <= 1 else None
+    return None
+
+
+def due_soon(
+    now: datetime | None = None,
+    *,
+    leap_day_policy: str = "march_1",
+) -> dict[str, Any]:
+    """Complete deterministic due-soon projection across all stored people
+    (<= MAX_PEOPLE) and active commitments (<= MAX_COMMITMENTS) in host
+    schedule time (`NM_TZ` or host zone). Read-only; returns only due-soon
+    records and aggregate counts, without exposing local identifiers."""
+    if leap_day_policy not in LEAP_DAY_POLICIES:
+        raise PersonalManagerError("invalid_params", "Unsupported leap_day_policy.")
+    current_time = _utc_now(now)
+    zone = schedule_zone()
+    today = current_time.astimezone(zone).date()
+
+    with closing(connect("agent")) as db, transaction(db):
+        total_people = db.execute("SELECT count(*) FROM people").fetchone()[0]
+        total_active_commitments = db.execute(
+            "SELECT count(*) FROM commitments WHERE status='active'"
+        ).fetchone()[0]
+        person_rows = db.execute(
+            """SELECT id, display_name, aliases_json, birthday_month, birthday_day,
+                      last_contact_at, contact_interval_days
+               FROM people
+               WHERE birthday_month IS NOT NULL
+                  OR (contact_interval_days IS NOT NULL AND last_contact_at IS NOT NULL)
+               ORDER BY display_name COLLATE NOCASE ASC, id ASC"""
+        ).fetchall()
+        commitment_rows = db.execute(
+            f"{_COMMITMENT_SELECT} WHERE c.status='active' {_COMMITMENT_ORDER}"
+        ).fetchall()
+
+    people_alerts: list[dict[str, Any]] = []
+    for row in person_rows:
+        people_alerts.extend(
+            _due_soon_person_alerts(row, today, zone, leap_day_policy=leap_day_policy)
+        )
+    people_alerts.sort(
+        key=lambda a: (
+            a["days_until"],
+            a["display_name"].casefold(),
+            a["person_id"],
+            0 if a["kind"] == "birthday" else 1,
+        )
+    )
+
+    urgent_commitments: list[tuple[Any, dict[str, Any]]] = []
+    for row in commitment_rows:
+        days = _due_soon_commitment_days(row, today, zone)
+        if days is not None:
+            sort_key = (
+                days,
+                0 if row["due_at"] is not None else 1,
+                row["due_at"] or "",
+                row["review_on"] or "",
+                row["created_at"],
+                row["id"],
+            )
+            urgent_commitments.append(
+                (sort_key, _enrich_http_commitment(_commitment_view(row), zone))
+            )
+    urgent_commitments.sort(key=lambda item: item[0])
+
+    return {
+        "today": today.isoformat(),
+        "total_people": total_people,
+        "total_active_commitments": total_active_commitments,
+        "people_alerts": people_alerts,
+        "commitments": [item for _, item in urgent_commitments],
+    }

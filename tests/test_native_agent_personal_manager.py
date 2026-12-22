@@ -1576,10 +1576,335 @@ def test_http_personal_writes_refuse_cross_origin():
     check_app.middleware("http")(no_store)
     check_app.include_router(main_router)
     with TestClient(check_app) as client:
-        for path in ("/agent/api/people", "/agent/api/commitments"):
+        for path in (
+            "/agent/api/people",
+            "/agent/api/people/due",
+            "/agent/api/commitments",
+        ):
             resp = client.get(path)
             assert resp.status_code == 200
             assert resp.headers["cache-control"] == "no-store"
+
+
+# --- HTTP host calendar dates, DST, and complete due-soon projection (S4) -----
+
+
+@pytest.mark.parametrize(
+    ("host_tz", "expected_noon_utc"),
+    [
+        ("America/New_York", "2026-12-21T17:00:00.000+00:00"),
+        ("Pacific/Auckland", "2026-12-20T23:00:00.000+00:00"),
+        ("Pacific/Kiritimati", "2026-12-20T22:00:00.000+00:00"),
+        ("Pacific/Honolulu", "2026-12-21T22:00:00.000+00:00"),
+    ],
+)
+def test_http_host_calendar_dates_preserve_selected_date_and_s3_due(
+    store, monkeypatch, host_tz, expected_noon_utc
+):
+    monkeypatch.setenv("NM_TZ", host_tz)
+
+    async def check():
+        _main, _service, client, _ = await mounted()
+        async with client:
+            r = await within(
+                client.post(
+                    "/agent/api/people",
+                    json={
+                        "display_name": "Host Date Person",
+                        "last_contact_date": "2026-12-21",
+                        "contact_interval_days": 7,
+                    },
+                )
+            )
+            assert r.status_code == 201, r.text
+            person = r.json()
+            assert person["last_contact_at"] == expected_noon_utc
+            assert person["last_contact_date"] == "2026-12-21"
+            assert host_tz not in r.text
+
+            r = await within(
+                client.post(
+                    "/agent/api/commitments",
+                    json={
+                        "person_id": person["id"],
+                        "direction": "operator_to_person",
+                        "summary": "Date-only due commitment",
+                        "due_date": "2026-12-21",
+                    },
+                )
+            )
+            assert r.status_code == 201, r.text
+            cmt = r.json()
+            assert cmt["due_at"] == expected_noon_utc
+            assert cmt["due_date"] == "2026-12-21"
+            assert cmt["due_time"] == "12:00"
+            assert host_tz not in r.text
+
+            # S3 personal_manager.due() sees 2026-12-21 as commitment_due_day in host_tz.
+            now_host_day = datetime.fromisoformat(expected_noon_utc)
+            stages = {(s.record_id, s.stage) for s in pm.due(now_host_day)}
+            assert (cmt["id"], "commitment_due_day") in stages
+            # 7 days later (2026-12-28 in host_tz), contact cadence lapses on exact date.
+            stages_7d = {
+                (s.record_id, s.stage) for s in pm.due(now_host_day + timedelta(days=7))
+            }
+            assert (person["id"], "contact_lapsed") in stages_7d
+
+            # Clearing via due_date=None assigns default review_on, and last_contact_date=None clears source.
+            r = await within(
+                client.patch(
+                    f"/agent/api/commitments/{cmt['id']}",
+                    json={"expected_version": 1, "due_date": None},
+                )
+            )
+            assert r.status_code == 200
+            assert r.json()["due_at"] is None
+            assert r.json()["due_date"] is None
+            assert r.json()["review_on"] is not None
+
+            r = await within(
+                client.patch(
+                    f"/agent/api/people/{person['id']}",
+                    json={"expected_version": 1, "last_contact_date": None},
+                )
+            )
+            assert r.status_code == 200
+            assert r.json()["last_contact_at"] is None
+            assert r.json()["last_contact_date"] is None
+            assert r.json()["last_contact_source"] is None
+
+            # List and detail responses include authoritative `today` and no timezone identifier.
+            listed = await within(client.get("/agent/api/people"))
+            assert listed.status_code == 200
+            assert pm._DATE_RE.fullmatch(listed.json()["today"])
+            assert host_tz not in listed.text
+            assert "/etc/localtime" not in listed.text
+
+    asyncio.run(within(check()))
+
+
+def test_http_host_calendar_dates_dst_and_validation(store, monkeypatch):
+    monkeypatch.setenv("NM_TZ", "America/New_York")
+
+    # Spring-forward (2026-03-08: 02:00 -> 03:00 EDT -04:00)
+    assert pm.host_local_to_utc("2026-03-08") == "2026-03-08T16:00:00.000+00:00"
+    assert (
+        pm.host_local_to_utc("2026-03-08", "01:30") == "2026-03-08T06:30:00.000+00:00"
+    )
+    # Skipped gap 02:30 moves to first valid minute 03:00 EDT (07:00Z).
+    assert (
+        pm.host_local_to_utc("2026-03-08", "02:30") == "2026-03-08T07:00:00.000+00:00"
+    )
+    assert (
+        pm.host_local_to_utc("2026-03-08", "03:30") == "2026-03-08T07:30:00.000+00:00"
+    )
+
+    # Fall-back (2026-11-01: 02:00 -> 01:00 EST -05:00)
+    # Repeated wall time 01:30 uses first occurrence fold=0 (EDT -04:00 = 05:30Z).
+    assert (
+        pm.host_local_to_utc("2026-11-01", "01:30") == "2026-11-01T05:30:00.000+00:00"
+    )
+    assert pm.host_local_to_utc("2026-11-01") == "2026-11-01T17:00:00.000+00:00"
+
+    # Cross-season summer date uses EDT (-04:00), not winter EST (-05:00).
+    assert (
+        pm.host_local_to_utc("2026-06-15", "09:00") == "2026-06-15T13:00:00.000+00:00"
+    )
+
+    async def check():
+        _main, _service, client, _ = await mounted()
+        async with client:
+            person = (
+                await within(
+                    client.post(
+                        "/agent/api/people", json={"display_name": "DST Person"}
+                    )
+                )
+            ).json()
+
+            # Mutually exclusive and dependent fields fail with 422 before audit.
+            bad_requests = [
+                (
+                    "/agent/api/people",
+                    {
+                        "display_name": "Both",
+                        "last_contact_at": "2026-12-21T17:00:00Z",
+                        "last_contact_date": "2026-12-21",
+                    },
+                    "invalid_params",
+                ),
+                (
+                    "/agent/api/commitments",
+                    {
+                        "person_id": person["id"],
+                        "direction": "operator_to_person",
+                        "summary": "Both due",
+                        "due_at": "2026-12-21T17:00:00Z",
+                        "due_date": "2026-12-21",
+                    },
+                    "invalid_params",
+                ),
+                (
+                    "/agent/api/commitments",
+                    {
+                        "person_id": person["id"],
+                        "direction": "operator_to_person",
+                        "summary": "Time without date",
+                        "due_time": "09:00",
+                    },
+                    "invalid_params",
+                ),
+                (
+                    "/agent/api/commitments",
+                    {
+                        "person_id": person["id"],
+                        "direction": "operator_to_person",
+                        "summary": "Bad time",
+                        "due_date": "2026-03-08",
+                        "due_time": "25:00",
+                    },
+                    "invalid_date",
+                ),
+            ]
+            for path, payload, expected_code in bad_requests:
+                resp = await within(client.post(path, json=payload))
+                assert (resp.status_code, resp.json()["code"]) == (422, expected_code)
+
+            # Timed commitment across DST stores exact aware UTC timestamp.
+            r = await within(
+                client.post(
+                    "/agent/api/commitments",
+                    json={
+                        "person_id": person["id"],
+                        "direction": "operator_to_person",
+                        "summary": "Spring forward call",
+                        "due_date": "2026-03-08",
+                        "due_time": "02:30",
+                    },
+                )
+            )
+            assert r.status_code == 201
+            assert r.json()["due_at"] == "2026-03-08T07:00:00.000+00:00"
+            assert r.json()["due_date"] == "2026-03-08"
+            assert r.json()["due_time"] == "03:00"
+
+            # MCP prepare_change still rejects HTTP-only date fields.
+            with pytest.raises(pm.PersonalManagerError) as exc:
+                pm.prepare_change(
+                    {
+                        "op": "person.create",
+                        "display_name": "MCP Test",
+                        "last_contact_date": "2026-12-21",
+                    }
+                )
+            assert exc.value.code == "invalid_params"
+
+    asyncio.run(within(check()))
+
+
+def test_http_due_soon_complete_past_100_and_excludes_non_due(store, monkeypatch):
+    monkeypatch.setenv("NM_TZ", "America/New_York")
+    ref_now = datetime(2026, 12, 21, 17, 0, 0, tzinfo=UTC)
+
+    # Create 105 people: first 103 non-urgent, #104 upcoming birthday, #105 lapsed cadence.
+    people_ids: list[str] = []
+    for idx in range(103):
+        p = pm.change(
+            {"op": "person.create", "display_name": f"Person {idx:03d}"},
+            now=ref_now,
+        )
+        people_ids.append(p["id"])
+    bday_person = pm.change(
+        {
+            "op": "person.create",
+            "display_name": "Yara Birthday",
+            "birthday_month": 12,
+            "birthday_day": 24,
+        },
+        now=ref_now,
+    )
+    lapsed_person = pm.change(
+        {
+            "op": "person.create",
+            "display_name": "Zoe Lapsed",
+            "last_contact_at": "2026-11-01T17:00:00+00:00",
+            "contact_interval_days": 30,
+        },
+        now=ref_now,
+    )
+
+    # Create 105 active commitments: first 103 far-future dated (appear first in list order!),
+    # #104 due in 2 days, #105 undated overdue review (appears after index 100 in list order!).
+    for idx in range(103):
+        pm.change(
+            {
+                "op": "commitment.create",
+                "person_id": people_ids[idx % len(people_ids)],
+                "direction": "operator_to_person",
+                "summary": f"Future dated item {idx:03d}",
+                "due_at": "2027-06-15T17:00:00+00:00",
+            },
+            now=ref_now,
+        )
+    due_2d = pm.change(
+        {
+            "op": "commitment.create",
+            "person_id": bday_person["id"],
+            "direction": "operator_to_person",
+            "summary": "Due in two days",
+            "due_at": "2026-12-23T17:00:00+00:00",
+        },
+        now=ref_now,
+    )
+    overdue_review = pm.change(
+        {
+            "op": "commitment.create",
+            "person_id": lapsed_person["id"],
+            "direction": "person_to_operator",
+            "summary": "Overdue review after index 100",
+            "review_on": "2026-12-19",
+        },
+        now=ref_now,
+    )
+
+    # Confirm the overdue undated item sits past index 100 in standard page-1 commitment.list.
+    page1 = pm.query({"op": "commitment.list", "limit": 100}, max_limit=100)
+    assert overdue_review["id"] not in {c["id"] for c in page1["commitments"]}
+
+    # Complete due_soon projection includes items past index 100 and excludes all 103 non-due rows.
+    projected = pm.due_soon(ref_now)
+    assert projected["today"] == "2026-12-21"
+    assert projected["total_people"] == 105
+    assert projected["total_active_commitments"] == 105
+    assert [
+        (a["kind"], a["person_id"], a["days_until"]) for a in projected["people_alerts"]
+    ] == [
+        ("cadence", lapsed_person["id"], -20),
+        ("birthday", bday_person["id"], 3),
+    ]
+    assert [c["id"] for c in projected["commitments"]] == [
+        overdue_review["id"],
+        due_2d["id"],
+    ]
+    blob = json.dumps(projected)
+    assert "Person 000" not in blob
+    assert "Future dated item 000" not in blob
+    assert "America/New_York" not in blob
+
+    # HTTP GET /agent/api/people/due returns the same projection (no collision with /people/{id}).
+    async def check_http():
+        _main, _service, client, _ = await mounted()
+        monkeypatch.setattr(
+            pm,
+            "_utc_now",
+            lambda now=None: ref_now if now is None else now.astimezone(UTC),
+        )
+        async with client:
+            r = await within(client.get("/agent/api/people/due"))
+            assert r.status_code == 200, r.text
+            assert r.json() == projected
+
+    asyncio.run(within(check_http()))
 
 
 # --- Migration from pre-feature DB and rollback compatibility -----------------

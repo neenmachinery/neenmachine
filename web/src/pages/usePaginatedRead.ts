@@ -1,16 +1,18 @@
-// Generation-safe paginated read owner for filtered lists (`ProposalsTab`, `CorrectionsTab`, `BatchesTab`).
-// Switching `scope` aborts all in-flight reads, clears prior-scope pages immediately, and ignores any late
-// resolution or rejection from an earlier generation. Refreshing within the same `scope` keeps cached rows
-// visible while refetching and surfaces stale-banner errors without dropping the last loaded view.
-import { useCallback, useEffect, useRef, useState } from 'react'
+// Generation-safe paginated read owner for filtered lists (`ProposalsTab`, `CorrectionsTab`, `BatchesTab`,
+// `PeopleOverview`, `PersonDetail`). Switching `scope` aborts all in-flight reads, clears prior-scope pages
+// immediately, and ignores any late resolution or rejection from an earlier generation. Refreshing within the
+// same `scope` keeps cached rows visible while refetching and surfaces stale-banner errors without dropping
+// the last loaded view.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 export type PaginatedReadOptions<TPage, TItem> = {
   scope: string
   refreshKey: number | string
-  read: (before: number | null, signal: AbortSignal) => Promise<TPage>
+  read: (cursor: number | null, signal: AbortSignal) => Promise<TPage>
   itemsOf: (page: TPage) => readonly TItem[]
   nextOf: (page: TPage) => number | null
   seqOf?: (item: TItem) => number
+  idOf?: (item: TItem) => string
 }
 
 export type PaginatedReadResult<TPage, TItem> = {
@@ -18,12 +20,14 @@ export type PaginatedReadResult<TPage, TItem> = {
   value: TPage | undefined
   /** Page 1 to display: fresh value, else last loaded page 1 for the same `scope`. */
   shown: TPage | undefined
-  /** Flat items across page 1 and any appended older pages for the current `scope`. */
+  /** Flat items across page 1 and any appended pages for the current `scope`. */
   items: TItem[]
   /** Cursor for `loadOlder`, or null when exhausted or before page 1 loads. */
   nextBefore: number | null
   /** State of the active or last `loadOlder` attempt for this generation. */
   moreState: 'loading' | 'failed' | undefined
+  /** Error cause of the failed `loadOlder` attempt, if any. */
+  moreCause: unknown
   /** True when the current page-1 load failed (check `shown` to distinguish initial vs stale error). */
   error: boolean
   cause: unknown
@@ -33,11 +37,15 @@ export type PaginatedReadResult<TPage, TItem> = {
   refreshing: boolean
   /** True when a refresh failed while cached rows of the same `scope` remain visible. */
   staleError: boolean
-  /** First newly appended row's sequence when the final page removes the `load older` button. */
+  /** First newly appended row's sequence when the final page removes the load-more button. */
   landingSeq: number | undefined
+  /** First newly appended row's id (when `idOf` is set) when the final page removes the load-more button. */
+  landingId: string | undefined
   clearLanding: () => void
   loadOlder: () => Promise<void>
   retry: () => void
+  /** Patch one already-loaded item in place by `idOf` (cleared on next fresh page 1 or scope change). */
+  patchItem: (fresh: TItem) => void
 }
 
 type State<TPage, TItem> = {
@@ -51,11 +59,16 @@ type State<TPage, TItem> = {
   extraPages: (readonly TItem[])[]
   nextBefore: number | null
   moreState?: 'loading' | 'failed'
+  moreCause?: unknown
   landingSeq?: number
+  landingId?: string
+  patches: ReadonlyMap<string, TItem>
 }
 
+const EMPTY_PATCHES = new Map<string, never>()
+
 function emptyState<TPage, TItem>(scope: string, loadGen = 0): State<TPage, TItem> {
-  return { scope, loadGen, settledGen: 0, extraPages: [], nextBefore: null }
+  return { scope, loadGen, settledGen: 0, extraPages: [], nextBefore: null, patches: EMPTY_PATCHES }
 }
 
 export function usePaginatedRead<TPage, TItem>({
@@ -65,6 +78,7 @@ export function usePaginatedRead<TPage, TItem>({
   itemsOf,
   nextOf,
   seqOf,
+  idOf,
 }: PaginatedReadOptions<TPage, TItem>): PaginatedReadResult<TPage, TItem> {
   const [state, setState] = useState<State<TPage, TItem>>(() => emptyState(scope))
   const [retryCount, setRetryCount] = useState(0)
@@ -77,10 +91,12 @@ export function usePaginatedRead<TPage, TItem>({
   const itemsOfRef = useRef(itemsOf)
   const nextOfRef = useRef(nextOf)
   const seqOfRef = useRef(seqOf)
+  const idOfRef = useRef(idOf)
   readRef.current = read
   itemsOfRef.current = itemsOf
   nextOfRef.current = nextOf
   seqOfRef.current = seqOf
+  idOfRef.current = idOf
 
   useEffect(() => {
     const gen = ++genRef.current
@@ -100,6 +116,7 @@ export function usePaginatedRead<TPage, TItem>({
           error: undefined,
           cause: undefined,
           moreState: prev.moreState === 'loading' ? undefined : prev.moreState,
+          moreCause: prev.moreState === 'loading' ? undefined : prev.moreCause,
         }
         : emptyState(scope, gen),
     )
@@ -116,6 +133,7 @@ export function usePaginatedRead<TPage, TItem>({
           cached: page,
           extraPages: [],
           nextBefore: nextOfRef.current(page),
+          patches: EMPTY_PATCHES,
         })
       },
       (cause) => {
@@ -146,7 +164,7 @@ export function usePaginatedRead<TPage, TItem>({
       || state.scope !== scope
       || state.loadGen !== loadGen
       || state.settledGen !== loadGen
-      || !state.nextBefore
+      || state.nextBefore === null
     ) return
 
     const cursor = state.nextBefore
@@ -155,7 +173,7 @@ export function usePaginatedRead<TPage, TItem>({
 
     setState((prev) =>
       prev.scope === scope && prev.loadGen === loadGen
-        ? { ...prev, moreState: 'loading' }
+        ? { ...prev, moreState: 'loading', moreCause: undefined }
         : prev,
     )
 
@@ -165,36 +183,64 @@ export function usePaginatedRead<TPage, TItem>({
       if (moreCtrlRef.current === ctrl) moreCtrlRef.current = null
       const rows = itemsOfRef.current(page)
       const next = nextOfRef.current(page)
-      const landing = !next && rows.length && seqOfRef.current ? seqOfRef.current(rows[0]) : undefined
-      setState((prev) =>
-        prev.scope === scope && prev.loadGen === loadGen
-          ? {
-            ...prev,
-            extraPages: [...prev.extraPages, rows],
-            nextBefore: next,
-            moreState: undefined,
-            landingSeq: landing,
-          }
-          : prev,
-      )
-    } catch {
+      setState((prev) => {
+        if (prev.scope !== scope || prev.loadGen !== loadGen) return prev
+        const getId = idOfRef.current
+        let appended: readonly TItem[] = rows
+        if (getId) {
+          const seen = new Set<string>()
+          const base = prev.fresh ?? prev.cached
+          if (base) for (const item of itemsOfRef.current(base)) seen.add(getId(item))
+          for (const extra of prev.extraPages) for (const item of extra) seen.add(getId(item))
+          appended = rows.filter((item) => !seen.has(getId(item)))
+        }
+        const firstNew = appended[0]
+        const landingSeq = next === null && firstNew && seqOfRef.current ? seqOfRef.current(firstNew) : undefined
+        const landingId = next === null && firstNew && getId ? getId(firstNew) : undefined
+        return {
+          ...prev,
+          extraPages: appended.length ? [...prev.extraPages, appended] : prev.extraPages,
+          nextBefore: next,
+          moreState: undefined,
+          moreCause: undefined,
+          landingSeq,
+          landingId,
+        }
+      })
+    } catch (moreCause) {
       if (ctrl.signal.aborted || genRef.current !== loadGen) return
       if (moreCtrlRef.current === ctrl) moreCtrlRef.current = null
       setState((prev) =>
         prev.scope === scope && prev.loadGen === loadGen
-          ? { ...prev, moreState: 'failed' }
+          ? { ...prev, moreState: 'failed', moreCause }
           : prev,
       )
     }
   }, [scope, state.scope, state.loadGen, state.settledGen, state.nextBefore])
 
   const clearLanding = useCallback(() => {
-    setState((prev) => (prev.landingSeq === undefined ? prev : { ...prev, landingSeq: undefined }))
+    setState((prev) =>
+      prev.landingSeq === undefined && prev.landingId === undefined
+        ? prev
+        : { ...prev, landingSeq: undefined, landingId: undefined },
+    )
   }, [])
 
   const retry = useCallback(() => {
     setRetryCount((n) => n + 1)
   }, [])
+
+  const patchItem = useCallback((fresh: TItem) => {
+    const getId = idOfRef.current
+    if (!getId) return
+    const key = getId(fresh)
+    setState((prev) => {
+      if (prev.scope !== scope) return prev
+      const nextPatches = new Map(prev.patches)
+      nextPatches.set(key, fresh)
+      return { ...prev, patches: nextPatches }
+    })
+  }, [scope])
 
   const inScope = state.scope === scope
   const value = inScope ? state.fresh : undefined
@@ -204,7 +250,22 @@ export function usePaginatedRead<TPage, TItem>({
   const busy = !inScope || state.loadGen === 0 || state.settledGen !== state.loadGen
   const refreshing = busy && !!shown
   const staleError = error && !!shown
-  const items = shown ? [...itemsOfRef.current(shown), ...state.extraPages.flat()] : []
+
+  const items = useMemo(() => {
+    if (!shown) return []
+    const raw = [...itemsOfRef.current(shown), ...state.extraPages.flat()]
+    const getId = idOfRef.current
+    if (!getId) return raw
+    const out: TItem[] = []
+    const seen = new Set<string>()
+    for (const item of raw) {
+      const key = getId(item)
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(state.patches.get(key) ?? item)
+    }
+    return out
+  }, [shown, state.extraPages, state.patches])
 
   return {
     value,
@@ -212,14 +273,17 @@ export function usePaginatedRead<TPage, TItem>({
     items,
     nextBefore: inScope ? state.nextBefore : null,
     moreState: inScope ? state.moreState : undefined,
+    moreCause: inScope ? state.moreCause : undefined,
     error,
     cause,
     busy,
     refreshing,
     staleError,
     landingSeq: inScope ? state.landingSeq : undefined,
+    landingId: inScope ? state.landingId : undefined,
     clearLanding,
     loadOlder,
     retry,
+    patchItem,
   }
 }
