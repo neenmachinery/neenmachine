@@ -97,6 +97,16 @@ function dropPreloadedTicketList(path: string) {
   preloadedList = null
 }
 
+function buildListRead(client: QueryClient, value: TicketPage | null, fence: number): ListRead {
+  const raw = { kind: 'list', value } as const
+  return {
+    raw,
+    fence,
+    shown: project(client, raw, fence),
+    queueStatus: Object.fromEntries(value?.items.map(({ id, status }) => [id, status]) ?? []),
+  }
+}
+
 // One query per list: a refetch walks its pages again from the first, taking each cursor from the
 // fresh previous page, so a ticket inserted above a page boundary cannot push rows out of the list.
 export function ticketListQuery(client: QueryClient, path: string) {
@@ -114,9 +124,7 @@ export function ticketListQuery(client: QueryClient, path: string) {
         else signal.addEventListener('abort', onQueryAbort, { once: true })
         const release = trackInFlight(path)
         try {
-          const value = await hit.promise
-          const raw = { kind: 'list', value } as const
-          return { raw, fence: hit.fence, shown: project(client, raw, hit.fence), queueStatus: Object.fromEntries(value?.items.map(({ id, status }) => [id, status]) ?? []) }
+          return buildListRead(client, await hit.promise, hit.fence)
         } finally {
           signal.removeEventListener('abort', onQueryAbort)
           release()
@@ -125,9 +133,7 @@ export function ticketListQuery(client: QueryClient, path: string) {
       const fence = performance.now()
       const release = pageParam ? null : trackInFlight(path)
       try {
-        const value = await fetchTicketPage(pageParam ? `${path}&cursor=${pageParam}` : path, signal)
-        const raw = { kind: 'list', value } as const
-        return { raw, fence, shown: project(client, raw, fence), queueStatus: Object.fromEntries(value?.items.map(({ id, status }) => [id, status]) ?? []) }
+        return buildListRead(client, await fetchTicketPage(pageParam ? `${path}&cursor=${pageParam}` : path, signal), fence)
       } finally {
         release?.()
       }
