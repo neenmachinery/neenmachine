@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from contextlib import closing
 from datetime import UTC, datetime
 
@@ -81,6 +82,21 @@ def _real_activity_ingest(client: TestClient):
 
 def _due_for(stamp: str, record_id: str) -> list[pm.ReminderSignal]:
     return [s for s in pm.due(local(stamp)) if s.record_id == record_id]
+
+
+def _find_sensitive_leaks(
+    surface: str,
+    *,
+    exact: tuple[str, ...] = (),
+    tokens: tuple[str, ...] = (),
+) -> list[str]:
+    leaks = [value for value in exact if value in surface]
+    leaks.extend(
+        token
+        for token in tokens
+        if re.search(rf"(?<![0-9A-Za-z]){re.escape(token)}(?![0-9A-Za-z])", surface)
+    )
+    return leaks
 
 
 @pytest.fixture
@@ -772,17 +788,103 @@ def test_real_activity_and_watcher_dedupe_and_pii_safety(env, caplog):
                     "logs": caplog.text,
                 }
             )
-            for forbidden in (
-                SENTINEL_NAME,
-                SENTINEL_ALIAS,
-                SENTINEL_SUMMARY,
-                "1985",
-                "12-21",
-                "11-10",
-            ):
-                assert forbidden not in surfaces
+            assert (
+                _find_sensitive_leaks(
+                    surfaces,
+                    exact=(SENTINEL_NAME, SENTINEL_ALIAS, SENTINEL_SUMMARY),
+                    tokens=("1985", "12-21", "11-10"),
+                )
+                == []
+            )
 
     asyncio.run(asyncio.wait_for(check(), 10))
+
+
+def test_pii_surface_leak_check_matches_whole_tokens_without_id_flakes():
+    exact = (SENTINEL_NAME, SENTINEL_ALIAS, SENTINEL_SUMMARY)
+    tokens = ("1985", "12-21", "11-10")
+
+    # Incidental UUID/ID/port alphanumeric sequences must not trigger false positives.
+    uuid_with_1985 = json.dumps({"id": "d0e1985f-1234-4abc-8def-001122334455"})
+    assert _find_sensitive_leaks(uuid_with_1985, exact=exact, tokens=tokens) == []
+
+    clean_surface = json.dumps(
+        {
+            "watcher": {"id": "d0e1985f-1234-4abc-8def-001122334455"},
+            "activity": [
+                {
+                    "external_id": (
+                        "personal_reminder:person:"
+                        "per_a1985f0e2c3b4d5e6f7a8b9c:v1:y2026:birthday_day"
+                    ),
+                    "extra": {"record_id": "cmt_00000012-2100-4abc-8def-abcdef11-1099"},
+                }
+            ],
+            "logs": (
+                "HTTP Request: GET http://127.0.0.1:51985/activity/api/events "
+                "id=a12-21b ref=x11-10y"
+            ),
+        }
+    )
+    assert _find_sensitive_leaks(clean_surface, exact=exact, tokens=tokens) == []
+
+    # Exact birth year and date tokens written to a surface are detected.
+    assert _find_sensitive_leaks(
+        json.dumps(
+            {"id": "d0e1985f-1234-4abc-8def-001122334455", "birthday_year": 1985}
+        ),
+        exact=exact,
+        tokens=tokens,
+    ) == ["1985"]
+    assert _find_sensitive_leaks(
+        json.dumps({"birthday": "1985-12-20"}),
+        exact=exact,
+        tokens=tokens,
+    ) == ["1985"]
+    assert _find_sensitive_leaks(
+        json.dumps({"due_date": "2026-12-21"}),
+        exact=exact,
+        tokens=tokens,
+    ) == ["12-21"]
+    assert _find_sensitive_leaks(
+        json.dumps({"note": "due 12-21"}),
+        exact=exact,
+        tokens=tokens,
+    ) == ["12-21"]
+    assert _find_sensitive_leaks(
+        json.dumps({"last_contact_date": "2026-11-10"}),
+        exact=exact,
+        tokens=tokens,
+    ) == ["11-10"]
+    assert _find_sensitive_leaks(
+        json.dumps({"note": "last seen 11-10"}),
+        exact=exact,
+        tokens=tokens,
+    ) == ["11-10"]
+
+    # Boundary checks: alphanumeric neighbors on either side are not whole tokens.
+    for non_token in (
+        "a1985",
+        "1985b",
+        "51985",
+        "a12-21",
+        "12-21b",
+        "112-21",
+        "a11-10",
+        "11-10b",
+        "11-109",
+    ):
+        assert _find_sensitive_leaks(non_token, exact=exact, tokens=tokens) == [], (
+            non_token
+        )
+
+    # Sentinel name, alias, and summary keep exact substring detection.
+    for sentinel in exact:
+        assert _find_sensitive_leaks(
+            f"prefix{sentinel}suffix",
+            exact=exact,
+            tokens=tokens,
+        ) == [sentinel]
 
 
 def test_refused_admission_follows_existing_host_limit_and_next_stage_still_fires(
