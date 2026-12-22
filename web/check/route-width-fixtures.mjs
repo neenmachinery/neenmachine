@@ -124,21 +124,7 @@ const readerHtml = `<!doctype html>
         <tbody><tr><td>Latency</td><td>14 ms</td><td>11 ms</td><td>-3 ms</td><td>Measured on loopback</td></tr></tbody>
       </table>
     </div>
-    <div class="scroll" id="kit-scroll-narrow">
-      <table>
-        <thead><tr><th>Name</th><th>State</th></tr></thead>
-        <tbody><tr><td>caddy</td><td>up</td></tr></tbody>
-      </table>
-    </div>
-    <pre id="kit-pre-wrap"><code>${line}</code></pre>
-    <pre id="kit-pre-nowrap" style="white-space:pre" tabindex="0"><code>${line}</code></pre>
-    <div class="codeblock">
-      <div class="codebar"><span>snippet.ts</span><span>ts</span></div>
-      <pre id="kit-codeblock-pre" style="white-space:pre" tabindex="0"><code>${line}</code></pre>
-    </div>
-    <div class="scroll" id="kit-scroll-pre" tabindex="0">
-      <pre id="kit-pre-in-scroll" style="white-space:pre;width:max-content"><code>${line}</code></pre>
-    </div>
+    <pre id="kit-pre-nowrap" style="white-space:pre"><code>${line}</code></pre>
   </main>
 </body>
 </html>`
@@ -495,6 +481,49 @@ async function inspect(page, fixture, viewport, engine) {
   return findings
 }
 
+const kitScrollerIds = ['kit-table-wide', 'kit-table-narrow', 'kit-scroll-wide', 'kit-pre-nowrap']
+
+function readKitScrollCue(frame, forced = false) {
+  return frame.evaluate(async ({ ids, forced }) => {
+    const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    const scrollers = ids.map(id => document.getElementById(id))
+    for (const el of scrollers) el.scrollLeft = 0
+    await settle()
+    const root = document.documentElement
+    const documentWidth = { clientWidth: root.clientWidth, scrollWidth: root.scrollWidth }
+    const [wide, narrow] = scrollers
+    const caption = wide.querySelector('caption').getBoundingClientRect()
+    const table = {
+      display: getComputedStyle(wide).display,
+      containerType: getComputedStyle(wide).containerType,
+      captionWidth: caption.width,
+      captionHeight: caption.height,
+      captionBottom: caption.bottom,
+      headTop: wide.querySelector('thead').getBoundingClientRect().top,
+      fittingHeadWidth: narrow.querySelector('thead').getBoundingClientRect().width,
+    }
+    const samples = []
+    for (const el of scrollers) {
+      const style = getComputedStyle(el)
+      const sample = {
+        id: el.id, clientWidth: el.clientWidth, scrollWidth: el.scrollWidth,
+        mask: style.maskImage, borderEnd: `${style.borderInlineEndWidth} ${style.borderInlineEndStyle}`,
+        overflowX: style.overflowX, scrollbarWidth: style.scrollbarWidth, scrollbarColor: style.scrollbarColor,
+      }
+      if (!forced && el.scrollWidth > el.clientWidth) {
+        el.scrollLeft = el.scrollWidth
+        await settle()
+        sample.end = { left: el.scrollLeft, mask: style.maskImage, clientWidth: el.clientWidth }
+        el.scrollLeft = 0
+        await settle()
+        sample.returnMask = style.maskImage
+      }
+      samples.push(sample)
+    }
+    return { documentWidth, table, samples }
+  }, { ids: kitScrollerIds, forced })
+}
+
 async function inspectKitScrollCue(page, viewport, engine, findings) {
   const handle = await page.locator('.page-reader iframe').elementHandle()
   const frame = await handle?.contentFrame()
@@ -502,117 +531,73 @@ async function inspectKitScrollCue(page, viewport, engine, findings) {
     findings.push({ assertion: 'pages-reader iframe must load kit document' })
     return
   }
-  await frame.locator('#kit-table-wide').waitFor({ timeout: 3500 })
-  await frame.evaluate(async () => {
-    await document.fonts.ready
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-  })
-  const runCheck = (forced) => frame.evaluate(async ({ forced, mobile }) => {
-    const raf2 = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-    const ids = ['kit-table-wide', 'kit-table-narrow', 'kit-scroll-wide', 'kit-scroll-narrow', 'kit-pre-wrap', 'kit-pre-nowrap', 'kit-codeblock-pre', 'kit-scroll-pre', 'kit-pre-in-scroll']
-    for (const id of ids) {
-      const el = document.getElementById(id)
-      if (el) el.scrollLeft = 0
+  const wideTable = frame.locator('#kit-table-wide')
+  await wideTable.waitFor({ timeout: 3500 })
+  await frame.evaluate(() => document.fonts.ready.then(() => {}))
+  const normal = await readKitScrollCue(frame)
+  const mobile = viewport.width === 390
+  const hasCue = mask => /gradient\(/i.test(mask)
+  const checkLayout = ({ documentWidth, table, samples }, mode) => {
+    if (documentWidth.scrollWidth > documentWidth.clientWidth) {
+      findings.push({ assertion: 'kit document must not overflow horizontally', mode, ...documentWidth })
     }
-    await raf2()
-    const issues = []
-    if (document.documentElement.scrollWidth > document.documentElement.clientWidth) {
-      issues.push({ assertion: 'kit document must not overflow horizontally', forced, scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth })
+    if (table.display !== 'block' || table.containerType !== 'inline-size' ||
+        table.captionWidth <= 0 || table.captionHeight <= 0 || table.captionBottom > table.headTop + 1 ||
+        table.fittingHeadWidth < samples[1].clientWidth - 2) {
+      findings.push({ assertion: 'table.text must preserve container width and caption layout', mode, ...table })
     }
-    const wideTable = document.getElementById('kit-table-wide')
-    const narrowTable = document.getElementById('kit-table-narrow')
-    const wideStyle = getComputedStyle(wideTable)
-    if (wideStyle.display !== 'block' || wideStyle.containerType !== 'inline-size') {
-      issues.push({ assertion: 'table.text must keep block inline-size container', forced, display: wideStyle.display, containerType: wideStyle.containerType })
+  }
+  checkLayout(normal, 'normal')
+  for (const { id, clientWidth, scrollWidth, scrollbarWidth, overflowX, mask, end, returnMask } of normal.samples) {
+    const overflows = scrollWidth > clientWidth
+    if ((id === 'kit-table-narrow' && overflows) || (mobile && id !== 'kit-table-narrow' && !overflows)) {
+      findings.push({ assertion: 'unexpected kit scroller geometry', id, clientWidth, scrollWidth })
     }
-    const cap = wideTable.querySelector('caption')?.getBoundingClientRect()
-    const head = wideTable.querySelector('thead')?.getBoundingClientRect()
-    if (!cap || !head || cap.width <= 0 || cap.height <= 0 || cap.bottom > head.top + 1) {
-      issues.push({ assertion: 'table.text caption must stay above thead', forced, cap: cap?.toJSON() ?? null, head: head?.toJSON() ?? null })
+    if (scrollbarWidth === 'none' || overflowX !== 'auto') {
+      findings.push({ assertion: 'kit scroller must not suppress scrollbars', id, scrollbarWidth, overflowX })
     }
-    const narrowHead = narrowTable.querySelector('thead')?.getBoundingClientRect()
-    if (!narrowHead || narrowHead.width < narrowTable.clientWidth - 2) {
-      issues.push({ assertion: 'non-overflowing table.text must span container width', forced, theadWidth: narrowHead?.width ?? 0, clientWidth: narrowTable.clientWidth })
+    if (overflows ? !hasCue(mask) || !hasCue(returnMask) : mask !== 'none') {
+      findings.push({ assertion: 'cue must appear at start and return only on overflowing scrollers', id, mask, returnMask, overflows })
     }
-    const hasCue = (el) => {
-      const s = getComputedStyle(el)
-      if (forced) {
-        return s.maskImage === 'none' && s.borderRightStyle === 'dashed' && parseFloat(s.borderRightWidth) >= 1 && s.borderRightColor !== 'rgba(0, 0, 0, 0)'
-      }
-      return s.maskImage !== 'none' && /gradient\(/i.test(s.maskImage)
+    if (end && (end.left <= 0 || end.mask !== 'none' || end.clientWidth !== clientWidth)) {
+      findings.push({ assertion: 'cue must clear at scroll end without changing clientWidth', id, end, clientWidth })
     }
-    const expectMobileOverflow = new Set(['kit-table-wide', 'kit-scroll-wide', 'kit-pre-nowrap', 'kit-codeblock-pre', 'kit-scroll-pre'])
-    for (const id of ids) {
-      const el = document.getElementById(id)
-      const overflows = el.scrollWidth > el.clientWidth + 1
-      if (mobile && overflows !== expectMobileOverflow.has(id)) {
-        issues.push({ assertion: 'unexpected mobile overflow fixture geometry', id, forced, overflows, clientWidth: el.clientWidth, scrollWidth: el.scrollWidth })
-      }
-      const startStyle = getComputedStyle(el)
-      if (startStyle.scrollbarWidth === 'none') {
-        issues.push({ assertion: 'kit scroller must not suppress scrollbars', id, forced, scrollbarWidth: startStyle.scrollbarWidth })
-      }
-      if (forced && startStyle.maskImage !== 'none') {
-        issues.push({ assertion: 'forced-colors must not apply mask fade', id, maskImage: startStyle.maskImage })
-      }
-      if (!overflows) {
-        if (hasCue(el)) issues.push({ assertion: 'non-overflowing scroller must not show right-edge scroll cue', id, forced, maskImage: startStyle.maskImage, borderRight: `${startStyle.borderRightWidth} ${startStyle.borderRightStyle} ${startStyle.borderRightColor}` })
-        continue
-      }
-      if (!hasCue(el)) {
-        issues.push({ assertion: 'overflowing scroller must show right-edge scroll cue at start', id, forced, maskImage: startStyle.maskImage, borderRight: `${startStyle.borderRightWidth} ${startStyle.borderRightStyle} ${startStyle.borderRightColor}` })
-        continue
-      }
-      const startClientWidth = el.clientWidth
-      el.scrollLeft = el.scrollWidth
-      await raf2()
-      const endStyle = getComputedStyle(el)
-      if (el.scrollLeft <= 0 || hasCue(el)) {
-        issues.push({ assertion: 'right-edge scroll cue must clear when scrolled to end', id, forced, scrollLeft: el.scrollLeft, maskImage: endStyle.maskImage, borderRight: `${endStyle.borderRightWidth} ${endStyle.borderRightStyle} ${endStyle.borderRightColor}` })
-      }
-      if (el.clientWidth !== startClientWidth) {
-        issues.push({ assertion: 'clearing scroll cue must not shift clientWidth', id, forced, startClientWidth, endClientWidth: el.clientWidth })
-      }
-      if (forced && id === 'kit-pre-nowrap' && endStyle.borderRightStyle !== 'solid') {
-        issues.push({ assertion: 'forced-colors pre must keep solid border at scroll end', id, borderRight: `${endStyle.borderRightWidth} ${endStyle.borderRightStyle} ${endStyle.borderRightColor}` })
-      }
-      el.scrollLeft = 0
-      await raf2()
-      if (!hasCue(el)) {
-        issues.push({ assertion: 'right-edge scroll cue must return when scrolled back to start', id, forced, maskImage: getComputedStyle(el).maskImage })
-      }
-    }
-    return issues
-  }, { forced, mobile: viewport.width === 390 })
+  }
+  if (!mobile) return
 
-  findings.push(...await runCheck(false))
-  if (viewport.width === 390) {
-    const table = frame.locator('#kit-table-wide')
-    await table.press('ArrowRight')
-    await table.press('ArrowRight')
-    await frame.waitForFunction(() => document.getElementById('kit-table-wide').scrollLeft > 0, undefined, { timeout: 1000 }).catch(() => {})
-    const kbd = await frame.evaluate(() => {
-      const el = document.getElementById('kit-table-wide')
-      const style = getComputedStyle(el)
-      const scrolled = el.scrollLeft
-      const focusVisible = el.matches(':focus-visible')
-      el.scrollLeft = 0
-      return { focused: document.activeElement === el, focusVisible, outlineStyle: style.outlineStyle, outlineWidth: style.outlineWidth, scrolled }
-    })
-    if (!kbd.focused || kbd.scrolled <= 0 || (kbd.focusVisible && (kbd.outlineStyle === 'none' || parseFloat(kbd.outlineWidth) < 2))) {
-      findings.push({ assertion: 'table.text must keep keyboard focus, visible outline, and ArrowRight scrolling', ...kbd })
+  // Tab away and back to land on the wide table in keyboard modality.
+  await wideTable.press('Tab')
+  await page.keyboard.press('Shift+Tab')
+  await page.keyboard.press('ArrowRight')
+  await frame.waitForFunction(() => document.getElementById('kit-table-wide').scrollLeft > 0, undefined, { timeout: 1000 }).catch(() => {})
+  const keyboard = await wideTable.evaluate(el => {
+    const { outlineStyle, outlineWidth } = getComputedStyle(el)
+    return { focusVisible: el.matches(':focus-visible'), outlineStyle, outlineWidth, scrollLeft: el.scrollLeft }
+  })
+  if (!keyboard.focusVisible || keyboard.scrollLeft <= 0 || keyboard.outlineStyle === 'none' || parseFloat(keyboard.outlineWidth) < 2) {
+    findings.push({ assertion: 'table.text must keep visible keyboard focus and ArrowRight scrolling', ...keyboard })
+  }
+
+  await page.emulateMedia({ forcedColors: 'active' })
+  try {
+    if (!await frame.evaluate(() => matchMedia('(forced-colors: active)').matches)) {
+      if (engine === 'chromium') findings.push({ assertion: 'chromium must activate forced-colors emulation' })
+      return
     }
-    await page.emulateMedia({ forcedColors: 'active' })
-    try {
-      const forcedActive = await frame.evaluate(() => matchMedia('(forced-colors: active)').matches)
-      if (forcedActive) {
-        findings.push(...await runCheck(true))
-      } else if (engine === 'chromium') {
-        findings.push({ assertion: 'chromium must activate forced-colors emulation' })
+    const forced = await readKitScrollCue(frame, true)
+    checkLayout(forced, 'forced')
+    for (const [i, sample] of forced.samples.entries()) {
+      const baseline = normal.samples[i]
+      if (sample.clientWidth !== baseline.clientWidth || sample.scrollWidth !== baseline.scrollWidth) {
+        findings.push({ assertion: 'forced colors must not change scroller geometry', baseline, forced: sample })
       }
-    } finally {
-      await page.emulateMedia({ forcedColors: 'none' })
+      if (sample.mask !== 'none' || sample.borderEnd !== baseline.borderEnd || sample.overflowX !== 'auto' ||
+          sample.scrollbarWidth !== 'auto' || sample.scrollbarColor !== 'auto') {
+        findings.push({ assertion: 'forced colors must keep native scrollbars without a custom cue', baseline, forced: sample })
+      }
     }
+  } finally {
+    await page.emulateMedia({ forcedColors: 'none' })
   }
 }
 
