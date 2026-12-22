@@ -9,7 +9,7 @@ const stamp = '2026-01-01T00:00:00Z'
 const ref = { id: 'a'.repeat(32), key: 'UX', name: 'a long project identity that still has to fit beside the open count' }
 const person = { name: 'fixture', login: null }
 const project = {
-  ...ref, description: '', archived: false, version: 1, ticket_count: 120, open_ticket_count: 50000, doc_count: 0, arc_count: 0,
+  ...ref, description: '', archived: false, version: 1, ticket_count: 120, open_ticket_count: 50000, doc_count: 0, arc_count: 2,
   created_at: stamp, updated_at: stamp, created_by: person, updated_by: person,
 }
 const tickets = [1, 2].map(number => ({
@@ -17,11 +17,16 @@ const tickets = [1, 2].map(number => ({
   labels: [], links: [], body: '', created_by: person, updated_by: person, comment_count: 0, version: 1, created_at: stamp, updated_at: stamp,
   project: ref, arc: null,
 }))
+const arcs = [
+  { id: 'b'.repeat(32), title: 'zero arc', description: '', status: 'planned', version: 1, project: ref, progress: { done: 0, total: 0 }, created_at: stamp, updated_at: stamp, created_by: person, updated_by: person },
+  { id: 'c'.repeat(32), title: 'active arc', description: '', status: 'active', version: 1, project: ref, progress: { done: 1, total: 3 }, created_at: stamp, updated_at: stamp, created_by: person, updated_by: person },
+]
 const responses = {
   '/api/services': { services: [] },
   '/tasks/api/projects': { items: [project], total: 1, limit: 50, offset: 0 },
+  '/tasks/api/projects/UX': project,
   '/tasks/api/projects/UX/docs': { items: [], total: 0, limit: 50, offset: 0 },
-  '/tasks/api/projects/UX/arcs': { items: [], total: 0, limit: 50, offset: 0 },
+  '/tasks/api/projects/UX/arcs': { items: arcs, total: arcs.length, limit: 50, offset: 0 },
   '/tasks/api/views': { items: [], total: 0, limit: 100, offset: 0 },
   '/tasks/api/tickets/UX-1': tickets[0],
   '/tasks/api/tickets/UX-1/comments': { items: [], total: 0, limit: 500, offset: 0 },
@@ -373,6 +378,50 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await page.locator('[data-task-view-trigger]').getByText('projects', { exact: false }).waitFor()
       console.log(`${mode}: filters stay until the view commits`)
     })
+
+    // Project overview: unassigned "view all" follows unassigned rows, and arc progress keeps meter semantics only for positive totals.
+    {
+      const mode = `${engine}/1440/fine/project-overview`
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
+      let unassignedEmpty = false
+      try {
+        page.setDefaultTimeout(5000)
+        await page.route('**/api/**', route => {
+          const url = new URL(route.request().url())
+          if (route.request().method() !== 'GET') return route.abort()
+          if (url.pathname === '/tasks/api/tickets' && url.searchParams.get('arc') === 'none' && unassignedEmpty) {
+            return route.fulfill({ json: { items: [], next_cursor: null, has_more: false } })
+          }
+          const json = responses[url.pathname]
+          return json ? route.fulfill({ json }) : route.abort()
+        })
+        await page.goto(`${base}/tasks?view=projects&id=UX`)
+        const panel = page.locator('.detail-panel')
+        await panel.getByText('ticket 1', { exact: true }).waitFor()
+        const viewAll = panel.getByRole('link', { name: 'view all', exact: true })
+        assert.equal(await viewAll.count(), 1, `${mode}: view all appears when unassigned tickets exist`)
+        assert.equal(await viewAll.getAttribute('href'), '/tasks?view=tickets&project=UX&arc=none')
+
+        const zeroRow = panel.getByRole('link', { name: /zero arc/ })
+        assert.equal(await zeroRow.getByRole('meter').count(), 0, `${mode}: 0/0 arc omits meter role`)
+        const zeroTrack = zeroRow.locator('[aria-hidden="true"]:not(svg)')
+        assert.equal(await zeroTrack.count(), 1, `${mode}: 0/0 arc renders a decorative progress track`)
+        const zeroBox = await zeroTrack.boundingBox()
+        assert.ok(zeroBox && zeroBox.width > 0 && zeroBox.height > 0, `${mode}: 0/0 decorative track is visible`)
+
+        const positiveMeter = panel.getByRole('link', { name: /active arc/ }).getByRole('meter', { name: 'tickets complete' })
+        assert.equal(await positiveMeter.getAttribute('aria-valuenow'), '1', `${mode}: positive arc preserves meter value`)
+        assert.equal(await positiveMeter.getAttribute('aria-valuemax'), '3', `${mode}: positive arc preserves meter max`)
+
+        unassignedEmpty = true
+        await page.reload()
+        await panel.getByText('no unassigned tickets.', { exact: true }).waitFor()
+        assert.equal(await viewAll.count(), 0, `${mode}: view all is hidden when unassigned tickets are empty`)
+        console.log(`${mode}: unassigned link and arc progress semantics passed`)
+      } finally {
+        await page.close()
+      }
+    }
   } finally {
     await browser.close()
   }
