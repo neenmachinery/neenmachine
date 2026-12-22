@@ -520,3 +520,26 @@ def test_main_schema_upgrades_and_previous_release_runs_on_new_schema(tmp_path):
         ).fetchone()
         assert tuple(row) == (old["id"], None, "now")
         assert publisher.get(old["id"])["progress_json"] == '{"media":{},"section":"a"}'
+
+
+def test_create_normalizes_explicit_and_fallback_titles_atomically(store):
+    publisher = PagePublisher(store)
+    trimmed = publisher.create(html(b"<p>one</p>"), "  Trimmed  ", None)
+    assert trimmed["title"] == "Trimmed"
+
+    long_fallback = publisher.create(
+        UploadSource("x" * 240 + ".html", BytesIO(b"<p>two</p>")), None, None
+    )
+    assert long_fallback["title"] == "x" * 200
+
+    for bad_title in ("", "   ", "y" * 201, "bad\x00title", "bad\u200btitle"):
+        with pytest.raises(InvalidBundle, match="title:"):
+            publisher.create(html(b"<p>bad</p>"), bad_title, None)
+
+    events = store.db.execute(
+        "SELECT kind, object_id, event_title FROM activity_events ORDER BY id"
+    ).fetchall()
+    assert [tuple(row) for row in events] == [
+        ("page_published", trimmed["id"], "published Trimmed"),
+        ("page_published", long_fallback["id"], f"published {'x' * 200}"),
+    ]
