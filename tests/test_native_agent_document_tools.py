@@ -10,6 +10,7 @@ scripted runner harness, and preservation of the `message()` tool contract.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from pathlib import Path
 from unittest.mock import Mock
@@ -638,8 +639,37 @@ def _exercise_real_get_and_tax(
     assert [r["id"] for r in tax_data["included"]] == [tax_included_id]
     assert [r["id"] for r in tax_data["needs_review"]] == [tax_review_id]
     assert [r["id"] for r in tax_data["unassigned"]] == [tax_unassigned_id]
+    expected_tax_row_keys = {
+        "id",
+        "state",
+        "review_state",
+        "version",
+        "source_kind",
+        "mime",
+        "created_at",
+        "updated_at",
+        "last_error_code",
+        "display_name",
+        "category",
+        "issue_date",
+        "expiry_date",
+        "tax_year",
+        "confirmations",
+        "needs_review",
+        "reasons",
+    }
+    for bucket in ("included", "needs_review", "unassigned"):
+        for row in tax_data[bucket]:
+            assert "entry_name" not in row
+            assert set(row) == expected_tax_row_keys
     raw_tax = json.dumps(tax_res)
-    for canary in (OCR_CANARY, FILENAME_CANARY, SOURCE_REF_CANARY):
+    for canary in (
+        OCR_CANARY,
+        FILENAME_CANARY,
+        SOURCE_REF_CANARY,
+        '"entry_name"',
+        f"tax_receipt-{tax_included_id}.pdf",
+    ):
         assert canary not in raw_tax
     return got["data"]["version"]
 
@@ -962,6 +992,15 @@ def test_end_to_end_real_documents_vault_mcp_queries_writes_cas_and_fixed_audits
             },
         )
 
+        # Confirm the upstream tax summary actually emits `entry_name` so the
+        # MCP assertions below prove active projection stripping, not upstream absence.
+        upstream_tax = doc_client.get("/documents/api/tax/2025")
+        assert upstream_tax.status_code == 200
+        assert (
+            upstream_tax.json()["included"][0]["entry_name"]
+            == f"tax_receipt-{tax_included_id}.pdf"
+        )
+
         http_calls = _bridge_documents_http(monkeypatch, doc_client)
 
         async def check():
@@ -1056,6 +1095,7 @@ def test_projection_strips_all_sensitive_fields_and_enforces_strict_caps(monkeyp
         "source_ref": "SECRET-SOURCE-REF",
         "external_id": "SECRET-EXTERNAL-ID",
         "original_filename": "SECRET-FILENAME.pdf",
+        "entry_name": f"tax_receipt-{doc_id}.pdf",
         "text": "SECRET-OCR-TEXT",
         "ocr": {"text": "SECRET-OCR-BLOCK", "backend": "vision"},
         "ocr_text": "SECRET-OCR-ALT",
@@ -1072,6 +1112,7 @@ def test_projection_strips_all_sensitive_fields_and_enforces_strict_caps(monkeyp
             "category": "lease",
             "tags": ["home"],
             "original_filename": "SECRET-NESTED-FILENAME.pdf",
+            "entry_name": f"lease-{doc_id}.pdf",
             "ocr": {"backend": "vision", "pages": [{"char_count": 10}]},
             "text": "SECRET-NESTED-OCR",
             "snippet": "SECRET-NESTED-SNIPPET",
@@ -1149,6 +1190,9 @@ def test_projection_strips_all_sensitive_fields_and_enforces_strict_caps(monkeyp
     assert "SECRET-" not in wire
     assert "SPOOFED-" not in wire
     assert "nm-doc-key-v1:" not in wire
+    assert '"entry_name"' not in wire
+    assert f"tax_receipt-{doc_id}.pdf" not in wire
+    assert f"lease-{doc_id}.pdf" not in wire
 
     # 2. Strict per-field string/list/total-size caps and non-dict refusal.
     assert registry.query("documents.get", {"id": doc_id}) == {
@@ -1185,6 +1229,205 @@ def test_projection_strips_all_sensitive_fields_and_enforces_strict_caps(monkeyp
         "error": "outcome_unknown",
         "read_after": "documents.get",
     }
+
+
+def test_entry_name_stripped_from_all_document_projection_results(monkeypatch):
+    assert "entry_name" not in reg.PROFILES["documents"]
+    assert "entry_name" not in reg._DOCUMENT_STRING_LIMITS
+    manifests = {m.name: m for m in discover(REPO_ROOT)}
+    registry = reg.Registry(manifests)
+    doc_id = "doc_" + "f" * 32
+    export_name = f"tax_receipt-{doc_id}.pdf"
+
+    responses = [
+        (
+            200,
+            {
+                "items": [{"id": doc_id, "entry_name": export_name}],
+                "limit": 20,
+                "has_more": False,
+                "next_cursor": None,
+                "entry_name": export_name,
+            },
+        ),
+        (
+            200,
+            {
+                "id": doc_id,
+                "entry_name": export_name,
+                "metadata": {"display_name": "Slip", "entry_name": export_name},
+            },
+        ),
+        (
+            200,
+            {
+                "tax_year": 2025,
+                "scope_notice": "Lists documents assigned to this year.",
+                "counts": {"included": 1, "needs_review": 1, "unassigned": 1},
+                "has_review_gaps": True,
+                "export_requires_acknowledgement": True,
+                "limit": 10,
+                "included": [{"id": doc_id, "entry_name": export_name}],
+                "needs_review": [{"id": doc_id, "entry_name": None}],
+                "unassigned": [{"id": doc_id, "entry_name": export_name}],
+                "entry_name": export_name,
+            },
+        ),
+        (200, {"id": doc_id, "version": 2, "entry_name": export_name}),
+        (200, {"id": doc_id, "version": 3, "entry_name": export_name}),
+        (200, {"id": doc_id, "version": 4, "entry_name": export_name}),
+    ]
+    monkeypatch.setattr(reg, "request", Mock(side_effect=responses))
+
+    results = [
+        registry.query("documents.list", {}),
+        registry.query("documents.get", {"id": doc_id}),
+        registry.query("documents.tax.summary", {"year": 2025}),
+        registry.execute_write(
+            registry.prepare_write(
+                "document.update",
+                {"id": doc_id, "expected_version": 1, "display_name": "Slip"},
+            )
+        ),
+        registry.execute_write(
+            registry.prepare_write(
+                "document.trash", {"id": doc_id, "expected_version": 2}
+            )
+        ),
+        registry.execute_write(
+            registry.prepare_write(
+                "document.restore", {"id": doc_id, "expected_version": 3}
+            )
+        ),
+    ]
+    for result in results:
+        assert "error" not in result
+        wire = json.dumps(result)
+        assert '"entry_name"' not in wire
+        assert export_name not in wire
+
+
+def _assert_content_free_repr(obj: object, forbidden_tokens: tuple[str, ...]) -> None:
+    for rendered in (repr(obj), str(obj)):
+        for token in forbidden_tokens:
+            assert token not in rendered, f"leaked {token!r} in {rendered!r}"
+
+
+def test_call_and_validated_write_repr_are_content_free():
+    manifests = {m.name: m for m in discover(REPO_ROOT)}
+    registry = reg.Registry(manifests)
+    doc_id = "doc_" + "e" * 32
+
+    assert all(f.repr is False for f in dataclasses.fields(reg._Call))
+    vw_fields = {f.name: f.repr for f in dataclasses.fields(reg.ValidatedWrite)}
+    assert vw_fields["_call"] is False
+    assert vw_fields["_owner"] is False
+    assert vw_fields["summary"] is False
+
+    forbidden = (
+        doc_id,
+        "/documents",
+        "/trash",
+        "/tax",
+        "/tickets",
+        "/pages",
+        "SECRET-DISPLAY-CANARY",
+        "SECRET-TAX-CANARY",
+        "SECRET-TAG-CANARY",
+        "SECRET-QUERY-TAG",
+        "SECRET-BODY-CANARY",
+        "2021-03-14",
+        "2029-08-22",
+        "2026-01-01",
+        "2028-12-31",
+        "2025",
+        "expected_version",
+        "reminders_enabled",
+        "confirmations",
+        "NM-999",
+        "page-canary",
+        "artifact-canary",
+        "{",
+        "}",
+    )
+
+    write_cases = (
+        (
+            "document.update",
+            {
+                "id": doc_id,
+                "expected_version": 7,
+                "display_name": "SECRET-DISPLAY-CANARY",
+                "category": "passport",
+                "tags": ["SECRET-TAG-CANARY"],
+                "issue_date": "2021-03-14",
+                "expiry_date": "2029-08-22",
+                "confirmations": {"category": True, "expiry_date": True},
+                "reminders_enabled": False,
+            },
+            "documents.get",
+        ),
+        (
+            "document.update",
+            {
+                "id": doc_id,
+                "expected_version": 8,
+                "display_name": "SECRET-TAX-CANARY",
+                "category": "tax_receipt",
+                "tax_year": 2025,
+                "tags": ["SECRET-TAG-CANARY"],
+            },
+            "documents.get",
+        ),
+        ("document.trash", {"id": doc_id, "expected_version": 7}, "documents.get"),
+        ("document.restore", {"id": doc_id, "expected_version": 7}, "documents.get"),
+        (
+            "ticket.comment.create",
+            {"key": "NM-999", "body": "SECRET-BODY-CANARY"},
+            "ticket.comments",
+        ),
+        (
+            "page.update",
+            {
+                "id": "artifact-canary",
+                "page_id": "page-canary",
+                "source": "artifact",
+                "version": 4,
+                "note": "SECRET-BODY-CANARY",
+            },
+            "page.get",
+        ),
+    )
+    for action, params, expected_read_after in write_cases:
+        prepared = registry.prepare_write(action, params)
+        expected_vw = (
+            f"ValidatedWrite(name={action!r}, read_after={expected_read_after!r})"
+        )
+        assert repr(prepared) == expected_vw
+        assert str(prepared) == expected_vw
+        assert repr(prepared._call) == "_Call(redacted)"
+        assert str(prepared._call) == "_Call(redacted)"
+        _assert_content_free_repr(prepared, forbidden)
+        _assert_content_free_repr(prepared._call, forbidden)
+
+    query_cases = (
+        (
+            "documents.list",
+            {
+                "category": "passport",
+                "tag": "SECRET-QUERY-TAG",
+                "expiry_from": "2026-01-01",
+                "expiry_to": "2028-12-31",
+            },
+        ),
+        ("documents.get", {"id": doc_id}),
+        ("documents.tax.summary", {"year": 2025}),
+    )
+    for resource, params in query_cases:
+        _, call = registry._prepare(resource, params, reg.QUERY)
+        assert repr(call) == "_Call(redacted)"
+        assert str(call) == "_Call(redacted)"
+        _assert_content_free_repr(call, forbidden)
 
 
 # --- Adversarial framing in scripted runner harness + message() contract -----

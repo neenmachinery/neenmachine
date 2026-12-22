@@ -3,6 +3,7 @@
 import json
 import re
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from enum import StrEnum
 from http.client import HTTPConnection, HTTPException
 from importlib import import_module
@@ -158,7 +159,7 @@ PROFILES = MappingProxyType(
             ).split()
         ),
         # Explicit metadata-only profile (omits _COMMON's `key` and excludes ciphertext,
-        # source_digest, original_filename, OCR text, snippets, and framing keys).
+        # source_digest, original_filename, entry_name, OCR text, snippets, and framing keys).
         "documents": frozenset(
             {
                 "id",
@@ -205,7 +206,6 @@ PROFILES = MappingProxyType(
                 "export_requires_acknowledgement",
                 "truncated",
                 "scan",
-                "entry_name",
             }
         ),
     }
@@ -265,7 +265,6 @@ _DOCUMENT_STRING_LIMITS = MappingProxyType(
         "display_name": 200,
         "tags": 64,
         "next_cursor": 256,
-        "entry_name": 128,
     }
 )
 _DOCUMENT_MAX_STRING_CHARS = 512
@@ -745,23 +744,33 @@ def _route_match(routes, method, path):
     return None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class _Call:
-    path: str
-    body: str | None = None
-    offset: int = 0
-    limit: int = 20
-    preflight: str = ""
-    version: int | None = None
+    path: str = dataclass_field(repr=False)
+    body: str | None = dataclass_field(default=None, repr=False)
+    offset: int = dataclass_field(default=0, repr=False)
+    limit: int = dataclass_field(default=20, repr=False)
+    preflight: str = dataclass_field(default="", repr=False)
+    version: int | None = dataclass_field(default=None, repr=False)
+
+    def __repr__(self) -> str:
+        return "_Call(redacted)"
+
+    __str__ = __repr__
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class ValidatedWrite:
     name: str
     read_after: str
-    summary: str  # the audit row's summary
-    _call: _Call
-    _owner: object
+    summary: str = dataclass_field(repr=False)  # the audit row's summary
+    _call: _Call = dataclass_field(repr=False)
+    _owner: object = dataclass_field(repr=False)
+
+    def __repr__(self) -> str:
+        return f"ValidatedWrite(name={self.name!r}, read_after={self.read_after!r})"
+
+    __str__ = __repr__
 
 
 class Registry:
