@@ -9,9 +9,10 @@ import { textWorker, usePrefetchTextWorker, useTextWorker } from '../textWorker'
 import type { MarkdownProps } from '../Markdown'
 import { Ago, date, Time } from '../Time'
 import { readJson } from '../api'
-import { Button, buttonStyle, type ChoiceOption, Glyph as FileGlyph, PageHeader, Popover, SearchField, Select, metaStyle, Facts as ContentFacts, ReadingHeading, readingStyle, StatusBadge } from '../ui'
+import { Button, buttonStyle, type ChoiceOption, Glyph as FileGlyph, Icon, PageHeader, Popover, SearchField, Select, metaStyle, Facts as ContentFacts, ReadingHeading, readingStyle, StatusBadge } from '../ui'
 import { kindOfName } from './artifactsApi'
 import { kindLabel as label } from '../activityKinds'
+import { assertPageBoardContext, boardKindTone, hasPageBoardHeading, PageBoardDetail, pageBoardSubject, type PageBoardContext } from './activityPageBoardDetail'
 import { isArcRef, isComment, priorities as ticketPriorities, statuses, type Comment, type Status, type Ticket } from './tasksApi'
 import { statusName } from './tasksFilters'
 import { TicketComment, TicketDescription, TicketIdentity } from './ticketContext'
@@ -58,6 +59,8 @@ const glyphs: Record<string, [Shape, string]> = {
   artifact_uploaded: ['file', 'text-muted'],
   ticket_created: ['circle', 'text-positive'], ticket_status_changed: ['half', 'text-warning'],
   ticket_commented: ['comment', 'text-muted'], project_deleted: ['failed', 'text-danger'],
+  page_published: ['file', 'text-positive'], page_updated: ['file', 'text-muted'],
+  page_restored: ['file', 'text-positive'], page_noted: ['comment', 'text-muted'],
 }
 const stroke = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' } as const
 const shapes: Record<Shape, ReactNode> = {
@@ -84,6 +87,8 @@ function Glyph({ source, kind, title }: { source: string; kind: string; title?: 
   if (!isSourceName(source)) return <svg className="shrink-0 text-muted" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">{shapes.dot}</svg>
   // An uploaded file shows its type, with the artifacts list's glyphs.
   if (kind === 'artifact_uploaded' && title) return <FileGlyph name={kindOfName(displayTitle({ kind, title }))} />
+  const boardTone = source === 'neenmachine' ? boardKindTone(kind) : undefined
+  if (boardTone) return <span className={`inline-flex shrink-0 ${boardTone}`} aria-hidden="true"><Icon name="board" /></span>
   const [shape, tone] = source === 'linear' && kind === 'issue_closed' ? ['done', 'text-indigo'] as const : glyphs[kind] ?? ['dot', 'text-muted']
   return <svg className={`shrink-0 ${tone}`} viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">{shapes[shape]}</svg>
 }
@@ -325,6 +330,7 @@ function isGitHubParent(value: any, event: Activity | null): value is GitHubPare
 
 type Detail =
   | TicketContext
+  | PageBoardContext
   | GitHubParent & { type: 'github_parent' }
   | GitHubParent & {
     type: 'github_pr'; head: Text; base: Text; created_at: Text; merged_at: Text; closed_at: Text
@@ -370,6 +376,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
         (body.detail === null || typeof body.detail?.type === 'string'))) throw new Error('unexpected response')
       if ((body.detail?.type === 'neenmachine_ticket' && !isTicketContext(body.detail, body.event)) ||
         (response.ok && body.event?.source === 'neenmachine' && ticketKinds.has(body.event.kind) && body.detail?.type !== 'neenmachine_ticket')) throw new Error('unexpected ticket context')
+      assertPageBoardContext(body.detail, body.event, response.ok)
       if (['github_parent', 'github_pr'].includes(body.detail?.type) && !isGitHubParent(body.detail, body.event)) throw new Error('unexpected GitHub context')
       if (controller.signal.aborted) return
       if (response.ok && !body.error) details.set(id, body)
@@ -387,6 +394,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
   useAgentContextRef('activity', event?.id, event?.title)
   const artifact = event?.kind === 'artifact_uploaded'
   const ticketEvent = event?.source === 'neenmachine' && ticketKinds.has(event.kind)
+  const pageBoard = pageBoardSubject(event)
   const parent = typeof reply === 'object' && reply.detail?.type === 'neenmachine_ticket' ? reply.detail : null
   const openTicket = ticketEvent && ticketHref(event?.url) ? <p><Link data-primitive="" data-ui="button" className={`${buttonStyle} button pointer-coarse:min-h-target-coarse min-h-target-pointer min-w-target-pointer pointer-coarse:min-w-target-coarse`} to={event.url}>open ticket</Link></p> : null
   // Fetch the preview code while the detail loads.
@@ -408,7 +416,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     ? <p><Link data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={event.url}>open in artifacts</Link></p> : null
   return <Surface busy={reply === 'loading' || retrying}>
     {kindLine}
-    {parent || artifact ? <p>{title}</p> : <h2>{title ?? 'activity event'}</h2>}
+    {parent || artifact || hasPageBoardHeading(reply) ? <p>{title}</p> : <h2>{title ?? 'activity event'}</h2>}
     {gitDetail && event?.title !== title && event?.title !== gitDetail.context.title && <p className="mt-1 mb-0 text-muted">{event?.title}</p>}
     {!event && reply !== 'loading' && <p className="text-muted">this event is not in the loaded list.</p>}
     {event && <p className={`${metaStyle} mt-1.5 mb-0 mx-0 font-mono text-2xs`}>
@@ -422,10 +430,11 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     {!parent && openTicket}
     {!fileId && openArtifact}
     {gitDetail && <p className={`${metaStyle} mt-1 mb-0 mx-0 font-mono text-2xs`}><span>current {gitName}</span><span>{gitDetail.state}</span><span>{gitDetail.author ?? 'unknown author'}</span></p>}
-    {!ticketEvent && event && href && <p className="mt-3 mb-0"><a className={`inline-flex min-h-target-pointer items-center font-mono text-xs text-fg underline decoration-line-strong underline-offset-[.2em] hover:decoration-current${gitObject ? ' pointer-coarse:min-h-target-coarse' : ''}`} href={gitObject ? href.split('#')[0] : href} target="_blank" rel="noreferrer noopener">
+    {!ticketEvent && !pageBoard && event && href && <p className="mt-3 mb-0"><a className={`inline-flex min-h-target-pointer items-center font-mono text-xs text-fg underline decoration-line-strong underline-offset-[.2em] hover:decoration-current${gitObject ? ' pointer-coarse:min-h-target-coarse' : ''}`} href={gitObject ? href.split('#')[0] : href} target="_blank" rel="noreferrer noopener">
       {gitObject ? `open ${gitName} on GitHub` : event.source === 'github' || event.source === 'linear' ? `open on ${event.source}` : 'open'}<span aria-hidden="true"> ↗</span>
     </a></p>}
-    {reply === 'loading' ? <p className="text-muted" role="status">{ticketEvent ? 'loading ticket context…' : 'loading details…'}</p>
+    {pageBoard && <PageBoardDetail subject={pageBoard} reply={reply} retry={retry} />}
+    {!pageBoard && (reply === 'loading' ? <p className="text-muted" role="status">{ticketEvent ? 'loading ticket context…' : 'loading details…'}</p>
       : typeof reply === 'object' && reply.status === 413 ? <p role="alert">content is too large to display safely.</p>
       : ticketEvent && (reply === 'failed' || reply.error) ?
         (typeof reply === 'object' && reply.status === 404 && reply.event
@@ -447,7 +456,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
       : reply.detail ? <DetailView detail={reply.detail} markdown={{
         repo: event?.source === 'github' ? event.scope ?? undefined : undefined, event: id, itemUrl: href ?? undefined,
       }} />
-      : <p className="text-muted">no details for this event.</p>}
+      : <p className="text-muted">no details for this event.</p>)}
   </Surface>
 }
 
