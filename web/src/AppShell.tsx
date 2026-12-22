@@ -11,6 +11,7 @@ import { useUrlParams } from './urlParams'
 import { ariaKeys, caps, mac, type Shortcut, shortcuts } from './shortcuts'
 import { Notices } from './notice'
 import { store, stored } from './storage'
+import { TooltipGroup } from './choices'
 import { closePopups, Combobox, composing, type ChoiceOption, expandedTrigger, focusLanding, Glyph, handledKey, holdsFocus, Icon, IconButton, focusStyle, ignoreHotkey, LinkButton, popupsOpen, Popover, Tooltip, underModal, useDesktop, useFinderColumns } from './ui'
 
 // Where focus lands on a page: the first focusable element in the part the page marks `data-landing` once it is
@@ -293,6 +294,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
         [@media(max-width:700px)]:[.app:has(>_.content_>_main:is(.page-reader))>&]:hidden
         [@media(max-width:700px)]:[.app:has(.artifacts-browser[data-detail],.relay_.list-detail.open)>&]:invisible
         [@media(max-width:700px)]:z-(--layer-top-bar) [@media(max-width:700px)]:pt-[env(safe-area-inset-top)]">
+        <TooltipGroup>
         <div className="sidebar-top flex min-h-target-pointer shrink-0 items-center [@media(width>700px)]:mr-[-8px] [@media(width>700px)]:pl-2 [@media(max-width:700px)]:h-[60px] [@media(max-width:700px)]:pr-[max(10px,env(safe-area-inset-right))] [@media(max-width:700px)]:pl-[max(20px,env(safe-area-inset-left))]">
           <LinkButton {...brandIntent} to="/" aria-label="neenmachine" end aria-current={false} className="brand flex shrink-0 items-center gap-[11px] px-0! font-mono text-base/[19px] font-medium tracking-[-.035em] no-underline [@media(max-width:700px)]:min-h-target-coarse" viewTransition>
             <span className="grid size-[30px] shrink-0 place-items-center bg-fg text-canvas"><ShellIcon path="M5 17V7l7 7V7m7 0v10" /></span>
@@ -320,6 +322,7 @@ export function AppShell({ pages, revision, children }: { pages: NavPage[]; revi
           {revision && <small className="revision w-full px-3 wrap-anywhere font-mono text-2xs text-muted tabular-nums [&>code]:text-[length:1em]" title="deployed git revision">deployed <code>{revision}</code></small>}
         </div>
         <ResizeHandle name="sidebar" label="resize sidebar" edge="right" min={sidebarMin} max={() => 360} column={() => sidebar.current} />
+        </TooltipGroup>
       </aside>
       <div className="content has-[>.skeleton-page.route-pending]:[&>:not(.route-pending)]:hidden! min-h-0 min-w-0 [&:not(:has(.board-editor,.board-loading))]:overflow-auto scroll-pt-2 scroll-pb-(--focus-space)" ref={content}><PreviewDockSlot.Provider value={desktop || onAgentPage ? null : setPreviewDockSlot}>{children}</PreviewDockSlot.Provider></div>
       {dockVisible && <AgentDock panel={dockPanel} close={() => setDock(false)} returnFocus={returnDockFocus} />}

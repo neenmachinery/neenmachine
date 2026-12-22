@@ -33,8 +33,9 @@ const indicatorStyle = 'choice-check flex w-[14px] shrink-0 text-fg invisible [[
 const menuItemStyle = `${optionStyle} choice-menu-item w-full justify-between text-inherit [font:inherit] no-underline [&.danger]:text-danger disabled:opacity-35 aria-disabled:opacity-35 forced-colors:aria-disabled:opacity-100`
 const positionerStyle = 'choice-positioner z-(--layer-popup) outline-none'
 const popupStyle = 'choice-popup box-border min-w-[min(var(--anchor-width,12rem),calc(100vw-16px))] max-w-[min(28rem,calc(100vw-16px))] data-[fit]:max-w-[min(20rem,calc(100vw-16px))] max-h-[min(22.5rem,var(--available-height))] overflow-auto has-[>.choice-list]:max-h-none has-[>.choice-list]:overflow-hidden border-0 rounded-control bg-canvas text-fg [box-shadow:var(--shadow-pop)] outline-none'
-// The local cover hides the scroll cue once the last option is in view.
-const scrollCue = '[background:linear-gradient(var(--color-canvas),var(--color-canvas))_bottom/100%_16px_no-repeat_local,linear-gradient(transparent,color-mix(in_srgb,var(--color-fg)_14%,transparent))_bottom/100%_16px_no-repeat_scroll,var(--color-canvas)]'
+// The local cover hides the scroll cue once the last option is in view; inset the scroll cue horizontally by 1px per
+// edge and overdraw the local cover so fractional widths/positions cannot clip the local layer short of the cue layer.
+const scrollCue = '[background:linear-gradient(var(--color-canvas),var(--color-canvas))_-1px_bottom/calc(100%_+_2px)_16px_no-repeat_local,linear-gradient(transparent,color-mix(in_srgb,var(--color-fg)_14%,transparent))_center_bottom/calc(100%_-_2px)_16px_no-repeat_scroll,var(--color-canvas)]'
 const listStyle = `choice-list max-h-[min(22.5rem,var(--available-height))] overflow-y-auto overscroll-contain p-1 [.choice-popup>&]:box-border [.choice-popup>&]:max-h-[min(calc(7.5*var(--spacing-target-pointer)+8px),var(--available-height))] pointer-coarse:[.choice-popup>&]:max-h-[min(calc(7.5*var(--spacing-target-coarse)+8px),var(--available-height))] ${scrollCue} [.palette_&]:max-h-[min(22rem,50dvh)] pointer-coarse:[.palette_&]:max-h-[min(26rem,60dvh)]`
 const boxStyle = `choice-box ${flat} ${focus} ${disabled} ${hover} grid size-target-pointer pointer-coarse:size-target-coarse shrink-0 place-items-center p-0 text-fg`
 const markerStyle = 'inline-block w-[3ch] shrink-0 whitespace-pre font-mono text-xs font-medium forced-colors:forced-color-adjust-none forced-colors:text-[CanvasText] forced-colors:[[data-disabled]>&]:text-[GrayText]'
@@ -271,7 +272,7 @@ function swallowTap() {
 function MenuFrame({ label, trigger, note, finalFocus, children }: { label: string; trigger: ReactElement; note?: ReactNode; finalFocus?: BaseMenu.Popup.Props['finalFocus']; children: ReactNode }) {
   const noteId = useId()
   const closable = useClosable()
-  return <BaseMenu.Root {...closable}>
+  return <BaseMenu.Root {...closable} highlightItemOnHover={false}>
     <BaseMenu.Trigger render={trigger} />
     <BaseMenu.Portal>
       <DismissLayer of={BaseMenu.Backdrop} />
@@ -390,6 +391,12 @@ export function RadioGroup({ label, value, options, onValueChange, disabled = fa
     </label>)}</BaseRadioGroup></fieldset>
 }
 
+// One shared timing owner for a related tooltip family (such as the shell rail): first hover waits 300ms,
+// while moving to an adjacent trigger within 400ms hands off immediately with Base UI's instant phase.
+export function TooltipGroup({ children }: { children: ReactNode }) {
+  return <BaseTooltip.Provider delay={300} timeout={400}>{children}</BaseTooltip.Provider>
+}
+
 export function Tooltip({ content, shortcut, placement = 'top', disabled = false, children }: {
   content: ReactNode
   shortcut?: ReactNode
@@ -399,7 +406,7 @@ export function Tooltip({ content, shortcut, placement = 'top', disabled = false
 }) {
   return (
     <BaseTooltip.Root>
-      <BaseTooltip.Trigger render={children} delay={300} disabled={disabled} />
+      <BaseTooltip.Trigger render={children} disabled={disabled} />
       <BaseTooltip.Portal>
         <BaseTooltip.Positioner className={`${positionerStyle} tooltip-positioner pointer-coarse:hidden`} side={placement} sideOffset={7}>
           <BaseTooltip.Popup data-primitive="" className={`choice-tooltip flex gap-2 px-[7px] py-1 border-0 rounded-control bg-canvas text-fg [box-shadow:var(--shadow-pop)] text-(length:--text-2xs) whitespace-nowrap origin-(--transform-origin) [transition:transform_140ms_ease-out,opacity_120ms_ease-out] data-[starting-style]:opacity-0 data-[ending-style]:opacity-0 data-[starting-style]:[transform:scale(.97)] data-[ending-style]:[transform:scale(.97)] data-[instant]:[transition:none] motion-reduce:[transition:opacity_80ms_ease-out] motion-reduce:data-[starting-style]:transform-none motion-reduce:data-[ending-style]:transform-none`} role="tooltip"><span>{content}</span>{shortcut && <span className="choice-tooltip-shortcut text-muted">{shortcut}</span>}</BaseTooltip.Popup>
