@@ -1,128 +1,27 @@
 import { expect, test } from 'bun:test'
+import { execFileSync } from 'node:child_process'
 import { readdir, readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
 
-// src/urlParams.ts is the one writer of URL params. Anything else that writes history or params directly fails here.
-const owner = 'src/urlParams.ts'
-const fix = `writes URL params outside ${owner}. use setUrlParams(changes, { push }) or useUrlSearch() to write, ` +
+const checker = fileURLToPath(new URL('./url-owner-check.mjs', import.meta.url))
+const fix = 'writes URL params outside src/urlParams.ts. use setUrlParams(changes, { push }) or useUrlSearch() to write, ' +
   'useUrlParams() to read, useUrlHref() for a link to this page with changed params.'
-const patterns = [
-  /\buseSearchParams\b/g,
-  /\bhistory\s*\.\s*(?:pushState|replaceState)\b/g,
-  /\blocation\s*\.\s*(?:search|href|hash)\s*\+?=(?!=)/g,
-  /\blocation\s*\.\s*replace\s*\(/g,
-  /\bnavigation\s*\.\s*(?:navigate|reload)\b/g,
-  /\b(?:window|document|globalThis)\s*\.\s*location\s*=(?!=)/g,
-  // navigate('?…'), navigate('./?…'), navigate(`${pathname}?…`), <Link to="?…">: a target built on this page's URL.
-  /\b(?:navigate\s*\(|to=\{?)\s*[`'"](?:(?:\.\/?)?\?|\$\{(?:(?:window\.)?location\.)?pathname\})/g,
-  // navigate(pathname + '?…'): the same, concatenated.
-  /\b(?:navigate\s*\(|to=\{)\s*(?:(?:window\.)?location\.)?pathname\s*\+\s*[`'"]\?/g,
-  // navigate('/x' + location.search): a non-template target that carries this page's search.
-  /\b(?:navigate\s*\(|to=\{)(?!\s*`)[^;)}\n]*\b(?:location\.search|searchParams)\b/g,
-  // navigate(`/x/${id}${location.search}`), to={`/x/${id}${searchParams}`}: a direct template target carrying search.
-  /\b(?:navigate\s*\(|to=\{)\s*`(?:\\.|[^`\\])*\b(?:location\.search|searchParams)\b/g,
-  // navigate({ search }), to={{ search: … }}: an object target with a search, over any number of lines.
-  /\b(?:navigate\s*\(|to=\{)\s*\{[^}]*\bsearch\b\s*[:,}]/g,
-]
 
-const controlKeywords = new Set(['if', 'while', 'for', 'with', 'switch', 'catch'])
-
-function findEnclosingDelimiter(code: string, target: number) {
-  const stack: { ch: '(' | '{' | '['; pos: number }[] = []
-  let i = 0
-  while (i < target) {
-    const ch = code[i]
-    if (ch === "'" || ch === '"' || ch === '`') {
-      i++
-      while (i < target && code[i] !== ch) {
-        if (code[i] === '\\') i++
-        i++
-      }
-      i++
-      continue
-    }
-    if (ch === '(' || ch === '{' || ch === '[') stack.push({ ch, pos: i })
-    else if (ch === ')' || ch === '}' || ch === ']') stack.pop()
-    i++
-  }
-  return stack.at(-1) ?? null
+function scan(input: { source: string; file: string }[]): string[] {
+  return JSON.parse(execFileSync('node', [checker], { input: JSON.stringify(input), encoding: 'utf8', timeout: 10_000 }))
 }
 
-function findMatchingClose(code: string, openPos: number): number {
-  const open = code[openPos]
-  const close = open === '(' ? ')' : open === '{' ? '}' : ']'
-  let depth = 0
-  let i = openPos
-  while (i < code.length) {
-    const ch = code[i]
-    if (ch === "'" || ch === '"' || ch === '`') {
-      i++
-      while (i < code.length && code[i] !== ch) {
-        if (code[i] === '\\') i++
-        i++
-      }
-      i++
-      continue
-    }
-    if (ch === open) depth++
-    else if (ch === close) {
-      depth--
-      if (depth === 0) return i
-    }
-    i++
-  }
-  return -1
-}
-
-function isBareLocationAssignment(code: string, index: number): boolean {
-  const before = code.slice(0, index).trimEnd()
-  if (before.endsWith('.')) return false
-  if (/\b(?:const|let|var|public|private|protected|readonly|static|declare|override)$/.test(before)) return false
-  const stmtStart = Math.max(before.lastIndexOf(';'), before.lastIndexOf('\n'), before.lastIndexOf('{'), before.lastIndexOf('}')) + 1
-  if (/^\s*(?:export\s+)?(?:const|let|var)\b/.test(before.slice(stmtStart))) return false
-
-  const enclosing = findEnclosingDelimiter(code, index)
-  if (!enclosing) return true
-
-  const closePos = findMatchingClose(code, enclosing.pos)
-  const afterClose = closePos >= 0 ? code.slice(closePos + 1).trimStart() : ''
-  const beforeOpen = code.slice(0, enclosing.pos).trimEnd()
-
-  if (enclosing.ch === '(') {
-    const tokenBefore = beforeOpen.match(/([A-Za-z_$][\w$]*)$/)?.[1]
-    if (tokenBefore && controlKeywords.has(tokenBefore)) return true
-    if (afterClose.startsWith('=>') || afterClose.startsWith('{')) return false
-    if (afterClose.startsWith(':') && !beforeOpen.endsWith('?')) return false
-    return true
-  }
-
-  const hasDestructuringSuffix = /^(?:=(?!=)|,|[:)\]}]|(?:of|in)\b)/.test(afterClose)
-  const hasDestructuringPrefix = /(?:\b(?:const|let|var)|[([,:])$/.test(beforeOpen)
-  if (enclosing.ch === '{') return !(hasDestructuringPrefix && hasDestructuringSuffix)
-  if (enclosing.ch === '[') return !(hasDestructuringSuffix && (hasDestructuringPrefix || afterClose.startsWith('=')))
-
-  return true
-}
-
-// Comments become spaces (lines kept, for line numbers); strings and template literals stay as they are.
-const stripComments = (source: string) => source.replace(/("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
-  (match, literal) => literal ?? match.replace(/[^\n]/g, ' '))
-
-export function urlWrites(source: string, file: string) {
-  const code = stripComments(source)
-  const format = (index: number, text: string) =>
-    `${file}:${code.slice(0, index).split('\n').length}: ${fix} (${text.replace(/\s+/g, ' ')})`
-  const hits = patterns.flatMap((pattern) => [...code.matchAll(pattern)].map((match) => format(match.index, match[0])))
-  for (const match of code.matchAll(/\blocation\s*=(?!=)/g)) {
-    if (isBareLocationAssignment(code, match.index)) hits.push(format(match.index, match[0]))
-  }
-  return hits
+export function urlWrites(source: string, file: string): string[] {
+  return scan([{ source, file }])
 }
 
 test('only src/urlParams.ts writes URL params', async () => {
-  const files = (await readdir(new URL('../src/', import.meta.url), { recursive: true }))
-    .filter((name) => /\.tsx?$/.test(name) && `src/${name}` !== owner)
-  const found = (await Promise.all(files.map(async (name) => urlWrites(await readFile(new URL(`../src/${name}`, import.meta.url), 'utf8'), `src/${name}`)))).flat()
-  expect(found.join('\n')).toBe('')
+  const root = new URL('../src/', import.meta.url)
+  const files = (await readdir(root, { recursive: true })).filter((name) => /\.tsx?$/.test(name))
+  const input = await Promise.all(files.map(async (name) => ({
+    source: await readFile(new URL(name, root), 'utf8'), file: `src/${name}`,
+  })))
+  expect(scan(input).join('\n')).toBe('')
 })
 
 test.each([
@@ -137,24 +36,28 @@ test.each([
   ['navigation.reload()'],
   ['navigate("?q=a")'],
   ["navigate(`${pathname}?${params}`)"],
-  ['<Link to="?id=3">'],
-  ['<Link to={`${location.pathname}?q=${q}`}>'],
+  ['<Link to="?id=3" />'],
+  ['<Link to={`${location.pathname}?q=${q}`} />'],
   ['navigate({ search })'],
   ['navigate({ search: "?q=a" })'],
-  ['<Link to={{ pathname, search }}>'],
+  ['<Link to={{ pathname, search }} />'],
   ['navigate({\n  pathname,\n  search: next,\n})'],
   ["navigate(location.pathname + '?q=a')"],
   ['navigate(pathname + `?q=${q}`)'],
   ["navigate('/tasks' + location.search)"],
   ['navigate(`/tasks${location.search}`)'],
   ['navigate(`/x/${id}${location.search}`)'],
-  ['<Link to={`/x/${id}${location.search}`}>'],
+  ['navigate(`/x/${`${location.search}`}`)'],
+  ['<Link to={`/x/${`${location.search}`}`} />'],
+  ['<Link to={`/x/${id}${location.search}`} />'],
   ['navigate(`/x?kind=${kind}&${searchParams.toString()}`)'],
-  ['<Link to={`/x?${searchParams.toString()}`}>'],
+  ['<Link to={`/x?${searchParams.toString()}`} />'],
   ['navigate (`${pathname}?q`)'],
   ["window.location = '?q=a'"],
   ['document.location = url'],
-  ["globalThis.location = '?q=a'"],
+  // Keep the synthetic assignment off a single source line for globals-owner.test.ts.
+  ['globalThis.' +
+    "location = '?q=a'"],
   ['window.location.href = "?q=a"'],
   ['location.search += "&q=a"'],
   ["navigate('.?q=a')"],
@@ -162,8 +65,10 @@ test.each([
   ['navigate(`${window.location.pathname}?q=a`)'],
   ["location = '?q=a'"],
   ["onClick(() => { location = '?q=a' })"],
+  ['const x = `${`${(location = fallback)}`}`'],
+  ['function f(value = (location.href = next)) {}'],
 ])('catches %j', (source) => {
-  expect(urlWrites(source, 'src/x.ts')).toHaveLength(1)
+  expect(urlWrites(source, 'src/x.tsx')).toHaveLength(1)
 })
 
 test.each([
@@ -173,13 +78,22 @@ test.each([
   ['location.assign(to)'],
   ['if (location.search === "?q=a") go()'],
   ['const navigation = useNavigation(); navigation.state'],
-  ['<Link to="/tasks?view=docs">'],
+  ['<Link to="/tasks?view=docs" />'],
   ['// navigate("?q=a") in a comment'],
   ['/* history.pushState() */ const ok = 1'],
   ['const url = "https://x.invalid/a"; navigate(url)'],
   ["navigate(pathname + '/edit')"],
   ['if (window.location === here) go()'],
   ['const location = useLocation()'],
+  ['class X { location = fallback }'],
+  ['const x = `${((location = fallback) => location)()}`'],
+  ['const x = `${(({ location = fallback }) => location)({})}`'],
+  ['function f(location: Location) { location = fallback; location.href = next }'],
+  ['function f(window: Window) { window.location.href = next; window.history.pushState(state, "") }'],
+  ['const example = `history.pushState(state, "") and location.search = next`'],
+  ['navigate(`/x/${`location.search`}`)'],
+  ['navigate(href, { state: location.search }); const x = searchParams.get("q")'],
+  ['const change = history.pushState; const reload = navigation.reload'],
   ['function f(location = fallback) {}'],
   ['const { location = fallback } = value'],
   ['const f = (location = fallback) => location'],
@@ -188,7 +102,11 @@ test.each([
   ['<Link to={href}>{searchParams.get("q")}</Link>'],
   ['<Link to={`/x/${id}`}>{searchParams.get("q")}</Link>'],
 ])('ignores %j', (source) => {
-  expect(urlWrites(source, 'src/x.ts')).toEqual([])
+  expect(urlWrites(source, 'src/x.tsx')).toEqual([])
+})
+
+test('allows the owner to write', () => {
+  expect(urlWrites('location.search = next', 'src/urlParams.ts')).toEqual([])
 })
 
 test('names the file, line and fix', () => {

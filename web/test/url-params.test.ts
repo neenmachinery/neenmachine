@@ -77,7 +77,7 @@ test("a commit the owner did not write resets the box to the URL's q and cancels
   const container = { nodeType: 1, nodeName: 'DIV', tagName: 'DIV', ownerDocument: doc, ...listen }
   doc.documentElement = container
   let shown = ''
-  let type = (_: string) => {}
+  let type: (value: string) => void = () => {}
   function Page() {
     ;[shown, type] = useUrlSearch({ drop: ['id'] })
     return null
