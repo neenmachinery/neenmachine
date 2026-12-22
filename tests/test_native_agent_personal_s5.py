@@ -21,6 +21,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import threading
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -800,6 +801,38 @@ def test_parse_fdesetup_status_table(stdout, expected_state, expected_reason):
             "encryption_in_progress",
         ),
         (
+            "external-apfs-encryption-in-progress",
+            _info_plist(CANARY_DISK, internal=False),
+            _apfs_plist(
+                CANARY_DISK,
+                filevault=True,
+                encryption=True,
+                extra={"EncryptionInProgress": True},
+            ),
+            None,
+            "unencrypted",
+            "encryption_in_progress",
+        ),
+        (
+            "external-apfs-conversion-flags-explicitly-false-and-complete",
+            _info_plist(CANARY_DISK, internal=False),
+            _apfs_plist(
+                CANARY_DISK,
+                filevault=True,
+                encryption=True,
+                locked=False,
+                extra={
+                    "DecryptionInProgress": False,
+                    "EncryptionInProgress": False,
+                    "CryptoMigrationOn": False,
+                    "ConversionProgress": 100,
+                },
+            ),
+            None,
+            "encrypted",
+            "encrypted",
+        ),
+        (
             "external-apfs-decryption-in-progress",
             _info_plist(CANARY_DISK, internal=False),
             _apfs_plist(
@@ -850,6 +883,57 @@ def test_parse_fdesetup_status_table(stdout, expected_state, expected_reason):
             "unavailable",
         ),
         (
+            "external-apfs-volume-device-fallback-skips-non-dict-siblings",
+            _info_plist(CANARY_DISK, internal=False),
+            {
+                "Containers": [
+                    "not-a-dict",
+                    {"ContainerReference": "disk98", "Volumes": "not-a-list"},
+                    {
+                        "ContainerReference": CANARY_CONTAINER,
+                        "Volumes": [
+                            "bad-volume",
+                            {
+                                "VolumeDevice": CANARY_DISK,
+                                "FileVault": True,
+                                "Encryption": True,
+                                "Locked": False,
+                            },
+                        ],
+                    },
+                ]
+            },
+            None,
+            "encrypted",
+            "encrypted",
+        ),
+        (
+            "external-apfs-duplicate-volume-fails-closed",
+            _info_plist(CANARY_DISK, internal=False),
+            {
+                "Containers": [
+                    {
+                        "ContainerReference": CANARY_CONTAINER,
+                        "Volumes": [
+                            {
+                                "DeviceIdentifier": CANARY_DISK,
+                                "FileVault": True,
+                                "Encryption": True,
+                            },
+                            {
+                                "DeviceIdentifier": CANARY_DISK,
+                                "FileVault": True,
+                                "Encryption": True,
+                            },
+                        ],
+                    }
+                ]
+            },
+            None,
+            "unknown",
+            "unavailable",
+        ),
+        (
             "external-exfat-unencrypted",
             _info_plist(CANARY_DISK, internal=False, fs_type="exfat", container=None),
             None,
@@ -889,6 +973,97 @@ def test_evaluate_diskutil_encryption_table(
     fde = se.VolumeEncryption(*fdesetup) if fdesetup is not None else None
     res = se.evaluate_diskutil_encryption(info, apfs, disk_id=CANARY_DISK, fdesetup=fde)
     assert (res.state, res.reason) == (expected_state, expected_reason), case
+    rendered = f"{res!r} {se.format_volume_encryption(res)}"
+    for forbidden in (
+        CANARY_VOL_NAME,
+        CANARY_MOUNT,
+        CANARY_DISK,
+        CANARY_CONTAINER,
+        CANARY_UUID,
+        CANARY_SERIAL,
+    ):
+        assert forbidden not in rendered
+
+
+@pytest.mark.parametrize(
+    ("target", "field", "bad_value"),
+    [
+        *(
+            ("apfs_volume", field, bad)
+            for field in (
+                "Locked",
+                "DecryptionInProgress",
+                "EncryptionInProgress",
+                "CryptoMigrationOn",
+            )
+            for bad in ("true", "false", 1, 0, None, [])
+        ),
+        *(
+            ("apfs_info", field, bad)
+            for field in (
+                "Locked",
+                "DecryptionInProgress",
+                "EncryptionInProgress",
+                "CryptoMigrationOn",
+            )
+            for bad in ("true", 1, None)
+        ),
+        *(
+            ("non_apfs_info", field, bad)
+            for field in (
+                "Locked",
+                "DecryptionInProgress",
+                "EncryptionInProgress",
+                "CryptoMigrationOn",
+            )
+            for bad in ("true", 1, None)
+        ),
+        *(
+            ("apfs_volume", "ConversionProgress", bad)
+            for bad in (True, False, "100", "75", None, float("nan"), float("inf"))
+        ),
+        ("non_apfs_info", "ConversionProgress", True),
+        ("apfs_volume", "FileVault", None),
+        ("apfs_volume", "Encryption", None),
+        ("apfs_volume", "Encryption", 1),
+        ("apfs_volume", "Encrypted", "true"),
+        ("apfs_info", "Internal", None),
+        ("apfs_info", "Internal", "false"),
+        ("non_apfs_info", "CoreStorageEncrypted", 1),
+    ],
+)
+def test_evaluate_diskutil_encryption_malformed_types_never_encrypted(
+    target, field, bad_value
+):
+    from nm_core import storage_encryption as se
+
+    fdesetup = se.VolumeEncryption("encrypted", "encrypted")
+    if target == "apfs_volume":
+        info = _info_plist(CANARY_DISK, internal=False)
+        apfs = _apfs_plist(
+            CANARY_DISK,
+            filevault=True,
+            encryption=True,
+            extra={field: bad_value},
+        )
+    elif target == "apfs_info":
+        info = _info_plist(CANARY_DISK, internal=False, extra={field: bad_value})
+        apfs = _apfs_plist(CANARY_DISK, filevault=True, encryption=True)
+    else:
+        info = _info_plist(
+            CANARY_DISK,
+            internal=False,
+            fs_type="hfs",
+            container=None,
+            extra={"CoreStorageEncrypted": True, field: bad_value},
+        )
+        apfs = None
+
+    res = se.evaluate_diskutil_encryption(
+        info, apfs, disk_id=CANARY_DISK, fdesetup=fdesetup
+    )
+    assert res.state != "encrypted"
+    assert (res.state, res.reason) == ("unknown", "unavailable")
     rendered = f"{res!r} {se.format_volume_encryption(res)}"
     for forbidden in (
         CANARY_VOL_NAME,
@@ -1377,12 +1552,23 @@ def test_agent_status_reports_safe_personal_capture_state_without_leaks(
     tmp_path, monkeypatch
 ):
     from nm_core import storage_encryption as se
+    from nm_svc_agent import main_service
 
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path / "data"))
     zeta_home = Path(zeta_environment(tmp_path / "data")["ZETA_HOME"])
     zeta_home.mkdir(parents=True)
 
+    reader_threads: list[int] = []
+    real_reader = main_service.provisioned_personal_capture_state
+
+    def spy_reader(path: Path):
+        reader_threads.append(threading.get_ident())
+        return real_reader(path)
+
+    monkeypatch.setattr(main_service, "provisioned_personal_capture_state", spy_reader)
+
     async def check():
+        loop_thread = threading.get_ident()
         _, _, client, _ = await mounted()
         try:
             # Absent AGENTS.md -> disabled.
@@ -1412,6 +1598,14 @@ def test_agent_status_reports_safe_personal_capture_state_without_leaks(
             )
             r2 = (await client.get("/agent/api/status")).json()
             assert r2["personal_capture"] == {"automatic": True, "state": "enabled"}
+
+            # Unrecognized AGENTS.md -> unknown.
+            (zeta_home / "AGENTS.md").write_text("corrupted rules", encoding="utf-8")
+            r3 = (await client.get("/agent/api/status")).json()
+            assert r3["personal_capture"] == {"automatic": None, "state": "unknown"}
+
+            assert len(reader_threads) == 4
+            assert all(tid != loop_thread for tid in reader_threads)
         finally:
             await client.aclose()
 

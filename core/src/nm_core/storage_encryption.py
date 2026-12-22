@@ -11,6 +11,7 @@ disabled unless both volumes are verified encrypted.
 
 from __future__ import annotations
 
+import math
 import os
 import plistlib
 import re
@@ -31,6 +32,12 @@ _PRE_S5_AUTO_CAPTURE_MARKER = "are the ordinary automatic capture source"
 
 _DISK_NODE_RE = re.compile(r"^/dev/(disk[0-9]+(?:s[0-9]+)*)$")
 _CONTAINER_RE = re.compile(r"^disk[0-9]+$")
+_CONVERSION_BOOL_KEYS = (
+    "Locked",
+    "DecryptionInProgress",
+    "EncryptionInProgress",
+    "CryptoMigrationOn",
+)
 _UNENCRYPTED_FS = frozenset({"exfat", "msdos", "fat32", "hfs", "ntfs", "udf"})
 _SUBPROCESS_TIMEOUT = 10
 _MAX_SUBPROCESS_BYTES = 2 * 1024 * 1024
@@ -140,32 +147,57 @@ def parse_fdesetup_status(stdout: str) -> VolumeEncryption:
     return VolumeEncryption("unknown", "unavailable")
 
 
-def _conversion_state(mapping: dict[str, Any]) -> VolumeEncryption | None:
-    if mapping.get("Locked") is True:
-        return VolumeEncryption("unknown", "unavailable")
-    if mapping.get("DecryptionInProgress") is True:
-        return VolumeEncryption("unencrypted", "decryption_in_progress")
-    if (
-        mapping.get("CryptoMigrationOn") is True
-        or mapping.get("EncryptionInProgress") is True
-    ):
-        return VolumeEncryption("unencrypted", "encryption_in_progress")
-    progress = mapping.get("ConversionProgress")
-    if progress is not None:
-        if type(progress) not in (int, float):
-            return VolumeEncryption("unknown", "unavailable")
-        if progress < 100:
-            return VolumeEncryption("unencrypted", "encryption_in_progress")
-    return None
-
-
 def _strict_bool_or_none(mapping: dict[str, Any], key: str) -> tuple[bool, bool | None]:
-    if key not in mapping or mapping[key] is None:
+    if key not in mapping:
         return True, None
     value = mapping[key]
     if type(value) is bool:
         return True, value
     return False, None
+
+
+def _conversion_progress_state(mapping: dict[str, Any]) -> VolumeEncryption | None:
+    if "ConversionProgress" not in mapping:
+        return None
+    progress = mapping["ConversionProgress"]
+    if type(progress) not in (int, float) or not math.isfinite(progress):
+        return VolumeEncryption("unknown", "unavailable")
+    if progress < 100:
+        return VolumeEncryption("unencrypted", "encryption_in_progress")
+    return None
+
+
+def _conversion_state(mapping: dict[str, Any]) -> VolumeEncryption | None:
+    flags: dict[str, bool | None] = {}
+    for key in _CONVERSION_BOOL_KEYS:
+        ok, value = _strict_bool_or_none(mapping, key)
+        if not ok:
+            return VolumeEncryption("unknown", "unavailable")
+        flags[key] = value
+    progress = _conversion_progress_state(mapping)
+    if progress is not None and progress.state == "unknown":
+        return progress
+    if flags["Locked"] is True:
+        return VolumeEncryption("unknown", "unavailable")
+    if flags["DecryptionInProgress"] is True:
+        return VolumeEncryption("unencrypted", "decryption_in_progress")
+    if flags["CryptoMigrationOn"] is True or flags["EncryptionInProgress"] is True:
+        return VolumeEncryption("unencrypted", "encryption_in_progress")
+    return progress
+
+
+def _matching_container_volumes(container: Any, disk_id: str) -> list[dict[str, Any]]:
+    if not isinstance(container, dict):
+        return []
+    volumes = container.get("Volumes")
+    if not isinstance(volumes, list):
+        return []
+    return [
+        volume
+        for volume in volumes
+        if isinstance(volume, dict)
+        and (volume.get("DeviceIdentifier") or volume.get("VolumeDevice")) == disk_id
+    ]
 
 
 def _find_apfs_volume(apfs: Any, disk_id: str) -> dict[str, Any] | None:
@@ -176,17 +208,7 @@ def _find_apfs_volume(apfs: Any, disk_id: str) -> dict[str, Any] | None:
         return None
     matches: list[dict[str, Any]] = []
     for container in containers:
-        if not isinstance(container, dict):
-            continue
-        volumes = container.get("Volumes")
-        if not isinstance(volumes, list):
-            continue
-        for volume in volumes:
-            if not isinstance(volume, dict):
-                continue
-            vol_id = volume.get("DeviceIdentifier") or volume.get("VolumeDevice")
-            if vol_id == disk_id:
-                matches.append(volume)
+        matches.extend(_matching_container_volumes(container, disk_id))
     return matches[0] if len(matches) == 1 else None
 
 
@@ -263,8 +285,8 @@ def evaluate_diskutil_encryption(
     """Evaluate parsed `diskutil` plists (and `fdesetup` for internal volumes)."""
     if not isinstance(info, dict) or info.get("DeviceIdentifier") != disk_id:
         return VolumeEncryption("unknown", "unavailable")
-    internal = info.get("Internal")
-    if internal is not None and type(internal) is not bool:
+    ok, internal = _strict_bool_or_none(info, "Internal")
+    if not ok:
         return VolumeEncryption("unknown", "unavailable")
     result = (
         _evaluate_apfs_volume(info, apfs, disk_id)

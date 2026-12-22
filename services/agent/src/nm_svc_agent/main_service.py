@@ -495,7 +495,7 @@ class MainThreadService:
             "status": status,
             "zeta_revision": self.revision,
             "channels": {"imessage": self.imessage.status()},
-            "personal_capture": _personal_capture_status(),
+            "personal_capture": await asyncio.to_thread(_personal_capture_status),
             "resident": {
                 "controllers": int(connected) + int(second),
                 "controller_limit": 2,
