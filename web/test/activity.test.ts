@@ -3,7 +3,7 @@ import { kindLabel } from '../src/activityKinds'
 import { diffLines } from '../src/highlight'
 import { listSkips, stepTo } from '../src/ListDetail'
 import { applyChanges, selectRow } from '../src/urlParams'
-import { kindUnder, mergeNewest, prTab, readFilters, seekMore, timeline } from '../src/pages/activity'
+import { isBoardContext, isPageContext, kindUnder, mergeNewest, prTab, readFilters, seekMore, timeline } from '../src/pages/activity'
 import { listStep } from '../src/ui'
 import { replaceGlobals } from './globals'
 
@@ -185,4 +185,88 @@ test('activity kind labels include the documents reminder and failure kinds', ()
   expect(kindLabel('document_failed')).toBe('document failed')
   expect(kindLabel('expiry_due')).toBe('document expiry due')
   expect(kindLabel('tax_packet_due')).toBe('tax packet due')
+})
+
+test('activity kind labels cover all nine page and board kinds', () => {
+  expect([
+    kindLabel('page_published'), kindLabel('page_updated'), kindLabel('page_restored'), kindLabel('page_noted'),
+    kindLabel('board_created'), kindLabel('board_renamed'), kindLabel('board_updated'), kindLabel('board_trashed'), kindLabel('board_restored'),
+  ]).toEqual([
+    'page published', 'page updated', 'page restored', 'page note',
+    'board created', 'board renamed', 'board updated', 'board trashed', 'board restored',
+  ])
+})
+
+const hex32 = '0123456789abcdef0123456789abcdef'
+const opHex32 = 'fedcba9876543210fedcba9876543210'
+const iso = '2026-12-22T12:34:56.123456Z'
+
+const samplePage = {
+  id: hex32, title: 'release notes', subtitle: 'weekly summary', kind: 'report' as const,
+  cover_url: `/artifacts/api/pages/${hex32}/cover`, tags: ['ops', 'weekly-2026'],
+  duration_sec: 125, reading_time_min: 4, author: 'alice',
+  series: { slug: 'weekly-notes', title: 'Weekly Notes', position: 2 },
+  version: 3, updated_at: iso, url: `https://pages.example.test/p/${hex32}/`,
+}
+
+test('isPageContext validates live/revoked variants, exact kind/change pairs, Unicode bounds, and rejects malformed replies', () => {
+  const pageEvent = (kind: string) => ({ source: 'neenmachine', kind })
+  expect(isPageContext({ type: 'neenmachine_page_live', page: samplePage, change: { type: 'published', version: 1, object_title: 'release notes' } }, pageEvent('page_published'))).toBe(true)
+  expect(isPageContext({ type: 'neenmachine_page_live', page: { ...samplePage, cover_url: null, subtitle: null, kind: null, tags: [], duration_sec: null, reading_time_min: null, author: null, series: null }, change: { type: 'updated', version: 2, object_title: 'release notes' } }, pageEvent('page_updated'))).toBe(true)
+  expect(isPageContext({ type: 'neenmachine_page_live', page: samplePage, change: { type: 'restored', version: 3, restored_from: 1, object_title: 'release notes' } }, pageEvent('page_restored'))).toBe(true)
+  // Worst valid 4000-scalar 4-byte Unicode note body + 200-scalar title stays under 20,480 canonical UTF-8 bytes.
+  const maxBody = '😀'.repeat(4000)
+  const maxTitle = '🚀'.repeat(200)
+  expect(isPageContext({
+    type: 'neenmachine_page_live', page: samplePage,
+    change: { type: 'noted', version: 3, object_title: maxTitle, note_id: 9, body: maxBody, live: true, resolved: false },
+  }, pageEvent('page_noted'))).toBe(true)
+  expect(isPageContext({
+    type: 'neenmachine_page_live', page: samplePage,
+    change: { type: 'noted', version: 3, object_title: 'release notes', note_id: 9, body: 'line 1\n\tline 2', live: false, resolved: null },
+  }, pageEvent('page_noted'))).toBe(true)
+  expect(isPageContext({
+    type: 'neenmachine_page_revoked', page: null,
+    change: { type: 'noted', version: 3, object_title: 'release notes', note_id: 9, body: 'kept after revoke', live: false, resolved: null },
+  }, pageEvent('page_noted'))).toBe(true)
+
+  // Reject kind/change mismatch, revoked live note, live/resolved invariant violations, overlong cover_url, bad URLs, extra keys, and over-limit body.
+  expect(isPageContext({ type: 'neenmachine_page_live', page: samplePage, change: { type: 'updated', version: 1, object_title: 'release notes' } }, pageEvent('page_published'))).toBe(false)
+  expect(isPageContext({ type: 'neenmachine_page_revoked', page: null, change: { type: 'noted', version: 1, object_title: 'release notes', note_id: 1, body: 'x', live: true, resolved: false } }, pageEvent('page_noted'))).toBe(false)
+  expect(isPageContext({ type: 'neenmachine_page_live', page: samplePage, change: { type: 'noted', version: 1, object_title: 'release notes', note_id: 1, body: 'x', live: true, resolved: null } }, pageEvent('page_noted'))).toBe(false)
+  expect(isPageContext({ type: 'neenmachine_page_live', page: samplePage, change: { type: 'noted', version: 1, object_title: 'release notes', note_id: 1, body: 'x', live: false, resolved: true } }, pageEvent('page_noted'))).toBe(false)
+  expect(isPageContext({ type: 'neenmachine_page_live', page: { ...samplePage, cover_url: `/${'a'.repeat(2048)}` }, change: { type: 'published', version: 1, object_title: 'release notes' } }, pageEvent('page_published'))).toBe(false)
+  expect(isPageContext({ type: 'neenmachine_page_live', page: { ...samplePage, cover_url: 'javascript:alert(1)' }, change: { type: 'published', version: 1, object_title: 'release notes' } }, pageEvent('page_published'))).toBe(false)
+  expect(isPageContext({ type: 'neenmachine_page_live', page: { ...samplePage, cover_url: '//evil.example/a.png' }, change: { type: 'published', version: 1, object_title: 'release notes' } }, pageEvent('page_published'))).toBe(false)
+  expect(isPageContext({ type: 'neenmachine_page_live', page: { ...samplePage, url: 'https://pages.example.test/p/other/' }, change: { type: 'published', version: 1, object_title: 'release notes' } }, pageEvent('page_published'))).toBe(false)
+  expect(isPageContext({ type: 'neenmachine_page_live', page: samplePage, change: { type: 'noted', version: 1, object_title: 'release notes', note_id: 1, body: '😀'.repeat(4001), live: true, resolved: false } }, pageEvent('page_noted'))).toBe(false)
+  expect(isPageContext({ type: 'neenmachine_page_live', page: samplePage, change: { type: 'published', version: 1, object_title: 'release notes' }, author: { name: 'alice', login: null } }, pageEvent('page_published'))).toBe(false)
+  expect(isPageContext({ type: 'neenmachine_page_revoked', page: samplePage, change: { type: 'published', version: 1, object_title: 'release notes' } }, pageEvent('page_published'))).toBe(false)
+})
+
+test('isBoardContext validates live/trashed/purged variants, exact URLs, revision rules, and UTF-8 bounds', () => {
+  const boardEvent = (kind: string) => ({ source: 'neenmachine', kind })
+  const liveBoard = {
+    id: hex32, title: 'architecture', revision: 4, updated_at: iso,
+    url: `/board/${hex32}`, render_url: `/board/api/boards/${hex32}/render.png?revision=4`,
+  }
+  const trashedBoard = {
+    id: hex32, title: 'architecture', revision: 4, updated_at: iso,
+    url: '/board/trash', render_url: null,
+  }
+  expect(isBoardContext({ type: 'neenmachine_board_live', board: liveBoard, change: { type: 'created', revision: 0, object_title: 'architecture' } }, boardEvent('board_created'))).toBe(true)
+  expect(isBoardContext({ type: 'neenmachine_board_live', board: liveBoard, change: { type: 'renamed', revision: 2, object_title: 'architecture' } }, boardEvent('board_renamed'))).toBe(true)
+  expect(isBoardContext({ type: 'neenmachine_board_live', board: liveBoard, change: { type: 'updated', revision: 4, operation_id: opHex32, object_title: 'architecture', change_summary: '😀'.repeat(500) } }, boardEvent('board_updated'))).toBe(true)
+  expect(isBoardContext({ type: 'neenmachine_board_trashed', board: trashedBoard, change: { type: 'trashed', revision: 4, object_title: 'architecture' } }, boardEvent('board_trashed'))).toBe(true)
+  expect(isBoardContext({ type: 'neenmachine_board_purged', board: null, change: { type: 'restored', revision: 4, object_title: 'architecture' } }, boardEvent('board_restored'))).toBe(true)
+
+  // Reject wrong created revision, wrong URLs, trashed with render_url, kind mismatch, >2000-byte summary, and extra keys.
+  expect(isBoardContext({ type: 'neenmachine_board_live', board: liveBoard, change: { type: 'created', revision: 1, object_title: 'architecture' } }, boardEvent('board_created'))).toBe(false)
+  expect(isBoardContext({ type: 'neenmachine_board_live', board: { ...liveBoard, render_url: `/board/api/boards/${hex32}/render.png?revision=3` }, change: { type: 'renamed', revision: 4, object_title: 'architecture' } }, boardEvent('board_renamed'))).toBe(false)
+  expect(isBoardContext({ type: 'neenmachine_board_trashed', board: { ...trashedBoard, url: `/board/${hex32}` }, change: { type: 'trashed', revision: 4, object_title: 'architecture' } }, boardEvent('board_trashed'))).toBe(false)
+  expect(isBoardContext({ type: 'neenmachine_board_trashed', board: { ...trashedBoard, render_url: liveBoard.render_url }, change: { type: 'trashed', revision: 4, object_title: 'architecture' } }, boardEvent('board_trashed'))).toBe(false)
+  expect(isBoardContext({ type: 'neenmachine_board_live', board: liveBoard, change: { type: 'updated', revision: 4, operation_id: opHex32, object_title: 'architecture', change_summary: '😀'.repeat(501) } }, boardEvent('board_updated'))).toBe(false)
+  expect(isBoardContext({ type: 'neenmachine_board_live', board: liveBoard, change: { type: 'renamed', revision: 4, object_title: 'architecture' } }, boardEvent('board_updated'))).toBe(false)
+  expect(isBoardContext({ type: 'neenmachine_board_purged', board: liveBoard, change: { type: 'trashed', revision: 4, object_title: 'architecture' } }, boardEvent('board_trashed'))).toBe(false)
+  expect(isBoardContext({ type: 'neenmachine_board_purged', board: null, change: { type: 'trashed', revision: 4, object_title: 'architecture' }, extra: true }, boardEvent('board_trashed'))).toBe(false)
 })
