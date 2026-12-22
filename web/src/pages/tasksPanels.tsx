@@ -208,7 +208,7 @@ function ProjectOverview({ project, reload, focus }: { project: Project; reload:
       </Link></li>)}
     </ul> : <p className="text-muted mt-[1.25rem] mb-0 mx-0">no arcs yet.</p>}
     {content.arcs.total > content.arcs.items.length && <p className="text-muted m-0 text-2xs/[15px]">showing {content.arcs.items.length} of {content.arcs.total} arcs.</p>}
-    <div className="tasks-section-heading mt-[1.75rem] flex items-center justify-between gap-[12px] border-b border-line-soft [&>h3]:my-0!"><h3>unassigned tickets</h3><Link className="pointer-coarse:inline-flex pointer-coarse:box-border pointer-coarse:min-w-(--spacing-target-coarse) pointer-coarse:min-h-(--spacing-target-coarse) pointer-coarse:items-center pointer-coarse:justify-center" to={`/tasks?view=tickets&project=${encodeURIComponent(project.key)}&arc=none`}>view all</Link></div>
+    <div className="tasks-section-heading mt-[1.75rem] flex items-center justify-between gap-[12px] border-b border-line-soft [&>h3]:my-0!"><h3>unassigned tickets</h3>{!!unassigned?.items.length && <Link className="pointer-coarse:inline-flex pointer-coarse:box-border pointer-coarse:min-w-(--spacing-target-coarse) pointer-coarse:min-h-(--spacing-target-coarse) pointer-coarse:items-center pointer-coarse:justify-center" to={`/tasks?view=tickets&project=${encodeURIComponent(project.key)}&arc=none`}>view all</Link>}</div>
     {unassigned?.items.length ? <ul className="tasks-nested-list m-0 list-none p-0 [&>li+li]:border-t [&>li+li]:border-line-soft [&_a]:flex [&_a]:items-center [&_a]:min-w-0 [&_a]:min-h-[36px] [&_a]:gap-[8px] [&_a]:px-[2px] [&_a]:py-[4px] [&_a]:text-inherit [&_a]:no-underline [&_a]:hover:bg-hover [&_a]:focus-visible:outline-offset-[-2px] [&_.row-title]:min-w-0 [&_.row-title]:wrap-anywhere pointer-coarse:[&_a]:min-h-(--spacing-target-coarse)">
       {unassigned.items.map((ticket) => <li key={ticket.id}><Link to={`/tasks?view=tickets&project=${encodeURIComponent(project.key)}&arc=none&id=${encodeURIComponent(ticket.key)}`}>
         <StatusGlyph status={ticket.status} /><span className="font-mono text-2xs shrink-0 text-muted font-normal">{ticket.key}</span><span className="row-title wrap-anywhere">{ticket.title}</span>
@@ -220,7 +220,14 @@ function ProjectOverview({ project, reload, focus }: { project: Project; reload:
 
 function Progress({ arc }: { arc: Arc }) {
   const { done, total } = arc.progress
-  return <span className="inline-flex flex-wrap items-center gap-2 tabular-nums"><span>{done} / {total}</span>{total > 0 && <span className="w-12"><Meter label="tickets complete" value={done} max={total} warn={total + 1} danger={total + 1} /></span>}</span>
+  return <span className="inline-flex flex-wrap items-center gap-2 tabular-nums">
+    <span>{done} / {total}</span>
+    <span className="block w-12 dark:border dark:border-[color-mix(in_srgb,var(--color-muted)_55%,transparent)] dark:[&>[role=meter]]:bg-picked forced-colors:border-0">
+      {total > 0
+        ? <Meter label="tickets complete" value={done} max={total} warn={total + 1} danger={total + 1} />
+        : <span aria-hidden="true" className="block h-[.6rem] w-full min-w-0 bg-selected dark:bg-picked forced-colors:border" />}
+    </span>
+  </span>
 }
 
 function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: { project: Project; arcId: string; onBack: () => void; onMismatch: () => void; onChanged: () => void; onTrashed: (entry: TrashEntry) => void }) {
