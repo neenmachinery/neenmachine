@@ -86,6 +86,15 @@ const legacyRows = [
   { id: 'old-1', title: 'deploy review from last week with a long title that must wrap on a phone screen', running: false, updated_at: '2026-12-10T12:00:00Z', archived_at: null, preview: 'the deploy is **green**.' },
   { id: 'old-2', title: 'backup follow-up', running: false, updated_at: '2026-12-01T12:00:00Z', archived_at: '2026-12-02T12:00:00Z', preview: '' },
 ]
+// Matches `mcp_servers.listing` and `tests/test_native_agent_mcp.py` (`REVISION = "a" * 64`).
+const mcpList = {
+  revision: 'a'.repeat(64),
+  servers: [
+    { name: 'nm', reserved: true, enabled: true, trusted: true, status: 'ready', auth: 'none', oauth: false, transport: 'stdio', tool_count: 12, env: [], headers: [] },
+    { name: 'docs', reserved: false, enabled: true, trusted: true, status: 'ready', auth: 'none', oauth: false, transport: 'streamable-http', tool_count: 4, env: [], headers: ['Authorization'] },
+    { name: 'linear', reserved: false, enabled: true, trusted: true, status: 'unauthorized', auth: 'unauthorized', oauth: true, transport: 'streamable-http', tool_count: 0, env: [], headers: [] },
+  ],
+}
 
 let fx
 function reset(change = {}) {
@@ -174,6 +183,8 @@ async function api(req, res, url) {
   }
   if (path === '/status') return reply({ engine: 'ready', host_context: false })
   if (path === '/accounts') return reply({ resident_conversation_id: null, accounts: [], providers: [] })
+  if (path === '/mcp-servers') return reply(mcpList)
+  if (path === '/mcp-servers/sign-in') return reply({ state: 'idle' })
   return reply({ error: 'no fixture' }, 404)
 }
 
@@ -1056,7 +1067,7 @@ async function scenarios(browser, origin, viewport) {
     assert.match(info.descText, /^showing the newest 200 messages\./, 'newest-200 line is the search description')
   })
 
-  await step('jump-to-bottom button has an opaque background', async (page) => {
+  await step('jump-to-bottom button has an opaque background and never overlaps transcript text at 390', async (page) => {
     await history(page).evaluate((el) => { el.scrollTop = 0 })
     const jump = page.getByRole('button', { name: 'Jump to bottom' })
     await jump.waitFor()
@@ -1064,6 +1075,42 @@ async function scenarios(browser, origin, viewport) {
     assert.notEqual(bg, 'rgba(0, 0, 0, 0)', 'jump button background must not be transparent')
     assert.notEqual(bg, 'transparent', 'jump button background must not be transparent')
     assert.ok(!/^rgba\([^)]*,\s*0\s*\)$/.test(bg), `jump button background is opaque (${bg})`)
+    if (phone) {
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+      const box = await jump.boundingBox()
+      assert.ok(box && box.width >= 44 && box.height >= 44, `jump button is a 44x44 touch target (${box?.width}x${box?.height})`)
+      const measureOverlap = () => page.evaluate(() => {
+        const hist = document.querySelector('.agent-history')
+        const btn = document.querySelector('button[aria-label="Jump to bottom"]')
+        const h = hist.getBoundingClientRect()
+        const j = btn.getBoundingClientRect()
+        const overlaps = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+        const intersecting = []
+        for (const li of hist.querySelectorAll('ol > li')) {
+          const r = li.getBoundingClientRect()
+          const clipped = { left: Math.max(r.left, h.left), right: Math.min(r.right, h.right), top: Math.max(r.top, h.top), bottom: Math.min(r.bottom, h.bottom) }
+          if (clipped.bottom > clipped.top && clipped.right > clipped.left && overlaps(j, clipped)) {
+            intersecting.push({ text: li.textContent.trim().slice(0, 40), top: Math.round(clipped.top), bottom: Math.round(clipped.bottom) })
+          }
+        }
+        return { historyBottom: Math.round(h.bottom), jumpTop: Math.round(j.top), jumpBottom: Math.round(j.bottom), intersecting }
+      })
+      // At scrollTop = 0 and scrolled near the bottom where the last visible text is in view, the jump control cannot intersect transcript content.
+      const atTop = await measureOverlap()
+      assert.deepEqual(atTop.intersecting, [], `jump button (${atTop.jumpTop}..${atTop.jumpBottom}) overlaps transcript content at top (historyBottom=${atTop.historyBottom}): ${JSON.stringify(atTop.intersecting)}`)
+      assert.ok(atTop.jumpTop >= atTop.historyBottom - 1, `jump button top (${atTop.jumpTop}) must not intrude above transcript viewport bottom (${atTop.historyBottom})`)
+      await history(page).evaluate((el) => { el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - 60) })
+      await page.waitForTimeout(150)
+      await jump.waitFor()
+      const nearBottom = await measureOverlap()
+      assert.deepEqual(nearBottom.intersecting, [], `jump button (${nearBottom.jumpTop}..${nearBottom.jumpBottom}) overlaps last visible transcript text (historyBottom=${nearBottom.historyBottom}): ${JSON.stringify(nearBottom.intersecting)}`)
+      assert.ok(nearBottom.jumpTop >= nearBottom.historyBottom - 1, `jump button top (${nearBottom.jumpTop}) must not intrude above transcript viewport bottom (${nearBottom.historyBottom})`)
+      await jump.focus()
+      await page.keyboard.press('Enter')
+      await jump.waitFor({ state: 'detached' })
+      assert.ok(await gap(page) <= 2, `jump-to-bottom scrolled to bottom (${await gap(page)} px)`)
+      await focusIs(page, /^div message history/, 'jump-to-bottom returns focus to message history')
+    }
   })
 
   if (!phone) await step('a starting turn does not move the composer; copy shows on hover and keyboard focus', async (page) => {
@@ -1145,6 +1192,38 @@ async function scenarios(browser, origin, viewport) {
     await page.waitForFunction((isPhone) => isPhone
       ? document.activeElement?.getAttribute('aria-label') === 'agent panels'
       : document.activeElement?.textContent === 'legacy history', phone)
+    assert.deepEqual(fx.writes, [])
+  })
+
+  await step('tools panel (/agent?tools): opens via UI, validates panel, focus returns on close', async (page) => {
+    if (phone) {
+      await page.getByRole('button', { name: 'agent panels' }).focus()
+      await page.keyboard.press('Enter')
+      await page.getByRole('menuitem', { name: 'tools' }).focus()
+      await page.keyboard.press('Enter')
+    } else {
+      await page.getByRole('link', { name: 'tools' }).focus()
+      await page.keyboard.press('Enter')
+    }
+    await page.waitForFunction(() => document.activeElement?.id === 'agent-tools-title')
+    assert.equal(new URL(page.url()).searchParams.has('tools'), true, 'URL reflects /agent?tools')
+    assert.equal(await page.evaluate(() => getComputedStyle(document.activeElement).outlineOffset), '3px', 'tools heading ring keeps off its glyphs')
+    await page.getByRole('heading', { name: /tools\s+mcp servers/, level: 2 }).waitFor()
+    await page.getByRole('region', { name: 'mcp servers', exact: true }).waitFor()
+    await page.locator('li[data-server="nm"]').getByText('managed, read-only').waitFor()
+    assert.equal(await page.locator('li[data-server="nm"] button').count(), 0, 'nm is read-only with no action buttons')
+    await page.locator('li[data-server="docs"]').getByText('4 tools').waitFor()
+    await page.locator('li[data-server="docs"]').getByText('headers: Authorization').waitFor()
+    await page.locator('li[data-server="linear"]').getByText('oauth').waitFor()
+    assert.deepEqual(await overflow(page), [], 'tools panel overflow')
+    assert.deepEqual(await fonts(page), [], 'tools panel fonts')
+    const back = page.getByRole('button', { name: 'back to main agent' })
+    await back.focus()
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => !new URL(location.href).searchParams.has('tools'))
+    await page.waitForFunction((isPhone) => isPhone
+      ? document.activeElement?.getAttribute('aria-label') === 'agent panels'
+      : document.activeElement?.textContent === 'tools', phone)
     assert.deepEqual(fx.writes, [])
   })
 }
