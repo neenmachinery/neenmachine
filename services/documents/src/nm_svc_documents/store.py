@@ -21,11 +21,14 @@ from nm_core.config import data_dir
 from nm_core.db import BUSY_TIMEOUT, connect, transaction
 
 from .errors import (
+    PROCESSING_ERROR_CODES,
     DocumentNotFoundError,
     InvalidIntakeError,
+    JobConflictError,
     VaultCorruptionError,
     VaultNotReadyError,
     VersionConflictError,
+    is_retryable_error_code,
 )
 from .keychain import default_key_adapter
 from .keys import (
@@ -51,6 +54,8 @@ _LOG = logging.getLogger("nm_core.documents")
 
 SERVICE_NAME = "documents"
 MAX_DOCUMENT_BYTES = 25 * 1024 * 1024  # 25 MiB
+MAX_JOB_ATTEMPTS = 3
+RECOVERY_ERROR_CODE = "worker_interrupted"
 _READ_CHUNK_BYTES = 64 * 1024
 _MAX_SOURCE_REF_CHARS = 512
 
@@ -75,6 +80,7 @@ DOCUMENT_STATES: frozenset[str] = frozenset(
 )
 REVIEW_STATES: frozenset[str] = frozenset({"none", "pending", "reviewed"})
 JOB_STATES: frozenset[str] = frozenset({"pending", "running", "done", "failed"})
+_COMPLETION_DOCUMENT_STATES: frozenset[str] = frozenset({"ready", "needs_review"})
 
 _DOC_ID_RE = re.compile(r"^doc_[0-9a-f]{32}$")
 _ERROR_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -224,6 +230,39 @@ class JobRecord:
     updated_at: str
 
 
+@dataclass(frozen=True, slots=True)
+class ClaimedJob:
+    """Operational lease for one claimed processing job (content-free)."""
+
+    document_id: str
+    document_version: int
+    mime: str
+    attempts: int
+    started_at: str
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class RecoveredJob:
+    """Operational outcome for one orphaned running job repaired on restart."""
+
+    document_id: str
+    job_state: JobState
+    document_state: DocumentState
+    review_state: ReviewState
+    attempts: int
+    error_code: str
+
+
+@dataclass(frozen=True, slots=True)
+class JobFinishResult:
+    """Atomic document + job operational state after finish publish."""
+
+    document: DocumentSummary
+    job: JobRecord
+
+
 def _utc_now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
@@ -289,6 +328,49 @@ def _validate_error_code(
     ):
         raise ValueError("last_error_code must be a fixed snake_case code")
     return last_error_code
+
+
+def _validate_max_attempts(max_attempts: int) -> int:
+    if type(max_attempts) is not int or max_attempts < 1:
+        raise ValueError("max_attempts must be a positive integer")
+    return max_attempts
+
+
+def _validate_processing_error_code(error_code: str) -> str:
+    if type(error_code) is not str or error_code not in PROCESSING_ERROR_CODES:
+        raise ValueError("unsupported processing error code")
+    return error_code
+
+
+def _validate_completion_states(
+    state: DocumentState,
+    review_state: ReviewState,
+) -> tuple[DocumentState, ReviewState]:
+    if type(state) is not str or state not in _COMPLETION_DOCUMENT_STATES:
+        raise InvalidIntakeError("invalid_state")
+    expected_review: ReviewState = "none" if state == "ready" else "pending"
+    if type(review_state) is not str or review_state != expected_review:
+        raise InvalidIntakeError("invalid_review_state")
+    return state, review_state
+
+
+def _failure_target_states(
+    will_retry: bool,
+) -> tuple[JobState, DocumentState, ReviewState]:
+    if will_retry:
+        return "pending", "processing", "none"
+    return "failed", "failed", "pending"
+
+
+def _row_job(row: sqlite3.Row) -> JobRecord:
+    return JobRecord(
+        document_id=row["document_id"],
+        state=row["state"],
+        attempts=row["attempts"],
+        started_at=row["started_at"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -854,16 +936,350 @@ class DocumentStore:
                 "FROM document_jobs WHERE document_id = ?",
                 (doc_id,),
             ).fetchone()
-            if row is None:
-                return None
-            return JobRecord(
-                document_id=row["document_id"],
-                state=row["state"],
-                attempts=row["attempts"],
-                started_at=row["started_at"],
-                created_at=row["created_at"],
-                updated_at=row["updated_at"],
+            return _row_job(row) if row is not None else None
+
+    def _fetch_job_row(self, db: sqlite3.Connection, doc_id: str) -> sqlite3.Row:
+        row = db.execute(
+            "SELECT document_id, state, attempts, started_at, created_at, updated_at "
+            "FROM document_jobs WHERE document_id = ?",
+            (doc_id,),
+        ).fetchone()
+        if row is None:
+            raise JobConflictError()
+        return row
+
+    def _fetch_claimed_pair(
+        self,
+        db: sqlite3.Connection,
+        doc_id: str,
+        *,
+        expected_version: int,
+        expected_attempts: int,
+    ) -> tuple[sqlite3.Row, sqlite3.Row]:
+        doc_row = self._fetch_document_row(db, doc_id)
+        if doc_row["version"] != expected_version:
+            raise VersionConflictError()
+        job_row = self._fetch_job_row(db, doc_id)
+        if job_row["state"] != "running" or job_row["attempts"] != expected_attempts:
+            raise JobConflictError()
+        return doc_row, job_row
+
+    def claim_next_job(
+        self,
+        *,
+        max_attempts: int = MAX_JOB_ATTEMPTS,
+    ) -> ClaimedJob | None:
+        """Atomically claim the oldest pending job under BEGIN IMMEDIATE.
+
+        Enforces one active running job at a time: returns None when another job
+        is already running or no eligible pending job exists.
+        """
+        validated_max = _validate_max_attempts(max_attempts)
+        with closing(self._connect()) as db:
+            self._require_ready_cipher(db)
+            with transaction(db, write=True):
+                active = db.execute(
+                    "SELECT 1 FROM document_jobs WHERE state = 'running' LIMIT 1"
+                ).fetchone()
+                if active is not None:
+                    return None
+                row = db.execute(
+                    """
+                    SELECT j.document_id, j.attempts, j.created_at, d.version, d.mime
+                    FROM document_jobs AS j
+                    JOIN documents AS d ON d.id = j.document_id
+                    WHERE j.state = 'pending' AND j.attempts < ?
+                    ORDER BY j.created_at ASC, j.rowid ASC, j.document_id ASC
+                    LIMIT 1
+                    """,
+                    (validated_max,),
+                ).fetchone()
+                if row is None:
+                    return None
+                now = _utc_now()
+                next_attempts = row["attempts"] + 1
+                cursor = db.execute(
+                    """
+                    UPDATE document_jobs
+                    SET state = 'running', attempts = ?, started_at = ?, updated_at = ?
+                    WHERE document_id = ? AND state = 'pending' AND attempts = ?
+                    """,
+                    (
+                        next_attempts,
+                        now,
+                        now,
+                        row["document_id"],
+                        row["attempts"],
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    raise JobConflictError()
+                claimed = ClaimedJob(
+                    document_id=row["document_id"],
+                    document_version=row["version"],
+                    mime=row["mime"],
+                    attempts=next_attempts,
+                    started_at=now,
+                    created_at=row["created_at"],
+                    updated_at=now,
+                )
+        _LOG.info(
+            "documents: job_claimed doc_id=%s attempt=%d",
+            claimed.document_id,
+            claimed.attempts,
+        )
+        return claimed
+
+    def recover_running_jobs(
+        self,
+        *,
+        max_attempts: int = MAX_JOB_ATTEMPTS,
+    ) -> tuple[RecoveredJob, ...]:
+        """Atomically repair orphaned running jobs on startup/restart.
+
+        Jobs below `max_attempts` return to `pending` (`documents.state='processing'`);
+        jobs at or above `max_attempts` transition to terminal `failed`
+        (`documents.state='failed'`, `review_state='pending'`). Records only the
+        fixed content-free code `worker_interrupted`.
+        """
+        validated_max = _validate_max_attempts(max_attempts)
+        recovered: list[RecoveredJob] = []
+        with closing(self._connect()) as db, transaction(db, write=True):
+            rows = db.execute(
+                """
+                SELECT j.document_id, j.attempts
+                FROM document_jobs AS j
+                JOIN documents AS d ON d.id = j.document_id
+                WHERE j.state = 'running'
+                ORDER BY j.created_at ASC, j.rowid ASC, j.document_id ASC
+                """
+            ).fetchall()
+            if not rows:
+                return ()
+            now = _utc_now()
+            for row in rows:
+                doc_id = row["document_id"]
+                attempts = row["attempts"]
+                will_retry = attempts < validated_max
+                next_job_state, next_doc_state, next_review_state = (
+                    _failure_target_states(will_retry)
+                )
+                doc_cursor = db.execute(
+                    """
+                    UPDATE documents
+                    SET state = ?, review_state = ?, last_error_code = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        next_doc_state,
+                        next_review_state,
+                        RECOVERY_ERROR_CODE,
+                        now,
+                        doc_id,
+                    ),
+                )
+                if doc_cursor.rowcount != 1:
+                    raise DocumentNotFoundError()
+                job_cursor = db.execute(
+                    """
+                    UPDATE document_jobs
+                    SET state = ?, started_at = NULL, updated_at = ?
+                    WHERE document_id = ? AND state = 'running' AND attempts = ?
+                    """,
+                    (next_job_state, now, doc_id, attempts),
+                )
+                if job_cursor.rowcount != 1:
+                    raise JobConflictError()
+                recovered.append(
+                    RecoveredJob(
+                        document_id=doc_id,
+                        job_state=next_job_state,
+                        document_state=next_doc_state,
+                        review_state=next_review_state,
+                        attempts=attempts,
+                        error_code=RECOVERY_ERROR_CODE,
+                    )
+                )
+        for item in recovered:
+            _LOG.warning(
+                "documents: job_recovered doc_id=%s job_state=%s document_state=%s "
+                "attempts=%d error_code=%s",
+                item.document_id,
+                item.job_state,
+                item.document_state,
+                item.attempts,
+                item.error_code,
             )
+        return tuple(recovered)
+
+    def complete_job(
+        self,
+        doc_id: str,
+        *,
+        expected_version: int,
+        expected_attempts: int,
+        metadata: dict[str, Any],
+        text: str,
+        state: DocumentState,
+        review_state: ReviewState,
+    ) -> JobFinishResult:
+        """Atomically CAS-update encrypted text+metadata, document state/version, and job=done."""
+        if type(expected_version) is not int or expected_version < 1:
+            raise VersionConflictError()
+        if type(expected_attempts) is not int or expected_attempts < 1:
+            raise JobConflictError()
+        validated_state, validated_review = _validate_completion_states(
+            state, review_state
+        )
+        encode_metadata(metadata)
+        encode_text(text)
+
+        with closing(self._connect()) as db:
+            cipher = self._require_ready_cipher(db)
+            with transaction(db, write=True):
+                row, _job_row = self._fetch_claimed_pair(
+                    db,
+                    doc_id,
+                    expected_version=expected_version,
+                    expected_attempts=expected_attempts,
+                )
+                original, _cur_meta, _cur_text = cipher.open_document(
+                    _row_sealed(row), doc_id=row["id"], version=row["version"]
+                )
+                next_version = expected_version + 1
+                resealed = cipher.seal_document(
+                    doc_id=doc_id,
+                    version=next_version,
+                    original=original,
+                    metadata=metadata,
+                    text=text,
+                )
+                assert resealed.text is not None
+                now = _utc_now()
+                doc_cursor = db.execute(
+                    """
+                    UPDATE documents
+                    SET state = ?, review_state = ?, updated_at = ?, version = ?,
+                        ciphertext_size = ?, wrapped_dek = ?, wrap_nonce = ?,
+                        original_nonce = ?, original_ciphertext = ?,
+                        metadata_nonce = ?, metadata_ciphertext = ?,
+                        text_nonce = ?, text_ciphertext = ?,
+                        last_error_code = NULL
+                    WHERE id = ? AND version = ?
+                    """,
+                    (
+                        validated_state,
+                        validated_review,
+                        now,
+                        next_version,
+                        len(resealed.original.ciphertext),
+                        resealed.wrapped_dek.ciphertext,
+                        resealed.wrapped_dek.nonce,
+                        resealed.original.nonce,
+                        resealed.original.ciphertext,
+                        resealed.metadata.nonce,
+                        resealed.metadata.ciphertext,
+                        resealed.text.nonce,
+                        resealed.text.ciphertext,
+                        doc_id,
+                        expected_version,
+                    ),
+                )
+                if doc_cursor.rowcount != 1:
+                    raise VersionConflictError()
+                job_cursor = db.execute(
+                    """
+                    UPDATE document_jobs
+                    SET state = 'done', started_at = NULL, updated_at = ?
+                    WHERE document_id = ? AND state = 'running' AND attempts = ?
+                    """,
+                    (now, doc_id, expected_attempts),
+                )
+                if job_cursor.rowcount != 1:
+                    raise JobConflictError()
+                return JobFinishResult(
+                    document=_row_summary(self._fetch_document_row(db, doc_id)),
+                    job=_row_job(self._fetch_job_row(db, doc_id)),
+                )
+
+    def fail_job(
+        self,
+        doc_id: str,
+        *,
+        expected_version: int,
+        expected_attempts: int,
+        error_code: str,
+        retryable: bool,
+        max_attempts: int = MAX_JOB_ATTEMPTS,
+    ) -> JobFinishResult:
+        """Atomically publish a retryable requeue or terminal failure for a running job."""
+        if type(expected_version) is not int or expected_version < 1:
+            raise VersionConflictError()
+        if type(expected_attempts) is not int or expected_attempts < 1:
+            raise JobConflictError()
+        if type(retryable) is not bool:
+            raise ValueError("retryable must be a bool")
+        validated_error = _validate_processing_error_code(error_code)
+        validated_max = _validate_max_attempts(max_attempts)
+
+        with closing(self._connect()) as db, transaction(db, write=True):
+            _doc_row, job_row = self._fetch_claimed_pair(
+                db,
+                doc_id,
+                expected_version=expected_version,
+                expected_attempts=expected_attempts,
+            )
+            will_retry = (
+                retryable
+                and is_retryable_error_code(validated_error)
+                and job_row["attempts"] < validated_max
+            )
+            next_job_state, next_doc_state, next_review_state = _failure_target_states(
+                will_retry
+            )
+            now = _utc_now()
+            doc_cursor = db.execute(
+                """
+                UPDATE documents
+                SET state = ?, review_state = ?, last_error_code = ?, updated_at = ?
+                WHERE id = ? AND version = ?
+                """,
+                (
+                    next_doc_state,
+                    next_review_state,
+                    validated_error,
+                    now,
+                    doc_id,
+                    expected_version,
+                ),
+            )
+            if doc_cursor.rowcount != 1:
+                raise VersionConflictError()
+            job_cursor = db.execute(
+                """
+                UPDATE document_jobs
+                SET state = ?, started_at = NULL, updated_at = ?
+                WHERE document_id = ? AND state = 'running' AND attempts = ?
+                """,
+                (next_job_state, now, doc_id, expected_attempts),
+            )
+            if job_cursor.rowcount != 1:
+                raise JobConflictError()
+            result = JobFinishResult(
+                document=_row_summary(self._fetch_document_row(db, doc_id)),
+                job=_row_job(self._fetch_job_row(db, doc_id)),
+            )
+
+        _LOG.warning(
+            "documents: job_failed doc_id=%s error_code=%s job_state=%s "
+            "document_state=%s attempts=%d",
+            result.document.id,
+            validated_error,
+            result.job.state,
+            result.document.state,
+            result.job.attempts,
+        )
+        return result
 
     def open_document(self, doc_id: str) -> DocumentRecord:
         """Decrypt all fields of a document atomically; fail closed on any tampering."""

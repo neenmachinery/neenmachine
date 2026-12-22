@@ -54,6 +54,27 @@ OCR_CHILD_ERROR_CODES = frozenset(
     }
 )
 OCR_ERROR_CODES = OCR_CHILD_ERROR_CODES | frozenset({"ocr_worker_failed"})
+TERMINAL_OCR_ERROR_CODES = frozenset(
+    {
+        "unsupported_mime",
+        "password_protected_pdf",
+        "corrupt_pdf",
+        "corrupt_image",
+        "file_too_large",
+        "page_limit_exceeded",
+        "image_dimensions_exceeded",
+    }
+)
+RETRYABLE_OCR_ERROR_CODES = OCR_ERROR_CODES - TERMINAL_OCR_ERROR_CODES
+WORKER_ERROR_CODES = frozenset({"processing_failed", "worker_interrupted"})
+PROCESSING_ERROR_CODES = OCR_ERROR_CODES | WORKER_ERROR_CODES
+
+
+def is_retryable_error_code(code: str) -> bool:
+    """Return True iff a fixed processing error code is eligible for retry."""
+    return type(code) is str and code in (
+        RETRYABLE_OCR_ERROR_CODES | WORKER_ERROR_CODES
+    )
 
 
 class VaultError(SafeError):
@@ -120,4 +141,20 @@ class OCRError(VaultError):
     def __init__(self, code: str) -> None:
         if type(code) is not str or code not in OCR_ERROR_CODES:
             raise ValueError(f"unsupported OCR error code: {code!r}")
+        super().__init__(code)
+
+
+class JobConflictError(VaultError):
+    """Job row was missing or not in the expected running/attempt lease state."""
+
+    def __init__(self) -> None:
+        super().__init__("job_conflict")
+
+
+class ProcessingError(VaultError):
+    """Fixed, content-free document processing error."""
+
+    def __init__(self, code: str) -> None:
+        if type(code) is not str or code not in PROCESSING_ERROR_CODES:
+            raise ValueError("unsupported processing error code")
         super().__init__(code)

@@ -24,6 +24,8 @@ import nm_svc_documents.keys as docs_keys
 import nm_svc_documents.lifecycle as docs_lifecycle
 import nm_svc_documents.ocr as docs_ocr
 import nm_svc_documents.ocr_worker as docs_ocr_worker
+import nm_svc_documents.processor as docs_processor
+import nm_svc_documents.rules as docs_rules
 import nm_svc_documents.store as docs_store
 import nm_svc_documents.vault as docs_vault
 import pytest
@@ -138,6 +140,8 @@ def test_imports_resolve_to_this_worktree():
         docs_lifecycle,
         docs_ocr,
         docs_ocr_worker,
+        docs_processor,
+        docs_rules,
         docs_store,
         docs_vault,
     ):
