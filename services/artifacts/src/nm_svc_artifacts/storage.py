@@ -359,6 +359,96 @@ def _validate_occurred_at(occurred_at: str) -> str:
     return occurred_at
 
 
+def _validate_activity_object_title(object_title: str) -> str:
+    try:
+        title = validate_page_title(object_title)
+    except (TypeError, ValueError) as exc:
+        raise InvalidActivityEvent(f"object_title: {exc}") from None
+    if title != object_title:
+        raise InvalidActivityEvent("object_title must be normalized before emit")
+    return title
+
+
+def _validate_activity_event_title(event_title: str) -> str:
+    if (
+        not 1 <= len(event_title) <= MAX_ACTIVITY_EVENT_TITLE_CHARS
+        or len(event_title.encode("utf-8")) > MAX_ACTIVITY_EVENT_TITLE_BYTES
+        or any(category(char) in {"Cc", "Cf", "Cs"} for char in event_title)
+    ):
+        raise InvalidActivityEvent("event_title violates activity wire bounds")
+    return event_title
+
+
+def _build_page_published(
+    title: str,
+    version: int,
+    restored_from: int | None,
+    note_id: int | None,
+    body: str | None,
+) -> tuple[str, dict]:
+    if restored_from is not None or note_id is not None or body is not None:
+        raise InvalidActivityEvent("unexpected metadata fields for page_published")
+    return f"published {title}", {"version": version, "object_title": title}
+
+
+def _build_page_updated(
+    title: str,
+    version: int,
+    restored_from: int | None,
+    note_id: int | None,
+    body: str | None,
+) -> tuple[str, dict]:
+    if restored_from is not None or note_id is not None or body is not None:
+        raise InvalidActivityEvent("unexpected metadata fields for page_updated")
+    return f"updated {title}", {"version": version, "object_title": title}
+
+
+def _build_page_restored(
+    title: str,
+    version: int,
+    restored_from: int | None,
+    note_id: int | None,
+    body: str | None,
+) -> tuple[str, dict]:
+    if type(restored_from) is not int or not 1 <= restored_from <= MAX_INT32:
+        raise InvalidActivityEvent("restored_from must be an integer from 1 to 2^31-1")
+    if note_id is not None or body is not None:
+        raise InvalidActivityEvent("unexpected metadata fields for page_restored")
+    return f"restored {title} from version {restored_from}", {
+        "version": version,
+        "restored_from": restored_from,
+        "object_title": title,
+    }
+
+
+def _build_page_noted(
+    title: str,
+    version: int,
+    restored_from: int | None,
+    note_id: int | None,
+    body: str | None,
+) -> tuple[str, dict]:
+    if restored_from is not None:
+        raise InvalidActivityEvent("unexpected restored_from for page_noted")
+    if type(note_id) is not int or not 1 <= note_id <= MAX_INT64:
+        raise InvalidActivityEvent("note_id must be an integer from 1 to 2^63-1")
+    validated_body = _validate_note_body_stored(body)
+    return f"noted {title}", {
+        "version": version,
+        "note_id": note_id,
+        "object_title": title,
+        "body": validated_body,
+    }
+
+
+_ACTIVITY_EVENT_BUILDERS = {
+    "page_published": _build_page_published,
+    "page_updated": _build_page_updated,
+    "page_restored": _build_page_restored,
+    "page_noted": _build_page_noted,
+}
+
+
 def append_activity_event(
     db: sqlite3.Connection,
     *,
@@ -373,70 +463,28 @@ def append_activity_event(
     occurred_at: str | None = None,
 ) -> int:
     """Validate and append one producer-owned page activity event inside the caller's transaction."""
-    if kind not in ACTIVITY_EVENT_KINDS:
+    if not isinstance(kind, str) or kind not in _ACTIVITY_EVENT_BUILDERS:
         raise InvalidActivityEvent(f"unknown activity event kind: {kind!r}")
     if not isinstance(object_id, str) or not _OBJECT_ID_RE.fullmatch(object_id):
         raise InvalidActivityEvent("object_id must be 32 lowercase hex characters")
-    try:
-        title = validate_page_title(object_title)
-    except (TypeError, ValueError) as exc:
-        raise InvalidActivityEvent(f"object_title: {exc}") from None
-    if title != object_title:
-        raise InvalidActivityEvent("object_title must be normalized before emit")
+    title = _validate_activity_object_title(object_title)
     normalized_author = normalize_activity_author(author)
     if type(version) is not int or not 1 <= version <= MAX_INT32:
         raise InvalidActivityEvent("version must be an integer from 1 to 2^31-1")
 
-    if kind == "page_published":
-        if restored_from is not None or note_id is not None or body is not None:
-            raise InvalidActivityEvent("unexpected metadata fields for page_published")
-        event_title = f"published {title}"
-        metadata = {"version": version, "object_title": title}
-    elif kind == "page_updated":
-        if restored_from is not None or note_id is not None or body is not None:
-            raise InvalidActivityEvent("unexpected metadata fields for page_updated")
-        event_title = f"updated {title}"
-        metadata = {"version": version, "object_title": title}
-    elif kind == "page_restored":
-        if type(restored_from) is not int or not 1 <= restored_from <= MAX_INT32:
-            raise InvalidActivityEvent(
-                "restored_from must be an integer from 1 to 2^31-1"
-            )
-        if note_id is not None or body is not None:
-            raise InvalidActivityEvent("unexpected metadata fields for page_restored")
-        event_title = f"restored {title} from version {restored_from}"
-        metadata = {
-            "version": version,
-            "restored_from": restored_from,
-            "object_title": title,
-        }
-    else:  # page_noted
-        if restored_from is not None:
-            raise InvalidActivityEvent("unexpected restored_from for page_noted")
-        if type(note_id) is not int or not 1 <= note_id <= MAX_INT64:
-            raise InvalidActivityEvent("note_id must be an integer from 1 to 2^63-1")
-        validated_body = _validate_note_body_stored(body)
-        event_title = f"noted {title}"
-        metadata = {
-            "version": version,
-            "note_id": note_id,
-            "object_title": title,
-            "body": validated_body,
-        }
-
-    if (
-        not 1 <= len(event_title) <= MAX_ACTIVITY_EVENT_TITLE_CHARS
-        or len(event_title.encode("utf-8")) > MAX_ACTIVITY_EVENT_TITLE_BYTES
-        or any(category(char) in {"Cc", "Cf", "Cs"} for char in event_title)
-    ):
-        raise InvalidActivityEvent("event_title violates activity wire bounds")
-
+    event_title, metadata = _ACTIVITY_EVENT_BUILDERS[kind](
+        title, version, restored_from, note_id, body
+    )
+    event_title = _validate_activity_event_title(event_title)
     timestamp = _validate_occurred_at(
         _stamp(datetime.now(UTC)) if occurred_at is None else occurred_at
     )
     metadata_json = encode_activity_metadata(metadata)
-    author_name = normalized_author.name if normalized_author is not None else None
-    author_login = normalized_author.login if normalized_author is not None else None
+    author_name, author_login = (
+        (None, None)
+        if normalized_author is None
+        else (normalized_author.name, normalized_author.login)
+    )
     cursor = db.execute(
         """INSERT INTO activity_events (
                kind, object_id, event_title, author_name, author_login,

@@ -173,6 +173,15 @@ def _fallback_title(raw: str) -> str | None:
     return text or None
 
 
+def _explicit_page_title(title: str | None) -> str | None:
+    if title is None:
+        return None
+    try:
+        return validate_page_title(title)
+    except (TypeError, ValueError) as exc:
+        raise InvalidBundle(f"title: {exc}") from None
+
+
 def _valid_path(path: str) -> bool:
     if any(category(char) in {"Cc", "Cf", "Cs"} for char in path):
         return False
@@ -434,29 +443,12 @@ class PagePublisher:
     def create(self, source, title, by, cancelled=None):
         author = normalize_activity_author(by)
         published_by = author.name if author is not None else None
-        if title is not None:
-            try:
-                explicit_title = validate_page_title(title)
-            except (TypeError, ValueError) as exc:
-                raise InvalidBundle(f"title: {exc}") from None
-        else:
-            explicit_title = None
+        explicit_title = _explicit_page_title(title)
         db = self.storage.db
         id = uuid4().hex
         with self.storage.write_blobs() as affected:
             snapshot = self._create_snapshot(source, affected)
-            if explicit_title is not None:
-                resolved_title = explicit_title
-            else:
-                name = self._source_name(source)
-                resolved_title = (
-                    snapshot.title
-                    or (snapshot.html_title and _fallback_title(snapshot.html_title))
-                    or _fallback_title(_DEFAULT_TITLE_SUFFIX.sub("", name))
-                    or _fallback_title(name)
-                    or "page"
-                )
-            resolved_title = validate_page_title(resolved_title)
+            resolved_title = self._resolve_page_title(snapshot, source, explicit_title)
             now = _created_at()
             db.execute(
                 "INSERT INTO pages (id, title, current_snapshot_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
@@ -476,6 +468,24 @@ class PagePublisher:
             if cancelled is not None and cancelled.is_set():
                 raise PublicationCancelled
         return page
+
+    def _resolve_page_title(
+        self,
+        snapshot: Snapshot,
+        source: UploadSource | ArtifactSource | FolderSource,
+        explicit_title: str | None,
+    ) -> str:
+        if explicit_title is not None:
+            return validate_page_title(explicit_title)
+        name = self._source_name(source)
+        resolved_title = (
+            snapshot.title
+            or (snapshot.html_title and _fallback_title(snapshot.html_title))
+            or _fallback_title(_DEFAULT_TITLE_SUFFIX.sub("", name))
+            or _fallback_title(name)
+            or "page"
+        )
+        return validate_page_title(resolved_title)
 
     def _source_name(self, source):
         """The name a page is titled after when neither the caller, page.json, nor <title> names one."""
