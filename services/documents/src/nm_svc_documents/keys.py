@@ -1,8 +1,8 @@
 """Key-adapter seam for the documents vault.
 
-Production macOS Keychain integration belongs to a later slice. S1a provides the
-adapter protocol, an unconfigured default adapter (never touches Keychain), and
-a deterministic/in-memory adapter for tests.
+Defines the read-only and lifecycle key adapter protocols, fixed status enums,
+the fail-closed non-Darwin adapter, and the deterministic/in-memory fake seam
+used by tests. Production macOS Keychain access lives in `keychain.py`.
 """
 
 from __future__ import annotations
@@ -24,12 +24,48 @@ KeyStatus = Literal[
     "keychain_error",
     "key_unavailable",
 ]
+KeyPresenceStatus = Literal[
+    "present",
+    "key_missing",
+    "keychain_missing",
+    "keychain_error",
+    "key_unavailable",
+]
+KeyWriteStatus = Literal[
+    "ok",
+    "already_exists",
+    "keychain_locked",
+    "keychain_auth_failed",
+    "keychain_missing",
+    "keychain_error",
+    "key_unavailable",
+]
 Readiness = Literal["ready", "setup_required", "key_unavailable"]
 
 KEY_STATUSES: frozenset[str] = frozenset(
     {
         "ok",
         "key_missing",
+        "keychain_locked",
+        "keychain_auth_failed",
+        "keychain_missing",
+        "keychain_error",
+        "key_unavailable",
+    }
+)
+KEY_PRESENCE_STATUSES: frozenset[str] = frozenset(
+    {
+        "present",
+        "key_missing",
+        "keychain_missing",
+        "keychain_error",
+        "key_unavailable",
+    }
+)
+KEY_WRITE_STATUSES: frozenset[str] = frozenset(
+    {
+        "ok",
+        "already_exists",
         "keychain_locked",
         "keychain_auth_failed",
         "keychain_missing",
@@ -87,14 +123,29 @@ class KeyAdapter(Protocol):
     def load_master_key(self) -> KeyLoadResult: ...
 
 
-class UnconfiguredKeyAdapter:
-    """Default S1a adapter before production Keychain wiring; never touches Keychain."""
+class KeyLifecycleAdapter(KeyAdapter, Protocol):
+    """Master-key adapter supporting presence checks and non-overwriting writes."""
+
+    def check_presence(self) -> KeyPresenceStatus: ...
+
+    def store_master_key(self, master_key: bytes) -> KeyWriteStatus: ...
+
+
+class UnsupportedPlatformKeyAdapter:
+    """Fail-closed production adapter on non-Darwin platforms (never exposes keys)."""
 
     def load_master_key(self) -> KeyLoadResult:
-        return KeyLoadResult("key_missing")
+        return KeyLoadResult("key_unavailable")
+
+    def check_presence(self) -> KeyPresenceStatus:
+        return "key_unavailable"
+
+    def store_master_key(self, master_key: bytes) -> KeyWriteStatus:
+        _validate_master_key(master_key)
+        return "key_unavailable"
 
     def __repr__(self) -> str:
-        return "UnconfiguredKeyAdapter()"
+        return "UnsupportedPlatformKeyAdapter()"
 
     __str__ = __repr__
 
@@ -102,17 +153,19 @@ class UnconfiguredKeyAdapter:
 class InMemoryKeyAdapter:
     """Deterministic or explicit in-memory master-key adapter for tests."""
 
-    __slots__ = ("_master_key", "_status")
+    __slots__ = ("_master_key", "_present_override", "_status")
 
     def __init__(
         self,
         *,
         status: KeyStatus = "key_missing",
         master_key: bytes | None = None,
+        present: bool | None = None,
     ) -> None:
         checked = KeyLoadResult(status, master_key)
         self._status: KeyStatus = checked.status
         self._master_key: bytes | None = checked.master_key
+        self._present_override: bool | None = present
 
     @classmethod
     def from_key(cls, master_key: bytes) -> InMemoryKeyAdapter:
@@ -131,25 +184,59 @@ class InMemoryKeyAdapter:
         return cls(status="ok", master_key=derived)
 
     @classmethod
-    def unavailable(cls, status: KeyStatus = "key_unavailable") -> InMemoryKeyAdapter:
+    def unavailable(
+        cls,
+        status: KeyStatus = "key_unavailable",
+        *,
+        present: bool | None = None,
+    ) -> InMemoryKeyAdapter:
         if status == "ok":
             raise ValueError("unavailable adapter cannot use status 'ok'")
-        return cls(status=status)
+        return cls(status=status, present=present)
 
     def set_key(self, master_key: bytes) -> None:
         checked = KeyLoadResult("ok", _validate_master_key(master_key))
         self._status = checked.status
         self._master_key = checked.master_key
+        self._present_override = None
 
-    def set_unavailable(self, status: KeyStatus = "key_unavailable") -> None:
+    def set_unavailable(
+        self,
+        status: KeyStatus = "key_unavailable",
+        *,
+        present: bool | None = None,
+    ) -> None:
         if status == "ok":
             raise ValueError("unavailable status cannot be 'ok'")
         checked = KeyLoadResult(status)
         self._status = checked.status
         self._master_key = None
+        self._present_override = present
 
     def load_master_key(self) -> KeyLoadResult:
         return KeyLoadResult(self._status, self._master_key)
+
+    def check_presence(self) -> KeyPresenceStatus:
+        if self._status == "ok":
+            return "present"
+        if self._status == "key_missing":
+            return "key_missing"
+        if self._status in {"keychain_missing", "keychain_error", "key_unavailable"}:
+            return self._status  # type: ignore[return-value]
+        if self._present_override is False:
+            return "key_missing"
+        return "present"
+
+    def store_master_key(self, master_key: bytes) -> KeyWriteStatus:
+        validated = _validate_master_key(master_key)
+        if self._status == "ok":
+            return "already_exists"
+        if self._status in UNAVAILABLE_KEY_STATUSES:
+            return self._status  # type: ignore[return-value]
+        self._status = "ok"
+        self._master_key = validated
+        self._present_override = None
+        return "ok"
 
     def __repr__(self) -> str:
         return f"InMemoryKeyAdapter(status={self._status!r})"

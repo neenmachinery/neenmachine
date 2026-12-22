@@ -11,6 +11,7 @@ from nm_core.manifest import load_manifest
 from nm_core.scheduler import scheduled
 from nm_core.web import install_guard
 
+from .keychain import default_key_adapter
 from .keys import KeyAdapter
 from .store import DocumentStore
 
@@ -22,7 +23,8 @@ def create_app(
     key_adapter: KeyAdapter | None = None,
     db_path: Path | None = None,
 ) -> FastAPI:
-    store = DocumentStore(key_adapter=key_adapter, db_path=db_path)
+    adapter = key_adapter if key_adapter is not None else default_key_adapter()
+    store = DocumentStore(key_adapter=adapter, db_path=db_path)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

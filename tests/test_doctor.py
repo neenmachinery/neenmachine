@@ -1,8 +1,10 @@
+import io
 import json
 import os
 import plistlib
 import subprocess
 import sys
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -771,3 +773,386 @@ def test_doctor_allows_only_the_webhook_funnel(
     assert result == (0 if drift is None else 1), output
     assert "agent LINQ_WEBHOOK_SECRET: present (informational)" in output
     assert "dummy-secret" not in output
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected_rc", "expected_lines", "expected_failed"),
+    [
+        (
+            "key_absent",
+            1,
+            (
+                "documents key: key absent",
+                "documents recovery: recovery not acknowledged",
+                "documents self-test: key absent",
+                "documents vault: key absent",
+            ),
+            [
+                "documents key",
+                "documents recovery",
+                "documents self-test",
+                "documents vault",
+            ],
+        ),
+        (
+            "keychain_locked",
+            1,
+            (
+                "documents key: keychain locked",
+                "documents recovery: acknowledged",
+                "documents self-test: keychain locked",
+                "documents vault: keychain locked",
+            ),
+            ["documents key", "documents self-test", "documents vault"],
+        ),
+        (
+            "keychain_unavailable",
+            1,
+            (
+                "documents key: keychain unavailable",
+                "documents recovery: recovery not acknowledged",
+                "documents self-test: keychain unavailable",
+                "documents vault: keychain unavailable",
+            ),
+            [
+                "documents key",
+                "documents recovery",
+                "documents self-test",
+                "documents vault",
+            ],
+        ),
+        (
+            "recovery_not_acknowledged",
+            1,
+            (
+                "documents key: present",
+                "documents recovery: recovery not acknowledged",
+                "documents self-test: recovery not acknowledged",
+                "documents vault: recovery not acknowledged",
+            ),
+            ["documents recovery", "documents self-test", "documents vault"],
+        ),
+        (
+            "self_test_failure",
+            1,
+            (
+                "documents key: present",
+                "documents recovery: acknowledged",
+                "documents self-test: self-test failure",
+                "documents vault: self-test failure",
+            ),
+            ["documents self-test", "documents vault"],
+        ),
+        (
+            "ready",
+            0,
+            (
+                "documents key: present",
+                "documents recovery: acknowledged",
+                "documents self-test: ok",
+                "documents vault: ready",
+            ),
+            [],
+        ),
+    ],
+)
+def test_doctor_reports_documents_vault_states_without_secrets(
+    scenario,
+    expected_rc,
+    expected_lines,
+    expected_failed,
+    monkeypatch,
+    tmp_path,
+    capsys,
+):
+    from nm_svc_documents import (
+        DocumentStore,
+        InMemoryKeyAdapter,
+        UnsupportedPlatformKeyAdapter,
+        encode_recovery_key,
+        generate_master_key,
+    )
+
+    monkeypatch.setenv("NM_GITHUB_REPOS", "")
+    data_dir = tmp_path / "private-docs-data"
+    data_dir.mkdir()
+    monkeypatch.setenv("NM_DATA_DIR", str(data_dir))
+    env = tmp_path / ".env"
+    env.write_text(serve_env(monkeypatch))
+    env.chmod(0o600)
+
+    artifacts = artifacts_fixture(tmp_path)
+    docs_dir = tmp_path / "services/documents"
+    docs_dir.mkdir(parents=True)
+    (docs_dir / "service.toml").write_text(
+        'name = "documents"\nroute = "/documents"\nport = 8101\n'
+    )
+    documents = next(m for m in cli.discover(tmp_path) if m.name == "documents")
+    config = tmp_path / "Caddyfile"
+    (tmp_path / "caddy.plist").write_bytes(
+        plistlib.dumps(
+            {
+                "ProgramArguments": [
+                    "caddy",
+                    "run",
+                    "--config",
+                    str(config),
+                    "--adapter",
+                    "caddyfile",
+                ]
+            }
+        )
+    )
+    for manifest in (artifacts, documents):
+        (tmp_path / f"{manifest.name}.plist").write_bytes(
+            plistlib.dumps({"ProgramArguments": service_args(tmp_path, manifest)})
+        )
+
+    db_path = data_dir / "documents" / "documents.db"
+    raw_key = generate_master_key()
+    recovery = encode_recovery_key(raw_key)
+    wrong_key = generate_master_key()
+    wrong_recovery = encode_recovery_key(wrong_key)
+    doc_id = None
+
+    if scenario == "key_absent":
+        adapter = InMemoryKeyAdapter()
+    elif scenario == "keychain_unavailable":
+        adapter = UnsupportedPlatformKeyAdapter()
+    elif scenario == "recovery_not_acknowledged":
+        adapter = InMemoryKeyAdapter.from_key(raw_key)
+    else:
+        good_adapter = InMemoryKeyAdapter.from_key(raw_key)
+        store = DocumentStore(key_adapter=good_adapter, db_path=db_path)
+        store.initialize()
+        store.acknowledge_recovery()
+        receipt = store.ingest(
+            b"%PDF-1.4\n% DOCTOR-SECRET-BODY-CANARY\n%%EOF\n",
+            mime="application/pdf",
+            source_kind="web",
+            metadata={"display_name": "DOCTOR-CANARY-NAME"},
+        )
+        doc_id = receipt.id
+        if scenario == "ready":
+            adapter = good_adapter
+        elif scenario == "keychain_locked":
+            adapter = InMemoryKeyAdapter.unavailable("keychain_locked", present=True)
+        elif scenario == "self_test_failure":
+            adapter = InMemoryKeyAdapter.from_key(wrong_key)
+
+    _patch_doctor_documents_helper(monkeypatch, adapter)
+    monkeypatch.setattr(
+        "nm_platform.doctor._read_json",
+        lambda *args: adapted_caddy() if args[0] == "caddy" else serve_status(),
+    )
+    monkeypatch.setattr(
+        "nm_platform.doctor.latest_backup",
+        lambda *_: datetime.now(UTC) - timedelta(hours=1),
+    )
+
+    failed: list[str] = []
+    result = cli.doctor(
+        tmp_path,
+        tmp_path,
+        {"artifacts": artifacts, "documents": documents},
+        config,
+        lambda: lambda name: (tmp_path / f"{name}.plist", "running"),
+        failed,
+    )
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err
+    assert result == expected_rc, combined
+    assert failed == expected_failed
+    for line in expected_lines:
+        assert line in captured.out
+    # Read-only doctor must never create documents.db when absent.
+    if scenario in {"key_absent", "keychain_unavailable", "recovery_not_acknowledged"}:
+        assert not db_path.exists()
+    # Zero secret, recovery key, path, document id, or canary leakage.
+    for forbidden in (
+        recovery,
+        raw_key.hex(),
+        wrong_recovery,
+        wrong_key.hex(),
+        str(db_path),
+        "private-docs-data",
+        "DOCTOR-SECRET-BODY-CANARY",
+        "DOCTOR-CANARY-NAME",
+        *([] if doc_id is None else [doc_id]),
+    ):
+        assert forbidden not in combined
+
+
+def test_doctor_json_documents_exposes_check_names_only(monkeypatch, tmp_path, capsys):
+    from nm_svc_documents import (
+        InMemoryKeyAdapter,
+        encode_recovery_key,
+        generate_master_key,
+    )
+
+    repo = tmp_path.resolve()
+    monkeypatch.setattr(cli, "REPO", repo)
+    monkeypatch.setattr(Path, "home", lambda: repo)
+    monkeypatch.setattr(cli.os, "getuid", lambda: 501)
+    monkeypatch.setenv("NM_HOME", str(repo))
+    monkeypatch.setenv("NM_DATA_DIR", str(repo / "data"))
+    monkeypatch.setenv("NM_GITHUB_REPOS", "")
+    env = repo / ".env"
+    env.write_text(serve_env(monkeypatch))
+    env.chmod(0o600)
+
+    artifacts = artifacts_fixture(repo)
+    docs_dir = repo / "services/documents"
+    docs_dir.mkdir(parents=True)
+    (docs_dir / "service.toml").write_text(
+        'name = "documents"\nroute = "/documents"\nport = 8101\n'
+    )
+    documents = next(m for m in cli.discover(repo) if m.name == "documents")
+    config = repo / ".nm/Caddyfile"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    (repo / "caddy.plist").write_bytes(
+        plistlib.dumps(
+            {
+                "ProgramArguments": [
+                    "caddy",
+                    "run",
+                    "--config",
+                    str(config),
+                    "--adapter",
+                    "caddyfile",
+                ]
+            }
+        )
+    )
+    for manifest in (artifacts, documents):
+        (repo / f"{manifest.name}.plist").write_bytes(
+            plistlib.dumps({"ProgramArguments": service_args(repo, manifest)})
+        )
+
+    class Jobs:
+        def __init__(self, _agents):
+            pass
+
+        def inspect(self, name):
+            return repo / f"{name}.plist", "running"
+
+    raw_key = generate_master_key()
+    recovery = encode_recovery_key(raw_key)
+    monkeypatch.setattr(cli, "Jobs", Jobs)
+    _patch_doctor_documents_helper(monkeypatch, InMemoryKeyAdapter.from_key(raw_key))
+    monkeypatch.setattr(
+        "nm_platform.doctor._read_json",
+        lambda *args: adapted_caddy() if args[0] == "caddy" else serve_status(),
+    )
+    monkeypatch.setattr(
+        "nm_platform.doctor.latest_backup",
+        lambda *_: datetime.now(UTC) - timedelta(hours=1),
+    )
+    monkeypatch.setattr(sys, "argv", ["nm", "doctor", "--json"])
+    assert cli.main() == 1
+    out = capsys.readouterr().out
+    assert json.loads(out) == {
+        "failed": ["documents recovery", "documents self-test", "documents vault"]
+    }
+    assert recovery not in out
+    assert raw_key.hex() not in out
+
+
+def _patch_doctor_documents_helper(monkeypatch, adapter):
+    from nm_svc_documents.key_cli import run_cli
+
+    class _DoctorPipeProcess:
+        def __init__(self, argv: list[str]) -> None:
+            self.returncode: int | None = None
+            out_r, out_w = os.pipe()
+            err_r, err_w = os.pipe()
+            self.stdin = None
+            self.stdout = os.fdopen(out_r, "rb", buffering=0)
+            self.stderr = os.fdopen(err_r, "rb", buffering=0)
+            self._done = threading.Event()
+
+            def _worker() -> None:
+                try:
+                    with os.fdopen(out_w, "w", encoding="utf-8") as out_stream:
+                        self.returncode = run_cli(
+                            argv,
+                            key_adapter=adapter,
+                            stdin=io.StringIO(""),
+                            stdout=out_stream,
+                        )
+                finally:
+                    os.close(err_w)
+                    if self.returncode is None:
+                        self.returncode = 1
+                    self._done.set()
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def wait(self, timeout: float | None = None) -> int:
+            if not self._done.wait(timeout=timeout):
+                raise subprocess.TimeoutExpired(
+                    ["nm_svc_documents.key_cli"], timeout or 0
+                )
+            assert self.returncode is not None
+            return self.returncode
+
+        def kill(self) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            for stream in (self.stdout, self.stderr):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+            self._done.wait(timeout=2)
+
+    def fake_popen(args, **_kwargs):
+        assert args[:4] == [sys.executable, "-I", "-m", "nm_svc_documents.key_cli"]
+        assert len(args) == 6
+        assert args[4] == "doctor"
+        return _DoctorPipeProcess(args[4:])
+
+    monkeypatch.setattr(cli.documents_key.subprocess, "Popen", fake_popen)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "import time; time.sleep(10)",
+        "import sys; sys.stderr.write('DOCTOR_STDERR_CANARY_4411\\n'); sys.stderr.flush(); sys.exit(1)",
+        "print('not-json')",
+        'print(\'{"schema_version":1,"ok":true,"action":"doctor","checks":[{"subject":"documents key","good":true,"success":"DOCTOR_CANARY_VALUE","failure":""}]}\')',
+    ],
+    ids=["timeout", "nonzero", "malformed-json", "bad-schema"],
+)
+def test_doctor_documents_helper_failures_fail_closed_without_leak(
+    monkeypatch, tmp_path, capsys, script
+):
+    real_popen = subprocess.Popen
+    spawned: list[subprocess.Popen[bytes]] = []
+
+    def fake_popen(args, **kwargs):
+        assert args[:4] == [sys.executable, "-I", "-m", "nm_svc_documents.key_cli"]
+        assert args[4] == "doctor"
+        proc = real_popen([sys.executable, "-I", "-c", script], **kwargs)
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(cli.documents_key.subprocess, "Popen", fake_popen)
+    checks = cli.documents_key.doctor_checks(tmp_path / "data", timeout=0.3)
+    captured = capsys.readouterr()
+    assert checks == (
+        ("documents key", False, "", "keychain unavailable"),
+        ("documents recovery", False, "", "recovery not acknowledged"),
+        ("documents self-test", False, "", "keychain unavailable"),
+        ("documents vault", False, "", "keychain unavailable"),
+    )
+    rendered = f"{checks!r} {captured.out} {captured.err}"
+    assert "DOCTOR_STDERR_CANARY_4411" not in rendered
+    assert "DOCTOR_CANARY_VALUE" not in rendered
+    assert len(spawned) == 1
+    assert spawned[0].returncode is not None

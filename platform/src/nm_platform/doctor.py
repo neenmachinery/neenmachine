@@ -19,7 +19,7 @@ from nm_core.github import GitHub, GitHubError
 from nm_core.manifest import LOOPBACK, Manifest
 from nm_core.pages import isolation_headers, pages_origins
 
-from . import agent_status, mcp_env
+from . import agent_status, documents_key, mcp_env
 from .ports import GATEWAY_HTTPS, PAGES_HTTPS, gateway_port, listener_ports
 from .render import service_args
 from .serve import ServeMapping, ServePlan, serve_command, serve_plan
@@ -391,6 +391,12 @@ def doctor(
                 "expected mappings only",
                 f"unexpected: {', '.join(extra)}; run bin/nm expose to restore the expected mappings",
             )
+
+    if "documents" in manifests:
+        for subject, good, success, failure in documents_key.doctor_checks(
+            repo / service_data_dir(environ=env)
+        ):
+            report(subject, good, success, failure)
 
     if "agent" in manifests:
         # Written by the Linq subscription, which needs the Funnel first.
