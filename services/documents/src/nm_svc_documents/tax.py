@@ -44,6 +44,8 @@ from .store import (
 from .vault import GCM_TAG_BYTES
 
 TaxBucket = Literal["included", "needs_review", "unassigned"]
+TAX_BUCKETS: tuple[TaxBucket, ...] = ("included", "needs_review", "unassigned")
+_TAX_BUCKET_SET: frozenset[str] = frozenset(TAX_BUCKETS)
 
 TAX_INDEX_ENTRY_NAME = "index.csv"
 TAX_SCOPE_NOTICE = (
@@ -52,6 +54,7 @@ TAX_SCOPE_NOTICE = (
 )
 DEFAULT_TAX_SUMMARY_LIMIT = 200
 MAX_TAX_SUMMARY_LIMIT = 500
+MAX_TAX_SUMMARY_OFFSET = 100_000
 MAX_TAX_SCAN_ROWS = 5_000
 MAX_TAX_EXPORT_DOCUMENTS = 1_000
 MAX_TAX_EXPORT_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB (strictly below 4 GiB ZIP32)
@@ -141,6 +144,20 @@ def validate_tax_summary_limit(limit: Any) -> int:
     if type(limit) is not int or not (1 <= limit <= MAX_TAX_SUMMARY_LIMIT):
         raise DomainValidationError("invalid_pagination")
     return limit
+
+
+def validate_tax_bucket(bucket: Any) -> TaxBucket:
+    """Validate a single tax summary bucket selector."""
+    if type(bucket) is not str or bucket not in _TAX_BUCKET_SET:
+        raise DomainValidationError("invalid_filter")
+    return bucket  # type: ignore[return-value]
+
+
+def validate_tax_summary_offset(offset: Any) -> int:
+    """Validate a bounded non-negative per-bucket offset for tax summary paging."""
+    if type(offset) is not int or not (0 <= offset <= MAX_TAX_SUMMARY_OFFSET):
+        raise DomainValidationError("invalid_pagination")
+    return offset
 
 
 def safe_tax_download_filename(year: int) -> str:
@@ -298,10 +315,16 @@ class TaxYearSummary:
     needs_review: tuple[TaxDocumentItem, ...]
     unassigned: tuple[TaxDocumentItem, ...]
     scope_notice: str = TAX_SCOPE_NOTICE
+    bucket: TaxBucket | None = None
+    offset: int = 0
 
     @property
     def has_review_gaps(self) -> bool:
         return self.counts.has_review_gaps
+
+    def _bucket_truncated(self, name: TaxBucket, count: int, returned: int) -> bool:
+        start = self.offset if self.bucket == name else 0
+        return count > start + returned
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -315,9 +338,15 @@ class TaxYearSummary:
             "needs_review": [item.to_dict() for item in self.needs_review],
             "unassigned": [item.to_dict() for item in self.unassigned],
             "truncated": {
-                "included": self.counts.included > len(self.included),
-                "needs_review": self.counts.needs_review > len(self.needs_review),
-                "unassigned": self.counts.unassigned > len(self.unassigned),
+                "included": self._bucket_truncated(
+                    "included", self.counts.included, len(self.included)
+                ),
+                "needs_review": self._bucket_truncated(
+                    "needs_review", self.counts.needs_review, len(self.needs_review)
+                ),
+                "unassigned": self._bucket_truncated(
+                    "unassigned", self.counts.unassigned, len(self.unassigned)
+                ),
                 "scan": self.counts.scan_truncated,
             },
         }
@@ -535,56 +564,88 @@ def _iter_active_tax_records(
     return _gen(), truncated_flag
 
 
+def _append_if_in_window(
+    rows: list[TaxDocumentItem],
+    *,
+    record: TaxMetadataRecord,
+    bucket: TaxBucket,
+    bucket_index: int,
+    selected_bucket: TaxBucket | None,
+    offset: int,
+    limit: int,
+) -> None:
+    if selected_bucket is not None and bucket != selected_bucket:
+        return
+    if bucket_index < offset or len(rows) >= limit:
+        return
+    rows.append(_build_tax_item(record, bucket))
+
+
 def build_tax_year_summary(
     store: DocumentStore,
     year: int,
     *,
     limit: int = DEFAULT_TAX_SUMMARY_LIMIT,
+    bucket: TaxBucket | None = None,
+    offset: int = 0,
 ) -> TaxYearSummary:
     """Compute exact counts and bounded deterministic rows for one calendar tax year.
 
     Scans all active non-trashed documents in fixed-size metadata batches so
     bucket counts and review-gap flags remain exact at any vault size while
-    retaining at most `limit` items per bucket in memory.
+    retaining at most `limit` items per bucket (or one paged bucket window when
+    `bucket` and `offset` are specified) in memory.
     """
     validated_year = validate_tax_year(year)
     validated_limit = validate_tax_summary_limit(limit)
-    included_rows: list[TaxDocumentItem] = []
-    review_rows: list[TaxDocumentItem] = []
-    unassigned_rows: list[TaxDocumentItem] = []
-    included_count = 0
-    review_count = 0
-    unassigned_count = 0
+    validated_bucket = validate_tax_bucket(bucket) if bucket is not None else None
+    validated_offset = validate_tax_summary_offset(offset)
+    if validated_offset > 0 and validated_bucket is None:
+        raise DomainValidationError("invalid_pagination")
+
+    bucket_rows: dict[TaxBucket, list[TaxDocumentItem]] = {
+        "included": [],
+        "needs_review": [],
+        "unassigned": [],
+    }
+    bucket_counts: dict[TaxBucket, int] = {
+        "included": 0,
+        "needs_review": 0,
+        "unassigned": 0,
+    }
 
     records, _ = _iter_active_tax_records(store, max_scan_rows=None)
     for record in records:
-        bucket = classify_tax_document(record, validated_year)
-        if bucket == "included":
-            included_count += 1
-            if len(included_rows) < validated_limit:
-                included_rows.append(_build_tax_item(record, bucket))
-        elif bucket == "needs_review":
-            review_count += 1
-            if len(review_rows) < validated_limit:
-                review_rows.append(_build_tax_item(record, bucket))
-        elif bucket == "unassigned":
-            unassigned_count += 1
-            if len(unassigned_rows) < validated_limit:
-                unassigned_rows.append(_build_tax_item(record, bucket))
+        item_bucket = classify_tax_document(record, validated_year)
+        if item_bucket is None:
+            continue
+        seen_index = bucket_counts[item_bucket]
+        bucket_counts[item_bucket] = seen_index + 1
+        _append_if_in_window(
+            bucket_rows[item_bucket],
+            record=record,
+            bucket=item_bucket,
+            bucket_index=seen_index,
+            selected_bucket=validated_bucket,
+            offset=validated_offset,
+            limit=validated_limit,
+        )
 
     counts = TaxYearCounts(
-        included=included_count,
-        needs_review=review_count,
-        unassigned=unassigned_count,
+        included=bucket_counts["included"],
+        needs_review=bucket_counts["needs_review"],
+        unassigned=bucket_counts["unassigned"],
         scan_truncated=False,
     )
     return TaxYearSummary(
         tax_year=validated_year,
         counts=counts,
         limit=validated_limit,
-        included=tuple(included_rows),
-        needs_review=tuple(review_rows),
-        unassigned=tuple(unassigned_rows),
+        included=tuple(bucket_rows["included"]),
+        needs_review=tuple(bucket_rows["needs_review"]),
+        unassigned=tuple(bucket_rows["unassigned"]),
+        bucket=validated_bucket,
+        offset=validated_offset,
     )
 
 
@@ -1255,7 +1316,9 @@ __all__ = [
     "MAX_TAX_EXPORT_DOCUMENTS",
     "MAX_TAX_SCAN_ROWS",
     "MAX_TAX_SUMMARY_LIMIT",
+    "MAX_TAX_SUMMARY_OFFSET",
     "SAFE_MIME_EXTENSIONS",
+    "TAX_BUCKETS",
     "TAX_EXPORT_ERROR_CODES",
     "TAX_INDEX_CSV_COLUMNS",
     "TAX_INDEX_ENTRY_NAME",
@@ -1284,7 +1347,9 @@ __all__ = [
     "safe_tax_entry_name",
     "sanitize_csv_cell",
     "target_prior_tax_year",
+    "validate_tax_bucket",
     "validate_tax_summary_limit",
+    "validate_tax_summary_offset",
     "validate_tax_year",
     "validate_zip_entry_name",
 ]

@@ -52,6 +52,7 @@ from .tax import (
     DEFAULT_TAX_SUMMARY_LIMIT,
     TAX_INDEX_ENTRY_NAME,
     StreamingZipWriter,
+    TaxBucket,
     TaxExportBlockedError,
     TaxExportPlan,
     TaxYearSummary,
@@ -59,7 +60,9 @@ from .tax import (
     iter_tax_index_csv_chunks,
     plan_tax_export,
     safe_tax_download_filename,
+    validate_tax_bucket,
     validate_tax_summary_limit,
+    validate_tax_summary_offset,
     validate_tax_year,
 )
 
@@ -149,7 +152,7 @@ _TEXT_QUERY_KEYS = frozenset({"page", "offset", "limit"})
 _DELETE_QUERY_KEYS = frozenset({"expected_version"})
 _VERSION_ONLY_KEYS = frozenset({"expected_version"})
 _PURGE_BODY_KEYS = frozenset({"expected_version", "confirmation"})
-_TAX_SUMMARY_QUERY_KEYS = frozenset({"limit"})
+_TAX_SUMMARY_QUERY_KEYS = frozenset({"limit", "bucket", "offset"})
 _TAX_EXPORT_QUERY_KEYS = frozenset({"acknowledge_review_gaps"})
 
 
@@ -887,20 +890,42 @@ def parse_tax_year_param(raw_year: str) -> int:
     return validate_tax_year(int(raw_year))
 
 
-def parse_tax_summary_query(raw_query: bytes) -> int:
-    """Strictly parse optional `?limit=<n>` on `GET /documents/api/tax/{year}`."""
+def _tax_summary_value_error(key: str) -> VaultError:
+    if key == "bucket":
+        return DomainValidationError("invalid_filter")
+    return DomainValidationError("invalid_pagination")
+
+
+def parse_tax_summary_query(raw_query: bytes) -> tuple[int, TaxBucket | None, int]:
+    """Strictly parse optional `?limit=&bucket=&offset=` on `GET /documents/api/tax/{year}`."""
     page_err = lambda: DomainValidationError("invalid_pagination")
     parsed = _parse_query_map(
         raw_query,
         allowed_keys=_TAX_SUMMARY_QUERY_KEYS,
-        value_error_for_key=lambda _k: page_err(),
+        value_error_for_key=_tax_summary_value_error,
     )
-    if "limit" not in parsed:
-        return DEFAULT_TAX_SUMMARY_LIMIT
-    limit = _parse_strict_int(
-        parsed["limit"], pattern=_POS_SMALL_INT_RE, error_factory=page_err
+    if "offset" in parsed and "bucket" not in parsed:
+        raise ApiRequestError("invalid_query")
+    limit = (
+        validate_tax_summary_limit(
+            _parse_strict_int(
+                parsed["limit"], pattern=_POS_SMALL_INT_RE, error_factory=page_err
+            )
+        )
+        if "limit" in parsed
+        else DEFAULT_TAX_SUMMARY_LIMIT
     )
-    return validate_tax_summary_limit(limit)
+    bucket = validate_tax_bucket(parsed["bucket"]) if "bucket" in parsed else None
+    offset = (
+        validate_tax_summary_offset(
+            _parse_strict_int(
+                parsed["offset"], pattern=_NONNEG_INT_RE, error_factory=page_err
+            )
+        )
+        if "offset" in parsed
+        else 0
+    )
+    return limit, bucket, offset
 
 
 def parse_tax_export_query(raw_query: bytes) -> bool:
@@ -926,8 +951,10 @@ def _get_tax_summary_sync(
 ) -> TaxYearSummary:
     _ensure_ready(store)
     year = parse_tax_year_param(raw_year)
-    limit = parse_tax_summary_query(raw_query)
-    return build_tax_year_summary(store, year, limit=limit)
+    limit, bucket, offset = parse_tax_summary_query(raw_query)
+    return build_tax_year_summary(
+        store, year, limit=limit, bucket=bucket, offset=offset
+    )
 
 
 def _prepare_tax_export_sync(
