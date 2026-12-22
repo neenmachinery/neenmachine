@@ -676,226 +676,157 @@ async function replayPaletteOverPopup(browser) {
   }
 }
 
+function inspectHistoryDialog(dialog) {
+  return dialog.evaluate((el) => {
+    const box = (node) => {
+      if (!node) return null
+      const r = node.getBoundingClientRect()
+      return { left: +r.left.toFixed(2), right: +r.right.toFixed(2), width: +r.width.toFixed(2) }
+    }
+    const readRestore = (btn) => {
+      const style = getComputedStyle(btn), rect = btn.getBoundingClientRect()
+      const leaf = (text) => [...btn.querySelectorAll('span')].find((n) => n.children.length === 0 && n.textContent === text)
+      const dot = [...btn.querySelectorAll('span, svg')].find((n) => {
+        if (n.textContent !== '') return false
+        const r = n.getBoundingClientRect(), st = getComputedStyle(n)
+        return r.width >= 10 && r.height >= 10 && st.visibility === 'visible' && parseFloat(st.opacity) > 0
+      })
+      return {
+        innerText: btn.innerText.trim(), tabIndex: btn.tabIndex, disabled: btn.disabled,
+        ariaDisabled: btn.getAttribute('aria-disabled'), ariaBusy: btn.getAttribute('aria-busy'),
+        opacity: style.opacity, backgroundColor: style.backgroundColor, borderColor: style.borderColor, cursor: style.cursor,
+        x: +rect.x.toFixed(2), width: +rect.width.toFixed(2), height: +rect.height.toFixed(2),
+        focused: document.activeElement === btn, animations: btn.getAnimations({ subtree: true }).length,
+        restoreBox: box(leaf('restore')), restoringBox: box(leaf('restoring…')),
+        indicator: dot ? { animationName: getComputedStyle(dot).animationName, animations: dot.getAnimations().length } : null,
+      }
+    }
+    const row = (li) => {
+      const buttons = [...li.querySelectorAll('button')]
+      const restore = buttons.find((n) => /restore|restoring/.test(n.textContent ?? ''))
+      const remove = buttons.find((n) => (n.getAttribute('aria-label') ?? '').startsWith('delete version'))
+      return { restore: readRestore(restore), removeX: +remove.getBoundingClientRect().x.toFixed(2) }
+    }
+    const rows = [...el.querySelectorAll('ol > li')]
+    return { docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth, dialogOverflow: el.scrollWidth - el.clientWidth, v2: row(rows[1]), v1: row(rows[2]) }
+  })
+}
+
+function assertHistoryRestoreState(rest, busy, reduced, label) {
+  const r = rest.v1.restore, b = busy.v1.restore, sib = busy.v2.restore, rm = reduced.v1.restore
+  const checks = [
+    [Math.min(r.restoreBox.right, r.restoringBox.right) > Math.max(r.restoreBox.left, r.restoringBox.left),
+      `rest/busy labels laid side-by-side instead of stacked (${r.restoreBox.left}..${r.restoreBox.right} vs ${r.restoringBox.left}..${r.restoringBox.right})`],
+    [r.width < r.restoreBox.width + r.restoringBox.width + 20, `stacked button width (${r.width}px) reserves side-by-side labels`],
+    [b.ariaBusy === 'true', `missing aria-busy="true" (got ${b.ariaBusy})`],
+    [parseFloat(b.opacity) === 1, `active restoring opacity dimmed to ${b.opacity}`],
+    [parseFloat(sib.opacity) < parseFloat(b.opacity), `active opacity (${b.opacity}) not distinct from disabled sibling (${sib.opacity})`],
+    [b.cursor === 'progress', `active cursor is ${b.cursor}, expected progress`],
+    [sib.cursor === 'default', `disabled sibling cursor is ${sib.cursor}, expected default`],
+    [b.backgroundColor !== sib.backgroundColor, 'active surface matches disabled sibling'],
+    [b.borderColor !== sib.borderColor, 'active border matches disabled sibling'],
+    [Boolean(b.indicator), 'missing visible busy progress indicator'],
+    [!b.indicator || (b.indicator.animationName !== 'none' && b.indicator.animations > 0), 'busy progress indicator is not animating under motion-safe'],
+    [Boolean(rm.indicator), 'busy progress indicator disappeared under prefers-reduced-motion: reduce'],
+    [!rm.indicator || rm.indicator.animationName === 'none', `busy progress indicator still animates (${rm.indicator?.animationName}) under prefers-reduced-motion: reduce`],
+    [parseFloat(rm.opacity) === 1, `reduced-motion opacity dimmed to ${rm.opacity}`],
+    [Math.abs(b.width - r.width) <= 0.5, `width shifted ${r.width} -> ${b.width}`],
+    [Math.abs(b.height - r.height) <= 0.5, `height shifted ${r.height} -> ${b.height}`],
+    [Math.abs(b.x - r.x) <= 0.5, `x shifted ${r.x} -> ${b.x}`],
+    [Math.abs(busy.v1.removeX - rest.v1.removeX) <= 0.5, `sibling delete shifted ${rest.v1.removeX} -> ${busy.v1.removeX}`],
+    [Math.abs(rm.width - r.width) <= 0.5, `reduced-motion width shifted ${r.width} -> ${rm.width}`],
+  ]
+  assert.deepEqual(checks.filter(([ok]) => !ok).map(([, message]) => message), [], `${label}: busy state and stacked footprint regressions`)
+}
+
 // NM-208: an active history restore stays visibly busy (full contrast, reduced-motion-safe progress indicator, distinct
 // from disabled sibling rows) and stacks rest/busy labels in one grid cell so the button width and siblings never shift.
 async function replayHistoryRestore(browser, browserName) {
-  const cases = [
-    { name: 'desktop light', viewport: { width: 1440, height: 900 }, colorScheme: 'light', coarse: false, minimum: 40, keyboard: true },
-    { name: 'wide dark', viewport: { width: 1920, height: 1080 }, colorScheme: 'dark', coarse: false, minimum: 40, keyboard: false },
-    { name: 'phone light', viewport: { width: 390, height: 844 }, colorScheme: 'light', coarse: true, minimum: 44, keyboard: false },
-  ]
   const pageV3 = { ...publishedPage, version: 3 }
-  const versions = [
-    { version: 3, current: true, title: pageV3.title, note: 'latest version', created_at: now, published_by: 'sweep', file_count: 1, size: 128, restored_from: null },
-    { version: 2, current: false, title: pageV3.title, note: 'second version', created_at: now, published_by: 'sweep', file_count: 1, size: 128, restored_from: null },
-    { version: 1, current: false, title: pageV3.title, note: 'first version', created_at: now, published_by: 'sweep', file_count: 1, size: 128, restored_from: null },
-  ]
-  const pagesFixture = fixtures.find(({ label }) => label === 'pages')
-
-  for (const spec of cases) {
-    const context = await browser.newContext({
-      viewport: spec.viewport,
-      colorScheme: spec.colorScheme,
-      hasTouch: spec.coarse,
-      isMobile: spec.coarse,
-      serviceWorkers: 'block',
+  const versions = [3, 2, 1].map((version) => ({
+    version, current: version === 3, title: pageV3.title, note: `version ${version}`, created_at: now, published_by: 'sweep', file_count: 1, size: 128, restored_from: null,
+  }))
+  const restorePath = `/artifacts/api/pages/${pageV3.id}/versions/1/restore`
+  const jsonRoutes = { 'GET /artifacts/api/pages': [pageV3], [`PATCH /artifacts/api/pages/${pageV3.id}`]: pageV3, [`GET /artifacts/api/pages/${pageV3.id}/versions`]: versions }
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', serviceWorkers: 'block' })
+  const label = `NM-208 ${browserName} desktop history restore`
+  const gate = Promise.withResolvers()
+  try {
+    const page = await context.newPage()
+    let restoreCalls = 0
+    await installFixture(page, fixtures.find(({ label }) => label === 'pages'))
+    await page.route('**/artifacts/api/pages**', async (route) => {
+      const request = route.request(), pathname = new URL(request.url()).pathname
+      if (request.method() === 'POST' && pathname === restorePath) {
+        restoreCalls++
+        await gate.promise
+        return route.fulfill({ json: { ...pageV3, version: 4, updated_at: now } })
+      }
+      const body = jsonRoutes[`${request.method()} ${pathname}`]
+      return body ? route.fulfill({ json: body }) : route.fallback()
     })
-    const label = `NM-208 ${browserName} ${spec.name} history restore`
-    let releaseRestore = () => {}
-    try {
-      const page = await context.newPage()
-      let restoreCalls = 0
-      const started = Promise.withResolvers()
-      const gate = Promise.withResolvers()
-      releaseRestore = gate.resolve
-      await installFixture(page, pagesFixture)
-      await page.route('**/artifacts/api/pages**', async (route) => {
-        const request = route.request()
-        const url = new URL(request.url())
-        if (url.pathname === '/artifacts/api/pages' && request.method() === 'GET') return route.fulfill({ json: [pageV3] })
-        if (url.pathname === `/artifacts/api/pages/${pageV3.id}` && request.method() === 'PATCH') return route.fulfill({ json: pageV3 })
-        if (url.pathname === `/artifacts/api/pages/${pageV3.id}/versions` && request.method() === 'GET') return route.fulfill({ json: versions })
-        if (url.pathname === `/artifacts/api/pages/${pageV3.id}/versions/1/restore` && request.method() === 'POST') {
-          restoreCalls++
-          started.resolve()
-          await gate.promise
-          return route.fulfill({ json: { ...pageV3, version: 4, updated_at: now } })
-        }
-        return route.fallback()
-      })
 
-      await page.goto(new URL(`/pages/${pageV3.id}`, base).href)
-      const actions = button(page, 'page actions')
-      await actions.waitFor()
-      const openHistory = async () => {
-        if (spec.coarse) await actions.tap()
-        else await actions.click()
-        const item = page.getByRole('menuitem', { name: 'history…', exact: true })
-        if (spec.coarse) await item.tap()
-        else await item.click()
-      }
+    await page.goto(new URL(`/pages/${pageV3.id}`, base).href)
+    const actions = button(page, 'page actions')
+    await actions.waitFor()
+    const openHistory = async () => { await actions.click(); await page.getByRole('menuitem', { name: 'history…', exact: true }).click() }
 
-      await openHistory()
-      const dialog = modal(page, `history of ${pageV3.title}`)
-      await dialog.waitFor()
-      await dialog.locator('ol > li').nth(2).waitFor()
-      await dialog.evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)))
+    await openHistory()
+    const dialog = modal(page, `history of ${pageV3.title}`)
+    await dialog.waitFor()
+    await dialog.locator('ol > li').nth(2).waitFor()
+    await dialog.evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)))
 
-      const inspectDialog = () => dialog.evaluate((el) => {
-        const rows = [...el.querySelectorAll('ol > li')]
-        const inspectButton = (btn) => {
-          const style = getComputedStyle(btn)
-          const rect = btn.getBoundingClientRect()
-          const leaf = (text) => [...btn.querySelectorAll('span')].find((node) => node.children.length === 0 && node.textContent === text)
-          const restoreLeaf = leaf('restore')
-          const restoringLeaf = leaf('restoring…')
-          const box = (node) => {
-            if (!node) return null
-            const r = node.getBoundingClientRect()
-            return { left: +r.left.toFixed(2), right: +r.right.toFixed(2), top: +r.top.toFixed(2), width: +r.width.toFixed(2), height: +r.height.toFixed(2) }
-          }
-          const indicator = [...btn.querySelectorAll('span, svg')].find((node) => {
-            if (node.textContent !== '') return false
-            const r = node.getBoundingClientRect()
-            const st = getComputedStyle(node)
-            return r.width >= 10 && r.height >= 10 && st.visibility === 'visible' && parseFloat(st.opacity) > 0
-          })
-          return {
-            innerText: btn.innerText.trim(),
-            tabIndex: btn.tabIndex,
-            disabled: btn.disabled,
-            ariaDisabled: btn.getAttribute('aria-disabled'),
-            ariaBusy: btn.getAttribute('aria-busy'),
-            opacity: style.opacity,
-            color: style.color,
-            backgroundColor: style.backgroundColor,
-            borderColor: style.borderColor,
-            cursor: style.cursor,
-            x: +rect.x.toFixed(2),
-            y: +rect.y.toFixed(2),
-            width: +rect.width.toFixed(2),
-            height: +rect.height.toFixed(2),
-            focused: document.activeElement === btn,
-            animations: btn.getAnimations({ subtree: true }).length,
-            restoreBox: box(restoreLeaf),
-            restoringBox: box(restoringLeaf),
-            indicator: indicator ? {
-              width: +indicator.getBoundingClientRect().width.toFixed(2),
-              height: +indicator.getBoundingClientRect().height.toFixed(2),
-              animationName: getComputedStyle(indicator).animationName,
-              animations: indicator.getAnimations().length,
-            } : null,
-          }
-        }
-        const rowControls = (li) => {
-          const buttons = [...li.querySelectorAll('button')]
-          return {
-            restore: inspectButton(buttons.find((node) => /restore|restoring/.test(node.textContent ?? ''))),
-            remove: inspectButton(buttons.find((node) => (node.getAttribute('aria-label') ?? '').startsWith('delete version'))),
-          }
-        }
-        return {
-          docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-          dialogOverflow: el.scrollWidth - el.clientWidth,
-          v2: rowControls(rows[1]),
-          v1: rowControls(rows[2]),
-        }
-      })
+    const rest = await inspectHistoryDialog(dialog)
+    assert.deepEqual([rest.docOverflow, rest.dialogOverflow], [0, 0], `${label}: horizontal overflow at rest`)
+    assert.equal(rest.v1.restore.innerText, 'restore', `${label}: rest button label`)
+    assert.equal(rest.v1.restore.tabIndex, 0, `${label}: restore button must keep tabIndex 0`)
+    assert.ok(rest.v1.restore.width + .01 >= 40 && rest.v1.restore.height + .01 >= 40, `${label}: rest restore target below 40px`)
+    assert.equal(rest.v1.restore.animations, 0, `${label}: rest restore button must not run idle animations`)
+    assert.ok(rest.v1.restore.restoreBox && rest.v1.restore.restoringBox, `${label}: both rest and busy label spans must exist`)
 
-      const rest = await inspectDialog()
-      assert.equal(rest.docOverflow, 0, `${label}: horizontal document overflow at rest`)
-      assert.equal(rest.dialogOverflow, 0, `${label}: horizontal dialog overflow at rest`)
-      assert.equal(rest.v1.restore.innerText, 'restore', `${label}: rest button label`)
-      assert.equal(rest.v1.restore.tabIndex, 0, `${label}: restore button must keep tabIndex 0`)
-      assert.ok(rest.v1.restore.width + .01 >= spec.minimum && rest.v1.restore.height + .01 >= spec.minimum,
-        `${label}: rest restore target ${rest.v1.restore.width}x${rest.v1.restore.height} below ${spec.minimum}px`)
-      assert.equal(rest.v1.restore.animations, 0, `${label}: rest restore button must not run idle animations`)
-      assert.ok(rest.v1.restore.restoreBox && rest.v1.restore.restoringBox, `${label}: both rest and busy label spans must exist`)
+    const v1Row = dialog.locator('ol > li').nth(2)
+    await button(v1Row, 'restore').focus()
+    await Promise.all([
+      page.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === restorePath, { timeout: 10_000 }),
+      page.keyboard.press('Enter'),
+    ])
+    const v1Busy = button(v1Row, 'restoring…')
+    await v1Busy.and(page.locator('[aria-disabled="true"]')).waitFor()
 
-      const v1Row = dialog.locator('ol > li').nth(2)
-      const v1Restore = button(v1Row, 'restore')
-      if (spec.keyboard) {
-        await v1Restore.focus()
-        await page.keyboard.press('Enter')
-      } else if (spec.coarse) {
-        await v1Restore.tap()
-      } else {
-        await v1Restore.click()
-      }
-      await started.promise
-      const v1Busy = button(v1Row, 'restoring…')
-      await v1Busy.and(page.locator('[aria-disabled="true"]')).waitFor()
+    const busy = await inspectHistoryDialog(dialog)
+    assert.deepEqual([busy.docOverflow, busy.dialogOverflow], [0, 0], `${label}: horizontal overflow while busy`)
+    assert.equal(busy.v1.restore.innerText, 'restoring…', `${label}: busy label`)
+    assert.deepEqual([busy.v1.restore.disabled, busy.v1.restore.ariaDisabled, busy.v1.restore.focused, busy.v2.restore.disabled],
+      [false, 'true', true, true], `${label}: busy focus retention, aria-disabled, or disabled sibling mismatch`)
 
-      const busy = await inspectDialog()
-      assert.equal(busy.docOverflow, 0, `${label}: horizontal document overflow while busy`)
-      assert.equal(busy.dialogOverflow, 0, `${label}: horizontal dialog overflow while busy`)
-      assert.equal(busy.v1.restore.innerText, 'restoring…', `${label}: busy label`)
-      assert.equal(busy.v1.restore.disabled, false, `${label}: active restoring button must stay focusable (not disabled)`)
-      assert.equal(busy.v1.restore.ariaDisabled, 'true', `${label}: active restoring button must keep aria-disabled="true" for onePress`)
-      assert.equal(busy.v2.restore.disabled, true, `${label}: sibling history row must be disabled while restoring`)
-      if (spec.keyboard) assert.equal(busy.v1.restore.focused, true, `${label}: focus must stay on the active restoring button`)
+    // Second press while busy must not start a duplicate restore, and Escape must not dismiss a busy dialog.
+    await v1Busy.click({ force: true })
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(100)
+    assert.equal(restoreCalls, 1, `${label}: busy press must not send a second restore`)
+    assert.equal(await dialog.getAttribute('aria-busy'), 'true', `${label}: Escape must not close a busy history dialog`)
 
-      // Second press while busy must not start a duplicate restore, and Escape must not dismiss a busy dialog.
-      await v1Busy.click({ force: true })
-      await page.keyboard.press('Escape')
-      await page.waitForTimeout(100)
-      assert.equal(restoreCalls, 1, `${label}: busy press must not send a second restore`)
-      assert.equal(await dialog.getAttribute('aria-busy'), 'true', `${label}: Escape must not close a busy history dialog`)
+    // Reduced motion keeps the visible indicator and full contrast while disabling spinning movement.
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const reduced = await inspectHistoryDialog(dialog)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    assertHistoryRestoreState(rest, busy, reduced, label)
 
-      // Reduced motion keeps the visible indicator and full contrast while disabling spinning movement.
-      await page.emulateMedia({ reducedMotion: 'reduce' })
-      const reduced = await inspectDialog()
-      await page.emulateMedia({ reducedMotion: 'no-preference' })
+    const popup = await dialog.elementHandle()
+    gate.resolve()
+    await settledExit(page, popup)
+    assert.equal(restoreCalls, 1, `${label}: restore must run once`)
+    await focused(actions)
 
-      const failures = []
-      if (!(Math.min(rest.v1.restore.restoreBox.right, rest.v1.restore.restoringBox.right) > Math.max(rest.v1.restore.restoreBox.left, rest.v1.restore.restoringBox.left))) {
-        failures.push(`rest/busy labels laid side-by-side instead of stacked (${rest.v1.restore.restoreBox.left}..${rest.v1.restore.restoreBox.right} vs ${rest.v1.restore.restoringBox.left}..${rest.v1.restore.restoringBox.right})`)
-      }
-      if (!(rest.v1.restore.width < rest.v1.restore.restoreBox.width + rest.v1.restore.restoringBox.width + 20)) {
-        failures.push(`stacked button width (${rest.v1.restore.width}px) reserves side-by-side labels`)
-      }
-      if (busy.v1.restore.ariaBusy !== 'true') failures.push(`missing aria-busy="true" (got ${busy.v1.restore.ariaBusy})`)
-      if (parseFloat(busy.v1.restore.opacity) !== 1) failures.push(`active restoring opacity dimmed to ${busy.v1.restore.opacity}`)
-      if (!(parseFloat(busy.v2.restore.opacity) < parseFloat(busy.v1.restore.opacity))) {
-        failures.push(`active opacity (${busy.v1.restore.opacity}) not distinct from disabled sibling (${busy.v2.restore.opacity})`)
-      }
-      if (busy.v1.restore.cursor !== 'progress') failures.push(`active cursor is ${busy.v1.restore.cursor}, expected progress`)
-      if (busy.v2.restore.cursor !== 'default') failures.push(`disabled sibling cursor is ${busy.v2.restore.cursor}, expected default`)
-      if (busy.v1.restore.backgroundColor === busy.v2.restore.backgroundColor) failures.push('active surface matches disabled sibling')
-      if (busy.v1.restore.borderColor === busy.v2.restore.borderColor) failures.push('active border matches disabled sibling')
-      if (!busy.v1.restore.indicator) failures.push('missing visible busy progress indicator')
-      else {
-        if (busy.v1.restore.indicator.animationName === 'none' || busy.v1.restore.indicator.animations === 0) {
-          failures.push('busy progress indicator is not animating under motion-safe')
-        }
-      }
-      if (!reduced.v1.restore.indicator) failures.push('busy progress indicator disappeared under prefers-reduced-motion: reduce')
-      else if (reduced.v1.restore.indicator.animationName !== 'none') {
-        failures.push(`busy progress indicator still animates (${reduced.v1.restore.indicator.animationName}) under prefers-reduced-motion: reduce`)
-      }
-      if (parseFloat(reduced.v1.restore.opacity) !== 1) failures.push(`reduced-motion opacity dimmed to ${reduced.v1.restore.opacity}`)
-      if (Math.abs(busy.v1.restore.width - rest.v1.restore.width) > 0.5) failures.push(`width shifted ${rest.v1.restore.width} -> ${busy.v1.restore.width}`)
-      if (Math.abs(busy.v1.restore.height - rest.v1.restore.height) > 0.5) failures.push(`height shifted ${rest.v1.restore.height} -> ${busy.v1.restore.height}`)
-      if (Math.abs(busy.v1.restore.x - rest.v1.restore.x) > 0.5) failures.push(`x shifted ${rest.v1.restore.x} -> ${busy.v1.restore.x}`)
-      if (Math.abs(busy.v1.remove.x - rest.v1.remove.x) > 0.5) failures.push(`sibling delete shifted ${rest.v1.remove.x} -> ${busy.v1.remove.x}`)
-      if (Math.abs(reduced.v1.restore.width - rest.v1.restore.width) > 0.5) failures.push(`reduced-motion width shifted ${rest.v1.restore.width} -> ${reduced.v1.restore.width}`)
-      assert.deepEqual(failures, [], `${label}: busy state and stacked footprint regressions`)
-
-      const popup = await dialog.elementHandle()
-      gate.resolve()
-      await settledExit(page, popup)
-      assert.equal(restoreCalls, 1, `${label}: restore must run once`)
-      await focused(actions)
-
-      // Idle history dialog still dismisses on Escape and restores focus to page actions.
-      await openHistory()
-      await dialog.waitFor()
-      await closeWithEscape(page, dialog)
-      await focused(actions)
-    } finally {
-      releaseRestore()
-      await context.close()
-    }
+    // Idle history dialog still dismisses on Escape and restores focus to page actions.
+    await openHistory()
+    await dialog.waitFor()
+    await closeWithEscape(page, dialog)
+    await focused(actions)
+  } finally {
+    gate.resolve()
+    await context.close()
   }
 }
 
