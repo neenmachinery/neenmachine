@@ -486,6 +486,9 @@ export async function assertRouteWidths(browser, engine, base) {
       await page.locator(fixture.sentinel).first().waitFor({ timeout: 3500 })
       await fixture.setup?.(page)
       if (fixture.settled) await page.locator(fixture.settled).first().waitFor({ timeout: 3500 })
+      // Wait for every async Markdown parse in the text worker (e.g. a PR description plus all comments)
+      // to settle before inspecting full-text, prose-measure, and overflow assertions.
+      await page.waitForFunction(() => !document.querySelector('.markdown[aria-busy="true"]'), undefined, { timeout: 3500 })
       if (fixture.label === 'reader-notes') assert(await page.locator('.page-note-text').evaluate(el => el.scrollHeight === el.clientHeight), 'note line 13 must not be clamped')
       if (directory) {
         await page.evaluate(() => document.fonts.ready)
