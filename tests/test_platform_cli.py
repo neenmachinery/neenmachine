@@ -37,6 +37,30 @@ def test_agents_operations_match_cli(monkeypatch):
         )
 
 
+def test_agents_documents_vault_runbook_matches_cli_and_has_no_recovery_sample(
+    monkeypatch,
+):
+    instructions = (cli.REPO / "AGENTS.md").read_text(encoding="utf-8")
+    claude_path = cli.REPO / "CLAUDE.md"
+    assert (
+        claude_path.is_symlink()
+        and claude_path.resolve() == (cli.REPO / "AGENTS.md").resolve()
+    )
+    assert instructions.count("\n## documents vault\n") == 1
+    assert not re.search(r"nm-doc-key-v1:[0-9a-fA-F]{4,}", instructions), (
+        "AGENTS.md must never include a sample recovery key value"
+    )
+    actions = set(re.findall(r"\bbin/nm documents-key ([a-z-]+)\b", instructions))
+    assert {"status", "init", "restore", "acknowledge-recovery"} <= actions
+    for action in sorted(actions):
+        monkeypatch.setattr(sys, "argv", ["nm", "documents-key", action, "--help"])
+        with pytest.raises(SystemExit) as result:
+            cli.main()
+        assert result.value.code == 0, (
+            f"AGENTS.md names unknown documents-key action: {action}"
+        )
+
+
 @pytest.fixture
 def fake_serve(monkeypatch, tmp_path):
     monkeypatch.setenv("NM_HOME", str(tmp_path))

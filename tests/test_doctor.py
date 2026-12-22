@@ -1156,3 +1156,351 @@ def test_doctor_documents_helper_failures_fail_closed_without_leak(
     assert "DOCTOR_CANARY_VALUE" not in rendered
     assert len(spawned) == 1
     assert spawned[0].returncode is not None
+
+
+def _seed_acknowledged_vault_for_doctor(
+    db_path: Path, raw_key: bytes
+) -> tuple[object, str]:
+    from nm_svc_documents import DocumentStore, InMemoryKeyAdapter
+
+    adapter = InMemoryKeyAdapter.from_key(raw_key)
+    store = DocumentStore(key_adapter=adapter, db_path=db_path)
+    store.initialize()
+    store.acknowledge_recovery()
+    receipt = store.ingest(
+        b"%PDF-1.4\n% DOCTOR-MATRIX-BODY-CANARY-9102\n%%EOF\n",
+        mime="application/pdf",
+        source_kind="web",
+        metadata={
+            "display_name": "DOCTOR-MATRIX-NAME-CANARY-9102",
+            "tags": ["doctor-tag-canary-9102"],
+        },
+    )
+    return adapter, receipt.id
+
+
+def _tamper_vault_db(db_path: Path, *, mode: str) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(db_path)) as conn:
+        if mode == "self_test_tampered":
+            blob = bytes(
+                conn.execute(
+                    "SELECT self_test_ciphertext FROM vault_state WHERE singleton = 1"
+                ).fetchone()[0]
+            )
+            flipped = bytes([blob[0] ^ 0xFF]) + blob[1:]
+            conn.execute(
+                "UPDATE vault_state SET self_test_ciphertext = ? WHERE singleton = 1",
+                (flipped,),
+            )
+        elif mode == "vault_corrupted":
+            conn.execute(
+                "UPDATE vault_state SET recovery_acknowledged_at = NULL, "
+                "self_test_nonce = NULL, self_test_ciphertext = NULL "
+                "WHERE singleton = 1"
+            )
+        conn.commit()
+
+
+def _build_documents_doctor_scenario(
+    scenario: str, db_path: Path
+) -> tuple[object, tuple[str, ...]]:
+    from nm_svc_documents import (
+        InMemoryKeyAdapter,
+        encode_recovery_key,
+        generate_master_key,
+    )
+
+    raw_key = generate_master_key()
+    wrong_key = generate_master_key()
+    canaries = [
+        encode_recovery_key(raw_key),
+        raw_key.hex(),
+        encode_recovery_key(wrong_key),
+        wrong_key.hex(),
+        "DOCTOR-MATRIX-BODY-CANARY-9102",
+        "DOCTOR-MATRIX-NAME-CANARY-9102",
+        "doctor-tag-canary-9102",
+    ]
+    if scenario == "key_absent":
+        return InMemoryKeyAdapter(), tuple(canaries)
+    if scenario == "recovery_not_acknowledged":
+        return InMemoryKeyAdapter.from_key(raw_key), tuple(canaries)
+
+    good_adapter, doc_id = _seed_acknowledged_vault_for_doctor(db_path, raw_key)
+    canaries.append(doc_id)
+    if scenario == "key_absent_with_db":
+        return InMemoryKeyAdapter(), tuple(canaries)
+    if scenario == "keychain_locked":
+        return InMemoryKeyAdapter.unavailable("keychain_locked", present=True), tuple(
+            canaries
+        )
+    if scenario == "wrong_key":
+        return InMemoryKeyAdapter.from_key(wrong_key), tuple(canaries)
+    if scenario in {"self_test_tampered", "vault_corrupted"}:
+        _tamper_vault_db(db_path, mode=scenario)
+        return good_adapter, tuple(canaries)
+    return good_adapter, tuple(canaries)
+
+
+def _setup_documents_doctor_repo(
+    monkeypatch, tmp_path: Path, *, backup_mode: str
+) -> tuple[Path, Path]:
+    repo = tmp_path.resolve()
+    data_dir = repo / "private-docs-data-canary"
+    backup_dir = repo / "private-backup-ssd-canary"
+    data_dir.mkdir()
+    backup_dir.mkdir()
+
+    if backup_mode == "fresh":
+        stamp = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y%m%dT%H%M%S.%fZ")
+        (backup_dir / f"nm-backup-{stamp}").mkdir()
+    elif backup_mode == "stale":
+        stamp = (datetime.now(UTC) - timedelta(hours=37)).strftime("%Y%m%dT%H%M%S.%fZ")
+        (backup_dir / f"nm-backup-{stamp}").mkdir()
+    elif backup_mode == "missing":
+        (backup_dir / ".pending-incomplete-set").mkdir()
+
+    real_stat = Path.stat
+
+    def _separate_device_stat(path: Path, *args, **kwargs):
+        result = real_stat(path, *args, **kwargs)
+        if path == data_dir:
+            fields = list(result)
+            fields[2] = real_stat(backup_dir).st_dev + 1
+            return os.stat_result(fields)
+        return result
+
+    monkeypatch.setattr(Path, "stat", _separate_device_stat)
+    monkeypatch.setattr(cli, "REPO", repo)
+    monkeypatch.setattr(Path, "home", lambda: repo)
+    monkeypatch.setattr(cli.os, "getuid", lambda: 501)
+    monkeypatch.setenv("NM_HOME", str(repo))
+    monkeypatch.setenv("NM_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("NM_BACKUP_DIR", str(backup_dir))
+    monkeypatch.setenv("NM_GITHUB_REPOS", "")
+
+    env = repo / ".env"
+    env.write_text(serve_env(monkeypatch))
+    env.chmod(0o600)
+
+    artifacts = artifacts_fixture(repo)
+    docs_dir = repo / "services/documents"
+    docs_dir.mkdir(parents=True)
+    (docs_dir / "service.toml").write_text(
+        'name = "documents"\nroute = "/documents"\nport = 8101\n'
+    )
+    documents = next(m for m in cli.discover(repo) if m.name == "documents")
+    config = repo / ".nm/Caddyfile"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    (repo / "caddy.plist").write_bytes(
+        plistlib.dumps(
+            {
+                "ProgramArguments": [
+                    "caddy",
+                    "run",
+                    "--config",
+                    str(config),
+                    "--adapter",
+                    "caddyfile",
+                ]
+            }
+        )
+    )
+    for manifest in (artifacts, documents):
+        (repo / f"{manifest.name}.plist").write_bytes(
+            plistlib.dumps({"ProgramArguments": service_args(repo, manifest)})
+        )
+
+    class _Jobs:
+        def __init__(self, _agents):
+            pass
+
+        def inspect(self, name):
+            return repo / f"{name}.plist", "running"
+
+    monkeypatch.setattr(cli, "Jobs", _Jobs)
+    monkeypatch.setattr(
+        "nm_platform.doctor._read_json",
+        lambda *args: adapted_caddy() if args[0] == "caddy" else serve_status(),
+    )
+    return data_dir, backup_dir
+
+
+@pytest.mark.parametrize(
+    ("scenario", "backup_mode", "expected_rc", "expected_lines", "expected_failed"),
+    [
+        (
+            "key_absent",
+            "fresh",
+            1,
+            (
+                "documents key: key absent",
+                "documents recovery: recovery not acknowledged",
+                "documents self-test: key absent",
+                "documents vault: key absent",
+            ),
+            [
+                "documents key",
+                "documents recovery",
+                "documents self-test",
+                "documents vault",
+            ],
+        ),
+        (
+            "key_absent_with_db",
+            "fresh",
+            1,
+            (
+                "documents key: key absent",
+                "documents recovery: acknowledged",
+                "documents self-test: key absent",
+                "documents vault: key absent",
+            ),
+            ["documents key", "documents self-test", "documents vault"],
+        ),
+        (
+            "keychain_locked",
+            "fresh",
+            1,
+            (
+                "documents key: keychain locked",
+                "documents recovery: acknowledged",
+                "documents self-test: keychain locked",
+                "documents vault: keychain locked",
+            ),
+            ["documents key", "documents self-test", "documents vault"],
+        ),
+        (
+            "wrong_key",
+            "fresh",
+            1,
+            (
+                "documents key: present",
+                "documents recovery: acknowledged",
+                "documents self-test: self-test failure",
+                "documents vault: self-test failure",
+            ),
+            ["documents self-test", "documents vault"],
+        ),
+        (
+            "recovery_not_acknowledged",
+            "fresh",
+            1,
+            (
+                "documents key: present",
+                "documents recovery: recovery not acknowledged",
+                "documents self-test: recovery not acknowledged",
+                "documents vault: recovery not acknowledged",
+            ),
+            ["documents recovery", "documents self-test", "documents vault"],
+        ),
+        (
+            "self_test_tampered",
+            "fresh",
+            1,
+            (
+                "documents key: present",
+                "documents recovery: acknowledged",
+                "documents self-test: self-test failure",
+                "documents vault: self-test failure",
+            ),
+            ["documents self-test", "documents vault"],
+        ),
+        (
+            "vault_corrupted",
+            "fresh",
+            1,
+            (
+                "documents key: present",
+                "documents recovery: corrupted",
+                "documents self-test: self-test failure",
+                "documents vault: self-test failure",
+            ),
+            ["documents recovery", "documents self-test", "documents vault"],
+        ),
+        (
+            "stale_backup",
+            "stale",
+            1,
+            (
+                "stale (limit 36h)",
+                "documents key: present",
+                "documents recovery: acknowledged",
+                "documents self-test: ok",
+                "documents vault: ready",
+            ),
+            ["backup"],
+        ),
+        (
+            "missing_backup",
+            "missing",
+            1,
+            (
+                "backup: no complete backup sets yet",
+                "documents key: present",
+                "documents recovery: acknowledged",
+                "documents self-test: ok",
+                "documents vault: ready",
+            ),
+            ["backup"],
+        ),
+        (
+            "ready",
+            "fresh",
+            0,
+            (
+                "backup: newest complete set:",
+                "documents key: present",
+                "documents recovery: acknowledged",
+                "documents self-test: ok",
+                "documents vault: ready",
+            ),
+            [],
+        ),
+    ],
+)
+def test_doctor_documents_text_and_json_names_only_matrix(
+    scenario,
+    backup_mode,
+    expected_rc,
+    expected_lines,
+    expected_failed,
+    monkeypatch,
+    tmp_path,
+    capsys,
+):
+    data_dir, backup_dir = _setup_documents_doctor_repo(
+        monkeypatch, tmp_path, backup_mode=backup_mode
+    )
+    db_path = data_dir / "documents" / "documents.db"
+    adapter, canaries = _build_documents_doctor_scenario(scenario, db_path)
+    _patch_doctor_documents_helper(monkeypatch, adapter)
+
+    monkeypatch.setattr(sys, "argv", ["nm", "doctor"])
+    assert cli.main() == expected_rc
+    text_out = capsys.readouterr()
+
+    monkeypatch.setattr(sys, "argv", ["nm", "doctor", "--json"])
+    assert cli.main() == expected_rc
+    json_out = capsys.readouterr()
+
+    for line in expected_lines:
+        assert line in text_out.out
+    assert json.loads(json_out.out) == {"failed": expected_failed}
+    if scenario in {"key_absent", "recovery_not_acknowledged"}:
+        assert not db_path.exists()
+
+    combined = text_out.out + text_out.err + json_out.out + json_out.err
+    forbidden = (
+        *canaries,
+        str(db_path),
+        str(data_dir),
+        str(backup_dir),
+        "private-docs-data-canary",
+        "private-backup-ssd-canary",
+    )
+    for token in forbidden:
+        assert token not in combined
