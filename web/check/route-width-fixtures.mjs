@@ -392,6 +392,29 @@ async function inspect(page, fixture, viewport, engine) {
         }
       }
     }
+    if (fixture.label === 'board-editor') {
+      const minimum = viewport.width === 390 ? 44 : 40
+      const zoom = document.querySelector('.board-zoom')?.getBoundingClientRect()
+      for (const label of ['Undo', 'Redo']) {
+        const button = document.querySelector(`.board-canvas .excalidraw button[aria-label="${label}"]`)
+        const container = button?.closest('.undo-redo-buttons')
+        const box = button?.getBoundingClientRect()
+        const shown = Boolean(button && (!container || getComputedStyle(container).display !== 'none') && getComputedStyle(button).display !== 'none' && getComputedStyle(button).visibility === 'visible' && box.width > 0 && box.height > 0)
+        if (!shown) {
+          findings.push({ assertion: `board ${label} control must be visible inside viewport`, label, box: box?.toJSON() ?? null })
+          continue
+        }
+        if (box.width + 0.01 < minimum || box.height + 0.01 < minimum) {
+          findings.push({ assertion: `board ${label} meets minimum target size`, label, minimum, width: box.width, height: box.height })
+        }
+        if (box.left < -0.5 || box.top < -0.5 || box.right > viewport.width + 0.5 || box.bottom > viewport.height + 0.5) {
+          findings.push({ assertion: `board ${label} fits inside viewport`, label, viewport, box: box.toJSON() })
+        }
+        if (zoom && box.left < zoom.right - 0.5 && box.right > zoom.left + 0.5 && box.top < zoom.bottom - 0.5 && box.bottom > zoom.top + 0.5) {
+          findings.push({ assertion: `board ${label} must not overlap zoom controls`, label, box: box.toJSON(), zoom: zoom.toJSON() })
+        }
+      }
+    }
     if (fixture.split) {
       const panel = document.querySelector('.detail-panel')
       const column = panel?.closest('.list-detail')?.querySelector('.list-column')
