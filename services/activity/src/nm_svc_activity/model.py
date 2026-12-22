@@ -7,6 +7,19 @@ TASK_KINDS = (
     "ticket_commented",
     "project_deleted",
 )
+PAGE_KINDS = (
+    "page_published",
+    "page_updated",
+    "page_restored",
+    "page_noted",
+)
+BOARD_KINDS = (
+    "board_created",
+    "board_renamed",
+    "board_updated",
+    "board_trashed",
+    "board_restored",
+)
 
 KINDS = {
     "github": (
@@ -43,6 +56,8 @@ KINDS = {
         "backup_stale",
         "backup_ok",
         *TASK_KINDS,
+        *PAGE_KINDS,
+        *BOARD_KINDS,
     ),
 }
 
