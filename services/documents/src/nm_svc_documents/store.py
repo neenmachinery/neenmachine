@@ -7,16 +7,17 @@ BLOBs inside `documents.db`. No plaintext temp files or sidecars are written.
 from __future__ import annotations
 
 import fcntl
+import hmac
 import logging
 import os
 import re
 import secrets
 import sqlite3
 import stat
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
 
@@ -26,6 +27,8 @@ from nm_core.db import BUSY_TIMEOUT, connect, transaction
 from .errors import (
     PROCESSING_ERROR_CODES,
     DocumentNotFoundError,
+    DocumentStateError,
+    DomainValidationError,
     InvalidIntakeError,
     JobConflictError,
     VaultCorruptionError,
@@ -39,6 +42,43 @@ from .keys import (
     KeyAdapter,
     KeyStatus,
     Readiness,
+)
+from .models import (
+    DEFAULT_TEXT_LIMIT,
+    MAX_PURGE_BATCH,
+    TRASH_RETENTION_DAYS,
+    DocumentCorrection,
+    DocumentDetail,
+    DocumentListItem,
+    DocumentListPage,
+    DocumentMetadata,
+    DocumentQuery,
+    DocumentTextRange,
+    ExpiredTrashPurgeResult,
+    PurgeReceipt,
+    apply_correction_to_metadata,
+    coerce_correction,
+    coerce_query,
+    decode_list_cursor,
+    decode_search_cursor,
+    encode_list_cursor,
+    encode_search_cursor,
+    matches_post_decrypt_filters,
+    parse_utc_timestamp,
+    prepare_reprocess_metadata,
+    purge_confirmation_token,
+    reconcile_completed_metadata,
+    slice_document_text,
+    validate_retention_params,
+    validate_text_range_params,
+)
+from .search import (
+    MAX_SEARCH_CANDIDATES,
+    SearchSnippet,
+    compute_blind_digests,
+    evaluate_search_candidate,
+    extract_document_terms,
+    parse_search_query,
 )
 from .vault import (
     NONCE_BYTES,
@@ -61,6 +101,15 @@ MAX_JOB_ATTEMPTS = 3
 RECOVERY_ERROR_CODE = "worker_interrupted"
 _READ_CHUNK_BYTES = 64 * 1024
 _MAX_SOURCE_REF_CHARS = 512
+_LIST_DECRYPT_BATCH = 64
+_MAX_LIST_SCAN_ROWS = 5_000
+_META_SELECT_COLUMNS = (
+    "d.id, d.state, d.review_state, d.created_at, d.updated_at, d.deleted_at, "
+    "d.version, d.source_kind, d.mime, d.ciphertext_size, "
+    "d.wrapped_dek, d.wrap_nonce, d.metadata_nonce, d.metadata_ciphertext, "
+    "d.text_nonce, d.text_ciphertext, d.last_error_code, "
+    "length(d.original_ciphertext) AS original_blob_len"
+)
 
 SourceKind = Literal["web", "imessage"]
 DocumentState = Literal["processing", "ready", "needs_review", "failed"]
@@ -264,6 +313,25 @@ class JobFinishResult:
 
     document: DocumentSummary
     job: JobRecord
+
+
+@dataclass(frozen=True, slots=True)
+class ReprocessReceipt:
+    """Atomic document + pending job operational state after queuing reprocess."""
+
+    document: DocumentSummary
+    job: JobRecord
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.document.id,
+            "state": self.document.state,
+            "review_state": self.document.review_state,
+            "version": self.document.version,
+            "updated_at": self.document.updated_at,
+            "job_state": self.job.state,
+            "job_attempts": self.job.attempts,
+        }
 
 
 def _utc_now() -> str:
@@ -505,6 +573,191 @@ def _row_sealed(row: sqlite3.Row) -> SealedDocument:
             nonce=row["metadata_nonce"], ciphertext=row["metadata_ciphertext"]
         ),
         text=sealed_text,
+    )
+
+
+def _validate_meta_row_integrity(row: sqlite3.Row) -> None:
+    if row["original_blob_len"] != row["ciphertext_size"]:
+        raise VaultCorruptionError()
+    if (row["text_nonce"] is None) != (row["text_ciphertext"] is None):
+        raise VaultCorruptionError()
+
+
+def _open_row_metadata_and_text(
+    cipher: VaultCipher,
+    row: sqlite3.Row,
+    *,
+    include_text: bool,
+) -> tuple[dict[str, Any], str | None]:
+    """Decrypt metadata (and optionally OCR text) without reading original BLOBs."""
+    _validate_meta_row_integrity(row)
+    doc_id = row["id"]
+    version = row["version"]
+    try:
+        dek = cipher.unwrap_key(
+            SealedBlob(nonce=row["wrap_nonce"], ciphertext=row["wrapped_dek"]),
+            doc_id=doc_id,
+            version=version,
+        )
+        raw_meta = cipher.open_field(
+            dek,
+            SealedBlob(
+                nonce=row["metadata_nonce"], ciphertext=row["metadata_ciphertext"]
+            ),
+            doc_id=doc_id,
+            field="metadata",
+            version=version,
+        )
+        metadata = decode_metadata(raw_meta)
+        text: str | None = None
+        if include_text and row["text_nonce"] is not None:
+            raw_text = cipher.open_field(
+                dek,
+                SealedBlob(nonce=row["text_nonce"], ciphertext=row["text_ciphertext"]),
+                doc_id=doc_id,
+                field="text",
+                version=version,
+            )
+            text = decode_text(raw_text)
+    except VaultCorruptionError:
+        _LOG.error("documents: vault_corrupted")
+        raise
+    return metadata, text
+
+
+def _replace_document_terms(
+    db: sqlite3.Connection,
+    cipher: VaultCipher,
+    doc_id: str,
+    metadata: Mapping[str, Any],
+    text: str | None,
+) -> int:
+    """Atomically replace a document's blind-index terms inside the active write tx."""
+    terms = extract_document_terms(metadata, text)
+    digests = compute_blind_digests(cipher, terms)
+    db.execute("DELETE FROM document_terms WHERE document_id = ?", (doc_id,))
+    if digests:
+        db.executemany(
+            "INSERT INTO document_terms (document_id, term_digest) VALUES (?, ?)",
+            [(doc_id, digest) for digest in digests],
+        )
+    return len(digests)
+
+
+def _build_list_item(
+    row: sqlite3.Row,
+    metadata: DocumentMetadata,
+    *,
+    snippet: SearchSnippet | None = None,
+) -> DocumentListItem:
+    return DocumentListItem(
+        id=row["id"],
+        state=row["state"],
+        review_state=row["review_state"],
+        version=row["version"],
+        source_kind=row["source_kind"],
+        mime=row["mime"],
+        ciphertext_size=row["ciphertext_size"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        deleted_at=row["deleted_at"],
+        last_error_code=row["last_error_code"],
+        has_text=row["text_ciphertext"] is not None,
+        display_name=metadata.display_name,
+        category=metadata.category,
+        tags=metadata.tags,
+        issue_date=metadata.issue_date,
+        expiry_date=metadata.expiry_date,
+        tax_year=metadata.tax_year,
+        confirmations=metadata.confirmations,
+        reminders_enabled=metadata.reminders_enabled,
+        needs_review=metadata.needs_review,
+        confidence=metadata.confidence,
+        page_count=metadata.ocr.page_count if metadata.ocr is not None else None,
+        snippet=snippet,
+    )
+
+
+def _build_detail(
+    row: sqlite3.Row,
+    job_row: sqlite3.Row | None,
+    metadata: DocumentMetadata,
+) -> DocumentDetail:
+    return DocumentDetail(
+        id=row["id"],
+        state=row["state"],
+        review_state=row["review_state"],
+        version=row["version"],
+        source_kind=row["source_kind"],
+        mime=row["mime"],
+        ciphertext_size=row["ciphertext_size"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        deleted_at=row["deleted_at"],
+        last_error_code=row["last_error_code"],
+        has_text=row["text_ciphertext"] is not None,
+        job_state=job_row["state"] if job_row is not None else None,
+        job_attempts=job_row["attempts"] if job_row is not None else None,
+        metadata=metadata,
+    )
+
+
+def _build_operational_sql_clauses(
+    query: DocumentQuery,
+) -> tuple[list[str], list[Any]]:
+    clauses: list[str] = [
+        "d.deleted_at IS NOT NULL" if query.trash else "d.deleted_at IS NULL"
+    ]
+    params: list[Any] = []
+    if query.state is not None:
+        clauses.append("d.state = ?")
+        params.append(query.state)
+    if query.review_state is not None:
+        clauses.append("d.review_state = ?")
+        params.append(query.review_state)
+    elif query.needs_review is True:
+        clauses.append("d.review_state = 'pending'")
+    elif query.needs_review is False:
+        clauses.append("d.review_state != 'pending'")
+    return clauses, params
+
+
+def _validate_reference_date(reference_date: date | None) -> date:
+    if reference_date is None:
+        return datetime.now(UTC).date()
+    if type(reference_date) is not date:
+        raise DomainValidationError("invalid_filter")
+    return reference_date
+
+
+def _finalize_list_page(
+    matches: list[DocumentListItem],
+    *,
+    limit: int,
+    exhausted: bool,
+    keyset: tuple[str, str] | None,
+) -> DocumentListPage:
+    if len(matches) > limit:
+        page_items = tuple(matches[:limit])
+        last = page_items[-1]
+        return DocumentListPage(
+            items=page_items,
+            limit=limit,
+            has_more=True,
+            next_cursor=encode_list_cursor(last.updated_at, last.id),
+        )
+    if not exhausted and keyset is not None:
+        return DocumentListPage(
+            items=tuple(matches),
+            limit=limit,
+            has_more=True,
+            next_cursor=encode_list_cursor(keyset[0], keyset[1]),
+        )
+    return DocumentListPage(
+        items=tuple(matches),
+        limit=limit,
+        has_more=False,
+        next_cursor=None,
     )
 
 
@@ -1029,7 +1282,9 @@ class DocumentStore:
                     SELECT j.document_id, j.attempts, j.created_at, d.version, d.mime
                     FROM document_jobs AS j
                     JOIN documents AS d ON d.id = j.document_id
-                    WHERE j.state = 'pending' AND j.attempts < ?
+                    WHERE j.state = 'pending'
+                      AND j.attempts < ?
+                      AND d.deleted_at IS NULL
                     ORDER BY j.created_at ASC, j.rowid ASC, j.document_id ASC
                     LIMIT 1
                     """,
@@ -1199,15 +1454,18 @@ class DocumentStore:
                     expected_version=expected_version,
                     expected_attempts=expected_attempts,
                 )
+                if row["deleted_at"] is not None:
+                    raise DocumentStateError("document_trashed")
                 original, _cur_meta, _cur_text = cipher.open_document(
                     _row_sealed(row), doc_id=row["id"], version=row["version"]
                 )
+                final_metadata = reconcile_completed_metadata(_cur_meta, metadata)
                 next_version = expected_version + 1
                 resealed = cipher.seal_document(
                     doc_id=doc_id,
                     version=next_version,
                     original=original,
-                    metadata=metadata,
+                    metadata=final_metadata,
                     text=text,
                 )
                 assert resealed.text is not None
@@ -1253,6 +1511,7 @@ class DocumentStore:
                 )
                 if job_cursor.rowcount != 1:
                     raise JobConflictError()
+                _replace_document_terms(db, cipher, doc_id, final_metadata, text)
                 return JobFinishResult(
                     document=_row_summary(self._fetch_document_row(db, doc_id)),
                     job=_row_job(self._fetch_job_row(db, doc_id)),
@@ -1578,3 +1837,639 @@ class DocumentStore:
                 if cursor.rowcount != 1:
                     raise VersionConflictError()
                 return _row_summary(self._fetch_document_row(db, doc_id))
+
+    def _fetch_meta_row(self, db: sqlite3.Connection, doc_id: str) -> sqlite3.Row:
+        if type(doc_id) is not str or not _DOC_ID_RE.fullmatch(doc_id):
+            raise DocumentNotFoundError()
+        row = db.execute(
+            f"SELECT {_META_SELECT_COLUMNS} FROM documents AS d WHERE d.id = ?",
+            (doc_id,),
+        ).fetchone()
+        if row is None:
+            raise DocumentNotFoundError()
+        return row
+
+    def _fetch_optional_job_row(
+        self, db: sqlite3.Connection, doc_id: str
+    ) -> sqlite3.Row | None:
+        return db.execute(
+            "SELECT document_id, state, attempts, started_at, created_at, updated_at "
+            "FROM document_jobs WHERE document_id = ?",
+            (doc_id,),
+        ).fetchone()
+
+    def _reseal_and_update_row(
+        self,
+        db: sqlite3.Connection,
+        cipher: VaultCipher,
+        row: sqlite3.Row,
+        *,
+        original: bytes,
+        metadata: dict[str, Any],
+        text: str | None,
+        state: str,
+        review_state: str,
+        last_error_code: str | None,
+        deleted_at: str | None,
+        now: str,
+    ) -> int:
+        doc_id = row["id"]
+        expected_version = row["version"]
+        next_version = expected_version + 1
+        resealed = cipher.seal_document(
+            doc_id=doc_id,
+            version=next_version,
+            original=original,
+            metadata=metadata,
+            text=text,
+        )
+        text_nonce, text_ciphertext = (
+            (resealed.text.nonce, resealed.text.ciphertext)
+            if resealed.text is not None
+            else (None, None)
+        )
+        cursor = db.execute(
+            """
+            UPDATE documents
+            SET state = ?, review_state = ?, updated_at = ?, deleted_at = ?,
+                version = ?, ciphertext_size = ?, wrapped_dek = ?, wrap_nonce = ?,
+                original_nonce = ?, original_ciphertext = ?,
+                metadata_nonce = ?, metadata_ciphertext = ?,
+                text_nonce = ?, text_ciphertext = ?, last_error_code = ?
+            WHERE id = ? AND version = ?
+            """,
+            (
+                state,
+                review_state,
+                now,
+                deleted_at,
+                next_version,
+                len(resealed.original.ciphertext),
+                resealed.wrapped_dek.ciphertext,
+                resealed.wrapped_dek.nonce,
+                resealed.original.nonce,
+                resealed.original.ciphertext,
+                resealed.metadata.nonce,
+                resealed.metadata.ciphertext,
+                text_nonce,
+                text_ciphertext,
+                last_error_code,
+                doc_id,
+                expected_version,
+            ),
+        )
+        if cursor.rowcount != 1:
+            raise VersionConflictError()
+        return next_version
+
+    def _fetch_list_batch(
+        self,
+        db: sqlite3.Connection,
+        base_clauses: list[str],
+        base_params: list[Any],
+        keyset: tuple[str, str] | None,
+    ) -> list[sqlite3.Row]:
+        clauses = list(base_clauses)
+        params = list(base_params)
+        if keyset is not None:
+            clauses.append("(d.updated_at < ? OR (d.updated_at = ? AND d.id > ?))")
+            params.extend((keyset[0], keyset[0], keyset[1]))
+        where_sql = " AND ".join(clauses)
+        return db.execute(
+            f"SELECT {_META_SELECT_COLUMNS} FROM documents AS d "
+            f"WHERE {where_sql} "
+            "ORDER BY d.updated_at DESC, d.id ASC LIMIT ?",
+            (*params, _LIST_DECRYPT_BATCH),
+        ).fetchall()
+
+    def _scan_list_batch(
+        self,
+        cipher: VaultCipher,
+        rows: list[sqlite3.Row],
+        *,
+        query: DocumentQuery,
+        reference_date: date,
+        matches: list[DocumentListItem],
+        scanned: int,
+    ) -> tuple[int, int, tuple[str, str] | None]:
+        processed = 0
+        keyset: tuple[str, str] | None = None
+        for row in rows:
+            scanned += 1
+            processed += 1
+            keyset = (row["updated_at"], row["id"])
+            raw_meta, _ = _open_row_metadata_and_text(cipher, row, include_text=False)
+            parsed = DocumentMetadata.from_stored(raw_meta)
+            if matches_post_decrypt_filters(
+                state=row["state"],
+                review_state=row["review_state"],
+                metadata=parsed,
+                query=query,
+                reference_date=reference_date,
+            ):
+                matches.append(_build_list_item(row, parsed))
+                if len(matches) > query.limit:
+                    break
+            if scanned >= _MAX_LIST_SCAN_ROWS:
+                break
+        return scanned, processed, keyset
+
+    def _list_without_text_query(
+        self,
+        db: sqlite3.Connection,
+        cipher: VaultCipher,
+        query: DocumentQuery,
+        *,
+        reference_date: date,
+    ) -> DocumentListPage:
+        keyset = decode_list_cursor(query.cursor) if query.cursor is not None else None
+        base_clauses, base_params = _build_operational_sql_clauses(query)
+        matches: list[DocumentListItem] = []
+        scanned = 0
+        exhausted = False
+
+        while scanned < _MAX_LIST_SCAN_ROWS and len(matches) <= query.limit:
+            rows = self._fetch_list_batch(db, base_clauses, base_params, keyset)
+            if not rows:
+                exhausted = True
+                break
+            scanned, processed, keyset = self._scan_list_batch(
+                cipher,
+                rows,
+                query=query,
+                reference_date=reference_date,
+                matches=matches,
+                scanned=scanned,
+            )
+            if processed == len(rows) and len(rows) < _LIST_DECRYPT_BATCH:
+                exhausted = True
+                break
+
+        return _finalize_list_page(
+            matches, limit=query.limit, exhausted=exhausted, keyset=keyset
+        )
+
+    def _fetch_search_candidates(
+        self,
+        db: sqlite3.Connection,
+        digests: tuple[bytes, ...],
+        query: DocumentQuery,
+    ) -> list[sqlite3.Row]:
+        clauses, params = _build_operational_sql_clauses(query)
+        placeholders = ", ".join("?" for _ in digests)
+        where_sql = " AND ".join(clauses)
+        return db.execute(
+            f"""
+            SELECT {_META_SELECT_COLUMNS}
+            FROM documents AS d
+            JOIN (
+                SELECT document_id
+                FROM document_terms
+                WHERE term_digest IN ({placeholders})
+                GROUP BY document_id
+                HAVING COUNT(*) = ?
+            ) AS m ON m.document_id = d.id
+            WHERE {where_sql}
+            ORDER BY d.updated_at DESC, d.id ASC
+            LIMIT ?
+            """,
+            (*digests, len(digests), *params, MAX_SEARCH_CANDIDATES + 1),
+        ).fetchall()
+
+    def _search_with_text_query(
+        self,
+        db: sqlite3.Connection,
+        cipher: VaultCipher,
+        query: DocumentQuery,
+        *,
+        reference_date: date,
+    ) -> DocumentListPage:
+        assert query.q is not None
+        ordered_terms, unique_terms = parse_search_query(query.q)
+        offset = decode_search_cursor(query.cursor) if query.cursor is not None else 0
+        if not unique_terms:
+            return DocumentListPage(
+                items=(),
+                limit=query.limit,
+                has_more=False,
+                next_cursor=None,
+                candidates_truncated=False,
+            )
+
+        digests = compute_blind_digests(cipher, unique_terms)
+        rows = self._fetch_search_candidates(db, digests, query)
+        candidates_truncated = len(rows) > MAX_SEARCH_CANDIDATES
+        rows = rows[:MAX_SEARCH_CANDIDATES]
+
+        ranked: list[tuple[tuple[int, int, int, int], str, str, DocumentListItem]] = []
+        for row in rows:
+            raw_meta, text = _open_row_metadata_and_text(cipher, row, include_text=True)
+            parsed = DocumentMetadata.from_stored(raw_meta)
+            if not matches_post_decrypt_filters(
+                state=row["state"],
+                review_state=row["review_state"],
+                metadata=parsed,
+                query=query,
+                reference_date=reference_date,
+            ):
+                continue
+            match = evaluate_search_candidate(
+                ordered_query=ordered_terms,
+                unique_query=unique_terms,
+                metadata=raw_meta,
+                text=text,
+            )
+            if match is None:
+                continue
+            ranked.append(
+                (
+                    match.rank_key,
+                    row["updated_at"],
+                    row["id"],
+                    _build_list_item(row, parsed, snippet=match.snippet),
+                )
+            )
+
+        ranked.sort(key=lambda entry: entry[2])
+        ranked.sort(key=lambda entry: entry[1], reverse=True)
+        ranked.sort(key=lambda entry: entry[0], reverse=True)
+
+        page_slice = ranked[offset : offset + query.limit]
+        next_offset = offset + query.limit
+        has_more = next_offset < len(ranked)
+        return DocumentListPage(
+            items=tuple(entry[3] for entry in page_slice),
+            limit=query.limit,
+            has_more=has_more,
+            next_cursor=encode_search_cursor(next_offset) if has_more else None,
+            candidates_truncated=candidates_truncated,
+        )
+
+    def list_documents(
+        self,
+        query: DocumentQuery | Mapping[str, Any] | None = None,
+        *,
+        reference_date: date | None = None,
+    ) -> DocumentListPage:
+        """List or search documents over encrypted metadata and HMAC blind terms."""
+        with closing(self._connect()) as db:
+            cipher = self._require_ready_cipher(db)
+            ref_date = _validate_reference_date(reference_date)
+            parsed_query = coerce_query(query)
+            if parsed_query.q is None:
+                return self._list_without_text_query(
+                    db, cipher, parsed_query, reference_date=ref_date
+                )
+            return self._search_with_text_query(
+                db, cipher, parsed_query, reference_date=ref_date
+            )
+
+    def get_document(
+        self,
+        doc_id: str,
+        *,
+        include_trashed: bool = True,
+    ) -> DocumentDetail:
+        """Return one document's decrypted public metadata and operational state."""
+        with closing(self._connect()) as db:
+            cipher = self._require_ready_cipher(db)
+            row = self._fetch_meta_row(db, doc_id)
+            if not include_trashed and row["deleted_at"] is not None:
+                raise DocumentNotFoundError()
+            job_row = self._fetch_optional_job_row(db, doc_id)
+        raw_meta, _ = _open_row_metadata_and_text(cipher, row, include_text=False)
+        parsed = DocumentMetadata.from_stored(raw_meta)
+        return _build_detail(row, job_row, parsed)
+
+    def get_document_text(
+        self,
+        doc_id: str,
+        *,
+        page: int | None = None,
+        offset: int = 0,
+        limit: int = DEFAULT_TEXT_LIMIT,
+    ) -> DocumentTextRange:
+        """Return a bounded page/offset/character range of decrypted OCR text."""
+        with closing(self._connect()) as db:
+            cipher = self._require_ready_cipher(db)
+            validate_text_range_params(page=page, offset=offset, limit=limit)
+            row = self._fetch_meta_row(db, doc_id)
+        raw_meta, text = _open_row_metadata_and_text(cipher, row, include_text=True)
+        parsed = DocumentMetadata.from_stored(raw_meta)
+        return slice_document_text(
+            doc_id=row["id"],
+            version=row["version"],
+            text=text,
+            metadata=parsed,
+            page=page,
+            offset=offset,
+            limit=limit,
+        )
+
+    def correct_document(
+        self,
+        doc_id: str,
+        *,
+        expected_version: int,
+        correction: DocumentCorrection | Mapping[str, Any],
+    ) -> DocumentDetail:
+        """Apply CAS-versioned public metadata corrections and atomically reindex terms."""
+        with closing(self._connect()) as db:
+            cipher = self._require_ready_cipher(db)
+            validated = coerce_correction(correction)
+            if type(expected_version) is not int or expected_version < 1:
+                raise VersionConflictError()
+            with transaction(db, write=True):
+                row = self._fetch_document_row(db, doc_id)
+                if row["version"] != expected_version:
+                    raise VersionConflictError()
+                if row["deleted_at"] is not None:
+                    raise DocumentStateError("document_trashed")
+                original, cur_meta, cur_text = cipher.open_document(
+                    _row_sealed(row), doc_id=row["id"], version=row["version"]
+                )
+                next_meta, next_state, next_review = apply_correction_to_metadata(
+                    cur_meta,
+                    validated,
+                    current_state=row["state"],
+                    current_review_state=row["review_state"],
+                )
+                now = _utc_now()
+                self._reseal_and_update_row(
+                    db,
+                    cipher,
+                    row,
+                    original=original,
+                    metadata=next_meta,
+                    text=cur_text,
+                    state=next_state,
+                    review_state=next_review,
+                    last_error_code=row["last_error_code"],
+                    deleted_at=None,
+                    now=now,
+                )
+                _replace_document_terms(db, cipher, doc_id, next_meta, cur_text)
+                updated_row = self._fetch_meta_row(db, doc_id)
+                job_row = self._fetch_optional_job_row(db, doc_id)
+                detail = _build_detail(
+                    updated_row, job_row, DocumentMetadata.from_stored(next_meta)
+                )
+        _LOG.info(
+            "documents: corrected doc_id=%s state=%s review_state=%s version=%d",
+            detail.id,
+            detail.state,
+            detail.review_state,
+            detail.version,
+        )
+        return detail
+
+    def trash_document(
+        self,
+        doc_id: str,
+        *,
+        expected_version: int,
+    ) -> DocumentSummary:
+        """Move an active document to encrypted trash with CAS version check."""
+        with closing(self._connect()) as db:
+            cipher = self._require_ready_cipher(db)
+            if type(expected_version) is not int or expected_version < 1:
+                raise VersionConflictError()
+            with transaction(db, write=True):
+                row = self._fetch_document_row(db, doc_id)
+                if row["version"] != expected_version:
+                    raise VersionConflictError()
+                if row["deleted_at"] is not None:
+                    raise DocumentStateError("document_already_trashed")
+                original, cur_meta, cur_text = cipher.open_document(
+                    _row_sealed(row), doc_id=row["id"], version=row["version"]
+                )
+                now = _utc_now()
+                self._reseal_and_update_row(
+                    db,
+                    cipher,
+                    row,
+                    original=original,
+                    metadata=cur_meta,
+                    text=cur_text,
+                    state=row["state"],
+                    review_state=row["review_state"],
+                    last_error_code=row["last_error_code"],
+                    deleted_at=now,
+                    now=now,
+                )
+                summary = _row_summary(self._fetch_document_row(db, doc_id))
+        _LOG.info(
+            "documents: trashed doc_id=%s version=%d", summary.id, summary.version
+        )
+        return summary
+
+    def restore_document(
+        self,
+        doc_id: str,
+        *,
+        expected_version: int,
+    ) -> DocumentSummary:
+        """Restore a trashed document back to active state with CAS version check."""
+        with closing(self._connect()) as db:
+            cipher = self._require_ready_cipher(db)
+            if type(expected_version) is not int or expected_version < 1:
+                raise VersionConflictError()
+            with transaction(db, write=True):
+                row = self._fetch_document_row(db, doc_id)
+                if row["version"] != expected_version:
+                    raise VersionConflictError()
+                if row["deleted_at"] is None:
+                    raise DocumentStateError("document_not_trashed")
+                original, cur_meta, cur_text = cipher.open_document(
+                    _row_sealed(row), doc_id=row["id"], version=row["version"]
+                )
+                now = _utc_now()
+                self._reseal_and_update_row(
+                    db,
+                    cipher,
+                    row,
+                    original=original,
+                    metadata=cur_meta,
+                    text=cur_text,
+                    state=row["state"],
+                    review_state=row["review_state"],
+                    last_error_code=row["last_error_code"],
+                    deleted_at=None,
+                    now=now,
+                )
+                _replace_document_terms(db, cipher, doc_id, cur_meta, cur_text)
+                summary = _row_summary(self._fetch_document_row(db, doc_id))
+        _LOG.info(
+            "documents: restored doc_id=%s version=%d", summary.id, summary.version
+        )
+        return summary
+
+    def purge_document(
+        self,
+        doc_id: str,
+        *,
+        expected_version: int,
+        confirmation: str,
+    ) -> PurgeReceipt:
+        """Permanently delete a trashed document and cascade terms, jobs, and receipts."""
+        with closing(self._connect()) as db:
+            self._require_ready_cipher(db)
+            if type(expected_version) is not int or expected_version < 1:
+                raise VersionConflictError()
+            with transaction(db, write=True):
+                row = self._fetch_meta_row(db, doc_id)
+                if row["version"] != expected_version:
+                    raise VersionConflictError()
+                if row["deleted_at"] is None:
+                    raise DocumentStateError("document_not_trashed")
+                expected_token = purge_confirmation_token(doc_id)
+                if type(confirmation) is not str or not hmac.compare_digest(
+                    confirmation, expected_token
+                ):
+                    raise DomainValidationError("invalid_purge_confirmation")
+                now = _utc_now()
+                cursor = db.execute(
+                    "DELETE FROM documents WHERE id = ? AND version = ? AND deleted_at IS NOT NULL",
+                    (doc_id, expected_version),
+                )
+                if cursor.rowcount != 1:
+                    raise VersionConflictError()
+        _LOG.info("documents: purged doc_id=%s version=%d", doc_id, expected_version)
+        return PurgeReceipt(
+            document_id=doc_id,
+            purged_version=expected_version,
+            purged_at=now,
+        )
+
+    def _collect_expired_trash_ids(
+        self,
+        db: sqlite3.Connection,
+        *,
+        cutoff: datetime,
+        limit: int,
+    ) -> tuple[list[str], bool]:
+        rows = db.execute(
+            "SELECT id, deleted_at FROM documents "
+            "WHERE deleted_at IS NOT NULL "
+            "ORDER BY deleted_at ASC, id ASC"
+        ).fetchall()
+        expired: list[str] = []
+        for row in rows:
+            if parse_utc_timestamp(row["deleted_at"]) <= cutoff:
+                expired.append(row["id"])
+                if len(expired) > limit:
+                    return expired[:limit], True
+        return expired, False
+
+    def select_expired_trash(
+        self,
+        *,
+        now: datetime | None = None,
+        retention_days: int = TRASH_RETENTION_DAYS,
+        limit: int = MAX_PURGE_BATCH,
+    ) -> tuple[str, ...]:
+        """Select trashed document IDs at or past the exact retention cutoff."""
+        with closing(self._connect()) as db:
+            self._require_ready_cipher(db)
+            _, cutoff = validate_retention_params(
+                now=now, retention_days=retention_days, limit=limit
+            )
+            expired, _ = self._collect_expired_trash_ids(db, cutoff=cutoff, limit=limit)
+            return tuple(expired)
+
+    def purge_expired_trash(
+        self,
+        *,
+        now: datetime | None = None,
+        retention_days: int = TRASH_RETENTION_DAYS,
+        limit: int = MAX_PURGE_BATCH,
+    ) -> ExpiredTrashPurgeResult:
+        """Atomically purge trashed documents at or past the exact retention cutoff."""
+        with closing(self._connect()) as db:
+            self._require_ready_cipher(db)
+            _, cutoff = validate_retention_params(
+                now=now, retention_days=retention_days, limit=limit
+            )
+            cutoff_iso = cutoff.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            with transaction(db, write=True):
+                expired, has_more = self._collect_expired_trash_ids(
+                    db, cutoff=cutoff, limit=limit
+                )
+                for expired_id in expired:
+                    db.execute(
+                        "DELETE FROM documents WHERE id = ? AND deleted_at IS NOT NULL",
+                        (expired_id,),
+                    )
+        _LOG.info("documents: trash_retention_purged count=%d", len(expired))
+        return ExpiredTrashPurgeResult(
+            purged_ids=tuple(expired),
+            purged_count=len(expired),
+            cutoff_at=cutoff_iso,
+            has_more=has_more,
+        )
+
+    def reprocess_document(
+        self,
+        doc_id: str,
+        *,
+        expected_version: int,
+    ) -> ReprocessReceipt:
+        """Preserve confirmed fields, clear machine state, and enqueue one pending job."""
+        with closing(self._connect()) as db:
+            cipher = self._require_ready_cipher(db)
+            if type(expected_version) is not int or expected_version < 1:
+                raise VersionConflictError()
+            with transaction(db, write=True):
+                row = self._fetch_document_row(db, doc_id)
+                if row["version"] != expected_version:
+                    raise VersionConflictError()
+                if row["deleted_at"] is not None:
+                    raise DocumentStateError("document_trashed")
+                job_row = self._fetch_optional_job_row(db, doc_id)
+                if row["state"] == "processing" or (
+                    job_row is not None and job_row["state"] in ("pending", "running")
+                ):
+                    raise DocumentStateError("document_processing")
+                original, cur_meta, _cur_text = cipher.open_document(
+                    _row_sealed(row), doc_id=row["id"], version=row["version"]
+                )
+                next_meta = prepare_reprocess_metadata(cur_meta)
+                now = _utc_now()
+                self._reseal_and_update_row(
+                    db,
+                    cipher,
+                    row,
+                    original=original,
+                    metadata=next_meta,
+                    text=None,
+                    state="processing",
+                    review_state="none",
+                    last_error_code=None,
+                    deleted_at=None,
+                    now=now,
+                )
+                db.execute(
+                    """
+                    INSERT INTO document_jobs (
+                        document_id, state, attempts, started_at, created_at, updated_at
+                    ) VALUES (?, 'pending', 0, NULL, ?, ?)
+                    ON CONFLICT(document_id) DO UPDATE SET
+                        state = 'pending',
+                        attempts = 0,
+                        started_at = NULL,
+                        created_at = excluded.created_at,
+                        updated_at = excluded.updated_at
+                    """,
+                    (doc_id, now, now),
+                )
+                _replace_document_terms(db, cipher, doc_id, next_meta, None)
+                receipt = ReprocessReceipt(
+                    document=_row_summary(self._fetch_document_row(db, doc_id)),
+                    job=_row_job(self._fetch_job_row(db, doc_id)),
+                )
+        _LOG.info(
+            "documents: reprocess_queued doc_id=%s version=%d",
+            receipt.document.id,
+            receipt.document.version,
+        )
+        return receipt

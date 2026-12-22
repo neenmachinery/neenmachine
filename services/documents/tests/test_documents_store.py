@@ -1309,3 +1309,120 @@ def test_manifest_backup_includes_documents_db_and_restored_copy_decrypts(
         wrong_store.open_document(receipt.id)
     assert str(wrong_exc.value) == "vault_corrupted"
     assert SCHEMA_VERSION == "nm-doc-v1"
+
+
+# ---------------------------------------------------------------------------
+# 9. R1 blind-index atomicity in complete_job and trash-aware job claiming
+# ---------------------------------------------------------------------------
+
+
+def test_complete_job_replaces_blind_terms_atomically_and_rolls_back_on_term_failure(
+    tmp_path,
+):
+    db_path = tmp_path / "r1-complete-terms.db"
+    store, _ = _make_ready_store(b"r1-store-terms-seed", db_path=db_path)
+    receipt = store.ingest(
+        CANARY_ORIGINAL,
+        mime="application/pdf",
+        source_kind="web",
+        metadata={"display_name": "Lease Copy", "category": "lease"},
+    )
+    claim = store.claim_next_job()
+    assert claim is not None and claim.document_id == receipt.id
+
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute(
+            """
+            CREATE TRIGGER abort_doc_terms_insert
+            BEFORE INSERT ON document_terms
+            BEGIN
+                SELECT RAISE(ABORT, 'injected document_terms failure');
+            END
+            """
+        )
+        conn.commit()
+
+    try:
+        with pytest.raises(sqlite3.IntegrityError):
+            store.complete_job(
+                receipt.id,
+                expected_version=claim.document_version,
+                expected_attempts=claim.attempts,
+                metadata={"display_name": "Lease Copy", "category": "lease"},
+                text="residential tenancy clause",
+                state="ready",
+                review_state="none",
+            )
+    finally:
+        with closing(sqlite3.connect(db_path)) as conn:
+            conn.execute("DROP TRIGGER IF EXISTS abort_doc_terms_insert")
+            conn.commit()
+
+    # Entire transaction rolled back: document stays v1/processing, job stays running, 0 terms.
+    summary = store.get_summary(receipt.id)
+    job = store.get_job(receipt.id)
+    assert (
+        summary is not None and summary.version == 1 and summary.state == "processing"
+    )
+    assert job is not None and job.state == "running" and job.attempts == 1
+    with closing(sqlite3.connect(db_path)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM document_terms").fetchone() == (0,)
+
+    # Completing cleanly populates blind digests atomically alongside document & job updates.
+    finished = store.complete_job(
+        receipt.id,
+        expected_version=claim.document_version,
+        expected_attempts=claim.attempts,
+        metadata={"display_name": "Lease Copy", "category": "lease"},
+        text="residential tenancy clause",
+        state="ready",
+        review_state="none",
+    )
+    assert finished.document.version == 2
+    assert finished.job.state == "done"
+    assert [i.id for i in store.list_documents({"q": "tenancy clause"}).items] == [
+        receipt.id
+    ]
+
+
+def test_claim_next_job_skips_trashed_documents_until_restored(tmp_path):
+    db_path = tmp_path / "r1-trash-claim.db"
+    store, _ = _make_ready_store(b"r1-trash-claim-seed", db_path=db_path)
+
+    first = store.ingest(
+        CANARY_ORIGINAL,
+        mime="application/pdf",
+        source_kind="web",
+        metadata={"display_name": "Trashed Pending"},
+    )
+    second = store.ingest(
+        CANARY_ORIGINAL,
+        mime="application/pdf",
+        source_kind="web",
+        metadata={"display_name": "Active Pending"},
+    )
+
+    trashed = store.trash_document(first.id, expected_version=first.version)
+    assert trashed.deleted_at is not None
+
+    # claim_next_job skips trashed `first` and claims active `second` instead.
+    claim = store.claim_next_job()
+    assert claim is not None and claim.document_id == second.id
+    store.complete_job(
+        second.id,
+        expected_version=claim.document_version,
+        expected_attempts=claim.attempts,
+        metadata={"display_name": "Active Pending", "category": "other"},
+        text="active body",
+        state="ready",
+        review_state="none",
+    )
+    # While `first` remains trashed, no job is claimable.
+    assert store.claim_next_job() is None
+
+    # Restoring `first` makes its pending job claimable again at the restored version.
+    restored = store.restore_document(first.id, expected_version=trashed.version)
+    restored_claim = store.claim_next_job()
+    assert restored_claim is not None
+    assert restored_claim.document_id == first.id
+    assert restored_claim.document_version == restored.version
