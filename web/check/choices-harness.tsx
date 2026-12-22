@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { CheckMenu, Checkbox, Combobox, Menu, MultiSelect, RadioGroup, Select, Tooltip, type ChoiceOption } from '../src/choices'
+import { CheckMenu, Checkbox, Combobox, Menu, MultiSelect, RadioGroup, Select, Tooltip, TooltipGroup, type ChoiceOption } from '../src/choices'
 import { Button, IconButton, Input, Segmented } from '../src/ui'
 import { Dialog } from '../src/Dialog'
 import '../src/app.css'
@@ -102,4 +102,36 @@ function StateGallery() {
   </main>
 }
 
-createRoot(document.getElementById('root')!).render(params.has('layers') ? <Layers /> : params.has('states') ? <StateGallery /> : <Harness />)
+function Behaviors() {
+  const [picked, setPicked] = useState('')
+  const widthParam = params.get('menuWidth') ?? '192.3px'
+  const offsetParam = params.get('menuOffset') ?? '0.5px'
+  const longItems = Array.from({ length: 28 }, (_, index) => `item ${String(index + 1).padStart(2, '0')}`)
+  return <main style={{ maxWidth: 480, margin: '24px auto', padding: '0 16px', display: 'grid', gap: 16 }}>
+    <h1 data-loaded="true">choice behaviors</h1>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+      <TooltipGroup>
+        <Tooltip content="first tool" shortcut={<kbd>a</kbd>}>
+          <IconButton aria-label="first tool">A</IconButton>
+        </Tooltip>
+        <Tooltip content="second tool" shortcut={<kbd>b</kbd>}>
+          <IconButton aria-label="second tool">B</IconButton>
+        </Tooltip>
+      </TooltipGroup>
+      <Button>park pointer</Button>
+    </div>
+    <Menu label="long menu" trigger={<Button>long menu</Button>}>
+      {longItems.map((label) => <button key={label} type="button" onClick={() => setPicked(label)}>{label}</button>)}
+    </Menu>
+    <output data-picked="">{picked}</output>
+    <div style={{ paddingLeft: offsetParam }}>
+      <Menu label="compact menu" trigger={<Button style={{ width: widthParam }}>compact menu</Button>}>
+        <button type="button">alpha</button>
+        <button type="button">beta</button>
+        <button type="button">gamma</button>
+      </Menu>
+    </div>
+  </main>
+}
+
+createRoot(document.getElementById('root')!).render(params.has('layers') ? <Layers /> : params.has('states') ? <StateGallery /> : params.has('behaviors') ? <Behaviors /> : <Harness />)
