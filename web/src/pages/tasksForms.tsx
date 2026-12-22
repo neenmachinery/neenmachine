@@ -12,13 +12,13 @@ import { moveToTrash } from './tasksTrashQuery'
 import { pageSize, NEW, statusName, plural, taskTrashPath } from './tasksFilters'
 
 // Delete moves an item to Trash, so an item the API no longer finds is there: the way back is Trash, searched for `q`.
-export function RestoreFromTrash({ q }: { q: string }) {
-  return <Link to={`${taskTrashPath}&${new URLSearchParams({ q })}`}>restore it from trash</Link>
+export function RestoreFromTrash({ q, label = 'restore it from trash' }: { q: string; label?: string }) {
+  return <Link to={q ? `${taskTrashPath}&${new URLSearchParams({ q })}` : taskTrashPath}>{label}</Link>
 }
 
 // What a key or link that finds nothing says: a typo or a purge also gives 404, so it does not claim the item was trashed.
-export function InTrashOrWrongLink({ what, q }: { what: ReactNode; q: string }) {
-  return <>{what} does not exist. it may be in trash, or the key or link is wrong. <RestoreFromTrash q={q} /></>
+export function InTrashOrWrongLink({ what, q, keyed = true, restoreLabel }: { what: ReactNode; q: string; keyed?: boolean; restoreLabel?: string }) {
+  return <>{what} does not exist. it may be in trash, or the {keyed ? 'key or link' : 'link'} is wrong. <RestoreFromTrash q={q} label={restoreLabel} /></>
 }
 
 // The state of a panel's writes: one pending request at a time, its error, and a stale-version conflict.
