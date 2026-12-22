@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 from nm_core.config import data_dir
-from nm_svc_agent import documents_client, imessage, inbox, transcribe
+from nm_svc_agent import cdn, documents_client, imessage, inbox, transcribe
 from nm_svc_agent.imessage import IMessageAdapter, inbound
 from nm_svc_agent.transcribe import Transcriber
 from test_native_agent_imessage import (
@@ -49,7 +49,7 @@ def _no_network(monkeypatch):
         raise AssertionError("real network")
 
     monkeypatch.setattr(imessage, "HTTPSConnection", refuse)
-    monkeypatch.setattr(inbox, "HTTPSConnection", refuse)
+    monkeypatch.setattr(cdn, "_RESOLVE", "raise SystemExit(1)")
     monkeypatch.setattr(documents_client, "HTTPConnection", refuse)
 
 
@@ -453,7 +453,7 @@ def test_redirects_stay_on_the_cdn_host(tmp_path):
         [inbox.media(part(url, mime="text/csv"))], "c" * 32, inbox=tmp_path, opener=loop
     )
     assert "could not be saved" in lines[0]
-    assert len(loop.calls) == inbox.MAX_REDIRECTS + 1
+    assert len(loop.calls) == cdn.MAX_REDIRECTS + 1
 
 
 def endless():

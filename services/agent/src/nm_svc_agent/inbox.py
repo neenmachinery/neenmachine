@@ -28,42 +28,33 @@ carry no URL and no sender filename; logs carry counts, sizes, opaque suffixes,
 and allowlisted types/reasons only.
 """
 
-import errno
 import hashlib
 import logging
 import os
 import re
-import selectors
 import shutil
-import socket
-import ssl
 import time
 from collections import Counter
 from collections.abc import Callable, Sequence
-from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from http.client import HTTPConnection, HTTPException, HTTPSConnection
+from http.client import HTTPException
 from pathlib import Path
-from threading import Event, Lock
-from typing import Any
-from urllib.parse import urljoin, urlsplit
+from threading import Event
 
 from nm_core.config import data_dir
 
+from . import cdn
 from .documents_client import (
     DOCUMENT_MIMES,
     Cancel,
     Canceled,
     DocumentIntakeError,
     DocumentsClient,
-    _shutdown_socket,
     check_cancel,
-    track_cancel,
 )
 from .transcribe import Transcript
 
-CDN_HOST = "cdn.linqapp.com"
 FILE_CAP = 25 * 1024 * 1024
 MESSAGE_CAP = 50 * 1024 * 1024
 MAX_FILES = 10  # media parts saved per message; the rest get one line
@@ -71,7 +62,6 @@ DEADLINE_SECONDS = 120  # one whole download, redirects included
 MESSAGE_DEADLINE_SECONDS = 240  # every download of one message
 TRANSCRIBE_DEADLINE_SECONDS = 600  # later voice notes of one message start by then
 TIMEOUT_SECONDS = 20  # one socket operation
-MAX_REDIRECTS = 3
 READ_SIZE = 64 * 1024
 KEEP = timedelta(days=30)
 # Allowlisted types and their file extension. Linq converts HEIC, HEIF, and TIFF
@@ -90,7 +80,6 @@ TYPES = {
 # Subset of TYPES routed directly to the encrypted documents vault (never disk).
 DOCUMENT_TYPES: frozenset[str] = DOCUMENT_MIMES
 _DIGEST = re.compile(r"[0-9a-f]{32}")
-_REDIRECTS = (301, 302, 303, 307, 308)
 _LOG = logging.getLogger("nm_core.agent.inbox")
 
 _DOCUMENT_FAILURE_LINES: dict[str, str] = {
@@ -171,367 +160,11 @@ def root() -> Path:
     return data_dir() / "agent" / "inbox"
 
 
-class _Failed(Exception):
-    """A download that saved nothing. The reason is a fixed code, never a URL."""
-
-
-_STDLIB_HTTPS_CONNECT = HTTPSConnection.connect
-
-
-def _wait_connect(
-    sock: socket.socket,
-    wake_r: int,
-    left: Callable[[], float],
-    is_closed: Callable[[], bool],
-) -> None:
-    with selectors.DefaultSelector() as selector:
-        selector.register(wake_r, selectors.EVENT_READ)
-        selector.register(sock, selectors.EVENT_WRITE)
-        while True:
-            if is_closed():
-                raise Canceled
-            events = selector.select(timeout=left())
-            if is_closed():
-                raise Canceled
-            if not events:
-                raise TimeoutError("timed out")
-            if any(key.fileobj == wake_r for key, _mask in events):
-                raise Canceled
-            so_err = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
-            if so_err != 0:
-                raise OSError(so_err, os.strerror(so_err))
-            return
-
-
-class CdnResponse:
-    """One HTTPS response; every operation waits at most the time left.
-
-    Constructing `CdnResponse` performs no blocking network I/O so callers can
-    register `close` with a `Cancel` handle before calling `open()`.
-    """
-
-    def __init__(self, target: str, left: Callable[[], float]):
-        self._target = target
-        self._left = left
-        self._lock = Lock()
-        self._closed = False
-        self._in_io = 0
-        self._resources_closed = False
-        self._connection: Any = None
-        self._sock: Any = None
-        self._connect_wake_w: int | None = None
-        self._response: Any = None
-        self.status: int = 0
-
-    def _is_closed(self) -> bool:
-        with self._lock:
-            return self._closed
-
-    def _begin_io(self) -> None:
-        with self._lock:
-            if self._closed:
-                raise Canceled
-            self._in_io += 1
-
-    def _end_io(self, *, close: bool = False) -> None:
-        should_finalize = False
-        with self._lock:
-            self._in_io -= 1
-            if close:
-                self._closed = True
-            if self._closed and self._in_io == 0 and not self._resources_closed:
-                self._resources_closed = True
-                should_finalize = True
-        if should_finalize:
-            self._finalize_resources()
-
-    def _finalize_resources(self) -> None:
-        with self._lock:
-            response = self._response
-            connection = self._connection
-            sock = self._sock
-            self._response = None
-            self._connection = None
-            self._sock = None
-        if response is not None:
-            with suppress(OSError, HTTPException):
-                response.close()
-        if connection is not None:
-            with suppress(OSError, HTTPException):
-                connection.close()
-        if sock is not None:
-            with suppress(OSError):
-                sock.close()
-
-    def _set_timeout(self, timeout: float) -> None:
-        with self._lock:
-            sock = self._sock
-        if sock is None:
-            return
-        fileno = getattr(sock, "fileno", None)
-        if fileno is not None and fileno() == -1:
-            return
-        sock.settimeout(timeout)
-
-    def _connect_socket(
-        self, sock: socket.socket, sa: Any, source_address: Any
-    ) -> None:
-        wake_r, wake_w = os.pipe()
-        try:
-            os.set_blocking(wake_r, False)
-            os.set_blocking(wake_w, False)
-            sock.setblocking(False)
-            if source_address:
-                sock.bind(source_address)
-            with self._lock:
-                if self._closed:
-                    raise Canceled
-                self._sock = sock
-                self._connect_wake_w = wake_w
-            err = sock.connect_ex(sa)
-            if err in (errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY):
-                _wait_connect(sock, wake_r, self._left, self._is_closed)
-            elif err != 0:
-                raise OSError(err, os.strerror(err))
-        finally:
-            with self._lock:
-                if self._connect_wake_w == wake_w:
-                    self._connect_wake_w = None
-            with suppress(OSError):
-                os.close(wake_r)
-            with suppress(OSError):
-                os.close(wake_w)
-
-    def _connect_addr(
-        self,
-        af: int,
-        socktype: int,
-        proto: int,
-        sa: Any,
-        source_address: Any,
-    ) -> socket.socket:
-        sock = socket.socket(af, socktype, proto)
-        try:
-            self._connect_socket(sock, sa, source_address)
-            sock.settimeout(self._left())
-            if self._is_closed():
-                raise Canceled
-            return sock
-        except BaseException:
-            with self._lock:
-                if self._sock is sock:
-                    self._sock = None
-            with suppress(OSError):
-                sock.close()
-            raise
-
-    def _create_connection(
-        self,
-        address: tuple[str, int],
-        timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT,
-        source_address: Any = None,
-    ) -> socket.socket:
-        del timeout  # always governed by self._left()
-        if self._is_closed():
-            raise Canceled
-        host, port = address
-        last_err: OSError | None = None
-        for af, socktype, proto, _canon, sa in socket.getaddrinfo(
-            host, port, 0, socket.SOCK_STREAM
-        ):
-            if self._is_closed():
-                raise Canceled
-            self._left()
-            try:
-                return self._connect_addr(af, socktype, proto, sa, source_address)
-            except OSError as exc:
-                if self._is_closed():
-                    raise Canceled from None
-                last_err = exc
-        if last_err is not None:
-            raise last_err
-        raise OSError("getaddrinfo returns an empty list")
-
-    def _connect_connection(self, conn: Any) -> None:
-        if getattr(conn, "_create_connection", None) is socket.create_connection:
-            conn._create_connection = self._create_connection
-        if type(conn).connect is _STDLIB_HTTPS_CONNECT:
-            HTTPConnection.connect(conn)
-            with self._lock:
-                raw_sock = conn.sock
-                self._sock = raw_sock
-                if self._closed:
-                    raise Canceled
-            server_hostname = conn._tunnel_host or conn.host
-            ssl_sock = conn._context.wrap_socket(
-                raw_sock,
-                server_hostname=server_hostname,
-                do_handshake_on_connect=False,
-            )
-            with self._lock:
-                conn.sock = ssl_sock
-                self._sock = ssl_sock
-                if self._closed:
-                    raise Canceled
-            ssl_sock.settimeout(self._left())
-            ssl_sock.do_handshake()
-            return
-        conn.connect()
-        with self._lock:
-            self._sock = getattr(conn, "sock", None)
-            if self._closed:
-                raise Canceled
-
-    def open(self) -> None:
-        self._begin_io()
-        failed = False
-        try:
-            conn = HTTPSConnection(
-                CDN_HOST,
-                443,
-                timeout=self._left(),
-                context=ssl.create_default_context(),
-            )
-            with self._lock:
-                if self._closed:
-                    closed_early = True
-                else:
-                    self._connection = conn
-                    closed_early = False
-            if closed_early:
-                with suppress(OSError, HTTPException):
-                    conn.close()
-                raise Canceled
-            self._connect_connection(conn)
-            self._set_timeout(self._left())
-            if self._is_closed():
-                raise Canceled
-            conn.request("GET", self._target, headers={"User-Agent": "neenmachine"})
-            self._set_timeout(self._left())
-            if self._is_closed():
-                raise Canceled
-            response = conn.getresponse()
-            with self._lock:
-                self._response = response
-                self.status = response.status
-                if self._closed:
-                    raise Canceled
-        except BaseException:
-            failed = True
-            raise
-        finally:
-            self._end_io(close=failed)
-
-    def header(self, name: str) -> str | None:
-        with self._lock:
-            response = self._response
-        return None if response is None else response.getheader(name)
-
-    def read(self, size: int) -> bytes:
-        with self._lock:
-            if self._closed or self._response is None:
-                raise Canceled
-            sock = self._sock
-            response = self._response
-            if response.isclosed():
-                return b""
-            self._in_io += 1
-        try:
-            if sock is not None:
-                fileno = getattr(sock, "fileno", None)
-                if fileno is None or fileno() != -1:
-                    sock.settimeout(self._left())
-            data = response.read1(size)
-            if self._is_closed():
-                raise Canceled
-            return data
-        finally:
-            self._end_io()
-
-    def close(self) -> None:
-        should_finalize = False
-        with self._lock:
-            self._closed = True
-            wake_w = self._connect_wake_w
-            if wake_w is not None:
-                with suppress(OSError):
-                    os.write(wake_w, b"\x01")
-            sock = self._sock
-            conn = self._connection
-            conn_sock = getattr(conn, "sock", None) if conn is not None else None
-            if self._in_io == 0 and not self._resources_closed:
-                self._resources_closed = True
-                should_finalize = True
-        _shutdown_socket(sock)
-        if conn_sock is not None and conn_sock is not sock:
-            _shutdown_socket(conn_sock)
-        has_real_io = (
-            wake_w is not None
-            or isinstance(sock, socket.socket)
-            or isinstance(conn_sock, socket.socket)
-        )
-        if conn is not None and not has_real_io:
-            with suppress(OSError, HTTPException):
-                conn.close()
-        if should_finalize:
-            self._finalize_resources()
-
-
-def _target(url: str) -> str:
-    parts = urlsplit(url)
-    if (
-        parts.scheme != "https"
-        or parts.hostname != CDN_HOST
-        or parts.port not in (None, 443)
-        or parts.username is not None
-        or parts.password is not None
-    ):
-        raise _Failed("host")
-    return (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
-
-
-def _fetch_cdn[T](
-    url: str,
-    cap: int,
-    opener: Callable,
-    left: Callable[[], float],
-    cancel: Cancel | Event | None,
-    consume: Callable[[Any, int | None], T],
-) -> T:
-    for _ in range(MAX_REDIRECTS + 1):
-        check_cancel(cancel)
-        response = opener(_target(url), left)
-        try:
-            with track_cancel(cancel, response.close):
-                open_response = getattr(response, "open", None)
-                if open_response is not None:
-                    open_response()
-                check_cancel(cancel)
-                if response.status in _REDIRECTS:
-                    url = urljoin(url, response.header("location") or "")
-                    continue
-                if response.status != 200:
-                    raise _Failed("status")
-                length = (response.header("content-length") or "").strip()
-                expected = (
-                    int(length) if (length.isascii() and length.isdigit()) else None
-                )
-                if expected is not None and expected > cap:
-                    raise _Failed("too_large")
-                return consume(response, expected)
-        except OSError, HTTPException, ValueError:
-            check_cancel(cancel)
-            raise
-        finally:
-            response.close()
-    raise _Failed("redirects")
-
-
 def _download(
     url: str,
     path: Path,
     cap: int,
-    opener: Callable,
+    opener: Callable | None,
     clock: Callable[[], float],
     limit: float,
     cancel: Cancel | Event | None = None,
@@ -544,18 +177,18 @@ def _download(
             raise TimeoutError("download deadline")
         return min(TIMEOUT_SECONDS, remaining)
 
-    return _fetch_cdn(
+    return cdn.fetch(
         url,
         cap,
         opener,
         left,
         cancel,
-        lambda response, expected: _write(response, path, cap, expected, cancel),
+        lambda read, expected: _write(read, path, cap, expected, cancel),
     )
 
 
 def _write(
-    response,
+    read: Callable[[int], bytes],
     path: Path,
     cap: int,
     length: int | None,
@@ -569,17 +202,17 @@ def _write(
             os.fchmod(out.fileno(), 0o600)
             while True:
                 check_cancel(cancel)
-                piece = response.read(min(READ_SIZE, cap + 1 - written))
+                piece = read(min(READ_SIZE, cap + 1 - written))
                 if not piece:
                     break
                 written += len(piece)
                 if written > cap:
-                    raise _Failed("too_large")
+                    raise cdn.DownloadFailed("too_large")
                 out.write(piece)
         check_cancel(cancel)
         # A peer that closes early ends the read with b"" and no error.
         if length is not None and written != length:
-            raise _Failed("truncated")
+            raise cdn.DownloadFailed("truncated")
         os.replace(partial, path)
     except BaseException:
         partial.unlink(missing_ok=True)
@@ -588,30 +221,30 @@ def _write(
 
 
 def _read_memory(
-    response,
+    read: Callable[[int], bytes],
     cap: int,
     length: int | None,
     cancel: Cancel | Event | None = None,
 ) -> bytearray:
     """Read one CDN response into a strictly bounded in-memory buffer."""
     if length == 0:
-        raise _Failed("empty")
+        raise cdn.DownloadFailed("empty")
     buf = bytearray()
     try:
         while True:
             check_cancel(cancel)
-            piece = response.read(min(READ_SIZE, cap + 1 - len(buf)))
+            piece = read(min(READ_SIZE, cap + 1 - len(buf)))
             if not piece:
                 break
             if len(buf) + len(piece) > cap:
-                raise _Failed("too_large")
+                raise cdn.DownloadFailed("too_large")
             buf.extend(piece)
         check_cancel(cancel)
         # A peer that closes early ends the read with b"" and no error.
         if length is not None and len(buf) != length:
-            raise _Failed("truncated")
+            raise cdn.DownloadFailed("truncated")
         if not buf:
-            raise _Failed("empty")
+            raise cdn.DownloadFailed("empty")
         return buf
     except BaseException:
         buf.clear()
@@ -650,7 +283,7 @@ def _save_document(
     n: int,
     external_id: str,
     budget: int,
-    opener: Callable,
+    opener: Callable | None,
     documents: DocumentsClient,
     clock: Callable[[], float],
     limit: float,
@@ -674,16 +307,16 @@ def _save_document(
     buf: bytearray | None = None
     try:
         if item.url is None:
-            raise _Failed("no_url")
+            raise cdn.DownloadFailed("no_url")
         if cap <= 0 or (item.size_bytes or 0) > cap:
-            raise _Failed("too_large")
-        buf = _fetch_cdn(
+            raise cdn.DownloadFailed("too_large")
+        buf = cdn.fetch(
             item.url,
             cap,
             opener,
             left,
             cancel,
-            lambda response, expected: _read_memory(response, cap, expected, cancel),
+            lambda read, expected: _read_memory(read, cap, expected, cancel),
         )
         size = len(buf)
         check_cancel(cancel)
@@ -702,7 +335,7 @@ def _save_document(
             "inbox document failed type=%s reason=%s", item.mime_type, exc.reason
         )
         return _document_failure_line(n, exc.reason), "failed", None
-    except _Failed as exc:
+    except cdn.DownloadFailed as exc:
         reason = str(exc)
         _LOG.warning("inbox document failed type=%s reason=%s", item.mime_type, reason)
         return _document_failure_line(n, reason), "failed", None
@@ -765,19 +398,19 @@ def _save_one(
             size, outcome = path.stat().st_size, "reused"  # saved in an earlier pass
         else:
             if item.url is None:
-                raise _Failed("no_url")
+                raise cdn.DownloadFailed("no_url")
             # size_bytes is only an upper-bound precheck: Linq may convert the file.
             if cap <= 0 or (item.size_bytes or 0) > cap:
-                raise _Failed("too_large")
+                raise cdn.DownloadFailed("too_large")
             size, outcome = (
                 _download(item.url, path, cap, opener, clock, limit, cancel),
                 "saved",
             )
     except Canceled:
         raise
-    except (_Failed, OSError, HTTPException, ValueError) as exc:
+    except (cdn.DownloadFailed, OSError, HTTPException, ValueError) as exc:
         check_cancel(cancel)
-        reason = str(exc) if isinstance(exc, _Failed) else type(exc).__name__
+        reason = str(exc) if isinstance(exc, cdn.DownloadFailed) else type(exc).__name__
         _LOG.warning("inbox media failed type=%s reason=%s", item.mime_type, reason)
         return (
             f"[attachment {n}: {item.mime_type}{voice}, could not be saved]",
@@ -815,7 +448,7 @@ def save(
     digest: str,
     *,
     inbox: Path | None = None,
-    opener: Callable = CdnResponse,
+    opener: Callable | None = None,
     clock: Callable[[], float] = time.monotonic,
     transcribe: Callable[[Path], Transcript | None] = lambda path: None,
     documents: DocumentsClient | None = None,

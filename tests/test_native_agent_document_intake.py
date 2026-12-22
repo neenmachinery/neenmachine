@@ -9,22 +9,22 @@ from __future__ import annotations
 
 import asyncio
 import datetime
-import ipaddress
 import json
 import logging
 import os
 import re
+import signal
 import socket
 import sqlite3
 import ssl
 import struct
+import sys
 import threading
 import time
 import zlib
 from contextlib import closing, contextmanager
 from datetime import timedelta
 from http.client import HTTPConnection as RealHTTPConnection
-from http.client import HTTPSConnection as RealHTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Self
@@ -37,6 +37,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from nm_core.config import data_dir, log_dir
+from nm_svc_agent import cdn as cdn_transport
 from nm_svc_agent import documents_client, imessage, inbox
 from nm_svc_agent.documents_client import (
     Cancel,
@@ -101,7 +102,7 @@ def _no_network(monkeypatch):
         return RealHTTPConnection(host, port, *args, **kwargs)
 
     monkeypatch.setattr(imessage, "HTTPSConnection", refuse)
-    monkeypatch.setattr(inbox, "HTTPSConnection", refuse)
+    monkeypatch.setattr(cdn_transport, "_RESOLVE", "raise SystemExit(1)")
     monkeypatch.setattr(documents_client, "HTTPConnection", checked_http)
 
 
@@ -295,8 +296,10 @@ class ScratchVault:
 
 
 @contextmanager
-def raw_loopback_server(handler_cls: type[BaseHTTPRequestHandler]):
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+def raw_loopback_server(
+    handler_cls: type[BaseHTTPRequestHandler], *, server_cls=ThreadingHTTPServer
+):
+    server = server_cls(("127.0.0.1", 0), handler_cls)
     port = server.server_address[1]
     _ALLOWED_TEST_PORTS.add(port)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -863,7 +866,7 @@ def test_cdn_redirects_for_documents(tmp_path):
         assert lines == [
             "[document 1: could not download from iMessage, not saved; please resend]"
         ]
-        assert len(loop.calls) == inbox.MAX_REDIRECTS + 1
+        assert len(loop.calls) == cdn_transport.MAX_REDIRECTS + 1
         assert vault.row_counts() == (0, 0)
 
         # Same-host CDN redirect succeeds and vaults.
@@ -1717,7 +1720,7 @@ def test_non_document_attachments_voice_and_pruning_remain_unchanged(tmp_path):
     asyncio.run(within(check()))
 
 
-# 10. Public CdnResponse phase-by-phase cancellation, deregistration, and no-leak tests.
+# 10. Public CDN transport phase-by-phase cancellation, deregistration, and no-leak tests.
 
 
 @pytest.fixture(scope="module")
@@ -1728,7 +1731,9 @@ def loopback_tls_contexts(
     cert_dir = tmp_path_factory.mktemp("loopback-tls")
     key = ec.generate_private_key(ec.SECP256R1())
     now = datetime.datetime.now(datetime.UTC)
-    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+    subject = x509.Name(
+        [x509.NameAttribute(NameOID.COMMON_NAME, cdn_transport.CDN_HOST)]
+    )
     cert = (
         x509.CertificateBuilder()
         .subject_name(subject)
@@ -1738,9 +1743,7 @@ def loopback_tls_contexts(
         .not_valid_before(now - datetime.timedelta(minutes=5))
         .not_valid_after(now + datetime.timedelta(hours=1))
         .add_extension(
-            x509.SubjectAlternativeName(
-                [x509.IPAddress(ipaddress.IPv4Address("127.0.0.1"))]
-            ),
+            x509.SubjectAlternativeName([x509.DNSName(cdn_transport.CDN_HOST)]),
             critical=False,
         )
         .sign(key, hashes.SHA256())
@@ -1761,29 +1764,28 @@ def loopback_tls_contexts(
     return server_ctx, client_ctx
 
 
-def _make_loopback_cdn_https(
+def _loopback_cdn(
+    monkeypatch,
     port: int,
     client_ctx: ssl.SSLContext,
     *,
     seen_targets: list[tuple[str, int]] | None = None,
     created: list[Any] | None = None,
     fill_request_send: bool = False,
-    on_request_start: threading.Event | None = None,
 ):
-    """Real HTTPSConnection subclass redirecting cdn.linqapp.com:443 to 127.0.0.1."""
+    """Use real TLS with the pinned hostname and a synthetic resolver result."""
+    monkeypatch.setattr(
+        cdn_transport, "_RESOLVE", f"print('[[2, 1, 6, [\"127.0.0.1\", {port}]]]')"
+    )
+    monkeypatch.setattr(cdn_transport.ssl, "create_default_context", lambda: client_ctx)
 
-    class LoopbackCdnHTTPS(RealHTTPSConnection):
+    class LoopbackCdnHTTP(RealHTTPConnection):
         def __init__(self, host, req_port=None, **kwargs):
-            assert host == inbox.CDN_HOST
+            assert host == cdn_transport.CDN_HOST
             assert req_port == 443
             if seen_targets is not None:
                 seen_targets.append((host, req_port))
-            super().__init__(
-                "127.0.0.1",
-                port,
-                timeout=kwargs.get("timeout"),
-                context=client_ctx,
-            )
+            super().__init__(host, req_port, **kwargs)
             if created is not None:
                 created.append(self)
 
@@ -1793,10 +1795,10 @@ def _make_loopback_cdn_https(
             req_headers = dict(headers or {})
             if fill_request_send:
                 if self.sock is not None:
-                    self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+                    self.sock._sock.setsockopt(
+                        socket.SOL_SOCKET, socket.SO_SNDBUF, 4096
+                    )
                 req_headers["X-Fill"] = "a" * (3 * 1024 * 1024)
-            if on_request_start is not None:
-                on_request_start.set()
             return super().request(
                 method,
                 url,
@@ -1805,7 +1807,7 @@ def _make_loopback_cdn_https(
                 encode_chunked=encode_chunked,
             )
 
-    return LoopbackCdnHTTPS
+    monkeypatch.setattr(cdn_transport, "HTTPConnection", LoopbackCdnHTTP)
 
 
 def _read_http_request_head(peer: socket.socket) -> bytes:
@@ -1837,25 +1839,10 @@ def _wait_peer_disconnect(
             return
 
 
-def _drain_until_disconnect(peer: socket.socket) -> bool:
-    peer.settimeout(1.5)
-    deadline = time.monotonic() + 2.0
-    while time.monotonic() < deadline:
-        try:
-            data = peer.recv(65536)
-            if data == b"":
-                return True
-        except TimeoutError:
-            return False
-        except OSError:
-            return True
-    return False
-
-
 def test_cancellation_during_cdn_tcp_connect_closes_socket_and_ends_worker(
     monkeypatch, loopback_tls_contexts
 ):
-    """Cancel while CdnResponse is blocked in TCP connect wakes immediately."""
+    """Cancel while CDN transport is blocked in TCP connect wakes immediately."""
     _, client_ctx = loopback_tls_contexts
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.bind(("127.0.0.1", 0))
@@ -1900,9 +1887,7 @@ def test_cancellation_during_cdn_tcp_connect_closes_socket_and_ends_worker(
             return res
 
     monkeypatch.setattr(socket, "socket", ObservingSocket)
-    monkeypatch.setattr(
-        inbox, "HTTPSConnection", _make_loopback_cdn_https(port, client_ctx)
-    )
+    _loopback_cdn(monkeypatch, port, client_ctx)
     vault_called = threading.Event()
 
     class NeverVault(DocumentsClient):
@@ -1911,9 +1896,7 @@ def test_cancellation_during_cdn_tcp_connect_closes_socket_and_ends_worker(
             return DocumentReceipt(id="doc_" + "0" * 32)
 
     async def check():
-        _, _, adapter, linq, clock = await setup_with_docs(
-            inbox.CdnResponse, NeverVault(port=1)
-        )
+        _, _, adapter, linq, clock = await setup_with_docs(None, NeverVault(port=1))
         media_only(linq, clock, 1, doc_part(url=doc_url("connect.pdf"), size=100))
         poll_task = asyncio.create_task(adapter.poll())
         try:
@@ -1952,7 +1935,7 @@ def test_cancellation_during_cdn_tcp_connect_closes_socket_and_ends_worker(
 def test_cancellation_during_cdn_phases_closes_real_socket_and_ends_worker(
     monkeypatch, loopback_tls_contexts, phase
 ):
-    """Cancel while CdnResponse blocks in TLS handshake, request, headers, or reads."""
+    """Cancel while CDN transport blocks in TLS handshake, request, headers, or reads."""
     server_ctx, client_ctx = loopback_tls_contexts
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -1963,7 +1946,8 @@ def test_cancellation_during_cdn_phases_closes_real_socket_and_ends_worker(
     port = srv.getsockname()[1]
 
     phase_entered = threading.Event()
-    request_started = threading.Event()
+    send_blocked = threading.Event()
+    blocked_sockets = []
     server_saw_disconnect = threading.Event()
     release_server = threading.Event()
     active_peers: list[socket.socket] = []
@@ -1990,8 +1974,6 @@ def test_cancellation_during_cdn_phases_closes_real_socket_and_ends_worker(
                 if phase == "request_send":
                     phase_entered.set()
                     release_server.wait(5.0)
-                    if _drain_until_disconnect(tls_peer):
-                        server_saw_disconnect.set()
                     return
 
                 _read_http_request_head(tls_peer)
@@ -2025,16 +2007,12 @@ def test_cancellation_during_cdn_phases_closes_real_socket_and_ends_worker(
     server_thread.start()
 
     created_conns: list[Any] = []
-    monkeypatch.setattr(
-        inbox,
-        "HTTPSConnection",
-        _make_loopback_cdn_https(
-            port,
-            client_ctx,
-            created=created_conns,
-            fill_request_send=(phase == "request_send"),
-            on_request_start=request_started if phase == "request_send" else None,
-        ),
+    _loopback_cdn(
+        monkeypatch,
+        port,
+        client_ctx,
+        created=created_conns,
+        fill_request_send=(phase == "request_send"),
     )
 
     vault_called = threading.Event()
@@ -2044,19 +2022,30 @@ def test_cancellation_during_cdn_phases_closes_real_socket_and_ends_worker(
             vault_called.set()
             return DocumentReceipt(id="doc_" + "0" * 32)
 
+    if phase == "request_send":
+        wait = cdn_transport._Transfer._wait
+
+        def observe_wait(transfer, sock, events, deadline):
+            if (
+                isinstance(sock, ssl.SSLSocket)
+                and events == cdn_transport.selectors.EVENT_WRITE
+            ):
+                blocked_sockets.append(sock)
+                send_blocked.set()
+            return wait(transfer, sock, events, deadline)
+
+        monkeypatch.setattr(cdn_transport._Transfer, "_wait", observe_wait)
+
     target_url = doc_url(f"{phase}.pdf")
 
     async def check():
-        _, _, adapter, linq, clock = await setup_with_docs(
-            inbox.CdnResponse, NeverVault(port=1)
-        )
+        _, _, adapter, linq, clock = await setup_with_docs(None, NeverVault(port=1))
         media_only(linq, clock, 1, doc_part(url=target_url, size=100))
         poll_task = asyncio.create_task(adapter.poll())
         try:
             assert await asyncio.to_thread(phase_entered.wait, 5.0)
             if phase == "request_send":
-                assert await asyncio.to_thread(request_started.wait, 5.0)
-                await asyncio.sleep(0.1)
+                assert await asyncio.to_thread(send_blocked.wait, 5.0)
             elif phase.startswith("body_read"):
                 await asyncio.sleep(0.05)
             assert not poll_task.done(), f"poll ended before cancel in {phase}"
@@ -2064,8 +2053,12 @@ def test_cancellation_during_cdn_phases_closes_real_socket_and_ends_worker(
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(poll_task, timeout=2.0)
             if phase == "request_send":
-                release_server.set()
-            assert await asyncio.to_thread(server_saw_disconnect.wait, 2.0)
+                # Peer EOF can lag while the kernel drains queued request bytes.
+                assert blocked_sockets and all(
+                    sock.fileno() == -1 for sock in blocked_sockets
+                )
+            else:
+                assert await asyncio.to_thread(server_saw_disconnect.wait, 2.0)
         finally:
             release_server.set()
             for peer in active_peers:
@@ -2080,8 +2073,8 @@ def test_cancellation_during_cdn_phases_closes_real_socket_and_ends_worker(
                 poll_task.cancel()
                 await asyncio.gather(poll_task, return_exceptions=True)
 
-        assert len(created_conns) == 1
-        assert created_conns[0].sock is None
+        assert len(created_conns) == (0 if phase == "tls_handshake" else 1)
+        assert all(conn.sock is None for conn in created_conns)
         assert not vault_called.is_set()
         assert events() == []
         assert _inbox_entries() == []
@@ -2149,9 +2142,7 @@ def test_cancellation_during_cdn_redirect_hop_and_non_document_open(
 
     server_thread = threading.Thread(target=serve_loop, daemon=True)
     server_thread.start()
-    monkeypatch.setattr(
-        inbox, "HTTPSConnection", _make_loopback_cdn_https(port, client_ctx)
-    )
+    _loopback_cdn(monkeypatch, port, client_ctx)
 
     try:
         # 1. Document redirect hop 2 blocked in header wait.
@@ -2164,7 +2155,6 @@ def test_cancellation_during_cdn_redirect_hop_and_non_document_open(
                     [inbox.media(doc_part(url=doc_url("hop1.pdf"), size=100))],
                     "a" * 32,
                     inbox=tmp_path / "inbox-doc",
-                    opener=inbox.CdnResponse,
                     documents=DocumentsClient(port=1),
                     cancel=cancel_doc,
                 )
@@ -2192,7 +2182,6 @@ def test_cancellation_during_cdn_redirect_hop_and_non_document_open(
                     [inbox.media(part(doc_url("slow.csv"), mime="text/csv", size=100))],
                     "b" * 32,
                     inbox=tmp_path / "inbox-csv",
-                    opener=inbox.CdnResponse,
                     cancel=cancel_csv,
                 )
             except BaseException as exc:  # noqa: BLE001
@@ -2222,7 +2211,7 @@ def test_cancellation_during_cdn_redirect_hop_and_non_document_open(
 def test_real_cdn_response_preserves_redirect_allowlist_deadline_deregistration_and_no_leaks(
     tmp_path, monkeypatch, loopback_tls_contexts, caplog
 ):
-    """Real CdnResponse preserves redirects, allowlist, deadlines, privacy, and no leaks."""
+    """Real CDN transport preserves redirects, allowlist, deadlines, privacy, and no leaks."""
     caplog.set_level(logging.DEBUG)
     server_ctx, client_ctx = loopback_tls_contexts
     pdf = _minimal_pdf(b"REAL-TLS-PDF")
@@ -2296,12 +2285,8 @@ def test_real_cdn_response_preserves_redirect_allowlist_deadline_deregistration_
 
     seen_targets: list[tuple[str, int]] = []
     created_conns: list[Any] = []
-    monkeypatch.setattr(
-        inbox,
-        "HTTPSConnection",
-        _make_loopback_cdn_https(
-            port, client_ctx, seen_targets=seen_targets, created=created_conns
-        ),
+    _loopback_cdn(
+        monkeypatch, port, client_ctx, seen_targets=seen_targets, created=created_conns
     )
 
     try:
@@ -2314,7 +2299,6 @@ def test_real_cdn_response_preserves_redirect_allowlist_deadline_deregistration_
                     [inbox.media(doc_part(url=doc_url("redir.pdf"), size=len(pdf)))],
                     "a" * 32,
                     inbox=tmp_path / "inbox",
-                    opener=inbox.CdnResponse,
                     documents=vault.client,
                     cancel=pre_cancel,
                 )
@@ -2327,7 +2311,6 @@ def test_real_cdn_response_preserves_redirect_allowlist_deadline_deregistration_
                 [inbox.media(doc_part(url=doc_url("redir.pdf"), size=len(pdf)))],
                 "b" * 32,
                 inbox=tmp_path / "inbox",
-                opener=inbox.CdnResponse,
                 documents=vault.client,
                 cancel=ok_cancel,
             )
@@ -2336,7 +2319,10 @@ def test_real_cdn_response_preserves_redirect_allowlist_deadline_deregistration_
             assert ok_cancel._closers == []
             assert len(created_conns) == 2
             assert all(c.sock is None for c in created_conns)
-            assert seen_targets == [(inbox.CDN_HOST, 443), (inbox.CDN_HOST, 443)]
+            assert seen_targets == [
+                (cdn_transport.CDN_HOST, 443),
+                (cdn_transport.CDN_HOST, 443),
+            ]
             assert not (tmp_path / "inbox").exists()
 
             # 3. Off-host redirect fails closed after hop 1 and deregisters cleanly.
@@ -2346,7 +2332,6 @@ def test_real_cdn_response_preserves_redirect_allowlist_deadline_deregistration_
                 [inbox.media(doc_part(url=doc_url("offhost.pdf"), size=len(pdf)))],
                 "c" * 32,
                 inbox=tmp_path / "inbox",
-                opener=inbox.CdnResponse,
                 documents=vault.client,
                 cancel=off_cancel,
             )
@@ -2363,7 +2348,6 @@ def test_real_cdn_response_preserves_redirect_allowlist_deadline_deregistration_
                 [inbox.media(doc_part(url=doc_url("redir.pdf"), size=len(pdf)))],
                 "d" * 32,
                 inbox=tmp_path / "inbox",
-                opener=inbox.CdnResponse,
                 clock=lambda: next(ticks, 500.0),
                 documents=vault.client,
                 cancel=dl_cancel,
@@ -2394,7 +2378,6 @@ def test_real_cdn_response_preserves_redirect_allowlist_deadline_deregistration_
                                 ],
                                 f"{n + 10:032x}",
                                 inbox=tmp_path / "inbox",
-                                opener=inbox.CdnResponse,
                                 documents=vault.client,
                                 cancel=c,
                             )
@@ -2414,11 +2397,7 @@ def test_real_cdn_response_preserves_redirect_allowlist_deadline_deregistration_
                 assert isinstance(outcome[0], (Canceled, list))
             assert not (tmp_path / "inbox").exists()
 
-            # 6. Privacy: CdnResponse repr and logs never leak URL, token, or redirect target.
-            cdn_probe = inbox.CdnResponse(
-                f"/attachments/p1/a1/{PATH_CANARY}.pdf?signature={TOKEN_CANARY}",
-                lambda: 5.0,
-            )
+            # 6. Privacy: logs never leak the URL or redirect target.
             log_blob = "\n".join(
                 record.getMessage()
                 for record in caplog.records
@@ -2431,7 +2410,6 @@ def test_real_cdn_response_preserves_redirect_allowlist_deadline_deregistration_
                 "linqapp",
                 "evil.example",
             ):
-                assert secret not in repr(cdn_probe)
                 assert secret not in log_blob
     finally:
         stop_server.set()
@@ -2494,3 +2472,334 @@ def test_cancellation_during_loopback_response_body_read_with_connection_close()
             thread.join(timeout=5.0)
         assert len(errors) == 1 and isinstance(errors[0], Canceled)
         assert cancel._closers == []
+
+
+_INTAKE_PHASES = (
+    "dns",
+    "connect",
+    "tls_wrap",
+    "tls",
+    "send",
+    "headers",
+    "redirect",
+    "body",
+    "vault_connect",
+    "vault_send",
+    "vault_headers",
+    "vault_body",
+    "enqueue",
+)
+
+
+@pytest.mark.parametrize(
+    "action,phase",
+    [
+        ("success", ""),
+        ("restart_duplicate", ""),
+        ("duplicate_input", ""),
+        ("timeout", "dns"),
+        *((action, phase) for action in ("cancel", "fail") for phase in _INTAKE_PHASES),
+    ],
+    ids=lambda value: value or None,
+)
+def test_public_intake_lifecycle_table(
+    action,
+    phase,
+    tmp_path,
+    monkeypatch,
+    loopback_tls_contexts,
+    caplog,
+):
+    """Poll with real HTTPS, real vault and real admissions; fault one step at a time."""
+    server_ctx, client_ctx = loopback_tls_contexts
+    pdf = _minimal_pdf()
+    entered, worker_done = threading.Event(), threading.Event()
+    children, tls_sockets, raw_sockets = [], [], []
+    cancel = None
+    marker = tmp_path / "dns-entered"
+
+    class CdnTestServer(ThreadingHTTPServer):
+        def handle_error(self, request, address):
+            # Injected client-side aborts can cut short the peer handshake/write.
+            if not isinstance(sys.exception(), OSError):
+                super().handle_error(request, address)
+
+    class CdnPeer(BaseHTTPRequestHandler):
+        def setup(self):
+            self.request.settimeout(2)
+            self.request = server_ctx.wrap_socket(self.request, server_side=True)
+            self.request.settimeout(2)
+            super().setup()
+
+        def do_GET(self):
+            redirect = self.path.startswith("/attachments/p1/a1/start.pdf")
+            self.send_response(302 if redirect else 200)
+            if redirect:
+                self.send_header("Location", "/final.pdf")
+            self.send_header("Content-Length", str(0 if redirect else len(pdf)))
+            self.end_headers()
+            if not redirect:
+                self.wfile.write(pdf)
+
+        def log_message(self, *_args):
+            pass
+
+    def checkpoint(name):
+        if name != phase:
+            return
+        entered.set()
+        if action == "cancel":
+            assert cancel.event.wait(2), "intake did not propagate cancellation"
+            documents_client.check_cancel(cancel)
+        if action == "fail":
+            raise OSError(ERROR_DETAIL_CANARY)
+
+    def instrument(owner, method, name, *, when=lambda *_: True):
+        original = getattr(owner, method)
+
+        def operation(*args, **kwargs):
+            if when(*args):
+                checkpoint(name)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(owner, method, operation)
+
+    save = inbox.save
+
+    def observe_save(*args, **kwargs):
+        nonlocal cancel
+        cancel = kwargs["cancel"]
+        try:
+            return save(*args, **kwargs)
+        finally:
+            worker_done.set()
+
+    popen = cdn_transport.subprocess.Popen
+
+    def observe_child(args, **kwargs):
+        assert args[-1] == cdn_transport.CDN_HOST and kwargs["env"] == {}
+        for canary in (
+            TOKEN_CANARY,
+            PATH_CANARY,
+            FILENAME_CANARY,
+            BODY_CANARY.decode(),
+        ):
+            assert all(canary not in arg for arg in args)
+        child = popen(args, **kwargs)
+        children.append(child)
+        return child
+
+    def wrap_socket(ctx, raw, *args, **kwargs):
+        if ctx is client_ctx:
+            checkpoint("tls_wrap")
+            assert kwargs["server_hostname"] == cdn_transport.CDN_HOST
+        wrapped = real_wrap(ctx, raw, *args, **kwargs)
+        if ctx is client_ctx:
+            tls_sockets.append(wrapped)
+        return wrapped
+
+    real_wrap = ssl.SSLContext.wrap_socket
+    with (
+        raw_loopback_server(CdnPeer, server_cls=CdnTestServer) as (port, _),
+        ScratchVault(tmp_path) as vault,
+    ):
+        _loopback_cdn(monkeypatch, port, client_ctx)
+        monkeypatch.setattr(inbox, "save", observe_save)
+        monkeypatch.setattr(cdn_transport.subprocess, "Popen", observe_child)
+        monkeypatch.setattr(ssl.SSLContext, "wrap_socket", wrap_socket)
+        # Use an actual indefinitely blocked child for DNS, not a resolver stub
+        # that returns once cancellation is signaled. The marker proves it ran.
+        if phase == "dns":
+            if action in ("cancel", "timeout"):
+                monkeypatch.setattr(
+                    cdn_transport,
+                    "_RESOLVE",
+                    f"from pathlib import Path\nimport time\n"
+                    f"Path({str(marker)!r}).touch()\ntime.sleep(30)",
+                )
+            elif action == "fail":
+                monkeypatch.setattr(cdn_transport, "_RESOLVE", "raise SystemExit(1)")
+            if action == "timeout":
+                monkeypatch.setattr(inbox, "TIMEOUT_SECONDS", 0.35)
+        else:
+            connect_ex = socket.socket.connect_ex
+
+            def observe_connect(sock, address):
+                if address[1] == port:
+                    raw_sockets.append(sock)
+                    checkpoint("connect")
+                return connect_ex(sock, address)
+
+            monkeypatch.setattr(socket.socket, "connect_ex", observe_connect)
+            instrument(
+                ssl.SSLSocket,
+                "do_handshake",
+                "tls",
+                when=lambda sock: sock in tls_sockets,
+            )
+            instrument(cdn_transport._Wire, "sendall", "send")
+            instrument(
+                cdn_transport.HTTPResponse,
+                "begin",
+                "headers",
+                when=lambda response: (
+                    response.fp is not None
+                    and isinstance(response.fp.raw, cdn_transport._Reader)
+                ),
+            )
+            instrument(
+                cdn_transport.HTTPResponse,
+                "getheader",
+                "redirect",
+                when=lambda _, name, *rest: name == "location",
+            )
+            instrument(
+                cdn_transport.HTTPResponse,
+                "read1",
+                "body",
+                when=lambda response, *_: (
+                    response.fp is not None
+                    and isinstance(response.fp.raw, cdn_transport._Reader)
+                ),
+            )
+            on_vault = lambda conn, *_: conn.port == vault.port
+            instrument(RealHTTPConnection, "connect", "vault_connect", when=on_vault)
+            instrument(RealHTTPConnection, "send", "vault_send", when=on_vault)
+            instrument(
+                RealHTTPConnection, "getresponse", "vault_headers", when=on_vault
+            )
+            instrument(documents_client, "_read_response_bytes", "vault_body")
+
+        async def check():
+            main, service, adapter, linq, clock = await setup_with_docs(
+                None, vault.client
+            )
+            media_only(
+                linq,
+                clock,
+                1,
+                doc_part(url=doc_url(f"start.pdf/{PATH_CANARY}"), size=len(pdf)),
+            )
+            if action == "duplicate_input":
+                linq.messages[CHAT].append(linq.messages[CHAT][0])
+            if phase == "enqueue" or action == "restart_duplicate":
+
+                async def interrupt_enqueue(_event):
+                    if action == "cancel":
+                        entered.set()
+                        await asyncio.wait_for(asyncio.Future(), 2)
+                    raise OSError(ERROR_DETAIL_CANARY)
+
+                service.runner.enqueue = interrupt_enqueue
+            started = time.monotonic()
+            if action == "cancel":
+                task = asyncio.create_task(adapter.poll())
+                try:
+                    if phase == "dns":
+                        async with asyncio.timeout(3):
+                            while not marker.exists():
+                                await asyncio.sleep(0.005)
+                        assert children[0].poll() is None  # running, not completed
+                    else:
+                        assert await asyncio.to_thread(entered.wait, 3)
+                    assert not task.done()
+                    started = time.monotonic()
+                    task.cancel()
+                    # A second shutdown/cancel request must not detach the join.
+                    await asyncio.sleep(0)
+                    task.cancel()
+                    done, _ = await asyncio.wait({task}, timeout=0.5)
+                    assert task in done, f"intake worker still blocked in {phase}"
+                    with pytest.raises(asyncio.CancelledError):
+                        task.result()
+                    assert worker_done.is_set(), (
+                        "poll ended before the intake worker joined"
+                    )
+                    assert events() == []
+                    if phase == "dns":
+                        print(
+                            f"held DNS: cancel-to-join={time.monotonic() - started:.3f}s"
+                        )
+                finally:
+                    if not task.done():
+                        task.cancel()
+                        await asyncio.wait({task}, timeout=3)
+            elif phase == "enqueue" or action == "restart_duplicate":
+                with pytest.raises(OSError, match=ERROR_DETAIL_CANARY):
+                    await adapter.poll()
+                assert events() == []
+                if action == "restart_duplicate":
+                    assert vault.row_counts() == (1, 1)
+                    [doc_id] = rows_from_vault(vault)
+                    vault.complete_document(doc_id)
+                    linq.messages[CHAT][0]["parts"][0]["url"] = doc_url(
+                        "start.pdf", token="ROTATED"
+                    )
+                    service.runner.enqueue = main.enqueue
+                    restarted = IMessageAdapter(
+                        service,
+                        environ=ENV,
+                        transport=linq,
+                        sleep=lambda _: None,
+                        now=clock,
+                        documents_client=vault.client,
+                    )
+                    await restarted.poll()
+                    assert rows_from_vault(vault) == [doc_id]
+            else:
+                await adapter.poll()
+                if action == "duplicate_input":
+                    connections = len(children)
+                    await adapter.poll()
+                    assert len(children) == connections
+                if action == "timeout":
+                    assert marker.exists() and time.monotonic() - started < 1.5
+            successful = action in ("success", "restart_duplicate", "duplicate_input")
+            counts = vault.row_counts()
+            if successful or phase == "enqueue":
+                assert counts == (1, 1)
+            elif phase in ("vault_headers", "vault_body"):
+                # Once the POST is sent, the vault can commit before reply loss.
+                assert counts in ((0, 0), (1, 1))
+            else:
+                assert counts == (0, 0)
+            if successful:
+                [event] = events()
+                [doc_id] = rows_from_vault(vault)
+                assert event["text"].endswith(
+                    f"[document received: {doc_id}, processing locally]"
+                )
+                assert vault.app.state.store.open_original(doc_id) == pdf
+            elif action != "cancel" and phase != "enqueue":
+                [event] = events()
+                assert (
+                    "not saved" in event["text"]
+                    and "document received" not in event["text"]
+                )
+            assert not _inbox_entries()
+            for secret in (
+                TOKEN_CANARY,
+                PATH_CANARY,
+                FILENAME_CANARY,
+                BODY_CANARY.decode(),
+                ERROR_DETAIL_CANARY,
+            ):
+                assert secret not in repr(events()) and secret not in caplog.text
+            assert all(sock.fileno() == -1 for sock in raw_sockets + tls_sockets)
+            assert children and all(
+                child.returncode is not None and child.stdout.closed
+                for child in children
+            )
+            if phase == "dns" and action in ("cancel", "timeout"):
+                assert [child.returncode for child in children] == [-signal.SIGKILL]
+            # Popen status plus waitpid prove reaping, not just signaling.
+            for child in children:
+                with pytest.raises(ChildProcessError):
+                    os.waitpid(child.pid, os.WNOHANG)  # noqa: ASYNC222 - nonblocking
+
+        asyncio.run(within(check()))
+
+
+def rows_from_vault(vault):
+    with closing(sqlite3.connect(vault.db_path)) as db:
+        return [doc_id for (doc_id,) in db.execute("SELECT id FROM documents")]

@@ -1566,7 +1566,7 @@ class IMessageAdapter:
         transport: Transport = _https,
         sleep: Callable[[float], None] = time.sleep,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
-        media_opener: Callable = inbox.CdnResponse,
+        media_opener: Callable | None = None,
         transcriber: Transcriber | None = None,
         documents_client: DocumentsClient | None = None,
     ):
@@ -2983,7 +2983,13 @@ class IMessageAdapter:
             return await asyncio.shield(task)
         except asyncio.CancelledError:
             _cancel.set()
-            await asyncio.gather(task, return_exceptions=True)
+            joined = asyncio.gather(task, return_exceptions=True)
+            while not joined.done():
+                try:
+                    await asyncio.shield(joined)
+                except asyncio.CancelledError:
+                    # A second cancel must not detach the still-running worker.
+                    continue
             raise
 
     async def _chat_backoff(self, thread, retry_after=0):
