@@ -12,6 +12,12 @@ import pytest
 
 CLI = Path(__file__).resolve().parents[3] / "web/public/sync/cli"
 OLD = time.time_ns() - 30 * 86_400 * 10**9  # older than WORKTREE_AFTER_DAYS
+FAST_SLEEP = (
+    "import runpy, sys, time; "
+    "time.sleep = lambda _delay: None; "
+    "sys.argv = sys.argv[1:]; "
+    "runpy.run_path(sys.argv[0], run_name='__main__')"
+)
 GIT_ENV = {
     "GIT_AUTHOR_NAME": "t",
     "GIT_AUTHOR_EMAIL": "t@example.com",
@@ -122,7 +128,7 @@ class Repos:
 
     def cli(self, *args):
         proc = subprocess.run(
-            [sys.executable, "-I", "-S", str(CLI), "--json", *args],
+            [sys.executable, "-I", "-S", "-c", FAST_SLEEP, str(CLI), "--json", *args],
             env=self.env,
             capture_output=True,
             text=True,

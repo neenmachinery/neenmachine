@@ -92,11 +92,14 @@ def test_generic_mcp_tools_describe_and_fail_closed(mcp, monkeypatch):
             entry["inputSchema"]["properties"] for entry in generic
         ]
         reads, writes = query["resource"]["enum"], write["action"]["enum"]
-        assert len(reads) == 36 and len(writes) == 28
+        assert len(reads) == 36 and len(writes) == 29
         assert "improvement.review" in reads
-        assert {"reply.react", "improvement.record", "improvement.propose"} <= set(
-            writes
-        )
+        assert {
+            "reply.react",
+            "improvement.record",
+            "improvement.propose",
+            "improvement.approve",
+        } <= set(writes)
         assert {
             "documents.list",
             "documents.get",
@@ -394,9 +397,11 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
     for term in (
         "improvement.record",
         "improvement.propose",
+        "improvement.approve",
         "improvement-review",
         "Draft exactly one proposal per returned group",
         "Proposals are inert",
+        "returns `message_text`",
         "pass that exact text to `message()` once",
         "Never invent approval commands",
     ):
