@@ -60,7 +60,7 @@ import ssl
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -74,7 +74,7 @@ from nm_core.agent import LINQ_WEBHOOK_PATH
 from nm_core.db import connect, transaction
 
 from . import inbox, media, tapback
-from .imessage_contract import MAX_TEXT_UNITS, utf16_units
+from .imessage_contract import MAX_RELEASE_MEDIA, MAX_TEXT_UNITS, utf16_units
 from .main_thread import (
     STOP_REASONS,
     ChannelEvent,
@@ -623,6 +623,44 @@ def idempotency_key(outbound_id: str, index: int) -> str:
     return f"nm-agent-{hashlib.sha256(outbound_id.encode()).hexdigest()[:40]}-{index}"
 
 
+# Dormant NM-283 S3 pure multipart request helpers (unreachable from production
+# control flow until Slice 4 activation).
+
+
+def release_idempotency_key(release_id: str) -> str:
+    """Stable Linq message idempotency key derived once from a reply release ID."""
+    return idempotency_key(release_id, 0)
+
+
+def build_multipart_message_body(
+    text: str,
+    attachment_ids: Sequence[str],
+    key: str,
+    reply_to: str | None = None,
+) -> dict:
+    """Pure Linq V3 multipart message payload: one text part followed by ordered
+    pre-uploaded media attachment_ids (at most 100 parts total, no consecutive
+    text parts), with one message-level idempotency key and optional reply_to."""
+    if not isinstance(text, str) or not 1 <= utf16_units(text) <= MAX_TEXT_UNITS:
+        raise ValueError("text length out of range")
+    if len(attachment_ids) > MAX_RELEASE_MEDIA:
+        raise ValueError("too many message parts")
+    for attachment_id in attachment_ids:
+        if not _is_uuid(attachment_id):
+            raise ValueError("attachment ids must be UUIDs")
+    if not isinstance(key, str) or not _CURSOR.fullmatch(key) or len(key) > 255:
+        raise ValueError("invalid idempotency key")
+    if reply_to is not None and not _is_uuid(reply_to):
+        raise ValueError("reply_to must be a UUID")
+    parts: list[dict[str, str]] = [{"type": "text", "value": text}]
+    for attachment_id in attachment_ids:
+        parts.append({"type": "media", "attachment_id": attachment_id})
+    message: dict[str, object] = {"parts": parts, "idempotency_key": key}
+    if reply_to is not None:
+        message["reply_to"] = {"message_id": reply_to}
+    return {"message": message}
+
+
 def sender_digest(sender: str, key: bytes) -> str:
     """A keyed digest of a sender for logs and status, never the sender itself."""
     return "s-" + hmac.new(key, sender.encode(), "sha256").hexdigest()[:16]
@@ -848,6 +886,32 @@ class Linq:
         return self._send_part(
             chat_id, {"type": "media", "attachment_id": attachment_id}, key, reply_to
         )
+
+    # Dormant NM-283 S3 multipart send primitive (activated in S4).
+    def send_multipart(
+        self,
+        chat_id: str,
+        text: str,
+        attachment_ids: Sequence[str],
+        key: str,
+        reply_to: str | None = None,
+    ) -> str:
+        """Send one coalesced text part plus ordered uploaded attachments in one
+        idempotent Linq POST; return the Linq message id."""
+        if not self._allow_send:
+            raise SendDisabled("this client is GET-only")
+        if not _is_uuid(chat_id):
+            raise ValueError("chat id must be a UUID")
+        body = build_multipart_message_body(text, attachment_ids, key, reply_to)
+        data = self._request(
+            "POST", "send", f"/chats/{quote(chat_id, safe='')}/messages", payload=body
+        )
+        message = data.get("message")
+        if data.get("chat_id", chat_id) != chat_id or not isinstance(message, dict):
+            raise LinqError("malformed")
+        if not _is_uuid(message.get("id")):
+            raise LinqError("malformed")
+        return message["id"]
 
     def _send_part(self, chat_id: str, part: dict, key: str, reply_to=None) -> str:
         if not isinstance(key, str) or not _CURSOR.fullmatch(key) or len(key) > 255:
@@ -1601,6 +1665,8 @@ class IMessageAdapter:
         self._parts: tuple[tuple, list[str]] | None = None  # the row in send
         # outbound id -> its created Upload and the bytes, until the PUT holds
         self._uploads: dict[str, tuple[Upload, bytes]] = {}
+        # (release_id, message_media_id) -> cached Upload and bytes until PUT commits
+        self._release_uploads: dict[tuple[str, str], tuple[Upload, bytes]] = {}
         self._running = False
         self._woken = asyncio.Event()
         self._failed_wake = False  # the next status pass ignores STATUS_RECHECK
@@ -2706,6 +2772,340 @@ class IMessageAdapter:
         _LOG.warning("imessage media dropped reason=%s", reason)
         self._counts["dropped"] += 1
         return "dropped"
+
+    # Dormant NM-283 S3 multipart reply release workflow (unreachable from
+    # production control flow until Slice 4 activation).
+
+    async def send_reply(
+        self, out, media_items=None
+    ) -> Literal["sent", "wait", "dropped"]:
+        """Deliver one coalesced reply release with durable per-medium upload
+        progress, one idempotent multipart POST, and atomic terminal ack."""
+        if self._retry_at and self._now() < self._retry_at:
+            return "wait"
+        if self._direct_chats is None:
+            return "wait"
+        release_id = out.release_id or out.id
+        if not isinstance(release_id, str) or not release_id:
+            raise ValueError("release id required")
+        items = tuple(out.release_media if media_items is None else media_items)
+        out = await self._addressed(out)
+        digest = self._digest("chat", out.external_thread)
+        sync = await self._db(
+            lambda db, chat=digest: _sync(db, chat, self._enabled_at), True
+        )
+        if sync["retry_at"] and self._now() < datetime.fromisoformat(sync["retry_at"]):
+            return "wait"
+        if out.external_thread not in self._direct_chats:
+            _LOG.warning("imessage reply dropped reason=unverified_chat")
+            self._counts["dropped"] += 1
+            return await self._drop_whole_release(out, release_id)
+        if sync["latest_stop_at"] is not None:
+            _LOG.info("imessage reply dropped reason=carrier_opt_out")
+            self._counts["dropped"] += 1
+            return await self._drop_whole_release(out, release_id)
+
+        await self._init_release_media(release_id, items)
+        for item in items:
+            if (
+                await self._advance_release_medium(out, release_id, item, digest)
+                == "wait"
+            ):
+                return "wait"
+
+        uploaded_ids = await self._release_uploaded_ids(release_id, items)
+        if self._wait_pace(out.external_thread, SEND_SPACING_SECONDS):
+            return "wait"
+        key = release_idempotency_key(release_id)
+        target_reply = _reply_to(out)
+        try:
+            await self._call(
+                self._linq.send_multipart,
+                out.external_thread,
+                out.payload,
+                uploaded_ids,
+                key,
+                target_reply,
+            )
+        except LinqError as error:
+            if error.reason in UNDELIVERABLE:
+                _LOG.warning("imessage reply dropped reason=%s", error.reason)
+                self._counts["dropped"] += 1
+                return await self._drop_whole_release(out, release_id)
+            self._degrade(f"linq_{error.reason}")
+            limited = error.reason == "rate_limited" and error.retry_after
+            await self._chat_backoff(digest, limited or 0)
+            return "wait"
+        except ValueError:
+            _LOG.warning("imessage reply dropped reason=invalid")
+            self._counts["dropped"] += 1
+            return await self._drop_whole_release(out, release_id)
+
+        self._sent_at[out.external_thread] = self._now()
+        self._counts["outbound_sent"] += 1
+        delete_after = _iso(self._now() + DELETE_AFTER_SEND)
+        if uploaded_ids:
+
+            def schedule_trash(db):
+                for attachment_id in uploaded_ids:
+                    db.execute(
+                        "INSERT OR IGNORE INTO imessage_attachment_trash VALUES (?,?)",
+                        (attachment_id, delete_after),
+                    )
+
+            await self._db(schedule_trash, True)
+        await self.service.thread.ack_reply_release(release_id, outcome="sent")
+        await self._cleanup_release_media(release_id)
+        return "sent"
+
+    async def _init_release_media(self, release_id: str, items) -> None:
+        if not items:
+            return
+        stamp = _iso(self._now())
+
+        def write(db):
+            for item in items:
+                db.execute(
+                    """INSERT OR IGNORE INTO imessage_release_media
+                    (release_id,message_media_id,phase,updated_at)
+                    VALUES (?,?,'pending',?)""",
+                    (release_id, item.id, stamp),
+                )
+
+        await self._db(write, True)
+
+    async def _advance_release_medium(
+        self, out, release_id: str, item, digest: str
+    ) -> Literal["ready", "wait"]:
+        row = await self._db(
+            lambda db: db.execute(
+                """SELECT attachment_id,phase,failures
+                FROM imessage_release_media
+                WHERE release_id=? AND message_media_id=?""",
+                (release_id, item.id),
+            ).fetchone()
+        )
+        attachment_id, phase, failures = tuple(row)
+        if phase in ("uploaded", "dropped"):
+            return "ready"
+        cache_key = (release_id, item.id)
+        if phase == "created":
+            held = self._release_uploads.get(cache_key)
+            if held is None or self._now() >= held[0].expires_at - UPLOAD_MARGIN:
+                self._release_uploads.pop(cache_key, None)
+                stamp = _iso(self._now())
+
+                def reset(db, old_attachment=attachment_id):
+                    if old_attachment is not None:
+                        db.execute(
+                            "INSERT OR IGNORE INTO imessage_attachment_trash VALUES (?,?)",
+                            (old_attachment, stamp),
+                        )
+                    db.execute(
+                        """UPDATE imessage_release_media
+                        SET attachment_id=NULL,phase='pending',created_at=NULL,updated_at=?
+                        WHERE release_id=? AND message_media_id=?""",
+                        (stamp, release_id, item.id),
+                    )
+
+                await self._db(reset, True)
+                attachment_id, phase = None, "pending"
+
+        if phase == "pending":
+            try:
+                data = await asyncio.to_thread(media.content, item.artifact_id)
+            except OSError, HTTPException:
+                return await self._retry_or_drop_release_medium(
+                    out, release_id, item.id, failures, digest, None
+                )
+            if data is None:
+                await self._drop_release_medium(
+                    out, release_id, item.id, "artifact_gone", None
+                )
+                return "ready"
+            try:
+                name = media.outbound_name(item.name)
+                upload = await self._call(
+                    self._linq.create_attachment, name, item.mime, len(data)
+                )
+            except ValueError:
+                await self._drop_release_medium(
+                    out, release_id, item.id, "invalid_media", None
+                )
+                return "ready"
+            except LinqError as error:
+                if error.reason in UNDELIVERABLE:
+                    await self._drop_release_medium(
+                        out, release_id, item.id, error.reason, None
+                    )
+                    return "ready"
+                return await self._retry_or_drop_release_medium(
+                    out, release_id, item.id, failures, digest, error
+                )
+            stamp = _iso(self._now())
+            self._release_uploads[cache_key] = (upload, data)
+            await self._db(
+                lambda db: db.execute(
+                    """UPDATE imessage_release_media
+                    SET attachment_id=?,phase='created',created_at=?,updated_at=?
+                    WHERE release_id=? AND message_media_id=?""",
+                    (upload.attachment_id, stamp, stamp, release_id, item.id),
+                ),
+                True,
+            )
+            attachment_id, phase = upload.attachment_id, "created"
+
+        if phase == "created":
+            upload, data = self._release_uploads[cache_key]
+            try:
+                await self._call(self._linq.upload_attachment, upload, data)
+            except LinqError as error:
+                if error.status == 403:
+                    self._release_uploads.pop(cache_key, None)
+                if error.reason in UNDELIVERABLE:
+                    self._release_uploads.pop(cache_key, None)
+                    await self._drop_release_medium(
+                        out, release_id, item.id, error.reason, attachment_id
+                    )
+                    return "ready"
+                return await self._retry_or_drop_release_medium(
+                    out,
+                    release_id,
+                    item.id,
+                    failures,
+                    digest,
+                    error,
+                    attachment_id=attachment_id,
+                )
+            self._release_uploads.pop(cache_key, None)
+            stamp = _iso(self._now())
+            await self._db(
+                lambda db: db.execute(
+                    """UPDATE imessage_release_media
+                    SET phase='uploaded',uploaded_at=?,updated_at=?
+                    WHERE release_id=? AND message_media_id=?""",
+                    (stamp, stamp, release_id, item.id),
+                ),
+                True,
+            )
+        return "ready"
+
+    async def _retry_or_drop_release_medium(
+        self,
+        out,
+        release_id: str,
+        media_id: str,
+        failures: int,
+        digest: str,
+        error: LinqError | None,
+        *,
+        attachment_id: str | None = None,
+    ) -> Literal["ready", "wait"]:
+        if failures + 1 >= MEDIA_ATTEMPTS:
+            self._release_uploads.pop((release_id, media_id), None)
+            await self._drop_release_medium(
+                out,
+                release_id,
+                media_id,
+                "failed_attempts",
+                attachment_id,
+                increment_failures=True,
+            )
+            return "ready"
+        stamp = _iso(self._now())
+        await self._db(
+            lambda db: db.execute(
+                """UPDATE imessage_release_media
+                SET failures=failures+1,updated_at=?
+                WHERE release_id=? AND message_media_id=?""",
+                (stamp, release_id, media_id),
+            ),
+            True,
+        )
+        if error is not None:
+            self._degrade(f"linq_{error.reason}")
+        limited = error is not None and error.reason == "rate_limited"
+        await self._chat_backoff(digest, (limited and error.retry_after) or 0)
+        return "wait"
+
+    async def _drop_release_medium(
+        self,
+        out,
+        release_id: str,
+        media_id: str,
+        reason: str,
+        attachment_id: str | None,
+        *,
+        increment_failures: bool = False,
+    ) -> None:
+        stamp = _iso(self._now())
+
+        def write(db):
+            if attachment_id is not None:
+                db.execute(
+                    "INSERT OR IGNORE INTO imessage_attachment_trash VALUES (?,?)",
+                    (attachment_id, stamp),
+                )
+            inc = ",failures=failures+1" if increment_failures else ""
+            db.execute(
+                f"""UPDATE imessage_release_media
+                SET phase='dropped',terminal_reason=?,dropped_at=coalesce(dropped_at,?),
+                    updated_at=?{inc}
+                WHERE release_id=? AND message_media_id=?""",
+                (reason, stamp, stamp, release_id, media_id),
+            )
+
+        await self._db(write, True)
+        _LOG.warning("imessage media dropped reason=%s", reason)
+        self._counts["dropped"] += 1
+        await self._note(out)
+
+    async def _release_uploaded_ids(self, release_id: str, items) -> tuple[str, ...]:
+        if not items:
+            return ()
+        rows_map = await self._db(
+            lambda db: {
+                row["message_media_id"]: (row["phase"], row["attachment_id"])
+                for row in db.execute(
+                    """SELECT message_media_id,phase,attachment_id
+                    FROM imessage_release_media WHERE release_id=?""",
+                    (release_id,),
+                )
+            }
+        )
+        uploaded: list[str] = []
+        for item in items:
+            phase, attachment_id = rows_map[item.id]
+            if phase == "uploaded" and attachment_id is not None:
+                uploaded.append(attachment_id)
+        return tuple(uploaded)
+
+    async def _drop_whole_release(self, out, release_id: str) -> Literal["dropped"]:
+        await self._note(out)
+        delete_after = _iso(self._now() + DELETE_AFTER_SEND)
+        await self._db(
+            lambda db: db.execute(
+                """INSERT OR IGNORE INTO imessage_attachment_trash
+                SELECT attachment_id,? FROM imessage_release_media
+                WHERE release_id=? AND attachment_id IS NOT NULL""",
+                (delete_after, release_id),
+            ),
+            True,
+        )
+        await self.service.thread.ack_reply_release(release_id, outcome="dropped")
+        await self._cleanup_release_media(release_id)
+        return "dropped"
+
+    async def _cleanup_release_media(self, release_id: str) -> None:
+        for cache_key in [k for k in self._release_uploads if k[0] == release_id]:
+            self._release_uploads.pop(cache_key, None)
+        await self._db(
+            lambda db: db.execute(
+                "DELETE FROM imessage_release_media WHERE release_id=?",
+                (release_id,),
+            ),
+            True,
+        )
 
     # delivery status: one retry, then a host notice
 

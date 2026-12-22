@@ -224,6 +224,54 @@ def test_ingest_improvement_kinds_allowlisted_and_deduped(client):
         assert client.post(ROUTE, json=_ingest(**bad)).status_code == 422
 
 
+def test_ingest_personal_reminder_kind_allowlisted_and_deduped(client):
+    payload = _ingest(
+        source="agent",
+        kind="personal_reminder",
+        title="personal reminder due",
+        external_id="personal_reminder:commitment:cmt_abc123:v1:commitment_due_1d",
+        extra={
+            "record_type": "commitment",
+            "record_id": "cmt_abc123",
+            "record_version": 1,
+            "stage": "commitment_due_1d",
+        },
+    )
+    first = client.post(ROUTE, json=payload)
+    again = client.post(ROUTE, json=payload)
+    assert first.status_code == again.status_code == 200
+    assert first.json()["created"] is True
+    assert again.json() == {"id": first.json()["id"], "created": False}
+
+    # Duplicate ingest must not burn AUTOINCREMENT ids and create cursor gaps.
+    next_event = client.post(
+        ROUTE,
+        json={
+            **payload,
+            "external_id": "personal_reminder:commitment:cmt_abc123:v1:commitment_due_day",
+            "extra": {**payload["extra"], "stage": "commitment_due_day"},
+        },
+    )
+    assert next_event.status_code == 200
+    assert next_event.json() == {"id": first.json()["id"] + 1, "created": True}
+
+    # Cross-source mismatch and secret-bearing payloads are rejected.
+    for bad in (
+        {"source": "schedule", "kind": "personal_reminder"},
+        {
+            "source": "agent",
+            "kind": "personal_reminder",
+            "extra": {
+                "record_type": "person",
+                "record_id": "per_abc123",
+                "record_version": 1,
+                "stage": "sk-1234567890abcdef1234",
+            },
+        },
+    ):
+        assert client.post(ROUTE, json=_ingest(**bad)).status_code == 422
+
+
 def test_prune_keeps_newest_per_source(data):
     store.initialize()
     old = datetime.now(UTC) - timedelta(days=100)

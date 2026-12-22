@@ -28,7 +28,7 @@ from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 from unicodedata import category, normalize
 
 from nm_core.cron import schedule_zone
@@ -68,6 +68,25 @@ COMMITMENT_STATUSES = frozenset({"active", "completed", "canceled"})
 LIST_STATUSES = COMMITMENT_STATUSES | {"all"}
 SOURCE_CHANNELS = frozenset({"web", "imessage", "email", "operator"})
 LEAP_DAY_POLICIES = frozenset({"march_1", "february_28"})
+
+# Deterministic reminder stages emitted by `due(now)` (NM-267 S3).
+_DATED_COMMITMENT_STAGES: tuple[tuple[str, int], ...] = (
+    ("commitment_due_7d", -7),
+    ("commitment_due_1d", -1),
+    ("commitment_due_day", 0),
+    ("commitment_overdue_3d", 3),
+)
+REMINDER_STAGES = frozenset(
+    {
+        *(stage for stage, _ in _DATED_COMMITMENT_STAGES),
+        "commitment_review",
+        "birthday_14d",
+        "birthday_2d",
+        "birthday_day",
+        "contact_7d",
+        "contact_lapsed",
+    }
+)
 
 RETAINED_STORES = (
     "zeta_memory_history",
@@ -507,6 +526,27 @@ class PreparedChange:
     source_channel: str
     source_event_id: str | None
     now: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class ReminderSignal:
+    """Deterministic, PII-free due reminder signal returned by `due(now)`."""
+
+    record_type: Literal["person", "commitment"]
+    record_id: str
+    record_version: int
+    stage: str
+    external_id: str
+    occurrence: int | None = None
+
+    def activity_extra(self) -> dict[str, Any]:
+        """Generic PII-free activity `extra` containing only approved fields."""
+        return {
+            "record_type": self.record_type,
+            "record_id": self.record_id,
+            "record_version": self.record_version,
+            "stage": self.stage,
+        }
 
 
 def initialize() -> None:
@@ -1901,3 +1941,184 @@ def _apply_commitment_delete(
         "retained_stores": list(RETAINED_STORES),
         "retention_note": _COMMITMENT_RETENTION_NOTE,
     }
+
+
+# --- Deterministic reminder due scan (NM-267 S3) ------------------------------
+
+
+def _local_timestamp_date(timestamp: str, zone: Any) -> date:
+    return datetime.fromisoformat(timestamp).astimezone(zone).date()
+
+
+def _latest_dated_stage_index(due_date: date, on_date: date) -> int | None:
+    delta = (on_date - due_date).days
+    matched: int | None = None
+    for index, (_stage, offset) in enumerate(_DATED_COMMITMENT_STAGES):
+        if delta >= offset:
+            matched = index
+    return matched
+
+
+def _dated_commitment_stage(
+    due_date: date, created_date: date, today: date
+) -> str | None:
+    """Active dated-commitment stage on `today`, skipping stages already in
+    the past at creation except the nearest current stage."""
+    current_index = _latest_dated_stage_index(due_date, today)
+    if current_index is None:
+        return None
+    creation_floor = _latest_dated_stage_index(due_date, created_date)
+    if creation_floor is not None and current_index < creation_floor:
+        return None
+    return _DATED_COMMITMENT_STAGES[current_index][0]
+
+
+def _birthday_stage(
+    month: int, day: int, today: date, *, leap_day_policy: str
+) -> tuple[str, int] | None:
+    """Return `(stage, occurrence_year)` if a birthday stage is due on `today`."""
+    occ = birthday_occurrence(month, day, today.year, leap_day_policy=leap_day_policy)
+    if occ < today:
+        if today.year + 1 > MAX_BIRTHDAY_YEAR:
+            return None
+        occ = birthday_occurrence(
+            month, day, today.year + 1, leap_day_policy=leap_day_policy
+        )
+    days_until = (occ - today).days
+    if days_until > 14:
+        return None
+    if days_until > 2:
+        return "birthday_14d", occ.year
+    if days_until > 0:
+        return "birthday_2d", occ.year
+    return "birthday_day", occ.year
+
+
+def _contact_cadence_stage(
+    last_contact_date: date, interval_days: int, today: date
+) -> str | None:
+    """Active opt-in contact cadence stage on `today` (7d before lapse or on lapse)."""
+    lapse_date = last_contact_date + timedelta(days=interval_days)
+    if today >= lapse_date:
+        return "contact_lapsed"
+    warn_date = lapse_date - timedelta(days=7)
+    if interval_days > 7 and today >= warn_date:
+        return "contact_7d"
+    return None
+
+
+def _commitment_signal(row: Any, today: date, zone: Any) -> ReminderSignal | None:
+    if row["due_at"] is not None:
+        stage = _dated_commitment_stage(
+            _local_timestamp_date(row["due_at"], zone),
+            _local_timestamp_date(row["created_at"], zone),
+            today,
+        )
+    elif row["review_on"] is not None:
+        review_date = date.fromisoformat(row["review_on"])
+        stage = "commitment_review" if today >= review_date else None
+    else:
+        stage = None
+    if stage is None:
+        return None
+    record_id = row["id"]
+    version = row["version"]
+    return ReminderSignal(
+        record_type="commitment",
+        record_id=record_id,
+        record_version=version,
+        stage=stage,
+        external_id=f"personal_reminder:commitment:{record_id}:v{version}:{stage}",
+    )
+
+
+def _person_signals(
+    row: Any, today: date, zone: Any, *, leap_day_policy: str
+) -> list[ReminderSignal]:
+    signals: list[ReminderSignal] = []
+    record_id = row["id"]
+    version = row["version"]
+    if row["birthday_month"] is not None and row["birthday_day"] is not None:
+        bday = _birthday_stage(
+            row["birthday_month"],
+            row["birthday_day"],
+            today,
+            leap_day_policy=leap_day_policy,
+        )
+        if bday is not None:
+            stage, occurrence = bday
+            signals.append(
+                ReminderSignal(
+                    record_type="person",
+                    record_id=record_id,
+                    record_version=version,
+                    stage=stage,
+                    external_id=(
+                        f"personal_reminder:person:{record_id}:v{version}:y{occurrence}:{stage}"
+                    ),
+                    occurrence=occurrence,
+                )
+            )
+    if row["contact_interval_days"] is not None and row["last_contact_at"] is not None:
+        stage = _contact_cadence_stage(
+            _local_timestamp_date(row["last_contact_at"], zone),
+            row["contact_interval_days"],
+            today,
+        )
+        if stage is not None:
+            signals.append(
+                ReminderSignal(
+                    record_type="person",
+                    record_id=record_id,
+                    record_version=version,
+                    stage=stage,
+                    external_id=f"personal_reminder:person:{record_id}:v{version}:{stage}",
+                )
+            )
+    return signals
+
+
+def due(
+    now: datetime | None = None,
+    *,
+    leap_day_policy: str = "march_1",
+) -> list[ReminderSignal]:
+    """Compute deterministic, PII-free due reminder signals for `now`.
+
+    Read-only: writes no reminder marker and performs no retention cleanup.
+    Evaluates calendar dates in the configured schedule timezone (`NM_TZ` or
+    host local zone). Default leap-day policy maps Feb 29 in non-leap years to
+    March 1.
+    """
+    if leap_day_policy not in LEAP_DAY_POLICIES:
+        raise PersonalManagerError("invalid_params", "Unsupported leap_day_policy.")
+    current_time = _utc_now(now)
+    zone = schedule_zone()
+    today = current_time.astimezone(zone).date()
+
+    signals: list[ReminderSignal] = []
+    with closing(connect("agent")) as db, transaction(db):
+        commitment_rows = db.execute(
+            """SELECT id, due_at, review_on, created_at, version
+               FROM commitments
+               WHERE status='active'
+               ORDER BY id ASC"""
+        ).fetchall()
+        person_rows = db.execute(
+            """SELECT id, birthday_month, birthday_day,
+                      last_contact_at, contact_interval_days, version
+               FROM people
+               WHERE birthday_month IS NOT NULL
+                  OR (contact_interval_days IS NOT NULL AND last_contact_at IS NOT NULL)
+               ORDER BY id ASC"""
+        ).fetchall()
+
+    for row in commitment_rows:
+        if signal := _commitment_signal(row, today, zone):
+            signals.append(signal)
+    for row in person_rows:
+        signals.extend(
+            _person_signals(row, today, zone, leap_day_policy=leap_day_policy)
+        )
+    signals.sort(key=lambda s: (s.record_type, s.record_id, s.stage))
+    return signals
