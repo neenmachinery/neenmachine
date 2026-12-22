@@ -254,8 +254,8 @@ function NoteActions({ note, online, pending, failed, write }: { note: ShownNote
     setAsk(false)
   }}>
     <span>delete this note?</span>
-    <Button ref={keep} compact className="ghost" onClick={() => setAsk(false)}>keep</Button>
-    <Button ref={actsOnOnePress} compact className="danger" busy={pending} failed={failed} disabled={!online} onClick={() => write({ remove: note })}>
+    <Button ref={keep} className="ghost" onClick={() => setAsk(false)}>keep</Button>
+    <Button ref={actsOnOnePress} className="danger" busy={pending} failed={failed} disabled={!online} onClick={() => write({ remove: note })}>
       {pending ? 'deleting…' : 'delete'}</Button>
   </div>
   const resolved = note.status === 'resolved'
@@ -264,14 +264,14 @@ function NoteActions({ note, online, pending, failed, write }: { note: ShownNote
   return <div className="actions flex flex-wrap items-center gap-1.5 page-note-controls mt-[4px] flex-nowrap [&>.button]:flex-none [&>.button.ghost:first-child]:-ml-[11px]">
     {/* Safari's mouse press does not focus a button, and blurs the one that had focus: the press keeps focus where it
         was, and the click (not an ignored one) puts it here. The button stays, so focus stays on it. */}
-    <Button ref={actsOnOnePress} compact className="ghost" disabled={!online} onMouseDown={event => event.preventDefault()} onClick={event => {
+    <Button ref={actsOnOnePress} className="ghost" disabled={!online} onMouseDown={event => event.preventDefault()} onClick={event => {
       event.currentTarget.focus({ preventScroll: true })
       write({ resolve: note, resolved: !resolved })
     }}>
       {/* Both words take the same cell, so the button keeps the wider one's width and `delete…` does not move. */}
       <span className="inline-grid justify-items-start [&>*]:[grid-area:1/1] [&>[aria-hidden]]:invisible"><span>{resolved ? 'reopen' : 'resolve'}</span><span aria-hidden="true">{resolved ? 'resolve' : 'reopen'}</span></span>
     </Button>
-    <Button ref={ask} compact className="ghost danger" busy={pending} disabled={!online} aria-label={`delete note ${note.id}…`}
+    <Button ref={ask} className="ghost danger" busy={pending} disabled={!online} aria-label={`delete note ${note.id}…`}
       onClick={() => setAsk(true)}>delete…</Button>
     {resolved && (version || resolver) && <span className="flex gap-[.3em] min-w-0 ms-auto text-muted font-mono text-2xs whitespace-nowrap" title={[version, resolver].filter(Boolean).join(' ')}>
       {version && <span className="flex-none">{version}</span>}

@@ -31,10 +31,8 @@ const inputStyle = classes(fieldStyle, 'h-target-pointer pointer-coarse:h-target
 // for an action that is not available.
 // `failed`: the button's last write failed (`data-failed`). Give it with `busy` on a guarded write button (onePress.ts):
 // when busy ends failed, the next press is a retry and acts at once.
-// `compact`: the plain `.button` control height (28px on a desktop), for a row of plain `.button` siblings; without it,
-// the primitive's pointer target height.
-export const Button = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { busy?: boolean; failed?: boolean; compact?: boolean }>(function Button({ className, type = 'button', busy, failed, compact, onClick, ...props }, ref) {
-  return <button {...props} ref={ref} type={type} className={classes('button', buttonStyle, compact ? 'h-control' : classes(target, 'h-target-pointer pointer-coarse:h-target-coarse'), className)} data-primitive="" data-ui={compact ? undefined : 'button'} data-failed={failed || undefined}
+export const Button = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { busy?: boolean; failed?: boolean }>(function Button({ className, type = 'button', busy, failed, onClick, ...props }, ref) {
+  return <button {...props} ref={ref} type={type} className={classes('button', buttonStyle, target, 'h-target-pointer pointer-coarse:h-target-coarse', className)} data-primitive="" data-ui="button" data-failed={failed || undefined}
     aria-disabled={busy || props['aria-disabled']} aria-busy={busy || props['aria-busy']} onClick={busy ? (event) => event.preventDefault() : onClick} />
 })
 

@@ -150,7 +150,7 @@ function TrashPanel({ row: { entry, restored }, online, held, parent, onRestore,
         {held.length === 1 ? `${held[0].name} was` : `${held.length} items were`} deleted from it earlier and {held.length === 1 ? 'is' : 'are'} still in trash.
         restore or delete {held.length === 1 ? 'it' : 'them'} first to delete this permanently.</p></Note>}
       <div className="artifact-actions flex flex-wrap items-center gap-[6px] m-0 mt-[16px] [@media(max-width:700px)]:[&>.button]:min-h-[var(--spacing-target-coarse)]">
-        <Button compact className="primary" busy={busy} disabled={!online} onClick={() => {
+        <Button className="primary" busy={busy} disabled={!online} onClick={() => {
           setBusy(true)
           onRestore().catch(() => setBusy(false))
         }}>{busy ? 'restoring…' : 'restore'}</Button>

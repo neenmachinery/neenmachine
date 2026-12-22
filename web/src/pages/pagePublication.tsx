@@ -223,7 +223,7 @@ export function Publication({ command, onClose, onSaved }: {
         {/* The write error sits in the dialog's error row, just above the buttons, so they do not move. */}
         {errorRow && <div ref={errorRowRef} tabIndex={-1} className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert" aria-labelledby={`${id}-error ${id}-server`}>
           <p id={`${id}-error`}>{sentence(unknown ? 'status unknown. check published pages before retrying.' : conflict ? `server conflict: ${write.error?.message}` : write.error?.message ?? '')} your draft is kept.</p>
-          {uncertainServer ? <Button ref={refreshRef} compact busy={query.isFetching} onClick={() => void query.refetch()}>retry page refresh</Button> : (conflict || unknown) && <p id={`${id}-server`}>{server ? <>current published page: {server.title}, updated <Time iso={server.updated_at} />.</>
+          {uncertainServer ? <Button ref={refreshRef} busy={query.isFetching} onClick={() => void query.refetch()}>retry page refresh</Button> : (conflict || unknown) && <p id={`${id}-server`}>{server ? <>current published page: {server.title}, updated <Time iso={server.updated_at} />.</>
             : 'the publication list shows server content, not this draft.'}</p>}
           {unknown && <Button ref={checkRef}   onClick={() => { write.reset(); edit({ awaitingResult: false }) }}>i checked published pages</Button>}
         </div>}

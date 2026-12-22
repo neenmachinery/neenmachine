@@ -100,8 +100,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             return { visible: height, command: !!node.closest('.tasks-commands'), w: reach(-1, 'x') + reach(1, 'x') + 1, h: reach(-1, 'y') + reach(1, 'y') + 1 }
           })
           assert.ok(rect.w >= minimum && rect.h >= minimum, `${mode} ${await locator.textContent()}: ${JSON.stringify(rect)}`)
-          // Panel commands are compact; the dialog confirmation uses a full-size button.
-          if (rect.command || confirmation) assert.equal(rect.visible, coarseTarget ? 44 : confirmation ? 40 : 28, `${mode} ${await locator.textContent()}: visible height`)
+          // Panel commands and dialog confirmations use the default shared Button target height.
+          if (rect.command || confirmation) assert.equal(rect.visible, coarseTarget ? 44 : 40, `${mode} ${await locator.textContent()}: visible height`)
           measured.push(rect.h)
         }
         const focusedAt = async (selector, label) => {
