@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router'
 import { Dialog, focusInModal } from '../Dialog'
 import { Input, Button, CheckGroup, type ChoiceOption, DismissLayer, Select, useClosable } from '../ui'
 import { type ParamChanges } from '../urlParams'
-import { type ArcStatus, failure, priorities, query, type Priority, type SavedView, type Status, statuses } from './tasksApi'
+import { type ArcStatus, failure, priorities, query, type Priority, type SavedView, type Status, statuses, writeFailure } from './tasksApi'
 import { staleView, useSavedViews, useViewWrite, type ViewWrite } from './tasksViews'
 
 export const taskTrashPath = '/tasks?view=trash'
@@ -114,9 +114,9 @@ export function TicketFilters({ filters, projectOptions, arcOptions, setFilter }
         <CheckGroup label="status" options={statusOptions} values={filters.status} onValuesChange={(value) => setFilter({ status: value.join(',') })} />
         <CheckGroup label="priority" options={priorityOptions} values={filters.priority} onValuesChange={(value) => setFilter({ priority: value.join(',') })} />
       </div>
-      {project && <Select label="arc" value={filters.arc} active={!!filters.arc} fit
+      {project && <div className="[&_.choice-trigger]:max-w-full [&_.choice-value]:whitespace-normal [&_.choice-value]:wrap-anywhere"><Select label="arc" value={filters.arc} active={!!filters.arc} fit
         onValueChange={(arc) => setFilter({ arc, id: null, tab: null })}
-        options={[{ value: '', label: 'all arcs' }, { value: 'none', label: 'unassigned' }, ...arcOptions]} />}
+        options={[{ value: '', label: 'all arcs' }, { value: 'none', label: 'unassigned' }, ...arcOptions]} /></div>}
       <LabelFilter key={filters.labels.join(',')} value={filters.labels} onChange={(labels) => setFilter({ label: labels })} />
       {ticketFilterCount(filters) > 0 && <div><Button type="button" className="ghost" onClick={() => {
         projectField.current?.querySelector('button')?.focus()
@@ -207,6 +207,9 @@ function ViewDialog({ action, close }: { action: ViewAction; close: () => void }
   const payload: ViewWrite = deleting ? action : { ...action, name }
   const canSubmit = !current && (deleting || !!name.trim())
   const title = { save: 'save view', rename: 'rename view', delete: 'delete saved view' }[action.kind]
+  const doing = action.kind === 'save'
+    ? (name.trim() ? `save view “${name.trim()}”` : 'save the view')
+    : `${action.kind} view “${action.view.name}”`
   return <Dialog open onOpenChange={close} title={title} intent={deleting ? 'danger' : 'default'} busy={write.isPending}
     className="[&_.button]:min-w-target-pointer [&_.button]:min-h-target-pointer [@media(max-width:700px),(any-pointer:coarse)]:[&_.button]:min-w-(--spacing-target-coarse) [@media(max-width:700px),(any-pointer:coarse)]:[&_.button]:min-h-(--spacing-target-coarse)" description={deleting ? <p>permanently delete “{action.view.name}”? this removes only the saved view. tickets are unchanged.</p>
       : action.kind === 'save' ? 'save the current ticket filters.' : undefined}>
@@ -219,7 +222,7 @@ function ViewDialog({ action, close }: { action: ViewAction; close: () => void }
           aria-invalid={write.error && !current ? true : undefined} aria-describedby={write.error ? 'tasks-view-error' : undefined}
           onChange={event => { setName(event.target.value); if (write.error && !current) write.reset() }} />
       </label>}
-      {write.error && <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" id="tasks-view-error" role="alert">{failure(write.error)}
+      {write.error && <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" id="tasks-view-error" role="alert">{current ? failure(write.error) : writeFailure(doing, write.error)}
         {current && <> current name: “{current.name}” (version {current.version}). reopen the action to use the current version.</>}
       </p>}
       <div className="actions flex flex-wrap items-center gap-1.5 dialog-actions mt-2.5">

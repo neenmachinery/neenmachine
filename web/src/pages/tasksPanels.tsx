@@ -1,6 +1,7 @@
 import { useAgentContextRef } from '../AgentContextRef'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ticketListQuery, ticketQuery, useServerVersion, useTicketChange } from './tasksQuery'
+import { isWriteRefusal } from '../api'
 import { openDialog } from '../Dialog'
 import { holdFocusForWrite } from '../formWrite'
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
@@ -10,14 +11,14 @@ import { Markdown } from '../Markdown'
 import { Ago, Time } from '../Time'
 import { notice } from '../notice'
 import { Button, focusLanding, Glyph, Meter, Note, Select, StatusBadge, metaStyle, buttonStyle } from '../ui'
-import { ApiError, type Arc, arcPath, type Author, type Comment, type Doc, docPath, failure, get, isArc, isComment, isCommentAdded, isDoc, isPage, isProject, isTicket, type Page, type Priority, type Project, projectPath, query, request, type Status, statuses, type Ticket, ticketPath, type TrashEntry } from './tasksApi'
+import { ApiError, type Arc, arcPath, type Author, type Comment, type Doc, docPath, failure, get, isArc, isComment, isCommentAdded, isDoc, isPage, isProject, isTicket, type Page, type Priority, type Project, projectPath, query, request, type Status, statuses, type Ticket, ticketPath, type TrashEntry, writeFailure } from './tasksApi'
 import { focusIn, moveToTrash, offerUndo } from './tasksTrashQuery'
 import { pageSize, NEW, statusName, arcValue, StatusGlyph, ArcStatusGlyph, statusOptions, priorityOptions, plural } from './tasksFilters'
 import { pageLeaving, unconfirmed, useCommentDraft } from './commentDraft'
-import { useWrites, writeFailure, RestoreFromTrash, InTrashOrWrongLink, submitKey, ArcForm, DeleteProject, ProjectForm, useProjectArcs, hasTaskDraft, requireSaved, type TicketFields, TicketForm, DocForm } from './tasksForms'
+import { useWrites, RestoreFromTrash, InTrashOrWrongLink, submitKey, ArcForm, DeleteProject, ProjectForm, useProjectArcs, hasTaskDraft, requireSaved, type TicketFields, TicketForm, DocForm } from './tasksForms'
 
 import { by, TicketComment, TicketDescription, TicketIdentity } from './ticketContext'
-const panelStyle = 'tasks-panel [&_.event-kind]:flex-wrap [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-(length:--text-xs) pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:min-h-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]'
+const panelStyle = 'tasks-panel min-w-0 [&_h2]:wrap-anywhere [&_h3]:wrap-anywhere [&_.event-kind]:flex-wrap [&_.event-kind_a]:min-w-0 [&_.event-kind_a]:wrap-anywhere [&_.event-kind_a]:text-inherit [&_h3]:mt-[28px] [&_h3]:mb-[8px] [&_h3]:text-(length:--text-xs) pointer-coarse:[&_.event-kind_a]:inline-flex pointer-coarse:[&_.event-kind_a]:min-w-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:min-h-(--spacing-target-coarse) pointer-coarse:[&_.event-kind_a]:items-center pointer-coarse:[&_.event-kind_a]:focus-visible:outline-offset-[-2px]'
 const conflictStyle = 'my-3! [&_p+p]:mt-2 [&_.button]:min-h-target-pointer [&_.button]:min-w-target-pointer pointer-coarse:[&_.button]:min-h-target-coarse pointer-coarse:[&_.button]:min-w-target-coarse'
 
 // A resource the panel shows: the loaded row, else fetched (a direct link, or after a save); 'gone' when it is in Trash.
@@ -125,7 +126,7 @@ export function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { proje
   }
   if (nested) return <ArcPanel key={nested} project={project} arcId={nested} onBack={() => showProject()} onMismatch={() => showProject(true)} onChanged={onChanged} onTrashed={arcTrashed} />
 
-  const patch = (fields: object, clear?: () => void, doing?: string) => writes.run(async () => {
+  const patch = (fields: object, clear?: () => void, doing = `save project ${project.key}`) => writes.run(async () => {
     const saved = await request<Project>('PATCH', projectPath(project.key), isProject, { version: project.version, ...fields })
     requireSaved(saved?.id === project.id && saved.key === project.key)
     clear?.()
@@ -156,7 +157,7 @@ export function ProjectPanel({ projectKey, item, onChanged, onDeleted }: { proje
         <Actions>
           <Link data-primitive="" className={`${buttonStyle} button primary h-control`} to={tickets}>open tickets</Link>
           <Button ref={editButton} type="button" onClick={() => setMode('edit')}>edit</Button>
-          <Button busy={writes.busy} onClick={() => void patch({ archived: !project.archived }, undefined, `${project.archived ? 'unarchive' : 'archive'} the project`)}>{writes.busy ? project.archived ? 'unarchiving…' : 'archiving…' : project.archived ? 'unarchive' : 'archive'}</Button>
+          <Button busy={writes.busy} onClick={() => void patch({ archived: !project.archived }, undefined, `${project.archived ? 'unarchive' : 'archive'} project ${project.key}`)}>{writes.busy ? project.archived ? 'unarchiving…' : 'archiving…' : project.archived ? 'unarchive' : 'archive'}</Button>
           <Button type="button" className="danger" aria-haspopup="dialog" onClick={(event) => openDialog(event, () => setMode('delete'))}>move to trash</Button>
         </Actions>
         {writes.conflict && <Conflict what="project" editing={false} onReload={() => void reload().then(() => { writes.reset(); landOnEdit() })} />}
@@ -257,7 +258,7 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: 
     setArc(saved)
     setMode('view')
     onChanged()
-  })
+  }, `save arc “${arc.title}”`)
   const reloadCurrent = () => void reload().then((fresh) => {
     if (!fresh) return
     if (mode === 'edit') writes.setConflict('reloaded')
@@ -291,7 +292,7 @@ function ArcPanel({ project, arcId, onBack, onMismatch, onChanged, onTrashed }: 
       {tickets && !('error' in tickets) && tickets.has_more && <Link className="inline-block mt-[12px]" to={ticketUrl()}>view all tickets</Link>}
       <Actions><Button ref={editButton} type="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</Button>
         <Button className="danger" busy={writes.busy}
-          onClick={() => void writes.run(async () => onTrashed(await moveToTrash(`${arcPath(arc.id)}?version=${arc.version}`)), 'move the arc to trash')}>{writes.busy ? 'moving to trash…' : 'move to trash'}</Button></Actions>
+          onClick={() => void writes.run(async () => onTrashed(await moveToTrash(`${arcPath(arc.id)}?version=${arc.version}`)), `move arc “${arc.title}” to trash`)}>{writes.busy ? 'moving to trash…' : 'move to trash'}</Button></Actions>
       {writes.conflict && <Conflict what="arc" editing={false} onReload={reloadCurrent} />}
       <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{writes.error}</p>
     </>}
@@ -337,10 +338,10 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
         // The query already installed this authoritative conflict response; the form can review it directly.
         if (!('title' in fields) || current?.id !== ticket.id || current.version <= ticket.version) writes.setConflict('changed')
       }
-      else if ('title' in fields) writes.setError(writeFailure('save the ticket', error))
-      else notice.error(writeFailure(`change the ${owner}`, error), { id: `ticket:${ticket.id}:${owner}`, action: { label: 'retry', run: () => {
+      else if ('title' in fields) writes.setError(writeFailure(`save ${ticket.key}`, error))
+      else notice.error(writeFailure(`change the ${owner} of ${ticket.key}`, error), { id: `ticket:${ticket.id}:${owner}`, action: { label: 'retry', run: () => {
         void reload().then((fresh) => {
-          if (fresh) void ticketChange.mutateAsync({ ticket: fresh, fields }).catch((error) => writes.setError(writeFailure(`change the ${owner}`, error)))
+          if (fresh) void ticketChange.mutateAsync({ ticket: fresh, fields }).catch((error) => writes.setError(writeFailure(`change the ${owner} of ${ticket.key}`, error)))
         })
       } } })
     })
@@ -353,7 +354,7 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
 
   return (
     <div className={panelStyle}>
-      <TicketIdentity ticket={ticket} project={<Link to={`/tasks?view=tickets&project=${encodeURIComponent(ticket.project.key)}`}>{ticket.project.name}</Link>} />
+      <TicketIdentity ticket={ticket} project={<Link className="min-w-0 wrap-anywhere" to={`/tasks?view=tickets&project=${encodeURIComponent(ticket.project.key)}`}>{ticket.project.name}</Link>} />
       {mode === 'edit' ? <>
         {writes.conflict && <Conflict what="ticket" editing reloaded={writes.conflict === 'reloaded'} onReload={reloadCurrent}>
           <details className="mt-[8px] [&>summary]:cursor-pointer [&>summary]:text-muted [&>h3]:mt-[12px]! [&>h3]:mb-[4px]!"><summary>show the current ticket</summary><h3>{ticket.title}</h3>
@@ -392,7 +393,7 @@ export function TicketPanel({ ticketKey, onChanged, onDeleted }: { ticketKey: st
         <Actions>
           <Button ref={editButton} type="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</Button>
           <Button className="danger" busy={writes.busy}
-            onClick={() => void writes.run(async () => onDeleted(await moveToTrash(`${ticketPath(ticket.key)}?version=${ticket.version}`)), 'move the ticket to trash')}>{writes.busy ? 'moving to trash…' : 'move to trash'}</Button>
+            onClick={() => void writes.run(async () => onDeleted(await moveToTrash(`${ticketPath(ticket.key)}?version=${ticket.version}`)), `move ${ticket.key} to trash`)}>{writes.busy ? 'moving to trash…' : 'move to trash'}</Button>
         </Actions>
       </>}
       {!deleted && <Comments ticket={ticket} onAdded={() => { void reload() }} />}
@@ -455,8 +456,8 @@ function Comments({ ticket, onAdded }: { ticket: Ticket; onAdded: (version: numb
       sent.confirm(added.comment.id)
       onAdded(added.ticket_version)
     } catch (error) {
-      if (!(error instanceof ApiError)) {
-        sent.unknown(failure(error))
+      if (!(error instanceof ApiError) || !isWriteRefusal(error.status)) {
+        sent.unknown(writeFailure(`comment on ${ticket.key}`, error))
         if (!pageLeaving()) setRefresh(count => count + 1)
       } else sent.fail(error.status === 404 ? `${ticket.key} was moved to trash. copy your comment, or restore it from trash to add it.` : failure(error))
     }
@@ -518,7 +519,7 @@ export function DocPanel({ docId, item, onChanged, onDeleted }: { docId: string;
             setDoc(saved)
             setMode('view')
             onChanged()
-          })} />
+          }, `save doc “${doc.title}”`)} />
       </> : <>
         <h2>{doc.title}</h2>
         <Audit value={doc} />
@@ -528,7 +529,7 @@ export function DocPanel({ docId, item, onChanged, onDeleted }: { docId: string;
         <Actions>
           <Button ref={editButton} type="button" onClick={() => { writes.reset(); setMode('edit') }}>edit</Button>
           <Button className="danger" busy={writes.busy}
-            onClick={() => void writes.run(async () => onDeleted(await moveToTrash(`${docPath(doc.id)}?${new URLSearchParams({ updated_at: doc.updated_at })}`)), 'move the doc to trash')}>{writes.busy ? 'moving to trash…' : 'move to trash'}</Button>
+            onClick={() => void writes.run(async () => onDeleted(await moveToTrash(`${docPath(doc.id)}?${new URLSearchParams({ updated_at: doc.updated_at })}`)), `move doc “${doc.title}” to trash`)}>{writes.busy ? 'moving to trash…' : 'move to trash'}</Button>
         </Actions>
       </>}
     </div>
