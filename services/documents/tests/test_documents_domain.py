@@ -47,10 +47,13 @@ from nm_svc_documents import (
     VaultError,
     VaultNotReadyError,
     VersionConflictError,
+    evaluate_search_candidate,
     extract_document_terms,
+    normalize_token,
     parse_search_query,
     purge_confirmation_token,
     tokenize_terms,
+    tokenize_with_spans,
 )
 
 PDF_BYTES = b"%PDF-1.4\n% SYNTHETIC-R1-ORIGINAL-CANARY-8123-NEVER-LEAK\n%%EOF\n"
@@ -491,6 +494,170 @@ def test_exact_all_word_and_search_phrase_ranking_and_bounded_snippets(tmp_path)
     assert [i.id for i in long_res.items] == [long_doc.id]
     assert long_res.items[0].snippet is not None
     assert len(long_res.items[0].snippet.text) <= MAX_SNIPPET_CHARS
+
+
+@pytest.mark.parametrize(
+    ("cf_char", "label"),
+    [
+        ("\u200b", "u200b_zwsp"),
+        ("\u200d", "u200d_zwj"),
+        ("\ufeff", "ufeff_bom"),
+    ],
+)
+def test_document_store_search_strips_unicode_cf_across_index_query_and_snippets(
+    tmp_path, cf_char: str, label: str
+):
+    store, _, db_path = _make_ready_store(tmp_path, f"r1-cf-{label}".encode())
+    filler = " ".join(f"pad{i}" for i in range(40))
+
+    doc_cf = _ingest_and_complete(
+        store,
+        metadata={"display_name": "Travel Record", "category": "other"},
+        text=f"Header {filler} Canada pass{cf_char}port renewal {filler} Footer.",
+    )
+    doc_sep = _ingest_and_complete(
+        store,
+        metadata={"display_name": "Separated Words", "category": "other"},
+        text=(
+            f"Canada pass {cf_char} port and pass-{cf_char}port and pass{cf_char}/port."
+        ),
+    )
+    doc_cf_only = _ingest_and_complete(
+        store,
+        metadata={},
+        text=cf_char * 6,
+    )
+
+    # Plain query MUST match OCR text containing embedded Unicode Cf (fails on parent 26f03b84).
+    plain_res = store.list_documents({"q": "passport"})
+    assert [item.id for item in plain_res.items] == [doc_cf.id]
+    snippet = plain_res.items[0].snippet
+    assert snippet is not None
+    assert snippet.source == "text"
+    assert snippet.matched_terms == ("passport",)
+    assert len(snippet.text) <= MAX_SNIPPET_CHARS
+    assert snippet.truncated_start is True
+    assert snippet.truncated_end is True
+    assert "passport" in tokenize_terms(snippet.text)
+
+    # Query containing Unicode Cf follows the exact same normalization rule as indexed text.
+    doc_plain = _ingest_and_complete(
+        store,
+        metadata={"display_name": "Standard Record", "category": "other"},
+        text="Canada passport renewal plain copy.",
+    )
+    cf_query_res = store.list_documents({"q": f"canada pass{cf_char}port renewal"})
+    assert {item.id for item in cf_query_res.items} == {doc_cf.id, doc_plain.id}
+    assert all(
+        item.snippet is not None and item.snippet.phrase_match
+        for item in cf_query_res.items
+    )
+
+    # Actual separators with adjacent Cf never merge into "passport", while staying searchable as two words.
+    sep_res = store.list_documents({"q": "pass port"})
+    assert [item.id for item in sep_res.items] == [doc_sep.id]
+
+    # Cf-only documents index zero terms and Cf-only queries return empty (never list vault).
+    with closing(sqlite3.connect(db_path)) as conn:
+        cf_only_term_count = conn.execute(
+            "SELECT COUNT(*) FROM document_terms WHERE document_id = ?",
+            (doc_cf_only.id,),
+        ).fetchone()[0]
+    assert cf_only_term_count == 0
+    cf_only_res = store.list_documents({"q": cf_char * 4})
+    assert cf_only_res.items == ()
+    assert cf_only_res.has_more is False
+
+    # Heavy leading/trailing Cf padding keeps offsets and snippets bounded and centered on the match.
+    doc_padded = _ingest_and_complete(
+        store,
+        metadata={"display_name": "Padded Record", "category": "other"},
+        text=f"{cf_char * 300}unique{cf_char}token{cf_char * 300}",
+    )
+    padded_res = store.list_documents({"q": "uniquetoken"})
+    assert [item.id for item in padded_res.items] == [doc_padded.id]
+    padded_snippet = padded_res.items[0].snippet
+    assert padded_snippet is not None
+    assert len(padded_snippet.text) <= MAX_SNIPPET_CHARS
+    assert "uniquetoken" in tokenize_terms(padded_snippet.text)
+
+
+def test_unicode_cf_tokenization_spans_separators_query_parity_and_snippet_bounds():
+    # Every Unicode Cf variant stays inside raw spans and is stripped by normalization.
+    for ch in (
+        "\u00ad",
+        "\u200b",
+        "\u200c",
+        "\u200d",
+        "\u200e",
+        "\u200f",
+        "\u2060",
+        "\ufeff",
+    ):
+        sample = f"pass{ch}port"
+        assert tokenize_terms(sample) == ("passport",)
+        assert parse_search_query(sample) == (("passport",), ("passport",))
+
+    # Cf-only spans and Cf-obfuscated stop words drop identically across indexing and queries.
+    for empty_input in (
+        "\u200b\u200d\ufeff",
+        "  \u200b \u200d \ufeff  ",
+        "\u200b\u0301",
+    ):
+        assert tokenize_with_spans(empty_input) == []
+        assert tokenize_terms(empty_input) == ()
+        assert parse_search_query(empty_input) == ((), ())
+    assert normalize_token("\u200b\u200d\ufeff") == ()
+    assert tokenize_terms("t\u200bhe \ufeffand") == ()
+    assert parse_search_query("t\u200bhe \ufeffand") == ((), ())
+
+    # Combining marks + Cf stay attached and normalize cleanly.
+    assert tokenize_terms("cafe\u200b\u0301 cafe\u0301\u200b") == ("cafe", "cafe")
+
+    # Actual separators (space, hyphen, slash, underscore, NBSP, newline) never merge across Cf.
+    for separated in (
+        "pass \u200b port",
+        "pass-\u200bport",
+        "pass\u200b-port",
+        "pass\u200b-\u200dport",
+        "pass\u200b/\ufeffport",
+        "pass\u200b_\u200dport",
+        "pass\u200b\u00a0port",
+    ):
+        assert tokenize_terms(separated) == ("pass", "port")
+        assert parse_search_query(separated) == (("pass", "port"), ("pass", "port"))
+    assert tokenize_terms("pass\u200b\n\ufeffport") == ("pass", "port")
+
+    # Offsets remain valid indices into original text, with leading/trailing Cf trimmed.
+    raw = (
+        "\ufeff\u200bpass\u200bport\u200d \u200b\ufeff " + ("\u200b" * 300) + "renewal"
+    )
+    spans = tokenize_with_spans(raw)
+    assert [s.token for s in spans] == ["passport", "renewal"]
+    assert raw[spans[0].start : spans[0].end] == "pass\u200bport"
+    assert raw[spans[1].start : spans[1].end] == "renewal"
+    for span in spans:
+        assert 0 <= span.start < span.end <= len(raw)
+
+    # Query term-length bound still applies to the normalized token after Cf stripping.
+    ok_q = ("a" * 64) + "\u200b" + ("b" * 64)
+    assert parse_search_query(ok_q) == (("a" * 64 + "b" * 64,), ("a" * 64 + "b" * 64,))
+    with pytest.raises(DomainValidationError) as exc_info:
+        parse_search_query(("a" * 65) + "\u200b" + ("b" * 64))
+    assert exc_info.value.code == "invalid_search_query"
+
+    # Huge internal Cf run inside one token still yields a strictly bounded, safe snippet.
+    huge_cf_text = "prefix pass" + ("\u200b" * 300) + "port suffix"
+    match = evaluate_search_candidate(
+        ordered_query=("passport",),
+        unique_query=("passport",),
+        metadata={},
+        text=huge_cf_text,
+    )
+    assert match is not None
+    assert len(match.snippet.text) <= MAX_SNIPPET_CHARS
+    assert match.snippet.truncated_start is True
+    assert match.snippet.truncated_end is True
 
 
 # ---------------------------------------------------------------------------

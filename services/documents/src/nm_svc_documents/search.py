@@ -90,8 +90,6 @@ STOP_WORDS: frozenset[str] = frozenset(
     }
 )
 
-_SOFT_HYPHEN = "\u00ad"
-
 
 @dataclass(frozen=True, slots=True)
 class TokenSpan:
@@ -150,12 +148,24 @@ class CandidateMatch:
     __str__ = __repr__
 
 
+def _is_format_char(ch: str) -> bool:
+    return unicodedata.category(ch) == "Cf"
+
+
 def _is_raw_word_char(ch: str) -> bool:
-    return ch.isalnum() or ch == _SOFT_HYPHEN or unicodedata.category(ch) == "Mn"
+    return ch.isalnum() or unicodedata.category(ch) in {"Cf", "Mn"}
+
+
+def _trim_format_edges(text: str, start: int, end: int) -> tuple[int, int]:
+    while start < end and _is_format_char(text[start]):
+        start += 1
+    while end > start and _is_format_char(text[end - 1]):
+        end -= 1
+    return start, end
 
 
 def _iter_raw_word_spans(text: str) -> Iterator[tuple[str, int, int]]:
-    """Yield raw word spans keeping combining marks and soft hyphens attached."""
+    """Yield raw word spans keeping combining marks and format characters attached."""
     n = len(text)
     idx = 0
     while idx < n:
@@ -166,7 +176,9 @@ def _iter_raw_word_spans(text: str) -> Iterator[tuple[str, int, int]]:
         start = idx
         while idx < n and _is_raw_word_char(text[idx]):
             idx += 1
-        yield text[start:idx], start, idx
+        trimmed_start, trimmed_end = _trim_format_edges(text, start, idx)
+        if trimmed_start < trimmed_end:
+            yield text[trimmed_start:trimmed_end], trimmed_start, trimmed_end
 
 
 def _split_alnum_runs(text: str) -> tuple[str, ...]:
@@ -186,7 +198,7 @@ def _split_alnum_runs(text: str) -> tuple[str, ...]:
 
 def normalize_token(raw: str) -> tuple[str, ...]:
     """Normalize one raw word span via NFKC, case-fold, diacritic strip, and alnum split."""
-    cleaned = "".join(ch for ch in raw if unicodedata.category(ch) != "Cf")
+    cleaned = "".join(ch for ch in raw if not _is_format_char(ch))
     if not cleaned:
         return ()
     folded = unicodedata.normalize("NFKC", cleaned).casefold()
