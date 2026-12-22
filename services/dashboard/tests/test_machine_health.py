@@ -1,6 +1,7 @@
 import json
 import os
 import sqlite3
+import threading
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta, timezone
 
@@ -70,6 +71,9 @@ def store(isolated_db):
 def client(isolated_db):
     with TestClient(app) as http:
         yield http
+    for thread in threading.enumerate():
+        if thread.name == "dashboard-startup-backup":
+            thread.join(timeout=5)
 
 
 def expect(response, status, body):

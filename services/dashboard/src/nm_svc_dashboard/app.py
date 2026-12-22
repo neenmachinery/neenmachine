@@ -11,6 +11,7 @@ import time
 from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Thread
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -71,7 +72,11 @@ async def lifespan(app: FastAPI):
     manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
     await asyncio.to_thread(machine_health.initialize)
     await asyncio.to_thread(checks.initialize)
-    await asyncio.to_thread(catch_up_backup)
+    Thread(
+        target=catch_up_backup,
+        name="dashboard-startup-backup",
+        daemon=True,
+    ).start()
     async with scheduled(manifest):
         yield
 

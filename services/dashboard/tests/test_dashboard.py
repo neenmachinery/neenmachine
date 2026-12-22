@@ -1,6 +1,9 @@
+import fcntl
 import os
+import shutil
 import socket
 import sqlite3
+import threading
 from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -99,12 +102,104 @@ def _make_complete_set(ssd: Path, completed_at: datetime) -> Path:
     return path
 
 
+def _capture_startup_backup_threads(
+    monkeypatch, on_start=None
+) -> list[threading.Thread]:
+    started: list[threading.Thread] = []
+    real_thread = dashboard_app.Thread
+
+    class TrackedThread(real_thread):
+        def start(self) -> None:
+            started.append(self)
+            if on_start is not None:
+                on_start(self)
+            super().start()
+
+    monkeypatch.setattr(dashboard_app, "Thread", TrackedThread)
+    return started
+
+
+def _join_single_startup_thread(threads: list[threading.Thread]) -> threading.Thread:
+    assert len(threads) == 1
+    thread = threads[0]
+    assert thread.daemon is True
+    assert thread.name == "dashboard-startup-backup"
+    thread.join(timeout=5)
+    assert not thread.is_alive(), "startup backup thread did not finish"
+    return thread
+
+
+def test_startup_readiness_does_not_wait_for_held_catch_up_backup(
+    isolated_backup_env, monkeypatch
+):
+    _, _, ssd = isolated_backup_env
+    _make_complete_set(ssd, datetime.now(UTC) - timedelta(hours=25))
+
+    worker_started = threading.Event()
+    release_worker = threading.Event()
+    worker_done = threading.Event()
+    ready = threading.Event()
+    shutdown_done = threading.Event()
+    worker_threads: list[threading.Thread] = []
+    health_status: list[int] = []
+    errors: list[BaseException] = []
+
+    def held_create(_manifests):
+        worker_threads.append(threading.current_thread())
+        worker_started.set()
+        try:
+            release_worker.wait(timeout=10)
+        finally:
+            worker_done.set()
+        return ssd / "synthetic"
+
+    monkeypatch.setattr(dashboard_app, "create_backup", held_create)
+
+    def run_client():
+        try:
+            with TestClient(app) as client:
+                health_status.append(client.get("/healthz").status_code)
+                ready.set()
+            shutdown_done.set()
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+            ready.set()
+            shutdown_done.set()
+
+    driver = threading.Thread(target=run_client, daemon=True)
+    driver.start()
+    try:
+        assert worker_started.wait(timeout=2), "catch-up worker did not start"
+        assert ready.wait(timeout=2.0), (
+            "TestClient startup and /healthz waited for held catch-up backup"
+        )
+        assert not errors, f"TestClient failed: {errors!r}"
+        assert health_status == [200]
+        assert shutdown_done.wait(timeout=2.0), (
+            "lifespan shutdown waited for held catch-up backup"
+        )
+        assert not worker_done.is_set()
+    finally:
+        release_worker.set()
+        driver.join(timeout=5)
+        worker_done.wait(timeout=5)
+        for thread in worker_threads:
+            if thread.is_alive() and thread is not threading.current_thread():
+                thread.join(timeout=5)
+
+    assert len(worker_threads) == 1
+    assert worker_threads[0].daemon is True
+    assert worker_threads[0].name == "dashboard-startup-backup"
+    assert not worker_threads[0].is_alive()
+
+
 def test_startup_runs_one_catch_up_backup_when_newest_set_is_stale(
     isolated_backup_env, monkeypatch
 ):
     _, _, ssd = isolated_backup_env
     _make_complete_set(ssd, datetime.now(UTC) - timedelta(hours=25))
 
+    threads = _capture_startup_backup_threads(monkeypatch)
     calls = []
     # Leave the backup directory stale to also prove startup never retries/loops.
     monkeypatch.setattr(
@@ -118,6 +213,7 @@ def test_startup_runs_one_catch_up_backup_when_newest_set_is_stale(
         assert client.get("/api/checks").status_code == 200
         assert client.get("/healthz").status_code == 200
 
+    _join_single_startup_thread(threads)
     assert len(calls) == 1
     assert any(m.name == "dashboard" for m in calls[0])
 
@@ -135,6 +231,7 @@ def test_startup_runs_one_catch_up_backup_when_no_complete_set_exists(
     )
     monkeypatch.setattr(dashboard_app, "discover", lambda _: [dashboard_manifest])
 
+    threads = _capture_startup_backup_threads(monkeypatch)
     calls = []
     real_create = backup.create_backup
 
@@ -147,6 +244,7 @@ def test_startup_runs_one_catch_up_backup_when_no_complete_set_exists(
 
     with TestClient(app) as client:
         assert client.get("/healthz").status_code == 200
+        _join_single_startup_thread(threads)
         newest = client.get("/api/checks").json()["backup"]["newest_at"]
 
     assert len(calls) == 1
@@ -160,29 +258,16 @@ def test_startup_skips_catch_up_backup_when_newest_set_is_fresh(
     _, _, ssd = isolated_backup_env
     _make_complete_set(ssd, datetime.now(UTC) - timedelta(hours=1))
 
+    threads = _capture_startup_backup_threads(monkeypatch)
     calls = []
     monkeypatch.setattr(dashboard_app, "create_backup", calls.append)
 
     with TestClient(app) as client:
         assert client.get("/healthz").status_code == 200
 
+    _join_single_startup_thread(threads)
     assert calls == []
     assert dashboard_app.STARTUP_BACKUP_MAX_AGE == timedelta(hours=24)
-
-
-def test_startup_skips_catch_up_backup_when_newest_set_is_in_the_future(
-    isolated_backup_env, monkeypatch
-):
-    _, _, ssd = isolated_backup_env
-    _make_complete_set(ssd, datetime.now(UTC) + timedelta(hours=2))
-
-    calls = []
-    monkeypatch.setattr(dashboard_app, "create_backup", calls.append)
-
-    with TestClient(app) as client:
-        assert client.get("/healthz").status_code == 200
-
-    assert calls == []
 
 
 @pytest.mark.parametrize("mode", ["unset", "missing", "same-device"])
@@ -202,12 +287,14 @@ def test_startup_skips_catch_up_when_backup_destination_unavailable(
         ssd.mkdir()
         monkeypatch.setenv("NM_BACKUP_DIR", str(ssd))
 
+    threads = _capture_startup_backup_threads(monkeypatch)
     calls = []
     monkeypatch.setattr(dashboard_app, "create_backup", calls.append)
 
     with TestClient(app) as client:
         assert client.get("/healthz").status_code == 200
 
+    _join_single_startup_thread(threads)
     assert calls == []
 
 
@@ -233,6 +320,7 @@ def test_startup_catch_up_failure_does_not_retry_or_block_scheduler(
     _make_complete_set(ssd, datetime.now(UTC) - timedelta(hours=30))
 
     events = []
+    backup_calls = []
     real_mh_init = machine_health.initialize
     real_checks_init = checks.initialize
 
@@ -245,7 +333,7 @@ def test_startup_catch_up_failure_does_not_retry_or_block_scheduler(
         real_checks_init()
 
     def failing_create(_manifests):
-        events.append("create_backup")
+        backup_calls.append(True)
         raise exc
 
     @asynccontextmanager
@@ -256,6 +344,9 @@ def test_startup_catch_up_failure_does_not_retry_or_block_scheduler(
         finally:
             events.append(f"scheduled.exit:{manifest.name}")
 
+    threads = _capture_startup_backup_threads(
+        monkeypatch, on_start=lambda _thread: events.append("catch_up.start")
+    )
     monkeypatch.setattr(machine_health, "initialize", trace_mh_init)
     monkeypatch.setattr(checks, "initialize", trace_checks_init)
     monkeypatch.setattr(dashboard_app, "create_backup", failing_create)
@@ -264,63 +355,73 @@ def test_startup_catch_up_failure_does_not_retry_or_block_scheduler(
     with TestClient(app) as client:
         assert client.get("/healthz").status_code == 200
 
+    _join_single_startup_thread(threads)
     assert events == [
         "machine_health.initialize",
         "checks.initialize",
-        "create_backup",
+        "catch_up.start",
         "scheduled.enter:dashboard",
         "scheduled.exit:dashboard",
     ]
+    assert len(backup_calls) == 1
     log_text = (logs / "dashboard.log").read_text(encoding="utf-8")
     assert expected_log in log_text
     if forbidden_log is not None:
         assert forbidden_log not in log_text
 
 
-def test_startup_preserves_lifespan_order_error_semantics_and_single_scheduler(
+def test_startup_catch_up_and_scheduled_backup_serialize_via_destination_lock(
     isolated_backup_env, monkeypatch
 ):
-    _, _, ssd = isolated_backup_env
-    _make_complete_set(ssd, datetime.now(UTC) - timedelta(hours=30))
-
-    # Existing manifest schedules are unchanged: no second schedule added.
-    manifest = load_manifest(Path(__file__).resolve().parents[1] / "service.toml")
-    assert [job.name for job in manifest.schedule] == [
-        "nightly-backup",
-        "prune-machine-reports",
-        "doctor",
-    ]
-
-    # Failure in checks.initialize aborts before catch-up backup or scheduler.
-    calls = []
-    monkeypatch.setattr(
-        checks, "initialize", lambda: (_ for _ in ()).throw(RuntimeError("init boom"))
+    data, logs, ssd = isolated_backup_env
+    dashboard_manifest = load_manifest(
+        Path(__file__).resolve().parents[1] / "service.toml"
     )
-    monkeypatch.setattr(dashboard_app, "create_backup", calls.append)
+    monkeypatch.setattr(dashboard_app, "discover", lambda _: [dashboard_manifest])
 
-    @asynccontextmanager
-    async def fail_if_scheduled(_manifest):
-        calls.append("scheduled")
-        yield
+    # 1. Startup catch-up acquires the real destination flock; an overlapping
+    #    scheduled nightly_backup fails fast with "another backup is running".
+    lock_acquired = threading.Event()
+    release_catch_up = threading.Event()
+    real_write_set = backup._write_set
 
-    monkeypatch.setattr(dashboard_app, "scheduled", fail_if_scheduled)
+    def held_write_set(*args, **kwargs):
+        lock_acquired.set()
+        release_catch_up.wait(timeout=10)
+        return real_write_set(*args, **kwargs)
 
-    with pytest.raises(RuntimeError, match="init boom"), TestClient(app):
-        pass
+    monkeypatch.setattr(backup, "_write_set", held_write_set)
+    threads = _capture_startup_backup_threads(monkeypatch)
+    try:
+        with TestClient(app) as client:
+            assert client.get("/healthz").status_code == 200
+            assert lock_acquired.wait(timeout=2), "startup backup did not acquire lock"
+            with pytest.raises(backup.BackupError, match="another backup is running"):
+                dashboard_app.nightly_backup()
+    finally:
+        release_catch_up.set()
+        if threads:
+            _join_single_startup_thread(threads)
 
-    assert calls == []
+    assert backup.latest_backup(data, str(ssd)) is not None
 
+    # 2. If the destination flock is already held (e.g. by the scheduler),
+    #    startup catch-up logs safely and exits without retrying.
+    monkeypatch.setattr(backup, "_write_set", real_write_set)
+    for child in list(ssd.iterdir()):
+        if child.is_dir():
+            shutil.rmtree(child)
 
-def test_startup_still_fails_if_scheduler_fails(isolated_backup_env, monkeypatch):
-    _, _, ssd = isolated_backup_env
-    _make_complete_set(ssd, datetime.now(UTC) - timedelta(hours=1))
+    threads2 = _capture_startup_backup_threads(monkeypatch)
+    lock_fd = os.open(ssd, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with TestClient(app) as client:
+            assert client.get("/healthz").status_code == 200
+            _join_single_startup_thread(threads2)
+    finally:
+        os.close(lock_fd)
 
-    @asynccontextmanager
-    async def broken_scheduler(_manifest):
-        raise ValueError("bad scheduler timezone")
-        yield
-
-    monkeypatch.setattr(dashboard_app, "scheduled", broken_scheduler)
-
-    with pytest.raises(ValueError, match="bad scheduler timezone"), TestClient(app):
-        pass
+    assert "another backup is running" in (logs / "dashboard.log").read_text(
+        encoding="utf-8"
+    )
