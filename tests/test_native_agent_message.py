@@ -337,7 +337,7 @@ def test_joined_texts_get_one_notice_for_the_head():
         main, _service, adapter, linq, clock = await setup()
         head = await text_event(adapter, linq, clock, 1)
         await text_event(adapter, linq, clock, 2)
-        await main.claim_next(join=head)
+        await main.claim_next()
         await run_turn(main, head, (("r", "web only"),))
         assert [h["key"] for h in host_events()] == [f"notice:{head}"]
 

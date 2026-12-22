@@ -1206,8 +1206,9 @@ DELIVERY_NOTICE = "imessage delivery failed: {}"
 NOTICE_PREVIEW = 80
 HOUR_LIMIT, DAY_LIMIT = 30, 50
 TYPING_REFRESH = timedelta(seconds=60)  # Linq shows typing for about 85-90 s
-# The sender's own typing (webhook) holds a just-sent text back from dispatch so
-# a follow-up can join the queue first. A hint only: at worst it adds HOLD_MAX.
+# Every queued iMessage text head debounces BURST_DEBOUNCE after the latest
+# consecutive same-chat non-tapback text; the sender's typing webhook extends
+# that wait up to HOLD_MAX from head.sent_at.
 TYPING_STARTED = "chat.typing_indicator.started"
 TYPING_STOPPED = "chat.typing_indicator.stopped"
 SUBSCRIBED_EVENTS = (
@@ -1217,9 +1218,9 @@ SUBSCRIBED_EVENTS = (
     TYPING_STARTED,
     TYPING_STOPPED,
 )
+BURST_DEBOUNCE = timedelta(seconds=3)  # quiet gap after the latest burst text
 SENDER_TYPING_TTL = timedelta(seconds=30)  # a start without refresh expires
-HOLD_RECENT = timedelta(seconds=30)  # only a text sent this recently is held
-HOLD_MAX = timedelta(seconds=20)  # the most one event is ever held, in total
+HOLD_MAX = timedelta(seconds=20)  # whole base+typing clamp from head.sent_at
 COSMETIC_QUEUE = 16
 MAX_INBOUND_UNITS = 8000
 PRESENTATION = Presentation(
@@ -1596,10 +1597,10 @@ class IMessageAdapter:
         self._typing: _Typing | None = None
         self._hints: dict[str, None] = {}  # message ids to read for a tapback
         self._sender_typing: datetime | None = None  # last verified start
+        self._sender_typing_chat: str | None = None  # chat of that start
         # The last discovered direct chats: unlike _direct_chats, kept during a
         # poll, so a typing hint that arrives while a poll runs still counts.
         self._typing_chats: frozenset[str] = frozenset()
-        self._holds: dict[str, datetime] = {}  # event id -> its first hold
         self._polls = 0  # polls started
         # message digest -> its voice note task, one running at a time; the
         # poll after its end (the end wakes it) admits the message.
@@ -1678,6 +1679,7 @@ class IMessageAdapter:
         if started:
             self._counts["typing_started"] += 1
             self._sender_typing = self._now()
+            self._sender_typing_chat = chat
             self._release_after = None
         else:
             # Poll first: the stop can come with a text not yet admitted.
@@ -1686,40 +1688,54 @@ class IMessageAdapter:
             self.wake()
         return True
 
-    def dispatch_hold(self, queued: list[dict]) -> tuple[float, bool]:
-        """Seconds the main thread should wait before it dispatches the first of
-        `queued` (dispatch order), 0 to go now, and whether that head was held:
-        a held head takes the texts queued behind it into its turn.
+    def dispatch_hold(self, queued: list[dict]) -> float:
+        """Seconds the main thread should wait before claiming the head of
+        `queued` (dispatch order), or 0 to claim now.
 
-        Waits only while the head is an iMessage text (never a tapback) sent
-        within HOLD_RECENT, the sender started typing after it (a start older
-        than the text is the typing of that text) and within SENDER_TYPING_TTL,
-        and nothing else is queued: a follow-up text, a tapback, or any web event
-        ends the wait. One event is held at most HOLD_MAX in total, across
-        rechecks.
+        Waits only when the head is an iMessage text (never a tapback). For
+        the contiguous same-chat non-tapback run headed by `queued[0]`, the
+        base debounce is BURST_DEBOUNCE after the latest text's durable
+        `sent_at`, an active typing hint extends up to SENDER_TYPING_TTL when
+        no non-joinable boundary is already queued behind the run, and the
+        entire base+typing deadline is clamped to head.sent_at + HOLD_MAX.
         """
+        if not queued or queued[0]["channel"] != "imessage" or queued[0].get("tapback"):
+            return 0.0
         now = self._now()
-        self._holds = {
-            event: at for event, at in self._holds.items() if now - at < HOLD_RECENT
-        }
-        if not queued or queued[0]["channel"] != "imessage" or queued[0]["tapback"]:
-            return 0, False
-        head = queued[0]["event_id"]
-        held = head in self._holds
+        head = queued[0]
+        head_thread = head.get("external_thread")
+        latest = head
+        has_boundary = False
+        for item in queued[1:]:
+            if (
+                item["channel"] != "imessage"
+                or item.get("tapback")
+                or item.get("external_thread") != head_thread
+            ):
+                has_boundary = True
+                break
+            latest = item
+        head_sent = datetime.fromisoformat(head["sent_at"])
+        latest_sent = datetime.fromisoformat(latest["sent_at"])
+        cap = head_sent + HOLD_MAX
+        base = latest_sent + BURST_DEBOUNCE
         typing = self._sender_typing
-        if len(queued) != 1 or typing is None:
-            return 0, held
-        sent = datetime.fromisoformat(queued[0]["sent_at"])
-        if typing < sent or now - sent >= HOLD_RECENT:
-            return 0, held
-        first = self._holds.get(head, now)
-        left = (min(first + HOLD_MAX, typing + SENDER_TYPING_TTL) - now).total_seconds()
-        if left <= 0:
-            return 0, held
-        if not held:
-            self._holds[head] = now
+        typing_active = (
+            not has_boundary
+            and typing is not None
+            and typing >= latest_sent
+            and (
+                head_thread is None
+                or self._sender_typing_chat is None
+                or head_thread == self._sender_typing_chat
+            )
+        )
+        typing_deadline = typing + SENDER_TYPING_TTL if typing_active else base
+        deadline = min(cap, max(base, typing_deadline))
+        wait = max(0.0, (deadline - now).total_seconds())
+        if typing_active and deadline > base and wait > 0:
             self._counts["typing_held"] += 1
-        return left, True
+        return wait
 
     def _hint(self, message_id):
         """Queue one message id to read, at most HINTS waiting; count a drop."""
@@ -1743,8 +1759,8 @@ class IMessageAdapter:
         self._cosmetics = _Cosmetics(self._counts)
         self._typing = None
         self._sender_typing = None
+        self._sender_typing_chat = None
         self._typing_chats = frozenset()
-        self._holds = {}
         self._release_after = None
         self._key = None
         self._enabled_at = _iso(self._now())
@@ -1857,7 +1873,9 @@ class IMessageAdapter:
             await self._poll()
         finally:
             if self._release_after is not None and number >= self._release_after:
-                self._release_after = self._sender_typing = None
+                self._release_after = self._sender_typing = self._sender_typing_chat = (
+                    None
+                )
                 self.service.runner.wake.set()
 
     async def _poll(self) -> None:
@@ -2148,7 +2166,7 @@ class IMessageAdapter:
         if (
             waiting
             and (waiting["position"] > 1 or state["active"] is not None)
-            and not await self._joins_held(state, receipt.id)
+            and not await thread.will_join(receipt.id)
         ):
             await self._notice(chat, digest, "queued")
 
@@ -2202,18 +2220,6 @@ class IMessageAdapter:
                     type(exc).__name__,
                 )
         self._voices.clear()
-
-    async def _joins_held(self, state, event_id) -> bool:
-        """True when `event_id` joins the turn of a held text: nothing runs
-        before it, so it is not queued behind current work."""
-        if (
-            state["active"] is not None
-            or state["queue"][0]["event_id"] not in self._holds
-        ):
-            return False
-        return event_id in await self.service.thread.join_run(
-            state["queue"][0]["event_id"]
-        )
 
     async def _reply_line(self, chat, message) -> str | None:
         """The context line for a reply, read from Linq by id (GET only); None

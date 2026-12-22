@@ -1702,7 +1702,7 @@ def test_hold_delays_the_claim_and_its_timer_rechecks(tmp_path):
             # often the runner rechecks in between.
             seen.append([item["preview"] for item in queued])
             until.append(until[0] if until else clock() + 0.3)
-            return max(0, until[0] - clock()), False
+            return max(0, until[0] - clock())
 
         runner = runner_for(main, path, hold=hold)
         peer.on_send = lambda _: sent.set()
@@ -1734,7 +1734,7 @@ def test_a_held_text_is_sent_with_its_follow_up_as_one_delivery(tmp_path):
         sent = asyncio.Event()
 
         def hold(queued):
-            return (30, True) if len(queued) == 1 else (0, True)
+            return 30 if len(queued) == 1 else 0
 
         runner = runner_for(main, path, hold=hold)
         peer.on_send = lambda _: sent.set()
@@ -2131,8 +2131,11 @@ def test_restart_safe_create(tmp_path, monkeypatch, boundary):
         main = await MainThread.open()
         operation = (await main.checkpoint())["operation_id"]
         # Read-only entries avoid needing an approval/interactive tool fixture.
+        # Distinct chats stay two independent deliveries across claim join.
         queued = [
-            await main.enqueue(inbound(str(i), stamp=i, channel="imessage"))
+            await main.enqueue(
+                inbound(str(i), stamp=i, channel="imessage", route=f"chat-{i}")
+            )
             for i in range(2)
         ]
         peer.history.extend(main_wake("preexisting"))
@@ -3628,3 +3631,305 @@ def test_transient_history_unavailable_keeps_the_controller(tmp_path, monkeypatc
         assert peer.sends == [item.delivery_id]
 
     run_peer(tmp_path, test, FlakyPeer)
+
+
+def _watch_idle(runner):
+    """Return an asyncio.Event set each time `runner` enters _wait_while_idle."""
+    idle = asyncio.Event()
+    orig = runner._wait_while_idle
+
+    async def wait_while_idle(*args, **kwargs):
+        idle.set()
+        return await orig(*args, **kwargs)
+
+    runner._wait_while_idle = wait_while_idle
+    return idle
+
+
+def test_imessage_burst_three_texts_one_send_after_latest_deadline(tmp_path):
+    """NM-283 S1: three same-chat texts at t=0, 3, 6 hold until t=9, then send
+    as one zeta delivery with two joins, three read receipts, zero queued
+    notices, and one final fake-Linq reply."""
+    from nm_svc_agent.imessage import IMessageAdapter
+    from nm_svc_agent.main_service import MainThreadService
+    from test_native_agent_imessage import ENV, READ, Clock, FakeLinq, cosmetics
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        main = await MainThread.open()
+        service = await MainThreadService.open(main, path)
+        linq, clock = FakeLinq(), Clock()
+        adapter = IMessageAdapter(
+            service, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
+        )
+        service.imessage = adapter
+        service.runner._hold = adapter.dispatch_hold
+        await adapter.poll()  # establish enable floor
+        clock.advance(minutes=1)
+
+        runner = service.runner
+        idle = _watch_idle(runner)
+        stop = asyncio.Event()
+        task = asyncio.create_task(runner.run(stop))
+        try:
+            await within(runner.attached.wait())
+            await within(idle.wait())
+
+            # t=0: first text enters queue; no zeta send yet.
+            t0 = clock()
+            idle.clear()
+            linq.inbound(1, "first", at=t0)
+            await adapter.poll()
+            await cosmetics(adapter)
+            await within(idle.wait())
+            assert peer.sends == []
+
+            # t=2: still before first text's t=3 deadline.
+            idle.clear()
+            clock.advance(seconds=2)
+            runner.wake.set()
+            await within(idle.wait())
+            assert peer.sends == []
+
+            # t=3: second text extends deadline to t=6.
+            idle.clear()
+            clock.advance(seconds=1)
+            t3 = clock()
+            linq.inbound(2, "second", at=t3)
+            await adapter.poll()
+            await cosmetics(adapter)
+            await within(idle.wait())
+            assert peer.sends == []
+
+            # t=6: third text extends deadline to t=9.
+            idle.clear()
+            clock.advance(seconds=3)
+            t6 = clock()
+            linq.inbound(3, "third", at=t6)
+            await adapter.poll()
+            await cosmetics(adapter)
+            await within(idle.wait())
+            assert peer.sends == []
+
+            # t=8.5: still before t=9 deadline.
+            idle.clear()
+            clock.advance(seconds=2.5)
+            runner.wake.set()
+            await within(idle.wait())
+            assert peer.sends == []
+
+            # t=9: deadline reached; one zeta send carries all three texts.
+            idle.clear()
+            clock.advance(seconds=0.5)
+            runner.wake.set()
+            await within(idle.wait())
+
+            event_rows = rows(
+                "SELECT id, sent_at, delivery_id, state "
+                "FROM main_thread_events ORDER BY seq"
+            )
+            assert len(event_rows) == 3
+            head, second, third = event_rows
+            assert peer.sends == [head["delivery_id"]]
+            send_params = [p for m, p in peer.calls if m == "send"]
+            assert len(send_params) == 1
+            assert send_params[0]["text"].splitlines() == [
+                f"[{head['sent_at']}] first",
+                f"[{second['sent_at']}] second",
+                f"[{third['sent_at']}] third",
+            ]
+            assert peer.envelopes[0]["data"]["joined"] == [
+                {"event_id": second["id"], "sent_at": second["sent_at"]},
+                {"event_id": third["id"], "sent_at": third["sent_at"]},
+            ]
+            assert rows(
+                "SELECT event_id, head_id FROM main_thread_joins ORDER BY rowid"
+            ) == [
+                {"event_id": second["id"], "head_id": head["id"]},
+                {"event_id": third["id"], "head_id": head["id"]},
+            ]
+            assert [r["state"] for r in event_rows] == ["completed"] * 3
+            assert rows(
+                "SELECT event_id, reason FROM main_thread_terminals ORDER BY rowid"
+            ) == [
+                {"event_id": head["id"], "reason": "completed"},
+                {"event_id": second["id"], "reason": "completed"},
+                {"event_id": third["id"], "reason": "completed"},
+            ]
+            assert rows("SELECT role, text FROM messages ORDER BY rowid")[:3] == [
+                {"role": "user", "text": "first"},
+                {"role": "user", "text": "second"},
+                {"role": "user", "text": "third"},
+            ]
+            assert linq.actions == [READ, READ, READ]
+            assert linq.texts() == []
+            assert "notice_queued" not in adapter.status()["counts"]
+
+            # Drain the turn's message() call: one fake-Linq reply.
+            await adapter.drain()
+            assert len(linq.posts) == 1
+            assert len(linq.texts()) == 1
+        finally:
+            stop.set()
+            await within(task)
+        await assert_runner_closed(peer, runner)
+
+    run_peer(tmp_path, test, MainPeer)
+
+
+def test_imessage_burst_restart_before_claim_is_exactly_once(tmp_path):
+    """NM-283 S1: restarting runner and adapter mid-burst (after text 2 of 3)
+    recomputes the exact durable deadline from SQLite and delivers all three
+    texts in one zeta send with zero loss or duplication."""
+    from nm_svc_agent.imessage import IMessageAdapter
+    from nm_svc_agent.main_service import MainThreadService
+    from test_native_agent_imessage import ENV, READ, Clock, FakeLinq, cosmetics
+
+    async def test(peer, path):
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+        linq, clock = FakeLinq(), Clock()
+
+        # Phase 1: admit texts 1 and 2, then restart before claim.
+        main1 = await MainThread.open()
+        service1 = await MainThreadService.open(main1, path)
+        adapter1 = IMessageAdapter(
+            service1, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
+        )
+        service1.imessage = adapter1
+        service1.runner._hold = adapter1.dispatch_hold
+        await adapter1.poll()
+        clock.advance(minutes=1)
+
+        runner1 = service1.runner
+        idle1 = _watch_idle(runner1)
+        stop1 = asyncio.Event()
+        task1 = asyncio.create_task(runner1.run(stop1))
+        try:
+            await within(runner1.attached.wait())
+            await within(idle1.wait())
+
+            idle1.clear()
+            linq.inbound(1, "one", at=clock())
+            await adapter1.poll()
+            await cosmetics(adapter1)
+            await within(idle1.wait())
+            assert peer.sends == []
+
+            idle1.clear()
+            clock.advance(seconds=3)
+            linq.inbound(2, "two", at=clock())
+            await adapter1.poll()
+            await cosmetics(adapter1)
+            await within(idle1.wait())
+            assert peer.sends == []
+        finally:
+            stop1.set()
+            await within(task1)
+        await assert_runner_closed(peer, runner1)
+
+        assert rows("SELECT state FROM main_thread_events ORDER BY seq") == [
+            {"state": "queued"},
+            {"state": "queued"},
+        ]
+        assert rows("SELECT * FROM main_thread_joins") == []
+        assert linq.actions == [READ, READ]
+        assert linq.texts() == []
+
+        # Phase 2: fresh MainThread, MainThreadService, IMessageAdapter, and
+        # runner at t=4 (2 s left until text 2's t=6 deadline).
+        clock.advance(seconds=1)
+        main2 = await MainThread.open()
+        service2 = await MainThreadService.open(main2, path)
+        adapter2 = IMessageAdapter(
+            service2, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
+        )
+        service2.imessage = adapter2
+        observed_delays = []
+
+        def hold2(queued):
+            delay = adapter2.dispatch_hold(queued)
+            observed_delays.append(delay)
+            return delay
+
+        service2.runner._hold = hold2
+        runner2 = service2.runner
+        idle2 = _watch_idle(runner2)
+        stop2 = asyncio.Event()
+        task2 = asyncio.create_task(runner2.run(stop2))
+        try:
+            await within(runner2.attached.wait())
+            await within(idle2.wait())
+            assert peer.sends == []
+            assert observed_delays[-1] == pytest.approx(2.0)
+
+            # t=5.5: still held (0.5 s left).
+            idle2.clear()
+            clock.advance(seconds=1.5)
+            runner2.wake.set()
+            await within(idle2.wait())
+            assert peer.sends == []
+            assert observed_delays[-1] == pytest.approx(0.5)
+
+            # t=6.0: third text admitted after restart extends deadline to t=9.0.
+            idle2.clear()
+            clock.advance(seconds=0.5)
+            linq.inbound(3, "three", at=clock())
+            await adapter2.poll()
+            await cosmetics(adapter2)
+            await within(idle2.wait())
+            assert peer.sends == []
+            assert observed_delays[-1] == pytest.approx(3.0)
+
+            # t=8.5: still held.
+            idle2.clear()
+            clock.advance(seconds=2.5)
+            runner2.wake.set()
+            await within(idle2.wait())
+            assert peer.sends == []
+
+            # t=9.0: single zeta send with all three texts.
+            idle2.clear()
+            clock.advance(seconds=0.5)
+            runner2.wake.set()
+            await within(idle2.wait())
+
+            event_rows = rows(
+                "SELECT id, sent_at, delivery_id, state "
+                "FROM main_thread_events ORDER BY seq"
+            )
+            assert len(event_rows) == 3
+            head, second, third = event_rows
+            assert peer.sends == [head["delivery_id"]]
+            send_params = [p for m, p in peer.calls if m == "send"]
+            assert len(send_params) == 1
+            assert send_params[0]["text"].splitlines() == [
+                f"[{head['sent_at']}] one",
+                f"[{second['sent_at']}] two",
+                f"[{third['sent_at']}] three",
+            ]
+            assert rows(
+                "SELECT event_id, head_id FROM main_thread_joins ORDER BY rowid"
+            ) == [
+                {"event_id": second["id"], "head_id": head["id"]},
+                {"event_id": third["id"], "head_id": head["id"]},
+            ]
+            assert [r["state"] for r in event_rows] == ["completed"] * 3
+            assert rows("SELECT role, text FROM messages ORDER BY rowid")[:3] == [
+                {"role": "user", "text": "one"},
+                {"role": "user", "text": "two"},
+                {"role": "user", "text": "three"},
+            ]
+            assert linq.actions == [READ, READ, READ]
+            assert linq.texts() == []
+            assert "notice_queued" not in adapter2.status()["counts"]
+
+            await adapter2.drain()
+            assert len(linq.posts) == 1
+        finally:
+            stop2.set()
+            await within(task2)
+        await assert_runner_closed(peer, runner2)
+
+    run_peer(tmp_path, test, MainPeer)

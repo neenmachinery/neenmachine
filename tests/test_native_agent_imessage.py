@@ -2145,13 +2145,14 @@ def test_read_receipt_once_per_accepted_text_and_never_for_refused_texts(
     monkeypatch.setattr(imessage, "HOUR_LIMIT", 2)
 
     async def check():
-        _main, _service, adapter, linq, clock = await setup()
+        main, _service, adapter, linq, clock = await setup()
         clock.advance(minutes=1)
         linq.inbound(1, at=clock())
         await adapter.poll()
         await adapter.poll()  # the same record again: decided once
         await cosmetics(adapter)
         assert linq.actions == [READ]
+        await main.claim_next()  # first text is active, so "second" queues behind it
         # Notice-only texts (attachment, too long) and a carrier stop get no
         # read receipt.
         linq.inbound(2, at=clock(), parts=[{"type": "media", "url": "x"}])
@@ -2421,3 +2422,281 @@ def test_get_only_client_cannot_share_the_contact_card():
     with pytest.raises(SendDisabled):
         fake.client(allow_send=False).chat_action("share_contact_card", CHAT)
     assert fake.calls == []
+
+
+def test_dispatch_hold_debounces_each_text_and_caps_whole_burst():
+    """NM-283 S1: every queued iMessage text head debounces 3 s from the latest
+    consecutive same-chat non-tapback text, with base+typing clamped to
+    head.sent_at + 20 s, using durable sent_at and injected clock."""
+
+    async def check():
+        _main, service, adapter, linq, clock = await setup()
+        linq.chats.append(chat(id=OTHER_CHAT))
+        linq.messages[OTHER_CHAT] = []
+        clock.advance(minutes=1)
+        t0 = clock()
+
+        def queued_row(
+            event_id,
+            sent_at,
+            *,
+            channel="imessage",
+            external_thread=CHAT,
+            tapback=False,
+        ):
+            return {
+                "event_id": event_id,
+                "channel": channel,
+                "external_thread": external_thread,
+                "state": "queued",
+                "preview": event_id,
+                "sent_at": sent_at.isoformat(timespec="microseconds"),
+                "abort_requested": False,
+                "tapback": tapback,
+            }
+
+        # Single text at t=0 waits 3 s base debounce (returns duration, not tuple).
+        q1 = [queued_row("e1", t0)]
+        assert adapter.dispatch_hold(q1) == pytest.approx(3.0)
+        clock.advance(seconds=2)
+        assert adapter.dispatch_hold(q1) == pytest.approx(1.0)
+
+        # Follow-up at t=3 extends debounce to t=6; follow-up at t=6 extends to t=9.
+        clock.advance(seconds=1)
+        q2 = [*q1, queued_row("e2", clock())]
+        assert adapter.dispatch_hold(q2) == pytest.approx(3.0)
+        clock.advance(seconds=3)
+        q3 = [*q2, queued_row("e3", clock())]
+        assert adapter.dispatch_hold(q3) == pytest.approx(3.0)
+        clock.advance(seconds=2.5)
+        assert adapter.dispatch_hold(q3) == pytest.approx(0.5)
+        clock.advance(seconds=0.5)
+        assert adapter.dispatch_hold(q3) == 0
+
+        # Restarted adapter with no in-memory state recomputes the same deadline.
+        fresh = IMessageAdapter(
+            service, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
+        )
+        clock.at = t0 + timedelta(seconds=7)
+        assert fresh.dispatch_hold(q3) == pytest.approx(2.0)
+
+        # Whole burst (base + typing) is clamped to head.sent_at + 20 s.
+        clock.at = t0 + timedelta(seconds=19.5)
+        q_cap = [queued_row("e1", t0), queued_row("e_late", clock())]
+        assert adapter.dispatch_hold(q_cap) == pytest.approx(0.5)
+        clock.at = t0 + timedelta(seconds=20)
+        assert adapter.dispatch_hold(q_cap) == 0
+        # An old sent_at admitted after cap expiry never reopens the cap.
+        clock.at = t0 + timedelta(seconds=25)
+        q_old = [
+            queued_row("e1", t0),
+            queued_row("e_old", t0 + timedelta(seconds=2)),
+        ]
+        assert adapter.dispatch_hold(q_old) == 0
+
+        # Typing extends up to head.sent_at + 20 s; typing stop removes only the
+        # typing extension (never the 3 s base debounce) after its woken poll.
+        adapter._running = True
+        adapter._typing_chats = frozenset({CHAT})
+        clock.at = t0 + timedelta(seconds=1)
+        assert adapter._typing_hint({"chat_id": CHAT}, True) is True
+        assert adapter.dispatch_hold(q1) == pytest.approx(19.0)
+        clock.at = t0 + timedelta(seconds=1.5)
+        assert adapter._typing_hint({"chat_id": CHAT}, False) is True
+        # Before the woken poll completes, typing extension still holds.
+        assert adapter.dispatch_hold(q1) == pytest.approx(18.5)
+        await adapter.poll()
+        # After the woken poll completes, typing clears; base debounce remains.
+        assert adapter.dispatch_hold(q1) == pytest.approx(1.5)
+        clock.at = t0 + timedelta(seconds=3)
+        assert adapter.dispatch_hold(q1) == 0
+
+        # Boundaries (web, host, other chat, tapback) stop the contiguous run;
+        # non-iMessage / tapback heads never wait, while another chat's text
+        # head debounces on its own.
+        clock.at = t0 + timedelta(seconds=2)
+        for boundary, head_wait in (
+            (queued_row("w", clock(), channel="web", external_thread="web"), 0.0),
+            (queued_row("h", clock(), channel="host", external_thread="host"), 0.0),
+            (
+                queued_row(
+                    "o", clock(), channel="imessage", external_thread=OTHER_CHAT
+                ),
+                3.0,
+            ),
+            (queued_row("t", clock(), channel="imessage", tapback=True), 0.0),
+        ):
+            bounded = [queued_row("e1", t0), boundary, queued_row("after", clock())]
+            assert adapter.dispatch_hold(bounded) == pytest.approx(1.0)
+            assert adapter.dispatch_hold([boundary]) == pytest.approx(head_wait)
+        assert adapter.dispatch_hold([]) == 0
+        assert not hasattr(adapter, "_holds")
+        assert not hasattr(adapter, "_joins_held")
+
+    asyncio.run(within(check()))
+
+
+def test_will_join_preclaim_burst_acknowledgements():
+    """NM-283 S1: t=0, 3, 6 pre-claim burst yields 3 read receipts and 0 queued
+    notices."""
+
+    async def check():
+        _main, _service, adapter, linq, clock = await setup()
+        clock.advance(minutes=1)
+        for n, step in ((1, 0), (2, 3), (3, 3)):
+            if step:
+                clock.advance(seconds=step)
+            linq.inbound(n, f"msg {n}", at=clock())
+            await adapter.poll()
+            await cosmetics(adapter)
+        assert linq.actions == [READ, READ, READ]
+        assert linq.texts() == []
+        assert "notice_queued" not in adapter.status()["counts"]
+
+    asyncio.run(within(check()))
+
+
+@pytest.mark.parametrize("interleaving", ["write_gate", "read_to_will_join_gate"])
+def test_will_join_cap_race_enqueue_first_zero_queued_notices(interleaving):
+    """NM-283 S1: enqueue-first cap race (t=0, t=19.5) with explicit
+    transaction gates (no sleep) joins follow-up with 0 queued notices."""
+    import threading
+
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        clock.advance(minutes=1)
+        linq.inbound(1, "head", at=clock())
+        await adapter.poll()
+        await cosmetics(adapter)
+        head_id = rows("SELECT id FROM main_thread_events ORDER BY seq")[0]["id"]
+
+        clock.advance(seconds=19.5)
+        linq.inbound(2, "follow", at=clock())
+        if interleaving == "write_gate":
+            enqueue_in_tx = threading.Event()
+            release_enqueue = threading.Event()
+            claim_ready = threading.Event()
+            orig_db = main._db
+
+            async def gated_enqueue_first(operation, *, write=False):
+                if write and operation.__name__ == "<lambda>":
+
+                    def wrapped(db):
+                        result = operation(db)
+                        enqueue_in_tx.set()
+                        assert release_enqueue.wait(5)
+                        return result
+
+                    return await orig_db(wrapped, write=True)
+                if write and operation.__name__ == "write":
+                    claim_ready.set()
+                return await orig_db(operation, write=write)
+
+            main._db = gated_enqueue_first
+            poll_task = asyncio.create_task(adapter.poll())
+            assert await asyncio.to_thread(enqueue_in_tx.wait, 5)
+            claim_task = asyncio.create_task(main.claim_next())
+            assert await asyncio.to_thread(claim_ready.wait, 5)
+            release_enqueue.set()
+            await within(poll_task)
+            claimed = await within(claim_task)
+            main._db = orig_db
+        else:
+            # Claim commits AFTER _admit's queue() snapshot sees active=None/pos=2
+            # and BEFORE will_join runs: will_join sees main_thread_joins => True.
+            queue_read_done = asyncio.Event()
+            release_will_join = asyncio.Event()
+            orig_queue = main.queue
+
+            async def gated_queue():
+                state = await orig_queue()
+                if len(state["queue"]) == 2:
+                    queue_read_done.set()
+                    await release_will_join.wait()
+                return state
+
+            main.queue = gated_queue
+            poll_task = asyncio.create_task(adapter.poll())
+            await within(queue_read_done.wait())
+            claimed = await main.claim_next()
+            release_will_join.set()
+            await within(poll_task)
+            main.queue = orig_queue
+
+        await cosmetics(adapter)
+        follow_id = rows("SELECT id FROM main_thread_events ORDER BY seq")[1]["id"]
+        assert claimed.id == head_id
+        assert [event for event, _ in claimed.joined] == [follow_id]
+        assert rows("SELECT event_id, head_id FROM main_thread_joins") == [
+            {"event_id": follow_id, "head_id": head_id}
+        ]
+        assert linq.actions == [READ, READ]
+        assert linq.texts() == []
+        assert "notice_queued" not in adapter.status()["counts"]
+
+    asyncio.run(within(check()))
+
+
+def test_will_join_cap_race_claim_first_one_queued_notice():
+    """NM-283 S1: claim-first active race (t=0, t=19.5) with explicit SQLite
+    write-order gate (no sleep) leaves follow-up queued behind active head with
+    1 read receipt and exactly 1 queued notice."""
+    import threading
+
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+        clock.advance(minutes=1)
+        linq.inbound(1, "head", at=clock())
+        await adapter.poll()
+        await cosmetics(adapter)
+        head_id = rows("SELECT id FROM main_thread_events ORDER BY seq")[0]["id"]
+
+        clock.advance(seconds=19.5)
+        linq.inbound(2, "behind-active", at=clock())
+        enqueue_at_gate = asyncio.Event()
+        start_enqueue_tx = asyncio.Event()
+        claim_in_tx = threading.Event()
+        release_claim = threading.Event()
+        enqueue_entering_tx = threading.Event()
+        orig_db = main._db
+
+        async def gated_claim_first(operation, *, write=False):
+            if write and operation.__name__ == "write":
+
+                def wrapped(db):
+                    result = operation(db)
+                    claim_in_tx.set()
+                    assert release_claim.wait(5)
+                    return result
+
+                return await orig_db(wrapped, write=True)
+            if write and operation.__name__ == "<lambda>":
+                enqueue_at_gate.set()
+                await start_enqueue_tx.wait()
+                enqueue_entering_tx.set()
+            return await orig_db(operation, write=write)
+
+        main._db = gated_claim_first
+        # Let poll() finish adapter-side writes and pause right before enqueue().
+        poll_task = asyncio.create_task(adapter.poll())
+        await within(enqueue_at_gate.wait())
+        claim_task = asyncio.create_task(main.claim_next())
+        assert await asyncio.to_thread(claim_in_tx.wait, 5)
+        start_enqueue_tx.set()
+        assert await asyncio.to_thread(enqueue_entering_tx.wait, 5)
+        release_claim.set()
+        claimed = await within(claim_task)
+        await within(poll_task)
+        main._db = orig_db
+        await cosmetics(adapter)
+
+        follow_id = rows("SELECT id FROM main_thread_events ORDER BY seq")[1]["id"]
+        assert claimed.id == head_id and claimed.joined == ()
+        assert await main.will_join(follow_id) is False
+        assert rows("SELECT event_id, head_id FROM main_thread_joins") == []
+        assert [e["state"] for e in events()] == ["dispatching", "queued"]
+        assert linq.actions == [READ, READ]
+        assert linq.texts() == ["queued behind current work"]
+        assert adapter.status()["counts"]["notice_queued"] == 1
+
+    asyncio.run(within(check()))
