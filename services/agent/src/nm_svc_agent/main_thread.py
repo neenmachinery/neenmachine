@@ -12,13 +12,13 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Literal
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from nm_core.agent import EVENT_LIMIT, HOST_EVENT_LIMIT, TOKEN_LIMIT
 from nm_core.db import BUSY_TIMEOUT, DatabaseBusy, connect, transaction
@@ -33,6 +33,13 @@ from .conversations import (
     message,
     now,
     step_fields,
+)
+from .imessage_contract import (
+    MAX_CALL_MEDIA,
+    MAX_MESSAGE_PARTS,
+    MAX_TEXT_UNITS,
+    join_reply_texts,
+    utf16_units,
 )
 from .steps import (
     Call,
@@ -173,16 +180,71 @@ class ReplayTurn:
     usage_limit: UsageLimit | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class Steer:
+    """Durable mapping from a same-chat follow-up event to its active head."""
+
+    event_id: str
+    head_id: str
+    delivery_id: str
+    state: Literal[
+        "reserved", "queued", "delivered", "dropped", "cancelled", "projected"
+    ]
+    outcome: Literal["delivered", "dropped"] | None
+    reason: str | None
+    created_at: str
+    settled_at: str | None
+    projected_at: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class StopRequest:
+    """Durable logical-head stop ownership returned with all mapped steers."""
+
+    head_id: str
+    requested_by: Literal["web", "imessage"]
+    steers: tuple[Steer, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ChatStop:
+    """Atomic chat-scoped stop result: cancelled queued events and stopped heads."""
+
+    cancelled_queued: tuple[str, ...]
+    stopped_heads: tuple[StopRequest, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ReplyRelease:
+    """One deterministic coalesced reply bundle for an iMessage logical head."""
+
+    id: str
+    head_id: str
+    reply_to: str | None
+    released_at: str
+    outcome: Literal["sent", "dropped"] | None
+    acknowledged_at: str | None
+
+
 class ThreadInvariant(ValueError):
     pass
 
 
 class ReplyRefused(Exception):
-    """reply.react or a `message` reply_to has no text to land on."""
+    """reply.react, `message` reply_to, or held aggregate limit was refused."""
 
     def __init__(
         self,
-        code: Literal["no_active_event", "not_texted", "no_message", "unknown_event"],
+        code: Literal[
+            "no_active_event",
+            "not_texted",
+            "no_message",
+            "unknown_event",
+            "empty_text",
+            "too_many_attachments",
+            "reply_too_many_parts",
+            "reply_text_too_long",
+        ],
     ):
         super().__init__(code)
         self.code = code
@@ -309,6 +371,40 @@ _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS main_thread_joins (
         event_id TEXT PRIMARY KEY REFERENCES main_thread_events(id),
         head_id TEXT NOT NULL REFERENCES main_thread_events(id)
+    )""",
+    # Authoritative steer mapping for active-head follow-up texts (dormant in
+    # NM-283 S2; activated in S4). Retained permanently for status/replay.
+    """CREATE TABLE IF NOT EXISTS main_thread_steers (
+        event_id TEXT PRIMARY KEY REFERENCES main_thread_events(id),
+        head_id TEXT NOT NULL REFERENCES main_thread_events(id),
+        delivery_id TEXT NOT NULL UNIQUE,
+        state TEXT NOT NULL CHECK (state IN
+            ('reserved','queued','delivered','dropped','cancelled','projected')),
+        outcome TEXT CHECK (outcome IN ('delivered','dropped')),
+        reason TEXT,
+        created_at TEXT NOT NULL,
+        settled_at TEXT,
+        projected_at TEXT
+    )""",
+    """CREATE INDEX IF NOT EXISTS main_thread_steers_head
+        ON main_thread_steers(head_id, state)""",
+    # Held `message()` rows belonging to an active iMessage logical head
+    # (dormant in NM-283 S2; activated in S4).
+    """CREATE TABLE IF NOT EXISTS main_thread_message_holds (
+        message_id TEXT PRIMARY KEY REFERENCES main_thread_messages(id),
+        head_id TEXT NOT NULL REFERENCES main_thread_events(id)
+    )""",
+    """CREATE INDEX IF NOT EXISTS main_thread_message_holds_head
+        ON main_thread_message_holds(head_id)""",
+    # One deterministic physical reply bundle per iMessage logical head
+    # (dormant in NM-283 S2; activated in S4).
+    """CREATE TABLE IF NOT EXISTS main_thread_reply_releases (
+        id TEXT PRIMARY KEY,
+        head_id TEXT NOT NULL UNIQUE REFERENCES main_thread_events(id),
+        reply_to TEXT,
+        released_at TEXT NOT NULL,
+        outcome TEXT CHECK (outcome IN ('sent','dropped')),
+        acknowledged_at TEXT
     )""",
     # Live context compactions of the resident root session (NM-260 R1c).
     # Metadata only; pruned to 90 days at startup and on insert.
@@ -1461,6 +1557,715 @@ class MainThread:
             )
 
         return await self._db(write, write=True)
+
+    # Dormant NM-283 S2 transaction helpers: directly unit-tested here and
+    # unreachable from production control flow until Slice 4 activation.
+
+    async def reserve_steer(self, head_id: str) -> Steer | None:
+        """Atomically reserve the first consecutive queued same-chat non-tapback
+        text behind active iMessage `head_id` as a `steering` source."""
+
+        def write(db):
+            head = db.execute(
+                """SELECT id,state,channel,external_thread,external_message_id
+                FROM main_thread_events WHERE id=?""",
+                (head_id,),
+            ).fetchone()
+            if (
+                head is None
+                or head["state"] not in ("dispatching", "running")
+                or head["channel"] != "imessage"
+                or head["external_message_id"].startswith(EVENT_PREFIX)
+            ):
+                return None
+            if _stop_requester(db, head_id) is not None:
+                return None
+            candidate = db.execute(
+                """SELECT id,channel,external_thread,external_message_id
+                FROM main_thread_events WHERE state='queued'
+                ORDER BY sent_at,seq LIMIT 1"""
+            ).fetchone()
+            if candidate is None:
+                return None
+            if (candidate["channel"], candidate["external_thread"]) != (
+                head["channel"],
+                head["external_thread"],
+            ) or candidate["external_message_id"].startswith(EVENT_PREFIX):
+                return None
+            # A source previously offered and dropped is never re-steered, and
+            # later queued texts must not jump ahead of it.
+            if db.execute(
+                "SELECT 1 FROM main_thread_steers WHERE event_id=?",
+                (candidate["id"],),
+            ).fetchone():
+                return None
+            updated = db.execute(
+                "UPDATE main_thread_events SET state='steering' WHERE id=? AND state='queued'",
+                (candidate["id"],),
+            )
+            if updated.rowcount != 1:
+                raise ThreadInvariant("failed to reserve steer source")
+            delivery_id = _steer_delivery_id(candidate["id"])
+            created_at = now()
+            db.execute(
+                """INSERT INTO main_thread_steers
+                (event_id,head_id,delivery_id,state,outcome,reason,created_at,settled_at,projected_at)
+                VALUES (?,?,?,'reserved',NULL,NULL,?,NULL,NULL)""",
+                (candidate["id"], head_id, delivery_id, created_at),
+            )
+            return Steer(
+                event_id=candidate["id"],
+                head_id=head_id,
+                delivery_id=delivery_id,
+                state="reserved",
+                outcome=None,
+                reason=None,
+                created_at=created_at,
+                settled_at=None,
+                projected_at=None,
+            )
+
+        return await self._db(write, write=True)
+
+    async def mark_steer_queued(self, event_id: str) -> Steer:
+        """Record valid zeta acceptance for a reserved steer."""
+
+        def write(db):
+            steer = _steer_by_event(db, event_id)
+            if steer is None:
+                raise ThreadInvariant("unknown steer")
+            if steer.state == "queued":
+                return steer
+            if steer.state != "reserved":
+                raise ThreadInvariant("illegal steer transition")
+            db.execute(
+                "UPDATE main_thread_steers SET state='queued' WHERE event_id=? AND state='reserved'",
+                (event_id,),
+            )
+            return _steer_by_event(db, event_id)
+
+        return await self._db(write, write=True)
+
+    async def settle_steer_delivered(self, event_id: str) -> Steer:
+        """Atomically record delivered steer outcome, move source to `joined`,
+        and insert `main_thread_joins` while retaining `main_thread_steers`."""
+
+        def write(db):
+            steer = _steer_by_event(db, event_id)
+            if steer is None:
+                raise ThreadInvariant("unknown steer")
+            if steer.state in ("delivered", "projected"):
+                return steer
+            if steer.state not in ("reserved", "queued"):
+                raise ThreadInvariant("illegal steer transition")
+            head_row = db.execute(
+                "SELECT state FROM main_thread_events WHERE id=?", (steer.head_id,)
+            ).fetchone()
+            if head_row is None or head_row["state"] not in ("dispatching", "running"):
+                raise ThreadInvariant("steer head is not active")
+            updated = db.execute(
+                "UPDATE main_thread_events SET state='joined' WHERE id=? AND state='steering'",
+                (event_id,),
+            )
+            if updated.rowcount != 1:
+                raise ThreadInvariant("steer source not in steering state")
+            db.execute(
+                "INSERT OR IGNORE INTO main_thread_joins(event_id,head_id) VALUES (?,?)",
+                (event_id, steer.head_id),
+            )
+            db.execute(
+                """UPDATE main_thread_steers
+                SET state='delivered',outcome='delivered',settled_at=coalesce(settled_at,?)
+                WHERE event_id=?""",
+                (now(), event_id),
+            )
+            return _steer_by_event(db, event_id)
+
+        return await self._db(write, write=True)
+
+    async def settle_steer_dropped(
+        self,
+        event_id: str,
+        *,
+        status: Literal["unknown", "dropped"] = "dropped",
+        reason: str | None = None,
+    ) -> Steer:
+        """Settle a non-delivered steer. Without a durable stop on its head,
+        returns the source to `queued` with `state='dropped'`; with a durable
+        stop on its head, cancels it directly without fallback."""
+        if status not in ("unknown", "dropped"):
+            raise ValueError("Invalid steer drop status.")
+
+        def write(db):
+            steer = _steer_by_event(db, event_id)
+            if steer is None:
+                raise ThreadInvariant("unknown steer")
+            requester = _stop_requester(db, steer.head_id)
+            if requester is not None:
+                return _cancel_steer_under_stop(
+                    db, steer, requester, status=status, reason=reason
+                )
+            if steer.state == "dropped":
+                return steer
+            if steer.state not in ("reserved", "queued"):
+                raise ThreadInvariant("illegal steer transition")
+            updated = db.execute(
+                "UPDATE main_thread_events SET state='queued' WHERE id=? AND state='steering'",
+                (event_id,),
+            )
+            if updated.rowcount != 1:
+                raise ThreadInvariant("steer source not in steering state")
+            final_reason = status if reason is None else reason
+            db.execute(
+                """UPDATE main_thread_steers
+                SET state='dropped',outcome='dropped',reason=?,settled_at=coalesce(settled_at,?)
+                WHERE event_id=?""",
+                (final_reason, now(), event_id),
+            )
+            return _steer_by_event(db, event_id)
+
+        return await self._db(write, write=True)
+
+    async def cancel_stopped_steer(
+        self,
+        event_id: str,
+        *,
+        status: Literal["unknown", "dropped"] = "unknown",
+        reason: str | None = None,
+    ) -> Steer:
+        """Durably cancel an unread or awaiting-fallback steer under a stopped
+        logical head. Never restores the source event to `queued`."""
+        if status not in ("unknown", "dropped"):
+            raise ValueError("Invalid steer stop status.")
+
+        def write(db):
+            steer = _steer_by_event(db, event_id)
+            if steer is None:
+                raise ThreadInvariant("unknown steer")
+            requester = _stop_requester(db, steer.head_id)
+            if requester is None:
+                raise ThreadInvariant("steer head has no stop request")
+            return _cancel_steer_under_stop(
+                db, steer, requester, status=status, reason=reason
+            )
+
+        return await self._db(write, write=True)
+
+    async def mark_steers_projected(self, head_id: str) -> tuple[Steer, ...]:
+        """Mark delivered steer rows for `head_id` as projected."""
+
+        def write(db):
+            db.execute(
+                """UPDATE main_thread_steers
+                SET state='projected',projected_at=coalesce(projected_at,?)
+                WHERE head_id=? AND state='delivered'""",
+                (now(), head_id),
+            )
+            return _steers_for_head(db, head_id)
+
+        return await self._db(write, write=True)
+
+    async def steers_for_head(self, head_id: str) -> tuple[Steer, ...]:
+        """Read all steer mappings owned by `head_id` in reservation order."""
+        return await self._db(lambda db: _steers_for_head(db, head_id))
+
+    async def request_stop(
+        self,
+        event_id: str,
+        *,
+        channel: Literal["web", "imessage"],
+        external_thread: str | None = None,
+    ) -> StopRequest | None:
+        """Map an active head, joined source, or hidden `steering` source to its
+        logical head, write or upgrade its abort row, and return the head plus
+        all steer rows mapped to it in one transaction."""
+        if channel not in ("web", "imessage"):
+            raise ValueError("Invalid stop channel.")
+        if channel == "imessage" and not external_thread:
+            raise ValueError("An iMessage stop needs its thread.")
+
+        def write(db):
+            row = db.execute(
+                "SELECT id,state,channel,external_thread FROM main_thread_events WHERE id=?",
+                (event_id,),
+            ).fetchone()
+            if row is None or (
+                channel != "web"
+                and (row["channel"], row["external_thread"])
+                != (channel, external_thread)
+            ):
+                return None
+            head_id = _logical_head_for_stop(db, event_id, row["state"])
+            head_row = db.execute(
+                "SELECT id,state,channel,external_thread FROM main_thread_events WHERE id=?",
+                (head_id,),
+            ).fetchone()
+            if head_row is None or (
+                channel != "web"
+                and (head_row["channel"], head_row["external_thread"])
+                != (channel, external_thread)
+            ):
+                return None
+            _abort(db, head_id, channel)
+            requested_by = _stop_requester(db, head_id)
+            return StopRequest(
+                head_id=head_id,
+                requested_by=requested_by,
+                steers=_steers_for_head(db, head_id),
+            )
+
+        return await self._db(write, write=True)
+
+    async def stop_chat(self, external_thread: str) -> ChatStop:
+        """Atomically stop an iMessage chat: durably request stop for each
+        matching active logical head (including heads discoverable through
+        hidden `steering` or `joined` sources) and cancel ordinary queued events
+        in that chat."""
+        if not isinstance(external_thread, str) or not external_thread:
+            raise ValueError("An iMessage stop needs its thread.")
+
+        def write(db):
+            head_rows = db.execute(
+                """SELECT id,seq FROM (
+                    SELECT h.id,h.seq
+                    FROM main_thread_events h
+                    WHERE h.state IN ('dispatching','running')
+                      AND h.channel='imessage' AND h.external_thread=?
+                    UNION
+                    SELECT h.id,h.seq
+                    FROM main_thread_steers s
+                    JOIN main_thread_events e ON e.id=s.event_id
+                    JOIN main_thread_events h ON h.id=s.head_id
+                    WHERE e.state='steering'
+                      AND e.channel='imessage' AND e.external_thread=?
+                      AND h.state IN ('dispatching','running')
+                      AND h.channel='imessage' AND h.external_thread=?
+                    UNION
+                    SELECT h.id,h.seq
+                    FROM main_thread_joins j
+                    JOIN main_thread_events e ON e.id=j.event_id
+                    JOIN main_thread_events h ON h.id=j.head_id
+                    WHERE e.state='joined'
+                      AND e.channel='imessage' AND e.external_thread=?
+                      AND h.state IN ('dispatching','running')
+                      AND h.channel='imessage' AND h.external_thread=?
+                ) ORDER BY seq""",
+                (
+                    external_thread,
+                    external_thread,
+                    external_thread,
+                    external_thread,
+                    external_thread,
+                ),
+            ).fetchall()
+            stopped_head_ids = [row["id"] for row in head_rows]
+            stopped_heads = []
+            for head_id in stopped_head_ids:
+                _abort(db, head_id, "imessage")
+                stopped_heads.append(
+                    StopRequest(
+                        head_id=head_id,
+                        requested_by=_stop_requester(db, head_id),
+                        steers=_steers_for_head(db, head_id),
+                    )
+                )
+            stopped_set = set(stopped_head_ids)
+            cancelled_queued = []
+            for row in db.execute(
+                """SELECT e.id,s.head_id AS steer_head
+                FROM main_thread_events e
+                LEFT JOIN main_thread_steers s ON s.event_id=e.id
+                WHERE e.state='queued'
+                  AND e.channel='imessage' AND e.external_thread=?
+                ORDER BY e.sent_at,e.seq""",
+                (external_thread,),
+            ):
+                # A dropped steer whose logical head is being stopped stays
+                # owned by that stopped head for user_stop reconciliation.
+                if row["steer_head"] in stopped_set:
+                    continue
+                _transition(
+                    db, row["id"], "cancelled", "cancelled_before_send", "imessage"
+                )
+                cancelled_queued.append(row["id"])
+            return ChatStop(
+                cancelled_queued=tuple(cancelled_queued),
+                stopped_heads=tuple(stopped_heads),
+            )
+
+        return await self._db(write, write=True)
+
+    async def add_held_message(
+        self, text: str, reply_to: str | None, attachments: Sequence[Mapping]
+    ) -> str:
+        """Prospective aggregate-checked held `message()` insert for an active
+        iMessage head. Refuses atomically (writing no message, hold, or media
+        row) if per-call or aggregate provider limits are exceeded."""
+        id = uuid4().hex
+
+        def write(db):
+            target = None if reply_to is None else _reply_to(db, reply_to)
+            active = _active(db)
+            if active is None or active.channel != "imessage":
+                raise ThreadInvariant("held message requires an active iMessage head")
+            existing_texts = [
+                row["text"]
+                for row in db.execute(
+                    """SELECT m.text
+                    FROM main_thread_message_holds h
+                    JOIN main_thread_messages m ON m.id=h.message_id
+                    WHERE h.head_id=?
+                    ORDER BY m.seq""",
+                    (active.id,),
+                )
+            ]
+            existing_media = db.execute(
+                """SELECT COUNT(*)
+                FROM main_thread_message_media a
+                JOIN main_thread_message_holds h ON h.message_id=a.message_id
+                WHERE h.head_id=?""",
+                (active.id,),
+            ).fetchone()[0]
+            if code := aggregate_refusal(
+                existing_texts, text, existing_media, len(attachments)
+            ):
+                raise ReplyRefused(code)
+            db.execute(
+                """INSERT INTO main_thread_messages(id,text,reply_to,event_id,created_at)
+                VALUES (?,?,?,?,?)""",
+                (id, text, target, active.id, now()),
+            )
+            db.execute(
+                "INSERT INTO main_thread_message_holds(message_id,head_id) VALUES (?,?)",
+                (id, active.id),
+            )
+            for fields in attachments:
+                db.execute(
+                    """INSERT INTO main_thread_message_media
+                    (id,message_id,artifact_id,name,mime,size) VALUES (?,?,?,?,?,?)""",
+                    (
+                        uuid4().hex,
+                        id,
+                        fields["artifact_id"],
+                        fields["name"],
+                        fields["mime"],
+                        fields["size"],
+                    ),
+                )
+            return id
+
+        return await self._db(write, write=True)
+
+    async def drop_held_release(self, head_id: str) -> ReplyRelease | None:
+        """Atomically record a dropped acknowledged release for `head_id` (if it
+        has held messages or an open release) and acknowledge every held source
+        message and media row in the same transaction."""
+        return await self._db(lambda db: _drop_held_release(db, head_id), write=True)
+
+    async def ack_reply_release(
+        self, release_id: str, *, outcome: Literal["sent", "dropped"]
+    ) -> ReplyRelease | None:
+        """Atomically set `outcome` and `acknowledged_at` on `release_id` and
+        acknowledge every held source message and media row in one transaction."""
+        if outcome not in ("sent", "dropped"):
+            raise ValueError("Invalid reply release outcome.")
+
+        def write(db):
+            row = db.execute(
+                """SELECT id,head_id,reply_to,released_at,outcome,acknowledged_at
+                FROM main_thread_reply_releases WHERE id=?""",
+                (release_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            if row["outcome"] is not None and row["outcome"] != outcome:
+                raise ThreadInvariant("conflicting reply release outcome")
+            ack_at = row["acknowledged_at"] or now()
+            db.execute(
+                """UPDATE main_thread_reply_releases
+                SET outcome=?,acknowledged_at=coalesce(acknowledged_at,?)
+                WHERE id=?""",
+                (outcome, ack_at, release_id),
+            )
+            _ack_held_sources(db, row["head_id"], ack_at)
+            updated = db.execute(
+                """SELECT id,head_id,reply_to,released_at,outcome,acknowledged_at
+                FROM main_thread_reply_releases WHERE id=?""",
+                (release_id,),
+            ).fetchone()
+            return _release_row(updated)
+
+        return await self._db(write, write=True)
+
+    async def finalize_stopped_head(self, head_id: str) -> ReplyRelease | None:
+        """Atomically commit a logical head's `user_stop` terminal, propagate
+        the stop terminal to all joined (including delivered-steer) sources,
+        delete its abort row, and drop+acknowledge any held messages/media."""
+
+        def write(db):
+            requester = _stop_requester(db, head_id)
+            if requester is None:
+                raise ThreadInvariant("stop not requested for head")
+            steers = _steers_for_head(db, head_id)
+            for steer in steers:
+                if steer.state in ("reserved", "queued"):
+                    raise ThreadInvariant("unreconciled steer remains")
+                if steer.state == "dropped":
+                    ev = db.execute(
+                        "SELECT state FROM main_thread_events WHERE id=?",
+                        (steer.event_id,),
+                    ).fetchone()
+                    if ev is not None and ev["state"] == "queued":
+                        raise ThreadInvariant("unreconciled dropped steer remains")
+                if steer.state in ("delivered", "projected"):
+                    joined = db.execute(
+                        "SELECT head_id FROM main_thread_joins WHERE event_id=?",
+                        (steer.event_id,),
+                    ).fetchone()
+                    if joined is None or joined["head_id"] != head_id:
+                        raise ThreadInvariant("delivered steer missing join row")
+            # Keep already-cancelled mapped steers aligned with the final
+            # persisted requester (e.g. when web upgraded an iMessage stop).
+            db.execute(
+                """UPDATE main_thread_terminals
+                SET requested_by=?
+                WHERE reason='user_stop'
+                  AND event_id IN (
+                      SELECT event_id FROM main_thread_steers
+                      WHERE head_id=? AND state='cancelled'
+                  )""",
+                (requester, head_id),
+            )
+            _transition(db, head_id, "cancelled", "user_stop", requester)
+            return _drop_held_release(db, head_id)
+
+        return await self._db(write, write=True)
+
+
+def aggregate_refusal(
+    existing_texts: Sequence[str],
+    proposed_text: str,
+    existing_media: int,
+    proposed_media: int,
+) -> str | None:
+    """Validate prospective aggregate release limits for a held `message()` call.
+
+    Returns an error code when refused, else None:
+    - proposed text must be non-blank
+    - per-call media ceiling: `proposed_media <= MAX_CALL_MEDIA` (10)
+    - total provider parts: `1 + existing_media + proposed_media <= MAX_MESSAGE_PARTS`
+      (one coalesced text part plus at most 99 media = 100 parts)
+    - coalesced text UTF-16 code units:
+      `utf16_units("\\n\\n".join([*existing_texts, proposed_text])) <= MAX_TEXT_UNITS`
+    """
+    if existing_media < 0 or proposed_media < 0:
+        raise ValueError("Media counts must be non-negative.")
+    if not isinstance(proposed_text, str) or not proposed_text.strip():
+        return "empty_text"
+    if proposed_media > MAX_CALL_MEDIA:
+        return "too_many_attachments"
+    if 1 + existing_media + proposed_media > MAX_MESSAGE_PARTS:
+        return "reply_too_many_parts"
+    combined = join_reply_texts((*existing_texts, proposed_text))
+    if utf16_units(combined) > MAX_TEXT_UNITS:
+        return "reply_text_too_long"
+    return None
+
+
+def release_id_for_head(head_id: str) -> str:
+    """Deterministic reply release id keyed from the logical head."""
+    return key("main-reply-release", head_id)
+
+
+def _steer_delivery_id(event_id: str) -> str:
+    """Stable UUID derived once per steer source event, distinct from event.delivery_id."""
+    return str(uuid5(NAMESPACE_URL, f"neenmachine:main-steer:{event_id}"))
+
+
+def _steer_row(row) -> Steer:
+    return Steer(
+        event_id=row["event_id"],
+        head_id=row["head_id"],
+        delivery_id=row["delivery_id"],
+        state=row["state"],
+        outcome=row["outcome"],
+        reason=row["reason"],
+        created_at=row["created_at"],
+        settled_at=row["settled_at"],
+        projected_at=row["projected_at"],
+    )
+
+
+def _steer_by_event(db, event_id: str) -> Steer | None:
+    row = db.execute(
+        """SELECT event_id,head_id,delivery_id,state,outcome,reason,
+            created_at,settled_at,projected_at
+        FROM main_thread_steers WHERE event_id=?""",
+        (event_id,),
+    ).fetchone()
+    return None if row is None else _steer_row(row)
+
+
+def _steers_for_head(db, head_id: str) -> tuple[Steer, ...]:
+    return tuple(
+        _steer_row(row)
+        for row in db.execute(
+            """SELECT event_id,head_id,delivery_id,state,outcome,reason,
+                created_at,settled_at,projected_at
+            FROM main_thread_steers WHERE head_id=? ORDER BY rowid""",
+            (head_id,),
+        )
+    )
+
+
+def _release_row(row) -> ReplyRelease:
+    return ReplyRelease(
+        id=row["id"],
+        head_id=row["head_id"],
+        reply_to=row["reply_to"],
+        released_at=row["released_at"],
+        outcome=row["outcome"],
+        acknowledged_at=row["acknowledged_at"],
+    )
+
+
+def _logical_head_for_stop(db, event_id: str, state: str) -> str:
+    if state in ("dispatching", "running"):
+        return event_id
+    if state == "joined":
+        row = db.execute(
+            "SELECT head_id FROM main_thread_joins WHERE event_id=?", (event_id,)
+        ).fetchone()
+        if row is None:
+            raise ThreadInvariant("joined event missing head mapping")
+        return row["head_id"]
+    if state == "steering":
+        row = db.execute(
+            "SELECT head_id FROM main_thread_steers WHERE event_id=?", (event_id,)
+        ).fetchone()
+        if row is None:
+            raise ThreadInvariant("steering event missing head mapping")
+        return row["head_id"]
+    raise StopRefused("not_running")
+
+
+def _cancel_steer_under_stop(
+    db,
+    steer: Steer,
+    requester: str,
+    *,
+    status: Literal["unknown", "dropped"],
+    reason: str | None,
+) -> Steer:
+    if steer.state == "cancelled":
+        if requester == "web":
+            db.execute(
+                """UPDATE main_thread_terminals SET requested_by='web'
+                WHERE event_id=? AND reason='user_stop'""",
+                (steer.event_id,),
+            )
+        return steer
+    if steer.state in ("delivered", "projected"):
+        raise ThreadInvariant("delivered steer inherits head terminal via join")
+    if steer.state in ("reserved", "queued"):
+        expected_event_state = "steering"
+        outcome = "dropped" if status == "dropped" else None
+        final_reason = status if reason is None else reason
+    elif steer.state == "dropped":
+        expected_event_state = "queued"
+        outcome = "dropped"
+        final_reason = reason if reason is not None else (steer.reason or status)
+    else:
+        raise ThreadInvariant("illegal steer stop cancellation")
+    updated = db.execute(
+        "UPDATE main_thread_events SET state='cancelled' WHERE id=? AND state=?",
+        (steer.event_id, expected_event_state),
+    )
+    if updated.rowcount != 1:
+        raise ThreadInvariant("steer source not in expected state for stop cancel")
+    db.execute(
+        "INSERT INTO main_thread_terminals(event_id,reason,requested_by) VALUES (?,?,?)",
+        (steer.event_id, "user_stop", requester),
+    )
+    db.execute(
+        """UPDATE main_thread_steers
+        SET state='cancelled',outcome=?,reason=?,settled_at=coalesce(settled_at,?)
+        WHERE event_id=?""",
+        (outcome, final_reason, now(), steer.event_id),
+    )
+    return _steer_by_event(db, steer.event_id)
+
+
+def _ack_held_sources(db, head_id: str, ack_at: str) -> None:
+    db.execute(
+        """UPDATE main_thread_messages
+        SET acknowledged_at=coalesce(acknowledged_at,?)
+        WHERE id IN (
+            SELECT message_id FROM main_thread_message_holds WHERE head_id=?
+        )""",
+        (ack_at, head_id),
+    )
+    db.execute(
+        """UPDATE main_thread_message_media
+        SET acknowledged_at=coalesce(acknowledged_at,?)
+        WHERE message_id IN (
+            SELECT message_id FROM main_thread_message_holds WHERE head_id=?
+        )""",
+        (ack_at, head_id),
+    )
+
+
+def _drop_held_release(db, head_id: str) -> ReplyRelease | None:
+    has_holds = db.execute(
+        "SELECT 1 FROM main_thread_message_holds WHERE head_id=? LIMIT 1",
+        (head_id,),
+    ).fetchone()
+    existing = db.execute(
+        """SELECT id,head_id,reply_to,released_at,outcome,acknowledged_at
+        FROM main_thread_reply_releases WHERE head_id=?""",
+        (head_id,),
+    ).fetchone()
+    if has_holds is None and existing is None:
+        return None
+    if existing is not None:
+        if existing["outcome"] == "sent":
+            raise ThreadInvariant("cannot drop an already sent reply release")
+        ack_at = existing["acknowledged_at"] or now()
+        db.execute(
+            """UPDATE main_thread_reply_releases
+            SET outcome='dropped',acknowledged_at=coalesce(acknowledged_at,?)
+            WHERE head_id=?""",
+            (ack_at, head_id),
+        )
+    else:
+        ack_at = now()
+        reply_row = db.execute(
+            """SELECT m.reply_to
+            FROM main_thread_message_holds h
+            JOIN main_thread_messages m ON m.id=h.message_id
+            WHERE h.head_id=? AND m.reply_to IS NOT NULL
+            ORDER BY m.seq LIMIT 1""",
+            (head_id,),
+        ).fetchone()
+        db.execute(
+            """INSERT INTO main_thread_reply_releases
+            (id,head_id,reply_to,released_at,outcome,acknowledged_at)
+            VALUES (?,?,?,?,'dropped',?)""",
+            (
+                release_id_for_head(head_id),
+                head_id,
+                reply_row["reply_to"] if reply_row else None,
+                ack_at,
+                ack_at,
+            ),
+        )
+    _ack_held_sources(db, head_id, ack_at)
+    row = db.execute(
+        """SELECT id,head_id,reply_to,released_at,outcome,acknowledged_at
+        FROM main_thread_reply_releases WHERE head_id=?""",
+        (head_id,),
+    ).fetchone()
+    return _release_row(row)
 
 
 def _active(db):

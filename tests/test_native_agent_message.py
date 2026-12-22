@@ -549,3 +549,165 @@ def test_a_wake_after_a_text_texts_once_and_a_silent_text_gets_one_notice(tmp_pa
         assert await main.next_outbound("imessage") is None
 
     run_peer(tmp_path, check, SpawnPeer)
+
+
+def test_nm283_s2_prospective_aggregate_astral_and_media_limits_atomic_no_write():
+    """NM-283 S2: directly test prospective aggregate helper with exact
+    utf16_units('\\n\\n'.join(texts)) <= MAX_TEXT_UNITS, 10,000/10,001 astral
+    boundary, 1 text + at most 99 media (10 per call), and atomic no-write refusal,
+    while existing add_message behavior stays unchanged."""
+    from nm_svc_agent.imessage_contract import (
+        MAX_CALL_MEDIA,
+        MAX_MESSAGE_PARTS,
+        MAX_RELEASE_MEDIA,
+        MAX_TEXT_UNITS,
+        join_reply_texts,
+        utf16_units,
+    )
+    from nm_svc_agent.main_thread import (
+        ReplyRefused,
+        ThreadInvariant,
+        aggregate_refusal,
+    )
+
+    # Pure contract checks: exact UTF-16 code units, astral pairs, and part limits.
+    assert MAX_TEXT_UNITS == 10_000
+    assert MAX_MESSAGE_PARTS == 100
+    assert MAX_RELEASE_MEDIA == 99
+    assert MAX_CALL_MEDIA == 10
+    assert utf16_units("😀") == 2
+    assert utf16_units("😀" * 4998 + "\n\n" + "😀") == 10_000
+    assert utf16_units("😀" * 4998 + "\n\n" + "😀a") == 10_001
+    assert join_reply_texts(["a", "b", "c"]) == "a\n\nb\n\nc"
+    assert aggregate_refusal(["😀" * 4998], "😀", 0, 0) is None
+    assert aggregate_refusal(["😀" * 4998], "😀a", 0, 0) == "reply_text_too_long"
+    assert aggregate_refusal(["a"], "b", 90, 9) is None
+    assert aggregate_refusal(["a"], "b", 90, 10) == "reply_too_many_parts"
+    assert aggregate_refusal(["a"], "b", 99, 0) is None
+    assert aggregate_refusal(["a"], "b", 0, 11) == "too_many_attachments"
+    assert aggregate_refusal([], "   ", 0, 0) == "empty_text"
+
+    def media_items(prefix, count):
+        return [
+            {
+                "artifact_id": f"{prefix}-{i}",
+                "name": f"{prefix}-{i}.png",
+                "mime": "image/png",
+                "size": 100,
+            }
+            for i in range(count)
+        ]
+
+    async def check():
+        main, _service, adapter, linq, clock = await setup()
+
+        # Refuses when no active iMessage head exists.
+        with pytest.raises(ThreadInvariant, match="active iMessage head"):
+            await main.add_held_message("no head", None, [])
+
+        # Existing add_message remains unchanged: creates no hold row and stays
+        # directly on the legacy outbox.
+        event1 = await text_event(adapter, linq, clock)
+        await main.claim_next()
+        await main.transition(event1, "running")
+        unheld_id = await main.add_message("legacy direct", None, [])
+        assert rows("SELECT * FROM main_thread_message_holds") == []
+        assert (await main.next_outbound("imessage")).id == unheld_id
+        assert await main.ack_outbound("imessage", unheld_id) is True
+
+        # Exact 10,000 UTF-16 astral boundary across two held calls is accepted.
+        first = "😀" * 4998
+        m1 = await main.add_held_message(first, None, [])
+        m2 = await main.add_held_message("😀", None, [])
+        assert rows(
+            "SELECT message_id,head_id FROM main_thread_message_holds ORDER BY rowid"
+        ) == [
+            {"message_id": m1, "head_id": event1},
+            {"message_id": m2, "head_id": event1},
+        ]
+        await main.transition(event1, "completed", "completed")
+
+        # Fresh head: 10,001 UTF-16 astral boundary is refused atomically (no writes).
+        clock.advance(seconds=5)
+        event2 = await text_event(adapter, linq, clock, n=2)
+        await main.claim_next()
+        await main.transition(event2, "running")
+        m3 = await main.add_held_message(first, None, media_items("ok", 1))
+        before_msgs = rows("SELECT id FROM main_thread_messages ORDER BY seq")
+        before_holds = rows("SELECT message_id,head_id FROM main_thread_message_holds")
+        before_media = rows("SELECT id FROM main_thread_message_media ORDER BY seq")
+        with pytest.raises(ReplyRefused) as err:
+            await main.add_held_message("😀a", None, media_items("bad", 1))
+        assert err.value.code == "reply_text_too_long"
+        assert rows("SELECT id FROM main_thread_messages ORDER BY seq") == before_msgs
+        assert rows("SELECT message_id,head_id FROM main_thread_message_holds") == (
+            before_holds
+        )
+        assert rows("SELECT id FROM main_thread_message_media ORDER BY seq") == (
+            before_media
+        )
+        assert m3 in [r["id"] for r in before_msgs]
+        await main.transition(event2, "completed", "completed")
+
+        # Fresh head: 1 text + at most 99 media across calls (preserving 10/call max).
+        clock.advance(seconds=5)
+        event3 = await text_event(adapter, linq, clock, n=3)
+        await main.claim_next()
+        await main.transition(event3, "running")
+
+        # Per-call limit (>10) refuses atomically.
+        with pytest.raises(ReplyRefused) as err:
+            await main.add_held_message(
+                "too many in one call", None, media_items("c", 11)
+            )
+        assert err.value.code == "too_many_attachments"
+        assert (
+            rows("SELECT * FROM main_thread_message_holds WHERE head_id=?", (event3,))
+            == []
+        )
+
+        for batch in range(9):
+            await main.add_held_message(f"b{batch}", None, media_items(f"b{batch}", 10))
+        await main.add_held_message("b9", None, media_items("b9", 9))
+        held_media = rows(
+            """SELECT a.id FROM main_thread_message_media a
+            JOIN main_thread_message_holds h ON h.message_id=a.message_id
+            WHERE h.head_id=?""",
+            (event3,),
+        )
+        assert len(held_media) == 99
+
+        # 100th media refuses atomically (no message, hold, or media row written).
+        before_msgs = rows("SELECT id FROM main_thread_messages ORDER BY seq")
+        before_holds = rows("SELECT message_id FROM main_thread_message_holds")
+        before_media = rows("SELECT id FROM main_thread_message_media ORDER BY seq")
+        with pytest.raises(ReplyRefused) as err:
+            await main.add_held_message("one too many", None, media_items("over", 1))
+        assert err.value.code == "reply_too_many_parts"
+        assert rows("SELECT id FROM main_thread_messages ORDER BY seq") == before_msgs
+        assert rows("SELECT message_id FROM main_thread_message_holds") == before_holds
+        assert rows("SELECT id FROM main_thread_message_media ORDER BY seq") == (
+            before_media
+        )
+
+        # Adding a text-only call with 99 media still fits (1 text + 99 media = 100).
+        await main.add_held_message("text only fits", None, [])
+        assert (
+            len(
+                rows(
+                    "SELECT message_id FROM main_thread_message_holds WHERE head_id=?",
+                    (event3,),
+                )
+            )
+            == 11
+        )
+
+        # Non-iMessage active head cannot hold messages.
+        await main.transition(event3, "completed", "completed")
+        web = await main.enqueue(web_event("w-no-hold", stamp=20))
+        await main.claim_next()
+        await main.transition(web.id, "running")
+        with pytest.raises(ThreadInvariant, match="active iMessage head"):
+            await main.add_held_message("web cannot hold", None, [])
+
+    asyncio.run(within(check()))

@@ -2700,3 +2700,74 @@ def test_will_join_cap_race_claim_first_one_queued_notice():
         assert adapter.status()["counts"]["notice_queued"] == 1
 
     asyncio.run(within(check()))
+
+
+def test_nm283_s2_contract_relocation_and_release_media_schema():
+    """NM-283 S2: utf16_units / MAX_TEXT_UNITS live in imessage_contract.py
+    without changing existing sends, and imessage_release_media schema is
+    created additively with phase CHECK and composite PK."""
+    import sqlite3
+
+    from nm_svc_agent import imessage, imessage_contract
+
+    assert imessage.utf16_units is imessage_contract.utf16_units
+    assert imessage.MAX_TEXT_UNITS == imessage_contract.MAX_TEXT_UNITS == 10_000
+
+    # Existing single-message Linq.send_text boundary behavior is unchanged.
+    linq = FakeLinq()
+    client = Linq(config(), transport=linq, sleep=lambda _: None)
+    assert client.send_text(CHAT, "😀" * 5000, "k-10000")
+    with pytest.raises(ValueError, match="text length out of range"):
+        client.send_text(CHAT, "😀" * 5000 + "a", "k-10001")
+
+    # imessage_release_media schema is created additively by _initialize.
+    with closing(connect("agent")) as db, transaction(db, write=True):
+        imessage._initialize(db, "2026-01-01T00:00:00Z")
+        cols = [
+            r["name"] for r in db.execute("PRAGMA table_info(imessage_release_media)")
+        ]
+        assert cols == [
+            "release_id",
+            "message_media_id",
+            "attachment_id",
+            "phase",
+            "failures",
+            "terminal_reason",
+            "created_at",
+            "uploaded_at",
+            "dropped_at",
+            "updated_at",
+        ]
+        db.execute(
+            """INSERT INTO imessage_release_media
+            (release_id,message_media_id,phase,updated_at)
+            VALUES ('rel-1','mm-1','pending','2026-01-01T00:00:00Z')"""
+        )
+        row = dict(
+            db.execute(
+                "SELECT * FROM imessage_release_media WHERE release_id='rel-1' AND message_media_id='mm-1'"
+            ).fetchone()
+        )
+        assert row["phase"] == "pending"
+        assert row["failures"] == 0
+        assert row["attachment_id"] is None
+
+        # Composite PK rejects duplicate (release_id, message_media_id).
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(
+                """INSERT INTO imessage_release_media
+                (release_id,message_media_id,phase,updated_at)
+                VALUES ('rel-1','mm-1','pending','2026-01-01T00:00:00Z')"""
+            )
+        # CHECK rejects invalid phases.
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(
+                """INSERT INTO imessage_release_media
+                (release_id,message_media_id,phase,updated_at)
+                VALUES ('rel-1','mm-2','sent','2026-01-01T00:00:00Z')"""
+            )
+        # Re-running _initialize is idempotent and preserves rows.
+        imessage._initialize(db, "2026-01-01T00:00:01Z")
+        assert (
+            db.execute("SELECT COUNT(*) FROM imessage_release_media").fetchone()[0] == 1
+        )
