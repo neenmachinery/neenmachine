@@ -14,11 +14,12 @@ import re
 import secrets
 import sqlite3
 import stat
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, BinaryIO, Literal
 
 from nm_core.config import data_dir
@@ -115,6 +116,15 @@ SourceKind = Literal["web", "imessage"]
 DocumentState = Literal["processing", "ready", "needs_review", "failed"]
 ReviewState = Literal["none", "pending", "reviewed"]
 JobState = Literal["pending", "running", "done", "failed"]
+ReminderReceiptStatus = Literal["emitted", "skipped"]
+
+REMINDER_RECEIPT_STATUSES: frozenset[str] = frozenset({"emitted", "skipped"})
+REMINDER_EXPIRY_THRESHOLDS: frozenset[str] = frozenset(
+    {"180d", "90d", "30d", "7d", "expired"}
+)
+REMINDER_ALL_THRESHOLDS: frozenset[str] = REMINDER_EXPIRY_THRESHOLDS | frozenset(
+    {"failed"}
+)
 
 ALLOWED_SOURCE_KINDS: frozenset[str] = frozenset({"web", "imessage"})
 ALLOWED_MIMES: frozenset[str] = frozenset(
@@ -137,6 +147,42 @@ _COMPLETION_DOCUMENT_STATES: frozenset[str] = frozenset({"ready", "needs_review"
 _DOC_ID_RE = re.compile(r"^doc_[0-9a-f]{32}$")
 _ERROR_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _UNSET = object()
+
+# Additive R5 schema for `reminder_receipts`: adds `status IN ('emitted', 'skipped')`
+# (defaulting to `'emitted'` for backward compatibility) and makes `event_external_id`
+# and `emitted_at` nullable for skipped thresholds while enforcing exact invariants.
+# Upgrade/rollback notes:
+# - Upgrade from pre-R5 rebuilds `reminder_receipts` in one `BEGIN IMMEDIATE`
+#   transaction with `PRAGMA foreign_keys = ON`, copying all existing rows as
+#   `status = 'emitted'` and preserving `ON DELETE CASCADE`.
+# - Rollback to pre-R5 is safe (not a rollback floor): pre-R5 `CREATE TABLE IF NOT
+#   EXISTS reminder_receipts` is a no-op, pre-R5 code never queries this table, and
+#   `ON DELETE CASCADE` continues to remove both emitted and skipped rows on purge.
+_REMINDER_RECEIPTS_DDL = """
+    CREATE TABLE {table} (
+        document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+        document_version INTEGER NOT NULL CHECK (document_version >= 1),
+        threshold TEXT NOT NULL CHECK (length(threshold) > 0),
+        status TEXT NOT NULL DEFAULT 'emitted' CHECK (status IN ('emitted', 'skipped')),
+        event_external_id TEXT UNIQUE,
+        emitted_at TEXT,
+        PRIMARY KEY (document_id, document_version, threshold),
+        CHECK (
+            (
+                status = 'emitted'
+                AND event_external_id IS NOT NULL
+                AND length(event_external_id) > 0
+                AND emitted_at IS NOT NULL
+                AND length(emitted_at) > 0
+            )
+            OR (
+                status = 'skipped'
+                AND event_external_id IS NULL
+                AND emitted_at IS NULL
+            )
+        )
+    )
+"""
 
 _SCHEMA_STATEMENTS = (
     """
@@ -220,17 +266,62 @@ _SCHEMA_STATEMENTS = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS document_jobs_state_idx ON document_jobs (state, created_at, document_id)",
-    """
-    CREATE TABLE IF NOT EXISTS reminder_receipts (
-        document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-        document_version INTEGER NOT NULL CHECK (document_version >= 1),
-        threshold TEXT NOT NULL,
-        event_external_id TEXT NOT NULL UNIQUE,
-        emitted_at TEXT NOT NULL,
-        PRIMARY KEY (document_id, document_version, threshold)
-    )
-    """,
+    _REMINDER_RECEIPTS_DDL.format(table="IF NOT EXISTS reminder_receipts"),
 )
+
+
+def _migrate_reminder_receipts(db: sqlite3.Connection) -> None:
+    """Safely upgrade pre-R5 `reminder_receipts` in place inside a write transaction.
+
+    Pre-R5 databases lack `status` and mark `event_external_id`/`emitted_at` NOT NULL.
+    Rebuilding copies every existing row with `status = 'emitted'` and preserves the
+    `ON DELETE CASCADE` foreign key to `documents(id)`. Idempotent once upgraded.
+    """
+    info = db.execute("PRAGMA table_info(reminder_receipts)").fetchall()
+    cols = {row["name"]: row for row in info}
+    if (
+        "status" in cols
+        and cols["status"]["notnull"] == 1
+        and "event_external_id" in cols
+        and cols["event_external_id"]["notnull"] == 0
+        and "emitted_at" in cols
+        and cols["emitted_at"]["notnull"] == 0
+    ):
+        sql_row = db.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'reminder_receipts'"
+        ).fetchone()
+        sql = sql_row[0] if sql_row is not None and sql_row[0] is not None else ""
+        if "'skipped'" in sql and "'emitted'" in sql:
+            return
+
+    db.execute("DROP TABLE IF EXISTS reminder_receipts_new")
+    db.execute(_REMINDER_RECEIPTS_DDL.format(table="reminder_receipts_new"))
+    if "status" in cols:
+        db.execute(
+            """
+            INSERT INTO reminder_receipts_new (
+                document_id, document_version, threshold, status,
+                event_external_id, emitted_at
+            )
+            SELECT document_id, document_version, threshold, status,
+                   event_external_id, emitted_at
+            FROM reminder_receipts
+            """
+        )
+    else:
+        db.execute(
+            """
+            INSERT INTO reminder_receipts_new (
+                document_id, document_version, threshold, status,
+                event_external_id, emitted_at
+            )
+            SELECT document_id, document_version, threshold, 'emitted',
+                   event_external_id, emitted_at
+            FROM reminder_receipts
+            """
+        )
+    db.execute("DROP TABLE reminder_receipts")
+    db.execute("ALTER TABLE reminder_receipts_new RENAME TO reminder_receipts")
 
 
 @dataclass(frozen=True, slots=True)
@@ -332,6 +423,43 @@ class ReprocessReceipt:
             "job_state": self.job.state,
             "job_attempts": self.job.attempts,
         }
+
+
+@dataclass(frozen=True, slots=True)
+class ReminderReceipt:
+    """Durable emitted or skipped reminder receipt for one document version."""
+
+    document_id: str
+    document_version: int
+    threshold: str
+    status: ReminderReceiptStatus
+    event_external_id: str | None
+    emitted_at: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ReminderCandidate:
+    """Minimal decrypted projection for local reminder/failure evaluation (redacted repr)."""
+
+    document_id: str
+    version: int
+    state: DocumentState
+    review_state: ReviewState
+    last_error_code: str | None
+    category: str | None
+    expiry_date: str | None
+    category_confirmed: bool
+    expiry_date_confirmed: bool
+    reminders_enabled: bool
+    receipts: Mapping[str, ReminderReceiptStatus]
+
+    def __repr__(self) -> str:
+        return (
+            f"ReminderCandidate(document_id={self.document_id!r}, "
+            f"version={self.version}, state={self.state!r})"
+        )
+
+    __str__ = __repr__
 
 
 def _utc_now() -> str:
@@ -982,10 +1110,11 @@ class DocumentStore:
         return self._key_status
 
     def initialize(self) -> None:
-        """Create schema idempotently, tighten file permissions, and load key state."""
+        """Create schema idempotently, migrate additive tables, tighten permissions, and load key state."""
         with closing(self._connect()) as db, transaction(db, write=True):
             for stmt in _SCHEMA_STATEMENTS:
                 db.execute(stmt)
+            _migrate_reminder_receipts(db)
             db.execute(
                 "INSERT OR IGNORE INTO vault_state (singleton, schema_version) "
                 "VALUES (1, ?)",
@@ -2473,3 +2602,219 @@ class DocumentStore:
             receipt.document.version,
         )
         return receipt
+
+    def list_reminder_candidates(
+        self,
+        *,
+        after_id: str = "",
+        limit: int = _LIST_DECRYPT_BATCH,
+    ) -> tuple[ReminderCandidate, ...]:
+        """Return one deterministic batch of active non-processing reminder candidates.
+
+        Reads only encrypted metadata (never original bytes or OCR text) together
+        with existing `reminder_receipts` for each candidate's current version,
+        then closes the database connection before returning so callers never hold
+        SQLite connections open across outbound activity HTTP requests.
+        """
+        if type(after_id) is not str:
+            raise DomainValidationError("invalid_pagination")
+        if type(limit) is not int or not (1 <= limit <= _LIST_DECRYPT_BATCH * 4):
+            raise DomainValidationError("invalid_pagination")
+
+        with closing(self._connect()) as db:
+            cipher = self._require_ready_cipher(db)
+            rows = db.execute(
+                f"""
+                SELECT {_META_SELECT_COLUMNS}
+                FROM documents AS d
+                WHERE d.deleted_at IS NULL
+                  AND d.state != 'processing'
+                  AND d.id > ?
+                ORDER BY d.id ASC
+                LIMIT ?
+                """,
+                (after_id, limit),
+            ).fetchall()
+            if not rows:
+                return ()
+            placeholders = ", ".join("?" for _ in rows)
+            doc_ids = tuple(row["id"] for row in rows)
+            receipt_rows = db.execute(
+                f"""
+                SELECT document_id, document_version, threshold, status
+                FROM reminder_receipts
+                WHERE document_id IN ({placeholders})
+                """,
+                doc_ids,
+            ).fetchall()
+
+        receipts_by_key: dict[tuple[str, int], dict[str, ReminderReceiptStatus]] = {}
+        for r_row in receipt_rows:
+            status = r_row["status"]
+            if status not in REMINDER_RECEIPT_STATUSES:
+                raise VaultCorruptionError()
+            key = (r_row["document_id"], r_row["document_version"])
+            receipts_by_key.setdefault(key, {})[r_row["threshold"]] = status
+
+        candidates: list[ReminderCandidate] = []
+        for row in rows:
+            raw_meta, _ = _open_row_metadata_and_text(cipher, row, include_text=False)
+            parsed = DocumentMetadata.from_stored(raw_meta)
+            doc_receipts = receipts_by_key.get((row["id"], row["version"]), {})
+            candidates.append(
+                ReminderCandidate(
+                    document_id=row["id"],
+                    version=row["version"],
+                    state=row["state"],
+                    review_state=row["review_state"],
+                    last_error_code=row["last_error_code"],
+                    category=parsed.category,
+                    expiry_date=parsed.expiry_date,
+                    category_confirmed=parsed.confirmations.category,
+                    expiry_date_confirmed=parsed.confirmations.expiry_date,
+                    reminders_enabled=parsed.reminders_enabled,
+                    receipts=MappingProxyType(dict(doc_receipts)),
+                )
+            )
+        return tuple(candidates)
+
+    def list_reminder_receipts(
+        self,
+        doc_id: str,
+        *,
+        document_version: int | None = None,
+    ) -> tuple[ReminderReceipt, ...]:
+        """Return stored reminder receipts for one opaque document id."""
+        if type(doc_id) is not str or not _DOC_ID_RE.fullmatch(doc_id):
+            raise DocumentNotFoundError()
+        if document_version is not None and (
+            type(document_version) is not int or document_version < 1
+        ):
+            raise ValueError("document_version must be a positive integer")
+        with closing(self._connect()) as db:
+            if document_version is None:
+                rows = db.execute(
+                    """
+                    SELECT document_id, document_version, threshold, status,
+                           event_external_id, emitted_at
+                    FROM reminder_receipts
+                    WHERE document_id = ?
+                    ORDER BY document_version ASC, threshold ASC
+                    """,
+                    (doc_id,),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    """
+                    SELECT document_id, document_version, threshold, status,
+                           event_external_id, emitted_at
+                    FROM reminder_receipts
+                    WHERE document_id = ? AND document_version = ?
+                    ORDER BY threshold ASC
+                    """,
+                    (doc_id, document_version),
+                ).fetchall()
+        out: list[ReminderReceipt] = []
+        for row in rows:
+            status = row["status"]
+            if status not in REMINDER_RECEIPT_STATUSES:
+                raise VaultCorruptionError()
+            out.append(
+                ReminderReceipt(
+                    document_id=row["document_id"],
+                    document_version=row["document_version"],
+                    threshold=row["threshold"],
+                    status=status,
+                    event_external_id=row["event_external_id"],
+                    emitted_at=row["emitted_at"],
+                )
+            )
+        return tuple(out)
+
+    def record_reminder_receipts(
+        self,
+        doc_id: str,
+        *,
+        document_version: int,
+        emitted_threshold: str,
+        event_external_id: str,
+        emitted_at: str,
+        skipped_thresholds: Sequence[str] = (),
+    ) -> bool:
+        """Atomically commit one emitted receipt and any skipped older thresholds.
+
+        Must be called only after the activity service accepts the event (created
+        or duplicate). Returns True if the emitted receipt was newly inserted,
+        or False if it already existed or the document was permanently purged
+        while the activity call was in flight.
+        """
+        if type(doc_id) is not str or not _DOC_ID_RE.fullmatch(doc_id):
+            raise ValueError("invalid document_id for reminder receipt")
+        if type(document_version) is not int or document_version < 1:
+            raise ValueError("document_version must be a positive integer")
+        if (
+            type(emitted_threshold) is not str
+            or emitted_threshold not in REMINDER_ALL_THRESHOLDS
+        ):
+            raise ValueError("unsupported reminder threshold")
+        expected_external_id = (
+            f"failed:{doc_id}:{document_version}"
+            if emitted_threshold == "failed"
+            else f"expiry:{doc_id}:{document_version}:{emitted_threshold}"
+        )
+        if type(event_external_id) is not str or (
+            event_external_id != expected_external_id
+        ):
+            raise ValueError("invalid reminder event_external_id")
+        parse_utc_timestamp(emitted_at)
+
+        deduped_skipped: list[str] = []
+        seen_skipped: set[str] = set()
+        for threshold in skipped_thresholds:
+            if (
+                emitted_threshold == "failed"
+                or type(threshold) is not str
+                or threshold not in REMINDER_EXPIRY_THRESHOLDS
+                or threshold == emitted_threshold
+            ):
+                raise ValueError("invalid skipped reminder threshold")
+            if threshold not in seen_skipped:
+                seen_skipped.add(threshold)
+                deduped_skipped.append(threshold)
+
+        with closing(self._connect()) as db:
+            self._require_ready_cipher(db)
+            with transaction(db, write=True):
+                if (
+                    db.execute(
+                        "SELECT 1 FROM documents WHERE id = ?", (doc_id,)
+                    ).fetchone()
+                    is None
+                ):
+                    return False
+                cursor = db.execute(
+                    """
+                    INSERT OR IGNORE INTO reminder_receipts (
+                        document_id, document_version, threshold, status,
+                        event_external_id, emitted_at
+                    ) VALUES (?, ?, ?, 'emitted', ?, ?)
+                    """,
+                    (
+                        doc_id,
+                        document_version,
+                        emitted_threshold,
+                        event_external_id,
+                        emitted_at,
+                    ),
+                )
+                for skipped in deduped_skipped:
+                    db.execute(
+                        """
+                        INSERT OR IGNORE INTO reminder_receipts (
+                            document_id, document_version, threshold, status,
+                            event_external_id, emitted_at
+                        ) VALUES (?, ?, ?, 'skipped', NULL, NULL)
+                        """,
+                        (doc_id, document_version, skipped),
+                    )
+                return cursor.rowcount == 1

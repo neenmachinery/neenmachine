@@ -851,3 +851,66 @@ def test_a_filter_edit_closes_open_keys(store):
     assert outcomes()[1] == ("down-2", "delivered"), (
         "an open key outlived the filter edit that dropped its recovery kinds"
     )
+
+
+def test_documents_reminders_delivers_filter_only_without_judge_open_key_or_cooldown(
+    store,
+):
+    automations.initialize()
+    automations.install_builtins()
+    builtins_only("documents-reminders")
+    (watcher,) = watchers.list_watchers()
+    assert watcher["judge"] is None
+    assert watcher["open_key"] is None
+
+    activity = FakeActivity()
+    deliver = FakeDeliver()
+    runner = started(activity, deliver)
+    doc_id = "doc_" + "a" * 32
+    events = [
+        (f"expiry:{doc_id}:2:30d", "expiry_due"),
+        (f"expiry:{doc_id}:2:7d", "expiry_due"),
+        (f"failed:{doc_id}:1", "document_failed"),
+        (f"failed:{doc_id}:3", "document_failed"),
+        ("tax:2026", "tax_packet_due"),
+    ]
+    for external_id, kind in events:
+        activity.add(external_id, kind=kind, source="documents")
+    # Duplicate (source, external_id) is deduped by watch_hits uniqueness.
+    activity.add(f"expiry:{doc_id}:2:30d", kind="expiry_due", source="documents")
+
+    asyncio.run(runner.poll())
+    assert outcomes() == [(ext_id, "delivered") for ext_id, _ in events]
+    assert len(deliver.calls) == len(events)
+    assert rows("SELECT * FROM watch_open_keys") == []
+
+
+def test_documents_reminders_daily_admission_refusal_records_ordinary_watch_hit(
+    store, monkeypatch
+):
+    async def check():
+        automations.initialize()
+        automations.install_builtins()
+        builtins_only("documents-reminders")
+        _main, service = await main_service()
+        activity = FakeActivity()
+        runner = Runner(activity, host_events(service.enqueue_host_event), no_judge)
+        await runner.poll()
+        monkeypatch.setattr(main_thread, "HOST_EVENT_LIMIT", 1, raising=False)
+        doc_a = "doc_" + "a" * 32
+        doc_b = "doc_" + "b" * 32
+        activity.add(f"expiry:{doc_a}:2:30d", kind="expiry_due", source="documents")
+        activity.add(f"expiry:{doc_b}:2:7d", kind="expiry_due", source="documents")
+        assert await runner.poll() == 2
+        first, second = all_hits()
+        assert first["outcome"] == "delivered"
+        assert first["source"] == "documents" and first["kind"] == "expiry_due"
+        assert (second["outcome"], second["detail"]) == (
+            "refused_admission",
+            "host_event_limit",
+        )
+        assert second["source"] == "documents" and second["kind"] == "expiry_due"
+        assert len(host_rows()) == 1
+        assert rows("SELECT * FROM main_thread_messages") == []
+
+    asyncio.run(asyncio.wait_for(check(), 10))
