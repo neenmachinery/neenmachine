@@ -1,4 +1,5 @@
-"""The agent's improvement write adapters: `improvement.record` and `improvement.propose`.
+"""The agent's improvement write adapters: `improvement.record`, `improvement.propose`,
+and `improvement.approve`.
 
 Thin adapter over `improvements` shaped for `tools.HOST_ACTIONS` and the
 audited `nm_write` dispatch seam in `zeta_client`. It rejects malformed JSON
@@ -20,6 +21,7 @@ from .registry import RegistryError
 
 RECORD = "improvement.record"
 PROPOSE = "improvement.propose"
+APPROVE = "improvement.approve"
 
 DESCRIPTION = (
     "Record one normalized explicit operator correction (source=operator_correction, "
@@ -35,6 +37,14 @@ PROPOSE_DESCRIPTION = (
     "active-proposal corrections excluded, overflow stays pending). Never applies "
     "changes or texts directly; returns exact inert approval commands only for "
     "stored pending proposal revisions."
+)
+
+APPROVE_DESCRIPTION = (
+    "Verify and apply one exact standalone operator approval command "
+    "(`approve IMP-<id> r<revision>`) from the active web or iMessage event for a "
+    "current pending (or retryable pre-write blocked) memory proposal. Takes empty `{}` "
+    "params; the host derives the proposal id and revision exclusively from the verified "
+    "active event text and applies the change through zeta serve memory CAS."
 )
 
 SCHEMA = {
@@ -161,6 +171,13 @@ PROPOSE_SCHEMA = {
     "additionalProperties": False,
 }
 
+APPROVE_SCHEMA = {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": False,
+}
+
 
 class RecordParams(BaseModel):
     """Strict input shape; size, pattern, and secret rules live in `improvements`
@@ -235,6 +252,13 @@ class ProposeParams(BaseModel):
     proposals: list[ProposalDraftParams]
 
 
+class ApproveParams(BaseModel):
+    """Empty closed input shape: host derives proposal id and revision solely
+    from the verified active operator event text (zero duplicate authority)."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
 @dataclass(frozen=True)
 class ImprovementWrite:
     """A validated improvement write routed with the host's active event."""
@@ -248,6 +272,30 @@ class ImprovementWrite:
     def run(self, active_event=None) -> dict:
         try:
             return self._effect(active_event)
+        except improvements.ImprovementError as exc:
+            return {"error": exc.code, "detail": str(exc)}
+        except DatabaseBusy as exc:
+            return {
+                "error": "database_busy",
+                "detail": str(exc),
+                "read_after": self.read_after,
+            }
+
+
+@dataclass(frozen=True)
+class ImprovementAsyncWrite:
+    """An async improvement write routed with active event, Memory client, and audit id."""
+
+    name: str
+    read_after: str
+    summary: str
+    _effect: Callable[..., object]
+
+    async def run(
+        self, active_event=None, memory_client=None, *, audit_id=None
+    ) -> dict:
+        try:
+            return await self._effect(active_event, memory_client, audit_id=audit_id)
         except improvements.ImprovementError as exc:
             return {"error": exc.code, "detail": str(exc)}
         except DatabaseBusy as exc:
@@ -351,11 +399,33 @@ def _prepare_propose(params) -> ImprovementWrite:
     )
 
 
+def _prepare_approve(params) -> ImprovementAsyncWrite:
+    try:
+        ApproveParams.model_validate(params)
+    except ValidationError as exc:
+        raise RegistryError("invalid_params", APPROVE, _issues(exc)) from None
+
+    async def effect(active_event=None, memory_client=None, *, audit_id=None) -> dict:
+        return await improvements.approve_memory_proposal(
+            active_event,
+            memory_client,
+            audit_id=audit_id,
+            emit_activity=automations.emit_activity_event,
+        )
+
+    return ImprovementAsyncWrite(
+        APPROVE,
+        "improvement.get",
+        f"Approve improvement proposal ({APPROVE})",
+        effect,
+    )
+
+
 @dataclass(frozen=True)
 class Action:
     """One host action, shaped like the entries in `tools.HOST_ACTIONS`."""
 
-    prepare: Callable[[object], ImprovementWrite]
+    prepare: Callable[[object], ImprovementWrite | ImprovementAsyncWrite]
     DESCRIPTION: str
     SCHEMA: dict
 
@@ -363,4 +433,5 @@ class Action:
 ACTIONS = {
     RECORD: Action(_prepare_record, DESCRIPTION, SCHEMA),
     PROPOSE: Action(_prepare_propose, PROPOSE_DESCRIPTION, PROPOSE_SCHEMA),
+    APPROVE: Action(_prepare_approve, APPROVE_DESCRIPTION, APPROVE_SCHEMA),
 }

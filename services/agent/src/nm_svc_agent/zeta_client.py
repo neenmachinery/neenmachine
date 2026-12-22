@@ -563,12 +563,21 @@ class MainThreadRunner:
     """
 
     def __init__(
-        self, thread, path, *, tools=None, revision=None, publish=None, hold=None
+        self,
+        thread,
+        path,
+        *,
+        tools=None,
+        revision=None,
+        publish=None,
+        hold=None,
+        memory=None,
     ):
         self.thread = thread
         self._hold = hold
         self._hold_timer = None
         self.path = path
+        self._memory = memory
         self._client = None
         self.last_reconnect_at = None
         self.tools = tools
@@ -602,6 +611,14 @@ class MainThreadRunner:
         self._retired_restricted = False
         # (session_id, started_at) of an in-flight compaction_start on the root.
         self._compaction_start = None
+
+    @property
+    def memory(self):
+        if self._memory is None:
+            from .memory import Memory
+
+            self._memory = Memory(self.path, self)
+        return self._memory
 
     def connection_status(self):
         client = self._client
@@ -756,6 +773,8 @@ class MainThreadRunner:
             )
         elif isinstance(validated, improvement_tools.ImprovementWrite):
             effect = partial(asyncio.to_thread, validated.run, active)
+        elif isinstance(validated, improvement_tools.ImprovementAsyncWrite):
+            effect = partial(validated.run, active, self.memory, audit_id=id)
         else:
             effect = partial(
                 asyncio.to_thread, self.tools.registry.execute_write, validated

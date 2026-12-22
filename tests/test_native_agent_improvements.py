@@ -1692,6 +1692,15 @@ def test_batch_selection_priority_caps_dedupe_active_exclusion_and_overflow():
                 target_kind=group["target_kind"],
                 target_name=group["class_key"],
             )
+            | (
+                {
+                    "target_name": "preferences",
+                    "base_revision": "1" * 64,
+                    "before_document": None,
+                }
+                if group["target_kind"] == "memory"
+                else {}
+            )
             for group in plan["groups"]
         ]
         for invalid in (
@@ -1726,7 +1735,10 @@ def test_batch_selection_priority_caps_dedupe_active_exclusion_and_overflow():
             assert len(rows("SELECT * FROM improvement_proposals")) == 2
         batch = await call_propose(service, list(reversed(drafts)))
         stored = improvements.get_batch(batch["id"])
-        assert [item["target_name"] for item in stored["items"]] == order
+        assert [item["target_name"] for item in stored["items"]] == [
+            "preferences",
+            *order[1:],
+        ]
         assert [item["position"] for item in stored["items"]] == [1, 2, 3, 4, 5]
         assert batch["combined_duplicates"] == 1
         assert batch["overflow_count"] == 3
@@ -2482,9 +2494,8 @@ def test_no_direct_message_or_application_side_effects(monkeypatch):
 
     asyncio.run(within(check()))
 
-    # 5. No approval/rollback/apply MCP actions or HTTP mutation routes exist in S3.
+    # 5. No rollback/dismiss/merge MCP actions or direct HTTP approval/rollback routes exist.
     for forbidden in (
-        "improvement.approve",
         "improvement.rollback",
         "improvement.dismiss",
         "improvement.merge_result",

@@ -10,24 +10,27 @@ rather than writing SQL or duplicating validation rules.
 
 from __future__ import annotations
 
+import asyncio
 import difflib
 import hashlib
 import json
 import logging
 import re
+import secrets
 import sqlite3
 import unicodedata
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
-from nm_core.db import connect, transaction
+from nm_core.db import DatabaseBusy, connect, transaction
 
 from . import redaction
+from .tapback import EVENT_PREFIX as _TAPBACK_EVENT_PREFIX
 
 if TYPE_CHECKING:
     from .main_thread import Delivery
@@ -60,6 +63,7 @@ PROPOSAL_STATES = (
 FILTER_STATES = ("pending", "applied", "failed", "rolled_back", "dismissed")
 TERMINAL_PROPOSAL_STATES = frozenset({"applied", "failed", "rolled_back", "dismissed"})
 ACTIVE_PROPOSAL_STATES = frozenset(PROPOSAL_STATES) - TERMINAL_PROPOSAL_STATES
+EVIDENCE_BLOCKING_PROPOSAL_STATES = ACTIVE_PROPOSAL_STATES - {"needs_revision"}
 RISKS = ("low", "medium", "high")
 PRIVACY_CHECKS = ("passed", "warn", "failed", "unchecked")
 BATCH_TRIGGERS = ("scheduled", "on_demand")
@@ -92,7 +96,19 @@ MAX_BASE_REVISION_CHARS = 128
 MAX_BATCH_SUMMARY_CHARS = 500
 MAX_APPROVAL_COMMAND_CHARS = 128
 MAX_ACTIVITY_EXTRA_BYTES = 4096
+MAX_MEMORY_CONTENT_BYTES = 4 * 1024
 CORRECTION_RETENTION = timedelta(days=365)
+
+MESSAGING_MEMORY_KINDS = ("people", "preferences", "routines", "threads", "commitments")
+MEMORY_ENTRY_ID_PATTERN = r"^[A-Za-z0-9_-]{1,128}$"
+MEMORY_REVISION_PATTERN = r"^[0-9a-f]{64}$"
+_MEMORY_ENTRY_ID_RE = re.compile(MEMORY_ENTRY_ID_PATTERN)
+_MEMORY_REVISION_RE = re.compile(MEMORY_REVISION_PATTERN)
+_ASCII_EDGE_WS = " \t\r\n"
+_APPROVE_CMD_RE = re.compile(
+    r"^approve (imp-[0-9]{1,18}) r([1-9][0-9]{0,17})$",
+    re.ASCII,
+)
 
 CLASS_KEY_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,63}$"
 CORRECTION_ID_PATTERN = r"^COR-[0-9]{1,18}$"
@@ -631,17 +647,26 @@ def _validate_proposal_draft(
     correction_ids = _validate_correction_ids(raw["correction_ids"])
     checks = _validate_checks(raw.get("checks", ()))
 
-    after_raw = raw["after_document"]
-    if type(after_raw) is not str:
-        raise ImprovementError("invalid_params", "after_document must be a string")
-    before_doc, after_doc, stored_diff = validate_revision_documents(
-        before_document=raw.get("before_document"),
-        after_document=after_raw,
-        diff=raw.get("diff"),
-    )
-    assert after_doc is not None
-    if not "".join(ch for ch in after_doc if unicodedata.category(ch) != "Cf").strip():
-        raise ImprovementError("invalid_params", "after_document must not be blank")
+    before_doc = raw.get("before_document")
+    after_doc = raw["after_document"]
+    stored_diff = raw.get("diff")
+    if target_kind == "memory":
+        _validate_memory_revision(
+            target_name,
+            base_revision=base_revision,
+            before_document=before_doc,
+            after_document=after_doc,
+            diff=stored_diff,
+        )
+    else:
+        if type(after_doc) is not str:
+            raise ImprovementError("invalid_params", "after_document must be a string")
+        before_doc, after_doc, stored_diff = validate_revision_documents(
+            before_document=before_doc, after_document=after_doc, diff=stored_diff
+        )
+        assert after_doc is not None
+        if _document_is_blank(after_doc):
+            raise ImprovementError("invalid_params", "after_document must not be blank")
 
     return ProposalDraft(
         target_kind=target_kind,
@@ -661,21 +686,40 @@ def _validate_proposal_draft(
     )
 
 
-def _content_hash(draft: ProposalDraft) -> str:
+def compute_content_hash(
+    *,
+    target_kind: str,
+    target_name: str,
+    base_revision: str | None,
+    before_document: str | None,
+    after_document: str | None,
+    diff: str | None,
+) -> str:
     canonical = json.dumps(
         {
-            "target_kind": draft.target_kind,
-            "target_name": draft.target_name,
-            "base_revision": draft.base_revision,
-            "before_document": draft.before_document,
-            "after_document": draft.after_document,
-            "diff": draft.diff,
+            "target_kind": target_kind,
+            "target_name": target_name,
+            "base_revision": base_revision,
+            "before_document": before_document,
+            "after_document": after_document,
+            "diff": diff,
         },
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _content_hash(draft: ProposalDraft) -> str:
+    return compute_content_hash(
+        target_kind=draft.target_kind,
+        target_name=draft.target_name,
+        base_revision=draft.base_revision,
+        before_document=draft.before_document,
+        after_document=draft.after_document,
+        diff=draft.diff,
+    )
 
 
 def _normalize_text(value: object, field: str, limit: int) -> str:
@@ -1126,17 +1170,27 @@ def transition_correction(
         return _row_to_correction(updated)
 
 
+def _document_is_blank(text: str) -> bool:
+    return not "".join(ch for ch in text if unicodedata.category(ch) != "Cf").strip()
+
+
 def _check_utf8_bytes(value: object, field: str, max_bytes: int) -> str | None:
     if value is None:
         return None
     if type(value) is not str:
         raise ImprovementError("invalid_params", f"{field} must be a string")
     # Every UTF-8 character encodes to >= 1 byte, so reject huge strings in O(1).
-    if len(value) > max_bytes or len(value.encode("utf-8")) > max_bytes:
-        raise ImprovementError(
-            "field_too_large", f"{field} exceeds {max_bytes} UTF-8 bytes"
-        )
-    return value
+    if len(value) <= max_bytes:
+        try:
+            if len(value.encode("utf-8")) <= max_bytes:
+                return value
+        except UnicodeEncodeError:
+            raise ImprovementError(
+                "invalid_params", f"{field} must be valid UTF-8"
+            ) from None
+    raise ImprovementError(
+        "field_too_large", f"{field} exceeds {max_bytes} UTF-8 bytes"
+    )
 
 
 def validate_revision_documents(
@@ -1777,11 +1831,21 @@ def get_proposal(
                 """SELECT b.*, bi.proposal_revision
                    FROM improvement_batch_items bi
                    JOIN improvement_batches b ON b.id = bi.batch_id
-                   WHERE bi.proposal_id = ?
+                   WHERE bi.proposal_id = ? AND bi.proposal_revision = ?
                    ORDER BY b.id DESC
                    LIMIT 1""",
-                (row["id"],),
+                (row["id"], target_revision),
             ).fetchone()
+            if batch_row is None and revision is None:
+                batch_row = db.execute(
+                    """SELECT b.*, bi.proposal_revision
+                       FROM improvement_batch_items bi
+                       JOIN improvement_batches b ON b.id = bi.batch_id
+                       WHERE bi.proposal_id = ?
+                       ORDER BY b.id DESC
+                       LIMIT 1""",
+                    (row["id"],),
+                ).fetchone()
             if batch_row is not None:
                 batch_summary = {
                     "id": batch_row["public_id"],
@@ -1927,21 +1991,93 @@ def _corr_sort_key(row) -> tuple[datetime, int]:
     )
 
 
+def _match_revisable_proposals(db, selected):
+    """Map each selected evidence group to its unique `needs_revision` proposal, if any."""
+    if not (
+        selected
+        and _table_exists(db, "improvement_proposals")
+        and _table_exists(db, "improvement_proposal_revisions")
+        and _table_exists(db, "improvement_proposal_evidence")
+    ):
+        return [None for _ in selected]
+    nr_rows = db.execute(
+        """SELECT p.id, p.public_id, p.current_revision, r.target_kind
+           FROM improvement_proposals p
+           JOIN improvement_proposal_revisions r
+             ON r.proposal_id = p.id AND r.revision = p.current_revision
+           WHERE p.state = 'needs_revision'"""
+    ).fetchall()
+    if not nr_rows:
+        return [None for _ in selected]
+    nr_ids = [row["id"] for row in nr_rows]
+    marks = ",".join("?" for _ in nr_ids)
+    ev_rows = db.execute(
+        f"""SELECT e.proposal_id, e.proposal_revision, e.correction_id, c.state AS corr_state
+            FROM improvement_proposal_evidence e
+            JOIN improvement_corrections c ON c.id = e.correction_id
+            WHERE e.proposal_id IN ({marks})""",
+        nr_ids,
+    ).fetchall()
+    nr_by_id = {row["id"]: row for row in nr_rows}
+    ev_all: dict[int, set[int]] = {}
+    ev_active: dict[int, set[int]] = {}
+    for ev in ev_rows:
+        prop = nr_by_id.get(ev["proposal_id"])
+        if prop is None or ev["proposal_revision"] != prop["current_revision"]:
+            continue
+        ev_all.setdefault(ev["proposal_id"], set()).add(ev["correction_id"])
+        if ev["corr_state"] not in TERMINAL_CORRECTION_STATES:
+            ev_active.setdefault(ev["proposal_id"], set()).add(ev["correction_id"])
+
+    matches = []
+    claimed: set[int] = set()
+    for kind, _key, evidence in selected:
+        group_ids = {c["id"] for c in evidence}
+        overlapping = [
+            prop for prop in nr_rows if ev_all.get(prop["id"], set()) & group_ids
+        ]
+        if len(overlapping) == 1:
+            prop = overlapping[0]
+            pid = prop["id"]
+            active_ev = ev_active.get(pid, set())
+            if (
+                pid not in claimed
+                and prop["target_kind"] == kind
+                and active_ev
+                and active_ev <= group_ids
+            ):
+                claimed.add(pid)
+                matches.append(prop)
+                continue
+        matches.append(None)
+    return matches
+
+
+def _no_blocking_evidence(states: frozenset[str]) -> str:
+    # State names are closed, module-owned constants, not user input.
+    blocking = ", ".join(f"'{state}'" for state in sorted(states))
+    return f"""NOT EXISTS (SELECT 1 FROM improvement_proposal_evidence e
+               JOIN improvement_proposals p ON p.id=e.proposal_id
+               WHERE e.correction_id=c.id AND p.state IN ({blocking}))"""
+
+
 def _review_plan(db):
     if not _table_exists(db):
         return [], 0, 0, 0
     rows = db.execute(
-        """SELECT c.* FROM improvement_corrections c WHERE c.state='pending'
-           AND NOT EXISTS (SELECT 1 FROM improvement_proposal_evidence e
-               JOIN improvement_proposals p ON p.id=e.proposal_id
-               WHERE e.correction_id=c.id AND p.state NOT IN
-                 ('applied', 'failed', 'rolled_back', 'dismissed'))"""
+        f"""SELECT c.* FROM improvement_corrections c WHERE c.state='pending'
+           AND {_no_blocking_evidence(EVIDENCE_BLOCKING_PROPOSAL_STATES)}"""
     ).fetchall()
     selected, overflow, combined = _select_review_groups(rows)
+    revisable = _match_revisable_proposals(db, selected)
+    planned = [
+        (kind, key, evidence, revises)
+        for (kind, key, evidence), revises in zip(selected, revisable, strict=True)
+    ]
     excluded = db.execute(
         "SELECT count(*) FROM improvement_corrections WHERE state='pending'"
     ).fetchone()[0] - len(rows)
-    return selected, overflow, combined, excluded
+    return planned, overflow, combined, excluded
 
 
 def _select_review_groups(rows):
@@ -1983,6 +2119,10 @@ def prepare_review() -> dict[str, object]:
             {
                 "target_kind": kind,
                 "class_key": key,
+                "proposal_id": revises["public_id"] if revises is not None else None,
+                "proposal_revision": (
+                    revises["current_revision"] if revises is not None else None
+                ),
                 "corrections": [
                     {
                         "id": c["public_id"],
@@ -1994,7 +2134,7 @@ def prepare_review() -> dict[str, object]:
                     for c in evidence
                 ],
             }
-            for kind, key, evidence in selected
+            for kind, key, evidence, revises in selected
         ],
         "overflow_count": overflow,
         "excluded_active_corrections": excluded,
@@ -2275,14 +2415,19 @@ def prepare_batch(
         matched = _match_drafts(
             [
                 (kind, [c["public_id"] for c in evidence])
-                for kind, _, evidence in selected
+                for kind, _, evidence, _ in selected
             ],
             drafts,
         )
         view = _persist_batch(
             db,
             review,
-            zip(matched, (e for _, _, e in selected), strict=True),
+            [
+                (draft, evidence, revises)
+                for draft, (_, _, evidence, revises) in zip(
+                    matched, selected, strict=True
+                )
+            ],
             clean_summary,
             _utc_now(at),
         )
@@ -2302,11 +2447,14 @@ def prepare_batch(
 def _saved_selection(db, batch_id):
     grouped = {}
     for row in db.execute(
-        """SELECT bi.position, r.target_kind, c.public_id FROM improvement_batch_items bi
-           JOIN improvement_proposal_revisions r USING (proposal_id)
-           JOIN improvement_proposal_evidence e USING (proposal_id, proposal_revision)
-           JOIN improvement_corrections c ON c.id=e.correction_id
-           WHERE bi.batch_id=? AND r.revision=bi.proposal_revision""",
+        """SELECT bi.position, r.target_kind, c.public_id
+           FROM improvement_batch_items bi
+           JOIN improvement_proposal_revisions r
+             ON r.proposal_id = bi.proposal_id AND r.revision = bi.proposal_revision
+           JOIN improvement_proposal_evidence e
+             ON e.proposal_id = bi.proposal_id AND e.proposal_revision = bi.proposal_revision
+           JOIN improvement_corrections c ON c.id = e.correction_id
+           WHERE bi.batch_id=?""",
         (batch_id,),
     ):
         _, ids = grouped.setdefault(row["position"], (row["target_kind"], []))
@@ -2325,29 +2473,49 @@ def _batch_receipt(view, *, created, overflow=0, combined=0, excluded=0):
 
 
 def _persist_batch(db, review, selected, clean_summary, created_at):
-    created_proposals: list[int] = []
+    batch_proposals: list[tuple[int, int]] = []
     linked_corr_ids: set[int] = set()
-    for draft, corrs in selected:
+    for draft, corrs, revises in selected:
         initial_state: ProposalState = (
             "blocked_engine_feature" if draft.target_kind == "prompt" else "pending"
         )
-        placeholder = f"tmp-{uuid4().hex}"
-        pcur = db.execute(
-            """INSERT INTO improvement_proposals (
-                public_id, current_revision, state, created_at, updated_at, terminal_at
-            ) VALUES (?, 1, ?, ?, ?, NULL)""",
-            (placeholder, initial_state, created_at, created_at),
-        )
-        pid = pcur.lastrowid
-        public_id = f"IMP-{pid:03d}"
-        db.execute(
-            "UPDATE improvement_proposals SET public_id=? WHERE id=?",
-            (public_id, pid),
-        )
-        approval_command = (
-            f"approve {public_id} r1" if initial_state == "pending" else None
-        )
         content_hash = _content_hash(draft)
+        if revises is None:
+            placeholder = f"tmp-{uuid4().hex}"
+            pcur = db.execute(
+                """INSERT INTO improvement_proposals (
+                    public_id, current_revision, state, created_at, updated_at, terminal_at
+                ) VALUES (?, 1, ?, ?, ?, NULL)""",
+                (placeholder, initial_state, created_at, created_at),
+            )
+            pid = pcur.lastrowid
+            public_id = f"IMP-{pid:03d}"
+            db.execute(
+                "UPDATE improvement_proposals SET public_id=? WHERE id=?",
+                (public_id, pid),
+            )
+            revision = 1
+            from_state: str | None = None
+            detail_note = (
+                "Prepared inert prompt proposal (held pending engine overlay support)."
+                if initial_state == "blocked_engine_feature"
+                else "Prepared inert proposal in review batch."
+            )
+        else:
+            pid = revises["id"]
+            public_id = revises["public_id"]
+            old_rev = revises["current_revision"]
+            revision = old_rev + 1
+            from_state = "needs_revision"
+            detail_note = (
+                "Prepared revised inert prompt proposal (held pending engine overlay support)."
+                if initial_state == "blocked_engine_feature"
+                else "Prepared revised inert proposal in review batch."
+            )
+
+        approval_command = (
+            f"approve {public_id} r{revision}" if initial_state == "pending" else None
+        )
         db.execute(
             """INSERT INTO improvement_proposal_revisions (
                 proposal_id, revision, target_kind, target_name, title,
@@ -2355,9 +2523,10 @@ def _persist_batch(db, review, selected, clean_summary, created_at):
                 diff, base_revision, content_hash, risk, risk_notes,
                 checks_json, privacy_check, rollback_plan, approval_command,
                 created_at
-            ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'passed', ?, ?, ?)""",
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'passed', ?, ?, ?)""",
             (
                 pid,
+                revision,
                 draft.target_kind,
                 draft.target_name,
                 draft.title,
@@ -2380,23 +2549,29 @@ def _persist_batch(db, review, selected, clean_summary, created_at):
             db.execute(
                 """INSERT INTO improvement_proposal_evidence (
                     proposal_id, proposal_revision, correction_id
-                ) VALUES (?, 1, ?)""",
-                (pid, corr["id"]),
+                ) VALUES (?, ?, ?)""",
+                (pid, revision, corr["id"]),
             )
             linked_corr_ids.add(corr["id"])
-        detail_note = (
-            "Prepared inert prompt proposal (held pending engine overlay support)."
-            if initial_state == "blocked_engine_feature"
-            else "Prepared inert proposal in review batch."
-        )
+        if revises is not None:
+            updated = db.execute(
+                """UPDATE improvement_proposals
+                   SET current_revision=?, state=?, updated_at=?, terminal_at=NULL
+                   WHERE id=? AND current_revision=? AND state='needs_revision'""",
+                (revision, initial_state, created_at, pid, old_rev),
+            )
+            if updated.rowcount != 1:
+                raise ImprovementError(
+                    "conflict", "proposal state changed during revision"
+                )
         db.execute(
             """INSERT INTO improvement_transitions (
                 proposal_id, proposal_revision, actor, operator_event_id,
                 from_state, to_state, result, detail, created_at
-            ) VALUES (?, 1, 'agent', NULL, NULL, ?, 'done', ?, ?)""",
-            (pid, initial_state, detail_note, created_at),
+            ) VALUES (?, ?, 'agent', NULL, ?, ?, 'done', ?, ?)""",
+            (pid, revision, from_state, initial_state, detail_note, created_at),
         )
-        created_proposals.append(pid)
+        batch_proposals.append((pid, revision))
 
     if linked_corr_ids:
         ordered_ids = sorted(linked_corr_ids)
@@ -2410,7 +2585,7 @@ def _persist_batch(db, review, selected, clean_summary, created_at):
                 chunk,
             )
 
-    delivery_state: BatchDeliveryState = "pending" if created_proposals else "silent"
+    delivery_state: BatchDeliveryState = "pending" if batch_proposals else "silent"
     b_placeholder = f"tmp-{uuid4().hex}"
     bcur = db.execute(
         """INSERT INTO improvement_batches (
@@ -2435,12 +2610,12 @@ def _persist_batch(db, review, selected, clean_summary, created_at):
         "UPDATE improvement_batches SET public_id=? WHERE id=?",
         (batch_public_id, bid),
     )
-    for position, pid in enumerate(created_proposals, start=1):
+    for position, (pid, rev) in enumerate(batch_proposals, start=1):
         db.execute(
             """INSERT INTO improvement_batch_items (
                 batch_id, position, proposal_id, proposal_revision
             ) VALUES (?, ?, ?, ?)""",
-            (bid, position, pid, 1),
+            (bid, position, pid, rev),
         )
     stored_batch = db.execute(
         "SELECT * FROM improvement_batches WHERE id=?", (bid,)
@@ -2544,6 +2719,43 @@ def finalize_event_batch(db, event_id, *, message_id=None):
     )
 
 
+def _set_proposal_outcome(db, pid, revision, from_state, outcome, at):
+    """Settle a revision and reconcile its evidence in the caller's transaction."""
+    updated = db.execute(
+        """UPDATE improvement_proposals SET state=?, updated_at=?, terminal_at=?
+           WHERE id=? AND current_revision=? AND state=?""",
+        (
+            outcome,
+            at,
+            at if outcome in TERMINAL_PROPOSAL_STATES else None,
+            pid,
+            revision,
+            from_state,
+        ),
+    )
+    if updated.rowcount != 1:
+        raise ImprovementError(
+            "invalid_state", "proposal state changed during completion"
+        )
+    if outcome == "applied":
+        correction_state, terminal_at, blocking = "resolved", at, ACTIVE_PROPOSAL_STATES
+    elif outcome in ("failed", "needs_revision"):
+        correction_state, terminal_at, blocking = (
+            "pending",
+            None,
+            EVIDENCE_BLOCKING_PROPOSAL_STATES,
+        )
+    else:
+        return
+    db.execute(
+        f"""UPDATE improvement_corrections AS c SET state=?, terminal_at=?
+            WHERE state='linked' AND id IN (SELECT correction_id FROM improvement_proposal_evidence
+                WHERE proposal_id=? AND proposal_revision=?)
+            AND {_no_blocking_evidence(blocking)}""",
+        (correction_state, terminal_at, pid, revision),
+    )
+
+
 def _release_batch_evidence(db, batch_id, at):
     affected = db.execute(
         """SELECT p.id, p.current_revision, p.state
@@ -2553,10 +2765,7 @@ def _release_batch_evidence(db, batch_id, at):
         (batch_id,),
     ).fetchall()
     for pid, rev, state in affected:
-        db.execute(
-            "UPDATE improvement_proposals SET state='failed', updated_at=?, terminal_at=? WHERE id=?",
-            (at, at, pid),
-        )
+        _set_proposal_outcome(db, pid, rev, state, "failed", at)
         db.execute(
             """INSERT INTO improvement_transitions
                  (proposal_id, proposal_revision, actor, from_state, to_state, result, detail, created_at)
@@ -2564,12 +2773,1390 @@ def _release_batch_evidence(db, batch_id, at):
                        'Review ended without a committed message; evidence returned to pending.', ?)""",
             (pid, rev, state, at),
         )
-        db.execute(
-            """UPDATE improvement_corrections AS c SET state='pending', terminal_at=NULL
-               WHERE state='linked' AND id IN (SELECT correction_id FROM improvement_proposal_evidence
-                   WHERE proposal_id=? AND proposal_revision=?)
-               AND NOT EXISTS (SELECT 1 FROM improvement_proposal_evidence e
-                   JOIN improvement_proposals p ON p.id=e.proposal_id
-                   WHERE e.correction_id=c.id AND p.state NOT IN ('applied','failed','rolled_back','dismissed'))""",
-            (pid, rev),
+
+
+# ---- NM-265 S4: exact operator approval and memory-backed application ----
+
+
+@dataclass(frozen=True, slots=True)
+class _MemoryTargetPlan:
+    """Validated mapping from a memory proposal revision to one zeta memory op."""
+
+    operation: Literal["add", "update"]
+    kind: str
+    entry_id: str | None
+    before_content: str | None
+    content: str
+    base_revision: str
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryApprovalClaim:
+    """Committed `approved` claim awaiting pre-write checks and zeta Serve memory apply."""
+
+    proposal_db_id: int
+    proposal_id: str
+    revision: int
+    target_kind: str
+    target_name: str
+    content_hash: str
+    base_revision: str
+    operation: Literal["add", "update"]
+    memory_kind: str
+    memory_target: str | None
+    before_content: str | None
+    content: str
+    operator_event_id: str
+    audit_id: str | None
+    approved_transition_id: int
+    write_started_transition_id: int | None = None
+
+    @property
+    def expected_latest_transition_id(self) -> int:
+        return (
+            self.write_started_transition_id
+            if self.write_started_transition_id is not None
+            else self.approved_transition_id
         )
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryApprovalOutcome:
+    """Committed claim or idempotent replay."""
+
+    claim: MemoryApprovalClaim | None = None
+    replay_receipt: dict[str, object] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _MemoryApprovalRefusal:
+    """Refusal whose terminal transition committed before it left SQLite."""
+
+    code: str
+    detail: str
+
+
+@dataclass(frozen=True, slots=True)
+class _ApplyOutcome:
+    """Typed outcome of pre-write verification or zeta Serve memory write."""
+
+    outcome: Literal["applied", "needs_revision", "blocked", "failed"]
+    result: Literal["done", "stale", "failed", "unknown"]
+    error_code: str | None = None
+    detail: str = ""
+    memory_id: str | None = None
+    memory_revision: str | None = None
+    target_revision_after: str | None = None
+    reconcile_reason: str | None = None
+
+
+def parse_approval_command(raw_text: object) -> tuple[str, int, str]:
+    """Parse one exact standalone `approve IMP-<id> r<revision>` operator command.
+
+    Only surrounding ASCII edge whitespace (` `, `\\t`, `\\r`, `\\n`) is trimmed,
+    and matching is ASCII case-insensitive. Extra words, punctuation, quotes,
+    internal whitespace changes, non-ASCII spaces/letters, reply prefixes, links,
+    or second commands all fail closed.
+    """
+    if type(raw_text) is not str:
+        raise ImprovementError(
+            "approval_text_mismatch",
+            "active message is not an exact standalone approval command",
+        )
+    trimmed = raw_text.strip(_ASCII_EDGE_WS)
+    if not trimmed or not trimmed.isascii():
+        raise ImprovementError(
+            "approval_text_mismatch",
+            "active message is not an exact standalone approval command",
+        )
+    lowered = trimmed.lower()
+    match = _APPROVE_CMD_RE.fullmatch(lowered)
+    if match is None:
+        raise ImprovementError(
+            "approval_text_mismatch",
+            "active message is not an exact standalone approval command",
+        )
+    public_id = match.group(1).upper()
+    revision = int(match.group(2))
+    if lowered != f"approve {public_id} r{revision}".lower():
+        raise ImprovementError(
+            "approval_text_mismatch",
+            "active message is not an exact standalone approval command",
+        )
+    return public_id, revision, lowered
+
+
+def _normalize_memory_text(
+    value: object, field: str, *, allow_blank: bool = False
+) -> str:
+    if type(value) is not str:
+        raise ImprovementError("invalid_memory_target", f"{field} must be a string")
+    normalized = value.replace("\r\n", "\n").replace("\r", "\n")
+    if not allow_blank and _document_is_blank(normalized):
+        raise ImprovementError("content_blank", f"{field} cannot be blank")
+    if len(normalized.encode("utf-8")) > MAX_MEMORY_CONTENT_BYTES:
+        raise ImprovementError(
+            "content_too_long",
+            f"{field} exceeds {MAX_MEMORY_CONTENT_BYTES} UTF-8 bytes",
+        )
+    return normalized
+
+
+def _validate_memory_revision(
+    target_name: object,
+    *,
+    before_document: object,
+    after_document: object,
+    base_revision: object,
+    diff: object,
+) -> _MemoryTargetPlan:
+    """Validate exact hash inputs, and derive the normalized zeta write plan."""
+    before_document, after_document, _ = validate_revision_documents(
+        before_document=before_document, after_document=after_document, diff=diff
+    )
+    if type(base_revision) is not str or not _MEMORY_REVISION_RE.fullmatch(
+        base_revision
+    ):
+        raise ImprovementError(
+            "invalid_memory_target",
+            "memory proposal requires a 64-hex base_revision",
+        )
+    if (
+        type(target_name) is not str
+        or not 0 < len(target_name) <= MAX_TARGET_NAME_CHARS
+    ):
+        raise ImprovementError("invalid_memory_target", "invalid memory target_name")
+    for field, value in (
+        ("target_name", target_name),
+        ("base_revision", base_revision),
+    ):
+        if _has_secret(value):
+            raise ImprovementError(
+                "secret_detected", f"{field} holds a secret-like or sensitive value"
+            )
+    content = _normalize_memory_text(after_document, "after_document")
+
+    if target_name in MESSAGING_MEMORY_KINDS:
+        if before_document is not None:
+            raise ImprovementError(
+                "invalid_memory_target",
+                "add memory target must not include before_document",
+            )
+        return _MemoryTargetPlan(
+            operation="add",
+            kind=target_name,
+            entry_id=None,
+            before_content=None,
+            content=content,
+            base_revision=base_revision,
+        )
+
+    parts = target_name.split(":")
+    if len(parts) == 2 and parts[0] in MESSAGING_MEMORY_KINDS:
+        kind, entry_id = parts
+        if not _MEMORY_ENTRY_ID_RE.fullmatch(entry_id):
+            raise ImprovementError(
+                "invalid_memory_target", "invalid memory entry target id"
+            )
+        if before_document is None:
+            raise ImprovementError(
+                "invalid_memory_target",
+                "update memory target requires before_document",
+            )
+        before_content = _normalize_memory_text(
+            before_document, "before_document", allow_blank=True
+        )
+        return _MemoryTargetPlan(
+            operation="update",
+            kind=kind,
+            entry_id=entry_id,
+            before_content=before_content,
+            content=content,
+            base_revision=base_revision,
+        )
+
+    raise ImprovementError(
+        "invalid_memory_target",
+        "memory target_name must be a messaging kind or <kind>:<entry_id>",
+    )
+
+
+def _validate_audit_id(audit_id: object) -> str | None:
+    if audit_id is None:
+        return None
+    if type(audit_id) is not str or not 1 <= len(audit_id) <= 128:
+        raise ImprovementError("invalid_params", "invalid audit_id")
+    if not audit_id.isascii() or _has_secret(audit_id):
+        raise ImprovementError("invalid_params", "invalid audit_id")
+    return audit_id
+
+
+def _verify_operator_approval_event(
+    db, active_event: ActiveEvent | Delivery | None
+) -> tuple[str, str, str, int, str]:
+    """Verify the stored active event is a standalone operator command."""
+    from .main_thread import Delivery
+
+    event_id = _event_id(active_event)
+    try:
+        row = db.execute(
+            """SELECT id, channel, external_message_id, state, text
+               FROM main_thread_events WHERE id=?""",
+            (event_id,),
+        ).fetchone()
+    except sqlite3.OperationalError as exc:
+        if str(exc) != "no such table: main_thread_events":
+            raise
+        row = None
+    if row is None or row["state"] not in ACTIVE_EVENT_STATES:
+        raise ImprovementError("no_active_event", "active event is no longer running")
+    channel = row["channel"]
+    if channel not in OPERATOR_CHANNELS:
+        raise ImprovementError(
+            "not_operator_event",
+            "only an active web or iMessage event can approve an improvement proposal",
+        )
+    ext_id = row["external_message_id"] or ""
+    if isinstance(ext_id, str) and ext_id.startswith(_TAPBACK_EVENT_PREFIX):
+        raise ImprovementError(
+            "approval_text_mismatch",
+            "tapback events cannot approve a proposal; send one standalone command",
+        )
+    if isinstance(active_event, Delivery) and active_event.joined:
+        raise ImprovementError(
+            "joined_event_refused",
+            "joined iMessages cannot approve a proposal; send one standalone command",
+        )
+    if _table_exists(db, "main_thread_joins"):
+        joined = db.execute(
+            "SELECT 1 FROM main_thread_joins WHERE head_id=? OR event_id=? LIMIT 1",
+            (event_id, event_id),
+        ).fetchone()
+        if joined is not None:
+            raise ImprovementError(
+                "joined_event_refused",
+                "joined iMessages cannot approve a proposal; send one standalone command",
+            )
+
+    public_id, revision, lowered_cmd = parse_approval_command(row["text"])
+    return event_id, channel, public_id, revision, lowered_cmd
+
+
+def _approval_receipt(
+    *,
+    proposal_id: str,
+    revision: int,
+    state: str,
+    target_kind: str,
+    target_name: str,
+    operation: str,
+    memory_kind: str,
+    memory_id: str | None,
+    memory_revision: str | None,
+    target_revision_before: str | None,
+    target_revision_after: str | None,
+    operator_event_id: str | None,
+    audit_id: str | None,
+    transition_id: int,
+    activation_scope: str | None,
+    already_applied: bool,
+) -> dict[str, object]:
+    """Compact metadata-only receipt; never includes documents, diffs, or body text."""
+    return {
+        "proposal_id": proposal_id,
+        "revision": revision,
+        "state": state,
+        "target_kind": target_kind,
+        "target_name": target_name,
+        "operation": operation,
+        "memory_kind": memory_kind,
+        "memory_id": memory_id,
+        "memory_revision": memory_revision,
+        "target_revision_before": target_revision_before,
+        "target_revision_after": target_revision_after,
+        "operator_event_id": operator_event_id,
+        "audit_id": audit_id,
+        "transition_id": transition_id,
+        "activation_scope": activation_scope,
+        "already_applied": already_applied,
+    }
+
+
+def proposal_activity_event(
+    *,
+    proposal_id: str,
+    revision: int,
+    transition_id: int,
+    target_kind: str,
+    target_name: str,
+    state: str,
+    result: str,
+    occurred_at: str,
+    operator_event_id: str | None = None,
+    audit_id: str | None = None,
+    memory_id: str | None = None,
+    memory_revision: str | None = None,
+) -> dict[str, object]:
+    """Project one proposal lifecycle transition into strict metadata-only activity."""
+    if type(proposal_id) is not str or not _PROPOSAL_ID_RE.fullmatch(proposal_id):
+        raise ImprovementError("invalid_params", "invalid proposal id")
+    if type(revision) is not int or revision < 1:
+        raise ImprovementError("invalid_params", "invalid proposal revision")
+    if type(transition_id) is not int or transition_id < 1:
+        raise ImprovementError("invalid_params", "invalid transition id")
+    if type(target_kind) is not str or target_kind not in TARGET_KINDS:
+        raise ImprovementError("invalid_params", "invalid proposal target_kind")
+    if type(state) is not str or state not in PROPOSAL_STATES:
+        raise ImprovementError("invalid_params", "invalid proposal state")
+    if type(result) is not str or result not in TRANSITION_RESULTS:
+        raise ImprovementError("invalid_params", "invalid transition result")
+    safe_target_name = _normalize_line(
+        target_name, "target_name", MAX_TARGET_NAME_CHARS
+    )
+    iso_at = _parse_iso_utc(occurred_at, "occurred_at")
+    kind = "improvement_applied" if state == "applied" else "improvement_failed"
+    title = (
+        f"improvement {proposal_id} r{revision} applied ({target_kind})"
+        if state == "applied"
+        else f"improvement {proposal_id} r{revision} {state} ({target_kind})"
+    )
+    external_id = f"{kind}:{proposal_id}:r{revision}:{transition_id}"
+    extra: dict[str, str | int | bool | None] = {
+        "proposal_id": proposal_id,
+        "proposal_revision": revision,
+        "transition_id": transition_id,
+        "target_kind": target_kind,
+        "target_name": safe_target_name,
+        "state": state,
+        "result": result,
+        "operator_event_id": operator_event_id,
+        "audit_id": audit_id,
+        "memory_id": memory_id,
+        "memory_revision": memory_revision,
+    }
+    encoded_extra = json.dumps(extra, separators=(",", ":"), allow_nan=False)
+    if len(encoded_extra.encode("utf-8")) > MAX_ACTIVITY_EXTRA_BYTES:
+        raise ImprovementError(
+            "field_too_large", "activity lifecycle metadata exceeds allowed size"
+        )
+    check_texts = [title, external_id, encoded_extra] + [
+        value for value in extra.values() if isinstance(value, str)
+    ]
+    if any(_has_secret(text) for text in check_texts):
+        raise ImprovementError(
+            "secret_detected", "activity lifecycle metadata holds a secret-like value"
+        )
+    return {
+        "source": "agent",
+        "kind": kind,
+        "title": title,
+        "occurred_at": iso_at,
+        "external_id": external_id,
+        "extra": extra,
+    }
+
+
+def _reconcile_detail(
+    claim: MemoryApprovalClaim,
+    *,
+    reason: str,
+    after_rev: str | None = None,
+) -> str:
+    """Fixed metadata-only reconciliation note; never includes documents or body text."""
+    after_tag = after_rev[:12] if after_rev else "unknown"
+    target = claim.target_name[:96]
+    return (
+        f"reconcile: op={claim.operation} target={target} "
+        f"base={claim.base_revision[:12]} after={after_tag} "
+        f"reason={reason}; inspect memory before reconciling."
+    )
+
+
+def _event_is_active(db, event_id: str) -> bool:
+    if not _table_exists(db, "main_thread_events"):
+        return False
+    row = db.execute(
+        "SELECT state FROM main_thread_events WHERE id=?",
+        (event_id,),
+    ).fetchone()
+    return row is not None and row["state"] in ACTIVE_EVENT_STATES
+
+
+def _has_unknown_blocked(db, proposal_db_id: int, revision: int) -> bool:
+    return (
+        db.execute(
+            """SELECT 1 FROM improvement_transitions
+               WHERE proposal_id=? AND proposal_revision=?
+                 AND to_state='blocked' AND result='unknown'
+               LIMIT 1""",
+            (proposal_db_id, revision),
+        ).fetchone()
+        is not None
+    )
+
+
+def _is_pre_write_interrupted_approved(
+    db, latest, *, event_id: str, has_unknown_blocked: bool
+) -> bool:
+    """True iff `approved` is proven interrupted BEFORE write-started barrier committed."""
+    if has_unknown_blocked or latest is None:
+        return False
+    prev_ev = latest["operator_event_id"]
+    if (
+        latest["actor"] != "operator"
+        or latest["from_state"] not in ("pending", "blocked")
+        or latest["to_state"] != "approved"
+        or latest["result"] != "done"
+        or type(prev_ev) is not str
+        or not prev_ev
+        or prev_ev == event_id
+    ):
+        return False
+    return not _event_is_active(db, prev_ev)
+
+
+def _is_retryable_blocked(latest, *, has_unknown_blocked: bool) -> bool:
+    """True iff `blocked` came from a deterministic pre-write refusal (`result=failed`)."""
+    if has_unknown_blocked or latest is None:
+        return False
+    prev_ev = latest["operator_event_id"]
+    return (
+        latest["from_state"] == "approved"
+        and latest["to_state"] == "blocked"
+        and latest["actor"] == "system"
+        and latest["result"] == "failed"
+        and type(prev_ev) is str
+        and bool(prev_ev)
+    )
+
+
+def begin_memory_approval(
+    active_event: ActiveEvent | Delivery | None,
+    *,
+    audit_id: str | None = None,
+    at: datetime | None = None,
+) -> MemoryApprovalOutcome | _MemoryApprovalRefusal:
+    """Phase 1 (atomic SQLite): verify exact operator approval and claim `approved`.
+
+    - `pending -> approved` claims the current memory proposal revision.
+    - `blocked (result=failed)` is retryable ONLY on a fresh exact operator event
+      (`blocked -> approved`), re-verifying live target/CAS before apply.
+    - Interrupted `approved` is recoverable ONLY if definitively before the
+      write-started barrier and triggered by a fresh exact operator event after the
+      prior event is inactive (`approved -> blocked (failed)` + `blocked -> approved`).
+    - `blocked (result=unknown)` and write-started `approved` fail closed with
+      `outcome_unknown` and perform zero writes.
+    - Already-`applied` current revision returns the original terminal receipt
+      idempotently (`already_applied=True`) with zero DB writes.
+    """
+    clean_audit_id = _validate_audit_id(audit_id)
+    now = _utc_now(at)
+    with closing(connect("agent")) as db, transaction(db, write=True):
+        _ensure_schema(db)
+        event_id, _channel, public_id, parsed_rev, lowered_cmd = (
+            _verify_operator_approval_event(db, active_event)
+        )
+        prop = db.execute(
+            "SELECT * FROM improvement_proposals WHERE public_id=?",
+            (public_id,),
+        ).fetchone()
+        if prop is None:
+            raise ImprovementError("not_found", "improvement proposal not found")
+        if parsed_rev != prop["current_revision"]:
+            raise ImprovementError(
+                "stale_revision",
+                "proposal revision is stale; review the current revision before approving",
+            )
+        rev = db.execute(
+            """SELECT * FROM improvement_proposal_revisions
+               WHERE proposal_id=? AND revision=?""",
+            (prop["id"], parsed_rev),
+        ).fetchone()
+        if rev is None:
+            raise ImprovementError("not_found", "proposal revision not found")
+        if rev["target_kind"] != "memory":
+            raise ImprovementError(
+                "unsupported_target_kind",
+                "only memory proposals can be approved in this slice",
+            )
+        stored_cmd = rev["approval_command"]
+        expected_cmd = f"approve {public_id} r{parsed_rev}"
+        if (
+            type(stored_cmd) is not str
+            or not stored_cmd.isascii()
+            or stored_cmd != expected_cmd
+            or lowered_cmd != stored_cmd.lower()
+        ):
+            raise ImprovementError(
+                "approval_text_mismatch",
+                "stored approval command does not match this proposal revision",
+            )
+        state = prop["state"]
+        unknown_blocked = _has_unknown_blocked(db, prop["id"], parsed_rev)
+        latest = db.execute(
+            """SELECT * FROM improvement_transitions
+               WHERE proposal_id=? AND proposal_revision=?
+               ORDER BY id DESC LIMIT 1""",
+            (prop["id"], parsed_rev),
+        ).fetchone()
+
+        if state == "approved":
+            if not _is_pre_write_interrupted_approved(
+                db,
+                latest,
+                event_id=event_id,
+                has_unknown_blocked=unknown_blocked,
+            ):
+                raise ImprovementError(
+                    "outcome_unknown",
+                    "memory apply is already in progress or its outcome is unknown; inspect improvement.get and memory",
+                )
+            from_state = "blocked"
+            expected_db_state = "approved"
+            approve_detail = "Exact operator approval command verified (retry after pre-write interruption)."
+        elif state == "blocked":
+            if unknown_blocked or (
+                latest is not None and latest["result"] == "unknown"
+            ):
+                raise ImprovementError(
+                    "outcome_unknown",
+                    "prior memory apply outcome is unknown; inspect improvement.get and memory",
+                )
+            if not _is_retryable_blocked(latest, has_unknown_blocked=unknown_blocked):
+                raise ImprovementError(
+                    "invalid_state",
+                    "proposal is blocked and must be verified or revised before approval",
+                )
+            if latest["operator_event_id"] == event_id:
+                raise ImprovementError(
+                    "invalid_state",
+                    "proposal is blocked; send a fresh exact operator approval command to retry",
+                )
+            from_state = "blocked"
+            expected_db_state = "blocked"
+            approve_detail = "Exact operator approval command verified (retry after pre-write block)."
+        elif state == "needs_revision":
+            raise ImprovementError(
+                "conflict",
+                "proposal needs revision before it can be approved; review a new revision",
+            )
+        elif state not in ("pending", "applied"):
+            raise ImprovementError("invalid_state", "proposal is not pending approval")
+        else:
+            from_state = "pending"
+            expected_db_state = "pending"
+            approve_detail = "Exact operator approval command verified."
+
+        try:
+            plan = _validate_memory_revision(
+                rev["target_name"],
+                before_document=rev["before_document"],
+                after_document=rev["after_document"],
+                base_revision=rev["base_revision"],
+                diff=rev["diff"],
+            )
+            expected_hash = compute_content_hash(
+                target_kind="memory",
+                target_name=rev["target_name"],
+                base_revision=rev["base_revision"],
+                before_document=rev["before_document"],
+                after_document=rev["after_document"],
+                diff=rev["diff"],
+            )
+            stored_hash = rev["content_hash"]
+            if (
+                type(stored_hash) is not str
+                or not stored_hash.isascii()
+                or not secrets.compare_digest(stored_hash, expected_hash)
+            ):
+                raise ImprovementError(
+                    "content_hash_mismatch",
+                    "proposal content hash does not match stored revision documents",
+                )
+        except ImprovementError as exc:
+            if state != "pending":
+                raise
+            _set_proposal_outcome(db, prop["id"], parsed_rev, "pending", "failed", now)
+            db.execute(
+                """INSERT INTO improvement_transitions (
+                    proposal_id, proposal_revision, actor, operator_event_id,
+                    from_state, to_state, audit_id, result, detail, created_at
+                ) VALUES (?, ?, 'system', ?, 'pending', 'failed', ?, 'failed',
+                          'Stored memory proposal content failed validation.', ?)""",
+                (prop["id"], parsed_rev, event_id, clean_audit_id, now),
+            )
+            # Commit the terminal transition before reporting the refusal to the caller.
+            return _MemoryApprovalRefusal(exc.code, str(exc))
+
+        if state == "applied":
+            applied_row = db.execute(
+                """SELECT * FROM improvement_transitions
+                   WHERE proposal_id=? AND proposal_revision=?
+                     AND to_state='applied' AND result='done'
+                   ORDER BY id ASC LIMIT 1""",
+                (prop["id"], parsed_rev),
+            ).fetchone()
+            if (
+                applied_row is None
+                or not applied_row["memory_id"]
+                or not applied_row["memory_revision"]
+            ):
+                raise ImprovementError(
+                    "invalid_state", "applied proposal is missing its apply receipt"
+                )
+            return MemoryApprovalOutcome(
+                replay_receipt=_approval_receipt(
+                    proposal_id=public_id,
+                    revision=parsed_rev,
+                    state="applied",
+                    target_kind="memory",
+                    target_name=rev["target_name"],
+                    operation=plan.operation,
+                    memory_kind=plan.kind,
+                    memory_id=applied_row["memory_id"],
+                    memory_revision=applied_row["memory_revision"],
+                    target_revision_before=applied_row["target_revision_before"],
+                    target_revision_after=applied_row["target_revision_after"],
+                    operator_event_id=applied_row["operator_event_id"],
+                    audit_id=applied_row["audit_id"],
+                    transition_id=applied_row["id"],
+                    activation_scope=applied_row["activation_scope"],
+                    already_applied=True,
+                )
+            )
+
+        if state == "approved":
+            db.execute(
+                """INSERT INTO improvement_transitions (
+                    proposal_id, proposal_revision, actor, operator_event_id,
+                    from_state, to_state, target_revision_before, audit_id,
+                    result, detail, created_at
+                ) VALUES (?, ?, 'system', ?, 'approved', 'blocked', ?, ?, 'failed', ?, ?)""",
+                (
+                    prop["id"],
+                    parsed_rev,
+                    latest["operator_event_id"],
+                    plan.base_revision,
+                    latest["audit_id"],
+                    "Prior approval interrupted before memory write started.",
+                    now,
+                ),
+            )
+
+        approved_cur = db.execute(
+            """INSERT INTO improvement_transitions (
+                proposal_id, proposal_revision, actor, operator_event_id,
+                from_state, to_state, target_revision_before, audit_id,
+                result, detail, created_at
+            ) VALUES (?, ?, 'operator', ?, ?, 'approved', ?, ?, 'done', ?, ?)""",
+            (
+                prop["id"],
+                parsed_rev,
+                event_id,
+                from_state,
+                plan.base_revision,
+                clean_audit_id,
+                approve_detail,
+                now,
+            ),
+        )
+        updated = db.execute(
+            """UPDATE improvement_proposals
+               SET state='approved', updated_at=?, terminal_at=NULL
+               WHERE id=? AND current_revision=? AND state=?""",
+            (now, prop["id"], parsed_rev, expected_db_state),
+        )
+        if updated.rowcount != 1:
+            raise ImprovementError("conflict", "proposal state changed during approval")
+        return MemoryApprovalOutcome(
+            claim=MemoryApprovalClaim(
+                proposal_db_id=prop["id"],
+                proposal_id=public_id,
+                revision=parsed_rev,
+                target_kind="memory",
+                target_name=rev["target_name"],
+                content_hash=expected_hash,
+                base_revision=plan.base_revision,
+                operation=plan.operation,
+                memory_kind=plan.kind,
+                memory_target=plan.entry_id,
+                before_content=plan.before_content,
+                content=plan.content,
+                operator_event_id=event_id,
+                audit_id=clean_audit_id,
+                approved_transition_id=approved_cur.lastrowid,
+            )
+        )
+
+
+def mark_memory_write_started(
+    claim: MemoryApprovalClaim, *, at: datetime | None = None
+) -> MemoryApprovalClaim:
+    """Phase 2B (atomic SQLite): verify `approved` ownership and log write-started barrier.
+
+    Commits an append-only `approved -> approved (actor='system', result='unknown')`
+    transition immediately before `Memory.change(...)`. Any crash or cancellation
+    after this barrier leaves an explicit write-started fact so restart never
+    silently replays an unknown external write.
+    """
+    now = _utc_now(at)
+    with closing(connect("agent")) as db, transaction(db, write=True):
+        _ensure_schema(db)
+        row = db.execute(
+            """SELECT p.current_revision, p.state, r.content_hash
+               FROM improvement_proposals p
+               JOIN improvement_proposal_revisions r
+                 ON r.proposal_id=p.id AND r.revision=p.current_revision
+               WHERE p.id=?""",
+            (claim.proposal_db_id,),
+        ).fetchone()
+        latest = db.execute(
+            """SELECT id FROM improvement_transitions
+               WHERE proposal_id=? AND proposal_revision=?
+               ORDER BY id DESC LIMIT 1""",
+            (claim.proposal_db_id, claim.revision),
+        ).fetchone()
+        if (
+            row is None
+            or row["state"] != "approved"
+            or row["current_revision"] != claim.revision
+            or not secrets.compare_digest(row["content_hash"], claim.content_hash)
+            or latest is None
+            or latest["id"] != claim.approved_transition_id
+        ):
+            raise ImprovementError(
+                "conflict",
+                "proposal state or revision changed before memory write",
+            )
+        started_cur = db.execute(
+            """INSERT INTO improvement_transitions (
+                proposal_id, proposal_revision, actor, operator_event_id,
+                from_state, to_state, target_revision_before, audit_id,
+                result, detail, created_at
+            ) VALUES (?, ?, 'system', ?, 'approved', 'approved', ?, ?, 'unknown', ?, ?)""",
+            (
+                claim.proposal_db_id,
+                claim.revision,
+                claim.operator_event_id,
+                claim.base_revision,
+                claim.audit_id,
+                "Dispatched memory CAS write to zeta serve; outcome pending.",
+                now,
+            ),
+        )
+        return replace(claim, write_started_transition_id=started_cur.lastrowid)
+
+
+def finish_memory_approval(
+    claim: MemoryApprovalClaim,
+    *,
+    outcome: Literal["applied", "needs_revision", "blocked", "failed"],
+    result: Literal["done", "stale", "failed", "unknown"],
+    memory_id: str | None = None,
+    memory_revision: str | None = None,
+    target_revision_after: str | None = None,
+    detail: str = "",
+    at: datetime | None = None,
+) -> tuple[dict[str, object], dict[str, object]]:
+    """Phase 3 (atomic SQLite): transition `approved -> outcome` and project activity.
+
+    - `applied` requires `result='done'`, a valid `memory_id`, aligned
+      `memory_revision == target_revision_after`, and matching target on updates.
+    - `needs_revision` and `failed` return linked corrections to `pending` when no
+      other blocking active proposal references them.
+    - Identical replay of an already-recorded outcome is idempotent; conflicting
+      replay is refused with `invalid_state`.
+    """
+    if outcome not in ("applied", "needs_revision", "blocked", "failed"):
+        raise ImprovementError("invalid_params", "unsupported memory apply outcome")
+    if result not in ("done", "stale", "failed", "unknown"):
+        raise ImprovementError("invalid_params", "unsupported transition result")
+    if memory_id is not None and (
+        type(memory_id) is not str or not _MEMORY_ENTRY_ID_RE.fullmatch(memory_id)
+    ):
+        raise ImprovementError("invalid_params", "invalid memory_id")
+    if memory_revision is not None and (
+        type(memory_revision) is not str
+        or not _MEMORY_REVISION_RE.fullmatch(memory_revision)
+    ):
+        raise ImprovementError("invalid_params", "invalid memory_revision")
+    if target_revision_after is not None and (
+        type(target_revision_after) is not str
+        or not _MEMORY_REVISION_RE.fullmatch(target_revision_after)
+    ):
+        raise ImprovementError("invalid_params", "invalid target_revision_after")
+    if outcome == "applied":
+        if (
+            result != "done"
+            or memory_id is None
+            or memory_revision is None
+            or target_revision_after is None
+            or memory_revision != target_revision_after
+            or (claim.operation == "update" and memory_id != claim.memory_target)
+        ):
+            raise ImprovementError(
+                "invalid_params",
+                "applied memory outcome requires done result, valid memory_id, and aligned memory_revision",
+            )
+    else:
+        if memory_id is not None:
+            raise ImprovementError(
+                "invalid_params", "non-applied memory outcome must not record memory_id"
+            )
+        if outcome == "needs_revision" and result != "stale":
+            raise ImprovementError(
+                "invalid_params", "needs_revision outcome requires stale result"
+            )
+        if outcome == "failed" and result != "failed":
+            raise ImprovementError(
+                "invalid_params", "failed outcome requires failed result"
+            )
+        if outcome == "blocked" and result not in ("failed", "unknown"):
+            raise ImprovementError(
+                "invalid_params", "blocked outcome requires failed or unknown result"
+            )
+
+    safe_detail = _normalize_optional_text(detail, "detail", 300)
+    now = _utc_now(at)
+    activation_scope = "next_turn" if outcome == "applied" else None
+
+    with closing(connect("agent")) as db, transaction(db, write=True):
+        _ensure_schema(db)
+        prop = db.execute(
+            "SELECT * FROM improvement_proposals WHERE id=?",
+            (claim.proposal_db_id,),
+        ).fetchone()
+        if prop is None or prop["current_revision"] != claim.revision:
+            raise ImprovementError(
+                "invalid_state", "proposal revision changed before apply finished"
+            )
+        latest = db.execute(
+            """SELECT * FROM improvement_transitions
+               WHERE proposal_id=? AND proposal_revision=?
+               ORDER BY id DESC LIMIT 1""",
+            (claim.proposal_db_id, claim.revision),
+        ).fetchone()
+        if prop["state"] != "approved":
+            if (
+                latest is not None
+                and prop["state"] == outcome
+                and latest["to_state"] == outcome
+                and latest["result"] == result
+                and latest["operator_event_id"] == claim.operator_event_id
+                and latest["memory_id"] == memory_id
+                and latest["memory_revision"] == memory_revision
+                and latest["target_revision_after"] == target_revision_after
+            ):
+                receipt = _approval_receipt(
+                    proposal_id=claim.proposal_id,
+                    revision=claim.revision,
+                    state=outcome,
+                    target_kind=claim.target_kind,
+                    target_name=claim.target_name,
+                    operation=claim.operation,
+                    memory_kind=claim.memory_kind,
+                    memory_id=latest["memory_id"],
+                    memory_revision=latest["memory_revision"],
+                    target_revision_before=latest["target_revision_before"],
+                    target_revision_after=latest["target_revision_after"],
+                    operator_event_id=latest["operator_event_id"],
+                    audit_id=latest["audit_id"],
+                    transition_id=latest["id"],
+                    activation_scope=latest["activation_scope"],
+                    already_applied=(outcome == "applied"),
+                )
+                activity = proposal_activity_event(
+                    proposal_id=claim.proposal_id,
+                    revision=claim.revision,
+                    transition_id=latest["id"],
+                    target_kind=claim.target_kind,
+                    target_name=claim.target_name,
+                    state=outcome,
+                    result=result,
+                    occurred_at=latest["created_at"],
+                    operator_event_id=latest["operator_event_id"],
+                    audit_id=latest["audit_id"],
+                    memory_id=latest["memory_id"],
+                    memory_revision=latest["memory_revision"],
+                )
+                return receipt, activity
+            raise ImprovementError(
+                "invalid_state", "conflicting proposal completion replay"
+            )
+        if latest is None or latest["id"] != claim.expected_latest_transition_id:
+            raise ImprovementError(
+                "invalid_state",
+                "proposal approval claim is no longer the active in-flight claim",
+            )
+
+        cur = db.execute(
+            """INSERT INTO improvement_transitions (
+                proposal_id, proposal_revision, actor, operator_event_id,
+                from_state, to_state, target_revision_before, target_revision_after,
+                memory_id, memory_revision, activation_scope, audit_id,
+                result, detail, created_at
+            ) VALUES (?, ?, 'system', ?, 'approved', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                claim.proposal_db_id,
+                claim.revision,
+                claim.operator_event_id,
+                outcome,
+                claim.base_revision,
+                target_revision_after,
+                memory_id,
+                memory_revision,
+                activation_scope,
+                claim.audit_id,
+                result,
+                safe_detail,
+                now,
+            ),
+        )
+        transition_id = cur.lastrowid
+        _set_proposal_outcome(
+            db, claim.proposal_db_id, claim.revision, "approved", outcome, now
+        )
+
+        receipt = _approval_receipt(
+            proposal_id=claim.proposal_id,
+            revision=claim.revision,
+            state=outcome,
+            target_kind=claim.target_kind,
+            target_name=claim.target_name,
+            operation=claim.operation,
+            memory_kind=claim.memory_kind,
+            memory_id=memory_id,
+            memory_revision=memory_revision,
+            target_revision_before=claim.base_revision,
+            target_revision_after=target_revision_after,
+            operator_event_id=claim.operator_event_id,
+            audit_id=claim.audit_id,
+            transition_id=transition_id,
+            activation_scope=activation_scope,
+            already_applied=False,
+        )
+        activity = proposal_activity_event(
+            proposal_id=claim.proposal_id,
+            revision=claim.revision,
+            transition_id=transition_id,
+            target_kind=claim.target_kind,
+            target_name=claim.target_name,
+            state=outcome,
+            result=result,
+            occurred_at=now,
+            operator_event_id=claim.operator_event_id,
+            audit_id=claim.audit_id,
+            memory_id=memory_id,
+            memory_revision=memory_revision,
+        )
+        return receipt, activity
+
+
+async def _emit_activity_off_loop(
+    emit_activity: Callable[[dict[str, object]], object] | None,
+    payload: dict[str, object] | None,
+) -> None:
+    if emit_activity is None or payload is None:
+        return
+    try:
+        await asyncio.to_thread(emit_activity, payload)
+    except Exception as exc:  # noqa: BLE001 - activity failure never drops committed state
+        _LOG.warning(
+            "improvement lifecycle activity emit skipped: %s", type(exc).__name__
+        )
+
+
+async def _verify_live_memory_target(
+    claim: MemoryApprovalClaim, memory_client
+) -> _ApplyOutcome | None:
+    """Single pre-write live target/base verifier while proposal is `approved`.
+
+    Returns `None` when the live memory project and entry match `claim` exactly,
+    or a typed `_ApplyOutcome` (`needs_revision`, `blocked`, or `failed`).
+    `asyncio.CancelledError` propagates directly before the write-started barrier.
+    """
+    from .zeta_client import Problem
+
+    try:
+        overview = await memory_client.overview()
+    except Problem as exc:
+        if exc.code in ("memory_format", "invalid_kind", "invalid"):
+            return _ApplyOutcome(
+                outcome="failed",
+                result="failed",
+                error_code=exc.code,
+                detail="Memory project is not in the expected entry format.",
+            )
+        return _ApplyOutcome(
+            outcome="blocked",
+            result="failed",
+            error_code=exc.code,
+            detail="Memory engine unavailable before write; retry with a fresh exact approval command after recovery.",
+        )
+
+    overview_rev = overview.get("revision") if isinstance(overview, Mapping) else None
+    kinds = overview.get("kinds") if isinstance(overview, Mapping) else None
+    if (
+        not isinstance(overview_rev, str)
+        or not _MEMORY_REVISION_RE.fullmatch(overview_rev)
+        or not isinstance(kinds, list)
+    ):
+        return _ApplyOutcome(
+            outcome="blocked",
+            result="failed",
+            error_code="engine_unavailable",
+            detail="Memory overview reply was malformed before write; retry with a fresh exact approval command.",
+        )
+
+    if overview_rev != claim.base_revision:
+        return _ApplyOutcome(
+            outcome="needs_revision",
+            result="stale",
+            error_code="conflict",
+            detail="Memory changed since this proposal was drafted; review a new revision.",
+            target_revision_after=overview_rev,
+        )
+
+    kind_map = {
+        k["key"]: k
+        for k in kinds
+        if isinstance(k, Mapping) and isinstance(k.get("key"), str)
+    }
+    kind_bucket = kind_map.get(claim.memory_kind)
+    if kind_bucket is None:
+        return _ApplyOutcome(
+            outcome="failed",
+            result="failed",
+            error_code="invalid_kind",
+            detail="Target messaging memory kind is not present in the memory schema.",
+        )
+
+    if claim.operation == "update":
+        entries = kind_bucket.get("entries")
+        if not isinstance(entries, list) or not any(
+            isinstance(e, Mapping) and e.get("id") == claim.memory_target
+            for e in entries
+        ):
+            return _ApplyOutcome(
+                outcome="needs_revision",
+                result="stale",
+                error_code="conflict",
+                detail="Target memory entry no longer exists in this kind; review a new revision.",
+                target_revision_after=overview_rev,
+            )
+        try:
+            entry = await memory_client.entry(claim.memory_target)
+        except Problem as exc:
+            if exc.code == "not_found":
+                return _ApplyOutcome(
+                    outcome="needs_revision",
+                    result="stale",
+                    error_code="conflict",
+                    detail="Target memory entry was removed before apply; review a new revision.",
+                    target_revision_after=overview_rev,
+                )
+            return _ApplyOutcome(
+                outcome="blocked",
+                result="failed",
+                error_code=exc.code,
+                detail="Memory engine unavailable while verifying target entry before write; retry with a fresh exact approval command.",
+            )
+        if not isinstance(entry, Mapping):
+            return _ApplyOutcome(
+                outcome="blocked",
+                result="failed",
+                error_code="engine_unavailable",
+                detail="Memory entry reply was malformed before write; retry with a fresh exact approval command.",
+            )
+        live_body = entry.get("body")
+        live_kind = entry.get("kind")
+        truncated = entry.get("truncated")
+        if (
+            live_kind != claim.memory_kind
+            or truncated is not False
+            or type(live_body) is not str
+            or live_body.replace("\r\n", "\n").replace("\r", "\n")
+            != claim.before_content
+        ):
+            return _ApplyOutcome(
+                outcome="needs_revision",
+                result="stale",
+                error_code="conflict",
+                detail="Target memory entry changed since proposal was drafted; review a new revision.",
+                target_revision_after=overview_rev,
+            )
+
+    return None
+
+
+def _map_memory_write_outcome(
+    claim: MemoryApprovalClaim,
+    *,
+    written: object = None,
+    error: Exception | None = None,
+) -> _ApplyOutcome:
+    """Single typed mapper from zeta Serve `Memory.change` result/error to state outcome."""
+    if error is not None:
+        code = getattr(error, "code", None)
+        if code in ("memory_stale", "memory_rejected"):
+            return _ApplyOutcome(
+                outcome="needs_revision",
+                result="stale",
+                error_code="conflict",
+                detail="Zeta memory CAS conflict or target missing; review a new revision.",
+            )
+        if code in (
+            "secret_refused",
+            "content_blank",
+            "content_too_long",
+            "invalid_kind",
+            "invalid",
+            "memory_format",
+        ):
+            return _ApplyOutcome(
+                outcome="failed",
+                result="failed",
+                error_code=code,
+                detail="Zeta refused the memory change; nothing was saved.",
+            )
+        if code in ("memory_busy", "memory_unsupported", "memory_no_project"):
+            return _ApplyOutcome(
+                outcome="blocked",
+                result="failed",
+                error_code=code,
+                detail="Memory engine refused write before apply; retry with a fresh exact approval command.",
+            )
+        reason = code if isinstance(code, str) and code.isascii() else "engine_error"
+        return _ApplyOutcome(
+            outcome="blocked",
+            result="unknown",
+            error_code="outcome_unknown",
+            detail=_reconcile_detail(claim, reason=reason),
+            reconcile_reason=reason,
+        )
+
+    new_rev = written.get("revision") if isinstance(written, Mapping) else None
+    entry_id = written.get("entry_id") if isinstance(written, Mapping) else None
+    valid_rev = isinstance(new_rev, str) and bool(
+        _MEMORY_REVISION_RE.fullmatch(new_rev)
+    )
+    observed_rev = new_rev if valid_rev else None
+    if not valid_rev:
+        return _ApplyOutcome(
+            outcome="blocked",
+            result="unknown",
+            error_code="outcome_unknown",
+            detail=_reconcile_detail(claim, reason="invalid_revision"),
+            reconcile_reason="invalid_revision",
+        )
+    if (
+        claim.operation == "add" or claim.content != claim.before_content
+    ) and new_rev == claim.base_revision:
+        return _ApplyOutcome(
+            outcome="blocked",
+            result="unknown",
+            error_code="outcome_unknown",
+            detail=_reconcile_detail(
+                claim, reason="unchanged_revision", after_rev=observed_rev
+            ),
+            memory_revision=observed_rev,
+            target_revision_after=observed_rev,
+            reconcile_reason="unchanged_revision",
+        )
+    if entry_id is None:
+        return _ApplyOutcome(
+            outcome="blocked",
+            result="unknown",
+            error_code="outcome_unknown",
+            detail=_reconcile_detail(
+                claim, reason="missing_entry_id", after_rev=observed_rev
+            ),
+            memory_revision=observed_rev,
+            target_revision_after=observed_rev,
+            reconcile_reason="missing_entry_id",
+        )
+    if not isinstance(entry_id, str) or not _MEMORY_ENTRY_ID_RE.fullmatch(entry_id):
+        return _ApplyOutcome(
+            outcome="blocked",
+            result="unknown",
+            error_code="outcome_unknown",
+            detail=_reconcile_detail(
+                claim, reason="invalid_entry_id", after_rev=observed_rev
+            ),
+            memory_revision=observed_rev,
+            target_revision_after=observed_rev,
+            reconcile_reason="invalid_entry_id",
+        )
+    if claim.operation == "update" and entry_id != claim.memory_target:
+        return _ApplyOutcome(
+            outcome="blocked",
+            result="unknown",
+            error_code="outcome_unknown",
+            detail=_reconcile_detail(
+                claim, reason="mismatched_entry_id", after_rev=observed_rev
+            ),
+            memory_revision=observed_rev,
+            target_revision_after=observed_rev,
+            reconcile_reason="mismatched_entry_id",
+        )
+    return _ApplyOutcome(
+        outcome="applied",
+        result="done",
+        detail="Applied memory preference change via zeta serve.",
+        memory_id=entry_id,
+        memory_revision=new_rev,
+        target_revision_after=new_rev,
+    )
+
+
+async def _commit_apply_outcome(
+    claim: MemoryApprovalClaim,
+    mapped: _ApplyOutcome,
+    *,
+    emit_activity: Callable[[dict[str, object]], object] | None = None,
+    at: datetime | None = None,
+) -> dict[str, object]:
+    try:
+        receipt, activity = await asyncio.to_thread(
+            finish_memory_approval,
+            claim,
+            outcome=mapped.outcome,
+            result=mapped.result,
+            memory_id=mapped.memory_id,
+            memory_revision=mapped.memory_revision,
+            target_revision_after=mapped.target_revision_after,
+            detail=mapped.detail,
+            at=at,
+        )
+    except DatabaseBusy:
+        detail = _reconcile_detail(
+            claim,
+            reason="database_busy_on_finish",
+            after_rev=mapped.target_revision_after,
+        )
+        return {
+            "error": "outcome_unknown",
+            "read_after": "improvement.get",
+            "detail": detail,
+            "reconciliation": {
+                "proposal_id": claim.proposal_id,
+                "revision": claim.revision,
+                "state": "approved",
+                "result": "unknown",
+                "operation": claim.operation,
+                "target_name": claim.target_name,
+                "target_revision_before": claim.base_revision,
+                "target_revision_after": mapped.target_revision_after,
+                "operator_event_id": claim.operator_event_id,
+                "audit_id": claim.audit_id,
+                "transition_id": claim.write_started_transition_id,
+                "reason": "database_busy_on_finish",
+            },
+        }
+    await _emit_activity_off_loop(emit_activity, activity)
+    if mapped.outcome == "applied":
+        return receipt
+    reply: dict[str, object] = {
+        "error": mapped.error_code or "invalid_state",
+        "read_after": "improvement.get",
+        "detail": mapped.detail,
+    }
+    if mapped.result == "unknown":
+        reply["reconciliation"] = {
+            "proposal_id": claim.proposal_id,
+            "revision": claim.revision,
+            "state": mapped.outcome,
+            "result": mapped.result,
+            "operation": claim.operation,
+            "target_name": claim.target_name,
+            "target_revision_before": claim.base_revision,
+            "target_revision_after": mapped.target_revision_after,
+            "operator_event_id": claim.operator_event_id,
+            "audit_id": claim.audit_id,
+            "transition_id": receipt["transition_id"],
+            "reason": mapped.reconcile_reason or "unknown",
+        }
+    return reply
+
+
+async def approve_memory_proposal(
+    active_event: ActiveEvent | Delivery | None,
+    memory_client,
+    *,
+    audit_id: str | None = None,
+    emit_activity: Callable[[dict[str, object]], object] | None = None,
+    at: datetime | None = None,
+) -> dict[str, object]:
+    """Approve and apply one exact `memory` proposal via zeta Serve.
+
+    All blocking SQLite and activity calls execute off the event loop via
+    `asyncio.to_thread`. Zeta memory reads and CAS writes go strictly through
+    the existing `Memory` Serve controller interface.
+    """
+    from .zeta_client import Problem
+
+    # Phase 1: Atomic SQLite claim (`pending` / retryable `blocked` / pre-write `approved` -> `approved`).
+    try:
+        phase1 = await asyncio.to_thread(
+            begin_memory_approval, active_event, audit_id=audit_id, at=at
+        )
+    except ImprovementError as exc:
+        reply: dict[str, object] = {"error": exc.code, "detail": str(exc)}
+        if exc.code in ("conflict", "outcome_unknown", "stale_revision"):
+            reply["read_after"] = "improvement.get"
+        return reply
+    except DatabaseBusy as exc:
+        return {
+            "error": "database_busy",
+            "read_after": "improvement.get",
+            "detail": str(exc),
+        }
+
+    if isinstance(phase1, _MemoryApprovalRefusal):
+        return {"error": phase1.code, "detail": phase1.detail}
+    if phase1.replay_receipt is not None:
+        return phase1.replay_receipt
+    claim = phase1.claim
+    assert claim is not None
+
+    # Phase 2A: Live read-only target/base verification while `approved` (before write start).
+    pre_outcome = await _verify_live_memory_target(claim, memory_client)
+    if pre_outcome is not None:
+        return await _commit_apply_outcome(
+            claim, pre_outcome, emit_activity=emit_activity, at=at
+        )
+
+    # Phase 2B: Atomic SQLite write-started barrier right before external write RPC.
+    try:
+        claim = await asyncio.to_thread(mark_memory_write_started, claim, at=at)
+    except ImprovementError as exc:
+        return {
+            "error": exc.code,
+            "read_after": "improvement.get",
+            "detail": str(exc),
+        }
+    except DatabaseBusy:
+        return {
+            "error": "database_busy",
+            "read_after": "improvement.get",
+            "detail": "Database busy before memory write; inspect improvement.get.",
+        }
+
+    # Phase 2C: Execute zeta Serve CAS write using exact `claim.base_revision`.
+    try:
+        written = await memory_client.change(
+            claim.operation,
+            claim.base_revision,
+            claim.memory_target,
+            kind=(claim.memory_kind if claim.operation == "add" else None),
+            content=claim.content,
+        )
+    except Problem as exc:
+        mapped = _map_memory_write_outcome(claim, error=exc)
+    else:
+        mapped = _map_memory_write_outcome(claim, written=written)
+
+    # Phase 3: Atomically commit `approved -> outcome`, update evidence, emit activity.
+    return await _commit_apply_outcome(
+        claim, mapped, emit_activity=emit_activity, at=at
+    )

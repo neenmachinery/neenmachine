@@ -86,16 +86,19 @@ def test_generic_mcp_tools_describe_and_fail_closed(mcp, monkeypatch):
         ]
         message, *generic = definitions
         size = len(json.dumps(generic))
-        assert size < 2900 and (size + 3) // 4 <= 725
+        assert size < 3000 and (size + 3) // 4 <= 750
         assert len(json.dumps(message)) < 1200
         query, write, describe = [
             entry["inputSchema"]["properties"] for entry in generic
         ]
         reads, writes = query["resource"]["enum"], write["action"]["enum"]
-        assert len(reads) == 33 and len(writes) == 25
-        assert {"reply.react", "improvement.record", "improvement.propose"} <= set(
-            writes
-        )
+        assert len(reads) == 33 and len(writes) == 26
+        assert {
+            "reply.react",
+            "improvement.record",
+            "improvement.propose",
+            "improvement.approve",
+        } <= set(writes)
         assert {
             "person.list",
             "person.get",
@@ -370,6 +373,7 @@ def test_aux_job_has_only_private_zeta_state_and_exact_tools(monkeypatch):
     for term in (
         "improvement.record",
         "improvement.propose",
+        "improvement.approve",
         "improvement-review",
         "at most five inert proposals",
         "returns `message_text`",
