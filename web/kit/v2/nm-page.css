@@ -299,3 +299,60 @@ pre.diff .ctx { color: var(--c-dim); }
 .terminal .out { color: var(--c-dim); }
 .terminal .out.bad { color: var(--c-del); }
 .terminal .out.good { color: var(--c-add); }
+
+/* horizontal scroll cue on overflowing code/table scrollers: active only while content overflows to the right,
+   clears at the inline end, adapts automatically to light/dark themes, and leaves scrollbars intact. */
+@property --nm-scroll-cue {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+@keyframes nm-scroll-cue-x {
+  0%, 92% {
+    --nm-scroll-cue: 0.88;
+    mask-image: linear-gradient(#000, #000), linear-gradient(to left, rgb(0 0 0 / var(--nm-scroll-cue)), transparent 2.5rem);
+  }
+  99% {
+    --nm-scroll-cue: 0;
+    mask-image: linear-gradient(#000, #000), linear-gradient(to left, rgb(0 0 0 / var(--nm-scroll-cue)), transparent 2.5rem);
+  }
+  99.5%, 100% {
+    --nm-scroll-cue: 0;
+    mask-image: none;
+  }
+}
+@keyframes nm-scroll-cue-x-forced {
+  0%, 94% { border-inline-end-style: dashed; border-inline-end-color: Highlight; }
+  99.5%, 100% { border-inline-end-style: solid; border-inline-end-color: transparent; }
+}
+@keyframes nm-scroll-cue-x-forced-pre {
+  0%, 94% { border-inline-end-style: dashed; border-inline-end-color: Highlight; }
+  99.5%, 100% { border-inline-end-style: solid; border-inline-end-color: var(--c-line); }
+}
+@supports (animation-timeline: scroll(self inline)) {
+  @supports (mask-composite: subtract) {
+    @media (forced-colors: none) {
+      table.text, .scroll, pre {
+        mask-origin: border-box, padding-box;
+        mask-clip: no-clip, padding-box;
+        mask-repeat: repeat, no-repeat;
+        mask-composite: subtract;
+        animation: nm-scroll-cue-x 1s linear both;
+        animation-timeline: scroll(self inline);
+      }
+      /* keep keyboard focus rings inside the border box so masked scrollers never clip them */
+      :is(table.text, .scroll, pre):focus-visible { outline-offset: -2px; }
+    }
+  }
+  @media (forced-colors: active) {
+    pre {
+      animation: nm-scroll-cue-x-forced-pre 1s linear both;
+      animation-timeline: scroll(self inline);
+    }
+    table.text, .scroll, .codeblock pre {
+      border-inline-end: 2px solid transparent;
+      animation: nm-scroll-cue-x-forced 1s linear both;
+      animation-timeline: scroll(self inline);
+    }
+  }
+}

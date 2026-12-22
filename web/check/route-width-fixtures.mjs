@@ -90,7 +90,58 @@ const artifactResponses = {
   },
   ...Object.fromEntries(artifacts.flatMap((artifact, i) => [[`/artifacts/api/files/${artifact.id}`, artifact], [artifact.raw_url, { contentType: artifact.mime, body: formats[i][3] }]])),
 }
+const kitCss = await readFile(new URL('../kit/v2/nm-page.css', import.meta.url), 'utf8')
+const kitFontRegular = await readFile(new URL('../kit/v2/fonts/IoskeleyMono-Regular.woff2', import.meta.url))
+const kitFontMedium = await readFile(new URL('../kit/v2/fonts/IoskeleyMono-Medium.woff2', import.meta.url))
 const readerPath = `/width-fixture/${digest}.html`
+const readerHtml = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Archive migration fixture</title>
+  <link rel="stylesheet" href="/_kit/v2/nm-page.css">
+</head>
+<body>
+  <main class="page">
+    <header><h1>archive migration fixture</h1><p class="meta">kit v2 overflow fixture</p></header>
+    <table class="text" id="kit-table-wide" tabindex="0">
+      <caption>Table 1. Archive deployment</caption>
+      <thead><tr><th>Service</th><th>Route</th><th>Port</th><th>Status</th><th>Endpoint URL</th><th>Recommendation</th></tr></thead>
+      <tbody>
+        <tr><td>artifacts</td><td><code>/artifacts</code></td><td>8102</td><td>healthy</td><td>${url}/pages/scroll-cue-check</td><td>Keep unbroken report columns scrollable on mobile.</td></tr>
+        <tr><td>documents</td><td><code>/documents</code></td><td>8101</td><td>ready</td><td>${url}/vault/status-check</td><td>Verify snapshot integrity after restore drill.</td></tr>
+      </tbody>
+    </table>
+    <table class="text" id="kit-table-narrow">
+      <caption>Table 2. Fits</caption>
+      <thead><tr><th>Name</th><th>Port</th></tr></thead>
+      <tbody><tr><td>dashboard</td><td>8100</td></tr></tbody>
+    </table>
+    <div class="scroll" id="kit-scroll-wide" tabindex="0">
+      <table style="min-width:600px">
+        <thead><tr><th>Metric</th><th>Baseline</th><th>Current</th><th>Delta</th><th>Notes</th></tr></thead>
+        <tbody><tr><td>Latency</td><td>14 ms</td><td>11 ms</td><td>-3 ms</td><td>Measured on loopback</td></tr></tbody>
+      </table>
+    </div>
+    <div class="scroll" id="kit-scroll-narrow">
+      <table>
+        <thead><tr><th>Name</th><th>State</th></tr></thead>
+        <tbody><tr><td>caddy</td><td>up</td></tr></tbody>
+      </table>
+    </div>
+    <pre id="kit-pre-wrap"><code>${line}</code></pre>
+    <pre id="kit-pre-nowrap" style="white-space:pre" tabindex="0"><code>${line}</code></pre>
+    <div class="codeblock">
+      <div class="codebar"><span>snippet.ts</span><span>ts</span></div>
+      <pre id="kit-codeblock-pre" style="white-space:pre" tabindex="0"><code>${line}</code></pre>
+    </div>
+    <div class="scroll" id="kit-scroll-pre" tabindex="0">
+      <pre id="kit-pre-in-scroll" style="white-space:pre;width:max-content"><code>${line}</code></pre>
+    </div>
+  </main>
+</body>
+</html>`
 const section = `migration-section-${digest.slice(0, 46)}`
 const media = `migration-recording-${digest.slice(0, 44)}`
 const anchorLabels = [`section ${section}`, `${media} @ 1:12`]
@@ -103,7 +154,10 @@ const pages = {
   '/artifacts/api/pages': request => ({ json: (request.searchParams.has('q') ? [{ ...seriesPart, match: { at: null, snippet: [{ text: `Snapshot ${url}`, hit: true }] } }] : [seriesPart, secondPart]).map(part => ({ ...part, url: new URL(readerPath, request).href })) }),
   [`/artifacts/api/pages/${publication.id}`]: request => ({ json: { ...seriesPart, url: new URL(readerPath, request).href } }),
   '/artifacts/api/page-notes': { notes: [readerNote], next_after: 1, has_more: false, reset_required: false },
-  [readerPath]: { contentType: 'text/html', body: '<main><h1>archive migration fixture</h1></main>' },
+  [readerPath]: { contentType: 'text/html; charset=utf-8', body: readerHtml },
+  '/_kit/v2/nm-page.css': { contentType: 'text/css; charset=utf-8', headers: { 'access-control-allow-origin': 'null' }, body: kitCss },
+  '/_kit/v2/fonts/IoskeleyMono-Regular.woff2': { contentType: 'font/woff2', headers: { 'access-control-allow-origin': 'null' }, body: kitFontRegular },
+  '/_kit/v2/fonts/IoskeleyMono-Medium.woff2': { contentType: 'font/woff2', headers: { 'access-control-allow-origin': 'null' }, body: kitFontMedium },
 }
 const relay = Object.fromEntries(['messages', 'joins', 'machines', 'enrollment-tokens'].map(name => [`/relay/api/admin/${name}`, { items: [], next_cursor: null }]))
 const health = { '/api/machines': { machines: healthFixture().map(machine => ({ ...machine, name: `${machine.name} archive-${digest}` })) } }
@@ -437,7 +491,129 @@ async function inspect(page, fixture, viewport, engine) {
     const after = await position()
     if (after.some((left, i) => left !== 0 && left !== before[i])) findings.push({ assertion: 'horizontal wheel must not move scrollLeft' })
   }
+  if (fixture.label === 'pages-reader') await inspectKitScrollCue(page, viewport, engine, findings)
   return findings
+}
+
+async function inspectKitScrollCue(page, viewport, engine, findings) {
+  const handle = await page.locator('.page-reader iframe').elementHandle()
+  const frame = await handle?.contentFrame()
+  if (!frame) {
+    findings.push({ assertion: 'pages-reader iframe must load kit document' })
+    return
+  }
+  await frame.locator('#kit-table-wide').waitFor({ timeout: 3500 })
+  await frame.evaluate(async () => {
+    await document.fonts.ready
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  })
+  const runCheck = (forced) => frame.evaluate(async ({ forced, mobile }) => {
+    const raf2 = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    const ids = ['kit-table-wide', 'kit-table-narrow', 'kit-scroll-wide', 'kit-scroll-narrow', 'kit-pre-wrap', 'kit-pre-nowrap', 'kit-codeblock-pre', 'kit-scroll-pre', 'kit-pre-in-scroll']
+    for (const id of ids) {
+      const el = document.getElementById(id)
+      if (el) el.scrollLeft = 0
+    }
+    await raf2()
+    const issues = []
+    if (document.documentElement.scrollWidth > document.documentElement.clientWidth) {
+      issues.push({ assertion: 'kit document must not overflow horizontally', forced, scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth })
+    }
+    const wideTable = document.getElementById('kit-table-wide')
+    const narrowTable = document.getElementById('kit-table-narrow')
+    const wideStyle = getComputedStyle(wideTable)
+    if (wideStyle.display !== 'block' || wideStyle.containerType !== 'inline-size') {
+      issues.push({ assertion: 'table.text must keep block inline-size container', forced, display: wideStyle.display, containerType: wideStyle.containerType })
+    }
+    const cap = wideTable.querySelector('caption')?.getBoundingClientRect()
+    const head = wideTable.querySelector('thead')?.getBoundingClientRect()
+    if (!cap || !head || cap.width <= 0 || cap.height <= 0 || cap.bottom > head.top + 1) {
+      issues.push({ assertion: 'table.text caption must stay above thead', forced, cap: cap?.toJSON() ?? null, head: head?.toJSON() ?? null })
+    }
+    const narrowHead = narrowTable.querySelector('thead')?.getBoundingClientRect()
+    if (!narrowHead || narrowHead.width < narrowTable.clientWidth - 2) {
+      issues.push({ assertion: 'non-overflowing table.text must span container width', forced, theadWidth: narrowHead?.width ?? 0, clientWidth: narrowTable.clientWidth })
+    }
+    const hasCue = (el) => {
+      const s = getComputedStyle(el)
+      if (forced) {
+        return s.maskImage === 'none' && s.borderRightStyle === 'dashed' && parseFloat(s.borderRightWidth) >= 1 && s.borderRightColor !== 'rgba(0, 0, 0, 0)'
+      }
+      return s.maskImage !== 'none' && /gradient\(/i.test(s.maskImage)
+    }
+    const expectMobileOverflow = new Set(['kit-table-wide', 'kit-scroll-wide', 'kit-pre-nowrap', 'kit-codeblock-pre', 'kit-scroll-pre'])
+    for (const id of ids) {
+      const el = document.getElementById(id)
+      const overflows = el.scrollWidth > el.clientWidth + 1
+      if (mobile && overflows !== expectMobileOverflow.has(id)) {
+        issues.push({ assertion: 'unexpected mobile overflow fixture geometry', id, forced, overflows, clientWidth: el.clientWidth, scrollWidth: el.scrollWidth })
+      }
+      const startStyle = getComputedStyle(el)
+      if (startStyle.scrollbarWidth === 'none') {
+        issues.push({ assertion: 'kit scroller must not suppress scrollbars', id, forced, scrollbarWidth: startStyle.scrollbarWidth })
+      }
+      if (forced && startStyle.maskImage !== 'none') {
+        issues.push({ assertion: 'forced-colors must not apply mask fade', id, maskImage: startStyle.maskImage })
+      }
+      if (!overflows) {
+        if (hasCue(el)) issues.push({ assertion: 'non-overflowing scroller must not show right-edge scroll cue', id, forced, maskImage: startStyle.maskImage, borderRight: `${startStyle.borderRightWidth} ${startStyle.borderRightStyle} ${startStyle.borderRightColor}` })
+        continue
+      }
+      if (!hasCue(el)) {
+        issues.push({ assertion: 'overflowing scroller must show right-edge scroll cue at start', id, forced, maskImage: startStyle.maskImage, borderRight: `${startStyle.borderRightWidth} ${startStyle.borderRightStyle} ${startStyle.borderRightColor}` })
+        continue
+      }
+      const startClientWidth = el.clientWidth
+      el.scrollLeft = el.scrollWidth
+      await raf2()
+      const endStyle = getComputedStyle(el)
+      if (el.scrollLeft <= 0 || hasCue(el)) {
+        issues.push({ assertion: 'right-edge scroll cue must clear when scrolled to end', id, forced, scrollLeft: el.scrollLeft, maskImage: endStyle.maskImage, borderRight: `${endStyle.borderRightWidth} ${endStyle.borderRightStyle} ${endStyle.borderRightColor}` })
+      }
+      if (el.clientWidth !== startClientWidth) {
+        issues.push({ assertion: 'clearing scroll cue must not shift clientWidth', id, forced, startClientWidth, endClientWidth: el.clientWidth })
+      }
+      if (forced && id === 'kit-pre-nowrap' && endStyle.borderRightStyle !== 'solid') {
+        issues.push({ assertion: 'forced-colors pre must keep solid border at scroll end', id, borderRight: `${endStyle.borderRightWidth} ${endStyle.borderRightStyle} ${endStyle.borderRightColor}` })
+      }
+      el.scrollLeft = 0
+      await raf2()
+      if (!hasCue(el)) {
+        issues.push({ assertion: 'right-edge scroll cue must return when scrolled back to start', id, forced, maskImage: getComputedStyle(el).maskImage })
+      }
+    }
+    return issues
+  }, { forced, mobile: viewport.width === 390 })
+
+  findings.push(...await runCheck(false))
+  if (viewport.width === 390) {
+    const table = frame.locator('#kit-table-wide')
+    await table.press('ArrowRight')
+    await table.press('ArrowRight')
+    await frame.waitForFunction(() => document.getElementById('kit-table-wide').scrollLeft > 0, undefined, { timeout: 1000 }).catch(() => {})
+    const kbd = await frame.evaluate(() => {
+      const el = document.getElementById('kit-table-wide')
+      const style = getComputedStyle(el)
+      const scrolled = el.scrollLeft
+      const focusVisible = el.matches(':focus-visible')
+      el.scrollLeft = 0
+      return { focused: document.activeElement === el, focusVisible, outlineStyle: style.outlineStyle, outlineWidth: style.outlineWidth, scrolled }
+    })
+    if (!kbd.focused || kbd.scrolled <= 0 || (kbd.focusVisible && (kbd.outlineStyle === 'none' || parseFloat(kbd.outlineWidth) < 2))) {
+      findings.push({ assertion: 'table.text must keep keyboard focus, visible outline, and ArrowRight scrolling', ...kbd })
+    }
+    await page.emulateMedia({ forcedColors: 'active' })
+    try {
+      const forcedActive = await frame.evaluate(() => matchMedia('(forced-colors: active)').matches)
+      if (forcedActive) {
+        findings.push(...await runCheck(true))
+      } else if (engine === 'chromium') {
+        findings.push({ assertion: 'chromium must activate forced-colors emulation' })
+      }
+    } finally {
+      await page.emulateMedia({ forcedColors: 'none' })
+    }
+  }
 }
 
 export async function stubBoardWatch(page) {
