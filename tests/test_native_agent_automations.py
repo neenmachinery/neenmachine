@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from nm_core.cron import parse_cron
 from nm_core.db import connect, transaction
-from nm_svc_agent import automations, watchers
+from nm_svc_agent import automations, personal_manager, watchers
 
 DAILY = parse_cron("0 8 * * *")
 WEEKLY_REVIEW = parse_cron("0 9 * * 1")
@@ -29,6 +29,7 @@ def store(monkeypatch):
     monkeypatch.setenv("NM_TZ", "America/Toronto")
     watchers.initialize()
     automations.initialize()
+    personal_manager.initialize()
 
 
 def local(text):
@@ -227,6 +228,7 @@ def test_builtin_keeps_an_existing_watcher_of_the_same_name(store):
         ({"source": "github", "kind": "ci_failed"}, "failure-alerts-ci"),
         ({"source": "github", "kind": "ci_fixed"}, "failure-alerts-ci"),
         ({"source": "agent", "kind": "account_low"}, "failure-alerts-accounts"),
+        ({"source": "agent", "kind": "personal_reminder"}, "personal-reminders"),
         ({"source": "schedule", "kind": "morning-brief"}, "morning-brief"),
         (
             {"source": "schedule", "kind": "improvement-review"},

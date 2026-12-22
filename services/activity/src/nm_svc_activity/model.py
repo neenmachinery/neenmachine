@@ -53,6 +53,7 @@ INGEST_KINDS = {
     "schedule": ("morning-brief", "improvement-review"),
     "agent": (
         "account_low",
+        "personal_reminder",
         "improvement_batch_ready",
         "improvement_applied",
         "improvement_failed",
