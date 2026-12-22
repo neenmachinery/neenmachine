@@ -54,6 +54,13 @@ test("a write during the owner's own pending write builds on it, and is a push i
 test("a write folded into the owner's pending push keeps that push's state", () => {
   const pushed = { ...idle, pending: at('/artifacts?folder=f2', 'k2', { finderPath: ['f1', 'f2'] }), own: { href: '/artifacts?folder=f2', push: true } }
   expect(plan(pushed, { q: 'a' })).toEqual({ to: '/artifacts?folder=f2&q=a', push: true, state: { finderPath: ['f1', 'f2'] } })
+  expect(plan(pushed, { q: 'a' }, { push: true })).toEqual({ to: '/artifacts?folder=f2&q=a', push: true, state: { finderPath: ['f1', 'f2'] } })
+})
+
+test("a write folded into the owner's pending push that returns to the shown URL replaces without copying push state", () => {
+  const pushed = { ...idle, pending: at('/tasks?view=active&id=A-2', 'k2', { focus: 'A-2' }), own: { href: '/tasks?view=active&id=A-2', push: true } }
+  expect(plan(pushed, { id: 'A-1' })).toEqual({ to: '/tasks?view=active&id=A-1', push: false, state: { from: 'switcher' } })
+  expect(plan(pushed, { id: 'A-1' }, { push: true })).toEqual({ to: '/tasks?view=active&id=A-1', push: false, state: { from: 'switcher' } })
 })
 
 test('a write that does not name q carries the typed search, dropping the params the box drops unless it sets them (NM-163)', () => {
@@ -77,11 +84,13 @@ test("a commit the owner did not write resets the box to the URL's q and cancels
   }
   const router = createMemoryRouter([{ path: '/tasks', Component: Page }], { initialEntries: ['/tasks?q=a'] })
   doc.defaultView = { event: undefined, document: doc, HTMLIFrameElement: class {}, history: { get state() { return { key: router.state.location.key } } } }
+  const hadWindow = Object.prototype.hasOwnProperty.call(globalThis, 'window')
   const restore = replaceGlobals({ window: doc.defaultView, IS_REACT_ACT_ENVIRONMENT: true })
-  const root = createRoot(container as unknown as Element)
+  let root: ReturnType<typeof createRoot> | undefined
   try {
+    root = createRoot(container as unknown as Element)
     attachRouter(router)
-    await act(async () => root.render(createElement(RouterProvider, { router })))
+    await act(async () => root!.render(createElement(RouterProvider, { router })))
     await act(async () => type('abc'))
     expect(shown).toBe('abc')
     // A link to the same page: the box shows its q, and the typed text (with its drop of id) is never written.
@@ -90,8 +99,15 @@ test("a commit the owner did not write resets the box to the URL's q and cancels
     await act(() => new Promise((resolve) => setTimeout(resolve, 400)))
     expect(router.state.location.search).toBe('?q=zz&id=7')
   } finally {
-    await act(async () => root.unmount())
-    router.dispose()
-    restore()
+    try {
+      if (root) await act(async () => root!.unmount())
+    } finally {
+      try {
+        router.dispose()
+      } finally {
+        restore()
+      }
+    }
   }
+  expect(Object.prototype.hasOwnProperty.call(globalThis, 'window')).toBe(hadWindow)
 })

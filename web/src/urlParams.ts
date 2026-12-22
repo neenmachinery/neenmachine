@@ -77,7 +77,10 @@ export function planWrite({ entry, location, pending, own }: Snapshot, changes: 
   }
   const to = hrefOf({ pathname: at.pathname, search: applyChanges(new URLSearchParams(at.search), all).toString() })
   const push = !!(how.push || mine?.push) && to !== hrefOf(location)
-  return { to, push, state: 'state' in how ? how.state : push && !mine?.push ? undefined : at.state }
+  const state = 'state' in how ? how.state
+    : push ? (mine?.push ? at.state : undefined)
+    : mine?.push ? location.state : at.state
+  return { to, push, state }
 }
 
 // Once, in main.tsx, right after the router is made.

@@ -8,16 +8,17 @@ const fix = `writes URL params outside ${owner}. use setUrlParams(changes, { pus
 const patterns = [
   /\buseSearchParams\b/g,
   /\bhistory\s*\.\s*(?:pushState|replaceState)\b/g,
-  /\blocation\s*\.\s*(?:search|href|hash)\s*=(?!=)/g,
+  /\blocation\s*\.\s*(?:search|href|hash)\s*\+?=(?!=)/g,
   /\blocation\s*\.\s*replace\s*\(/g,
   /\bnavigation\s*\.\s*(?:navigate|reload)\b/g,
   /\b(?:window|document)\s*\.\s*location\s*=(?!=)/g,
-  // navigate('?…'), navigate(`${pathname}?…`), <Link to="?…">: a target built on this page's URL.
-  /\b(?:navigate\s*\(|to=\{?)\s*[`'"](?:\?|\$\{(?:location\.)?pathname\})/g,
+  /(?<!\b(?:const|let|var)\s+)(?<!\.\s*)\blocation\s*=(?!=)/g,
+  // navigate('?…'), navigate('./?…'), navigate(`${pathname}?…`), <Link to="?…">: a target built on this page's URL.
+  /\b(?:navigate\s*\(|to=\{?)\s*[`'"](?:(?:\.\/?)?\?|\$\{(?:(?:window\.)?location\.)?pathname\})/g,
   // navigate(pathname + '?…'): the same, concatenated.
-  /\b(?:navigate\s*\(|to=\{)\s*(?:location\.)?pathname\s*\+\s*[`'"]\?/g,
+  /\b(?:navigate\s*\(|to=\{)\s*(?:(?:window\.)?location\.)?pathname\s*\+\s*[`'"]\?/g,
   // navigate('/x' + location.search), to={`/x${searchParams}`}: a target that carries this page's search.
-  /\b(?:navigate\s*\(|to=\{)[^;)]*\b(?:location\.search|searchParams)\b/g,
+  /\b(?:navigate\s*\(|to=\{)[^;)}\n]*\b(?:location\.search|searchParams)\b/g,
   // navigate({ search }), to={{ search: … }}: an object target with a search, over any number of lines.
   /\b(?:navigate\s*\(|to=\{)\s*\{[^}]*\bsearch\b\s*[:,}]/g,
 ]
@@ -66,6 +67,11 @@ test.each([
   ["window.location = '?q=a'"],
   ['document.location = url'],
   ['window.location.href = "?q=a"'],
+  ['location.search += "&q=a"'],
+  ["navigate('.?q=a')"],
+  ["navigate('./?q=a')"],
+  ['navigate(`${window.location.pathname}?q=a`)'],
+  ["location = '?q=a'"],
 ])('catches %j', (source) => {
   expect(urlWrites(source, 'src/x.ts')).toHaveLength(1)
 })
@@ -84,6 +90,8 @@ test.each([
   ["navigate(pathname + '/edit')"],
   ['if (window.location === here) go()'],
   ['const location = useLocation()'],
+  ['<Link to={href}>x</Link>\nconst x = searchParams.get("q")'],
+  ['<Link to={href}>{searchParams.get("q")}</Link>'],
 ])('ignores %j', (source) => {
   expect(urlWrites(source, 'src/x.ts')).toEqual([])
 })
