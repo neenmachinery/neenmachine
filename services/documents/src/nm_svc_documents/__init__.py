@@ -82,6 +82,7 @@ from .ocr import (
     MAX_OCR_PAGES,
     MAX_OUTPUT_CHARS,
     OCR_ALLOWED_MIMES,
+    CancellableOCRBackend,
     FakeOCRBackend,
     OCRBackend,
     OCRResult,
@@ -90,6 +91,7 @@ from .ocr import (
     SubprocessOCRBackend,
     UnsupportedPlatformOCRBackend,
     default_ocr_backend,
+    is_cancellable_ocr_backend,
     parse_and_validate_wire_response,
     run_ocr_subprocess,
 )
@@ -102,8 +104,10 @@ from .processor import (
 from .runner import (
     DEFAULT_ERROR_BACKOFF_SECONDS,
     DEFAULT_POLL_INTERVAL_SECONDS,
+    DEFAULT_STOP_TIMEOUT_SECONDS,
     MAX_ERROR_BACKOFF_SECONDS,
     MAX_POLL_INTERVAL_SECONDS,
+    MAX_STOP_TIMEOUT_SECONDS,
     ProcessingRunner,
 )
 from .store import (
@@ -154,6 +158,7 @@ __all__ = [
     "DATA_FIELDS",
     "DEFAULT_ERROR_BACKOFF_SECONDS",
     "DEFAULT_POLL_INTERVAL_SECONDS",
+    "DEFAULT_STOP_TIMEOUT_SECONDS",
     "DEFAULT_TIMEOUT_SECONDS",
     "DOCUMENT_STATES",
     "GCM_TAG_BYTES",
@@ -181,6 +186,7 @@ __all__ = [
     "MAX_OUTPUT_CHARS",
     "MAX_POLL_INTERVAL_SECONDS",
     "MAX_QUERY_BYTES",
+    "MAX_STOP_TIMEOUT_SECONDS",
     "NONCE_BYTES",
     "OCR_ALLOWED_MIMES",
     "OCR_CHILD_ERROR_CODES",
@@ -200,6 +206,7 @@ __all__ = [
     "WORKER_ERROR_CODES",
     "WRAPPED_DEK_BYTES",
     "WRAP_KEY_CONTEXT",
+    "CancellableOCRBackend",
     "ClaimedJob",
     "ClassifierFn",
     "DarwinKeychainAdapter",
@@ -261,6 +268,7 @@ __all__ = [
     "init_vault_key",
     "inspect_db_state",
     "inspect_vault",
+    "is_cancellable_ocr_backend",
     "is_retryable_error_code",
     "make_aad",
     "parse_and_validate_wire_response",

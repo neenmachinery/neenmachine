@@ -30,8 +30,10 @@ from nm_core.errors import SafeError
 from nm_svc_documents import (
     DEFAULT_ERROR_BACKOFF_SECONDS,
     DEFAULT_POLL_INTERVAL_SECONDS,
+    DEFAULT_STOP_TIMEOUT_SECONDS,
     MAX_JOB_ATTEMPTS,
     RECOVERY_ERROR_CODE,
+    CancellableOCRBackend,
     DocumentProcessor,
     DocumentStore,
     FakeOCRBackend,
@@ -43,11 +45,14 @@ from nm_svc_documents import (
     ProcessingRunner,
     SubprocessOCRBackend,
     UnsupportedPlatformKeyAdapter,
+    UnsupportedPlatformOCRBackend,
     VaultError,
     VaultNotReadyError,
+    is_cancellable_ocr_backend,
     run_ocr_subprocess,
 )
 from nm_svc_documents.ocr import WIRE_SCHEMA_VERSION
+from nm_svc_documents.rules import classify_pages
 
 INTAKE_URL = "/documents/api/documents"
 
@@ -128,6 +133,54 @@ if mode == "block_with_descendants":
     raise SystemExit(0)
 
 if mode == "ok_passport":
+    payload = {
+        "schema_version": 1,
+        "mime": "application/pdf",
+        "page_count": 1,
+        "pages": [
+            {
+                "page_number": 1,
+                "source": "embedded",
+                "text": spec["text"],
+                "confidence": 1.0,
+                "elapsed_ms": 2.0,
+            }
+        ],
+        "text": spec["text"],
+        "truncated": False,
+        "elapsed_ms": 3.0,
+        "peak_rss_mb": 20.0,
+        "backend": "pyobjc",
+    }
+    sys.stdout.write(json.dumps(payload) + "\n")
+    sys.stdout.flush()
+    raise SystemExit(0)
+
+if mode == "ok_passport_with_live_descendants":
+    gc_script = (
+        "import signal, subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "ggc = subprocess.Popen(\n"
+        "    [sys.executable, '-c', 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'],\n"
+        "    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL\n"
+        ")\n"
+        "Path(sys.argv[1]).write_text(str(ggc.pid), encoding='utf-8')\n"
+        "time.sleep(60)\n"
+    )
+    gc = subprocess.Popen(
+        [sys.executable, "-c", gc_script, spec["great_grandchild_pid_file"]],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    Path(spec["grandchild_pid_file"]).write_text(str(gc.pid), encoding="utf-8")
+    ggc_path = Path(spec["great_grandchild_pid_file"])
+    deadline = time.monotonic() + 5.0
+    while not ggc_path.exists() or not ggc_path.read_text(encoding="utf-8").strip():
+        if time.monotonic() > deadline:
+            break
+        time.sleep(0.01)
     payload = {
         "schema_version": 1,
         "mime": "application/pdf",
@@ -251,6 +304,21 @@ def _checkpoint_db_bytes(db_path: Path) -> bytes:
     return bytes(buf)
 
 
+def _non_daemon_runner_threads() -> list[threading.Thread]:
+    return [t for t in _runner_threads() if not t.daemon]
+
+
+def _assert_blob_clean(blob: bytes, needles: tuple[bytes, ...]) -> None:
+    lowered = blob.lower()
+    for needle in needles:
+        assert needle not in blob
+        assert needle.lower() not in lowered
+
+
+def _is_client_log(name: str) -> bool:
+    return name in ("httpx2", "httpcore") or name.startswith(("httpx2.", "httpcore."))
+
+
 def _assert_no_canaries(
     *,
     caplog: pytest.LogCaptureFixture | None = None,
@@ -260,30 +328,27 @@ def _assert_no_canaries(
     needles = (*ALL_CANARIES, *extra)
     if caplog is not None:
         server_records = [
-            rec.getMessage()
-            for rec in caplog.records
-            if not (
-                rec.name == "httpx2"
-                or rec.name.startswith("httpx2.")
-                or rec.name == "httpcore"
-                or rec.name.startswith("httpcore.")
-            )
+            rec.getMessage() for rec in caplog.records if not _is_client_log(rec.name)
         ]
-        blob = "\n".join(server_records).encode("utf-8")
-        for needle in needles:
-            assert needle not in blob
-            assert needle.lower() not in blob.lower()
+        _assert_blob_clean("\n".join(server_records).encode("utf-8"), needles)
     service_log = log_dir() / "documents.log"
     if service_log.exists():
-        log_blob = service_log.read_bytes()
-        for needle in needles:
-            assert needle not in log_blob
-            assert needle.lower() not in log_blob.lower()
+        _assert_blob_clean(service_log.read_bytes(), needles)
     if db_path is not None and db_path.exists():
-        db_blob = _checkpoint_db_bytes(db_path)
-        for needle in needles:
-            assert needle not in db_blob
-            assert needle.lower() not in db_blob.lower()
+        _assert_blob_clean(_checkpoint_db_bytes(db_path), needles)
+
+
+class _CancellableTestOCR:
+    """Minimal CancellableOCRBackend mixin for synchronous test doubles."""
+
+    def __init__(self) -> None:
+        self._cancel_event = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
+
+    def reset_cancel(self) -> None:
+        self._cancel_event.clear()
 
 
 def _make_scratch_subprocess_backend(
@@ -576,7 +641,7 @@ def test_runner_processes_multiple_documents_strictly_one_at_a_time_in_fifo_orde
     seen_order: list[bytes] = []
     state_lock = threading.Lock()
 
-    class SerialObserverOCR:
+    class SerialObserverOCR(_CancellableTestOCR):
         def recognize(
             self,
             data: bytes,
@@ -608,7 +673,8 @@ def test_runner_processes_multiple_documents_strictly_one_at_a_time_in_fifo_orde
     with TestClient(app) as client:
         threads = _runner_threads()
         assert len(threads) == 1
-        assert threads[0].daemon is False
+        assert threads[0].daemon is True
+        assert _non_daemon_runner_threads() == []
 
         doc_ids: list[str] = []
         for idx, body in enumerate(payloads):
@@ -682,7 +748,7 @@ def test_cross_process_lease_busy_defers_recovery_and_processing_until_holder_ex
 
         ocr_calls = 0
 
-        class CountingOCR:
+        class CountingOCR(_CancellableTestOCR):
             def recognize(self, data: bytes, mime: str, **_kwargs: Any) -> OCRResult:
                 nonlocal ocr_calls
                 ocr_calls += 1
@@ -1027,6 +1093,14 @@ def test_shutdown_cancellation_on_final_attempt_preserves_final_attempt_and_prio
     assert outcome.error_code is None
 
 
+def _assert_pid_files_dead(pid_files: tuple[Path, ...]) -> None:
+    for pf in pid_files:
+        if pf.exists():
+            raw = pf.read_text(encoding="utf-8").strip()
+            if raw:
+                assert _wait_pid_dead(int(raw), timeout=2.0)
+
+
 def test_subprocess_ocr_cancel_before_spawn_and_direct_cancel_event_race_safety(
     tmp_path: Path,
 ):
@@ -1108,6 +1182,7 @@ def test_subprocess_ocr_cancel_before_spawn_and_direct_cancel_event_race_safety(
     finally:
         ev.set()
         t.join(timeout=5.0)
+        assert not t.is_alive()
 
     assert len(caught) == 1 and isinstance(caught[0], ProcessingCancelledError)
     assert caught[0].__cause__ is None and caught[0].__context__ is None
@@ -1115,7 +1190,10 @@ def test_subprocess_ocr_cancel_before_spawn_and_direct_cancel_event_race_safety(
     assert _wait_pid_dead(g_pid, timeout=2.0)
     assert _wait_pid_dead(gg_pid, timeout=2.0)
 
-    # 3. Tight concurrent spawn-vs-cancel race across repeated iterations leaves zero survivors.
+
+def test_subprocess_ocr_concurrent_spawn_vs_cancel_race_leaves_zero_survivors(
+    tmp_path: Path,
+):
     for idx in range(5):
         p_file = tmp_path / f"race-child-{idx}.pid"
         g_file = tmp_path / f"race-gc-{idx}.pid"
@@ -1144,21 +1222,122 @@ def test_subprocess_ocr_cancel_before_spawn_and_direct_cancel_event_race_safety(
 
         th = threading.Thread(target=_invoke, daemon=False)
         th.start()
-        # Deliberately cancel across varied micro-timings (0ms..20ms) around Popen.
-        time.sleep(0.005 * idx)
-        race_backend.cancel()
-        th.join(timeout=5.0)
-        assert not th.is_alive()
+        try:
+            # Deliberately cancel across varied micro-timings (0ms..20ms) around Popen.
+            time.sleep(0.005 * idx)
+            race_backend.cancel()
+        finally:
+            race_backend.cancel()
+            th.join(timeout=5.0)
+            assert not th.is_alive()
         assert len(race_exc) == 1 and isinstance(race_exc[0], ProcessingCancelledError)
-        for pf in (p_file, g_file, gg_file):
-            if pf.exists() and pf.read_text(encoding="utf-8").strip():
-                assert _wait_pid_dead(int(pf.read_text(encoding="utf-8").strip()))
+        _assert_pid_files_dead((p_file, g_file, gg_file))
+
+
+def test_run_ocr_subprocess_kills_process_group_and_reaps_on_success_with_live_descendants(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    isolated_tmp = tmp_path / "tmpdir-success-pgid"
+    isolated_tmp.mkdir()
+    monkeypatch.setenv("TMPDIR", str(isolated_tmp))
+
+    worker = tmp_path / "scratch_ocr_worker.py"
+    worker.write_text(_SCRATCH_OCR_WORKER_CODE, encoding="utf-8")
+
+    # 1. Direct run_ocr_subprocess(...) with no controller: worker succeeds (rc=0)
+    #    while leaving SIGTERM-ignoring grandchild + great-grandchild alive.
+    pid1 = tmp_path / "ok-direct-child.pid"
+    gc1 = tmp_path / "ok-direct-gc.pid"
+    ggc1 = tmp_path / "ok-direct-ggc.pid"
+    spec1 = tmp_path / "ok-direct-spec.json"
+    spec1.write_text(
+        json.dumps(
+            {
+                "pid_file": str(pid1),
+                "grandchild_pid_file": str(gc1),
+                "great_grandchild_pid_file": str(ggc1),
+                "text": PASSPORT_TEXT,
+            }
+        ),
+        encoding="utf-8",
+    )
+    direct_result = run_ocr_subprocess(
+        (
+            sys.executable,
+            "-B",
+            str(worker),
+            "ok_passport_with_live_descendants",
+            str(spec1),
+        ),
+        CANARY_PDF,
+        "application/pdf",
+    )
+    assert direct_result.text == PASSPORT_TEXT
+    assert direct_result.page_count == 1
+    assert pid1.exists() and gc1.exists() and ggc1.exists()
+    c1 = int(pid1.read_text(encoding="utf-8").strip())
+    g1 = int(gc1.read_text(encoding="utf-8").strip())
+    gg1 = int(ggc1.read_text(encoding="utf-8").strip())
+    assert c1 > 0 and g1 > 0 and gg1 > 0
+    assert _wait_pid_dead(c1, timeout=2.0)
+    assert _wait_pid_dead(g1, timeout=2.0)
+    assert _wait_pid_dead(gg1, timeout=2.0)
+
+    # 2. Through SubprocessOCRBackend (registered controller): worker succeeds and
+    #    all descendants in the registered process group are killed before leader reap.
+    pid2 = tmp_path / "ok-backend-child.pid"
+    gc2 = tmp_path / "ok-backend-gc.pid"
+    ggc2 = tmp_path / "ok-backend-ggc.pid"
+    backend = _make_scratch_subprocess_backend(
+        tmp_path,
+        mode="ok_passport_with_live_descendants",
+        spec={
+            "pid_file": str(pid2),
+            "grandchild_pid_file": str(gc2),
+            "great_grandchild_pid_file": str(ggc2),
+            "text": PASSPORT_TEXT,
+        },
+    )
+    backend_result = backend.recognize(CANARY_PDF, "application/pdf")
+    assert backend_result.text == PASSPORT_TEXT
+    assert backend.is_cancelled is False
+    c2 = int(pid2.read_text(encoding="utf-8").strip())
+    g2 = int(gc2.read_text(encoding="utf-8").strip())
+    gg2 = int(ggc2.read_text(encoding="utf-8").strip())
+    assert c2 > 0 and g2 > 0 and gg2 > 0
+    assert _wait_pid_dead(c2, timeout=2.0)
+    assert _wait_pid_dead(g2, timeout=2.0)
+    assert _wait_pid_dead(gg2, timeout=2.0)
+    assert list(isolated_tmp.iterdir()) == []
 
 
 # ---------------------------------------------------------------------------
 # 9. Loop continues after fixed failures & unexpected runner/adapter errors
 #    with fixed content-free logging only
 # ---------------------------------------------------------------------------
+
+
+def _assert_doc_job_state(
+    store: DocumentStore,
+    doc_id: str,
+    *,
+    doc_state: str,
+    job_state: str,
+    attempts: int,
+    error_code: str | None,
+    version: int | None = None,
+) -> None:
+    summary = store.get_summary(doc_id)
+    job = store.get_job(doc_id)
+    assert summary is not None
+    assert summary.state == doc_state
+    assert summary.last_error_code == error_code
+    if version is not None:
+        assert summary.version == version
+    assert job is not None
+    assert job.state == job_state
+    assert job.attempts == attempts
 
 
 def test_runner_continues_after_fixed_and_unexpected_errors_with_content_free_logs(
@@ -1185,7 +1364,7 @@ def test_runner_continues_after_fixed_and_unexpected_errors_with_content_free_lo
         source_ref=CANARY_EXT_ID,
     )
 
-    class MixedFailureOCR:
+    class MixedFailureOCR(_CancellableTestOCR):
         def recognize(self, data: bytes, mime: str, **_kwargs: Any) -> OCRResult:
             if b"TERMINAL-FAIL" in data:
                 raise OCRError("corrupt_pdf")
@@ -1243,25 +1422,31 @@ def test_runner_continues_after_fixed_and_unexpected_errors_with_content_free_lo
     finally:
         runner.stop()
 
-    # Verify all three documents reached exact expected states.
-    s_term = store.get_summary(doc_terminal.id)
-    j_term = store.get_job(doc_terminal.id)
-    assert s_term is not None and s_term.last_error_code == "corrupt_pdf"
-    assert j_term is not None and j_term.state == "failed" and j_term.attempts == 1
-
-    s_crash = store.get_summary(doc_crash.id)
-    j_crash = store.get_job(doc_crash.id)
-    assert s_crash is not None and s_crash.last_error_code == "processing_failed"
-    assert (
-        j_crash is not None
-        and j_crash.state == "failed"
-        and j_crash.attempts == MAX_JOB_ATTEMPTS
+    _assert_doc_job_state(
+        store,
+        doc_terminal.id,
+        doc_state="failed",
+        job_state="failed",
+        attempts=1,
+        error_code="corrupt_pdf",
     )
-
-    s_ok = store.get_summary(doc_ok.id)
-    j_ok = store.get_job(doc_ok.id)
-    assert s_ok is not None and s_ok.state == "ready" and s_ok.version == 2
-    assert j_ok is not None and j_ok.state == "done" and j_ok.attempts == 1
+    _assert_doc_job_state(
+        store,
+        doc_crash.id,
+        doc_state="failed",
+        job_state="failed",
+        attempts=MAX_JOB_ATTEMPTS,
+        error_code="processing_failed",
+    )
+    _assert_doc_job_state(
+        store,
+        doc_ok.id,
+        doc_state="ready",
+        job_state="done",
+        attempts=1,
+        error_code=None,
+        version=2,
+    )
 
     # Verify fixed content-free log lines were emitted and zero canaries leaked.
     messages = "\n".join(rec.getMessage() for rec in caplog.records)
@@ -1269,6 +1454,156 @@ def test_runner_continues_after_fixed_and_unexpected_errors_with_content_free_lo
     assert "documents: runner_step_error code=key_unavailable" in messages
     assert "documents: runner_step_error error_type=RuntimeError" in messages
     _assert_no_canaries(caplog=caplog, db_path=db_path)
+
+
+def test_unexpected_open_document_error_after_claim_fails_durably_and_second_job_progresses(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+):
+    caplog.set_level(logging.DEBUG)
+    store, _adapter, db_path = _make_ready_store(tmp_path)
+
+    doc_bad_open = store.ingest(
+        b"%PDF-1.4\n% OPEN-FAIL-DOC\n%%EOF\n",
+        mime="application/pdf",
+        source_kind="web",
+        source_ref=f"{CANARY_EXT_ID}-open-fail",
+    )
+    doc_second = store.ingest(
+        CANARY_PDF,
+        mime="application/pdf",
+        source_kind="imessage",
+        source_ref=f"{CANARY_EXT_ID}-second",
+    )
+
+    real_open = store.open_document
+    open_calls_for_bad = 0
+
+    def failing_open(doc_id: str):
+        nonlocal open_calls_for_bad
+        if doc_id == doc_bad_open.id:
+            open_calls_for_bad += 1
+            raise RuntimeError(f"unexpected open failure {CANARY_EXC}")
+        return real_open(doc_id)
+
+    store.open_document = failing_open  # type: ignore[method-assign]
+    processor = DocumentProcessor(
+        store,
+        ocr_backend=FakeOCRBackend({"application/pdf": PASSPORT_TEXT}),
+    )
+
+    # Attempt 1 via direct run_one() durably requeues with fixed processing_failed
+    # (never leaves job stuck in 'running' to poison the queue).
+    first_outcome = processor.run_one()
+    assert first_outcome is not None
+    assert first_outcome.document_id == doc_bad_open.id
+    assert first_outcome.document_state == "processing"
+    assert first_outcome.job_state == "pending"
+    assert first_outcome.attempts == 1
+    assert first_outcome.error_code == "processing_failed"
+
+    # Runner drains remaining retries for doc_bad_open to terminal failed and
+    # immediately progresses to doc_second -> ready.
+    runner = ProcessingRunner(
+        processor,
+        poll_interval_seconds=60.0,
+        error_backoff_seconds=0.02,
+    )
+    runner.start()
+    try:
+        assert _wait_until(
+            lambda: (
+                (s1 := store.get_summary(doc_bad_open.id)) is not None
+                and s1.state == "failed"
+                and (s2 := store.get_summary(doc_second.id)) is not None
+                and s2.state == "ready"
+            ),
+            timeout=5.0,
+        )
+    finally:
+        runner.stop()
+
+    assert open_calls_for_bad == MAX_JOB_ATTEMPTS
+    _assert_doc_job_state(
+        store,
+        doc_bad_open.id,
+        doc_state="failed",
+        job_state="failed",
+        attempts=MAX_JOB_ATTEMPTS,
+        error_code="processing_failed",
+    )
+    bad_summary = store.get_summary(doc_bad_open.id)
+    assert bad_summary is not None and bad_summary.review_state == "pending"
+    _assert_doc_job_state(
+        store,
+        doc_second.id,
+        doc_state="ready",
+        job_state="done",
+        attempts=1,
+        error_code=None,
+        version=2,
+    )
+    assert _runner_threads() == []
+    _assert_no_canaries(caplog=caplog, db_path=db_path)
+
+
+def test_transient_open_document_unexpected_error_retries_and_recovers_to_ready(
+    tmp_path: Path,
+):
+    store, _adapter, _db_path = _make_ready_store(tmp_path)
+    doc_flaky = store.ingest(CANARY_PDF, mime="application/pdf", source_kind="web")
+    doc_next = store.ingest(CANARY_PDF, mime="application/pdf", source_kind="web")
+
+    real_open = store.open_document
+    attempts_seen = 0
+
+    def transient_open(doc_id: str):
+        nonlocal attempts_seen
+        if doc_id == doc_flaky.id:
+            attempts_seen += 1
+            if attempts_seen == 1:
+                raise OSError(f"transient open glitch {CANARY_EXC}")
+        return real_open(doc_id)
+
+    store.open_document = transient_open  # type: ignore[method-assign]
+    processor = DocumentProcessor(
+        store,
+        ocr_backend=FakeOCRBackend({"application/pdf": PASSPORT_TEXT}),
+    )
+    runner = ProcessingRunner(processor, poll_interval_seconds=60.0)
+    runner.start()
+    try:
+        assert _wait_until(
+            lambda: (
+                (s1 := store.get_summary(doc_flaky.id)) is not None
+                and s1.state == "ready"
+                and (s2 := store.get_summary(doc_next.id)) is not None
+                and s2.state == "ready"
+            ),
+            timeout=5.0,
+        )
+    finally:
+        runner.stop()
+
+    _assert_doc_job_state(
+        store,
+        doc_flaky.id,
+        doc_state="ready",
+        job_state="done",
+        attempts=2,
+        error_code=None,
+        version=2,
+    )
+    _assert_doc_job_state(
+        store,
+        doc_next.id,
+        doc_state="ready",
+        job_state="done",
+        attempts=1,
+        error_code=None,
+        version=2,
+    )
+    assert _runner_threads() == []
 
 
 # ---------------------------------------------------------------------------
@@ -1327,7 +1662,7 @@ def test_setup_required_and_key_unavailable_start_without_runner_and_intake_disa
 
     ocr_calls = 0
 
-    class ForbiddenOCR:
+    class ForbiddenOCR(_CancellableTestOCR):
         def recognize(self, data: bytes, mime: str, **_kwargs: Any) -> OCRResult:
             nonlocal ocr_calls
             ocr_calls += 1
@@ -1609,39 +1944,60 @@ def test_runner_repeated_start_stop_idempotence_and_validation(tmp_path: Path):
             ProcessingRunner(processor, poll_interval_seconds=bad_val)  # type: ignore[arg-type]
         with pytest.raises(ValueError):
             ProcessingRunner(processor, error_backoff_seconds=bad_val)  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            ProcessingRunner(processor, stop_timeout_seconds=bad_val)  # type: ignore[arg-type]
 
     assert DEFAULT_POLL_INTERVAL_SECONDS > 0
     assert DEFAULT_ERROR_BACKOFF_SECONDS > 0
+    assert DEFAULT_STOP_TIMEOUT_SECONDS > 0
 
     runner = ProcessingRunner(processor, poll_interval_seconds=60.0)
+    for bad_val in (0, 0.0, -1.0, True, False, float("nan"), float("inf"), 301.0, "1"):
+        with pytest.raises(ValueError):
+            runner.stop(timeout_seconds=bad_val)  # type: ignore[arg-type]
 
     # Stopping before starting is an idempotent no-op.
     runner.stop()
     runner.stop()
     assert runner.is_running is False
 
-    # Repeated start() returns True once, then False, with only one non-daemon thread.
+    # Repeated start() returns True once, then False, with only one daemon thread.
     assert runner.start() is True
     assert runner.start() is False
     assert runner.is_running is True
     assert len(_runner_threads()) == 1
+    assert _non_daemon_runner_threads() == []
 
     # Concurrent start() from multiple threads never creates more than one runner thread.
     start_results: list[bool] = []
+    racer_errors: list[BaseException] = []
     start_lock = threading.Lock()
-    barrier = threading.Barrier(4)
+    barrier = threading.Barrier(4, timeout=5.0)
 
     def _race_start() -> None:
-        barrier.wait()
-        res = runner.start()
-        with start_lock:
-            start_results.append(res)
+        try:
+            barrier.wait(timeout=5.0)
+            res = runner.start()
+            with start_lock:
+                start_results.append(res)
+        except BaseException as exc:  # noqa: BLE001 - capture any barrier/start failure
+            with start_lock:
+                racer_errors.append(exc)
 
     racers = [threading.Thread(target=_race_start) for _ in range(4)]
-    for th in racers:
-        th.start()
-    for th in racers:
-        th.join(timeout=5.0)
+    try:
+        for th in racers:
+            th.start()
+        for th in racers:
+            th.join(timeout=5.0)
+            assert not th.is_alive()
+    finally:
+        barrier.abort()
+        for th in racers:
+            if th.is_alive():
+                th.join(timeout=5.0)
+            assert not th.is_alive()
+    assert racer_errors == []
     assert start_results == [False, False, False, False]
     assert len(_runner_threads()) == 1
 
@@ -1719,6 +2075,17 @@ def test_app_lifespan_repeated_start_stop_cycles_are_clean_and_idempotent(
     asyncio.run(run())
 
 
+def _assert_claim_restored(
+    store: DocumentStore, doc_id: str, summary_orig: Any
+) -> None:
+    job = store.get_job(doc_id)
+    assert job is not None
+    assert job.state == "pending"
+    assert job.attempts == 0
+    assert job.started_at is None
+    assert store.get_summary(doc_id) == summary_orig
+
+
 def test_processor_cancellation_at_every_stage_restores_claim_without_failure(
     tmp_path: Path,
 ):
@@ -1733,8 +2100,7 @@ def test_processor_cancellation_at_every_stage_restores_claim_without_failure(
     proc_pre.cancel()
     with pytest.raises(ProcessingCancelledError):
         proc_pre.run_one()
-    job = store.get_job(doc.id)
-    assert job is not None and job.state == "pending" and job.attempts == 0
+    _assert_claim_restored(store, doc.id, summary_orig)
 
     # 2. Cancelled right after claim_next_job (before open_document).
     proc_post_claim = DocumentProcessor(
@@ -1754,10 +2120,7 @@ def test_processor_cancellation_at_every_stage_restores_claim_without_failure(
             proc_post_claim.run_one()
     finally:
         store.claim_next_job = real_claim  # type: ignore[method-assign]
-    job = store.get_job(doc.id)
-    assert job is not None and job.state == "pending" and job.attempts == 0
-    assert job.started_at is None
-    assert store.get_summary(doc.id) == summary_orig
+    _assert_claim_restored(store, doc.id, summary_orig)
 
     # 3. Cancelled after OCR returns, right before classify/publish.
     proc_post_ocr: DocumentProcessor
@@ -1770,11 +2133,9 @@ def test_processor_cancellation_at_every_stage_restores_claim_without_failure(
     proc_post_ocr = DocumentProcessor(store, ocr_backend=CancelDuringOCR())
     with pytest.raises(ProcessingCancelledError):
         proc_post_ocr.run_one()
-    job = store.get_job(doc.id)
-    assert job is not None and job.state == "pending" and job.attempts == 0
-    assert store.get_summary(doc.id) == summary_orig
+    _assert_claim_restored(store, doc.id, summary_orig)
 
-    # 4. Cancelled during OCR when backend raises OCRError/RuntimeError due to cancel:
+    # 4. Cancelled during OCR when backend raises OCRError due to cancel:
     #    must still map to ProcessingCancelledError and restore claim (never fail_job!).
     proc_err_on_cancel: DocumentProcessor
 
@@ -1787,9 +2148,7 @@ def test_processor_cancellation_at_every_stage_restores_claim_without_failure(
     with pytest.raises(ProcessingCancelledError) as exc_info:
         proc_err_on_cancel.run_one()
     assert exc_info.value.__cause__ is None and exc_info.value.__context__ is None
-    job = store.get_job(doc.id)
-    assert job is not None and job.state == "pending" and job.attempts == 0
-    assert store.get_summary(doc.id) == summary_orig
+    _assert_claim_restored(store, doc.id, summary_orig)
 
     # 5. Cancelled inside classifier (before publish): claim restored, no content write.
     proc_in_classify: DocumentProcessor
@@ -1805,9 +2164,394 @@ def test_processor_cancellation_at_every_stage_restores_claim_without_failure(
     )
     with pytest.raises(ProcessingCancelledError):
         proc_in_classify.run_one()
-    job = store.get_job(doc.id)
-    assert job is not None and job.state == "pending" and job.attempts == 0
-    assert store.get_summary(doc.id) == summary_orig
+    _assert_claim_restored(store, doc.id, summary_orig)
+
+
+def _all_log_text(caplog: pytest.LogCaptureFixture) -> str:
+    parts = [rec.getMessage() for rec in caplog.records]
+    service_log = log_dir() / "documents.log"
+    if service_log.exists():
+        parts.append(service_log.read_text(encoding="utf-8"))
+    return "\n".join(parts)
+
+
+def test_processor_cancel_wins_before_final_publish_with_barrier(tmp_path: Path):
+    # Deterministic cancel wins: cancel completes before publish starts;
+    # claim is restored to pending with attempt 0 and document remains untouched.
+    store, _, _ = _make_ready_store(tmp_path, db_name="lin-cancel-wins.db")
+    doc = store.ingest(CANARY_PDF, mime="application/pdf", source_kind="web")
+    summary_orig = store.get_summary(doc.id)
+
+    in_classifier = threading.Event()
+    release_classifier = threading.Event()
+
+    def gated_classifier(pages: Any, *, locale: str = "en-CA"):
+        in_classifier.set()
+        assert release_classifier.wait(timeout=5.0)
+        return classify_pages(pages, locale=locale)
+
+    proc = DocumentProcessor(
+        store,
+        ocr_backend=FakeOCRBackend({"application/pdf": PASSPORT_TEXT}),
+        classifier=gated_classifier,
+    )
+    runner = ProcessingRunner(proc, poll_interval_seconds=60.0)
+    stop_errors: list[BaseException] = []
+
+    def _stop() -> None:
+        try:
+            runner.stop(timeout_seconds=5.0)
+        except BaseException as exc:  # noqa: BLE001
+            stop_errors.append(exc)
+
+    stop_th = threading.Thread(target=_stop)
+    runner.start()
+    try:
+        assert in_classifier.wait(timeout=5.0)
+        stop_th.start()
+        assert _wait_until(lambda: proc.is_cancelled, timeout=5.0)
+        release_classifier.set()
+        stop_th.join(timeout=5.0)
+        assert not stop_th.is_alive()
+    finally:
+        release_classifier.set()
+        if stop_th.is_alive():
+            stop_th.join(timeout=5.0)
+        assert not stop_th.is_alive()
+        runner.stop(timeout_seconds=5.0)
+
+    assert stop_errors == []
+    _assert_claim_restored(store, doc.id, summary_orig)
+    assert _runner_threads() == []
+
+
+def test_processor_publish_wins_and_linearizes_cancel_behind_shared_lock(
+    tmp_path: Path,
+):
+    # Deterministic publish wins: publish enters complete_job under the shared
+    # linearization lock before cancel arrives; cancel waits until publish commits,
+    # shutdown treats doc1 as complete, and doc2 stays untouched pending.
+    db_path = tmp_path / "lin-publish-wins.db"
+    adapter = InMemoryKeyAdapter.from_seed(b"s2e-lin-publish-wins")
+    entered_publish = threading.Event()
+    release_publish = threading.Event()
+
+    class BarrierPublishStore(DocumentStore):
+        def complete_job(self, *args: Any, **kwargs: Any):
+            entered_publish.set()
+            assert release_publish.wait(timeout=5.0)
+            return super().complete_job(*args, **kwargs)
+
+    store = BarrierPublishStore(key_adapter=adapter, db_path=db_path)
+    store.initialize()
+    store.acknowledge_recovery()
+    doc1 = store.ingest(CANARY_PDF, mime="application/pdf", source_kind="web")
+    doc2 = store.ingest(CANARY_PDF, mime="application/pdf", source_kind="web")
+
+    proc = DocumentProcessor(
+        store,
+        ocr_backend=FakeOCRBackend({"application/pdf": PASSPORT_TEXT}),
+    )
+    runner = ProcessingRunner(proc, poll_interval_seconds=60.0)
+    stop_errors: list[BaseException] = []
+
+    def _stop() -> None:
+        try:
+            runner.stop(timeout_seconds=5.0)
+        except BaseException as exc:  # noqa: BLE001
+            stop_errors.append(exc)
+
+    stop_th = threading.Thread(target=_stop)
+    runner.start()
+    try:
+        assert entered_publish.wait(timeout=5.0)
+        stop_th.start()
+        # Cancel must wait for the in-flight publish holding the shared lock.
+        time.sleep(0.05)
+        assert stop_th.is_alive()
+        assert proc.is_cancelled is False
+        release_publish.set()
+        stop_th.join(timeout=5.0)
+        assert not stop_th.is_alive()
+    finally:
+        release_publish.set()
+        if stop_th.is_alive():
+            stop_th.join(timeout=5.0)
+        assert not stop_th.is_alive()
+        runner.stop(timeout_seconds=5.0)
+
+    assert stop_errors == []
+    _assert_doc_job_state(
+        store,
+        doc1.id,
+        doc_state="ready",
+        job_state="done",
+        attempts=1,
+        error_code=None,
+        version=2,
+    )
+    _assert_doc_job_state(
+        store,
+        doc2.id,
+        doc_state="processing",
+        job_state="pending",
+        attempts=0,
+        error_code=None,
+        version=1,
+    )
+    assert _runner_threads() == []
+
+
+def _assert_linearized_cancel_or_publish(store: DocumentStore, doc_id: str) -> None:
+    summary = store.get_summary(doc_id)
+    job = store.get_job(doc_id)
+    assert summary is not None and job is not None
+    assert job.started_at is None
+    assert summary.last_error_code is None
+    state_tuple = (job.state, job.attempts, summary.state, summary.version)
+    assert state_tuple in (
+        ("pending", 0, "processing", 1),
+        ("done", 1, "ready", 2),
+    )
+
+
+def test_processor_cancel_vs_publish_simultaneous_barrier_race_is_linearizable(
+    tmp_path: Path,
+):
+    # Simultaneous barrier race at the classifier->publish boundary:
+    # every iteration lands cleanly in either cancel-won or publish-won, never split.
+    for idx in range(6):
+        store, _, _ = _make_ready_store(tmp_path, db_name=f"lin-race-{idx}.db")
+        doc1 = store.ingest(CANARY_PDF, mime="application/pdf", source_kind="web")
+        doc2 = store.ingest(CANARY_PDF, mime="application/pdf", source_kind="web")
+        race_barrier = threading.Barrier(2, timeout=5.0)
+        race_errors: list[BaseException] = []
+
+        def _racy_classifier(
+            pages: Any,
+            *,
+            locale: str = "en-CA",
+            b: threading.Barrier = race_barrier,
+        ):
+            b.wait(timeout=5.0)
+            return classify_pages(pages, locale=locale)
+
+        proc = DocumentProcessor(
+            store,
+            ocr_backend=FakeOCRBackend({"application/pdf": PASSPORT_TEXT}),
+            classifier=_racy_classifier,
+        )
+        runner = ProcessingRunner(proc, poll_interval_seconds=60.0)
+
+        def _racy_stop(
+            b: threading.Barrier = race_barrier,
+            r: ProcessingRunner = runner,
+            errs: list[BaseException] = race_errors,
+        ) -> None:
+            try:
+                b.wait(timeout=5.0)
+                r.stop(timeout_seconds=5.0)
+            except BaseException as exc:  # noqa: BLE001
+                errs.append(exc)
+
+        stop_th = threading.Thread(target=_racy_stop)
+        runner.start()
+        try:
+            stop_th.start()
+            stop_th.join(timeout=5.0)
+            assert not stop_th.is_alive()
+        finally:
+            race_barrier.abort()
+            if stop_th.is_alive():
+                stop_th.join(timeout=5.0)
+            assert not stop_th.is_alive()
+            runner.stop(timeout_seconds=5.0)
+
+        assert race_errors == []
+        _assert_linearized_cancel_or_publish(store, doc1.id)
+        _assert_doc_job_state(
+            store,
+            doc2.id,
+            doc_state="processing",
+            job_state="pending",
+            attempts=0,
+            error_code=None,
+            version=1,
+        )
+        assert _runner_threads() == []
+
+
+def test_runner_and_app_reject_incompatible_unbounded_ocr_backends_at_startup(
+    tmp_path: Path,
+):
+    store, adapter, db_path = _make_ready_store(tmp_path)
+
+    # All built-in backends conform to CancellableOCRBackend.
+    for builtin in (
+        FakeOCRBackend(),
+        UnsupportedPlatformOCRBackend(),
+        SubprocessOCRBackend(),
+    ):
+        assert isinstance(builtin, CancellableOCRBackend)
+        assert is_cancellable_ocr_backend(builtin)
+
+    class MissingCancelOCR:
+        def recognize(self, data: bytes, mime: str, **_kwargs: Any) -> OCRResult:
+            return _ocr_result(PASSPORT_TEXT, mime=mime)
+
+    class MissingResetOCR:
+        def recognize(self, data: bytes, mime: str, **_kwargs: Any) -> OCRResult:
+            return _ocr_result(PASSPORT_TEXT, mime=mime)
+
+        def cancel(self) -> None:
+            return None
+
+    class BadCancelSigOCR:
+        def recognize(self, data: bytes, mime: str, **_kwargs: Any) -> OCRResult:
+            return _ocr_result(PASSPORT_TEXT, mime=mime)
+
+        def cancel(self, required_arg: str) -> None:
+            _ = required_arg
+
+        def reset_cancel(self) -> None:
+            return None
+
+    for bad in (MissingCancelOCR(), MissingResetOCR(), BadCancelSigOCR()):
+        assert not is_cancellable_ocr_backend(bad)
+        proc = DocumentProcessor(store, ocr_backend=bad)  # type: ignore[arg-type]
+        assert proc.supports_cancellation is False
+        with pytest.raises(TypeError, match="CancellableOCRBackend"):
+            ProcessingRunner(proc)
+        with pytest.raises(TypeError, match="CancellableOCRBackend"):
+            docs_app.create_app(
+                key_adapter=adapter,
+                db_path=db_path,
+                ocr_backend=bad,  # type: ignore[arg-type]
+            )
+    assert _runner_threads() == []
+
+
+def test_runner_stop_explicit_deadline_path_never_hangs_event_loop_or_leaves_non_daemon_survivor(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+):
+    caplog.set_level(logging.DEBUG)
+
+    class _DelayedCancelOCR:
+        """Cancellable backend that deliberately delays unwinding past stop deadline."""
+
+        def __init__(self) -> None:
+            self.entered = threading.Event()
+            self.cancel_called = threading.Event()
+            self.release_after_deadline = threading.Event()
+
+        def cancel(self) -> None:
+            self.cancel_called.set()
+
+        def reset_cancel(self) -> None:
+            self.cancel_called.clear()
+
+        def recognize(self, data: bytes, mime: str, **_kwargs: Any) -> OCRResult:
+            self.entered.set()
+            assert self.release_after_deadline.wait(timeout=5.0)
+            raise ProcessingCancelledError()
+
+    # 1. Direct ProcessingRunner.stop(timeout_seconds=...) deadline path.
+    store1, _, _ = _make_ready_store(tmp_path, db_name="deadline-direct.db")
+    doc1 = store1.ingest(CANARY_PDF, mime="application/pdf", source_kind="web")
+    delayed1 = _DelayedCancelOCR()
+    runner1 = ProcessingRunner(
+        DocumentProcessor(store1, ocr_backend=delayed1),
+        poll_interval_seconds=60.0,
+        stop_timeout_seconds=0.1,
+    )
+    runner1.start()
+    try:
+        assert delayed1.entered.wait(timeout=5.0)
+        t0 = time.monotonic()
+        with pytest.raises(TimeoutError):
+            runner1.stop(timeout_seconds=0.1)
+        elapsed = time.monotonic() - t0
+        assert 0.08 <= elapsed < 1.0
+        assert delayed1.cancel_called.is_set()
+        assert runner1.is_running is True
+        assert _non_daemon_runner_threads() == []
+        # Cannot spawn a second thread while the timed-out stop is still winding down.
+        with pytest.raises(RuntimeError, match="still stopping"):
+            runner1.start()
+    finally:
+        delayed1.release_after_deadline.set()
+        runner1.stop(timeout_seconds=5.0)
+
+    assert runner1.is_running is False
+    assert _runner_threads() == []
+    assert _non_daemon_runner_threads() == []
+    j1 = store1.get_job(doc1.id)
+    assert j1 is not None and j1.state == "pending" and j1.attempts == 0
+
+    # 2. FastAPI lifespan shutdown with short stop_timeout_seconds never hangs event loop.
+    _store2, adapter2, db2 = _make_ready_store(tmp_path, db_name="deadline-app.db")
+    delayed2 = _DelayedCancelOCR()
+    app = docs_app.create_app(
+        key_adapter=adapter2,
+        db_path=db2,
+        ocr_backend=delayed2,
+        poll_interval_seconds=60.0,
+        stop_timeout_seconds=0.1,
+    )
+
+    async def run_lifespan_deadline() -> tuple[float, int]:
+        ticks = 0
+        stop_heartbeat = asyncio.Event()
+
+        async def heartbeat() -> None:
+            nonlocal ticks
+            while not stop_heartbeat.is_set():
+                ticks += 1
+                await asyncio.sleep(0.01)
+
+        hb_task = asyncio.create_task(heartbeat())
+        try:
+            async with (
+                app.router.lifespan_context(app),
+                httpx2.AsyncClient(
+                    transport=httpx2.ASGITransport(app=app),
+                    base_url="http://testserver",
+                ) as client,
+            ):
+                resp = await client.post(
+                    f"{INTAKE_URL}?source=web&external_id={CANARY_EXT_ID}",
+                    content=CANARY_PDF,
+                    headers={"Content-Type": "application/pdf"},
+                )
+                assert resp.status_code == 202
+                assert await asyncio.to_thread(delayed2.entered.wait, 5.0)
+                ticks_before_exit = ticks
+                exit_started = time.monotonic()
+            exit_elapsed = time.monotonic() - exit_started
+            ticks_during_exit = ticks - ticks_before_exit
+            return exit_elapsed, ticks_during_exit
+        finally:
+            stop_heartbeat.set()
+            await hb_task
+
+    try:
+        exit_elapsed, ticks_during_exit = asyncio.run(run_lifespan_deadline())
+        assert 0.08 <= exit_elapsed < 1.0
+        assert ticks_during_exit >= 2
+        assert delayed2.cancel_called.is_set()
+        assert _non_daemon_runner_threads() == []
+    finally:
+        delayed2.release_after_deadline.set()
+        app.state.runner.stop(timeout_seconds=5.0)
+
+    assert app.state.runner.is_running is False
+    assert _runner_threads() == []
+    assert _non_daemon_runner_threads() == []
+    messages = _all_log_text(caplog)
+    assert "documents: runner_stop_timeout phase=join" in messages
+    assert "documents: runner_stop_timeout_on_shutdown" in messages
+    _assert_no_canaries(caplog=caplog, db_path=db2)
 
 
 def test_runner_stop_from_inside_runner_thread_refuses_self_join(tmp_path: Path):
@@ -1817,7 +2561,7 @@ def test_runner_stop_from_inside_runner_thread_refuses_self_join(tmp_path: Path)
     done = threading.Event()
     runner_ref: list[ProcessingRunner] = []
 
-    class SelfStoppingOCR:
+    class SelfStoppingOCR(_CancellableTestOCR):
         def recognize(self, data: bytes, mime: str, **_kwargs: Any) -> OCRResult:
             try:
                 runner_ref[0].stop()
@@ -1855,9 +2599,18 @@ sys.meta_path.insert(0, BlockMacOS())
 import nm_svc_documents
 import nm_svc_documents.app
 import nm_svc_documents.runner
-from nm_svc_documents import ProcessingCancelledError, ProcessingRunner
+from nm_svc_documents import (
+    CancellableOCRBackend,
+    ProcessingCancelledError,
+    ProcessingRunner,
+    default_ocr_backend,
+    is_cancellable_ocr_backend,
+)
 
 assert ProcessingCancelledError().code == "processing_cancelled"
+linux_ocr = default_ocr_backend(platform="linux")
+assert isinstance(linux_ocr, CancellableOCRBackend)
+assert is_cancellable_ocr_backend(linux_ocr)
 assert [m for m in sys.modules if m.split(".", 1)[0] in BlockMacOS.BLOCKED] == []
 """
     proc = subprocess.run(

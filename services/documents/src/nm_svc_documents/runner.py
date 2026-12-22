@@ -1,12 +1,13 @@
 """In-process serial background processing runner for the documents service (NM-268 S2e).
 
-Owns at most one non-daemon background worker thread per service process over
-`DocumentProcessor`. On start, recovers crash-orphaned running jobs under the
-DB-scoped cross-process worker lease, drains pending jobs one at a time, wakes
-immediately on new successful intake without lost wakeups, sleeps boundedly
-when idle (no busy loop), logs runner/adapter errors content-free while keeping
-the loop alive, and performs race-safe, bounded cancellation + thread join on
-shutdown.
+Owns at most one daemon background worker thread per service process over
+`DocumentProcessor` with an enforceable `CancellableOCRBackend`. On start,
+recovers crash-orphaned running jobs under the DB-scoped cross-process worker
+lease, drains pending jobs one at a time, wakes immediately on new successful
+intake without lost wakeups, sleeps boundedly when idle (no busy loop), logs
+runner/adapter errors content-free while keeping the loop alive, and performs
+race-safe, explicit-deadline cancellation + thread join on shutdown without
+ever leaving a non-daemon survivor.
 """
 
 from __future__ import annotations
@@ -26,6 +27,8 @@ DEFAULT_POLL_INTERVAL_SECONDS = 5.0
 MAX_POLL_INTERVAL_SECONDS = 300.0
 DEFAULT_ERROR_BACKOFF_SECONDS = 1.0
 MAX_ERROR_BACKOFF_SECONDS = 300.0
+DEFAULT_STOP_TIMEOUT_SECONDS = 10.0
+MAX_STOP_TIMEOUT_SECONDS = 300.0
 
 _RecoveryStep = Literal["recovered", "busy", "cancelled", "error"]
 _ProcessStep = Literal["processed", "idle", "cancelled", "error"]
@@ -41,7 +44,7 @@ def _validate_positive_seconds(value: float, *, name: str, maximum: float) -> fl
 
 
 class ProcessingRunner:
-    """Single in-process non-daemon background runner over `DocumentProcessor`."""
+    """Single in-process daemon background runner over `DocumentProcessor`."""
 
     def __init__(
         self,
@@ -49,7 +52,9 @@ class ProcessingRunner:
         *,
         poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
         error_backoff_seconds: float = DEFAULT_ERROR_BACKOFF_SECONDS,
+        stop_timeout_seconds: float = DEFAULT_STOP_TIMEOUT_SECONDS,
     ) -> None:
+        processor.require_cancellable_ocr()
         self._processor = processor
         self._poll_interval_seconds = _validate_positive_seconds(
             poll_interval_seconds,
@@ -60,6 +65,11 @@ class ProcessingRunner:
             error_backoff_seconds,
             name="error_backoff_seconds",
             maximum=MAX_ERROR_BACKOFF_SECONDS,
+        )
+        self._stop_timeout_seconds = _validate_positive_seconds(
+            stop_timeout_seconds,
+            name="stop_timeout_seconds",
+            maximum=MAX_STOP_TIMEOUT_SECONDS,
         )
         self._lifecycle_lock = threading.Lock()
         self._cond = threading.Condition()
@@ -74,14 +84,20 @@ class ProcessingRunner:
         return thread is not None and thread.is_alive()
 
     def start(self) -> bool:
-        """Start the single non-daemon worker thread if not already running.
+        """Start the single daemon worker thread if not already running.
 
         Idempotent: returns True when a new thread is started and False when
-        already running.
+        already running. Refuses to start with an incompatible non-cancellable
+        OCR backend or while a previous timed-out stop is still winding down.
         """
+        self._processor.require_cancellable_ocr()
         with self._lifecycle_lock:
             if self._thread is not None:
                 if self._thread.is_alive():
+                    if self._is_stopping():
+                        raise RuntimeError(
+                            "ProcessingRunner previous worker thread is still stopping"
+                        )
                     return False
                 self._thread.join()
                 self._thread = None
@@ -91,7 +107,7 @@ class ProcessingRunner:
             thread = threading.Thread(
                 target=self._run_loop,
                 name="documents-processing-runner",
-                daemon=False,
+                daemon=True,
             )
             thread.start()
             self._thread = thread
@@ -104,26 +120,61 @@ class ProcessingRunner:
             self._wake_seq += 1
             self._cond.notify_all()
 
-    def stop(self) -> None:
-        """Cancel in-flight processing, stop the loop, and join the worker thread.
+    def _stop_locked(self, *, deadline: float) -> None:
+        thread = self._thread
+        if thread is threading.current_thread():
+            raise RuntimeError(
+                "ProcessingRunner.stop() cannot be called from the runner thread"
+            )
+        with self._cond:
+            self._stop_requested = True
+            self._cond.notify_all()
+        remaining = max(0.0, deadline - time.monotonic())
+        self._processor.cancel(timeout_seconds=remaining)
+        if thread is None:
+            return
+        remaining = max(0.0, deadline - time.monotonic())
+        thread.join(timeout=remaining)
+        if thread.is_alive():
+            _LOG.error("documents: runner_stop_timeout phase=join")
+            raise TimeoutError(
+                "documents processing runner did not stop before deadline"
+            )
+        self._thread = None
+        _LOG.info("documents: runner_stopped")
+
+    def stop(self, *, timeout_seconds: float | None = None) -> None:
+        """Cancel in-flight processing, stop the loop, and join within a deadline.
 
         Idempotent and bounded: safe to call repeatedly or when never started.
+        Raises `TimeoutError` if the worker thread does not exit before the
+        explicit deadline; because the worker thread is a daemon, a deadline
+        miss never leaves a non-daemon survivor.
         """
-        with self._lifecycle_lock:
-            thread = self._thread
-            if thread is threading.current_thread():
-                raise RuntimeError(
-                    "ProcessingRunner.stop() cannot be called from the runner thread"
-                )
-            with self._cond:
-                self._stop_requested = True
-                self._cond.notify_all()
-            self._processor.cancel()
-            if thread is None:
-                return
-            thread.join()
-            self._thread = None
-            _LOG.info("documents: runner_stopped")
+        effective_timeout = (
+            self._stop_timeout_seconds
+            if timeout_seconds is None
+            else _validate_positive_seconds(
+                timeout_seconds,
+                name="timeout_seconds",
+                maximum=MAX_STOP_TIMEOUT_SECONDS,
+            )
+        )
+        deadline = time.monotonic() + effective_timeout
+        if self._thread is threading.current_thread():
+            raise RuntimeError(
+                "ProcessingRunner.stop() cannot be called from the runner thread"
+            )
+        remaining = max(0.0, deadline - time.monotonic())
+        if not self._lifecycle_lock.acquire(timeout=remaining):
+            _LOG.error("documents: runner_stop_timeout phase=lifecycle_lock")
+            raise TimeoutError(
+                "documents processing runner did not stop before deadline"
+            )
+        try:
+            self._stop_locked(deadline=deadline)
+        finally:
+            self._lifecycle_lock.release()
 
     def _is_stopping(self) -> bool:
         with self._cond:
@@ -199,44 +250,39 @@ class ProcessingRunner:
             return "error"
         return "processed" if outcome is not None else "idle"
 
-    def _ensure_recovered(self, seen_seq: int) -> bool | None:
+    def _recovery_iteration(self, seen_seq: int) -> tuple[bool, bool]:
         rec = self._recover_step()
-        if rec == "recovered":
-            return True
         if rec == "cancelled":
-            return None
+            return False, False
+        if rec == "recovered":
+            return not self._is_stopping(), True
         if rec == "busy":
             self._wait_idle(seen_seq)
-            return False
-        self._wait_backoff()
-        return False
+        else:
+            self._wait_backoff()
+        return True, False
 
-    def _run_process_cycle(self, seen_seq: int) -> bool:
+    def _process_iteration(self, seen_seq: int) -> tuple[bool, bool]:
         step = self._process_step()
         if step == "cancelled":
-            return False
+            return False, True
         if step == "processed":
-            return True
+            return True, True
         if step == "error":
             self._wait_backoff()
-            return True
+            # Re-run lease-guarded recovery on the next tick so a fail-closed
+            # step error after claim cannot leave a running job wedged.
+            return True, False
         self._wait_idle(seen_seq)
-        return True
+        return True, True
 
     def _run_loop(self) -> None:
         recovered = False
-        while True:
-            seen_seq = self._snapshot_wake_seq()
-            if seen_seq is None:
-                return
-            if not recovered:
-                status = self._ensure_recovered(seen_seq)
-                if status is None:
-                    return
-                if not status:
-                    continue
-                recovered = True
-                if self._is_stopping():
-                    return
-            if not self._run_process_cycle(seen_seq):
+        while (seen_seq := self._snapshot_wake_seq()) is not None:
+            keep_running, recovered = (
+                self._process_iteration(seen_seq)
+                if recovered
+                else self._recovery_iteration(seen_seq)
+            )
+            if not keep_running:
                 return

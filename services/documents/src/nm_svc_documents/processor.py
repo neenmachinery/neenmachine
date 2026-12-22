@@ -20,6 +20,8 @@ from .errors import (
     OCRError,
     ProcessingCancelledError,
     ProcessingError,
+    VaultCorruptionError,
+    VaultNotReadyError,
     VersionConflictError,
 )
 from .ocr import (
@@ -29,6 +31,7 @@ from .ocr import (
     OCRBackend,
     OCRResult,
     default_ocr_backend,
+    is_cancellable_ocr_backend,
     validate_ocr_request,
 )
 from .rules import (
@@ -85,6 +88,16 @@ class ProcessingOutcome:
     job_state: JobState
     attempts: int
     error_code: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _ClaimedWork:
+    cancelled: bool = False
+    version_conflict: bool = False
+    error_code: str | None = None
+    ocr_result: OCRResult | None = None
+    merged_metadata: dict[str, Any] | None = None
+    needs_review: bool = False
 
 
 def _normalize_locale(locale: str) -> str:
@@ -242,21 +255,46 @@ class DocumentProcessor:
     def is_cancelled(self) -> bool:
         return self._cancel_event.is_set()
 
-    def cancel(self) -> None:
-        """Request operational cancellation and cancel any active OCR backend."""
-        with self._cancel_lock:
+    @property
+    def supports_cancellation(self) -> bool:
+        """Return True iff the configured OCR backend implements CancellableOCRBackend."""
+        return is_cancellable_ocr_backend(self._ocr)
+
+    def require_cancellable_ocr(self) -> None:
+        """Raise TypeError unless the configured OCR backend supports cancellation."""
+        if not self.supports_cancellation:
+            raise TypeError(
+                "ProcessingRunner requires a CancellableOCRBackend implementing "
+                "recognize(), cancel(), and reset_cancel()"
+            )
+
+    def cancel(self, *, timeout_seconds: float | None = None) -> bool:
+        """Request operational cancellation linearized with final job publish.
+
+        Returns True once cancellation has been applied under `_cancel_lock`,
+        or False if an explicit `timeout_seconds` expired before acquiring it.
+        """
+        acquired = (
+            self._cancel_lock.acquire()
+            if timeout_seconds is None
+            else self._cancel_lock.acquire(timeout=max(0.0, timeout_seconds))
+        )
+        if not acquired:
+            return False
+        try:
             self._cancel_event.set()
-            cancel_ocr = getattr(self._ocr, "cancel", None)
-            if callable(cancel_ocr):
-                cancel_ocr()
+            if is_cancellable_ocr_backend(self._ocr):
+                self._ocr.cancel()
+            return True
+        finally:
+            self._cancel_lock.release()
 
     def reset_cancel(self) -> None:
         """Clear operational cancellation before starting a new processing cycle."""
         with self._cancel_lock:
             self._cancel_event.clear()
-            reset_ocr = getattr(self._ocr, "reset_cancel", None)
-            if callable(reset_ocr):
-                reset_ocr()
+            if is_cancellable_ocr_backend(self._ocr):
+                self._ocr.reset_cancel()
 
     def try_recover_on_startup(self) -> tuple[RecoveredJob, ...] | None:
         """Repair orphaned running jobs if locks are free; return None if busy."""
@@ -310,36 +348,10 @@ class DocumentProcessor:
         needs_review = bool(classification.needs_review or ocr_result.truncated)
         return ocr_result, merged_metadata, needs_review
 
-    def _run_ocr_and_classify(
-        self,
-        original: bytes,
-        mime: str,
-        existing_metadata: dict[str, Any],
-    ) -> tuple[OCRResult, dict[str, Any], bool]:
-        """Run local OCR and rules, mapping unexpected exceptions to ProcessingError.
-
-        Exits the `except` block before raising `ProcessingError` or
-        `ProcessingCancelledError` so `__cause__` and `__context__` are both None
-        and raw exception repr never leaks.
-        """
-        cancelled = False
-        error_code: str | None = None
-        try:
-            return self._process_payload(original, mime, existing_metadata)
-        except ProcessingCancelledError:
-            cancelled = True
-        except OCRError as exc:
-            cancelled = self._cancel_event.is_set()
-            error_code = None if cancelled else exc.code
-        except ProcessingError as exc:
-            cancelled = self._cancel_event.is_set()
-            error_code = None if cancelled else exc.code
-        except Exception:  # noqa: BLE001 - fail closed into fixed processing_failed
-            cancelled = self._cancel_event.is_set()
-            error_code = None if cancelled else "processing_failed"
-        if cancelled:
-            raise ProcessingCancelledError() from None
-        raise ProcessingError(error_code or "processing_failed") from None
+    def _map_processing_failure(self, code: str) -> _ClaimedWork:
+        if self._cancel_event.is_set():
+            return _ClaimedWork(cancelled=True)
+        return _ClaimedWork(error_code=code)
 
     def _release_cancelled_claim(self, claim: ClaimedJob) -> None:
         self._store.release_job_on_cancel(
@@ -347,21 +359,59 @@ class DocumentProcessor:
             expected_attempts=claim.attempts,
         )
 
-    def _load_claimed_document(self, claim: ClaimedJob) -> DocumentRecord:
+    def _open_claimed_document(self, claim: ClaimedJob) -> DocumentRecord:
         if self._cancel_event.is_set():
-            self._release_cancelled_claim(claim)
             raise ProcessingCancelledError()
         record = self._store.open_document(claim.document_id)
         if self._cancel_event.is_set():
-            self._release_cancelled_claim(claim)
             raise ProcessingCancelledError()
         if record.summary.version != claim.document_version:
-            self._store.release_job_on_conflict(
-                claim.document_id,
-                expected_attempts=claim.attempts,
-            )
             raise VersionConflictError()
         return record
+
+    def _load_or_fail(
+        self, claim: ClaimedJob
+    ) -> tuple[DocumentRecord | None, _ClaimedWork | None]:
+        try:
+            return self._open_claimed_document(claim), None
+        except VaultCorruptionError, VaultNotReadyError:
+            raise
+        except ProcessingCancelledError:
+            return None, _ClaimedWork(cancelled=True)
+        except VersionConflictError:
+            if self._cancel_event.is_set():
+                return None, _ClaimedWork(cancelled=True)
+            return None, _ClaimedWork(version_conflict=True)
+        except Exception:  # noqa: BLE001 - fail closed into fixed processing_failed
+            return None, self._map_processing_failure("processing_failed")
+
+    def _evaluate_payload(
+        self,
+        record: DocumentRecord,
+        mime: str,
+    ) -> _ClaimedWork:
+        """Run local OCR and rules, mapping unexpected exceptions to processing_failed.
+
+        Returns a value outside the `except` block so any subsequent raised
+        exception has both `__cause__` and `__context__` equal to None.
+        """
+        try:
+            ocr_result, merged_metadata, needs_review = self._process_payload(
+                record.original,
+                mime,
+                record.metadata,
+            )
+        except ProcessingCancelledError:
+            return _ClaimedWork(cancelled=True)
+        except (OCRError, ProcessingError) as exc:
+            return self._map_processing_failure(exc.code)
+        except Exception:  # noqa: BLE001 - fail closed into fixed processing_failed
+            return self._map_processing_failure("processing_failed")
+        return _ClaimedWork(
+            ocr_result=ocr_result,
+            merged_metadata=merged_metadata,
+            needs_review=needs_review,
+        )
 
     def _publish_job_result(
         self,
@@ -417,42 +467,51 @@ class DocumentProcessor:
         )
         raise conflict_type()
 
+    def _commit_or_cancel(
+        self, claim: ClaimedJob, work: _ClaimedWork
+    ) -> ProcessingOutcome:
+        # Linearize cancellation with final publish under `_cancel_lock`:
+        # either cancel wins (no publish, claim restored to pending/attempts)
+        # or publish commits before cancel proceeds.
+        with self._cancel_lock:
+            if self._cancel_event.is_set():
+                cancel_won = True
+                finished: JobFinishResult | None = None
+            else:
+                cancel_won = False
+                finished = self._publish_job_result(
+                    claim,
+                    error_code=work.error_code,
+                    ocr_result=work.ocr_result,
+                    merged_metadata=work.merged_metadata,
+                    needs_review=work.needs_review,
+                )
+        if cancel_won:
+            self._release_cancelled_claim(claim)
+            raise ProcessingCancelledError()
+        assert finished is not None
+        return _outcome_from_finish(finished)
+
     def _run_one_locked(self) -> ProcessingOutcome | None:
         if self._cancel_event.is_set():
             raise ProcessingCancelledError()
         claim = self._store.claim_next_job()
         if claim is None:
             return None
-        record = self._load_claimed_document(claim)
-
-        cancelled = False
-        error_code: str | None = None
-        ocr_result: OCRResult | None = None
-        merged_metadata: dict[str, Any] | None = None
-        needs_review = False
-        try:
-            ocr_result, merged_metadata, needs_review = self._run_ocr_and_classify(
-                record.original,
-                claim.mime,
-                record.metadata,
+        record, work = self._load_or_fail(claim)
+        if work is None:
+            assert record is not None
+            work = self._evaluate_payload(record, claim.mime)
+        if work.version_conflict:
+            self._store.release_job_on_conflict(
+                claim.document_id,
+                expected_attempts=claim.attempts,
             )
-        except ProcessingCancelledError:
-            cancelled = True
-        except ProcessingError as exc:
-            error_code = exc.code
-
-        if cancelled or self._cancel_event.is_set():
+            raise VersionConflictError()
+        if work.cancelled:
             self._release_cancelled_claim(claim)
             raise ProcessingCancelledError()
-
-        finished = self._publish_job_result(
-            claim,
-            error_code=error_code,
-            ocr_result=ocr_result,
-            merged_metadata=merged_metadata,
-            needs_review=needs_review,
-        )
-        return _outcome_from_finish(finished)
+        return self._commit_or_cancel(claim, work)
 
     def run_one(self) -> ProcessingOutcome | None:
         """Process at most one pending document end-to-end; return None if idle or busy."""

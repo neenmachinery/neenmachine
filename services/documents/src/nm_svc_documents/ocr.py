@@ -11,6 +11,7 @@ UTF-8/JSON/schema/type/range/consistency validation, and fixed content-free
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import os
@@ -24,7 +25,7 @@ import time
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, TypeGuard, runtime_checkable
 
 from .errors import OCR_CHILD_ERROR_CODES, OCRError, ProcessingCancelledError
 from .store import ALLOWED_MIMES, MAX_DOCUMENT_BYTES
@@ -143,6 +144,34 @@ class OCRBackend(Protocol):
         max_pages: int = MAX_OCR_PAGES,
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     ) -> OCRResult: ...
+
+
+@runtime_checkable
+class CancellableOCRBackend(OCRBackend, Protocol):
+    """OCR backend supporting operational cancellation for bounded runner shutdown."""
+
+    def cancel(self) -> None: ...
+
+    def reset_cancel(self) -> None: ...
+
+
+def _accepts_no_args(fn: object) -> bool:
+    if not callable(fn):
+        return False
+    try:
+        inspect.signature(fn).bind()
+    except TypeError, ValueError:
+        return False
+    return True
+
+
+def is_cancellable_ocr_backend(backend: object) -> TypeGuard[CancellableOCRBackend]:
+    """Return True iff `backend` implements recognize(), cancel(), and reset_cancel()."""
+    return (
+        callable(getattr(backend, "recognize", None))
+        and _accepts_no_args(getattr(backend, "cancel", None))
+        and _accepts_no_args(getattr(backend, "reset_cancel", None))
+    )
 
 
 def _current_peak_rss_mb() -> float:
@@ -396,23 +425,26 @@ def _drain_pipes_bounded(proc: subprocess.Popen[bytes]) -> None:
             time.sleep(0.01)
 
 
-def _kill_process_group(proc: subprocess.Popen[bytes]) -> None:
-    pgid = _target_pgid(proc)
-    if pgid is not None:
+def _kill_process_group(
+    proc: subprocess.Popen[bytes], *, pgid: int | None = None
+) -> None:
+    if proc.returncode is not None:
+        return
+    target = pgid if pgid is not None else _target_pgid(proc)
+    if target is not None and target > 0 and target != os.getpgrp():
         with suppress(OSError):
-            os.killpg(pgid, signal.SIGKILL)
-    if proc.returncode is None:
-        with suppress(OSError):
-            proc.kill()
+            os.killpg(target, signal.SIGKILL)
+    with suppress(OSError):
+        proc.kill()
 
 
 class _SubprocessCancelController:
     """Race-safe cancellation and active-process-group coordinator.
 
     Invariants:
-    - Child spawn + registration happen under `_lock` only while not cancelled,
-      preventing TOCTOU between cancel check and `subprocess.Popen`.
-    - `cancel()` sends `SIGKILL` to active process groups only under `_lock`.
+    - Child spawn + PGID registration happen under `_lock` only while not
+      cancelled, preventing TOCTOU between cancel check and `subprocess.Popen`.
+    - `cancel()` sends `SIGKILL` to registered process groups only under `_lock`.
     - `unregister_before_reap(proc)` removes `proc` under `_lock` strictly
       before `proc.wait()` reaps it, preventing PID/PGID reuse races.
     """
@@ -422,7 +454,7 @@ class _SubprocessCancelController:
     def __init__(self, event: threading.Event | None = None) -> None:
         self._lock = threading.Lock()
         self._event = event if event is not None else threading.Event()
-        self._active: set[subprocess.Popen[bytes]] = set()
+        self._active: dict[subprocess.Popen[bytes], int | None] = {}
 
     @property
     def event(self) -> threading.Event:
@@ -431,7 +463,9 @@ class _SubprocessCancelController:
     def is_cancelled(self) -> bool:
         return self._event.is_set()
 
-    def spawn(self, cmd: Sequence[str]) -> subprocess.Popen[bytes] | None:
+    def spawn(
+        self, cmd: Sequence[str]
+    ) -> tuple[subprocess.Popen[bytes], int | None] | None:
         with self._lock:
             if self._event.is_set():
                 raise ProcessingCancelledError()
@@ -445,21 +479,24 @@ class _SubprocessCancelController:
                 )
             except OSError:
                 return None
-            self._active.add(proc)
-            return proc
+            pgid = _target_pgid(proc)
+            self._active[proc] = pgid
+            return proc, pgid
 
-    def unregister_before_reap(self, proc: subprocess.Popen[bytes]) -> bool:
-        """Remove `proc` before reaping and return whether cancellation is set."""
+    def unregister_before_reap(
+        self, proc: subprocess.Popen[bytes]
+    ) -> tuple[bool, int | None]:
+        """Remove `proc` before reaping; return `(cancelled, registered_pgid)`."""
         with self._lock:
-            self._active.discard(proc)
-            return self._event.is_set()
+            pgid = self._active.pop(proc, None)
+            return self._event.is_set(), pgid
 
     def cancel(self) -> None:
         """Mark cancelled and immediately SIGKILL active unreaped process groups."""
         with self._lock:
             self._event.set()
-            for proc in tuple(self._active):
-                _kill_process_group(proc)
+            for proc, pgid in tuple(self._active.items()):
+                _kill_process_group(proc, pgid=pgid)
 
     def reset(self) -> None:
         """Clear cancellation state for a new processing cycle."""
@@ -468,14 +505,18 @@ class _SubprocessCancelController:
 
 
 def _cleanup_process(
-    proc: subprocess.Popen[bytes], sel: selectors.BaseSelector, *, succeeded: bool
+    proc: subprocess.Popen[bytes],
+    sel: selectors.BaseSelector,
+    *,
+    pgid: int | None,
+    succeeded: bool,
 ) -> None:
+    # Kill the registered process group unconditionally (including on success)
+    # while the unreaped leader prevents PGID reuse, then reap the leader.
+    _kill_process_group(proc, pgid=pgid)
+    _close_quietly(proc.stdin, sel)
     if not succeeded:
-        _kill_process_group(proc)
-        _close_quietly(proc.stdin, sel)
         _drain_pipes_bounded(proc)
-    else:
-        _close_quietly(proc.stdin, sel)
     _close_quietly(proc.stdout, sel)
     _close_quietly(proc.stderr, sel)
     if proc.returncode is None:
@@ -665,14 +706,21 @@ def _pump_pipes(
     return stdout_buf, None, _is_event_set(cancel_event)
 
 
+@dataclass(frozen=True, slots=True)
+class _SubprocessRunResult:
+    result: OCRResult | None = None
+    error_code: str | None = None
+    cancelled: bool = False
+
+
 def _spawn_ocr_process(
     cmd: Sequence[str],
     controller: _SubprocessCancelController | None,
-) -> subprocess.Popen[bytes] | None:
+) -> tuple[subprocess.Popen[bytes], int | None] | None:
     if controller is not None:
         return controller.spawn(cmd)
     try:
-        return subprocess.Popen(
+        proc = subprocess.Popen(
             list(cmd),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -681,6 +729,7 @@ def _spawn_ocr_process(
         )
     except OSError:
         return None
+    return proc, _target_pgid(proc)
 
 
 def _finalize_subprocess_result(
@@ -693,16 +742,16 @@ def _finalize_subprocess_result(
     started: float,
     deadline: float,
     cancel_event: threading.Event | None,
-) -> tuple[OCRResult | None, str | None, bool]:
+) -> _SubprocessRunResult:
     rc, timed_out, cancelled = _wait_exit_without_reap(
         proc, deadline, cancel_event=cancel_event
     )
     if cancelled:
-        return None, None, True
+        return _SubprocessRunResult(cancelled=True)
     if timed_out:
-        return None, "ocr_timeout", False
+        return _SubprocessRunResult(error_code="ocr_timeout")
     if rc is None:
-        return None, "ocr_worker_failed", False
+        return _SubprocessRunResult(error_code="ocr_worker_failed")
     try:
         result = parse_and_validate_wire_response(
             returncode=rc,
@@ -714,9 +763,11 @@ def _finalize_subprocess_result(
         )
     except OCRError as exc:
         if _is_event_set(cancel_event):
-            return None, None, True
-        return None, exc.code, False
-    return result, None, _is_event_set(cancel_event)
+            return _SubprocessRunResult(cancelled=True)
+        return _SubprocessRunResult(error_code=exc.code)
+    if _is_event_set(cancel_event):
+        return _SubprocessRunResult(cancelled=True)
+    return _SubprocessRunResult(result=result)
 
 
 def _resolve_cancel_controller(
@@ -728,6 +779,64 @@ def _resolve_cancel_controller(
     if cancel_event is not None:
         return _SubprocessCancelController(cancel_event)
     return None
+
+
+def _run_spawned_process(
+    proc: subprocess.Popen[bytes],
+    pgid: int | None,
+    sel: selectors.BaseSelector,
+    view: memoryview,
+    *,
+    controller: _SubprocessCancelController | None,
+    mime: str,
+    max_pages: int,
+    timeout_seconds: float,
+    max_stdout_bytes: int,
+    max_stderr_bytes: int,
+    started: float,
+    deadline: float,
+) -> _SubprocessRunResult:
+    event = controller.event if controller is not None else None
+    outcome = _SubprocessRunResult()
+    try:
+        stdout_buf, error_code, cancelled = _pump_pipes(
+            proc,
+            sel,
+            view,
+            deadline=deadline,
+            max_stdout=max_stdout_bytes,
+            max_stderr=max_stderr_bytes,
+            cancel_event=event,
+        )
+        if cancelled:
+            outcome = _SubprocessRunResult(cancelled=True)
+        elif error_code is not None:
+            outcome = _SubprocessRunResult(error_code=error_code)
+        else:
+            outcome = _finalize_subprocess_result(
+                proc,
+                stdout_buf,
+                mime=mime,
+                max_pages=max_pages,
+                timeout_seconds=timeout_seconds,
+                started=started,
+                deadline=deadline,
+                cancel_event=event,
+            )
+    finally:
+        if controller is not None:
+            cancelled_now, reg_pgid = controller.unregister_before_reap(proc)
+            if reg_pgid is not None:
+                pgid = reg_pgid
+            if cancelled_now:
+                outcome = _SubprocessRunResult(cancelled=True)
+        _cleanup_process(
+            proc,
+            sel,
+            pgid=pgid,
+            succeeded=outcome.result is not None,
+        )
+    return outcome
 
 
 def run_ocr_subprocess(
@@ -758,57 +867,51 @@ def run_ocr_subprocess(
     started = time.monotonic()
     deadline = started + float(timeout_seconds)
 
-    succeeded = False
-    cancelled = False
-    result: OCRResult | None = None
-    error_code: str | None = None
-    event = controller.event if controller is not None else None
     with selectors.DefaultSelector() as sel:
-        proc = _spawn_ocr_process(cmd, controller)
-        if proc is None:
+        spawned = _spawn_ocr_process(cmd, controller)
+        if spawned is None:
             raise OCRError("ocr_worker_failed")
-        try:
-            stdout_buf, error_code, cancelled = _pump_pipes(
-                proc,
-                sel,
-                view,
-                deadline=deadline,
-                max_stdout=max_stdout_bytes,
-                max_stderr=max_stderr_bytes,
-                cancel_event=event,
-            )
-            if not cancelled and error_code is None:
-                result, error_code, cancelled = _finalize_subprocess_result(
-                    proc,
-                    stdout_buf,
-                    mime=mime,
-                    max_pages=max_pages,
-                    timeout_seconds=timeout_seconds,
-                    started=started,
-                    deadline=deadline,
-                    cancel_event=event,
-                )
-                succeeded = result is not None and not cancelled
-        finally:
-            if controller is not None and controller.unregister_before_reap(proc):
-                cancelled = True
-                succeeded = False
-            _cleanup_process(proc, sel, succeeded=succeeded)
+        proc, pgid = spawned
+        outcome = _run_spawned_process(
+            proc,
+            pgid,
+            sel,
+            view,
+            controller=controller,
+            mime=mime,
+            max_pages=max_pages,
+            timeout_seconds=timeout_seconds,
+            max_stdout_bytes=max_stdout_bytes,
+            max_stderr_bytes=max_stderr_bytes,
+            started=started,
+            deadline=deadline,
+        )
 
-    if cancelled or (controller is not None and controller.is_cancelled()):
+    if outcome.cancelled or (controller is not None and controller.is_cancelled()):
         raise ProcessingCancelledError()
-    if error_code is not None or result is None:
-        raise OCRError(error_code or "ocr_worker_failed")
-    return result
+    if outcome.result is None:
+        raise OCRError(outcome.error_code or "ocr_worker_failed")
+    return outcome.result
 
 
 class FakeOCRBackend:
     """Deterministic platform-independent OCR seam for tests and Linux CI."""
 
-    __slots__ = ("_canned",)
+    __slots__ = ("_cancel_event", "_canned")
 
     def __init__(self, canned: dict[str, str] | None = None) -> None:
         self._canned: dict[str, str] = dict(canned) if canned is not None else {}
+        self._cancel_event = threading.Event()
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self._cancel_event.is_set()
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
+
+    def reset_cancel(self) -> None:
+        self._cancel_event.clear()
 
     def recognize(
         self,
@@ -827,6 +930,8 @@ class FakeOCRBackend:
             max_pages=max_pages,
             timeout_seconds=timeout_seconds,
         ).tobytes()
+        if self._cancel_event.is_set():
+            raise ProcessingCancelledError()
         triggers = (
             _FAKE_PDF_TRIGGERS if mime == "application/pdf" else _FAKE_IMG_TRIGGERS
         )
@@ -857,6 +962,21 @@ class FakeOCRBackend:
 class UnsupportedPlatformOCRBackend:
     """Fail-closed production OCR backend on non-Darwin platforms."""
 
+    __slots__ = ("_cancel_event",)
+
+    def __init__(self) -> None:
+        self._cancel_event = threading.Event()
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self._cancel_event.is_set()
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
+
+    def reset_cancel(self) -> None:
+        self._cancel_event.clear()
+
     def recognize(
         self,
         data: bytes,
@@ -873,6 +993,8 @@ class UnsupportedPlatformOCRBackend:
             max_pages=max_pages,
             timeout_seconds=timeout_seconds,
         )
+        if self._cancel_event.is_set():
+            raise ProcessingCancelledError()
         raise OCRError("ocr_worker_failed")
 
 
@@ -944,7 +1066,7 @@ class SubprocessOCRBackend:
         )
 
 
-def default_ocr_backend(*, platform: str | None = None) -> OCRBackend:
+def default_ocr_backend(*, platform: str | None = None) -> CancellableOCRBackend:
     """Select isolated Darwin OCR on macOS and fail closed elsewhere."""
     target = sys.platform if platform is None else platform
     return (

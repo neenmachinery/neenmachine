@@ -26,11 +26,12 @@ from .errors import (
 from .intake import parse_intake_request, read_bounded_body, validate_magic_bytes
 from .keychain import default_key_adapter
 from .keys import KeyAdapter
-from .ocr import OCRBackend
+from .ocr import CancellableOCRBackend
 from .processor import ClassifierFn, DocumentProcessor
 from .runner import (
     DEFAULT_ERROR_BACKOFF_SECONDS,
     DEFAULT_POLL_INTERVAL_SECONDS,
+    DEFAULT_STOP_TIMEOUT_SECONDS,
     ProcessingRunner,
 )
 from .store import DocumentStore
@@ -167,10 +168,11 @@ def create_app(
     *,
     key_adapter: KeyAdapter | None = None,
     db_path: Path | None = None,
-    ocr_backend: OCRBackend | None = None,
+    ocr_backend: CancellableOCRBackend | None = None,
     classifier: ClassifierFn | None = None,
     poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
     error_backoff_seconds: float = DEFAULT_ERROR_BACKOFF_SECONDS,
+    stop_timeout_seconds: float = DEFAULT_STOP_TIMEOUT_SECONDS,
 ) -> FastAPI:
     adapter = key_adapter if key_adapter is not None else default_key_adapter()
     store = DocumentStore(key_adapter=adapter, db_path=db_path)
@@ -183,6 +185,7 @@ def create_app(
         processor,
         poll_interval_seconds=poll_interval_seconds,
         error_backoff_seconds=error_backoff_seconds,
+        stop_timeout_seconds=stop_timeout_seconds,
     )
 
     @asynccontextmanager
@@ -197,7 +200,10 @@ def create_app(
             try:
                 yield
             finally:
-                await asyncio.to_thread(runner.stop)
+                try:
+                    await asyncio.to_thread(runner.stop)
+                except TimeoutError:
+                    _LOG.error("documents: runner_stop_timeout_on_shutdown")
 
     application = FastAPI(
         lifespan=lifespan,
