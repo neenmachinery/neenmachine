@@ -1,5 +1,5 @@
 import { isWriteRefusal, UnknownWrite } from '../api'
-import { focusManager, type InfiniteData, infiniteQueryOptions, mutationOptions, onlineManager, type Query, type QueryFilters, queryOptions, type QueryClient, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { focusManager, type InfiniteData, infiniteQueryOptions, keepPreviousData, mutationOptions, onlineManager, type Query, type QueryFilters, queryOptions, type QueryClient, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { FieldPatches } from '../fieldPatches'
 import { ApiError, type Arc, arcPath, type ChangePage, failure, get, isArc, isChangePage, isProject, isTicket, isTicketPage, type Project, projectPath, request, type Priority, type Status, type TaskChange, type Ticket, type TicketPage, type TicketSummary, ticketPath } from './tasksApi'
@@ -32,6 +32,71 @@ function project<P extends Payload>(client: QueryClient, raw: P, fence: number):
   return { ...raw, value: { ...raw.value, items: raw.value.items.map(apply) } }
 }
 
+type PreloadedList = {
+  path: string
+  fence: number
+  abort: AbortController
+  promise: Promise<TicketPage | null>
+  detachLoader: () => void
+}
+let preloadedList: PreloadedList | null = null
+const inFlightLists = new Map<string, number>()
+
+function trackInFlight(path: string) {
+  inFlightLists.set(path, (inFlightLists.get(path) ?? 0) + 1)
+  return () => {
+    const next = (inFlightLists.get(path) ?? 1) - 1
+    if (next <= 0) inFlightLists.delete(path)
+    else inFlightLists.set(path, next)
+  }
+}
+
+function fetchTicketPage(path: string, signal?: AbortSignal): Promise<TicketPage | null> {
+  return get<TicketPage>(path, isTicketPage, signal).catch((error) => {
+    if (error instanceof ApiError && ['project_not_found', 'arc_not_found'].includes(error.code)) return null
+    throw error
+  })
+}
+
+// Start the first ticket page alongside independent loader reads so ticketListQuery can claim it
+// on commit without a duplicate fetch. Preserves loader abort and query cancellation semantics.
+export function preloadTicketList(path: string, signal: AbortSignal): { cancel: () => void } | null {
+  if (signal.aborted || inFlightLists.has(path)) return null
+  if (preloadedList) {
+    preloadedList.detachLoader()
+    preloadedList.abort.abort()
+    preloadedList = null
+  }
+  const abort = new AbortController()
+  const fence = performance.now()
+  const onLoaderAbort = () => {
+    if (preloadedList === entry) preloadedList = null
+    abort.abort(signal.reason)
+  }
+  signal.addEventListener('abort', onLoaderAbort, { once: true })
+  const detachLoader = () => signal.removeEventListener('abort', onLoaderAbort)
+  const promise = fetchTicketPage(path, abort.signal)
+  void promise.catch(() => {})
+  const entry: PreloadedList = { path, fence, abort, promise, detachLoader }
+  preloadedList = entry
+  return {
+    cancel() {
+      detachLoader()
+      if (preloadedList === entry) {
+        preloadedList = null
+        abort.abort()
+      }
+    },
+  }
+}
+
+function dropPreloadedTicketList(path: string) {
+  if (preloadedList?.path !== path) return
+  preloadedList.detachLoader()
+  preloadedList.abort.abort()
+  preloadedList = null
+}
+
 // One query per list: a refetch walks its pages again from the first, taking each cursor from the
 // fresh previous page, so a ticket inserted above a page boundary cannot push rows out of the list.
 export function ticketListQuery(client: QueryClient, path: string) {
@@ -40,13 +105,32 @@ export function ticketListQuery(client: QueryClient, path: string) {
     initialPageParam: null as string | null,
     getNextPageParam: (last: ListRead) => last.raw.value?.next_cursor,
     queryFn: async ({ pageParam, signal }): Promise<ListRead> => {
+      if (!pageParam && preloadedList?.path === path) {
+        const hit = preloadedList
+        preloadedList = null
+        hit.detachLoader()
+        const onQueryAbort = () => hit.abort.abort(signal.reason)
+        if (signal.aborted) onQueryAbort()
+        else signal.addEventListener('abort', onQueryAbort, { once: true })
+        const release = trackInFlight(path)
+        try {
+          const value = await hit.promise
+          const raw = { kind: 'list', value } as const
+          return { raw, fence: hit.fence, shown: project(client, raw, hit.fence), queueStatus: Object.fromEntries(value?.items.map(({ id, status }) => [id, status]) ?? []) }
+        } finally {
+          signal.removeEventListener('abort', onQueryAbort)
+          release()
+        }
+      }
       const fence = performance.now()
-      const value = await get<TicketPage>(pageParam ? `${path}&cursor=${pageParam}` : path, isTicketPage, signal).catch((error) => {
-        if (error instanceof ApiError && ['project_not_found', 'arc_not_found'].includes(error.code)) return null
-        throw error
-      })
-      const raw = { kind: 'list', value } as const
-      return { raw, fence, shown: project(client, raw, fence), queueStatus: Object.fromEntries(value?.items.map(({ id, status }) => [id, status]) ?? []) }
+      const release = pageParam ? null : trackInFlight(path)
+      try {
+        const value = await fetchTicketPage(pageParam ? `${path}&cursor=${pageParam}` : path, signal)
+        const raw = { kind: 'list', value } as const
+        return { raw, fence, shown: project(client, raw, fence), queueStatus: Object.fromEntries(value?.items.map(({ id, status }) => [id, status]) ?? []) }
+      } finally {
+        release?.()
+      }
     },
     select: (data) => data.pages.map(({ shown: { value }, queueStatus }) => value && ({ ...value,
       items: value.items.map((row): QueueRow => ({ ...row, queueStatus: queueStatus[row.id] ?? row.status })),
@@ -73,13 +157,19 @@ export function ticketQuery(client: QueryClient, key: string) {
 }
 
 export function useTicketPages(path: string) {
-  const list = useInfiniteQuery(ticketListQuery(useQueryClient(), path))
+  const list = useInfiniteQuery({ ...ticketListQuery(useQueryClient(), path), placeholderData: keepPreviousData })
+  useEffect(() => {
+    dropPreloadedTicketList(path)
+  })
   const pages = list.data
   const items = useMemo(() => [...new Map((pages ?? []).flatMap((page) => page?.items ?? []).map((ticket) => [ticket.id, ticket])).values()], [pages])
   return {
     items,
     // From the last settled page, so `show more` stays while the next page loads.
-    hasMore: list.hasNextPage, missing: pages?.[0] === null, loading: list.isPending,
+    hasMore: !list.isPlaceholderData && list.hasNextPage,
+    missing: !list.isPlaceholderData && pages?.[0] === null,
+    loading: list.isPending,
+    stale: list.isPlaceholderData,
     error: list.data === undefined ? list.error : null,
     more: list.isFetchingNextPage ? 'loading' : list.isFetchNextPageError ? failure(list.error) : 'idle',
     loadMore: () => void list.fetchNextPage(),
