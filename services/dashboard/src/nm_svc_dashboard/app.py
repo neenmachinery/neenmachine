@@ -3,30 +3,67 @@
 import asyncio
 import http.client
 import json
+import logging
 import os
 import shutil
 import sqlite3
 import time
 from contextlib import asynccontextmanager, closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from nm_core.backup import create_backup
+from nm_core.backup import backup_is_stale, create_backup
 from nm_core.config import data_dir
 from nm_core.cron import parse_cron
+from nm_core.errors import SafeError
 from nm_core.manifest import LOOPBACK, Manifest, ManifestError, discover, load_manifest
 from nm_core.scheduler import scheduled
 from nm_core.web import REPO_ROOT, REVISION, install_guard
 
 from . import checks, machine_health
 
+_LOG = logging.getLogger("nm_core.dashboard")
 PROBE_TIMEOUT = 1.0
+STARTUP_BACKUP_MAX_AGE = timedelta(hours=24)
 
 
 def nightly_backup() -> None:
     create_backup(discover(REPO_ROOT))
+
+
+def catch_up_backup() -> bool:
+    """Run at most one catch-up backup on startup if the newest set is over 24 h old.
+
+    Destination or backup failures are logged and swallowed so dashboard and its
+    scheduler still start without retrying or spinning.
+    """
+    try:
+        stale = backup_is_stale(
+            data_dir(),
+            os.environ.get("NM_BACKUP_DIR"),
+            STARTUP_BACKUP_MAX_AGE,
+        )
+    except (OSError, ValueError) as exc:
+        detail = exc.strerror if isinstance(exc, OSError) else str(exc)
+        _LOG.warning("skipping startup backup check: %s", detail)
+        return False
+    if not stale:
+        return False
+    try:
+        nightly_backup()
+    except Exception as exc:  # noqa: BLE001 - backup failure must not block startup
+        detail = (
+            str(exc)
+            if isinstance(exc, SafeError)
+            else exc.strerror
+            if isinstance(exc, OSError)
+            else type(exc).__name__
+        )
+        _LOG.error("startup catch-up backup failed: %s", detail)
+        return False
+    return True
 
 
 @asynccontextmanager
@@ -34,6 +71,7 @@ async def lifespan(app: FastAPI):
     manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
     await asyncio.to_thread(machine_health.initialize)
     await asyncio.to_thread(checks.initialize)
+    await asyncio.to_thread(catch_up_backup)
     async with scheduled(manifest):
         yield
 

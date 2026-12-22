@@ -57,6 +57,7 @@ def report(observed=NOW, **fields):
 def isolated_db(tmp_path, monkeypatch):
     monkeypatch.setenv("NM_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("NM_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.delenv("NM_BACKUP_DIR", raising=False)
     return tmp_path
 
 
