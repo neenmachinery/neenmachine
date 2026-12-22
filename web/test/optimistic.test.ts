@@ -118,7 +118,7 @@ test('409 installs the current ticket version and unowned fields beneath a newer
   const first = write('in_progress')
   const second = write('done')
   try {
-    await until(() => requests.size === 2)
+    await until(() => requests.has('in_progress'))
     stored = { ...ticket, title: 'from another tab', status: 'backlog', version: 2 }
     holdReads = true
     requests.get('in_progress')!.resolve(json({ code: 'stale_update', current: stored }, 409))
@@ -129,6 +129,7 @@ test('409 installs the current ticket version and unowned fields beneath a newer
     reconciliation.resolve()
     expect(await first).toHaveProperty('status', 409)
     expect(cache.getQueryData(detail.queryKey)?.shown.value?.status).toBe('done')
+    await until(() => requests.has('done'))
     requests.get('done')!.resolve(json({ code: 'stale_update', current: stored }, 409))
     expect(await second).toHaveProperty('status', 409)
     expect(cache.getQueryData(detail.queryKey)?.shown.value).toEqual(stored)
@@ -192,11 +193,12 @@ test('priority shows before its write lands and a refused priority rolls back wi
   const priority = write({ priority: 'high' })
   const status = write({ status: 'done' })
   try {
-    await until(() => requests.size === 2)
+    await until(() => requests.has('priority'))
     for (const row of shown()) expect(row).toMatchObject({ priority: 'high', status: 'done' })
     requests.get('priority')!.resolve(json({ code: 'invalid' }, 400))
     expect(await priority).toHaveProperty('status', 400)
     for (const row of shown()) expect(row).toMatchObject({ priority: 'none', status: 'done' })
+    await until(() => requests.has('status'))
   } finally {
     requests.forEach((request) => request.resolve(json({}, 500)))
     await Promise.all([priority, status]); cache.clear()
@@ -424,4 +426,296 @@ for (const change of ['folder rename', 'file move to the root']) test(`${change}
     if (change === 'folder rename') expect(shown?.folders[0].name).toBe('renamed')
     else expect(shown?.items[0].folder_id).toBeNull()
   } finally { cache.clear() }
+})
+
+test('rapid same-ticket inline edits serialize and rebase onto each returned version without 409 or revert', async () => {
+  const cache = client()
+  const detail = ticketQuery(cache, ticket.key)
+  const list = ticketListQuery(cache, '/tickets?limit=50')
+  let stored = ticket
+  let inFlight = 0
+  let maxInFlight = 0
+  const sent: Array<{ body: Record<string, unknown>; release: ReturnType<typeof gate<void>> }> = []
+  transport(async (url, init) => {
+    if (init.method === 'PATCH') {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>
+      const release = gate<void>()
+      sent.push({ body, release })
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      try {
+        await release.promise
+        if (body.version !== stored.version) {
+          return json({ code: 'stale_update', detail: 'stale', current: stored }, 409)
+        }
+        stored = { ...stored, ...body, version: stored.version + 1 }
+        return json(stored)
+      } finally {
+        inFlight--
+      }
+    }
+    return url.pathname.endsWith('/tickets') ? json({ items: [stored], next_cursor: null, has_more: false }) : json(stored)
+  })
+  await Promise.all([cache.fetchQuery(detail), cache.fetchInfiniteQuery(list)])
+  const shown = () => [cache.getQueryData(detail.queryKey)?.shown.value, cache.getQueryData(list.queryKey)?.pages[0].shown.value?.items[0]]
+  const write = (base: Ticket, fields: Partial<Ticket>) =>
+    observe(new MutationObserver(cache, ticketChange(cache)).mutate({ ticket: base, fields }))
+  const pending: Promise<Error | null>[] = []
+  try {
+    // 1. Rapid status then priority on the same initial ticket snapshot (v1).
+    const first = write(ticket, { status: 'in_progress' })
+    const second = write(ticket, { priority: 'high' })
+    pending.push(first, second)
+    await until(() => sent.length >= 1)
+    for (const row of shown()) expect(row).toMatchObject({ status: 'in_progress', priority: 'high' })
+    // Second PATCH must wait for the first to finish rather than racing with stale version 1.
+    await tick()
+    expect(maxInFlight).toBe(1)
+    expect(sent.map(({ body }) => body)).toEqual([{ status: 'in_progress', version: 1 }])
+
+    sent[0].release.resolve()
+    await until(() => sent.length >= 2)
+    expect(sent[1].body).toEqual({ priority: 'high', version: 2 })
+    sent[1].release.resolve()
+    expect(await Promise.all([first, second])).toEqual([null, null])
+    for (const row of shown()) expect(row).toMatchObject({ status: 'in_progress', priority: 'high', version: 3 })
+
+    // 2. Rapid repeated priority changes A -> B -> C on the same snapshot (v3).
+    const base = cache.getQueryData(detail.queryKey)!.shown.value!
+    const a = write(base, { priority: 'low' })
+    const b = write(base, { priority: 'medium' })
+    const c = write(base, { priority: 'urgent' })
+    pending.push(a, b, c)
+    for (const row of shown()) expect(row).toMatchObject({ status: 'in_progress', priority: 'urgent' })
+    await until(() => sent.length >= 3)
+    await tick()
+    expect(maxInFlight).toBe(1)
+    expect(sent[2].body).toEqual({ priority: 'low', version: 3 })
+
+    sent[2].release.resolve()
+    await until(() => sent.length >= 4)
+    expect(sent[3].body).toEqual({ priority: 'medium', version: 4 })
+    for (const row of shown()) expect(row).toMatchObject({ status: 'in_progress', priority: 'urgent' })
+
+    sent[3].release.resolve()
+    await until(() => sent.length >= 5)
+    expect(sent[4].body).toEqual({ priority: 'urgent', version: 5 })
+    sent[4].release.resolve()
+
+    expect(await Promise.all([a, b, c])).toEqual([null, null, null])
+    expect(stored).toMatchObject({ status: 'in_progress', priority: 'urgent', version: 6 })
+    for (const row of shown()) expect(row).toMatchObject({ status: 'in_progress', priority: 'urgent', version: 6 })
+  } finally {
+    for (const item of sent) item.release.resolve()
+    await Promise.allSettled(pending)
+    cache.clear()
+  }
+})
+
+test('genuine external 409 preserves conflict across queued same-ticket edits without rebasing onto external version', async () => {
+  const cache = client()
+  const detail = ticketQuery(cache, ticket.key)
+  let stored = ticket
+  const sent: Array<{ body: Record<string, unknown>; release: ReturnType<typeof gate<void>> }> = []
+  transport(async (_url, init) => {
+    if (init.method === 'PATCH') {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>
+      const release = gate<void>()
+      sent.push({ body, release })
+      await release.promise
+      if (body.version !== stored.version) return json({ code: 'stale_update', detail: 'stale', current: stored }, 409)
+      stored = { ...stored, ...body, version: stored.version + 1 }
+      return json(stored)
+    }
+    return json(stored)
+  })
+  await cache.fetchQuery(detail)
+  const write = (base: Ticket, fields: Partial<Ticket>) =>
+    observe(new MutationObserver(cache, ticketChange(cache)).mutate({ ticket: base, fields }))
+  const pending: Promise<Error | null>[] = []
+  try {
+    // 1. External edit arrives before first PATCH: neither queued edit rebases onto external v2.
+    stored = { ...ticket, title: 'external v2', version: 2 }
+    const first = write(ticket, { status: 'in_progress' })
+    const second = write(ticket, { priority: 'high' })
+    pending.push(first, second)
+    await until(() => sent.length === 1)
+    sent[0].release.resolve()
+    await until(() => sent.length === 2)
+    expect(sent.map(({ body }) => body)).toEqual([
+      { status: 'in_progress', version: 1 },
+      { priority: 'high', version: 1 },
+    ])
+    sent[1].release.resolve()
+    const [e1, e2] = await Promise.all([first, second])
+    expect(e1).toHaveProperty('status', 409)
+    expect(e2).toHaveProperty('status', 409)
+    expect(cache.getQueryData(detail.queryKey)?.shown.value).toEqual(stored)
+
+    // 2. First local edit commits (v2 -> v3), then external writer bumps server (v3 -> v4) before second runs:
+    // second rebases to local v3 and gets a genuine 409 against server v4, preserving conflict feedback.
+    const base = cache.getQueryData(detail.queryKey)!.shown.value!
+    const third = write(base, { status: 'in_progress' })
+    const fourth = write(base, { priority: 'urgent' })
+    pending.push(third, fourth)
+    await until(() => sent.length === 3)
+    sent[2].release.resolve()
+    await until(() => sent.length === 4)
+    expect(sent[3].body).toEqual({ priority: 'urgent', version: 3 })
+    stored = { ...stored, title: 'external v4', version: 4 }
+    sent[3].release.resolve()
+    const [e3, e4] = await Promise.all([third, fourth])
+    expect(e3).toBeNull()
+    expect(e4).toHaveProperty('status', 409)
+    expect(cache.getQueryData(detail.queryKey)?.shown.value).toEqual(stored)
+  } finally {
+    for (const item of sent) item.release.resolve()
+    await Promise.allSettled(pending)
+    cache.clear()
+  }
+})
+
+test('failure or abort in a per-ticket queue does not leave later queued edits stuck or silently succeeding', async () => {
+  const cache = client()
+  const detail = ticketQuery(cache, ticket.key)
+  let stored = ticket
+  let mode: 'normal' | 'refuse' | 'unknown_committed' = 'normal'
+  let inFlight = 0
+  let maxInFlight = 0
+  const sent: Array<{ body: Record<string, unknown>; release: ReturnType<typeof gate<void>> }> = []
+  transport(async (_url, init) => {
+    if (init.method === 'PATCH') {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>
+      const release = gate<void>()
+      sent.push({ body, release })
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      try {
+        await release.promise
+        if (mode === 'refuse') return json({ code: 'invalid', detail: 'bad priority' }, 400)
+        if (body.version !== stored.version) return json({ code: 'stale_update', detail: 'stale', current: stored }, 409)
+        stored = { ...stored, ...body, version: stored.version + 1 }
+        if (mode === 'unknown_committed') return json({ detail: 'server error' }, 500)
+        return json(stored)
+      } finally {
+        inFlight--
+      }
+    }
+    return json(stored)
+  })
+  await cache.fetchQuery(detail)
+  const write = (base: Ticket, fields: Partial<Ticket>, signal?: AbortSignal) =>
+    observe(new MutationObserver(cache, ticketChange(cache)).mutate({ ticket: base, fields, signal }))
+  const pending: Promise<Error | null>[] = []
+  try {
+    // 1. Success (v1->v2), then 400 refusal on v2, then queued third edit still rebases to v2 and succeeds (v2->v3).
+    const first = write(ticket, { status: 'in_progress' })
+    const second = write(ticket, { priority: 'low' })
+    const third = write(ticket, { priority: 'urgent' })
+    pending.push(first, second, third)
+    await until(() => sent.length === 1)
+    sent[0].release.resolve()
+    await until(() => sent.length === 2)
+    expect(sent[1].body).toEqual({ priority: 'low', version: 2 })
+    mode = 'refuse'
+    sent[1].release.resolve()
+    await until(() => sent.length === 3)
+    expect(sent[2].body).toEqual({ priority: 'urgent', version: 2 })
+    mode = 'normal'
+    sent[2].release.resolve()
+    const [e1, e2, e3] = await Promise.all([first, second, third])
+    expect(e1).toBeNull()
+    expect(e2).toHaveProperty('status', 400)
+    expect(e3).toBeNull()
+    expect(cache.getQueryData(detail.queryKey)?.shown.value).toMatchObject({ status: 'in_progress', priority: 'urgent', version: 3 })
+
+    // 2. Unknown 500 after commit (v3->v4) leaves queued follow-up un-rebased so it gets 409 instead of silently succeeding.
+    const base = cache.getQueryData(detail.queryKey)!.shown.value!
+    const fourth = write(base, { priority: 'low' })
+    const fifth = write(base, { priority: 'high' })
+    pending.push(fourth, fifth)
+    await until(() => sent.length === 4)
+    mode = 'unknown_committed'
+    sent[3].release.resolve()
+    await until(() => sent.length === 5)
+    expect(sent[4].body).toEqual({ priority: 'high', version: 3 })
+    mode = 'normal'
+    sent[4].release.resolve()
+    const [e4, e5] = await Promise.all([fourth, fifth])
+    expect(e4).toBeInstanceOf(UnknownWrite)
+    expect(e5).toHaveProperty('status', 409)
+    expect(cache.getQueryData(detail.queryKey)?.shown.value).toMatchObject({ priority: 'low', version: 4 })
+
+    // 3. Aborting a middle queued edit settles immediately without dispatching and still serializes the first and third.
+    const base2 = cache.getQueryData(detail.queryKey)!.shown.value!
+    const controller = new AbortController()
+    const sixth = write(base2, { status: 'done' })
+    const seventh = write(base2, { priority: 'medium' }, controller.signal)
+    const eighth = write(base2, { priority: 'high' })
+    pending.push(sixth, seventh, eighth)
+    await until(() => sent.length === 6)
+    controller.abort()
+    expect(await seventh).toBeInstanceOf(Error)
+    await tick()
+    expect(sent.length).toBe(6)
+    expect(maxInFlight).toBe(1)
+    sent[5].release.resolve()
+    await until(() => sent.length === 7)
+    expect(sent[6].body).toEqual({ priority: 'high', version: 5 })
+    sent[6].release.resolve()
+    const [e6, e8] = await Promise.all([sixth, eighth])
+    expect([e6, e8]).toEqual([null, null])
+    expect(cache.getQueryData(detail.queryKey)?.shown.value).toMatchObject({ status: 'done', priority: 'high', version: 6 })
+  } finally {
+    for (const item of sent) item.release.resolve()
+    await Promise.allSettled(pending)
+    cache.clear()
+  }
+})
+
+test('different tickets dispatch concurrently without a global queue', async () => {
+  const cache = client()
+  const other: Ticket = { ...ticket, id: '2'.repeat(32), key: 'NM-2', number: 2, title: 'second' }
+  const stored = new Map<string, Ticket>([[ticket.key, ticket], [other.key, other]])
+  const gates = new Map<string, ReturnType<typeof gate<void>>>()
+  let inFlight = 0
+  let maxInFlight = 0
+  transport(async (url, init) => {
+    const key = url.pathname.split('/').pop()!
+    if (init.method === 'PATCH') {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>
+      const release = gate<void>()
+      gates.set(key, release)
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      try {
+        await release.promise
+        const next = { ...stored.get(key)!, ...body, version: stored.get(key)!.version + 1 }
+        stored.set(key, next)
+        return json(next)
+      } finally {
+        inFlight--
+      }
+    }
+    return json(stored.get(key)!)
+  })
+  const firstQuery = ticketQuery(cache, ticket.key)
+  const secondQuery = ticketQuery(cache, other.key)
+  await Promise.all([cache.fetchQuery(firstQuery), cache.fetchQuery(secondQuery)])
+  const first = observe(new MutationObserver(cache, ticketChange(cache)).mutate({ ticket, fields: { status: 'in_progress' } }))
+  const second = observe(new MutationObserver(cache, ticketChange(cache)).mutate({ ticket: other, fields: { priority: 'urgent' } }))
+  try {
+    await until(() => gates.has('NM-1') && gates.has('NM-2'))
+    expect(maxInFlight).toBe(2)
+    gates.get('NM-2')!.resolve()
+    expect(await second).toBeNull()
+    expect(cache.getQueryData(secondQuery.queryKey)?.shown.value).toMatchObject({ priority: 'urgent', version: 2 })
+    gates.get('NM-1')!.resolve()
+    expect(await first).toBeNull()
+    expect(cache.getQueryData(firstQuery.queryKey)?.shown.value).toMatchObject({ status: 'in_progress', version: 2 })
+  } finally {
+    gates.forEach((release) => release.resolve())
+    await Promise.allSettled([first, second])
+    cache.clear()
+  }
 })
