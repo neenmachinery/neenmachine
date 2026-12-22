@@ -92,7 +92,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         const overflow = async () => assert.equal(await page.evaluate(() => Math.max(document.body.scrollWidth, document.documentElement.scrollWidth)), width, `${mode}: horizontal overflow`)
         const target = async (locator, { confirmation = false } = {}) => {
           await locator.scrollIntoViewIfNeeded()
-          // The hit box, not the visible box: a 28px desktop command takes the pointer in a 40px box around it.
+          // Measure the hit box, including pseudo-elements that extend beyond the visible control.
           const rect = await locator.evaluate(node => {
             const { x, y, width, height } = node.getBoundingClientRect()
             const hits = (px, py) => node.contains(document.elementFromPoint(px, py))
