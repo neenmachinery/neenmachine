@@ -971,6 +971,268 @@ async function assertMobileTopBar(browser, browserName, pointer) {
   }
 }
 
+const heldRouteTimeoutMs = 10_000
+
+function withTimeout(promise, ms, message) {
+  let timer
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), ms)
+    }),
+  ]).finally(() => clearTimeout(timer))
+}
+
+// Owns one intercepted Playwright route and drains its handler before context teardown.
+async function holdRoute(page, { url, match = () => true, respond, label = 'held route', timeout = heldRouteTimeoutMs }) {
+  const started = Promise.withResolvers()
+  const released = Promise.withResolvers()
+  const completed = Promise.withResolvers()
+  const stopped = Promise.withResolvers()
+  let activeRoute = null
+  let responded = false
+  let closed = false
+  let respondFailure = null
+  let cleanupPromise = null
+
+  const handler = async (route) => {
+    if (closed || activeRoute || !match(route.request())) {
+      await route.fallback().catch(() => {})
+      return
+    }
+    activeRoute = route
+    started.resolve(route.request())
+    try {
+      await released.promise
+      if (closed) return
+      await Promise.race([respond(route), stopped.promise])
+      responded = !closed
+    } catch (error) {
+      if (!closed) respondFailure = { error }
+    } finally {
+      completed.resolve()
+    }
+  }
+
+  await page.route(url, handler)
+
+  const cleanup = () => {
+    if (cleanupPromise) return cleanupPromise
+    closed = true
+    cleanupPromise = (async () => {
+      const abort = activeRoute && !responded ? activeRoute.abort() : null
+      const unroute = page.unroute(url, handler)
+      await withTimeout(Promise.allSettled([abort, unroute]), timeout, `${label}: abort/unroute timed out after ${timeout}ms`).catch(() => {})
+      // Abort may not settle an in-flight fulfill. End the handler's wait even then.
+      stopped.resolve()
+      released.resolve()
+      if (activeRoute) {
+        await withTimeout(completed.promise, timeout, `${label}: held route cleanup timed out after ${timeout}ms`)
+      }
+    })()
+    return cleanupPromise
+  }
+
+  return {
+    async waitForStart() {
+      try {
+        return await withTimeout(started.promise, timeout, `${label}: held request did not start within ${timeout}ms`)
+      } catch (error) {
+        await cleanup()
+        throw error
+      }
+    },
+    async release() {
+      if (closed) return cleanupPromise
+      released.resolve()
+      try {
+        if (activeRoute) {
+          await withTimeout(completed.promise, timeout, `${label}: held request did not complete within ${timeout}ms`)
+        }
+      } finally {
+        await cleanup()
+      }
+      if (respondFailure) throw respondFailure.error
+    },
+    cleanup,
+  }
+}
+
+async function replayArtifactFollowups(browser, browserName) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', serviceWorkers: 'block' })
+  let page = null
+  try {
+    await context.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'MacIntel' }))
+    page = await context.newPage()
+    const parent = { id: 'parent', name: 'parent', parent_id: null, created_at: now }
+    const nested = { id: 'nested', name: 'nested', parent_id: 'parent', created_at: now }
+    const folderList = [parent, nested]
+    const makeFile = (id) => ({
+      ...artifact, id, name: `${id}.txt`, folder_id: 'nested',
+      raw_url: `/artifacts/api/files/${id}/raw`, download_url: `/artifacts/api/files/${id}/raw?download=1`,
+    })
+    const items = [makeFile('sample'), makeFile('other'), makeFile('third'), makeFile('fourth')]
+    const deleted = new Set()
+    let deleteStatus = 200
+    let trashStatus = 200
+    await page.route('**/api/**', async (route) => {
+      const url = new URL(route.request().url())
+      if (route.request().method() === 'DELETE' && url.pathname.startsWith('/artifacts/api/files/')) {
+        return route.fulfill({ status: deleteStatus, json: { detail: 'Service unavailable' } })
+      }
+      if (url.pathname === '/artifacts/api/files') {
+        const id = url.searchParams.get('folder') || null
+        const depth = folderList.findIndex((entry) => entry.id === id) + 1
+        const listed = id === 'nested' ? items.filter((entry) => !deleted.has(entry.id)) : []
+        return route.fulfill({ json: { path: folderList.slice(0, depth), folders: folderList.filter((entry) => entry.parent_id === id), items: listed, total: listed.length } })
+      }
+      if (url.pathname.startsWith('/artifacts/api/files/') && url.pathname.endsWith('/raw')) {
+        const id = url.pathname.split('/')[4]
+        if (deleted.has(id)) return route.fulfill({ status: 404, json: { detail: 'File not found' } })
+        return route.fulfill({ body: 'hello\n', contentType: 'text/plain' })
+      }
+      if (url.pathname.startsWith('/artifacts/api/files/')) {
+        const id = url.pathname.split('/').pop()
+        const found = !deleted.has(id) && items.find((entry) => entry.id === id)
+        return found ? route.fulfill({ json: found }) : route.fulfill({ status: 404, json: { detail: 'File not found' } })
+      }
+      if (url.pathname === '/artifacts/api/trash') {
+        return route.fulfill({ status: trashStatus, json: trashStatus === 200 ? { items: [], total: 0 } : { detail: 'Service unavailable' } })
+      }
+      return route.fulfill({ json: { services: [], max_bytes: 2_000_000 } })
+    })
+
+    // 1. Space on a ringed row then Back restores focus to the column with the same row ringed.
+    await page.goto(new URL('/artifacts?folder=nested&id=other', base).href)
+    const column = page.getByRole('listbox', { name: 'nested', exact: true })
+    const ringFile = async (name) => {
+      await column.getByRole('option', { name }).click()
+      await column.getByRole('option', { name, selected: true }).waitFor()
+      await page.getByRole('region', { name: 'preview' }).getByRole('link', { name: 'full page' }).press('Escape')
+      await page.waitForURL((url) => url.search === '?folder=nested')
+      await focused(column)
+    }
+    await column.getByRole('option', { name: /other\.txt/, selected: true }).waitFor()
+    await page.getByRole('region', { name: 'preview' }).getByRole('link', { name: 'full page' }).press('Escape')
+    await page.waitForURL((url) => url.search === '?folder=nested')
+    await focused(column)
+    await page.keyboard.press('Space')
+    await page.waitForURL((url) => url.pathname === '/artifacts/other')
+    // 4a. Full preview h1 holds only the file name, with breadcrumbs in nav outside h1.
+    const h1 = page.getByRole('heading', { level: 1 })
+    assert.equal(await h1.count(), 1, `${browserName} artifact detail: expected one h1`)
+    assert.equal((await h1.innerText()).trim(), 'other.txt', `${browserName} artifact detail: h1 must name only the file`)
+    assert.equal(await page.getByRole('navigation', { name: 'path', exact: true }).locator('h1').count(), 0)
+    await page.goBack()
+    await page.waitForURL((url) => url.pathname === '/artifacts' && url.search === '?folder=nested')
+    await focused(column)
+    const restored = await column.evaluate((node) => {
+      const ringed = node.querySelector('.finder-row.focused')
+      return {
+        active: node.getAttribute('aria-activedescendant'),
+        ringedId: ringed?.id ?? null,
+        ringedName: ringed?.querySelector('.finder-name')?.textContent ?? null,
+      }
+    })
+    assert.equal(restored.ringedName, 'other.txt', `${browserName} Back from Space preview must restore the ringed row`)
+    assert.equal(restored.active, restored.ringedId, `${browserName} Back from Space preview must point aria-activedescendant at the ringed row`)
+
+    // 1b-1c. In-flight Space revalidation GETs (200 and 404) canceled by newer selection or ring within the same folder.
+    const cancelCases = [
+      {
+        label: `${browserName} canceled 200 Space revalidation`,
+        id: 'other',
+        respond: (route) => route.fulfill({ json: items.find((entry) => entry.id === 'other') }),
+        cancel: async () => {
+          await page.keyboard.press('ArrowDown')
+          await page.waitForURL((url) => url.search === '?folder=nested&id=third')
+          await column.getByRole('option', { name: /third\.txt/, selected: true }).waitFor()
+        },
+        expectedSearch: '?folder=nested&id=third',
+        verifyState: async () => {
+          assert.equal(await column.getByRole('option', { name: /third\.txt/, selected: true }).count(), 1, `${browserName} canceled 200 Space revalidation must leave third.txt selected`)
+          assert.equal(await column.locator('.finder-row.focused').count(), 0, `${browserName} canceled 200 Space revalidation must not leave a stale ring`)
+        },
+      },
+      {
+        label: `${browserName} canceled 404 Space revalidation`,
+        id: 'fourth',
+        setup: async () => {
+          await ringFile(/fourth\.txt/)
+          deleted.add('fourth')
+        },
+        respond: (route) => route.fulfill({ status: 404, json: { detail: 'File not found' } }),
+        cancel: () => ringFile(/third\.txt/),
+        expectedSearch: '?folder=nested',
+        verifyState: async () => {
+          assert.equal(await column.locator('.finder-row.focused .finder-name').textContent(), 'third.txt', `${browserName} canceled 404 Space revalidation must keep the newer ring`)
+          assert.equal(await column.locator('[aria-selected="true"]').count(), 0, `${browserName} canceled 404 Space revalidation must keep selection cleared`)
+        },
+      },
+    ]
+
+    for (const spec of cancelCases) {
+      await spec.setup?.()
+      const held = await holdRoute(page, {
+        url: (u) => u.pathname === `/artifacts/api/files/${spec.id}`,
+        match: (request) => request.method() === 'GET',
+        respond: spec.respond,
+        label: spec.label,
+      })
+      try {
+        await page.keyboard.press('Space')
+        await held.waitForStart()
+        await spec.cancel()
+        await held.release()
+      } finally {
+        await held.cleanup()
+      }
+      await page.waitForTimeout(150)
+      assert.equal(new URL(page.url()).pathname, '/artifacts', `${spec.label} must not navigate to the old preview`)
+      assert.equal(new URL(page.url()).search, spec.expectedSearch, `${spec.label} must keep the newer location`)
+      await spec.verifyState()
+      assert.equal(await page.locator('[data-sonner-toast]').filter({ hasText: new RegExp(`${spec.id}\\.txt was deleted`) }).count(), 0, `${spec.label} must not report the old file`)
+    }
+
+    // 2a. Remotely deleted ringed file disappears and drops its ring on window focus.
+    deleted.add('third')
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await column.getByRole('option', { name: /third\.txt/ }).waitFor({ state: 'detached' })
+    assert.equal(await column.locator('.finder-row.focused').count(), 0, `${browserName} remote delete on focus must clear the ring`)
+
+    // 2b. Space on a stale ringed row whose file was remotely deleted stays in Finder and refreshes the list instead of opening a 404 page.
+    await ringFile(/other\.txt/)
+    deleted.add('other')
+    await page.keyboard.press('Space')
+    await column.getByRole('option', { name: /other\.txt/ }).waitFor({ state: 'detached' })
+    assert.equal(new URL(page.url()).pathname, '/artifacts', `${browserName} Space on remotely deleted row must not open a 404 full page`)
+    assert.equal(await column.locator('.finder-row.focused').count(), 0, `${browserName} Space on remotely deleted row must clear the ring`)
+
+    // 3. HTTP 503 on trash move and trash load reports service failure instead of "did not answer".
+    deleteStatus = 503
+    trashStatus = 503
+    await column.getByRole('option', { name: /sample\.txt/ }).click()
+    await column.getByRole('option', { name: /sample\.txt/, selected: true }).waitFor()
+    await column.focus()
+    await page.keyboard.press('Meta+Backspace')
+    const toast = page.locator('[data-sonner-toast]').filter({ hasText: /not confirmed/ })
+    await toast.waitFor()
+    const toastText = await toast.innerText()
+    assert.match(toastText, /failed \(503\)/i, `${browserName} 503 trash move wording: ${toastText}`)
+    assert.doesNotMatch(toastText, /did not answer/i, `${browserName} 503 trash move must not claim service did not answer: ${toastText}`)
+
+    await page.goto(new URL('/artifacts?view=trash', base).href)
+    const alert = page.getByRole('alert')
+    await alert.waitFor()
+    const alertText = await alert.innerText()
+    assert.match(alertText, /failed \(503\)/i, `${browserName} 503 trash load wording: ${alertText}`)
+    assert.doesNotMatch(alertText, /did not answer/i, `${browserName} 503 trash load must not claim service did not answer: ${alertText}`)
+  } finally {
+    await page?.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
+    await context.close()
+  }
+}
+
 for (const [browserName, browserType] of browsers) {
   const browser = await browserType.launch()
   try {
@@ -984,6 +1246,7 @@ for (const [browserName, browserType] of browsers) {
     await replayPopupTab(browser, browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
     await replayPaletteOverPopup(browser)
     await replaySameValue(browser)
+    await replayArtifactFollowups(browser, browserName)
     for (const matrix of matrices.slice(0, 2)) await replayDismissPress(browser, browserName, matrix)
     for (const matrix of matrices) for (const colorScheme of themes) for (const fixture of fixtures) {
       const context = await browser.newContext({ viewport: matrix.viewport, colorScheme, hasTouch: matrix.coarse, isMobile: matrix.coarse, serviceWorkers: 'block' })

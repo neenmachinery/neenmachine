@@ -371,7 +371,7 @@ try {
               await canvas.waitFor({ timeout: 15000 })
               return `${pressed} -> ${await settle(/^page canvas$/, 800)}`
             }],
-            ['/activity -> file', 'palette opened during a slow file load, typing across the load, Escape', /^dialog input .* = activity, escape -> page h2 "focus\.txt"( ring)?$/, async () => {
+            ['/activity -> file', 'palette opened during a slow file load, typing across the load, Escape', /^dialog input .* = activity, escape -> page h1 "focus\.txt"( ring)?$/, async () => {
               // The file page used to focus its name when the file loaded, behind the open palette.
               await load('/activity')
               slow = true
@@ -383,7 +383,7 @@ try {
               await page.waitForTimeout(800)
               await page.keyboard.type('ivity')
               const typed = `${await focus()} = ${await page.evaluate(() => document.activeElement?.value)}`
-              return `${typed}, escape -> ${await closePalette('escape') ?? await settle(/^page h2 "focus\.txt"/)}`
+              return `${typed}, escape -> ${await closePalette('escape') ?? await settle(/^page h1 "focus\.txt"/)}`
             }],
             ['/pages -> reader', 'open a page, Back, Forward, reload', /^page button "back to pages" -> page a ".*focus page.*" -> page button "back to pages" -> page button "back to pages"$/, async () => {
               await load('/pages', page.locator('.content a[data-id]'))
