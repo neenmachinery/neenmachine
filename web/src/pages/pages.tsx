@@ -282,8 +282,11 @@ export function Component() {
     const hiddenBySearch = !shown({ ...filterParams, kind: '', tag: '', status: '' }) && !await text.matchesPublished(page.id)
     const hiddenByFilters = !shown({ ...filterParams, query: '' })
     if (window.location.href !== start) return
-    await openReader(page.id, { ...(hiddenBySearch && { q: null }), ...(hiddenByFilters && { kind: null, tag: null, status: null }) })
-    return hiddenBySearch || hiddenByFilters ? 'filters cleared to show it.' : undefined
+    const changes = { ...(hiddenBySearch && { q: null }), ...(hiddenByFilters && { kind: null, tag: null, status: null }) }
+    return {
+      note: hiddenBySearch || hiddenByFilters ? 'filters cleared to show it.' : undefined,
+      open: () => window.location.href === start ? openReader(page.id, changes) : Promise.resolve(),
+    }
   }
   const open = (page: PublishedPage) => ({ to: pageLink(page.id), 'data-id': page.id, onClick: (event: MouseEvent<HTMLAnchorElement>) => read(event, page.id) })
   // The library's pages as cards; a text hit shows its snippet in place of the subtitle.
@@ -322,7 +325,7 @@ export function Component() {
           <Link className="flex min-h-[47px] items-center gap-3 px-3 py-2 text-inherit no-underline [&>.glyph]:flex-none [&>.glyph]:text-muted focus-visible:outline-2 focus-visible:outline-fg focus-visible:outline-offset-2 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover pointer-coarse:min-h-(--spacing-target-coarse)" to={pageLink(page.id)} onClick={event => read(event, page.id)}><Glyph name={page.kind ?? 'page'} />
             <span className="flex min-w-0 flex-col gap-[2px]"><span className="wrap-anywhere font-mono text-md/[1.35] font-normal text-fg" title={page.title}>{page.title}</span>
               <span className={metaLine}>{parts.has(page.id) && <span className="page-part">part {parts.get(page.id)!.n} of {parts.get(page.id)!.m}</span>}
-                {page.kind && <span>{page.kind}</span>}{unsaved.has(page.id)
+                {page.kind && <span>{page.kind}</span>}{unsaved.get(page.id)?.status === 'failed'
                   ? <span className="text-deleted">open not saved</span> : <span>opened <Ago iso={page.last_opened_at!} /></span>}</span></span></Link>
         </li>)}</ul>
       </section>}

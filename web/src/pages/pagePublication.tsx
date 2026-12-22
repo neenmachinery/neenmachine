@@ -37,7 +37,7 @@ const sentence = (text: string) => /[.!?]$/.test(text) ? text : `${text}.`
 const publicationDialog = `publication wrap-anywhere [&_.choice-trigger]:mb-[10px] [&_:is(p,details)]:m-0 [&_:is(p,details)]:mb-[10px]
       [&_.input]:box-border [&_.input]:w-full [&_.input]:min-w-0 [&_.choice-fieldset-items]:mb-[8px]
       [&_.choice-fieldset_legend]:absolute [&_.choice-fieldset_legend]:size-px [&_.choice-fieldset_legend]:overflow-hidden [&_.choice-fieldset_legend]:[clip-path:inset(50%)] [&_.choice-fieldset_legend]:whitespace-nowrap
-      [&_.form-error]:mt-[8px] [&_.form-error]:mb-[12px] [&_.form-error>:last-child]:mb-0 [&_:is(.button:not([data-primitive]),.input,summary)]:min-h-(--spacing-target-coarse) [&_:is(.button:not([data-primitive]),.input,summary)]:min-w-(--spacing-target-coarse)
+      [&_.form-error]:mt-[8px] [&_.form-error]:mb-[12px] [&_.form-error>:last-child]:mb-0 [&_.publication-status+.actions]:[--error-row:0px] [&_:is(.button:not([data-primitive]),.input,summary)]:min-h-(--spacing-target-coarse) [&_:is(.button:not([data-primitive]),.input,summary)]:min-w-(--spacing-target-coarse)
       [@media(min-width:701px)]:mt-[min(12vh,96px)] [@media(max-width:700px)]:[&_form>.actions>.button]:flex-[1_1_auto] [@media(max-width:700px)]:[&_form>.actions>.button]:whitespace-nowrap [@media(max-width:700px)]:[&_form>.actions>.button.primary]:basis-full
       [@media(max-width:700px)]:[&_:is(.input,.choice-input)]:text-input-touch pointer-coarse:[&_:is(.input,.choice-input)]:text-input-touch`
 
@@ -63,8 +63,10 @@ export function RevokePublication({ page, onClose, onRevoked }: {
   </Dialog>
 }
 
+type SavedPublication = { note?: string; open: () => Promise<void> }
+
 export function Publication({ command, onClose, onSaved }: {
-  command: Command; onClose: () => void; onSaved?: (page: PublishedPage) => string | void | Promise<string | void>
+  command: Command; onClose: () => void; onSaved?: (page: PublishedPage) => void | Promise<SavedPublication | void>
 }) {
   const navigate = useNavigate()
   const replace = command.action === 'replace' ? command.page : undefined
@@ -72,12 +74,18 @@ export function Publication({ command, onClose, onSaved }: {
   const { query, online } = usePages(!!replace)
   const server = replace && query.data?.find(page => page.id === replace.id)
   const write = usePageWrite()
+  // Keep the same dialog busy after the write succeeds while `onSaved` finishes (e.g. a kept slow search).
+  // `closing` keeps the dialog locked through its exit transition while releasing the router blocker for navigation.
+  const [phase, setPhase] = useState<'idle' | 'finishing' | 'closing'>('idle')
+  const saving = useRef(false)
+  const busy = write.isPending || phase !== 'idle'
+  const blockNavigation = write.isPending || phase === 'finishing'
   const { draft, dirty, stale, navigation, edit, flush, clear } = usePublicationDraft(
     replace ? `replace:${replace.id}` : seed ? `${seed.kind}:${seed.source.id}` : 'new',
     replace ? server?.updated_at ?? replace.updated_at : 'new',
-    { kind: seed?.kind ?? 'upload', source: seed?.source.id ?? '', name: seed?.source.name ?? '', title: '', step: 1 }, write.isPending)
+    { kind: seed?.kind ?? 'upload', source: seed?.source.id ?? '', name: seed?.source.name ?? '', title: '', step: 1 }, blockNavigation)
   const [closeForHistory, setCloseForHistory] = useState(false)
-  const cleanHistory = navigation.state === 'blocked' && !dirty && !write.isPending
+  const cleanHistory = navigation.state === 'blocked' && !dirty && !busy
   useEffect(() => { if (cleanHistory) setCloseForHistory(true) }, [cleanHistory])
   const [file, setFile] = useState<File>()
   // The draft keeps a chosen artifact while its field is edited; it is not ready to continue until the field names it.
@@ -109,7 +117,7 @@ export function Publication({ command, onClose, onSaved }: {
 
   const label = replace ? 'replace page' : 'publish page'
   const sourceReady = draft.kind === 'upload' ? !!file : !!draft.source && sourceNamed
-  const unknown = !write.isPending && !!draft.awaitingResult
+  const unknown = !busy && !!draft.awaitingResult
   const conflict = write.error instanceof ArtifactRefusal && write.error.status === 409
   // A refused bundle (invalid ZIP, no index.html, too large, source gone) is about the source: shown at the picker.
   const refusedSource = (error: unknown) => error instanceof ArtifactRefusal && [413, 422, ...(replace ? [] : [404])].includes(error.status)
@@ -141,53 +149,61 @@ export function Publication({ command, onClose, onSaved }: {
   const id = useId()
   // A page that is gone has its own notice; the conflict text would repeat it, unless a later refresh failed and needs its retry.
   const errorRow = ((write.error && !sourceError) || unknown) && !(missing && conflict && !uncertainServer)
-  const blocked = !online || write.isPending || stale || missing || unknown || uncertainServer
+  const keepDraftActions = dirty || phase === 'finishing'
+  const blocked = !online || busy || stale || missing || unknown || uncertainServer
 
-  function submit(event: FormEvent<HTMLFormElement>, saved: (page: PublishedPage) => void) {
+  function submit(event: FormEvent<HTMLFormElement>, complete: (afterClose?: () => void) => void) {
     event.preventDefault()
-    if (blocked || !sourceReady) return
+    if (blocked || !sourceReady || saving.current) return
     if (step === 1 && !replace) return edit({ step: 2 })
     // An explicit title is sent only when one was typed; otherwise the server derives it.
     const title = draft.title.trim() || undefined
     const source = draft.kind === 'upload' ? uploadSource(file!, replace ? undefined : title) : { kind: draft.kind, id: draft.source, title }
+    saving.current = true
     holdFocusForWrite(event.currentTarget)
     edit({ awaitingResult: true })
     flush()
     write.mutate({ source, replace: server ?? replace }, {
-      onSuccess: page => {
-        if (!page) return
+      onSuccess: async page => {
+        if (!page) { saving.current = false; return }
         clear()
-        saved(page)
+        if (onSaved && !replace) setPhase('finishing')
+        // Search failure cannot undo a successful publication.
+        const outcome = await Promise.resolve(onSaved?.(page)).catch(() => undefined)
+        setPhase('closing')
+        complete(async () => {
+          if (outcome) await outcome.open()
+          else if (!onSaved) void navigate(pageLink(page.id))
+          notice.success(`${replace ? 'page replaced. the published link is unchanged.' : 'page published.'}${outcome?.note ? ` ${outcome.note}` : ''}`)
+        })
       },
       onError: error => {
+        saving.current = false
         if (!(error instanceof UnknownWrite)) { edit({ awaitingResult: false, ...(refusedSource(error) && { step: 1 as const }) }); flush() }
       },
     })
   }
 
   return <>
-    <Dialog open={!closeForHistory} title={label} onOpenChange={() => { if (cleanHistory) navigation.cancel(); flush(); onClose() }} busy={write.isPending} className={publicationDialog}
-      closeLabel={dirty ? 'close and keep draft' : 'cancel'} description={replace && <>replace the files for <strong>{replace.title}</strong>. the published link stays the same.
+    <Dialog open={!closeForHistory} title={label} onOpenChange={() => { if (navigation.state === 'blocked') navigation.cancel(); flush(); onClose() }} busy={busy} className={publicationDialog}
+      finalFocus={phase === 'closing' && !replace ? () => false : undefined}
+      closeLabel={keepDraftActions ? 'close and keep draft' : 'cancel'} description={replace && <>replace the files for <strong>{replace.title}</strong>. the published link stays the same.
         a page.json title in the new files renames the page. the current version stays in history, which keeps the newest 20 versions.</>}>
-      {(cancel, complete) => <form onSubmit={event => submit(event, page => complete(async () => {
-        // The owner may add one sentence to the notice, for example why the library changed.
-        const note = onSaved ? await onSaved(page) : void navigate(pageLink(page.id))
-        notice.success(`${replace ? 'page replaced. the published link is unchanged.' : 'page published.'}${note ? ` ${note}` : ''}`)
-      }))}>
+      {(cancel, complete) => <form onSubmit={event => submit(event, complete)}>
         {!online && <Note role="status" className="my-2">{pagesOffline}</Note>}
         {missing && <p ref={missingRef} id={`${id}-missing`} aria-labelledby={`${id}-missing`} tabIndex={-1} className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">this page is no longer published. the replacement draft was not saved to the server.</p>}
         {stale ? <div>
           <p>draft saved <Time iso={new Date(draft.savedAt).toISOString()} />. its server version differs from the current page.</p>
           <p>draft source: <strong>{draft.name}</strong>. current published page: <strong>{server?.title ?? replace?.title}</strong>.</p>
           <Button onClick={() => replaceDraft(() => edit({}), true)}>apply saved draft</Button>
-        </div> : <fieldset disabled={write.isPending} className="mt-[16px] mb-[12px] min-w-0 border-0 p-0 [&_h3]:m-0 [&_h3]:mb-[8px] [&_h3]:text-[length:1rem] [&>label]:grid [&>label]:gap-[4px]">
+        </div> : <fieldset disabled={busy} className="mt-[16px] mb-[12px] min-w-0 border-0 p-0 [&_h3]:m-0 [&_h3]:mb-[8px] [&_h3]:text-[length:1rem] [&>label]:grid [&>label]:gap-[4px]">
           <h3 ref={stage} tabIndex={-1}>{step === 1 ? 'choose the source' : 'name the page'}</h3>
           {step === 1 && <RadioGroup label="source kind" value={draft.kind} options={sourceKinds} onValueChange={value => {
             if (value === draft.kind) return
             const kind = value as typeof draft.kind
             replaceDraft(() => edit({ kind, source: kind === seed?.kind ? seed?.source.id ?? '' : '', name: kind === seed?.kind ? seed?.source.name ?? '' : '' }))
           }} />}
-          {step === 1 && (draft.kind === 'upload' ? <PublicationFile file={file} previous={draft.name} disabled={write.isPending} onFile={next => {
+          {step === 1 && (draft.kind === 'upload' ? <PublicationFile file={file} previous={draft.name} disabled={busy} onFile={next => {
             setFile(next)
             write.reset()
             edit({ step: 1, name: next?.name ?? '' })
@@ -211,21 +227,24 @@ export function Publication({ command, onClose, onSaved }: {
             : 'the publication list shows server content, not this draft.'}</p>}
           {unknown && <Button ref={checkRef}   onClick={() => { write.reset(); edit({ awaitingResult: false }) }}>i checked published pages</Button>}
         </div>}
-        <div className="actions flex flex-wrap items-center gap-1.5">
+        {phase === 'finishing' && <div id={`${id}-progress`} className="publication-status box-border min-h-(--error-row) py-(--error-gap) text-(length:--text-2xs) leading-[18px] text-muted" role="status">
+          page published. checking search…
+        </div>}
+        <div className={`actions flex flex-wrap items-center gap-1.5 ${onSaved && !replace && step === 2 ? "pt-(--error-row)" : ""}`}>
           {cancel}
-          {step === 2 && !stale && <Button className="ghost" disabled={write.isPending} onClick={() => edit({ step: 1 })}>back</Button>}
-          {dirty && !stale && <Button className="ghost" disabled={write.isPending} onClick={() => replaceDraft(() => clear(true), true)}>discard draft</Button>}
+          {step === 2 && !stale && <Button className="ghost" disabled={busy} onClick={() => edit({ step: 1 })}>back</Button>}
+          {keepDraftActions && !stale && <Button className="ghost" disabled={busy} onClick={() => replaceDraft(() => clear(true), true)}>discard draft</Button>}
           {/* A refused source stays refused: choose another before trying again. */}
-          {!stale && <Button type="submit" className="primary" busy={write.isPending} failed={write.isError} data-advances={step === 1 && !replace ? '' : undefined}
-            disabled={!online || stale || missing || unknown || uncertainServer || !sourceReady || (step === 1 && sourceError)}>
-            {write.isPending ? replace ? 'replacing…' : 'publishing…' : step === 1 && !replace ? 'continue' : label}
+          {!stale && <Button type="submit" className="primary" busy={busy} failed={write.isError} aria-describedby={phase === 'finishing' ? `${id}-progress` : undefined} data-advances={step === 1 && !replace ? '' : undefined}
+            disabled={!busy && (!online || stale || missing || unknown || uncertainServer || !sourceReady || (step === 1 && sourceError))}>
+            {busy ? replace ? 'replacing…' : phase === 'finishing' ? 'opening…' : 'publishing…' : step === 1 && !replace ? 'continue' : label}
           </Button>}
         </div>
       </form>}
     </Dialog>
-    {navigation.state === 'blocked' && !cleanHistory && <Dialog open title={write.isPending ? 'publication in progress' : 'leave this draft?'} initialFocus="cancel"
-      closeLabel="keep editing" onOpenChange={navigation.cancel} finalFocus={navigation.finalFocus} description={write.isPending ? 'wait for the current request to finish.' : 'keep the draft in this tab, or discard it before leaving.'}>
-      {(cancel, complete) => <div className="actions flex flex-wrap items-center gap-1.5">{cancel}{!write.isPending && <>
+    {phase !== 'closing' && navigation.state === 'blocked' && !cleanHistory && <Dialog open title={busy ? 'publication in progress' : 'leave this draft?'} initialFocus="cancel"
+      closeLabel="keep editing" onOpenChange={navigation.cancel} finalFocus={navigation.finalFocus} description={busy ? 'wait for the current request to finish.' : 'keep the draft in this tab, or discard it before leaving.'}>
+      {(cancel, complete) => <div className="actions flex flex-wrap items-center gap-1.5">{cancel}{!busy && <>
         <Button className="danger" onClick={() => complete(navigation.proceed(() => { clear(); onClose() }))}>discard and leave</Button>
         <Button className="primary" onClick={() => complete(navigation.proceed(() => { flush(); onClose() }))}>leave and keep draft</Button>
       </>}</div>}

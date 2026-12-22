@@ -676,6 +676,58 @@ async function replayPaletteOverPopup(browser) {
   }
 }
 
+// Keep the refreshed text search pending after a successful POST, not the POST itself.
+async function replaySlowPublication(browser) {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' })
+  const search = Promise.withResolvers()
+  try {
+    const created = { ...publishedPage, id: 'ux-page-new', title: 'New page' }
+    const fixture = fixtures.find(({ label }) => label === 'pages')
+    await installFixture(page, { ...fixture, responses: { ...fixture.responses, '/artifacts/api/limits': { max_bytes: 2_000_000 } } })
+    let posts = 0
+    await page.route('**/artifacts/api/pages', async route => {
+      if (route.request().method() !== 'POST') return route.fulfill({ json: posts ? [created, publishedPage] : [publishedPage] })
+      posts++
+      await route.fulfill({ status: 201, json: created })
+    })
+    await page.route('**/artifacts/api/pages?q=*', async route => {
+      if (posts) await search.promise
+      await route.fulfill({ json: [{ ...(posts ? created : publishedPage), match: { at: null, snippet: [{ text: 'zqkeep', hit: true }] } }] })
+    })
+    await page.route(`**/artifacts/api/pages/${created.id}`, route => route.fulfill({ json: created }))
+    await page.goto(new URL('/pages?q=zqkeep', base).href)
+    await page.locator('.pages-text a[data-id]').waitFor()
+    await button(page, 'publish page').click()
+    const dialog = modal(page, 'publish page')
+    await dialog.locator('input[type=file]').setInputFiles({ name: 'new.html', mimeType: 'text/html', buffer: Buffer.from('<p>zqkeep</p>') })
+    await button(dialog, 'continue').click()
+    const submit = dialog.locator('[type=submit]')
+    await page.waitForTimeout(doublePress)
+    await submit.focus()
+    const refreshed = page.waitForRequest('**/artifacts/api/pages?q=*', { timeout: 5_000 })
+    await page.keyboard.press('Enter')
+    await refreshed
+    // Past the exit animation, while the refresh is still held, the modal must show the confirmed result.
+    await page.waitForTimeout(250)
+    assert.ok(await dialog.isVisible(), '4b: publish dialog closed while the refreshed search was pending')
+    await dialog.getByRole('status').filter({ hasText: 'page published. checking search…' }).waitFor({ timeout: 1_000 })
+    await focused(submit)
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('Enter')
+    await focused(submit)
+    await page.mouse.click(8, 8)
+    assert.ok(await dialog.isVisible(), '4b: pending reconciliation must keep the publish dialog open')
+    search.resolve()
+    await page.waitForURL('**/pages/ux-page-new')
+    assert.equal(posts, 1)
+    await button(page, 'back to pages').click()
+    await page.waitForURL('**/pages?q=zqkeep')
+  } finally {
+    search.resolve()
+    await page.close()
+  }
+}
+
 // A successful retry with no results removes the whole text region, including its retry button.
 async function replayEmptySearchRetry(browser) {
   const page = await browser.newPage({ serviceWorkers: 'block' })
@@ -772,6 +824,7 @@ for (const [browserName, browserType] of browsers) {
     if (process.env.SWEEP_WIDTH_ONLY === '1') continue
 
     for (const pointer of ['fine', 'coarse']) await assertMobileTopBar(browser, browserName, pointer)
+    await replaySlowPublication(browser)
     await replayEmptySearchRetry(browser)
     await replayPopupTab(browser, browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
     await replayPaletteOverPopup(browser)

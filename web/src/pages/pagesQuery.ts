@@ -6,8 +6,8 @@ import { ArtifactRefusal } from './artifactCommands'
 import { useArtifactsOnline } from './artifactsQuery'
 import { addNote, deleteNote, deleteVersion, listNotes, listPages, listVersions, publishPage, resolveNote, restoreVersion, revokePage, searchPages, setPageState, type NoteAnchor, type PageHit, type PageNote, type PageSource, type PageStateChange, type PublishedPage } from './pagesApi'
 
-// One failed attempt per page, scoped to the query client and independent of mutation-cache lifetime.
-type UnsavedOpen = { readonly at: string }
+// One pending or failed open attempt per page, scoped to the query client and independent of mutation-cache lifetime.
+type UnsavedOpen = { readonly at: string; readonly status: 'pending' | 'failed' }
 type UnsavedOpens = ReadonlyMap<string, UnsavedOpen>
 const openStores = new WeakMap<QueryClient, ReturnType<typeof createOpenStore>>()
 
@@ -21,16 +21,26 @@ function createOpenStore() {
   return {
     snapshot: () => markers,
     subscribe: (notify: () => void) => { listeners.add(notify); return () => { listeners.delete(notify) } },
-    fail: (id: string, at: string) => update(new Map(markers).set(id, { at })),
-    saved: (id: string) => {
-      if (!markers.has(id)) return
+    start: (id: string, at: string) => {
+      const attempt: UnsavedOpen = { at, status: 'pending' }
+      update(new Map(markers).set(id, attempt))
+      return attempt
+    },
+    fail: (id: string, attempt: UnsavedOpen) => {
+      if (markers.get(id) !== attempt) return
+      update(new Map(markers).set(id, { at: attempt.at, status: 'failed' }))
+    },
+    saved: (id: string, attempt: UnsavedOpen) => {
+      if (markers.get(id) !== attempt) return
       const next = new Map(markers)
       next.delete(id)
       update(next)
     },
     reconcile: (settled: UnsavedOpens) => {
       const next = new Map(markers)
-      for (const [id, attempt] of settled) if (markers.get(id) === attempt) next.delete(id)
+      for (const [id, attempt] of settled) {
+        if (attempt.status === 'failed' && markers.get(id) === attempt) next.delete(id)
+      }
       if (next.size !== markers.size) update(next)
     },
   }
@@ -272,7 +282,7 @@ const laterState = (client: QueryClient, id: string) => client.getMutationCache(
 }).length > 1
 
 // Done state is optimistic and rolls back on failure. Open timestamps in the library are confirmed server values;
-// a failed open stays on Continue via its separate marker. The bridge owns retrying failed progress writes.
+// a pending or failed open stays on Continue via its separate marker. The bridge owns retrying failed progress writes.
 export function usePageState() {
   const client = useQueryClient()
   const mutation = useMutation({
@@ -282,25 +292,30 @@ export function usePageState() {
     mutationFn: ({ page, change }: { page: PublishedPage; change: PageStateChange }) => setPageState(page, change),
     onMutate: async ({ page, change }) => {
       if ('progress' in change) return
-      await client.cancelQueries(pages)
       const at = new Date().toISOString()
-      if ('opened' in change) return { at }
+      if ('opened' in change) {
+        const attempt = unsavedOpens(client).start(page.id, at)
+        await client.cancelQueries(pages)
+        return { attempt }
+      }
+      await client.cancelQueries(pages)
       const before = client.getQueryData(pages.queryKey)?.find(row => row.id === page.id)
       setPage(client, page.id, row => ({ ...row, done_at: change.done ? at : null }))
-      return { before, at }
+      return { before }
     },
-    onSuccess: (saved, { change }) => {
+    onSuccess: (saved, { change }, optimistic) => {
       if (!laterState(client, saved.id)) setPage(client, saved.id, () => saved)
-      if ('opened' in change) unsavedOpens(client).saved(saved.id)
+      else if ('opened' in change) setPage(client, saved.id, row => ({ ...row, last_opened_at: saved.last_opened_at }))
+      if ('opened' in change && optimistic?.attempt) unsavedOpens(client).saved(saved.id, optimistic.attempt)
     },
     onError: (_error, { page, change }, optimistic) => {
       if ('opened' in change) {
-        if (optimistic) unsavedOpens(client).fail(page.id, optimistic.at)
+        if (optimistic?.attempt) unsavedOpens(client).fail(page.id, optimistic.attempt)
         return
       }
       if ('progress' in change || laterState(client, page.id)) return
       const before = optimistic?.before
-      if (before) setPage(client, page.id, () => before)
+      if (before) setPage(client, page.id, row => ({ ...row, done_at: before.done_at }))
       void refresh(client)
     },
   })
