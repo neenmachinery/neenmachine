@@ -51,6 +51,7 @@ CASES = [
     ("improvement.get", "agent", "GET", "/improvements/proposals/{id}", {"id": "IMP-014"}, "/improvements/proposals/IMP-014", None),
     ("improvement.batch", "agent", "GET", "/improvements/batches/{id}", {"id": "current"}, "/improvements/batches/current", None),
     ("improvement.corrections", "agent", "GET", "/improvements/corrections", {"state": "pending", "source": "operator_correction", "area": "code", "before": 5}, "/improvements/corrections?state=pending&source=operator_correction&area=code&limit=20&before=5", None),
+    ("improvement.review", "agent", "GET", "/improvements/review", {}, "/improvements/review", None),
     ("ticket.comment.create", "tasks", "POST", "/tickets/{key}/comments", {"key": "NM-231", "body": "comment"}, "/tickets/NM-231/comments", {"body": "comment"}),
     ("ticket.update", "tasks", "PATCH", "/tickets/{key}", {"key": "NM-231", "version": 2, "title": " changed ", "arc_id": None}, "/tickets/NM-231", {"version": 2, "title": "changed", "arc_id": None}),
     ("artifact.trash", "artifacts", "DELETE", "/files/{id}", {"id": "file", "kind": "files"}, "/files/file", None),
@@ -117,9 +118,9 @@ def test_exact_allowlist_matrix(registry):
         for path in (r.path, *(path for _, path in r.variants))
     }
     assert actual == {case[:4] for case in CASES}
-    assert sum(registry.is_query(r.name) for r in reg.ALLOWLIST) == 28
+    assert sum(registry.is_query(r.name) for r in reg.ALLOWLIST) == 29
     assert sum(registry.is_write(r.name) for r in reg.ALLOWLIST) == 11
-    assert len(actual) == len(CASES) == 42
+    assert len(actual) == len(CASES) == 43
     for service in reg.PROFILES:
         routes = reg._routes(service)
         for _, s, method, path in actual:
