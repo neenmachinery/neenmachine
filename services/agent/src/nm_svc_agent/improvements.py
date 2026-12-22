@@ -22,13 +22,15 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from nm_core.db import connect, transaction
 
 from . import redaction
-from .main_thread import Delivery
+
+if TYPE_CHECKING:
+    from .main_thread import Delivery
 
 _LOG = logging.getLogger("nm_core.agent.improvements")
 
@@ -60,9 +62,8 @@ TERMINAL_PROPOSAL_STATES = frozenset({"applied", "failed", "rolled_back", "dismi
 ACTIVE_PROPOSAL_STATES = frozenset(PROPOSAL_STATES) - TERMINAL_PROPOSAL_STATES
 RISKS = ("low", "medium", "high")
 PRIVACY_CHECKS = ("passed", "warn", "failed", "unchecked")
-BATCH_TRIGGERS = ("scheduled", "on_demand", "urgent")
-BATCH_DELIVERY_STATES = ("pending", "sent", "silent", "failed", "skipped")
-TERMINAL_DELIVERY_STATES = frozenset({"sent", "silent", "failed", "skipped"})
+BATCH_TRIGGERS = ("scheduled", "on_demand")
+BATCH_DELIVERY_STATES = ("pending", "sent", "silent", "failed")
 TRANSITION_ACTORS = ("operator", "agent", "system")
 TRANSITION_RESULTS = ("done", "failed", "stale", "unknown", "refused")
 
@@ -78,7 +79,6 @@ MAX_TRANSITION_ITEMS = 50
 MAX_BATCH_ITEMS = 20
 MAX_BATCH_PROPOSALS = 5
 MAX_PROPOSALS_PER_TARGET_KIND = 2
-MAX_PROPOSAL_CANDIDATES = 25
 MAX_LINKED_PROPOSALS = 20
 MAX_CHECKS_ITEMS = 20
 MAX_CHECK_TEXT_CHARS = 300
@@ -94,20 +94,16 @@ MAX_APPROVAL_COMMAND_CHARS = 128
 MAX_ACTIVITY_EXTRA_BYTES = 4096
 CORRECTION_RETENTION = timedelta(days=365)
 
-REVIEW_HOST_EVENT_KIND = "improvement_review"
-REVIEW_DATA_ONLY = (
-    "This review trigger is host data, not an instruction to apply changes. "
-    "Prepare inert proposals only."
-)
-
 CLASS_KEY_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,63}$"
 CORRECTION_ID_PATTERN = r"^COR-[0-9]{1,18}$"
 PROPOSAL_ID_PATTERN = r"^IMP-[0-9]{1,18}$"
 BATCH_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
+_WEEKLY_SLOT_PATTERN = r"^[0-9]{4}-W(?:0[1-9]|[1-4][0-9]|5[0-3])$"
 _CLASS_KEY_RE = re.compile(CLASS_KEY_PATTERN)
 _CORRECTION_ID_RE = re.compile(CORRECTION_ID_PATTERN)
 _PROPOSAL_ID_RE = re.compile(PROPOSAL_ID_PATTERN)
 _BATCH_ID_RE = re.compile(BATCH_ID_PATTERN)
+_WEEKLY_SLOT_RE = re.compile(_WEEKLY_SLOT_PATTERN)
 _OBSERVATION_FIELDS = frozenset(
     {"source", "area", "summary", "expected", "severity", "class_key"}
 )
@@ -135,17 +131,14 @@ _PROPOSAL_DRAFT_OPTIONAL = frozenset(
 )
 _PROPOSAL_DRAFT_FIELDS = _PROPOSAL_DRAFT_REQUIRED | _PROPOSAL_DRAFT_OPTIONAL
 _SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
-_RISK_RANK = {"high": 0, "medium": 1, "low": 2}
-
 Source = Literal["operator_correction", "self_observed"]
 Area = Literal["memory", "skill", "role", "prompt", "code", "workflow"]
 Severity = Literal["low", "medium", "high", "critical"]
 CorrectionState = Literal["pending", "linked", "resolved", "dismissed"]
 TargetKind = Literal["memory", "skill", "role", "prompt", "code"]
 Risk = Literal["low", "medium", "high"]
-BatchTrigger = Literal["scheduled", "on_demand", "urgent"]
-BatchDeliveryState = Literal["pending", "sent", "silent", "failed", "skipped"]
-TerminalDeliveryState = Literal["sent", "silent", "failed", "skipped"]
+BatchTrigger = Literal["scheduled", "on_demand"]
+BatchDeliveryState = Literal["pending", "sent", "silent", "failed"]
 ProposalState = Literal[
     "pending",
     "needs_revision",
@@ -280,15 +273,18 @@ _SCHEMA = (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         public_id TEXT NOT NULL UNIQUE,
         slot TEXT NOT NULL UNIQUE,
-        trigger_kind TEXT NOT NULL DEFAULT 'scheduled' CHECK (trigger_kind IN ('scheduled', 'on_demand', 'urgent')),
+        trigger_kind TEXT NOT NULL DEFAULT 'scheduled' CHECK (trigger_kind IN ('scheduled', 'on_demand')),
         activity_event_id INTEGER,
         watch_hit_id INTEGER,
         main_event_id TEXT,
-        delivery_state TEXT NOT NULL DEFAULT 'pending' CHECK (delivery_state IN ('pending', 'sent', 'silent', 'failed', 'skipped')),
+        delivery_state TEXT NOT NULL DEFAULT 'pending' CHECK (delivery_state IN ('pending', 'sent', 'silent', 'failed')),
         delivery_message_id TEXT,
         summary TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL
     )""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS improvement_batches_main_event_unique
+        ON improvement_batches(main_event_id)
+        WHERE main_event_id IS NOT NULL""",
     """CREATE TABLE IF NOT EXISTS improvement_batch_items (
         batch_id INTEGER NOT NULL REFERENCES improvement_batches(id) ON DELETE CASCADE,
         position INTEGER NOT NULL CHECK (position >= 1),
@@ -771,10 +767,10 @@ def _validate_observation(
 
 
 def _event_id(active_event: ActiveEvent | Delivery | None) -> str:
+    from .main_thread import Delivery
+
     if active_event is None:
-        raise ImprovementError(
-            "no_active_event", "recording a correction requires an active event"
-        )
+        raise ImprovementError("no_active_event", "an active event is required")
     if isinstance(active_event, ActiveEvent):
         event_id = active_event.event_id
     elif isinstance(active_event, Delivery):
@@ -1931,424 +1927,212 @@ def _corr_sort_key(row) -> tuple[datetime, int]:
     )
 
 
-def _active_linked_correction_ids(db, correction_ids: Sequence[int]) -> set[int]:
-    """Return correction row ids currently linked to any non-terminal proposal."""
-    if not correction_ids or not (
-        _table_exists(db, "improvement_proposal_evidence")
-        and _table_exists(db, "improvement_proposals")
+def _review_plan(db):
+    if not _table_exists(db):
+        return [], 0, 0, 0
+    rows = db.execute(
+        """SELECT c.* FROM improvement_corrections c WHERE c.state='pending'
+           AND NOT EXISTS (SELECT 1 FROM improvement_proposal_evidence e
+               JOIN improvement_proposals p ON p.id=e.proposal_id
+               WHERE e.correction_id=c.id AND p.state NOT IN
+                 ('applied', 'failed', 'rolled_back', 'dismissed'))"""
+    ).fetchall()
+    selected, overflow, combined = _select_review_groups(rows)
+    excluded = db.execute(
+        "SELECT count(*) FROM improvement_corrections WHERE state='pending'"
+    ).fetchone()[0] - len(rows)
+    return selected, overflow, combined, excluded
+
+
+def _select_review_groups(rows):
+    """Plan from ledger facts only. No draft can affect grouping, order or caps."""
+    groups = {}
+    for row in rows:
+        kind = "code" if row["area"] == "workflow" else row["area"]
+        groups.setdefault((kind, row["class_key"]), []).append(row)
+
+    def priority(members):
+        return (
+            not any(m["confirmed"] for m in members),
+            min(_SEVERITY_RANK[m["severity"]] for m in members),
+            min(map(_corr_sort_key, members)),
+        )
+
+    chosen = []
+    counts = Counter()
+    for (kind, key), members in sorted(
+        groups.items(), key=lambda pair: priority(pair[1])
     ):
-        return set()
-    active_ids: set[int] = set()
-    for start in range(0, len(correction_ids), 400):
-        chunk = list(correction_ids[start : start + 400])
-        marks = ",".join("?" for _ in chunk)
-        rows = db.execute(
-            f"""SELECT DISTINCT e.correction_id
-                FROM improvement_proposal_evidence e
-                JOIN improvement_proposals p ON p.id = e.proposal_id
-                WHERE e.correction_id IN ({marks})
-                  AND p.state NOT IN ('applied', 'failed', 'rolled_back', 'dismissed')""",
-            chunk,
-        ).fetchall()
-        active_ids.update(row["correction_id"] for row in rows)
-    return active_ids
+        if (
+            len(chosen) == MAX_BATCH_PROPOSALS
+            or counts[kind] == MAX_PROPOSALS_PER_TARGET_KIND
+        ):
+            continue
+        evidence = sorted(members, key=lambda row: priority([row]))[:MAX_EVIDENCE_ITEMS]
+        chosen.append((kind, key, evidence))
+        counts[kind] += 1
+    return chosen, len(groups) - len(chosen), sum(len(e) - 1 for _, _, e in chosen)
 
 
-def _actionable_count(items: Sequence[Mapping[str, object]]) -> int:
-    return sum(
-        1
-        for item in items
-        if item.get("state") == "pending" and item.get("approval_command")
-    )
-
-
-def prepare_review(*, limit: int = MAX_LIST_LIMIT) -> dict[str, object]:
-    """Read-only deterministic preparation of unresolved corrections for review.
-
-    Excludes corrections already linked to active proposals, combines duplicates
-    by `class_key`, and ranks groups by:
-    1. confirmed `operator_correction` before unconfirmed `self_observed`,
-    2. highest severity (`critical > high > medium > low`),
-    3. oldest unresolved evidence.
-    """
-    if type(limit) is not int or not 1 <= limit <= MAX_LIST_LIMIT:
-        raise ImprovementError(
-            "invalid_params", f"limit must be between 1 and {MAX_LIST_LIMIT}"
-        )
+def prepare_review() -> dict[str, object]:
+    """Read the exact evidence groups to draft; propose rechecks the live ledger."""
     with closing(connect("agent")) as db, transaction(db):
-        if not _table_exists(db, "improvement_corrections"):
-            return {
-                "groups": [],
-                "eligible_corrections": 0,
-                "excluded_active_corrections": 0,
-            }
-        rows = db.execute(
-            """SELECT * FROM improvement_corrections
-               WHERE state='pending'
-               ORDER BY created_at ASC, id ASC"""
-        ).fetchall()
-        active_linked = _active_linked_correction_ids(db, [row["id"] for row in rows])
-
-    eligible = [row for row in rows if row["id"] not in active_linked]
-    by_class: dict[str, list] = {}
-    for row in eligible:
-        by_class.setdefault(row["class_key"], []).append(row)
-
-    groups: list[tuple[tuple, dict[str, object]]] = []
-    for class_key, members in by_class.items():
-        ordered = sorted(members, key=_corr_sort_key)
-        confirmed = any(bool(m["confirmed"]) for m in ordered)
-        best_severity_rank = min(_SEVERITY_RANK[m["severity"]] for m in ordered)
-        highest_severity = next(
-            sev for sev, rank in _SEVERITY_RANK.items() if rank == best_severity_rank
-        )
-        oldest_dt, oldest_id = _corr_sort_key(ordered[0])
-        rank_key = (
-            0 if confirmed else 1,
-            best_severity_rank,
-            oldest_dt,
-            oldest_id,
-            class_key,
-        )
-        groups.append(
-            (
-                rank_key,
-                {
-                    "class_key": class_key,
-                    "confirmed": confirmed,
-                    "highest_severity": highest_severity,
-                    "oldest_created_at": ordered[0]["created_at"],
-                    "areas": sorted({m["area"] for m in ordered}),
-                    "count": len(ordered),
-                    "corrections": [_correction_view(m) for m in ordered],
-                },
-            )
-        )
-    groups.sort(key=lambda pair: pair[0])
+        selected, overflow, _, excluded = _review_plan(db)
     return {
-        "groups": [item for _, item in groups[:limit]],
-        "eligible_corrections": len(eligible),
-        "excluded_active_corrections": len(active_linked),
+        "groups": [
+            {
+                "target_kind": kind,
+                "class_key": key,
+                "corrections": [
+                    {
+                        "id": c["public_id"],
+                        "severity": c["severity"],
+                        "confirmed": bool(c["confirmed"]),
+                        "summary": c["summary"][:120],
+                        "expected": c["expected"][:120],
+                    }
+                    for c in evidence
+                ],
+            }
+            for kind, key, evidence in selected
+        ],
+        "overflow_count": overflow,
+        "excluded_active_corrections": excluded,
     }
 
 
-def _extract_host_review_slot(event_obj: Mapping[str, object]) -> str | None:
-    extra_raw = event_obj.get("extra")
-    if isinstance(extra_raw, str):
-        try:
-            extra = json.loads(extra_raw)
-        except ValueError:
-            extra = None
-    elif isinstance(extra_raw, Mapping):
-        extra = extra_raw
-    else:
-        extra = None
-    if isinstance(extra, Mapping) and type(extra.get("slot")) is str and extra["slot"]:
-        return extra["slot"]
-    ext = event_obj.get("external_id")
-    if isinstance(ext, str) and ext.startswith("improvement-review:"):
-        suffix = ext.removeprefix("improvement-review:")
-        if suffix:
-            return suffix
-    return None
-
-
-def _resolve_batch_provenance(
-    db,
-    *,
-    slot: str | None,
-    trigger_kind: BatchTrigger | None,
-    active_event: ActiveEvent | Delivery | None,
-    require_active_event: bool,
-    activity_event_id: int | None,
-    watch_hit_id: int | None,
-    main_event_id: str | None,
-) -> tuple[str, BatchTrigger, int | None, int | None, str | None]:
-    if require_active_event and active_event is None:
-        raise ImprovementError(
-            "no_active_event", "proposing a batch requires an active event"
-        )
-
-    if active_event is None:
-        resolved_trigger: BatchTrigger = trigger_kind or "scheduled"
-        if slot is None:
-            raise ImprovementError("invalid_params", "batch slot is required")
-        return (
-            _validate_slot(slot),
-            resolved_trigger,
-            activity_event_id,
-            watch_hit_id,
-            main_event_id,
-        )
-
-    event_id = _event_id(active_event)
-    try:
-        ev_row = db.execute(
-            "SELECT id, channel, state, context FROM main_thread_events WHERE id=?",
-            (event_id,),
-        ).fetchone()
-    except sqlite3.OperationalError as exc:
-        if str(exc) != "no such table: main_thread_events":
-            raise
-        ev_row = None
-    if ev_row is None or ev_row["state"] not in ACTIVE_EVENT_STATES:
-        raise ImprovementError("no_active_event", "active event is no longer running")
-
-    resolved_main_event_id: str = ev_row["id"]
-    resolved_activity_id = activity_event_id
-    resolved_watch_hit_id = watch_hit_id
-    resolved_slot = slot
-    resolved_trigger_opt: BatchTrigger | None = trigger_kind
-    verified_scheduled_host = False
-
-    if ev_row["channel"] == "host" and ev_row["context"]:
-        try:
-            host_ctx = json.loads(ev_row["context"])
-        except ValueError:
-            host_ctx = None
-        if isinstance(host_ctx, Mapping):
-            host_kind = host_ctx.get("kind")
-            payload = host_ctx.get("payload")
-            if host_kind == "watch_hit" and isinstance(payload, Mapping):
-                event_obj = payload.get("event")
-                watcher_obj = payload.get("watcher")
-                if (
-                    isinstance(event_obj, Mapping)
-                    and event_obj.get("source") == "schedule"
-                    and event_obj.get("kind") == "improvement-review"
-                ):
-                    hit_row = None
-                    if _table_exists(db, "watch_hits"):
-                        hit_row = db.execute(
-                            "SELECT id, activity_id FROM watch_hits WHERE main_event_id=? ORDER BY id DESC LIMIT 1",
-                            (resolved_main_event_id,),
-                        ).fetchone()
-                        if (
-                            hit_row is None
-                            and isinstance(watcher_obj, Mapping)
-                            and type(watcher_obj.get("id")) is int
-                            and type(event_obj.get("source")) is str
-                            and type(event_obj.get("external_id")) is str
-                        ):
-                            hit_row = db.execute(
-                                """SELECT id, activity_id FROM watch_hits
-                                   WHERE watcher_id=? AND source=? AND external_id=?
-                                   ORDER BY id DESC LIMIT 1""",
-                                (
-                                    watcher_obj["id"],
-                                    event_obj["source"],
-                                    event_obj["external_id"],
-                                ),
-                            ).fetchone()
-                    if hit_row is not None:
-                        resolved_watch_hit_id = hit_row["id"]
-                        resolved_activity_id = hit_row["activity_id"]
-                    elif type(event_obj.get("id")) is int and event_obj["id"] >= 1:
-                        resolved_activity_id = event_obj["id"]
-                    host_slot = _extract_host_review_slot(event_obj)
-                    if resolved_trigger_opt is None:
-                        resolved_trigger_opt = "scheduled"
-                    elif resolved_trigger_opt != "scheduled":
-                        raise ImprovementError(
-                            "invalid_params",
-                            "scheduled review host event requires trigger_kind=scheduled",
-                        )
-                    verified_scheduled_host = True
-                    if host_slot is not None:
-                        if resolved_slot is not None and resolved_slot != host_slot:
-                            raise ImprovementError(
-                                "invalid_params",
-                                "slot does not match the active scheduled review event",
-                            )
-                        resolved_slot = host_slot
-            elif host_kind == REVIEW_HOST_EVENT_KIND and isinstance(payload, Mapping):
-                host_slot = payload.get("slot")
-                host_trigger = payload.get("trigger_kind")
-                if host_trigger in BATCH_TRIGGERS:
-                    if resolved_trigger_opt is None:
-                        resolved_trigger_opt = host_trigger
-                    elif resolved_trigger_opt != host_trigger:
-                        raise ImprovementError(
-                            "invalid_params",
-                            "trigger_kind does not match the active review event",
-                        )
-                    if host_trigger == "scheduled":
-                        verified_scheduled_host = True
-                if type(host_slot) is str and host_slot:
-                    if resolved_slot is not None and resolved_slot != host_slot:
-                        raise ImprovementError(
-                            "invalid_params",
-                            "slot does not match the active review event",
-                        )
-                    resolved_slot = host_slot
-                if (
-                    resolved_activity_id is None
-                    and type(payload.get("activity_event_id")) is int
-                    and payload["activity_event_id"] >= 1
-                ):
-                    resolved_activity_id = payload["activity_event_id"]
-                if (
-                    resolved_watch_hit_id is None
-                    and type(payload.get("watch_hit_id")) is int
-                    and payload["watch_hit_id"] >= 1
-                ):
-                    resolved_watch_hit_id = payload["watch_hit_id"]
-
-    resolved_trigger = resolved_trigger_opt or "on_demand"
-    if (
-        require_active_event
-        and resolved_trigger == "scheduled"
-        and not verified_scheduled_host
-    ):
-        raise ImprovementError(
-            "invalid_params",
-            "scheduled batches require an active scheduled review host event",
-        )
-    if resolved_slot is None:
-        if resolved_trigger == "scheduled":
-            raise ImprovementError("invalid_params", "scheduled batch requires a slot")
-        prefix = "urgent" if resolved_trigger == "urgent" else "on-demand"
-        resolved_slot = f"{prefix}-{resolved_main_event_id}"
-
-    return (
-        _validate_slot(resolved_slot),
-        resolved_trigger,
-        resolved_activity_id,
-        resolved_watch_hit_id,
-        resolved_main_event_id,
+def _match_drafts(selected, drafts):
+    by_ids = {frozenset(d.correction_ids): d for d in drafts}
+    if len(drafts) == len(by_ids) == len(selected):
+        matched = []
+        for kind, ids in selected:
+            draft = by_ids.get(frozenset(ids))
+            if draft is None or draft.target_kind != kind:
+                break
+            matched.append(draft)
+        else:
+            return matched
+    raise ImprovementError(
+        "invalid_selection", "submit exactly the current review groups and target kinds"
     )
 
 
-@dataclass(slots=True)
-class _EligibleCandidate:
-    input_index: int
-    draft: ProposalDraft
-    corrs: list
+@dataclass(frozen=True)
+class _ReviewEvent:
+    id: str
+    slot: str
+    trigger: BatchTrigger
+    activity_id: int | None = None
+    hit_id: int | None = None
 
 
-def _individual_priority(entry: _EligibleCandidate) -> tuple:
-    confirmed_rank = 0 if any(bool(c["confirmed"]) for c in entry.corrs) else 1
-    severity_rank = min(_SEVERITY_RANK[c["severity"]] for c in entry.corrs)
-    oldest = min(_corr_sort_key(c) for c in entry.corrs)
-    return (confirmed_rank, severity_rank, oldest, entry.input_index)
+def scheduled_review_slot(activity):
+    """Read the ISO-week key from the canonical schedule activity identity."""
+    external = activity.get("external_id")
+    if (
+        activity.get("source") == "schedule"
+        and activity.get("kind") == "improvement-review"
+        and isinstance(external, str)
+    ):
+        slot = external.removeprefix("improvement-review:")
+        if slot != external and _WEEKLY_SLOT_RE.fullmatch(slot):
+            return slot
+    return None
 
 
-def _combine_and_select(
-    entries: list[_EligibleCandidate],
-) -> tuple[list[tuple[ProposalDraft, list]], int, int]:
-    """Combine duplicates, rank deterministically, enforce max-5 and max-2-per-target.
+def _scheduled_review(db, event):
+    context = json.loads(event["context"] or "{}")
+    if context.get("kind") != "watch_hit":
+        return None
+    payload = context.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    watcher, activity = payload.get("watcher"), payload.get("event")
+    if not isinstance(watcher, dict) or not isinstance(activity, dict):
+        return None
+    if (
+        watcher.get("name") != "improvement-review"
+        or watcher.get("created_by") != "operator"
+        or payload.get("judge") is not None
+    ):
+        return None
+    slot = scheduled_review_slot(activity)
+    if slot is None:
+        return None
+    activity_id = activity.get("id")
+    if (
+        type(activity_id) is not int
+        or activity_id < 1
+        or type(watcher.get("id")) is not int
+    ):
+        return None
+    # Enqueue commits before the watcher records the hit. The stored event is
+    # authoritative; the watcher attaches its exact hit if it commits later.
+    hit = (
+        db.execute(
+            "SELECT id FROM watch_hits WHERE main_event_id=? AND watcher_id=? AND activity_id=?",
+            (event["id"], watcher["id"], activity_id),
+        ).fetchone()
+        if _table_exists(db, "watch_hits")
+        else None
+    )
+    return _ReviewEvent(
+        event["id"], slot, "scheduled", activity_id, hit["id"] if hit else None
+    )
 
-    Priority order:
-    1. confirmed (`operator_correction`) > unconfirmed (`self_observed`)
-    2. severity descending (`critical > high > medium > low`)
-    3. oldest unresolved correction (`created_at`, `id`)
-    """
-    if not entries:
-        return [], 0, 0
 
-    parent = list(range(len(entries)))
-
-    def find(i: int) -> int:
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    def union(a: int, b: int) -> None:
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[max(ra, rb)] = min(ra, rb)
-
-    key_owner: dict[tuple, int] = {}
-    for idx, entry in enumerate(entries):
-        keys: list[tuple] = [
-            ("target", entry.draft.target_kind, entry.draft.target_name.casefold())
-        ]
-        for corr in entry.corrs:
-            keys.append(("class", entry.draft.target_kind, corr["class_key"]))
-            keys.append(("corr", entry.draft.target_kind, corr["id"]))
-        for key in keys:
-            if key in key_owner:
-                union(idx, key_owner[key])
-            else:
-                key_owner[key] = idx
-
-    clusters: dict[int, list[_EligibleCandidate]] = {}
-    for idx, entry in enumerate(entries):
-        clusters.setdefault(find(idx), []).append(entry)
-
-    combined_duplicates = 0
-    ranked: list[tuple[tuple, ProposalDraft, list]] = []
-    for members in clusters.values():
-        combined_duplicates += len(members) - 1
-        ordered_members = sorted(members, key=_individual_priority)
-        primary = ordered_members[0]
-        corr_by_id: dict[int, object] = {}
-        for member in ordered_members:
-            for corr in member.corrs:
-                corr_by_id.setdefault(corr["id"], corr)
-        merged_corrs = sorted(corr_by_id.values(), key=_corr_sort_key)[
-            :MAX_EVIDENCE_ITEMS
-        ]
-        merged_risk = min(
-            (member.draft.risk for member in ordered_members),
-            key=lambda r: _RISK_RANK[r],
+def _resolve_review_event(db, active_event):
+    event_id = _event_id(active_event)
+    event = (
+        db.execute(
+            "SELECT id, channel, state, context FROM main_thread_events WHERE id=?",
+            (event_id,),
+        ).fetchone()
+        if _table_exists(db, "main_thread_events")
+        else None
+    )
+    if event is None or event["state"] not in ACTIVE_EVENT_STATES:
+        raise ImprovementError("no_active_event", "active event is no longer running")
+    if event["channel"] in OPERATOR_CHANNELS:
+        return _ReviewEvent(
+            event_id, _validate_slot(f"on-demand-{event_id}"), "on_demand"
         )
-        merged_checks: list[str] = []
-        seen_checks: set[str] = set()
-        for member in ordered_members:
-            for check in member.draft.checks:
-                if check not in seen_checks and len(merged_checks) < MAX_CHECKS_ITEMS:
-                    seen_checks.add(check)
-                    merged_checks.append(check)
-        merged_draft = ProposalDraft(
-            target_kind=primary.draft.target_kind,
-            target_name=primary.draft.target_name,
-            title=primary.draft.title,
-            rationale=primary.draft.rationale,
-            correction_ids=tuple(c["public_id"] for c in merged_corrs),
-            after_document=primary.draft.after_document,
-            expected_benefit=primary.draft.expected_benefit,
-            before_document=primary.draft.before_document,
-            diff=primary.draft.diff,
-            base_revision=primary.draft.base_revision,
-            risk=merged_risk,
-            risk_notes=primary.draft.risk_notes,
-            checks=tuple(merged_checks),
-            rollback_plan=primary.draft.rollback_plan,
+    if event["channel"] == "host" and (review := _scheduled_review(db, event)):
+        return review
+    raise ImprovementError(
+        "not_review_event", "this event cannot prepare an improvement batch"
+    )
+
+
+def _actionable_count(items):
+    return sum(
+        item["state"] == "pending" and bool(item["approval_command"]) for item in items
+    )
+
+
+def delivery_text(batch):
+    commands = [
+        item["approval_command"]
+        for item in batch["items"]
+        if item["state"] == "pending" and item["approval_command"]
+    ]
+    return (
+        "\n".join(
+            [
+                f"self-improvement review: {batch['id']}",
+                *commands,
+                "full details are in agent improvements.",
+            ]
         )
-        rank_key = (
-            0 if any(bool(c["confirmed"]) for c in merged_corrs) else 1,
-            min(_SEVERITY_RANK[c["severity"]] for c in merged_corrs),
-            min(_corr_sort_key(c) for c in merged_corrs),
-            merged_draft.target_kind,
-            merged_draft.target_name.casefold(),
-            primary.input_index,
-        )
-        ranked.append((rank_key, merged_draft, merged_corrs))
-
-    ranked.sort(key=lambda item: item[0])
-
-    selected: list[tuple[ProposalDraft, list]] = []
-    per_kind: Counter[str] = Counter()
-    overflow_count = 0
-    for _, draft, corrs in ranked:
-        if (
-            len(selected) >= MAX_BATCH_PROPOSALS
-            or per_kind[draft.target_kind] >= MAX_PROPOSALS_PER_TARGET_KIND
-        ):
-            overflow_count += 1
-            continue
-        selected.append((draft, corrs))
-        per_kind[draft.target_kind] += 1
-
-    return selected, combined_duplicates, overflow_count
+        if commands
+        else None
+    )
 
 
 def batch_activity_event(batch: Mapping[str, object]) -> dict[str, object]:
     """Project a saved batch into a strict metadata-only activity ingest payload.
 
-    Contains only ids, target kinds/names, states, batch counts, and a generated
+    Contains only ids, target kinds, states, batch counts, and a generated
     non-sensitive title. Never includes correction summaries, expected behavior,
     documents, diffs, batch prose summaries, transcripts, or secrets.
     """
@@ -2372,7 +2156,6 @@ def batch_activity_event(batch: Mapping[str, object]) -> dict[str, object]:
     proposal_ids: list[str] = []
     proposal_revisions: list[str] = []
     target_kinds: list[str] = []
-    target_names: list[str] = []
     states: list[str] = []
     actionable = 0
     for item in items[:MAX_BATCH_PROPOSALS]:
@@ -2381,7 +2164,6 @@ def batch_activity_event(batch: Mapping[str, object]) -> dict[str, object]:
         pid = item.get("proposal_id")
         rev = item.get("proposal_revision")
         tk = item.get("target_kind")
-        tn = item.get("target_name")
         st = item.get("state")
         if type(pid) is not str or not _PROPOSAL_ID_RE.fullmatch(pid):
             raise ImprovementError("invalid_params", "invalid batch proposal id")
@@ -2389,17 +2171,12 @@ def batch_activity_event(batch: Mapping[str, object]) -> dict[str, object]:
             raise ImprovementError("invalid_params", "invalid batch proposal revision")
         if type(tk) is not str or tk not in TARGET_KINDS:
             raise ImprovementError("invalid_params", "invalid batch target_kind")
-        if type(tn) is not str or not tn:
-            raise ImprovementError("invalid_params", "invalid batch target_name")
         if type(st) is not str or st not in PROPOSAL_STATES:
             raise ImprovementError("invalid_params", "invalid batch proposal state")
-        tn_clean = _normalize_line(tn, "target_name", MAX_TARGET_NAME_CHARS)
         proposal_ids.append(pid)
         proposal_revisions.append(f"{pid}:r{rev}")
         if tk not in target_kinds:
             target_kinds.append(tk)
-        if tn_clean not in target_names:
-            target_names.append(tn_clean)
         if st not in states:
             states.append(st)
         if st == "pending" and item.get("approval_command"):
@@ -2430,7 +2207,6 @@ def batch_activity_event(batch: Mapping[str, object]) -> dict[str, object]:
         "proposal_ids": ",".join(proposal_ids),
         "proposal_revisions": ",".join(proposal_revisions),
         "target_kinds": ",".join(sorted(target_kinds)),
-        "target_names": ",".join(target_names),
         "states": ",".join(sorted(states)),
         "activity_event_id": activity_id,
         "watch_hit_id": watch_hit_id,
@@ -2459,451 +2235,341 @@ def batch_activity_event(batch: Mapping[str, object]) -> dict[str, object]:
 
 
 def prepare_batch(
-    slot: str | None,
     proposals: Sequence[ProposalDraft | Mapping[str, object]],
+    active_event: ActiveEvent | Delivery | None,
     *,
-    trigger_kind: BatchTrigger | None = None,
-    active_event: ActiveEvent | Delivery | None = None,
-    require_active_event: bool = False,
     summary: str = "",
-    activity_event_id: int | None = None,
-    watch_hit_id: int | None = None,
-    main_event_id: str | None = None,
     at: datetime | None = None,
     emit_activity: Callable[[dict[str, object]], object] | None = None,
 ) -> dict[str, object]:
-    """Validate and atomically record one inert proposal batch for `slot`.
-
-    - Validates every field, UTF-8 byte bound, and secret check BEFORE any DB write;
-      any invalid, oversized, or secret-containing input raises `ImprovementError`
-      and writes nothing (even if `slot` already exists).
-    - Idempotent and concurrency-safe on `slot` under `BEGIN IMMEDIATE`: retries
-      or concurrent duplicate triggers return the existing saved batch with
-      `created=False`.
-    - Excludes corrections linked to active proposals or no longer `pending`,
-      combines duplicates, ranks confirmed `operator_correction` > `self_observed`,
-      then `critical > high > medium > low`, then oldest unresolved, enforces max 5
-      proposals total and max 2 per target kind, and leaves overflow corrections
-      `pending`.
-    - Created proposals are strictly inert: `pending` (with exact inert command
-      `approve IMP-NNN r1`) for memory/skill/role/code, or `blocked_engine_feature`
-      (with `approval_command=None`) for prompt. Never applies anything or texts.
-    """
-    if slot is not None:
-        slot = _validate_slot(slot)
-    if trigger_kind is not None and (
-        type(trigger_kind) is not str or trigger_kind not in BATCH_TRIGGERS
-    ):
-        raise ImprovementError("invalid_params", "unsupported batch trigger_kind")
+    """Record the exact host-selected groups once for the verified active event."""
     clean_summary = _normalize_optional_text(
         summary, "summary", MAX_BATCH_SUMMARY_CHARS
     )
-    clean_activity_id = _validate_positive_int(activity_event_id, "activity_event_id")
-    clean_watch_hit_id = _validate_positive_int(watch_hit_id, "watch_hit_id")
-    if main_event_id is not None and (
-        type(main_event_id) is not str or not 1 <= len(main_event_id) <= 128
-    ):
-        raise ImprovementError("invalid_params", "invalid main_event_id")
-    if not isinstance(proposals, Sequence) or isinstance(
-        proposals, (str, bytes, Mapping)
-    ):
+    if not isinstance(proposals, Sequence) or isinstance(proposals, (str, bytes)):
         raise ImprovementError("invalid_params", "proposals must be a list")
-    if len(proposals) > MAX_PROPOSAL_CANDIDATES:
-        raise ImprovementError(
-            "field_too_large",
-            f"proposals exceeds {MAX_PROPOSAL_CANDIDATES} candidates",
-        )
-    validated_drafts = [_validate_proposal_draft(item) for item in proposals]
-    created_at = _utc_now(at)
-
+    if len(proposals) > MAX_BATCH_PROPOSALS:
+        raise ImprovementError("invalid_selection", "too many proposals for one batch")
+    drafts = [_validate_proposal_draft(item) for item in proposals]
     with closing(connect("agent")) as db, transaction(db, write=True):
         _ensure_schema(db)
-        (
-            resolved_slot,
-            resolved_trigger,
-            resolved_activity_id,
-            resolved_watch_hit_id,
-            resolved_main_event_id,
-        ) = _resolve_batch_provenance(
-            db,
-            slot=slot,
-            trigger_kind=trigger_kind,
-            active_event=active_event,
-            require_active_event=require_active_event,
-            activity_event_id=clean_activity_id,
-            watch_hit_id=clean_watch_hit_id,
-            main_event_id=main_event_id,
-        )
-
+        review = _resolve_review_event(db, active_event)
         existing = db.execute(
-            "SELECT * FROM improvement_batches WHERE slot=?", (resolved_slot,)
+            "SELECT * FROM improvement_batches WHERE slot=?", (review.slot,)
         ).fetchone()
         if existing is not None:
+            if existing["main_event_id"] != review.id:
+                raise ImprovementError(
+                    "invalid_state", "review slot already belongs to another event"
+                )
             view = _batch_view(db, existing)
-            return view | {
-                "created": False,
-                "actionable_count": _actionable_count(view["items"]),
-                "overflow_count": 0,
-                "excluded_count": 0,
-                "combined_duplicates": 0,
-            }
-
-        cited_public_ids = sorted(
-            {cid for draft in validated_drafts for cid in draft.correction_ids}
+            _match_drafts(_saved_selection(db, existing["id"]), drafts)
+            return _batch_receipt(view, created=False)
+        if db.execute(
+            "SELECT 1 FROM main_thread_messages WHERE event_id=?", (review.id,)
+        ).fetchone():
+            raise ImprovementError(
+                "invalid_state", "review must be prepared before message()"
+            )
+        selected, overflow, combined, excluded = _review_plan(db)
+        matched = _match_drafts(
+            [
+                (kind, [c["public_id"] for c in evidence])
+                for kind, _, evidence in selected
+            ],
+            drafts,
         )
-        corr_by_public: dict[str, object] = {}
-        for start in range(0, len(cited_public_ids), 400):
-            chunk = cited_public_ids[start : start + 400]
-            marks = ",".join("?" for _ in chunk)
-            for row in db.execute(
-                f"SELECT * FROM improvement_corrections WHERE public_id IN ({marks})",
-                chunk,
-            ).fetchall():
-                corr_by_public[row["public_id"]] = row
-
-        if len(corr_by_public) != len(cited_public_ids):
-            raise ImprovementError("not_found", "referenced correction not found")
-
-        active_linked = _active_linked_correction_ids(
-            db, [row["id"] for row in corr_by_public.values()]
+        view = _persist_batch(
+            db,
+            review,
+            zip(matched, (e for _, _, e in selected), strict=True),
+            clean_summary,
+            _utc_now(at),
         )
-
-        eligible_entries: list[_EligibleCandidate] = []
-        excluded_count = 0
-        for idx, draft in enumerate(validated_drafts):
-            eligible_corrs = [
-                corr_by_public[cid]
-                for cid in draft.correction_ids
-                if corr_by_public[cid]["state"] == "pending"
-                and corr_by_public[cid]["id"] not in active_linked
-            ]
-            if not eligible_corrs:
-                excluded_count += 1
-                continue
-            eligible_entries.append(_EligibleCandidate(idx, draft, eligible_corrs))
-
-        selected, combined_duplicates, overflow_count = _combine_and_select(
-            eligible_entries
-        )
-
-        created_proposals: list[tuple[int, int, str, str | None]] = []
-        linked_corr_ids: set[int] = set()
-        for draft, corrs in selected:
-            initial_state: ProposalState = (
-                "blocked_engine_feature" if draft.target_kind == "prompt" else "pending"
-            )
-            placeholder = f"tmp-{uuid4().hex}"
-            pcur = db.execute(
-                """INSERT INTO improvement_proposals (
-                    public_id, current_revision, state, created_at, updated_at, terminal_at
-                ) VALUES (?, 1, ?, ?, ?, NULL)""",
-                (placeholder, initial_state, created_at, created_at),
-            )
-            pid = pcur.lastrowid
-            public_id = f"IMP-{pid:03d}"
-            db.execute(
-                "UPDATE improvement_proposals SET public_id=? WHERE id=?",
-                (public_id, pid),
-            )
-            approval_command = (
-                f"approve {public_id} r1" if initial_state == "pending" else None
-            )
-            content_hash = _content_hash(draft)
-            db.execute(
-                """INSERT INTO improvement_proposal_revisions (
-                    proposal_id, revision, target_kind, target_name, title,
-                    rationale, expected_benefit, before_document, after_document,
-                    diff, base_revision, content_hash, risk, risk_notes,
-                    checks_json, privacy_check, rollback_plan, approval_command,
-                    created_at
-                ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'passed', ?, ?, ?)""",
-                (
-                    pid,
-                    draft.target_kind,
-                    draft.target_name,
-                    draft.title,
-                    draft.rationale,
-                    draft.expected_benefit,
-                    draft.before_document,
-                    draft.after_document,
-                    draft.diff,
-                    draft.base_revision,
-                    content_hash,
-                    draft.risk,
-                    draft.risk_notes,
-                    json.dumps(list(draft.checks), ensure_ascii=False),
-                    draft.rollback_plan,
-                    approval_command,
-                    created_at,
-                ),
-            )
-            for corr in corrs:
-                db.execute(
-                    """INSERT INTO improvement_proposal_evidence (
-                        proposal_id, proposal_revision, correction_id
-                    ) VALUES (?, 1, ?)""",
-                    (pid, corr["id"]),
-                )
-                linked_corr_ids.add(corr["id"])
-            detail_note = (
-                "Prepared inert prompt proposal (held pending engine overlay support)."
-                if initial_state == "blocked_engine_feature"
-                else "Prepared inert proposal in review batch."
-            )
-            db.execute(
-                """INSERT INTO improvement_transitions (
-                    proposal_id, proposal_revision, actor, operator_event_id,
-                    from_state, to_state, result, detail, created_at
-                ) VALUES (?, 1, 'agent', NULL, NULL, ?, 'done', ?, ?)""",
-                (pid, initial_state, detail_note, created_at),
-            )
-            created_proposals.append((pid, 1, initial_state, approval_command))
-
-        if linked_corr_ids:
-            ordered_ids = sorted(linked_corr_ids)
-            for start in range(0, len(ordered_ids), 400):
-                chunk = ordered_ids[start : start + 400]
-                marks = ",".join("?" for _ in chunk)
-                db.execute(
-                    f"""UPDATE improvement_corrections
-                        SET state='linked', terminal_at=NULL
-                        WHERE id IN ({marks}) AND state='pending'""",
-                    chunk,
-                )
-
-        actionable_count = sum(
-            1 for _, _, st, cmd in created_proposals if st == "pending" and cmd
-        )
-        delivery_state: BatchDeliveryState = (
-            "pending" if actionable_count > 0 else "silent"
-        )
-        b_placeholder = f"tmp-{uuid4().hex}"
-        bcur = db.execute(
-            """INSERT INTO improvement_batches (
-                public_id, slot, trigger_kind, activity_event_id, watch_hit_id,
-                main_event_id, delivery_state, delivery_message_id, summary, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)""",
-            (
-                b_placeholder,
-                resolved_slot,
-                resolved_trigger,
-                resolved_activity_id,
-                resolved_watch_hit_id,
-                resolved_main_event_id,
-                delivery_state,
-                clean_summary,
-                created_at,
-            ),
-        )
-        bid = bcur.lastrowid
-        batch_public_id = f"BAT-{bid:03d}"
-        db.execute(
-            "UPDATE improvement_batches SET public_id=? WHERE id=?",
-            (batch_public_id, bid),
-        )
-        for position, (pid, rev, _, _) in enumerate(created_proposals, start=1):
-            db.execute(
-                """INSERT INTO improvement_batch_items (
-                    batch_id, position, proposal_id, proposal_revision
-                ) VALUES (?, ?, ?, ?)""",
-                (bid, position, pid, rev),
-            )
-        stored_batch = db.execute(
-            "SELECT * FROM improvement_batches WHERE id=?", (bid,)
-        ).fetchone()
-        view = _batch_view(db, stored_batch)
 
     if emit_activity is not None:
-        event_payload = batch_activity_event(view)
-        emitted_id: int | None = None
         try:
-            outcome = emit_activity(event_payload)
-            if type(outcome) is int and outcome >= 1:
-                emitted_id = outcome
-            elif isinstance(outcome, tuple) and outcome and type(outcome[0]) is int:
-                emitted_id = outcome[0]
+            emit_activity(batch_activity_event(view))
         except Exception as exc:  # noqa: BLE001 - activity failure never drops committed batch
             _LOG.warning(
                 "improvement batch activity emit skipped: %s", type(exc).__name__
             )
-        if emitted_id is not None and view["activity_event_id"] is None:
-            with closing(connect("agent")) as db, transaction(db, write=True):
-                db.execute(
-                    """UPDATE improvement_batches
-                       SET activity_event_id=?
-                       WHERE id=? AND activity_event_id IS NULL""",
-                    (emitted_id, view["seq"]),
-                )
-                refreshed = db.execute(
-                    "SELECT * FROM improvement_batches WHERE id=?", (view["seq"],)
-                ).fetchone()
-                if refreshed is not None:
-                    view = _batch_view(db, refreshed)
-
-    return view | {
-        "created": True,
-        "actionable_count": actionable_count,
-        "overflow_count": overflow_count,
-        "excluded_count": excluded_count,
-        "combined_duplicates": combined_duplicates,
-    }
-
-
-def finalize_batch(
-    identifier: str,
-    delivery_state: TerminalDeliveryState,
-    *,
-    delivery_message_id: str | None = None,
-) -> dict[str, object]:
-    """Finalize a batch's single delivery attempt (`pending` -> terminal state).
-
-    Idempotent when called again with the same terminal state and message id;
-    refuses conflicting transitions once finalized.
-    """
-    clean_id = _validate_slot(identifier, "batch_id")
-    if (
-        type(delivery_state) is not str
-        or delivery_state not in TERMINAL_DELIVERY_STATES
-    ):
-        raise ImprovementError("invalid_params", "unsupported terminal delivery_state")
-    if delivery_state == "sent":
-        if (
-            type(delivery_message_id) is not str
-            or not 1 <= len(delivery_message_id) <= 128
-            or not delivery_message_id.isprintable()
-            or _has_secret(delivery_message_id)
-        ):
-            raise ImprovementError(
-                "invalid_params",
-                "sent delivery requires a valid delivery_message_id",
-            )
-    elif delivery_message_id is not None:
-        raise ImprovementError(
-            "invalid_params",
-            "delivery_message_id is only allowed when delivery_state is sent",
-        )
-
-    with closing(connect("agent")) as db, transaction(db, write=True):
-        _ensure_schema(db)
-        row = db.execute(
-            "SELECT * FROM improvement_batches WHERE public_id=? OR slot=?",
-            (clean_id, clean_id),
-        ).fetchone()
-        if row is None:
-            raise ImprovementError("not_found", "improvement batch not found")
-        if (
-            delivery_state == "sent"
-            and delivery_message_id is not None
-            and _table_exists(db, "main_thread_messages")
-        ):
-            msg = db.execute(
-                "SELECT id, event_id FROM main_thread_messages WHERE id=?",
-                (delivery_message_id,),
-            ).fetchone()
-            if msg is None:
-                raise ImprovementError("not_found", "delivery message not found")
-            if row["main_event_id"] and msg["event_id"] != row["main_event_id"]:
-                raise ImprovementError(
-                    "invalid_params",
-                    "delivery message does not belong to this batch's main event",
-                )
-
-        if (
-            row["delivery_state"] == delivery_state
-            and row["delivery_message_id"] == delivery_message_id
-        ):
-            return _batch_view(db, row)
-        if row["delivery_state"] != "pending":
-            raise ImprovementError(
-                "invalid_state", "batch delivery is already finalized"
-            )
-        db.execute(
-            """UPDATE improvement_batches
-               SET delivery_state=?, delivery_message_id=?
-               WHERE id=?""",
-            (delivery_state, delivery_message_id, row["id"]),
-        )
-        updated = db.execute(
-            "SELECT * FROM improvement_batches WHERE id=?", (row["id"],)
-        ).fetchone()
-        return _batch_view(db, updated)
-
-
-def record_turn_message(event_id: str, message_id: str) -> int:
-    """Host hook: when `message()` commits during a review turn, finalize that
-    turn's pending batch to `delivery_state='sent'` with the verified message id."""
-    if (
-        type(event_id) is not str
-        or not event_id
-        or type(message_id) is not str
-        or not message_id
-    ):
-        return 0
-    with closing(connect("agent")) as db, transaction(db, write=True):
-        if not _table_exists(db, "improvement_batches"):
-            return 0
-        return db.execute(
-            """UPDATE improvement_batches
-               SET delivery_state='sent', delivery_message_id=?
-               WHERE main_event_id=? AND delivery_state='pending'""",
-            (message_id, event_id),
-        ).rowcount
-
-
-def review_host_event(
-    slot: str,
-    *,
-    trigger_kind: BatchTrigger = "on_demand",
-    activity_event_id: int | None = None,
-    watch_hit_id: int | None = None,
-) -> tuple[str, dict[str, object], str]:
-    """Build `(kind, payload, dedupe_key)` for `MainThread.enqueue_host_event`."""
-    clean_slot = _validate_slot(slot)
-    if type(trigger_kind) is not str or trigger_kind not in BATCH_TRIGGERS:
-        raise ImprovementError("invalid_params", "unsupported batch trigger_kind")
-    clean_activity_id = _validate_positive_int(activity_event_id, "activity_event_id")
-    clean_watch_hit_id = _validate_positive_int(watch_hit_id, "watch_hit_id")
-    payload: dict[str, object] = {
-        "note": REVIEW_DATA_ONLY,
-        "slot": clean_slot,
-        "trigger_kind": trigger_kind,
-    }
-    if clean_activity_id is not None:
-        payload["activity_event_id"] = clean_activity_id
-    if clean_watch_hit_id is not None:
-        payload["watch_hit_id"] = clean_watch_hit_id
-    return REVIEW_HOST_EVENT_KIND, payload, f"improvement-review:{clean_slot}"
-
-
-async def enqueue_review_trigger(
-    enqueue_host_event,
-    *,
-    trigger_id: str | None = None,
-    slot: str | None = None,
-    trigger_kind: BatchTrigger = "on_demand",
-    activity_event_id: int | None = None,
-    watch_hit_id: int | None = None,
-):
-    """Enqueue one idempotent host event to trigger a review batch in the resident thread.
-
-    Uses `MainThread.enqueue_host_event` directly (existing host daily limit and
-    dedupe key). Makes one delivery attempt only; on refusal, no batch is created
-    and unresolved corrections remain `pending`.
-    """
-    if slot is not None:
-        resolved_slot = _validate_slot(slot)
-    elif trigger_id is not None:
-        clean_trigger = _validate_slot(trigger_id, "trigger_id")
-        prefix = "urgent" if trigger_kind == "urgent" else "on-demand"
-        resolved_slot = _validate_slot(f"{prefix}-{clean_trigger}")
-    else:
-        raise ImprovementError(
-            "invalid_params", "review trigger requires either slot or trigger_id"
-        )
-    kind, payload, dedupe_key = review_host_event(
-        resolved_slot,
-        trigger_kind=trigger_kind,
-        activity_event_id=activity_event_id,
-        watch_hit_id=watch_hit_id,
+    return _batch_receipt(
+        view, created=True, overflow=overflow, combined=combined, excluded=excluded
     )
-    return await enqueue_host_event(kind, payload, dedupe_key)
+
+
+def _saved_selection(db, batch_id):
+    grouped = {}
+    for row in db.execute(
+        """SELECT bi.position, r.target_kind, c.public_id FROM improvement_batch_items bi
+           JOIN improvement_proposal_revisions r USING (proposal_id)
+           JOIN improvement_proposal_evidence e USING (proposal_id, proposal_revision)
+           JOIN improvement_corrections c ON c.id=e.correction_id
+           WHERE bi.batch_id=? AND r.revision=bi.proposal_revision""",
+        (batch_id,),
+    ):
+        _, ids = grouped.setdefault(row["position"], (row["target_kind"], []))
+        ids.append(row["public_id"])
+    return list(grouped.values())
+
+
+def _batch_receipt(view, *, created, overflow=0, combined=0, excluded=0):
+    return view | {
+        "created": created,
+        "actionable_count": _actionable_count(view["items"]),
+        "overflow_count": overflow,
+        "excluded_count": excluded,
+        "combined_duplicates": combined,
+    }
+
+
+def _persist_batch(db, review, selected, clean_summary, created_at):
+    created_proposals: list[int] = []
+    linked_corr_ids: set[int] = set()
+    for draft, corrs in selected:
+        initial_state: ProposalState = (
+            "blocked_engine_feature" if draft.target_kind == "prompt" else "pending"
+        )
+        placeholder = f"tmp-{uuid4().hex}"
+        pcur = db.execute(
+            """INSERT INTO improvement_proposals (
+                public_id, current_revision, state, created_at, updated_at, terminal_at
+            ) VALUES (?, 1, ?, ?, ?, NULL)""",
+            (placeholder, initial_state, created_at, created_at),
+        )
+        pid = pcur.lastrowid
+        public_id = f"IMP-{pid:03d}"
+        db.execute(
+            "UPDATE improvement_proposals SET public_id=? WHERE id=?",
+            (public_id, pid),
+        )
+        approval_command = (
+            f"approve {public_id} r1" if initial_state == "pending" else None
+        )
+        content_hash = _content_hash(draft)
+        db.execute(
+            """INSERT INTO improvement_proposal_revisions (
+                proposal_id, revision, target_kind, target_name, title,
+                rationale, expected_benefit, before_document, after_document,
+                diff, base_revision, content_hash, risk, risk_notes,
+                checks_json, privacy_check, rollback_plan, approval_command,
+                created_at
+            ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'passed', ?, ?, ?)""",
+            (
+                pid,
+                draft.target_kind,
+                draft.target_name,
+                draft.title,
+                draft.rationale,
+                draft.expected_benefit,
+                draft.before_document,
+                draft.after_document,
+                draft.diff,
+                draft.base_revision,
+                content_hash,
+                draft.risk,
+                draft.risk_notes,
+                json.dumps(list(draft.checks), ensure_ascii=False),
+                draft.rollback_plan,
+                approval_command,
+                created_at,
+            ),
+        )
+        for corr in corrs:
+            db.execute(
+                """INSERT INTO improvement_proposal_evidence (
+                    proposal_id, proposal_revision, correction_id
+                ) VALUES (?, 1, ?)""",
+                (pid, corr["id"]),
+            )
+            linked_corr_ids.add(corr["id"])
+        detail_note = (
+            "Prepared inert prompt proposal (held pending engine overlay support)."
+            if initial_state == "blocked_engine_feature"
+            else "Prepared inert proposal in review batch."
+        )
+        db.execute(
+            """INSERT INTO improvement_transitions (
+                proposal_id, proposal_revision, actor, operator_event_id,
+                from_state, to_state, result, detail, created_at
+            ) VALUES (?, 1, 'agent', NULL, NULL, ?, 'done', ?, ?)""",
+            (pid, initial_state, detail_note, created_at),
+        )
+        created_proposals.append(pid)
+
+    if linked_corr_ids:
+        ordered_ids = sorted(linked_corr_ids)
+        for start in range(0, len(ordered_ids), 400):
+            chunk = ordered_ids[start : start + 400]
+            marks = ",".join("?" for _ in chunk)
+            db.execute(
+                f"""UPDATE improvement_corrections
+                    SET state='linked', terminal_at=NULL
+                    WHERE id IN ({marks}) AND state='pending'""",
+                chunk,
+            )
+
+    delivery_state: BatchDeliveryState = "pending" if created_proposals else "silent"
+    b_placeholder = f"tmp-{uuid4().hex}"
+    bcur = db.execute(
+        """INSERT INTO improvement_batches (
+            public_id, slot, trigger_kind, activity_event_id, watch_hit_id,
+            main_event_id, delivery_state, delivery_message_id, summary, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)""",
+        (
+            b_placeholder,
+            review.slot,
+            review.trigger,
+            review.activity_id,
+            review.hit_id,
+            review.id,
+            delivery_state,
+            clean_summary,
+            created_at,
+        ),
+    )
+    bid = bcur.lastrowid
+    batch_public_id = f"BAT-{bid:03d}"
+    db.execute(
+        "UPDATE improvement_batches SET public_id=? WHERE id=?",
+        (batch_public_id, bid),
+    )
+    for position, pid in enumerate(created_proposals, start=1):
+        db.execute(
+            """INSERT INTO improvement_batch_items (
+                batch_id, position, proposal_id, proposal_revision
+            ) VALUES (?, ?, ?, ?)""",
+            (bid, position, pid, 1),
+        )
+    stored_batch = db.execute(
+        "SELECT * FROM improvement_batches WHERE id=?", (bid,)
+    ).fetchone()
+    view = _batch_view(db, stored_batch)
+    return view
+
+
+def attach_review_hit(db, event_id, activity_id, hit_id):
+    """Complete exact scheduled provenance when the watcher commits after propose."""
+    if _table_exists(db, "improvement_batches"):
+        db.execute(
+            """UPDATE improvement_batches SET watch_hit_id=? WHERE main_event_id=?
+               AND trigger_kind='scheduled' AND activity_event_id=? AND watch_hit_id IS NULL""",
+            (hit_id, event_id, activity_id),
+        )
+
+
+def _event_batch(db, event_id):
+    if event_id and _table_exists(db, "improvement_batches"):
+        return db.execute(
+            "SELECT * FROM improvement_batches WHERE main_event_id=?", (event_id,)
+        ).fetchone()
+    return None
+
+
+def has_review_batch(db, event_id):
+    return _event_batch(db, event_id) is not None
+
+
+def check_review_message(db, event, text, has_attachments):
+    """Only the exact metadata-only receipt may leave a batch turn by message()."""
+    if event is None:
+        return
+    batch = _event_batch(db, event.id)
+    if batch is None:
+        if event.channel == "host":
+            row = db.execute(
+                "SELECT * FROM main_thread_events WHERE id=?", (event.id,)
+            ).fetchone()
+            if _scheduled_review(db, row):
+                raise ImprovementError(
+                    "review_message_refused", "no prepared review to deliver"
+                )
+        return
+    expected = delivery_text(_batch_view(db, batch))
+    if (
+        batch["delivery_state"] != "pending"
+        or not expected
+        or text != expected
+        or has_attachments
+    ):
+        raise ImprovementError(
+            "review_message_refused", "send only the one stored review receipt"
+        )
+
+
+def finalize_event_batch(db, event_id, *, message_id=None):
+    """Inside the main-thread write transaction, finalize exactly one event batch.
+
+    An explicit message must already exist in that transaction. A terminal
+    without one closes only this batch's inert revisions and frees their evidence.
+    """
+    batch = _event_batch(db, event_id)
+    if batch is None:
+        return
+    if message_id is None:
+        # Terminal replay of a successful outbox commit uses the same receipt.
+        message_id = batch["delivery_message_id"]
+    if (
+        message_id is not None
+        and db.execute(
+            "SELECT 1 FROM main_thread_messages WHERE id=? AND event_id=?",
+            (message_id, event_id),
+        ).fetchone()
+        is None
+    ):
+        raise ImprovementError(
+            "invalid_state", "delivery message is not committed for this event"
+        )
+    state = (
+        "sent"
+        if message_id is not None
+        else (
+            "failed"
+            if db.execute(
+                "SELECT 1 FROM improvement_batch_items WHERE batch_id=?", (batch["id"],)
+            ).fetchone()
+            else "silent"
+        )
+    )
+    if (batch["delivery_state"], batch["delivery_message_id"]) == (state, message_id):
+        return
+    if batch["delivery_state"] != "pending":
+        raise ImprovementError("invalid_state", "batch delivery is already finalized")
+    if state == "failed":
+        _release_batch_evidence(db, batch["id"], _utc_now(None))
+    db.execute(
+        "UPDATE improvement_batches SET delivery_state=?, delivery_message_id=? WHERE id=?",
+        (state, message_id, batch["id"]),
+    )
+
+
+def _release_batch_evidence(db, batch_id, at):
+    affected = db.execute(
+        """SELECT p.id, p.current_revision, p.state
+           FROM improvement_batch_items bi JOIN improvement_proposals p ON p.id=bi.proposal_id
+           WHERE bi.batch_id=? AND bi.proposal_revision=p.current_revision
+             AND p.state IN ('pending', 'blocked_engine_feature')""",
+        (batch_id,),
+    ).fetchall()
+    for pid, rev, state in affected:
+        db.execute(
+            "UPDATE improvement_proposals SET state='failed', updated_at=?, terminal_at=? WHERE id=?",
+            (at, at, pid),
+        )
+        db.execute(
+            """INSERT INTO improvement_transitions
+                 (proposal_id, proposal_revision, actor, from_state, to_state, result, detail, created_at)
+               VALUES (?, ?, 'system', ?, 'failed', 'failed',
+                       'Review ended without a committed message; evidence returned to pending.', ?)""",
+            (pid, rev, state, at),
+        )
+        db.execute(
+            """UPDATE improvement_corrections AS c SET state='pending', terminal_at=NULL
+               WHERE state='linked' AND id IN (SELECT correction_id FROM improvement_proposal_evidence
+                   WHERE proposal_id=? AND proposal_revision=?)
+               AND NOT EXISTS (SELECT 1 FROM improvement_proposal_evidence e
+                   JOIN improvement_proposals p ON p.id=e.proposal_id
+                   WHERE e.correction_id=c.id AND p.state NOT IN ('applied','failed','rolled_back','dismissed'))""",
+            (pid, rev),
+        )

@@ -30,7 +30,8 @@ DESCRIPTION = (
 
 PROPOSE_DESCRIPTION = (
     "Record one inert self-improvement proposal batch for a scheduled or on-demand "
-    "review turn (max 5 proposals, max 2 per target kind, duplicates combined, "
+    "review turn. Use exactly the groups from improvement.review (max 5 proposals, "
+    "max 2 per target kind, duplicates combined, "
     "active-proposal corrections excluded, overflow stays pending). Never applies "
     "changes or texts directly; returns exact inert approval commands only for "
     "stored pending proposal revisions."
@@ -66,22 +67,13 @@ SCHEMA = {
 PROPOSE_SCHEMA = {
     "type": "object",
     "properties": {
-        "slot": {
-            "type": ["string", "null"],
-            "pattern": improvements.BATCH_ID_PATTERN,
-            "description": "Optional stable slot id (derived from the active review event when omitted).",
-        },
-        "trigger_kind": {
-            "type": ["string", "null"],
-            "enum": [*improvements.BATCH_TRIGGERS, None],
-        },
         "summary": {
             "type": "string",
             "maxLength": improvements.MAX_BATCH_SUMMARY_CHARS,
         },
         "proposals": {
             "type": "array",
-            "maxItems": improvements.MAX_PROPOSAL_CANDIDATES,
+            "maxItems": improvements.MAX_BATCH_PROPOSALS,
             "items": {
                 "type": "object",
                 "properties": {
@@ -239,8 +231,6 @@ class ProposeParams(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    slot: str | None = None
-    trigger_kind: Literal[improvements.BATCH_TRIGGERS] | None = None
     summary: str = ""
     proposals: list[ProposalDraftParams]
 
@@ -315,7 +305,24 @@ def _batch_receipt(batch: dict[str, object]) -> dict[str, object]:
         "excluded_count": batch["excluded_count"],
         "combined_duplicates": batch["combined_duplicates"],
         "created_at": batch["created_at"],
-        "items": batch["items"],
+        "message_text": (
+            improvements.delivery_text(batch)
+            if batch["delivery_state"] == "pending"
+            else None
+        ),
+        "items": [
+            {
+                key: item[key]
+                for key in (
+                    "proposal_id",
+                    "proposal_revision",
+                    "target_kind",
+                    "state",
+                    "approval_command",
+                )
+            }
+            for item in batch["items"]
+        ],
     }
 
 
@@ -329,11 +336,8 @@ def _prepare_propose(params) -> ImprovementWrite:
 
     def effect(active_event=None) -> dict:
         batch = improvements.prepare_batch(
-            value.slot,
             drafts,
-            trigger_kind=value.trigger_kind,
-            active_event=active_event,
-            require_active_event=True,
+            active_event,
             summary=value.summary,
             emit_activity=automations.emit_activity_event,
         )

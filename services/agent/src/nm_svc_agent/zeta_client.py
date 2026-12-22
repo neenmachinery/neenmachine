@@ -761,23 +761,23 @@ class MainThreadRunner:
         try:
             if params.reply_to is not None:
                 await self.thread.check_reply_to(params.reply_to)
+            event_id = active.id if active else None
+            if params.attachments:
+                await self.thread.check_message_attachments(
+                    params.text, event_id=event_id
+                )
             files = []
             for item in params.attachments:
                 files.append(await asyncio.to_thread(media.store, item))
-            id = await self.thread.add_message(params.text, params.reply_to, files)
-        except ReplyRefused as exc:
+            id = await self.thread.add_message(
+                params.text, params.reply_to, files, event_id=event_id
+            )
+        except (ReplyRefused, improvements.ImprovementError) as exc:
             return {"error": exc.code}
         except media.Refused as exc:
             if exc.code == "outcome_unknown":
                 return {"error": exc.code, "read_after": validated.read_after}
             return {"error": exc.code}
-        if active is not None:
-            try:
-                await asyncio.to_thread(improvements.record_turn_message, active.id, id)
-            except Exception as exc:  # noqa: BLE001 - outbox commit already succeeded
-                _LOG.warning(
-                    "improvement batch delivery link skipped: %s", type(exc).__name__
-                )
         return {"id": id, "attachments": len(files)}
 
     async def _reply_target(self, active, write):

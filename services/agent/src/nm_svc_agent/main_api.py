@@ -760,6 +760,12 @@ async def improvement_batch(id: BatchId):
     return batch
 
 
+@router.get("/improvements/review")
+async def improvement_review_plan():
+    """Read the host's selected evidence for the next draft."""
+    return await _improvement_read(improvements.prepare_review)
+
+
 @router.get("/improvements/corrections")
 async def improvement_corrections(
     state: Annotated[improvements.CorrectionState | None, Query()] = None,
