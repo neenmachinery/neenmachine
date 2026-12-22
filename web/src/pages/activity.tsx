@@ -12,7 +12,7 @@ import { readJson } from '../api'
 import { Button, buttonStyle, type ChoiceOption, Glyph as FileGlyph, Icon, PageHeader, Popover, SearchField, Select, metaStyle, Facts as ContentFacts, ReadingHeading, readingStyle, StatusBadge } from '../ui'
 import { kindOfName } from './artifactsApi'
 import { kindLabel as label } from '../activityKinds'
-import { clock as durationClock, exactKeys, pageKinds as pageSummaryKinds, pageLink, plainObject, type PageKind, type PageSeries } from './pagesApi'
+import { assertPageBoardContext, boardKindTone, hasPageBoardHeading, PageBoardDetail, pageBoardSubject, type PageBoardContext } from './activityPageBoardDetail'
 import { isArcRef, isComment, priorities as ticketPriorities, statuses, type Comment, type Status, type Ticket } from './tasksApi'
 import { statusName } from './tasksFilters'
 import { TicketComment, TicketDescription, TicketIdentity } from './ticketContext'
@@ -87,10 +87,8 @@ function Glyph({ source, kind, title }: { source: string; kind: string; title?: 
   if (!isSourceName(source)) return <svg className="shrink-0 text-muted" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">{shapes.dot}</svg>
   // An uploaded file shows its type, with the artifacts list's glyphs.
   if (kind === 'artifact_uploaded' && title) return <FileGlyph name={kindOfName(displayTitle({ kind, title }))} />
-  if (source === 'neenmachine' && boardKinds.has(kind)) {
-    const tone = kind === 'board_created' || kind === 'board_restored' ? 'text-positive' : kind === 'board_trashed' ? 'text-danger' : 'text-muted'
-    return <span className={`inline-flex shrink-0 ${tone}`} aria-hidden="true"><Icon name="board" /></span>
-  }
+  const boardTone = source === 'neenmachine' ? boardKindTone(kind) : undefined
+  if (boardTone) return <span className={`inline-flex shrink-0 ${boardTone}`} aria-hidden="true"><Icon name="board" /></span>
   const [shape, tone] = source === 'linear' && kind === 'issue_closed' ? ['done', 'text-indigo'] as const : glyphs[kind] ?? ['dot', 'text-muted']
   return <svg className={`shrink-0 ${tone}`} viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">{shapes[shape]}</svg>
 }
@@ -282,242 +280,7 @@ type TicketContext = {
 }
 
 const ticketKinds = new Set(['ticket_created', 'ticket_status_changed', 'ticket_commented'])
-const pageKinds = new Set(['page_published', 'page_updated', 'page_restored', 'page_noted'])
-const boardKinds = new Set(['board_created', 'board_renamed', 'board_updated', 'board_trashed', 'board_restored'])
 const ticketHref = (url: unknown): url is string => typeof url === 'string' && /^\/tasks\?view=tickets&project=([A-Z][A-Z0-9]{1,9})&id=\1-[1-9][0-9]{0,18}$/.test(url)
-
-const utf8Encoder = new TextEncoder()
-const MAX_INT32 = 2_147_483_647
-const MAX_URL_BYTES = 2048
-const MAX_METADATA_BYTES = 20_480
-const hex32Pattern = /^[0-9a-f]{32}$/
-const tagPattern = /^[a-z0-9][a-z0-9-]{0,31}$/
-const seriesSlugPattern = /^[a-z0-9][a-z0-9-]{0,63}$/
-const httpUrlPattern = /^https?:\/\/\S+$/
-const isoZonePattern = /(?:Z|[+-]\d{2}:\d{2})$/i
-const disallowedUnicodePattern = /[\p{Cc}\p{Cf}]/u
-const disallowedNoteUnicodePattern = /\p{Cf}|(?![\n\t])\p{Cc}/u
-
-const utf8Bytes = (value: string) => utf8Encoder.encode(value).length
-
-function scalarLength(value: string) {
-  let count = 0
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i)
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = value.charCodeAt(i + 1)
-      if (next >= 0xdc00 && next <= 0xdfff) i++
-    }
-    count++
-  }
-  return count
-}
-
-function hasLoneSurrogate(value: string) {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i)
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = value.charCodeAt(i + 1)
-      if (next >= 0xdc00 && next <= 0xdfff) i++
-      else return true
-    } else if (code >= 0xdc00 && code <= 0xdfff) {
-      return true
-    }
-  }
-  return false
-}
-
-const hasDisallowedUnicode = (value: string) => hasLoneSurrogate(value) || disallowedUnicodePattern.test(value)
-const isHex32 = (value: unknown): value is string => typeof value === 'string' && hex32Pattern.test(value)
-const isIntRange = (value: unknown, min: number, max: number): value is number =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max
-
-function isBoundedText(value: unknown, maxChars: number, maxBytes?: number, trimmed = false): value is string {
-  if (typeof value !== 'string') return false
-  const chars = scalarLength(value)
-  if (chars < 1 || chars > maxChars || !value.trim() || (trimmed && value !== value.trim()) || hasDisallowedUnicode(value)) return false
-  return maxBytes === undefined || utf8Bytes(value) <= maxBytes
-}
-
-function isIsoTimestamp(value: unknown): value is string {
-  return typeof value === 'string' && scalarLength(value) >= 1 && scalarLength(value) <= 40 &&
-    !hasDisallowedUnicode(value) && isoZonePattern.test(value) && timestamp(value)
-}
-
-function isNoteBody(value: unknown): value is string {
-  if (typeof value !== 'string') return false
-  const chars = scalarLength(value)
-  return chars >= 1 && chars <= 4000 && value.trim().length > 0 && value === value.trim() &&
-    !hasLoneSurrogate(value) && !disallowedNoteUnicodePattern.test(value)
-}
-
-function isBoardSummaryText(value: unknown): value is string {
-  if (typeof value !== 'string') return false
-  const chars = scalarLength(value)
-  return chars >= 1 && chars <= 500 && value.trim().length > 0 &&
-    !hasLoneSurrogate(value) && utf8Bytes(value) <= 2000
-}
-
-function isHttpUrl(value: string) {
-  if (!httpUrlPattern.test(value)) return false
-  try {
-    const parsed = new URL(value)
-    return (parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password
-  } catch { return false }
-}
-
-function isPageUrl(value: unknown, id: string): value is string {
-  return typeof value === 'string' && scalarLength(value) >= 1 && scalarLength(value) <= MAX_URL_BYTES &&
-    !hasDisallowedUnicode(value) && utf8Bytes(value) <= MAX_URL_BYTES && isHttpUrl(value) && value.endsWith(`/p/${id}/`)
-}
-
-function isCoverUrl(value: unknown): value is string | null {
-  if (value === null) return true
-  if (typeof value !== 'string' || !value || hasDisallowedUnicode(value) || /\s/.test(value) ||
-    utf8Bytes(value) > MAX_URL_BYTES) return false
-  return (value.startsWith('/') && !value.startsWith('//')) || isHttpUrl(value)
-}
-
-function isCanonicalMetadataWithinLimit(metadata: Record<string, unknown>) {
-  const ordered = Object.fromEntries(Object.keys(metadata).sort().map(key => [key, metadata[key]]))
-  return utf8Bytes(JSON.stringify(ordered)) <= MAX_METADATA_BYTES
-}
-
-export type PageContextSummary = {
-  id: string; title: string; subtitle: string | null; kind: PageKind | null; cover_url: string | null
-  tags: string[]; duration_sec: number | null; reading_time_min: number | null; author: string | null
-  series: PageSeries | null; version: number; updated_at: string; url: string
-}
-export type PageContextChange =
-  | { type: 'published'; version: number; object_title: string }
-  | { type: 'updated'; version: number; object_title: string }
-  | { type: 'restored'; version: number; restored_from: number; object_title: string }
-  | { type: 'noted'; version: number; object_title: string; note_id: number; body: string; live: boolean; resolved: boolean | null }
-export type PageContext =
-  | { type: 'neenmachine_page_live'; page: PageContextSummary; change: PageContextChange }
-  | { type: 'neenmachine_page_revoked'; page: null; change: PageContextChange }
-
-export type BoardContextSummary = {
-  id: string; title: string; revision: number; updated_at: string; url: string; render_url: string | null
-}
-export type BoardContextChange =
-  | { type: 'created'; revision: number; object_title: string }
-  | { type: 'renamed'; revision: number; object_title: string }
-  | { type: 'updated'; revision: number; operation_id: string; object_title: string; change_summary: string }
-  | { type: 'trashed'; revision: number; object_title: string }
-  | { type: 'restored'; revision: number; object_title: string }
-export type BoardContext =
-  | { type: 'neenmachine_board_live'; board: BoardContextSummary & { render_url: string }; change: BoardContextChange }
-  | { type: 'neenmachine_board_trashed'; board: BoardContextSummary & { render_url: null }; change: BoardContextChange }
-  | { type: 'neenmachine_board_purged'; board: null; change: BoardContextChange }
-
-const pageSummaryKeys = ['id', 'title', 'subtitle', 'kind', 'cover_url', 'tags', 'duration_sec', 'reading_time_min', 'author', 'series', 'version', 'updated_at', 'url']
-const boardSummaryKeys = ['id', 'title', 'revision', 'updated_at', 'url', 'render_url']
-const boardChangeTypes: Record<string, Exclude<BoardContextChange['type'], 'updated'>> = {
-  board_created: 'created',
-  board_renamed: 'renamed',
-  board_trashed: 'trashed',
-  board_restored: 'restored',
-}
-
-function isPageSeries(value: unknown): value is PageSeries | null {
-  if (value === null) return true
-  return plainObject(value) && exactKeys(value, ['slug', 'title', 'position']) &&
-    typeof value.slug === 'string' && seriesSlugPattern.test(value.slug) &&
-    isBoundedText(value.title, 200) && isIntRange(value.position, 1, 999)
-}
-
-function isPageSummary(value: unknown): value is PageContextSummary {
-  return plainObject(value) && exactKeys(value, pageSummaryKeys) &&
-    isHex32(value.id) && isBoundedText(value.title, 200) &&
-    (value.subtitle === null || isBoundedText(value.subtitle, 300)) &&
-    (value.kind === null || (typeof value.kind === 'string' && (pageSummaryKinds as readonly string[]).includes(value.kind))) &&
-    isCoverUrl(value.cover_url) &&
-    Array.isArray(value.tags) && value.tags.length <= 12 &&
-    value.tags.every(tag => typeof tag === 'string' && tagPattern.test(tag)) &&
-    new Set(value.tags).size === value.tags.length &&
-    (value.duration_sec === null || isIntRange(value.duration_sec, 0, 86_400)) &&
-    (value.reading_time_min === null || isIntRange(value.reading_time_min, 0, 600)) &&
-    (value.author === null || isBoundedText(value.author, 100)) &&
-    isPageSeries(value.series) && isIntRange(value.version, 1, MAX_INT32) &&
-    isIsoTimestamp(value.updated_at) && isPageUrl(value.url, value.id)
-}
-
-function isPageChange(value: unknown, kind: string, revoked: boolean): value is PageContextChange {
-  if (!plainObject(value)) return false
-  if (kind === 'page_published' || kind === 'page_updated') {
-    const expected = kind === 'page_published' ? 'published' : 'updated'
-    return exactKeys(value, ['type', 'version', 'object_title']) &&
-      value.type === expected && isIntRange(value.version, 1, MAX_INT32) &&
-      isBoundedText(value.object_title, 200, undefined, true) &&
-      isCanonicalMetadataWithinLimit({ version: value.version, object_title: value.object_title })
-  }
-  if (kind === 'page_restored') {
-    return exactKeys(value, ['type', 'version', 'restored_from', 'object_title']) &&
-      value.type === 'restored' && isIntRange(value.version, 1, MAX_INT32) &&
-      isIntRange(value.restored_from, 1, MAX_INT32) && isBoundedText(value.object_title, 200, undefined, true) &&
-      isCanonicalMetadataWithinLimit({ version: value.version, restored_from: value.restored_from, object_title: value.object_title })
-  }
-  if (kind === 'page_noted') {
-    if (!exactKeys(value, ['type', 'version', 'object_title', 'note_id', 'body', 'live', 'resolved']) ||
-      value.type !== 'noted' || !isIntRange(value.version, 1, MAX_INT32) ||
-      !isBoundedText(value.object_title, 200, undefined, true) || !isIntRange(value.note_id, 1, Number.MAX_SAFE_INTEGER) ||
-      !isNoteBody(value.body) || typeof value.live !== 'boolean') return false
-    if (revoked && value.live) return false
-    if (value.live ? typeof value.resolved !== 'boolean' : value.resolved !== null) return false
-    return isCanonicalMetadataWithinLimit({ version: value.version, note_id: value.note_id, object_title: value.object_title, body: value.body })
-  }
-  return false
-}
-
-export function isPageContext(value: unknown, event: Pick<Activity, 'source' | 'kind'> | null): value is PageContext {
-  if (!plainObject(value) || !exactKeys(value, ['type', 'page', 'change'])) return false
-  if (event?.source !== 'neenmachine' || !pageKinds.has(event.kind)) return false
-  if (value.type === 'neenmachine_page_live') return isPageSummary(value.page) && isPageChange(value.change, event.kind, false)
-  if (value.type === 'neenmachine_page_revoked') return value.page === null && isPageChange(value.change, event.kind, true)
-  return false
-}
-
-function isBoardSummary(value: unknown, trashed: boolean): value is BoardContextSummary {
-  if (!plainObject(value) || !exactKeys(value, boardSummaryKeys)) return false
-  if (!isHex32(value.id) || !isBoundedText(value.title, 200, 800) ||
-    !isIntRange(value.revision, 0, Number.MAX_SAFE_INTEGER) || !isIsoTimestamp(value.updated_at)) return false
-  if (trashed) return value.url === '/board/trash' && value.render_url === null
-  const expectedUrl = `/board/${value.id}`
-  const expectedRender = `/board/api/boards/${value.id}/render.png?revision=${value.revision}`
-  return value.url === expectedUrl && value.render_url === expectedRender &&
-    utf8Bytes(value.url) <= MAX_URL_BYTES && utf8Bytes(value.render_url) <= MAX_URL_BYTES
-}
-
-function isBoardChange(value: unknown, kind: string): value is BoardContextChange {
-  if (!plainObject(value)) return false
-  if (kind === 'board_updated') {
-    return exactKeys(value, ['type', 'revision', 'operation_id', 'object_title', 'change_summary']) &&
-      value.type === 'updated' && isIntRange(value.revision, 0, Number.MAX_SAFE_INTEGER) &&
-      isHex32(value.operation_id) && isBoundedText(value.object_title, 200, 800) &&
-      isBoardSummaryText(value.change_summary) &&
-      isCanonicalMetadataWithinLimit({
-        revision: value.revision, operation_id: value.operation_id,
-        object_title: value.object_title, change_summary: value.change_summary,
-      })
-  }
-  const expected = boardChangeTypes[kind]
-  if (!expected) return false
-  return exactKeys(value, ['type', 'revision', 'object_title']) &&
-    value.type === expected &&
-    (kind === 'board_created' ? value.revision === 0 : isIntRange(value.revision, 0, Number.MAX_SAFE_INTEGER)) &&
-    isBoundedText(value.object_title, 200, 800) &&
-    isCanonicalMetadataWithinLimit({ revision: value.revision, object_title: value.object_title })
-}
-
-export function isBoardContext(value: unknown, event: Pick<Activity, 'source' | 'kind'> | null): value is BoardContext {
-  if (!plainObject(value) || !exactKeys(value, ['type', 'board', 'change'])) return false
-  if (event?.source !== 'neenmachine' || !boardKinds.has(event.kind)) return false
-  if (value.type === 'neenmachine_board_live') return isBoardSummary(value.board, false) && isBoardChange(value.change, event.kind)
-  if (value.type === 'neenmachine_board_trashed') return isBoardSummary(value.board, true) && isBoardChange(value.change, event.kind)
-  if (value.type === 'neenmachine_board_purged') return value.board === null && isBoardChange(value.change, event.kind)
-  return false
-}
 
 function isTicketContext(value: any, event: Activity): value is TicketContext {
   const { ticket, change, comments } = value
@@ -567,8 +330,7 @@ function isGitHubParent(value: any, event: Activity | null): value is GitHubPare
 
 type Detail =
   | TicketContext
-  | PageContext
-  | BoardContext
+  | PageBoardContext
   | GitHubParent & { type: 'github_parent' }
   | GitHubParent & {
     type: 'github_pr'; head: Text; base: Text; created_at: Text; merged_at: Text; closed_at: Text
@@ -614,10 +376,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
         (body.detail === null || typeof body.detail?.type === 'string'))) throw new Error('unexpected response')
       if ((body.detail?.type === 'neenmachine_ticket' && !isTicketContext(body.detail, body.event)) ||
         (response.ok && body.event?.source === 'neenmachine' && ticketKinds.has(body.event.kind) && body.detail?.type !== 'neenmachine_ticket')) throw new Error('unexpected ticket context')
-      if (((body.detail?.type === 'neenmachine_page_live' || body.detail?.type === 'neenmachine_page_revoked') && !isPageContext(body.detail, body.event)) ||
-        (response.ok && body.event?.source === 'neenmachine' && pageKinds.has(body.event.kind) && !isPageContext(body.detail, body.event))) throw new Error('unexpected page context')
-      if (((body.detail?.type === 'neenmachine_board_live' || body.detail?.type === 'neenmachine_board_trashed' || body.detail?.type === 'neenmachine_board_purged') && !isBoardContext(body.detail, body.event)) ||
-        (response.ok && body.event?.source === 'neenmachine' && boardKinds.has(body.event.kind) && !isBoardContext(body.detail, body.event))) throw new Error('unexpected board context')
+      assertPageBoardContext(body.detail, body.event, response.ok)
       if (['github_parent', 'github_pr'].includes(body.detail?.type) && !isGitHubParent(body.detail, body.event)) throw new Error('unexpected GitHub context')
       if (controller.signal.aborted) return
       if (response.ok && !body.error) details.set(id, body)
@@ -635,12 +394,8 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
   useAgentContextRef('activity', event?.id, event?.title)
   const artifact = event?.kind === 'artifact_uploaded'
   const ticketEvent = event?.source === 'neenmachine' && ticketKinds.has(event.kind)
-  const pageEvent = event?.source === 'neenmachine' && pageKinds.has(event.kind)
-  const boardEvent = event?.source === 'neenmachine' && boardKinds.has(event.kind)
+  const pageBoard = pageBoardSubject(event)
   const parent = typeof reply === 'object' && reply.detail?.type === 'neenmachine_ticket' ? reply.detail : null
-  const pageDetail = typeof reply === 'object' && (reply.detail?.type === 'neenmachine_page_live' || reply.detail?.type === 'neenmachine_page_revoked') ? reply.detail : null
-  const boardDetail = typeof reply === 'object' && (reply.detail?.type === 'neenmachine_board_live' || reply.detail?.type === 'neenmachine_board_trashed' || reply.detail?.type === 'neenmachine_board_purged') ? reply.detail : null
-  const hasObjectHeading = !!parent || !!artifact || pageDetail?.type === 'neenmachine_page_live' || boardDetail?.type === 'neenmachine_board_live' || boardDetail?.type === 'neenmachine_board_trashed'
   const openTicket = ticketEvent && ticketHref(event?.url) ? <p><Link data-primitive="" data-ui="button" className={`${buttonStyle} button pointer-coarse:min-h-target-coarse min-h-target-pointer min-w-target-pointer pointer-coarse:min-w-target-coarse`} to={event.url}>open ticket</Link></p> : null
   // Fetch the preview code while the detail loads.
   useEffect(() => void (artifact && loadPreview().catch(() => {})), [artifact])
@@ -661,7 +416,7 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     ? <p><Link data-primitive="" data-ui="button" className={`${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse`} to={event.url}>open in artifacts</Link></p> : null
   return <Surface busy={reply === 'loading' || retrying}>
     {kindLine}
-    {hasObjectHeading ? <p>{title}</p> : <h2>{title ?? 'activity event'}</h2>}
+    {parent || artifact || hasPageBoardHeading(reply) ? <p>{title}</p> : <h2>{title ?? 'activity event'}</h2>}
     {gitDetail && event?.title !== title && event?.title !== gitDetail.context.title && <p className="mt-1 mb-0 text-muted">{event?.title}</p>}
     {!event && reply !== 'loading' && <p className="text-muted">this event is not in the loaded list.</p>}
     {event && <p className={`${metaStyle} mt-1.5 mb-0 mx-0 font-mono text-2xs`}>
@@ -675,10 +430,11 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
     {!parent && openTicket}
     {!fileId && openArtifact}
     {gitDetail && <p className={`${metaStyle} mt-1 mb-0 mx-0 font-mono text-2xs`}><span>current {gitName}</span><span>{gitDetail.state}</span><span>{gitDetail.author ?? 'unknown author'}</span></p>}
-    {!ticketEvent && !pageEvent && !boardEvent && event && href && <p className="mt-3 mb-0"><a className={`inline-flex min-h-target-pointer items-center font-mono text-xs text-fg underline decoration-line-strong underline-offset-[.2em] hover:decoration-current${gitObject ? ' pointer-coarse:min-h-target-coarse' : ''}`} href={gitObject ? href.split('#')[0] : href} target="_blank" rel="noreferrer noopener">
+    {!ticketEvent && !pageBoard && event && href && <p className="mt-3 mb-0"><a className={`inline-flex min-h-target-pointer items-center font-mono text-xs text-fg underline decoration-line-strong underline-offset-[.2em] hover:decoration-current${gitObject ? ' pointer-coarse:min-h-target-coarse' : ''}`} href={gitObject ? href.split('#')[0] : href} target="_blank" rel="noreferrer noopener">
       {gitObject ? `open ${gitName} on GitHub` : event.source === 'github' || event.source === 'linear' ? `open on ${event.source}` : 'open'}<span aria-hidden="true"> ↗</span>
     </a></p>}
-    {reply === 'loading' ? <p className="text-muted" role="status">{ticketEvent ? 'loading ticket context…' : pageEvent ? 'loading page context…' : boardEvent ? 'loading board context…' : 'loading details…'}</p>
+    {pageBoard && <PageBoardDetail subject={pageBoard} reply={reply} retry={retry} />}
+    {!pageBoard && (reply === 'loading' ? <p className="text-muted" role="status">{ticketEvent ? 'loading ticket context…' : 'loading details…'}</p>
       : typeof reply === 'object' && reply.status === 413 ? <p role="alert">content is too large to display safely.</p>
       : ticketEvent && (reply === 'failed' || reply.error) ?
         (typeof reply === 'object' && reply.status === 404 && reply.event
@@ -686,22 +442,6 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
           : typeof reply === 'object' && reply.status === 404
             ? <p className="text-muted">activity event not found.</p>
             : <p role="alert">could not load the ticket context. {retry}</p>)
-      : pageEvent && (reply === 'failed' || reply.error) ?
-        (typeof reply === 'object' && reply.status === 404 && !reply.event
-          ? <p className="text-muted">activity event not found.</p>
-          : typeof reply === 'object' && reply.status === 404
-            ? <div><h3 className="mx-0 mt-7 mb-2 text-[1rem]">page event unavailable</h3><p className="text-muted">this page event is no longer available.</p></div>
-          : typeof reply === 'object' && reply.status === 410
-            ? <div><h3 className="mx-0 mt-7 mb-2 text-[1rem]">page unavailable</h3><p className="text-muted">this page is no longer available.</p></div>
-            : <p role="alert">could not load the page context. {retry}</p>)
-      : boardEvent && (reply === 'failed' || reply.error) ?
-        (typeof reply === 'object' && reply.status === 404 && !reply.event
-          ? <p className="text-muted">activity event not found.</p>
-          : typeof reply === 'object' && reply.status === 404
-            ? <div><h3 className="mx-0 mt-7 mb-2 text-[1rem]">board event unavailable</h3><p className="text-muted">this board event is no longer available.</p></div>
-          : typeof reply === 'object' && reply.status === 410
-            ? <div><h3 className="mx-0 mt-7 mb-2 text-[1rem]">board unavailable</h3><p className="text-muted">this board is no longer available.</p></div>
-            : <p role="alert">could not load the board context. {retry}</p>)
       : reply === 'failed' ? <p role="alert">details are unavailable. {retry}</p>
       // A missing event (404) has no event to retry; provider errors (403, 502, 503) can pass on a later try.
       // 403: the repo is outside NM_GITHUB_REPOS. Not a failure; the original page is one click away.
@@ -713,12 +453,10 @@ function EventPanel({ id, item }: { id: string; item?: Activity }) {
       : fileId ? <Uploaded id={fileId} fallbackLink={openArtifact} />
       : artifact ? <p className="text-muted">no artifact preview is available for this event.</p>
       : parent ? <TicketParent detail={parent} link={openTicket} />
-      : pageDetail ? <PageContextView detail={pageDetail} />
-      : boardDetail ? <BoardContextView detail={boardDetail} />
       : reply.detail ? <DetailView detail={reply.detail} markdown={{
         repo: event?.source === 'github' ? event.scope ?? undefined : undefined, event: id, itemUrl: href ?? undefined,
       }} />
-      : <p className="text-muted">no details for this event.</p>}
+      : <p className="text-muted">no details for this event.</p>)}
   </Surface>
 }
 
@@ -731,133 +469,6 @@ function Surface({ busy, children }: { busy: boolean; children: ReactNode }) {
 
 function FullBleed({ children }: { children: ReactNode }) {
   return <div className="-mx-4 min-[701px]:-mx-7">{children}</div>
-}
-
-const actionLinkStyle = `${buttonStyle} button min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse max-[700px]:min-h-target-coarse max-[700px]:min-w-target-coarse`
-
-function PreviewImage({ src, alt, fit }: { src: string | null; alt: string; fit: 'cover' | 'contain' }) {
-  const [failed, setFailed] = useState(false)
-  if (!src || failed) {
-    return <p className="m-0 mt-5 border border-line-strong bg-stripe px-4 py-3 font-mono text-2xs text-muted">preview unavailable</p>
-  }
-  return <figure className="m-0 mt-5 border border-line-strong bg-stripe">
-    <img
-      className={fit === 'cover' ? 'block aspect-video w-full max-w-full object-cover' : 'block h-auto max-h-[26rem] w-full max-w-full object-contain'}
-      src={src}
-      alt={alt}
-      width={1600}
-      height={900}
-      loading="lazy"
-      decoding="async"
-      onError={() => setFailed(true)}
-    />
-  </figure>
-}
-
-function pageLength(page: Pick<PageContextSummary, 'duration_sec' | 'reading_time_min'>) {
-  if (page.duration_sec !== null) return durationClock(page.duration_sec)
-  return page.reading_time_min === null ? null : `${page.reading_time_min} min read`
-}
-
-function PageChangeSection({ change }: { change: PageContextChange }) {
-  return <section className="mt-6 border border-line-strong bg-selected px-4 py-3 [&>:last-child]:mb-0">
-    <h3 className="mx-0 mt-0 mb-1.5 font-mono text-2xs text-muted">event change</h3>
-    {change.type === 'published' && <p className="m-0">published version {change.version} · {change.object_title}</p>}
-    {change.type === 'updated' && <p className="m-0">updated to version {change.version} · {change.object_title}</p>}
-    {change.type === 'restored' && <p className="m-0">restored version {change.version} from version {change.restored_from} · {change.object_title}</p>}
-    {change.type === 'noted' && <>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
-        <StatusBadge tone={change.live && change.resolved ? 'good' : 'neutral'}>
-          {!change.live ? 'note deleted' : change.resolved ? 'resolved' : 'open'}
-        </StatusBadge>
-        <span>version {change.version}</span>
-        <span className="min-w-0 wrap-anywhere">{change.object_title}</span>
-      </div>
-      <p className={`${readingStyle} mt-2 mb-0 whitespace-pre-wrap wrap-anywhere`}>{change.body}</p>
-    </>}
-  </section>
-}
-
-function PageContextView({ detail }: { detail: PageContext }) {
-  if (detail.type === 'neenmachine_page_revoked') {
-    return <div className="mt-6 wrap-anywhere">
-      <section>
-        <h3 className="mx-0 mt-0 mb-2 text-[1rem]">page unavailable</h3>
-        <p className="m-0 text-muted">this page is no longer available.</p>
-      </section>
-      <PageChangeSection change={detail.change} />
-    </div>
-  }
-  const { page, change } = detail
-  const lengthText = pageLength(page)
-  return <div className="mt-6 wrap-anywhere">
-    <p className="mx-0 mt-0 mb-[8px] flex flex-wrap items-center gap-[8px] font-mono text-2xs font-medium text-muted">
-      <FileGlyph name={page.kind ?? 'file'} />
-      <span>current page</span>
-      {page.kind && <span>{page.kind}</span>}
-      <span>v{page.version}</span>
-    </p>
-    <h2>{page.title}</h2>
-    {page.subtitle && <p className="mt-1 mb-0 text-sm text-muted wrap-anywhere">{page.subtitle}</p>}
-    <p className={`${metaStyle} mt-1.5 mb-0 mx-0 font-mono text-2xs`}>
-      {page.author && <span>{page.author}</span>}
-      {lengthText && <span>{lengthText}</span>}
-      {page.series && <span>{page.series.title} · #{page.series.position}</span>}
-      <span>updated <Time iso={page.updated_at} /></span>
-    </p>
-    {page.tags.length > 0 && <div className="mt-2 flex flex-wrap gap-1">
-      {page.tags.map(tag => <StatusBadge key={tag}>{tag}</StatusBadge>)}
-    </div>}
-    <p><Link data-primitive="" data-ui="button" className={actionLinkStyle} to={pageLink(page.id)}>open page</Link></p>
-    <PageChangeSection change={change} />
-    <PreviewImage key={page.cover_url ?? 'none'} src={page.cover_url} alt={`cover preview for ${page.title}`} fit="cover" />
-  </div>
-}
-
-function BoardChangeSection({ change }: { change: BoardContextChange }) {
-  return <section className="mt-6 border border-line-strong bg-selected px-4 py-3 [&>:last-child]:mb-0">
-    <h3 className="mx-0 mt-0 mb-1.5 font-mono text-2xs text-muted">event change</h3>
-    {change.type === 'created' && <p className="m-0">created {change.object_title} · revision {change.revision}</p>}
-    {change.type === 'renamed' && <p className="m-0">renamed to {change.object_title} · revision {change.revision}</p>}
-    {change.type === 'trashed' && <p className="m-0">moved {change.object_title} to trash · revision {change.revision}</p>}
-    {change.type === 'restored' && <p className="m-0">restored {change.object_title} · revision {change.revision}</p>}
-    {change.type === 'updated' && <>
-      <p className={`${metaStyle} m-0 font-mono text-2xs`}>
-        <span>revision {change.revision}</span>
-        <span>{change.object_title}</span>
-      </p>
-      <p className={`${readingStyle} mt-2 mb-0 whitespace-pre-wrap wrap-anywhere`}>{change.change_summary}</p>
-    </>}
-  </section>
-}
-
-function BoardContextView({ detail }: { detail: BoardContext }) {
-  if (detail.type === 'neenmachine_board_purged') {
-    return <div className="mt-6 wrap-anywhere">
-      <section>
-        <h3 className="mx-0 mt-0 mb-2 text-[1rem]">board unavailable</h3>
-        <p className="m-0 text-muted">this board was permanently deleted.</p>
-      </section>
-      <BoardChangeSection change={detail.change} />
-    </div>
-  }
-  const { board, change } = detail
-  const trashed = detail.type === 'neenmachine_board_trashed'
-  return <div className="mt-6 wrap-anywhere">
-    <p className="mx-0 mt-0 mb-[8px] flex flex-wrap items-center gap-[8px] font-mono text-2xs font-medium text-muted">
-      <Icon name="board" />
-      <span>{trashed ? 'trashed board' : 'current board'}</span>
-    </p>
-    <h2>{board.title}</h2>
-    <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-2xs text-muted">
-      {trashed && <StatusBadge tone="warn">in trash</StatusBadge>}
-      <StatusBadge>revision {board.revision}</StatusBadge>
-      <span>updated <Time iso={board.updated_at} /></span>
-    </div>
-    <p><Link data-primitive="" data-ui="button" className={actionLinkStyle} to={board.url}>{trashed ? 'open board trash' : 'open board'}</Link></p>
-    <BoardChangeSection change={change} />
-    {!trashed && <PreviewImage key={board.render_url} src={board.render_url} alt={`board preview for ${board.title} at revision ${board.revision}`} fit="contain" />}
-  </div>
 }
 
 function TicketParent({ detail: { ticket, change, comments }, link }: { detail: TicketContext; link: ReactNode }) {
