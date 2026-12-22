@@ -52,6 +52,12 @@ test.each([
   ['<Link to={`/x/${id}${location.search}`} />'],
   ['navigate(`/x?kind=${kind}&${searchParams.toString()}`)'],
   ['<Link to={`/x?${searchParams.toString()}`} />'],
+  ["navigate(`/x${ok ? location.search : ''}`)"],
+  ["<Link to={`/x${ok ? searchParams.toString() : ''}`} />"],
+  ["navigate('/x' + (ok ? location.search : ''))"],
+  ["navigate(`/x${location.search || ''}`)"],
+  ['navigate(`/x${ok && location.search}`)'],
+  ["navigate(`/x${suffix ?? (ok ? '' : location.search)}`)"],
   ['navigate (`${pathname}?q`)'],
   ["window.location = '?q=a'"],
   ['document.location = url'],
@@ -101,6 +107,9 @@ test.each([
   ['<Link to={href}>x</Link>\nconst x = searchParams.get("q")'],
   ['<Link to={href}>{searchParams.get("q")}</Link>'],
   ['<Link to={`/x/${id}`}>{searchParams.get("q")}</Link>'],
+  ["navigate(`/x${location.search ? '/yes' : '/no'}`)"],
+  ["navigate(`/x${ok ? format(() => location.search) : ''}`)"],
+  ["<Link to={`/x${suffix || ''}`}>{location.search}</Link>"],
 ])('ignores %j', (source) => {
   expect(urlWrites(source, 'src/x.tsx')).toEqual([])
 })

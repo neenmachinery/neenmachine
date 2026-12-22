@@ -21,7 +21,7 @@ const member = (node) => {
   if (ts.isPropertyAccessExpression(node)) return node.name.text
   if (ts.isElementAccessExpression(node)) return literal(node.argumentExpression)
 }
-const concatenates = (node) => ts.isBinaryExpression(node) && node.operatorToken.kind === kind.PlusToken
+const targetBinaryOperators = new Set([kind.PlusToken, kind.AmpersandAmpersandToken, kind.BarBarToken, kind.QuestionQuestionToken])
 
 // The parser identifies the pieces of a target; only these value-producing expressions
 // are followed. Do not search arbitrary descendants (e.g. callback bodies or JSX children).
@@ -33,7 +33,10 @@ function* targetParts(expression) {
       yield* targetParts(span.expression)
       yield span.literal.text
     }
-  } else if (concatenates(node)) {
+  } else if (ts.isConditionalExpression(node)) {
+    yield* targetParts(node.whenTrue)
+    yield* targetParts(node.whenFalse)
+  } else if (ts.isBinaryExpression(node) && targetBinaryOperators.has(node.operatorToken.kind)) {
     yield* targetParts(node.left)
     yield* targetParts(node.right)
   } else {
