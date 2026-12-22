@@ -140,6 +140,9 @@ def test_add_rejects_bad_input(client, fields, headers):
     )
     assert response.status_code == 422, response.text
     assert feed(client)["notes"] == []
+    assert [
+        e["kind"] for e in client.get("/artifacts/api/events").json()["events"]
+    ] == ["page_published", "page_updated"]
 
 
 @pytest.mark.parametrize("fields", [{"media": "clip"}, {"at": 3.0}])
@@ -338,3 +341,23 @@ def test_previous_release_revoke_cascades_on_new_schema(env):
     with TestClient(artifacts_app.app) as client:
         assert ids(client) == [kept_note]
         assert add(client, kept)["id"] == kept_note + 3
+        # Revoking via previous-release SQL preserves immutable activity_events rows.
+        events = client.get("/artifacts/api/events").json()["events"]
+        assert [e["kind"] for e in events] == [
+            "page_published",
+            "page_published",
+            "page_noted",
+            "page_noted",
+            "page_noted",
+            "page_noted",
+        ]
+        revoked_note_event = next(
+            e for e in events if e["kind"] == "page_noted" and e["object_id"] == revoked
+        )
+        ctx = client.get(
+            f"/artifacts/api/events/{revoked_note_event['id']}/context"
+        ).json()
+        assert ctx["type"] == "page_revoked"
+        assert ctx["page"] is None
+        assert ctx["change"]["live"] is False
+        assert ctx["change"]["resolved"] is None

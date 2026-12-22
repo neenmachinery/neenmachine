@@ -10,7 +10,7 @@ import sqlite3
 from nm_core.db import transaction
 
 from .pages import PageNotFound
-from .storage import _created_at
+from .storage import _created_at, append_activity_event, normalize_activity_author
 
 MAX_NOTES_PER_PAGE = 500
 _COLUMNS = """n.id, n.page_id, n.version, n.section, n.media, n.at, n.body, n.author,
@@ -51,9 +51,11 @@ def _high_water(db: sqlite3.Connection) -> int:
 
 def add(db, page_id, version, section, media, at, body, author):
     """A new open note; version defaults to the page's current one."""
+    author_obj = normalize_activity_author(author)
+    author_name = author_obj.name if author_obj is not None else None
     with transaction(db, write=True):
         page = db.execute(
-            "SELECT last_version FROM pages WHERE id = ?", (page_id,)
+            "SELECT title, last_version FROM pages WHERE id = ?", (page_id,)
         ).fetchone()
         if page is None:
             raise PageNotFound
@@ -72,8 +74,18 @@ def add(db, page_id, version, section, media, at, body, author):
         id = db.execute(
             """INSERT INTO page_notes (page_id, version, section, media, at, body, author,
                created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (page_id, version, section, media, at, body, author, _created_at()),
+            (page_id, version, section, media, at, body, author_name, _created_at()),
         ).lastrowid
+        append_activity_event(
+            db,
+            kind="page_noted",
+            object_id=page_id,
+            object_title=page["title"],
+            author=author_obj,
+            version=version,
+            note_id=id,
+            body=body,
+        )
         return _note(_get(db, id))
 
 

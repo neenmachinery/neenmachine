@@ -23,6 +23,7 @@ from .page_manifest import (
     COVER_TYPES,
     MANIFEST_NAME,
     MAX_MANIFEST_BYTES,
+    MAX_TEXT_CHARS,
     SNIFF_BYTES,
     TAIL_BYTES,
     ManifestError,
@@ -42,7 +43,16 @@ from .page_text import (
     snippet_parts,
 )
 from .presentation import is_html, mime_type
-from .storage import PAGE_METADATA_COLUMNS, PAGE_STATE_COLUMNS, Storage, _created_at
+from .storage import (
+    PAGE_METADATA_COLUMNS,
+    PAGE_STATE_COLUMNS,
+    Storage,
+    _created_at,
+    append_activity_event,
+    get_activity_event,
+    normalize_activity_author,
+    validate_page_title,
+)
 
 # Startup numbers every unnumbered current snapshot first, so this matches only the versions a
 # revoke by the previous release left behind. page_id IS NOT NULL keeps every snapshot that was
@@ -155,6 +165,21 @@ class _ZipInput:
         if self.tell() != end:
             raise InvalidBundle("ZIP has too many entries")
         self.seek(start)
+
+
+def _fallback_title(raw: str) -> str | None:
+    text = "".join(char for char in raw if category(char) not in {"Cc", "Cf", "Cs"})
+    text = text.strip()[: MAX_TEXT_CHARS["title"]].strip()
+    return text or None
+
+
+def _explicit_page_title(title: str | None) -> str | None:
+    if title is None:
+        return None
+    try:
+        return validate_page_title(title)
+    except (TypeError, ValueError) as exc:
+        raise InvalidBundle(f"title: {exc}") from None
 
 
 def _valid_path(path: str) -> bool:
@@ -399,7 +424,7 @@ class PagePublisher:
         """The one flow of replace and restore: number, retire the old token, switch, prune."""
         db = self.storage.db
         old = self._current_snapshot(id)
-        self._number(id, snapshot_id, title, note, by, restored_from)
+        version = self._number(id, snapshot_id, title, note, by, restored_from)
         # Readers got the old token through /p/<id>/; only a view redirect reveals the new one.
         db.execute(
             "UPDATE page_snapshots SET token = ? WHERE id = ?",
@@ -413,31 +438,54 @@ class PagePublisher:
         db.execute("DELETE FROM page_text WHERE snapshot_id = ?", (old,))
         self._index(snapshot_id)
         self.storage.prune_versions(id, affected)
+        return version
 
     def create(self, source, title, by, cancelled=None):
+        author = normalize_activity_author(by)
+        published_by = author.name if author is not None else None
+        explicit_title = _explicit_page_title(title)
         db = self.storage.db
         id = uuid4().hex
         with self.storage.write_blobs() as affected:
             snapshot = self._create_snapshot(source, affected)
-            if title is None:
-                name = self._source_name(source)
-                title = (
-                    snapshot.title
-                    or snapshot.html_title
-                    or _DEFAULT_TITLE_SUFFIX.sub("", name)
-                    or name
-                )
+            resolved_title = self._resolve_page_title(snapshot, source, explicit_title)
             now = _created_at()
             db.execute(
                 "INSERT INTO pages (id, title, current_snapshot_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-                (id, title, snapshot.id, now, now),
+                (id, resolved_title, snapshot.id, now, now),
             )
-            self._number(id, snapshot.id, title, by=by)
+            version = self._number(id, snapshot.id, resolved_title, by=published_by)
             self._index(snapshot.id)
+            append_activity_event(
+                db,
+                kind="page_published",
+                object_id=id,
+                object_title=resolved_title,
+                author=author,
+                version=version,
+            )
             page = self.get(id)
             if cancelled is not None and cancelled.is_set():
                 raise PublicationCancelled
         return page
+
+    def _resolve_page_title(
+        self,
+        snapshot: Snapshot,
+        source: UploadSource | ArtifactSource | FolderSource,
+        explicit_title: str | None,
+    ) -> str:
+        if explicit_title is not None:
+            return validate_page_title(explicit_title)
+        name = self._source_name(source)
+        resolved_title = (
+            snapshot.title
+            or (snapshot.html_title and _fallback_title(snapshot.html_title))
+            or _fallback_title(_DEFAULT_TITLE_SUFFIX.sub("", name))
+            or _fallback_title(name)
+            or "page"
+        )
+        return validate_page_title(resolved_title)
 
     def _source_name(self, source):
         """The name a page is titled after when neither the caller, page.json, nor <title> names one."""
@@ -448,12 +496,23 @@ class PagePublisher:
         return source.name
 
     def replace(self, id, source, note, by, cancelled=None):
+        author = normalize_activity_author(by)
+        published_by = author.name if author is not None else None
         with self.storage.write_blobs() as affected:
             title = self.get(id)["title"]
             snapshot = self._create_snapshot(source, affected)
             # A replacement bundle's page.json title renames the page; otherwise it keeps its title.
-            self._make_current(
-                id, snapshot.id, snapshot.title or title, note, by, None, affected
+            new_title = snapshot.title or title
+            version = self._make_current(
+                id, snapshot.id, new_title, note, published_by, None, affected
+            )
+            append_activity_event(
+                self.storage.db,
+                kind="page_updated",
+                object_id=id,
+                object_title=new_title,
+                author=author,
+                version=version,
             )
             page = self.get(id)
             if cancelled is not None and cancelled.is_set():
@@ -462,6 +521,8 @@ class PagePublisher:
 
     def restore(self, id, version, note, by, if_current):
         """Append a copy of an earlier version as the new current one (same blobs, new token)."""
+        author = normalize_activity_author(by)
+        published_by = author.name if author is not None else None
         db = self.storage.db
         with self.storage.write_blobs() as affected:
             current = self.get(id)["version"]
@@ -488,8 +549,17 @@ class PagePublisher:
                    SELECT ?, path, mime, size, sha256 FROM page_assets WHERE snapshot_id = ?""",
                 (copy_id, target["id"]),
             )
-            self._make_current(
-                id, copy_id, target["page_title"], note, by, version, affected
+            new_version = self._make_current(
+                id, copy_id, target["page_title"], note, published_by, version, affected
+            )
+            append_activity_event(
+                db,
+                kind="page_restored",
+                object_id=id,
+                object_title=target["page_title"],
+                author=author,
+                version=new_version,
+                restored_from=version,
             )
             return self.get(id)
 
@@ -809,6 +879,24 @@ class PagePublisher:
         ).fetchone()
         with self.storage.pin_blob(row) as pinned:
             yield pinned
+
+    def event_context(self, event_id: int):
+        """Read one activity event with consistent live page and note status, or None."""
+        db = self.storage.db
+        with transaction(db):
+            event = get_activity_event(db, event_id)
+            if event is None:
+                return None
+            page = db.execute(
+                _PAGE_FACTS + " WHERE p.id = ? GROUP BY p.id", (event["object_id"],)
+            ).fetchone()
+            note_row = None
+            if page is not None and event["kind"] == "page_noted":
+                note_row = db.execute(
+                    "SELECT resolved_at FROM page_notes WHERE id = ? AND page_id = ?",
+                    (event["metadata"]["note_id"], event["object_id"]),
+                ).fetchone()
+        return event, page, note_row
 
     def delete_snapshot(self, id: str) -> bool:
         with self.storage.write_blobs() as affected:

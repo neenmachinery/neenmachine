@@ -1,5 +1,6 @@
 """Own the relationship between SQLite artifacts and content-addressed blobs."""
 
+import json
 import logging
 import os
 import re
@@ -7,13 +8,17 @@ import sqlite3
 import stat
 from collections import Counter
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import count
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from unicodedata import category
 from uuid import uuid4
 
 from nm_core.db import DatabaseBusy, transaction
+
+from .page_manifest import MAX_TEXT_CHARS
 
 _LOG = logging.getLogger(__name__)
 _FILE_COLUMNS = "id, name, mime, size, sha256, created_at, folder_id"
@@ -176,7 +181,369 @@ _SCHEMA = (
 )""",
     "CREATE INDEX IF NOT EXISTS page_notes_page ON page_notes (page_id, id)",
     "CREATE INDEX IF NOT EXISTS page_notes_open ON page_notes (id) WHERE resolved_at IS NULL",
+    """CREATE TABLE IF NOT EXISTS activity_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL CHECK (kind IN
+        ('page_published','page_updated','page_restored','page_noted')),
+    object_id TEXT NOT NULL CHECK
+        (length(object_id) = 32 AND object_id NOT GLOB '*[^0-9a-f]*'),
+    event_title TEXT NOT NULL,
+    author_name TEXT,
+    author_login TEXT,
+    occurred_at TEXT NOT NULL,
+    metadata_json TEXT NOT NULL
+        CHECK (length(CAST(metadata_json AS BLOB)) <= 20480),
+    CHECK (author_name IS NOT NULL OR author_login IS NULL)
+)""",
 )
+
+MAX_ACTIVITY_METADATA_BYTES = 20_480
+MAX_ACTIVITY_EVENT_TITLE_CHARS = 500
+MAX_ACTIVITY_EVENT_TITLE_BYTES = 2000
+MAX_ACTIVITY_AUTHOR_NAME_CHARS = 100
+MAX_ACTIVITY_AUTHOR_NAME_BYTES = 400
+MAX_ACTIVITY_AUTHOR_LOGIN_CHARS = 320
+MAX_ACTIVITY_AUTHOR_LOGIN_BYTES = 1280
+MAX_NOTE_BODY_CHARS = 4000
+MAX_INT32 = 2**31 - 1
+MAX_INT64 = 2**63 - 1
+ACTIVITY_EVENT_KINDS = (
+    "page_published",
+    "page_updated",
+    "page_restored",
+    "page_noted",
+)
+_OBJECT_ID_RE = re.compile(r"[0-9a-f]{32}", re.ASCII)
+_OCCURRED_AT_RE = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z",
+    re.ASCII,
+)
+
+
+class InvalidActivityEvent(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class ActivityAuthor:
+    name: str
+    login: str | None = None
+
+
+def validate_page_title(title: str) -> str:
+    if not isinstance(title, str):
+        raise TypeError("title must be a string")
+    title = title.strip()
+    if not 1 <= len(title) <= MAX_TEXT_CHARS["title"] or any(
+        category(char) in {"Cc", "Cf", "Cs"} for char in title
+    ):
+        raise ValueError(
+            f"Use 1–{MAX_TEXT_CHARS['title']} characters without control characters"
+        )
+    return title
+
+
+def _validate_author_part(
+    value: object,
+    label: str,
+    max_chars: int,
+    max_bytes: int,
+) -> str:
+    if not isinstance(value, str):
+        raise InvalidActivityEvent(f"author {label} must be a string")
+    if not value.isprintable() or any(
+        category(char) in {"Cc", "Cf", "Cs"} for char in value
+    ):
+        raise InvalidActivityEvent(
+            f"author {label} must contain only printable characters"
+        )
+    cleaned = value.strip()
+    if not 1 <= len(cleaned) <= max_chars:
+        raise InvalidActivityEvent(
+            f"author {label} must be 1–{max_chars} printable characters"
+        )
+    if len(cleaned.encode("utf-8")) > max_bytes:
+        raise InvalidActivityEvent(
+            f"author {label} must be at most {max_bytes} UTF-8 bytes"
+        )
+    return cleaned
+
+
+def normalize_activity_author(
+    author: ActivityAuthor | str | None,
+) -> ActivityAuthor | None:
+    if author is None:
+        return None
+    if isinstance(author, str):
+        return ActivityAuthor(
+            _validate_author_part(
+                author,
+                "name",
+                MAX_ACTIVITY_AUTHOR_NAME_CHARS,
+                MAX_ACTIVITY_AUTHOR_NAME_BYTES,
+            ),
+            None,
+        )
+    if not isinstance(author, ActivityAuthor):
+        raise InvalidActivityEvent("author must be an ActivityAuthor or None")
+    if author.name is None:
+        raise InvalidActivityEvent("author name must not be null")
+    name = _validate_author_part(
+        author.name,
+        "name",
+        MAX_ACTIVITY_AUTHOR_NAME_CHARS,
+        MAX_ACTIVITY_AUTHOR_NAME_BYTES,
+    )
+    login = (
+        None
+        if author.login is None
+        else _validate_author_part(
+            author.login,
+            "login",
+            MAX_ACTIVITY_AUTHOR_LOGIN_CHARS,
+            MAX_ACTIVITY_AUTHOR_LOGIN_BYTES,
+        )
+    )
+    return ActivityAuthor(name, login)
+
+
+def encode_activity_metadata(metadata: dict) -> str:
+    if not isinstance(metadata, dict):
+        raise InvalidActivityEvent("activity metadata must be an object")
+    try:
+        raw = json.dumps(
+            metadata,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+            allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError, UnicodeEncodeError) as exc:
+        raise InvalidActivityEvent(f"invalid activity metadata: {exc}") from None
+    if len(raw) > MAX_ACTIVITY_METADATA_BYTES:
+        raise InvalidActivityEvent(
+            f"activity metadata exceeds {MAX_ACTIVITY_METADATA_BYTES} UTF-8 bytes"
+        )
+    return raw.decode("utf-8")
+
+
+def _validate_note_body_stored(body: object) -> str:
+    if not isinstance(body, str):
+        raise InvalidActivityEvent("note body must be a string")
+    if (
+        not 1 <= len(body) <= MAX_NOTE_BODY_CHARS
+        or body != body.strip()
+        or any(
+            category(char) in {"Cf", "Cs"}
+            or (category(char) == "Cc" and char not in "\n\t")
+            for char in body
+        )
+    ):
+        raise InvalidActivityEvent("note body violates note contract")
+    return body
+
+
+def _validate_occurred_at(occurred_at: str) -> str:
+    if (
+        not isinstance(occurred_at, str)
+        or len(occurred_at) != 27
+        or not _OCCURRED_AT_RE.fullmatch(occurred_at)
+    ):
+        raise InvalidActivityEvent(
+            "occurred_at must be a 27-character canonical UTC timestamp"
+        )
+    try:
+        datetime.strptime(occurred_at, "%Y-%m-%dT%H:%M:%S.%fZ")
+    except ValueError as exc:
+        raise InvalidActivityEvent(f"invalid occurred_at: {exc}") from None
+    return occurred_at
+
+
+def _validate_activity_object_title(object_title: str) -> str:
+    try:
+        title = validate_page_title(object_title)
+    except (TypeError, ValueError) as exc:
+        raise InvalidActivityEvent(f"object_title: {exc}") from None
+    if title != object_title:
+        raise InvalidActivityEvent("object_title must be normalized before emit")
+    return title
+
+
+def _validate_activity_event_title(event_title: str) -> str:
+    if (
+        not 1 <= len(event_title) <= MAX_ACTIVITY_EVENT_TITLE_CHARS
+        or len(event_title.encode("utf-8")) > MAX_ACTIVITY_EVENT_TITLE_BYTES
+        or any(category(char) in {"Cc", "Cf", "Cs"} for char in event_title)
+    ):
+        raise InvalidActivityEvent("event_title violates activity wire bounds")
+    return event_title
+
+
+def _build_page_published(
+    title: str,
+    version: int,
+    restored_from: int | None,
+    note_id: int | None,
+    body: str | None,
+) -> tuple[str, dict]:
+    if restored_from is not None or note_id is not None or body is not None:
+        raise InvalidActivityEvent("unexpected metadata fields for page_published")
+    return f"published {title}", {"version": version, "object_title": title}
+
+
+def _build_page_updated(
+    title: str,
+    version: int,
+    restored_from: int | None,
+    note_id: int | None,
+    body: str | None,
+) -> tuple[str, dict]:
+    if restored_from is not None or note_id is not None or body is not None:
+        raise InvalidActivityEvent("unexpected metadata fields for page_updated")
+    return f"updated {title}", {"version": version, "object_title": title}
+
+
+def _build_page_restored(
+    title: str,
+    version: int,
+    restored_from: int | None,
+    note_id: int | None,
+    body: str | None,
+) -> tuple[str, dict]:
+    if type(restored_from) is not int or not 1 <= restored_from <= MAX_INT32:
+        raise InvalidActivityEvent("restored_from must be an integer from 1 to 2^31-1")
+    if note_id is not None or body is not None:
+        raise InvalidActivityEvent("unexpected metadata fields for page_restored")
+    return f"restored {title} from version {restored_from}", {
+        "version": version,
+        "restored_from": restored_from,
+        "object_title": title,
+    }
+
+
+def _build_page_noted(
+    title: str,
+    version: int,
+    restored_from: int | None,
+    note_id: int | None,
+    body: str | None,
+) -> tuple[str, dict]:
+    if restored_from is not None:
+        raise InvalidActivityEvent("unexpected restored_from for page_noted")
+    if type(note_id) is not int or not 1 <= note_id <= MAX_INT64:
+        raise InvalidActivityEvent("note_id must be an integer from 1 to 2^63-1")
+    validated_body = _validate_note_body_stored(body)
+    return f"noted {title}", {
+        "version": version,
+        "note_id": note_id,
+        "object_title": title,
+        "body": validated_body,
+    }
+
+
+_ACTIVITY_EVENT_BUILDERS = {
+    "page_published": _build_page_published,
+    "page_updated": _build_page_updated,
+    "page_restored": _build_page_restored,
+    "page_noted": _build_page_noted,
+}
+
+
+def append_activity_event(
+    db: sqlite3.Connection,
+    *,
+    kind: str,
+    object_id: str,
+    object_title: str,
+    author: ActivityAuthor | str | None,
+    version: int,
+    restored_from: int | None = None,
+    note_id: int | None = None,
+    body: str | None = None,
+    occurred_at: str | None = None,
+) -> int:
+    """Validate and append one producer-owned page activity event inside the caller's transaction."""
+    if not isinstance(kind, str) or kind not in _ACTIVITY_EVENT_BUILDERS:
+        raise InvalidActivityEvent(f"unknown activity event kind: {kind!r}")
+    if not isinstance(object_id, str) or not _OBJECT_ID_RE.fullmatch(object_id):
+        raise InvalidActivityEvent("object_id must be 32 lowercase hex characters")
+    title = _validate_activity_object_title(object_title)
+    normalized_author = normalize_activity_author(author)
+    if type(version) is not int or not 1 <= version <= MAX_INT32:
+        raise InvalidActivityEvent("version must be an integer from 1 to 2^31-1")
+
+    event_title, metadata = _ACTIVITY_EVENT_BUILDERS[kind](
+        title, version, restored_from, note_id, body
+    )
+    event_title = _validate_activity_event_title(event_title)
+    timestamp = _validate_occurred_at(
+        _stamp(datetime.now(UTC)) if occurred_at is None else occurred_at
+    )
+    metadata_json = encode_activity_metadata(metadata)
+    author_name, author_login = (
+        (None, None)
+        if normalized_author is None
+        else (normalized_author.name, normalized_author.login)
+    )
+    cursor = db.execute(
+        """INSERT INTO activity_events (
+               kind, object_id, event_title, author_name, author_login,
+               occurred_at, metadata_json
+           ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        (
+            kind,
+            object_id,
+            event_title,
+            author_name,
+            author_login,
+            timestamp,
+            metadata_json,
+        ),
+    )
+    return int(cursor.lastrowid)
+
+
+def _activity_event_dict(row: sqlite3.Row) -> dict:
+    author = (
+        None
+        if row["author_name"] is None
+        else {"name": row["author_name"], "login": row["author_login"]}
+    )
+    return {
+        "id": row["id"],
+        "kind": row["kind"],
+        "object_id": row["object_id"],
+        "event_title": row["event_title"],
+        "author": author,
+        "occurred_at": row["occurred_at"],
+        "metadata": json.loads(row["metadata_json"]),
+    }
+
+
+def list_activity_events(db: sqlite3.Connection, after: int, limit: int) -> dict:
+    with transaction(db):
+        rows = db.execute(
+            """SELECT id, kind, object_id, event_title, author_name, author_login,
+                      occurred_at, metadata_json
+               FROM activity_events WHERE id > ? ORDER BY id ASC LIMIT ?""",
+            (after, limit + 1),
+        ).fetchall()
+    events = [_activity_event_dict(row) for row in rows[:limit]]
+    return {
+        "events": events,
+        "next_after": events[-1]["id"] if events else after,
+        "has_more": len(rows) > limit,
+    }
+
+
+def get_activity_event(db: sqlite3.Connection, event_id: int) -> dict | None:
+    row = db.execute(
+        """SELECT id, kind, object_id, event_title, author_name, author_login,
+                  occurred_at, metadata_json
+           FROM activity_events WHERE id = ?""",
+        (event_id,),
+    ).fetchone()
+    return None if row is None else _activity_event_dict(row)
 
 
 def folders_rebuilt(db: sqlite3.Connection):
