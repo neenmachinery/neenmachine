@@ -22,6 +22,8 @@ import nm_svc_documents.key_cli as docs_key_cli
 import nm_svc_documents.keychain as docs_keychain
 import nm_svc_documents.keys as docs_keys
 import nm_svc_documents.lifecycle as docs_lifecycle
+import nm_svc_documents.ocr as docs_ocr
+import nm_svc_documents.ocr_worker as docs_ocr_worker
 import nm_svc_documents.store as docs_store
 import nm_svc_documents.vault as docs_vault
 import pytest
@@ -134,6 +136,8 @@ def test_imports_resolve_to_this_worktree():
         docs_keychain,
         docs_keys,
         docs_lifecycle,
+        docs_ocr,
+        docs_ocr_worker,
         docs_store,
         docs_vault,
     ):
