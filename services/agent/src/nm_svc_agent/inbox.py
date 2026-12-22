@@ -28,21 +28,24 @@ carry no URL and no sender filename; logs carry counts, sizes, opaque suffixes,
 and allowlisted types/reasons only.
 """
 
+import errno
 import hashlib
 import logging
 import os
 import re
+import selectors
 import shutil
 import socket
 import ssl
 import time
 from collections import Counter
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from http.client import HTTPException, HTTPSConnection
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
@@ -54,6 +57,7 @@ from .documents_client import (
     Canceled,
     DocumentIntakeError,
     DocumentsClient,
+    _shutdown_socket,
     check_cancel,
     track_cancel,
 )
@@ -171,43 +175,306 @@ class _Failed(Exception):
     """A download that saved nothing. The reason is a fixed code, never a URL."""
 
 
+_STDLIB_HTTPS_CONNECT = HTTPSConnection.connect
+
+
+def _wait_connect(
+    sock: socket.socket,
+    wake_r: int,
+    left: Callable[[], float],
+    is_closed: Callable[[], bool],
+) -> None:
+    with selectors.DefaultSelector() as selector:
+        selector.register(wake_r, selectors.EVENT_READ)
+        selector.register(sock, selectors.EVENT_WRITE)
+        while True:
+            if is_closed():
+                raise Canceled
+            events = selector.select(timeout=left())
+            if is_closed():
+                raise Canceled
+            if not events:
+                raise TimeoutError("timed out")
+            if any(key.fileobj == wake_r for key, _mask in events):
+                raise Canceled
+            so_err = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+            if so_err != 0:
+                raise OSError(so_err, os.strerror(so_err))
+            return
+
+
 class CdnResponse:
-    """One HTTPS response; every read waits at most the time left."""
+    """One HTTPS response; every operation waits at most the time left.
+
+    Constructing `CdnResponse` performs no blocking network I/O so callers can
+    register `close` with a `Cancel` handle before calling `open()`.
+    """
 
     def __init__(self, target: str, left: Callable[[], float]):
+        self._target = target
         self._left = left
-        self._connection = HTTPSConnection(
-            CDN_HOST, 443, timeout=left(), context=ssl.create_default_context()
-        )
+        self._lock = Lock()
+        self._closed = False
+        self._in_io = 0
+        self._resources_closed = False
+        self._connection: Any = None
+        self._sock: Any = None
+        self._connect_wake_w: int | None = None
+        self._response: Any = None
+        self.status: int = 0
+
+    def _is_closed(self) -> bool:
+        with self._lock:
+            return self._closed
+
+    def _begin_io(self) -> None:
+        with self._lock:
+            if self._closed:
+                raise Canceled
+            self._in_io += 1
+
+    def _end_io(self, *, close: bool = False) -> None:
+        should_finalize = False
+        with self._lock:
+            self._in_io -= 1
+            if close:
+                self._closed = True
+            if self._closed and self._in_io == 0 and not self._resources_closed:
+                self._resources_closed = True
+                should_finalize = True
+        if should_finalize:
+            self._finalize_resources()
+
+    def _finalize_resources(self) -> None:
+        with self._lock:
+            response = self._response
+            connection = self._connection
+            sock = self._sock
+            self._response = None
+            self._connection = None
+            self._sock = None
+        if response is not None:
+            with suppress(OSError, HTTPException):
+                response.close()
+        if connection is not None:
+            with suppress(OSError, HTTPException):
+                connection.close()
+        if sock is not None:
+            with suppress(OSError):
+                sock.close()
+
+    def _set_timeout(self, timeout: float) -> None:
+        with self._lock:
+            sock = self._sock
+        if sock is None:
+            return
+        fileno = getattr(sock, "fileno", None)
+        if fileno is not None and fileno() == -1:
+            return
+        sock.settimeout(timeout)
+
+    def _connect_socket(
+        self, sock: socket.socket, sa: Any, source_address: Any
+    ) -> None:
+        wake_r, wake_w = os.pipe()
         try:
-            self._connection.connect()
-            self._sock = self._connection.sock
-            self._sock.settimeout(left())
-            self._connection.request(
-                "GET", target, headers={"User-Agent": "neenmachine"}
-            )
-            self._sock.settimeout(left())
-            self._response = self._connection.getresponse()
+            os.set_blocking(wake_r, False)
+            os.set_blocking(wake_w, False)
+            sock.setblocking(False)
+            if source_address:
+                sock.bind(source_address)
+            with self._lock:
+                if self._closed:
+                    raise Canceled
+                self._sock = sock
+                self._connect_wake_w = wake_w
+            err = sock.connect_ex(sa)
+            if err in (errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY):
+                _wait_connect(sock, wake_r, self._left, self._is_closed)
+            elif err != 0:
+                raise OSError(err, os.strerror(err))
+        finally:
+            with self._lock:
+                if self._connect_wake_w == wake_w:
+                    self._connect_wake_w = None
+            with suppress(OSError):
+                os.close(wake_r)
+            with suppress(OSError):
+                os.close(wake_w)
+
+    def _connect_addr(
+        self,
+        af: int,
+        socktype: int,
+        proto: int,
+        sa: Any,
+        source_address: Any,
+    ) -> socket.socket:
+        sock = socket.socket(af, socktype, proto)
+        try:
+            self._connect_socket(sock, sa, source_address)
+            sock.settimeout(self._left())
+            if self._is_closed():
+                raise Canceled
+            return sock
         except BaseException:
-            self.close()
+            with self._lock:
+                if self._sock is sock:
+                    self._sock = None
+            with suppress(OSError):
+                sock.close()
             raise
-        self.status = self._response.status
+
+    def _create_connection(
+        self,
+        address: tuple[str, int],
+        timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT,
+        source_address: Any = None,
+    ) -> socket.socket:
+        del timeout  # always governed by self._left()
+        if self._is_closed():
+            raise Canceled
+        host, port = address
+        last_err: OSError | None = None
+        for af, socktype, proto, _canon, sa in socket.getaddrinfo(
+            host, port, 0, socket.SOCK_STREAM
+        ):
+            if self._is_closed():
+                raise Canceled
+            self._left()
+            try:
+                return self._connect_addr(af, socktype, proto, sa, source_address)
+            except OSError as exc:
+                if self._is_closed():
+                    raise Canceled from None
+                last_err = exc
+        if last_err is not None:
+            raise last_err
+        raise OSError("getaddrinfo returns an empty list")
+
+    def _connect_connection(self, conn: Any) -> None:
+        if getattr(conn, "_create_connection", None) is socket.create_connection:
+            conn._create_connection = self._create_connection
+        if type(conn).connect is _STDLIB_HTTPS_CONNECT:
+            HTTPConnection.connect(conn)
+            with self._lock:
+                raw_sock = conn.sock
+                self._sock = raw_sock
+                if self._closed:
+                    raise Canceled
+            server_hostname = conn._tunnel_host or conn.host
+            ssl_sock = conn._context.wrap_socket(
+                raw_sock,
+                server_hostname=server_hostname,
+                do_handshake_on_connect=False,
+            )
+            with self._lock:
+                conn.sock = ssl_sock
+                self._sock = ssl_sock
+                if self._closed:
+                    raise Canceled
+            ssl_sock.settimeout(self._left())
+            ssl_sock.do_handshake()
+            return
+        conn.connect()
+        with self._lock:
+            self._sock = getattr(conn, "sock", None)
+            if self._closed:
+                raise Canceled
+
+    def open(self) -> None:
+        self._begin_io()
+        failed = False
+        try:
+            conn = HTTPSConnection(
+                CDN_HOST,
+                443,
+                timeout=self._left(),
+                context=ssl.create_default_context(),
+            )
+            with self._lock:
+                if self._closed:
+                    closed_early = True
+                else:
+                    self._connection = conn
+                    closed_early = False
+            if closed_early:
+                with suppress(OSError, HTTPException):
+                    conn.close()
+                raise Canceled
+            self._connect_connection(conn)
+            self._set_timeout(self._left())
+            if self._is_closed():
+                raise Canceled
+            conn.request("GET", self._target, headers={"User-Agent": "neenmachine"})
+            self._set_timeout(self._left())
+            if self._is_closed():
+                raise Canceled
+            response = conn.getresponse()
+            with self._lock:
+                self._response = response
+                self.status = response.status
+                if self._closed:
+                    raise Canceled
+        except BaseException:
+            failed = True
+            raise
+        finally:
+            self._end_io(close=failed)
 
     def header(self, name: str) -> str | None:
-        return self._response.getheader(name)
+        with self._lock:
+            response = self._response
+        return None if response is None else response.getheader(name)
 
     def read(self, size: int) -> bytes:
-        self._sock.settimeout(self._left())
-        return self._response.read1(size)
+        with self._lock:
+            if self._closed or self._response is None:
+                raise Canceled
+            sock = self._sock
+            response = self._response
+            if response.isclosed():
+                return b""
+            self._in_io += 1
+        try:
+            if sock is not None:
+                fileno = getattr(sock, "fileno", None)
+                if fileno is None or fileno() != -1:
+                    sock.settimeout(self._left())
+            data = response.read1(size)
+            if self._is_closed():
+                raise Canceled
+            return data
+        finally:
+            self._end_io()
 
     def close(self) -> None:
-        sock = getattr(self._connection, "sock", None)
-        if sock is not None:
-            try:
-                sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-        self._connection.close()
+        should_finalize = False
+        with self._lock:
+            self._closed = True
+            wake_w = self._connect_wake_w
+            if wake_w is not None:
+                with suppress(OSError):
+                    os.write(wake_w, b"\x01")
+            sock = self._sock
+            conn = self._connection
+            conn_sock = getattr(conn, "sock", None) if conn is not None else None
+            if self._in_io == 0 and not self._resources_closed:
+                self._resources_closed = True
+                should_finalize = True
+        _shutdown_socket(sock)
+        if conn_sock is not None and conn_sock is not sock:
+            _shutdown_socket(conn_sock)
+        has_real_io = (
+            wake_w is not None
+            or isinstance(sock, socket.socket)
+            or isinstance(conn_sock, socket.socket)
+        )
+        if conn is not None and not has_real_io:
+            with suppress(OSError, HTTPException):
+                conn.close()
+        if should_finalize:
+            self._finalize_resources()
 
 
 def _target(url: str) -> str:
@@ -236,6 +503,10 @@ def _fetch_cdn[T](
         response = opener(_target(url), left)
         try:
             with track_cancel(cancel, response.close):
+                open_response = getattr(response, "open", None)
+                if open_response is not None:
+                    open_response()
+                check_cancel(cancel)
                 if response.status in _REDIRECTS:
                     url = urljoin(url, response.header("location") or "")
                     continue
@@ -248,7 +519,7 @@ def _fetch_cdn[T](
                 if expected is not None and expected > cap:
                     raise _Failed("too_large")
                 return consume(response, expected)
-        except OSError, HTTPException:
+        except OSError, HTTPException, ValueError:
             check_cancel(cancel)
             raise
         finally:

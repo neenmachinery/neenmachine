@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 import socket
+import ssl
 import time
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext, suppress
@@ -80,7 +81,8 @@ class Cancel:
                 self._closers.append(close)
         if aborted:
             try:
-                close()
+                with suppress(OSError, HTTPException):
+                    close()
             finally:
                 raise Canceled
         try:
@@ -122,19 +124,77 @@ class DocumentIntakeError(Exception):
         super().__init__(f"documents intake failed reason={reason}")
 
 
-def _set_timeout(conn: Any, timeout: float) -> None:
-    sock = getattr(conn, "sock", None)
-    if sock is not None:
-        sock.settimeout(timeout)
+def _set_timeout(conn: Any, timeout: float, sock: Any = None) -> None:
+    target = getattr(conn, "sock", None)
+    if target is None:
+        target = sock
+    if target is None:
+        return
+    fileno = getattr(target, "fileno", None)
+    if fileno is not None and fileno() == -1:
+        return
+    target.settimeout(timeout)
 
 
-def _close_connection(conn: Any) -> None:
-    sock = getattr(conn, "sock", None)
+def _shutdown_socket(sock: Any) -> None:
+    if sock is None:
+        return
+    with suppress(OSError):
+        if isinstance(sock, ssl.SSLSocket):
+            socket.socket.shutdown(sock, socket.SHUT_RDWR)
+        else:
+            shutdown = getattr(sock, "shutdown", None)
+            if shutdown is not None:
+                shutdown(socket.SHUT_RDWR)
+
+
+def _abort_connection(conn: Any, sock: Any = None) -> None:
+    conn_sock = getattr(conn, "sock", None) if conn is not None else None
+    _shutdown_socket(conn_sock)
+    if sock is not None and sock is not conn_sock:
+        _shutdown_socket(sock)
+    has_real_sock = isinstance(sock, socket.socket) or isinstance(
+        conn_sock, socket.socket
+    )
+    if conn is not None and not has_real_sock:
+        with suppress(OSError, HTTPException):
+            conn.close()
+
+
+def _close_connection(conn: Any, sock: Any = None) -> None:
+    conn_sock = getattr(conn, "sock", None) if conn is not None else None
+    _shutdown_socket(conn_sock)
+    if sock is not None and sock is not conn_sock:
+        _shutdown_socket(sock)
+    if conn is not None:
+        with suppress(OSError, HTTPException):
+            conn.close()
     if sock is not None:
         with suppress(OSError):
-            sock.shutdown(socket.SHUT_RDWR)
-    with suppress(OSError, HTTPException):
-        conn.close()
+            sock.close()
+
+
+def _read_response_bytes(
+    conn: Any,
+    response: Any,
+    sock: Any,
+    left: Callable[[], float],
+    cancel: Cancel | Event | None,
+) -> bytes:
+    reader = getattr(response, "read1", response.read)
+    isclosed = getattr(response, "isclosed", None)
+    raw = bytearray()
+    while len(raw) <= MAX_RESPONSE_BYTES:
+        check_cancel(cancel)
+        if isclosed is not None and isclosed():
+            break
+        _set_timeout(conn, left(), sock)
+        piece = reader(MAX_RESPONSE_BYTES + 1 - len(raw))
+        if not piece:
+            break
+        raw.extend(piece)
+    check_cancel(cancel)
+    return bytes(raw)
 
 
 def _error_code(raw: bytes) -> str | None:
@@ -303,18 +363,28 @@ class DocumentsClient:
 
             check_cancel(cancel)
             conn: Any = None
+            active_sock: Any = None
+            sock_lock = Lock()
+
+            def abort_conn() -> None:
+                with sock_lock:
+                    sock = active_sock
+                _abort_connection(conn, sock)
 
             def close_conn() -> None:
-                if conn is not None:
-                    _close_connection(conn)
+                with sock_lock:
+                    sock = active_sock
+                _close_connection(conn, sock)
 
             try:
                 conn = self._open_connection(port, left())
-                with track_cancel(cancel, close_conn):
+                with track_cancel(cancel, abort_conn):
                     check_cancel(cancel)
                     conn.connect()
+                    with sock_lock:
+                        active_sock = getattr(conn, "sock", None)
                     check_cancel(cancel)
-                    _set_timeout(conn, left())
+                    _set_timeout(conn, left(), active_sock)
                     conn.putrequest("POST", target)
                     conn.putheader("Content-Type", mime)
                     conn.putheader("Content-Length", str(total))
@@ -324,7 +394,7 @@ class DocumentsClient:
                     offset = 0
                     while offset < total:
                         check_cancel(cancel)
-                        _set_timeout(conn, left())
+                        _set_timeout(conn, left(), active_sock)
                         end = min(offset + SEND_CHUNK_BYTES, total)
                         # Copy one bounded 64 KiB chunk so no sub-memoryview
                         # remains pinned in a traceback if `send` raises.
@@ -339,24 +409,17 @@ class DocumentsClient:
                         offset = end
 
                     check_cancel(cancel)
-                    _set_timeout(conn, left())
+                    _set_timeout(conn, left(), active_sock)
                     response = conn.getresponse()
                     try:
                         check_cancel(cancel)
                         status = response.status
-                        reader = getattr(response, "read1", response.read)
-                        raw = bytearray()
-                        while len(raw) <= MAX_RESPONSE_BYTES:
-                            check_cancel(cancel)
-                            _set_timeout(conn, left())
-                            piece = reader(MAX_RESPONSE_BYTES + 1 - len(raw))
-                            if not piece:
-                                break
-                            raw.extend(piece)
-                        check_cancel(cancel)
+                        raw = _read_response_bytes(
+                            conn, response, active_sock, left, cancel
+                        )
                         if len(raw) > MAX_RESPONSE_BYTES:
                             raise DocumentIntakeError("bad_response", status=status)
-                        return _parse_response(status, bytes(raw))
+                        return _parse_response(status, raw)
                     finally:
                         close_resp = getattr(response, "close", None)
                         if close_resp is not None:
@@ -368,7 +431,7 @@ class DocumentsClient:
             except TimeoutError:
                 check_cancel(cancel)
                 raise DocumentIntakeError("vault_timeout") from None
-            except OSError, HTTPException:
+            except OSError, HTTPException, ValueError:
                 check_cancel(cancel)
                 raise DocumentIntakeError("vault_unavailable") from None
             finally:
