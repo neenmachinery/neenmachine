@@ -32,15 +32,15 @@ export function PageNotes({ page, beside, viewing, here, opener, onClose }: {
   // Cleared when the filter changes; the notes closing or another page unmounts this.
   const [kept, setKept] = useState<ReadonlySet<number>>(() => new Set())
   const notes = { page, viewing, here, field, caret, kept, setKept }
-  if (!beside) return <Dialog open title="notes" closeLabel="close" className="page-notes-sheet flex max-h-[70dvh] flex-col [&_.page-notes-body]:-mx-[12px] [&_.page-notes-body]:border-y [&_.page-notes-body]:border-line-soft [&_.page-notes-body]:px-[12px] [&_.page-notes-body]:pt-[10px] [&_.page-note:last-child]:border-b-0" initialFocus={field}
+  if (!beside) return <Dialog open title="notes" closeLabel="close" className="page-notes-sheet flex flex-col [&_.page-notes-body]:-mx-[12px] [&_.page-notes-body]:border-y [&_.page-notes-body]:border-line-soft [&_.page-notes-body]:px-[12px] [&_.page-notes-body]:pt-[10px] [&_.page-note:last-child]:border-b-0" initialFocus={field}
     finalFocus={() => !shown.current && opener.current || false} onOpenChange={onClose}>
-    {close => <><Notes {...notes} autoFocus={false} /><div className="actions flex flex-wrap items-center gap-1.5 justify-end mt-[10px]">{close}</div></>}
+    {close => <><Notes {...notes} autoFocus={false} /><div className="actions flex flex-none flex-wrap items-center gap-1.5 justify-end mt-[10px]">{close}</div></>}
   </Dialog>
   const close = () => {
     onClose()
     opener.current?.focus()
   }
-  return <section id="page-notes" className="row-start-1 col-start-2 flex min-h-0 flex-col border-l border-line-soft bg-canvas [&_.page-notes-body]:p-[12px] [&_.page-notes-body]:overscroll-contain" aria-labelledby="page-notes-title" onKeyDown={(event: KeyboardEvent) => {
+  return <section id="page-notes" className="row-start-1 col-start-2 flex min-h-0 flex-col border-l border-line-soft bg-canvas [&_.page-notes-body]:p-[12px]" aria-labelledby="page-notes-title" onKeyDown={(event: KeyboardEvent) => {
     if (event.key !== 'Escape' || event.defaultPrevented || composing(event)) return
     // Handled here: the reader's own Escape (back to the library, or out of a preview) must not also run.
     event.preventDefault()
@@ -101,7 +101,7 @@ function Notes({ page, viewing, here, field, caret, autoFocus, kept, setKept }: 
   const open = notes.data?.filter(note => note.status === 'open') ?? []
   const shown = shownNotes(notes.data ?? [], filter, kept)
   const resolved = (notes.data?.length ?? 0) - open.length
-  return <div className="page-notes-body flex min-h-0 flex-1 flex-col gap-[10px] overflow-auto [&_p]:m-0">
+  return <div className="page-notes-body flex min-h-0 flex-1 flex-col gap-[10px] overflow-auto overscroll-contain [&_p]:m-0">
     <Composer page={page} viewing={viewing} here={here} field={field} caret={caret} autoFocus={autoFocus} online={online} add={add => writes.mutate({ add })} />
     <div ref={filterRef}><Segmented label="show notes" name="page-notes-filter" value={filter} onChange={show}
       options={[{ value: 'open', label: 'open' }, { value: 'all', label: 'all' }]} /></div>
