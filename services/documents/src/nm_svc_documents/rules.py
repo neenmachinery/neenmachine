@@ -18,7 +18,7 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Literal, Protocol
@@ -660,32 +660,30 @@ class _PreparedDocument:
 
 
 @dataclass(frozen=True, slots=True)
-class _DateParseOutcome:
-    iso_date: str | None
-    ambiguous: bool = False
-    drifted: bool = False
-    impossible: bool = False
+class _Valid[T]:
+    value: T
+    drifted: bool
 
 
 @dataclass(frozen=True, slots=True)
-class _DateFieldResult:
-    iso_date: str | None
-    matched_label: bool
-    ambiguous: bool
+class _Ambiguous[T]:
+    value: T | None  # locale-preferred value, if one can be proposed
     drifted: bool
-    impossible: bool
-    conflicting: bool
-    truncated: bool
 
 
 @dataclass(frozen=True, slots=True)
-class _TaxYearFieldResult:
-    tax_year: int | None
-    matched_label: bool
+class _Impossible:
     drifted: bool
-    impossible: bool
-    conflicting: bool
-    truncated: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _ResolvedField[T]:
+    value: T | None
+    review_reasons: frozenset[ReasonCode]
+
+    @property
+    def certain(self) -> bool:
+        return self.value is not None and not self.review_reasons
 
 
 def _normalize_locale(locale: str) -> str:
@@ -863,113 +861,65 @@ def _score_categories(
     return top.category, candidates, category_conf, True, reasons
 
 
-def _parse_digit_token(raw: str) -> tuple[int, bool] | None:
-    if not raw or any(ch not in "0123456789o" for ch in raw):
-        return None
-    drifted = "o" in raw
-    return int(raw.replace("o", "0")), drifted
+def _decode_digits(raw: str) -> int:
+    # Required numeric regex captures contain only ASCII digits and OCR "o".
+    return int(raw.replace("o", "0"))
 
 
-def _build_iso_date(year: int, month: int, day: int) -> str | None:
-    if not (MIN_DATE_YEAR <= year <= MAX_DATE_YEAR):
-        return None
-    try:
-        return date(year, month, day).isoformat()
-    except ValueError:
-        return None
+def _calendar_date(year: int, month: int, day: int) -> str | None:
+    if MIN_DATE_YEAR <= year <= MAX_DATE_YEAR:
+        try:
+            return date(year, month, day).isoformat()
+        except ValueError:
+            pass
+    return None
 
 
-def _resolve_month_pair(
-    first: str, second: str | None
-) -> tuple[int | None, bool, bool]:
-    """Return (month_number, drifted, mismatched)."""
-    m1 = _MONTH_MAP.get(first)
-    if m1 is None:
-        return None, False, False
-    month_num, drifted = m1
-    if second is None:
-        return month_num, drifted, False
-    m2 = _MONTH_MAP.get(second)
-    if m2 is None or m2[0] != month_num:
-        return None, drifted or (m2 is not None and m2[1]), True
-    return month_num, drifted or m2[1], False
+def _parse_iso_numeric(match: re.Match[str], _: bool) -> _Valid[str] | _Impossible:
+    y, m, d = match.group("y", "m", "d")
+    drifted = "o" in y + m + d
+    iso = _calendar_date(_decode_digits(y), _decode_digits(m), _decode_digits(d))
+    return _Impossible(drifted) if iso is None else _Valid(iso, drifted)
 
 
-def _parse_iso_numeric(match: re.Match[str]) -> _DateParseOutcome | None:
-    year_tok = _parse_digit_token(match.group("y"))
-    month_tok = _parse_digit_token(match.group("m"))
-    day_tok = _parse_digit_token(match.group("d"))
-    if year_tok is None or month_tok is None or day_tok is None:
-        return None
-    drifted = year_tok[1] or month_tok[1] or day_tok[1]
-    iso = _build_iso_date(year_tok[0], month_tok[0], day_tok[0])
-    if iso is None:
-        return _DateParseOutcome(iso_date=None, drifted=drifted, impossible=True)
-    return _DateParseOutcome(iso_date=iso, drifted=drifted)
-
-
-def _parse_named_month(match: re.Match[str]) -> _DateParseOutcome | None:
-    year_tok = _parse_digit_token(match.group("y"))
-    day_tok = _parse_digit_token(match.group("d"))
-    if year_tok is None or day_tok is None:
-        return None
-    month_num, month_drifted, mismatched = _resolve_month_pair(
-        match.group("m1"), match.group("m2")
-    )
-    drifted = year_tok[1] or day_tok[1] or month_drifted
-    if mismatched or month_num is None:
-        return _DateParseOutcome(iso_date=None, drifted=drifted, impossible=True)
-    iso = _build_iso_date(year_tok[0], month_num, day_tok[0])
-    if iso is None:
-        return _DateParseOutcome(iso_date=None, drifted=drifted, impossible=True)
-    return _DateParseOutcome(iso_date=iso, drifted=drifted)
+def _parse_named_month(match: re.Match[str], _: bool) -> _Valid[str] | _Impossible:
+    y, d, first, second = match.group("y", "d", "m1", "m2")
+    # The regex month alternatives are built from this same map.
+    month, month_drifted = _MONTH_MAP[first]
+    other_month, other_drifted = _MONTH_MAP[second] if second else (month, False)
+    drifted = month_drifted or other_drifted or "o" in y + d
+    if month != other_month:
+        return _Impossible(drifted)
+    iso = _calendar_date(_decode_digits(y), month, _decode_digits(d))
+    return _Impossible(drifted) if iso is None else _Valid(iso, drifted)
 
 
 def _parse_slash_numeric(
-    match: re.Match[str], *, dmy_preferred: bool
-) -> _DateParseOutcome | None:
-    first_tok = _parse_digit_token(match.group("a"))
-    second_tok = _parse_digit_token(match.group("b"))
-    year_tok = _parse_digit_token(match.group("y"))
-    if first_tok is None or second_tok is None or year_tok is None:
-        return None
-    a, b, year = first_tok[0], second_tok[0], year_tok[0]
-    drifted = first_tok[1] or second_tok[1] or year_tok[1]
+    match: re.Match[str], dmy_preferred: bool
+) -> _Valid[str] | _Ambiguous[str] | _Impossible:
+    first, second, y = match.group("a", "b", "y")
+    a, b, year = _decode_digits(first), _decode_digits(second), _decode_digits(y)
+    drifted = "o" in first + second + y
 
-    dmy_iso = _build_iso_date(year, b, a)
-    mdy_iso = _build_iso_date(year, a, b)
-
-    if dmy_iso is None and mdy_iso is None:
-        return _DateParseOutcome(iso_date=None, drifted=drifted, impossible=True)
-    if dmy_iso is not None and mdy_iso is not None:
-        if dmy_iso == mdy_iso:
-            return _DateParseOutcome(iso_date=dmy_iso, drifted=drifted)
-        chosen = dmy_iso if dmy_preferred else mdy_iso
-        return _DateParseOutcome(iso_date=chosen, ambiguous=True, drifted=drifted)
-    return _DateParseOutcome(iso_date=dmy_iso or mdy_iso, drifted=drifted)
+    dmy = _calendar_date(year, b, a)
+    mdy = _calendar_date(year, a, b)
+    if dmy is not None and mdy is not None and dmy != mdy:
+        return _Ambiguous(dmy if dmy_preferred else mdy, drifted)
+    iso = dmy or mdy
+    return _Impossible(drifted) if iso is None else _Valid(iso, drifted)
 
 
-def _parse_short_ambiguous(match: re.Match[str]) -> _DateParseOutcome | None:
-    first_tok = _parse_digit_token(match.group("a"))
-    second_tok = _parse_digit_token(match.group("b"))
-    if first_tok is None or second_tok is None:
-        return None
-    year_group = match.group("y")
-    year_tok = _parse_digit_token(year_group) if year_group is not None else None
-    if year_group is not None and year_tok is None:
-        return None
-    drifted = first_tok[1] or second_tok[1] or (year_tok is not None and year_tok[1])
-    if year_group is None:
-        # Require plausible MM/YY (2-digit month 1..12 and 2-digit year).
-        if 1 <= first_tok[0] <= 12 and len(match.group("b")) == 2:
-            return _DateParseOutcome(iso_date=None, ambiguous=True, drifted=drifted)
-        if drifted and len(match.group("a")) == 2 and len(match.group("b")) == 2:
-            return _DateParseOutcome(iso_date=None, drifted=True, impossible=True)
-        return None
-    a, b = first_tok[0], second_tok[0]
-    if a == 0 or b == 0 or a > 31 or b > 31 or (a > 12 and b > 12):
-        return _DateParseOutcome(iso_date=None, drifted=drifted, impossible=True)
-    return _DateParseOutcome(iso_date=None, ambiguous=True, drifted=drifted)
+def _parse_short_date(match: re.Match[str], _: bool) -> _Ambiguous[str] | _Impossible:
+    first, second, y = match.group("a", "b", "y")
+    a, b = _decode_digits(first), _decode_digits(second)
+    drifted = "o" in first + second + (y or "")
+    if y is None:
+        # MM/YY may be plausible, but has no day or unambiguous full year.
+        plausible = 1 <= a <= 12 and len(second) == 2
+    else:
+        # No century pivot: test month/day bounds only, never propose a date.
+        plausible = 1 <= min(a, b) <= 12 and max(a, b) <= 31
+    return _Ambiguous(None, drifted) if plausible else _Impossible(drifted)
 
 
 def _slice_proximity_window(text: str, start: int) -> str:
@@ -1001,60 +951,74 @@ def _is_valid_gap(prefix: str, *, allow_leading_dot: bool = True) -> bool:
     return len(words) <= MAX_GAP_WORDS
 
 
-_DATE_PARSERS: tuple[tuple[re.Pattern[str], int], ...] = (
-    (_ISO_NUMERIC_RE, 0),
-    (_NAMED_YMD_RE, 1),
-    (_NAMED_DMY_RE, 1),
-    (_NAMED_MDY_RE, 1),
-    (_SLASH_NUMERIC_RE, 2),
-    (_SHORT_TWO_DIGIT_DATE_RE, 3),
+type _DateOutcome = _Valid[str] | _Ambiguous[str] | _Impossible
+
+# For overlapping shapes at the same offset, prefer the earlier pattern.
+_DATE_PARSERS: tuple[
+    tuple[re.Pattern[str], Callable[[re.Match[str], bool], _DateOutcome]], ...
+] = (
+    (_ISO_NUMERIC_RE, _parse_iso_numeric),
+    (_NAMED_YMD_RE, _parse_named_month),
+    (_NAMED_DMY_RE, _parse_named_month),
+    (_NAMED_MDY_RE, _parse_named_month),
+    (_SLASH_NUMERIC_RE, _parse_slash_numeric),
+    (_SHORT_TWO_DIGIT_DATE_RE, _parse_short_date),
 )
-
-
-def _parse_date_candidate(
-    kind: int,
-    match: re.Match[str],
-    *,
-    dmy_preferred: bool,
-) -> _DateParseOutcome | None:
-    if kind == 0:
-        return _parse_iso_numeric(match)
-    if kind == 1:
-        return _parse_named_month(match)
-    if kind == 2:
-        return _parse_slash_numeric(match, dmy_preferred=dmy_preferred)
-    return _parse_short_ambiguous(match)
 
 
 def _collect_window_dates(
     window: str, *, dmy_preferred: bool
-) -> tuple[list[_DateParseOutcome], bool]:
-    """Collect and parse every non-overlapping date-shaped candidate in one window."""
-    candidates: list[tuple[int, int, int, re.Match[str]]] = []
+) -> tuple[list[_DateOutcome], bool]:
+    """Collect one outcome for each date candidate in the anchored window."""
+    candidates: list[tuple[int, int, re.Match[str]]] = []
     truncated = False
-    for pattern, kind in _DATE_PARSERS:
+    for priority, (pattern, _) in enumerate(_DATE_PARSERS):
         for count, match in enumerate(pattern.finditer(window)):
             if count >= MAX_WINDOW_CANDIDATES:
                 truncated = True
                 break
-            candidates.append(
-                (match.start(), kind, -(match.end() - match.start()), match)
-            )
-    candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+            candidates.append((match.start(), priority, match))
+    candidates.sort(key=lambda item: (item[0], item[1]))
 
-    outcomes: list[_DateParseOutcome] = []
+    outcomes: list[_DateOutcome] = []
     cursor = 0
-    for start, kind, _, match in candidates:
+    for start, priority, match in candidates:
         if start < cursor:
             continue
         if not _is_valid_gap(window[cursor:start], allow_leading_dot=not outcomes):
             break
-        outcome = _parse_date_candidate(kind, match, dmy_preferred=dmy_preferred)
-        if outcome is None:
-            continue
-        outcomes.append(outcome)
+        _, parse = _DATE_PARSERS[priority]
+        outcomes.append(parse(match, dmy_preferred))
         cursor = match.end()
     return outcomes, truncated
+
+
+def _resolve_candidates[T](
+    outcomes: Sequence[_Valid[T] | _Ambiguous[T] | _Impossible],
+    *,
+    truncated: bool,
+    conflict_reason: ReasonCode,
+) -> _ResolvedField[T]:
+    """Keep value consensus separate from uncertainty in any candidate."""
+    values: set[T] = set()
+    review: set[ReasonCode] = set()
+    for outcome in outcomes:
+        if outcome.drifted:
+            review.add("ocr_digit_drift")
+        if isinstance(outcome, _Impossible):
+            review.add("impossible_date")
+            continue
+        if isinstance(outcome, _Ambiguous):
+            review.add("ambiguous_date")
+        if outcome.value is not None:
+            values.add(outcome.value)
+    if len(values) > 1:
+        review.add(conflict_reason)
+    if truncated:
+        review.add("input_truncated")
+    return _ResolvedField(
+        next(iter(values)) if len(values) == 1 else None, frozenset(review)
+    )
 
 
 def _extract_labeled_dates(
@@ -1062,156 +1026,62 @@ def _extract_labeled_dates(
     label_re: re.Pattern[str],
     *,
     dmy_preferred: bool,
-) -> _DateFieldResult:
-    if not text:
-        return _DateFieldResult(None, False, False, False, False, False, False)
-
-    found_dates: set[str] = set()
-    matched_label = False
-    ambiguous = False
-    drifted = False
-    impossible = False
+) -> _ResolvedField[str]:
+    outcomes: list[_DateOutcome] = []
     truncated = False
-
     for count, match in enumerate(label_re.finditer(text)):
         if count >= MAX_LABEL_MATCHES:
             truncated = True
             break
         window = _slice_proximity_window(text, match.end())
-        outcomes, win_truncated = _collect_window_dates(
+        candidates, window_truncated = _collect_window_dates(
             window, dmy_preferred=dmy_preferred
         )
-        truncated = truncated or win_truncated
-        for outcome in outcomes:
-            matched_label = True
-            ambiguous = ambiguous or outcome.ambiguous
-            drifted = drifted or outcome.drifted
-            impossible = impossible or outcome.impossible
-            if outcome.iso_date is not None:
-                found_dates.add(outcome.iso_date)
-
-    conflicting = len(found_dates) > 1
-    iso_date = None if conflicting or not found_dates else next(iter(found_dates))
-    return _DateFieldResult(
-        iso_date=iso_date,
-        matched_label=matched_label,
-        ambiguous=ambiguous,
-        drifted=drifted,
-        impossible=impossible,
-        conflicting=conflicting,
-        truncated=truncated,
+        outcomes.extend(candidates)
+        truncated = truncated or window_truncated
+    return _resolve_candidates(
+        outcomes, truncated=truncated, conflict_reason="conflicting_dates"
     )
 
 
-def _record_tax_year_candidate(
-    raw: str,
-    years: set[int],
-) -> tuple[bool, bool, bool]:
-    """Return (matched, drifted, impossible)."""
-    parsed = _parse_digit_token(raw)
-    if parsed is None:
-        return False, False, False
-    year_val, drifted = parsed
-    if MIN_TAX_YEAR <= year_val <= MAX_TAX_YEAR:
-        years.add(year_val)
-        return True, drifted, False
-    return True, drifted, True
+def _parse_tax_year(match: re.Match[str]) -> _Valid[int] | _Impossible:
+    raw = match.group("y")
+    year = _decode_digits(raw)
+    drifted = "o" in raw
+    if MIN_TAX_YEAR <= year <= MAX_TAX_YEAR:
+        return _Valid(year, drifted)
+    return _Impossible(drifted)
 
 
-def _scan_forward_tax_years(window: str, years: set[int]) -> tuple[bool, bool, bool]:
-    """Scan one label's forward window for a tax year (and optional range end)."""
-    tok = _TAX_YEAR_TOKEN_RE.search(window)
-    if tok is None or not _is_valid_gap(window[: tok.start()]):
-        return False, False, False
-    matched, drifted, impossible = _record_tax_year_candidate(tok.group("y"), years)
-    if not matched:
-        return False, False, False
-    pos = tok.end()
-    while True:
-        tail_match = _TAX_YEAR_RANGE_NEXT_RE.match(window[pos:])
-        if tail_match is None:
-            break
-        _, tail_drift, tail_imp = _record_tax_year_candidate(
-            tail_match.group("y"), years
-        )
-        drifted = drifted or tail_drift
-        impossible = impossible or tail_imp
-        pos += tail_match.end()
-    return True, drifted, impossible
+def _forward_tax_year_matches(window: str) -> Iterator[re.Match[str]]:
+    match = _TAX_YEAR_TOKEN_RE.search(window)
+    if match is None or not _is_valid_gap(window[: match.start()]):
+        return
+    yield match
+    pos = match.end()
+    while (match := _TAX_YEAR_RANGE_NEXT_RE.match(window[pos:])) is not None:
+        yield match
+        pos += match.end()
 
 
-def _extract_tax_year(text: str) -> _TaxYearFieldResult:
-    if not text:
-        return _TaxYearFieldResult(None, False, False, False, False, False)
-
-    years: set[int] = set()
-    matched_label = False
-    drifted = False
-    impossible = False
+def _extract_tax_year(text: str) -> _ResolvedField[int]:
+    outcomes: list[_Valid[int] | _Impossible] = []
     truncated = False
-
     for count, match in enumerate(_TAX_YEAR_LABEL_RE.finditer(text)):
         if count >= MAX_LABEL_MATCHES:
             truncated = True
             break
-
         window = _slice_proximity_window(text, match.end())
-        fwd_matched, fwd_drift, fwd_imp = _scan_forward_tax_years(window, years)
-        if fwd_matched:
-            matched_label = True
-            drifted = drifted or fwd_drift
-            impossible = impossible or fwd_imp
+        outcomes.extend(_parse_tax_year(m) for m in _forward_tax_year_matches(window))
 
         line_start = text.rfind("\n", 0, match.start()) + 1
         before = text[max(line_start, match.start() - 12) : match.start()]
         back_match = _TAX_YEAR_BEFORE_RE.search(before)
         if back_match is not None:
-            back_matched, back_drift, back_imp = _record_tax_year_candidate(
-                back_match.group("y"), years
-            )
-            if back_matched:
-                matched_label = True
-                drifted = drifted or back_drift
-                impossible = impossible or back_imp
-
-    if len(years) > 1:
-        return _TaxYearFieldResult(
-            tax_year=None,
-            matched_label=matched_label,
-            drifted=drifted,
-            impossible=impossible,
-            conflicting=True,
-            truncated=truncated,
-        )
-
-    tax_year = next(iter(years)) if years else None
-    return _TaxYearFieldResult(
-        tax_year=tax_year,
-        matched_label=matched_label,
-        drifted=drifted,
-        impossible=impossible,
-        conflicting=False,
-        truncated=truncated,
+            outcomes.append(_parse_tax_year(back_match))
+    return _resolve_candidates(
+        outcomes, truncated=truncated, conflict_reason="conflicting_tax_years"
     )
-
-
-def _collect_date_reasons(
-    field: _DateFieldResult,
-    label_reason: ReasonCode,
-    reasons: set[ReasonCode],
-) -> None:
-    if field.matched_label and field.iso_date is not None:
-        reasons.add(label_reason)
-    if field.ambiguous:
-        reasons.add("ambiguous_date")
-    if field.drifted:
-        reasons.add("ocr_digit_drift")
-    if field.impossible:
-        reasons.add("impossible_date")
-    if field.conflicting:
-        reasons.add("conflicting_dates")
-    if field.truncated:
-        reasons.add("input_truncated")
 
 
 def _order_reasons(reasons: set[ReasonCode]) -> tuple[ReasonCode, ...]:
@@ -1259,26 +1129,13 @@ def _collect_quality_reasons(
         reasons.add("low_ocr_confidence")
 
 
-def _collect_tax_reasons(tax: _TaxYearFieldResult, reasons: set[ReasonCode]) -> None:
-    if tax.matched_label and tax.tax_year is not None:
-        reasons.add("tax_year_label_match")
-    if tax.drifted:
-        reasons.add("ocr_digit_drift")
-    if tax.impossible:
-        reasons.add("impossible_date")
-    if tax.conflicting:
-        reasons.add("conflicting_tax_years")
-    if tax.truncated:
-        reasons.add("input_truncated")
-
-
 def _build_confirmations(
     *,
     category: Category,
     raw_cat_confirmed: bool,
-    issue: _DateFieldResult,
-    expiry: _DateFieldResult,
-    tax: _TaxYearFieldResult,
+    issue: _ResolvedField[str],
+    expiry: _ResolvedField[str],
+    tax: _ResolvedField[int],
     expiry_before_issue: bool,
     reasons: set[ReasonCode],
 ) -> FieldConfirmations:
@@ -1292,25 +1149,16 @@ def _build_confirmations(
         }
     )
     cat_confirmed = quality_ok and raw_cat_confirmed
-    issue_clean = issue.iso_date is not None and not (
-        issue.ambiguous or issue.drifted or issue.impossible or issue.conflicting
-    )
-    expiry_clean = expiry.iso_date is not None and not (
-        expiry.ambiguous or expiry.drifted or expiry.impossible or expiry.conflicting
-    )
-    tax_clean = tax.tax_year is not None and not (
-        tax.drifted or tax.impossible or tax.conflicting
-    )
     return FieldConfirmations(
         category=cat_confirmed,
-        issue_date=cat_confirmed and issue_clean and not expiry_before_issue,
+        issue_date=cat_confirmed and issue.certain and not expiry_before_issue,
         expiry_date=(
             cat_confirmed
             and category in EXPIRY_CATEGORIES
-            and expiry_clean
+            and expiry.certain
             and not expiry_before_issue
         ),
-        tax_year=cat_confirmed and category == "tax_receipt" and tax_clean,
+        tax_year=cat_confirmed and category == "tax_receipt" and tax.certain,
     )
 
 
@@ -1344,20 +1192,24 @@ def classify_pages(
     )
     tax = _extract_tax_year(prepared.text)
 
-    _collect_date_reasons(expiry, "expiry_label_match", reasons)
-    _collect_date_reasons(issue, "issue_label_match", reasons)
-    _collect_tax_reasons(tax, reasons)
+    reasons.update(expiry.review_reasons, issue.review_reasons, tax.review_reasons)
+    if expiry.value is not None:
+        reasons.add("expiry_label_match")
+    if issue.value is not None:
+        reasons.add("issue_label_match")
+    if tax.value is not None:
+        reasons.add("tax_year_label_match")
 
     expiry_before_issue = (
-        expiry.iso_date is not None
-        and issue.iso_date is not None
-        and expiry.iso_date < issue.iso_date
+        expiry.value is not None
+        and issue.value is not None
+        and expiry.value < issue.value
     )
     if expiry_before_issue:
         reasons.add("expiry_before_issue")
-    if expiry.iso_date is not None and category not in EXPIRY_CATEGORIES:
+    if expiry.value is not None and category not in EXPIRY_CATEGORIES:
         reasons.add("category_expiry_mismatch")
-    if tax.tax_year is not None and category != "tax_receipt":
+    if tax.value is not None and category != "tax_receipt":
         reasons.add("category_tax_year_mismatch")
 
     confirmations = _build_confirmations(
@@ -1372,9 +1224,9 @@ def classify_pages(
     needs_review = (
         not confirmations.category
         or bool(reasons & REVIEW_REASONS)
-        or (issue.iso_date is not None and not confirmations.issue_date)
-        or (expiry.iso_date is not None and not confirmations.expiry_date)
-        or (tax.tax_year is not None and not confirmations.tax_year)
+        or (issue.value is not None and not confirmations.issue_date)
+        or (expiry.value is not None and not confirmations.expiry_date)
+        or (tax.value is not None and not confirmations.tax_year)
     )
     overall_conf = _compute_overall_confidence(
         category_conf, prepared.ocr_confidence, reasons
@@ -1382,9 +1234,9 @@ def classify_pages(
 
     return ClassificationResult(
         category=category,
-        issue_date=issue.iso_date,
-        expiry_date=expiry.iso_date,
-        tax_year=tax.tax_year,
+        issue_date=issue.value,
+        expiry_date=expiry.value,
+        tax_year=tax.value,
         confidence=overall_conf,
         category_confidence=category_conf,
         ocr_confidence=prepared.ocr_confidence,
