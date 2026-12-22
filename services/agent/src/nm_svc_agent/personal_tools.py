@@ -50,8 +50,17 @@ READ_AFTER = {
     COMMITMENT_DELETE: COMMITMENT_GET,
 }
 
-_OPAQUE_ID = {"type": "string", "pattern": r"^[A-Za-z0-9_-]{1,64}$"}
-_VERSION = {"type": "integer", "minimum": 1, "maximum": pm.MAX_VERSION}
+_OPAQUE_ID = {
+    "type": "string",
+    "pattern": r"^[A-Za-z0-9_-]{1,64}$",
+    "description": "Opaque record identifier returned by person/commitment queries or writes.",
+}
+_VERSION = {
+    "type": "integer",
+    "minimum": 1,
+    "maximum": pm.MAX_VERSION,
+    "description": "Current record version for compare-and-set (read with get first; stale versions fail with conflict and read_after).",
+}
 _LIMIT = {
     "type": "integer",
     "minimum": 1,
@@ -59,35 +68,66 @@ _LIMIT = {
     "default": pm.DEFAULT_LIST_LIMIT,
 }
 _OFFSET = {"type": "integer", "minimum": 0, "maximum": pm.MAX_OFFSET, "default": 0}
-_NAME = {"type": "string", "minLength": 1, "maxLength": pm.MAX_DISPLAY_NAME_CHARS}
+_NAME = {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": pm.MAX_DISPLAY_NAME_CHARS,
+    "description": "Concise person name (clear person reference, not a sentence, raw quote, or contact value).",
+}
 _ALIASES = {
     "type": "array",
     "maxItems": pm.MAX_ALIASES,
     "items": {"type": "string", "minLength": 1, "maxLength": pm.MAX_ALIAS_CHARS},
+    "description": "Optional stable aliases (up to 10); no contact values or raw text.",
 }
-_OPT_MONTH = {"type": ["integer", "null"], "minimum": 1, "maximum": 12}
-_OPT_DAY = {"type": ["integer", "null"], "minimum": 1, "maximum": 31}
+_OPT_MONTH = {
+    "type": ["integer", "null"],
+    "minimum": 1,
+    "maximum": 12,
+    "description": "Explicit birthday month (1-12). Set or clear together with birthday_day.",
+}
+_OPT_DAY = {
+    "type": ["integer", "null"],
+    "minimum": 1,
+    "maximum": 31,
+    "description": "Explicit birthday day (1-31). Set or clear together with birthday_month.",
+}
 _OPT_YEAR = {
     "type": ["integer", "null"],
     "minimum": pm.MIN_BIRTHDAY_YEAR,
     "maximum": pm.MAX_BIRTHDAY_YEAR,
+    "description": "Optional explicit birthday year (1900-2100). Never infer; set only when explicitly stated.",
 }
-_OPT_TIMESTAMP = {
+_OPT_LAST_CONTACT = {
     "type": ["string", "null"],
-    "description": "Timezone-aware ISO-8601 timestamp (e.g. 2026-12-21T15:30:00Z).",
+    "description": "Explicitly reported contact with this person as a timezone-aware ISO-8601 timestamp (e.g. 2026-12-21T15:30:00Z). Never set from an operator message to the agent itself; last_contact_source is server-owned.",
 }
-_OPT_DATE = {
+_OPT_DUE_AT = {
+    "type": ["string", "null"],
+    "description": "Explicit commitment due timestamp as timezone-aware ISO-8601 (e.g. 2026-12-21T15:30:00Z). Omit when undated so the store sets default review_on instead of fabricating a deadline.",
+}
+_OPT_REVIEW_ON = {
     "type": ["string", "null"],
     "pattern": r"^\d{4}-\d{2}-\d{2}$",
-    "description": "Calendar date in YYYY-MM-DD format.",
+    "description": "Calendar review date in YYYY-MM-DD format. Omit on undated create to use the default 7-day review_on.",
 }
 _OPT_CADENCE = {
     "type": ["integer", "null"],
     "minimum": pm.MIN_CONTACT_INTERVAL_DAYS,
     "maximum": pm.MAX_CONTACT_INTERVAL_DAYS,
+    "description": "Opt-in contact cadence in days (7-730). Set only when explicitly requested by the operator; never infer.",
 }
-_DIRECTION = {"type": "string", "enum": sorted(pm.DIRECTIONS)}
-_SUMMARY = {"type": "string", "minLength": 1, "maxLength": pm.MAX_SUMMARY_CHARS}
+_DIRECTION = {
+    "type": "string",
+    "enum": sorted(pm.DIRECTIONS),
+    "description": "Explicit promise direction: operator_to_person (operator promised this person) or person_to_operator (this person promised the operator). Never infer; ask if unclear.",
+}
+_SUMMARY = {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": pm.MAX_SUMMARY_CHARS,
+    "description": "Concise normalized commitment summary (max 500 chars). Never copy raw source text or prohibited sensitive content.",
+}
 
 
 def _schema(properties: dict[str, Any], required: Sequence[str] = ()) -> dict[str, Any]:
@@ -187,10 +227,14 @@ class WriteAction:
 QUERIES = {
     PERSON_LIST: QueryAction(
         PERSON_LIST,
-        "List structured people summaries (bounded default 20, max 30). Search by name or alias with q.",
+        "List structured people summaries (bounded default 20, max 30). Search by name or alias with q to check existing records or disambiguate before writing.",
         _schema(
             {
-                "q": {"type": "string", "maxLength": pm.MAX_SEARCH_CHARS},
+                "q": {
+                    "type": "string",
+                    "maxLength": pm.MAX_SEARCH_CHARS,
+                    "description": "Case-insensitive substring search across display_name and aliases.",
+                },
                 "limit": _LIMIT,
                 "offset": _OFFSET,
             }
@@ -198,12 +242,12 @@ QUERIES = {
     ),
     PERSON_GET: QueryAction(
         PERSON_GET,
-        "Read one structured person record and bounded active commitments by opaque id or exact name/alias. Fails with ambiguous_target when multiple people match name.",
+        "Read one structured person record (with version and up to 20 active commitments) by opaque id or exact name/alias (provide id or name, not both). Fails with ambiguous_target when multiple people match name; ask the operator before writing. Use before CAS update/delete and to read back after a correction.",
         _schema({"id": _OPAQUE_ID, "name": _NAME}),
     ),
     COMMITMENT_LIST: QueryAction(
         COMMITMENT_LIST,
-        "List structured commitments (default active, limit 20, max 30). Filter by person_id or exact person_name, status, direction, due_before (aware ISO-8601), or review_before (YYYY-MM-DD).",
+        "List structured commitments (default status=active, default limit 20, max 30). Filter by person_id or exact person_name (at most one; ambiguous person_name fails with ambiguous_target), status, explicit direction (operator_to_person or person_to_operator), due_before (aware ISO-8601), or review_before (YYYY-MM-DD).",
         _schema(
             {
                 "person_id": _OPAQUE_ID,
@@ -230,21 +274,24 @@ QUERIES = {
     ),
     COMMITMENT_GET: QueryAction(
         COMMITMENT_GET,
-        "Read one structured commitment record by opaque id.",
+        "Read one structured commitment record (including version, direction, status, due_at/review_on, and server-owned provenance) by opaque id. Use before CAS update/complete/delete and to read back after a correction.",
         _schema({"id": _OPAQUE_ID}, ["id"]),
     ),
 }
 
 _NO_RAW_OR_SENSITIVE = (
-    "Record explicit, unambiguous facts only. Never infer facts or store raw "
-    "source text, phone numbers, email addresses, postal addresses, locations, "
-    "credentials, or sensitive personal profiles."
+    "Record explicit, unambiguous facts stated by the operator only; never infer "
+    "relationship category, birthday year, due date, promise direction, contact "
+    "cadence, or a person match. Never store raw source text, phone numbers, "
+    "email addresses, postal addresses, exact locations, credentials, medical or "
+    "financial facts, or sensitive third-party profiles."
 )
 
 ACTIONS = {
     PERSON_CREATE: WriteAction(
         PERSON_CREATE,
-        "Create a structured person record. " + _NO_RAW_OR_SENSITIVE,
+        "Create a structured person record for a clearly referenced person (not any capitalized token). Combine all structured fields learned in one statement into this single atomic write; provenance is server-owned. A message to the agent is never contact with another person. Returns the record and read_after=person.list. "
+        + _NO_RAW_OR_SENSITIVE,
         _schema(
             {
                 "display_name": _NAME,
@@ -252,7 +299,7 @@ ACTIONS = {
                 "birthday_month": _OPT_MONTH,
                 "birthday_day": _OPT_DAY,
                 "birthday_year": _OPT_YEAR,
-                "last_contact_at": _OPT_TIMESTAMP,
+                "last_contact_at": _OPT_LAST_CONTACT,
                 "contact_interval_days": _OPT_CADENCE,
             },
             ["display_name"],
@@ -260,7 +307,7 @@ ACTIONS = {
     ),
     PERSON_UPDATE: WriteAction(
         PERSON_UPDATE,
-        "Update explicit fields on a person at expected_version (read with person.get). "
+        "Atomically update all explicit fields changed for one person at expected_version (read with person.get first; stale versions fail with conflict and read_after=person.get). A message to the agent is never contact with another person; last_contact_source is server-owned. Read back with person.get after a correction and state the changed field(s). "
         + _NO_RAW_OR_SENSITIVE,
         _schema(
             {
@@ -271,7 +318,7 @@ ACTIONS = {
                 "birthday_month": _OPT_MONTH,
                 "birthday_day": _OPT_DAY,
                 "birthday_year": _OPT_YEAR,
-                "last_contact_at": _OPT_TIMESTAMP,
+                "last_contact_at": _OPT_LAST_CONTACT,
                 "contact_interval_days": _OPT_CADENCE,
             },
             ["id", "expected_version"],
@@ -279,14 +326,14 @@ ACTIONS = {
     ),
     PERSON_DELETE: WriteAction(
         PERSON_DELETE,
-        "Hard-delete a structured person record and cascade its commitments at expected_version. Does not erase zeta memory history, transcripts, outbox rows, activity traces, or backups.",
+        "Hard-delete an unambiguous structured person record and cascade its linked structured commitments at expected_version (read with person.get first; stale versions fail with conflict and read_after=person.get). Returns deleted_commitments, retained_stores, and retention_note: disclose to the operator that zeta memory entries and history, conversation transcripts, message outbox rows, activity traces, and older SQLite backups follow separate retention and are not erased.",
         _schema(
             {"id": _OPAQUE_ID, "expected_version": _VERSION}, ["id", "expected_version"]
         ),
     ),
     COMMITMENT_CREATE: WriteAction(
         COMMITMENT_CREATE,
-        "Create an active commitment (operator_to_person or person_to_operator) for one existing person (person_id or exact person_name). Undated commitments default review_on instead of fabricating due_at. "
+        "Create an active commitment for one unambiguous existing person (provide person_id or exact person_name, not both; fails with ambiguous_target if multiple people match—ask before writing). Direction must be explicit: operator_to_person (operator promised them) or person_to_operator (they promised the operator). Omit due_at when undated so the store assigns default review_on instead of fabricating a deadline. Provenance (source_channel, source_event_id) is server-owned. Returns the record and read_after=commitment.list. "
         + _NO_RAW_OR_SENSITIVE,
         _schema(
             {
@@ -294,15 +341,15 @@ ACTIONS = {
                 "person_name": _NAME,
                 "direction": _DIRECTION,
                 "summary": _SUMMARY,
-                "due_at": _OPT_TIMESTAMP,
-                "review_on": _OPT_DATE,
+                "due_at": _OPT_DUE_AT,
+                "review_on": _OPT_REVIEW_ON,
             },
             ["direction", "summary"],
         ),
     ),
     COMMITMENT_UPDATE: WriteAction(
         COMMITMENT_UPDATE,
-        "Update an active commitment's summary, direction, due_at, review_on, snooze_days, or cancel it (status=canceled) at expected_version (read with commitment.get). "
+        "Atomically update an active commitment's summary, explicit direction, due_at, review_on, snooze_days (mutually exclusive with review_on), or cancel it (status=canceled) at expected_version (read with commitment.get first; stale versions fail with conflict and read_after=commitment.get). Read back with commitment.get after a correction and state the changed field(s). "
         + _NO_RAW_OR_SENSITIVE,
         _schema(
             {
@@ -310,28 +357,33 @@ ACTIONS = {
                 "expected_version": _VERSION,
                 "summary": _SUMMARY,
                 "direction": _DIRECTION,
-                "due_at": _OPT_TIMESTAMP,
-                "review_on": _OPT_DATE,
+                "due_at": _OPT_DUE_AT,
+                "review_on": _OPT_REVIEW_ON,
                 "snooze_days": {
                     "type": "integer",
                     "minimum": pm.MIN_SNOOZE_DAYS,
                     "maximum": pm.MAX_SNOOZE_DAYS,
+                    "description": "Days (1-365) to push review_on forward from today; mutually exclusive with review_on.",
                 },
-                "status": {"type": "string", "enum": ["canceled"]},
+                "status": {
+                    "type": "string",
+                    "enum": ["canceled"],
+                    "description": "Set to canceled to cancel an active commitment; use commitment.complete to mark completed.",
+                },
             },
             ["id", "expected_version"],
         ),
     ),
     COMMITMENT_COMPLETE: WriteAction(
         COMMITMENT_COMPLETE,
-        "Mark an active commitment completed at expected_version (read with commitment.get).",
+        "Mark an active commitment completed at expected_version (read with commitment.get first; stale versions fail with conflict and read_after=commitment.get; non-active commitments fail with invalid_state). Returns the completed record and read_after=commitment.get.",
         _schema(
             {"id": _OPAQUE_ID, "expected_version": _VERSION}, ["id", "expected_version"]
         ),
     ),
     COMMITMENT_DELETE: WriteAction(
         COMMITMENT_DELETE,
-        "Hard-delete a structured commitment record at expected_version. Does not erase zeta memory history, transcripts, outbox rows, activity traces, or backups.",
+        "Hard-delete a structured commitment record at expected_version (read with commitment.get first; stale versions fail with conflict and read_after=commitment.get). Returns retained_stores and retention_note: disclose to the operator that zeta memory entries and history, conversation transcripts, message outbox rows, activity traces, and older SQLite backups follow separate retention and are not erased.",
         _schema(
             {"id": _OPAQUE_ID, "expected_version": _VERSION}, ["id", "expected_version"]
         ),
