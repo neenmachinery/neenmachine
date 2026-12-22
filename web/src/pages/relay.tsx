@@ -255,6 +255,23 @@ function Machines({ relay, onRevoke }: { relay: Relay; onRevoke: (credential: Cr
   </ListDetail>
 }
 
+const noop = () => {}
+
+function planTokenRevoke(
+  action: Credential,
+  data: Relay['data'],
+  onTokenRevoked: (removedId: string, beforeIds: string[]) => void,
+  revokedToken: RefObject<boolean>,
+): () => void {
+  if (action.name !== 'enrollment-tokens') return noop
+  const removedId = `t-${action.id}`
+  const beforeIds = data ? machineRows(data).map(row => row.id) : []
+  return () => {
+    revokedToken.current = true
+    onTokenRevoked(removedId, beforeIds)
+  }
+}
+
 function AccessDialog({ relay, action, close, onTokenRevoked, landTokenRevokeFocus }: {
   relay: Relay
   action: 'enroll' | Credential
@@ -300,20 +317,19 @@ function AccessDialog({ relay, action, close, onTokenRevoked, landTokenRevokeFoc
       setError(undefined)
       const signal = lifetime.current!.signal
       try {
+        let landSuccess = noop
         if (enrollment) {
           const slug = String(new FormData(event.currentTarget).get('slug')).trim()
           if (!slugPattern.test(slug) || slug.length > 32) { setError(new Error('use 1–32 lowercase letters or digits with single hyphens between groups.')); return }
           await relay.enroll(slug, signal)
           created.current = true
         } else {
-          const beforeIds = action.name === 'enrollment-tokens' && relay.data ? machineRows(relay.data).map(row => row.id) : null
+          landSuccess = planTokenRevoke(action, relay.data, onTokenRevoked, revokedToken)
           await relay.revoke(action.name, action.id)
-          if (!signal.aborted && action.name === 'enrollment-tokens') {
-            revokedToken.current = true
-            onTokenRevoked(`t-${action.id}`, beforeIds ?? [])
-          }
         }
-        if (!signal.aborted) complete()
+        if (signal.aborted) return
+        landSuccess()
+        complete()
       } catch (error) {
         if (!signal.aborted) setError(error instanceof Error ? error : new Error('relay request failed.'))
       }

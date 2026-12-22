@@ -20,10 +20,26 @@ const revokedMachine = { id: hex(2), slug: 'desk-revoked', created_at: now, revo
 const token1 = { id: hex(10), created_at: now, expires_at: future }
 const token2 = { id: hex(11), created_at: now, expires_at: future }
 
+const DELETE_WAIT_MS = 10_000
+
 function hold() {
   let resolve
   const promise = new Promise((ok) => { resolve = ok })
   return { promise, resolve }
+}
+
+async function waitWithDeadline(promise, ms, message) {
+  let timer
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), ms)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 async function readFocus(page) {
@@ -50,8 +66,8 @@ async function runScenario(browser, base, spec) {
   const { name, viewport, initialMachines, initialTokens, selectId, kind, credentialId, verifyBusy, pointer, expectUrl, expectFocus } = spec
   const touch = viewport.width <= 700
   const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, serviceWorkers: 'block' })
-  const page = await context.newPage()
-  page.setDefaultTimeout(5000)
+  let page
+  let closed = false
 
   let machines = initialMachines.map((m) => ({ ...m }))
   let tokens = initialTokens.map((t) => ({ ...t }))
@@ -59,32 +75,36 @@ async function runScenario(browser, base, spec) {
   const gate = verifyBusy ? hold() : null
   const deleteStarted = verifyBusy ? hold() : null
 
-  await page.route('**/api/**', async (route) => {
-    const request = route.request()
-    const url = new URL(request.url())
-    const path = url.pathname
-    if (path === '/api/services') return route.fulfill({ json: { services: [] } })
-    if (path === '/relay/api/admin/messages' || path === '/relay/api/admin/joins') {
-      return route.fulfill({ json: { items: [], next_cursor: null } })
-    }
-    if (path === '/relay/api/admin/machines' && request.method() === 'GET') {
-      return route.fulfill({ json: { items: machines, next_cursor: null } })
-    }
-    if (path === '/relay/api/admin/enrollment-tokens' && request.method() === 'GET') {
-      return route.fulfill({ json: { items: tokens, next_cursor: null } })
-    }
-    if (request.method() === 'DELETE' && path === `/relay/api/admin/${kind}/${credentialId}`) {
-      deleteCalls++
-      deleteStarted?.resolve()
-      if (gate) await gate.promise
-      if (kind === 'enrollment-tokens') tokens = tokens.filter((t) => t.id !== credentialId)
-      else machines = machines.map((m) => m.id === credentialId ? { ...m, revoked_at: now } : m)
-      return route.fulfill({ json: { ok: true } })
-    }
-    return route.abort()
-  })
-
   try {
+    page = await context.newPage()
+    page.setDefaultTimeout(5000)
+
+    await page.route('**/api/**', async (route) => {
+      const request = route.request()
+      const url = new URL(request.url())
+      const path = url.pathname
+      if (path === '/api/services') return route.fulfill({ json: { services: [] } })
+      if (path === '/relay/api/admin/messages' || path === '/relay/api/admin/joins') {
+        return route.fulfill({ json: { items: [], next_cursor: null } })
+      }
+      if (path === '/relay/api/admin/machines' && request.method() === 'GET') {
+        return route.fulfill({ json: { items: machines, next_cursor: null } })
+      }
+      if (path === '/relay/api/admin/enrollment-tokens' && request.method() === 'GET') {
+        return route.fulfill({ json: { items: tokens, next_cursor: null } })
+      }
+      if (request.method() === 'DELETE' && path === `/relay/api/admin/${kind}/${credentialId}`) {
+        deleteCalls++
+        deleteStarted?.resolve()
+        if (gate) await gate.promise
+        if (closed) return route.abort().catch(() => {})
+        if (kind === 'enrollment-tokens') tokens = tokens.filter((t) => t.id !== credentialId)
+        else machines = machines.map((m) => m.id === credentialId ? { ...m, revoked_at: now } : m)
+        return route.fulfill({ json: { ok: true } })
+      }
+      return route.abort()
+    })
+
     await page.goto(`${base}/relay?view=machines&id=${selectId}`)
     const openerName = kind === 'machines' ? 'revoke machine…' : 'revoke token…'
     const opener = page.getByRole('button', { name: openerName, exact: true })
@@ -111,7 +131,11 @@ async function runScenario(browser, base, spec) {
     }
 
     if (verifyBusy) {
-      await deleteStarted.promise
+      await waitWithDeadline(
+        deleteStarted.promise,
+        DELETE_WAIT_MS,
+        `${name}: timed out waiting ${DELETE_WAIT_MS}ms for DELETE /relay/api/admin/${kind}/${credentialId}`,
+      )
       const busyBtn = page.getByRole('button', { name: 'revoking…', exact: true })
       await busyBtn.waitFor({ state: 'visible' })
       const busyFocus = await readFocus(page)
@@ -151,14 +175,17 @@ async function runScenario(browser, base, spec) {
 
     console.log(`PASS ${name} -> ${after.tag} ${after.dataId ?? after.text}`)
   } finally {
+    closed = true
     gate?.resolve()
+    deleteStarted?.resolve()
+    await page?.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
     await context.close()
   }
 }
 
 const server = await preview({ root: fileURLToPath(new URL('..', import.meta.url)), preview: { host: '127.0.0.1', port: 0 } })
 const base = `http://127.0.0.1:${server.httpServer.address().port}`
-const browser = await chromium.launch()
+let browser
 const failures = []
 const desktop = { width: 1440, height: 900 }
 const phone = { width: 390, height: 844 }
@@ -258,6 +285,7 @@ const scenarios = [
 ]
 
 try {
+  browser = await chromium.launch()
   for (const scenario of scenarios) {
     try {
       await runScenario(browser, base, scenario)
@@ -266,7 +294,7 @@ try {
     }
   }
 } finally {
-  await browser.close()
+  await browser?.close()
   await server.close()
 }
 
