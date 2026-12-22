@@ -1986,35 +1986,87 @@ def test_hold_delays_the_claim_and_its_timer_rechecks(tmp_path):
     async def test(peer, path):
         await open_root(peer, path, await MainThread.open())
         main = await MainThread.open()
-        seen, until = [], []
-        sent = asyncio.Event()
-        clock = asyncio.get_running_loop().time
+        seen = []
+        # 1st check: long hold while typing is active (never expires on its own).
+        # 2nd check (after local wake, e.g. typing stop): short timer to verify
+        #   that `_hold_timer` itself wakes the runner for a recheck.
+        # 3rd check (after timer fires): eligible (0), claim occurs once.
+        delays = iter([30.0, 0.01, 0.0])
+        checked, idle, sent = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def wait_event(event, label):
+            try:
+                await within(event.wait())
+            except TimeoutError as exc:
+                raise AssertionError(
+                    f"timed out waiting for {label}; seen={seen!r}, sends={peer.sends!r}"
+                ) from exc
 
         def hold(queued):
-            # Hold the first queued event 0.3 s from its first check, however
-            # often the runner rechecks in between.
             seen.append([item["preview"] for item in queued])
-            until.append(until[0] if until else clock() + 0.3)
-            return max(0, until[0] - clock())
+            delay = next(delays, 0.0)
+            checked.set()
+            return delay
 
         runner = runner_for(main, path, hold=hold)
-        peer.on_send = lambda _: sent.set()
+        wait = runner._wait_while_idle
+
+        async def wait_while_idle(*args):
+            idle.set()
+            return await wait(*args)
+
+        runner._wait_while_idle = wait_while_idle
+
+        def on_send(_):
+            idle.clear()
+            sent.set()
+
+        peer.on_send = on_send
         task = asyncio.create_task(runner.run(asyncio.Event()))
         try:
-            await asyncio.wait_for(runner.attached.wait(), 10)
-            receipt = await asyncio.wait_for(runner.enqueue(inbound("held")), 10)
-            await asyncio.sleep(0.1)
-            assert peer.sends == [] and seen[-1] == ["input held"]
-            assert (await main.queue())["queue"][0]["state"] == "queued"
-            await asyncio.wait_for(sent.wait(), 10)  # the timer woke the recheck
+            await wait_event(idle, "runner initial idle")
+            assert runner.attached.is_set()
+            idle.clear()
+            checked.clear()
+
+            receipt = await within(runner.enqueue(inbound("held", channel="imessage")))
+            await wait_event(checked, "initial hold check")
+            await wait_event(idle, "runner idle while held")
+
+            first_timer = runner._hold_timer
+            assert first_timer is not None and not first_timer.cancelled(), (
+                "runner should arm a hold timer while the queued iMessage is held"
+            )
+            assert seen == [["input held"]]
+            assert peer.sends == []
+            assert await main.active() is None
+            assert [
+                (item["event_id"], item["state"])
+                for item in (await main.queue())["queue"]
+            ] == [(receipt.id, "queued")]
+
+            # A local wake (such as a typing-stop recheck) cancels the prior
+            # timer and rechecks `hold`; the new short timer then wakes the
+            # runner again so the event becomes eligible and is claimed once.
+            checked.clear()
+            runner.wake.set()
+            await wait_event(checked, "local-wake hold recheck")
+            assert first_timer.cancelled(), (
+                "recheck after local wake should cancel the superseded hold timer"
+            )
+
+            await wait_event(sent, "timer-woken claim and send")
+            await wait_event(idle, "runner idle after send")
             assert peer.sends == [receipt.delivery_id]
-            assert clock() >= until[0] and seen[-1] == ["input held"]
+            assert seen == [["input held"]] * 3
+            assert await main.active() is None
+            assert (await main.queue())["queue"] == []
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         await assert_runner_closed(peer, runner)
 
-    run_peer(tmp_path, test, MainPeer)
+    run_peer(tmp_path, test, MainPeer, hang_guard=30)
 
 
 def test_a_held_text_is_sent_with_its_follow_up_as_one_delivery(tmp_path):
@@ -2024,23 +2076,42 @@ def test_a_held_text_is_sent_with_its_follow_up_as_one_delivery(tmp_path):
     async def test(peer, path):
         await open_root(peer, path, await MainThread.open())
         main = await MainThread.open()
-        sent = asyncio.Event()
+        checked, idle, sent = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
         def hold(queued):
+            checked.set()
             return 30 if len(queued) == 1 else 0
 
         runner = runner_for(main, path, hold=hold)
-        peer.on_send = lambda _: sent.set()
+        wait = runner._wait_while_idle
+
+        async def wait_while_idle(*args):
+            idle.set()
+            return await wait(*args)
+
+        runner._wait_while_idle = wait_while_idle
+
+        def on_send(_):
+            idle.clear()
+            sent.set()
+
+        peer.on_send = on_send
         task = asyncio.create_task(runner.run(asyncio.Event()))
         try:
-            await asyncio.wait_for(runner.attached.wait(), 10)
+            await within(idle.wait())
+            assert runner.attached.is_set()
+            idle.clear()
+            checked.clear()
+
             text = partial(inbound, channel="imessage")
-            first = await asyncio.wait_for(runner.enqueue(text("one")), 10)
-            await asyncio.sleep(0.1)
+            first = await within(runner.enqueue(text("one")))
+            await within(checked.wait())
+            await within(idle.wait())
             assert peer.sends == []
-            second = await asyncio.wait_for(runner.enqueue(text("two", stamp=1)), 10)
-            await asyncio.wait_for(sent.wait(), 10)
-            await asyncio.sleep(0.1)
+
+            second = await within(runner.enqueue(text("two", stamp=1)))
+            await within(sent.wait())
+            await within(idle.wait())
             assert peer.sends == [first.delivery_id]
             send = next(p for m, p in peer.calls if m == "send")
             assert send["text"].splitlines() == [
