@@ -303,7 +303,7 @@ _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS main_thread_aborts (
         event_id TEXT PRIMARY KEY REFERENCES main_thread_events(id), requested_by TEXT
     )""",
-    # A text joined to a held head's turn at its claim (state 'joined'): it ends
+    # A text joined to its head's turn at claim (state 'joined'): it ends
     # with the head, with the same terminal.
     """CREATE TABLE IF NOT EXISTS main_thread_joins (
         event_id TEXT PRIMARY KEY REFERENCES main_thread_events(id),
@@ -1248,10 +1248,11 @@ class MainThread:
 
         return await self._db(write, write=True)
 
-    async def claim_next(self, *, join=None):
-        """Claim the head of the queue. When the head is `join` (a held text),
-        the texts of its chat queued right behind it join its turn: one
-        delivery, recorded here, so a restart resumes the same set."""
+    async def claim_next(self):
+        """Claim the head of the queue. When the head is an iMessage text
+        (not a tapback), all consecutive queued texts of its chat right behind
+        it join its turn in the same transaction: one delivery, recorded here,
+        so a restart resumes the same set."""
 
         def write(db):
             if active := _active(db):
@@ -1264,22 +1265,38 @@ class MainThread:
             ).fetchone()
             if row is None:
                 return None
-            if row[0] == join:
-                for event in _join_run(db, join):
-                    db.execute(
-                        "UPDATE main_thread_events SET state='joined' WHERE id=?",
-                        (event,),
-                    )
-                    db.execute(
-                        "INSERT INTO main_thread_joins VALUES (?,?)", (event, join)
-                    )
+            head = row[0]
+            for event in _join_run(db, head):
+                db.execute(
+                    "UPDATE main_thread_events SET state='joined' WHERE id=?",
+                    (event,),
+                )
+                db.execute("INSERT INTO main_thread_joins VALUES (?,?)", (event, head))
             return _active(db)
 
         return await self._db(write, write=True)
 
-    async def join_run(self, head):
-        """The events that claim_next(join=head) would join now."""
-        return await self._db(lambda db: _join_run(db, head))
+    async def will_join(self, event_id: str) -> bool:
+        """True if `event_id` is already joined to a turn, or is queued in the
+        contiguous same-chat non-tapback run behind the oldest queued iMessage
+        text head while no event is active. Read-only, in one transaction."""
+
+        def read(db):
+            if db.execute(
+                "SELECT 1 FROM main_thread_joins WHERE event_id=?", (event_id,)
+            ).fetchone():
+                return True
+            if _active(db) is not None:
+                return False
+            head = db.execute(
+                """SELECT id FROM main_thread_events WHERE state='queued'
+                ORDER BY sent_at,seq LIMIT 1"""
+            ).fetchone()
+            if head is None or head[0] == event_id:
+                return False
+            return event_id in _join_run(db, head[0])
+
+        return await self._db(read)
 
     async def cancel(self, event_id, *, channel, external_thread=None, expect):
         """Cancel a queued event or durably request an abort of the active one.
@@ -1345,6 +1362,36 @@ class MainThread:
                     item["position"] = None
                     active = item
             return {"queue": queued, "active": active}
+
+        return await self._db(read)
+
+    async def dispatch_queue(self):
+        """Queued events in dispatch order, with channel thread for hold grouping.
+
+        Internal to the runner and channel hold check; never returned to the web API.
+        """
+
+        def read(db):
+            items = []
+            for position, row in enumerate(
+                db.execute(
+                    """SELECT e.id AS event_id,e.channel,e.external_thread,e.state,
+                    substr(e.text,1,120) AS preview,e.sent_at,
+                    a.event_id IS NOT NULL AS abort_requested,
+                    substr(e.external_message_id,1,?)=? AS tapback
+                FROM main_thread_events e LEFT JOIN main_thread_aborts a ON a.event_id=e.id
+                WHERE e.state='queued'
+                ORDER BY e.sent_at,e.seq""",
+                    (len(EVENT_PREFIX), EVENT_PREFIX),
+                ),
+                start=1,
+            ):
+                item = dict(row)
+                item["abort_requested"] = bool(item["abort_requested"])
+                item["tapback"] = bool(item["tapback"])
+                item["position"] = position
+                items.append(item)
+            return items
 
         return await self._db(read)
 

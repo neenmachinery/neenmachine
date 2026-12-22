@@ -502,8 +502,10 @@ def test_joined_texts_are_one_turn_through_stop_restart_and_replay():
         follow = await main.enqueue(inbound("follow", stamp=1, channel="imessage"))
         web = await main.enqueue(inbound("web", stamp=2))
         later = await main.enqueue(inbound("later", stamp=3, channel="imessage"))
-        assert await main.join_run(head.id) == [follow.id]  # a web event ends it
-        claimed = await main.claim_next(join=head.id)
+        assert await main.will_join(follow.id) is True  # a web event ends it
+        assert await main.will_join(web.id) is False
+        assert await main.will_join(later.id) is False
+        claimed = await main.claim_next()
         assert [event for event, _ in claimed.joined] == [follow.id]
         assert claimed.delivery_id == head.delivery_id
         assert claimed.text.splitlines() == [
@@ -517,7 +519,7 @@ def test_joined_texts_are_one_turn_through_stop_restart_and_replay():
         # A restart reads the same turn; a second claim joins nothing new.
         main = await MainThread.open()
         assert await main.active() == claimed
-        assert await main.claim_next(join=head.id) == claimed
+        assert await main.claim_next() == claimed
         # A joined text cannot be cancelled alone; stopping it stops the turn.
         with pytest.raises(StopRefused):
             await main.cancel(
@@ -549,12 +551,12 @@ def test_joined_texts_are_one_turn_through_stop_restart_and_replay():
             follow
         )
         # The next claim is the web event alone: it was never joined.
-        assert (await main.claim_next(join=web.id)).joined == ()
+        assert (await main.claim_next()).joined == ()
 
     asyncio.run(asyncio.wait_for(check(), 10))
 
 
-def test_joined_texts_complete_with_one_reply_and_unheld_claims_join_nothing():
+def test_joined_texts_complete_with_one_reply_and_other_chat_never_joins():
     async def check():
         main = await MainThread.open()
         await bind_fixture(main)
@@ -563,7 +565,7 @@ def test_joined_texts_complete_with_one_reply_and_unheld_claims_join_nothing():
         other = await main.enqueue(
             inbound("other", stamp=2, channel="imessage", route="other")
         )
-        await main.claim_next(join=head.id)
+        await main.claim_next()
         await main.transition(head.id, "running")
         await main.add_message("answer", None, [])  # the turn's message() call
         turn = ReplayTurn("t1", "completed", head.delivery_id, (("r", "answer"),))
@@ -576,10 +578,218 @@ def test_joined_texts_complete_with_one_reply_and_unheld_claims_join_nothing():
         assert not rows("SELECT * FROM main_thread_outbound")
         texted = rows("SELECT event_id,text FROM main_thread_messages")
         assert texted == [{"event_id": head.id, "text": "answer"}]
-        # Without a held head, a claim takes one event.
+        # A text from another chat behind the head is not joined.
         later = await main.enqueue(inbound("later", stamp=3, channel="imessage"))
         assert (await main.claim_next()).joined == ()
         assert (await main.queue())["queue"][0]["event_id"] == later.id
         assert (await main.active()).id == other.id
+
+    asyncio.run(asyncio.wait_for(check(), 10))
+
+
+def test_claim_joins_consecutive_imessage_texts_without_hold():
+    """NM-283 S1: claim_next unconditionally joins consecutive queued same-chat
+    non-tapback iMessage texts and stops at web, host, other-chat, or tapback
+    boundaries."""
+
+    async def check():
+        main = await MainThread.open()
+        await bind_fixture(main)
+        head = await main.enqueue(inbound("first", stamp=0, channel="imessage"))
+        second = await main.enqueue(inbound("second", stamp=3, channel="imessage"))
+        third = await main.enqueue(inbound("third", stamp=6, channel="imessage"))
+        web = await main.enqueue(inbound("web", stamp=7, channel="web"))
+        other = await main.enqueue(
+            inbound("other", stamp=8, channel="imessage", route="other-chat")
+        )
+        other2 = await main.enqueue(
+            inbound("other2", stamp=9, channel="imessage", route="other-chat")
+        )
+        tap = await main.enqueue(
+            inbound("tapback-1", stamp=10, channel="imessage", route="other-chat")
+        )
+        after_tap = await main.enqueue(
+            inbound("after-tap", stamp=11, channel="imessage", route="other-chat")
+        )
+        host = await main.enqueue_host_event("watcher", {"ok": True}, "watch:1")
+        # Order host right after after_tap by moving its sent_at, or verify host
+        # boundary directly in a clean run below.
+        assert host.state == "accepted"
+
+        claimed = await main.claim_next()
+        assert claimed.id == head.id
+        stamps = {
+            r["id"]: r["sent_at"]
+            for r in rows("SELECT id, sent_at FROM main_thread_events")
+        }
+        assert claimed.joined == (
+            (second.id, stamps[second.id]),
+            (third.id, stamps[third.id]),
+        )
+        assert claimed.text.splitlines() == [
+            f"[{stamps[head.id]}] input first",
+            f"[{stamps[second.id]}] input second",
+            f"[{stamps[third.id]}] input third",
+        ]
+        assert rows(
+            "SELECT event_id, head_id FROM main_thread_joins ORDER BY rowid"
+        ) == [
+            {"event_id": second.id, "head_id": head.id},
+            {"event_id": third.id, "head_id": head.id},
+        ]
+        states = {
+            r["id"]: r["state"]
+            for r in rows("SELECT id, state FROM main_thread_events")
+        }
+        assert states[head.id] == "dispatching"
+        assert states[second.id] == "joined"
+        assert states[third.id] == "joined"
+        for queued_event in (web, other, other2, tap, after_tap, host):
+            assert states[queued_event.id] == "queued"
+
+        await main.transition(head.id, "running")
+        await main.transition(head.id, "completed", "completed")
+
+        # Web event never joins anything behind it.
+        web_claim = await main.claim_next()
+        assert web_claim.id == web.id and web_claim.joined == ()
+        await main.transition(web.id, "running")
+        await main.transition(web.id, "completed", "completed")
+
+        # Same-chat run on other-chat joins other2, stops at tapback.
+        other_claim = await main.claim_next()
+        assert other_claim.id == other.id
+        assert other_claim.joined == ((other2.id, stamps[other2.id]),)
+        await main.transition(other.id, "running")
+        await main.transition(other.id, "completed", "completed")
+
+        # Tapback head never joins texts behind it.
+        tap_claim = await main.claim_next()
+        assert tap_claim.id == tap.id and tap_claim.joined == ()
+        await main.transition(tap.id, "running")
+        await main.transition(tap.id, "completed", "completed")
+
+        # Text before host event stops at host boundary.
+        later = await main.enqueue(
+            replace(
+                inbound("after-host", channel="imessage", route="other-chat"),
+                sent_at=datetime.now(UTC) + timedelta(seconds=5),
+            )
+        )
+        before_host = await main.claim_next()
+        assert before_host.id == after_tap.id and before_host.joined == ()
+        await main.transition(after_tap.id, "running")
+        await main.transition(after_tap.id, "completed", "completed")
+
+        # Host head never joins text behind it.
+        host_claim = await main.claim_next()
+        assert host_claim.id == host.id and host_claim.joined == ()
+        await main.transition(host.id, "running")
+        await main.transition(host.id, "completed", "completed")
+
+        last_claim = await main.claim_next()
+        assert last_claim.id == later.id and last_claim.joined == ()
+
+        assert not hasattr(main, "join_run")
+
+    asyncio.run(asyncio.wait_for(check(), 10))
+
+
+def test_will_join_is_read_only_and_matches_claim_boundaries():
+    """NM-283 S1: will_join is read-only and matches claim_next boundaries,
+    existing joins, and active-head separation."""
+
+    async def check():
+        main = await MainThread.open()
+        await bind_fixture(main)
+        head = await main.enqueue(inbound("h", stamp=0, channel="imessage"))
+        f1 = await main.enqueue(inbound("f1", stamp=3, channel="imessage"))
+        f2 = await main.enqueue(inbound("f2", stamp=6, channel="imessage"))
+        other = await main.enqueue(
+            inbound("other", stamp=7, channel="imessage", route="other-chat")
+        )
+        after_other = await main.enqueue(
+            inbound("after-other", stamp=8, channel="imessage")
+        )
+
+        before_events = rows("SELECT id, state FROM main_thread_events ORDER BY seq")
+        before_joins = rows("SELECT event_id, head_id FROM main_thread_joins")
+
+        assert await main.will_join(head.id) is False
+        assert await main.will_join(f1.id) is True
+        assert await main.will_join(f2.id) is True
+        assert await main.will_join(other.id) is False
+        assert await main.will_join(after_other.id) is False
+        assert await main.will_join("unknown-event-id") is False
+
+        # Strictly read-only: no claim, join, or mutation.
+        assert rows("SELECT id, state FROM main_thread_events ORDER BY seq") == (
+            before_events
+        )
+        assert rows("SELECT event_id, head_id FROM main_thread_joins") == before_joins
+
+        # Once claimed, joined events still report True, while queued events
+        # behind the active head report False (even same-chat behind another
+        # queued event).
+        claimed = await main.claim_next()
+        assert claimed.id == head.id
+        other_follow = await main.enqueue(
+            inbound("other-follow", stamp=9, channel="imessage", route="other-chat")
+        )
+        assert await main.will_join(f1.id) is True
+        assert await main.will_join(f2.id) is True
+        assert await main.will_join(head.id) is False
+        assert await main.will_join(other.id) is False
+        assert await main.will_join(other_follow.id) is False
+        assert await main.will_join(after_other.id) is False
+
+        # Remains True while running and after completion.
+        await main.transition(head.id, "running")
+        assert await main.will_join(f1.id) is True
+        assert await main.will_join(other.id) is False
+        await main.transition(head.id, "completed", "completed")
+        assert await main.will_join(f1.id) is True
+
+        # With active cleared, other-chat head is followed by after_other (different chat)
+        # so after_other does not join, and other_follow is after that boundary.
+        assert await main.will_join(other.id) is False
+        assert await main.will_join(after_other.id) is False
+        assert await main.will_join(other_follow.id) is False
+
+        # Tapback boundary and tapback head never join.
+        await main.cancel(
+            other.id, channel="imessage", external_thread="other-chat", expect="queued"
+        )
+        await main.cancel(
+            other_follow.id,
+            channel="imessage",
+            external_thread="other-chat",
+            expect="queued",
+        )
+        tap = await main.enqueue(inbound("tapback-9", stamp=10, channel="imessage"))
+        behind_tap = await main.enqueue(
+            inbound("behind-tap", stamp=11, channel="imessage")
+        )
+        assert await main.will_join(after_other.id) is False
+        assert await main.will_join(tap.id) is False
+        assert await main.will_join(behind_tap.id) is False
+        assert await main.will_join(other.id) is False  # cancelled / non-queued
+
+        # Web head never joins iMessage follow-up.
+        await main.cancel(
+            after_other.id, channel="imessage", external_thread="owner", expect="queued"
+        )
+        await main.cancel(
+            tap.id, channel="imessage", external_thread="owner", expect="queued"
+        )
+        await main.cancel(
+            behind_tap.id, channel="imessage", external_thread="owner", expect="queued"
+        )
+        web = await main.enqueue(inbound("web-head", stamp=12, channel="web"))
+        behind_web = await main.enqueue(
+            inbound("behind-web", stamp=13, channel="imessage")
+        )
+        assert await main.will_join(web.id) is False
+        assert await main.will_join(behind_web.id) is False
 
     asyncio.run(asyncio.wait_for(check(), 10))
