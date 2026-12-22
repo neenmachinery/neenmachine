@@ -151,8 +151,8 @@ export function requireSaved(expected: boolean) {
 }
 
 type ArcFields = { title: string; description: string; status: ArcStatus }
-export function ArcForm({ arc, project, busy, error, formRef, onSubmit, onCancel, onSaved }: {
-  arc?: Arc; project: Project; busy?: boolean; error?: ReactNode; formRef?: RefObject<HTMLFormElement | null>
+export function ArcForm({ arc, project, busy, gone, error, formRef, onSubmit, onCancel, onSaved }: {
+  arc?: Arc; project: Project; busy?: boolean; gone?: boolean; error?: ReactNode; formRef?: RefObject<HTMLFormElement | null>
   onSubmit?: (fields: ArcFields, clear: () => void) => void; onCancel?: () => void; onSaved?: (arc: Arc) => void
 }) {
   const writes = useWrites('arc', () => {}, project.key)
@@ -164,7 +164,7 @@ export function ArcForm({ arc, project, busy, error, formRef, onSubmit, onCancel
     event.preventDefault()
     const form = new FormData(event.currentTarget)
     const fields = { title: form.get('title') as string, description, status: form.get('status') as ArcStatus }
-    if (pending || draft.stale) return
+    if (gone || pending || draft.stale) return
     const confirmed = draft.submitted()
     if (onSubmit) return onSubmit(fields, confirmed)
     void writes.run(async () => {
@@ -194,7 +194,7 @@ export function ArcForm({ arc, project, busy, error, formRef, onSubmit, onCancel
     </fieldset>
     <div ref={footer} className="grid min-w-0 gap-[16px] scroll-mb-4">
       <p className="form-error m-0 min-w-0 wrap-anywhere text-(length:--text-2xs) text-danger empty:hidden" role="alert">{activeError}</p>
-      <div className="flex items-center gap-3"><Button type="submit" className="primary" busy={pending} disabled={!!draft.stale}>{pending ? 'saving…' : arc ? 'save' : 'create arc'}</Button>
+      <div className="flex items-center gap-3"><Button type="submit" className="primary" busy={pending} disabled={gone || !!draft.stale}>{pending ? 'saving…' : arc ? 'save' : 'create arc'}</Button>
         {onCancel && !draft.stale && <Button type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}</div>
     </div>
   </form>
@@ -238,8 +238,8 @@ export function DeleteProject({ project, onClose, onDeleted, onChanged }: { proj
 }
 
 // Create (no `project`) or edit a project. The key is fixed once created.
-export function ProjectForm({ project, busy, error, formRef, onSubmit, onCancel, onSaved }: {
-  project?: Project; busy?: boolean; error?: ReactNode; formRef?: RefObject<HTMLFormElement | null>
+export function ProjectForm({ project, busy, gone, error, formRef, onSubmit, onCancel, onSaved }: {
+  project?: Project; busy?: boolean; gone?: boolean; error?: ReactNode; formRef?: RefObject<HTMLFormElement | null>
   onSubmit?: (fields: { name: string; description: string }, clear: () => void) => void; onCancel?: () => void; onSaved?: (project: Project) => void
 }) {
   // Create runs its own request; edit hands the fields to the panel, which owns the version.
@@ -250,7 +250,7 @@ export function ProjectForm({ project, busy, error, formRef, onSubmit, onCancel,
     event.preventDefault()
     const form = new FormData(event.currentTarget)
     const fields = { name: form.get('name') as string, description: form.get('description') as string }
-    if (pending || draft.stale) return
+    if (gone || pending || draft.stale) return
     const confirmed = draft.submitted()
     if (onSubmit) return onSubmit(fields, confirmed)
     void writes.run(async () => {
@@ -288,7 +288,7 @@ export function ProjectForm({ project, busy, error, formRef, onSubmit, onCancel,
       <div ref={footer} className="grid min-w-0 gap-[16px] scroll-mb-4">
         <p className="form-error m-0 min-w-0 wrap-anywhere text-(length:--text-2xs) text-danger empty:hidden" role="alert">{activeError}</p>
         <div className="flex items-center gap-3">
-          <Button type="submit" className="primary" busy={pending} disabled={!!draft.stale}>{pending ? 'saving…' : project ? 'save' : 'create project'}</Button>
+          <Button type="submit" className="primary" busy={pending} disabled={gone || !!draft.stale}>{pending ? 'saving…' : project ? 'save' : 'create project'}</Button>
           {onCancel && !draft.stale && <Button type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}
         </div>
       </div>
@@ -429,8 +429,8 @@ export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, 
 // ---- docs
 
 // Create (in `project`) or edit a doc: a title and a markdown body with a preview.
-export function DocForm({ doc, project, busy, error, formRef, onSubmit, onCancel, onSaved }: {
-  doc?: Doc; project?: string; busy?: boolean; error?: ReactNode; formRef?: RefObject<HTMLFormElement | null>
+export function DocForm({ doc, project, busy, gone, error, formRef, onSubmit, onCancel, onSaved }: {
+  doc?: Doc; project?: string; busy?: boolean; gone?: boolean; error?: ReactNode; formRef?: RefObject<HTMLFormElement | null>
   onSubmit?: (fields: { title: string; body: string }, clear: () => void) => void; onCancel?: () => void; onSaved?: (doc: Doc) => void
 }) {
   const writes = useWrites('doc', () => {}, project ?? '')
@@ -440,7 +440,7 @@ export function DocForm({ doc, project, busy, error, formRef, onSubmit, onCancel
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const fields = { title: new FormData(event.currentTarget).get('title') as string, body }
-    if (pending || draft.stale) return
+    if (gone || pending || draft.stale) return
     const confirmed = draft.submitted()
     if (onSubmit) return onSubmit(fields, confirmed)
     void writes.run(async () => {
@@ -477,7 +477,7 @@ export function DocForm({ doc, project, busy, error, formRef, onSubmit, onCancel
       <div ref={footer} className="grid min-w-0 gap-[16px] scroll-mb-4">
         <p className="form-error m-0 min-w-0 wrap-anywhere text-(length:--text-2xs) text-danger empty:hidden" role="alert">{activeError}</p>
         <div className="flex items-center gap-3">
-          <Button type="submit" className="primary" busy={pending} disabled={!!draft.stale}>{pending ? 'saving…' : doc ? 'save' : 'create doc'}</Button>
+          <Button type="submit" className="primary" busy={pending} disabled={gone || !!draft.stale}>{pending ? 'saving…' : doc ? 'save' : 'create doc'}</Button>
           {onCancel && !draft.stale && <Button type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}
         </div>
       </div>

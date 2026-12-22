@@ -206,13 +206,35 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         // The browser logs the expected 404 reads of the missing tickets; nothing else here may fail.
         errors.splice(before404, Infinity, ...errors.slice(before404).filter(error => !/status of 404/.test(error)))
 
-        // An arc: its ticket shows unassigned, focus goes to the arcs list, undo reconnects it and focuses its row.
+        // A doc and an arc trashed elsewhere while their panels show also transition honestly to "in trash",
+        // and recover cleanly when restored externally.
+        const elsewhereDoc = docs['first doc']
+        await go(`${base}${docList}&id=${elsewhereDoc.id}`)
+        await trashButton.waitFor()
+        await tasks(`/docs/${elsewhereDoc.id}?updated_at=${encodeURIComponent(elsewhereDoc.updated_at)}`, 'DELETE')
+        await panel.getByText('this doc was moved to trash. restore it from trash.', { exact: true }).waitFor({ timeout: 8000 })
+        assert.equal(await panel.locator('.event-kind').textContent(), 'in trash', `${mode}: heading for a doc trashed elsewhere`)
+        await page.locator(`main .rows [data-id="${elsewhereDoc.id}"]`).waitFor({ state: 'detached', timeout: 8000 })
+        await tasks(`/trash/${(await lastBatch('doc', elsewhereDoc.id)).id}/restore`, 'POST')
+        await panel.getByRole('heading', { name: elsewhereDoc.title, exact: true }).waitFor({ timeout: 8000 })
+
         const project = `/tasks?view=projects&id=${f.key}`
+        await go(`${base}${project}&arc=${f.arc.id}`)
+        await trashButton.waitFor()
+        await tasks(`/arcs/${f.arc.id}?version=${(await tasks(`/arcs/${f.arc.id}`)).version}`, 'DELETE')
+        await panel.getByText('this arc was moved to trash. restore it from trash.', { exact: true }).waitFor({ timeout: 8000 })
+        assert.equal(await panel.locator('.event-kind').textContent(), 'in trash', `${mode}: heading for an arc trashed elsewhere`)
+        await tasks(`/trash/${(await lastBatch('arc', f.arc.id)).id}/restore`, 'POST')
+        await panel.getByRole('heading', { name: f.arc.title, exact: true }).waitFor({ timeout: 8000 })
+
+        // An arc: its ticket shows unassigned, project header count agrees with empty section, focus goes to the arcs list, undo reconnects it and focuses its row.
         await go(`${base}${project}&arc=${f.arc.id}`)
         await target(trashButton)
         await press(trashButton)
         await page.waitForURL(url => !url.searchParams.has('arc'))
         await page.getByText('no arcs yet.', { exact: true }).waitFor()
+        await panel.getByText('0 arcs', { exact: true }).waitFor()
+        assert.equal(await panel.getByText('1 arc', { exact: true }).count(), 0, `${mode}: stale 1 arc count beside no arcs yet`)
         await focusedAt('main .tasks-section-heading h3', 'arc delete')
         const arcEntry = await lastBatch('arc', f.arc.id)
         assert.equal((await tasks(`/tickets/${f.assigned.key}`)).arc, null)
@@ -222,6 +244,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await undo('moved arc “orchard arc” to trash.', 'arc')
         const arcRow = `main a[data-panel-opener="arc-${f.arc.id}"]`
         await page.locator(arcRow).waitFor()
+        await panel.getByText('1 arc', { exact: true }).waitFor()
         await focusedAt(arcRow, 'arc undo')
         assert.equal((await tasks(`/tickets/${f.assigned.key}`)).arc.id, f.arc.id)
         await go(`${base}${project}&arc=${f.arc.id}`)
