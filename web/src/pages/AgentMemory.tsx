@@ -19,10 +19,12 @@ import {
   type MemoryPrompt, type MemorySource, type MemoryVersion, type MemoryVersionDetail, readMemory, readMemoryEntry,
   readMemoryLog, readMemoryPrompt, readMemoryVersion,
 } from './agentMainApi'
+import { AgentPeople } from './AgentPeople'
+import { type MemoryView, memoryUrl, parseMemoryView } from './agentPeopleLogic'
 
-type View = 'saved' | 'pipeline'
-const views: { value: View; label: string }[] = [
+const views: { value: MemoryView; label: string }[] = [
   { value: 'saved', label: 'saved' },
+  { value: 'people', label: 'people' },
   { value: 'pipeline', label: 'pipeline' },
 ]
 
@@ -758,12 +760,25 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
   const navigate = useNavigate()
   const navType = useNavigationType()
   const requested = params.get('memory')
-  const view: View = requested === 'pipeline' || requested === 'log' || requested === 'prompt' ? 'pipeline' : 'saved'
+  const view: MemoryView = parseMemoryView(params)
+  const targetGroup = view === 'saved' ? params.get('group')?.trim() || null : null
+  const [zetaNeeded, setZetaNeeded] = useState(view !== 'people')
+  const [peopleBusy, setPeopleBusy] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const [detailAttempt, setDetailAttempt] = useState(0)
   const reread = useCallback(() => setAttempt((n) => n + 1), [])
   const bumpDetailAttempt = useCallback(() => setDetailAttempt((n) => n + 1), [])
-  const { value, latest: overview, error, retry, cause } = useRead<MemoryOverview>(readMemory, `memory-${attempt}`)
+  useEffect(() => {
+    if (view !== 'people') setZetaNeeded(true)
+  }, [view])
+  const readOverview = useCallback((signal: AbortSignal) => {
+    if (!zetaNeeded) return new Promise<MemoryOverview>(() => {})
+    return readMemory(signal)
+  }, [zetaNeeded])
+  const { value, latest: overview, error, retry, cause } = useRead<MemoryOverview>(
+    readOverview,
+    zetaNeeded ? `memory-${attempt}` : 'memory-idle',
+  )
 
   const [query, setQuery] = useState('')
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -783,7 +798,8 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
   const kindHeadingRefs = useRef(new Map<string, HTMLHeadingElement>())
   const addButtonRefs = useRef(new Map<string, HTMLButtonElement>())
   const pendingFocusEntryIdRef = useRef<string | null>(null)
-  const prevViewRef = useRef<View>(view)
+  const focusedGroupRef = useRef<string | null>(null)
+  const prevViewRef = useRef<MemoryView>(view)
   const revisionRef = useRef<string | undefined>(undefined)
 
   const noteRevision = (next: string) => { revisionRef.current = next }
@@ -810,14 +826,35 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
   }, [])
   useEffect(home, [home])
 
-  // On history Back/Forward between saved and pipeline, land focus on the heading (WebKit otherwise falls to body).
+  // On history Back/Forward between saved, people, and pipeline, land focus on the heading (WebKit otherwise falls to body).
+  const personParam = params.get('person')
   useEffect(() => {
     if (prevViewRef.current !== view) {
       prevViewRef.current = view
       if (view === 'saved') setUpdatesSettled(false)
-      if (navType === 'POP' && requested !== 'prompt') home()
+      if (navType === 'POP' && requested !== 'prompt' && !targetGroup && !personParam) home()
     }
-  }, [view, navType, requested, home])
+  }, [view, navType, requested, targetGroup, personParam, home])
+
+  // When linked to a specific saved-memory group (e.g. /agent?memory&group=people), focus that group heading once loaded.
+  useEffect(() => {
+    if (view !== 'saved' || !targetGroup) {
+      focusedGroupRef.current = null
+      return
+    }
+    if (!overview || focusedGroupRef.current === targetGroup) return
+    focusedGroupRef.current = targetGroup
+    const frame = requestAnimationFrame(() => {
+      const heading = kindHeadingRefs.current.get(targetGroup)
+      if (heading?.isConnected) {
+        heading.scrollIntoView({ block: 'start' })
+        focusLanding(heading)
+      } else {
+        home()
+      }
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [view, targetGroup, overview, home])
 
   useEffect(() => {
     if (status) statusRef.current?.focus({ preventScroll: true, focusVisible: true } as FocusOptions)
@@ -1004,18 +1041,26 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
     home()
   }
 
-  const switchView = (next: View) => {
+  const switchView = (next: MemoryView) => {
     if (next === view) return
     setStatus(undefined)
-    navigate(next === 'saved' ? '/agent?memory' : '/agent?memory=pipeline')
+    navigate(memoryUrl({ view: next }))
   }
 
-  const showSearch = view === 'saved' && (total > 0 || !!trimmed)
-  const showOverviewReadBanner = error && !!overview && !editor.editing?.reloadError && !editor.adding?.reloadError
+  const openSavedGroup = useCallback((group: 'people' | 'commitments') => {
+    setStatus(undefined)
+    setQuery('')
+    navigate(memoryUrl({ view: 'saved', group }))
+  }, [navigate])
+
+  const showSearch = view === 'saved' && !!overview && (total > 0 || !!trimmed)
+  const showOverviewReadBanner = view !== 'people' && error && !!overview && !editor.editing?.reloadError && !editor.adding?.reloadError
   const overviewReadError = showOverviewReadBanner ? overviewErrorText(cause) : undefined
 
   let body: ReactNode
-  if (error && !overview) {
+  if (view === 'people') {
+    body = <AgentPeople onOpenSavedGroup={openSavedGroup} onBusyChange={setPeopleBusy} home={home} />
+  } else if (error && !overview) {
     const info = overviewErrorText(cause)
     body = <StateMessage role="alert" message={info.message}
       action={info.retryable ? <Button onClick={() => { home(); retry() }}>retry</Button> : undefined} />
@@ -1123,12 +1168,12 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
   const undoSummary = undoing ? versionSummary(undoing) : ''
 
   return <section ref={sectionRef} className="flex min-h-0 flex-1 flex-col" aria-label="memory">
-    <title>memory · main agent · neenmachine</title>
+    <title>{view === 'people' ? 'people · memory · main agent · neenmachine' : 'memory · main agent · neenmachine'}</title>
     <div className="mb-2 shrink-0 max-[700px]:px-gutter">
       <PageHeader title="memory" description="what the agent saves about you on this host."
         action={<Button className="max-[700px]:min-h-target-coarse" onClick={() => navigate('/agent')}>back to main agent</Button>} />
     </div>
-    {overview && <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-line-soft bg-toolbar px-gutter py-1.5 max-[700px]:[&_.segmented_label>span]:hidden">
+    <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-line-soft bg-toolbar px-gutter py-1.5 max-[700px]:[&_.segmented_label>span]:hidden">
       <Segmented label="memory view" name="agent-memory-view" value={view} options={views} onChange={switchView} />
       {showSearch && <div className="flex min-w-0 flex-1 items-center justify-end gap-x-3 max-[700px]:min-w-[10rem] max-[700px]:has-[input:not(:placeholder-shown)]:basis-full">
         <div className="min-w-0 w-64 max-w-full max-[700px]:w-full [&_.search-field]:w-full">
@@ -1141,13 +1186,13 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
       {showSearch && trimmed && <span role="status" aria-live="polite" className="hidden basis-full font-mono text-xs text-muted tabular-nums max-[700px]:block">
         {`${matched} of ${total} ${total === 1 ? 'entry' : 'entries'}`}
       </span>}
-    </div>}
+    </div>
     {overviewReadError && <p role="alert"
       className="m-0 flex min-h-target-pointer shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-line-soft bg-stripe px-gutter py-1.5 font-mono text-sm text-danger">
       <span className="min-w-0 wrap-anywhere">{overviewReadError.message}</span>
       {overviewReadError.retryable && <Button className={actionButtonStyle} onClick={reread}>retry</Button>}
     </p>}
-    {status && <p ref={statusRef} tabIndex={-1} role={status.tone === 'danger' ? 'alert' : 'status'}
+    {view !== 'people' && status && <p ref={statusRef} tabIndex={-1} role={status.tone === 'danger' ? 'alert' : 'status'}
       className={`m-0 flex min-h-target-pointer shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-line-soft bg-stripe px-gutter py-1.5 font-mono text-sm outline-none focus:focus-indicator focus:-outline-offset-2 ${
         status.tone === 'danger' ? 'text-danger' : status.tone === 'warn' ? 'text-orange' : 'text-fg'}`}>
       <span className="min-w-0 wrap-anywhere">{status.text}</span>
@@ -1157,8 +1202,8 @@ export function AgentMemory({ onClose: _onClose }: { onClose?: () => void }) {
       </span>
     </p>}
     <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</p>
-    <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-busy={!error && !value}
-      aria-label={view === 'pipeline' ? 'memory pipeline' : 'saved memory'} tabIndex={0}>
+    <div className="min-h-0 flex-1 overflow-y-auto" role="region" aria-busy={view === 'people' ? peopleBusy : (!error && !value)}
+      aria-label={view === 'pipeline' ? 'memory pipeline' : view === 'people' ? 'people and commitments' : 'saved memory'} tabIndex={0}>
       {body}
     </div>
 

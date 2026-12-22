@@ -592,3 +592,223 @@ export const readImprovementCorrections = (
   signal,
   (body) => list(body?.corrections, isImprovementCorrection) && nullableCount(body.next_before),
 )
+
+// ---- personal manager (NM-267): structured people and commitments in agent.db ------------------------------------
+export const personalSourceChannels = ['web', 'imessage', 'email', 'operator'] as const
+export const commitmentDirections = ['operator_to_person', 'person_to_operator'] as const
+export const commitmentStatuses = ['active', 'completed', 'canceled'] as const
+export type PersonalSourceChannel = typeof personalSourceChannels[number]
+export type CommitmentDirection = typeof commitmentDirections[number]
+export type CommitmentStatus = typeof commitmentStatuses[number]
+
+export type PersonRecord = {
+  id: string
+  display_name: string
+  aliases: string[]
+  birthday_month: number | null
+  birthday_day: number | null
+  birthday_year: number | null
+  last_contact_at: string | null
+  last_contact_source: PersonalSourceChannel | null
+  contact_interval_days: number | null
+  active_commitments: number
+  created_at: string
+  updated_at: string
+  version: number
+}
+
+export type CommitmentRecord = {
+  id: string
+  person_id: string
+  person_name: string
+  direction: CommitmentDirection
+  summary: string
+  due_at: string | null
+  review_on: string | null
+  status: CommitmentStatus
+  source_channel: PersonalSourceChannel
+  source_event_id: string | null
+  completed_at: string | null
+  created_at: string
+  updated_at: string
+  version: number
+}
+
+export type PersonDetail = PersonRecord & {
+  commitments: CommitmentRecord[]
+  commitments_truncated: boolean
+}
+
+export type PeoplePage = {
+  people: PersonRecord[]
+  total: number
+  limit: number
+  offset: number
+  next_offset: number | null
+}
+
+export type CommitmentsPage = {
+  commitments: CommitmentRecord[]
+  total: number
+  limit: number
+  offset: number
+  next_offset: number | null
+}
+
+export type PersonCreateInput = {
+  display_name: string
+  aliases?: string[]
+  birthday_month?: number | null
+  birthday_day?: number | null
+  birthday_year?: number | null
+  last_contact_at?: string | null
+  contact_interval_days?: number | null
+}
+
+export type PersonUpdatePatch = {
+  display_name?: string
+  aliases?: string[]
+  birthday_month?: number | null
+  birthday_day?: number | null
+  birthday_year?: number | null
+  last_contact_at?: string | null
+  contact_interval_days?: number | null
+}
+
+export type CommitmentCreateInput = {
+  person_id: string
+  direction: CommitmentDirection
+  summary: string
+  due_at?: string | null
+  review_on?: string | null
+}
+
+export type CommitmentUpdatePatch = {
+  summary?: string
+  direction?: CommitmentDirection
+  due_at?: string | null
+  review_on?: string | null
+  snooze_days?: number
+  status?: 'canceled'
+}
+
+export type PersonDeleteResult = {
+  deleted: true
+  id: string
+  deleted_commitments: number
+  retained_stores: string[]
+  retention_note: string
+}
+
+export type CommitmentDeleteResult = {
+  deleted: true
+  id: string
+  retained_stores: string[]
+  retention_note: string
+}
+
+const nullableRange = (value: unknown, lo: number, hi: number) =>
+  value === null || (count(value) && value >= lo && value <= hi)
+const isSourceChannel = (value: unknown): value is PersonalSourceChannel =>
+  text(value) && (personalSourceChannels as readonly string[]).includes(value)
+
+const isPerson = (row: any): boolean => text(row?.id) && text(row.display_name)
+  && list(row.aliases, text)
+  && nullableRange(row.birthday_month, 1, 12)
+  && nullableRange(row.birthday_day, 1, 31)
+  && nullableRange(row.birthday_year, 1900, 2100)
+  && nullableText(row.last_contact_at)
+  && (row.last_contact_source === null || isSourceChannel(row.last_contact_source))
+  && nullableRange(row.contact_interval_days, 7, 730)
+  && count(row.active_commitments)
+  && text(row.created_at) && text(row.updated_at) && count(row.version) && row.version >= 1
+
+const isCommitment = (row: any): boolean => text(row?.id) && text(row.person_id)
+  && text(row.person_name)
+  && text(row.direction) && (commitmentDirections as readonly string[]).includes(row.direction)
+  && text(row.summary)
+  && nullableText(row.due_at) && nullableText(row.review_on)
+  && text(row.status) && (commitmentStatuses as readonly string[]).includes(row.status)
+  && isSourceChannel(row.source_channel)
+  && nullableText(row.source_event_id) && nullableText(row.completed_at)
+  && text(row.created_at) && text(row.updated_at) && count(row.version) && row.version >= 1
+
+const isPersonDetail = (body: any, id: string): boolean =>
+  isPerson(body) && body.id === id && list(body.commitments, isCommitment) && flag(body.commitments_truncated)
+
+const peopleRead = <T,>(path: string, signal: AbortSignal, valid: (body: any) => boolean) =>
+  typedRead<T>('/people', path, signal, valid)
+const commitmentsRead = <T,>(path: string, signal: AbortSignal, valid: (body: any) => boolean) =>
+  typedRead<T>('/commitments', path, signal, valid)
+
+export const readPeople = (
+  options: { q?: string; limit?: number; offset?: number } = {},
+  signal: AbortSignal,
+) => peopleRead<PeoplePage>(
+  queryString({ q: options.q, limit: options.limit ?? 100, offset: options.offset }),
+  signal,
+  (body) => list(body?.people, isPerson) && count(body.total) && count(body.limit) && count(body.offset)
+    && nullableCount(body.next_offset),
+)
+
+export const readPerson = (id: string, signal: AbortSignal) =>
+  peopleRead<PersonDetail>(`/${encodeURIComponent(id)}`, signal, (body) => isPersonDetail(body, id))
+
+export const createPerson = (input: PersonCreateInput) =>
+  post<PersonRecord>('/people', 201, isPerson, input)
+
+export const updatePerson = (id: string, expectedVersion: number, patch: PersonUpdatePatch) =>
+  post<PersonRecord>(`/people/${encodeURIComponent(id)}`, 200, (body) => isPerson(body) && body.id === id,
+    { expected_version: expectedVersion, ...patch }, { method: 'PATCH' })
+
+export const deletePerson = (id: string, expectedVersion: number) =>
+  post<PersonDeleteResult>(`/people/${encodeURIComponent(id)}?expected_version=${encodeURIComponent(String(expectedVersion))}`, 200,
+    (body) => body?.deleted === true && body.id === id && count(body.deleted_commitments)
+      && list(body.retained_stores, text) && text(body.retention_note),
+    undefined, { method: 'DELETE' })
+
+export const readCommitments = (
+  options: {
+    person_id?: string
+    status?: CommitmentStatus | 'all'
+    direction?: CommitmentDirection
+    due_before?: string
+    review_before?: string
+    limit?: number
+    offset?: number
+  } = {},
+  signal: AbortSignal,
+) => commitmentsRead<CommitmentsPage>(
+  queryString({
+    person_id: options.person_id,
+    status: options.status,
+    direction: options.direction,
+    due_before: options.due_before,
+    review_before: options.review_before,
+    limit: options.limit ?? 100,
+    offset: options.offset,
+  }),
+  signal,
+  (body) => list(body?.commitments, isCommitment) && count(body.total) && count(body.limit) && count(body.offset)
+    && nullableCount(body.next_offset),
+)
+
+export const readCommitment = (id: string, signal: AbortSignal) =>
+  commitmentsRead<CommitmentRecord>(`/${encodeURIComponent(id)}`, signal, (body) => isCommitment(body) && body.id === id)
+
+export const createCommitment = (input: CommitmentCreateInput) =>
+  post<CommitmentRecord>('/commitments', 201, isCommitment, input)
+
+export const updateCommitment = (id: string, expectedVersion: number, patch: CommitmentUpdatePatch) =>
+  post<CommitmentRecord>(`/commitments/${encodeURIComponent(id)}`, 200, (body) => isCommitment(body) && body.id === id,
+    { expected_version: expectedVersion, ...patch }, { method: 'PATCH' })
+
+export const completeCommitment = (id: string, expectedVersion: number) =>
+  post<CommitmentRecord>(`/commitments/${encodeURIComponent(id)}/complete`, 200,
+    (body) => isCommitment(body) && body.id === id, { expected_version: expectedVersion })
+
+export const deleteCommitment = (id: string, expectedVersion: number) =>
+  post<CommitmentDeleteResult>(`/commitments/${encodeURIComponent(id)}?expected_version=${encodeURIComponent(String(expectedVersion))}`, 200,
+    (body) => body?.deleted === true && body.id === id
+      && list(body.retained_stores, text) && text(body.retention_note),
+    undefined, { method: 'DELETE' })
