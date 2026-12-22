@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 from unicodedata import category, normalize
+from uuid import UUID
 
 from nm_core.cron import schedule_zone
 from nm_core.db import connect, transaction
@@ -1703,13 +1704,42 @@ def prepare_http_change(
     if type(command) is not dict:
         raise _param_error("params", "Command must be an object.")
     translated = _translate_http_local_dates(command)
-    return prepare_change(
+    record_id = _http_create_id(translated)
+    prepared = prepare_change(
         translated,
         expected_version,
         source_channel=source_channel,
         source_event_id=source_event_id,
         now=now,
     )
+    if record_id is not None:
+        prepared.payload["create_id"] = record_id
+    return prepared
+
+
+def _http_create_id(command: dict[str, Any]) -> str | None:
+    if command.get("op") not in ("person.create", "commitment.create"):
+        return None
+    if "create_id" not in command:
+        return None
+    value = command.pop("create_id")
+    try:
+        if type(value) is str and len(value) == 36:
+            parsed = UUID(value)
+            if parsed.version == 4 and str(parsed) == value:
+                return value
+    except ValueError:
+        pass
+    raise _param_error("params.create_id", "create_id must be a canonical UUIDv4.")
+
+
+def _check_create_id(db: Any, table: Literal["people", "commitments"], record_id: str):
+    # Called under BEGIN IMMEDIATE, so a delayed first request and a retry
+    # cannot both create a row. Never overwrite the existing record.
+    if db.execute(f"SELECT 1 FROM {table} WHERE id=?", (record_id,)).fetchone():
+        raise PersonalManagerError(
+            "already_created", "This create already has a record."
+        )
 
 
 def http_query(
@@ -1881,8 +1911,10 @@ def _apply_person_create(
 ) -> dict[str, Any]:
     last_contact_at = payload["last_contact_at"]
     last_contact_source = channel if last_contact_at is not None else None
-    person_id = _new_id("per")
+    person_id = payload.get("create_id") or _new_id("per")
     with closing(connect("agent")) as db, transaction(db, write=True):
+        if "create_id" in payload:
+            _check_create_id(db, "people", person_id)
         if db.execute("SELECT count(*) FROM people").fetchone()[0] >= MAX_PEOPLE:
             raise PersonalManagerError("limit", f"At most {MAX_PEOPLE} people records.")
         db.execute(
@@ -2013,7 +2045,7 @@ def _apply_commitment_create(
     now: datetime,
     at: str,
 ) -> dict[str, Any]:
-    commitment_id = _new_id("cmt")
+    commitment_id = payload.get("create_id") or _new_id("cmt")
     due_at = payload["due_at"]
     review_on = payload["review_on"]
     if due_at is None and review_on is None:
@@ -2022,6 +2054,8 @@ def _apply_commitment_create(
         ).isoformat()
 
     with closing(connect("agent")) as db, transaction(db, write=True):
+        if "create_id" in payload:
+            _check_create_id(db, "commitments", commitment_id)
         if (
             db.execute("SELECT count(*) FROM commitments").fetchone()[0]
             >= MAX_COMMITMENTS
@@ -2358,11 +2392,9 @@ def _due_soon_person_alerts(
                     "days_until": days_until,
                     "person_id": row["id"],
                     "display_name": row["display_name"],
-                    "aliases": aliases,
+                    "alias": aliases[0] if aliases else None,
                     "birthday_month": row["birthday_month"],
                     "birthday_day": row["birthday_day"],
-                    "contact_interval_days": None,
-                    "last_contact_date": None,
                 }
             )
     if row["contact_interval_days"] is not None and row["last_contact_at"] is not None:
@@ -2378,11 +2410,9 @@ def _due_soon_person_alerts(
                     "days_until": days_until,
                     "person_id": row["id"],
                     "display_name": row["display_name"],
-                    "aliases": aliases,
+                    "alias": aliases[0] if aliases else None,
                     "birthday_month": None,
                     "birthday_day": None,
-                    "contact_interval_days": interval,
-                    "last_contact_date": last_date.isoformat(),
                 }
             )
     return alerts
@@ -2424,10 +2454,21 @@ def due_soon(
                FROM people
                WHERE birthday_month IS NOT NULL
                   OR (contact_interval_days IS NOT NULL AND last_contact_at IS NOT NULL)
-               ORDER BY display_name COLLATE NOCASE ASC, id ASC"""
+               """
         ).fetchall()
         commitment_rows = db.execute(
-            f"{_COMMITMENT_SELECT} WHERE c.status='active' {_COMMITMENT_ORDER}"
+            """SELECT c.id, c.person_id, p.display_name AS person_name, c.direction,
+                      c.summary, c.due_at, c.review_on, c.status, c.source_channel,
+                      c.updated_at, c.version, c.created_at
+               FROM commitments c JOIN people p ON p.id=c.person_id
+               WHERE c.status='active'
+                 AND (c.due_at < ? OR (c.due_at IS NULL AND c.review_on <= ?))""",
+            # A conservative UTC cutoff covers every possible host offset. The
+            # exact local date is checked below before including any row.
+            (
+                (today + timedelta(days=9)).isoformat(),
+                (today + timedelta(days=1)).isoformat(),
+            ),
         ).fetchall()
 
     people_alerts: list[dict[str, Any]] = []
@@ -2457,7 +2498,17 @@ def due_soon(
                 row["id"],
             )
             urgent_commitments.append(
-                (sort_key, _enrich_http_commitment(_commitment_view(row), zone))
+                (
+                    sort_key,
+                    _enrich_http_commitment(
+                        {
+                            key: value
+                            for key, value in dict(row).items()
+                            if key != "created_at"
+                        },
+                        zone,
+                    ),
+                )
             )
     urgent_commitments.sort(key=lambda item: item[0])
 

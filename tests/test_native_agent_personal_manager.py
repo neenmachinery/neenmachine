@@ -1586,6 +1586,49 @@ def test_http_personal_writes_refuse_cross_origin():
             assert resp.headers["cache-control"] == "no-store"
 
 
+def test_http_create_id_resolves_uncertain_replay_for_both_record_families(store):
+    async def check():
+        _main, _service, client, _ = await mounted()
+        async with client:
+            person_id = "57640145-0dae-4651-9035-39d40eb52a1c"
+            commitment_id = "bb3db8ec-1e98-4980-9d83-9c8da3be0a45"
+            for path, payload, field in (
+                (
+                    "people",
+                    {"create_id": person_id, "display_name": "Synth Person"},
+                    "display_name",
+                ),
+                (
+                    "commitments",
+                    {
+                        "create_id": commitment_id,
+                        "person_id": person_id,
+                        "direction": "operator_to_person",
+                        "summary": "Send the outline",
+                    },
+                    "summary",
+                ),
+            ):
+                url = f"/agent/api/{path}"
+                target = f"{url}/{payload['create_id']}"
+                assert (await client.get(target)).status_code == 404
+                created = await client.post(url, json=payload)
+                assert created.status_code == 201
+                assert created.json()["id"] == payload["create_id"]
+                # Simulate a retry that follows a 404 seen before the original
+                # POST committed. Neither duplicate nor overwrite is allowed.
+                replay = await client.post(url, json=payload | {field: "Changed Draft"})
+                assert (replay.status_code, replay.json()["code"]) == (
+                    409,
+                    "already_created",
+                )
+                saved = (await client.get(target)).json()
+                assert (saved[field], saved["version"]) == (payload[field], 1)
+                assert (await client.get(url)).json()["total"] == 1
+
+    asyncio.run(within(check()))
+
+
 # --- HTTP host calendar dates, DST, and complete due-soon projection (S4) -----
 
 
@@ -1886,6 +1929,12 @@ def test_http_due_soon_complete_past_100_and_excludes_non_due(store, monkeypatch
         overdue_review["id"],
         due_2d["id"],
     ]
+    assert {"last_contact_date", "contact_interval_days", "aliases"}.isdisjoint(
+        projected["people_alerts"][0]
+    )
+    assert {"source_event_id", "completed_at", "created_at"}.isdisjoint(
+        projected["commitments"][0]
+    )
     blob = json.dumps(projected)
     assert "Person 000" not in blob
     assert "Future dated item 000" not in blob

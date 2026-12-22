@@ -271,9 +271,10 @@ export function PersonDetail({
 
   useEffect(() => {
     if (suppressHeadingFocus) return
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
       if (headingRef.current) focusLanding(headingRef.current)
     })
+    return () => cancelAnimationFrame(frame)
   }, [personId, suppressHeadingFocus])
 
   useEffect(() => {
@@ -426,10 +427,6 @@ export function PersonDetail({
             }}
             onReloaded={patchPerson}
             onUnknownWrite={onRefresh}
-            onOpenExisting={(existing) => {
-              setEditingPerson(false)
-              onOpenPerson(existing.id)
-            }}
             onCancel={() => {
               setEditingPerson(false)
               requestAnimationFrame(() => editPersonBtnRef.current?.focus({ preventScroll: true }))

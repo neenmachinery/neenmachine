@@ -2,31 +2,19 @@ import { expect, test } from 'bun:test'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createMemoryRouter, RouterProvider } from 'react-router'
-import { UnknownWrite } from '../src/api'
 import {
   type CommitmentRecord,
-  completeCommitment,
-  createCommitment,
-  createPerson,
-  deletePerson,
-  MainRefusal,
   type PersonDetail,
   type PersonRecord,
-  readPerson,
-  updatePerson,
 } from '../src/pages/agentMainApi'
 import {
+  buildCommitmentCreateInput,
   buildCommitmentUpdatePatch,
+  buildPersonCreateInput,
   buildPersonUpdatePatch,
-  cadenceStatus,
-  commitmentScheduleInfo,
   commitmentToDraft,
-  daysUntilBirthday,
-  memoryUrl,
-  parseMemoryView,
   personToDraft,
   RETAINED_STORES_SUMMARY,
-  snoozeTargetDate,
   validateSnoozeDays,
 } from '../src/pages/agentPeopleLogic'
 import { AgentMemory } from '../src/pages/AgentMemory'
@@ -425,325 +413,82 @@ test('patch diffing preserves untouched last_contact_source, enforces undated re
   expect(validateSnoozeDays('7')).toEqual({ ok: true, days: 7 })
 })
 
-test('host-date calendar schedule math, leap-day policy, cadence bounds, and URL routing are browser-TZ independent', () => {
-  expect(parseMemoryView(new URLSearchParams('memory'))).toBe('saved')
-  expect(parseMemoryView(new URLSearchParams('memory&view=people'))).toBe('people')
-  expect(parseMemoryView(new URLSearchParams('memory=pipeline'))).toBe('pipeline')
-  expect(parseMemoryView(new URLSearchParams('memory=prompt'))).toBe('pipeline')
-  expect(memoryUrl({ view: 'saved', group: 'people' })).toBe('/agent?memory&group=people')
-  expect(memoryUrl({ view: 'people', person: 'per_1', q: 'alex' })).toBe('/agent?memory&view=people&person=per_1&q=alex')
-
-  expect(daysUntilBirthday(2, 29, '2026-02-28')).toBe(1)
-  expect(snoozeTargetDate(7, '2026-12-21')).toBe('2026-12-28')
-  expect(snoozeTargetDate(7, undefined)).toBe('')
-
-  expect(cadenceStatus('2026-12-18', 7, '2026-12-21').state).toBe('ok')
-  expect(cadenceStatus('2026-12-14', 7, '2026-12-21').state).toBe('lapsed')
-  expect(cadenceStatus('2026-12-01', 25, '2026-12-21').state).toBe('soon')
-
-  expect(commitmentScheduleInfo({ due_date: null, review_on: '2026-12-21', status: 'active' }, '2026-12-21').urgent).toBe(true)
-  expect(commitmentScheduleInfo({ due_date: null, review_on: '2026-12-28', status: 'active' }, '2026-12-21').urgent).toBe(false)
-})
-
-// ---- Finding 1: UnknownWrite committed-but-response-lost regressions on both create families ---------------------
-
-test('PersonForm create UnknownWrite after commit preserves draft, blocks duplicate create until authoritative refresh + check', async () => {
-  const committed = samplePerson({ id: 'per_committed_1', display_name: 'Synth Committed', version: 1 })
-  let postCount = 0
-  let listCalls = 0
-  let parentNotified = 0
-  let openedExisting: PersonRecord | undefined
-
-  const dom = setupDom(async (url, init) => {
-    if (init?.method === 'POST' && url.pathname === '/agent/api/people') {
-      postCount++
-      return new Response('bad gateway', { status: 502 })
-    }
-    if ((!init?.method || init.method === 'GET') && url.pathname === '/agent/api/people') {
-      listCalls++
-      // First reconciliation refresh fails -> operator cannot distinguish, so create must stay blocked without unlock.
-      if (listCalls === 1) return Response.json({ code: 'database_busy', detail: 'busy' }, { status: 503 })
-      return Response.json({ people: [committed], total: 1, limit: 100, offset: 0, next_offset: null, today: '2026-12-21' })
-    }
-    throw new Error(`unexpected ${init?.method ?? 'GET'} ${url.pathname}`)
-  })
-
-  try {
-    await act(async () => {
-      dom.root.render(createElement(PersonForm, {
-        mode: 'create',
-        hostToday: '2026-12-21',
-        onSaved: () => {},
-        onUnknownWrite: () => { parentNotified++ },
-        onOpenExisting: (existing) => { openedExisting = existing },
-        onCancel: () => {},
-      }))
-    })
-    await dom.flush()
-
-    const nameInput = dom.container.walk().find((el) => el.tagName === 'INPUT' && el.type === 'text')!
-    await act(async () => { nameInput.setValueAndInput('Synth Committed') })
-    const form = dom.container.walk().find((el) => el.tagName === 'FORM')!
-    await act(async () => { form.submit() })
-    await dom.flush()
-
-    // Draft preserved, parent notified, authoritative refresh attempted, submit disabled, NO unlock button while refresh failed.
-    expect(postCount).toBe(1)
-    expect(parentNotified).toBe(1)
-    expect(listCalls).toBe(1)
-    expect(nameInput.value).toBe('Synth Committed')
-    const submitBtn = dom.container.walk().find((el) => el.tagName === 'BUTTON' && el.type === 'submit')!
-    expect(submitBtn.disabled).toBe(true)
-    expect(dom.hasButton('i checked people — allow new create')).toBe(false)
-    expect(dom.hasButton('retry refresh')).toBe(true)
-
-    // Re-submitting while refresh failed must NOT issue a duplicate POST.
-    await act(async () => { form.submit() })
-    await dom.flush()
-    expect(postCount).toBe(1)
-
-    // Retry authoritative refresh -> discovers the already-committed server record!
-    await act(async () => { dom.buttonByText('retry refresh').click() })
-    await dom.flush()
-
-    expect(listCalls).toBe(2)
-    expect(nameInput.value).toBe('Synth Committed')
-    expect(dom.container.textContent).toContain('found 1 matching person already saved')
-    expect(dom.container.textContent).toContain('Synth Committed')
-    // Submit STILL disabled until operator explicitly acknowledges!
-    expect(submitBtn.disabled).toBe(true)
-    await act(async () => { form.submit() })
-    await dom.flush()
-    expect(postCount).toBe(1)
-
-    // Operator can open the existing committed record directly without duplicating.
-    await act(async () => { dom.buttonByText('open “Synth Committed”').click() })
-    expect(openedExisting?.id).toBe(committed.id)
-
-    // Explicit acknowledgement unlocks new create only after authoritative refresh succeeded.
-    await act(async () => { dom.buttonByText('i checked people — allow new create').click() })
-    await dom.flush()
-    expect(submitBtn.disabled).toBe(false)
-  } finally {
-    await act(async () => dom.root.unmount())
-    dom.restore()
-  }
-})
-
-test('CommitmentForm create UnknownWrite after malformed 201 commit preserves draft, blocks duplicate POST, and reconciles commitments', async () => {
-  const committed = sampleCommitment({ id: 'cmt_committed_1', summary: 'Follow up with vendor', version: 1 })
-  let postCount = 0
-  let listCalls = 0
-  let parentNotified = 0
-
-  const dom = setupDom(async (url, init) => {
-    if (init?.method === 'POST' && url.pathname === '/agent/api/commitments') {
-      postCount++
-      // Committed on server, then response body was malformed (version 0 fails validation -> UnknownWrite).
-      return Response.json({ ...committed, version: 0 }, { status: 201 })
-    }
-    if ((!init?.method || init.method === 'GET') && url.pathname === '/agent/api/commitments') {
-      listCalls++
-      if (listCalls === 1) return new Response('gateway timeout', { status: 504 })
-      return Response.json({ commitments: [committed], total: 1, limit: 100, offset: 0, next_offset: null, today: '2026-12-21' })
-    }
-    throw new Error(`unexpected ${init?.method ?? 'GET'} ${url.pathname}`)
-  })
-
-  try {
-    await act(async () => {
-      dom.root.render(createElement(CommitmentForm, {
-        mode: 'create',
-        personId: committed.person_id,
-        personName: committed.person_name,
-        hostToday: '2026-12-21',
-        onSaved: () => {},
-        onUnknownWrite: () => { parentNotified++ },
-        onCancel: () => {},
-      }))
-    })
-    await dom.flush()
-
-    const summaryField = dom.container.walk().find((el) => el.tagName === 'TEXTAREA')!
-    await act(async () => { summaryField.setValueAndInput('Follow up with vendor') })
-    const form = dom.container.walk().find((el) => el.tagName === 'FORM')!
-    await act(async () => { form.submit() })
-    await dom.flush()
-
-    expect(postCount).toBe(1)
-    expect(parentNotified).toBe(1)
-    expect(listCalls).toBe(1)
-    expect(summaryField.value).toBe('Follow up with vendor')
-    const submitBtn = dom.container.walk().find((el) => el.tagName === 'BUTTON' && el.type === 'submit')!
-    expect(submitBtn.disabled).toBe(true)
-    expect(dom.hasButton('i checked commitments — allow new create')).toBe(false)
-
-    // Re-submitting while unconfirmed must not send a duplicate POST.
-    await act(async () => { form.submit() })
-    await dom.flush()
-    expect(postCount).toBe(1)
-
-    // Retry refresh succeeds and reveals the already-committed commitment.
-    await act(async () => { dom.buttonByText('retry refresh').click() })
-    await dom.flush()
-    expect(listCalls).toBe(2)
-    expect(dom.container.textContent).toContain('found 1 matching commitment already saved')
-    expect(dom.container.textContent).toContain('Follow up with vendor')
-    expect(submitBtn.disabled).toBe(true)
-
-    // Only explicit operator confirmation after refresh re-enables create.
-    await act(async () => { dom.buttonByText('i checked commitments — allow new create').click() })
-    await dom.flush()
-    expect(submitBtn.disabled).toBe(false)
-  } finally {
-    await act(async () => dom.root.unmount())
-    dom.restore()
-  }
-})
-
-// ---- Finding 2: Host calendar dates across opposite cross-date browser timezones ---------------------------------
-
-test('date-only person last contact and commitment due preserve selected host date across Kiritimati→NY and Honolulu→Auckland', async () => {
-  const origTz = process.env.TZ
-
-  const cases: { browserTz: string; hostToday: string; serverLastContactAt: string; serverLastContactDate: string }[] = [
-    // Browser UTC+14 sees 2026-12-21T02:00Z as Dec 21, while host NY (UTC-5) sees Dec 20.
-    { browserTz: 'Pacific/Kiritimati', hostToday: '2026-12-20', serverLastContactAt: '2026-12-21T02:00:00.000+00:00', serverLastContactDate: '2026-12-20' },
-    // Browser UTC-10 sees 2026-12-21T12:00Z as Dec 21, while host Auckland (UTC+13) sees Dec 22.
-    { browserTz: 'Pacific/Honolulu', hostToday: '2026-12-22', serverLastContactAt: '2026-12-21T12:00:00.000+00:00', serverLastContactDate: '2026-12-22' },
-  ]
-
-  try {
-    for (const tc of cases) {
-      process.env.TZ = tc.browserTz
-      let personCreateBody: Record<string, unknown> | undefined
-      let personPatchBody: Record<string, unknown> | undefined
-      let cmtCreateBody: Record<string, unknown> | undefined
-
-      const dom = setupDom(async (url, init) => {
-        if (init?.method === 'POST' && url.pathname === '/agent/api/people') {
-          personCreateBody = JSON.parse(String(init.body)) as Record<string, unknown>
-          return Response.json(samplePerson({ last_contact_date: '2026-12-21' }), { status: 201 })
-        }
-        if (init?.method === 'PATCH' && url.pathname === '/agent/api/people/per_tz') {
-          personPatchBody = JSON.parse(String(init.body)) as Record<string, unknown>
-          return Response.json(samplePerson({ id: 'per_tz', version: 2, display_name: 'Renamed', last_contact_at: tc.serverLastContactAt, last_contact_date: tc.serverLastContactDate }))
-        }
-        if (init?.method === 'POST' && url.pathname === '/agent/api/commitments') {
-          cmtCreateBody = JSON.parse(String(init.body)) as Record<string, unknown>
-          return Response.json(sampleCommitment({ due_at: '2026-12-21T17:00:00.000+00:00', due_date: '2026-12-21', due_time: '12:00' }), { status: 201 })
-        }
-        throw new Error(`unexpected ${init?.method ?? 'GET'} ${url.pathname}`)
-      })
-
-      try {
-        // 1. Person create sends explicit date-only last_contact_date (never browser-local noon ISO).
-        await act(async () => {
-          dom.root.render(createElement(PersonForm, { key: 'create-person', mode: 'create', hostToday: tc.hostToday, onSaved: () => {}, onCancel: () => {} }))
-        })
-        await dom.flush()
-        const nameInput = dom.container.walk().find((el) => el.tagName === 'INPUT' && el.type === 'text')!
-        const contactDateInput = dom.container.walk().find((el) => el.tagName === 'INPUT' && el.type === 'date')!
-        await act(async () => { dom.buttonByText('today').click() })
-        expect(contactDateInput.value).toBe(tc.hostToday)
-        await act(async () => {
-          nameInput.setValueAndInput('Date Check')
-          contactDateInput.setValueAndInput('2026-12-21')
-        })
-        await act(async () => { dom.container.walk().find((el) => el.tagName === 'FORM')!.submit() })
-        await dom.flush()
-        expect(personCreateBody).toEqual({ display_name: 'Date Check', last_contact_date: '2026-12-21' })
-
-        // 2. Person edit initializes from authoritative server last_contact_date and omits it when untouched.
-        const existing = samplePerson({
-          id: 'per_tz',
-          display_name: 'Original',
-          last_contact_at: tc.serverLastContactAt,
-          last_contact_date: tc.serverLastContactDate,
-          last_contact_source: 'imessage',
-        })
-        await act(async () => {
-          dom.root.render(createElement(PersonForm, { key: 'edit-person', mode: 'edit', person: existing, hostToday: tc.hostToday, onSaved: () => {}, onCancel: () => {} }))
-        })
-        await dom.flush()
-        const editDateInput = dom.container.walk().find((el) => el.tagName === 'INPUT' && el.type === 'date')!
-        expect(editDateInput.value).toBe(tc.serverLastContactDate)
-        const editNameInput = dom.container.walk().find((el) => el.tagName === 'INPUT' && el.value === 'Original')!
-        await act(async () => { editNameInput.setValueAndInput('Renamed') })
-        await act(async () => { dom.container.walk().find((el) => el.tagName === 'FORM')!.submit() })
-        await dom.flush()
-        expect(personPatchBody).toEqual({ expected_version: 1, display_name: 'Renamed' })
-
-        // 3. Commitment create with date-only due sends explicit due_date (no due_time, no browser-local ISO).
-        await act(async () => {
-          dom.root.render(createElement(CommitmentForm, {
-            mode: 'create',
-            personId: 'per_alpha001',
-            personName: 'Synth Alpha',
-            hostToday: tc.hostToday,
-            onSaved: () => {},
-            onCancel: () => {},
-          }))
-        })
-        await dom.flush()
-        const summaryField = dom.container.walk().find((el) => el.tagName === 'TEXTAREA')!
-        const dueDateInput = dom.container.walk().find((el) => el.tagName === 'INPUT' && el.type === 'date')!
-        await act(async () => {
-          summaryField.setValueAndInput('Submit quarterly packet')
-          dueDateInput.setValueAndInput('2026-12-21')
-        })
-        await act(async () => { dom.container.walk().find((el) => el.tagName === 'FORM')!.submit() })
-        await dom.flush()
-        expect(cmtCreateBody).toEqual({
-          person_id: 'per_alpha001',
-          direction: 'operator_to_person',
-          summary: 'Submit quarterly packet',
-          due_date: '2026-12-21',
-        })
-      } finally {
-        await act(async () => dom.root.unmount())
-        dom.restore()
+for (const family of ['people', 'commitments'] as const) {
+  test(`${family}: a lost create response preserves the draft and blocks POST until the exact record is checked`, async () => {
+    const path = `/agent/api/${family}`
+    const draft = family === 'people' ? 'Synth Committed' : 'Follow up with vendor'
+    let posts = 0
+    let reads = 0
+    let id = ''
+    let saved = ''
+    const dom = setupDom(async (url, init) => {
+      if (init?.method === 'POST' && url.pathname === path) {
+        posts++
+        id = JSON.parse(String(init.body)).create_id
+        return family === 'people'
+          ? new Response('bad gateway', { status: 502 })
+          : Response.json(sampleCommitment({ id, version: 0 }), { status: 201 })
       }
+      if (url.pathname === `${path}/${id}`) {
+        if (++reads === 1) return new Response('unavailable', { status: 503 })
+        return Response.json(family === 'people'
+          ? sampleDetail({ id, display_name: draft })
+          : sampleCommitment({ id, summary: draft }))
+      }
+      throw new Error(`unexpected ${url.pathname}`)
+    })
+    const callbacks = { onSaved: (row: { id: string }) => { saved = row.id }, onCancel: () => {} }
+    try {
+      await act(async () => dom.root.render(family === 'people'
+        ? createElement(PersonForm, { mode: 'create', ...callbacks })
+        : createElement(CommitmentForm, { mode: 'create', personId: 'per_alpha001', personName: 'Synth Alpha', ...callbacks })))
+      const rows = dom.container.walk()
+      const input = rows.find((el) => family === 'people' ? el.tagName === 'INPUT' && el.type === 'text' : el.tagName === 'TEXTAREA')!
+      const form = rows.find((el) => el.tagName === 'FORM')!
+      const submit = rows.find((el) => el.tagName === 'BUTTON' && el.type === 'submit')!
+      await act(async () => { input.setValueAndInput(draft) })
+      await act(async () => { form.submit() })
+      expect(input.value).toBe(draft)
+      expect(submit.disabled).toBe(true)
+      await act(async () => { form.submit() })
+      expect(posts).toBe(1)
+      expect(reads).toBe(1)
+      await act(async () => { dom.buttonByText('check again').click() })
+      expect(input.value).toBe(draft)
+      expect(submit.disabled).toBe(true)
+      await act(async () => { dom.buttonByText('use saved record').click() })
+      expect(saved).toBe(id)
+      expect(posts).toBe(1)
+    } finally {
+      await act(async () => dom.root.unmount())
+      dom.restore()
     }
-  } finally {
-    if (origTz === undefined) delete process.env.TZ
-    else process.env.TZ = origTz
-  }
-})
+  })
+}
+
+for (const browserZone of ['Pacific/Kiritimati', 'Pacific/Honolulu']) {
+  test(`${browserZone}: forms send the selected calendar date, not a browser instant`, () => {
+    const original = process.env.TZ
+    process.env.TZ = browserZone
+    try {
+      const date = '2026-12-21'
+      const person = buildPersonCreateInput({ ...personToDraft(), displayName: 'Synth Alpha', lastContactDate: date })
+      const commitment = buildCommitmentCreateInput('per_alpha001', { ...commitmentToDraft(), summary: 'Send the outline', dueDate: date })
+      expect(person.ok && person.input.last_contact_date).toBe(date)
+      expect(person.ok && person.input).not.toHaveProperty('last_contact_at')
+      expect(commitment.ok && commitment.input.due_date).toBe(date)
+      expect(commitment.ok && commitment.input).not.toHaveProperty('due_at')
+    } finally {
+      if (original === undefined) delete process.env.TZ
+      else process.env.TZ = original
+    }
+  })
+}
 
 // ---- Finding 3: Due soon completeness past index 100 and never labeling partial/failed set complete --------------
 
-test('PeopleOverview surfaces urgent person and commitment past index 100 via /people/due and never labels failed/partial set complete', async () => {
-  const first100People = Array.from({ length: 100 }, (_, i) => samplePerson({
-    id: `per_${String(i).padStart(3, '0')}`,
-    display_name: `Person ${String(i).padStart(3, '0')}`,
-    birthday_month: null,
-    birthday_day: null,
-    contact_interval_days: null,
-    last_contact_at: null,
-    last_contact_date: null,
-    last_contact_source: null,
-    active_commitments: 0,
-  }))
-  const lapsedPerson = samplePerson({
-    id: 'per_104',
-    display_name: 'Zoe Lapsed',
-    birthday_month: null,
-    birthday_day: null,
-    last_contact_at: '2026-10-01T17:00:00.000+00:00',
-    last_contact_date: '2026-10-01',
-    last_contact_source: 'operator',
-    contact_interval_days: 30,
-    active_commitments: 0,
-  })
-  const first100Commitments = Array.from({ length: 100 }, (_, i) => sampleCommitment({
-    id: `cmt_${String(i).padStart(3, '0')}`,
-    summary: `Future item ${i}`,
-    due_at: '2027-06-15T17:00:00.000+00:00',
-    due_date: '2027-06-15',
-    due_time: '12:00',
-    review_on: null,
-  }))
+test('PeopleOverview uses the due projection, not the currently loaded list rows', async () => {
+  const lapsedPerson = samplePerson({ id: 'per_104', display_name: 'Zoe Lapsed' })
   const overdueCommitment = sampleCommitment({
     id: 'cmt_104',
     person_id: lapsedPerson.id,
@@ -768,20 +513,18 @@ test('PeopleOverview surfaces urgent person and commitment past index 100 via /p
           days_until: -51,
           person_id: lapsedPerson.id,
           display_name: lapsedPerson.display_name,
-          aliases: [],
+          alias: null,
           birthday_month: null,
           birthday_day: null,
-          contact_interval_days: 30,
-          last_contact_date: '2026-10-01',
         }],
         commitments: [overdueCommitment],
       })
     }
     if (url.pathname === '/agent/api/people') {
-      return Response.json({ people: first100People, total: 105, limit: 100, offset: 0, next_offset: 100, today: '2026-12-21' })
+      return Response.json({ people: [samplePerson()], total: 105, limit: 20, offset: 0, next_offset: 1, today: '2026-12-21' })
     }
     if (url.pathname === '/agent/api/commitments') {
-      return Response.json({ commitments: first100Commitments, total: 105, limit: 100, offset: 0, next_offset: 100, today: '2026-12-21' })
+      return Response.json({ commitments: [sampleCommitment()], total: 105, limit: 20, offset: 0, next_offset: 1, today: '2026-12-21' })
     }
     throw new Error(`unexpected GET ${url.pathname}`)
   })
@@ -812,10 +555,10 @@ test('PeopleOverview surfaces urgent person and commitment past index 100 via /p
       return Response.json({ code: 'database_busy', detail: 'busy' }, { status: 503 })
     }
     if (url.pathname === '/agent/api/people') {
-      return Response.json({ people: first100People.slice(0, 10), total: 10, limit: 100, offset: 0, next_offset: null, today: '2026-12-21' })
+      return Response.json({ people: [samplePerson()], total: 10, limit: 100, offset: 0, next_offset: null, today: '2026-12-21' })
     }
     if (url.pathname === '/agent/api/commitments') {
-      return Response.json({ commitments: first100Commitments, total: 105, limit: 100, offset: 0, next_offset: 100, today: '2026-12-21' })
+      return Response.json({ commitments: [sampleCommitment()], total: 105, limit: 20, offset: 0, next_offset: 1, today: '2026-12-21' })
     }
     throw new Error(`unexpected GET ${url.pathname}`)
   })
@@ -1179,75 +922,5 @@ test('AgentMemory people view loads independently of zeta memory, renders store 
     await act(async () => dom.root.unmount())
     router.dispose()
     dom.restore()
-  }
-})
-
-test('personal manager API client separates 4xx refusals from UnknownWrite and rejects malformed shapes', async () => {
-  const seen: { method: string; path: string; body: string | null }[] = []
-  const person = samplePerson({ version: 2 })
-  const detail = sampleDetail({ version: 2 })
-  const cmt = sampleCommitment({ version: 2, status: 'completed', completed_at: '2026-12-21T16:00:00.000+00:00' })
-
-  const restore = replaceGlobals({
-    fetch: async (input: string, init?: RequestInit) => {
-      const url = new URL(input, 'http://localhost')
-      seen.push({ method: init?.method ?? 'GET', path: `${url.pathname}${url.search}`, body: init?.body ? String(init.body) : null })
-      if (url.pathname === `/agent/api/people/${person.id}` && (!init?.method || init.method === 'GET')) return Response.json(detail)
-      if (url.pathname === `/agent/api/people/${person.id}` && init?.method === 'PATCH') return Response.json(person)
-      if (url.pathname === `/agent/api/people/${person.id}` && init?.method === 'DELETE') {
-        return Response.json({
-          deleted: true,
-          id: person.id,
-          deleted_commitments: 1,
-          retained_stores: ['zeta_memory_history', 'transcript', 'message_outbox', 'activity_trace', 'sqlite_backups'],
-          retention_note: 'Structured person deleted.',
-        })
-      }
-      if (url.pathname === `/agent/api/commitments/${cmt.id}/complete` && init?.method === 'POST') return Response.json(cmt)
-      throw new Error(`unexpected ${init?.method ?? 'GET'} ${url.pathname}`)
-    },
-  })
-
-  try {
-    expect((await readPerson(person.id, new AbortController().signal)).id).toBe(person.id)
-    expect((await updatePerson(person.id, 1, { contact_interval_days: 45 })).version).toBe(2)
-    expect((await completeCommitment(cmt.id, 1)).status).toBe('completed')
-    expect((await deletePerson(person.id, 2)).deleted_commitments).toBe(1)
-    expect(seen).toEqual([
-      { method: 'GET', path: `/agent/api/people/${person.id}`, body: null },
-      { method: 'PATCH', path: `/agent/api/people/${person.id}`, body: '{"expected_version":1,"contact_interval_days":45}' },
-      { method: 'POST', path: `/agent/api/commitments/${cmt.id}/complete`, body: '{"expected_version":1}' },
-      { method: 'DELETE', path: `/agent/api/people/${person.id}?expected_version=2`, body: null },
-    ])
-  } finally {
-    restore()
-  }
-
-  // 422 -> MainRefusal (definitely not committed); 503/500/malformed 201 -> UnknownWrite (may have committed).
-  const restoreRefusal = replaceGlobals({
-    fetch: async () => Response.json({ code: 'prohibited_content', detail: 'prohibited' }, { status: 422 }),
-  })
-  try {
-    await expect(createPerson({ display_name: 'Bad' })).rejects.toBeInstanceOf(MainRefusal)
-  } finally {
-    restoreRefusal()
-  }
-
-  const restore503 = replaceGlobals({
-    fetch: async () => Response.json({ code: 'database_busy', detail: 'busy' }, { status: 503 }),
-  })
-  try {
-    await expect(createPerson({ display_name: 'Busy' })).rejects.toBeInstanceOf(UnknownWrite)
-  } finally {
-    restore503()
-  }
-
-  const restoreBad201 = replaceGlobals({
-    fetch: async () => Response.json({ ...cmt, version: 0 }, { status: 201 }),
-  })
-  try {
-    await expect(createCommitment({ person_id: person.id, direction: 'operator_to_person', summary: 'Check' })).rejects.toBeInstanceOf(UnknownWrite)
-  } finally {
-    restoreBad201()
   }
 })

@@ -485,6 +485,7 @@ _PERSONAL_STATUS = {
     "prohibited_content": 422,
     "not_found": 404,
     "conflict": 409,
+    "already_created": 409,
     "ambiguous_target": 409,
     "invalid_state": 409,
     "limit": 409,
@@ -863,8 +864,10 @@ async def people_due():
 @router.post("/people", status_code=201)
 async def people_create(request: Request):
     body = await _personal_body(request)
-    prepared = personal_manager.prepare_http_change(
-        {"op": "person.create", **body}, source_channel="operator"
+    prepared = await asyncio.to_thread(
+        personal_manager.prepare_http_change,
+        {"op": "person.create", **body},
+        source_channel="operator",
     )
     return await _operator_write(
         request,
@@ -885,8 +888,10 @@ async def people_get(id: str):
 @router.patch("/people/{id}")
 async def people_update(id: str, request: Request):
     body = await _personal_body(request, forbid_id=True)
-    prepared = personal_manager.prepare_http_change(
-        {"op": "person.update", "id": id, **body}, source_channel="operator"
+    prepared = await asyncio.to_thread(
+        personal_manager.prepare_http_change,
+        {"op": "person.update", "id": id, **body},
+        source_channel="operator",
     )
     return await _operator_write(
         request,
@@ -950,8 +955,10 @@ async def commitments_list(
 @router.post("/commitments", status_code=201)
 async def commitments_create(request: Request):
     body = await _personal_body(request)
-    prepared = personal_manager.prepare_http_change(
-        {"op": "commitment.create", **body}, source_channel="operator"
+    prepared = await asyncio.to_thread(
+        personal_manager.prepare_http_change,
+        {"op": "commitment.create", **body},
+        source_channel="operator",
     )
     return await _operator_write(
         request,
@@ -972,8 +979,10 @@ async def commitments_get(id: str):
 @router.patch("/commitments/{id}")
 async def commitments_update(id: str, request: Request):
     body = await _personal_body(request, forbid_id=True)
-    prepared = personal_manager.prepare_http_change(
-        {"op": "commitment.update", "id": id, **body}, source_channel="operator"
+    prepared = await asyncio.to_thread(
+        personal_manager.prepare_http_change,
+        {"op": "commitment.update", "id": id, **body},
+        source_channel="operator",
     )
     return await _operator_write(
         request,

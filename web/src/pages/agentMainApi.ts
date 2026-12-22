@@ -636,9 +636,9 @@ export type CommitmentRecord = {
   review_on: string | null
   status: CommitmentStatus
   source_channel: PersonalSourceChannel
-  source_event_id: string | null
-  completed_at: string | null
-  created_at: string
+  source_event_id?: string | null
+  completed_at?: string | null
+  created_at?: string
   updated_at: string
   version: number
 }
@@ -672,11 +672,9 @@ export type DueSoonPersonAlert = {
   days_until: number
   person_id: string
   display_name: string
-  aliases: string[]
+  alias: string | null
   birthday_month: number | null
   birthday_day: number | null
-  contact_interval_days: number | null
-  last_contact_date: string | null
 }
 
 export type PeopleDue = {
@@ -750,7 +748,7 @@ const nullableRange = (value: unknown, lo: number, hi: number) =>
 const isSourceChannel = (value: unknown): value is PersonalSourceChannel =>
   text(value) && (personalSourceChannels as readonly string[]).includes(value)
 const isYmd = (value: unknown): value is string => text(value) && /^\d{4}-\d{2}-\d{2}$/.test(value)
-const isHm = (value: unknown): value is string => text(value) && /^\d{2}:\d{2}$/.test(value)
+const isHm = (value: unknown): value is string => text(value) && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)
 const isSignedInt = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value)
 
 const isPerson = (row: any): boolean => text(row?.id) && text(row.display_name)
@@ -764,7 +762,7 @@ const isPerson = (row: any): boolean => text(row?.id) && text(row.display_name)
   && count(row.active_commitments)
   && text(row.created_at) && text(row.updated_at) && count(row.version) && row.version >= 1
 
-const isCommitment = (row: any): boolean => text(row?.id) && text(row.person_id)
+const isCommitmentFields = (row: any): boolean => text(row?.id) && text(row.person_id)
   && text(row.person_name)
   && text(row.direction) && (commitmentDirections as readonly string[]).includes(row.direction)
   && text(row.summary)
@@ -772,15 +770,15 @@ const isCommitment = (row: any): boolean => text(row?.id) && text(row.person_id)
   && (row.review_on === null || isYmd(row.review_on))
   && text(row.status) && (commitmentStatuses as readonly string[]).includes(row.status)
   && isSourceChannel(row.source_channel)
-  && nullableText(row.source_event_id) && nullableText(row.completed_at)
-  && text(row.created_at) && text(row.updated_at) && count(row.version) && row.version >= 1
+  && text(row.updated_at) && count(row.version) && row.version >= 1
+
+const isCommitment = (row: any): boolean => isCommitmentFields(row)
+  && nullableText(row.source_event_id) && nullableText(row.completed_at) && text(row.created_at)
 
 const isDuePersonAlert = (row: any): boolean => (row?.kind === 'birthday' || row?.kind === 'cadence')
-  && isSignedInt(row.days_until) && text(row.person_id) && text(row.display_name) && list(row.aliases, text)
+  && isSignedInt(row.days_until) && text(row.person_id) && text(row.display_name) && nullableText(row.alias)
   && nullableRange(row.birthday_month, 1, 12)
   && nullableRange(row.birthday_day, 1, 31)
-  && nullableRange(row.contact_interval_days, 7, 730)
-  && (row.last_contact_date === null || isYmd(row.last_contact_date))
 
 const isPersonDetail = (body: any, id: string): boolean =>
   isPerson(body) && body.id === id && list(body.commitments, isCommitment)
@@ -800,7 +798,8 @@ export const readPeople = (
   queryString({ q: options.q, limit: options.limit ?? 100, offset: options.offset }),
   signal,
   (body) => list(body?.people, isPerson) && count(body.total) && count(body.limit) && count(body.offset)
-    && nullableCount(body.next_offset) && isYmd(body.today),
+    && (body.next_offset === null || (count(body.next_offset) && body.next_offset > body.offset))
+    && isYmd(body.today),
 )
 
 export const readPeopleDue = (signal: AbortSignal) =>
@@ -808,14 +807,15 @@ export const readPeopleDue = (signal: AbortSignal) =>
     '/due',
     signal,
     (body) => isYmd(body?.today) && count(body.total_people) && count(body.total_active_commitments)
-      && list(body.people_alerts, isDuePersonAlert) && list(body.commitments, isCommitment),
+      && list(body.people_alerts, isDuePersonAlert)
+      && list(body.commitments, (row) => isCommitmentFields(row) && row.status === 'active'),
   )
 
 export const readPerson = (id: string, signal: AbortSignal) =>
   peopleRead<PersonDetail>(`/${encodeURIComponent(id)}`, signal, (body) => isPersonDetail(body, id))
 
-export const createPerson = (input: PersonCreateInput) =>
-  personalWrite<PersonRecord>('/people', 201, isPerson, input)
+export const createPerson = (id: string, input: PersonCreateInput) =>
+  personalWrite<PersonRecord>('/people', 201, (body) => isPerson(body) && body.id === id, { ...input, create_id: id })
 
 export const updatePerson = (id: string, expectedVersion: number, patch: PersonUpdatePatch) =>
   personalWrite<PersonRecord>(`/people/${encodeURIComponent(id)}`, 200, (body) => isPerson(body) && body.id === id,
@@ -850,14 +850,15 @@ export const readCommitments = (
   }),
   signal,
   (body) => list(body?.commitments, isCommitment) && count(body.total) && count(body.limit) && count(body.offset)
-    && nullableCount(body.next_offset) && isYmd(body.today),
+    && (body.next_offset === null || (count(body.next_offset) && body.next_offset > body.offset))
+    && isYmd(body.today),
 )
 
 export const readCommitment = (id: string, signal: AbortSignal) =>
   commitmentsRead<CommitmentRecord>(`/${encodeURIComponent(id)}`, signal, (body) => isCommitment(body) && body.id === id)
 
-export const createCommitment = (input: CommitmentCreateInput) =>
-  personalWrite<CommitmentRecord>('/commitments', 201, isCommitment, input)
+export const createCommitment = (id: string, input: CommitmentCreateInput) =>
+  personalWrite<CommitmentRecord>('/commitments', 201, (body) => isCommitment(body) && body.id === id, { ...input, create_id: id })
 
 export const updateCommitment = (id: string, expectedVersion: number, patch: CommitmentUpdatePatch) =>
   personalWrite<CommitmentRecord>(`/commitments/${encodeURIComponent(id)}`, 200, (body) => isCommitment(body) && body.id === id,

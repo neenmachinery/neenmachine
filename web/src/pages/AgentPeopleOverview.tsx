@@ -200,8 +200,8 @@ function DueSoonSection({
                 <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                   <StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>
                   <span className="font-mono text-sm font-medium text-fg wrap-anywhere">{alert.display_name}</span>
-                  {alert.aliases.length > 0 && <span className="font-mono text-2xs text-muted wrap-anywhere">
-                    ({alert.aliases[0]})
+                  {alert.alias && <span className="font-mono text-2xs text-muted wrap-anywhere">
+                    ({alert.alias})
                   </span>}
                 </span>
               </Link>
@@ -622,10 +622,6 @@ export function PeopleOverview({
           onOpenPerson(created.id, true)
         }}
         onUnknownWrite={onRefresh}
-        onOpenExisting={(existing) => {
-          setCreatingPerson(false)
-          onOpenPerson(existing.id)
-        }}
         onCancel={() => {
           setCreatingPerson(false)
           requestAnimationFrame(() => addPersonBtnRef.current?.focus({ preventScroll: true }))

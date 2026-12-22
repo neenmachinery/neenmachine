@@ -15,8 +15,7 @@ import {
   type PersonDeleteResult,
   type PersonRecord,
   readCommitment,
-  readCommitments,
-  readPeople,
+  MainRefusal,
   readPerson,
   updateCommitment,
   updatePerson,
@@ -59,9 +58,6 @@ const inputBoxStyle = 'w-full min-w-0 border! border-line-control bg-canvas!'
 const selectBoxStyle = 'box-border h-target-pointer min-h-target-pointer w-full min-w-0 border border-line-control bg-canvas px-2 font-mono text-base text-fg outline-none focus-visible:border-fg focus-visible:focus-indicator max-[700px]:h-target-coarse max-[700px]:min-h-target-coarse max-[700px]:text-input-touch pointer-coarse:h-target-coarse pointer-coarse:min-h-target-coarse pointer-coarse:text-input-touch'
 const textareaBoxStyle = 'box-border block w-full min-w-0 resize-y border border-line-control bg-canvas px-2.5 py-2 font-mono text-base/[22px] text-fg outline-none placeholder:text-muted focus-visible:border-fg focus-visible:focus-indicator max-[700px]:text-input-touch pointer-coarse:text-input-touch'
 
-const RECONCILE_LIMIT = 100
-const RECONCILE_MAX_PAGES = 55
-
 const directionOptions: { value: CommitmentDirection; label: string }[] = [
   { value: 'operator_to_person', label: 'i promised them' },
   { value: 'person_to_operator', label: 'they promised me' },
@@ -88,112 +84,66 @@ function Field({ label, hint, children }: {
   </div>
 }
 
-async function readAllMatchingPeople(displayName: string, signal: AbortSignal): Promise<{ matches: PersonRecord[]; today: string }> {
-  const needle = displayName.trim().toLocaleLowerCase()
-  const matches: PersonRecord[] = []
-  let offset = 0
-  let today = ''
-  for (let pageIndex = 0; pageIndex < RECONCILE_MAX_PAGES; pageIndex++) {
-    const page = await readPeople({ q: displayName, limit: RECONCILE_LIMIT, offset }, signal)
-    today = page.today
-    for (const row of page.people) {
-      if (row.display_name.trim().toLocaleLowerCase() === needle) matches.push(row)
+type CreateCheck<T> = { phase: 'checking' | 'absent' } | { phase: 'failed' } | { phase: 'saved'; record: T }
+
+// Reconcile the exact create, not a name/summary match. A retry after a 404
+// uses the same row ID, so an original POST still committing cannot duplicate it.
+function useCreateCheck<T>(read: (id: string, signal: AbortSignal) => Promise<T>) {
+  const id = useRef<string | null>(null)
+  const controller = useRef<AbortController | null>(null)
+  const mounted = useRef(false)
+  const [state, setState] = useState<CreateCheck<T>>()
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false; controller.current?.abort() }
+  }, [])
+
+  const check = async () => {
+    if (!mounted.current || !id.current || controller.current) return
+    const ctrl = new AbortController()
+    controller.current = ctrl
+    setState({ phase: 'checking' })
+    try {
+      const record = await read(id.current, ctrl.signal)
+      if (!ctrl.signal.aborted) setState({ phase: 'saved', record })
+    } catch (err) {
+      if (ctrl.signal.aborted) return
+      const absent = err instanceof MainRefusal && err.status === 404 && err.code === 'not_found'
+      setState({ phase: absent ? 'absent' : 'failed' })
+    } finally {
+      controller.current = null
     }
-    if (page.next_offset === null) break
-    offset = page.next_offset
   }
-  return { matches, today }
-}
-
-async function readAllMatchingCommitments(
-  personId: string,
-  summary: string,
-  direction: CommitmentDirection,
-  signal: AbortSignal,
-): Promise<{ matches: CommitmentRecord[]; today: string }> {
-  const needle = summary.trim().toLocaleLowerCase()
-  const matches: CommitmentRecord[] = []
-  let offset = 0
-  let today = ''
-  for (let pageIndex = 0; pageIndex < RECONCILE_MAX_PAGES; pageIndex++) {
-    const page = await readCommitments({ person_id: personId, status: 'all', limit: RECONCILE_LIMIT, offset }, signal)
-    today = page.today
-    for (const row of page.commitments) {
-      if (row.direction === direction && row.summary.trim().toLocaleLowerCase() === needle) matches.push(row)
-    }
-    if (page.next_offset === null) break
-    offset = page.next_offset
+  return {
+    state,
+    blocked: !!state && state.phase !== 'absent',
+    createId: () => id.current ??= crypto.randomUUID(),
+    check,
   }
-  return { matches, today }
 }
 
-type UnknownCreateState<T> = {
-  phase: 'checking' | 'refreshed' | 'refresh_failed'
-  subject: string
-  matches: T[]
-  today?: string
-  error?: string
+function needsCreateCheck(error: unknown) {
+  return personalErrorText(error, '').unknown
+    || (error instanceof MainRefusal && error.code === 'already_created')
 }
 
-function UnknownCreateBanner<T>({
-  state,
-  listLabel,
-  singularNoun,
-  pluralNoun,
-  busy,
-  alertRef,
-  describe,
-  onRetryRefresh,
-  onConfirmChecked,
-  extraActions,
-}: {
-  state: UnknownCreateState<T>
-  listLabel: string
-  singularNoun: string
-  pluralNoun: string
-  busy: boolean
+function CreateCheckBanner<T>({ state, alertRef, onCheck, onSaved }: {
+  state: CreateCheck<T>
   alertRef: RefObject<HTMLDivElement | null>
-  describe: (item: T, today?: string) => string
-  onRetryRefresh: () => void
-  onConfirmChecked: () => void
-  extraActions?: ReactNode
+  onCheck: () => void
+  onSaved: (record: T) => void
 }) {
-  if (state.phase === 'checking') {
-    return <p role="status" className="m-0 border border-orange bg-canvas px-2.5 py-2 font-mono text-xs text-orange wrap-anywhere">
-      could not confirm whether {state.subject} was created (it may have been saved). refreshing {listLabel} from the server — your draft is kept below…
-    </p>
-  }
-  if (state.phase === 'refresh_failed') {
-    return <div ref={alertRef} tabIndex={-1} role="alert"
-      className="flex min-w-0 flex-wrap items-center justify-between gap-2 border border-danger bg-canvas px-2.5 py-2 font-mono text-xs text-danger outline-none focus:focus-indicator">
-      <span className="min-w-0 flex-1 wrap-anywhere">
-        could not confirm whether {state.subject} was created, and refreshing {listLabel} failed: {state.error} your draft is kept below — refresh to check before creating again.
-      </span>
-      <Button className={peopleActionStyle} disabled={busy} onClick={onRetryRefresh}>
-        retry refresh
-      </Button>
-    </div>
-  }
-  const shown = state.matches.slice(0, 3)
-  return <div ref={alertRef} tabIndex={-1} role="alert"
-    className="grid min-w-0 gap-2 border border-orange bg-canvas px-2.5 py-2 font-mono text-xs text-orange outline-none focus:focus-indicator">
-    <p className="m-0 wrap-anywhere">
-      {state.matches.length > 0
-        ? `could not confirm whether ${state.subject} was created. refreshed ${listLabel} from the server — found ${state.matches.length} matching ${state.matches.length === 1 ? singularNoun : pluralNoun} already saved (it may have succeeded). your draft is kept below.`
-        : `could not confirm whether ${state.subject} was created. refreshed ${listLabel} from the server — no matching ${singularNoun} was found. your draft is kept below.`}
-    </p>
-    {shown.length > 0 && <ul className="m-0 grid list-none gap-1 p-0 text-muted">
-      {shown.map((item, idx) => <li key={idx} className="wrap-anywhere">
-        server record: {describe(item, state.today)}
-      </li>)}
-      {state.matches.length > shown.length && <li>…and {state.matches.length - shown.length} more</li>}
-    </ul>}
-    <div className="flex flex-wrap items-center gap-2">
-      {extraActions}
-      <Button className={peopleActionStyle} disabled={busy} onClick={onConfirmChecked}>
-        i checked {listLabel} — allow new create
-      </Button>
-    </div>
+  const message = {
+    checking: 'create result unconfirmed. checking this record on the server…',
+    failed: 'could not check this record. your draft is kept; check again before retrying.',
+    absent: 'the server did not find this record. you can safely retry this create.',
+    saved: 'the server confirmed this record was saved. no need to create it again.',
+  }[state.phase]
+  return <div ref={alertRef} tabIndex={-1} role="status"
+    className="flex min-w-0 flex-wrap items-center gap-2 border border-orange bg-canvas px-2.5 py-2 font-mono text-xs text-orange outline-none focus:focus-indicator">
+    <span className="min-w-0 wrap-anywhere">{message}</span>
+    {state.phase === 'failed' && <Button className={peopleActionStyle} onClick={onCheck}>check again</Button>}
+    {state.phase === 'saved' && <Button className={peopleActionStyle} onClick={() => onSaved(state.record)}>use saved record</Button>}
   </div>
 }
 
@@ -335,7 +285,6 @@ export function PersonForm({
   onSaved,
   onReloaded,
   onUnknownWrite,
-  onOpenExisting,
   onCancel,
 }: {
   mode: 'create' | 'edit'
@@ -344,7 +293,6 @@ export function PersonForm({
   onSaved: (saved: PersonRecord, created: boolean) => void
   onReloaded?: (fresh: PersonRecord) => void
   onUnknownWrite?: () => void
-  onOpenExisting?: (existing: PersonRecord) => void
   onCancel: () => void
 }) {
   const [draft, setDraft] = useState<PersonDraft>(() => personToDraft(person))
@@ -352,8 +300,7 @@ export function PersonForm({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [conflict, setConflict] = useState<RecordConflict | null>(null)
-  const [unknownCreate, setUnknownCreate] = useState<UnknownCreateState<PersonRecord> | null>(null)
-  const submittedCreateNameRef = useRef('')
+  const createCheck = useCreateCheck(readPerson)
 
   const formRef = useRef<HTMLFormElement>(null)
   const nameRef = useRef<HTMLInputElement>(null)
@@ -375,32 +322,15 @@ export function PersonForm({
   }, [conflict?.phase, conflict?.currentSnapshot, conflict?.reloadError])
 
   useEffect(() => {
-    if (unknownCreate && unknownCreate.phase !== 'checking' && alertRef.current) {
+    if (createCheck.state && createCheck.state.phase !== 'checking' && alertRef.current) {
       alertRef.current.scrollIntoView({ block: 'nearest' })
       focusLanding(alertRef.current)
     }
-  }, [unknownCreate?.phase, unknownCreate?.error, unknownCreate?.matches.length])
+  }, [createCheck.state?.phase])
 
   const updateField = <K extends keyof PersonDraft>(field: K, value: PersonDraft[K]) => {
     setDraft((current) => ({ ...current, [field]: value }))
     setError('')
-  }
-
-  const reconcileCreatedPerson = async (displayName: string) => {
-    reloadCtrlRef.current?.abort()
-    const ctrl = new AbortController()
-    reloadCtrlRef.current = ctrl
-    const subject = `“${displayName}”`
-    setUnknownCreate({ phase: 'checking', subject, matches: [] })
-    try {
-      const { matches, today } = await readAllMatchingPeople(displayName, ctrl.signal)
-      if (ctrl.signal.aborted) return
-      setUnknownCreate({ phase: 'refreshed', subject, matches, today })
-    } catch (err) {
-      if (ctrl.signal.aborted) return
-      const info = personalErrorText(err, 'could not refresh people right now.')
-      setUnknownCreate({ phase: 'refresh_failed', subject, matches: [], error: info.text })
-    }
   }
 
   const reloadCurrentPerson = async (
@@ -431,25 +361,22 @@ export function PersonForm({
   }
 
   const submitCreate = async () => {
-    if (unknownCreate) return
+    if (createCheck.blocked) return
     const built = buildPersonCreateInput(draft)
     if (!built.ok) { setError(built.error); return }
     holdFocusForWrite(formRef.current)
     setBusy(true)
     setError('')
     try {
-      const created = await createPerson(built.input)
+      const created = await createPerson(createCheck.createId(), built.input)
       onSaved(created, true)
     } catch (err) {
-      const info = personalErrorText(err, 'could not save this person record.')
-      if (info.unknown) {
-        submittedCreateNameRef.current = built.input.display_name
-        setBusy(false)
+      if (needsCreateCheck(err)) {
         onUnknownWrite?.()
-        await reconcileCreatedPerson(built.input.display_name)
-        return
+        await createCheck.check()
+      } else {
+        setError(personalErrorText(err, 'could not save this person.').text)
       }
-      setError(info.text)
     } finally {
       setBusy(false)
     }
@@ -484,7 +411,7 @@ export function PersonForm({
 
   const gone = conflict?.phase === 'gone'
   const stale = conflict?.phase === 'stale' && !conflict.reloadError
-  const submitDisabled = conflict?.phase === 'reloading' || !!conflict?.reloadError || unknownCreate !== null
+  const submitDisabled = conflict?.phase === 'reloading' || !!conflict?.reloadError || createCheck.blocked
   const submitLabel = busy ? 'saving…'
     : gone ? 'create as new person'
     : mode === 'create' ? 'add person'
@@ -495,7 +422,7 @@ export function PersonForm({
     className="grid min-w-0 max-w-reading gap-3 border border-line-strong bg-stripe p-3"
     onSubmit={(event) => {
       event.preventDefault()
-      if (busy || unknownCreate) return
+      if (busy || createCheck.blocked) return
       if (mode === 'create' || gone) void submitCreate()
       else void submitEdit()
     }}>
@@ -506,23 +433,10 @@ export function PersonForm({
       {mode === 'edit' && basePerson && <span className="font-mono text-2xs text-muted tabular-nums">v{basePerson.version}</span>}
     </div>
 
-    {unknownCreate && <UnknownCreateBanner
-      state={unknownCreate}
-      listLabel="people"
-      singularNoun="person"
-      pluralNoun="people"
-      busy={busy}
-      alertRef={alertRef}
-      describe={(row, today) => describePersonSnapshot(row, today ?? hostToday)}
-      onRetryRefresh={() => { onUnknownWrite?.(); void reconcileCreatedPerson(submittedCreateNameRef.current) }}
-      onConfirmChecked={() => { setUnknownCreate(null); setError(''); requestAnimationFrame(() => nameRef.current?.focus({ preventScroll: true })) }}
-      extraActions={onOpenExisting && unknownCreate.phase === 'refreshed' && unknownCreate.matches.length > 0
-        ? <Button className={peopleActionStyle} disabled={busy} onClick={() => onOpenExisting(unknownCreate.matches[0])}>
-          open “{unknownCreate.matches[0].display_name}”
-        </Button>
-        : undefined} />}
+    {createCheck.state && <CreateCheckBanner state={createCheck.state} alertRef={alertRef}
+      onCheck={() => { void createCheck.check() }} onSaved={(record) => onSaved(record, true)} />}
 
-    {!unknownCreate && <RecordConflictBanner
+    {!createCheck.blocked && <RecordConflictBanner
       conflict={conflict}
       noun="person"
       version={basePerson?.version}
@@ -623,8 +537,7 @@ export function CommitmentForm({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [conflict, setConflict] = useState<RecordConflict | null>(null)
-  const [unknownCreate, setUnknownCreate] = useState<UnknownCreateState<CommitmentRecord> | null>(null)
-  const submittedCreateRef = useRef<{ summary: string; direction: CommitmentDirection } | null>(null)
+  const createCheck = useCreateCheck(readCommitment)
 
   const formRef = useRef<HTMLFormElement>(null)
   const summaryRef = useRef<HTMLTextAreaElement>(null)
@@ -647,11 +560,11 @@ export function CommitmentForm({
   }, [conflict?.phase, conflict?.currentSnapshot, conflict?.reloadError])
 
   useEffect(() => {
-    if (unknownCreate && unknownCreate.phase !== 'checking' && alertRef.current) {
+    if (createCheck.state && createCheck.state.phase !== 'checking' && alertRef.current) {
       alertRef.current.scrollIntoView({ block: 'nearest' })
       focusLanding(alertRef.current)
     }
-  }, [unknownCreate?.phase, unknownCreate?.error, unknownCreate?.matches.length])
+  }, [createCheck.state?.phase])
 
   const updateField = <K extends keyof CommitmentDraft>(field: K, value: CommitmentDraft[K]) => {
     setDraft((current) => {
@@ -659,23 +572,6 @@ export function CommitmentForm({
       return { ...current, [field]: value }
     })
     setError('')
-  }
-
-  const reconcileCreatedCommitment = async (summary: string, direction: CommitmentDirection) => {
-    reloadCtrlRef.current?.abort()
-    const ctrl = new AbortController()
-    reloadCtrlRef.current = ctrl
-    const subject = 'this commitment'
-    setUnknownCreate({ phase: 'checking', subject, matches: [] })
-    try {
-      const { matches, today } = await readAllMatchingCommitments(personId, summary, direction, ctrl.signal)
-      if (ctrl.signal.aborted) return
-      setUnknownCreate({ phase: 'refreshed', subject, matches, today })
-    } catch (err) {
-      if (ctrl.signal.aborted) return
-      const info = personalErrorText(err, 'could not refresh commitments right now.')
-      setUnknownCreate({ phase: 'refresh_failed', subject, matches: [], error: info.text })
-    }
   }
 
   const reloadCurrentCommitment = async (
@@ -710,25 +606,22 @@ export function CommitmentForm({
   }
 
   const submitCreate = async () => {
-    if (unknownCreate) return
+    if (createCheck.blocked) return
     const built = buildCommitmentCreateInput(personId, draft)
     if (!built.ok) { setError(built.error); return }
     holdFocusForWrite(formRef.current)
     setBusy(true)
     setError('')
     try {
-      const created = await createCommitment(built.input)
+      const created = await createCommitment(createCheck.createId(), built.input)
       onSaved(created, true)
     } catch (err) {
-      const info = personalErrorText(err, 'could not save this commitment.')
-      if (info.unknown) {
-        submittedCreateRef.current = { summary: built.input.summary, direction: built.input.direction }
-        setBusy(false)
+      if (needsCreateCheck(err)) {
         onUnknownWrite?.()
-        await reconcileCreatedCommitment(built.input.summary, built.input.direction)
-        return
+        await createCheck.check()
+      } else {
+        setError(personalErrorText(err, 'could not save this commitment.').text)
       }
-      setError(info.text)
     } finally {
       setBusy(false)
     }
@@ -764,7 +657,7 @@ export function CommitmentForm({
   const gone = conflict?.phase === 'gone'
   const locked = conflict?.phase === 'locked'
   const stale = conflict?.phase === 'stale' && !conflict.reloadError
-  const submitDisabled = conflict?.phase === 'reloading' || !!conflict?.reloadError || unknownCreate !== null
+  const submitDisabled = conflict?.phase === 'reloading' || !!conflict?.reloadError || createCheck.blocked
   const summaryBytes = utf8Bytes(draft.summary.trim())
   const submitLabel = busy ? 'saving…'
     : gone ? 'add as new commitment'
@@ -776,7 +669,7 @@ export function CommitmentForm({
     className="grid min-w-0 max-w-reading gap-3 border border-line-strong bg-stripe p-3"
     onSubmit={(event) => {
       event.preventDefault()
-      if (busy || locked || unknownCreate) return
+      if (busy || locked || createCheck.blocked) return
       if (mode === 'create' || gone) void submitCreate()
       else void submitEdit()
     }}>
@@ -787,23 +680,10 @@ export function CommitmentForm({
       {mode === 'edit' && baseCommitment && <span className="font-mono text-2xs text-muted tabular-nums">v{baseCommitment.version}</span>}
     </div>
 
-    {unknownCreate && <UnknownCreateBanner
-      state={unknownCreate}
-      listLabel="commitments"
-      singularNoun="commitment"
-      pluralNoun="commitments"
-      busy={busy}
-      alertRef={alertRef}
-      describe={(row, today) => describeCommitmentSnapshot(row, today ?? hostToday)}
-      onRetryRefresh={() => {
-        onUnknownWrite?.()
-        if (submittedCreateRef.current) {
-          void reconcileCreatedCommitment(submittedCreateRef.current.summary, submittedCreateRef.current.direction)
-        }
-      }}
-      onConfirmChecked={() => { setUnknownCreate(null); setError(''); requestAnimationFrame(() => summaryRef.current?.focus({ preventScroll: true })) }} />}
+    {createCheck.state && <CreateCheckBanner state={createCheck.state} alertRef={alertRef}
+      onCheck={() => { void createCheck.check() }} onSaved={(record) => onSaved(record, true)} />}
 
-    {!unknownCreate && <RecordConflictBanner
+    {!createCheck.blocked && <RecordConflictBanner
       conflict={conflict}
       noun="commitment"
       version={baseCommitment?.version}

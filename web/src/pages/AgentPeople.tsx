@@ -41,7 +41,6 @@ export function AgentPeople({
 
   const noticeRef = useRef<HTMLDivElement>(null)
   const lastListQueryRef = useRef(urlQuery.trim())
-  const lastOpenedPersonRef = useRef<string | null>(null)
   const prevPersonIdRef = useRef<string | null>(personId)
   const keepNoticeFocusRef = useRef(false)
   const patchRef = useRef<PatchRegistry>({})
@@ -69,7 +68,7 @@ export function AgentPeople({
       const keepNotice = keepNoticeFocusRef.current
       keepNoticeFocusRef.current = false
       setSuppressDetailHeadingFocus(false)
-      if (!keepNotice) setReturnFocusPersonId(lastOpenedPersonRef.current ?? prev)
+      if (!keepNotice) setReturnFocusPersonId(prev)
     }
   }, [personId])
 
@@ -81,7 +80,6 @@ export function AgentPeople({
   }, [urlQuery, navigate])
 
   const openPerson = useCallback((id: string, keepNotice = false) => {
-    lastOpenedPersonRef.current = id
     if (keepNotice) keepNoticeFocusRef.current = true
     else setNotice(undefined)
     navigate(memoryUrl({ view: 'people', person: id }))
