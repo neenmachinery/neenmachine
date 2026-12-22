@@ -745,6 +745,44 @@ test('CommitmentForm and SnoozeForm preserve draft on 409 CAS conflict, lock on 
   }
 })
 
+test('initial people retry focuses the loaded people region', async () => {
+  const person = samplePerson()
+  let peopleReads = 0
+  const dom = setupDom(async (url, init) => {
+    if (url.pathname === '/agent/api/people/due') return Response.json(emptyDue())
+    if (url.pathname === '/agent/api/commitments') {
+      return Response.json({ commitments: [], total: 0, limit: 100, offset: 0, next_offset: null, today: '2026-12-21' })
+    }
+    if (url.pathname === '/agent/api/people' && (init?.method ?? 'GET') === 'GET') {
+      if (++peopleReads === 1) return Response.json({ detail: 'unavailable' }, { status: 503 })
+      return Response.json({ people: [person], total: 1, limit: 100, offset: 0, next_offset: null, today: '2026-12-21' })
+    }
+    throw new Error(`unexpected ${init?.method ?? 'GET'} ${url.pathname}`)
+  })
+  const router = createMemoryRouter(
+    [{ path: '/agent', element: createElement(AgentMemory) }],
+    { initialEntries: ['/agent?memory&view=people'] },
+  )
+
+  try {
+    await act(async () => dom.root.render(createElement(RouterProvider, { router })))
+    await dom.flush()
+    const retry = dom.buttonByText('retry')
+    dom.doc.body.focus()
+    await act(async () => { retry.click() })
+    await dom.flush()
+
+    const result = dom.container.walk().find((el) => el.getAttribute('data-person') === person.id)
+    const heading = dom.container.walk().find((el) => el.tagName === 'H2' && el.textContent.trim() === 'people 1')
+    if (!result || !heading) throw new Error('people results did not load after retry')
+    expect([dom.doc.activeElement?.tagName, dom.doc.activeElement?.id]).toEqual(['H2', heading.id])
+  } finally {
+    await act(async () => dom.root.unmount())
+    router.dispose()
+    dom.restore()
+  }
+})
+
 test('completing a stale commitment sends its displayed version and reloads the completed state', async () => {
   const versions: number[] = []
   const p = samplePerson()

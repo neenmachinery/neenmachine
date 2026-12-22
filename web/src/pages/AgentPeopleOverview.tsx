@@ -230,6 +230,7 @@ function DueSoonSection({
 
 function PeopleListSection({
   people,
+  refreshTick,
   hostToday,
   trimmed,
   committedQuery,
@@ -239,6 +240,7 @@ function PeopleListSection({
   registerPersonLink,
 }: {
   people: PaginatedReadResult<PeoplePage, PersonRecord>
+  refreshTick: number
   hostToday?: string
   trimmed: string
   committedQuery: string
@@ -248,12 +250,29 @@ function PeopleListSection({
   registerPersonLink: (id: string, el: HTMLAnchorElement | null) => void
 }) {
   const headingId = useId()
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  const retryFocusRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (retryFocusRef.current === null) return
+    if (committedQuery || retryFocusRef.current !== refreshTick || people.error) {
+      retryFocusRef.current = null
+      return
+    }
+    if (!people.value) return
+    retryFocusRef.current = null
+    const heading = headingRef.current
+    // Don't take focus from another control the user moved to while waiting.
+    if (heading && heading.ownerDocument.activeElement === heading.ownerDocument.body) focusLanding(heading)
+  }, [committedQuery, refreshTick, people.error, people.value])
+
   const errorText = people.error ? personalErrorText(people.cause, 'cannot load people right now.').text : ''
   const moreError = people.moreState === 'failed' ? personalErrorText(people.moreCause, 'could not load more people.').text : ''
 
   return <section aria-labelledby={headingId} className="min-w-0">
     <div className={sectionHeaderStyle}>
-      <h2 id={headingId} className="m-0 font-mono text-sm font-medium text-fg">
+      <h2 id={headingId} ref={headingRef} tabIndex={-1}
+        className="m-0 font-mono text-sm font-medium text-fg outline-none focus-visible:focus-indicator">
         people {people.shown && <span className="font-normal text-muted tabular-nums">{people.shown.total}</span>}
       </h2>
       <span className="min-w-0 font-mono text-xs text-muted wrap-anywhere max-[700px]:hidden">
@@ -265,7 +284,10 @@ function PeopleListSection({
       message={errorText}
       action={committedQuery
         ? <Button className={peopleActionStyle} onClick={onClearSearch}>clear search</Button>
-        : <Button className={peopleActionStyle} onClick={people.retry}>retry</Button>} />
+        : <Button className={peopleActionStyle} onClick={() => {
+          retryFocusRef.current = refreshTick
+          people.retry()
+        }}>retry</Button>} />
       : !people.shown ? <StateMessage message="loading people…" />
       : <>
         {people.staleError && <StaleBanner what="people" detail={errorText} onRetry={people.retry} />}
@@ -643,6 +665,7 @@ export function PeopleOverview({
 
     <PeopleListSection
       people={people}
+      refreshTick={refreshTick}
       hostToday={hostToday}
       trimmed={searchText.trim()}
       committedQuery={committedQuery}
