@@ -124,6 +124,14 @@ def _load(board_id):
 
 def create(title: str, actor: Author) -> dict:
     identifier, now = uuid4().hex, storage._now()
+    storage._prepare_activity_event(
+        kind="board_created",
+        object_id=identifier,
+        occurred_at=now,
+        author=actor,
+        object_title=title,
+        revision=0,
+    )
     with storage._transaction(write=True) as db:
         storage._insert(
             db,
@@ -140,23 +148,51 @@ def create(title: str, actor: Author) -> dict:
                 "updated_login": actor.login,
             },
         )
+        storage.append_activity_event(
+            db,
+            kind="board_created",
+            object_id=identifier,
+            occurred_at=now,
+            author=actor,
+            object_title=title,
+            revision=0,
+        )
     return read(identifier)
 
 
 def rename(board_id: str, title: str, actor: Author) -> dict:
+    storage.validate_activity_author(actor, required=True)
     with storage._transaction(write=True) as db:
         board = storage._board(db, board_id)
+        now = storage._now(board["updated_at"])
+        storage._prepare_activity_event(
+            kind="board_renamed",
+            object_id=board["id"],
+            occurred_at=now,
+            author=actor,
+            object_title=title,
+            revision=board["revision"],
+        )
         db.execute(
             "UPDATE boards SET title=?, updated_at=?, updated_by=?, updated_login=? WHERE id=?",
             (
                 title,
-                storage._now(board["updated_at"]),
+                now,
                 actor.name,
                 actor.login,
                 board_id,
             ),
         )
         board = storage._board(db, board_id)
+        storage.append_activity_event(
+            db,
+            kind="board_renamed",
+            object_id=board["id"],
+            occurred_at=board["updated_at"],
+            author=actor,
+            object_title=board["title"],
+            revision=board["revision"],
+        )
     return {key: board[key] for key in ("id", "title", "revision", "updated_at")}
 
 
@@ -642,6 +678,16 @@ def _commit(snap, candidate, actor, summary, *, undoing=None):
             for i in closure(set(forward), current.elements, merged)
             | _anchors(inverse_moves)
         }
+        storage._prepare_activity_event(
+            kind="board_updated",
+            object_id=current.board["id"],
+            occurred_at=storage._now(current.board["updated_at"]),
+            author=actor,
+            object_title=current.board["title"],
+            revision=current.board["revision"] + 1,
+            operation_id="0" * 32,
+            change_summary=summary,
+        )
         result = storage.append_operation(
             db,
             current.board,
@@ -657,6 +703,21 @@ def _commit(snap, candidate, actor, summary, *, undoing=None):
         )
         if moves:
             storage.persist_element_order(db, current.board["id"], order)
+        occurred_at = db.execute(
+            "SELECT occurred_at FROM board_operations WHERE cursor=?",
+            (result["cursor"],),
+        ).fetchone()[0]
+        storage.append_activity_event(
+            db,
+            kind="board_updated",
+            object_id=current.board["id"],
+            occurred_at=occurred_at,
+            author=actor,
+            object_title=current.board["title"],
+            revision=result["board_revision"],
+            operation_id=result["operation_id"],
+            change_summary=summary,
+        )
     return {**result, "created_ids": [i for i in forward if i not in snap.revisions]}
 
 
@@ -670,13 +731,9 @@ def apply(board_id: str, actor: Author, operations: list[dict], summary: str) ->
         )
     ):
         raise _invalid("expected a nonempty targeted operation batch")
-    if not isinstance(summary, str) or not summary.strip() or len(summary) > 500:
-        raise _invalid("expected an operation summary of 1–500 characters")
-    try:
-        summary.encode("utf-8")
-    except UnicodeEncodeError as exc:
-        raise _invalid("summary must be valid Unicode") from exc
+    summary = storage.validate_change_summary(summary)
     _require_author(actor)
+    storage.validate_activity_author(actor, required=True)
     edits_and_clusters, moves = _split_moves(operations)
     for attempt in range(2):
         snap = _load(board_id)
@@ -727,6 +784,7 @@ def _undo_fact(db, board_id, operation_id):
 
 def undo(board_id: str, actor: Author, operation_id: str) -> dict:
     _require_author(actor)
+    storage.validate_activity_author(actor, required=True)
     with storage._transaction() as db:
         snap = _snapshot(db, board_id)
         fact = _undo_fact(db, board_id, operation_id)
@@ -743,9 +801,8 @@ def undo(board_id: str, actor: Author, operation_id: str) -> dict:
         else None
     )
     candidate = Candidate(after, set(inverse), envelope, moves=fact["inverse"]["moves"])
-    return _commit(
-        snap, candidate, actor, f"undo: {fact['summary']}"[:500], undoing=fact
-    )
+    summary = storage.validate_change_summary(f"undo: {fact['summary']}"[:500])
+    return _commit(snap, candidate, actor, summary, undoing=fact)
 
 
 _PATTERNS = frozenset(("flow", "stack", "cluster", "compare", "lanes"))

@@ -24,7 +24,7 @@ def _entry(row) -> dict:
 
 def _trashed(db, board_id: str):
     row = db.execute(
-        "SELECT id,title,deleted_at FROM boards WHERE id=? AND deleted_at IS NOT NULL",
+        "SELECT id,title,revision,deleted_at FROM boards WHERE id=? AND deleted_at IS NOT NULL",
         (board_id,),
     ).fetchone()
     if row is None:
@@ -35,9 +35,25 @@ def _trashed(db, board_id: str):
 def trash(board_id: str) -> dict:
     """Hide the board; its revision, elements, and history stay unchanged."""
     with storage._transaction(write=True) as db:
-        storage._board(db, board_id)
-        db.execute(
-            "UPDATE boards SET deleted_at=? WHERE id=?", (storage._now(), board_id)
+        board = storage._board(db, board_id)
+        now = storage._now()
+        storage._prepare_activity_event(
+            kind="board_trashed",
+            object_id=board["id"],
+            occurred_at=now,
+            author=None,
+            object_title=board["title"],
+            revision=board["revision"],
+        )
+        db.execute("UPDATE boards SET deleted_at=? WHERE id=?", (now, board_id))
+        storage.append_activity_event(
+            db,
+            kind="board_trashed",
+            object_id=board["id"],
+            occurred_at=now,
+            author=None,
+            object_title=board["title"],
+            revision=board["revision"],
         )
         return _entry(_trashed(db, board_id))
 
@@ -70,9 +86,27 @@ def entries(q: str, limit: int, offset: int) -> dict:
 
 def restore(board_id: str) -> dict:
     with storage._transaction(write=True) as db:
-        _trashed(db, board_id)
+        trashed_row = _trashed(db, board_id)
+        now = storage._now()
+        storage._prepare_activity_event(
+            kind="board_restored",
+            object_id=trashed_row["id"],
+            occurred_at=now,
+            author=None,
+            object_title=trashed_row["title"],
+            revision=trashed_row["revision"],
+        )
         db.execute("UPDATE boards SET deleted_at=NULL WHERE id=?", (board_id,))
         board = storage._board(db, board_id)
+        storage.append_activity_event(
+            db,
+            kind="board_restored",
+            object_id=trashed_row["id"],
+            occurred_at=now,
+            author=None,
+            object_title=trashed_row["title"],
+            revision=trashed_row["revision"],
+        )
     return {key: board[key] for key in ("id", "title", "revision", "updated_at")}
 
 
