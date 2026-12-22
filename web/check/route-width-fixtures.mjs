@@ -507,10 +507,14 @@ function readKitScrollCue(frame, forced = false) {
       const style = getComputedStyle(el)
       const sample = {
         id: el.id, clientWidth: el.clientWidth, scrollWidth: el.scrollWidth,
-        mask: style.maskImage, borderEnd: `${style.borderInlineEndWidth} ${style.borderInlineEndStyle}`,
+        mask: style.maskImage,
         overflowX: style.overflowX, scrollbarWidth: style.scrollbarWidth, scrollbarColor: style.scrollbarColor,
       }
-      if (!forced && el.scrollWidth > el.clientWidth) {
+      if (forced) {
+        const scrollbar = getComputedStyle(el, '::-webkit-scrollbar')
+        sample.scrollbar = { width: scrollbar.width, height: scrollbar.height, display: scrollbar.display }
+        sample.border = `${style.borderWidth} ${style.borderStyle}`
+      } else if (el.scrollWidth > el.clientWidth) {
         el.scrollLeft = el.scrollWidth
         await settle()
         sample.end = { left: el.scrollLeft, mask: style.maskImage, clientWidth: el.clientWidth }
@@ -546,13 +550,16 @@ async function inspectKitScrollCue(page, viewport, engine, findings) {
         table.fittingHeadWidth < samples[1].clientWidth - 2) {
       findings.push({ assertion: 'table.text must preserve container width and caption layout', mode, ...table })
     }
+    for (const { id, clientWidth, scrollWidth } of samples) {
+      const overflows = scrollWidth > clientWidth
+      if ((id === 'kit-table-narrow' && overflows) || (mobile && id !== 'kit-table-narrow' && !overflows)) {
+        findings.push({ assertion: 'unexpected kit scroller geometry', mode, id, clientWidth, scrollWidth })
+      }
+    }
   }
   checkLayout(normal, 'normal')
   for (const { id, clientWidth, scrollWidth, scrollbarWidth, overflowX, mask, end, returnMask } of normal.samples) {
     const overflows = scrollWidth > clientWidth
-    if ((id === 'kit-table-narrow' && overflows) || (mobile && id !== 'kit-table-narrow' && !overflows)) {
-      findings.push({ assertion: 'unexpected kit scroller geometry', id, clientWidth, scrollWidth })
-    }
     if (scrollbarWidth === 'none' || overflowX !== 'auto') {
       findings.push({ assertion: 'kit scroller must not suppress scrollbars', id, scrollbarWidth, overflowX })
     }
@@ -568,14 +575,23 @@ async function inspectKitScrollCue(page, viewport, engine, findings) {
   // Tab away and back to land on the wide table in keyboard modality.
   await wideTable.press('Tab')
   await page.keyboard.press('Shift+Tab')
-  await page.keyboard.press('ArrowRight')
-  await frame.waitForFunction(() => document.getElementById('kit-table-wide').scrollLeft > 0, undefined, { timeout: 1000 }).catch(() => {})
+  // WebKit on macOS keeps focus visible but does not natively scroll this fixture with ArrowRight on base either.
+  if (engine === 'chromium') {
+    const before = await wideTable.evaluate(el => el.scrollLeft)
+    await page.keyboard.press('ArrowRight')
+    try {
+      await frame.waitForFunction(left => document.getElementById('kit-table-wide').scrollLeft > left, before, { timeout: 1000 })
+    } catch (error) {
+      if (error.name !== 'TimeoutError') throw error
+      findings.push({ assertion: 'table.text must scroll natively with ArrowRight in chromium', before })
+    }
+  }
   const keyboard = await wideTable.evaluate(el => {
     const { outlineStyle, outlineWidth } = getComputedStyle(el)
-    return { focusVisible: el.matches(':focus-visible'), outlineStyle, outlineWidth, scrollLeft: el.scrollLeft }
+    return { focusVisible: el.matches(':focus-visible'), outlineStyle, outlineWidth }
   })
-  if (!keyboard.focusVisible || keyboard.scrollLeft <= 0 || keyboard.outlineStyle === 'none' || parseFloat(keyboard.outlineWidth) < 2) {
-    findings.push({ assertion: 'table.text must keep visible keyboard focus and ArrowRight scrolling', ...keyboard })
+  if (!keyboard.focusVisible || keyboard.outlineStyle === 'none' || parseFloat(keyboard.outlineWidth) < 2) {
+    findings.push({ assertion: 'table.text must keep visible keyboard focus', ...keyboard })
   }
 
   await page.emulateMedia({ forcedColors: 'active' })
@@ -585,15 +601,14 @@ async function inspectKitScrollCue(page, viewport, engine, findings) {
       return
     }
     const forced = await readKitScrollCue(frame, true)
+    // The switch to native scrollbars can change clientWidth; check overflow within this mode.
     checkLayout(forced, 'forced')
-    for (const [i, sample] of forced.samples.entries()) {
-      const baseline = normal.samples[i]
-      if (sample.clientWidth !== baseline.clientWidth || sample.scrollWidth !== baseline.scrollWidth) {
-        findings.push({ assertion: 'forced colors must not change scroller geometry', baseline, forced: sample })
-      }
-      if (sample.mask !== 'none' || sample.borderEnd !== baseline.borderEnd || sample.overflowX !== 'auto' ||
-          sample.scrollbarWidth !== 'auto' || sample.scrollbarColor !== 'auto') {
-        findings.push({ assertion: 'forced colors must keep native scrollbars without a custom cue', baseline, forced: sample })
+    for (const sample of forced.samples) {
+      const expectedBorder = sample.id === 'kit-pre-nowrap' ? '1px solid' : '0px none'
+      if (sample.mask !== 'none' || sample.border !== expectedBorder || sample.overflowX !== 'auto' ||
+          sample.scrollbarWidth !== 'auto' || sample.scrollbarColor !== 'auto' ||
+          sample.scrollbar.width !== 'auto' || sample.scrollbar.height !== 'auto' || sample.scrollbar.display === 'none') {
+        findings.push({ assertion: 'forced colors must keep native scrollbars without a custom cue', ...sample })
       }
     }
   } finally {
