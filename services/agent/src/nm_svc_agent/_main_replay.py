@@ -12,68 +12,71 @@ HISTORY_GROUP_TRUNCATED = "[history group too large; truncated]"
 
 
 @dataclass(frozen=True, slots=True)
-class Owner:
-    """Who owns one part of a history segment, and the rows it owns."""
+class CompositeOwner:
+    """Owner of one segment or coalesced steer chain in composite replay."""
 
     kind: str  # "delivery", "interrupted", "wake", or "empty"
     delivery_id: str | None = None
     turn_id: str | None = None
     replies: tuple[tuple[str, str], ...] = ()
-    steps: tuple[Call | Reasoning, ...] = ()  # ReplayTurn.steps
+    steps: tuple[Call | Reasoning, ...] = ()
+    # Delivery IDs that started the provider turn: `(head_delivery_id,)` for the
+    # predecessor, or the opening mapped steer IDs for a steer continuation.
+    owner_delivery_ids: tuple[str, ...] = ()
+    # Mapped steer delivery IDs proven delivered in this part/chain, in order.
+    delivered_steers: tuple[str, ...] = ()
+    # Mapped steer delivery IDs proven dropped in history, in order.
+    dropped_steers: tuple[str, ...] = ()
+    # True when this part is a steer-started successor continuation.
+    continuation: bool = False
 
 
-def classify_segment(segment, turn_id, active, idle):
-    """The single owner of turn-ownership classification (zeta 2ba8680).
+@dataclass(frozen=True, slots=True)
+class CompositeTurn:
+    """One completed turn: plain delivery/wake or coalesced steer chain."""
 
-    `segment` is the rows after the previous served_turn_end; `turn_id` is its
-    own terminal's id, or None for the open tail; `active` is the delivery id
-    of the local active event; `idle` is zeta's status for the open tail.
-    Returns (rows, Owner) parts in history order: the last part owns the
-    terminal (or the open tail); an "interrupted" part is a delivery that a
-    crash ended without a terminal.
+    turn: ReplayTurn
+    rows: tuple[dict, ...]
+    delivered_steers: tuple[str, ...] = ()
+    dropped_steers: tuple[str, ...] = ()
+    successor_turn_ids: tuple[str, ...] = ()
 
-    A delivery input owns its turn: cards, system staged context, and user
-    rows without delivery_id do not change that. A turn_start for another
-    turn before the input is an abandoned wake (cancelled by a send before
-    its publish, or crashed): zeta never writes its terminal, so it is no
-    evidence of a turn. A hard crash writes no terminal for a delivery either, and after
-    restart zeta can start a wake or accept the next send; that later opener
-    ends the crashed delivery's part. zeta commits served_turn_end before it
-    reports idle, so an idle open-tail delivery crashed too; one that is no
-    longer active was already settled as interrupted.
 
-    zeta appends a delivery's acceptance (delivery_tool_policy_changed) and
-    then its input at the next seq, so a later delivery's part starts at its
-    acceptance row: the interrupted part before it never holds that policy.
+@dataclass(frozen=True, slots=True)
+class CompositeReplay:
+    """Pure result of composite replay over durable history and steer mappings."""
 
-    Fidelity rows (session_history_fidelity) never open or end a part. A
-    delivered steer is a tagged user row plus its steer delivery_status row:
-    it is input to the part it lands in, or, as a steer-started successor
-    turn, an unowned wake (transcript only). Tool-use and tool-result rows,
-    with their image stubs, are the part's bounded tool rows; a malformed
-    one fails the whole segment closed. zeta's documented truncation marker
-    can leave a result without its call: that result is skipped.
-    """
-    steered = _steered(segment)
-    parts = []
-    while (opened := next(_inputs(segment, steered), None)) is not None:
-        later = _next_opener(segment, opened, turn_id, active, steered)
-        if (
-            later is not None
-            and _is_input(segment[later], steered)
-            and segment[later - 1].get("event") == "delivery_tool_policy_changed"
-        ):
-            later -= 1
-        rows = segment[:later]
-        interrupted = later is not None or (
-            turn_id is None and (idle or rows[opened]["delivery_id"] != active)
-        )
-        parts.append((rows, _delivery_owner(rows, opened, interrupted)))
-        if later is None:
-            return tuple(parts)
-        segment = segment[later:]
-    parts.append((segment, _wake_owner(segment, turn_id)))
-    return tuple(parts)
+    turns: tuple[CompositeTurn, ...]
+    next_cursor: str | None
+    tail_owner: CompositeOwner
+    predecessor_ended: bool
+    chain_open: bool
+    delivered_steers: tuple[str, ...]
+    dropped_steers: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class StopDecision:
+    """Pure stop reconciliation plan for a logical head and its mapped steers."""
+
+    running_owner: str  # "predecessor" | "continuation" | "uncertain" | "none"
+    owner_delivery_ids: tuple[str, ...]
+    need_clear_steering: bool
+    abort_delivery_id: str | None
+    status_check_delivery_ids: tuple[str, ...]
+    cancel_awaiting_fallback_ids: tuple[str, ...]
+    settle_delivered_ids: tuple[str, ...]
+    ready_to_finalize: bool
+
+
+def _unique_order(items: Sequence[str]) -> tuple[str, ...]:
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for item in items:
+        if item not in seen:
+            seen.add(item)
+            ordered.append(item)
+    return tuple(ordered)
 
 
 def _is_input(row, steered):
@@ -90,9 +93,10 @@ def _inputs(rows, steered, start=0):
             yield i
 
 
-def _steered(rows):
-    """Delivery ids of steers delivered in these rows; validates steer rows."""
-    steered = set()
+def _steered(rows: Sequence[dict]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Validate steer delivery_status rows and return (delivered, dropped) in order."""
+    delivered: list[str] = []
+    dropped: list[str] = []
     for row in rows:
         if row.get("event") != "delivery_status":
             continue
@@ -106,8 +110,10 @@ def _steered(rows):
         ):
             raise ThreadInvariant("invalid steer row")
         if row["status"] == "delivered":
-            steered.add(identity)
-    return steered
+            delivered.append(identity)
+        else:
+            dropped.append(identity)
+    return _unique_order(delivered), _unique_order(dropped)
 
 
 def _next_opener(segment, opened, turn_id, active, steered):
@@ -127,41 +133,6 @@ def _next_opener(segment, opened, turn_id, active, steered):
     ):
         raise ThreadInvariant("ambiguous turn ownership")
     return later
-
-
-def _delivery_owner(rows, opened, interrupted):
-    _transcript(rows[:opened])  # validate rows ahead of the input
-    replies, steps = _transcript(rows[opened:])
-    return Owner(
-        "interrupted" if interrupted else "delivery",
-        rows[opened]["delivery_id"],
-        replies=replies,
-        steps=steps,
-    )
-
-
-def _wake_owner(segment, turn_id):
-    starts = [
-        (i, row) for i, row in enumerate(segment) if row.get("event") == "turn_start"
-    ]
-    if turn_id is None:
-        wake = starts[-1][1] if starts else None
-        turn_id = _start_id(wake) if wake else None
-    own = [i for i, row in starts if _start_id(row) == turn_id]
-    if any(own and i > own[0] for i, row in starts if i not in own):
-        raise ThreadInvariant("history wake/terminal mismatch")
-    if turn_id is None and not any(row.get("role") == "assistant" for row in segment):
-        _transcript(segment)  # validate, even when nothing is projected
-        return Owner("empty")
-    opened = own[0] if own else (starts[-1][0] if starts else 0)
-    _transcript(segment[:opened])
-    replies, steps = _transcript(segment[opened:])
-    return Owner(
-        "wake",
-        turn_id=turn_id,
-        replies=replies,
-        steps=steps,
-    )
 
 
 def _start_id(row):
@@ -333,164 +304,6 @@ def _steps(rows):
     return tuple(map(step, order[:MAX_STEP_ROWS]))
 
 
-def _segments(rows, active, idle):
-    """Split history at served_turn_end and classify each segment once.
-
-    Yields (part, owner, end) in history order: `end` is the served_turn_end
-    row a part owns, or None for an interrupted part and the open tail.
-    """
-    segment = []
-    for row in rows:
-        if row.get("event") != "served_turn_end":
-            segment.append(row)
-            continue
-        end = row["data"]
-        if end["reason"] not in ("completed", "error", "user_stop", "disconnect"):
-            raise ThreadInvariant("invalid durable terminal")
-        if not isinstance(end["turn_id"], str) or not end["turn_id"]:
-            raise ThreadInvariant("invalid durable turn identity")
-        for part, owner in classify_segment(segment, end["turn_id"], active, False):
-            yield part, owner, None if owner.kind == "interrupted" else row
-        segment = []
-    for part, owner in classify_segment(segment, None, active, idle):
-        yield part, owner, None
-
-
-def completed_turns(rows, cursor, active, idle):
-    """The ended turns after `cursor` to project, and the new cursor.
-
-    Returns the turns, the new cursor (the last row of the last ended part),
-    and the open tail's owner. `active` and `idle` are as for
-    classify_segment.
-    """
-    *ended, last = _segments(rows, active, idle)
-    _, tail_owner, _ = last
-    if tail_owner.kind == "interrupted":
-        ended.append(last)
-    past_cursor = not any(row["id"] == cursor for row in rows)
-    turns, cursor_after = [], None
-    for part, owner, end in ended:
-        if end is None:
-            turn = ReplayTurn(
-                owner.delivery_id,
-                "interrupted",
-                owner.delivery_id,
-                owner.replies,
-                steps=owner.steps,
-            )
-            cursor_after = part[-1]["id"]
-        else:
-            turn = ReplayTurn(
-                end["data"]["turn_id"],
-                end["data"]["reason"],
-                owner.delivery_id,
-                owner.replies,
-                owner.steps,
-            )
-            cursor_after = end["id"]
-        if past_cursor:
-            turns.append((turn, part))
-        past_cursor |= any(row["id"] == cursor for row in part) or (
-            cursor_after == cursor
-        )
-    return turns, cursor_after, tail_owner
-
-
-# Dormant NM-283 S3 composite replay and stop-planning helpers: directly
-# unit-tested here and unreachable from production control flow until Slice 4.
-
-
-@dataclass(frozen=True, slots=True)
-class CompositeOwner:
-    """Owner of one segment or coalesced steer chain in composite replay."""
-
-    kind: str  # "delivery", "interrupted", "wake", or "empty"
-    delivery_id: str | None = None
-    turn_id: str | None = None
-    replies: tuple[tuple[str, str], ...] = ()
-    steps: tuple[Call | Reasoning, ...] = ()
-    # Delivery IDs that started the provider turn: `(head_delivery_id,)` for the
-    # predecessor, or the opening mapped steer IDs for a steer continuation.
-    owner_delivery_ids: tuple[str, ...] = ()
-    # Mapped steer delivery IDs proven delivered in this part/chain, in order.
-    delivered_steers: tuple[str, ...] = ()
-    # Mapped steer delivery IDs proven dropped in history, in order.
-    dropped_steers: tuple[str, ...] = ()
-    # True when this part is a steer-started successor continuation.
-    continuation: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class CompositeTurn:
-    """One completed turn: plain delivery/wake or coalesced steer chain."""
-
-    turn: ReplayTurn
-    rows: tuple[dict, ...]
-    delivered_steers: tuple[str, ...] = ()
-    dropped_steers: tuple[str, ...] = ()
-    successor_turn_ids: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
-class CompositeReplay:
-    """Pure result of composite replay over durable history and steer mappings."""
-
-    turns: tuple[CompositeTurn, ...]
-    next_cursor: str | None
-    tail_owner: CompositeOwner
-    predecessor_ended: bool
-    chain_open: bool
-    delivered_steers: tuple[str, ...]
-    dropped_steers: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class StopDecision:
-    """Pure stop reconciliation plan for a logical head and its mapped steers."""
-
-    running_owner: str  # "predecessor" | "continuation" | "uncertain" | "none"
-    owner_delivery_ids: tuple[str, ...]
-    need_clear_steering: bool
-    abort_delivery_id: str | None
-    status_check_delivery_ids: tuple[str, ...]
-    cancel_awaiting_fallback_ids: tuple[str, ...]
-    settle_delivered_ids: tuple[str, ...]
-    ready_to_finalize: bool
-
-
-def _unique_order(items: Sequence[str]) -> tuple[str, ...]:
-    seen: set[str] = set()
-    ordered: list[str] = []
-    for item in items:
-        if item not in seen:
-            seen.add(item)
-            ordered.append(item)
-    return tuple(ordered)
-
-
-def _steered_composite(rows: Sequence[dict]) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Validate steer delivery_status rows and return (delivered, dropped) in order."""
-    delivered: list[str] = []
-    dropped: list[str] = []
-    for row in rows:
-        if row.get("event") != "delivery_status":
-            continue
-        identity = row.get("delivery_id")
-        if (
-            row.get("role") != "system"
-            or row.get("method") != "steer"
-            or row.get("status") not in ("delivered", "dropped")
-            or not isinstance(identity, str)
-            or not identity
-        ):
-            raise ThreadInvariant("invalid steer row")
-        if row["status"] == "delivered":
-            delivered.append(identity)
-        else:
-            dropped.append(identity)
-    return _unique_order(delivered), _unique_order(dropped)
-
-
 def _opening_steers(
     rows: Sequence[dict], mapped_steers: AbstractSet[str]
 ) -> tuple[str, ...]:
@@ -586,8 +399,8 @@ def _successor_part(
     opened = own[0] if own else (starts[-1][0] if starts else 0)
     _transcript(rows[:opened])
     replies, steps = _transcript(rows[opened:])
-    delivered, _ = _steered_composite(rows[opened:])
-    all_dropped = _steered_composite(rows)[1]
+    delivered, _ = _steered(rows[opened:])
+    all_dropped = _steered(rows)[1]
     mapped_delivered = tuple(d for d in delivered if d in mapped_steers)
     mapped_dropped = tuple(d for d in all_dropped if d in all_mapped_steers)
     owners = _opening_steers(rows[opened:], mapped_steers)
@@ -604,7 +417,7 @@ def _successor_part(
     )
 
 
-def _delivery_part_composite(
+def _delivery_part(
     rows: Sequence[dict],
     opened: int,
     interrupted: bool,
@@ -616,8 +429,8 @@ def _delivery_part_composite(
     _transcript(rows[:opened])
     replies, steps = _transcript(rows[opened:])
     delivery_id = rows[opened]["delivery_id"]
-    delivered_in_part, _ = _steered_composite(rows[opened:])
-    _, dropped_in_rows = _steered_composite(rows)
+    delivered_in_part, _ = _steered(rows[opened:])
+    _, dropped_in_rows = _steered(rows)
     mapped_delivered = (
         tuple(d for d in delivered_in_part if d in mapped_steers)
         if delivery_id == active
@@ -641,35 +454,53 @@ def _delivery_part_composite(
     )
 
 
-def _wake_part_composite(
+def _wake_part(
     segment: Sequence[dict],
     turn_id: str | None,
     all_mapped_steers: AbstractSet[str],
 ) -> CompositeOwner:
-    owner = _wake_owner(segment, turn_id)
-    _, dropped = _steered_composite(segment)
+    starts = [
+        (i, row) for i, row in enumerate(segment) if row.get("event") == "turn_start"
+    ]
+    if turn_id is None:
+        wake = starts[-1][1] if starts else None
+        turn_id = _start_id(wake) if wake else None
+    own = [i for i, row in starts if _start_id(row) == turn_id]
+    if any(own and i > own[0] for i, _ in starts if i not in own):
+        raise ThreadInvariant("history wake/terminal mismatch")
+    _, dropped = _steered(segment)
     mapped_dropped = tuple(d for d in dropped if d in all_mapped_steers)
+    if turn_id is None and not any(row.get("role") == "assistant" for row in segment):
+        _transcript(segment)  # validate, even when nothing is projected
+        return CompositeOwner(
+            kind="empty",
+            dropped_steers=mapped_dropped,
+        )
+    opened = own[0] if own else (starts[-1][0] if starts else 0)
+    _transcript(segment[:opened])
+    replies, steps = _transcript(segment[opened:])
     return CompositeOwner(
-        kind=owner.kind,
-        delivery_id=owner.delivery_id,
-        turn_id=owner.turn_id,
-        replies=owner.replies,
-        steps=owner.steps,
-        owner_delivery_ids=(),
-        delivered_steers=(),
+        kind="wake",
+        turn_id=turn_id,
+        replies=replies,
+        steps=steps,
         dropped_steers=mapped_dropped,
-        continuation=False,
     )
 
 
-def classify_segment_composite(
+def classify_segment(
     segment: Sequence[dict],
     turn_id: str | None,
     active: str | None,
     idle: bool,
     steers: Sequence[Steer] = (),
 ) -> tuple[tuple[list[dict], CompositeOwner], ...]:
-    """Classify one history segment with explicit durable steer mappings.
+    """The single owner of turn-ownership classification (zeta 2ba8680 + NM-283).
+
+    `segment` is the rows after the previous served_turn_end; `turn_id` is its
+    own terminal's id, or None for the open tail; `active` is the delivery id
+    of the local active event; `idle` is zeta's status for the open tail;
+    `steers` are the durable steer mappings for `active`.
 
     When `steers` contains mapped steers for `active`:
     - A delivered steer inside `active`'s delivery segment stays input inside
@@ -678,7 +509,7 @@ def classify_segment_composite(
       `send` delivery before them) is classified as a steer-started successor
       continuation owned by `active`, with `continuation=True` and
       `owner_delivery_ids` naming the opening mapped steer delivery IDs.
-    - Unmapped steers keep existing wake behavior unchanged.
+    - Unmapped steers keep wake behavior unchanged.
     """
     all_mapped = frozenset(s.delivery_id for s in steers) if active else frozenset()
     mapped = (
@@ -688,14 +519,14 @@ def classify_segment_composite(
         if active
         else frozenset()
     )
-    delivered_all, _ = _steered_composite(segment)
+    delivered_all, _ = _steered(segment)
     steered_set = set(delivered_all) | set(mapped)
     parts: list[tuple[list[dict], CompositeOwner]] = []
     remaining = list(segment)
 
     while True:
         opened_send = next(_inputs(remaining, steered_set), None)
-        delivered_rem, _ = _steered_composite(remaining)
+        delivered_rem, _ = _steered(remaining)
         has_mapped_delivered = bool(active and any(d in mapped for d in delivered_rem))
         first_steer = (
             _first_mapped_steer_index(remaining, mapped)
@@ -745,9 +576,7 @@ def classify_segment_composite(
             continue
 
         if opened_send is None:
-            parts.append(
-                (remaining, _wake_part_composite(remaining, turn_id, all_mapped))
-            )
+            parts.append((remaining, _wake_part(remaining, turn_id, all_mapped)))
             return tuple(parts)
 
         later = _next_opener(remaining, opened_send, turn_id, active, steered_set)
@@ -765,7 +594,7 @@ def classify_segment_composite(
         parts.append(
             (
                 rows_part,
-                _delivery_part_composite(
+                _delivery_part(
                     rows_part,
                     opened_send,
                     interrupted,
@@ -781,7 +610,7 @@ def classify_segment_composite(
         remaining = remaining[later:]
 
 
-def _segments_composite(
+def _segments(
     rows: Sequence[dict],
     active: str | None,
     idle: bool,
@@ -797,12 +626,12 @@ def _segments_composite(
             raise ThreadInvariant("invalid durable terminal")
         if not isinstance(end["turn_id"], str) or not end["turn_id"]:
             raise ThreadInvariant("invalid durable turn identity")
-        for part, owner in classify_segment_composite(
+        for part, owner in classify_segment(
             segment, end["turn_id"], active, False, steers
         ):
             yield part, owner, None if owner.kind == "interrupted" else row
         segment = []
-    for part, owner in classify_segment_composite(segment, None, active, idle, steers):
+    for part, owner in classify_segment(segment, None, active, idle, steers):
         yield part, owner, None
 
 
@@ -898,7 +727,7 @@ def _coalesce_chain(
     )
 
 
-def completed_turns_composite(
+def completed_turns(
     rows: Sequence[dict],
     cursor: str | None,
     active: str | None,
@@ -908,7 +737,7 @@ def completed_turns_composite(
     """Coalesce an active head's predecessor with its adjacent steer-started
     successor chain into one deterministic CompositeTurn, holding the chain open
     while any mapped steer is still queued/unresolved or a successor is running."""
-    *ended, last = _segments_composite(rows, active, idle, steers)
+    *ended, last = _segments(rows, active, idle, steers)
     _, tail_owner, _ = last
     if tail_owner.kind == "interrupted":
         ended.append(last)

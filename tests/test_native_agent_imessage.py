@@ -1321,7 +1321,13 @@ async def reply(
         await main.claim_next()
     await main.transition(event_id, "running")
     if texted:  # The agent texts its answer with message(); a reply stays on web.
-        await main.add_message(text, None, [])
+        # Model a pending pre-activation row to exercise the legacy sender.
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            db.execute(
+                """INSERT INTO main_thread_messages(id,text,event_id,created_at)
+                VALUES (?,?,?,?)""",
+                (f"legacy-{event_id}", text, event_id, datetime.now(UTC).isoformat()),
+            )
     await main.project(session, cursor, [turn], turn.id)
     return turn.id
 
@@ -2995,7 +3001,7 @@ def test_nm283_s3_send_reply_restart_after_one_upload_and_created_reset(monkeypa
         await main.claim_next()
         await main.transition(head_id, "running")
 
-        m1 = await main.add_held_message(
+        m1 = await main.add_message(
             "part one",
             head_id,
             [
@@ -3007,7 +3013,7 @@ def test_nm283_s3_send_reply_restart_after_one_upload_and_created_reset(monkeypa
                 }
             ],
         )
-        m2 = await main.add_held_message(
+        m2 = await main.add_message(
             "part two",
             None,
             [
@@ -3020,7 +3026,7 @@ def test_nm283_s3_send_reply_restart_after_one_upload_and_created_reset(monkeypa
             ],
         )
         rel = await main.create_reply_release(head_id)
-        out = await main.next_outbound_with_releases("imessage")
+        out = await main.next_outbound("imessage")
         assert out is not None and out.release_id == rel.id
         assert len(out.release_media) == 2
 
@@ -3090,7 +3096,7 @@ def test_nm283_s3_send_reply_restart_after_one_upload_and_created_reset(monkeypa
         }
         assert trashed == {att2_orphan_id, att1_id, att2_new_id}
         # Both new release-aware outbox and copied pre-NM-283 legacy outbox are empty.
-        assert await main.next_outbound_with_releases("imessage") is None
+        assert await main.next_outbound("imessage") is None
         assert await main.next_outbound("imessage") is None
         assert _legacy_pre_nm283_outbox_next() is None
 
@@ -3116,13 +3122,13 @@ def test_nm283_s3_send_reply_lost_final_post_response_idempotency(monkeypatch):
         head_id = rows("SELECT id FROM main_thread_events ORDER BY seq")[0]["id"]
         await main.claim_next()
         await main.transition(head_id, "running")
-        await main.add_held_message(
+        await main.add_message(
             "bundle answer",
             head_id,
             [{"artifact_id": "art-1", "name": "f.png", "mime": "image/png", "size": 9}],
         )
         await main.create_reply_release(head_id)
-        out = await main.next_outbound_with_releases("imessage")
+        out = await main.next_outbound("imessage")
 
         # Lose final POST responses (exhausting Linq._request retries) AFTER fake
         # Linq accepted the message on the very first POST.
@@ -3154,7 +3160,7 @@ def test_nm283_s3_send_reply_lost_final_post_response_idempotency(monkeypatch):
         # Exactly one unique Linq message created across all retries + restart.
         assert len(linq.multipart_sent) == 1
         assert rows("SELECT * FROM imessage_release_media") == []
-        assert await main.next_outbound_with_releases("imessage") is None
+        assert await main.next_outbound("imessage") is None
         assert _legacy_pre_nm283_outbox_next() is None
 
     asyncio.run(within(check()))
@@ -3193,7 +3199,7 @@ def test_nm283_s3_send_reply_permanent_sibling_failure_all_dropped_and_whole_dro
         h1 = rows("SELECT id FROM main_thread_events ORDER BY seq")[-1]["id"]
         await main.claim_next()
         await main.transition(h1, "running")
-        await main.add_held_message(
+        await main.add_message(
             "alpha",
             None,
             [
@@ -3211,13 +3217,13 @@ def test_nm283_s3_send_reply_permanent_sibling_failure_all_dropped_and_whole_dro
                 },
             ],
         )
-        await main.add_held_message(
+        await main.add_message(
             "beta",
             None,
             [{"artifact_id": "art-3", "name": "3.png", "mime": "image/png", "size": 5}],
         )
         rel1 = await main.create_reply_release(h1)
-        out1 = await main.next_outbound_with_releases("imessage")
+        out1 = await main.next_outbound("imessage")
         assert await adapter.send_reply(out1) == "sent"
         att1 = linq.create_calls[0][0]
         att3 = linq.create_calls[1][0]
@@ -3235,7 +3241,7 @@ def test_nm283_s3_send_reply_permanent_sibling_failure_all_dropped_and_whole_dro
         # Exactly one host notice; zero extra iMessage failure texts.
         assert notices() == ["imessage delivery failed: alpha beta"]
         assert len(linq.multipart_sent) == 1
-        assert await main.next_outbound_with_releases("imessage") is None
+        assert await main.next_outbound("imessage") is None
         assert _legacy_pre_nm283_outbox_next() is None
         await main.transition(h1, "completed", "completed")
 
@@ -3247,7 +3253,7 @@ def test_nm283_s3_send_reply_permanent_sibling_failure_all_dropped_and_whole_dro
         h2 = rows("SELECT id FROM main_thread_events ORDER BY seq")[-1]["id"]
         await main.claim_next()
         await main.transition(h2, "running")
-        await main.add_held_message(
+        await main.add_message(
             "text survives",
             None,
             [
@@ -3266,7 +3272,7 @@ def test_nm283_s3_send_reply_permanent_sibling_failure_all_dropped_and_whole_dro
             ],
         )
         rel2 = await main.create_reply_release(h2)
-        out2 = await main.next_outbound_with_releases("imessage")
+        out2 = await main.next_outbound("imessage")
         # Medium 1 PUT gets permanent 400 UNDELIVERABLE; medium 2 fails create 8 times.
         linq.put_errors = [(400, error(400, 1004))]
         linq.create_errors = [(500, error(500, 3006))] * imessage.MEDIA_ATTEMPTS
@@ -3294,7 +3300,7 @@ def test_nm283_s3_send_reply_permanent_sibling_failure_all_dropped_and_whole_dro
             "imessage delivery failed: alpha beta",
             "imessage delivery failed: text survives",
         ]
-        assert await main.next_outbound_with_releases("imessage") is None
+        assert await main.next_outbound("imessage") is None
         assert _legacy_pre_nm283_outbox_next() is None
         await main.transition(h2, "completed", "completed")
 
@@ -3306,7 +3312,7 @@ def test_nm283_s3_send_reply_permanent_sibling_failure_all_dropped_and_whole_dro
         h3 = rows("SELECT id FROM main_thread_events ORDER BY seq")[-1]["id"]
         await main.claim_next()
         await main.transition(h3, "running")
-        m_drop = await main.add_held_message(
+        m_drop = await main.add_message(
             "whole drop",
             None,
             [
@@ -3319,7 +3325,7 @@ def test_nm283_s3_send_reply_permanent_sibling_failure_all_dropped_and_whole_dro
             ],
         )
         rel3 = await main.create_reply_release(h3)
-        out3 = await main.next_outbound_with_releases("imessage")
+        out3 = await main.next_outbound("imessage")
         linq.post_errors = [(403, error(403, 2024))]
         assert await adapter.send_reply(out3) == "dropped"
         rel3_row = rows(
@@ -3334,7 +3340,7 @@ def test_nm283_s3_send_reply_permanent_sibling_failure_all_dropped_and_whole_dro
             (m_drop,),
         ) == [{"acknowledged_at": rel3_row["acknowledged_at"]}]
         assert rows("SELECT * FROM imessage_release_media") == []
-        assert await main.next_outbound_with_releases("imessage") is None
+        assert await main.next_outbound("imessage") is None
         assert await main.next_outbound("imessage") is None
         assert _legacy_pre_nm283_outbox_next() is None
         await main.transition(h3, "completed", "completed")

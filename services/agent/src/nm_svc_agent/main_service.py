@@ -388,6 +388,14 @@ class MainThreadService:
     async def abort(self, event_id, *, channel, external_thread=None) -> bool:
         return await self._stop(event_id, channel, external_thread, "running")
 
+    async def stop_chat(self, external_thread):
+        try:
+            return await self.runner.stop_chat(external_thread)
+        except DatabaseBusy:
+            raise engine_unavailable(True) from None
+        finally:
+            self._nudge()
+
     async def _stop(self, event_id, channel, external_thread, expect):
         try:
             return await self.runner.cancel(

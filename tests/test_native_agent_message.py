@@ -555,7 +555,7 @@ def test_nm283_s2_prospective_aggregate_astral_and_media_limits_atomic_no_write(
     """NM-283 S2: directly test prospective aggregate helper with exact
     utf16_units('\\n\\n'.join(texts)) <= MAX_TEXT_UNITS, 10,000/10,001 astral
     boundary, 1 text + at most 99 media (10 per call), and atomic no-write refusal,
-    while existing add_message behavior stays unchanged."""
+    through the active add_message interface."""
     from nm_svc_agent.imessage_contract import (
         MAX_CALL_MEDIA,
         MAX_MESSAGE_PARTS,
@@ -566,7 +566,6 @@ def test_nm283_s2_prospective_aggregate_astral_and_media_limits_atomic_no_write(
     )
     from nm_svc_agent.main_thread import (
         ReplyRefused,
-        ThreadInvariant,
         aggregate_refusal,
     )
 
@@ -601,24 +600,14 @@ def test_nm283_s2_prospective_aggregate_astral_and_media_limits_atomic_no_write(
     async def check():
         main, _service, adapter, linq, clock = await setup()
 
-        # Refuses when no active iMessage head exists.
-        with pytest.raises(ThreadInvariant, match="active iMessage head"):
-            await main.add_held_message("no head", None, [])
-
-        # Existing add_message remains unchanged: creates no hold row and stays
-        # directly on the legacy outbox.
         event1 = await text_event(adapter, linq, clock)
         await main.claim_next()
         await main.transition(event1, "running")
-        unheld_id = await main.add_message("legacy direct", None, [])
-        assert rows("SELECT * FROM main_thread_message_holds") == []
-        assert (await main.next_outbound("imessage")).id == unheld_id
-        assert await main.ack_outbound("imessage", unheld_id) is True
 
         # Exact 10,000 UTF-16 astral boundary across two held calls is accepted.
         first = "😀" * 4998
-        m1 = await main.add_held_message(first, None, [])
-        m2 = await main.add_held_message("😀", None, [])
+        m1 = await main.add_message(first, None, [])
+        m2 = await main.add_message("😀", None, [])
         assert rows(
             "SELECT message_id,head_id FROM main_thread_message_holds ORDER BY rowid"
         ) == [
@@ -632,12 +621,12 @@ def test_nm283_s2_prospective_aggregate_astral_and_media_limits_atomic_no_write(
         event2 = await text_event(adapter, linq, clock, n=2)
         await main.claim_next()
         await main.transition(event2, "running")
-        m3 = await main.add_held_message(first, None, media_items("ok", 1))
+        m3 = await main.add_message(first, None, media_items("ok", 1))
         before_msgs = rows("SELECT id FROM main_thread_messages ORDER BY seq")
         before_holds = rows("SELECT message_id,head_id FROM main_thread_message_holds")
         before_media = rows("SELECT id FROM main_thread_message_media ORDER BY seq")
         with pytest.raises(ReplyRefused) as err:
-            await main.add_held_message("😀a", None, media_items("bad", 1))
+            await main.add_message("😀a", None, media_items("bad", 1))
         assert err.value.code == "reply_text_too_long"
         assert rows("SELECT id FROM main_thread_messages ORDER BY seq") == before_msgs
         assert rows("SELECT message_id,head_id FROM main_thread_message_holds") == (
@@ -657,9 +646,7 @@ def test_nm283_s2_prospective_aggregate_astral_and_media_limits_atomic_no_write(
 
         # Per-call limit (>10) refuses atomically.
         with pytest.raises(ReplyRefused) as err:
-            await main.add_held_message(
-                "too many in one call", None, media_items("c", 11)
-            )
+            await main.add_message("too many in one call", None, media_items("c", 11))
         assert err.value.code == "too_many_attachments"
         assert (
             rows("SELECT * FROM main_thread_message_holds WHERE head_id=?", (event3,))
@@ -667,8 +654,8 @@ def test_nm283_s2_prospective_aggregate_astral_and_media_limits_atomic_no_write(
         )
 
         for batch in range(9):
-            await main.add_held_message(f"b{batch}", None, media_items(f"b{batch}", 10))
-        await main.add_held_message("b9", None, media_items("b9", 9))
+            await main.add_message(f"b{batch}", None, media_items(f"b{batch}", 10))
+        await main.add_message("b9", None, media_items("b9", 9))
         held_media = rows(
             """SELECT a.id FROM main_thread_message_media a
             JOIN main_thread_message_holds h ON h.message_id=a.message_id
@@ -682,7 +669,7 @@ def test_nm283_s2_prospective_aggregate_astral_and_media_limits_atomic_no_write(
         before_holds = rows("SELECT message_id FROM main_thread_message_holds")
         before_media = rows("SELECT id FROM main_thread_message_media ORDER BY seq")
         with pytest.raises(ReplyRefused) as err:
-            await main.add_held_message("one too many", None, media_items("over", 1))
+            await main.add_message("one too many", None, media_items("over", 1))
         assert err.value.code == "reply_too_many_parts"
         assert rows("SELECT id FROM main_thread_messages ORDER BY seq") == before_msgs
         assert rows("SELECT message_id FROM main_thread_message_holds") == before_holds
@@ -691,7 +678,7 @@ def test_nm283_s2_prospective_aggregate_astral_and_media_limits_atomic_no_write(
         )
 
         # Adding a text-only call with 99 media still fits (1 text + 99 media = 100).
-        await main.add_held_message("text only fits", None, [])
+        await main.add_message("text only fits", None, [])
         assert (
             len(
                 rows(
@@ -707,7 +694,12 @@ def test_nm283_s2_prospective_aggregate_astral_and_media_limits_atomic_no_write(
         web = await main.enqueue(web_event("w-no-hold", stamp=20))
         await main.claim_next()
         await main.transition(web.id, "running")
-        with pytest.raises(ThreadInvariant, match="active iMessage head"):
-            await main.add_held_message("web cannot hold", None, [])
+        direct = await main.add_message("web stays unheld", None, [])
+        assert (
+            rows(
+                "SELECT * FROM main_thread_message_holds WHERE message_id=?", (direct,)
+            )
+            == []
+        )
 
     asyncio.run(within(check()))
