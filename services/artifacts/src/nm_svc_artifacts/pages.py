@@ -495,11 +495,14 @@ class PagePublisher:
             return self.storage.get_folder(source.id)["name"]
         return source.name
 
-    def replace(self, id, source, note, by, cancelled=None):
+    def replace(self, id, source, note, by, if_current=None, cancelled=None):
         author = normalize_activity_author(by)
         published_by = author.name if author is not None else None
         with self.storage.write_blobs() as affected:
-            title = self.get(id)["title"]
+            current = self.get(id)
+            if if_current is not None and if_current != current["version"]:
+                raise VersionConflict("the page changed")
+            title = current["title"]
             snapshot = self._create_snapshot(source, affected)
             # A replacement bundle's page.json title renames the page; otherwise it keeps its title.
             new_title = snapshot.title or title

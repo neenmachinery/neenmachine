@@ -458,6 +458,7 @@ def validate_note(note: str) -> str:
 Note = Annotated[str, AfterValidator(validate_note)]
 PageTitle = Annotated[str, AfterValidator(validate_page_title)]
 VersionNumber = Annotated[int, PathParam(ge=1, le=2**31 - 1)]
+IfCurrent = Annotated[int | None, Query(ge=1, le=2**31 - 1)]
 
 
 def published_by(request: Request) -> str | None:
@@ -843,7 +844,9 @@ async def update_page_state(request: Request, id: str, change: PageStateChange):
 
 
 @api.put(f"{_PAGES}/{{id}}")
-async def replace_page(request: Request, id: str, by: EventAuthor):
+async def replace_page(
+    request: Request, id: str, by: EventAuthor, if_current: IfCurrent = None
+):
     async with page_upload(request, text_field=b"note") as (source, note):
         if note is not None:
             try:
@@ -851,13 +854,23 @@ async def replace_page(request: Request, id: str, by: EventAuthor):
             except ValueError as exc:
                 raise HTTPException(422, f"note: {exc}") from None
         return await publish(
-            request, request.app.state.publisher.replace, id, source, note, by
+            request,
+            request.app.state.publisher.replace,
+            id,
+            source,
+            note,
+            by,
+            if_current,
         )
 
 
 @api.put(f"{_PAGES}/{{id}}/from-artifact")
 async def replace_page_from_artifact(
-    request: Request, id: str, source: ArtifactReplace, by: EventAuthor
+    request: Request,
+    id: str,
+    source: ArtifactReplace,
+    by: EventAuthor,
+    if_current: IfCurrent = None,
 ):
     return await publish(
         request,
@@ -866,12 +879,17 @@ async def replace_page_from_artifact(
         ArtifactSource(source.artifact_id),
         source.note,
         by,
+        if_current,
     )
 
 
 @api.put(f"{_PAGES}/{{id}}/from-folder")
 async def replace_page_from_folder(
-    request: Request, id: str, source: FolderReplace, by: EventAuthor
+    request: Request,
+    id: str,
+    source: FolderReplace,
+    by: EventAuthor,
+    if_current: IfCurrent = None,
 ):
     return await publish(
         request,
@@ -880,6 +898,7 @@ async def replace_page_from_folder(
         FolderSource(source.folder_id),
         source.note,
         by,
+        if_current,
     )
 
 
