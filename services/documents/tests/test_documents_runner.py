@@ -11,13 +11,14 @@ import asyncio
 import json
 import logging
 import os
+import signal
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 from typing import Any
 
@@ -1041,7 +1042,7 @@ def test_shutdown_cancels_blocking_ocr_subprocess_kills_descendants_and_restores
 def test_shutdown_cancellation_on_final_attempt_preserves_final_attempt_and_prior_error_code(
     tmp_path: Path,
 ):
-    store, _adapter, db_path = _make_ready_store(tmp_path)
+    store, adapter, db_path = _make_ready_store(tmp_path)
     receipt = store.ingest(CANARY_PDF, mime="application/pdf", source_kind="web")
 
     # Simulate 2 earlier retryable failures (attempts == 2, last_error_code == 'ocr_timeout').
@@ -1057,18 +1058,18 @@ def test_shutdown_cancellation_on_final_attempt_preserves_final_attempt_and_prio
         conn.commit()
 
     blocking = _BlockingCancelableOCRBackend()
-    processor = DocumentProcessor(store, ocr_backend=blocking)
-    runner = ProcessingRunner(processor, poll_interval_seconds=60.0)
-    runner.start()
-    try:
+    app = docs_app.create_app(
+        key_adapter=adapter, db_path=db_path, ocr_backend=blocking
+    )
+    with TestClient(app):
         assert blocking.entered.wait(timeout=5.0)
         running = store.get_job(receipt.id)
         assert running is not None
         assert running.state == "running" and running.attempts == MAX_JOB_ATTEMPTS
-        runner.stop()
-    finally:
-        blocking.release.set()
-        runner.stop()
+
+    assert not blocking.release.is_set()
+    assert not app.state.runner.is_running
+    assert _runner_threads() == []
 
     # Attempt 3 was cancelled operationally -> restored to pending with attempts == 2!
     restored = store.get_job(receipt.id)
@@ -2431,7 +2432,7 @@ def test_runner_and_app_reject_incompatible_unbounded_ocr_backends_at_startup(
     assert _runner_threads() == []
 
 
-def test_runner_stop_explicit_deadline_path_never_hangs_event_loop_or_leaves_non_daemon_survivor(
+def test_runner_stop_deadline_is_a_bounded_lifespan_failure(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ):
@@ -2512,46 +2513,145 @@ def test_runner_stop_explicit_deadline_path_never_hangs_event_loop_or_leaves_non
 
         hb_task = asyncio.create_task(heartbeat())
         try:
-            async with (
-                app.router.lifespan_context(app),
-                httpx2.AsyncClient(
-                    transport=httpx2.ASGITransport(app=app),
-                    base_url="http://testserver",
-                ) as client,
-            ):
-                resp = await client.post(
-                    f"{INTAKE_URL}?source=web&external_id={CANARY_EXT_ID}",
-                    content=CANARY_PDF,
-                    headers={"Content-Type": "application/pdf"},
-                )
-                assert resp.status_code == 202
-                assert await asyncio.to_thread(delayed2.entered.wait, 5.0)
-                ticks_before_exit = ticks
-                exit_started = time.monotonic()
+            with pytest.raises(TimeoutError) as failure:
+                async with (
+                    httpx2.AsyncClient(
+                        transport=httpx2.ASGITransport(app=app),
+                        base_url="http://testserver",
+                    ) as client,
+                    app.router.lifespan_context(app),
+                ):
+                    resp = await client.post(
+                        f"{INTAKE_URL}?source=web&external_id={CANARY_EXT_ID}",
+                        content=CANARY_PDF,
+                        headers={"Content-Type": "application/pdf"},
+                    )
+                    assert resp.status_code == 202
+                    assert await asyncio.to_thread(delayed2.entered.wait, 5.0)
+                    ticks_before_exit = ticks
+                    exit_started = time.monotonic()
             exit_elapsed = time.monotonic() - exit_started
+            assert (
+                str(failure.value)
+                == "documents processing runner did not stop before deadline"
+            )
             ticks_during_exit = ticks - ticks_before_exit
             return exit_elapsed, ticks_during_exit
         finally:
             stop_heartbeat.set()
-            await hb_task
+            await asyncio.wait_for(hb_task, timeout=2.0)
 
     try:
         exit_elapsed, ticks_during_exit = asyncio.run(run_lifespan_deadline())
         assert 0.08 <= exit_elapsed < 1.0
         assert ticks_during_exit >= 2
         assert delayed2.cancel_called.is_set()
+        assert app.state.runner.is_running
+        assert len(_runner_threads()) == 1
         assert _non_daemon_runner_threads() == []
     finally:
+        # Test cleanup only, after checking that lifespan failed with a survivor.
         delayed2.release_after_deadline.set()
         app.state.runner.stop(timeout_seconds=5.0)
 
     assert app.state.runner.is_running is False
     assert _runner_threads() == []
     assert _non_daemon_runner_threads() == []
-    messages = _all_log_text(caplog)
-    assert "documents: runner_stop_timeout phase=join" in messages
-    assert "documents: runner_stop_timeout_on_shutdown" in messages
+    records = map(json.loads, (log_dir() / "documents.log").read_text().splitlines())
+    assert [rec["message"] for rec in records if rec["level"] == "ERROR"] == [
+        "documents: runner_stop_timeout phase=join"
+    ]
     _assert_no_canaries(caplog=caplog, db_path=db2)
+
+
+async def _host_with_stuck_ocr(tmp_path: Path) -> None:
+    # Use Uvicorn's actual ASGI lifespan driver without opening a listening socket.
+    from uvicorn import Config
+    from uvicorn.lifespan.on import LifespanOn
+
+    store, adapter, db_path = _make_ready_store(tmp_path)
+    store.ingest(CANARY_PDF, mime="application/pdf", source_kind="web")
+    ready = tmp_path / "ocr.ready"
+    owned_backend = _make_scratch_subprocess_backend(
+        tmp_path,
+        mode="block_with_descendants",
+        spec={
+            "pid_file": str(tmp_path / "worker.pid"),
+            "grandchild_pid_file": str(tmp_path / "child.pid"),
+            "great_grandchild_pid_file": str(tmp_path / "grandchild.pid"),
+            "ready_file": str(ready),
+        },
+    )
+    stalled = threading.Event()
+
+    class StuckAfterCancelOCR:
+        cancel = owned_backend.cancel
+        reset_cancel = owned_backend.reset_cancel
+
+        def recognize(self, data: bytes, mime: str, **kwargs: Any) -> OCRResult:
+            try:
+                return owned_backend.recognize(data, mime, **kwargs)
+            finally:
+                # Owned subprocess cleanup has run; this Python call still won't return.
+                stalled.set()
+                time.sleep(30.0)
+
+    app = docs_app.create_app(
+        key_adapter=adapter,
+        db_path=db_path,
+        ocr_backend=StuckAfterCancelOCR(),
+        stop_timeout_seconds=1.0,
+    )
+    config = Config(app, lifespan="on", log_level="info")
+    config.load()
+    lifespan = LifespanOn(config)
+    await lifespan.startup()
+    assert not lifespan.startup_failed
+    assert await asyncio.to_thread(_wait_until, ready.exists, timeout=5.0)
+    await lifespan.shutdown()
+    assert lifespan.shutdown_failed, "uvicorn received a successful shutdown"
+    assert stalled.is_set()
+    assert len(_runner_threads()) == 1
+    assert _non_daemon_runner_threads() == []
+    # No escape hatch or manual release: return normally to interpreter shutdown.
+
+
+def test_uvicorn_lifespan_failure_does_not_keep_host_or_ocr_descendants_alive(
+    tmp_path: Path,
+):
+    worker_pid = tmp_path / "worker.pid"
+    try:
+        host = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import asyncio, runpy, sys; from pathlib import Path; "
+                    "run = runpy.run_path(sys.argv[1])['_host_with_stuck_ocr']; "
+                    "asyncio.run(run(Path(sys.argv[2])))"
+                ),
+                str(Path(__file__).resolve()),
+                str(tmp_path),
+            ],
+            capture_output=True,
+            timeout=10.0,
+            check=False,
+        )
+        assert host.returncode == 0, host.stderr.decode()
+        assert b"Application shutdown failed" in host.stderr
+        assert (
+            b"TimeoutError: documents processing runner did not stop before deadline"
+            in host.stderr
+        )
+        _assert_blob_clean(host.stdout + host.stderr, ALL_CANARIES)
+        for path in (worker_pid, tmp_path / "child.pid", tmp_path / "grandchild.pid"):
+            assert _wait_pid_dead(int(path.read_text()), timeout=2.0)
+    except BaseException:
+        # If shutdown regresses, don't leave the scratch OCR group running.
+        if worker_pid.exists():
+            with suppress(ProcessLookupError):
+                os.killpg(int(worker_pid.read_text()), signal.SIGKILL)
+        raise
 
 
 def test_runner_stop_from_inside_runner_thread_refuses_self_join(tmp_path: Path):

@@ -148,7 +148,11 @@ class OCRBackend(Protocol):
 
 @runtime_checkable
 class CancellableOCRBackend(OCRBackend, Protocol):
-    """OCR backend supporting operational cancellation for bounded runner shutdown."""
+    """Cooperative OCR cancellation, not a guarantee of thread termination.
+
+    Hooks must return promptly and ``cancel()`` must signal in-flight OCR to
+    unwind. The runtime shape check cannot enforce that behavior.
+    """
 
     def cancel(self) -> None: ...
 

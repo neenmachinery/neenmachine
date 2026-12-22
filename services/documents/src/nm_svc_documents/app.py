@@ -200,10 +200,9 @@ def create_app(
             try:
                 yield
             finally:
-                try:
-                    await asyncio.to_thread(runner.stop)
-                except TimeoutError:
-                    _LOG.error("documents: runner_stop_timeout_on_shutdown")
+                # A stop timeout is a lifespan failure, not a successful shutdown.
+                # The runner logs it and its daemon thread cannot hold up process exit.
+                await asyncio.to_thread(runner.stop)
 
     application = FastAPI(
         lifespan=lifespan,

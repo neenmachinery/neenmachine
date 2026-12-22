@@ -1,7 +1,7 @@
 """In-process serial background processing runner for the documents service (NM-268 S2e).
 
 Owns at most one daemon background worker thread per service process over
-`DocumentProcessor` with an enforceable `CancellableOCRBackend`. On start,
+`DocumentProcessor` with a cooperative `CancellableOCRBackend`. On start,
 recovers crash-orphaned running jobs under the DB-scoped cross-process worker
 lease, drains pending jobs one at a time, wakes immediately on new successful
 intake without lost wakeups, sleeps boundedly when idle (no busy loop), logs
@@ -146,10 +146,10 @@ class ProcessingRunner:
     def stop(self, *, timeout_seconds: float | None = None) -> None:
         """Cancel in-flight processing, stop the loop, and join within a deadline.
 
-        Idempotent and bounded: safe to call repeatedly or when never started.
-        Raises `TimeoutError` if the worker thread does not exit before the
-        explicit deadline; because the worker thread is a daemon, a deadline
-        miss never leaves a non-daemon survivor.
+        Safe to call repeatedly or when never started. Cancellation hooks must
+        return promptly. A deadline miss raises `TimeoutError` and is fatal to
+        the service lifecycle: it does not stop arbitrary Python code. The
+        daemon worker does not prevent the hosting process from exiting.
         """
         effective_timeout = (
             self._stop_timeout_seconds
