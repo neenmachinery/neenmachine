@@ -23,17 +23,26 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from nm_core.db import DatabaseBusy
 from nm_core.db import connect as nm_connect
 from nm_core.manifest import Manifest, load_manifest
 from nm_core.redaction import redact_secrets
+from nm_core.runs import Runs
 from nm_core.scheduler import _resolve as resolve_schedule_target
+from nm_core.scheduler import run_scheduler
 from nm_svc_activity import store as activity_store
 from nm_svc_activity.app import app as activity_app
 from nm_svc_agent import automations, watch_runner, watchers
 from nm_svc_agent.main_service import MainThreadService
 from nm_svc_agent.main_thread import MainThread
+from nm_svc_documents import reminders as documents_reminders
+from nm_svc_documents import store as documents_store_module
 from nm_svc_documents.app import create_app
-from nm_svc_documents.errors import PROCESSING_ERROR_CODES, VaultNotReadyError
+from nm_svc_documents.errors import (
+    PROCESSING_ERROR_CODES,
+    VaultCorruptionError,
+    VaultNotReadyError,
+)
 from nm_svc_documents.keys import InMemoryKeyAdapter
 from nm_svc_documents.models import TRASH_RETENTION_DAYS, purge_confirmation_token
 from nm_svc_documents.reminders import (
@@ -1216,6 +1225,17 @@ def test_canary_privacy_end_to_end_across_documents_activity_watcher_and_logs(
         assert canary.encode("utf-8") not in docs_db_bytes
 
 
+def _imported_module_names(path: Path) -> list[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    names: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            names.append(node.module)
+    return names
+
+
 def test_documents_and_activity_have_no_direct_text_or_agent_imports():
     repo_root = Path(__file__).resolve().parents[3]
     forbidden_modules = {
@@ -1228,15 +1248,9 @@ def test_documents_and_activity_have_no_direct_text_or_agent_imports():
     }
     for service_dir in ("services/documents/src", "services/activity/src"):
         for path in (repo_root / service_dir).rglob("*.py"):
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        parts = set(alias.name.split("."))
-                        assert not (parts & forbidden_modules), (path, alias.name)
-                elif isinstance(node, ast.ImportFrom) and node.module:
-                    parts = set(node.module.split("."))
-                    assert not (parts & forbidden_modules), (path, node.module)
+            for module_name in _imported_module_names(path):
+                parts = set(module_name.split("."))
+                assert not (parts & forbidden_modules), (path, module_name)
 
 
 # ---------------------------------------------------------------------------
@@ -1301,6 +1315,349 @@ def test_documents_manifest_schedules_resolve_and_unready_vault_skips_cleanly(
     assert scan_res is not None and scan_res.emitted_expiry == 1
     purge_res = run_scheduled_trash_purge(store=store, now=BASE_NOW)
     assert purge_res is not None and purge_res.purged_ids == (old_doc.id,)
+
+
+def _run_manifest_schedules_in_window(
+    manifest: Manifest,
+    *,
+    start: datetime,
+    end: datetime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[Any]:
+    """Drive `nm_core.scheduler.run_scheduler` deterministically over `[start, end]`."""
+    stop = threading.Event()
+    now = start
+
+    def advance(seconds: float) -> bool:
+        nonlocal now
+        now += timedelta(seconds=seconds)
+        if now > end:
+            stop.set()
+            return True
+        return False
+
+    monkeypatch.setenv("NM_TZ", "UTC")
+    monkeypatch.setattr(stop, "wait", advance)
+    run_scheduler(manifest, stop, clock=lambda: now)
+    return Runs(manifest).recent()
+
+
+def test_scheduled_targets_propagate_unexpected_vault_db_and_programming_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    caplog.set_level(logging.DEBUG)
+    # 1. Tampered ciphertext raises VaultCorruptionError from run_scheduled_scan
+    #    and releases the scheduled lock so subsequent scans still run.
+    store, _, db_path = _make_ready_store(tmp_path, name="tampered.db")
+    doc = _seed_document(store, category="warranty", expiry_date="2027-01-20")
+    with closing(sqlite3.connect(db_path)) as conn:
+        raw = conn.execute(
+            "SELECT metadata_ciphertext FROM documents WHERE id = ?", (doc.id,)
+        ).fetchone()[0]
+        flipped = bytes([raw[0] ^ 0xFF]) + raw[1:]
+        conn.execute(
+            "UPDATE documents SET metadata_ciphertext = ? WHERE id = ?",
+            (flipped, doc.id),
+        )
+        conn.commit()
+    with pytest.raises(VaultCorruptionError):
+        run_scheduled_scan(
+            store=store, activity_client=FakeActivityClient(), now=BASE_NOW
+        )
+
+    healthy_store, _, _ = _make_ready_store(tmp_path, name="healthy-after-err.db")
+    _seed_document(healthy_store, category="warranty", expiry_date="2027-01-20")
+    healthy_activity = FakeActivityClient()
+    res_after = run_scheduled_scan(
+        store=healthy_store, activity_client=healthy_activity, now=BASE_NOW
+    )
+    assert res_after is not None and res_after.emitted_expiry == 1
+
+    # 2. Corrupted vault_state raises VaultCorruptionError from run_scheduled_trash_purge
+    #    (not silently mapped to key_unavailable via readiness()).
+    corrupt_state_store, _, corrupt_state_db = _make_ready_store(
+        tmp_path, name="corrupt-state.db"
+    )
+    with closing(sqlite3.connect(corrupt_state_db)) as conn:
+        conn.execute("UPDATE vault_state SET schema_version = 999 WHERE singleton = 1")
+        conn.commit()
+    with pytest.raises(VaultCorruptionError):
+        run_scheduled_trash_purge(store=corrupt_state_store, now=BASE_NOW)
+
+    # 3. Corrupted default documents.db fails closed with VaultCorruptionError for both targets.
+    corrupt_data_dir = tmp_path / "corrupt-default-data"
+    corrupt_default_db = corrupt_data_dir / "documents" / "documents.db"
+    corrupt_default_db.parent.mkdir(parents=True, exist_ok=True)
+    corrupt_default_db.write_bytes(b"not-a-valid-sqlite-database")
+    monkeypatch.setenv("NM_DATA_DIR", str(corrupt_data_dir))
+    with pytest.raises(VaultCorruptionError):
+        run_scheduled_scan(activity_client=FakeActivityClient(), now=BASE_NOW)
+    with pytest.raises(VaultCorruptionError):
+        run_scheduled_trash_purge(now=BASE_NOW)
+
+    # 4. Unexpected DB errors and programming errors propagate cleanly without leaking text.
+    class FailingStore:
+        def __init__(self, err: Exception) -> None:
+            self._err = err
+
+        def list_reminder_candidates(self, **_kwargs: Any) -> tuple[Any, ...]:
+            raise self._err
+
+        def purge_expired_trash(self, **_kwargs: Any) -> Any:
+            raise self._err
+
+    for exc in (
+        sqlite3.OperationalError(f"db locked {CANARY_TITLE}"),
+        DatabaseBusy(f"busy {CANARY_FILENAME}"),
+        RuntimeError(f"programming bug {CANARY_OCR}"),
+    ):
+        failing_store = FailingStore(exc)
+        with pytest.raises(type(exc)):
+            run_scheduled_scan(
+                store=failing_store,  # type: ignore[arg-type]
+                activity_client=FakeActivityClient(),
+                now=BASE_NOW,
+            )
+        with pytest.raises(type(exc)):
+            run_scheduled_trash_purge(
+                store=failing_store,  # type: ignore[arg-type]
+                now=BASE_NOW,
+            )
+
+    # Unexpected programming error inside activity_client also propagates from run_scheduled_scan.
+    prog_store, _, _ = _make_ready_store(tmp_path, name="prog-err.db")
+    _seed_document(prog_store, category="warranty", expiry_date="2027-01-20")
+    buggy_activity = FakeActivityClient()
+    buggy_activity.fail_next.append(RuntimeError(f"client bug {CANARY_OCR}"))
+    with pytest.raises(RuntimeError):
+        run_scheduled_scan(
+            store=prog_store, activity_client=buggy_activity, now=BASE_NOW
+        )
+
+    logs_blob = "\n".join(rec.getMessage() for rec in caplog.records)
+    for canary in (CANARY_TITLE, CANARY_FILENAME, CANARY_OCR):
+        assert canary not in logs_blob
+
+
+def test_scheduled_targets_keep_expected_key_unavailable_and_activity_outage_clean(
+    tmp_path: Path,
+):
+    store, _, db_path = _make_ready_store(tmp_path, name="locked-sched.db")
+    _seed_document(store, category="warranty", expiry_date="2027-01-20")
+
+    locked_store = DocumentStore(
+        key_adapter=InMemoryKeyAdapter.unavailable("keychain_locked"),
+        db_path=db_path,
+    )
+    locked_store.initialize()
+    activity = FakeActivityClient()
+    assert (
+        run_scheduled_scan(store=locked_store, activity_client=activity, now=BASE_NOW)
+        is None
+    )
+    assert run_scheduled_trash_purge(store=locked_store, now=BASE_NOW) is None
+    assert activity.calls == []
+
+    # Represented activity outage returns ReminderScanResult cleanly without raising
+    # and commits no receipt so the next scan retries.
+    outage_activity = FakeActivityClient()
+    outage_activity.fail_next.append(ActivityUnavailableError("activity_unreachable"))
+    outage_res = run_scheduled_scan(
+        store=store, activity_client=outage_activity, now=BASE_NOW
+    )
+    assert outage_res is not None
+    assert outage_res.activity_errors == 1
+    assert outage_res.emitted_total == 0
+
+    retry_res = run_scheduled_scan(
+        store=store, activity_client=outage_activity, now=BASE_NOW
+    )
+    assert retry_res is not None
+    assert retry_res.activity_errors == 0
+    assert retry_res.emitted_expiry == 1
+
+
+def test_real_scheduler_records_failed_runs_for_unexpected_errors_and_succeeds_when_expected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    caplog.set_level(logging.DEBUG)
+    manifest = load_manifest(Path(__file__).resolve().parents[1] / "service.toml")
+    # 03:59 -> 04:20 UTC hits reminders-scan (04:00) and trash-purge (04:15) once each.
+    start = datetime(2027, 1, 10, 3, 59, 0, tzinfo=UTC)
+    end = datetime(2027, 1, 10, 4, 20, 0, tzinfo=UTC)
+
+    # A. Expected setup_required on fresh NM_DATA_DIR -> both manifest targets succeed cleanly.
+    setup_data = tmp_path / "sched-setup"
+    monkeypatch.setenv("NM_DATA_DIR", str(setup_data))
+    setup_receipts = _run_manifest_schedules_in_window(
+        manifest, start=start, end=end, monkeypatch=monkeypatch
+    )
+    by_sched = {r.schedule: r for r in setup_receipts}
+    assert set(by_sched) == {"reminders-scan", "trash-purge"}
+    assert by_sched["reminders-scan"].status == "succeeded"
+    assert by_sched["trash-purge"].status == "succeeded"
+
+    # B. Expected key_unavailable on acknowledged DB -> both manifest targets succeed cleanly.
+    locked_data = tmp_path / "sched-locked"
+    monkeypatch.setenv("NM_DATA_DIR", str(locked_data))
+    default_db = locked_data / "documents" / "documents.db"
+    ready_adapter = InMemoryKeyAdapter.from_seed(b"sched-locked-seed")
+    seeded = DocumentStore(key_adapter=ready_adapter, db_path=default_db)
+    seeded.initialize()
+    seeded.acknowledge_recovery()
+    monkeypatch.setattr(
+        documents_store_module,
+        "default_key_adapter",
+        lambda: InMemoryKeyAdapter.unavailable("keychain_locked"),
+    )
+    locked_receipts = _run_manifest_schedules_in_window(
+        manifest, start=start, end=end, monkeypatch=monkeypatch
+    )
+    locked_by_sched = {r.schedule: r for r in locked_receipts}
+    assert locked_by_sched["reminders-scan"].status == "succeeded"
+    assert locked_by_sched["trash-purge"].status == "succeeded"
+
+    # C. Expected activity outage on ready DB -> reminders-scan succeeds with represented error.
+    outage_data = tmp_path / "sched-outage"
+    monkeypatch.setenv("NM_DATA_DIR", str(outage_data))
+    outage_db = outage_data / "documents" / "documents.db"
+    outage_adapter = InMemoryKeyAdapter.from_seed(b"sched-outage-seed")
+    outage_store = DocumentStore(key_adapter=outage_adapter, db_path=outage_db)
+    outage_store.initialize()
+    outage_store.acknowledge_recovery()
+    outage_expiry = (datetime.now(UTC).date() + timedelta(days=5)).isoformat()
+    outage_doc = _seed_document(
+        outage_store, category="warranty", expiry_date=outage_expiry
+    )
+    outage_activity = FakeActivityClient()
+    outage_activity.fail_next.append(ActivityUnavailableError("activity_unreachable"))
+    monkeypatch.setattr(
+        documents_store_module, "default_key_adapter", lambda: outage_adapter
+    )
+    monkeypatch.setattr(
+        documents_reminders, "default_activity_client", lambda: outage_activity
+    )
+    outage_receipts = _run_manifest_schedules_in_window(
+        manifest, start=start, end=end, monkeypatch=monkeypatch
+    )
+    outage_by_sched = {r.schedule: r for r in outage_receipts}
+    assert outage_by_sched["reminders-scan"].status == "succeeded"
+    assert outage_by_sched["trash-purge"].status == "succeeded"
+    assert len(outage_activity.calls) == 1
+    assert outage_store.list_reminder_receipts(outage_doc.id) == ()
+
+    # D. Unexpected VaultCorruptionError (tampered doc ciphertext) and unexpected
+    #    programming/DB error in trash-purge -> scheduler records BOTH as failed
+    #    with content-free reasons.
+    fail_data = tmp_path / "sched-fail"
+    monkeypatch.setenv("NM_DATA_DIR", str(fail_data))
+    fail_db = fail_data / "documents" / "documents.db"
+    fail_adapter = InMemoryKeyAdapter.from_seed(b"sched-fail-seed")
+    fail_store = DocumentStore(key_adapter=fail_adapter, db_path=fail_db)
+    fail_store.initialize()
+    fail_store.acknowledge_recovery()
+    doc = _seed_document(fail_store, category="warranty", expiry_date="2027-01-20")
+    with closing(sqlite3.connect(fail_db)) as conn:
+        raw = conn.execute(
+            "SELECT metadata_ciphertext FROM documents WHERE id = ?", (doc.id,)
+        ).fetchone()[0]
+        conn.execute(
+            "UPDATE documents SET metadata_ciphertext = ? WHERE id = ?",
+            (bytes([raw[0] ^ 0xFF]) + raw[1:], doc.id),
+        )
+        conn.commit()
+    monkeypatch.setattr(
+        documents_store_module, "default_key_adapter", lambda: fail_adapter
+    )
+    monkeypatch.setattr(
+        DocumentStore,
+        "purge_expired_trash",
+        lambda _self, **_kwargs: (_ for _ in ()).throw(
+            RuntimeError(f"purge failure {CANARY_OCR}")
+        ),
+    )
+
+    fail_receipts = _run_manifest_schedules_in_window(
+        manifest, start=start, end=end, monkeypatch=monkeypatch
+    )
+    fail_by_sched = {r.schedule: r for r in fail_receipts}
+    assert fail_by_sched["reminders-scan"].status == "failed"
+    assert fail_by_sched["reminders-scan"].summary == (
+        "scheduled job failed: vault_corrupted"
+    )
+    assert fail_by_sched["trash-purge"].status == "failed"
+    assert fail_by_sched["trash-purge"].summary == (
+        "scheduled job failed: RuntimeError"
+    )
+    with closing(nm_connect("documents")) as conn:
+        sched_rows = dict(
+            conn.execute("SELECT name, status FROM schedule_runs").fetchall()
+        )
+    assert sched_rows == {"reminders-scan": "error", "trash-purge": "error"}
+    logs_blob = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert CANARY_OCR not in logs_blob
+    assert CANARY_OCR not in fail_by_sched["trash-purge"].summary
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {
+            "doc_id": "bad-id",
+            "document_version": 1,
+            "emitted_threshold": "30d",
+            "event_external_id": "expiry:bad-id:1:30d",
+            "emitted_at": "2027-01-10T14:00:00.000000Z",
+        },
+        {
+            "document_version": 0,
+            "emitted_threshold": "30d",
+            "event_external_id": "expiry:{id}:0:30d",
+            "emitted_at": "2027-01-10T14:00:00.000000Z",
+        },
+        {
+            "document_version": 1,
+            "emitted_threshold": "15d",
+            "event_external_id": "expiry:{id}:1:15d",
+            "emitted_at": "2027-01-10T14:00:00.000000Z",
+        },
+        {
+            "document_version": 1,
+            "emitted_threshold": "30d",
+            "event_external_id": "expiry:{id}:1:7d",
+            "emitted_at": "2027-01-10T14:00:00.000000Z",
+        },
+        {
+            "document_version": 1,
+            "emitted_threshold": "failed",
+            "event_external_id": "failed:{id}:1",
+            "emitted_at": "2027-01-10T14:00:00.000000Z",
+            "skipped_thresholds": ("30d",),
+        },
+        {
+            "document_version": 1,
+            "emitted_threshold": "30d",
+            "event_external_id": "expiry:{id}:1:30d",
+            "emitted_at": "2027-01-10T14:00:00.000000Z",
+            "skipped_thresholds": ("30d",),
+        },
+    ],
+)
+def test_record_reminder_receipts_rejects_invalid_inputs(
+    tmp_path: Path, kwargs: dict[str, Any]
+):
+    store, _, _ = _make_ready_store(tmp_path)
+    doc = _seed_document(store, category="passport", expiry_date="2027-01-25")
+    params = dict(kwargs)
+    doc_id = params.pop("doc_id", doc.id)
+    params["event_external_id"] = params["event_external_id"].format(id=doc_id)
+    with pytest.raises(ValueError):
+        store.record_reminder_receipts(doc_id, **params)
+    assert store.list_reminder_receipts(doc.id) == ()
 
 
 def test_direct_scan_fails_closed_when_vault_is_not_ready(tmp_path: Path):

@@ -262,6 +262,66 @@ def _register_exception_handlers(application: FastAPI) -> None:
         )
 
 
+async def _stop_catch_up_task(
+    task: asyncio.Task[object],
+    *,
+    stop: asyncio.Event,
+    thread_stop: threading.Event,
+    timeout_seconds: float,
+) -> None:
+    thread_stop.set()
+    stop.set()
+    try:
+        await asyncio.wait_for(task, timeout=timeout_seconds)
+    except TimeoutError:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    except Exception as exc:  # noqa: BLE001 - content-free shutdown isolation
+        _LOG.warning(
+            "documents: startup_catch_up_shutdown_error error_type=%s",
+            type(exc).__name__,
+        )
+
+
+@asynccontextmanager
+async def _startup_catch_up_lifecycle(
+    app_instance: FastAPI,
+    *,
+    store: DocumentStore,
+    enabled: bool,
+    activity_client: ActivityIngestClient | None,
+    attempts: int,
+    retry_seconds: float,
+    stop_timeout_seconds: float,
+):
+    if not enabled or activity_client is None:
+        app_instance.state.reminder_catch_up_task = None
+        yield
+        return
+    catch_up_stop = asyncio.Event()
+    catch_up_thread_stop = threading.Event()
+    catch_up_task = asyncio.create_task(
+        startup_catch_up(
+            store,
+            catch_up_stop,
+            thread_stop=catch_up_thread_stop,
+            activity_client=activity_client,
+            attempts=attempts,
+            retry_seconds=retry_seconds,
+        )
+    )
+    app_instance.state.reminder_catch_up_task = catch_up_task
+    try:
+        yield
+    finally:
+        await _stop_catch_up_task(
+            catch_up_task,
+            stop=catch_up_stop,
+            thread_stop=catch_up_thread_stop,
+            timeout_seconds=stop_timeout_seconds,
+        )
+
+
 def create_app(
     *,
     key_adapter: KeyAdapter | None = None,
@@ -304,43 +364,22 @@ def create_app(
         await asyncio.to_thread(store.initialize)
         async with scheduled(manifest):
             readiness = await asyncio.to_thread(store.readiness)
-            catch_up_stop = asyncio.Event()
-            catch_up_thread_stop = threading.Event()
-            catch_up_task: asyncio.Task[object] | None = None
             if readiness == "ready":
                 runner.start()
-                if reminder_client is not None:
-                    catch_up_task = asyncio.create_task(
-                        startup_catch_up(
-                            store,
-                            catch_up_stop,
-                            thread_stop=catch_up_thread_stop,
-                            activity_client=reminder_client,
-                            attempts=validated_attempts,
-                            retry_seconds=validated_retry_seconds,
-                        )
-                    )
             else:
                 _LOG.info("documents: runner_disabled readiness=%s", readiness)
-            app_instance.state.reminder_catch_up_task = catch_up_task
             try:
-                yield
+                async with _startup_catch_up_lifecycle(
+                    app_instance,
+                    store=store,
+                    enabled=readiness == "ready",
+                    activity_client=reminder_client,
+                    attempts=validated_attempts,
+                    retry_seconds=validated_retry_seconds,
+                    stop_timeout_seconds=stop_timeout_seconds,
+                ):
+                    yield
             finally:
-                catch_up_thread_stop.set()
-                catch_up_stop.set()
-                if catch_up_task is not None:
-                    try:
-                        await asyncio.wait_for(
-                            catch_up_task, timeout=stop_timeout_seconds
-                        )
-                    except TimeoutError:
-                        catch_up_task.cancel()
-                        await asyncio.gather(catch_up_task, return_exceptions=True)
-                    except Exception as exc:  # noqa: BLE001 - content-free shutdown isolation
-                        _LOG.warning(
-                            "documents: startup_catch_up_shutdown_error error_type=%s",
-                            type(exc).__name__,
-                        )
                 # A stop timeout is a lifespan failure, not a successful shutdown.
                 # The runner logs it and its daemon thread cannot hold up process exit.
                 await asyncio.to_thread(runner.stop)

@@ -44,7 +44,12 @@ from nm_core.errors import SafeError
 from nm_core.manifest import LOOPBACK, Manifest, discover
 from nm_core.web import REPO_ROOT
 
-from .errors import PROCESSING_ERROR_CODES, VaultError, VaultNotReadyError
+from .errors import (
+    PROCESSING_ERROR_CODES,
+    VaultCorruptionError,
+    VaultError,
+    VaultNotReadyError,
+)
 from .models import (
     ExpiredTrashPurgeResult,
     parse_utc_timestamp,
@@ -516,6 +521,175 @@ def _emit_one(
     return True, not receipt.created, False
 
 
+@dataclass(slots=True)
+class _ScanProgress:
+    """Mutable counters accumulated across batches during one scan pass."""
+
+    scanned: int = 0
+    emitted_expiry: int = 0
+    emitted_failed: int = 0
+    duplicate_accepted: int = 0
+    skipped_thresholds: int = 0
+    activity_errors: int = 0
+    interrupted: bool = False
+
+    def to_result(self) -> ReminderScanResult:
+        return ReminderScanResult(
+            scanned=self.scanned,
+            emitted_expiry=self.emitted_expiry,
+            emitted_failed=self.emitted_failed,
+            duplicate_accepted=self.duplicate_accepted,
+            skipped_thresholds=self.skipped_thresholds,
+            activity_errors=self.activity_errors,
+            interrupted=self.interrupted,
+        )
+
+
+def _is_stopped(stop_event: threading.Event | None) -> bool:
+    return stop_event is not None and stop_event.is_set()
+
+
+def _emit_failure_if_needed(
+    store: DocumentStore,
+    client: ActivityIngestClient,
+    candidate: ReminderCandidate,
+    *,
+    occurred_at: str,
+    progress: _ScanProgress,
+) -> bool:
+    """Emit a failure event when eligible; return True to abort scan early."""
+    if not needs_failure_event(candidate):
+        return False
+    failed_event = build_document_failed_event(
+        document_id=candidate.document_id,
+        document_version=candidate.version,
+        reason=candidate.last_error_code,
+        occurred_at=occurred_at,
+    )
+    accepted, duplicate, abort = _emit_one(
+        store,
+        client,
+        doc_id=candidate.document_id,
+        version=candidate.version,
+        threshold="failed",
+        event=failed_event,
+        occurred_at=occurred_at,
+    )
+    if accepted:
+        progress.emitted_failed += 1
+        progress.duplicate_accepted += int(duplicate)
+        return False
+    progress.activity_errors += 1
+    return abort
+
+
+def _emit_expiry_if_needed(
+    store: DocumentStore,
+    client: ActivityIngestClient,
+    candidate: ReminderCandidate,
+    *,
+    ref_date: date,
+    occurred_at: str,
+    progress: _ScanProgress,
+) -> bool:
+    """Emit the nearest unsent expiry threshold when due; return True to abort early."""
+    decision = select_expiry_threshold(
+        candidate.category,
+        candidate.expiry_date,
+        reference_date=ref_date,
+        existing_receipts=candidate.receipts,
+        category_confirmed=candidate.category_confirmed,
+        expiry_date_confirmed=candidate.expiry_date_confirmed,
+        reminders_enabled=candidate.reminders_enabled,
+    )
+    if decision is None:
+        return False
+    assert candidate.category is not None
+    assert candidate.expiry_date is not None
+    expiry_event = build_expiry_due_event(
+        document_id=candidate.document_id,
+        document_version=candidate.version,
+        category=candidate.category,
+        expiry_date=candidate.expiry_date,
+        threshold=decision.threshold,
+        occurred_at=occurred_at,
+    )
+    accepted, duplicate, abort = _emit_one(
+        store,
+        client,
+        doc_id=candidate.document_id,
+        version=candidate.version,
+        threshold=decision.threshold,
+        event=expiry_event,
+        occurred_at=occurred_at,
+        skipped_thresholds=decision.skipped_thresholds,
+    )
+    if accepted:
+        progress.emitted_expiry += 1
+        progress.skipped_thresholds += len(decision.skipped_thresholds)
+        progress.duplicate_accepted += int(duplicate)
+        return False
+    progress.activity_errors += 1
+    return abort
+
+
+def _process_candidate(
+    store: DocumentStore,
+    client: ActivityIngestClient,
+    candidate: ReminderCandidate,
+    *,
+    ref_date: date,
+    occurred_at: str,
+    stop_event: threading.Event | None,
+    progress: _ScanProgress,
+) -> bool:
+    """Evaluate one candidate for failure and expiry events; return True to stop scan."""
+    if _is_stopped(stop_event):
+        progress.interrupted = True
+        return True
+    progress.scanned += 1
+    if _emit_failure_if_needed(
+        store, client, candidate, occurred_at=occurred_at, progress=progress
+    ):
+        return True
+    if _is_stopped(stop_event):
+        progress.interrupted = True
+        return True
+    return _emit_expiry_if_needed(
+        store,
+        client,
+        candidate,
+        ref_date=ref_date,
+        occurred_at=occurred_at,
+        progress=progress,
+    )
+
+
+def _process_candidate_batch(
+    store: DocumentStore,
+    client: ActivityIngestClient,
+    batch: tuple[ReminderCandidate, ...],
+    *,
+    ref_date: date,
+    occurred_at: str,
+    stop_event: threading.Event | None,
+    progress: _ScanProgress,
+) -> bool:
+    """Process one batch of candidates; return True when interrupted or aborted."""
+    for candidate in batch:
+        if _process_candidate(
+            store,
+            client,
+            candidate,
+            ref_date=ref_date,
+            occurred_at=occurred_at,
+            stop_event=stop_event,
+            progress=progress,
+        ):
+            return True
+    return False
+
+
 def scan_reminders(
     store: DocumentStore,
     *,
@@ -535,120 +709,33 @@ def scan_reminders(
     client = (
         activity_client if activity_client is not None else default_activity_client()
     )
-
-    scanned = 0
-    emitted_expiry = 0
-    emitted_failed = 0
-    duplicate_accepted = 0
-    skipped_thresholds = 0
-    activity_errors = 0
-    interrupted = False
+    progress = _ScanProgress()
     after_id = ""
 
     while True:
-        if stop_event is not None and stop_event.is_set():
-            interrupted = True
+        if _is_stopped(stop_event):
+            progress.interrupted = True
             break
         batch = store.list_reminder_candidates(
             after_id=after_id, limit=_SCAN_BATCH_SIZE
         )
         if not batch:
             break
-        stop_early = False
-        for candidate in batch:
-            if stop_event is not None and stop_event.is_set():
-                interrupted = True
-                stop_early = True
-                break
-            scanned += 1
-
-            if needs_failure_event(candidate):
-                failed_event = build_document_failed_event(
-                    document_id=candidate.document_id,
-                    document_version=candidate.version,
-                    reason=candidate.last_error_code,
-                    occurred_at=occurred_at,
-                )
-                accepted, duplicate, abort = _emit_one(
-                    store,
-                    client,
-                    doc_id=candidate.document_id,
-                    version=candidate.version,
-                    threshold="failed",
-                    event=failed_event,
-                    occurred_at=occurred_at,
-                )
-                if accepted:
-                    emitted_failed += 1
-                    if duplicate:
-                        duplicate_accepted += 1
-                else:
-                    activity_errors += 1
-                    if abort:
-                        stop_early = True
-                        break
-
-            if stop_event is not None and stop_event.is_set():
-                interrupted = True
-                stop_early = True
-                break
-
-            decision = select_expiry_threshold(
-                candidate.category,
-                candidate.expiry_date,
-                reference_date=ref_date,
-                existing_receipts=candidate.receipts,
-                category_confirmed=candidate.category_confirmed,
-                expiry_date_confirmed=candidate.expiry_date_confirmed,
-                reminders_enabled=candidate.reminders_enabled,
-            )
-            if decision is not None:
-                assert candidate.category is not None
-                assert candidate.expiry_date is not None
-                expiry_event = build_expiry_due_event(
-                    document_id=candidate.document_id,
-                    document_version=candidate.version,
-                    category=candidate.category,
-                    expiry_date=candidate.expiry_date,
-                    threshold=decision.threshold,
-                    occurred_at=occurred_at,
-                )
-                accepted, duplicate, abort = _emit_one(
-                    store,
-                    client,
-                    doc_id=candidate.document_id,
-                    version=candidate.version,
-                    threshold=decision.threshold,
-                    event=expiry_event,
-                    occurred_at=occurred_at,
-                    skipped_thresholds=decision.skipped_thresholds,
-                )
-                if accepted:
-                    emitted_expiry += 1
-                    skipped_thresholds += len(decision.skipped_thresholds)
-                    if duplicate:
-                        duplicate_accepted += 1
-                else:
-                    activity_errors += 1
-                    if abort:
-                        stop_early = True
-                        break
-
-        if stop_early:
+        if _process_candidate_batch(
+            store,
+            client,
+            batch,
+            ref_date=ref_date,
+            occurred_at=occurred_at,
+            stop_event=stop_event,
+            progress=progress,
+        ):
             break
         after_id = batch[-1].document_id
         if len(batch) < _SCAN_BATCH_SIZE:
             break
 
-    result = ReminderScanResult(
-        scanned=scanned,
-        emitted_expiry=emitted_expiry,
-        emitted_failed=emitted_failed,
-        duplicate_accepted=duplicate_accepted,
-        skipped_thresholds=skipped_thresholds,
-        activity_errors=activity_errors,
-        interrupted=interrupted,
-    )
+    result = progress.to_result()
     if result.emitted_total or result.activity_errors:
         _LOG.info(
             "documents: reminder_scan_complete scanned=%d emitted_expiry=%d "
@@ -664,6 +751,8 @@ def scan_reminders(
 
 def _open_ready_default_store() -> DocumentStore | None:
     db_state = inspect_db_state(default_db_path())
+    if db_state.corrupted:
+        raise VaultCorruptionError()
     if (
         not db_state.exists
         or not db_state.schema_present
@@ -673,10 +762,6 @@ def _open_ready_default_store() -> DocumentStore | None:
         return None
     store = DocumentStore()
     store.initialize()
-    readiness = store.readiness()
-    if readiness != "ready":
-        _LOG.info("documents: scheduled_job_skipped readiness=%s", readiness)
-        return None
     return store
 
 
@@ -689,9 +774,10 @@ def run_scheduled_scan(
 ) -> ReminderScanResult | None:
     """Hourly schedule target: scan documents for due expiry/failure activity events.
 
-    Returns cleanly when the vault is not ready or when activity is transiently
-    unavailable (logged content-free) so expected setup/outage states do not
-    generate spurious `run_failed` alerts every hour.
+    Returns cleanly when the vault is uninitialized/locked (`setup_required` or
+    `key_unavailable`) or when activity is transiently unavailable (represented
+    in `ReminderScanResult.activity_errors`). Unexpected vault, database, and
+    programming errors propagate so the scheduler records a failed run.
     """
     if not _SCHEDULED_LOCK.acquire(blocking=False):
         _LOG.info("documents: reminder_scan_skipped reason=already_running")
@@ -699,10 +785,6 @@ def run_scheduled_scan(
     try:
         active_store = store if store is not None else _open_ready_default_store()
         if active_store is None:
-            return None
-        readiness = active_store.readiness()
-        if readiness != "ready":
-            _LOG.info("documents: reminder_scan_skipped readiness=%s", readiness)
             return None
         return scan_reminders(
             active_store,
@@ -715,10 +797,10 @@ def run_scheduled_scan(
         return None
     except VaultError as exc:
         _LOG.warning("documents: reminder_scan_error code=%s", exc.code)
-        return None
-    except Exception as exc:  # noqa: BLE001 - content-free scheduled isolation
+        raise
+    except Exception as exc:
         _LOG.warning("documents: reminder_scan_error error_type=%s", type(exc).__name__)
-        return None
+        raise
     finally:
         _SCHEDULED_LOCK.release()
 
@@ -728,14 +810,15 @@ def run_scheduled_trash_purge(
     store: DocumentStore | None = None,
     now: datetime | None = None,
 ) -> ExpiredTrashPurgeResult | None:
-    """Daily schedule target: purge trashed documents at or past the 30-day cutoff."""
+    """Daily schedule target: purge trashed documents at or past the 30-day cutoff.
+
+    Returns cleanly when the vault is uninitialized/locked (`setup_required` or
+    `key_unavailable`). Unexpected vault, database, and programming errors
+    propagate so the scheduler records a failed run.
+    """
     try:
         active_store = store if store is not None else _open_ready_default_store()
         if active_store is None:
-            return None
-        readiness = active_store.readiness()
-        if readiness != "ready":
-            _LOG.info("documents: trash_purge_skipped readiness=%s", readiness)
             return None
         purged_ids: list[str] = []
         last_result: ExpiredTrashPurgeResult | None = None
@@ -758,10 +841,10 @@ def run_scheduled_trash_purge(
         return None
     except VaultError as exc:
         _LOG.warning("documents: trash_purge_error code=%s", exc.code)
-        return None
-    except Exception as exc:  # noqa: BLE001 - content-free scheduled isolation
+        raise
+    except Exception as exc:
         _LOG.warning("documents: trash_purge_error error_type=%s", type(exc).__name__)
-        return None
+        raise
 
 
 def validate_catch_up_params(attempts: int, retry_seconds: float) -> tuple[int, float]:
@@ -775,6 +858,85 @@ def validate_catch_up_params(attempts: int, retry_seconds: float) -> tuple[int, 
     ):
         raise ValueError("retry_seconds must be a finite non-negative number")
     return attempts, float(retry_seconds)
+
+
+def _run_catch_up_scan_once(
+    store: DocumentStore,
+    stop: asyncio.Event,
+    cancel_flag: threading.Event,
+    *,
+    activity_client: ActivityIngestClient | None,
+    now: datetime | None,
+    reference_date: date | None,
+) -> ReminderScanResult | None:
+    if stop.is_set() or cancel_flag.is_set():
+        return None
+    if not _SCHEDULED_LOCK.acquire(blocking=False):
+        return None
+    try:
+        return scan_reminders(
+            store,
+            activity_client=activity_client,
+            now=now,
+            reference_date=reference_date,
+            stop_event=cancel_flag,
+        )
+    finally:
+        _SCHEDULED_LOCK.release()
+
+
+async def _run_catch_up_attempt(
+    store: DocumentStore,
+    stop: asyncio.Event,
+    cancel_flag: threading.Event,
+    *,
+    activity_client: ActivityIngestClient | None,
+    now: datetime | None,
+    reference_date: date | None,
+) -> tuple[bool, ReminderScanResult | None]:
+    """Run one catch-up attempt; return `(done, result)` where `done` stops retries."""
+    try:
+        result = await asyncio.to_thread(
+            _run_catch_up_scan_once,
+            store,
+            stop,
+            cancel_flag,
+            activity_client=activity_client,
+            now=now,
+            reference_date=reference_date,
+        )
+    except asyncio.CancelledError:
+        cancel_flag.set()
+        raise
+    except VaultNotReadyError as exc:
+        _LOG.info("documents: startup_catch_up_skipped readiness=%s", exc.code)
+        return True, None
+    except VaultError as exc:
+        _LOG.warning("documents: startup_catch_up_error code=%s", exc.code)
+        return True, None
+    except Exception as exc:  # noqa: BLE001 - keep service healthy on catch-up error
+        _LOG.warning(
+            "documents: startup_catch_up_error error_type=%s",
+            type(exc).__name__,
+        )
+        return False, None
+    if result is not None and (result.activity_errors == 0 or result.interrupted):
+        return True, result
+    return False, result
+
+
+async def _wait_for_catch_up_retry(
+    stop: asyncio.Event,
+    cancel_flag: threading.Event,
+    retry_seconds: float,
+) -> bool:
+    """Wait up to `retry_seconds` for `stop`; return True if shutdown was signaled."""
+    try:
+        await asyncio.wait_for(stop.wait(), retry_seconds)
+    except TimeoutError:
+        return False
+    cancel_flag.set()
+    return True
 
 
 async def startup_catch_up(
@@ -792,61 +954,29 @@ async def startup_catch_up(
     validated_attempts, validated_retry_seconds = validate_catch_up_params(
         attempts, retry_seconds
     )
-
     cancel_flag = thread_stop if thread_stop is not None else threading.Event()
     last_result: ReminderScanResult | None = None
-
-    def _run_once() -> ReminderScanResult | None:
-        if stop.is_set() or cancel_flag.is_set():
-            return None
-        if not _SCHEDULED_LOCK.acquire(blocking=False):
-            return None
-        try:
-            return scan_reminders(
-                store,
-                activity_client=activity_client,
-                now=now,
-                reference_date=reference_date,
-                stop_event=cancel_flag,
-            )
-        finally:
-            _SCHEDULED_LOCK.release()
 
     for attempt in range(validated_attempts):
         if stop.is_set() or cancel_flag.is_set():
             cancel_flag.set()
             return last_result
-        try:
-            result = await asyncio.to_thread(_run_once)
-        except asyncio.CancelledError:
-            cancel_flag.set()
-            raise
-        except VaultNotReadyError as exc:
-            _LOG.info("documents: startup_catch_up_skipped readiness=%s", exc.code)
-            return None
-        except VaultError as exc:
-            _LOG.warning("documents: startup_catch_up_error code=%s", exc.code)
-            return None
-        except Exception as exc:  # noqa: BLE001 - keep service healthy on catch-up error
-            _LOG.warning(
-                "documents: startup_catch_up_error error_type=%s",
-                type(exc).__name__,
-            )
-            result = None
-        else:
-            if result is not None:
-                last_result = result
-                if result.activity_errors == 0 or result.interrupted:
-                    return result
-
+        done, result = await _run_catch_up_attempt(
+            store,
+            stop,
+            cancel_flag,
+            activity_client=activity_client,
+            now=now,
+            reference_date=reference_date,
+        )
+        if done:
+            return result
+        if result is not None:
+            last_result = result
         if attempt + 1 >= validated_attempts:
             return last_result
-        try:
-            await asyncio.wait_for(stop.wait(), validated_retry_seconds)
-            cancel_flag.set()
+        if await _wait_for_catch_up_retry(stop, cancel_flag, validated_retry_seconds):
             return last_result
-        except TimeoutError:
-            pass
 
     return last_result
 

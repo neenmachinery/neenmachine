@@ -324,6 +324,55 @@ def _migrate_reminder_receipts(db: sqlite3.Connection) -> None:
     db.execute("ALTER TABLE reminder_receipts_new RENAME TO reminder_receipts")
 
 
+def _validate_skipped_thresholds(
+    emitted_threshold: str,
+    skipped_thresholds: Sequence[str],
+) -> tuple[str, ...]:
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for threshold in skipped_thresholds:
+        if (
+            emitted_threshold == "failed"
+            or type(threshold) is not str
+            or threshold not in REMINDER_EXPIRY_THRESHOLDS
+            or threshold == emitted_threshold
+        ):
+            raise ValueError("invalid skipped reminder threshold")
+        if threshold not in seen:
+            seen.add(threshold)
+            deduped.append(threshold)
+    return tuple(deduped)
+
+
+def _validate_reminder_receipt_inputs(
+    doc_id: str,
+    *,
+    document_version: int,
+    emitted_threshold: str,
+    event_external_id: str,
+    emitted_at: str,
+    skipped_thresholds: Sequence[str],
+) -> tuple[str, ...]:
+    if type(doc_id) is not str or not _DOC_ID_RE.fullmatch(doc_id):
+        raise ValueError("invalid document_id for reminder receipt")
+    if type(document_version) is not int or document_version < 1:
+        raise ValueError("document_version must be a positive integer")
+    if (
+        type(emitted_threshold) is not str
+        or emitted_threshold not in REMINDER_ALL_THRESHOLDS
+    ):
+        raise ValueError("unsupported reminder threshold")
+    expected_external_id = (
+        f"failed:{doc_id}:{document_version}"
+        if emitted_threshold == "failed"
+        else f"expiry:{doc_id}:{document_version}:{emitted_threshold}"
+    )
+    if type(event_external_id) is not str or event_external_id != expected_external_id:
+        raise ValueError("invalid reminder event_external_id")
+    parse_utc_timestamp(emitted_at)
+    return _validate_skipped_thresholds(emitted_threshold, skipped_thresholds)
+
+
 @dataclass(frozen=True, slots=True)
 class IngestReceipt:
     """Operational receipt returned after intake (new or deduplicated)."""
@@ -2748,39 +2797,14 @@ class DocumentStore:
         or False if it already existed or the document was permanently purged
         while the activity call was in flight.
         """
-        if type(doc_id) is not str or not _DOC_ID_RE.fullmatch(doc_id):
-            raise ValueError("invalid document_id for reminder receipt")
-        if type(document_version) is not int or document_version < 1:
-            raise ValueError("document_version must be a positive integer")
-        if (
-            type(emitted_threshold) is not str
-            or emitted_threshold not in REMINDER_ALL_THRESHOLDS
-        ):
-            raise ValueError("unsupported reminder threshold")
-        expected_external_id = (
-            f"failed:{doc_id}:{document_version}"
-            if emitted_threshold == "failed"
-            else f"expiry:{doc_id}:{document_version}:{emitted_threshold}"
+        deduped_skipped = _validate_reminder_receipt_inputs(
+            doc_id,
+            document_version=document_version,
+            emitted_threshold=emitted_threshold,
+            event_external_id=event_external_id,
+            emitted_at=emitted_at,
+            skipped_thresholds=skipped_thresholds,
         )
-        if type(event_external_id) is not str or (
-            event_external_id != expected_external_id
-        ):
-            raise ValueError("invalid reminder event_external_id")
-        parse_utc_timestamp(emitted_at)
-
-        deduped_skipped: list[str] = []
-        seen_skipped: set[str] = set()
-        for threshold in skipped_thresholds:
-            if (
-                emitted_threshold == "failed"
-                or type(threshold) is not str
-                or threshold not in REMINDER_EXPIRY_THRESHOLDS
-                or threshold == emitted_threshold
-            ):
-                raise ValueError("invalid skipped reminder threshold")
-            if threshold not in seen_skipped:
-                seen_skipped.add(threshold)
-                deduped_skipped.append(threshold)
 
         with closing(self._connect()) as db:
             self._require_ready_cipher(db)
