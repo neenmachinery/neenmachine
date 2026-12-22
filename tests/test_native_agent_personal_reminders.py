@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from contextlib import closing
 from datetime import UTC, datetime
 
@@ -37,6 +38,15 @@ DAILY = parse_cron("0 8 * * *")
 SENTINEL_NAME = "SYNTH-REMINDER-PERSON-4821"
 SENTINEL_ALIAS = "SYNTH-REMINDER-ALIAS-7394"
 SENTINEL_SUMMARY = "SYNTH-REMINDER-PROMISE-6105"
+SENTINEL_DUE_AT = "2026-12-21T12:00:00-05:00"
+SENTINEL_LAST_CONTACT_AT = "2026-11-10T12:00:00-05:00"
+SENTINEL_EXACT = (
+    SENTINEL_NAME,
+    SENTINEL_ALIAS,
+    SENTINEL_SUMMARY,
+    SENTINEL_DUE_AT,
+    SENTINEL_LAST_CONTACT_AT,
+)
 
 
 def local(text: str, offset: str = "-05:00") -> datetime:
@@ -81,6 +91,21 @@ def _real_activity_ingest(client: TestClient):
 
 def _due_for(stamp: str, record_id: str) -> list[pm.ReminderSignal]:
     return [s for s in pm.due(local(stamp)) if s.record_id == record_id]
+
+
+def _find_sensitive_leaks(
+    surface: str,
+    *,
+    exact: tuple[str, ...] = (),
+    tokens: tuple[str, ...] = (),
+) -> list[str]:
+    leaks = [value for value in exact if value in surface]
+    leaks.extend(
+        token
+        for token in tokens
+        if re.search(rf"(?<![0-9A-Za-z]){re.escape(token)}(?![0-9A-Za-z])", surface)
+    )
+    return leaks
 
 
 @pytest.fixture
@@ -673,7 +698,7 @@ def test_real_activity_and_watcher_dedupe_and_pii_safety(env, caplog):
         birthday_month=12,
         birthday_day=20,
         birthday_year=1985,
-        last_contact_at="2026-11-10T12:00:00-05:00",
+        last_contact_at=SENTINEL_LAST_CONTACT_AT,
         contact_interval_days=30,
     )
     cmt = pm.change(
@@ -682,7 +707,7 @@ def test_real_activity_and_watcher_dedupe_and_pii_safety(env, caplog):
             "person_id": person["id"],
             "direction": "operator_to_person",
             "summary": SENTINEL_SUMMARY,
-            "due_at": "2026-12-21T12:00:00-05:00",
+            "due_at": SENTINEL_DUE_AT,
         },
         now=local("2026-12-01T09:00"),
     )
@@ -772,17 +797,54 @@ def test_real_activity_and_watcher_dedupe_and_pii_safety(env, caplog):
                     "logs": caplog.text,
                 }
             )
-            for forbidden in (
-                SENTINEL_NAME,
-                SENTINEL_ALIAS,
-                SENTINEL_SUMMARY,
-                "1985",
-                "12-21",
-                "11-10",
-            ):
-                assert forbidden not in surfaces
+            assert (
+                _find_sensitive_leaks(
+                    surfaces,
+                    exact=(*SENTINEL_EXACT, cmt["due_at"], person["last_contact_at"]),
+                    tokens=("1985", "12-21", "11-10"),
+                )
+                == []
+            )
 
     asyncio.run(asyncio.wait_for(check(), 10))
+
+
+@pytest.mark.parametrize(
+    ("surface", "expected"),
+    [
+        (
+            (
+                '{"id":"d0e1985f-1234-4abc-8def-001122334455",'
+                '"external_id":"per_a1985f0e2c3b4d5e6f7a8b9c",'
+                '"record_id":"cmt_00000012-2100-4abc-8def-abcdef11-1099",'
+                '"logs":"http://127.0.0.1:51985/events a12-21b x11-10y"}'
+            ),
+            [],
+        ),
+        ("a1985 112-21 a11-10", []),
+        ("1985b 12-21b 11-109", []),
+        (f"x{SENTINEL_NAME}y", [SENTINEL_NAME]),
+        (f"x{SENTINEL_ALIAS}y", [SENTINEL_ALIAS]),
+        (f"x{SENTINEL_SUMMARY}y", [SENTINEL_SUMMARY]),
+        ('{"id":"d0e1985f-1234","birthday_year":1985}', ["1985"]),
+        ('{"due_date":"2026-12-21"}', ["12-21"]),
+        ('{"last_contact_date":"2026-11-10"}', ["11-10"]),
+        (f'{{"due_at":"{SENTINEL_DUE_AT}"}}', [SENTINEL_DUE_AT]),
+        (
+            f'{{"last_contact_at":"{SENTINEL_LAST_CONTACT_AT}"}}',
+            [SENTINEL_LAST_CONTACT_AT],
+        ),
+    ],
+)
+def test_pii_surface_leak_check_matches_whole_tokens_without_id_flakes(
+    surface, expected
+):
+    assert (
+        _find_sensitive_leaks(
+            surface, exact=SENTINEL_EXACT, tokens=("1985", "12-21", "11-10")
+        )
+        == expected
+    )
 
 
 def test_refused_admission_follows_existing_host_limit_and_next_stage_still_fires(
