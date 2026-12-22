@@ -1331,9 +1331,983 @@ def test_nm283_s2_atomic_dropped_release_and_source_acknowledgement():
     asyncio.run(asyncio.wait_for(check(), 10))
 
 
+def test_nm283_s3_composite_replay_in_turn_and_unread_successor_coalescing():
+    """NM-283 S3: pure composite replay covers in-turn delivered steers,
+    unread-steer successor chains (single & multi-hop), held-open predecessor
+    and cursor invariants, deterministic step/reasoning ordinals, interrupted
+    successors, unmapped steer wakes, and duplicate call rejection."""
+    from nm_svc_agent import _main_replay
+    from nm_svc_agent.main_thread import Steer
+    from nm_svc_agent.steps import Call, Reasoning
+
+    def make_steer(event_id, head_id, delivery_id, state="queued"):
+        return Steer(
+            event_id=event_id,
+            head_id=head_id,
+            delivery_id=delivery_id,
+            state=state,
+            outcome="delivered" if state in ("delivered", "projected") else None,
+            reason=None,
+            created_at="2026-01-01T00:00:00Z",
+            settled_at="2026-01-01T00:00:01Z"
+            if state in ("delivered", "projected")
+            else None,
+            projected_at="2026-01-01T00:00:02Z" if state == "projected" else None,
+        )
+
+    def steer_rows(delivery_id, text="follow-up", status="delivered"):
+        content = [{"type": "text", "text": text}]
+        end = {
+            "id": f"st-{delivery_id}",
+            "role": "system",
+            "event": "delivery_status",
+            "delivery_id": delivery_id,
+            "method": "steer",
+            "status": status,
+            "content": content,
+        }
+        if status == "dropped":
+            return [end | {"reason": "turn_end"}]
+        return [
+            {
+                "id": f"in-{delivery_id}",
+                "role": "user",
+                "delivery_id": delivery_id,
+                "content": content,
+            },
+            end,
+        ]
+
+    def assistant_row(
+        row_id, *, thinking=None, text=None, call_id=None, tool_name="nm__message"
+    ):
+        parts = []
+        if thinking:
+            parts.append({"type": "thinking", "text": thinking})
+        if text:
+            parts.append({"type": "text", "text": text})
+        if call_id:
+            parts.append(
+                {
+                    "type": "tool_use",
+                    "tool_call": {
+                        "id": call_id,
+                        "name": tool_name,
+                        "arguments": {"text": text or "hi"},
+                        "arguments_truncated": False,
+                    },
+                }
+            )
+        return {"id": row_id, "role": "assistant", "content": parts}
+
+    def tool_res(row_id, call_id, content='{"ok":true}'):
+        return {
+            "id": row_id,
+            "role": "tool",
+            "tool_result": {
+                "tool_call_id": call_id,
+                "content": content,
+                "is_error": False,
+            },
+        }
+
+    def end_row(turn_id, reason="completed"):
+        return {
+            "id": f"end-{turn_id}",
+            "role": "system",
+            "event": "served_turn_end",
+            "data": {"turn_id": turn_id, "reason": reason},
+        }
+
+    def start_row(turn_id):
+        return {
+            "id": f"start-{turn_id}",
+            "role": "system",
+            "event": "turn_start",
+            "data": {"turn": 2, "turn_id": turn_id, "cause": None},
+        }
+
+    # Earlier completed turn before cursor.
+    prior_rows = [
+        {"id": "in-prev", "role": "user", "delivery_id": "del-prev", "content": []},
+        assistant_row("r-prev", text="earlier"),
+        end_row("t-prev"),
+    ]
+
+    # 1. Delivered-in-turn steer stays inside predecessor; predecessor owns turn.
+    head_del = "del-head"
+    s1 = make_steer("e-s1", "e-head", "steer-1", state="queued")
+    in_turn_rows = [
+        *prior_rows,
+        {"id": "in-head", "role": "user", "delivery_id": head_del, "content": []},
+        assistant_row("r-p1", thinking="pred thought", text="pred text", call_id="c-1"),
+        tool_res("tr-1", "c-1"),
+        *steer_rows("steer-1", "in-turn steer"),
+        assistant_row("r-p2", thinking="after steer", text="after steer reply"),
+        end_row("t-pred"),
+    ]
+    rep = _main_replay.completed_turns_composite(
+        in_turn_rows, "end-t-prev", head_del, True, (s1,)
+    )
+    assert len(rep.turns) == 1
+    assert rep.turns[0].turn.id == "t-pred"
+    assert rep.turns[0].turn.delivery_id == head_del
+    assert rep.turns[0].turn.terminal == "completed"
+    assert rep.turns[0].turn.replies == (
+        ("r-p1", "pred text"),
+        ("r-p2", "after steer reply"),
+    )
+    assert rep.turns[0].delivered_steers == ("steer-1",)
+    assert rep.next_cursor == "end-t-pred"
+    assert rep.chain_open is False
+
+    # 2. Predecessor ended with an unread queued steer s2 -> held open, cursor fixed.
+    s2 = make_steer("e-s2", "e-head", "steer-2", state="queued")
+    s3 = make_steer("e-s3", "e-head", "steer-3", state="queued")
+    rep_held = _main_replay.completed_turns_composite(
+        in_turn_rows, "end-t-prev", head_del, True, (s1, s2, s3)
+    )
+    assert rep_held.turns == ()
+    assert rep_held.next_cursor == "end-t-prev"
+    assert rep_held.predecessor_ended is True
+    assert rep_held.chain_open is True
+    assert rep_held.delivered_steers == ("steer-1",)
+
+    # 3. Open successor continuation started by s2 & s3 (no terminal yet).
+    open_succ_rows = [
+        *in_turn_rows,
+        start_row("t-succ-1"),
+        *steer_rows("steer-2", "second"),
+        *steer_rows("steer-3", "third"),
+        assistant_row("r-s1", thinking="succ thought", text="succ partial"),
+    ]
+    rep_open = _main_replay.completed_turns_composite(
+        open_succ_rows, "end-t-prev", head_del, False, (s1, s2, s3)
+    )
+    assert rep_open.turns == ()
+    assert rep_open.next_cursor == "end-t-prev"
+    assert rep_open.chain_open is True
+    assert rep_open.tail_owner.continuation is True
+    assert rep_open.tail_owner.delivery_id == head_del
+    assert rep_open.tail_owner.owner_delivery_ids == ("steer-2", "steer-3")
+    assert rep_open.tail_owner.delivered_steers == ("steer-1", "steer-2", "steer-3")
+
+    # 4. Multi-hop successor chain (successor 1 ends, successor 2 starts without
+    # turn_start and ends with terminal "error").
+    s4 = make_steer("e-s4", "e-head", "steer-4", state="queued")
+    multi_hop_rows = [
+        *open_succ_rows,
+        assistant_row("r-s1-call", call_id="c-2"),
+        tool_res("tr-2", "c-2"),
+        end_row("t-succ-1", reason="completed"),
+        *steer_rows("steer-4", "fourth"),
+        assistant_row("r-s2", thinking="hop2 thought", text="final reply"),
+        end_row("t-succ-2", reason="error"),
+    ]
+    rep_multi = _main_replay.completed_turns_composite(
+        multi_hop_rows, "end-t-prev", head_del, True, (s1, s2, s3, s4)
+    )
+    assert len(rep_multi.turns) == 1
+    comp = rep_multi.turns[0]
+    assert comp.turn.id == "t-pred"
+    assert comp.turn.delivery_id == head_del
+    assert comp.turn.terminal == "error"
+    assert rep_multi.next_cursor == "end-t-succ-2"
+    assert comp.successor_turn_ids == ("t-succ-1", "t-succ-2")
+    assert comp.delivered_steers == ("steer-1", "steer-2", "steer-3", "steer-4")
+    assert comp.turn.replies == (
+        ("r-p1", "pred text"),
+        ("r-p2", "after steer reply"),
+        ("r-s1", "succ partial"),
+        ("r-s2", "final reply"),
+    )
+    # Verify deterministic replies_before offsets and monotonic Reasoning ordinals.
+    reasonings = [s for s in comp.turn.steps if isinstance(s, Reasoning)]
+    calls = [s for s in comp.turn.steps if isinstance(s, Call)]
+    assert [(r.replies_before, r.ordinal, r.text) for r in reasonings] == [
+        (0, 0, "pred thought"),
+        (1, 1, "after steer"),
+        (2, 2, "succ thought"),
+        (3, 3, "hop2 thought"),
+    ]
+    assert [(c.replies_before, c.call_id) for c in calls] == [
+        (1, "c-1"),
+        (3, "c-2"),
+    ]
+
+    # 5. Interrupted successor followed by a wake: composite ends "interrupted",
+    # wake remains its own separate turn after it.
+    interrupted_rows = [
+        *open_succ_rows,
+        start_row("w-after"),
+        assistant_row("r-wake", text="wake text"),
+        end_row("w-after", reason="completed"),
+    ]
+    rep_int = _main_replay.completed_turns_composite(
+        interrupted_rows, "end-t-prev", head_del, True, (s1, s2, s3)
+    )
+    assert len(rep_int.turns) == 2
+    assert rep_int.turns[0].turn.delivery_id == head_del
+    assert rep_int.turns[0].turn.terminal == "interrupted"
+    assert rep_int.turns[0].turn.replies == (
+        ("r-p1", "pred text"),
+        ("r-p2", "after steer reply"),
+        ("r-s1", "succ partial"),
+    )
+    assert rep_int.turns[1].turn.delivery_id is None
+    assert rep_int.turns[1].turn.id == "w-after"
+    assert rep_int.next_cursor == "end-w-after"
+
+    # 6. Unmapped steer successor (no matching steer in mapping) stays a wake.
+    unmapped_rows = [
+        *in_turn_rows,
+        *steer_rows("steer-unmapped", "stray"),
+        assistant_row("r-stray", text="stray reply"),
+        end_row("t-stray"),
+    ]
+    rep_unmapped = _main_replay.completed_turns_composite(
+        unmapped_rows, "end-t-prev", head_del, True, (s1,)
+    )
+    assert len(rep_unmapped.turns) == 2
+    assert rep_unmapped.turns[0].turn.delivery_id == head_del
+    assert rep_unmapped.turns[1].turn.delivery_id is None
+    assert rep_unmapped.turns[1].turn.id == "t-stray"
+
+    # 7. Duplicate tool call ID across predecessor and successor fails closed.
+    dup_call_rows = [
+        *in_turn_rows,
+        *steer_rows("steer-2", "dup"),
+        assistant_row("r-dup", call_id="c-1"),
+        tool_res("tr-dup", "c-1"),
+        end_row("t-dup"),
+    ]
+    with pytest.raises(ThreadInvariant, match="duplicate history tool call"):
+        _main_replay.completed_turns_composite(
+            dup_call_rows, "end-t-prev", head_del, True, (s1, s2)
+        )
+
+
+def test_nm283_s3_deterministic_composite_projection_across_restart():
+    """NM-283 S3: composite projection writes head + joined inputs once, keeps
+    per-call message() transcript placement, creates one deterministic release,
+    marks delivered steers projected, and is byte-identical across restart."""
+    import json
+
+    from nm_svc_agent import _main_replay
+    from nm_svc_agent.main_thread import release_id_for_head
+    from nm_svc_agent.steps import reasoning_id
+
+    async def check():
+        main = await MainThread.open()
+        await bind_fixture(main)
+
+        head = await main.enqueue(
+            inbound("h-comp", stamp=0, channel="imessage", route="chat-1")
+        )
+        claimed = await main.claim_next()
+        await main.transition(head.id, "running")
+        s1 = await main.enqueue(
+            inbound("s-comp", stamp=2, channel="imessage", route="chat-1")
+        )
+        steer = await main.reserve_steer(head.id)
+        await main.mark_steer_queued(s1.id)
+
+        m1 = await main.add_held_message(
+            "part one",
+            head.id,
+            [
+                {
+                    "artifact_id": "art-1",
+                    "name": "a.png",
+                    "mime": "image/png",
+                    "size": 10,
+                }
+            ],
+        )
+        m2 = await main.add_held_message(
+            "part two",
+            None,
+            [
+                {
+                    "artifact_id": "art-2",
+                    "name": "b.pdf",
+                    "mime": "application/pdf",
+                    "size": 20,
+                }
+            ],
+        )
+
+        # Build full history: predecessor calls m1, unread steer starts successor calling m2.
+        hist = [
+            {
+                "id": "in-h",
+                "role": "user",
+                "delivery_id": claimed.delivery_id,
+                "content": [],
+            },
+            {
+                "id": "r-1",
+                "role": "assistant",
+                "content": [
+                    {"type": "thinking", "text": "pred plan"},
+                    {"type": "text", "text": "working on part one"},
+                    {
+                        "type": "tool_use",
+                        "tool_call": {
+                            "id": "call-m1",
+                            "name": "nm__message",
+                            "arguments": {"text": "part one"},
+                            "arguments_truncated": False,
+                        },
+                    },
+                ],
+            },
+            {
+                "id": "tr-1",
+                "role": "tool",
+                "tool_result": {
+                    "tool_call_id": "call-m1",
+                    "content": json.dumps({"ok": True, "receipt": {"id": m1}}),
+                    "is_error": False,
+                },
+            },
+            {
+                "id": "end-t1",
+                "role": "system",
+                "event": "served_turn_end",
+                "data": {"turn_id": "t1", "reason": "completed"},
+            },
+            {
+                "id": "start-t2",
+                "role": "system",
+                "event": "turn_start",
+                "data": {"turn": 2, "turn_id": "t2", "cause": None},
+            },
+            {
+                "id": "in-s1",
+                "role": "user",
+                "delivery_id": steer.delivery_id,
+                "content": [{"type": "text", "text": "s-comp"}],
+            },
+            {
+                "id": "st-s1",
+                "role": "system",
+                "event": "delivery_status",
+                "delivery_id": steer.delivery_id,
+                "method": "steer",
+                "status": "delivered",
+                "content": [{"type": "text", "text": "s-comp"}],
+            },
+            {
+                "id": "r-2",
+                "role": "assistant",
+                "content": [
+                    {"type": "thinking", "text": "succ plan"},
+                    {"type": "text", "text": "working on part two"},
+                    {
+                        "type": "tool_use",
+                        "tool_call": {
+                            "id": "call-m2",
+                            "name": "nm__message",
+                            "arguments": {"text": "part two"},
+                            "arguments_truncated": False,
+                        },
+                    },
+                ],
+            },
+            {
+                "id": "tr-2",
+                "role": "tool",
+                "tool_result": {
+                    "tool_call_id": "call-m2",
+                    "content": json.dumps({"ok": True, "receipt": {"id": m2}}),
+                    "is_error": False,
+                },
+            },
+            {
+                "id": "end-t2",
+                "role": "system",
+                "event": "served_turn_end",
+                "data": {"turn_id": "t2", "reason": "completed"},
+            },
+        ]
+
+        # Before successor terminal, no release and no release-aware outbox item.
+        pre_rep = _main_replay.completed_turns_composite(
+            hist[:-1],
+            None,
+            claimed.delivery_id,
+            False,
+            await main.steers_for_head(head.id),
+        )
+        assert pre_rep.turns == ()
+        assert await main.next_outbound_with_releases("imessage") is None
+        assert rows("SELECT * FROM main_thread_reply_releases") == []
+
+        # Settle delivered steer -> joined, then project_composite.
+        await main.settle_steer_delivered(s1.id)
+        rep = _main_replay.completed_turns_composite(
+            hist, None, claimed.delivery_id, True, await main.steers_for_head(head.id)
+        )
+        assert len(rep.turns) == 1
+        await main.project_composite("root", None, [rep.turns[0].turn], rep.next_cursor)
+
+        snapshot_messages = rows(
+            "SELECT id,role,text,delivery_id,state FROM messages ORDER BY rowid"
+        )
+        snapshot_releases = rows("SELECT * FROM main_thread_reply_releases")
+        assert len(snapshot_releases) == 1
+        assert snapshot_releases[0]["id"] == release_id_for_head(head.id)
+        assert snapshot_releases[0]["reply_to"] == "h-comp"
+        assert snapshot_releases[0]["outcome"] is None
+
+        # Verify deterministic reasoning IDs (no collision across pred & succ).
+        reasoning_ids = [m["id"] for m in snapshot_messages if m["role"] == "reasoning"]
+        assert reasoning_ids == [
+            reasoning_id("root", "t1", 0),
+            reasoning_id("root", "t1", 1),
+        ]
+        # Both message() calls remain individually projected at their positions.
+        texted = [
+            m["text"]
+            for m in snapshot_messages
+            if m["role"] == "assistant" and m["state"] == "sent"
+        ]
+        assert texted == ["part one", "attached a.png", "part two", "attached b.pdf"]
+        assert rows("SELECT state FROM main_thread_events ORDER BY seq") == [
+            {"state": "completed"},
+            {"state": "completed"},
+        ]
+        assert (await main.steers_for_head(head.id))[0].state == "projected"
+
+        # Restart + re-replay from stale cursor=None (simulating lost ack after
+        # commit): must produce byte-identical transcript and single release.
+        restarted = await MainThread.open()
+        stub_admission(restarted)
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            db.execute("UPDATE main_thread_runner SET cursor=NULL")
+        rep_again = _main_replay.completed_turns_composite(
+            hist,
+            None,
+            claimed.delivery_id,
+            True,
+            await restarted.steers_for_head(head.id),
+        )
+        await restarted.project_composite(
+            "root", None, [rep_again.turns[0].turn], rep_again.next_cursor
+        )
+        assert (
+            rows("SELECT id,role,text,delivery_id,state FROM messages ORDER BY rowid")
+            == snapshot_messages
+        )
+        assert rows("SELECT * FROM main_thread_reply_releases") == snapshot_releases
+
+        # Silent composite turn (no message() calls) queues at most ONE notice:<head>.
+        silent_head = await restarted.enqueue(
+            inbound("h-silent", stamp=10, channel="imessage", route="chat-1")
+        )
+        silent_claimed = await restarted.claim_next()
+        await restarted.transition(silent_head.id, "running")
+        silent_turn = ReplayTurn(
+            "t-silent", "completed", silent_claimed.delivery_id, (("rs", "web only"),)
+        )
+        await restarted.project_composite(
+            "root", rep.next_cursor, [silent_turn], "end-silent"
+        )
+        assert rows(
+            "SELECT external_message_id FROM main_thread_events WHERE channel='host'"
+        ) == [{"external_message_id": f"notice:{silent_head.id}"}]
+
+    asyncio.run(asyncio.wait_for(check(), 10))
+
+
+def test_nm283_s3_pure_stop_planning_owner_distinction_and_fail_closed():
+    """NM-283 S3: stop_plan + plan_stop distinguish predecessor vs continuation
+    ownership, dedupe aborts across multi-steer owner sets, and fail closed
+    when running turn ownership is unproven."""
+    from nm_svc_agent import _main_replay
+
+    async def check():
+        main = await MainThread.open()
+        await bind_fixture(main)
+
+        head = await main.enqueue(
+            inbound("h-plan", stamp=0, channel="imessage", route="chat-1")
+        )
+        claimed = await main.claim_next()
+        await main.transition(head.id, "running")
+        s1 = await main.enqueue(
+            inbound("s1", stamp=1, channel="imessage", route="chat-1")
+        )
+        s2 = await main.enqueue(
+            inbound("s2", stamp=2, channel="imessage", route="chat-1")
+        )
+        s3 = await main.enqueue(
+            inbound("s3", stamp=3, channel="imessage", route="chat-1")
+        )
+        s_fb = await main.enqueue(
+            inbound("s-fb", stamp=4, channel="imessage", route="chat-1")
+        )
+        r1 = await main.reserve_steer(head.id)
+        r2 = await main.reserve_steer(head.id)
+        r3 = await main.reserve_steer(head.id)
+        await main.reserve_steer(head.id)
+        await main.settle_steer_dropped(s_fb.id, status="dropped")
+        await main.mark_steer_queued(s1.id)
+        await main.mark_steer_queued(s2.id)
+        await main.mark_steer_queued(s3.id)
+        await main.request_stop(s1.id, channel="imessage", external_thread="chat-1")
+
+        sp = await main.stop_plan(head.id)
+        assert sp is not None
+        assert sp.head_id == head.id
+        assert sp.requested_by == "imessage"
+        assert sp.awaiting_fallback_ids == (s_fb.id,)
+
+        # Case A: predecessor running with s1 delivered in-turn -> abort names head!
+        pred_open = [
+            {
+                "id": "in-h",
+                "role": "user",
+                "delivery_id": claimed.delivery_id,
+                "content": [],
+            },
+            {
+                "id": "in-s1",
+                "role": "user",
+                "delivery_id": r1.delivery_id,
+                "content": [],
+            },
+            {
+                "id": "st-s1",
+                "role": "system",
+                "event": "delivery_status",
+                "delivery_id": r1.delivery_id,
+                "method": "steer",
+                "status": "delivered",
+                "content": [],
+            },
+        ]
+        rep_a = _main_replay.completed_turns_composite(
+            pred_open, None, sp.head_delivery_id, False, sp.steers
+        )
+        dec_a = _main_replay.plan_stop(
+            head_delivery_id=sp.head_delivery_id,
+            steers=sp.steers,
+            replay=rep_a,
+            idle=False,
+            awaiting_fallback_ids=set(sp.awaiting_fallback_ids),
+        )
+        assert dec_a.running_owner == "predecessor"
+        assert dec_a.owner_delivery_ids == (claimed.delivery_id,)
+        assert dec_a.abort_delivery_id == claimed.delivery_id
+        assert dec_a.need_clear_steering is True
+        assert dec_a.settle_delivered_ids == (s1.id,)
+        assert dec_a.cancel_awaiting_fallback_ids == (s_fb.id,)
+        assert dec_a.ready_to_finalize is False
+
+        # Case B: continuation running owned by opening steers (s1, s2), with s3
+        # delivered mid-continuation -> owner set is ONLY (s1, s2), NOT s3 or head.
+        cont_open = [
+            {
+                "id": "in-h",
+                "role": "user",
+                "delivery_id": claimed.delivery_id,
+                "content": [],
+            },
+            {
+                "id": "end-p",
+                "role": "system",
+                "event": "served_turn_end",
+                "data": {"turn_id": "tp", "reason": "completed"},
+            },
+            {
+                "id": "start-c",
+                "role": "system",
+                "event": "turn_start",
+                "data": {"turn": 2, "turn_id": "tc", "cause": None},
+            },
+            {
+                "id": "in-s1",
+                "role": "user",
+                "delivery_id": r1.delivery_id,
+                "content": [],
+            },
+            {
+                "id": "st-s1",
+                "role": "system",
+                "event": "delivery_status",
+                "delivery_id": r1.delivery_id,
+                "method": "steer",
+                "status": "delivered",
+                "content": [],
+            },
+            {
+                "id": "in-s2",
+                "role": "user",
+                "delivery_id": r2.delivery_id,
+                "content": [],
+            },
+            {
+                "id": "st-s2",
+                "role": "system",
+                "event": "delivery_status",
+                "delivery_id": r2.delivery_id,
+                "method": "steer",
+                "status": "delivered",
+                "content": [],
+            },
+            {
+                "id": "asst-1",
+                "role": "assistant",
+                "content": [{"type": "text", "text": "mid-continuation"}],
+            },
+            {
+                "id": "in-s3",
+                "role": "user",
+                "delivery_id": r3.delivery_id,
+                "content": [],
+            },
+            {
+                "id": "st-s3",
+                "role": "system",
+                "event": "delivery_status",
+                "delivery_id": r3.delivery_id,
+                "method": "steer",
+                "status": "delivered",
+                "content": [],
+            },
+        ]
+        rep_b = _main_replay.completed_turns_composite(
+            cont_open, None, sp.head_delivery_id, False, sp.steers
+        )
+        dec_b = _main_replay.plan_stop(
+            head_delivery_id=sp.head_delivery_id,
+            steers=sp.steers,
+            replay=rep_b,
+            idle=False,
+            awaiting_fallback_ids=set(sp.awaiting_fallback_ids),
+        )
+        assert dec_b.running_owner == "continuation"
+        assert dec_b.owner_delivery_ids == (r1.delivery_id, r2.delivery_id)
+        assert dec_b.abort_delivery_id == r1.delivery_id
+        # Dedupe: if any member of owner_delivery_ids was already aborted, no second abort.
+        dec_b_dedup = _main_replay.plan_stop(
+            head_delivery_id=sp.head_delivery_id,
+            steers=sp.steers,
+            replay=rep_b,
+            idle=False,
+            awaiting_fallback_ids=set(sp.awaiting_fallback_ids),
+            aborts_sent={r2.delivery_id},
+        )
+        assert dec_b_dedup.abort_delivery_id is None
+
+        # Case C: uncertain running turn (turn_start only, no steer delivered row yet)
+        # fails closed: no unconditioned abort, not ready to finalize.
+        uncertain = [
+            {
+                "id": "in-h",
+                "role": "user",
+                "delivery_id": claimed.delivery_id,
+                "content": [],
+            },
+            {
+                "id": "end-p",
+                "role": "system",
+                "event": "served_turn_end",
+                "data": {"turn_id": "tp", "reason": "completed"},
+            },
+            {
+                "id": "start-u",
+                "role": "system",
+                "event": "turn_start",
+                "data": {"turn": 2, "turn_id": "tu", "cause": None},
+            },
+        ]
+        rep_c = _main_replay.completed_turns_composite(
+            uncertain, None, sp.head_delivery_id, False, sp.steers
+        )
+        dec_c = _main_replay.plan_stop(
+            head_delivery_id=sp.head_delivery_id,
+            steers=sp.steers,
+            replay=rep_c,
+            idle=False,
+            awaiting_fallback_ids=set(sp.awaiting_fallback_ids),
+        )
+        assert dec_c.running_owner == "uncertain"
+        assert dec_c.abort_delivery_id is None
+        assert dec_c.ready_to_finalize is False
+
+        # Case D: all steers reconciled and idle -> ready_to_finalize is True.
+        await main.settle_steer_delivered(s1.id)
+        await main.cancel_stopped_steer(s2.id, status="dropped")
+        await main.cancel_stopped_steer(s3.id, status="dropped")
+        await main.cancel_stopped_steer(s_fb.id, status="dropped")
+        sp_done = await main.stop_plan(head.id)
+        rep_d = _main_replay.completed_turns_composite(
+            [
+                *pred_open,
+                {
+                    "id": "end-p",
+                    "role": "system",
+                    "event": "served_turn_end",
+                    "data": {"turn_id": "tp", "reason": "user_stop"},
+                },
+            ],
+            None,
+            sp_done.head_delivery_id,
+            True,
+            sp_done.steers,
+        )
+        dec_d = _main_replay.plan_stop(
+            head_delivery_id=sp_done.head_delivery_id,
+            steers=sp_done.steers,
+            replay=rep_d,
+            idle=True,
+            awaiting_fallback_ids=set(sp_done.awaiting_fallback_ids),
+        )
+        assert dec_d.running_owner == "none"
+        assert dec_d.ready_to_finalize is True
+        assert dec_d.need_clear_steering is False
+        assert dec_d.status_check_delivery_ids == ()
+
+    asyncio.run(asyncio.wait_for(check(), 10))
+
+
+def test_nm283_s3_immutable_release_assembly_outbox_and_legacy_rollback_compat():
+    """NM-283 S3: pure release assembly enforces ordering, duplicate media,
+    first non-null reply_to, and exact UTF-16/part limits; release-aware outbox
+    excludes held rows until release while preserving legacy unheld rows;
+    terminal sent/dropped ack empties BOTH new and copied pre-NM-283 _OUTBOX."""
+    from nm_svc_agent.main_thread import (
+        MESSAGE_PRESENTATION,
+        HeldSource,
+        Media,
+        assemble_reply_release,
+        release_id_for_head,
+    )
+
+    # Exact copy of pre-NM-283 _OUTBOX SQL for rollback-safety proof.
+    PRE_NM283_OUTBOX = """SELECT * FROM (
+        SELECT o.id,o.event_id,e.external_thread,o.payload,e.format,e.verbosity,
+            e.max_chunk_chars,NULL AS media,NULL AS artifact_id,NULL AS name,
+            NULL AS mime,NULL AS size,r.reaction,
+            CASE WHEN r.id IS NOT NULL THEN e.external_message_id END AS reply_to,
+            coalesce(o.created_at,'') AS at,0 AS rank,o.seq,o.acknowledged_at AS acked
+        FROM main_thread_outbound o JOIN main_thread_events e ON e.id=o.event_id
+        LEFT JOIN main_thread_reactions r ON r.id=o.reaction_id
+        WHERE o.channel='imessage'
+        UNION ALL
+        SELECT id,NULL,NULL,text,:format,:verbosity,0,NULL,NULL,NULL,NULL,NULL,NULL,
+            reply_to,created_at,0,seq,acknowledged_at
+        FROM main_thread_messages
+        UNION ALL
+        SELECT a.id,NULL,NULL,'attached '||a.name,:format,:verbosity,0,a.id,
+            a.artifact_id,a.name,a.mime,a.size,NULL,m.reply_to,m.created_at,1,a.seq,
+            a.acknowledged_at
+        FROM main_thread_message_media a JOIN main_thread_messages m ON m.id=a.message_id
+    ) WHERE acked IS NULL ORDER BY at,rank,seq LIMIT 1"""
+
+    def legacy_next():
+        with closing(connect("agent")) as db, transaction(db):
+            return db.execute(
+                PRE_NM283_OUTBOX,
+                {
+                    "format": MESSAGE_PRESENTATION.format,
+                    "verbosity": MESSAGE_PRESENTATION.verbosity,
+                },
+            ).fetchone()
+
+    # Pure assembly: ordering, duplicate media preservation, first non-null reply_to.
+    dup_a = Media("mm-1", "art-dup", "dup.png", "image/png", 50)
+    dup_b = Media("mm-2", "art-dup", "dup.png", "image/png", 50)
+    other = Media("mm-3", "art-2", "doc.pdf", "application/pdf", 80)
+    bundle = assemble_reply_release(
+        "head-1",
+        (
+            HeldSource("m1", "first", None, (dup_a,)),
+            HeldSource("m2", "second", "reply-first", (other, dup_b)),
+            HeldSource("m3", "third", "reply-later", ()),
+        ),
+    )
+    assert bundle.release_id == release_id_for_head("head-1")
+    assert bundle.text == "first\n\nsecond\n\nthird"
+    assert bundle.reply_to == "reply-first"
+    assert bundle.media == (dup_a, other, dup_b)
+    assert bundle.source_message_ids == ("m1", "m2", "m3")
+
+    # Exact UTF-16 astral boundary: 4998*2 + 2 ("\n\n") + 2 = 10_000 vs 10_001.
+    ok_astral = assemble_reply_release(
+        "head-astral",
+        (HeldSource("m1", "😀" * 4998, None, ()), HeldSource("m2", "😀", None, ())),
+    )
+    assert ok_astral.text == ("😀" * 4998) + "\n\n😀"
+    with pytest.raises(ThreadInvariant, match="reply text exceeds provider limit"):
+        assemble_reply_release(
+            "head-astral",
+            (
+                HeldSource("m1", "😀" * 4998, None, ()),
+                HeldSource("m2", "😀a", None, ()),
+            ),
+        )
+    # Exact part boundary: 1 text + 99 media = 100 OK; 100 media refused.
+    media_99 = tuple(
+        Media(f"mm-{i}", f"art-{i}", f"f{i}.txt", "text/plain", 1) for i in range(99)
+    )
+    assert (
+        len(
+            assemble_reply_release(
+                "head-99", (HeldSource("m1", "ok", None, media_99),)
+            ).media
+        )
+        == 99
+    )
+    with pytest.raises(ThreadInvariant, match="reply parts exceed provider limit"):
+        assemble_reply_release(
+            "head-100",
+            (
+                HeldSource("m1", "ok", None, media_99),
+                HeldSource(
+                    "m2",
+                    "more",
+                    None,
+                    (Media("mm-99", "art-99", "f99.txt", "text/plain", 1),),
+                ),
+            ),
+        )
+
+    async def check():
+        main = await MainThread.open()
+        await bind_fixture(main)
+
+        # Unheld legacy message + media (committed outside hold path).
+        legacy_msg_id = await main.add_message(
+            "legacy body",
+            None,
+            [
+                {
+                    "artifact_id": "art-leg",
+                    "name": "leg.txt",
+                    "mime": "text/plain",
+                    "size": 5,
+                }
+            ],
+        )
+
+        # Active iMessage head with 2 held calls + duplicate artifact across calls.
+        head1 = await main.enqueue(
+            inbound("h-out-1", stamp=0, channel="imessage", route="chat-1")
+        )
+        head1_ref = await main.enqueue(
+            inbound("h-ref-2", stamp=1, channel="imessage", route="chat-1")
+        )
+        await main.claim_next()
+        await main.transition(head1.id, "running")
+        await main.add_held_message(
+            "held one",
+            None,
+            [
+                {
+                    "artifact_id": "art-same",
+                    "name": "same.png",
+                    "mime": "image/png",
+                    "size": 9,
+                }
+            ],
+        )
+        await main.add_held_message(
+            "held two",
+            head1.id,
+            [
+                {
+                    "artifact_id": "art-mid",
+                    "name": "mid.pdf",
+                    "mime": "application/pdf",
+                    "size": 12,
+                },
+                {
+                    "artifact_id": "art-same",
+                    "name": "same.png",
+                    "mime": "image/png",
+                    "size": 9,
+                },
+            ],
+        )
+        await main.add_held_message("held three", head1_ref.id, [])
+
+        # Release-aware outbox sees ONLY the legacy unheld text + media while held
+        # messages are unreleased (never leaks held rows).
+        out_leg_text = await main.next_outbound_with_releases("imessage")
+        assert out_leg_text is not None
+        assert out_leg_text.id == legacy_msg_id
+        assert out_leg_text.release_id is None
+        assert out_leg_text.release_media == ()
+        assert await main.ack_outbound("imessage", legacy_msg_id) is True
+
+        out_leg_media = await main.next_outbound_with_releases("imessage")
+        assert out_leg_media is not None
+        assert out_leg_media.media is not None
+        assert out_leg_media.media.artifact_id == "art-leg"
+        assert out_leg_media.release_id is None
+        assert await main.ack_outbound("imessage", out_leg_media.id) is True
+
+        # Held calls remain invisible to release-aware outbox until release exists.
+        assert await main.next_outbound_with_releases("imessage") is None
+
+        # Create release -> appears as ONE Outbound bundle with ordered text & media.
+        rel = await main.create_reply_release(head1.id)
+        assert rel is not None and rel.id == release_id_for_head(head1.id)
+        assert await main.create_reply_release(head1.id) == rel  # idempotent
+        bundled = await main.next_outbound_with_releases("imessage")
+        assert bundled is not None
+        assert bundled.id == rel.id
+        assert bundled.release_id == rel.id
+        assert bundled.event_id == head1.id
+        assert bundled.external_thread == "chat-1"
+        assert bundled.payload == "held one\n\nheld two\n\nheld three"
+        assert bundled.reply_to == "h-out-1"  # first non-null target in call order
+        assert [m.artifact_id for m in bundled.release_media] == [
+            "art-same",
+            "art-mid",
+            "art-same",
+        ]
+        # Lookup by id works too.
+        assert await main.outbound_with_releases("imessage", rel.id) == bundled
+
+        # Terminal sent ack empties BOTH release-aware outbox AND copied pre-NM-283 _OUTBOX.
+        acked = await main.ack_reply_release(rel.id, outcome="sent")
+        assert acked is not None and acked.outcome == "sent" and acked.acknowledged_at
+        assert await main.next_outbound_with_releases("imessage") is None
+        assert await main.next_outbound("imessage") is None
+        assert legacy_next() is None
+
+        # Finish head1, test permanent whole-release drop on head2 -> also empties both.
+        await main.transition(head1.id, "completed", "completed")
+        head2 = await main.enqueue(
+            inbound("h-out-2", stamp=5, channel="imessage", route="chat-1")
+        )
+        await main.claim_next()
+        await main.transition(head2.id, "running")
+        await main.add_held_message(
+            "dropped bundle",
+            head2.id,
+            [{"artifact_id": "art-d", "name": "d.png", "mime": "image/png", "size": 7}],
+        )
+        rel2 = await main.create_reply_release(head2.id)
+        assert (await main.next_outbound_with_releases("imessage")).id == rel2.id
+        dropped = await main.ack_reply_release(rel2.id, outcome="dropped")
+        assert dropped is not None and dropped.outcome == "dropped"
+        assert await main.next_outbound_with_releases("imessage") is None
+        assert await main.next_outbound("imessage") is None
+        assert legacy_next() is None
+
+    asyncio.run(asyncio.wait_for(check(), 10))
+
+
 def test_nm283_s2_dormant_helpers_unreachable_from_production_code():
-    """Architecture / call-site gate: NM-283 S2 dormant helpers and tables may
-    only be referenced from their own definitions and focused tests until S4."""
+    """Architecture / call-site gate: NM-283 S2 & S3 dormant helpers and tables
+    may only be referenced from their own dormant definitions and focused tests
+    until Slice 4 activation."""
     import ast
     from pathlib import Path
 
@@ -1366,17 +2340,19 @@ def test_nm283_s2_dormant_helpers_unreachable_from_production_code():
                     ("nm_svc_agent", "nm_core", "nm_platform")
                 )
 
-    # main_thread.py must never import imessage.py.
-    mt_tree = ast.parse((agent_src / "main_thread.py").read_text())
-    for node in ast.walk(mt_tree):
-        if isinstance(node, ast.ImportFrom):
-            assert node.module != "imessage"
-            assert all(alias.name != "imessage" for alias in node.names)
-        elif isinstance(node, ast.Import):
-            assert all(not alias.name.endswith("imessage") for alias in node.names)
+    # main_thread.py and _main_replay.py must never import imessage.py.
+    for mod_name in ("main_thread.py", "_main_replay.py"):
+        mod_tree = ast.parse((agent_src / mod_name).read_text())
+        for node in ast.walk(mod_tree):
+            if isinstance(node, ast.ImportFrom):
+                assert node.module != "imessage"
+                assert all(alias.name != "imessage" for alias in node.names)
+            elif isinstance(node, ast.Import):
+                assert all(not alias.name.endswith("imessage") for alias in node.names)
 
-    dormant_helpers = frozenset(
+    dormant_main_thread = frozenset(
         {
+            # S2
             "reserve_steer",
             "mark_steer_queued",
             "settle_steer_delivered",
@@ -1402,8 +2378,60 @@ def test_nm283_s2_dormant_helpers_unreachable_from_production_code():
             "_cancel_steer_under_stop",
             "_ack_held_sources",
             "_drop_held_release",
+            # S3
+            "stop_plan",
+            "create_reply_release",
+            "project_composite",
+            "next_outbound_with_releases",
+            "outbound_with_releases",
+            "assemble_reply_release",
+            "_load_held_sources",
+            "_create_reply_release",
+            "_stop_plan",
+            "_project_turn_composite",
+            "_OUTBOX_WITH_RELEASES",
+            "_outbound_with_releases",
         }
     )
+    dormant_replay = frozenset(
+        {
+            "CompositeOwner",
+            "CompositeTurn",
+            "CompositeReplay",
+            "StopDecision",
+            "_unique_order",
+            "_steered_composite",
+            "_opening_steers",
+            "_merge_composite_steps",
+            "_first_mapped_steer_index",
+            "_successor_part",
+            "_delivery_part_composite",
+            "_wake_part_composite",
+            "classify_segment_composite",
+            "_segments_composite",
+            "_has_unresolved_steer",
+            "_build_single_turn",
+            "_coalesce_chain",
+            "completed_turns_composite",
+            "plan_stop",
+        }
+    )
+    dormant_imessage = frozenset(
+        {
+            "release_idempotency_key",
+            "build_multipart_message_body",
+            "send_multipart",
+            "send_reply",
+            "_init_release_media",
+            "_advance_release_medium",
+            "_retry_or_drop_release_medium",
+            "_drop_release_medium",
+            "_release_uploaded_ids",
+            "_drop_whole_release",
+            "_cleanup_release_media",
+        }
+    )
+    dormant_helpers = dormant_main_thread | dormant_replay | dormant_imessage
     dormant_tables = (
         "main_thread_steers",
         "main_thread_message_holds",
@@ -1430,90 +2458,114 @@ def test_nm283_s2_dormant_helpers_unreachable_from_production_code():
             if isinstance(child, ast.Constant) and isinstance(child.value, str)
         ]
 
-    # 1. No production module outside main_thread.py / imessage_contract.py may
-    # reference any dormant helper, and no production module except _SCHEMA /
-    # _ADAPTER_SCHEMA DDL may reference any dormant table.
-    for path in sorted(agent_src.glob("*.py")):
-        tree = ast.parse(path.read_text())
-        if path.name not in ("main_thread.py", "imessage_contract.py"):
-            hits = referenced_names(tree) & dormant_helpers
-            assert not hits, (
-                f"Production file {path.name} references dormant helpers: {hits}"
-            )
-        if path.name == "imessage.py":
-            for stmt in tree.body:
-                is_adapter_schema = (
-                    isinstance(stmt, ast.Assign)
-                    and len(stmt.targets) == 1
-                    and isinstance(stmt.targets[0], ast.Name)
-                    and stmt.targets[0].id == "_ADAPTER_SCHEMA"
-                )
-                if is_adapter_schema:
+    def check_module_body(
+        mod_name: str,
+        tree: ast.Module,
+        *,
+        allowed_defs: frozenset[str],
+        allowed_assigns: frozenset[str] = frozenset(),
+        allowed_classes: dict[str, frozenset[str]] | None = None,
+        allowed_import_modules: frozenset[str] = frozenset(),
+    ):
+        allowed_classes = allowed_classes or {}
+        for stmt in tree.body:
+            if isinstance(stmt, ast.Assign) and all(
+                isinstance(t, ast.Name) and t.id in allowed_assigns
+                for t in stmt.targets
+            ):
+                continue
+            if (
+                isinstance(stmt, ast.ImportFrom)
+                and stmt.module in allowed_import_modules
+            ):
+                continue
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if stmt.name in allowed_defs:
                     continue
+                hits = referenced_names(stmt) & dormant_helpers
+                assert not hits, f"{mod_name}.{stmt.name} calls dormant helpers: {hits}"
                 for text in string_literals(stmt):
                     for table in dormant_tables:
                         assert table not in text, (
-                            f"imessage.py references dormant table {table} outside _ADAPTER_SCHEMA"
+                            f"{mod_name}.{stmt.name} references dormant table {table}"
                         )
-        elif path.name != "main_thread.py":
-            for text in string_literals(tree):
-                for table in dormant_tables:
-                    assert table not in text, (
-                        f"Production file {path.name} references dormant table {table}"
-                    )
-
-    # 2. Inside main_thread.py, no production function/method may reference any
-    # dormant helper or dormant table (only _SCHEMA DDL and the dormant helpers
-    # themselves may).
-    for stmt in mt_tree.body:
-        if isinstance(stmt, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id == "_SCHEMA" for t in stmt.targets
-        ):
-            continue
-        if isinstance(stmt, ast.ImportFrom) and stmt.module == "imessage_contract":
-            continue
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if stmt.name in dormant_helpers:
-                continue
-            hits = referenced_names(stmt) & dormant_helpers
-            assert not hits, f"main_thread.{stmt.name} calls dormant helpers: {hits}"
-            for text in string_literals(stmt):
-                for table in dormant_tables:
-                    assert table not in text, (
-                        f"main_thread.{stmt.name} references dormant table {table}"
-                    )
-        elif isinstance(stmt, ast.ClassDef) and stmt.name == "MainThread":
-            for member in stmt.body:
-                if not isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            elif isinstance(stmt, ast.ClassDef):
+                if stmt.name in allowed_defs:
                     continue
-                if member.name in dormant_helpers:
-                    continue
-                hits = referenced_names(member) & dormant_helpers
+                class_allowed = allowed_classes.get(stmt.name, frozenset())
+                for member in stmt.body:
+                    if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        if member.name in class_allowed:
+                            continue
+                        hits = referenced_names(member) & dormant_helpers
+                        assert not hits, (
+                            f"{mod_name}.{stmt.name}.{member.name} calls dormant helpers: {hits}"
+                        )
+                        for text in string_literals(member):
+                            for table in dormant_tables:
+                                assert table not in text, (
+                                    f"{mod_name}.{stmt.name}.{member.name} references dormant table {table}"
+                                )
+                    else:
+                        hits = referenced_names(member) & dormant_helpers
+                        assert not hits, (
+                            f"{mod_name}.{stmt.name} body references dormant helpers: {hits}"
+                        )
+                        for text in string_literals(member):
+                            for table in dormant_tables:
+                                assert table not in text, (
+                                    f"{mod_name}.{stmt.name} body references dormant table {table}"
+                                )
+            else:
+                hits = referenced_names(stmt) & dormant_helpers
                 assert not hits, (
-                    f"MainThread.{member.name} calls dormant helpers: {hits}"
+                    f"{mod_name} top-level statement references dormant helpers: {hits}"
                 )
-                for text in string_literals(member):
+                for text in string_literals(stmt):
                     for table in dormant_tables:
                         assert table not in text, (
-                            f"MainThread.{member.name} references dormant table {table}"
+                            f"{mod_name} top-level statement references dormant table {table}"
                         )
-        else:
-            hits = referenced_names(stmt) & dormant_helpers
-            assert not hits, (
-                f"main_thread top-level statement references dormant helpers: {hits}"
-            )
-            for text in string_literals(stmt):
-                for table in dormant_tables:
-                    assert table not in text, (
-                        f"main_thread top-level statement references dormant table {table}"
-                    )
 
-    # 3. Across tests/, only the focused NM-283 S2 test modules may reference
+    # 1. Inspect every production file in services/agent/src/nm_svc_agent/.
+    for path in sorted(agent_src.glob("*.py")):
+        tree = ast.parse(path.read_text())
+        if path.name == "imessage_contract.py":
+            check_module_body(
+                path.name, tree, allowed_defs=frozenset({"join_reply_texts"})
+            )
+        elif path.name == "main_thread.py":
+            check_module_body(
+                path.name,
+                tree,
+                allowed_defs=dormant_main_thread,
+                allowed_assigns=frozenset({"_SCHEMA", "_OUTBOX_WITH_RELEASES"}),
+                allowed_classes={"MainThread": dormant_main_thread},
+                allowed_import_modules=frozenset({"imessage_contract"}),
+            )
+        elif path.name == "_main_replay.py":
+            check_module_body(path.name, tree, allowed_defs=dormant_replay)
+        elif path.name == "imessage.py":
+            check_module_body(
+                path.name,
+                tree,
+                allowed_defs=dormant_imessage,
+                allowed_assigns=frozenset({"_ADAPTER_SCHEMA"}),
+                allowed_classes={
+                    "Linq": dormant_imessage,
+                    "IMessageAdapter": dormant_imessage,
+                },
+            )
+        else:
+            check_module_body(path.name, tree, allowed_defs=frozenset())
+
+    # 2. Across tests/, only the focused NM-283 test modules may reference
     # dormant helpers until Slice 4.
     allowed_test_files = {
         "test_native_agent_main_thread.py",
         "test_native_agent_message.py",
         "test_native_agent_imessage.py",
+        "test_native_agent_main_runner.py",
     }
     for path in sorted(tests_dir.glob("*.py")):
         if path.name in allowed_test_files:

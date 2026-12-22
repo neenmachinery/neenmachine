@@ -92,6 +92,18 @@ class MainPeer:
         self.closed.set()
         self.hold_turn = False
         self.running_turn = False
+        self.hold_on_send = False
+        self.turn_owners = set()
+        self.current_turn_id = None
+        self.delivery_states = {}  # delivery_id -> "queued" | "delivered" | "dropped"
+        self.evicted_outcomes = {}  # delivery_id -> "delivered" | "dropped"
+        self.queued_steers = []  # ordered (delivery_id, text)
+        self.steer_texts = {}  # delivery_id -> text
+        self.steer_refuse = None  # optional (code, message) error for next steer
+        self.on_steer = None
+        self.on_clear_steering = None
+        self.on_abort = None
+        self.aborted_deliveries = []
         self.writer = None
         self.envelopes = []
         # Optional features this server supports; hello echoes the requested ones.
@@ -251,12 +263,94 @@ class MainPeer:
                 }
             case "delivery_status":
                 assert set(params) == {"delivery_id"}
-                result = {
-                    **params,
-                    "status": "delivered"
-                    if params["delivery_id"] in self.delivered
-                    else "unknown",
-                }
+                did = params["delivery_id"]
+                if did in self.evicted_outcomes:
+                    result = {
+                        "delivery_id": did,
+                        "status": "evicted",
+                        "outcome": self.evicted_outcomes[did],
+                    }
+                elif did in self.delivery_states:
+                    result = {"delivery_id": did, "status": self.delivery_states[did]}
+                elif did in self.delivered:
+                    result = {"delivery_id": did, "status": "delivered"}
+                else:
+                    result = {"delivery_id": did, "status": "unknown"}
+            case "steer":
+                if "host_context" in params or set(params) != {
+                    "session_id",
+                    "delivery_id",
+                    "text",
+                }:
+                    return {
+                        "error": {"code": -32602, "message": "invalid steer params"}
+                    }
+                assert params["session_id"] == "root"
+                did = params["delivery_id"]
+                if self.on_steer:
+                    self.on_steer(params)
+                if self.steer_refuse is not None:
+                    code, message = self.steer_refuse
+                    self.steer_refuse = None
+                    return {"error": {"code": code, "message": message}}
+                if did in self.delivery_states or did in self.evicted_outcomes:
+                    result = {"accepted": True, "session_id": "root", "duplicate": True}
+                else:
+                    if not self.running_turn:
+                        return {
+                            "error": {
+                                "code": -32004,
+                                "message": "no running foreground turn",
+                            }
+                        }
+                    self.delivery_states[did] = "queued"
+                    self.steer_texts[did] = params["text"]
+                    self.queued_steers.append((did, params["text"]))
+                    result = {
+                        "accepted": True,
+                        "session_id": "root",
+                        "duplicate": False,
+                    }
+            case "clear_steering":
+                if params != {}:
+                    return {
+                        "error": {
+                            "code": -32602,
+                            "message": "clear_steering takes no params",
+                        }
+                    }
+                if self.on_clear_steering:
+                    self.on_clear_steering()
+                cleared = 0
+                remaining = []
+                for did, text in self.queued_steers:
+                    if self.delivery_states.get(did) == "queued":
+                        self.delivery_states[did] = "dropped"
+                        cleared += 1
+                    else:
+                        remaining.append((did, text))
+                self.queued_steers = remaining
+                result = {"cleared": cleared}
+            case "abort":
+                expected = params.get("expected_delivery_id")
+                if expected is not None and ABORT_EXPECTED not in self.negotiated:
+                    return {"error": {"code": -32602, "message": "invalid params"}}
+                if params != {"scope": "foreground"} | (
+                    {"expected_delivery_id": expected} if expected is not None else {}
+                ):
+                    return {"error": {"code": -32602, "message": "invalid params"}}
+                if not self.running_turn:
+                    result = {"aborted": False, "skipped": "no_turn"}
+                elif expected is not None and expected not in self.turn_owners:
+                    result = {"aborted": False, "skipped": "other_turn"}
+                else:
+                    self.aborted_deliveries.append(expected)
+                    if self.on_abort:
+                        self.on_abort(expected)
+                    else:
+                        turn_id = self.current_turn_id or f"aborted-{expected or 'fg'}"
+                        self.finish_turn(turn_id, reason="user_stop")
+                    result = {"aborted": True}
             case "send":
                 assert set(params) == {
                     "session_id",
@@ -280,17 +374,24 @@ class MainPeer:
                 if self.on_send:
                     self.on_send(delivery)
                 self.delivered.add(delivery)
+                self.delivery_states[delivery] = "delivered"
                 self.sends.append(delivery)
                 turn = f"delivery-{delivery}"
                 if self.texts and envelope["data"]["channel"] == "imessage":
                     texted(params["text"], envelope["data"]["event_id"])
-                self.history.extend(
-                    [
-                        *delivery_rows(turn, delivery),
-                        main_reply(turn, params["text"]),
-                        main_end(turn),
-                    ]
-                )
+                if self.hold_on_send:
+                    self.running_turn = True
+                    self.turn_owners = {delivery}
+                    self.current_turn_id = turn
+                    self.history.extend(delivery_rows(turn, delivery))
+                else:
+                    self.history.extend(
+                        [
+                            *delivery_rows(turn, delivery),
+                            main_reply(turn, params["text"]),
+                            main_end(turn),
+                        ]
+                    )
                 result = {"accepted": True, "session_id": "root"}
             case "session_history_and_subscribe" | "session_history":
                 end = (
@@ -329,6 +430,143 @@ class MainPeer:
             case _:
                 raise AssertionError(f"unexpected RPC {method}")
         return {"result": result}
+
+    def deliver_steer_in_turn(self, delivery_id: str) -> None:
+        """Deliver a queued steer inside the currently running provider turn."""
+        assert self.running_turn
+        assert self.delivery_states.get(delivery_id) == "queued"
+        text = self.steer_texts.get(delivery_id, "steered")
+        self.delivery_states[delivery_id] = "delivered"
+        self.queued_steers = [
+            (did, t) for did, t in self.queued_steers if did != delivery_id
+        ]
+        content = [{"type": "text", "text": text}]
+        self.history.extend(
+            [
+                {
+                    "id": f"in-{delivery_id}",
+                    "role": "user",
+                    "delivery_id": delivery_id,
+                    "content": content,
+                },
+                {
+                    "id": f"steer-{delivery_id}",
+                    "role": "system",
+                    "event": "delivery_status",
+                    "delivery_id": delivery_id,
+                    "method": "steer",
+                    "status": "delivered",
+                    "content": content,
+                },
+            ]
+        )
+
+    def drop_steer(
+        self, delivery_id: str, *, reason: str = "turn_end", evicted: bool = False
+    ) -> None:
+        """Transition a steer to protocol-dropped (optionally evicted)."""
+        self.queued_steers = [
+            (did, t) for did, t in self.queued_steers if did != delivery_id
+        ]
+        if evicted:
+            self.delivery_states.pop(delivery_id, None)
+            self.evicted_outcomes[delivery_id] = "dropped"
+        else:
+            self.delivery_states[delivery_id] = "dropped"
+        self.history.append(
+            {
+                "id": f"steer-drop-{delivery_id}",
+                "role": "system",
+                "event": "delivery_status",
+                "delivery_id": delivery_id,
+                "method": "steer",
+                "status": "dropped",
+                "reason": reason,
+                "content": [
+                    {"type": "text", "text": self.steer_texts.get(delivery_id, "")}
+                ],
+            }
+        )
+
+    def finish_turn(
+        self,
+        turn_id: str,
+        *,
+        reason: str = "completed",
+        rows_before_end=(),
+    ) -> None:
+        """Append turn rows and served_turn_end, leaving the session idle."""
+        self.history.extend(rows_before_end)
+        self.history.append(
+            {
+                "id": f"end-{turn_id}",
+                "role": "system",
+                "event": "served_turn_end",
+                "data": {"turn_id": turn_id, "reason": reason},
+            }
+        )
+        self.running_turn = False
+        self.turn_owners = set()
+        self.current_turn_id = None
+
+    def start_successor(
+        self,
+        turn_id: str,
+        steer_ids=None,
+        *,
+        include_turn_start: bool = True,
+    ) -> tuple[str, ...]:
+        """Start a steer-owned successor provider turn from unread queued steers."""
+        assert not self.running_turn
+        if steer_ids is None:
+            selected = [
+                did
+                for did, _ in self.queued_steers
+                if self.delivery_states.get(did) == "queued"
+            ]
+        else:
+            selected = list(steer_ids)
+        assert selected, "start_successor requires at least one queued steer"
+        self.running_turn = True
+        self.turn_owners = set(selected)
+        self.current_turn_id = turn_id
+        if include_turn_start:
+            self.history.append(
+                {
+                    "id": f"start-{turn_id}",
+                    "role": "system",
+                    "event": "turn_start",
+                    "data": {"turn": 2, "turn_id": turn_id, "cause": None},
+                }
+            )
+        for did in selected:
+            assert self.delivery_states.get(did) == "queued"
+            text = self.steer_texts.get(did, "steered")
+            self.delivery_states[did] = "delivered"
+            self.queued_steers = [
+                (q_id, t) for q_id, t in self.queued_steers if q_id != did
+            ]
+            content = [{"type": "text", "text": text}]
+            self.history.extend(
+                [
+                    {
+                        "id": f"in-{did}",
+                        "role": "user",
+                        "delivery_id": did,
+                        "content": content,
+                    },
+                    {
+                        "id": f"steer-{did}",
+                        "role": "system",
+                        "event": "delivery_status",
+                        "delivery_id": did,
+                        "method": "steer",
+                        "status": "delivered",
+                        "content": content,
+                    },
+                ]
+            )
+        return tuple(selected)
 
 
 def texted(text, event_id):
@@ -3931,5 +4169,458 @@ def test_imessage_burst_restart_before_claim_is_exactly_once(tmp_path):
             stop2.set()
             await within(task2)
         await assert_runner_closed(peer, runner2)
+
+    run_peer(tmp_path, test, MainPeer)
+
+
+async def _connect_peer_client(path, *, features=()):
+    """Connect a real JSON-RPC Client to MainPeer and complete hello."""
+    client = await Client.connect(path)
+    await client.call(
+        "hello",
+        protocol_version="1.2",
+        features=[*FEATURES, *MAIN_FEATURES, *features],
+    )
+    return client
+
+
+async def _fetch_peer_history(client):
+    """Fetch complete durable history from MainPeer via real protocol paging."""
+    joined = await client.call("session_history_and_subscribe", session_id="root")
+    rows_out = await MainThreadRunner._history(client, "root", joined)
+    idle = joined["status"]["state"] == "idle"
+    return rows_out, idle
+
+
+def test_nm283_s3_mainpeer_steer_successor_history_and_composite_replay(tmp_path):
+    """NM-283 S3: real MainPeer JSON-RPC steer, lost-response reconnect,
+    in-turn + unread successor history, and dormant composite replay/projection."""
+    from nm_svc_agent import _main_replay
+    from nm_svc_agent.zeta_client import Rejected
+
+    async def test(peer, path):
+        peer.optional = [ABORT_EXPECTED]
+        peer.hold_on_send = True
+        peer.texts = False
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+
+        head = await main.enqueue(
+            inbound("h-s3", stamp=0, channel="imessage", route="chat-1")
+        )
+        claimed = await main.claim_next()
+        await main.transition(head.id, "running")
+        s1 = await main.enqueue(
+            inbound("s1-in-turn", stamp=2, channel="imessage", route="chat-1")
+        )
+        s2 = await main.enqueue(
+            inbound("s2-unread", stamp=4, channel="imessage", route="chat-1")
+        )
+        r1 = await main.reserve_steer(head.id)
+        r2 = await main.reserve_steer(head.id)
+
+        client = await _connect_peer_client(path, features=[ABORT_EXPECTED])
+        try:
+            # Start held predecessor turn via real protocol calls.
+            st = await client.call("delivery_status", delivery_id=claimed.delivery_id)
+            assert st == {"delivery_id": claimed.delivery_id, "status": "unknown"}
+            send_res = await client.call(
+                "send",
+                session_id="root",
+                delivery_id=claimed.delivery_id,
+                text=claimed.text,
+                host_context=main_thread.host_context(claimed),
+            )
+            assert send_res == {"accepted": True, "session_id": "root"}
+
+            # host_context is rejected on steer.
+            with pytest.raises(Rejected) as bad:
+                await client.call(
+                    "steer",
+                    session_id="root",
+                    delivery_id=r1.delivery_id,
+                    text="bad",
+                    host_context={"label": "nope"},
+                )
+            assert bad.value.code == -32602
+
+            # Accept steer 1 cleanly.
+            res1 = await client.call(
+                "steer",
+                session_id="root",
+                delivery_id=r1.delivery_id,
+                text="[2026-01-01T00:00:02+00:00] s1-in-turn",
+            )
+            assert res1 == {
+                "accepted": True,
+                "session_id": "root",
+                "duplicate": False,
+            }
+            await main.mark_steer_queued(s1.id)
+
+            # Lose steer 2 response AFTER peer durably accepts it -> reconnect.
+            peer.fault = ("steer", "after")
+            with pytest.raises(Unavailable):
+                await client.call(
+                    "steer",
+                    session_id="root",
+                    delivery_id=r2.delivery_id,
+                    text="[2026-01-01T00:00:04+00:00] s2-unread",
+                )
+            await within(peer.fault_hit.wait())
+        finally:
+            await client.close()
+
+        # Reconnect fresh Client: durable queued status survived disconnect.
+        client = await _connect_peer_client(path, features=[ABORT_EXPECTED])
+        try:
+            st2 = await client.call("delivery_status", delivery_id=r2.delivery_id)
+            assert st2 == {"delivery_id": r2.delivery_id, "status": "queued"}
+            await main.mark_steer_queued(s2.id)
+
+            # Deliver s1 in-turn inside predecessor, emit predecessor thinking+reply+end.
+            peer.deliver_steer_in_turn(r1.delivery_id)
+            pred_turn = f"delivery-{claimed.delivery_id}"
+            peer.finish_turn(
+                pred_turn,
+                reason="completed",
+                rows_before_end=[
+                    {
+                        "id": "pred-r1",
+                        "role": "assistant",
+                        "content": [
+                            {"type": "thinking", "text": "thinking pred"},
+                            {"type": "text", "text": "pred reply"},
+                        ],
+                    }
+                ],
+            )
+
+            # Predecessor ended, but s2 is still queued -> composite holds open.
+            hist, idle = await _fetch_peer_history(client)
+            steers = await main.steers_for_head(head.id)
+            rep_held = _main_replay.completed_turns_composite(
+                hist, None, claimed.delivery_id, idle, steers
+            )
+            assert rep_held.turns == ()
+            assert rep_held.next_cursor is None
+            assert rep_held.predecessor_ended is True
+            assert rep_held.chain_open is True
+            assert rep_held.delivered_steers == (r1.delivery_id,)
+
+            # Start unread-steer successor continuation owned by r2.
+            owners = peer.start_successor("succ-1")
+            assert owners == (r2.delivery_id,)
+            hist, idle = await _fetch_peer_history(client)
+            assert idle is False
+            rep_open = _main_replay.completed_turns_composite(
+                hist, None, claimed.delivery_id, idle, steers
+            )
+            assert rep_open.turns == ()
+            assert rep_open.chain_open is True
+            assert rep_open.tail_owner.continuation is True
+            assert rep_open.tail_owner.owner_delivery_ids == (r2.delivery_id,)
+            assert rep_open.delivered_steers == (r1.delivery_id, r2.delivery_id)
+
+            # Finish successor -> one coalesced CompositeTurn with final terminal/cursor.
+            peer.finish_turn(
+                "succ-1",
+                reason="completed",
+                rows_before_end=[
+                    {
+                        "id": "succ-r1",
+                        "role": "assistant",
+                        "content": [
+                            {"type": "thinking", "text": "thinking succ"},
+                            {"type": "text", "text": "succ reply"},
+                        ],
+                    }
+                ],
+            )
+            hist, idle = await _fetch_peer_history(client)
+            assert idle is True
+            await main.settle_steer_delivered(s1.id)
+            await main.settle_steer_delivered(s2.id)
+            steers = await main.steers_for_head(head.id)
+            rep_done = _main_replay.completed_turns_composite(
+                hist, None, claimed.delivery_id, idle, steers
+            )
+            assert len(rep_done.turns) == 1
+            comp = rep_done.turns[0]
+            assert comp.turn.id == pred_turn
+            assert comp.turn.delivery_id == claimed.delivery_id
+            assert comp.turn.terminal == "completed"
+            assert comp.turn.replies == (
+                ("pred-r1", "pred reply"),
+                ("succ-r1", "succ reply"),
+            )
+            assert [(s.replies_before, s.ordinal, s.text) for s in comp.turn.steps] == [
+                (0, 0, "thinking pred"),
+                (1, 1, "thinking succ"),
+            ]
+            assert comp.delivered_steers == (r1.delivery_id, r2.delivery_id)
+            assert comp.successor_turn_ids == ("succ-1",)
+            assert rep_done.next_cursor == "end-succ-1"
+
+            # Project deterministically and verify restart replay is a no-op.
+            await main.project_composite(
+                "root", None, [comp.turn], rep_done.next_cursor
+            )
+            rep_after = _main_replay.completed_turns_composite(
+                hist,
+                rep_done.next_cursor,
+                claimed.delivery_id,
+                idle,
+                await main.steers_for_head(head.id),
+            )
+            assert rep_after.turns == ()
+            assert rep_after.next_cursor == "end-succ-1"
+            assert all(
+                s.state == "projected" for s in await main.steers_for_head(head.id)
+            )
+        finally:
+            await client.close()
+
+    run_peer(tmp_path, test, MainPeer)
+
+
+def test_nm283_s3_mainpeer_clear_steering_conditional_abort_and_lost_responses(
+    tmp_path,
+):
+    """NM-283 S3: real MainPeer clear_steering (no-param, 0 vs >0 counts),
+    owner-correct conditional foreground abort on predecessor vs continuation,
+    lost clear/abort responses across reconnect, and production runner invariance."""
+    from nm_svc_agent import _main_replay
+    from nm_svc_agent.zeta_client import Rejected
+
+    async def test(peer, path):
+        peer.optional = [ABORT_EXPECTED]
+        peer.hold_on_send = True
+        peer.texts = False
+        main = await MainThread.open()
+        await open_root(peer, path, main)
+
+        # Case 1: predecessor running with queued steer -> clear_steering (lost
+        # response) + conditional abort naming predecessor (wrong owner skipped).
+        head1 = await main.enqueue(
+            inbound("h-stop-1", stamp=0, channel="imessage", route="chat-1")
+        )
+        claimed1 = await main.claim_next()
+        await main.transition(head1.id, "running")
+        s1 = await main.enqueue(
+            inbound("s-clear-1", stamp=1, channel="imessage", route="chat-1")
+        )
+        r1 = await main.reserve_steer(head1.id)
+
+        client = await _connect_peer_client(path, features=[ABORT_EXPECTED])
+        try:
+            await client.call("delivery_status", delivery_id=claimed1.delivery_id)
+            await client.call(
+                "send",
+                session_id="root",
+                delivery_id=claimed1.delivery_id,
+                text=claimed1.text,
+                host_context=main_thread.host_context(claimed1),
+            )
+            await client.call(
+                "steer",
+                session_id="root",
+                delivery_id=r1.delivery_id,
+                text="s-clear-1",
+            )
+            await main.mark_steer_queued(s1.id)
+            await main.request_stop(s1.id, channel="imessage", external_thread="chat-1")
+
+            # clear_steering rejects any non-empty params.
+            with pytest.raises(Rejected) as bad_clear:
+                await client.call("clear_steering", session_id="root")
+            assert bad_clear.value.code == -32602
+
+            # Pure stop plan: need_clear_steering=True, predecessor owner proven.
+            hist, idle = await _fetch_peer_history(client)
+            sp = await main.stop_plan(head1.id)
+            rep = _main_replay.completed_turns_composite(
+                hist, None, sp.head_delivery_id, idle, sp.steers
+            )
+            dec = _main_replay.plan_stop(
+                head_delivery_id=sp.head_delivery_id,
+                steers=sp.steers,
+                replay=rep,
+                idle=idle,
+                awaiting_fallback_ids=set(sp.awaiting_fallback_ids),
+            )
+            assert dec.need_clear_steering is True
+            assert dec.running_owner == "predecessor"
+            assert dec.abort_delivery_id == claimed1.delivery_id
+
+            # Lose clear_steering response AFTER durable effect.
+            peer.fault = ("clear_steering", "after")
+            with pytest.raises(Unavailable):
+                await client.call("clear_steering")
+            await within(peer.fault_hit.wait())
+        finally:
+            await client.close()
+
+        # Reconnect: per-ID delivery_status reveals dropped (not guessed from count).
+        client = await _connect_peer_client(path, features=[ABORT_EXPECTED])
+        try:
+            assert await client.call("delivery_status", delivery_id=r1.delivery_id) == {
+                "delivery_id": r1.delivery_id,
+                "status": "dropped",
+            }
+            # Retrying clear_steering now returns cleared=0.
+            assert await client.call("clear_steering") == {"cleared": 0}
+            await main.cancel_stopped_steer(s1.id, status="dropped")
+
+            # Wrong expected_delivery_id (steer ID) on predecessor is skipped.
+            skipped = await client.call(
+                "abort", scope="foreground", expected_delivery_id=r1.delivery_id
+            )
+            assert skipped == {"aborted": False, "skipped": "other_turn"}
+            assert peer.running_turn is True
+
+            # Lose conditional abort response AFTER durable predecessor abort.
+            peer.fault = ("abort", "after")
+            with pytest.raises(Unavailable):
+                await client.call(
+                    "abort",
+                    scope="foreground",
+                    expected_delivery_id=claimed1.delivery_id,
+                )
+            await within(peer.fault_hit.wait())
+        finally:
+            await client.close()
+
+        # Reconnect: predecessor is now terminal user_stop, session idle.
+        client = await _connect_peer_client(path, features=[ABORT_EXPECTED])
+        try:
+            hist, idle = await _fetch_peer_history(client)
+            assert idle is True
+            sp = await main.stop_plan(head1.id)
+            rep = _main_replay.completed_turns_composite(
+                hist, None, sp.head_delivery_id, idle, sp.steers
+            )
+            dec = _main_replay.plan_stop(
+                head_delivery_id=sp.head_delivery_id,
+                steers=sp.steers,
+                replay=rep,
+                idle=idle,
+            )
+            assert dec.ready_to_finalize is True
+            assert len(rep.turns) == 1 and rep.turns[0].turn.terminal == "user_stop"
+            await main.project_composite(
+                "root", None, [rep.turns[0].turn], rep.next_cursor
+            )
+            cursor1 = rep.next_cursor
+
+            # Case 2: steer-owned continuation running after clear raced with delivery.
+            head2 = await main.enqueue(
+                inbound("h-stop-2", stamp=10, channel="imessage", route="chat-1")
+            )
+            claimed2 = await main.claim_next()
+            await main.transition(head2.id, "running")
+            s2 = await main.enqueue(
+                inbound("s-cont-2", stamp=11, channel="imessage", route="chat-1")
+            )
+            r2 = await main.reserve_steer(head2.id)
+
+            await client.call("delivery_status", delivery_id=claimed2.delivery_id)
+            await client.call(
+                "send",
+                session_id="root",
+                delivery_id=claimed2.delivery_id,
+                text=claimed2.text,
+                host_context=main_thread.host_context(claimed2),
+            )
+            await client.call(
+                "steer",
+                session_id="root",
+                delivery_id=r2.delivery_id,
+                text="s-cont-2",
+            )
+            await main.mark_steer_queued(s2.id)
+            peer.finish_turn(f"delivery-{claimed2.delivery_id}", reason="completed")
+            # Delivery race: successor starts before clear_steering runs.
+            peer.start_successor("succ-stop-2")
+            assert await client.call("clear_steering") == {"cleared": 0}
+            assert await client.call("delivery_status", delivery_id=r2.delivery_id) == {
+                "delivery_id": r2.delivery_id,
+                "status": "delivered",
+            }
+            await main.request_stop(head2.id, channel="web")
+
+            hist, idle = await _fetch_peer_history(client)
+            sp2 = await main.stop_plan(head2.id)
+            rep2 = _main_replay.completed_turns_composite(
+                hist, cursor1, sp2.head_delivery_id, idle, sp2.steers
+            )
+            dec2 = _main_replay.plan_stop(
+                head_delivery_id=sp2.head_delivery_id,
+                steers=sp2.steers,
+                replay=rep2,
+                idle=idle,
+            )
+            assert dec2.running_owner == "continuation"
+            assert dec2.owner_delivery_ids == (r2.delivery_id,)
+            assert dec2.abort_delivery_id == r2.delivery_id
+            assert dec2.settle_delivered_ids == (s2.id,)
+
+            # Original head ID is rejected by MainPeer as other_turn.
+            assert await client.call(
+                "abort",
+                scope="foreground",
+                expected_delivery_id=claimed2.delivery_id,
+            ) == {"aborted": False, "skipped": "other_turn"}
+            assert peer.running_turn is True
+
+            # Mapped steer delivery ID aborts the continuation cleanly.
+            assert await client.call(
+                "abort",
+                scope="foreground",
+                expected_delivery_id=dec2.abort_delivery_id,
+            ) == {"aborted": True}
+            assert peer.running_turn is False
+
+            # Project the stopped composite turn so replay cursor advances past it.
+            await main.settle_steer_delivered(s2.id)
+            hist_done2, idle_done2 = await _fetch_peer_history(client)
+            assert idle_done2 is True
+            rep_done2 = _main_replay.completed_turns_composite(
+                hist_done2,
+                cursor1,
+                sp2.head_delivery_id,
+                idle_done2,
+                await main.steers_for_head(head2.id),
+            )
+            assert len(rep_done2.turns) == 1
+            assert rep_done2.turns[0].turn.terminal == "user_stop"
+            await main.project_composite(
+                "root", cursor1, [rep_done2.turns[0].turn], rep_done2.next_cursor
+            )
+
+            # Also verify evicted status normalization on MainPeer.
+            peer.evicted_outcomes["evicted-id"] = "dropped"
+            assert await client.call("delivery_status", delivery_id="evicted-id") == {
+                "delivery_id": "evicted-id",
+                "status": "evicted",
+                "outcome": "dropped",
+            }
+        finally:
+            await client.close()
+
+        # Production MainThreadRunner still never calls steer or clear_steering.
+        peer.hold_on_send = False
+        peer.texts = True
+        peer.calls.clear()
+        normal = await main.enqueue(
+            inbound("plain-prod", stamp=30, channel="imessage", route="chat-1")
+        )
+        runner = runner_for(main, path)
+        await runner.run(until_idle())
+        await assert_runner_closed(peer, runner)
+        called_methods = [m for m, _ in peer.calls]
+        assert "steer" not in called_methods
+        assert "clear_steering" not in called_methods
+        assert peer.sends[-1] == normal.delivery_id
 
     run_peer(tmp_path, test, MainPeer)

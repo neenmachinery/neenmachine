@@ -135,6 +135,9 @@ class Outbound:
     media: Media | None = None
     reaction: str | None = None  # a tapback type, sent to `reply_to`
     reply_to: str | None = None  # the Linq message id it replies to
+    # Dormant NM-283 S3 release fields (populated only by release-aware outbox).
+    release_id: str | None = None
+    release_media: tuple[Media, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,6 +227,42 @@ class ReplyRelease:
     released_at: str
     outcome: Literal["sent", "dropped"] | None
     acknowledged_at: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class HeldSource:
+    """One immutable held `message()` call and its media in source order."""
+
+    id: str
+    text: str
+    reply_to: str | None
+    media: tuple[Media, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ReplyBundle:
+    """Immutable coalesced reply bundle constructed from held `message()` calls."""
+
+    release_id: str
+    head_id: str
+    text: str
+    reply_to: str | None
+    media: tuple[Media, ...]
+    source_message_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class StopPlan:
+    """Read-only durable stop ownership view for a logical head."""
+
+    head_id: str
+    head_delivery_id: str
+    head_state: str
+    requested_by: Literal["web", "imessage"] | None
+    steers: tuple[Steer, ...]
+    joined_ids: tuple[str, ...]
+    held_message_ids: tuple[str, ...]
+    awaiting_fallback_ids: tuple[str, ...]
 
 
 class ThreadInvariant(ValueError):
@@ -2041,6 +2080,55 @@ class MainThread:
 
         return await self._db(write, write=True)
 
+    # Dormant NM-283 S3 release, composite-projection, stop-plan, and
+    # release-aware outbox helpers (unreachable from production until S4).
+
+    async def stop_plan(self, head_id: str) -> StopPlan | None:
+        """Read-only durable ownership view for stopping `head_id`."""
+        return await self._db(lambda db: _stop_plan(db, head_id))
+
+    async def create_reply_release(self, head_id: str) -> ReplyRelease | None:
+        """Idempotently create one deterministic reply release for `head_id`'s
+        held messages in `main_thread_messages.seq` order, or None if none exist."""
+        return await self._db(lambda db: _create_reply_release(db, head_id), write=True)
+
+    async def project_composite(self, session, cursor, turns, next_cursor):
+        """Atomically commit replayed turns (including composite steer chains),
+        create or drop any held reply release, mark delivered steers projected,
+        and advance the replay cursor."""
+
+        def write(db):
+            row = db.execute("""SELECT r.cursor,c.zeta_session FROM main_thread_runner r
+                JOIN main_thread m USING(singleton) JOIN conversations c ON c.id=m.conversation_id""").fetchone()
+            if tuple(row) != (cursor, session):
+                raise ThreadInvariant("stale replay checkpoint")
+            for turn in turns:
+                _project_turn_composite(db, self.conversation_id, session, turn)
+            db.execute(
+                "UPDATE main_thread_runner SET cursor=?,phase='subscribed'",
+                (next_cursor,),
+            )
+
+        return await self._db(write, write=True)
+
+    async def next_outbound_with_releases(self, channel: Channel) -> Outbound | None:
+        """Release-aware outbox read: excludes held source rows/media, surfaces
+        each unacknowledged reply release as one Outbound bundle, and preserves
+        legacy unheld messages/media/notices/reactions unchanged."""
+        if channel != "imessage":
+            return None
+        return await asyncio.to_thread(_outbound_with_releases, "acked IS NULL", {})
+
+    async def outbound_with_releases(
+        self, channel: Channel, outbound_id: str
+    ) -> Outbound | None:
+        """Read one release-aware outbox item by id (acknowledged or not)."""
+        if channel != "imessage":
+            return None
+        return await asyncio.to_thread(
+            _outbound_with_releases, "id=:id", {"id": outbound_id}
+        )
+
 
 def aggregate_refusal(
     existing_texts: Sequence[str],
@@ -2075,6 +2163,256 @@ def aggregate_refusal(
 def release_id_for_head(head_id: str) -> str:
     """Deterministic reply release id keyed from the logical head."""
     return key("main-reply-release", head_id)
+
+
+def assemble_reply_release(head_id: str, sources: Sequence[HeldSource]) -> ReplyBundle:
+    """Pure immutable construction of one coalesced reply bundle from held
+    `message()` source rows in `main_thread_messages.seq` order.
+
+    Enforces the exact provider UTF-16 and part-count aggregate contract:
+    - coalesced text is `join_reply_texts([s.text for s in sources])`
+    - `utf16_units(text) <= MAX_TEXT_UNITS`
+    - `1 + len(media) <= MAX_MESSAGE_PARTS` (1 text + at most 99 media)
+    - `reply_to` is the first non-null target in call order
+    - media preserve source order and duplicates
+    """
+    if not sources:
+        raise ThreadInvariant("no held messages for release")
+    texts: list[str] = []
+    media_items: list[Media] = []
+    reply_to: str | None = None
+    source_ids: list[str] = []
+    for source in sources:
+        if not isinstance(source.text, str) or not source.text.strip():
+            raise ThreadInvariant("empty held message text")
+        texts.append(source.text)
+        source_ids.append(source.id)
+        if reply_to is None and source.reply_to is not None:
+            reply_to = source.reply_to
+        media_items.extend(source.media)
+    if 1 + len(media_items) > MAX_MESSAGE_PARTS:
+        raise ThreadInvariant("reply parts exceed provider limit")
+    text = join_reply_texts(texts)
+    if utf16_units(text) > MAX_TEXT_UNITS:
+        raise ThreadInvariant("reply text exceeds provider limit")
+    return ReplyBundle(
+        release_id=release_id_for_head(head_id),
+        head_id=head_id,
+        text=text,
+        reply_to=reply_to,
+        media=tuple(media_items),
+        source_message_ids=tuple(source_ids),
+    )
+
+
+def _load_held_sources(db, head_id: str) -> tuple[HeldSource, ...]:
+    sources: list[HeldSource] = []
+    for row in db.execute(
+        """SELECT m.id,m.text,m.reply_to
+        FROM main_thread_message_holds h
+        JOIN main_thread_messages m ON m.id=h.message_id
+        WHERE h.head_id=?
+        ORDER BY m.seq""",
+        (head_id,),
+    ):
+        media_rows = tuple(
+            Media(*file)
+            for file in db.execute(
+                """SELECT id,artifact_id,name,mime,size
+                FROM main_thread_message_media
+                WHERE message_id=?
+                ORDER BY seq""",
+                (row["id"],),
+            )
+        )
+        sources.append(HeldSource(row["id"], row["text"], row["reply_to"], media_rows))
+    return tuple(sources)
+
+
+def _create_reply_release(db, head_id: str) -> ReplyRelease | None:
+    expected_id = release_id_for_head(head_id)
+    existing = db.execute(
+        """SELECT id,head_id,reply_to,released_at,outcome,acknowledged_at
+        FROM main_thread_reply_releases WHERE head_id=?""",
+        (head_id,),
+    ).fetchone()
+    if existing is not None:
+        if existing["id"] != expected_id:
+            raise ThreadInvariant("conflicting reply release identity")
+        return _release_row(existing)
+    sources = _load_held_sources(db, head_id)
+    if not sources:
+        return None
+    bundle = assemble_reply_release(head_id, sources)
+    released_at = now()
+    db.execute(
+        """INSERT INTO main_thread_reply_releases
+        (id,head_id,reply_to,released_at,outcome,acknowledged_at)
+        VALUES (?,?,?,?,NULL,NULL)""",
+        (bundle.release_id, head_id, bundle.reply_to, released_at),
+    )
+    row = db.execute(
+        """SELECT id,head_id,reply_to,released_at,outcome,acknowledged_at
+        FROM main_thread_reply_releases WHERE head_id=?""",
+        (head_id,),
+    ).fetchone()
+    return _release_row(row)
+
+
+def _stop_plan(db, head_id: str) -> StopPlan | None:
+    head = db.execute(
+        "SELECT id,delivery_id,state FROM main_thread_events WHERE id=?",
+        (head_id,),
+    ).fetchone()
+    if head is None:
+        return None
+    steers = _steers_for_head(db, head_id)
+    joined_ids = tuple(
+        row["event_id"]
+        for row in db.execute(
+            """SELECT j.event_id
+            FROM main_thread_joins j
+            JOIN main_thread_events e ON e.id=j.event_id
+            WHERE j.head_id=?
+            ORDER BY e.sent_at,e.seq""",
+            (head_id,),
+        )
+    )
+    held_message_ids = tuple(
+        row["message_id"]
+        for row in db.execute(
+            """SELECT h.message_id
+            FROM main_thread_message_holds h
+            JOIN main_thread_messages m ON m.id=h.message_id
+            WHERE h.head_id=?
+            ORDER BY m.seq""",
+            (head_id,),
+        )
+    )
+    awaiting_fallback_ids = tuple(
+        row["event_id"]
+        for row in db.execute(
+            """SELECT s.event_id
+            FROM main_thread_steers s
+            JOIN main_thread_events e ON e.id=s.event_id
+            WHERE s.head_id=? AND s.state='dropped' AND e.state='queued'
+            ORDER BY s.rowid""",
+            (head_id,),
+        )
+    )
+    return StopPlan(
+        head_id=head["id"],
+        head_delivery_id=head["delivery_id"],
+        head_state=head["state"],
+        requested_by=_stop_requester(db, head_id),
+        steers=steers,
+        joined_ids=joined_ids,
+        held_message_ids=held_message_ids,
+        awaiting_fallback_ids=awaiting_fallback_ids,
+    )
+
+
+def _project_turn_composite(db, conversation, session, turn) -> None:
+    _project_turn(db, conversation, session, turn)
+    if not turn.delivery_id:
+        return
+    event = db.execute(
+        """SELECT e.id,e.state
+        FROM main_thread_events e LEFT JOIN main_thread_usage_retries r ON r.event_id=e.id
+        WHERE e.delivery_id=? OR r.delivery_id=?""",
+        (turn.delivery_id, turn.delivery_id),
+    ).fetchone()
+    if event is None or event["state"] not in ("completed", "failed", "cancelled"):
+        return
+    head_id = event["id"]
+    if turn.terminal == "user_stop" and _stop_requester(db, head_id) is not None:
+        _drop_held_release(db, head_id)
+    else:
+        _create_reply_release(db, head_id)
+    db.execute(
+        """UPDATE main_thread_steers
+        SET state='projected',projected_at=coalesce(projected_at,?)
+        WHERE head_id=? AND state='delivered'""",
+        (now(), head_id),
+    )
+
+
+# Dormant NM-283 S3 release-aware outbox query (activated in S4).
+_OUTBOX_WITH_RELEASES = """SELECT * FROM (
+    SELECT o.id,o.event_id,e.external_thread,o.payload,e.format,e.verbosity,
+        e.max_chunk_chars,NULL AS media,NULL AS artifact_id,NULL AS name,
+        NULL AS mime,NULL AS size,r.reaction,
+        CASE WHEN r.id IS NOT NULL THEN e.external_message_id END AS reply_to,
+        NULL AS release_id,
+        coalesce(o.created_at,'') AS at,0 AS rank,o.seq,o.acknowledged_at AS acked
+    FROM main_thread_outbound o JOIN main_thread_events e ON e.id=o.event_id
+    LEFT JOIN main_thread_reactions r ON r.id=o.reaction_id
+    WHERE o.channel='imessage'
+    UNION ALL
+    SELECT m.id,NULL,NULL,m.text,:format,:verbosity,0,NULL,NULL,NULL,NULL,NULL,NULL,
+        m.reply_to,NULL,m.created_at,0,m.seq,m.acknowledged_at
+    FROM main_thread_messages m
+    WHERE NOT EXISTS (
+        SELECT 1 FROM main_thread_message_holds h WHERE h.message_id=m.id
+    )
+    UNION ALL
+    SELECT a.id,NULL,NULL,'attached '||a.name,:format,:verbosity,0,a.id,
+        a.artifact_id,a.name,a.mime,a.size,NULL,m.reply_to,NULL,m.created_at,1,a.seq,
+        a.acknowledged_at
+    FROM main_thread_message_media a JOIN main_thread_messages m ON m.id=a.message_id
+    WHERE NOT EXISTS (
+        SELECT 1 FROM main_thread_message_holds h WHERE h.message_id=a.message_id
+    )
+    UNION ALL
+    SELECT rel.id,rel.head_id,e.external_thread,'',:format,:verbosity,0,
+        NULL,NULL,NULL,NULL,NULL,NULL,rel.reply_to,rel.id,
+        rel.released_at,0,rel.rowid,rel.acknowledged_at
+    FROM main_thread_reply_releases rel
+    JOIN main_thread_events e ON e.id=rel.head_id
+) WHERE {where} ORDER BY at,rank,seq LIMIT 1"""
+
+
+def _outbound_with_releases(where, params) -> Outbound | None:
+    """Release-aware outbox loader: coalesces released held calls into one
+    Outbound bundle while preserving unheld legacy rows unchanged."""
+    with closing(connect("agent")) as db, transaction(db):
+        row = db.execute(
+            _OUTBOX_WITH_RELEASES.format(where=where),
+            params
+            | {
+                "format": MESSAGE_PRESENTATION.format,
+                "verbosity": MESSAGE_PRESENTATION.verbosity,
+            },
+        ).fetchone()
+        if row is None:
+            return None
+        presentation = Presentation(
+            format=row["format"],
+            verbosity=row["verbosity"],
+            max_chunk_chars=row["max_chunk_chars"],
+        )
+        if row["release_id"] is not None:
+            sources = _load_held_sources(db, row["event_id"])
+            bundle = assemble_reply_release(row["event_id"], sources)
+            return Outbound(
+                row["id"],
+                row["event_id"],
+                row["external_thread"],
+                bundle.text,
+                presentation,
+                None,
+                None,
+                row["reply_to"],
+                release_id=bundle.release_id,
+                release_media=bundle.media,
+            )
+        return Outbound(
+            *row[:4],
+            presentation,
+            Media(*row[7:12]) if row["media"] else None,
+            row["reaction"],
+            row["reply_to"],
+        )
 
 
 def _steer_delivery_id(event_id: str) -> str:
