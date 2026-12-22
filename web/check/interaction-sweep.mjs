@@ -971,6 +971,123 @@ async function assertMobileTopBar(browser, browserName, pointer) {
   }
 }
 
+async function replayArtifactFollowups(browser, browserName) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', serviceWorkers: 'block' })
+  await context.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'MacIntel' }))
+  const page = await context.newPage()
+  const parent = { id: 'parent', name: 'parent', parent_id: null, created_at: now }
+  const nested = { id: 'nested', name: 'nested', parent_id: 'parent', created_at: now }
+  const folderList = [parent, nested]
+  const makeFile = (id) => ({
+    ...artifact, id, name: `${id}.txt`, folder_id: 'nested',
+    raw_url: `/artifacts/api/files/${id}/raw`, download_url: `/artifacts/api/files/${id}/raw?download=1`,
+  })
+  const items = [makeFile('sample'), makeFile('other'), makeFile('third')]
+  const deleted = new Set()
+  let deleteStatus = 200
+  let trashStatus = 200
+  await page.route('**/api/**', async (route) => {
+    const url = new URL(route.request().url())
+    if (route.request().method() === 'DELETE' && url.pathname.startsWith('/artifacts/api/files/')) {
+      return route.fulfill({ status: deleteStatus, json: { detail: 'Service unavailable' } })
+    }
+    if (url.pathname === '/artifacts/api/files') {
+      const id = url.searchParams.get('folder') || null
+      const depth = folderList.findIndex((entry) => entry.id === id) + 1
+      const listed = id === 'nested' ? items.filter((entry) => !deleted.has(entry.id)) : []
+      return route.fulfill({ json: { path: folderList.slice(0, depth), folders: folderList.filter((entry) => entry.parent_id === id), items: listed, total: listed.length } })
+    }
+    if (url.pathname.startsWith('/artifacts/api/files/') && url.pathname.endsWith('/raw')) {
+      const id = url.pathname.split('/')[4]
+      if (deleted.has(id)) return route.fulfill({ status: 404, json: { detail: 'File not found' } })
+      return route.fulfill({ body: 'hello\n', contentType: 'text/plain' })
+    }
+    if (url.pathname.startsWith('/artifacts/api/files/')) {
+      const id = url.pathname.split('/').pop()
+      const found = !deleted.has(id) && items.find((entry) => entry.id === id)
+      return found ? route.fulfill({ json: found }) : route.fulfill({ status: 404, json: { detail: 'File not found' } })
+    }
+    if (url.pathname === '/artifacts/api/trash') {
+      return route.fulfill({ status: trashStatus, json: trashStatus === 200 ? { items: [], total: 0 } : { detail: 'Service unavailable' } })
+    }
+    return route.fulfill({ json: { services: [], max_bytes: 2_000_000 } })
+  })
+  try {
+    // 1. Space on a ringed row then Back restores focus to the column with the same row ringed.
+    await page.goto(new URL('/artifacts?folder=nested&id=other', base).href)
+    const column = page.getByRole('listbox', { name: 'nested', exact: true })
+    await column.getByRole('option', { name: /other\.txt/, selected: true }).waitFor()
+    await page.getByRole('region', { name: 'preview' }).getByRole('link', { name: 'full page' }).press('Escape')
+    await page.waitForURL((url) => url.search === '?folder=nested')
+    await focused(column)
+    await page.keyboard.press('Space')
+    await page.waitForURL((url) => url.pathname === '/artifacts/other')
+    // 4a. Full preview h1 holds only the file name, with breadcrumbs in nav outside h1.
+    const h1 = page.getByRole('heading', { level: 1 })
+    assert.equal(await h1.count(), 1, `${browserName} artifact detail: expected one h1`)
+    assert.equal((await h1.innerText()).trim(), 'other.txt', `${browserName} artifact detail: h1 must name only the file`)
+    assert.equal(await page.getByRole('navigation', { name: 'path', exact: true }).locator('h1').count(), 0)
+    await page.goBack()
+    await page.waitForURL((url) => url.pathname === '/artifacts' && url.search === '?folder=nested')
+    await focused(column)
+    const restored = await column.evaluate((node) => {
+      const ringed = node.querySelector('.finder-row.focused')
+      return {
+        active: node.getAttribute('aria-activedescendant'),
+        ringedId: ringed?.id ?? null,
+        ringedName: ringed?.querySelector('.finder-name')?.textContent ?? null,
+      }
+    })
+    assert.equal(restored.ringedName, 'other.txt', `${browserName} Back from Space preview must restore the ringed row`)
+    assert.equal(restored.active, restored.ringedId, `${browserName} Back from Space preview must point aria-activedescendant at the ringed row`)
+    await page.keyboard.press('ArrowDown')
+    await page.waitForURL((url) => url.search === '?folder=nested&id=third')
+
+    // 2a. Remotely deleted ringed file disappears and drops its ring on window focus.
+    await page.getByRole('region', { name: 'preview' }).getByRole('link', { name: 'full page' }).press('Escape')
+    await page.waitForURL((url) => url.search === '?folder=nested')
+    await focused(column)
+    deleted.add('third')
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await column.getByRole('option', { name: /third\.txt/ }).waitFor({ state: 'detached' })
+    assert.equal(await column.locator('.finder-row.focused').count(), 0, `${browserName} remote delete on focus must clear the ring`)
+
+    // 2b. Space on a stale ringed row whose file was remotely deleted stays in Finder and refreshes the list instead of opening a 404 page.
+    await column.getByRole('option', { name: /other\.txt/ }).click()
+    await column.getByRole('option', { name: /other\.txt/, selected: true }).waitFor()
+    await page.getByRole('region', { name: 'preview' }).getByRole('link', { name: 'full page' }).press('Escape')
+    await page.waitForURL((url) => url.search === '?folder=nested')
+    await focused(column)
+    deleted.add('other')
+    await page.keyboard.press('Space')
+    await column.getByRole('option', { name: /other\.txt/ }).waitFor({ state: 'detached' })
+    assert.equal(new URL(page.url()).pathname, '/artifacts', `${browserName} Space on remotely deleted row must not open a 404 full page`)
+    assert.equal(await column.locator('.finder-row.focused').count(), 0, `${browserName} Space on remotely deleted row must clear the ring`)
+
+    // 3. HTTP 503 on trash move and trash load reports service failure instead of "did not answer".
+    deleteStatus = 503
+    trashStatus = 503
+    await column.getByRole('option', { name: /sample\.txt/ }).click()
+    await column.getByRole('option', { name: /sample\.txt/, selected: true }).waitFor()
+    await column.focus()
+    await page.keyboard.press('Meta+Backspace')
+    const toast = page.locator('[data-sonner-toast]').filter({ hasText: /not confirmed/ })
+    await toast.waitFor()
+    const toastText = await toast.innerText()
+    assert.match(toastText, /failed \(503\)/i, `${browserName} 503 trash move wording: ${toastText}`)
+    assert.doesNotMatch(toastText, /did not answer/i, `${browserName} 503 trash move must not claim service did not answer: ${toastText}`)
+
+    await page.goto(new URL('/artifacts?view=trash', base).href)
+    const alert = page.getByRole('alert')
+    await alert.waitFor()
+    const alertText = await alert.innerText()
+    assert.match(alertText, /failed \(503\)/i, `${browserName} 503 trash load wording: ${alertText}`)
+    assert.doesNotMatch(alertText, /did not answer/i, `${browserName} 503 trash load must not claim service did not answer: ${alertText}`)
+  } finally {
+    await context.close()
+  }
+}
+
 for (const [browserName, browserType] of browsers) {
   const browser = await browserType.launch()
   try {
@@ -984,6 +1101,7 @@ for (const [browserName, browserType] of browsers) {
     await replayPopupTab(browser, browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
     await replayPaletteOverPopup(browser)
     await replaySameValue(browser)
+    await replayArtifactFollowups(browser, browserName)
     for (const matrix of matrices.slice(0, 2)) await replayDismissPress(browser, browserName, matrix)
     for (const matrix of matrices) for (const colorScheme of themes) for (const fixture of fixtures) {
       const context = await browser.newContext({ viewport: matrix.viewport, colorScheme, hasTouch: matrix.coarse, isMobile: matrix.coarse, serviceWorkers: 'block' })

@@ -173,6 +173,7 @@ export function artifactQuery(client: QueryClient, id: string) {
     },
     select: (read) => read.shown.value,
     staleTime: 15_000,
+    refetchOnWindowFocus: 'always',
     retry: false,
   })
 }
@@ -318,7 +319,7 @@ export function useArtifactBrowser(folder: string, search: string, all: boolean,
   const count = paging.family === family ? paging.count : 1
   if (paging.family !== family) setPaging({ family, count })
   const pages = useQueries({ queries: Array.from({ length: count }, (_, i) => ({
-    ...listingQuery(client, folder, q, everywhere, i * pageSize), staleTime: 15_000, enabled,
+    ...listingQuery(client, folder, q, everywhere, i * pageSize), staleTime: 15_000, refetchOnWindowFocus: 'always' as const, enabled,
   })) })
   const first = pages[0]
   const failed = pages.find((page) => page.isError)
@@ -400,6 +401,14 @@ export function moveToTrash(client: QueryClient, kind: 'file' | 'folder', item: 
   return run
 }
 
+export function unknownWriteReason(error: UnknownWrite) {
+  if (error.cause instanceof ArtifactRefusal) return `the artifacts service failed (${error.cause.status}).`
+  if (error.cause instanceof Error && !(error.cause instanceof TypeError) && error.cause.name !== 'TimeoutError' && error.cause.name !== 'AbortError') {
+    return error.cause.message
+  }
+  return 'the artifacts service did not answer.'
+}
+
 async function moveOnce(client: QueryClient, kind: 'file' | 'folder', item: { id: string; name: string }, id: string,
   show: (url: string) => void, onTrashed: () => void) {
   notice.loading(`moving ${item.name} to trash…`, { id })
@@ -407,7 +416,7 @@ async function moveOnce(client: QueryClient, kind: 'file' | 'folder', item: { id
   try {
     entry = await confirmed(artifactWrite(client, 'DELETE', `/${kind}s/${encodeURIComponent(item.id)}`, undefined, false), isTrashEntry)
   } catch (error) {
-    notice.error(error instanceof UnknownWrite ? `move of ${item.name} to trash not confirmed. the artifacts service did not answer.` : failure(error), { id })
+    notice.error(error instanceof UnknownWrite ? `move of ${item.name} to trash not confirmed. ${unknownWriteReason(error)}` : failure(error), { id })
     throw error
   }
   onTrashed()
@@ -446,7 +455,7 @@ async function restoreOnce(client: QueryClient, entry: Pick<TrashEntry, 'id' | '
       notice.error(`${entry.name} was ${failure(error)}`, { id })
     } else if (error instanceof UnknownWrite) {
       // The lists were refreshed; a retry is safe because a done restore answers 404.
-      notice.error(`restore of ${entry.name} not confirmed. the artifacts service did not answer.`, { id, action: { label: 'retry', run: () => void restoreFromTrash(client, entry, show).catch(() => {}) } })
+      notice.error(`restore of ${entry.name} not confirmed. ${unknownWriteReason(error)}`, { id, action: { label: 'retry', run: () => void restoreFromTrash(client, entry, show).catch(() => {}) } })
     } else notice.error(failure(error), { id })
     throw error
   }

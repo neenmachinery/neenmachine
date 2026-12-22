@@ -1,8 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { listingQuery } from './artifactsQuery'
-import { type KeyboardEvent, type ReactNode, useId, useLayoutEffect, useRef, useState } from 'react'
+import { artifactQuery, listingQuery, refreshListings } from './artifactsQuery'
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useNavigationType } from 'react-router'
 import { Glyph, composing, listStep } from '../ui'
+import { notice } from '../notice'
 import { size } from '../size'
 import { shortcuts } from '../shortcuts'
 import { setUrlParams } from '../urlParams'
@@ -15,8 +16,9 @@ export const fileRow = (file: Artifact): Row => ({ id: file.id, file })
 export type FolderCommand = { folder: Crumb; mode: 'rename' | 'trash' }
 const finder = shortcuts['finder columns']
 const dragType = 'application/x-nm-artifact'
-// Each column's scroll per history entry and folder, so Back or Forward returns to it.
+// Each column's scroll and ringed row per history entry, so Back or Forward returns to it.
 const scrolls = new Map<string, number>()
+const rings = new Map<string, { folder: string; id: string }>()
 // True while the Finder puts focus back on its last column by script: that column keeps its scroll (restored on Back).
 let landing = false
 
@@ -24,7 +26,10 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
   listing: Listing; path: Crumb[]; folder: string; selected: string | null; items: Artifact[]; preview: ReactNode; more: ReactNode; overview: ((ringed: boolean) => ReactNode) | null; online: boolean;
   onFolderCommand: (command: FolderCommand) => void; onFileTrash: (file: Artifact) => void; onMove: (file: Artifact, to: Folder) => Promise<void>
 }) {
+  const client = useQueryClient()
   const navigate = useNavigate()
+  const { key } = useLocation()
+  const pop = useNavigationType() === 'POP'
   const crumbs = [{ id: '', name: 'artifacts' }, ...path]
   // While the URL's folder loads, `listing` is the last folder listed: its column keeps its rows, and the loading
   // folder's column shows its placeholder.
@@ -36,14 +41,41 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
   const dragged = useRef<Artifact | null>(null)
   const [over, setOver] = useState<string | null>(null)
   const focus = useRef<number | null>(null)
+  const previewCheck = useRef(0)
   const last = crumbs.length - 1
   const ancestors = Math.min(last, Math.max(0, Math.floor((available - 640) / 216)))
   const first = last - ancestors
   // Escape closes the preview as it closes a list's panel; focus goes back to the file's column (the last one), on
-  // the closed file's row, so ↓ and ↑ go on from it. Another file selected, or another folder, drops that row.
+  // the closed file's row, so ↓ and ↑ go on from it. Another file selected, another folder, or the row leaving the
+  // refreshed listing drops that ring; Back restores the ring saved for its history entry.
   const previewPanel = useRef<HTMLElement>(null)
-  const [closed, setClosed] = useState<{ folder: string; id: string } | null>(null)
-  if (closed && ((selected && selected !== closed.id) || closed.folder !== folder)) setClosed(null)
+  const restoredRing = () => {
+    if (!pop || selected) return null
+    const saved = rings.get(key)
+    return saved?.folder === folder ? saved : null
+  }
+  const [closed, setClosed] = useState<{ folder: string; id: string } | null>(restoredRing)
+  const lastKey = useRef(key)
+  if (lastKey.current !== key) {
+    lastKey.current = key
+    if (pop && !selected) {
+      const next = restoredRing()
+      if (closed?.id !== next?.id || closed?.folder !== next?.folder) setClosed(next)
+    }
+  }
+  const sawClosed = useRef<string | null>(null)
+  const listed = listedFolder === folder
+  if (closed && listed && items.some(({ id }) => id === closed.id)) sawClosed.current = closed.id
+  const closedGone = !!closed && listed && !items.some(({ id }) => id === closed.id) && (items.length >= listing.total || sawClosed.current === closed.id)
+  if (closed && ((selected && selected !== closed.id) || closed.folder !== folder || closedGone)) {
+    if (sawClosed.current === closed.id) sawClosed.current = null
+    setClosed(null)
+  }
+  useLayoutEffect(() => {
+    if (!selected && closed && closed.folder === folder && !closedGone) rings.set(key, closed)
+    else rings.delete(key)
+  }, [key, selected, closed, folder, closedGone])
+  useEffect(() => () => { previewCheck.current += 1 }, [folder])
   useDismissOnEscape(previewPanel, () => {
     if (!file) return false
     focus.current = last
@@ -90,6 +122,25 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
     else go(pathTo(level), level, row.id, push)
   }
 
+  function openPreview(item: Artifact) {
+    const run = ++previewCheck.current
+    void client.fetchQuery({ ...artifactQuery(client, item.id), staleTime: 0 }).then(({ shown }) => {
+      if (previewCheck.current !== run) return
+      if (shown.value === null) {
+        setClosed((current) => current?.id === item.id ? null : current)
+        if (selected !== item.id) {
+          void refreshListings(client)
+          notice.error(`${item.name} was deleted.`, { id: `artifact:${item.id}:missing` })
+        }
+        return
+      }
+      void navigate(`/artifacts/${encodeURIComponent(item.id)}`)
+    }, () => {
+      if (previewCheck.current !== run) return
+      void navigate(`/artifacts/${encodeURIComponent(item.id)}`)
+    })
+  }
+
   function keys(event: KeyboardEvent, level: number, rows: Row[], selection: string | null, focused: string | null) {
     if (event.target !== event.currentTarget || event.defaultPrevented || composing(event) || event.altKey || event.ctrlKey || event.shiftKey) return
     const at = rows.findIndex(({ id }) => id === selection)
@@ -112,7 +163,8 @@ export function Columns({ listing, path, folder, selected, items, preview, more,
     } else if (finder.preview.keys.includes(event.key) && !event.metaKey && row) {
       // A folder has no preview; Space must not scroll the column either.
       event.preventDefault()
-      if (row.file) void navigate(`/artifacts/${encodeURIComponent(row.id)}`)
+      if (event.repeat) return
+      if (row.file) openPreview(row.file)
     } else if (online && finder.rename.keys.includes(event.key) && !event.metaKey && row?.folder) {
       event.preventDefault()
       onFolderCommand({ folder: row.folder, mode: 'rename' })

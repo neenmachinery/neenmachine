@@ -1,7 +1,8 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
 import { InfiniteQueryObserver, MutationObserver, QueryClient, QueryObserver } from '@tanstack/react-query'
 import { UnknownWrite } from '../src/api'
-import { artifactChange, artifactQuery, listingQuery, trashQuery, uploadLimits } from '../src/pages/artifactsQuery'
+import { notice } from '../src/notice'
+import { artifactChange, artifactQuery, listingQuery, moveToTrash, restoreFromTrash, trashQuery, uploadLimits } from '../src/pages/artifactsQuery'
 import { ticketListQuery, ticketQuery, ticketChange } from '../src/pages/tasksQuery'
 import type { Artifact, Folder } from '../src/pages/artifactsApi'
 import type { Ticket } from '../src/pages/tasksApi'
@@ -716,6 +717,36 @@ test('different tickets dispatch concurrently without a global queue', async () 
   } finally {
     gates.forEach((release) => release.resolve())
     await Promise.allSettled([first, second])
+    cache.clear()
+  }
+})
+
+test('artifact trash and restore report HTTP 503 as a service failure, not a missing answer', async () => {
+  const cache = client()
+  const errors: string[] = []
+  const errorSpy = spyOn(notice, 'error').mockImplementation((message: string) => { errors.push(message) })
+  const loadingSpy = spyOn(notice, 'loading').mockImplementation(() => {})
+  const entry = { id: 'entry-1', name: file.name, path: [] }
+  try {
+    transport(() => json({ detail: 'Service unavailable' }, 503))
+    await expect(moveToTrash(cache, 'file', file, () => {}, () => {})).rejects.toBeInstanceOf(UnknownWrite)
+    await expect(restoreFromTrash(cache, entry, () => {})).rejects.toBeInstanceOf(UnknownWrite)
+    expect(errors).toEqual([
+      'move of file.pdf to trash not confirmed. the artifacts service failed (503).',
+      'restore of file.pdf not confirmed. the artifacts service failed (503).',
+    ])
+
+    errors.length = 0
+    transport(() => { throw new TypeError('Failed to fetch') })
+    await expect(moveToTrash(cache, 'file', file, () => {}, () => {})).rejects.toBeInstanceOf(UnknownWrite)
+    await expect(restoreFromTrash(cache, entry, () => {})).rejects.toBeInstanceOf(UnknownWrite)
+    expect(errors).toEqual([
+      'move of file.pdf to trash not confirmed. the artifacts service did not answer.',
+      'restore of file.pdf not confirmed. the artifacts service did not answer.',
+    ])
+  } finally {
+    errorSpy.mockRestore()
+    loadingSpy.mockRestore()
     cache.clear()
   }
 })

@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { artifactQuery, listingQuery } from './pages/artifactsQuery'
+import { artifactQuery, listingQuery, refreshListings } from './pages/artifactsQuery'
 import { failure } from './pages/artifactCommands'
 import { Fragment, type ReactNode, type Ref, useEffect, useLayoutEffect, useState } from 'react'
 import { Link } from 'react-router'
@@ -184,12 +184,17 @@ const jsonTreeFrom = 20_000
 
 // Text-like kinds read at most the first megabyte, with a range request.
 function TextPreview({ artifact }: { artifact: Artifact }) {
+  const client = useQueryClient()
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   useEffect(() => {
     const controller = new AbortController()
     void (async () => {
       try {
         const response = await fetch(artifact.raw_url, { signal: controller.signal, headers: { Range: `bytes=0-${textCap - 1}` } })
+        if (response.status === 404) {
+          void client.invalidateQueries({ queryKey: artifactQuery(client, artifact.id).queryKey })
+          void refreshListings(client)
+        }
         if (!response.ok) throw new Error(`cannot load the preview (${response.status})`)
         const bytes = new Uint8Array(await response.arrayBuffer()).subarray(0, textCap)
         const truncated = artifact.size > textCap
@@ -204,7 +209,7 @@ function TextPreview({ artifact }: { artifact: Artifact }) {
       }
     })()
     return () => controller.abort()
-  }, [artifact.raw_url, artifact.size])
+  }, [artifact.id, artifact.raw_url, artifact.size, client])
 
   if (!loaded) return <p className="text-muted" role="status">loading preview…</p>
   if ('error' in loaded) return <Note tone="danger" role="alert"><p>{loaded.error}</p></Note>

@@ -1,13 +1,13 @@
 import { useAgentContextRef } from '../AgentContextRef'
 import { SkeletonPage } from '../Skeleton'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { artifactQuery, listingQuery, moveToTrash, useArtifactChange, useArtifactsOnline } from './artifactsQuery'
+import { artifactQuery, listingQuery, moveToTrash, refreshListings, useArtifactChange, useArtifactsOnline } from './artifactsQuery'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { replace, type LoaderFunctionArgs, useNavigate, useParams } from 'react-router'
 import { ArtifactMeta, Preview } from '../ArtifactPreview'
 import { Dialog } from '../Dialog'
 import { notice } from '../notice'
-import { IconButton, Button, Glyph, ignoreHotkey, listStep, Menu, ContentHeader } from '../ui'
+import { IconButton, Button, Glyph, ignoreHotkey, listStep, Menu } from '../ui'
 import { ArtifactRouteError, Crumbs, Curl, artifactShell } from './artifacts'
 import { failure, shellQuote } from './artifactCommands'
 import { Publication, canPublish } from './pagePublication'
@@ -33,6 +33,7 @@ export function Component() {
   const artifact = query.data
   const path = artifact?.folder_path ?? (artifact?.folder_id ? folder.data?.path ?? [] : [])
   const navigate = useNavigate()
+  useEffect(() => { if (artifact === null) void refreshListings(client) }, [artifact, client])
   // The files in this file's folder, fetched once per file on the first j/k or delete.
   // shortcut: only the folder's first 200 files (the API page limit); page through them if folders grow past that.
   const loadSiblings = (folder: string | null | undefined) =>
@@ -81,9 +82,11 @@ export function Component() {
   return (
     <main className={artifactShell}>
       <title>{`${artifact.name} · neenmachine`}</title>
-      <ContentHeader title={<Crumbs path={path} current={artifact.name} />} />
+      <header className="content-header box-border flex shrink-0 items-center justify-between gap-4 px-gutter py-1.5">
+        <nav aria-label="path" className="flex min-w-0 flex-1 items-center"><Crumbs path={path} current={artifact.name} /></nav>
+      </header>
       <article className="artifact-page box-border w-full min-w-0 px-[28px] pt-3 pb-[48px] [@media(max-width:700px)]:px-4 [@media(max-width:700px)]:pt-2 [@media(max-width:700px)]:pb-4">
-        <h2 data-landing tabIndex={-1} className="artifact-name wrap-anywhere m-[0_0_.35rem] text-(length:--text-lg) tracking-[-.01em] focus:outline-none">{artifact.name}</h2>
+        <h1 data-landing tabIndex={-1} className="artifact-name wrap-anywhere m-[0_0_.35rem] text-lg tracking-[-.01em]">{artifact.name}</h1>
         <p className="mt-0 mb-2 text-(length:--text-2xs) text-muted">{kindLabel(artifact)}</p>
         <ArtifactView key={artifact.id} artifact={artifact}
           onTrashed={() => {
