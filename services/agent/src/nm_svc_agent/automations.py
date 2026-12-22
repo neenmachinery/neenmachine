@@ -1,5 +1,6 @@
-"""Agent automations: the morning-brief schedule, account usage alerts, and the
-built-in watchers that hand them (and failure events) to the main thread.
+"""Agent automations: the morning-brief schedule, daily personal-reminders
+schedule, weekly self-improvement review schedule, account usage alerts, and
+the built-in watchers that hand them (and failure events) to the main thread.
 
 Producers only append activity events over loopback (`POST
 /activity/api/events`); the activity stream's `UNIQUE(source, external_id)` is
@@ -19,13 +20,16 @@ from nm_core.errors import SafeError
 from nm_core.manifest import discover, load_manifest
 from nm_core.web import REPO_ROOT
 
-from . import watchers
+from . import personal_manager, watchers
 from .upstream import request
 
 _LOG = logging.getLogger("nm_core.agent.automations")
 
 BRIEF = "morning-brief"
-# A missed brief is emitted at startup only before this local hour.
+IMPROVEMENT_REVIEW = "improvement-review"
+PERSONAL_REMINDERS = "personal-reminders"
+PERSONAL_REMINDER_KIND = "personal_reminder"
+# A missed brief or weekly review is emitted at startup only before this local hour.
 CATCH_UP_BEFORE = 12
 # Highest first: one usage reading emits only the highest threshold it reached.
 THRESHOLDS = (95, 80)
@@ -81,6 +85,14 @@ BUILTINS = (
         "filter": {"source": "agent", "kinds": ["account_low"]},
     },
     {
+        "name": IMPROVEMENT_REVIEW,
+        "filter": {"source": "schedule", "kinds": [IMPROVEMENT_REVIEW]},
+    },
+    {
+        "name": PERSONAL_REMINDERS,
+        "filter": {"source": "agent", "kinds": [PERSONAL_REMINDER_KIND]},
+    },
+    {
         "name": "documents-reminders",
         "filter": {
             "source": "documents",
@@ -113,29 +125,60 @@ def _manifests():
     return {m.name: m for m in discover(REPO_ROOT)}
 
 
-def _ingest(event) -> bool:
-    """Append one activity event; True when it is new, False for a duplicate."""
+def _ingest_event(event) -> tuple[int, bool]:
+    """Append one activity event; return `(event_id, created)`."""
     activity = _manifests().get("activity")
     if activity is None:
         raise SafeError("no activity service")
     status, body = request(activity, "POST", "/events", event)
-    if not 200 <= status < 300 or not isinstance(body.get("created"), bool):
+    if (
+        not 200 <= status < 300
+        or type(body.get("id")) is not int
+        or not isinstance(body.get("created"), bool)
+    ):
         raise SafeError(f"activity ingest answered HTTP {status}")
-    return body["created"]
+    return body["id"], body["created"]
 
 
-# Morning brief.
+def _ingest(event) -> bool:
+    """Append one activity event; True when it is new, False for a duplicate."""
+    return _ingest_event(event)[1]
+
+
+def emit_activity_event(event) -> int | None:
+    """Best-effort metadata-only activity ingest; returns event id or None."""
+    try:
+        event_id, _created = _ingest_event(event)
+        return event_id
+    except Exception as exc:  # noqa: BLE001 - best-effort activity trace
+        _LOG.warning("activity event emit skipped: %s", type(exc).__name__)
+        return None
+
+
+# Morning brief and weekly self-improvement review.
+
+
+def _job_cron(name: str):
+    manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
+    return parse_cron(next(job.cron for job in manifest.schedule if job.name == name))
 
 
 def _brief_cron():
-    manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
-    return parse_cron(next(job.cron for job in manifest.schedule if job.name == BRIEF))
+    return _job_cron(BRIEF)
 
 
-def last_slot(cron, now: datetime) -> datetime | None:
-    """The latest due time at or before `now` within the last day, local."""
+def _improvement_review_cron():
+    return _job_cron(IMPROVEMENT_REVIEW)
+
+
+def _personal_reminders_cron():
+    return _job_cron(PERSONAL_REMINDERS)
+
+
+def last_slot(cron, now: datetime, *, lookback_days: int = 1) -> datetime | None:
+    """The latest due time at or before `now` within `lookback_days`, local."""
     zone = schedule_zone()
-    slot = cron.next_run(now - timedelta(days=1), tz=zone)
+    slot = cron.next_run(now - timedelta(days=lookback_days), tz=zone)
     if slot > now:
         return None
     while (later := cron.next_run(slot, tz=zone)) <= now:
@@ -176,6 +219,153 @@ def catch_up_brief(now: datetime, *, cron=None, ingest=_ingest) -> bool:
     if slot is None or slot.date() != local.date() or local.hour >= CATCH_UP_BEFORE:
         return False
     return ingest(brief_event(slot))
+
+
+def weekly_slot_id(slot: datetime) -> str:
+    """Stable local ISO-week slot id (`YYYY-Www`) respecting NM_TZ / host zone."""
+    local = slot.astimezone(schedule_zone())
+    iso = local.isocalendar()
+    return f"{iso.year}-W{iso.week:02d}"
+
+
+def improvement_review_event(slot: datetime) -> dict:
+    """Metadata-only `schedule/improvement-review` event for one local-week slot."""
+    local = slot.astimezone(schedule_zone())
+    week_slot = weekly_slot_id(local)
+    at = local.isoformat(timespec="minutes")
+    return {
+        "source": "schedule",
+        "kind": IMPROVEMENT_REVIEW,
+        "title": f"weekly improvement review due ({week_slot})",
+        "occurred_at": local.isoformat(),
+        "external_id": f"{IMPROVEMENT_REVIEW}:{week_slot}",
+        "extra": {
+            "slot": week_slot,
+            "scheduled_at": at,
+            "trigger_kind": "scheduled",
+        },
+    }
+
+
+def emit_improvement_review(now: datetime, *, cron=None, ingest=_ingest) -> bool:
+    """Append the weekly Monday 09:00 local improvement-review event once per week."""
+    slot = last_slot(cron or _improvement_review_cron(), now, lookback_days=8)
+    if slot is None:
+        raise SafeError("improvement review ran outside its schedule")
+    return ingest(improvement_review_event(slot))
+
+
+def improvement_review():
+    """Schedule target: append the weekly improvement-review event due now."""
+    emit_improvement_review(datetime.now(UTC))
+
+
+def catch_up_improvement_review(now: datetime, *, cron=None, ingest=_ingest) -> bool:
+    """Emit Monday's weekly review slot if Monday 09:00 passed before CATCH_UP_BEFORE
+    local. The slot's dedupe key makes this a no-op when it already ran."""
+    slot = last_slot(cron or _improvement_review_cron(), now, lookback_days=8)
+    local = now.astimezone(schedule_zone())
+    if slot is None or slot.date() != local.date() or local.hour >= CATCH_UP_BEFORE:
+        return False
+    return ingest(improvement_review_event(slot))
+
+
+# Personal reminders (NM-267 S3).
+
+
+def personal_reminder_event(
+    signal: personal_manager.ReminderSignal, slot: datetime
+) -> dict:
+    """Generic, PII-free `agent/personal_reminder` activity event for one stage."""
+    local = slot.astimezone(schedule_zone())
+    return {
+        "source": "agent",
+        "kind": PERSONAL_REMINDER_KIND,
+        "title": "personal reminder due",
+        "occurred_at": local.isoformat(),
+        "external_id": signal.external_id,
+        "extra": signal.activity_extra(),
+    }
+
+
+def _emit_personal_reminders_slot(
+    slot: datetime,
+    *,
+    ingest=_ingest,
+    leap_day_policy: str = "march_1",
+) -> list[str]:
+    """Prune expired terminal commitments and emit due personal reminder signals
+    for `slot`, returning newly created external_ids. Writes no local reminder
+    marker so an activity outage fails cleanly and a later rerun retries the
+    exact same fixed external_ids."""
+    pruned = personal_manager.prune_commitments(slot)
+    if pruned:
+        _LOG.info("personal commitments pruned: count=%d", pruned)
+    signals = personal_manager.due(slot, leap_day_policy=leap_day_policy)
+    created: list[str] = []
+    for signal in signals:
+        event = personal_reminder_event(signal, slot)
+        try:
+            if ingest(event):
+                created.append(signal.external_id)
+        except Exception as exc:
+            _LOG.warning(
+                "personal reminder ingest failed: error=%s due=%d created=%d",
+                type(exc).__name__,
+                len(signals),
+                len(created),
+            )
+            raise
+    if created:
+        _LOG.info(
+            "personal reminders emitted: due=%d created=%d",
+            len(signals),
+            len(created),
+        )
+    return created
+
+
+def emit_personal_reminders(
+    now: datetime,
+    *,
+    cron=None,
+    ingest=_ingest,
+    leap_day_policy: str = "march_1",
+) -> list[str]:
+    """Emit due personal reminders for the latest 08:00 local schedule slot."""
+    slot = last_slot(cron or _personal_reminders_cron(), now)
+    if slot is None:
+        raise SafeError("personal reminders ran outside its schedule")
+    return _emit_personal_reminders_slot(
+        slot, ingest=ingest, leap_day_policy=leap_day_policy
+    )
+
+
+def personal_reminders():
+    """Schedule target: emit due personal reminders for today's 08:00 local slot."""
+    emit_personal_reminders(datetime.now(UTC))
+
+
+def catch_up_personal_reminders(
+    now: datetime,
+    *,
+    cron=None,
+    ingest=_ingest,
+    leap_day_policy: str = "march_1",
+) -> list[str]:
+    """Same-day startup catch-up for today's 08:00 local personal-reminders slot.
+
+    Runs once today's 08:00 local slot has passed on the same local calendar
+    date (no quiet-hours cutoff). Produces identical external_ids and slot
+    timestamps to the scheduled run so activity dedupe makes reruns safe.
+    """
+    slot = last_slot(cron or _personal_reminders_cron(), now)
+    local = now.astimezone(schedule_zone())
+    if slot is None or slot.date() != local.date():
+        return []
+    return _emit_personal_reminders_slot(
+        slot, ingest=ingest, leap_day_policy=leap_day_policy
+    )
 
 
 # Account usage.
@@ -352,15 +542,35 @@ def _upgrade(spec, watcher_id) -> None:
         _LOG.warning("built-in watcher %s not updated: %s", spec["name"], exc)
 
 
+async def _catch_up_once(label: str, fn, now: datetime) -> bool:
+    try:
+        emitted = await asyncio.to_thread(fn, now)
+        if emitted:
+            count = len(emitted) if isinstance(emitted, list) else 1
+            _LOG.info("emitted %d missed %s", count, label)
+        return True
+    except Exception as exc:  # noqa: BLE001 - retry; never end the task silently
+        _LOG.warning("%s catch-up failed: %s", label, type(exc).__name__)
+        return False
+
+
 async def catch_up(stop, *, attempts=5, wait=30.0):
-    """Startup: emit a missed morning brief, retrying while activity starts."""
+    """Startup: emit missed morning-brief, weekly improvement-review, or
+    same-day personal-reminders slots, retrying while activity starts."""
+    pending = [
+        ("morning brief", lambda now: catch_up_brief(now)),
+        ("improvement review", lambda now: catch_up_improvement_review(now)),
+        ("personal reminders", lambda now: catch_up_personal_reminders(now)),
+    ]
     for _ in range(attempts):
-        try:
-            if await asyncio.to_thread(catch_up_brief, datetime.now(UTC)):
-                _LOG.info("emitted a missed morning brief")
+        now = datetime.now(UTC)
+        still_pending = []
+        for label, fn in pending:
+            if not await _catch_up_once(label, fn, now):
+                still_pending.append((label, fn))
+        pending = still_pending
+        if not pending:
             return
-        except Exception as exc:  # noqa: BLE001 - retry; never end the task silently
-            _LOG.warning("morning brief catch-up failed: %s", type(exc).__name__)
         try:
             await asyncio.wait_for(stop.wait(), wait)
             return

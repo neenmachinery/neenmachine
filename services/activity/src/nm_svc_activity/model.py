@@ -50,8 +50,15 @@ KINDS = {
 # Sources that host producers write through `POST /api/events`; the pollers above
 # write directly and own their sources.
 INGEST_KINDS = {
-    "schedule": ("morning-brief",),
-    "agent": ("account_low",),
+    "schedule": ("morning-brief", "improvement-review"),
+    "agent": (
+        "account_low",
+        "personal_reminder",
+        "improvement_batch_ready",
+        "improvement_applied",
+        "improvement_failed",
+        "improvement_rolled_back",
+    ),
     "relay": ("message_received",),
     "webhook": ("webhook_received",),
     "email": ("email_received",),

@@ -60,7 +60,7 @@ import ssl
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -75,11 +75,11 @@ from nm_core.db import connect, transaction
 
 from . import inbox, media, tapback
 from .documents_client import DocumentsClient
+from .imessage_contract import MAX_RELEASE_MEDIA, MAX_TEXT_UNITS, utf16_units
 from .main_thread import (
     STOP_REASONS,
     ChannelEvent,
     Presentation,
-    StopRefused,
     ThreadInvariant,
     _receipt,
 )
@@ -107,7 +107,6 @@ PAGE_LIMIT = 100
 CHAT_PAGES = 10
 MESSAGE_PAGES = 5
 POLL_OVERLAP = timedelta(minutes=15)
-MAX_TEXT_UNITS = 10_000
 MAX_LINK_CHARS = 2048  # Linq's link part limit
 # Hosts Linq's preview fetcher cannot or must not reach: tailnet and local names.
 PRIVATE_SUFFIXES = (".ts.net", ".local", ".internal", ".lan", ".localhost", ".arpa")
@@ -301,10 +300,6 @@ def parse_time(value: object) -> datetime | None:
     except ValueError:
         return None
     return parsed.astimezone(UTC)
-
-
-def utf16_units(text: str) -> int:
-    return len(text.encode("utf-16-le")) // 2
 
 
 def _handle_of(record) -> tuple[str | None, bool | None]:
@@ -628,6 +623,44 @@ def idempotency_key(outbound_id: str, index: int) -> str:
     return f"nm-agent-{hashlib.sha256(outbound_id.encode()).hexdigest()[:40]}-{index}"
 
 
+# Dormant NM-283 S3 pure multipart request helpers (unreachable from production
+# control flow until Slice 4 activation).
+
+
+def release_idempotency_key(release_id: str) -> str:
+    """Stable Linq message idempotency key derived once from a reply release ID."""
+    return idempotency_key(release_id, 0)
+
+
+def build_multipart_message_body(
+    text: str,
+    attachment_ids: Sequence[str],
+    key: str,
+    reply_to: str | None = None,
+) -> dict:
+    """Pure Linq V3 multipart message payload: one text part followed by ordered
+    pre-uploaded media attachment_ids (at most 100 parts total, no consecutive
+    text parts), with one message-level idempotency key and optional reply_to."""
+    if not isinstance(text, str) or not 1 <= utf16_units(text) <= MAX_TEXT_UNITS:
+        raise ValueError("text length out of range")
+    if len(attachment_ids) > MAX_RELEASE_MEDIA:
+        raise ValueError("too many message parts")
+    for attachment_id in attachment_ids:
+        if not _is_uuid(attachment_id):
+            raise ValueError("attachment ids must be UUIDs")
+    if not isinstance(key, str) or not _CURSOR.fullmatch(key) or len(key) > 255:
+        raise ValueError("invalid idempotency key")
+    if reply_to is not None and not _is_uuid(reply_to):
+        raise ValueError("reply_to must be a UUID")
+    parts: list[dict[str, str]] = [{"type": "text", "value": text}]
+    for attachment_id in attachment_ids:
+        parts.append({"type": "media", "attachment_id": attachment_id})
+    message: dict[str, object] = {"parts": parts, "idempotency_key": key}
+    if reply_to is not None:
+        message["reply_to"] = {"message_id": reply_to}
+    return {"message": message}
+
+
 def sender_digest(sender: str, key: bytes) -> str:
     """A keyed digest of a sender for logs and status, never the sender itself."""
     return "s-" + hmac.new(key, sender.encode(), "sha256").hexdigest()[:16]
@@ -853,6 +886,32 @@ class Linq:
         return self._send_part(
             chat_id, {"type": "media", "attachment_id": attachment_id}, key, reply_to
         )
+
+    # Dormant NM-283 S3 multipart send primitive (activated in S4).
+    def send_multipart(
+        self,
+        chat_id: str,
+        text: str,
+        attachment_ids: Sequence[str],
+        key: str,
+        reply_to: str | None = None,
+    ) -> str:
+        """Send one coalesced text part plus ordered uploaded attachments in one
+        idempotent Linq POST; return the Linq message id."""
+        if not self._allow_send:
+            raise SendDisabled("this client is GET-only")
+        if not _is_uuid(chat_id):
+            raise ValueError("chat id must be a UUID")
+        body = build_multipart_message_body(text, attachment_ids, key, reply_to)
+        data = self._request(
+            "POST", "send", f"/chats/{quote(chat_id, safe='')}/messages", payload=body
+        )
+        message = data.get("message")
+        if data.get("chat_id", chat_id) != chat_id or not isinstance(message, dict):
+            raise LinqError("malformed")
+        if not _is_uuid(message.get("id")):
+            raise LinqError("malformed")
+        return message["id"]
 
     def _send_part(self, chat_id: str, part: dict, key: str, reply_to=None) -> str:
         if not isinstance(key, str) or not _CURSOR.fullmatch(key) or len(key) > 255:
@@ -1207,8 +1266,9 @@ DELIVERY_NOTICE = "imessage delivery failed: {}"
 NOTICE_PREVIEW = 80
 HOUR_LIMIT, DAY_LIMIT = 30, 50
 TYPING_REFRESH = timedelta(seconds=60)  # Linq shows typing for about 85-90 s
-# The sender's own typing (webhook) holds a just-sent text back from dispatch so
-# a follow-up can join the queue first. A hint only: at worst it adds HOLD_MAX.
+# Every queued iMessage text head debounces BURST_DEBOUNCE after the latest
+# consecutive same-chat non-tapback text; the sender's typing webhook extends
+# that wait up to HOLD_MAX from head.sent_at.
 TYPING_STARTED = "chat.typing_indicator.started"
 TYPING_STOPPED = "chat.typing_indicator.stopped"
 SUBSCRIBED_EVENTS = (
@@ -1218,9 +1278,9 @@ SUBSCRIBED_EVENTS = (
     TYPING_STARTED,
     TYPING_STOPPED,
 )
+BURST_DEBOUNCE = timedelta(seconds=3)  # quiet gap after the latest burst text
 SENDER_TYPING_TTL = timedelta(seconds=30)  # a start without refresh expires
-HOLD_RECENT = timedelta(seconds=30)  # only a text sent this recently is held
-HOLD_MAX = timedelta(seconds=20)  # the most one event is ever held, in total
+HOLD_MAX = timedelta(seconds=20)  # whole base+typing clamp from head.sent_at
 COSMETIC_QUEUE = 16
 MAX_INBOUND_UNITS = 8000
 PRESENTATION = Presentation(
@@ -1344,6 +1404,20 @@ _ADAPTER_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS imessage_attachment_trash (
         attachment_id TEXT PRIMARY KEY, delete_after TEXT NOT NULL
     )""",
+    # Per-medium upload/drop durability for one coalesced multipart reply release.
+    """CREATE TABLE IF NOT EXISTS imessage_release_media (
+        release_id TEXT NOT NULL,
+        message_media_id TEXT NOT NULL,
+        attachment_id TEXT,
+        phase TEXT NOT NULL CHECK (phase IN ('pending','created','uploaded','dropped')),
+        failures INTEGER NOT NULL DEFAULT 0,
+        terminal_reason TEXT,
+        created_at TEXT,
+        uploaded_at TEXT,
+        dropped_at TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (release_id, message_media_id)
+    )""",
 )
 
 
@@ -1422,9 +1496,14 @@ def _track(db, outbound, part, message_id, attachment, now):
     )
 
 
-# How many texts a turn has queued: its host rows and its `message` calls.
+# How many texts a turn has queued: its host rows, unheld `message` calls, and
+# any non-dropped coalesced reply release.
 _TURN_TEXTS = """(SELECT count(*) FROM main_thread_outbound WHERE event_id={0})
-    + (SELECT count(*) FROM main_thread_messages WHERE event_id={0})"""
+    + (SELECT count(*) FROM main_thread_messages m
+       WHERE m.event_id={0}
+         AND NOT EXISTS (SELECT 1 FROM main_thread_message_holds h WHERE h.message_id=m.id))
+    + (SELECT count(*) FROM main_thread_reply_releases r
+       WHERE r.head_id={0} AND coalesce(r.outcome,'')!='dropped')"""
 
 
 def _typing_view(db):
@@ -1445,7 +1524,7 @@ def _typing_end(db, event):
         f"""SELECT {_TURN_TEXTS.format("?")},
             EXISTS(SELECT 1 FROM main_thread_terminals WHERE event_id=? AND reason IN
             ({",".join("?" * len(STOP_REASONS))}))""",
-        (event, event, event, *STOP_REASONS),
+        (event, event, event, event, *STOP_REASONS),
     ).fetchone()
     return row[0], bool(row[1])
 
@@ -1553,7 +1632,7 @@ class _Voice:
 class IMessageAdapter:
     """The poll adapter on the main-thread service.
 
-    `service` is the MainThreadService: `enqueue`, `cancel`, `abort`, and its
+    `service` is the MainThreadService: `enqueue`, `stop_chat`, and its
     thread's `queue`, `next_outbound`, and `ack_outbound`. A text has the same
     authority as a web message; there are no approvals, so "yes" is plain text.
     """
@@ -1599,6 +1678,8 @@ class IMessageAdapter:
         self._parts: tuple[tuple, list[str]] | None = None  # the row in send
         # outbound id -> its created Upload and the bytes, until the PUT holds
         self._uploads: dict[str, tuple[Upload, bytes]] = {}
+        # (release_id, message_media_id) -> cached Upload and bytes until PUT commits
+        self._release_uploads: dict[tuple[str, str], tuple[Upload, bytes]] = {}
         self._running = False
         self._woken = asyncio.Event()
         self._failed_wake = False  # the next status pass ignores STATUS_RECHECK
@@ -1606,10 +1687,10 @@ class IMessageAdapter:
         self._typing: _Typing | None = None
         self._hints: dict[str, None] = {}  # message ids to read for a tapback
         self._sender_typing: datetime | None = None  # last verified start
+        self._sender_typing_chat: str | None = None  # chat of that start
         # The last discovered direct chats: unlike _direct_chats, kept during a
         # poll, so a typing hint that arrives while a poll runs still counts.
         self._typing_chats: frozenset[str] = frozenset()
-        self._holds: dict[str, datetime] = {}  # event id -> its first hold
         self._polls = 0  # polls started
         # message digest -> its voice note task, one running at a time; the
         # poll after its end (the end wakes it) admits the message.
@@ -1688,6 +1769,7 @@ class IMessageAdapter:
         if started:
             self._counts["typing_started"] += 1
             self._sender_typing = self._now()
+            self._sender_typing_chat = chat
             self._release_after = None
         else:
             # Poll first: the stop can come with a text not yet admitted.
@@ -1696,40 +1778,54 @@ class IMessageAdapter:
             self.wake()
         return True
 
-    def dispatch_hold(self, queued: list[dict]) -> tuple[float, bool]:
-        """Seconds the main thread should wait before it dispatches the first of
-        `queued` (dispatch order), 0 to go now, and whether that head was held:
-        a held head takes the texts queued behind it into its turn.
+    def dispatch_hold(self, queued: list[dict]) -> float:
+        """Seconds the main thread should wait before claiming the head of
+        `queued` (dispatch order), or 0 to claim now.
 
-        Waits only while the head is an iMessage text (never a tapback) sent
-        within HOLD_RECENT, the sender started typing after it (a start older
-        than the text is the typing of that text) and within SENDER_TYPING_TTL,
-        and nothing else is queued: a follow-up text, a tapback, or any web event
-        ends the wait. One event is held at most HOLD_MAX in total, across
-        rechecks.
+        Waits only when the head is an iMessage text (never a tapback). For
+        the contiguous same-chat non-tapback run headed by `queued[0]`, the
+        base debounce is BURST_DEBOUNCE after the latest text's durable
+        `sent_at`, an active typing hint extends up to SENDER_TYPING_TTL when
+        no non-joinable boundary is already queued behind the run, and the
+        entire base+typing deadline is clamped to head.sent_at + HOLD_MAX.
         """
+        if not queued or queued[0]["channel"] != "imessage" or queued[0].get("tapback"):
+            return 0.0
         now = self._now()
-        self._holds = {
-            event: at for event, at in self._holds.items() if now - at < HOLD_RECENT
-        }
-        if not queued or queued[0]["channel"] != "imessage" or queued[0]["tapback"]:
-            return 0, False
-        head = queued[0]["event_id"]
-        held = head in self._holds
+        head = queued[0]
+        head_thread = head.get("external_thread")
+        latest = head
+        has_boundary = False
+        for item in queued[1:]:
+            if (
+                item["channel"] != "imessage"
+                or item.get("tapback")
+                or item.get("external_thread") != head_thread
+            ):
+                has_boundary = True
+                break
+            latest = item
+        head_sent = datetime.fromisoformat(head["sent_at"])
+        latest_sent = datetime.fromisoformat(latest["sent_at"])
+        cap = head_sent + HOLD_MAX
+        base = latest_sent + BURST_DEBOUNCE
         typing = self._sender_typing
-        if len(queued) != 1 or typing is None:
-            return 0, held
-        sent = datetime.fromisoformat(queued[0]["sent_at"])
-        if typing < sent or now - sent >= HOLD_RECENT:
-            return 0, held
-        first = self._holds.get(head, now)
-        left = (min(first + HOLD_MAX, typing + SENDER_TYPING_TTL) - now).total_seconds()
-        if left <= 0:
-            return 0, held
-        if not held:
-            self._holds[head] = now
+        typing_active = (
+            not has_boundary
+            and typing is not None
+            and typing >= latest_sent
+            and (
+                head_thread is None
+                or self._sender_typing_chat is None
+                or head_thread == self._sender_typing_chat
+            )
+        )
+        typing_deadline = typing + SENDER_TYPING_TTL if typing_active else base
+        deadline = min(cap, max(base, typing_deadline))
+        wait = max(0.0, (deadline - now).total_seconds())
+        if typing_active and deadline > base and wait > 0:
             self._counts["typing_held"] += 1
-        return left, True
+        return wait
 
     def _hint(self, message_id):
         """Queue one message id to read, at most HINTS waiting; count a drop."""
@@ -1753,8 +1849,8 @@ class IMessageAdapter:
         self._cosmetics = _Cosmetics(self._counts)
         self._typing = None
         self._sender_typing = None
+        self._sender_typing_chat = None
         self._typing_chats = frozenset()
-        self._holds = {}
         self._release_after = None
         self._key = None
         self._enabled_at = _iso(self._now())
@@ -1867,7 +1963,9 @@ class IMessageAdapter:
             await self._poll()
         finally:
             if self._release_after is not None and number >= self._release_after:
-                self._release_after = self._sender_typing = None
+                self._release_after = self._sender_typing = self._sender_typing_chat = (
+                    None
+                )
                 self.service.runner.wake.set()
 
     async def _poll(self) -> None:
@@ -2158,8 +2256,8 @@ class IMessageAdapter:
         if (
             waiting
             and (waiting["position"] > 1 or state["active"] is not None)
-            and not await self._joins_held(state, receipt.id)
-        ):
+            or (waiting is None and await thread.is_steer(receipt.id))
+        ) and not await thread.will_join(receipt.id):
             await self._notice(chat, digest, "queued")
 
     async def _media_lines(self, chat, digest, message) -> list[str]:
@@ -2227,18 +2325,6 @@ class IMessageAdapter:
                 )
         self._voices.clear()
 
-    async def _joins_held(self, state, event_id) -> bool:
-        """True when `event_id` joins the turn of a held text: nothing runs
-        before it, so it is not queued behind current work."""
-        if (
-            state["active"] is not None
-            or state["queue"][0]["event_id"] not in self._holds
-        ):
-            return False
-        return event_id in await self.service.thread.join_run(
-            state["queue"][0]["event_id"]
-        )
-
     async def _reply_line(self, chat, message) -> str | None:
         """The context line for a reply, read from Linq by id (GET only); None
         when the target cannot be read or is not a message of this chat."""
@@ -2253,25 +2339,9 @@ class IMessageAdapter:
         return reply_context(record, chat)
 
     async def _stop(self, chat) -> bool:
-        """Stop this chat's events. The core refuses any other thread's or web event."""
-        state = await self.service.thread.queue()
-        items = [state["active"]] if state["active"] else []
-        stopped = False
-        for item in items + state["queue"]:
-            if item["channel"] != "imessage":
-                continue
-            scope = {"channel": "imessage", "external_thread": chat}
-            try:
-                if item["state"] == "queued":
-                    try:
-                        stopped |= await self.service.cancel(item["event_id"], **scope)
-                        continue
-                    except StopRefused:
-                        pass  # dispatched since the read: abort it instead
-                stopped |= await self.service.abort(item["event_id"], **scope)
-            except StopRefused:
-                continue  # ended since the read
-        return stopped
+        """Atomically stop this chat's events, including hidden steering sources."""
+        result = await self.service.stop_chat(chat)
+        return bool(result.cancelled_queued or result.stopped_heads)
 
     # notices and outbound
 
@@ -2372,6 +2442,10 @@ class IMessageAdapter:
             if out.id in done:
                 return
             done.add(out.id)
+            if out.release_id is not None:
+                if await self.send_reply(out) == "wait":
+                    return
+                continue
             digest = self._digest("chat", out.external_thread)
             sync = await self._db(
                 lambda db, chat=digest: _sync(db, chat, self._enabled_at), True
@@ -2714,6 +2788,340 @@ class IMessageAdapter:
         self._counts["dropped"] += 1
         return "dropped"
 
+    # Coalesced multipart reply release workflow (NM-283).
+
+    async def send_reply(
+        self, out, media_items=None
+    ) -> Literal["sent", "wait", "dropped"]:
+        """Deliver one coalesced reply release with durable per-medium upload
+        progress, one idempotent multipart POST, and atomic terminal ack."""
+        if self._retry_at and self._now() < self._retry_at:
+            return "wait"
+        if self._direct_chats is None:
+            return "wait"
+        release_id = out.release_id or out.id
+        if not isinstance(release_id, str) or not release_id:
+            raise ValueError("release id required")
+        items = tuple(out.release_media if media_items is None else media_items)
+        out = await self._addressed(out)
+        digest = self._digest("chat", out.external_thread)
+        sync = await self._db(
+            lambda db, chat=digest: _sync(db, chat, self._enabled_at), True
+        )
+        if sync["retry_at"] and self._now() < datetime.fromisoformat(sync["retry_at"]):
+            return "wait"
+        if out.external_thread not in self._direct_chats:
+            _LOG.warning("imessage reply dropped reason=unverified_chat")
+            self._counts["dropped"] += 1
+            return await self._drop_whole_release(out, release_id)
+        if sync["latest_stop_at"] is not None:
+            _LOG.info("imessage reply dropped reason=carrier_opt_out")
+            self._counts["dropped"] += 1
+            return await self._drop_whole_release(out, release_id)
+
+        await self._init_release_media(release_id, items)
+        for item in items:
+            if (
+                await self._advance_release_medium(out, release_id, item, digest)
+                == "wait"
+            ):
+                return "wait"
+
+        uploaded_ids = await self._release_uploaded_ids(release_id, items)
+        if self._wait_pace(out.external_thread, SEND_SPACING_SECONDS):
+            return "wait"
+        key = release_idempotency_key(release_id)
+        target_reply = _reply_to(out)
+        try:
+            sent_msg_id = await self._call(
+                self._linq.send_multipart,
+                out.external_thread,
+                out.payload,
+                uploaded_ids,
+                key,
+                target_reply,
+            )
+        except LinqError as error:
+            if error.reason in UNDELIVERABLE:
+                _LOG.warning("imessage reply dropped reason=%s", error.reason)
+                self._counts["dropped"] += 1
+                return await self._drop_whole_release(out, release_id)
+            self._degrade(f"linq_{error.reason}")
+            limited = error.reason == "rate_limited" and error.retry_after
+            await self._chat_backoff(digest, limited or 0)
+            return "wait"
+        except ValueError:
+            _LOG.warning("imessage reply dropped reason=invalid")
+            self._counts["dropped"] += 1
+            return await self._drop_whole_release(out, release_id)
+
+        self._sent_at[out.external_thread] = self._now()
+        self._counts["outbound_sent"] += 1
+        delete_after = _iso(self._now() + DELETE_AFTER_SEND)
+        tracked_attachments = ",".join(uploaded_ids) or None
+
+        def record_sent(db):
+            for attachment_id in uploaded_ids:
+                db.execute(
+                    "INSERT OR IGNORE INTO imessage_attachment_trash VALUES (?,?)",
+                    (attachment_id, delete_after),
+                )
+            _track(db, release_id, 0, sent_msg_id, tracked_attachments, self._now())
+
+        await self._db(record_sent, True)
+        await self.service.thread.ack_reply_release(release_id, outcome="sent")
+        await self._cleanup_release_media(release_id)
+        return "sent"
+
+    async def _init_release_media(self, release_id: str, items) -> None:
+        if not items:
+            return
+        stamp = _iso(self._now())
+
+        def write(db):
+            for item in items:
+                db.execute(
+                    """INSERT OR IGNORE INTO imessage_release_media
+                    (release_id,message_media_id,phase,updated_at)
+                    VALUES (?,?,'pending',?)""",
+                    (release_id, item.id, stamp),
+                )
+
+        await self._db(write, True)
+
+    async def _advance_release_medium(
+        self, out, release_id: str, item, digest: str
+    ) -> Literal["ready", "wait"]:
+        row = await self._db(
+            lambda db: db.execute(
+                """SELECT attachment_id,phase,failures
+                FROM imessage_release_media
+                WHERE release_id=? AND message_media_id=?""",
+                (release_id, item.id),
+            ).fetchone()
+        )
+        attachment_id, phase, failures = tuple(row)
+        if phase in ("uploaded", "dropped"):
+            return "ready"
+        cache_key = (release_id, item.id)
+        if phase == "created":
+            held = self._release_uploads.get(cache_key)
+            if held is None or self._now() >= held[0].expires_at - UPLOAD_MARGIN:
+                self._release_uploads.pop(cache_key, None)
+                stamp = _iso(self._now())
+
+                def reset(db, old_attachment=attachment_id):
+                    if old_attachment is not None:
+                        db.execute(
+                            "INSERT OR IGNORE INTO imessage_attachment_trash VALUES (?,?)",
+                            (old_attachment, stamp),
+                        )
+                    db.execute(
+                        """UPDATE imessage_release_media
+                        SET attachment_id=NULL,phase='pending',created_at=NULL,updated_at=?
+                        WHERE release_id=? AND message_media_id=?""",
+                        (stamp, release_id, item.id),
+                    )
+
+                await self._db(reset, True)
+                attachment_id, phase = None, "pending"
+
+        if phase == "pending":
+            try:
+                data = await asyncio.to_thread(media.content, item.artifact_id)
+            except OSError, HTTPException:
+                return await self._retry_or_drop_release_medium(
+                    out, release_id, item.id, failures, digest, None
+                )
+            if data is None:
+                await self._drop_release_medium(
+                    out, release_id, item.id, "artifact_gone", None
+                )
+                return "ready"
+            try:
+                name = media.outbound_name(item.name)
+                upload = await self._call(
+                    self._linq.create_attachment, name, item.mime, len(data)
+                )
+            except ValueError:
+                await self._drop_release_medium(
+                    out, release_id, item.id, "invalid_media", None
+                )
+                return "ready"
+            except LinqError as error:
+                if error.reason in UNDELIVERABLE:
+                    await self._drop_release_medium(
+                        out, release_id, item.id, error.reason, None
+                    )
+                    return "ready"
+                return await self._retry_or_drop_release_medium(
+                    out, release_id, item.id, failures, digest, error
+                )
+            stamp = _iso(self._now())
+            self._release_uploads[cache_key] = (upload, data)
+            await self._db(
+                lambda db: db.execute(
+                    """UPDATE imessage_release_media
+                    SET attachment_id=?,phase='created',created_at=?,updated_at=?
+                    WHERE release_id=? AND message_media_id=?""",
+                    (upload.attachment_id, stamp, stamp, release_id, item.id),
+                ),
+                True,
+            )
+            attachment_id, phase = upload.attachment_id, "created"
+
+        if phase == "created":
+            upload, data = self._release_uploads[cache_key]
+            try:
+                await self._call(self._linq.upload_attachment, upload, data)
+            except LinqError as error:
+                if error.status == 403:
+                    self._release_uploads.pop(cache_key, None)
+                if error.reason in UNDELIVERABLE:
+                    self._release_uploads.pop(cache_key, None)
+                    await self._drop_release_medium(
+                        out, release_id, item.id, error.reason, attachment_id
+                    )
+                    return "ready"
+                return await self._retry_or_drop_release_medium(
+                    out,
+                    release_id,
+                    item.id,
+                    failures,
+                    digest,
+                    error,
+                    attachment_id=attachment_id,
+                )
+            self._release_uploads.pop(cache_key, None)
+            stamp = _iso(self._now())
+            await self._db(
+                lambda db: db.execute(
+                    """UPDATE imessage_release_media
+                    SET phase='uploaded',uploaded_at=?,updated_at=?
+                    WHERE release_id=? AND message_media_id=?""",
+                    (stamp, stamp, release_id, item.id),
+                ),
+                True,
+            )
+        return "ready"
+
+    async def _retry_or_drop_release_medium(
+        self,
+        out,
+        release_id: str,
+        media_id: str,
+        failures: int,
+        digest: str,
+        error: LinqError | None,
+        *,
+        attachment_id: str | None = None,
+    ) -> Literal["ready", "wait"]:
+        if failures + 1 >= MEDIA_ATTEMPTS:
+            self._release_uploads.pop((release_id, media_id), None)
+            await self._drop_release_medium(
+                out,
+                release_id,
+                media_id,
+                "failed_attempts",
+                attachment_id,
+                increment_failures=True,
+            )
+            return "ready"
+        stamp = _iso(self._now())
+        await self._db(
+            lambda db: db.execute(
+                """UPDATE imessage_release_media
+                SET failures=failures+1,updated_at=?
+                WHERE release_id=? AND message_media_id=?""",
+                (stamp, release_id, media_id),
+            ),
+            True,
+        )
+        if error is not None:
+            self._degrade(f"linq_{error.reason}")
+        limited = error is not None and error.reason == "rate_limited"
+        await self._chat_backoff(digest, (limited and error.retry_after) or 0)
+        return "wait"
+
+    async def _drop_release_medium(
+        self,
+        out,
+        release_id: str,
+        media_id: str,
+        reason: str,
+        attachment_id: str | None,
+        *,
+        increment_failures: bool = False,
+    ) -> None:
+        stamp = _iso(self._now())
+
+        def write(db):
+            if attachment_id is not None:
+                db.execute(
+                    "INSERT OR IGNORE INTO imessage_attachment_trash VALUES (?,?)",
+                    (attachment_id, stamp),
+                )
+            inc = ",failures=failures+1" if increment_failures else ""
+            db.execute(
+                f"""UPDATE imessage_release_media
+                SET phase='dropped',terminal_reason=?,dropped_at=coalesce(dropped_at,?),
+                    updated_at=?{inc}
+                WHERE release_id=? AND message_media_id=?""",
+                (reason, stamp, stamp, release_id, media_id),
+            )
+
+        await self._db(write, True)
+        _LOG.warning("imessage media dropped reason=%s", reason)
+        self._counts["dropped"] += 1
+        await self._note(out)
+
+    async def _release_uploaded_ids(self, release_id: str, items) -> tuple[str, ...]:
+        if not items:
+            return ()
+        rows_map = await self._db(
+            lambda db: {
+                row["message_media_id"]: (row["phase"], row["attachment_id"])
+                for row in db.execute(
+                    """SELECT message_media_id,phase,attachment_id
+                    FROM imessage_release_media WHERE release_id=?""",
+                    (release_id,),
+                )
+            }
+        )
+        uploaded: list[str] = []
+        for item in items:
+            phase, attachment_id = rows_map[item.id]
+            if phase == "uploaded" and attachment_id is not None:
+                uploaded.append(attachment_id)
+        return tuple(uploaded)
+
+    async def _drop_whole_release(self, out, release_id: str) -> Literal["dropped"]:
+        await self._note(out)
+        delete_after = _iso(self._now() + DELETE_AFTER_SEND)
+        await self._db(
+            lambda db: db.execute(
+                """INSERT OR IGNORE INTO imessage_attachment_trash
+                SELECT attachment_id,? FROM imessage_release_media
+                WHERE release_id=? AND attachment_id IS NOT NULL""",
+                (delete_after, release_id),
+            ),
+            True,
+        )
+        await self.service.thread.ack_reply_release(release_id, outcome="dropped")
+        await self._cleanup_release_media(release_id)
+        return "dropped"
+
+    async def _cleanup_release_media(self, release_id: str) -> None:
+        for cache_key in [k for k in self._release_uploads if k[0] == release_id]:
+            self._release_uploads.pop(cache_key, None)
+        await self._db(
+            lambda db: db.execute(
+                "DELETE FROM imessage_release_media WHERE release_id=?",
+                (release_id,),
+            ),
+            True,
+        )
+
     # delivery status: one retry, then a host notice
 
     async def _check_deliveries(self) -> None:
@@ -2822,10 +3230,12 @@ class IMessageAdapter:
                     (sent, _iso(self._now()), out.id, part),
                 )
                 if attachment is not None:  # held for its own DELETE_AFTER_SEND
-                    db.execute(
-                        "UPDATE imessage_attachment_trash SET delete_after=? WHERE attachment_id=?",
-                        (_iso(self._now() + DELETE_AFTER_SEND), attachment),
-                    )
+                    later = _iso(self._now() + DELETE_AFTER_SEND)
+                    for aid in (a for a in attachment.split(",") if a):
+                        db.execute(
+                            "UPDATE imessage_attachment_trash SET delete_after=? WHERE attachment_id=?",
+                            (later, aid),
+                        )
 
             await self._db(track, True)
         return True
@@ -2846,12 +3256,18 @@ class IMessageAdapter:
             return "give_up"
         if attachment is None:
             return "send"
-        # A file is sent again only while Linq still holds it.
+        att_ids = [a for a in attachment.split(",") if a]
+        if not att_ids:
+            return "send"
+        # Files are sent again only while Linq still holds every uploaded attachment.
         held = await self._db(
-            lambda db: db.execute(
-                "SELECT 1 FROM imessage_attachment_trash WHERE attachment_id=?",
-                (attachment,),
-            ).fetchone()
+            lambda db: (
+                db.execute(
+                    f"SELECT count(*) FROM imessage_attachment_trash WHERE attachment_id IN ({','.join('?' * len(att_ids))})",
+                    att_ids,
+                ).fetchone()[0]
+                == len(att_ids)
+            )
         )
         return "send" if held else "give_up"
 
@@ -2860,7 +3276,17 @@ class IMessageAdapter:
         when Linq refuses it for good, None to wait."""
         key = idempotency_key(f"retry-{out.id}", part)
         try:
-            if attachment is not None:
+            if out.release_id is not None:
+                att_ids = tuple(a for a in (attachment or "").split(",") if a)
+                sent = await self._call(
+                    self._linq.send_multipart,
+                    out.external_thread,
+                    out.payload,
+                    att_ids,
+                    key,
+                    _reply_to(out),
+                )
+            elif attachment is not None:
                 sent = await self._call(
                     self._linq.send_media,
                     out.external_thread,

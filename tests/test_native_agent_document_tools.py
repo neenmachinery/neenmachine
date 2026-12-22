@@ -402,8 +402,8 @@ def test_exact_mcp_tool_names_counts_schemas_descriptions_and_zr5_absence(monkey
         reads = query_def["inputSchema"]["properties"]["resource"]["enum"]
         writes = write_def["inputSchema"]["properties"]["action"]["enum"]
         names = desc_def["inputSchema"]["properties"]["name"]["enum"]
-        assert len(reads) == 35
-        assert len(writes) == 27
+        assert len(reads) == 36
+        assert len(writes) == 28
         assert set(names) == set(reads) | set(writes)
         assert set(reads).isdisjoint(writes)
 

@@ -150,6 +150,7 @@ def failure(code, name=None, *, issues=(), read_after=None, detail=None):
             "invalid_state": "The record cannot take that change in its current state.",
             "database_busy": "Database is busy; retry shortly.",
             "not_operator_event": "Only an active web or iMessage event can record an operator correction.",
+            "not_found": "The referenced record was not found.",
             "secret_detected": "Input holds a secret-like or sensitive value; rewrite without it.",
             "field_too_large": "A field exceeds the allowed length; nothing was recorded.",
         }.get(code, code.replace("_", " ").capitalize() + "."),

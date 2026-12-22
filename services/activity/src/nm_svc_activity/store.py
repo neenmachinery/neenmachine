@@ -115,17 +115,22 @@ def upsert_events(db: sqlite3.Connection, events: list[Event]) -> None:
 
 
 def ingest_event(event: Event) -> tuple[int, bool]:
-    """Store one event unless its (source, external_id) exists: (its id, created)."""
+    """Store one event unless its (source, external_id) exists: (its id, created).
+
+    Check before INSERT inside the write transaction so duplicate ingests do not
+    advance SQLite's AUTOINCREMENT sequence and create false watcher cursor gaps.
+    """
     with closing(connect("activity")) as db, transaction(db, write=True):
+        existing = db.execute(
+            "SELECT id FROM events WHERE source = ? AND external_id = ?",
+            (event.source, event.external_id),
+        ).fetchone()
+        if existing is not None:
+            return existing[0], False
         row = db.execute(
             _INSERT + " RETURNING id", _row(event, utc_timestamp(datetime.now(UTC)))
         ).fetchone()
-        if row is not None:
-            return row[0], True
-        return db.execute(
-            "SELECT id FROM events WHERE source = ? AND external_id = ?",
-            (event.source, event.external_id),
-        ).fetchone()[0], False
+        return row[0], True
 
 
 # Retention: rows older than this go, except each source's newest KEEP_PER_SOURCE.
