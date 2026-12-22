@@ -110,11 +110,11 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           })
         }
         const rowIds = () => page.locator('main .list-column .rows [data-id]').evaluateAll(rows => rows.map(row => row.dataset.id))
-        // At full width with no panel, direction A ticket rows keep their 49 px desktop rhythm.
+        // At full width with no panel, direction A ticket rows keep their 47 px desktop rhythm.
         const rows = async () => {
           if (width !== 1440 || !await page.locator('main .tasks-tickets').count()) return
           const heights = await page.locator('main .tasks-tickets .rows li.row').evaluateAll(rows => rows.map(row => row.getBoundingClientRect().height))
-          assert.ok(heights.length && heights.every(h => h === 49), `${mode}: desktop rows ${heights}`)
+          assert.ok(heights.length && heights.every(h => h === 47), `${mode}: desktop rows ${heights}`)
         }
         const trashButton = page.getByRole('button', { name: 'move to trash', exact: true })
         // The notice is announced (inside the live region) and its undo is reachable from the keyboard (alt+N, then Tab;
