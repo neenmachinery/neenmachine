@@ -10,8 +10,6 @@ import { ApiError, type Arc, arcStatuses, type ArcStatus, type Doc, failure, for
 import { moveToTrash } from './tasksTrashQuery'
 import { pageSize, NEW, statusName, plural, taskTrashPath } from './tasksFilters'
 
-export { writeFailure }
-
 // Delete moves an item to Trash, so an item the API no longer finds is there: the way back is Trash, searched for `q`.
 export function RestoreFromTrash({ q, label = 'restore it from trash' }: { q: string; label?: string }) {
   return <Link to={q ? `${taskTrashPath}&${new URLSearchParams({ q })}` : taskTrashPath}>{label}</Link>
@@ -194,8 +192,8 @@ export function ArcForm({ arc, project, busy, error, formRef, onSubmit, onCancel
       <textarea id="arc-description" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-mono text-base text-fg placeholder:text-muted [@media(max-width:700px)]:text-input-touch pointer-coarse:text-input-touch focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="description" rows={10} maxLength={20_000} value={description} onChange={draft.input} hidden={preview} />
       {preview && (description ? <div className="min-h-[8rem] px-[12px] border border-line-control rounded-control"><Markdown text={description} /></div> : <p className="text-muted mt-[1.25rem] mb-0 mx-0">nothing to preview.</p>)}</div>
     </fieldset>
-    <div ref={footer} className="grid gap-[16px] scroll-mb-4">
-      <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{activeError}</p>
+    <div ref={footer} className="grid min-w-0 gap-[16px] scroll-mb-4">
+      <p className="form-error m-0 min-w-0 wrap-anywhere text-(length:--text-2xs) text-danger empty:hidden" role="alert">{activeError}</p>
       <div className="flex items-center gap-3"><Button type="submit" className="primary" busy={pending} disabled={!!draft.stale}>{pending ? 'saving…' : arc ? 'save' : 'create arc'}</Button>
         {onCancel && !draft.stale && <Button compact type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}</div>
     </div>
@@ -287,8 +285,8 @@ export function ProjectForm({ project, busy, error, formRef, onSubmit, onCancel,
         <textarea id="project-description" data-primitive="" className="input box-border min-h-(--spacing-target-coarse) min-w-(--spacing-target-coarse) rounded-control border border-line-control bg-canvas p-[8px] font-mono text-base text-fg placeholder:text-muted [@media(max-width:700px)]:text-input-touch pointer-coarse:text-input-touch focus-visible:[outline:var(--focus-ring-width)_solid_var(--color-fg)] focus-visible:outline-offset-(--focus-ring-offset)" name="description" rows={5} maxLength={20_000} value={draft.values.description} onChange={draft.input} />
       </div>
       </fieldset>
-      <div ref={footer} className="grid gap-[16px] scroll-mb-4">
-        <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{activeError}</p>
+      <div ref={footer} className="grid min-w-0 gap-[16px] scroll-mb-4">
+        <p className="form-error m-0 min-w-0 wrap-anywhere text-(length:--text-2xs) text-danger empty:hidden" role="alert">{activeError}</p>
         <div className="flex items-center gap-3">
           <Button type="submit" className="primary" busy={pending} disabled={!!draft.stale}>{pending ? 'saving…' : project ? 'save' : 'create project'}</Button>
           {onCancel && !draft.stale && <Button compact type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}
@@ -417,8 +415,8 @@ export function TicketForm({ ticket, projects, project, arcs: initialArcs, arc, 
         <p id="ticket-links-hint" className="text-muted m-0 text-2xs/[15px]">one per line: an https:// URL or a /path, then an optional title.</p>
       </div>
       </fieldset>
-      <div ref={footer} className="grid gap-[16px] scroll-mb-4">
-        <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{activeError}</p>
+      <div ref={footer} className="grid min-w-0 gap-[16px] scroll-mb-4">
+        <p className="form-error m-0 min-w-0 wrap-anywhere text-(length:--text-2xs) text-danger empty:hidden" role="alert">{activeError}</p>
         <div className="flex items-center gap-3">
           <Button type="submit" className="primary" busy={pending} disabled={gone || !!draft.stale || !chosenProject || !!projects && !projects.some(item => item.key === chosenProject)}>{pending ? 'saving…' : ticket ? 'save' : 'create ticket'}</Button>
           {onCancel && !draft.stale && <Button compact type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}
@@ -476,8 +474,8 @@ export function DocForm({ doc, project, busy, error, formRef, onSubmit, onCancel
         {preview && (body ? <div className="min-h-[8rem] px-[12px] border border-line-control rounded-control"><Markdown text={body} /></div> : <p className="text-muted mt-[1.25rem] mb-0 mx-0">nothing to preview.</p>)}
       </div>
       </fieldset>
-      <div ref={footer} className="grid gap-[16px] scroll-mb-4">
-        <p className="form-error m-0 text-(length:--text-2xs) text-danger empty:hidden" role="alert">{activeError}</p>
+      <div ref={footer} className="grid min-w-0 gap-[16px] scroll-mb-4">
+        <p className="form-error m-0 min-w-0 wrap-anywhere text-(length:--text-2xs) text-danger empty:hidden" role="alert">{activeError}</p>
         <div className="flex items-center gap-3">
           <Button type="submit" className="primary" busy={pending} disabled={!!draft.stale}>{pending ? 'saving…' : doc ? 'save' : 'create doc'}</Button>
           {onCancel && !draft.stale && <Button compact type="button" className="ghost" disabled={pending} onClick={() => { draft.clear(); onCancel() }}>{draft.record && !draft.stale ? 'discard draft' : 'cancel'}</Button>}

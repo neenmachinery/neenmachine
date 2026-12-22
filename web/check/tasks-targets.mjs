@@ -611,6 +611,33 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
               failures.push(`${mode} ${viewName}: overflow or offscreen actions (${JSON.stringify(layout)})`)
             }
           }
+          if (phone) {
+            await page.getByRole('button', { name: 'edit', exact: true }).click()
+            await page.locator('#doc-title').waitFor()
+            const saveBtn = page.getByRole('button', { name: 'save', exact: true })
+            await saveBtn.focus()
+            await saveBtn.press('Enter')
+            const docError = page.locator('form.form .form-error')
+            await docError.filter({ hasText: /cannot reach the tasks service/i }).waitFor()
+            const failedSave = await page.evaluate(vw => {
+              const panel = document.querySelector('.detail-panel')
+              const btn = document.querySelector('form.form button[type="submit"]')
+              const err = document.querySelector('form.form .form-error')
+              const pr = panel.getBoundingClientRect(), br = btn.getBoundingClientRect(), er = err.getBoundingClientRect()
+              const lineHeight = parseFloat(getComputedStyle(err).lineHeight) || 16
+              return {
+                docOverflow: document.documentElement.scrollWidth > vw,
+                panelOverflow: panel.scrollWidth > panel.clientWidth + 1,
+                panelScrollW: panel.scrollWidth, panelClientW: panel.clientWidth,
+                errWraps: er.width <= pr.width + 1 && err.scrollWidth <= err.clientWidth + 1 && er.height > lineHeight * 1.5,
+                activeIsSave: document.activeElement === btn,
+                saveVisible: br.left >= pr.left - 1 && br.right <= pr.right + 1 && br.top >= pr.top - 1 && br.bottom <= pr.bottom + 1,
+              }
+            }, width)
+            if (failedSave.docOverflow || failedSave.panelOverflow || !failedSave.errWraps || !failedSave.activeIsSave || !failedSave.saveVisible) {
+              failures.push(`${mode} doc-edit-failed-save: overflow, unwrapped error, or displaced/unfocused submit (${JSON.stringify(failedSave)})`)
+            }
+          }
         } finally {
           await page.unrouteAll({ behavior: 'ignoreErrors' })
           await page.close()
