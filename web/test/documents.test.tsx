@@ -1309,7 +1309,7 @@ test('useDocumentUploads enforces 10-file cap, serial upload with retry, and abo
   }
 })
 
-test('documents web sources use no persistent browser storage, no tax packet UI, and no original_filename display', async () => {
+test('documents web sources use no persistent browser storage, no complete-return claim, no tax object-URL ZIP, and no original_filename display', async () => {
   const files = [
     new URL('../src/pages/documents.tsx', import.meta.url),
     new URL('../src/pages/documentsApi.ts', import.meta.url),
@@ -1322,8 +1322,11 @@ test('documents web sources use no persistent browser storage, no tax packet UI,
   for (const file of files) {
     const source = await readFile(file, 'utf8')
     expect(source).not.toMatch(/\blocalStorage\b|\bsessionStorage\b|\bindexedDB\b|document\.cookie/)
-    expect(source).not.toMatch(/\/documents\/api\/tax\b|tax\s*packet/i)
+    expect(source).not.toMatch(/\bcomplete\s+return\b/i)
     expect(source).not.toMatch(/\boriginal_filename\b/)
     expect(source).not.toMatch(/\bdangerouslySetInnerHTML\b/)
+    if (file.pathname.endsWith('/TaxView.tsx')) {
+      expect(source).not.toMatch(/\bcreateObjectURL\b|\bnew\s+Blob\b/)
+    }
   }
 })

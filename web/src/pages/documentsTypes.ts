@@ -61,11 +61,15 @@ export const MAX_TAGS = 20
 export const MAX_TAG_CHARS = 64
 export const MIN_DATE_YEAR = 1900
 export const MAX_DATE_YEAR = 2150
-export const MIN_TAX_YEAR = 1900
+export const MIN_TAX_YEAR = 1970
 export const MAX_TAX_YEAR = 2100
 export const DEFAULT_LIST_LIMIT = 50
 export const DEFAULT_TEXT_LIMIT = 20_000
+export const DEFAULT_TAX_SUMMARY_LIMIT = 200
 export const TRASH_RETENTION_DAYS = 30
+
+export const TAX_FALLBACK_SCOPE_NOTICE =
+  'Lists documents assigned to this year in the local vault. Review gaps and missing records must be verified by the operator.'
 
 export type VaultReadiness = 'ready' | 'setup_required' | 'key_unavailable'
 
@@ -269,6 +273,55 @@ export type DocumentUrlFilters = {
   trash: boolean
 }
 
+export type DocumentView = 'vault' | 'tax' | 'trash'
+
+export type TaxYearCounts = {
+  included: number
+  needs_review: number
+  unassigned: number
+}
+
+export type TaxTruncatedFlags = {
+  included: boolean
+  needs_review: boolean
+  unassigned: boolean
+  scan: boolean
+}
+
+export type TaxDocumentItem = {
+  id: string
+  state: DocumentState
+  review_state: ReviewState
+  version: number
+  source_kind: string
+  mime: string
+  created_at: string
+  updated_at: string
+  last_error_code: string | null
+  display_name: string | null
+  category: DocumentCategory | null
+  issue_date: string | null
+  expiry_date: string | null
+  tax_year: number | null
+  confirmations: ConfirmationFlags
+  needs_review: boolean
+  reasons: string[]
+  entry_name: string | null
+}
+
+export type TaxYearSummary = {
+  tax_year: number
+  scope_notice: string
+  counts: TaxYearCounts
+  has_review_gaps: boolean
+  export_requires_acknowledgement: boolean
+  limit: number
+  included: TaxDocumentItem[]
+  needs_review: TaxDocumentItem[]
+  unassigned: TaxDocumentItem[]
+  truncated: TaxTruncatedFlags
+}
+
 export type UploadItemStatus = 'queued' | 'uploading' | 'processing' | 'failed' | 'rejected'
 
 export type UploadBatchItem = {
@@ -363,7 +416,9 @@ const ERROR_MESSAGES: Record<string, string> = {
   invalid_category: 'Select a valid document category.',
   invalid_tags: 'Tags must be up to 20 non-empty items of at most 64 characters each.',
   invalid_date: 'Use a valid YYYY-MM-DD date.',
-  invalid_tax_year: 'Tax year must be a 4-digit year between 1900 and 2100.',
+  invalid_tax_year: 'Tax year must be a 4-digit year between 1970 and 2100.',
+  review_gaps_unacknowledged: 'Review gaps must be acknowledged before exporting.',
+  tax_export_limit_exceeded: 'This export exceeds archive safety limits (1,000 documents, 2 GiB, or 5,000 scanned rows).',
   invalid_confirmations: 'Invalid field confirmation change.',
   invalid_purge_confirmation: 'Type the exact confirmation phrase to permanently delete this document.',
   empty_correction: 'Make a change or confirm a field before saving.',
@@ -468,6 +523,46 @@ export function parseUrlFilters(params: URLSearchParams): DocumentUrlFilters {
     taxYear,
     trash,
   }
+}
+
+export function parseDocumentView(params: URLSearchParams): DocumentView {
+  if (params.get('view') === 'tax') return 'tax'
+  if (params.get('trash') === 'true' || params.get('trash') === '1') return 'trash'
+  return 'vault'
+}
+
+export function defaultTaxYear(now: Date = new Date()): number {
+  const prior = now.getFullYear() - 1
+  return Math.min(MAX_TAX_YEAR, Math.max(MIN_TAX_YEAR, prior))
+}
+
+export function validateTaxYearInput(raw: string): { year: number | null; error: string | null } {
+  const trimmed = raw.trim()
+  if (!/^[0-9]{4}$/.test(trimmed)) {
+    return { year: null, error: `Enter a 4-digit tax year between ${MIN_TAX_YEAR} and ${MAX_TAX_YEAR}.` }
+  }
+  const parsed = Number(trimmed)
+  if (!Number.isInteger(parsed) || parsed < MIN_TAX_YEAR || parsed > MAX_TAX_YEAR) {
+    return { year: null, error: `Tax year ${trimmed} is outside the supported range (${MIN_TAX_YEAR}–${MAX_TAX_YEAR}).` }
+  }
+  return { year: parsed, error: null }
+}
+
+export function parseTaxYearParam(
+  params: URLSearchParams,
+  now: Date = new Date(),
+): { year: number | null; raw: string; error: string | null } {
+  const raw = (params.get('year') ?? '').trim()
+  if (!raw) {
+    const fallback = defaultTaxYear(now)
+    return { year: fallback, raw: String(fallback), error: null }
+  }
+  const validated = validateTaxYearInput(raw)
+  return { year: validated.year, raw, error: validated.error }
+}
+
+export function taxDownloadFilename(year: number): string {
+  return `tax-packet-${year}.zip`
 }
 
 export function countActiveFilters(filters: DocumentUrlFilters): number {

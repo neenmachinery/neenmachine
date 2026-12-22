@@ -2,6 +2,8 @@ import {
   ALLOWED_UPLOAD_MIMES,
   DOCUMENT_CATEGORIES,
   DOCUMENT_STATES,
+  MAX_TAX_YEAR,
+  MIN_TAX_YEAR,
   REVIEW_STATES,
   type AllowedUploadMime,
   type CategoryScore,
@@ -20,6 +22,10 @@ import {
   type PurgeReceipt,
   type ReprocessReceipt,
   type SearchSnippet,
+  type TaxDocumentItem,
+  type TaxTruncatedFlags,
+  type TaxYearCounts,
+  type TaxYearSummary,
   type VaultHealth,
   errorMessageForCode,
   filtersToApiParams,
@@ -269,6 +275,71 @@ export function isPurgeReceipt(value: unknown): value is PurgeReceipt {
   )
 }
 
+function isTaxYearCounts(value: unknown): value is TaxYearCounts {
+  return (
+    isRecord(value) &&
+    isNonNegInt(value.included) &&
+    isNonNegInt(value.needs_review) &&
+    isNonNegInt(value.unassigned)
+  )
+}
+
+function isTaxTruncatedFlags(value: unknown): value is TaxTruncatedFlags {
+  return (
+    isRecord(value) &&
+    typeof value.included === 'boolean' &&
+    typeof value.needs_review === 'boolean' &&
+    typeof value.unassigned === 'boolean' &&
+    typeof value.scan === 'boolean'
+  )
+}
+
+export function isTaxDocumentItem(value: unknown): value is TaxDocumentItem {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    value.id.length > 0 &&
+    isState(value.state) &&
+    isReviewState(value.review_state) &&
+    isPositiveInt(value.version) &&
+    typeof value.source_kind === 'string' &&
+    typeof value.mime === 'string' &&
+    typeof value.created_at === 'string' &&
+    typeof value.updated_at === 'string' &&
+    isNullableString(value.last_error_code) &&
+    isNullableString(value.display_name) &&
+    (value.category === null || isCategory(value.category)) &&
+    isNullableString(value.issue_date) &&
+    isNullableString(value.expiry_date) &&
+    (value.tax_year === null || isNonNegInt(value.tax_year)) &&
+    isConfirmations(value.confirmations) &&
+    typeof value.needs_review === 'boolean' &&
+    isStringArray(value.reasons) &&
+    isNullableString(value.entry_name)
+  )
+}
+
+export function isTaxYearSummary(value: unknown): value is TaxYearSummary {
+  return (
+    isRecord(value) &&
+    isNonNegInt(value.tax_year) &&
+    value.tax_year >= MIN_TAX_YEAR &&
+    value.tax_year <= MAX_TAX_YEAR &&
+    typeof value.scope_notice === 'string' &&
+    isTaxYearCounts(value.counts) &&
+    typeof value.has_review_gaps === 'boolean' &&
+    typeof value.export_requires_acknowledgement === 'boolean' &&
+    isPositiveInt(value.limit) &&
+    Array.isArray(value.included) &&
+    value.included.every(isTaxDocumentItem) &&
+    Array.isArray(value.needs_review) &&
+    value.needs_review.every(isTaxDocumentItem) &&
+    Array.isArray(value.unassigned) &&
+    value.unassigned.every(isTaxDocumentItem) &&
+    isTaxTruncatedFlags(value.truncated)
+  )
+}
+
 async function parseErrorResponse(response: Response, fallback: string): Promise<DocumentsApiError> {
   let code = `http_${response.status}`
   let detail = fallback
@@ -320,6 +391,54 @@ function etagFor(version: number): string {
 
 export function documentRawUrl(id: string): string {
   return `${DOCUMENTS_API}/documents/${encodeURIComponent(id)}/raw`
+}
+
+export function taxExportUrl(year: number, acknowledgeReviewGaps: boolean): string {
+  if (!Number.isInteger(year) || year < MIN_TAX_YEAR || year > MAX_TAX_YEAR) {
+    throw new RangeError(`Tax year must be between ${MIN_TAX_YEAR} and ${MAX_TAX_YEAR}.`)
+  }
+  const base = `${DOCUMENTS_API}/tax/${year}/export`
+  return acknowledgeReviewGaps ? `${base}?acknowledge_review_gaps=true` : base
+}
+
+export function parseTaxExportFrameError(bodyText: string): { code: string; message: string } | null {
+  const trimmed = bodyText.trim()
+  if (!trimmed) return null
+  try {
+    const body: unknown = JSON.parse(trimmed)
+    if (isRecord(body) && typeof body.code === 'string' && body.code) {
+      const detail = typeof body.detail === 'string' && body.detail ? body.detail : 'Could not export tax ZIP.'
+      return { code: body.code, message: errorMessageForCode(body.code, detail) }
+    }
+  } catch {
+    // Non-JSON response body (for example a gateway 502/503 HTML page).
+  }
+  return null
+}
+
+export function getTaxSummary(
+  year: number,
+  options: { limit?: number; signal?: AbortSignal } = {},
+): Promise<TaxYearSummary> {
+  if (!Number.isInteger(year) || year < MIN_TAX_YEAR || year > MAX_TAX_YEAR) {
+    return Promise.reject(
+      new DocumentsApiError(
+        422,
+        'invalid_tax_year',
+        `Tax year must be a 4-digit year between ${MIN_TAX_YEAR} and ${MAX_TAX_YEAR}.`,
+        false,
+      ),
+    )
+  }
+  const params = new URLSearchParams()
+  if (options.limit != null) params.set('limit', String(options.limit))
+  const qs = params.toString()
+  return requestJson(
+    `${DOCUMENTS_API}/tax/${year}${qs ? `?${qs}` : ''}`,
+    { method: 'GET', signal: options.signal },
+    isTaxYearSummary,
+    'Could not load annual tax summary.',
+  )
 }
 
 export function fetchVaultHealth(signal?: AbortSignal): Promise<VaultHealth> {

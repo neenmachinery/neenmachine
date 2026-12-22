@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ChangeEvent, type DragEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { FilterDisclosure } from '../FilterDisclosure'
 import { ListDetail, ListMore } from '../ListDetail'
@@ -23,10 +23,13 @@ import {
   REVIEW_FILTERS,
   TRASH_RETENTION_DAYS,
   UPLOAD_ACCEPT,
+  type DocumentCategory,
   type DocumentListItem,
   type DocumentSummary,
   type DocumentUrlFilters,
+  type DocumentView,
   type PurgeReceipt,
+  type ReviewFilter,
   categoryLabel,
   countActiveFilters,
   documentTitle,
@@ -34,12 +37,15 @@ import {
   filterParamChanges,
   hasAnyQueryOrFilter,
   mimeLabel,
+  parseDocumentView,
   parseUrlFilters,
   reviewFilterLabel,
   stateLabel,
   stateTone,
+  validateTaxYearInput,
 } from './documentsTypes'
 import { DocumentDetailPane } from './documents/DocumentDetailPane'
+import { TaxView } from './documents/TaxView'
 import { UploadPanel } from './documents/UploadPanel'
 import { type VaultBlockedReason, VaultStatusState } from './documents/VaultStatusState'
 import { useDocumentDraftStore } from './documents/useDocumentDraft'
@@ -69,12 +75,23 @@ function relevantDateLabel(item: DocumentListItem): string | null {
 }
 
 export function Component() {
+  const queryClient = useQueryClient()
   const params = useUrlParams()
   const filters = useMemo(() => parseUrlFilters(params), [params])
+  const view = useMemo(() => parseDocumentView(params), [params])
   const mainRef = useRef<HTMLElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const uploadButtonRef = useRef<HTMLButtonElement>(null)
+  const lastTaxYearRef = useRef<string | null>(null)
   const taxYearInputId = useId()
+
+  useEffect(() => {
+    if (view !== 'tax') return
+    const rawYear = (params.get('year') ?? '').trim()
+    if (rawYear && validateTaxYearInput(rawYear).year !== null) {
+      lastTaxYearRef.current = rawYear
+    }
+  }, [view, params])
 
   const [searchValue, setSearchValue] = useUrlSearch({ drop: [], trim: true })
   const [blockedOverride, setBlockedOverride] = useState<{ reason: VaultBlockedReason; message?: string } | null>(null)
@@ -118,12 +135,17 @@ export function Component() {
 
   const list = useDocumentsList({
     filters,
-    enabled: vaultReady,
+    enabled: vaultReady && view !== 'tax',
     onVaultNotReady: handleVaultNotReady,
   })
 
+  const refreshVaultAndTax = useCallback(() => {
+    list.refreshList()
+    void queryClient.invalidateQueries({ queryKey: ['documents', 'tax'] })
+  }, [list, queryClient])
+
   const uploads = useDocumentUploads({
-    onBatchAccepted: list.refreshList,
+    onBatchAccepted: refreshVaultAndTax,
     onVaultNotReady: handleVaultNotReady,
   })
 
@@ -220,14 +242,14 @@ export function Component() {
 
   const handleTrashed = (summary: DocumentSummary) => {
     void setUrlParams(selectRow(params, null))
-    list.refreshList()
+    refreshVaultAndTax()
     notice.undo('Moved document to trash (kept for 30 days).', {
       id: `doc-trash-${summary.id}`,
       duration: 6000,
       undo: () => {
         void restoreDocument(summary.id, summary.version).then(
           () => {
-            list.refreshList()
+            refreshVaultAndTax()
             notice.success('Restored document from trash.')
           },
           (error) => {
@@ -240,19 +262,60 @@ export function Component() {
 
   const handleRestored = (summary: DocumentSummary) => {
     void setUrlParams({ id: null, trash: null }, { push: false })
-    list.refreshList()
+    refreshVaultAndTax()
     notice.success('Restored document to vault.', {
       action: {
         label: 'Open',
-        run: () => void setUrlParams({ trash: null, id: summary.id }, { push: true }),
+        run: () => void setUrlParams({ view: null, year: null, trash: null, id: summary.id }, { push: true }),
       },
     })
   }
 
   const handlePurged = (receipt: PurgeReceipt) => {
     void setUrlParams(selectRow(params, null))
-    list.refreshList()
+    refreshVaultAndTax()
     notice.success(receipt.backup_notice, { duration: 6000 })
+  }
+
+  const handleViewChange = (next: DocumentView) => {
+    if (next === 'tax') {
+      const filterYear = filters.taxYear && validateTaxYearInput(filters.taxYear).year !== null ? filters.taxYear : null
+      const seeded = filterYear ?? lastTaxYearRef.current
+      void setUrlParams({ view: 'tax', trash: null, id: null, year: seeded }, { push: true })
+      return
+    }
+    void setUrlParams(
+      {
+        view: null,
+        year: null,
+        trash: next === 'trash' ? 'true' : null,
+        id: null,
+      },
+      { push: true },
+    )
+  }
+
+  const handleOpenDocumentFromTax = (id: string) => {
+    void setUrlParams({ view: null, year: null, trash: null, id }, { push: true })
+  }
+
+  const handleOpenVaultFromTax = (
+    filter?: { category?: DocumentCategory | ''; review?: ReviewFilter | ''; taxYear?: string },
+  ) => {
+    void setUrlParams(
+      {
+        view: null,
+        year: null,
+        trash: null,
+        id: null,
+        q: null,
+        category: filter?.category || null,
+        review: filter?.review || null,
+        expiry: null,
+        tax_year: filter?.taxYear || null,
+      },
+      { push: true },
+    )
   }
 
   const filterControls = (
@@ -349,16 +412,6 @@ export function Component() {
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {filterControls}
-          <Segmented
-            label="Vault scope"
-            name="documents-scope"
-            value={filters.trash ? 'trash' : 'active'}
-            options={[
-              { value: 'active', label: 'Vault' },
-              { value: 'trash', label: 'Trash' },
-            ]}
-            onChange={(next) => updateFilters({ trash: next === 'trash' }, { push: true, dropSelection: true })}
-          />
         </div>
       </div>
       {(activeFilterCount > 0 || hasSearch) && (
@@ -406,9 +459,11 @@ export function Component() {
         <PageHeader
           title="Documents"
           description={
-            filters.trash
-              ? `Encrypted trash · items stay recoverable for ${TRASH_RETENTION_DAYS} days before automatic purge.`
-              : 'Encrypted local vault · local OCR · up to 10 files (25 MiB max each).'
+            view === 'tax'
+              ? 'Annual tax review · lists documents assigned to this year for streamed ZIP export (no-store).'
+              : view === 'trash'
+                ? `Encrypted trash · items stay recoverable for ${TRASH_RETENTION_DAYS} days before automatic purge.`
+                : 'Encrypted local vault · local OCR · up to 10 files (25 MiB max each).'
           }
           action={
             <div className="flex items-center gap-2">
@@ -432,17 +487,40 @@ export function Component() {
             </div>
           }
         />
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          <Segmented
+            label="Documents view"
+            name="documents-view"
+            value={view}
+            options={[
+              { value: 'vault', label: 'Vault' },
+              { value: 'tax', label: 'Tax' },
+              { value: 'trash', label: 'Trash' },
+            ]}
+            onChange={handleViewChange}
+          />
+        </div>
       </div>
 
       <UploadPanel
         items={uploads.items}
         droppedCount={uploads.droppedCount}
         onRetry={uploads.retryItem}
-        onOpenDocument={(id) => void setUrlParams({ trash: null, id }, { push: true })}
+        onOpenDocument={(id) => void setUrlParams({ view: null, year: null, trash: null, id }, { push: true })}
         onDismiss={uploads.dismiss}
       />
 
-      <ListDetail
+      {view === 'tax' ? (
+        <TaxView
+          params={params}
+          enabled={vaultReady}
+          onOpenDocument={handleOpenDocumentFromTax}
+          onOpenVault={handleOpenVaultFromTax}
+          onUploadClick={() => fileInputRef.current?.click()}
+          onVaultNotReady={handleVaultNotReady}
+        />
+      ) : (
+        <ListDetail
         items={list.items}
         backLabel="documents"
         backFocus={uploadButtonRef}
@@ -483,7 +561,7 @@ export function Component() {
             docId={id}
             listItem={item}
             draftStore={draftStore}
-            onChanged={list.refreshList}
+            onChanged={refreshVaultAndTax}
             onTrashed={handleTrashed}
             onRestored={handleRestored}
             onPurged={handlePurged}
@@ -553,7 +631,8 @@ export function Component() {
             </span>
           </ListMore>
         )}
-      </ListDetail>
+        </ListDetail>
+      )}
     </main>
   )
 }
