@@ -74,6 +74,7 @@ from nm_core.agent import LINQ_WEBHOOK_PATH
 from nm_core.db import connect, transaction
 
 from . import inbox, media, tapback
+from .imessage_contract import MAX_TEXT_UNITS, utf16_units
 from .main_thread import (
     STOP_REASONS,
     ChannelEvent,
@@ -106,7 +107,6 @@ PAGE_LIMIT = 100
 CHAT_PAGES = 10
 MESSAGE_PAGES = 5
 POLL_OVERLAP = timedelta(minutes=15)
-MAX_TEXT_UNITS = 10_000
 MAX_LINK_CHARS = 2048  # Linq's link part limit
 # Hosts Linq's preview fetcher cannot or must not reach: tailnet and local names.
 PRIVATE_SUFFIXES = (".ts.net", ".local", ".internal", ".lan", ".localhost", ".arpa")
@@ -300,10 +300,6 @@ def parse_time(value: object) -> datetime | None:
     except ValueError:
         return None
     return parsed.astimezone(UTC)
-
-
-def utf16_units(text: str) -> int:
-    return len(text.encode("utf-16-le")) // 2
 
 
 def _handle_of(record) -> tuple[str | None, bool | None]:
@@ -1343,6 +1339,21 @@ _ADAPTER_SCHEMA = (
     # ones of a row that ended unsent (dropped or stopped).
     """CREATE TABLE IF NOT EXISTS imessage_attachment_trash (
         attachment_id TEXT PRIMARY KEY, delete_after TEXT NOT NULL
+    )""",
+    # Per-medium upload/drop durability for one coalesced multipart reply
+    # release (dormant in NM-283 S2; activated in S4).
+    """CREATE TABLE IF NOT EXISTS imessage_release_media (
+        release_id TEXT NOT NULL,
+        message_media_id TEXT NOT NULL,
+        attachment_id TEXT,
+        phase TEXT NOT NULL CHECK (phase IN ('pending','created','uploaded','dropped')),
+        failures INTEGER NOT NULL DEFAULT 0,
+        terminal_reason TEXT,
+        created_at TEXT,
+        uploaded_at TEXT,
+        dropped_at TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (release_id, message_media_id)
     )""",
 )
 

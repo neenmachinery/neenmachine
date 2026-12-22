@@ -793,3 +793,733 @@ def test_will_join_is_read_only_and_matches_claim_boundaries():
         assert await main.will_join(behind_web.id) is False
 
     asyncio.run(asyncio.wait_for(check(), 10))
+
+
+# NM-283 S2: dormant durable schemas, narrow helpers, and architecture gate
+
+
+def test_nm283_s2_dormant_schemas_and_constraints():
+    async def check():
+        main = await MainThread.open()
+        await bind_fixture(main)
+
+        def columns(table):
+            return [r["name"] for r in rows(f"PRAGMA table_info({table})")]
+
+        assert columns("main_thread_steers") == [
+            "event_id",
+            "head_id",
+            "delivery_id",
+            "state",
+            "outcome",
+            "reason",
+            "created_at",
+            "settled_at",
+            "projected_at",
+        ]
+        assert columns("main_thread_message_holds") == ["message_id", "head_id"]
+        assert columns("main_thread_reply_releases") == [
+            "id",
+            "head_id",
+            "reply_to",
+            "released_at",
+            "outcome",
+            "acknowledged_at",
+        ]
+
+        head = await main.enqueue(inbound("s2-head", stamp=0, channel="imessage"))
+        follow = await main.enqueue(inbound("s2-follow", stamp=1, channel="imessage"))
+        follow2 = await main.enqueue(inbound("s2-follow2", stamp=2, channel="imessage"))
+
+        # CHECK constraints on main_thread_steers.state and .outcome.
+        with (
+            closing(connect("agent")) as db,
+            pytest.raises(sqlite3.IntegrityError),
+            transaction(db, write=True),
+        ):
+            db.execute(
+                """INSERT INTO main_thread_steers
+                (event_id,head_id,delivery_id,state,outcome,reason,created_at)
+                VALUES (?,?,?,'bogus',NULL,NULL,'2026-01-01T00:00:00Z')""",
+                (follow.id, head.id, "steer-bad-state"),
+            )
+        with (
+            closing(connect("agent")) as db,
+            pytest.raises(sqlite3.IntegrityError),
+            transaction(db, write=True),
+        ):
+            db.execute(
+                """INSERT INTO main_thread_steers
+                (event_id,head_id,delivery_id,state,outcome,reason,created_at)
+                VALUES (?,?,?,'cancelled','unknown',NULL,'2026-01-01T00:00:00Z')""",
+                (follow.id, head.id, "steer-bad-outcome"),
+            )
+
+        # Valid cancelled settlement with NULL outcome + UNIQUE delivery_id.
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            db.execute(
+                """INSERT INTO main_thread_steers
+                (event_id,head_id,delivery_id,state,outcome,reason,created_at,settled_at)
+                VALUES (?,?,?,'cancelled',NULL,'unknown','2026-01-01T00:00:00Z','2026-01-01T00:00:01Z')""",
+                (follow.id, head.id, "steer-unique-id"),
+            )
+        with (
+            closing(connect("agent")) as db,
+            pytest.raises(sqlite3.IntegrityError),
+            transaction(db, write=True),
+        ):
+            db.execute(
+                """INSERT INTO main_thread_steers
+                (event_id,head_id,delivery_id,state,outcome,reason,created_at)
+                VALUES (?,?,?,'reserved',NULL,NULL,'2026-01-01T00:00:00Z')""",
+                (follow2.id, head.id, "steer-unique-id"),
+            )
+
+        # CHECK constraint on main_thread_reply_releases.outcome and UNIQUE head_id.
+        with (
+            closing(connect("agent")) as db,
+            pytest.raises(sqlite3.IntegrityError),
+            transaction(db, write=True),
+        ):
+            db.execute(
+                """INSERT INTO main_thread_reply_releases
+                (id,head_id,reply_to,released_at,outcome,acknowledged_at)
+                VALUES (?,?,NULL,'2026-01-01T00:00:00Z','invalid',NULL)""",
+                ("rel-bad", head.id),
+            )
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            db.execute(
+                """INSERT INTO main_thread_reply_releases
+                (id,head_id,reply_to,released_at,outcome,acknowledged_at)
+                VALUES (?,?,NULL,'2026-01-01T00:00:00Z',NULL,NULL)""",
+                ("rel-1", head.id),
+            )
+        with (
+            closing(connect("agent")) as db,
+            pytest.raises(sqlite3.IntegrityError),
+            transaction(db, write=True),
+        ):
+            db.execute(
+                """INSERT INTO main_thread_reply_releases
+                (id,head_id,reply_to,released_at,outcome,acknowledged_at)
+                VALUES (?,?,NULL,'2026-01-01T00:00:00Z',NULL,NULL)""",
+                ("rel-2", head.id),
+            )
+
+        # Additive rollback compatibility: legacy DB reopen + re-open succeeds cleanly.
+        LegacyDatabase.initialize()
+        assert (await MainThread.open()).conversation_id == main.conversation_id
+        assert not rows("PRAGMA foreign_key_check")
+
+    asyncio.run(asyncio.wait_for(check(), 10))
+
+
+def test_nm283_s2_steer_reservation_and_fallback_without_stop():
+    async def check():
+        main = await MainThread.open()
+        await bind_fixture(main)
+
+        head = await main.enqueue(inbound("h", stamp=0, channel="imessage"))
+        claimed = await main.claim_next()
+        assert claimed.id == head.id
+        await main.transition(head.id, "running")
+
+        s1 = await main.enqueue(inbound("s1", stamp=1, channel="imessage"))
+        s2 = await main.enqueue(inbound("s2", stamp=2, channel="imessage"))
+        web = await main.enqueue(inbound("w", stamp=3, channel="web"))
+        s3 = await main.enqueue(inbound("s3", stamp=4, channel="imessage"))
+
+        r1 = await main.reserve_steer(head.id)
+        assert r1 is not None
+        assert r1.event_id == s1.id
+        assert r1.head_id == head.id
+        assert r1.state == "reserved"
+        assert r1.outcome is None
+        assert r1.delivery_id != s1.delivery_id
+
+        # Hidden from presentation queue() and dispatch_queue() while steering.
+        q = await main.queue()
+        assert [item["event_id"] for item in q["queue"]] == [s2.id, web.id, s3.id]
+        assert [item["event_id"] for item in await main.dispatch_queue()] == [
+            s2.id,
+            web.id,
+            s3.id,
+        ]
+        assert await main.will_join(s1.id) is False
+
+        r2 = await main.reserve_steer(head.id)
+        assert r2 is not None and r2.event_id == s2.id
+        # Stops at the web boundary: s3 behind web is never reserved.
+        assert await main.reserve_steer(head.id) is None
+
+        # Accepted RPC moves reserved -> queued (idempotent).
+        q1 = await main.mark_steer_queued(s1.id)
+        assert q1.state == "queued"
+        assert (await main.mark_steer_queued(s1.id)).state == "queued"
+
+        # Without a durable stop on head, dropped and unknown return source to
+        # queued with untouched event delivery_id and are never re-steered.
+        d1 = await main.settle_steer_dropped(s1.id, status="dropped", reason="evicted")
+        assert d1.state == "dropped" and d1.outcome == "dropped"
+        assert d1.reason == "evicted" and d1.settled_at is not None
+        d2 = await main.settle_steer_dropped(s2.id, status="unknown", reason="refused")
+        assert d2.state == "dropped" and d2.outcome == "dropped"
+
+        ev1 = rows(
+            "SELECT state,delivery_id FROM main_thread_events WHERE id=?", (s1.id,)
+        )[0]
+        assert ev1 == {"state": "queued", "delivery_id": s1.delivery_id}
+        assert (
+            rows("SELECT * FROM main_thread_terminals WHERE event_id=?", (s1.id,)) == []
+        )
+
+        # Previously dropped source is not re-steered, and a new follow-up
+        # cannot jump ahead of it.
+        await main.enqueue(inbound("s4", stamp=5, channel="imessage"))
+        assert await main.reserve_steer(head.id) is None
+
+        # Ordinary claim joins s1 + s2 once head finishes (using s1's original delivery_id).
+        await main.transition(head.id, "completed", "completed")
+        fallback = await main.claim_next()
+        assert fallback.id == s1.id
+        assert fallback.delivery_id == s1.delivery_id
+        assert [eid for eid, _ in fallback.joined] == [s2.id]
+        # Steer mappings remain permanently retained.
+        assert len(await main.steers_for_head(head.id)) == 2
+
+    asyncio.run(asyncio.wait_for(check(), 10))
+
+
+def test_nm283_s2_stop_logical_head_mapping_from_hidden_steering_and_all_steers():
+    async def check():
+        main = await MainThread.open()
+        await bind_fixture(main)
+
+        head = await main.enqueue(
+            inbound("head", stamp=0, channel="imessage", route="chat-1")
+        )
+        await main.claim_next()
+        await main.transition(head.id, "running")
+
+        s1 = await main.enqueue(
+            inbound("s1", stamp=1, channel="imessage", route="chat-1")
+        )
+        s2 = await main.enqueue(
+            inbound("s2", stamp=2, channel="imessage", route="chat-1")
+        )
+        s3 = await main.enqueue(
+            inbound("s3", stamp=3, channel="imessage", route="chat-1")
+        )
+        other_chat = await main.enqueue(
+            inbound("other", stamp=4, channel="imessage", route="chat-2")
+        )
+        web_q = await main.enqueue(inbound("web-q", stamp=5, channel="web"))
+        ord_q = await main.enqueue(
+            inbound("ord-q", stamp=6, channel="imessage", route="chat-1")
+        )
+
+        # Reserve all three same-chat steers: s1 reserved (hidden), s2 queued (hidden),
+        # s3 delivered (joined).
+        assert (await main.reserve_steer(head.id)).event_id == s1.id
+        assert (await main.reserve_steer(head.id)).event_id == s2.id
+        assert (await main.reserve_steer(head.id)).event_id == s3.id
+        await main.mark_steer_queued(s2.id)
+        await main.settle_steer_delivered(s3.id)
+
+        # queue() hides steering sources s1 and s2 and joined s3.
+        q_ids = [item["event_id"] for item in (await main.queue())["queue"]]
+        assert s1.id not in q_ids and s2.id not in q_ids and s3.id not in q_ids
+        assert q_ids == [other_chat.id, web_q.id, ord_q.id]
+
+        # Out-of-scope chat cannot stop via hidden steering source s1.
+        assert (
+            await main.request_stop(s1.id, channel="imessage", external_thread="chat-2")
+            is None
+        )
+        assert not await main.abort_requested(head.id)
+
+        # Stopping via hidden steering source s1 maps to head and returns ALL steers.
+        stop = await main.request_stop(
+            s1.id, channel="imessage", external_thread="chat-1"
+        )
+        assert stop is not None
+        assert stop.head_id == head.id
+        assert stop.requested_by == "imessage"
+        assert [s.event_id for s in stop.steers] == [s1.id, s2.id, s3.id]
+        assert await main.abort_requested(head.id) is True
+
+        # No new steer may be reserved once stop is requested on the head.
+        assert await main.reserve_steer(head.id) is None
+
+        # Web stop via another hidden steering source upgrades requester to 'web'.
+        web_stop = await main.request_stop(s2.id, channel="web")
+        assert web_stop is not None
+        assert web_stop.head_id == head.id
+        assert web_stop.requested_by == "web"
+        assert [s.event_id for s in web_stop.steers] == [s1.id, s2.id, s3.id]
+
+        # iMessage stop via joined source s3 never downgrades 'web'.
+        joined_stop = await main.request_stop(
+            s3.id, channel="imessage", external_thread="chat-1"
+        )
+        assert joined_stop.requested_by == "web"
+
+        # Atomic chat stop cancels ordinary queued events in chat-1 only and
+        # returns the stopped logical head with all its steers.
+        chat_stop = await main.stop_chat("chat-1")
+        assert chat_stop.cancelled_queued == (ord_q.id,)
+        assert len(chat_stop.stopped_heads) == 1
+        assert chat_stop.stopped_heads[0].head_id == head.id
+        assert chat_stop.stopped_heads[0].requested_by == "web"
+        assert [s.event_id for s in chat_stop.stopped_heads[0].steers] == [
+            s1.id,
+            s2.id,
+            s3.id,
+        ]
+        assert (await main.ended(ord_q.id))["reason"] == "cancelled_before_send"
+        # Other chat and web queued events stay untouched.
+        assert [item["event_id"] for item in (await main.queue())["queue"]] == [
+            other_chat.id,
+            web_q.id,
+        ]
+
+    asyncio.run(asyncio.wait_for(check(), 10))
+
+
+def test_nm283_s2_stopped_unknown_cancel_without_fallback_and_join_inheritance():
+    async def check():
+        main = await MainThread.open()
+        await bind_fixture(main)
+
+        head = await main.enqueue(
+            inbound("h", stamp=0, channel="imessage", route="chat-1")
+        )
+        claim_joined = await main.enqueue(
+            inbound("cj", stamp=1, channel="imessage", route="chat-1")
+        )
+        claimed = await main.claim_next()
+        assert claimed.id == head.id
+        assert [eid for eid, _ in claimed.joined] == [claim_joined.id]
+        await main.transition(head.id, "running")
+
+        s_del = await main.enqueue(
+            inbound("s-del", stamp=2, channel="imessage", route="chat-1")
+        )
+        s_unk = await main.enqueue(
+            inbound("s-unk", stamp=3, channel="imessage", route="chat-1")
+        )
+        s_race = await main.enqueue(
+            inbound("s-race", stamp=4, channel="imessage", route="chat-1")
+        )
+        s_drp = await main.enqueue(
+            inbound("s-drp", stamp=5, channel="imessage", route="chat-1")
+        )
+        s_awaiting_fb = await main.enqueue(
+            inbound("s-fb", stamp=6, channel="imessage", route="chat-1")
+        )
+
+        # Drop s_awaiting_fb BEFORE stop so it sits queued awaiting fallback.
+        for ev in (s_del, s_unk, s_race, s_drp, s_awaiting_fb):
+            assert (await main.reserve_steer(head.id)).event_id == ev.id
+        await main.settle_steer_dropped(s_awaiting_fb.id, status="dropped")
+        await main.mark_steer_queued(s_del.id)
+        await main.settle_steer_delivered(s_del.id)
+        await main.mark_steer_queued(s_drp.id)
+
+        # cancel_stopped_steer refuses when head has no stop request.
+        with pytest.raises(ThreadInvariant, match="no stop request"):
+            await main.cancel_stopped_steer(s_unk.id, status="unknown")
+
+        # Request stop via iMessage first, cancel s_unk as unknown, then upgrade to web.
+        await main.request_stop(s_unk.id, channel="imessage", external_thread="chat-1")
+
+        # stop_chat must not cancel s_awaiting_fb with cancelled_before_send:
+        # it stays owned by the stopped logical head for user_stop.
+        chat_stop = await main.stop_chat("chat-1")
+        assert chat_stop.cancelled_queued == ()
+        assert rows(
+            "SELECT state FROM main_thread_events WHERE id=?", (s_awaiting_fb.id,)
+        ) == [{"state": "queued"}]
+
+        # Stopped `unknown` cancels directly without fallback (outcome is NULL).
+        c_unk = await main.cancel_stopped_steer(s_unk.id, status="unknown")
+        assert c_unk.state == "cancelled"
+        assert c_unk.outcome is None
+        assert c_unk.reason == "unknown"
+        assert c_unk.settled_at is not None
+        assert rows("SELECT state FROM main_thread_events WHERE id=?", (s_unk.id,)) == [
+            {"state": "cancelled"}
+        ]
+        # Idempotent repeat.
+        assert (await main.cancel_stopped_steer(s_unk.id, status="unknown")).state == (
+            "cancelled"
+        )
+
+        # Upgrade stop requester from imessage -> web before finishing reconciliation.
+        await main.request_stop(s_race.id, channel="web")
+
+        # Even settle_steer_dropped(status="unknown") never falls back to queued
+        # once a durable stop exists on the mapped head.
+        c_race = await main.settle_steer_dropped(s_race.id, status="unknown")
+        assert c_race.state == "cancelled" and c_race.outcome is None
+        assert rows(
+            "SELECT state FROM main_thread_events WHERE id=?", (s_race.id,)
+        ) == [{"state": "cancelled"}]
+
+        # Delivered steer cannot be directly cancelled: it inherits via join.
+        with pytest.raises(ThreadInvariant, match="inherits head terminal"):
+            await main.cancel_stopped_steer(s_del.id, status="dropped")
+
+        # Finalize refuses while queued/awaiting-fallback steers remain unreconciled.
+        with pytest.raises(ThreadInvariant, match="unreconciled steer"):
+            await main.finalize_stopped_head(head.id)
+
+        c_drp = await main.cancel_stopped_steer(s_drp.id, status="dropped")
+        assert c_drp.state == "cancelled" and c_drp.outcome == "dropped"
+
+        with pytest.raises(ThreadInvariant, match="unreconciled dropped steer"):
+            await main.finalize_stopped_head(head.id)
+
+        c_fb = await main.cancel_stopped_steer(s_awaiting_fb.id, status="dropped")
+        assert c_fb.state == "cancelled" and c_fb.outcome == "dropped"
+
+        # Now finalize: head, claim-joined, and delivered-steer join all end as
+        # cancelled/user_stop with requester 'web', and s_unk's requester syncs to 'web'.
+        assert await main.finalize_stopped_head(head.id) is None
+        assert not await main.abort_requested(head.id)
+        for ev in (head, claim_joined, s_del, s_unk, s_race, s_drp, s_awaiting_fb):
+            assert rows(
+                "SELECT state FROM main_thread_events WHERE id=?", (ev.id,)
+            ) == [{"state": "cancelled"}]
+            ended = await main.ended(ev.id)
+            assert ended["reason"] == "user_stop"
+            assert ended["requested_by"] == "web"
+
+        # Delivered steer row is retained; projection marks only delivered rows projected.
+        projected = await main.mark_steers_projected(head.id)
+        by_id = {s.event_id: s for s in projected}
+        assert by_id[s_del.id].state == "projected"
+        assert by_id[s_del.id].projected_at is not None
+        for sid in (s_unk.id, s_race.id, s_drp.id, s_awaiting_fb.id):
+            assert by_id[sid].state == "cancelled"
+            assert by_id[sid].projected_at is None
+        assert await main.claim_next() is None
+
+    asyncio.run(asyncio.wait_for(check(), 10))
+
+
+def test_nm283_s2_atomic_dropped_release_and_source_acknowledgement():
+    async def check():
+        main = await MainThread.open()
+        await bind_fixture(main)
+
+        # Earlier unheld message (existing path) must remain untouched.
+        unheld_id = await main.add_message("legacy unheld", None, [])
+
+        head = await main.enqueue(
+            inbound("h-rel", stamp=0, channel="imessage", route="chat-1")
+        )
+        await main.claim_next()
+        await main.transition(head.id, "running")
+
+        media_1 = [
+            {
+                "artifact_id": "art-1",
+                "name": "a.png",
+                "mime": "image/png",
+                "size": 123,
+            }
+        ]
+        media_2 = [
+            {
+                "artifact_id": "art-2",
+                "name": "b.pdf",
+                "mime": "application/pdf",
+                "size": 456,
+            }
+        ]
+        m1 = await main.add_held_message("first held", head.id, media_1)
+        m2 = await main.add_held_message("second held", None, media_2)
+        await main.request_stop(head.id, channel="web")
+
+        # Inject a failure during source media ack: entire stop+drop rolls back.
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            db.execute("""CREATE TRIGGER fail_media_ack
+                          BEFORE UPDATE OF acknowledged_at ON main_thread_message_media
+                          BEGIN SELECT raise(ABORT, 'injected media ack failure'); END""")
+        with pytest.raises(sqlite3.IntegrityError, match="injected media ack failure"):
+            await main.finalize_stopped_head(head.id)
+        assert rows("SELECT state FROM main_thread_events WHERE id=?", (head.id,)) == [
+            {"state": "running"}
+        ]
+        assert await main.abort_requested(head.id) is True
+        assert rows("SELECT * FROM main_thread_reply_releases") == []
+        assert rows(
+            "SELECT acknowledged_at FROM main_thread_messages WHERE id IN (?,?)",
+            (m1, m2),
+        ) == [{"acknowledged_at": None}, {"acknowledged_at": None}]
+        assert rows(
+            "SELECT acknowledged_at FROM main_thread_message_media WHERE message_id IN (?,?)",
+            (m1, m2),
+        ) == [{"acknowledged_at": None}, {"acknowledged_at": None}]
+
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            db.execute("DROP TRIGGER fail_media_ack")
+
+        # Atomic commit: head stopped, dropped release recorded, all held sources
+        # and media acknowledged with the exact same timestamp.
+        from nm_svc_agent.main_thread import release_id_for_head
+
+        release = await main.finalize_stopped_head(head.id)
+        assert release is not None
+        assert release.id == release_id_for_head(head.id)
+        assert release.head_id == head.id
+        assert release.reply_to == "h-rel"
+        assert release.outcome == "dropped"
+        assert release.acknowledged_at is not None
+
+        for row in rows(
+            "SELECT acknowledged_at FROM main_thread_messages WHERE id IN (?,?)",
+            (m1, m2),
+        ):
+            assert row["acknowledged_at"] == release.acknowledged_at
+        for row in rows(
+            "SELECT acknowledged_at FROM main_thread_message_media WHERE message_id IN (?,?)",
+            (m1, m2),
+        ):
+            assert row["acknowledged_at"] == release.acknowledged_at
+
+        # Pre-NM-283 _OUTBOX sees only the earlier unheld message, zero held rows.
+        out = await main.next_outbound("imessage")
+        assert out is not None and out.id == unheld_id
+        assert await main.ack_outbound("imessage", unheld_id) is True
+        assert await main.next_outbound("imessage") is None
+
+        # Idempotent repeat of drop_held_release keeps the same timestamp.
+        again = await main.drop_held_release(head.id)
+        assert again == release
+
+        # Also test ack_reply_release(outcome="sent") atomically acks all held
+        # sources on a second head and rejects conflicting outcomes.
+        head2 = await main.enqueue(
+            inbound("h-sent", stamp=10, channel="imessage", route="chat-1")
+        )
+        await main.claim_next()
+        await main.transition(head2.id, "running")
+        m3 = await main.add_held_message("bundle text", None, media_1)
+        rel2_id = release_id_for_head(head2.id)
+        with closing(connect("agent")) as db, transaction(db, write=True):
+            db.execute(
+                """INSERT INTO main_thread_reply_releases
+                (id,head_id,reply_to,released_at,outcome,acknowledged_at)
+                VALUES (?,?,NULL,'2026-01-01T00:00:10Z',NULL,NULL)""",
+                (rel2_id, head2.id),
+            )
+        sent = await main.ack_reply_release(rel2_id, outcome="sent")
+        assert sent is not None and sent.outcome == "sent" and sent.acknowledged_at
+        assert rows(
+            "SELECT acknowledged_at FROM main_thread_messages WHERE id=?", (m3,)
+        ) == [{"acknowledged_at": sent.acknowledged_at}]
+        assert rows(
+            "SELECT acknowledged_at FROM main_thread_message_media WHERE message_id=?",
+            (m3,),
+        ) == [{"acknowledged_at": sent.acknowledged_at}]
+        assert await main.next_outbound("imessage") is None
+        with pytest.raises(ThreadInvariant, match="conflicting reply release outcome"):
+            await main.ack_reply_release(rel2_id, outcome="dropped")
+
+    asyncio.run(asyncio.wait_for(check(), 10))
+
+
+def test_nm283_s2_dormant_helpers_unreachable_from_production_code():
+    """Architecture / call-site gate: NM-283 S2 dormant helpers and tables may
+    only be referenced from their own definitions and focused tests until S4."""
+    import ast
+    from pathlib import Path
+
+    from nm_svc_agent import imessage, imessage_contract, main_thread
+
+    # Dependency direction & shared contract identity.
+    assert imessage.utf16_units is imessage_contract.utf16_units
+    assert main_thread.utf16_units is imessage_contract.utf16_units
+    assert (
+        imessage.MAX_TEXT_UNITS
+        == main_thread.MAX_TEXT_UNITS
+        == imessage_contract.MAX_TEXT_UNITS
+        == 10_000
+    )
+
+    repo_root = Path(__file__).resolve().parents[1]
+    agent_src = repo_root / "services" / "agent" / "src" / "nm_svc_agent"
+    tests_dir = repo_root / "tests"
+
+    # imessage_contract.py must remain strictly dependency-neutral (stdlib only).
+    contract_tree = ast.parse((agent_src / "imessage_contract.py").read_text())
+    for node in ast.walk(contract_tree):
+        if isinstance(node, ast.ImportFrom):
+            assert node.level == 0, "imessage_contract.py must not use relative imports"
+            mod = node.module or ""
+            assert not mod.startswith(("nm_svc_agent", "nm_core", "nm_platform"))
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                assert not alias.name.startswith(
+                    ("nm_svc_agent", "nm_core", "nm_platform")
+                )
+
+    # main_thread.py must never import imessage.py.
+    mt_tree = ast.parse((agent_src / "main_thread.py").read_text())
+    for node in ast.walk(mt_tree):
+        if isinstance(node, ast.ImportFrom):
+            assert node.module != "imessage"
+            assert all(alias.name != "imessage" for alias in node.names)
+        elif isinstance(node, ast.Import):
+            assert all(not alias.name.endswith("imessage") for alias in node.names)
+
+    dormant_helpers = frozenset(
+        {
+            "reserve_steer",
+            "mark_steer_queued",
+            "settle_steer_delivered",
+            "settle_steer_dropped",
+            "cancel_stopped_steer",
+            "mark_steers_projected",
+            "steers_for_head",
+            "request_stop",
+            "stop_chat",
+            "add_held_message",
+            "drop_held_release",
+            "ack_reply_release",
+            "finalize_stopped_head",
+            "release_id_for_head",
+            "aggregate_refusal",
+            "join_reply_texts",
+            "_steer_delivery_id",
+            "_steer_row",
+            "_steer_by_event",
+            "_steers_for_head",
+            "_release_row",
+            "_logical_head_for_stop",
+            "_cancel_steer_under_stop",
+            "_ack_held_sources",
+            "_drop_held_release",
+        }
+    )
+    dormant_tables = (
+        "main_thread_steers",
+        "main_thread_message_holds",
+        "main_thread_reply_releases",
+        "imessage_release_media",
+    )
+
+    def referenced_names(node: ast.AST) -> set[str]:
+        found = set()
+        for child in ast.walk(node):
+            if isinstance(child, ast.Name):
+                found.add(child.id)
+            elif isinstance(child, ast.Attribute):
+                found.add(child.attr)
+            elif isinstance(child, ast.ImportFrom):
+                for alias in child.names:
+                    found.add(alias.name)
+        return found
+
+    def string_literals(node: ast.AST) -> list[str]:
+        return [
+            child.value
+            for child in ast.walk(node)
+            if isinstance(child, ast.Constant) and isinstance(child.value, str)
+        ]
+
+    # 1. No production module outside main_thread.py / imessage_contract.py may
+    # reference any dormant helper, and no production module except _SCHEMA /
+    # _ADAPTER_SCHEMA DDL may reference any dormant table.
+    for path in sorted(agent_src.glob("*.py")):
+        tree = ast.parse(path.read_text())
+        if path.name not in ("main_thread.py", "imessage_contract.py"):
+            hits = referenced_names(tree) & dormant_helpers
+            assert not hits, (
+                f"Production file {path.name} references dormant helpers: {hits}"
+            )
+        if path.name == "imessage.py":
+            for stmt in tree.body:
+                is_adapter_schema = (
+                    isinstance(stmt, ast.Assign)
+                    and len(stmt.targets) == 1
+                    and isinstance(stmt.targets[0], ast.Name)
+                    and stmt.targets[0].id == "_ADAPTER_SCHEMA"
+                )
+                if is_adapter_schema:
+                    continue
+                for text in string_literals(stmt):
+                    for table in dormant_tables:
+                        assert table not in text, (
+                            f"imessage.py references dormant table {table} outside _ADAPTER_SCHEMA"
+                        )
+        elif path.name != "main_thread.py":
+            for text in string_literals(tree):
+                for table in dormant_tables:
+                    assert table not in text, (
+                        f"Production file {path.name} references dormant table {table}"
+                    )
+
+    # 2. Inside main_thread.py, no production function/method may reference any
+    # dormant helper or dormant table (only _SCHEMA DDL and the dormant helpers
+    # themselves may).
+    for stmt in mt_tree.body:
+        if isinstance(stmt, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "_SCHEMA" for t in stmt.targets
+        ):
+            continue
+        if isinstance(stmt, ast.ImportFrom) and stmt.module == "imessage_contract":
+            continue
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if stmt.name in dormant_helpers:
+                continue
+            hits = referenced_names(stmt) & dormant_helpers
+            assert not hits, f"main_thread.{stmt.name} calls dormant helpers: {hits}"
+            for text in string_literals(stmt):
+                for table in dormant_tables:
+                    assert table not in text, (
+                        f"main_thread.{stmt.name} references dormant table {table}"
+                    )
+        elif isinstance(stmt, ast.ClassDef) and stmt.name == "MainThread":
+            for member in stmt.body:
+                if not isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                if member.name in dormant_helpers:
+                    continue
+                hits = referenced_names(member) & dormant_helpers
+                assert not hits, (
+                    f"MainThread.{member.name} calls dormant helpers: {hits}"
+                )
+                for text in string_literals(member):
+                    for table in dormant_tables:
+                        assert table not in text, (
+                            f"MainThread.{member.name} references dormant table {table}"
+                        )
+        else:
+            hits = referenced_names(stmt) & dormant_helpers
+            assert not hits, (
+                f"main_thread top-level statement references dormant helpers: {hits}"
+            )
+            for text in string_literals(stmt):
+                for table in dormant_tables:
+                    assert table not in text, (
+                        f"main_thread top-level statement references dormant table {table}"
+                    )
+
+    # 3. Across tests/, only the focused NM-283 S2 test modules may reference
+    # dormant helpers until Slice 4.
+    allowed_test_files = {
+        "test_native_agent_main_thread.py",
+        "test_native_agent_message.py",
+        "test_native_agent_imessage.py",
+    }
+    for path in sorted(tests_dir.glob("*.py")):
+        if path.name in allowed_test_files:
+            continue
+        tree = ast.parse(path.read_text())
+        hits = referenced_names(tree) & dormant_helpers
+        assert not hits, (
+            f"Non-focused test file {path.name} references dormant helpers: {hits}"
+        )
