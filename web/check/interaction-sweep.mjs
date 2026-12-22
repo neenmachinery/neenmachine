@@ -982,10 +982,23 @@ async function replayArtifactFollowups(browser, browserName) {
     ...artifact, id, name: `${id}.txt`, folder_id: 'nested',
     raw_url: `/artifacts/api/files/${id}/raw`, download_url: `/artifacts/api/files/${id}/raw?download=1`,
   })
-  const items = [makeFile('sample'), makeFile('other'), makeFile('third')]
+  const items = [makeFile('sample'), makeFile('other'), makeFile('third'), makeFile('fourth')]
   const deleted = new Set()
   let deleteStatus = 200
   let trashStatus = 200
+  let holdFile = null
+  let releaseHeld = null
+  const holdPreview = (id) => {
+    const started = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const done = Promise.withResolvers()
+    releaseHeld = release.resolve
+    holdFile = { id, started: started.resolve, release: release.promise, done: done.resolve }
+    return {
+      started: started.promise,
+      release: async () => { releaseHeld = null; release.resolve(); await done.promise },
+    }
+  }
   await page.route('**/api/**', async (route) => {
     const url = new URL(route.request().url())
     if (route.request().method() === 'DELETE' && url.pathname.startsWith('/artifacts/api/files/')) {
@@ -1004,8 +1017,17 @@ async function replayArtifactFollowups(browser, browserName) {
     }
     if (url.pathname.startsWith('/artifacts/api/files/')) {
       const id = url.pathname.split('/').pop()
+      let held = null
+      if (holdFile?.id === id) {
+        held = holdFile
+        holdFile = null
+        held.started()
+        await held.release
+      }
       const found = !deleted.has(id) && items.find((entry) => entry.id === id)
-      return found ? route.fulfill({ json: found }) : route.fulfill({ status: 404, json: { detail: 'File not found' } })
+      await (found ? route.fulfill({ json: found }) : route.fulfill({ status: 404, json: { detail: 'File not found' } }))
+      held?.done()
+      return
     }
     if (url.pathname === '/artifacts/api/trash') {
       return route.fulfill({ status: trashStatus, json: trashStatus === 200 ? { items: [], total: 0 } : { detail: 'Service unavailable' } })
@@ -1040,13 +1062,42 @@ async function replayArtifactFollowups(browser, browserName) {
     })
     assert.equal(restored.ringedName, 'other.txt', `${browserName} Back from Space preview must restore the ringed row`)
     assert.equal(restored.active, restored.ringedId, `${browserName} Back from Space preview must point aria-activedescendant at the ringed row`)
+
+    // 1b. Moving selection within the same folder cancels an in-flight Space revalidation GET (200 must not navigate to the old file).
+    const slowOpen = holdPreview('other')
+    await page.keyboard.press('Space')
+    await slowOpen.started
     await page.keyboard.press('ArrowDown')
     await page.waitForURL((url) => url.search === '?folder=nested&id=third')
+    await column.getByRole('option', { name: /third\.txt/, selected: true }).waitFor()
+    await slowOpen.release()
+    await page.waitForTimeout(150)
+    assert.equal(new URL(page.url()).pathname, '/artifacts', `${browserName} canceled Space revalidation must not navigate to the old preview`)
+    assert.equal(new URL(page.url()).search, '?folder=nested&id=third', `${browserName} canceled Space revalidation must keep the newer selection`)
+    assert.equal(await column.getByRole('option', { name: /third\.txt/, selected: true }).count(), 1, `${browserName} canceled Space revalidation must leave third.txt selected`)
 
-    // 2a. Remotely deleted ringed file disappears and drops its ring on window focus.
+    // 1c. Changing selection/history to a new ring within the same folder cancels a slow 404 Space revalidation (must not mutate newer ring or report old deletion).
+    await column.getByRole('option', { name: /fourth\.txt/ }).click()
+    await column.getByRole('option', { name: /fourth\.txt/, selected: true }).waitFor()
     await page.getByRole('region', { name: 'preview' }).getByRole('link', { name: 'full page' }).press('Escape')
     await page.waitForURL((url) => url.search === '?folder=nested')
     await focused(column)
+    deleted.add('fourth')
+    const slowMissing = holdPreview('fourth')
+    await page.keyboard.press('Space')
+    await slowMissing.started
+    await column.getByRole('option', { name: /third\.txt/ }).click()
+    await column.getByRole('option', { name: /third\.txt/, selected: true }).waitFor()
+    await page.getByRole('region', { name: 'preview' }).getByRole('link', { name: 'full page' }).press('Escape')
+    await page.waitForURL((url) => url.search === '?folder=nested')
+    await focused(column)
+    await slowMissing.release()
+    await page.waitForTimeout(150)
+    assert.equal(new URL(page.url()).pathname, '/artifacts', `${browserName} canceled 404 Space revalidation must stay in Finder`)
+    assert.equal(await column.locator('.finder-row.focused .finder-name').textContent(), 'third.txt', `${browserName} canceled 404 Space revalidation must keep the newer ring`)
+    assert.equal(await page.locator('[data-sonner-toast]').filter({ hasText: /fourth\.txt was deleted/ }).count(), 0, `${browserName} canceled 404 Space revalidation must not report the old file`)
+
+    // 2a. Remotely deleted ringed file disappears and drops its ring on window focus.
     deleted.add('third')
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
     await column.getByRole('option', { name: /third\.txt/ }).waitFor({ state: 'detached' })
@@ -1084,6 +1135,7 @@ async function replayArtifactFollowups(browser, browserName) {
     assert.match(alertText, /failed \(503\)/i, `${browserName} 503 trash load wording: ${alertText}`)
     assert.doesNotMatch(alertText, /did not answer/i, `${browserName} 503 trash load must not claim service did not answer: ${alertText}`)
   } finally {
+    releaseHeld?.()
     await context.close()
   }
 }
