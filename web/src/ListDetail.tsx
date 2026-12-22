@@ -271,6 +271,7 @@ export function ListDetail<T extends { id: string }>({ items: input, title, meta
       }
       const index = items.findIndex(({ id }) => id === chosen.current)
       if (event.key === 'Enter') {
+        if (!(target instanceof Node) || !list.current?.contains(target)) return
         const link = target.closest('a, button')
         // Enter on another row's link selects it, as a click would.
         if (index < 0 || (link && !(link instanceof HTMLAnchorElement && link.dataset.id === chosen.current))) return
