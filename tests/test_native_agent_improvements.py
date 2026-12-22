@@ -1,5 +1,5 @@
-"""NM-265 S1: correction ledger, audited `improvement.record` tool, active-event
-proof, idempotency, secret/size rejection, iMessage isolation, and retention."""
+"""NM-265 S1-S3: correction ledger, read API, inert proposal batches, weekly and
+on-demand review triggers, activity/watcher trace, concurrency, and retention."""
 
 import asyncio
 import json
@@ -15,16 +15,24 @@ from fastapi.testclient import TestClient
 from nm_core.db import connect
 from nm_core.manifest import discover
 from nm_core.web import REPO_ROOT
-from nm_svc_agent import improvement_tools, improvements, message_tool, redaction
-from nm_svc_agent.improvement_tools import ACTIONS, RECORD
+from nm_svc_agent import (
+    automations,
+    improvement_tools,
+    improvements,
+    message_tool,
+    redaction,
+    watch_runner,
+    watchers,
+)
+from nm_svc_agent.improvement_tools import ACTIONS, PROPOSE, RECORD
 from nm_svc_agent.improvements import ActiveEvent, ImprovementError
-from nm_svc_agent.main_thread import MainThread, ReplayTurn
+from nm_svc_agent.main_thread import MainThread, ReplayTurn, ThreadInvariant
 from nm_svc_agent.registry import RegistryError
 from nm_svc_agent.steps import Call
 from nm_svc_agent.tools import MCP_PATH, NM_DESCRIBE, NM_WRITE, Tools
 from test_native_agent_imessage import Clock, setup, within
 from test_native_agent_main_thread import inbound as web_event
-from test_native_agent_main_thread import rows
+from test_native_agent_main_thread import rows, stub_admission
 from test_native_agent_media import drain, project, runner_for_writes, running
 
 
@@ -1563,3 +1571,1346 @@ def test_computed_diff_streams_without_materializing_unbounded_output(monkeypatc
     assert detail["diff_truncated"] is True
     assert len(detail["diff"].encode("utf-8")) <= improvements.MAX_DIFF_BYTES
     assert yielded < total_available
+
+
+# ---- NM-265 S3: inert proposal batches, review triggers, and activity/watcher trace ----
+
+
+def draft(correction_ids, **overrides):
+    return {
+        "target_kind": "skill",
+        "target_name": "code-review",
+        "title": "Check reviewed head before merge",
+        "rationale": "Repeated merge prompts referenced branch names.",
+        "expected_benefit": "Prevent stale merges.",
+        "correction_ids": list(correction_ids),
+        "before_document": "# old skill\n",
+        "after_document": "# updated skill\nAlways verify exact reviewed head SHA.\n",
+        "base_revision": "rev-1",
+        "risk": "low",
+        "risk_notes": "Review guidance only.",
+        "checks": ["uv run pytest tests/test_native_agent_improvements.py"],
+        "rollback_plan": "Restore rev-1 via rollback.",
+    } | overrides
+
+
+async def call_propose(service, proposals, **overrides):
+    params = {"proposals": proposals} | overrides
+    validated = ACTIONS[PROPOSE].prepare(params)
+    return await runner_for_writes(service)._mutate(validated, ["h"])
+
+
+async def _record_corr(
+    main,
+    key: str,
+    *,
+    source: str = "operator_correction",
+    severity: str = "medium",
+    area: str = "skill",
+    at: datetime | None = None,
+    summary: str | None = None,
+    expected: str | None = None,
+    raw_text: str | None = None,
+):
+    sent = at or datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
+    ev = await main.enqueue(
+        replace(
+            web_event(f"corr-{key}-{sent.isoformat()}"),
+            sent_at=sent,
+            text=raw_text or f"RAW-TRANSCRIPT-{key}",
+        )
+    )
+    await running(main, ev.id)
+    stored = improvements.record(
+        observation(
+            source=source,
+            area=area,
+            severity=severity,
+            class_key=key,
+            summary=summary or f"Normalized summary for {key}.",
+            expected=expected or f"Normalized expected behavior for {key}.",
+        ),
+        await main.active(),
+        at=sent,
+    )
+    await main.transition(ev.id, "completed", "completed")
+    return stored
+
+
+def test_batch_selection_priority_caps_dedupe_active_exclusion_and_overflow():
+    from nm_svc_agent.main_api import router
+
+    async def check():
+        main, service, *_ = await setup()
+        t = datetime(2026, 12, 10, tzinfo=UTC)
+        records = {}
+        for i, (key, kind, severity, source) in enumerate(
+            [
+                ("active", "code", "critical", "operator_correction"),
+                ("critical", "memory", "critical", "operator_correction"),
+                ("oldest-high", "skill", "high", "operator_correction"),
+                ("next-high", "code", "high", "operator_correction"),
+                ("repeat", "skill", "high", "operator_correction"),
+                ("skill-overflow", "skill", "medium", "operator_correction"),
+                ("prompt", "prompt", "low", "operator_correction"),
+                ("cap-overflow", "role", "low", "operator_correction"),
+                ("self-critical", "memory", "critical", "self_observed"),
+            ]
+        ):
+            records[key] = await _record_corr(
+                main,
+                key,
+                area=kind,
+                severity=severity,
+                source=source,
+                at=t + timedelta(hours=i),
+            )
+        repeated = await _record_corr(main, "repeat", at=t + timedelta(days=1))
+        with closing(connect("agent")) as db, db:
+            for key, state in (("active", "pending"), ("oldest-high", "dismissed")):
+                pid = _seed_proposal(
+                    db, public_id=f"IMP-{900 + records[key].id}", state=state
+                )
+                db.execute(
+                    "INSERT INTO improvement_proposal_evidence VALUES (?, 1, ?)",
+                    (pid, records[key].id),
+                )
+        app = FastAPI()
+        app.include_router(router)
+        with TestClient(app) as client:
+            plan = client.get("/agent/api/improvements/review").json()
+        order = ["critical", "oldest-high", "next-high", "repeat", "prompt"]
+        assert [g["class_key"] for g in plan["groups"]] == order
+        assert plan["excluded_active_corrections"] == 1
+        assert plan["overflow_count"] == 3
+
+        ev = await main.enqueue(web_event("priority-review"))
+        await running(main, ev.id)
+        drafts = [
+            draft(
+                [c["id"] for c in group["corrections"]],
+                target_kind=group["target_kind"],
+                target_name=group["class_key"],
+            )
+            for group in plan["groups"]
+        ]
+        for invalid in (
+            drafts[:-1],
+            drafts[:-1]
+            + [draft([records["cap-overflow"].public_id], target_kind="role")],
+            drafts + [draft([records["skill-overflow"].public_id])],
+            [
+                d | {"target_kind": "role"} if i == 0 else d
+                for i, d in enumerate(drafts)
+            ],
+            [
+                d | {"correction_ids": [records["repeat"].public_id]} if i == 3 else d
+                for i, d in enumerate(drafts)
+            ],
+            [
+                d
+                | {
+                    "correction_ids": d["correction_ids"]
+                    + [records["active"].public_id]
+                }
+                if i == 2
+                else d
+                for i, d in enumerate(drafts)
+            ],
+        ):
+            assert (await call_propose(service, invalid))[
+                "error"
+            ] == "invalid_selection"
+            assert rows("SELECT * FROM improvement_batches") == []
+            assert rows("SELECT * FROM improvement_batch_items") == []
+            assert len(rows("SELECT * FROM improvement_proposals")) == 2
+        batch = await call_propose(service, list(reversed(drafts)))
+        stored = improvements.get_batch(batch["id"])
+        assert [item["target_name"] for item in stored["items"]] == order
+        assert [item["position"] for item in stored["items"]] == [1, 2, 3, 4, 5]
+        assert batch["combined_duplicates"] == 1
+        assert batch["overflow_count"] == 3
+        assert batch["actionable_count"] == 4
+        assert batch["items"][-1]["state"] == "blocked_engine_feature"
+        assert batch["items"][-1]["approval_command"] is None
+        for item in batch["items"][:-1]:
+            assert item["approval_command"] == f"approve {item['proposal_id']} r1"
+        detail = improvements.get_proposal(batch["items"][3]["proposal_id"])
+        assert {e["id"] for e in detail["evidence"]} == {
+            repeated.public_id,
+            records["repeat"].public_id,
+        }
+        for key in order:
+            assert improvements.get_correction(records[key].public_id).state == "linked"
+        assert [g["class_key"] for g in improvements.prepare_review()["groups"]] == [
+            "skill-overflow",
+            "cap-overflow",
+            "self-critical",
+        ]
+
+    asyncio.run(within(check()))
+
+
+def test_propose_refuses_unrelated_host_event():
+    async def check():
+        main, service, *_ = await setup()
+        c = await _record_corr(main, "host.refusal")
+        host = await main.enqueue_host_event(
+            "improvement_review", {"slot": "2026-W52"}, "unrelated"
+        )
+        await running(main, host.id)
+        assert (await call_propose(service, [draft([c.public_id])]))[
+            "error"
+        ] == "not_review_event"
+        assert rows("SELECT * FROM improvement_batches") == []
+        assert improvements.get_correction(c.public_id).state == "pending"
+
+    asyncio.run(within(check()))
+
+
+def test_concurrent_duplicate_triggers_are_idempotent():
+    async def check():
+        main, service, *_ = await setup()
+        c1 = await _record_corr(main, "conc.one", severity="high")
+        c2 = await _record_corr(main, "conc.two", severity="medium", area="code")
+        ev = await main.enqueue(web_event("concurrent-review"))
+        await running(main, ev.id)
+        candidates = [draft([c1.public_id]), draft([c2.public_id], target_kind="code")]
+        results = await asyncio.gather(
+            *(call_propose(service, candidates) for _ in range(6))
+        )
+        assert sum(r["created"] for r in results) == 1
+        assert len({r["id"] for r in results}) == 1
+        assert len({tuple(i["proposal_id"] for i in r["items"]) for r in results}) == 1
+        assert len(rows("SELECT * FROM improvement_batches")) == 1
+        assert len(rows("SELECT * FROM improvement_proposals")) == 2
+
+    asyncio.run(within(check()))
+
+
+def test_propose_secret_oversize_and_forged_fields_write_nothing_and_audit(
+    monkeypatch, caplog
+):
+    monkeypatch.setattr(redaction, "_private", ["SUPERSECRETENVVALUE99"])
+    caplog.set_level(logging.DEBUG)
+
+    async def check():
+        main, service, _adapter, _linq, _clock = await setup()
+        c1 = await _record_corr(main, "sec.one", severity="high")
+        c2 = await _record_corr(main, "sec.two", severity="medium")
+        web = await main.enqueue(web_event("w-propose-sec"))
+        await running(main, web.id)
+
+        secret_cases = [
+            {"title": "Use sk-1234567890abcdef1234 for auth"},
+            {"rationale": "Token ghp_12345678901234567890 appeared"},
+            {"expected_benefit": "Stop texting +15555550199"},
+            {"target_name": "skill-password=hunter22"},
+            {"before_document": "key=SUPERSECRETENVVALUE99"},
+            {"after_document": "split sk-\u200b1234567890abcdef1234 hidden"},
+            {"diff": "-----BEGIN RSA PRIVATE KEY-----\nabcdef"},
+            {"base_revision": "sk-1234567890abcdef1234"},
+            {"risk_notes": "api_key=mytopsecret123"},
+            {"rollback_plan": "call +15555550199"},
+            {"checks": ["run with ghp_12345678901234567890"]},
+        ]
+        for bad in secret_cases:
+            # Mixed valid #1 + secret #2 must write NOTHING atomically.
+            res = await call_propose(
+                service,
+                [
+                    draft([c1.public_id], target_name="clean-first"),
+                    draft([c2.public_id], **bad),
+                ],
+            )
+            assert res["error"] == "secret_detected", bad
+
+        # Secret in batch summary also writes nothing.
+        assert (
+            await call_propose(
+                service,
+                [draft([c1.public_id])],
+                summary="token=sk-1234567890abcdef1234",
+            )
+        )["error"] == "secret_detected"
+        # Oversize text fields and multi-byte > 16 KiB documents write nothing.
+        multibyte_over = "é" * 9000
+        assert len(multibyte_over.encode("utf-8")) > improvements.MAX_DOCUMENT_BYTES
+        oversize_cases = [
+            {"title": "t" * (improvements.MAX_TITLE_CHARS + 1)},
+            {"rationale": "r" * (improvements.MAX_RATIONALE_CHARS + 1)},
+            {"before_document": multibyte_over},
+            {"after_document": multibyte_over},
+            {"diff": multibyte_over},
+            {"checks": [f"c-{i}" for i in range(improvements.MAX_CHECKS_ITEMS + 1)]},
+        ]
+        for bad in oversize_cases:
+            res = await call_propose(service, [draft([c1.public_id], **bad)])
+            assert res["error"] == "field_too_large", bad
+
+        assert (
+            await call_propose(
+                service,
+                [
+                    draft([c1.public_id], target_name=f"t-{i}")
+                    for i in range(improvements.MAX_BATCH_PROPOSALS + 1)
+                ],
+            )
+        )["error"] == "invalid_selection"
+
+        # Nonexistent correction id in a mixed batch writes nothing.
+        assert (
+            await call_propose(
+                service,
+                [
+                    draft([c1.public_id]),
+                    draft(["COR-999"], target_name="missing-corr"),
+                ],
+            )
+        )["error"] == "invalid_selection"
+
+        # Zero rows written across every proposal/batch table; corrections still pending.
+        for table in (
+            "improvement_batches",
+            "improvement_batch_items",
+            "improvement_proposals",
+            "improvement_proposal_revisions",
+            "improvement_proposal_evidence",
+            "improvement_transitions",
+        ):
+            assert rows(f"SELECT * FROM {table}") == [], table
+        assert improvements.get_correction(c1.public_id).state == "pending"
+        assert improvements.get_correction(c2.public_id).state == "pending"
+
+        # Create one valid batch, then confirm a secret retry on the SAME slot STILL refuses.
+        created = await call_propose(
+            service, [draft([c1.public_id]), draft([c2.public_id])]
+        )
+        assert created["id"] == "BAT-001" and created["created"] is True
+        bad_retry = await call_propose(
+            service,
+            [draft([c1.public_id], title="leaked sk-1234567890abcdef1234")],
+        )
+        assert bad_retry["error"] == "secret_detected"
+
+        # Audit rows recorded dispatched + result for every call, and leaked zero secrets.
+        audit_rows = rows(
+            "SELECT type,tool,summary,result FROM audit_events WHERE tool=? ORDER BY rowid",
+            (PROPOSE,),
+        )
+        expected_calls = len(secret_cases) + 1 + len(oversize_cases) + 2 + 2
+        assert len(audit_rows) == expected_calls * 2
+        audit_blob = json.dumps(audit_rows)
+        for leaked in (
+            "sk-1234567890abcdef1234",
+            "ghp_12345678901234567890",
+            "mytopsecret123",
+            "+15555550199",
+            "SUPERSECRETENVVALUE99",
+            "hunter22",
+            "PRIVATE KEY",
+        ):
+            assert leaked not in audit_blob
+
+    asyncio.run(within(check()))
+
+    # Forged host/state/approval fields are rejected at MCP schema boundary before dispatch.
+    tools = Tools({m.name: m for m in discover(REPO_ROOT)})
+    dispatched = []
+
+    async def mutate(validated, headers):
+        dispatched.append(validated.name)
+        return {"ok": True}
+
+    headers = tools.begin_main("c", mutate)[0]["headers"]
+    app = FastAPI()
+    app.post(MCP_PATH)(tools.endpoint)
+    with TestClient(app, headers=headers) as client:
+        is_err, desc = mcp_call(client, NM_DESCRIBE, {"name": PROPOSE})
+        assert is_err is False and desc["name"] == PROPOSE and desc["kind"] == "write"
+        for forged_top in (
+            {"activity_event_id": 1},
+            {"watch_hit_id": 1},
+            {"main_event_id": "forged"},
+            {"delivery_state": "sent"},
+        ):
+            is_err, body = mcp_call(
+                client,
+                NM_WRITE,
+                {"action": PROPOSE, "params": {"proposals": []} | forged_top},
+            )
+            assert is_err is True and body["error"]["code"] == "invalid_params"
+        for forged_item in (
+            {"approval_command": "approve IMP-001 r1"},
+            {"state": "approved"},
+            {"privacy_check": "passed"},
+            {"content_hash": "deadbeef"},
+            {"revision": 1},
+        ):
+            is_err, body = mcp_call(
+                client,
+                NM_WRITE,
+                {
+                    "action": PROPOSE,
+                    "params": {"proposals": [draft(["COR-001"], **forged_item)]},
+                },
+            )
+            assert is_err is True and body["error"]["code"] == "invalid_params"
+    assert dispatched == []
+
+    for leaked in (
+        "sk-1234567890abcdef1234",
+        "ghp_12345678901234567890",
+        "mytopsecret123",
+        "+15555550199",
+        "SUPERSECRETENVVALUE99",
+    ):
+        assert leaked not in caplog.text
+
+
+def test_propose_immutable_revisions_evidence_and_content_hash():
+    async def prepare():
+        main, service, *_ = await setup()
+        c1 = await _record_corr(main, "imm.repeat", severity="high")
+        c2 = await _record_corr(
+            main, "imm.repeat", severity="medium", at=datetime(2026, 12, 16, tzinfo=UTC)
+        )
+        ev = await main.enqueue(web_event("immutable-review"))
+        await running(main, ev.id)
+        batch = await call_propose(
+            service,
+            [
+                draft(
+                    [c1.public_id, c2.public_id],
+                    target_name="review-head",
+                    before_document="before-v1",
+                    after_document="after-v1",
+                )
+            ],
+        )
+        return batch, c1, c2
+
+    batch, c1, c2 = asyncio.run(within(prepare()))
+    pid_str = batch["items"][0]["proposal_id"]
+    detail = improvements.get_proposal(pid_str, revision=1)
+    assert detail is not None
+    assert detail["revision"] == 1
+    assert detail["state"] == "pending"
+    assert detail["approval_command"] == f"approve {pid_str} r1"
+    assert len(detail["content_hash"]) == 64
+    assert all(ch in "0123456789abcdef" for ch in detail["content_hash"])
+    assert {e["id"] for e in detail["evidence"]} == {c1.public_id, c2.public_id}
+    assert detail["before_document"] == "before-v1"
+    assert detail["after_document"] == "after-v1"
+
+    with closing(connect("agent")) as db:
+        for sql in (
+            "UPDATE improvement_proposal_revisions SET title='mutated'",
+            "UPDATE improvement_proposal_evidence SET proposal_revision=1",
+            "UPDATE improvement_transitions SET detail='mutated'",
+            "UPDATE improvement_batch_items SET position=2",
+        ):
+            with pytest.raises(sqlite3.IntegrityError):
+                db.execute(sql)
+
+
+def test_propose_audit_dispatched_result_and_unknown_on_cancel(monkeypatch):
+    dispatched = {"type": "dispatched", "tool": PROPOSE, "result": None}
+
+    async def check():
+        main, service, _adapter, _linq, _clock = await setup()
+        c1 = await _record_corr(main, "aud.one", severity="high")
+        web = await main.enqueue(web_event("w-aud"))
+        await running(main, web.id)
+
+        # 1. Cancelled mid-effect -> dispatched + result=unknown, writes nothing.
+        def cancelled_prepare(*args, **kwargs):
+            assert rows(
+                "SELECT type,tool,result FROM audit_events WHERE tool=? ORDER BY rowid",
+                (PROPOSE,),
+            ) == [dispatched]
+            raise asyncio.CancelledError
+
+        with monkeypatch.context() as mp:
+            mp.setattr(improvements, "prepare_batch", cancelled_prepare)
+            with pytest.raises(asyncio.CancelledError):
+                await call_propose(service, [draft([c1.public_id])])
+        assert rows(
+            "SELECT type,tool,result FROM audit_events WHERE tool=? ORDER BY rowid",
+            (PROPOSE,),
+        ) == [dispatched, {"type": "result", "tool": PROPOSE, "result": "unknown"}]
+        assert improvements.list_batches()["batches"] == []
+
+        # 2. Normal success -> dispatched + result=done, fixed content-free summary.
+        ok = await call_propose(
+            service,
+            [draft([c1.public_id], title="SENTINEL-PROPOSAL-TITLE")],
+        )
+        assert ok["id"] == "BAT-001" and ok["created"] is True
+
+        # 3. Completed active event -> refused no_active_event, dispatched + result=failed.
+        await main.transition(web.id, "completed", "completed")
+        refused = await call_propose(service, [draft([c1.public_id])])
+        assert refused["error"] == "no_active_event"
+
+        audit_rows = rows(
+            "SELECT type,tool,summary,result FROM audit_events WHERE tool=? ORDER BY rowid",
+            (PROPOSE,),
+        )
+        assert [(r["type"], r["result"]) for r in audit_rows] == [
+            ("dispatched", None),
+            ("result", "unknown"),
+            ("dispatched", None),
+            ("result", "done"),
+            ("dispatched", None),
+            ("result", "failed"),
+        ]
+        assert all("SENTINEL-PROPOSAL-TITLE" not in r["summary"] for r in audit_rows)
+
+    asyncio.run(within(check()))
+
+
+def test_activity_privacy_projection_and_real_ingest():
+    from nm_svc_activity import store as activity_store
+    from nm_svc_activity.app import app as activity_app
+
+    async def prepare():
+        main, service, *_ = await setup()
+        empty = await main.enqueue(web_event("privacy-empty-review"))
+        await running(main, empty.id)
+        empty_batch = await call_propose(service, [])
+        await main.transition(empty.id, "completed", "completed")
+        corr = await _record_corr(
+            main,
+            "priv.one",
+            severity="high",
+            summary="SENTINEL-PRIVATE-SUMMARY embarrassing mistake",
+            expected="SENTINEL-PRIVATE-EXPECTED personal preference",
+            raw_text="SENTINEL-RAW-TRANSCRIPT private chat text",
+        )
+        ev = await main.enqueue(web_event("privacy-review"))
+        await running(main, ev.id)
+        batch = await call_propose(
+            service,
+            [
+                draft(
+                    [corr.public_id],
+                    target_name="SENTINEL-TARGET-NAME",
+                    title="SENTINEL-PROPOSAL-PROSE-TITLE",
+                    rationale="SENTINEL-RATIONALE-PROSE",
+                    before_document="SENTINEL-BEFORE-DOC",
+                    after_document="SENTINEL-AFTER-DOC",
+                )
+            ],
+            summary="SENTINEL-BATCH-PROSE-SUMMARY",
+        )
+        return (
+            improvements.get_batch(batch["id"]),
+            improvements.get_batch(empty_batch["id"]),
+            ev.id,
+        )
+
+    batch, empty_batch, event_id = asyncio.run(within(prepare()))
+
+    event = improvements.batch_activity_event(batch)
+    assert event["source"] == "agent"
+    assert event["kind"] == "improvement_batch_ready"
+    assert event["external_id"] == "improvement_batch_ready:BAT-002"
+    assert event["extra"]["batch_id"] == "BAT-002"
+    assert event["extra"]["slot"] == f"on-demand-{event_id}"
+    assert event["extra"]["proposal_ids"] == "IMP-001"
+    assert event["extra"]["target_kinds"] == "skill"
+    assert "target_names" not in event["extra"]
+    assert event["extra"]["states"] == "pending"
+    assert event["extra"]["activity_event_id"] is None
+    assert event["extra"]["watch_hit_id"] is None
+    assert event["extra"]["main_event_id"] == event_id
+
+    # Real activity ingest accepts both populated and 0-proposal batches and dedupes retries.
+    empty_event = improvements.batch_activity_event(empty_batch)
+    assert empty_event["extra"]["proposal_count"] == 0
+    assert empty_event["extra"]["delivery_state"] == "silent"
+
+    activity_store.initialize()
+    with closing(TestClient(activity_app)) as client:
+        first = client.post("/activity/api/events", json=event)
+        again = client.post("/activity/api/events", json=event)
+        assert first.status_code == again.status_code == 200
+        assert first.json()["created"] is True
+        assert again.json() == {"id": first.json()["id"], "created": False}
+        empty_resp = client.post("/activity/api/events", json=empty_event)
+        assert empty_resp.status_code == 200 and empty_resp.json()["created"] is True
+        stored = activity_store.get_event(first.json()["id"])
+
+    serialized = json.dumps(stored)
+    for sentinel in (
+        "SENTINEL-TARGET-NAME",
+        "SENTINEL-PRIVATE-SUMMARY",
+        "SENTINEL-PRIVATE-EXPECTED",
+        "SENTINEL-RAW-TRANSCRIPT",
+        "SENTINEL-PROPOSAL-PROSE-TITLE",
+        "SENTINEL-RATIONALE-PROSE",
+        "SENTINEL-BEFORE-DOC",
+        "SENTINEL-AFTER-DOC",
+        "SENTINEL-BATCH-PROSE-SUMMARY",
+    ):
+        assert sentinel not in serialized
+
+
+class _StoreActivity:
+    """In-process adapter exposing the real activity SQLite store to watch_runner."""
+
+    def __init__(self):
+        from nm_svc_activity import store as activity_store
+
+        self._store = activity_store
+        self._store.initialize()
+
+    def ingest(self, payload: dict) -> int:
+        from nm_svc_activity.model import Event, utc_timestamp
+
+        event = Event(
+            payload["source"],
+            payload["kind"],
+            payload["title"],
+            payload.get("url"),
+            None,
+            None,
+            utc_timestamp(datetime.fromisoformat(payload["occurred_at"])),
+            payload["external_id"],
+            payload["extra"],
+        )
+        event_id, _created = self._store.ingest_event(event)
+        return event_id
+
+    async def newest(self) -> int:
+        page = self._store.list_events(
+            source=None, kinds=set(), q=None, before=None, after=0, limit=200
+        )["events"]
+        return int(page[-1]["id"]) if page else 0
+
+    async def after(self, cursor: int, limit: int) -> list[dict]:
+        return self._store.list_events(
+            source=None, kinds=set(), q=None, before=None, after=cursor, limit=limit
+        )["events"]
+
+
+async def _fail_if_judge_called(*_args, **_kwargs):
+    raise AssertionError("watcher judge must never run for improvement-review")
+
+
+def test_watcher_to_batch_trace_stable_dedupe_and_no_recursion(monkeypatch):
+    monkeypatch.setenv("NM_TZ", "America/Toronto")
+
+    async def check():
+        main, service, _adapter, _linq, _clock = await setup()
+        watchers.initialize()
+        automations.initialize()
+        automations.install_builtins()
+        activity = _StoreActivity()
+        c1 = await _record_corr(main, "watch.one", severity="high")
+
+        runner = watch_runner.Runner(
+            activity,
+            watch_runner.host_events(main.enqueue_host_event),
+            _fail_if_judge_called,
+        )
+        # First poll initializes cursor at 0.
+        assert await runner.poll() == 0
+
+        # Emit Monday 09:00 local schedule event.
+        schedule_event = automations.improvement_review_event(
+            datetime.fromisoformat("2026-12-21T09:00:00-05:00")
+        )
+        activity_id = activity.ingest(schedule_event)
+        assert await runner.poll() == 1
+
+        # Built-in watcher recorded one delivered hit with stable external_id.
+        review_watcher = next(
+            w for w in watchers.list_watchers() if w["name"] == "improvement-review"
+        )
+        hit_list = watchers.hits(review_watcher["id"])
+        assert len(hit_list) == 1
+        hit = hit_list[0]
+        assert hit["outcome"] == "delivered"
+        assert hit["activity_id"] == activity_id
+        assert hit["external_id"] == "improvement-review:2026-W52"
+        assert hit["main_event_id"] is not None
+
+        # Claim the delivered host event and call improvement.propose with NO slot/trigger_kind.
+        delivery = await main.claim_next()
+        assert delivery.id == hit["main_event_id"]
+        await main.transition(delivery.id, "running")
+
+        # Emit activity directly into our in-process activity store.
+        monkeypatch.setattr(automations, "emit_activity_event", activity.ingest)
+        batch = await call_propose(service, [draft([c1.public_id])])
+        assert batch["created"] is True
+        assert batch["slot"] == "2026-W52"
+        assert batch["trigger_kind"] == "scheduled"
+        assert batch["activity_event_id"] == activity_id
+        assert batch["watch_hit_id"] == hit["id"]
+        assert batch["main_event_id"] == delivery.id
+
+        # Emitted agent/improvement_batch_ready event does NOT recursively trigger watcher.
+        assert await runner.poll() == 1
+        assert len(watchers.hits(review_watcher["id"])) == 1
+
+        # Re-emitting same weekly slot dedupes at activity and produces zero new hits.
+        assert activity.ingest(schedule_event) == activity_id
+        assert await runner.poll() == 0
+        assert len(watchers.hits(review_watcher["id"])) == 1
+
+    asyncio.run(within(check()))
+
+
+@pytest.mark.parametrize("outcome", ["refused_admission", "delivery_failed"])
+def test_delivery_failure_makes_one_attempt_and_leaves_evidence_pending(
+    monkeypatch, outcome
+):
+    monkeypatch.setenv("NM_TZ", "America/Toronto")
+
+    async def check():
+        main, _service, _adapter, _linq, _clock = await setup()
+        watchers.initialize()
+        automations.initialize()
+        automations.install_builtins()
+        activity = _StoreActivity()
+        c1 = await _record_corr(main, "fail.one", severity="high")
+        c2 = await _record_corr(main, "fail.two", severity="medium")
+
+        attempts = []
+
+        async def reject_enqueue(kind, payload, dedupe_key):
+            attempts.append((kind, payload, dedupe_key))
+            if outcome == "delivery_failed":
+                raise ValueError("test enqueue failure")
+            return await main.enqueue_host_event(kind, payload, dedupe_key)
+
+        assert (
+            await main.enqueue_host_event("fixture", {}, "consume-host-share")
+        ).state == "accepted"
+        monkeypatch.setattr("nm_svc_agent.main_thread.HOST_EVENT_LIMIT", 1)
+        runner = watch_runner.Runner(
+            activity, watch_runner.host_events(reject_enqueue), _fail_if_judge_called
+        )
+        assert await runner.poll() == 0
+
+        activity.ingest(
+            automations.improvement_review_event(
+                datetime.fromisoformat("2026-12-21T09:00:00-05:00")
+            )
+        )
+        assert await runner.poll() == 1
+        # Second poll makes ZERO retry attempts (one delivery attempt only).
+        assert await runner.poll() == 0
+        assert len(attempts) == 1
+
+        review_watcher = next(
+            w for w in watchers.list_watchers() if w["name"] == "improvement-review"
+        )
+        [hit] = watchers.hits(review_watcher["id"])
+        assert hit["outcome"] == outcome
+        assert hit["detail"] == (
+            "host_event_limit"
+            if outcome == "refused_admission"
+            else "test enqueue failure"
+        )
+        assert hit["main_event_id"] is None
+
+        # Zero batches created; all evidence corrections remain pending for next week.
+        assert improvements.list_batches()["batches"] == []
+        assert improvements.get_correction(c1.public_id).state == "pending"
+        assert improvements.get_correction(c2.public_id).state == "pending"
+
+    asyncio.run(within(check()))
+
+
+def test_restart_and_retry_preserve_dedupe_and_immutability(monkeypatch):
+    monkeypatch.setenv("NM_TZ", "America/Toronto")
+
+    async def check():
+        main, _service, _adapter, _linq, _clock = await setup()
+        watchers.initialize()
+        automations.initialize()
+        automations.install_builtins()
+        activity = _StoreActivity()
+        c1 = await _record_corr(main, "restart.one", severity="high")
+
+        runner = watch_runner.Runner(
+            activity,
+            watch_runner.host_events(main.enqueue_host_event),
+            _fail_if_judge_called,
+        )
+        assert await runner.poll() == 0
+        activity.ingest(
+            automations.improvement_review_event(
+                datetime.fromisoformat("2026-12-21T09:00:00-05:00")
+            )
+        )
+
+        # Simulate crash AFTER MainThread.enqueue_host_event succeeded, BEFORE watch_hits commit.
+        real_commit = watchers.commit
+
+        def crash_commit(hits, activity_id=None):
+            if hits:
+                raise RuntimeError("simulated crash before hit commit")
+            return real_commit(hits, activity_id)
+
+        monkeypatch.setattr(watchers, "commit", crash_commit)
+        with pytest.raises(RuntimeError, match="simulated crash"):
+            await runner.poll()
+
+        # Simulate full service restart: reopen MainThread, re-run initializers, poll again.
+        monkeypatch.setattr(watchers, "commit", real_commit)
+        improvements.initialize()
+        watchers.initialize()
+        automations.initialize()
+        automations.install_builtins()
+        reopened = await MainThread.open()
+        restarted_runner = watch_runner.Runner(
+            activity,
+            watch_runner.host_events(reopened.enqueue_host_event),
+            _fail_if_judge_called,
+        )
+        # The queued event may run before the hit recording resumes.
+        delivery = await reopened.claim_next()
+        await reopened.transition(delivery.id, "running")
+        first = improvements.prepare_batch(
+            [draft([c1.public_id])], await reopened.active()
+        )
+        assert first["watch_hit_id"] is None
+
+        assert await restarted_runner.poll() == 1
+        host_events = rows("SELECT id FROM main_thread_events WHERE channel='host'")
+        assert host_events == [{"id": delivery.id}]
+        review_watcher = next(
+            w for w in watchers.list_watchers() if w["name"] == "improvement-review"
+        )
+        [hit] = watchers.hits(review_watcher["id"])
+        assert hit["main_event_id"] == delivery.id
+        assert improvements.get_batch(first["id"])["watch_hit_id"] == hit["id"]
+
+        improvements.initialize()
+        reopened2 = await MainThread.open()
+        retry = improvements.prepare_batch(
+            [draft([c1.public_id], title="Different retry title")],
+            await reopened2.active(),
+        )
+        assert first["created"] is True and retry["created"] is False
+        assert retry["id"] == first["id"]
+        assert retry["items"] == first["items"]
+        assert (
+            improvements.get_proposal(first["items"][0]["proposal_id"])["title"]
+            == "Check reviewed head before merge"
+        )
+
+    asyncio.run(within(check()))
+
+
+def test_no_direct_message_or_application_side_effects(monkeypatch):
+    from nm_svc_agent.main_api import router
+
+    monkeypatch.setenv("NM_AGENT_IMESSAGE_ENABLED", "true")
+    monkeypatch.setenv("NM_TZ", "America/Toronto")
+
+    async def check():
+        clock = Clock()
+        main, service, adapter, linq, _ = await setup(clock=clock)
+        watchers.initialize()
+        automations.initialize()
+        automations.install_builtins()
+        activity = _StoreActivity()
+        c1 = await _record_corr(main, "sidefx.one", severity="high")
+
+        # 1. Schedule + watcher delivery sends ZERO texts directly.
+        runner = watch_runner.Runner(
+            activity,
+            watch_runner.host_events(main.enqueue_host_event),
+            _fail_if_judge_called,
+        )
+        await runner.poll()
+        activity.ingest(
+            automations.improvement_review_event(
+                datetime.fromisoformat("2026-12-21T09:00:00-05:00")
+            )
+        )
+        await runner.poll()
+        await drain(adapter, clock)
+        assert linq.texts() == []
+        assert rows("SELECT * FROM main_thread_messages") == []
+        assert rows("SELECT * FROM main_thread_outbound") == []
+
+        # 2. improvement.propose with actionable proposal sends ZERO texts and applies NOTHING.
+        delivery = await main.claim_next()
+        await main.transition(delivery.id, "running")
+        monkeypatch.setattr(automations, "emit_activity_event", activity.ingest)
+        batch = await call_propose(service, [draft([c1.public_id])])
+        await drain(adapter, clock)
+        assert linq.texts() == []
+        assert rows("SELECT * FROM main_thread_messages") == []
+        assert batch["delivery_state"] == "pending"
+        assert batch["items"][0]["state"] == "pending"
+        assert batch["items"][0]["approval_command"] == "approve IMP-001 r1"
+
+        # 3. Only explicit message() texts the operator, and links delivery_message_id.
+        digest = batch["message_text"]
+        assert (
+            digest
+            == "self-improvement review: BAT-001\napprove IMP-001 r1\nfull details are in agent improvements."
+        )
+        msg_receipt = await runner_for_writes(service)._mutate(
+            message_tool.prepare({"text": digest}), ["h"]
+        )
+        await drain(adapter, clock)
+        assert linq.texts() == [digest]
+        updated = improvements.get_batch(batch["id"])
+        assert updated is not None
+        assert updated["delivery_state"] == "sent"
+        assert updated["delivery_message_id"] == msg_receipt["id"]
+        await main.transition(delivery.id, "completed", "completed")
+
+        # 4. Zero-proposal review records silent batch and sends ZERO phone texts.
+        ev_silent = await main.enqueue(web_event("silent-review"))
+        await running(main, ev_silent.id)
+        silent = await call_propose(service, [])
+        await drain(adapter, clock)
+        assert silent["delivery_state"] == "silent"
+        assert silent["actionable_count"] == 0
+        assert silent["items"] == []
+        assert linq.texts() == [digest]  # unchanged
+
+    asyncio.run(within(check()))
+
+    # 5. No approval/rollback/apply MCP actions or HTTP mutation routes exist in S3.
+    for forbidden in (
+        "improvement.approve",
+        "improvement.rollback",
+        "improvement.dismiss",
+        "improvement.merge_result",
+    ):
+        assert forbidden not in ACTIONS
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        assert client.post("/agent/api/improvements/batches", json={}).status_code in (
+            404,
+            405,
+        )
+        assert client.post(
+            "/agent/api/improvements/proposals/IMP-001/approve", json={}
+        ).status_code in (404, 405)
+        assert client.post(
+            "/agent/api/improvements/proposals/IMP-001/rollback", json={}
+        ).status_code in (404, 405)
+
+
+def test_propose_rejects_omitted_higher_priority_eligible_correction():
+    """Requirement A: host-owned selection across the full eligible ledger rejects
+    any submission that omits a higher-priority eligible correction, writing nothing."""
+
+    async def check():
+        main, service, _adapter, _linq, _clock = await setup()
+        t0 = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
+        c_crit = await _record_corr(
+            main, "reqa.crit", source="operator_correction", severity="critical", at=t0
+        )
+        c_low = await _record_corr(
+            main,
+            "reqa.low",
+            source="operator_correction",
+            severity="low",
+            at=t0 + timedelta(hours=1),
+        )
+        ev = await main.enqueue(web_event("reqa-review"))
+        await running(main, ev.id)
+
+        # Model omits eligible confirmed critical correction and submits only confirmed low.
+        res = await call_propose(
+            service, [draft([c_low.public_id], target_name="only-low-omits-crit")]
+        )
+        assert res.get("error") == "invalid_selection", res
+        for table in (
+            "improvement_batches",
+            "improvement_batch_items",
+            "improvement_proposals",
+            "improvement_proposal_revisions",
+            "improvement_proposal_evidence",
+            "improvement_transitions",
+        ):
+            assert rows(f"SELECT * FROM {table}") == [], table
+        assert improvements.get_correction(c_crit.public_id).state == "pending"
+        assert improvements.get_correction(c_low.public_id).state == "pending"
+
+        # Submitting empty proposals when eligible corrections exist is also refused.
+        empty_res = await call_propose(service, [])
+        assert empty_res.get("error") == "invalid_selection", empty_res
+        assert rows("SELECT * FROM improvement_batches") == []
+
+    asyncio.run(within(check()))
+
+
+def test_propose_schema_forbids_slot_and_trigger_kind_and_enforces_single_batch_per_event():
+    """Requirement B: public schema forbids slot and trigger_kind; host derives
+    one exact batch per active event and duplicate retry returns the same batch."""
+    tools = Tools({m.name: m for m in discover(REPO_ROOT)})
+    dispatched = []
+
+    async def mutate(validated, headers):
+        dispatched.append(validated.name)
+        return {"ok": True}
+
+    headers = tools.begin_main("c", mutate)[0]["headers"]
+    app = FastAPI()
+    app.post(MCP_PATH)(tools.endpoint)
+    with TestClient(app, headers=headers) as client:
+        is_err, desc = mcp_call(client, NM_DESCRIBE, {"name": PROPOSE})
+        assert is_err is False
+        props = set(desc["params_schema"]["properties"].keys())
+        assert "slot" not in props
+        assert "trigger_kind" not in props
+        assert props == {"summary", "proposals"}
+        for forbidden in (
+            {"slot": "2026-W52"},
+            {"slot": "on-demand-custom"},
+            {"trigger_kind": "scheduled"},
+            {"trigger_kind": "on_demand"},
+            {"trigger_kind": "urgent"},
+            {"activity_event_id": 1},
+            {"watch_hit_id": 1},
+            {"main_event_id": "forged"},
+            {"delivery_state": "sent"},
+            {"delivery_message_id": "msg-1"},
+        ):
+            is_err, body = mcp_call(
+                client,
+                NM_WRITE,
+                {"action": PROPOSE, "params": {"proposals": []} | forbidden},
+            )
+            assert is_err is True and body["error"]["code"] == "invalid_params", (
+                forbidden,
+                body,
+            )
+    assert dispatched == []
+
+    async def check():
+        main, service, _adapter, _linq, _clock = await setup()
+        c1 = await _record_corr(main, "reqb.one", severity="high")
+        ev = await main.enqueue(web_event("reqb-review"))
+        await running(main, ev.id)
+
+        first = await call_propose(
+            service, [draft([c1.public_id], target_name="single-target")]
+        )
+        assert first["created"] is True
+        assert first["slot"] == f"on-demand-{ev.id}"
+        assert first["trigger_kind"] == "on_demand"
+        assert first["main_event_id"] == ev.id
+
+        # Duplicate retry during same active event returns the exact same batch; zero second batch.
+        retry = await call_propose(
+            service, [draft([c1.public_id], target_name="single-target")]
+        )
+        assert retry["created"] is False
+        assert retry["id"] == first["id"]
+        assert retry["items"] == first["items"]
+        assert len(rows("SELECT * FROM improvement_batches")) == 1
+
+        # Database level enforces at most one batch per non-null main_event_id.
+        with closing(connect("agent")) as db, pytest.raises(sqlite3.IntegrityError):
+            db.execute(
+                """INSERT INTO improvement_batches (
+                    public_id, slot, trigger_kind, main_event_id,
+                    delivery_state, summary, created_at
+                ) VALUES ('BAT-999', 'other-slot', 'on_demand', ?, 'pending', '', ?)""",
+                (ev.id, "2026-12-21T12:00:00.000000+00:00"),
+            )
+
+    asyncio.run(within(check()))
+
+
+@pytest.mark.parametrize(
+    "end_mode",
+    ["completed_no_message", "message_refused", "turn_error", "restart_interrupted"],
+)
+def test_review_turn_without_message_finalizes_batch_and_restores_selected_evidence(
+    end_mode, monkeypatch
+):
+    """Requirement C: when a review turn ends without a successful message (completed
+    silently, refused message, or error), the production turn-completion seam atomically
+    finalizes the exact batch, moves its proposals to a terminal state via append-only
+    transitions, and restores selected corrections to pending eligibility."""
+    monkeypatch.delenv("NM_AGENT_IMESSAGE_ENABLED", raising=False)
+
+    async def check():
+        main, service, _adapter, _linq, _clock = await setup()
+        c1 = await _record_corr(main, f"reqc.{end_mode}", severity="high")
+        ev = await main.enqueue(web_event(f"reqc-{end_mode}"))
+        await running(main, ev.id)
+
+        batch = await call_propose(
+            service, [draft([c1.public_id], target_name=f"target-{end_mode}")]
+        )
+        assert batch["created"] is True
+        assert batch["delivery_state"] == "pending"
+        proposal_id = batch["items"][0]["proposal_id"]
+        assert improvements.get_correction(c1.public_id).state == "linked"
+
+        if end_mode == "message_refused":
+            refused = await runner_for_writes(service)._mutate(
+                message_tool.prepare({"text": "digest"}), ["h"]
+            )
+            assert refused == {"error": "imessage_disabled"}
+            await project(main, ev.id, [("r1", "could not text")], [])
+        elif end_mode == "completed_no_message":
+            await project(main, ev.id, [("r1", "done without texting")], [])
+        else:
+            delivery_id = rows(
+                "SELECT delivery_id FROM main_thread_events WHERE id=?", (ev.id,)
+            )[0]["delivery_id"]
+            terminal = "interrupted" if end_mode == "restart_interrupted" else "error"
+            turn = ReplayTurn(f"t-{ev.id}", terminal, delivery_id, [])
+            if terminal == "interrupted":
+                main = await MainThread.open()
+            await main.project("root", None, [turn], turn.id)
+
+        # Exact batch finalized terminal; proposal moved terminal via append-only transition;
+        # selected correction restored to pending and eligible for the next review.
+        after_batch = improvements.get_batch(batch["id"])
+        assert after_batch is not None
+        assert after_batch["delivery_state"] == "failed"
+        assert after_batch["delivery_message_id"] is None
+
+        after_prop = improvements.get_proposal(proposal_id)
+        assert after_prop is not None
+        assert after_prop["state"] in improvements.TERMINAL_PROPOSAL_STATES
+        assert after_prop["state"] == "failed"
+        assert len(after_prop["transitions"]) == 2
+        assert after_prop["transitions"][-1]["from_state"] == "pending"
+        assert after_prop["transitions"][-1]["to_state"] == "failed"
+        assert after_prop["transitions"][-1]["actor"] == "system"
+        assert after_prop["transitions"][-1]["result"] == "failed"
+
+        after_corr = improvements.get_correction(c1.public_id)
+        assert after_corr is not None
+        assert after_corr.state == "pending"
+        assert after_corr.terminal_at is None
+        review = improvements.prepare_review()
+        assert [g["class_key"] for g in review["groups"]] == [f"reqc.{end_mode}"]
+
+        # Restart + duplicate identical terminal notification is idempotent; conflicting replay refused.
+        improvements.initialize()
+        reopened = await MainThread.open()
+        state, reason = {
+            "turn_error": ("failed", "error"),
+            "restart_interrupted": ("failed", "interrupted"),
+        }.get(end_mode, ("completed", "completed"))
+        await reopened.transition(ev.id, state, reason)
+        assert improvements.get_batch(batch["id"]) == after_batch
+        assert len(improvements.get_proposal(proposal_id)["transitions"]) == 2
+        with pytest.raises(ThreadInvariant):
+            await reopened.transition(ev.id, "cancelled", "disconnect")
+        assert improvements.get_batch(batch["id"]) == after_batch
+
+        # Next review turn picks up the restored correction cleanly.
+        stub_admission(reopened)
+        service.thread = reopened
+        ev2 = await reopened.enqueue(web_event(f"reqc-next-{end_mode}"))
+        await running(reopened, ev2.id)
+        next_batch = await call_propose(
+            service, [draft([c1.public_id], target_name=f"target-retry-{end_mode}")]
+        )
+        assert next_batch["created"] is True
+        assert next_batch["id"] != batch["id"]
+        assert next_batch["items"][0]["proposal_id"] != proposal_id
+
+    asyncio.run(within(check()))
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "success",
+        "publish_failure",
+        "message_finalize_failure",
+        "terminal_finalize_failure",
+        "cancel_message",
+    ],
+)
+def test_review_delivery_transaction_matrix(case, monkeypatch, caplog):
+    monkeypatch.setenv("NM_AGENT_IMESSAGE_ENABLED", "true")
+    private = "fixture-private-candidate"
+    published = []
+
+    def publish(payload):
+        published.append(payload)
+        if case == "publish_failure":
+            raise RuntimeError(private)
+
+    monkeypatch.setattr(automations, "emit_activity_event", publish)
+
+    async def check():
+        main, service, adapter, linq, clock = await setup()
+        old_ev = await main.enqueue(web_event("other-batch"))
+        await running(main, old_ev.id)
+        old = await call_propose(service, [])
+        await main.transition(old_ev.id, "completed", "completed")
+        old_view = improvements.get_batch(old["id"])
+        corr = await _record_corr(main, "matrix.one", summary=private)
+        ev = await main.enqueue(web_event("matrix-review"))
+        await running(main, ev.id)
+        proposals = [
+            draft([corr.public_id], target_name=private, after_document=private)
+        ]
+        batch = await call_propose(service, proposals, summary=private)
+        assert batch["created"] and batch["delivery_state"] == "pending"
+        assert (await call_propose(service, proposals))["created"] is False
+        assert (await call_propose(service, []))["error"] == "invalid_selection"
+        runner = runner_for_writes(service)
+        digest = batch["message_text"]
+        send = message_tool.prepare({"text": digest})
+        refused = await runner._mutate(message_tool.prepare({"text": private}), ["h"])
+        assert refused == {"error": "review_message_refused"}
+        assert rows("SELECT * FROM main_thread_messages") == []
+        if case == "cancel_message":
+            real_add = main.add_message
+            entered = asyncio.Event()
+
+            async def hold_add(*args, **kwargs):
+                entered.set()
+                await asyncio.wait_for(asyncio.Future(), 3)
+                return await real_add(*args, **kwargs)
+
+            with monkeypatch.context() as mp:
+                mp.setattr(main, "add_message", hold_add)
+                task = asyncio.create_task(runner._mutate(send, ["h"]))
+                try:
+                    await asyncio.wait_for(entered.wait(), 2)
+                finally:
+                    task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await asyncio.wait_for(task, 2)
+        elif case in ("message_finalize_failure", "terminal_finalize_failure"):
+            with closing(connect("agent")) as db, db:
+                db.execute("""CREATE TRIGGER fail_finalize BEFORE UPDATE OF delivery_state ON improvement_batches
+                              BEGIN SELECT RAISE(ABORT, 'test finalizer failure'); END""")
+            try:
+                with pytest.raises(
+                    sqlite3.IntegrityError, match="test finalizer failure"
+                ):
+                    if case == "message_finalize_failure":
+                        await runner._mutate(send, ["h"])
+                    else:
+                        await main.transition(ev.id, "completed", "completed")
+                assert (await main.active()).id == ev.id
+                assert (
+                    improvements.get_batch(batch["id"])["delivery_state"] == "pending"
+                )
+                assert improvements.get_correction(corr.public_id).state == "linked"
+                assert (
+                    len(
+                        improvements.get_proposal(batch["items"][0]["proposal_id"])[
+                            "transitions"
+                        ]
+                    )
+                    == 1
+                )
+            finally:
+                with closing(connect("agent")) as db, db:
+                    db.execute("DROP TRIGGER fail_finalize")
+        else:
+            receipt = await runner._mutate(send, ["h"])
+            assert rows("SELECT id,event_id,text FROM main_thread_messages") == [
+                {"id": receipt["id"], "event_id": ev.id, "text": digest}
+            ]
+            assert (
+                improvements.get_batch(batch["id"])["delivery_message_id"]
+                == receipt["id"]
+            )
+            assert await runner._mutate(send, ["h"]) == {
+                "error": "review_message_refused"
+            }
+
+        sent = case in ("success", "publish_failure")
+        reopened = await MainThread.open()
+        await reopened.transition(ev.id, "completed", "completed")
+        result = improvements.get_batch(batch["id"])
+        await reopened.transition(ev.id, "completed", "completed")
+        assert improvements.get_batch(batch["id"]) == result
+        assert result["delivery_state"] == ("sent" if sent else "failed")
+        assert improvements.get_correction(corr.public_id).state == (
+            "linked" if sent else "pending"
+        )
+        assert improvements.get_batch(old["id"]) == old_view
+        assert len(rows("SELECT * FROM main_thread_messages")) == int(sent)
+        await drain(adapter, clock)
+        assert linq.texts() == ([digest] if sent else [])
+        assert len(published) == 2
+        assert private not in json.dumps(
+            published + linq.texts() + rows("SELECT summary FROM audit_events")
+        )
+        assert private not in caplog.text
+
+    asyncio.run(within(check()))
+
+
+def test_cancel_after_review_host_enqueue_replays_one_event_and_one_hit(monkeypatch):
+    async def check():
+        main, _, *_ = await setup()
+        watchers.initialize()
+        automations.initialize()
+        automations.install_builtins()
+        activity = _StoreActivity()
+        enqueued = asyncio.Event()
+
+        async def pause_after_enqueue(kind, payload, key):
+            receipt = await main.enqueue_host_event(kind, payload, key)
+            assert receipt.state == "accepted"
+            enqueued.set()
+            await asyncio.wait_for(asyncio.Future(), 3)
+            return receipt
+
+        runner = watch_runner.Runner(
+            activity,
+            watch_runner.host_events(pause_after_enqueue),
+            _fail_if_judge_called,
+        )
+        assert await runner.poll() == 0
+        event = automations.improvement_review_event(
+            datetime.fromisoformat("2026-12-21T09:00:00+00:00")
+        )
+        private = "fixture-private-schedule-body"
+        event |= {"title": private, "extra": {"text": private}}
+        activity_id = activity.ingest(event)
+        task = asyncio.create_task(runner.poll())
+        try:
+            await asyncio.wait_for(enqueued.wait(), 2)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 2)
+        [accepted] = rows(
+            "SELECT id,context FROM main_thread_events WHERE channel='host'"
+        )
+        assert private not in accepted["context"]
+        assert rows("SELECT * FROM watch_hits") == []
+        assert rows("SELECT * FROM improvement_batches") == []
+        reopened = await MainThread.open()
+        runner = watch_runner.Runner(
+            activity,
+            watch_runner.host_events(reopened.enqueue_host_event),
+            _fail_if_judge_called,
+        )
+        assert await runner.poll() == 1
+        assert await runner.poll() == 0
+        assert rows(
+            "SELECT id, context FROM main_thread_events WHERE channel='host'"
+        ) == [accepted]
+        [hit] = watchers.hits()
+        assert (
+            hit["main_event_id"] == accepted["id"] and hit["activity_id"] == activity_id
+        )
+        assert private not in json.dumps(hit)
+
+    monkeypatch.setenv("NM_TZ", "UTC")
+    asyncio.run(within(check()))

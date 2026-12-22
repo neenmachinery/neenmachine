@@ -1,5 +1,6 @@
-"""Agent automations: the morning-brief schedule, account usage alerts, and the
-built-in watchers that hand them (and failure events) to the main thread.
+"""Agent automations: the morning-brief schedule, weekly self-improvement review
+schedule, account usage alerts, and the built-in watchers that hand them (and
+failure events) to the main thread.
 
 Producers only append activity events over loopback (`POST
 /activity/api/events`); the activity stream's `UNIQUE(source, external_id)` is
@@ -25,7 +26,8 @@ from .upstream import request
 _LOG = logging.getLogger("nm_core.agent.automations")
 
 BRIEF = "morning-brief"
-# A missed brief is emitted at startup only before this local hour.
+IMPROVEMENT_REVIEW = "improvement-review"
+# A missed brief or weekly review is emitted at startup only before this local hour.
 CATCH_UP_BEFORE = 12
 # Highest first: one usage reading emits only the highest threshold it reached.
 THRESHOLDS = (95, 80)
@@ -80,6 +82,10 @@ BUILTINS = (
         "name": "failure-alerts-accounts",
         "filter": {"source": "agent", "kinds": ["account_low"]},
     },
+    {
+        "name": IMPROVEMENT_REVIEW,
+        "filter": {"source": "schedule", "kinds": [IMPROVEMENT_REVIEW]},
+    },
 )
 
 _SCHEMA = (
@@ -106,29 +112,56 @@ def _manifests():
     return {m.name: m for m in discover(REPO_ROOT)}
 
 
-def _ingest(event) -> bool:
-    """Append one activity event; True when it is new, False for a duplicate."""
+def _ingest_event(event) -> tuple[int, bool]:
+    """Append one activity event; return `(event_id, created)`."""
     activity = _manifests().get("activity")
     if activity is None:
         raise SafeError("no activity service")
     status, body = request(activity, "POST", "/events", event)
-    if not 200 <= status < 300 or not isinstance(body.get("created"), bool):
+    if (
+        not 200 <= status < 300
+        or type(body.get("id")) is not int
+        or not isinstance(body.get("created"), bool)
+    ):
         raise SafeError(f"activity ingest answered HTTP {status}")
-    return body["created"]
+    return body["id"], body["created"]
 
 
-# Morning brief.
+def _ingest(event) -> bool:
+    """Append one activity event; True when it is new, False for a duplicate."""
+    return _ingest_event(event)[1]
+
+
+def emit_activity_event(event) -> int | None:
+    """Best-effort metadata-only activity ingest; returns event id or None."""
+    try:
+        event_id, _created = _ingest_event(event)
+        return event_id
+    except Exception as exc:  # noqa: BLE001 - best-effort activity trace
+        _LOG.warning("activity event emit skipped: %s", type(exc).__name__)
+        return None
+
+
+# Morning brief and weekly self-improvement review.
+
+
+def _job_cron(name: str):
+    manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
+    return parse_cron(next(job.cron for job in manifest.schedule if job.name == name))
 
 
 def _brief_cron():
-    manifest = load_manifest(Path(__file__).resolve().parents[2] / "service.toml")
-    return parse_cron(next(job.cron for job in manifest.schedule if job.name == BRIEF))
+    return _job_cron(BRIEF)
 
 
-def last_slot(cron, now: datetime) -> datetime | None:
-    """The latest due time at or before `now` within the last day, local."""
+def _improvement_review_cron():
+    return _job_cron(IMPROVEMENT_REVIEW)
+
+
+def last_slot(cron, now: datetime, *, lookback_days: int = 1) -> datetime | None:
+    """The latest due time at or before `now` within `lookback_days`, local."""
     zone = schedule_zone()
-    slot = cron.next_run(now - timedelta(days=1), tz=zone)
+    slot = cron.next_run(now - timedelta(days=lookback_days), tz=zone)
     if slot > now:
         return None
     while (later := cron.next_run(slot, tz=zone)) <= now:
@@ -169,6 +202,55 @@ def catch_up_brief(now: datetime, *, cron=None, ingest=_ingest) -> bool:
     if slot is None or slot.date() != local.date() or local.hour >= CATCH_UP_BEFORE:
         return False
     return ingest(brief_event(slot))
+
+
+def weekly_slot_id(slot: datetime) -> str:
+    """Stable local ISO-week slot id (`YYYY-Www`) respecting NM_TZ / host zone."""
+    local = slot.astimezone(schedule_zone())
+    iso = local.isocalendar()
+    return f"{iso.year}-W{iso.week:02d}"
+
+
+def improvement_review_event(slot: datetime) -> dict:
+    """Metadata-only `schedule/improvement-review` event for one local-week slot."""
+    local = slot.astimezone(schedule_zone())
+    week_slot = weekly_slot_id(local)
+    at = local.isoformat(timespec="minutes")
+    return {
+        "source": "schedule",
+        "kind": IMPROVEMENT_REVIEW,
+        "title": f"weekly improvement review due ({week_slot})",
+        "occurred_at": local.isoformat(),
+        "external_id": f"{IMPROVEMENT_REVIEW}:{week_slot}",
+        "extra": {
+            "slot": week_slot,
+            "scheduled_at": at,
+            "trigger_kind": "scheduled",
+        },
+    }
+
+
+def emit_improvement_review(now: datetime, *, cron=None, ingest=_ingest) -> bool:
+    """Append the weekly Monday 09:00 local improvement-review event once per week."""
+    slot = last_slot(cron or _improvement_review_cron(), now, lookback_days=8)
+    if slot is None:
+        raise SafeError("improvement review ran outside its schedule")
+    return ingest(improvement_review_event(slot))
+
+
+def improvement_review():
+    """Schedule target: append the weekly improvement-review event due now."""
+    emit_improvement_review(datetime.now(UTC))
+
+
+def catch_up_improvement_review(now: datetime, *, cron=None, ingest=_ingest) -> bool:
+    """Emit Monday's weekly review slot if Monday 09:00 passed before CATCH_UP_BEFORE
+    local. The slot's dedupe key makes this a no-op when it already ran."""
+    slot = last_slot(cron or _improvement_review_cron(), now, lookback_days=8)
+    local = now.astimezone(schedule_zone())
+    if slot is None or slot.date() != local.date() or local.hour >= CATCH_UP_BEFORE:
+        return False
+    return ingest(improvement_review_event(slot))
 
 
 # Account usage.
@@ -346,14 +428,30 @@ def _upgrade(spec, watcher_id) -> None:
 
 
 async def catch_up(stop, *, attempts=5, wait=30.0):
-    """Startup: emit a missed morning brief, retrying while activity starts."""
+    """Startup: emit missed morning-brief or weekly improvement-review slots,
+    retrying while activity starts."""
+    brief_done = False
+    review_done = False
     for _ in range(attempts):
-        try:
-            if await asyncio.to_thread(catch_up_brief, datetime.now(UTC)):
-                _LOG.info("emitted a missed morning brief")
+        now = datetime.now(UTC)
+        if not brief_done:
+            try:
+                if await asyncio.to_thread(catch_up_brief, now):
+                    _LOG.info("emitted a missed morning brief")
+                brief_done = True
+            except Exception as exc:  # noqa: BLE001 - retry; never end the task silently
+                _LOG.warning("morning brief catch-up failed: %s", type(exc).__name__)
+        if not review_done:
+            try:
+                if await asyncio.to_thread(catch_up_improvement_review, now):
+                    _LOG.info("emitted a missed weekly improvement review")
+                review_done = True
+            except Exception as exc:  # noqa: BLE001 - retry; never end the task silently
+                _LOG.warning(
+                    "improvement review catch-up failed: %s", type(exc).__name__
+                )
+        if brief_done and review_done:
             return
-        except Exception as exc:  # noqa: BLE001 - retry; never end the task silently
-            _LOG.warning("morning brief catch-up failed: %s", type(exc).__name__)
         try:
             await asyncio.wait_for(stop.wait(), wait)
             return

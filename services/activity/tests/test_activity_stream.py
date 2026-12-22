@@ -164,6 +164,66 @@ def test_ingest_refuses(client, fields):
     assert client.get(ROUTE, params={"after": 0}).json()["events"] == []
 
 
+def test_ingest_improvement_kinds_allowlisted_and_deduped(client):
+    cases = [
+        (
+            "schedule",
+            "improvement-review",
+            "improvement-review:2026-W52",
+            {"slot": "2026-W52", "trigger_kind": "scheduled"},
+        ),
+        (
+            "agent",
+            "improvement_batch_ready",
+            "improvement_batch_ready:BAT-001",
+            {"batch_id": "BAT-001", "slot": "2026-W52", "proposal_count": 2},
+        ),
+        (
+            "agent",
+            "improvement_applied",
+            "improvement_applied:IMP-001:1",
+            {"proposal_id": "IMP-001", "target_kind": "skill", "state": "applied"},
+        ),
+        (
+            "agent",
+            "improvement_failed",
+            "improvement_failed:IMP-002:1",
+            {"proposal_id": "IMP-002", "target_kind": "code", "state": "failed"},
+        ),
+        (
+            "agent",
+            "improvement_rolled_back",
+            "improvement_rolled_back:IMP-001:2",
+            {"proposal_id": "IMP-001", "target_kind": "skill", "state": "rolled_back"},
+        ),
+    ]
+    for source, kind, external_id, extra in cases:
+        payload = _ingest(
+            source=source,
+            kind=kind,
+            title=f"{kind} metadata",
+            external_id=external_id,
+            extra=extra,
+        )
+        first = client.post(ROUTE, json=payload)
+        again = client.post(ROUTE, json=payload)
+        assert first.status_code == again.status_code == 200
+        assert first.json()["created"] is True
+        assert again.json() == {"id": first.json()["id"], "created": False}
+
+    # Cross-source mismatches and secret-bearing payloads remain rejected.
+    for bad in (
+        {"source": "agent", "kind": "improvement-review"},
+        {"source": "schedule", "kind": "improvement_batch_ready"},
+        {
+            "source": "agent",
+            "kind": "improvement_batch_ready",
+            "extra": {"batch_id": "BAT-999", "leak": "sk-1234567890abcdef1234"},
+        },
+    ):
+        assert client.post(ROUTE, json=_ingest(**bad)).status_code == 422
+
+
 def test_prune_keeps_newest_per_source(data):
     store.initialize()
     old = datetime.now(UTC) - timedelta(days=100)

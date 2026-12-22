@@ -38,6 +38,8 @@ from typing import Annotated, Literal
 from nm_core.db import connect, transaction
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
+from . import improvements
+
 MAX_WATCHERS = 50
 MAX_PATTERN = 200
 # Each matched field value is cut to this many characters.
@@ -619,7 +621,7 @@ def commit(hits, activity_id=None) -> None:
     with closing(connect("agent")) as db, transaction(db, write=True):
         at = now()
         for hit in hits:
-            inserted = db.execute(
+            insert = db.execute(
                 """INSERT OR IGNORE INTO watch_hits
                 (watcher_id,watcher_version,activity_id,source,external_id,judge_json,
                  outcome,detail,main_event_id,created_at,kind,title)
@@ -638,9 +640,17 @@ def commit(hits, activity_id=None) -> None:
                     hit.get("kind"),
                     hit.get("title"),
                 ),
-            ).rowcount
-            if inserted and hit["outcome"] == "delivered" and hit.get("open_key"):
-                _toggle(db, hit)
+            )
+            if insert.rowcount and hit["outcome"] == "delivered":
+                if hit.get("open_key"):
+                    _toggle(db, hit)
+                if (
+                    hit["source"] == "schedule"
+                    and hit.get("kind") == "improvement-review"
+                ):
+                    improvements.attach_review_hit(
+                        db, hit["main_event_id"], hit["activity_id"], insert.lastrowid
+                    )
         if activity_id is not None:
             _advance(db, activity_id)
 

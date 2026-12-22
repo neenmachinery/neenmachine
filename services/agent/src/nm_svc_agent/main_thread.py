@@ -23,6 +23,7 @@ from uuid import uuid4
 from nm_core.agent import EVENT_LIMIT, HOST_EVENT_LIMIT, TOKEN_LIMIT
 from nm_core.db import BUSY_TIMEOUT, DatabaseBusy, connect, transaction
 
+from . import improvements
 from .context import MAX_BYTES, invalid, too_large
 from .conversations import (
     _Database,
@@ -985,7 +986,7 @@ class MainThread:
             lambda db: _enqueue_host(db, kind, payload, dedupe_key), write=True
         )
 
-    async def add_message(self, text, reply_to, attachments) -> str:
+    async def add_message(self, text, reply_to, attachments, *, event_id=None) -> str:
         """Commit one `message`: its text and attachments as outbox rows, in
         one transaction, bound to the event active now (if any) for its
         transcript place. `reply_to` is an event id (`_reply_to`). Returns its
@@ -995,6 +996,9 @@ class MainThread:
         def write(db):
             target = None if reply_to is None else _reply_to(db, reply_to)
             active = _active(db)
+            if event_id is not None and (active is None or active.id != event_id):
+                raise ReplyRefused("no_active_event")
+            improvements.check_review_message(db, active, text, bool(attachments))
             db.execute(
                 """INSERT INTO main_thread_messages(id,text,reply_to,event_id,created_at)
                 VALUES (?,?,?,?,?)""",
@@ -1013,9 +1017,20 @@ class MainThread:
                         fields["size"],
                     ),
                 )
+            if active is not None:
+                improvements.finalize_event_batch(db, active.id, message_id=id)
             return id
 
         return await self._db(write, write=True)
+
+    async def check_message_attachments(self, text, *, event_id):
+        def read(db):
+            active = _active(db)
+            if event_id is not None and (active is None or active.id != event_id):
+                raise ReplyRefused("no_active_event")
+            improvements.check_review_message(db, active, text, True)
+
+        await self._db(read)
 
     async def check_reply_to(self, event_id) -> None:
         """Raise ReplyRefused when `event_id` is no text a message can answer."""
@@ -1565,6 +1580,7 @@ def _transition(db, event, target, reason, requested_by=None):
         (target, event, row[0]),
     )
     if reason:
+        improvements.finalize_event_batch(db, event)
         # The stop's requester outlives its abort request, for replay and readers.
         if requested_by is None and reason in STOP_REASONS:
             requested_by = _stop_requester(db, event)
@@ -1774,6 +1790,13 @@ def _project_turn(db, conversation, session, turn):
                 db, conversation, event["id"], "imessage", FAILURE_NOTICE, "disconnect"
             )
             return
+    if reason in ("completed", "error") and improvements.has_review_batch(
+        db, event["id"]
+    ):
+        # A review batch is a one-attempt digest, not an ordinary missing text
+        # reply. Never enqueue a second turn to deliver it.
+        _transition(db, event["id"], state, reason)
+        return
     if texted and reason in ("completed", "error") and not messaged:
         _transition(db, event["id"], state, reason)
         _remind(db, conversation, event["id"])

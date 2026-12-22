@@ -31,6 +31,7 @@ from . import (
     audit,
     context,
     improvement_tools,
+    improvements,
     media,
     message_tool,
     personal_tools,
@@ -714,7 +715,7 @@ class MainThreadRunner:
 
         await self.thread._db(row("dispatched", validated.summary), write=True)
         if isinstance(validated, message_tool.Message):
-            effect = partial(self._message, validated)
+            effect = partial(self._message, validated, active)
         elif isinstance(validated, tapback.React):
             effect = partial(self._reply_react, validated, active)
         elif isinstance(validated, watch_tools.WatchWrite):
@@ -748,7 +749,7 @@ class MainThreadRunner:
             ),
         )
 
-    async def _message(self, validated):
+    async def _message(self, validated, active=None):
         """message: commit one outbox row (and its files) for the operator now.
 
         Refused, writing nothing, while the iMessage channel is off, for a
@@ -762,11 +763,18 @@ class MainThreadRunner:
         try:
             if params.reply_to is not None:
                 await self.thread.check_reply_to(params.reply_to)
+            event_id = active.id if active else None
+            if params.attachments:
+                await self.thread.check_message_attachments(
+                    params.text, event_id=event_id
+                )
             files = []
             for item in params.attachments:
                 files.append(await asyncio.to_thread(media.store, item))
-            id = await self.thread.add_message(params.text, params.reply_to, files)
-        except ReplyRefused as exc:
+            id = await self.thread.add_message(
+                params.text, params.reply_to, files, event_id=event_id
+            )
+        except (ReplyRefused, improvements.ImprovementError) as exc:
             return {"error": exc.code}
         except media.Refused as exc:
             if exc.code == "outcome_unknown":
