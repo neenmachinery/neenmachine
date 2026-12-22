@@ -92,12 +92,24 @@ def _assert_channel_send_envelope(peer: HeldPeer, channel: str) -> None:
 
 
 def test_provisioned_agents_md_declares_s2_capture_and_keeps_channels_and_relay():
-    """Provisioned AGENTS.md declares the narrowed S2 capture-source contract
-    without adding a host setting, altering # Channels, or contradicting
+    """Provisioned AGENTS.md gates automatic personal capture on verified host
+    and backup volume encryption (S5), declares the narrowed S2 capture-source
+    contract when verified, and never alters # Channels or contradicts
     # Relay front door trusted_assignment command authority."""
-    rendered = provision.settings(8107)
+    from nm_core.storage_encryption import StorageEncryptionStatus, VolumeEncryption
+
+    verified = StorageEncryptionStatus(
+        VolumeEncryption("encrypted", "encrypted"),
+        VolumeEncryption("encrypted", "encrypted"),
+    )
+    rendered = provision.settings(8107, storage_encryption=verified)
     assert set(rendered) == {"settings.toml", "nm_mcp_server", "AGENTS.md"}
     rules = rendered["AGENTS.md"]
+
+    # Without verified volume encryption, provisioning keeps automatic capture off.
+    gated_off = provision.settings(8107)["AGENTS.md"]
+    assert "Automatic personal capture is OFF" in gated_off
+    assert "are the ordinary automatic capture source" not in gated_off
 
     delegate_block = rules.split("Delegate by default:\n", 1)[1].split("\nTools:", 1)[0]
     assert "structured record update" in delegate_block.lower()
