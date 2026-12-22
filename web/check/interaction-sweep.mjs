@@ -676,7 +676,6 @@ async function replayPaletteOverPopup(browser) {
   }
 }
 
-<<<<<<< HEAD
 // Keep the refreshed text search pending after a successful POST, not the POST itself.
 async function replaySlowPublication(browser) {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' })
@@ -726,7 +725,9 @@ async function replaySlowPublication(browser) {
   } finally {
     search.resolve()
     await page.close()
-=======
+  }
+}
+
 function inspectHistoryDialog(dialog) {
   return dialog.evaluate((el) => {
     const box = (node) => {
@@ -878,7 +879,6 @@ async function replayHistoryRestore(browser, browserName) {
   } finally {
     gate.resolve()
     await context.close()
->>>>>>> 1b5de55330abd98602c1f82aa0476e5a3c2b59bf
   }
 }
 
@@ -978,11 +978,8 @@ for (const [browserName, browserType] of browsers) {
     if (process.env.SWEEP_WIDTH_ONLY === '1') continue
 
     for (const pointer of ['fine', 'coarse']) await assertMobileTopBar(browser, browserName, pointer)
-<<<<<<< HEAD
     await replaySlowPublication(browser)
-=======
     await replayHistoryRestore(browser, browserName)
->>>>>>> 1b5de55330abd98602c1f82aa0476e5a3c2b59bf
     await replayEmptySearchRetry(browser)
     await replayPopupTab(browser, browserName === 'webkit' ? 'Alt+Tab' : 'Tab')
     await replayPaletteOverPopup(browser)
