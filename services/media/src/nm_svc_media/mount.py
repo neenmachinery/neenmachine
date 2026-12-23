@@ -39,7 +39,7 @@ _DISKUTIL_PATH = "/usr/sbin/diskutil"
 _DISKUTIL_TIMEOUT_SECONDS = 10.0
 _MAX_DISKUTIL_BYTES = 2 * 1024 * 1024
 _SUBPROCESS_ENV = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"}
-_BOOT_VOLUME_FLAGS: tuple[str, ...] = ("Bootable", "SystemImage", "OSInternalMedia")
+_BOOT_VOLUME_FLAGS: tuple[str, ...] = ("SystemImage", "OSInternalMedia")
 _READ_ONLY_FLAGS: tuple[str, ...] = ("WritableVolume", "Writable")
 
 _O_OPEN_DIR = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
