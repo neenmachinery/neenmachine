@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { CheckMenu, Checkbox, Combobox, Menu, MultiSelect, RadioGroup, Select, Tooltip, TooltipGroup, type ChoiceOption } from '../src/choices'
-import { Button, IconButton, Input, Segmented } from '../src/ui'
+import { CheckMenu, Checkbox, closePopups, Combobox, Menu, MultiSelect, popupsOpen, RadioGroup, Select, Tooltip, TooltipGroup, type ChoiceOption } from '../src/choices'
+import { Button, expandedTrigger, IconButton, Input, Segmented } from '../src/ui'
 import { Dialog } from '../src/Dialog'
 import '../src/app.css'
 
@@ -104,9 +104,28 @@ function StateGallery() {
 
 function Behaviors() {
   const [picked, setPicked] = useState('')
+  const [composedAction, setComposedAction] = useState('')
+  const [stayCount, setStayCount] = useState(0)
+  const [menuCompletions, setMenuCompletions] = useState<string[]>([])
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [paletteQuery, setPaletteQuery] = useState('')
+  const paletteOpener = useRef<Element | null>(null)
   const widthParam = params.get('menuWidth') ?? '192.3px'
   const offsetParam = params.get('menuOffset') ?? '0.5px'
   const longItems = Array.from({ length: 28 }, (_, index) => `item ${String(index + 1).padStart(2, '0')}`)
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        paletteOpener.current = (popupsOpen() ? document.querySelector(expandedTrigger) : null) ?? document.activeElement
+        closePopups()
+        setPaletteQuery('')
+        setPaletteOpen(true)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
   return <main style={{ maxWidth: 480, margin: '24px auto', padding: '0 16px', display: 'grid', gap: 16 }}>
     <h1 data-loaded="true">choice behaviors</h1>
     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -124,6 +143,30 @@ function Behaviors() {
       {longItems.map((label) => <button key={label} type="button" onClick={() => setPicked(label)}>{label}</button>)}
     </Menu>
     <output data-picked="">{picked}</output>
+    <Menu label="composed menu" trigger={<Button>composed menu</Button>}
+      onOpenChangeComplete={(open) => setMenuCompletions((log) => [...log, open ? 'open' : 'close'])}>
+      <Menu.Item onClick={() => setComposedAction('primary')}>primary action</Menu.Item>
+      <Menu.Separator />
+      <Menu.Submenu label="saved view" trigger="saved view">
+        <div className="px-2 py-[6px] text-muted">saved view</div>
+        <Menu.Item onClick={() => setComposedAction('open saved view')}>open saved view</Menu.Item>
+        <Menu.Item closeOnClick={false} onClick={() => setStayCount((count) => count + 1)}>stay in submenu</Menu.Item>
+      </Menu.Submenu>
+      <Menu.Item closeOnClick={false} onClick={() => setStayCount((count) => count + 1)}>retry loading</Menu.Item>
+    </Menu>
+    <output data-composed-action="">{composedAction}</output>
+    <output data-stay-count="">{stayCount}</output>
+    <output data-menu-completions="">{menuCompletions.join(',')}</output>
+    <Dialog open={paletteOpen} onOpenChange={(open) => {
+      setPaletteOpen(open)
+      if (!open) {
+        const opener = paletteOpener.current
+        paletteOpener.current = null
+        queueMicrotask(() => { if (opener instanceof HTMLElement && opener.isConnected) opener.focus() })
+      }
+    }} title="harness palette" className="palette" finalFocus={() => false}>
+      {() => <Combobox label="palette query" inline value="" options={[{ value: 'one', label: 'one' }]} query={paletteQuery} onQueryChange={setPaletteQuery} onValueChange={() => setPaletteOpen(false)} />}
+    </Dialog>
     <div style={{ paddingLeft: offsetParam }}>
       <Menu label="compact menu" trigger={<Button style={{ width: widthParam }}>compact menu</Button>}>
         <button type="button">alpha</button>
