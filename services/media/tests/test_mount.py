@@ -169,7 +169,6 @@ def test_init_and_check_happy_path_idempotent_and_closes_fds(tmp_path: Path):
         ({"Mounted": False}, "volume_unmounted"),
         ({"MountPoint": "/"}, "boot_volume"),
         ({"MountPoint": "/System/Volumes/Data"}, "boot_volume"),
-        ({"Bootable": True}, "boot_volume"),
         ({"SystemImage": True}, "boot_volume"),
         ({"OSInternalMedia": True}, "boot_volume"),
         ({"APFSVolumeGroupID": BOOT_GROUP_ID}, "boot_volume"),
@@ -210,6 +209,35 @@ def test_refuses_boot_volume_by_st_dev(tmp_path: Path):
     assert not init_res.ok
     assert init_res.error_code == "boot_volume"
     assert not media_root.exists()
+
+
+def test_allows_external_distinct_device_with_bootable_flag(tmp_path: Path):
+    mount_point, media_root = _make_volume_env(tmp_path)
+    guard = _make_guard(
+        media_root,
+        mount_point,
+        plist_data=_valid_plist(
+            mount_point,
+            Internal=False,
+            OSInternalMedia=False,
+            SystemImage=False,
+            Bootable=True,
+        ),
+    )
+
+    init_res = guard.init_layout(verify_only=False)
+    assert init_res.ok
+    assert init_res.action == "initialized"
+    assert set(init_res.created_dirs) == {".", *LAYOUT_DIRS}
+
+    verify_res = guard.init_layout(verify_only=True)
+    assert verify_res.ok
+    assert verify_res.action == "verified"
+
+    check_res = guard.check()
+    assert check_res.ok
+    assert check_res.reason is None
+    assert check_res.layout_verified
 
 
 def test_refuses_root_outside_mount_point(tmp_path: Path):
