@@ -683,11 +683,53 @@ def list_activity_events(
     )
 
 
-def create_post(payload: PostCreateRequest, author: Author) -> PostResponse:
-    """Atomically insert an immutable post, its links, media, and post_created outbox receipt."""
+def create_post(
+    payload: PostCreateRequest, author: Author
+) -> tuple[PostResponse, bool]:
+    """Atomically insert an immutable post, its links, media, and post_created outbox receipt.
+
+    When payload.idempotency_key is provided, it is used as the post ID. Retrying with an
+    existing key returns (existing_post, False) iff all normalized persisted fields and the
+    resolved authenticated author match, and raises 409 idempotency_conflict otherwise.
+    """
     author_name, author_login = validate_activity_author(author)
     validated_author = Author(author_name, author_login)
     with _transaction(write=True) as db:
+        if payload.idempotency_key is not None:
+            existing = db.execute(
+                "SELECT profile_handle, body, reply_to_id, created_by, created_login "
+                "FROM posts WHERE id = ?",
+                (payload.idempotency_key,),
+            ).fetchone()
+            if existing is not None:
+                links_by_post = _links_for(db, [payload.idempotency_key])
+                media_by_post = _media_for(db, [payload.idempotency_key])
+                stored_links = links_by_post.get(payload.idempotency_key, [])
+                stored_media = [
+                    (item.artifact_id, item.alt)
+                    for item in media_by_post.get(payload.idempotency_key, [])
+                ]
+                request_media = [(item.artifact_id, item.alt) for item in payload.media]
+                if (
+                    existing["profile_handle"] != payload.profile
+                    or existing["body"] != payload.body
+                    or existing["reply_to_id"] != payload.reply_to
+                    or stored_links != payload.links
+                    or stored_media != request_media
+                    or existing["created_by"] != author_name
+                    or existing["created_login"] != author_login
+                ):
+                    raise TimelineError(
+                        409,
+                        "idempotency_conflict",
+                        "idempotency_key was already used with a different post request.",
+                    )
+                post_row = db.execute(
+                    f"{_POST_SELECT} WHERE p.id = ?",
+                    (payload.idempotency_key,),
+                ).fetchone()
+                return _post_response(post_row, links_by_post, media_by_post), False
+
         profile_exists = db.execute(
             "SELECT 1 FROM profiles WHERE handle = ?",
             (payload.profile,),
@@ -703,7 +745,7 @@ def create_post(payload: PostCreateRequest, author: Author) -> PostResponse:
                 raise TimelineError(
                     404, "post_not_found", "reply_to post was not found."
                 )
-        post_id = uuid4().hex
+        post_id = payload.idempotency_key or uuid4().hex
         created_at = _now()
         db.execute(
             """INSERT INTO posts (
@@ -744,4 +786,4 @@ def create_post(payload: PostCreateRequest, author: Author) -> PostResponse:
         ).fetchone()
         links_by_post = _links_for(db, [post_id])
         media_by_post = _media_for(db, [post_id])
-        return _post_response(post_row, links_by_post, media_by_post)
+        return _post_response(post_row, links_by_post, media_by_post), True

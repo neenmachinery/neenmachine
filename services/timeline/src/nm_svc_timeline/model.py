@@ -450,6 +450,7 @@ class PostCreateRequest(StrictModel):
         default_factory=list
     )
     reply_to: Hex32Str | None = None
+    idempotency_key: Hex32Str | None = None
 
     @model_validator(mode="after")
     def check_unique_items(self) -> PostCreateRequest:
