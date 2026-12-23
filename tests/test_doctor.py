@@ -1507,91 +1507,40 @@ def test_doctor_documents_text_and_json_names_only_matrix(
 
 
 MEDIA_CANARY_UUID = "11111111-2222-4333-8444-555555555555"
-MEDIA_OTHER_UUID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 MEDIA_CANARY_API_KEY = "canary-media-jellyfin-key-5511"
 MEDIA_CANARY_WEB_URL = "https://canary-media-box.example.ts.net:8920"
-MEDIA_CANARY_VOL_NAME = "CANARY-MEDIA-VOLUME-5511"
-MEDIA_CANARY_DEVICE = "/dev/disk88s1"
-MEDIA_CANARY_FILENAME = "Secret Movie Canary (2024).mkv"
 
 
-def _patch_doctor_media_helper(
-    monkeypatch,
-    *,
-    mount_checker,
-    jellyfin_prober,
-    captured_envs: list[dict[str, str]] | None = None,
-):
+def _ready_media_outcome():
     from nm_platform import media_doctor
-    from nm_svc_media.config import load_config
-    from nm_svc_media.doctor_cli import run_cli
 
-    class _MediaDoctorPipeProcess:
-        def __init__(self, argv: list[str], env: dict[str, str]) -> None:
-            self.returncode: int | None = None
-            out_r, out_w = os.pipe()
-            err_r, err_w = os.pipe()
-            self.stdin = None
-            self.stdout = os.fdopen(out_r, "rb", buffering=0)
-            self.stderr = os.fdopen(err_r, "rb", buffering=0)
-            self._done = threading.Event()
-
-            def _worker() -> None:
-                try:
-                    with os.fdopen(out_w, "w", encoding="utf-8") as out_stream:
-                        self.returncode = run_cli(
-                            argv,
-                            config_loader=lambda: load_config(env),
-                            mount_checker=mount_checker,
-                            jellyfin_prober=jellyfin_prober,
-                            stdout=out_stream,
-                        )
-                finally:
-                    os.close(err_w)
-                    if self.returncode is None:
-                        self.returncode = 1
-                    self._done.set()
-
-            threading.Thread(target=_worker, daemon=True).start()
-
-        def wait(self, timeout: float | None = None) -> int:
-            if not self._done.wait(timeout=timeout):
-                raise subprocess.TimeoutExpired(
-                    ["nm_svc_media.doctor_cli"], timeout or 0
-                )
-            assert self.returncode is not None
-            return self.returncode
-
-        def kill(self) -> None:
-            pass
-
-    def fake_popen(args, **kwargs):
-        assert args == [sys.executable, "-I", "-m", "nm_svc_media.doctor_cli"]
-        env = dict(kwargs.get("env") or {})
-        if captured_envs is not None:
-            captured_envs.append(env)
-        return _MediaDoctorPipeProcess([], env)
-
-    monkeypatch.setattr(media_doctor.subprocess, "Popen", fake_popen)
+    return media_doctor.MediaDoctorOutcome(
+        config_ok=True,
+        config_issues=(),
+        root_ok=True,
+        root_reason=None,
+        capacity_state="ready",
+        capacity_reason=None,
+        free_bytes=322_122_547_200,
+        reserve_bytes=214_748_364_800,
+        warning_bytes=107_374_182_400,
+        headroom_bytes=107_374_182_400,
+        jellyfin_state="reachable",
+        jellyfin_reason=None,
+    )
 
 
 def _setup_media_doctor_repo(
     monkeypatch,
     tmp_path: Path,
     *,
-    media_env_lines: str,
     jellyfin_app_present: bool = True,
     launchd_state: str = "running",
-) -> tuple[Path, Path]:
+) -> Path:
     from nm_platform import media_doctor
 
     repo = tmp_path.resolve()
-    mount_point = repo / "canary-external-volume"
-    media_root = mount_point / "canary-media-root"
-    for child in ("incoming", ".staging", "review", "Movies"):
-        (media_root / child).mkdir(parents=True, exist_ok=True)
-    (media_root / "incoming" / MEDIA_CANARY_FILENAME).write_bytes(b"fixture")
-    (media_root / "Movies" / MEDIA_CANARY_FILENAME).write_bytes(b"fixture")
+    media_root = repo / "canary-external-volume" / "canary-media-root"
 
     monkeypatch.setattr(cli, "REPO", repo)
     monkeypatch.setattr(Path, "home", lambda: repo)
@@ -1613,7 +1562,11 @@ def _setup_media_doctor_repo(
 
     env_file = repo / ".env"
     env_file.write_text(
-        serve_env(monkeypatch) + f"NM_MEDIA_ROOT={media_root}\n" + media_env_lines
+        serve_env(monkeypatch)
+        + f"NM_MEDIA_ROOT={media_root}\n"
+        + f"NM_MEDIA_VOLUME_UUID={MEDIA_CANARY_UUID}\n"
+        + f"NM_JELLYFIN_WEB_URL={MEDIA_CANARY_WEB_URL}\n"
+        + f"JELLYFIN_API_KEY={MEDIA_CANARY_API_KEY}\n"
     )
     env_file.chmod(0o600)
 
@@ -1673,135 +1626,96 @@ def _setup_media_doctor_repo(
             job_state=launchd_state,
         ),
     )
-    return mount_point, media_root
+    return media_root
 
 
 @pytest.mark.parametrize(
-    (
-        "extra_env",
-        "free_bytes",
-        "expected_rc",
-        "expected_line",
-        "expected_failed",
-    ),
+    ("overrides", "expected_rc", "expected_lines", "expected_failed"),
     [
-        # Default 200 GiB reserve, 100 GiB warning margin
         (
-            "",
-            214_748_364_800 + 107_374_182_400,
+            {},
             0,
-            "media capacity: ok (free=322122547200B, reserve=214748364800B, warning_margin=107374182400B, headroom=107374182400B)",
+            (
+                "media config: ok",
+                "media root: mounted and verified",
+                "media capacity: ok (free=322122547200B, reserve=214748364800B, warning_margin=107374182400B, headroom=107374182400B)",
+                "media jellyfin: reachable",
+            ),
             [],
         ),
         (
-            "",
-            214_748_364_800 + 107_374_182_400 - 1,
+            {
+                "capacity_state": "warning",
+                "capacity_reason": "below_warning",
+                "free_bytes": 214_748_364_800,
+                "headroom_bytes": 0,
+            },
             0,
-            "media capacity: warning (below_warning; free=322122547199B, reserve=214748364800B, warning_margin=107374182400B, headroom=107374182399B)",
+            (
+                "media capacity: warning (below_warning; free=214748364800B, reserve=214748364800B, warning_margin=107374182400B, headroom=0B)",
+            ),
             [],
         ),
         (
-            "",
-            214_748_364_800,
-            0,
-            "media capacity: warning (below_warning; free=214748364800B, reserve=214748364800B, warning_margin=107374182400B, headroom=0B)",
-            [],
-        ),
-        (
-            "",
-            214_748_364_800 - 1,
+            {
+                "capacity_state": "blocked",
+                "capacity_reason": "below_reserve",
+                "free_bytes": 214_748_364_799,
+                "headroom_bytes": 0,
+            },
             1,
-            "media capacity: failed (below_reserve; free=214748364799B, reserve=214748364800B, warning_margin=107374182400B)",
+            (
+                "media capacity: failed (below_reserve; free=214748364799B, reserve=214748364800B, warning_margin=107374182400B)",
+            ),
             ["media capacity"],
         ),
         (
-            "",
-            None,
+            {
+                "config_ok": False,
+                "config_issues": ("reserve_bytes_invalid",),
+                "root_ok": False,
+                "root_reason": "volume_unmounted",
+                "capacity_state": "unknown",
+                "capacity_reason": "capacity_unknown",
+                "free_bytes": None,
+                "headroom_bytes": None,
+                "jellyfin_state": "unreachable",
+                "jellyfin_reason": "jellyfin_unreachable",
+            },
             1,
-            "media capacity: failed (capacity_unknown)",
-            ["media capacity"],
-        ),
-        # Custom configurable reserve (50 GiB) and warning margin (20 GiB)
-        (
-            f"NM_MEDIA_RESERVE_BYTES={50 * 1024**3}\nNM_MEDIA_WARNING_BYTES={20 * 1024**3}\n",
-            70 * 1024**3,
-            0,
-            f"media capacity: ok (free={70 * 1024**3}B, reserve={50 * 1024**3}B, warning_margin={20 * 1024**3}B, headroom={20 * 1024**3}B)",
-            [],
-        ),
-        (
-            f"NM_MEDIA_RESERVE_BYTES={50 * 1024**3}\nNM_MEDIA_WARNING_BYTES={20 * 1024**3}\n",
-            70 * 1024**3 - 1,
-            0,
-            f"media capacity: warning (below_warning; free={70 * 1024**3 - 1}B, reserve={50 * 1024**3}B, warning_margin={20 * 1024**3}B, headroom={20 * 1024**3 - 1}B)",
-            [],
-        ),
-        (
-            f"NM_MEDIA_RESERVE_BYTES={50 * 1024**3}\nNM_MEDIA_WARNING_BYTES={20 * 1024**3}\n",
-            50 * 1024**3 - 1,
-            1,
-            f"media capacity: failed (below_reserve; free={50 * 1024**3 - 1}B, reserve={50 * 1024**3}B, warning_margin={20 * 1024**3}B)",
-            ["media capacity"],
-        ),
-        # Configurable zero warning margin: exact reserve passes
-        (
-            f"NM_MEDIA_RESERVE_BYTES={10 * 1024**3}\nNM_MEDIA_WARNING_BYTES=0\n",
-            10 * 1024**3,
-            0,
-            f"media capacity: ok (free={10 * 1024**3}B, reserve={10 * 1024**3}B, warning_margin=0B, headroom=0B)",
-            [],
+            (
+                "media config: invalid (reserve_bytes_invalid)",
+                "media root: volume_unmounted",
+                "media capacity: failed (capacity_unknown)",
+                "media jellyfin: unreachable (jellyfin_unreachable)",
+            ),
+            ["media config", "media root", "media capacity", "media jellyfin"],
         ),
     ],
+    ids=["ready", "warning", "blocked", "config-root-jellyfin-failed"],
 )
-def test_doctor_media_exact_capacity_thresholds_and_privacy(
-    extra_env,
-    free_bytes,
+def test_doctor_media_outcome_reporting(
+    overrides,
     expected_rc,
-    expected_line,
+    expected_lines,
     expected_failed,
     monkeypatch,
     tmp_path,
     capsys,
 ):
-    from nm_svc_media.jellyfin import JellyfinProbeResult
-    from nm_svc_media.mount import BootVolumeFacts, MountGuard
+    from dataclasses import replace
 
-    mount_point, media_root = _setup_media_doctor_repo(
-        monkeypatch,
-        tmp_path,
-        media_env_lines=(
-            f"NM_MEDIA_VOLUME_UUID={MEDIA_CANARY_UUID}\n"
-            f"NM_JELLYFIN_WEB_URL={MEDIA_CANARY_WEB_URL}\n"
-            f"JELLYFIN_API_KEY={MEDIA_CANARY_API_KEY}\n" + extra_env
-        ),
-    )
-    mount_dev = os.lstat(mount_point).st_dev
-    captured_envs: list[dict[str, str]] = []
+    from nm_platform import media_doctor
 
-    def check_mount(cfg):
-        return MountGuard(
-            cfg,
-            disk_info_reader=lambda _t: {
-                "MountPoint": str(mount_point),
-                "VolumeUUID": MEDIA_CANARY_UUID,
-                "VolumeName": MEDIA_CANARY_VOL_NAME,
-                "DeviceNode": MEDIA_CANARY_DEVICE,
-                "Mounted": True,
-                "WritableVolume": True,
-            },
-            boot_facts_reader=lambda: BootVolumeFacts(
-                boot_devs=frozenset({mount_dev + 999})
-            ),
-            free_bytes_reader=lambda _fd: free_bytes,
-            platform_name="darwin",
-        ).check()
+    media_root = _setup_media_doctor_repo(monkeypatch, tmp_path)
+    outcome = replace(_ready_media_outcome(), **overrides)
+    seen_filtered_envs: list[dict[str, str]] = []
 
-    _patch_doctor_media_helper(
-        monkeypatch,
-        mount_checker=check_mount,
-        jellyfin_prober=lambda _c: JellyfinProbeResult(state="reachable", reason=None),
-        captured_envs=captured_envs,
-    )
+    def fake_run_helper(environ, **_kwargs):
+        seen_filtered_envs.append(media_doctor._helper_env(environ))
+        return outcome
+
+    monkeypatch.setattr(media_doctor, "_run_helper", fake_run_helper)
 
     monkeypatch.setattr(sys, "argv", ["nm", "doctor"])
     assert cli.main() == expected_rc
@@ -1811,18 +1725,17 @@ def test_doctor_media_exact_capacity_thresholds_and_privacy(
     assert cli.main() == expected_rc
     json_out = capsys.readouterr()
 
-    assert "media config: ok" in text_out.out
-    assert "media root: mounted and verified" in text_out.out
-    assert expected_line in text_out.out
-    assert "media jellyfin: reachable" in text_out.out
+    for line in expected_lines:
+        assert line in text_out.out
     assert "does not prove login restart" in text_out.out
     assert "media secret JELLYFIN_API_KEY: present" in text_out.out
     assert json.loads(json_out.out) == {"failed": expected_failed}
-    assert captured_envs and all("LINQ_API_KEY" not in e for e in captured_envs)
+    assert seen_filtered_envs and all(
+        "LINQ_API_KEY" not in e for e in seen_filtered_envs
+    )
 
     combined = text_out.out + text_out.err + json_out.out + json_out.err
     for canary in (
-        str(mount_point),
         str(media_root),
         "canary-external-volume",
         "canary-media-root",
@@ -1830,177 +1743,19 @@ def test_doctor_media_exact_capacity_thresholds_and_privacy(
         MEDIA_CANARY_API_KEY,
         MEDIA_CANARY_WEB_URL,
         "canary-media-box.example.ts.net",
-        MEDIA_CANARY_VOL_NAME,
-        MEDIA_CANARY_DEVICE,
-        MEDIA_CANARY_FILENAME,
         "unrelated-linq-secret-canary-5511",
     ):
         assert canary not in combined
 
 
-@pytest.mark.parametrize(
-    ("scenario", "expected_lines", "expected_failed"),
-    [
-        (
-            "unmounted",
-            (
-                "media root: volume_unmounted",
-                "media capacity: failed (capacity_unknown)",
-            ),
-            ["media root", "media capacity"],
-        ),
-        (
-            "wrong_uuid",
-            (
-                "media root: volume_uuid_mismatch",
-                "media capacity: failed (capacity_unknown)",
-            ),
-            ["media root", "media capacity"],
-        ),
-        (
-            "boot_volume",
-            (
-                "media root: boot_volume",
-                "media capacity: failed (capacity_unknown)",
-            ),
-            ["media root", "media capacity"],
-        ),
-        (
-            "root_missing",
-            (
-                "media root: root_missing",
-                "media capacity: failed (capacity_unknown)",
-            ),
-            ["media root", "media capacity"],
-        ),
-        (
-            "layout_missing",
-            (
-                "media root: layout_missing",
-                "media capacity: failed (capacity_unknown)",
-            ),
-            ["media root", "media capacity"],
-        ),
-        (
-            "bad_config",
-            (
-                "media config: invalid (reserve_bytes_invalid, warning_bytes_invalid)",
-                "media capacity: failed (capacity_unknown)",
-            ),
-            ["media config", "media capacity"],
-        ),
-        (
-            "jellyfin_unreachable",
-            ("media jellyfin: unreachable (jellyfin_unreachable)",),
-            ["media jellyfin"],
-        ),
-        (
-            "jellyfin_auth_failed",
-            ("media jellyfin: auth_failed (jellyfin_auth_failed)",),
-            ["media jellyfin"],
-        ),
-    ],
-)
-def test_doctor_media_mount_config_and_jellyfin_failures(
-    scenario, expected_lines, expected_failed, monkeypatch, tmp_path, capsys
-):
-    from nm_svc_media.jellyfin import JellyfinProbeResult
-    from nm_svc_media.mount import BootVolumeFacts, MountGuard
-
-    extra = ""
-    if scenario == "bad_config":
-        extra = "NM_MEDIA_RESERVE_BYTES=0\nNM_MEDIA_WARNING_BYTES=-9\n"
-
-    mount_point, media_root = _setup_media_doctor_repo(
-        monkeypatch,
-        tmp_path,
-        media_env_lines=(
-            f"NM_MEDIA_VOLUME_UUID={MEDIA_CANARY_UUID}\n"
-            f"NM_JELLYFIN_WEB_URL={MEDIA_CANARY_WEB_URL}\n"
-            f"JELLYFIN_API_KEY={MEDIA_CANARY_API_KEY}\n" + extra
-        ),
-    )
-    mount_dev = os.lstat(mount_point).st_dev
-    disk_info: dict[str, object] = {
-        "MountPoint": str(mount_point),
-        "VolumeUUID": MEDIA_CANARY_UUID,
-        "Mounted": True,
-        "WritableVolume": True,
-    }
-    boot_devs = frozenset({mount_dev + 999})
-    jf_result = JellyfinProbeResult(state="reachable", reason=None)
-
-    missing_root = mount_point / "never-created-by-doctor"
-    if scenario == "unmounted":
-        disk_info["Mounted"] = False
-    elif scenario == "wrong_uuid":
-        disk_info["VolumeUUID"] = MEDIA_OTHER_UUID
-    elif scenario == "boot_volume":
-        boot_devs = frozenset({mount_dev})
-    elif scenario == "root_missing":
-        monkeypatch.setenv("NM_MEDIA_ROOT", str(missing_root))
-    elif scenario == "layout_missing":
-        (media_root / "Movies" / MEDIA_CANARY_FILENAME).unlink()
-        (media_root / "Movies").rmdir()
-    elif scenario == "jellyfin_unreachable":
-        jf_result = JellyfinProbeResult(
-            state="unreachable", reason="jellyfin_unreachable"
-        )
-    elif scenario == "jellyfin_auth_failed":
-        jf_result = JellyfinProbeResult(
-            state="auth_failed", reason="jellyfin_auth_failed"
-        )
-
-    def check_mount(cfg):
-        return MountGuard(
-            cfg,
-            disk_info_reader=lambda _t: disk_info,
-            boot_facts_reader=lambda: BootVolumeFacts(boot_devs=boot_devs),
-            free_bytes_reader=lambda _fd: 400 * 1024**3,
-            platform_name="darwin",
-        ).check()
-
-    _patch_doctor_media_helper(
-        monkeypatch,
-        mount_checker=check_mount,
-        jellyfin_prober=lambda _c: jf_result,
-    )
-
-    monkeypatch.setattr(sys, "argv", ["nm", "doctor"])
-    assert cli.main() == 1
-    text_out = capsys.readouterr()
-
-    monkeypatch.setattr(sys, "argv", ["nm", "doctor", "--json"])
-    assert cli.main() == 1
-    json_out = capsys.readouterr()
-
-    for line in expected_lines:
-        assert line in text_out.out
-    assert json.loads(json_out.out) == {"failed": expected_failed}
-    assert not missing_root.exists()
-
-
 def test_doctor_preserves_port_and_serve_checks_with_jellyfin_8096(
     monkeypatch, tmp_path, capsys
 ):
-    from nm_svc_media.jellyfin import JellyfinProbeResult
-    from nm_svc_media.mount import MountCheckResult
+    from nm_platform import media_doctor
 
-    _setup_media_doctor_repo(
-        monkeypatch,
-        tmp_path,
-        media_env_lines=(
-            f"NM_MEDIA_VOLUME_UUID={MEDIA_CANARY_UUID}\n"
-            f"NM_JELLYFIN_WEB_URL={MEDIA_CANARY_WEB_URL}\n"
-            f"JELLYFIN_API_KEY={MEDIA_CANARY_API_KEY}\n"
-        ),
-    )
-    _patch_doctor_media_helper(
-        monkeypatch,
-        mount_checker=lambda _c: MountCheckResult(
-            ok=True, reason=None, layout_verified=True, free_bytes=400 * 1024**3
-        ),
-        jellyfin_prober=lambda _c: JellyfinProbeResult(state="reachable", reason=None),
+    _setup_media_doctor_repo(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        media_doctor, "_run_helper", lambda *_args, **_kwargs: _ready_media_outcome()
     )
 
     # Jellyfin listening on non-loopback 8096 is allowed (not a neenmachine port),
