@@ -162,6 +162,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await labels.fill('alpha, alpha')
       await labels.press('Enter')
       await duplicates
+      await page.waitForURL(url => url.searchParams.getAll('label').join(',') === 'alpha,alpha')
       assert.deepEqual(new URL(page.url()).searchParams.getAll('label'), ['alpha', 'alpha'])
       await page.goto(`${base}/tasks?view=active&arc=none&status=todo%2Cdone&priority=high&label=bug&label=ux&q=a+b`)
       await open()

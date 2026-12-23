@@ -236,6 +236,132 @@ export async function runTasksPickers(base) {
       }
 
       console.log(`${engine}: project accessible names, project selection, arc clearing, and NM-218 loading/concurrency passed`)
+
+      // NM-287: TaskViewSwitcher uses shared Menu (visible "no saved views" status associated via aria-describedby,
+      // overflowed Home scrollTop + first-item focus without stationary-pointer steal, and keep-open retry wiring).
+      const viewPage = await browser.newPage({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
+      viewPage.setDefaultTimeout(5000)
+      try {
+        let savedViewsMode = 'empty'
+        let viewReads = 0
+        const overflowViews = Array.from({ length: 28 }, (_, index) => ({
+          ...audit,
+          id: (index + 1).toString(16).padStart(32, '0'),
+          name: `saved view ${String(index + 1).padStart(2, '0')}`,
+          url: `/tasks?view=active&q=v${index + 1}`,
+          version: 1,
+        }))
+        await viewPage.route('**/api/services', route => route.fulfill({ json: { services: [] } }))
+        await viewPage.route('**/tasks/api/**', route => {
+          const routePath = new URL(route.request().url()).pathname
+          if (routePath === '/tasks/api/views') {
+            viewReads += 1
+            if (savedViewsMode === 'error') {
+              return route.fulfill({ status: 500, json: { error: { code: 'internal', message: 'views failed' } } })
+            }
+            const items = savedViewsMode === 'overflow' ? overflowViews : []
+            return route.fulfill({ json: { items, total: items.length, limit: 100, offset: 0 } })
+          }
+          const json = {
+            '/tasks/api/projects': list([project]),
+            '/tasks/api/tickets': { items: [], has_more: false, next_cursor: null },
+            '/tasks/api/changes': { items: [], next_cursor: 0, has_more: false, reset_required: false },
+          }[routePath]
+          return json ? route.fulfill({ json }) : route.abort()
+        })
+
+        // 1. Empty "no saved views" must be visible as status text and associated with the menu via aria-describedby.
+        await viewPage.goto(`${base}/tasks`)
+        const viewTrigger = viewPage.locator('[data-task-view-trigger]')
+        const viewMenu = viewPage.getByRole('menu', { name: 'ticket views', exact: true })
+        await viewTrigger.click()
+        await viewMenu.waitFor()
+        const emptyStatus = viewMenu.locator('[role="status"]', { hasText: 'no saved views' })
+        await emptyStatus.waitFor({ state: 'visible', timeout: 2000 })
+        const noteAssociation = await viewMenu.evaluate(menuNode => {
+          const describedByIds = (menuNode.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean)
+          const describedNodes = describedByIds
+            .map(id => document.getElementById(id))
+            .filter(Boolean)
+          const statusNode = menuNode.querySelector('[role="status"]')
+          return {
+            describedByIds,
+            describedText: describedNodes.map(node => node.textContent?.trim() ?? '').join(' ').trim(),
+            containsStatus: !!statusNode && describedNodes.some(node => node === statusNode || node.contains(statusNode)),
+          }
+        })
+        assert.ok(
+          noteAssociation.containsStatus && noteAssociation.describedText.includes('no saved views'),
+          `${engine}: empty "no saved views" status must be associated with the menu via aria-describedby (got ${JSON.stringify(noteAssociation)})`,
+        )
+        await viewPage.keyboard.press('Escape')
+        await viewMenu.waitFor({ state: 'hidden' })
+
+        // 2. Overflowed task view menu: End then Home must scroll back to top and focus first eligible item ("active")
+        // even with a stationary pointer hovering over the menu.
+        savedViewsMode = 'overflow'
+        await viewPage.goto(`${base}/tasks`)
+        await viewTrigger.focus()
+        await viewPage.keyboard.press('ArrowDown')
+        await viewMenu.waitFor()
+        await viewMenu.getByRole('menuitem', { name: 'saved view 28', exact: true }).waitFor()
+        const overflow = await viewMenu.evaluate(node => ({ scrollHeight: node.scrollHeight, clientHeight: node.clientHeight }))
+        assert.ok(overflow.scrollHeight > overflow.clientHeight, `${engine}: expected overflowed task view menu (${JSON.stringify(overflow)})`)
+
+        const hoveredItem = viewMenu.getByRole('menuitem').nth(3)
+        const box = await hoveredItem.boundingBox()
+        const [mx, my] = [box.x + box.width / 2, box.y + box.height / 2]
+        await viewPage.mouse.move(mx, my, { steps: 2 })
+        await viewPage.keyboard.press('End')
+        await viewPage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+        await viewPage.mouse.move(mx, my)
+        await viewPage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+        const afterEnd = await viewMenu.evaluate(node => ({
+          scrollTop: node.scrollTop,
+          active: document.activeElement?.textContent?.trim() ?? '',
+        }))
+        assert.ok(afterEnd.scrollTop > 0, `${engine}: End must scroll overflowed task view menu down (got scrollTop=${afterEnd.scrollTop})`)
+        assert.match(afterEnd.active, /^saved view 28/, `${engine}: End must focus last item without pointer steal (got ${JSON.stringify(afterEnd.active)})`)
+
+        await viewPage.keyboard.press('Home')
+        await viewPage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+        await viewPage.mouse.move(mx, my)
+        await viewPage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+        const afterHome = await viewMenu.evaluate(node => {
+          const first = node.querySelector('[role="menuitem"]')
+          const menuRect = node.getBoundingClientRect()
+          const firstRect = first?.getBoundingClientRect()
+          return {
+            scrollTop: node.scrollTop,
+            active: document.activeElement?.textContent?.trim() ?? '',
+            firstVisible: !!firstRect && firstRect.top >= menuRect.top && firstRect.bottom <= menuRect.bottom,
+          }
+        })
+        assert.ok(afterHome.scrollTop <= 4, `${engine}: Home in overflowed task view menu must scroll to top (got scrollTop=${afterHome.scrollTop})`)
+        assert.equal(afterHome.active, 'active', `${engine}: Home must focus first eligible item "active" (got ${JSON.stringify(afterHome.active)})`)
+        assert.equal(afterHome.firstVisible, true, `${engine}: first item must be visible at top after Home`)
+        await viewPage.keyboard.press('Escape')
+        await viewMenu.waitFor({ state: 'hidden' })
+
+        // 3. Error retry item stays open (closeOnClick=false) and reloads saved views.
+        savedViewsMode = 'error'
+        await viewPage.goto(`${base}/tasks`)
+        await viewTrigger.click()
+        await viewMenu.waitFor()
+        const retry = viewMenu.getByRole('menuitem', { name: 'retry loading saved views', exact: true })
+        await retry.waitFor({ timeout: GATE_TIMEOUT_MS })
+        const readsBeforeRetry = viewReads
+        savedViewsMode = 'empty'
+        await retry.click()
+        await viewMenu.locator('[role="status"]', { hasText: 'no saved views' }).waitFor({ state: 'visible' })
+        assert.equal(await viewMenu.isVisible(), true, `${engine}: retry item must keep menu open`)
+        assert.equal(viewReads, readsBeforeRetry + 1, `${engine}: retry item must refetch saved views`)
+
+        console.log(`${engine}: NM-287 task view menu empty status aria-describedby, overflow Home scrollTop, and keep-open retry passed`)
+      } finally {
+        await viewPage.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
+        if (!viewPage.isClosed()) await viewPage.close().catch(() => {})
+      }
     } finally {
       await browser.close()
     }
