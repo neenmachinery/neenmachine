@@ -26,16 +26,20 @@ from .matching import (
     validate_and_normalize_library_title,
 )
 from .model import (
+    ACTIONABLE_CANDIDATE_STATES,
     ACTIVE_CANDIDATE_STATES,
     CANDIDATE_FILE_KINDS,
     CANDIDATE_LOCATIONS,
     CANDIDATE_STATES,
     CAPTURE_PHASES,
+    DEFAULT_CANDIDATE_LIST_LIMIT,
     OUTBOX_KINDS,
     PLAN_PHASES,
     REVIEW_REASONS,
+    CandidateDetailRecord,
     CandidateFileInput,
     CandidateFileRecord,
+    CandidateListPage,
     CandidateRecord,
     ConflictError,
     DeliveryOutboxRecord,
@@ -50,6 +54,7 @@ from .model import (
     review_target_relpath,
     validate_basename,
     validate_hex32_id,
+    validate_list_bounds,
     validate_outbox_error_code,
     validate_relpath,
     validate_sha256,
@@ -2225,4 +2230,96 @@ def status_summary(*, database: Path | None = None) -> StorageStatusSummary:
         candidate_counts=counts,
         pending_deliveries=pending_count,
         oldest_pending_delivery_at=oldest,
+    )
+
+
+def _load_candidate_detail_in_tx(
+    db: sqlite3.Connection, candidate: CandidateRecord
+) -> CandidateDetailRecord:
+    plan_row = db.execute(
+        "SELECT * FROM import_plans WHERE candidate_id = ?",
+        (candidate.id,),
+    ).fetchone()
+    plan = _row_to_import_plan(plan_row) if plan_row is not None else None
+
+    imp_row = db.execute(
+        "SELECT * FROM imports WHERE candidate_id = ?",
+        (candidate.id,),
+    ).fetchone()
+    import_record = _row_to_import(imp_row) if imp_row is not None else None
+
+    deliveries: tuple[DeliveryOutboxRecord, ...] = ()
+    if import_record is not None:
+        outbox_rows = db.execute(
+            "SELECT * FROM delivery_outbox WHERE import_id = ? ORDER BY kind ASC",
+            (import_record.id,),
+        ).fetchall()
+        deliveries = tuple(_row_to_outbox(row) for row in outbox_rows)
+
+    return CandidateDetailRecord(
+        candidate=candidate,
+        plan=plan,
+        import_record=import_record,
+        deliveries=deliveries,
+    )
+
+
+def get_candidate_detail(
+    candidate_id: str, *, database: Path | None = None
+) -> CandidateDetailRecord:
+    """Fetch one candidate with its files, optional plan, import record, and deliveries."""
+    clean_id = validate_hex32_id(candidate_id)
+    with _tx(database, write=False) as db:
+        cand = _load_candidate_with_files(db, clean_id)
+        if cand is None:
+            raise NotFoundError("candidate_not_found", "Candidate not found.")
+        return _load_candidate_detail_in_tx(db, cand)
+
+
+def list_candidates_page(
+    *,
+    states: Sequence[str] | None = None,
+    limit: int = DEFAULT_CANDIDATE_LIST_LIMIT,
+    offset: int = 0,
+    database: Path | None = None,
+) -> CandidateListPage:
+    """List a bounded page of candidates matching `states`, newest updated first."""
+    clean_limit, clean_offset = validate_list_bounds(limit, offset)
+    clean_states = (
+        ACTIONABLE_CANDIDATE_STATES if states is None else tuple(dict.fromkeys(states))
+    )
+    if not clean_states or any(s not in CANDIDATE_STATES for s in clean_states):
+        raise ValidationError(
+            "invalid_state_filter",
+            "State filter must contain recognized candidate states.",
+        )
+
+    placeholders = ", ".join("?" for _ in clean_states)
+    with _tx(database, write=False) as db:
+        total_row = db.execute(
+            f"SELECT COUNT(*) AS total FROM candidates WHERE state IN ({placeholders})",
+            clean_states,
+        ).fetchone()
+        total = int(total_row["total"]) if total_row is not None else 0
+        rows = db.execute(
+            f"""
+            SELECT id FROM candidates
+            WHERE state IN ({placeholders})
+            ORDER BY updated_at DESC, id DESC
+            LIMIT ? OFFSET ?
+            """,
+            (*clean_states, clean_limit, clean_offset),
+        ).fetchall()
+        items: list[CandidateDetailRecord] = []
+        for row in rows:
+            cand = _load_candidate_with_files(db, row["id"])
+            if cand is not None:
+                items.append(_load_candidate_detail_in_tx(db, cand))
+
+    return CandidateListPage(
+        items=tuple(items),
+        total=total,
+        limit=clean_limit,
+        offset=clean_offset,
+        states=clean_states,
     )

@@ -81,6 +81,45 @@ const fixtures = [
     responses: { '/api/machines': { machines: healthFixture() } },
   },
   {
+    label: 'media', path: '/media', sentinel: (page) => page.getByRole('heading', { name: 'Media', exact: true }),
+    responses: {
+      '/media/api/status': {
+        status: 'ok', readiness: 'ready', reasons: [],
+        root: { readiness: 'ready', reason: null, layout_verified: true },
+        capacity: {
+          state: 'ready', free_bytes: 429_496_729_600, reserve_bytes: 214_748_364_800,
+          warning_bytes: 107_374_182_400, headroom_bytes: 214_748_364_800,
+          external_copy_notice: 'The importer stops below the reserve. Copies made outside the importer can still fill this disk.',
+        },
+        jellyfin: {
+          state: 'reachable', reason: null, api_key_configured: true,
+          web_url: 'https://jellyfin.example.invalid:8920', web_url_state: 'configured',
+        },
+        candidate_counts: { observing: 0, matching: 0, review: 1, queued: 0, staging: 0, publishing: 0, imported: 0, blocked_space: 0, conflict: 0, failed: 0 },
+        delivery: { pending_count: 0, oldest_pending_at: null },
+      },
+      '/media/api/candidates': {
+        items: [{
+          id: 'b'.repeat(32), display_name: 'ux_route_movie.mkv', state: 'review', location: 'review', version: 2,
+          parsed_title: 'UX Route Movie', parsed_year: null, proposed_title: null, proposed_year: null,
+          review_reason: 'year_missing', proposed_target: null, can_manual_import: true,
+          file_count: 1, subtitle_count: 0, total_bytes: 2_147_483_648, delivery_state: 'none',
+          first_seen_at: now, updated_at: now,
+        }],
+        total: 1, limit: 50, offset: 0, has_more: false, states: ['review', 'queued', 'blocked_space', 'conflict'],
+      },
+      [`/media/api/candidates/${'b'.repeat(32)}`]: {
+        id: 'b'.repeat(32), display_name: 'ux_route_movie.mkv', state: 'review', location: 'review', version: 2,
+        parsed_title: 'UX Route Movie', parsed_year: null, proposed_title: null, proposed_year: null,
+        review_reason: 'year_missing', proposed_target: null, can_manual_import: true,
+        file_count: 1, files_truncated: false, total_bytes: 2_147_483_648,
+        files: [{ kind: 'video', name: 'ux_route_movie.mkv', size: 2_147_483_648, capture_phase: 'captured' }],
+        plan: null, import_record: null, deliveries: [], delivery_state: 'none',
+        first_seen_at: now, stable_since: now, updated_at: now,
+      },
+    },
+  },
+  {
     label: 'pages', path: '/pages', sentinel: (page) => page.getByText('ux route page', { exact: true }),
     responses: {
       '/artifacts/api/pages': [publishedPage],
@@ -332,7 +371,7 @@ async function exercise(page, fixture, matrix, label, tabKey, realWheel) {
 }
 
 async function assertNav(nav, path) {
-  const routes = ['/', '/activity', '/agent', '/artifacts', '/board', '/documents', '/health', '/pages', '/relay', '/tasks', '/timeline']
+  const routes = ['/', '/activity', '/agent', '/artifacts', '/board', '/documents', '/health', '/media', '/pages', '/relay', '/tasks', '/timeline']
   const current = path === '/' ? '/' : routes.slice(1).find(route => path === route || path.startsWith(`${route}/`))
   assert.deepEqual(await nav.locator('a').evaluateAll(links => links.map(link => [link.getAttribute('href'), link.querySelectorAll('svg[aria-hidden=true] path[d]').length,
     link.getAttribute('aria-current')])),
