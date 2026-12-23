@@ -244,6 +244,10 @@ const fixtures = [
   { label: 'activity-empty-description', path: '/activity?id=247', responses: detailEvent('pr_opened', { ...pr, body: null, checks: { ...pr.checks, total: 0 }, reviews: { ...pr.reviews, total: 0 }, conversation: { items: [] } }), sentinel: '.detail-panel [role=tabpanel]', content: ['no description.', 'no check runs.', 'no reviews yet.', 'no comments yet.'] },
   { label: 'activity-files-error', path: '/activity?id=247&tab=files', responses: detailEvent('pr_opened', { ...pr, files: null, problems: { files: 'rate_limit' } }), sentinel: '.detail-panel [role=tabpanel]', content: ['files are unavailable. GitHub rate limit reached.'] },
   { label: 'activity-detail-loading', path: '/activity?id=247', hold: '/activity/api/events/247/detail', responses: activity, sentinel: '.detail-panel [role=status]', content: ['loading details…'] },
+  { label: 'activity-detail-unlisted-loading', path: '/activity?id=247', hold: '/activity/api/events/247/detail',
+    responses: { ...activity, '/activity/api/events': { events: [{ ...event, id: 248, title: 'Unrelated activity event' }], next: null } },
+    viewports: [{ width: 1440, height: 900 }, { width: 390, height: 844 }],
+    sentinel: '.detail-panel [role=status]', content: ['finding event…'], absentContent: ['loading details…'] },
   { label: 'activity-missing-parent', path: '/activity?id=247', responses: activityReply(404, 'GitHub object not found'), sentinel: '.detail-panel h3', content: ['pull request unavailable', 'open pull request on GitHub'] },
   { label: 'activity-upstream-error', path: '/activity?id=247', responses: activityReply(502, 'GitHub did not return this object'), sentinel: '.detail-panel [role=alert]', content: ['details are unavailable: github did not return this object.', 'retry'] },
   { label: 'activity-list', path: '/activity', responses: activity, sentinel: '.list-column .row', content: [title] },
@@ -409,6 +413,9 @@ async function inspect(page, fixture, viewport, engine) {
     for (const text of fixture.content ?? []) {
       if (!document.body.innerText.includes(text)) findings.push({ assertion: 'full fixture text remains rendered', text })
     }
+    for (const text of fixture.absentContent ?? []) {
+      if (document.body.innerText.includes(text)) findings.push({ assertion: 'forbidden fixture text must be absent', text })
+    }
     const lines = el => {
       const range = document.createRange()
       range.selectNodeContents(el)
@@ -526,7 +533,7 @@ async function inspect(page, fixture, viewport, engine) {
       if (viewport.width === 390 && panel?.getBoundingClientRect().left !== 0) findings.push({ assertion: 'detail sheet covers viewport' })
     }
     return findings
-  }, { fixture: { label: fixture.label, content: fixture.content, split: fixture.split, arcRow: fixture.arcRow, targets: fixture.targets, wrappedTargets: fixture.wrappedTargets }, viewport })
+  }, { fixture: { label: fixture.label, content: fixture.content, absentContent: fixture.absentContent, split: fixture.split, arcRow: fixture.arcRow, targets: fixture.targets, wrappedTargets: fixture.wrappedTargets }, viewport })
   // Playwright cannot send wheel input to mobile WebKit. The DOM and scrollLeft checks above still run.
   if (engine !== 'webkit' || !(viewport.mobile ?? viewport.width === 390)) {
     const position = () => page.evaluate(() => [scrollX, ...[...document.querySelectorAll('*')].map(el => el.scrollLeft)])

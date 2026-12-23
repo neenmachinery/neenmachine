@@ -3,7 +3,7 @@ import { kindLabel } from '../src/activityKinds'
 import { diffLines } from '../src/highlight'
 import { listSkips, stepTo } from '../src/ListDetail'
 import { applyChanges, selectRow } from '../src/urlParams'
-import { kindUnder, mergeNewest, prTab, readFilters, seekMore, timeline } from '../src/pages/activity'
+import { isListedForCurrentQuery, kindUnder, mergeNewest, prTab, readFilters, seekMore, timeline, timelineProgress } from '../src/pages/activity'
 import { isBoardContext, isPageContext } from '../src/pages/activityPageBoardDetail'
 import { listStep } from '../src/ui'
 import { replaceGlobals } from './globals'
@@ -180,6 +180,67 @@ test('timeline keeps a failed load failed while it retries, so the retry button 
   expect(state).toEqual({ query: 'a', pending: { before: '5' }, failed: true })
   state = timeline(state, { type: 'loaded', query: 'a', before: '5', page: { events: [], next: null } })
   expect(state.failed).toBe(false)
+})
+
+test('timelineProgress separates initial footer, keyed stale-row replacement, pagination, and current-query listing', () => {
+  const aPage = { events: [event(2, 20), event(1, 10)], next: '1' }
+  const bPage = { events: [event(3, 30)], next: null }
+
+  // Initial load with no shown rows: immediate footer, no delayed filter cue, not listed.
+  const initial = { query: 'a', shown: undefined, pending: {}, failed: false }
+  expect(timelineProgress(initial)).toEqual({
+    page: undefined, firstPagePending: true, queryReplacing: false, delayedQueryKey: null, showInitialFooter: true,
+  })
+  expect(isListedForCurrentQuery(initial, event(2, 20))).toBe(false)
+
+  // Loaded current query: neither footer nor replacement cue; present item is listed.
+  const loadedA = timeline(initial, { type: 'loaded', query: 'a', page: aPage })
+  expect(timelineProgress(loadedA)).toEqual({
+    page: aPage, firstPagePending: false, queryReplacing: false, delayedQueryKey: null, showInitialFooter: false,
+  })
+  expect(isListedForCurrentQuery(loadedA, event(2, 20))).toBe(true)
+  expect(isListedForCurrentQuery(loadedA, undefined)).toBe(false)
+
+  // Stale-row replacement: keyed by new query, no initial footer, stale rows never prove current listing.
+  const replacingB = timeline(loadedA, { type: 'query', query: 'b' })
+  expect(timelineProgress(replacingB)).toEqual({
+    page: undefined, firstPagePending: true, queryReplacing: true, delayedQueryKey: 'b', showInitialFooter: false,
+  })
+  expect(isListedForCurrentQuery(replacingB, event(2, 20))).toBe(false)
+
+  // Superseding replacement changes the delay key to the newest query.
+  const replacingC = timeline(replacingB, { type: 'query', query: 'c' })
+  expect(timelineProgress(replacingC).delayedQueryKey).toBe('c')
+
+  // Failed replacement drops stale rows and hides both cue and initial footer.
+  const failedC = timeline(replacingC, { type: 'failed', query: 'c' })
+  expect(timelineProgress(failedC)).toEqual({
+    page: undefined, firstPagePending: false, queryReplacing: false, delayedQueryKey: null, showInitialFooter: false,
+  })
+
+  // Failed query -> new filter shows immediate initial footer and no delayed cue.
+  const recoverD = timeline(failedC, { type: 'query', query: 'd' })
+  expect(timelineProgress(recoverD)).toEqual({
+    page: undefined, firstPagePending: true, queryReplacing: false, delayedQueryKey: null, showInitialFooter: true,
+  })
+
+  // Retrying a failed query keeps failed=true so retry button owns progress, not the initial footer.
+  const retryFailed = timeline(failedC, { type: 'load' })
+  expect(timelineProgress(retryFailed)).toEqual({
+    page: undefined, firstPagePending: true, queryReplacing: false, delayedQueryKey: null, showInitialFooter: false,
+  })
+
+  // Manual load-more / older-page seek does not trigger replacement cue or initial footer.
+  const loadOlder = timeline(loadedA, { type: 'load', before: '1' })
+  expect(timelineProgress(loadOlder)).toEqual({
+    page: aPage, firstPagePending: false, queryReplacing: false, delayedQueryKey: null, showInitialFooter: false,
+  })
+  expect(isListedForCurrentQuery(loadOlder, event(2, 20))).toBe(true)
+
+  // Minute refresh stays quiet.
+  const refreshed = timeline(loadedA, { type: 'refreshed', query: 'a', page: bPage })
+  expect(timelineProgress(refreshed).delayedQueryKey).toBeNull()
+  expect(timelineProgress(refreshed).showInitialFooter).toBe(false)
 })
 
 test('activity kind labels include the documents reminder and failure kinds', () => {
