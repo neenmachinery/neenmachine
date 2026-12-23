@@ -132,8 +132,10 @@ export function Component() {
   const { id = '' } = useParams()
   // A navigation to the open board keeps its session and unsaved edits. Only an undo of this board's own trash starts a
   // new one, also when it comes before /board opens.
-  const [opened, setOpened] = useState(0)
-  return <BoardEditor key={`${id}:${opened}`} id={id} reopen={() => setOpened(n => n + 1)} />
+  const [reopened, setReopened] = useState({ id: '', generation: 0 })
+  const generation = reopened.id === id ? reopened.generation : 0
+  const reopen = () => setReopened(current => ({ id, generation: current.id === id ? current.generation + 1 : 1 }))
+  return <BoardEditor key={`${id}:${generation}`} id={id} reopen={reopen} />
 }
 function useDark() {
   const [query] = useState(() => window.matchMedia('(prefers-color-scheme: dark)'))

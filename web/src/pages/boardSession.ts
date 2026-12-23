@@ -19,6 +19,8 @@ const delay = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => 
   else signal.addEventListener('abort', end, { once: true })
 })
 const message = (e: unknown) => e instanceof Error ? e.message : 'board request failed'
+const saveFailure = 'the board could not save your changes. your draft is kept. try again.'
+const saveMessage = (e: unknown) => e instanceof api.BoardFailure ? e.message : saveFailure
 function snapshot(scene: api.Scene): Baseline {
   const elements: Elements = new Map(scene.elements.map(row => [row.element.id, row.element]))
   validateRelationships(elements)
@@ -228,6 +230,7 @@ export class BoardSession {
       const scene = await api.getScene(this.board, life.signal)
       if (life.signal.aborted) return
       this.loadInitialScene(snapshot(scene))
+      this.applyAuthoritativeTitle(scene.title)
       this.publish({ title: scene.title, revision: scene.revision, empty: !this.draft?.size, ready: true, issue: undefined })
     } catch (e) {
       if (!life.signal.aborted && !this.trashed(e)) this.publish({ transport: 'error', issue: message(e) })
@@ -282,6 +285,7 @@ export class BoardSession {
           if (frame.type === 'snapshot') {
             if (attached) throw new Error('unexpected watch snapshot')
             attached = true
+            this.applyAuthoritativeTitle(frame.title)
             this.publish({ title: frame.title })
             this.replacePeers(frame.presence)
             if (fresh) {
@@ -291,7 +295,7 @@ export class BoardSession {
             elapsed = 0; latency = 200
           } else {
             if (!attached) throw new Error('watch did not attach')
-            if (frame.type === 'title') this.publish({ title: frame.title })
+            if (frame.type === 'title') { this.applyAuthoritativeTitle(frame.title); this.publish({ title: frame.title }) }
             else if (frame.type === 'presence') {
               const id = frame.presence.presence_id
               if (frame.generation <= (this.generation.get(id) ?? 0)) return
@@ -344,6 +348,7 @@ export class BoardSession {
     else this.loadInitialScene(next)
     this.reading = false
     this.drain()
+    this.applyAuthoritativeTitle(scene.title)
     this.publish({ title: scene.title, revision: this.base!.revision, empty: !this.draft?.size, ready: true })
     this.live()
   }
@@ -434,12 +439,23 @@ export class BoardSession {
   }
   private renames = 0
   private savedTitle = ''
+  private renameGeneration = 0
+  private titleAuthorityGeneration = 0
+  private applyAuthoritativeTitle(title: string) {
+    this.savedTitle = title
+    this.titleAuthorityGeneration = this.renameGeneration
+  }
   rename = async (title: string) => {
     const previous = this.state.title
+    const generation = ++this.renameGeneration
     if (!this.renames++) this.savedTitle = previous
     this.publish({ title })
     try {
       const saved = (await api.renameBoard(this.board, title)).title
+      if (generation > this.titleAuthorityGeneration) {
+        this.savedTitle = saved
+        this.titleAuthorityGeneration = generation
+      }
       if (this.state.title === title) this.publish({ title: saved }) // a newer title (a live frame) wins over a slow reply
     }
     catch (e) {
@@ -499,8 +515,8 @@ export class BoardSession {
       this.localWrite = undefined
       const changes = e instanceof api.BoardFailure ? e.changes : []
       this.deferred = true
-      if (undo) this.publish({ saving: false, undoFailure: { operation: undo, message: message(e), changes } })
-      else this.publish({ saving: false, issue: message(e), conflict: changes })
+      if (undo) this.publish({ saving: false, undoFailure: { operation: undo, message: saveMessage(e), changes } })
+      else this.publish({ saving: false, issue: saveMessage(e), conflict: changes })
     }
     try { this.drain() } catch (e) { this.lastError = message(e); this.stream?.abort() }
   }
