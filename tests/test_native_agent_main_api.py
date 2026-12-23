@@ -72,7 +72,6 @@ def test_web_message_is_interactive_web_and_idempotent():
                 "event_id": receipt["event_id"],
                 "state": "accepted",
                 "position": 0,
-                "reason": None,
             }
             assert (await send(client, delivery)).json() == receipt
             assert len(admitted) == 1
@@ -102,16 +101,58 @@ def test_web_message_is_interactive_web_and_idempotent():
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("reason", ["daily_event_limit", "tree_budget_exhausted"])
+def test_web_retry_admits_pre_upgrade_refusal_once(reason):
+    async def check():
+        main, _, client, _ = await mounted()
+        delivery = str(uuid4())
+        await main._db(
+            lambda db: db.execute(
+                "INSERT INTO main_thread_receipts VALUES (?,?,?,?,?,?,NULL,?)",
+                (
+                    uuid4().hex,
+                    "web",
+                    "web",
+                    delivery,
+                    main.conversation_id,
+                    "2026-01-01T00:00:00+00:00",
+                    reason,
+                ),
+            ),
+            write=True,
+        )
+        async with client:
+            first, duplicate = await asyncio.gather(
+                send(client, delivery), send(client, delivery)
+            )
+            assert first.status_code == duplicate.status_code == 202
+            assert first.json() == duplicate.json()
+            event_id = first.json()["event_id"]
+            assert rows("SELECT id,text FROM main_thread_events") == [
+                {"id": event_id, "text": "hello"}
+            ]
+            assert rows("SELECT id,event_id,reason FROM main_thread_receipts") == [
+                {"id": event_id, "event_id": event_id, "reason": None}
+            ]
+            assert (
+                await send(client, delivery, text="different text")
+            ).json() == first.json()
+
+    asyncio.run(check())
+
+
 def test_web_admits_beyond_old_minute_limit_and_text_length():
     async def check():
         _, _, client, admitted = await mounted()
         async with client:
-            for _ in range(21):
-                response = await send(client)
-                assert response.status_code == 202
-                assert response.json()["state"] == "accepted"
+            responses = await asyncio.gather(*(send(client) for _ in range(21)))
+            assert all(response.status_code == 202 for response in responses)
+            assert all(response.json()["state"] == "accepted" for response in responses)
+        _, _, client, long_admitted = await mounted()
+        async with client:
             assert (await send(client, text="x" * 8001)).status_code == 202
-        assert len(admitted) == 22
+        assert len(long_admitted) == 1
+        assert len(admitted) == 21
 
     asyncio.run(check())
 

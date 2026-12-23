@@ -18,7 +18,7 @@ export type MainSnapshot = QueueState & {
   conversation_id: string; last_event_id: number; messages: Message[]; has_older: boolean
   status: RunnerStatus; stopped_from_web?: Ended
 }
-export type Receipt = { event_id: string; state: 'accepted' | 'refused'; position: number | null; reason?: string | null }
+export type Receipt = { event_id: string; state: 'accepted'; position: number | null }
 export type SearchHit = { message_id: string; role: Message['role']; snippet: { text: string; hit: boolean }[] }
 export type LegacyRow = Conversation & { preview: string }
 export type LegacySnapshot = Conversation & { messages: Message[] }
@@ -114,7 +114,7 @@ export const readMain = (signal: AbortSignal) => get<MainSnapshot>('/main', sign
   && isStatus(body.status) && isQueue(body))
 
 export const sendMain = (body: { text: string; delivery_id: string; context?: ContextRef }) =>
-  post<Receipt>('/main/messages', 202, (result) => text(result?.event_id) && ['accepted', 'refused'].includes(result.state)
+  post<Receipt>('/main/messages', 202, (result) => text(result?.event_id) && result.state === 'accepted'
     && (result.position === null || count(result.position)), body)
 
 const queueWrite = (id: string, action: 'cancel' | 'abort') =>

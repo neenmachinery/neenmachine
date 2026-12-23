@@ -852,7 +852,7 @@ def test_web_events_never_wait_and_other_chats_are_ignored(monkeypatch):
             await t.post(typing("started"))
             assert await t.hold() == pytest.approx(19)
             web = replace(web_event(1), sent_at=t.clock())
-            assert (await t.main.enqueue(web)).state == "accepted"
+            await t.main.enqueue(web)
             # Queued web event ends typing extension; head finishes its 3 s debounce.
             assert await t.hold() == pytest.approx(2)
             t.advance(2)

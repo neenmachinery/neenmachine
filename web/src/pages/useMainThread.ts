@@ -122,7 +122,6 @@ function useDelivery() {
     try {
       const receipt = await sendMain({ text: body.text, delivery_id: body.delivery_id, context: body.context })
       if (current.current !== body.delivery_id) return
-      if (receipt.state === 'refused') return giveBack(body, `not accepted (${receipt.reason ?? 'refused'}).`)
       current.current = undefined
       setOutgoing(undefined)
       setText('')

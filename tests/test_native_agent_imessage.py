@@ -1225,6 +1225,64 @@ def test_engine_unavailable_keeps_the_watermark():
     asyncio.run(within(check()))
 
 
+@pytest.mark.parametrize("kind", ["limit", "too_long"])
+def test_overlap_admits_pre_upgrade_notice_once(kind):
+    async def check():
+        main, service, adapter, linq, clock = await setup()
+        clock.advance(seconds=1)
+        text = "x" * 8001 if kind == "too_long" else BODY
+        message_id = linq.inbound(1, text, at=clock())
+        digest = adapter._digest("message", message_id)
+        await main._db(
+            lambda db: db.execute(
+                "INSERT INTO imessage_notices VALUES (?,?,?)",
+                (digest, kind, clock().isoformat() if kind == "limit" else None),
+            ),
+            write=True,
+        )
+        if kind == "limit":
+            await main._db(
+                lambda db: db.execute(
+                    "INSERT INTO main_thread_receipts VALUES (?,?,?,?,?,?,NULL,?)",
+                    (
+                        "old-id",
+                        "imessage",
+                        CHAT,
+                        message_id,
+                        main.conversation_id,
+                        clock().isoformat(),
+                        "daily_event_limit",
+                    ),
+                ),
+                write=True,
+            )
+        await adapter.poll()
+        stored = rows("SELECT id,text FROM main_thread_events")
+        assert [row["text"] for row in stored] == [text]
+        restarted = IMessageAdapter(
+            service, environ=ENV, transport=linq, sleep=lambda _: None, now=clock
+        )
+        await restarted.poll()
+        assert rows("SELECT id,text FROM main_thread_events") == stored
+        assert linq.texts() == []
+        duplicate = await main.enqueue(
+            imessage.ChannelEvent(
+                channel="imessage",
+                external_thread=CHAT,
+                external_message_id=message_id,
+                sent_at=clock(),
+                text="different text",
+                presentation=imessage.PRESENTATION,
+            )
+        )
+        assert duplicate.id == stored[0]["id"]
+        assert rows("SELECT id,event_id,reason FROM main_thread_receipts") == [
+            {"id": duplicate.id, "event_id": duplicate.id, "reason": None}
+        ]
+
+    asyncio.run(within(check()))
+
+
 def test_sender_texts_beyond_old_hourly_and_daily_counts():
     async def check():
         _main, service, adapter, linq, clock = await setup()

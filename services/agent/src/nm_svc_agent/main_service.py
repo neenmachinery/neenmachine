@@ -1,8 +1,8 @@
 """The main-thread service: the one object the HTTP app and channel adapters use.
 
-It owns the resident runner and its reconnect backoff (D1), the web rolling
-limit, the SSE fan-out of runner views and queue changes, status assembly, and
-account and sign-in calls over a second controller.
+It owns the resident runner and its reconnect backoff (D1), the SSE fan-out
+of runner views and queue changes, status assembly, and account and sign-in
+calls over a second controller.
 """
 
 import asyncio
@@ -349,9 +349,8 @@ class MainThreadService:
         )
         return {
             "event_id": receipt.id,
-            "state": receipt.state,
+            "state": "accepted",
             "position": position,
-            "reason": receipt.reason,
         }
 
     # stop scope (Q5): the caller names its channel; web may stop any event

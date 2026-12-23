@@ -95,9 +95,7 @@ class ChannelEvent:
 class Receipt:
     id: str
     conversation_id: str
-    delivery_id: str | None
-    state: Literal["accepted", "refused"]
-    reason: str | None = None
+    delivery_id: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -595,24 +593,16 @@ def _migrate(db):
 
 
 def _receipt(db, route):
-    row = db.execute(
-        """SELECT r.id,r.conversation_id,e.delivery_id,
-                  CASE WHEN e.id IS NULL THEN 'refused' ELSE 'accepted' END,r.reason
-           FROM main_thread_receipts r LEFT JOIN main_thread_events e ON r.event_id=e.id
-           WHERE r.channel=? AND r.external_thread=? AND r.external_message_id=?""",
-        route,
-    ).fetchone()
-    if row:
-        return Receipt(*row)
-    # Dormant slice-2 events predate host admission timestamps. Do not
-    # invent a day or charge their retry to today's counter.
+    # Accepted receipts use the event's ID. Reading the event directly also
+    # covers older events that predate receipts, without treating a quota
+    # refusal (no event) as an admission.
     row = db.execute(
         """SELECT id,conversation_id,delivery_id FROM main_thread_events
            WHERE channel=? AND external_thread=? AND external_message_id=?""",
         route,
     ).fetchone()
     if row:
-        return Receipt(*row, "accepted")
+        return Receipt(*row)
 
 
 def _bound_session(db):
@@ -751,6 +741,14 @@ def _write_receipt(db, event, route, received):
             stored.context,
         ),
     )
+    # Replace a pre-upgrade quota refusal in the same write transaction as
+    # the event. If any write fails, neither change survives.
+    db.execute(
+        """DELETE FROM main_thread_receipts
+           WHERE channel=? AND external_thread=? AND external_message_id=?
+             AND event_id IS NULL AND reason IN ('daily_event_limit','tree_budget_exhausted')""",
+        route,
+    )
     db.execute(
         "INSERT INTO main_thread_receipts VALUES (?,?,?,?,?,?,?,?)",
         (
@@ -762,7 +760,7 @@ def _write_receipt(db, event, route, received):
             None,
         ),
     )
-    return Receipt(identity, conversation, delivery, "accepted", None)
+    return Receipt(identity, conversation, delivery)
 
 
 def _record_outbound(db, event_id, outbound_id, payload, reaction_id=None):
@@ -945,7 +943,7 @@ class MainThread:
     async def enqueue(self, event: ChannelEvent) -> Receipt:
         """First acceptance wins; replay of the same adapter key returns its receipt.
 
-        Adapters supply bounded text and opaque IDs. Replies use the accepted
+        Adapters supply text and opaque IDs. Replies use the accepted
         channel and external thread, never an address supplied by the model.
         """
         route = (event.channel, event.external_thread, event.external_message_id)

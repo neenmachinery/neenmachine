@@ -333,7 +333,7 @@ def test_enqueue_host_event_dedupes_admits_and_runs_in_fifo():
         main, *_ = await setup()
         web = await main.enqueue(web_event("first"))
         host = await main.enqueue_host_event("watcher", {"pr": 7}, "watch:7")
-        assert host.state == "accepted" and host.delivery_id
+        assert host.delivery_id
         assert await main.enqueue_host_event("watcher", {"pr": 8}, "watch:7") == host
         assert len(host_events()) == 1
         # The queue runs in send order; a host event is sent when it is queued.

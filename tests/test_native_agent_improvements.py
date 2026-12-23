@@ -2862,7 +2862,6 @@ def test_cancel_after_review_host_enqueue_replays_one_event_and_one_hit(monkeypa
 
         async def pause_after_enqueue(kind, payload, key):
             receipt = await main.enqueue_host_event(kind, payload, key)
-            assert receipt.state == "accepted"
             enqueued.set()
             await asyncio.wait_for(asyncio.Future(), 3)
             return receipt

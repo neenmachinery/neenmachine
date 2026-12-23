@@ -1876,7 +1876,6 @@ def test_enqueue_does_not_wait_for_the_attaching_runner(tmp_path, monkeypatch):
         try:
             await within(reached.wait())
             receipt = await within(runner.enqueue(inbound("during")))
-            assert receipt.state == "accepted"
             assert not peer.sends
             release.set()
             await within(sent.wait())
@@ -1915,7 +1914,6 @@ def test_new_root_keeps_running_after_old_token_budget(tmp_path):
         assert peer.tokens == 5_100_000
         second = await main.enqueue(inbound("second"))
         await runner_for(main, path).run(until_idle())
-        assert second.state == "accepted"
         assert peer.sends == [first.delivery_id, second.delivery_id]
         assert peer.token_limit is None
 

@@ -2070,10 +2070,11 @@ class IMessageAdapter:
             await self._admit(chat, digest, message)
 
     async def _decided(self, chat, digest) -> bool:
-        """True when a notice already decided the message (sent again if lost)."""
+        """True for a prior notice decision, except refusals for removed quotas."""
         notice = await self._db(
             lambda db: db.execute(
-                "SELECT kind,sent_at FROM imessage_notices WHERE external_message_id=?",
+                """SELECT kind,sent_at FROM imessage_notices WHERE external_message_id=?
+                   AND kind NOT IN ('limit','too_long')""",
                 (digest,),
             ).fetchone()
         )

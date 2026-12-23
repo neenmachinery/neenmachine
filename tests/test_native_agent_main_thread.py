@@ -166,7 +166,6 @@ def test_channels_share_main_and_outbound_replay_keeps_original_owner():
         assert w == duplicate
         assert w.id != i.id and w.delivery_id != i.delivery_id
         assert w.conversation_id == i.conversation_id == main.conversation_id
-        assert w.state == i.state == "accepted"
         stored = rows(
             "SELECT channel, text, sent_at FROM main_thread_events ORDER BY channel"
         )
@@ -355,7 +354,6 @@ def test_more_than_200_events_are_queued_and_deduped_across_restart():
         main = await MainThread.open()
         events = [inbound(i) for i in range(201)]
         receipts = await asyncio.gather(*(main.enqueue(event) for event in events))
-        assert all(r.state == "accepted" for r in receipts)
         assert len((await main.queue())["queue"]) == 201
         restarted = await MainThread.open()
         assert (
@@ -377,7 +375,8 @@ def test_admission_transaction_error_is_not_a_refusal():
                 await main.enqueue(item)
             assert not rows("SELECT * FROM main_thread_events")
             db.execute("DROP TRIGGER fail_receipt")
-        assert (await main.enqueue(item)).state == "accepted"
+        receipt = await main.enqueue(item)
+        assert rows("SELECT id FROM main_thread_events") == [{"id": receipt.id}]
 
     asyncio.run(check())
 
@@ -581,7 +580,6 @@ def test_claim_joins_consecutive_imessage_texts_without_hold():
         host = await main.enqueue_host_event("watcher", {"ok": True}, "watch:1")
         # Order host right after after_tap by moving its sent_at, or verify host
         # boundary directly in a clean run below.
-        assert host.state == "accepted"
 
         claimed = await main.claim_next()
         assert claimed.id == head.id

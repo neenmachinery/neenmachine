@@ -921,9 +921,9 @@ async function scenarios(browser, origin, viewport) {
     assert.equal(await field.isEditable(), true)
   })
 
-  await step('503 not retryable and a refusal receipt give the draft back', async (page) => {
+  await step('503 not retryable gives the draft back so it can be sent again', async (page) => {
     fx.sendPlan = [{ status: 503, body: { code: 'engine_unavailable', retryable: false, detail: 'protocol_mismatch' } },
-      { status: 202, body: { event_id: 'e-x', state: 'refused', position: null, reason: 'historical_refusal' } }]
+      { status: 202, body: { event_id: 'e-x', state: 'accepted', position: null } }]
     const field = page.getByLabel('message to the main agent')
     await field.fill('first try')
     await field.press('Enter').catch(() => {})
@@ -932,9 +932,9 @@ async function scenarios(browser, origin, viewport) {
     assert.equal(await page.getByText('protocol_mismatch').count(), 0, 'fixed copy: the server detail is not echoed')
     assert.equal(await field.inputValue(), 'first try')
     await page.getByRole('button', { name: 'send message' }).click()
-    assert.equal(await field.inputValue(), 'first try')
-    await page.getByText('not accepted (historical_refusal).').waitFor()
-    assert.notEqual(fx.sends[0].delivery_id, fx.sends[1].delivery_id, 'a refused delivery is final; a resend is new')
+    await page.getByText('sent.', { exact: true }).waitFor()
+    assert.equal(await field.inputValue(), '')
+    assert.notEqual(fx.sends[0].delivery_id, fx.sends[1].delivery_id, 'a confirmed failure gets a new delivery id on resend')
   })
 
   const readyHeight = phone ? await (async () => {

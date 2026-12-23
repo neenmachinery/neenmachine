@@ -170,7 +170,7 @@ def test_provider_sync_on_resume(tmp_path, monkeypatch, model, login):
     async def check(peer, path):
         main = await MainThread.open()
         await open_root(peer, path, main)
-        assert (await main.enqueue(inbound("sync"))).state == "accepted"
+        await main.enqueue(inbound("sync"))
         monkeypatch.setenv("NM_AGENT_PROVIDER", "claude")
         if model:
             monkeypatch.setenv("NM_AGENT_MODEL", model)

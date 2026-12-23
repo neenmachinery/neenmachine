@@ -434,7 +434,6 @@ def _seed_running_text(main, text: str, *, channel: str = "web", msg_id: str = "
                 presentation=Presentation(format="plain_text", verbosity="short"),
             )
         receipt = await main.enqueue(ev)
-        assert receipt.state == "accepted"
         await running(main, receipt.id)
         return receipt.id
 

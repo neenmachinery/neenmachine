@@ -95,10 +95,6 @@ function sendRefusalText(cause: unknown): string {
   return `not sent (${cause.code || cause.status}).`
 }
 
-function receiptRefusalText(reason: string | null | undefined): string {
-  return `not accepted (${reason ?? 'refused'}).`
-}
-
 function StaleBanner({ what, onRetry }: { what: string; onRetry: () => void }) {
   return <div role="alert" className="mx-gutter my-2 flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border border-orange bg-stripe px-3 py-2 font-mono text-xs text-orange">
     <span className="min-w-0 flex-1 wrap-anywhere">showing last loaded {what} — refresh failed.</span>
@@ -163,13 +159,9 @@ function ApprovalCommandBox({ command, onOpenThread }: { command: string; onOpen
     setSendError('')
     try {
       const receipt = await sendMain({ text: command, delivery_id: crypto.randomUUID() })
-      if (receipt.state === 'refused') {
-        setSendError(receiptRefusalText(receipt.reason))
-      } else {
-        setSentNotice(receipt.position != null
-          ? `queued in main thread, position ${receipt.position + 1}.`
-          : 'sent to main thread.')
-      }
+      setSentNotice(receipt.position != null
+        ? `queued in main thread, position ${receipt.position + 1}.`
+        : 'sent to main thread.')
     } catch (cause) {
       setSendError(sendRefusalText(cause))
     } finally {
