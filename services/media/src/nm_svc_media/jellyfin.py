@@ -18,10 +18,12 @@ from .model import JellyfinReachability
 
 DEFAULT_PROBE_TIMEOUT_SECONDS = 2.0
 DEFAULT_SEARCH_TIMEOUT_SECONDS = 5.0
+DEFAULT_REFRESH_TIMEOUT_SECONDS = 5.0
 _MAX_RESPONSE_BYTES = 64 * 1024
 _MAX_SEARCH_RESPONSE_BYTES = 512 * 1024
 _PROBE_PATH = "/System/Info"
 _MOVIE_REMOTE_SEARCH_PATH = "/Items/RemoteSearch/Movie"
+_LIBRARY_REFRESH_PATH = "/Library/Refresh"
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +50,14 @@ class JellyfinSearchResult:
 
     ok: bool
     items: tuple[JellyfinMovieMatch, ...] = ()
+    reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class JellyfinRefreshResult:
+    """Bounded library-refresh outcome without secrets, origins, or raw bodies."""
+
+    ok: bool
     reason: str | None = None
 
 
@@ -133,19 +143,25 @@ def _check_config_credentials(
 
 
 class JellyfinClient:
-    """Bounded server-to-server client for loopback Jellyfin reachability and movie search."""
+    """Bounded server-to-server client for loopback Jellyfin reachability, search, and refresh."""
 
     def __init__(
         self,
         *,
         timeout: float = DEFAULT_PROBE_TIMEOUT_SECONDS,
         search_timeout: float | None = None,
+        refresh_timeout: float | None = None,
     ) -> None:
         self._timeout = timeout
         self._search_timeout = (
             DEFAULT_SEARCH_TIMEOUT_SECONDS
             if search_timeout is None and timeout == DEFAULT_PROBE_TIMEOUT_SECONDS
             else (timeout if search_timeout is None else search_timeout)
+        )
+        self._refresh_timeout = (
+            DEFAULT_REFRESH_TIMEOUT_SECONDS
+            if refresh_timeout is None and timeout == DEFAULT_PROBE_TIMEOUT_SECONDS
+            else (timeout if refresh_timeout is None else refresh_timeout)
         )
 
     def probe(self, config: MediaConfig) -> JellyfinProbeResult:
@@ -250,6 +266,42 @@ class JellyfinClient:
         if items is None:
             return JellyfinSearchResult(ok=False, reason="jellyfin_invalid_response")
         return JellyfinSearchResult(ok=True, items=items, reason=None)
+
+    def refresh_library(self, config: MediaConfig) -> JellyfinRefreshResult:
+        """Trigger a duplicate-safe loopback Jellyfin library refresh without redirects or proxies."""
+        origin, api_key, _err_state, err_reason = _check_config_credentials(config)
+        if origin is None or api_key is None:
+            return JellyfinRefreshResult(ok=False, reason=err_reason)
+
+        connection = _open_connection(origin, timeout=self._refresh_timeout)
+        try:
+            connection.request(
+                "POST",
+                _LIBRARY_REFRESH_PATH,
+                body=b"",
+                headers={
+                    "Authorization": f'MediaBrowser Token="{api_key}"',
+                    "Accept": "application/json",
+                },
+            )
+            response = connection.getresponse()
+            # Drain bounded response bytes without retaining or logging any content.
+            response.read(_MAX_RESPONSE_BYTES)
+            status = response.status
+        except TimeoutError:
+            return JellyfinRefreshResult(ok=False, reason="jellyfin_timeout")
+        except OSError, http.client.HTTPException:
+            return JellyfinRefreshResult(ok=False, reason="jellyfin_unreachable")
+        finally:
+            connection.close()
+
+        if status in (200, 202, 204):
+            return JellyfinRefreshResult(ok=True, reason=None)
+        if status in (401, 403):
+            return JellyfinRefreshResult(ok=False, reason="jellyfin_auth_failed")
+        if 300 <= status < 400:
+            return JellyfinRefreshResult(ok=False, reason="jellyfin_redirect_rejected")
+        return JellyfinRefreshResult(ok=False, reason="jellyfin_http_error")
 
 
 def probe_jellyfin(

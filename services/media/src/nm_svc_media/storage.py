@@ -35,6 +35,7 @@ from .model import (
     ImportPlanRecord,
     ImportRecord,
     NotFoundError,
+    PendingOutboxItem,
     SchemaError,
     StorageStatusSummary,
     ValidationError,
@@ -42,6 +43,7 @@ from .model import (
     review_target_relpath,
     validate_basename,
     validate_hex32_id,
+    validate_outbox_error_code,
     validate_relpath,
     validate_sha256,
 )
@@ -1767,6 +1769,177 @@ def list_delivery_outbox(
             (clean_id,),
         ).fetchall()
         return tuple(_row_to_outbox(row) for row in rows)
+
+
+def _validate_outbox_kind(kind: str) -> str:
+    if kind not in OUTBOX_KINDS:
+        raise ValidationError("invalid_outbox_kind", "Invalid delivery outbox kind.")
+    return kind
+
+
+def _validate_utc_timestamp(value: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValidationError(
+            "invalid_timestamp", "Timestamp must be a UTC ISO string."
+        )
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise ValidationError(
+            "invalid_timestamp", "Timestamp must be a valid ISO-8601 string."
+        ) from exc
+    if parsed.tzinfo is None:
+        raise ValidationError(
+            "invalid_timestamp", "Timestamp must include UTC timezone."
+        )
+    return (
+        parsed.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    )
+
+
+def list_pending_outbox_items(
+    *, database: Path | None = None
+) -> tuple[PendingOutboxItem, ...]:
+    """List pending outboxes belonging strictly to committed `imported` movies."""
+    with _tx(database, write=False) as db:
+        rows = db.execute(
+            """
+            SELECT
+              o.import_id AS o_import_id,
+              o.kind AS o_kind,
+              o.state AS o_state,
+              o.attempts AS o_attempts,
+              o.next_attempt_at AS o_next_attempt_at,
+              o.last_error_code AS o_last_error_code,
+              o.delivered_at AS o_delivered_at,
+              i.id AS i_id,
+              i.candidate_id AS i_candidate_id,
+              i.target_relpath AS i_target_relpath,
+              i.title AS i_title,
+              i.year AS i_year,
+              i.imported_at AS i_imported_at
+            FROM delivery_outbox o
+            JOIN imports i ON i.id = o.import_id
+            JOIN candidates c ON c.id = i.candidate_id
+            WHERE o.state = 'pending'
+              AND c.state = 'imported'
+              AND c.location = 'movies'
+            ORDER BY o.next_attempt_at ASC, o.import_id ASC, o.kind ASC
+            """
+        ).fetchall()
+        candidates_cache: dict[str, CandidateRecord] = {}
+        items: list[PendingOutboxItem] = []
+        for row in rows:
+            cid = str(row["i_candidate_id"])
+            cand = candidates_cache.get(cid)
+            if cand is None:
+                loaded = _load_candidate_with_files(db, cid)
+                if loaded is None:
+                    continue
+                candidates_cache[cid] = loaded
+                cand = loaded
+            outbox = DeliveryOutboxRecord(
+                import_id=row["o_import_id"],
+                kind=row["o_kind"],
+                state=row["o_state"],
+                attempts=int(row["o_attempts"]),
+                next_attempt_at=row["o_next_attempt_at"],
+                last_error_code=row["o_last_error_code"],
+                delivered_at=row["o_delivered_at"],
+            )
+            imp = ImportRecord(
+                id=row["i_id"],
+                candidate_id=row["i_candidate_id"],
+                target_relpath=row["i_target_relpath"],
+                title=row["i_title"],
+                year=row["i_year"],
+                imported_at=row["i_imported_at"],
+            )
+            items.append(
+                PendingOutboxItem(
+                    outbox=outbox,
+                    import_record=imp,
+                    candidate=cand,
+                )
+            )
+        return tuple(items)
+
+
+def mark_outbox_delivered(
+    import_id: str,
+    kind: str,
+    *,
+    now: str | None = None,
+    database: Path | None = None,
+) -> DeliveryOutboxRecord:
+    """Mark one pending delivery outbox row delivered atomically (separate per-kind bookkeeping)."""
+    clean_id = validate_hex32_id(import_id)
+    clean_kind = _validate_outbox_kind(kind)
+    ts = utc_now() if now is None else _validate_utc_timestamp(now)
+
+    with _tx(database, write=True) as db:
+        cursor = db.execute(
+            """
+            UPDATE delivery_outbox
+            SET state = 'delivered',
+                attempts = attempts + 1,
+                last_error_code = NULL,
+                delivered_at = ?
+            WHERE import_id = ? AND kind = ? AND state = 'pending'
+            """,
+            (ts, clean_id, clean_kind),
+        )
+        row = db.execute(
+            "SELECT * FROM delivery_outbox WHERE import_id = ? AND kind = ?",
+            (clean_id, clean_kind),
+        ).fetchone()
+        if row is None:
+            raise NotFoundError("outbox_not_found", "Delivery outbox row not found.")
+        if cursor.rowcount != 1:
+            raise ConflictError(
+                "outbox_already_delivered",
+                "Delivery outbox row was already delivered.",
+            )
+        return _row_to_outbox(row)
+
+
+def record_outbox_retry(
+    import_id: str,
+    kind: str,
+    *,
+    next_attempt_at: str,
+    error_code: str,
+    database: Path | None = None,
+) -> DeliveryOutboxRecord:
+    """Persist one failed delivery attempt with a bounded error code and next retry time."""
+    clean_id = validate_hex32_id(import_id)
+    clean_kind = _validate_outbox_kind(kind)
+    clean_next = _validate_utc_timestamp(next_attempt_at)
+    clean_code = validate_outbox_error_code(error_code)
+
+    with _tx(database, write=True) as db:
+        cursor = db.execute(
+            """
+            UPDATE delivery_outbox
+            SET attempts = attempts + 1,
+                next_attempt_at = ?,
+                last_error_code = ?
+            WHERE import_id = ? AND kind = ? AND state = 'pending'
+            """,
+            (clean_next, clean_code, clean_id, clean_kind),
+        )
+        row = db.execute(
+            "SELECT * FROM delivery_outbox WHERE import_id = ? AND kind = ?",
+            (clean_id, clean_kind),
+        ).fetchone()
+        if row is None:
+            raise NotFoundError("outbox_not_found", "Delivery outbox row not found.")
+        if cursor.rowcount != 1:
+            raise ConflictError(
+                "outbox_already_delivered",
+                "Delivery outbox row was already delivered.",
+            )
+        return _row_to_outbox(row)
 
 
 def status_summary(*, database: Path | None = None) -> StorageStatusSummary:
