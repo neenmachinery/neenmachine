@@ -21,15 +21,19 @@ import {
   type PopCacheGateArgs,
 } from '../src/popCache'
 
-function waitUntilIdle(router: ReturnType<typeof createMemoryRouter>, predicate: () => boolean): Promise<void> {
+function waitUntilIdle(
+  router: ReturnType<typeof createMemoryRouter>,
+  predicate: () => boolean,
+  { timeout = 2000, description = 'router state' } = {},
+): Promise<void> {
   if (router.state.navigation.state === 'idle' && router.state.revalidation === 'idle' && predicate()) {
     return Promise.resolve()
   }
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       unsub()
-      reject(new Error('timed out waiting for router state'))
-    }, 2000)
+      reject(new Error(`timed out waiting for ${description}`))
+    }, timeout)
     const unsub = router.subscribe((state) => {
       if (state.navigation.state === 'idle' && state.revalidation === 'idle' && predicate()) {
         clearTimeout(timer)
@@ -45,6 +49,31 @@ function makeDeferred<T>() {
   let reject!: (reason?: unknown) => void
   const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
   return { promise, resolve, reject }
+}
+
+const CACHED_COMMIT_TIMEOUT = 10_000
+const HELD_POP_TEST_TIMEOUT = CACHED_COMMIT_TIMEOUT + 5_000
+
+async function assertCachedPopBeforeLoaderRelease(
+  router: ReturnType<typeof createMemoryRouter>,
+  pathname: string,
+  gate: ReturnType<typeof makeDeferred<void>>,
+  assertCommit: () => void,
+) {
+  const navigation = router.navigate(-1)
+  const drained = navigation.catch(() => {})
+  try {
+    await waitUntilIdle(router, () => router.state.location.pathname === pathname, {
+      timeout: CACHED_COMMIT_TIMEOUT,
+      description: `cached POP commit to ${pathname} before loader release`,
+    })
+    assertCommit()
+  } finally {
+    // A cold POP cannot commit until this gate opens. Drain it even on assertion failure.
+    gate.resolve()
+    await drained
+  }
+  await navigation
 }
 
 function makeMockMatch(
@@ -153,6 +182,27 @@ describe('bounded LRU POP route cache', () => {
     await used.text()
     expect(cache.setAll([{ routeId: '/used', value: used }], 'http://localhost/used')).toBe(false)
     expect(cache.getAll(['/used'], 'http://localhost/used')).toBeNull()
+  })
+
+  test('treats a throwing clone on an unused response as uncacheable', () => {
+    const cache = createPopRouteCache()
+    const url = 'http://localhost/r'
+    const locked = {
+      status: 200,
+      statusText: 'OK',
+      headers: new Headers(),
+      body: { locked: true },
+      bodyUsed: false,
+      clone() { throw new TypeError('Cannot clone a locked body') },
+    }
+
+    expect(cache.setAll([{ routeId: 'parent', value: 1 }, { routeId: 'child', value: locked }], url)).toBe(false)
+    expect(cache.size).toBe(0)
+
+    // A clone that can be stored may no longer be cloneable when the cache is read.
+    const response = { ...locked, body: { locked: false }, clone: () => locked }
+    expect(cache.setAll([{ routeId: 'child', value: response }], url)).toBe(true)
+    expect(cache.getAll(['child'], url)).toBeNull()
   })
 
   test('identifies redirect data results across 301/302/303/307/308, redirect(), and replace()', () => {
@@ -445,12 +495,10 @@ describe('React Router 8.5.3 createMemoryRouter integration', () => {
       })
 
       // POP back to /board: commits cached v1 before loader resolves, then triggers 1 bypassed revalidation.
-      await router.navigate(-1)
-      expect(router.state.location.pathname).toBe('/board')
-      expect(router.state.loaderData.board).toEqual({ version: 1 })
-      expect(observedBoardCommits[0]).toEqual({ revalidation: 'idle', data: { version: 1 }, boardCallsAtCommit: 1 })
-
-      gate.resolve()
+      await assertCachedPopBeforeLoaderRelease(router, '/board', gate, () => {
+        expect(router.state.loaderData.board).toEqual({ version: 1 })
+        expect(observedBoardCommits[0]).toEqual({ revalidation: 'idle', data: { version: 1 }, boardCallsAtCommit: 1 })
+      })
       gate = null
       await waitUntilIdle(router, () => (router.state.loaderData.board as { version?: number } | undefined)?.version === 2)
       expect(boardCalls).toBe(2)
@@ -467,7 +515,7 @@ describe('React Router 8.5.3 createMemoryRouter integration', () => {
       detach()
       router.dispose()
     }
-  })
+  }, HELD_POP_TEST_TIMEOUT)
 
   test('resolves an unloaded lazy route through match.resolve(handlerOverride) on pre-warmed POP', async () => {
     const controller = createPopCacheController()
@@ -510,12 +558,11 @@ describe('React Router 8.5.3 createMemoryRouter integration', () => {
         }
       })
 
-      await router.navigate(-1) // POP to unloaded lazy route '/lazy'
-      expect(lazyResolved).toBe(true)
-      expect(router.state.loaderData.lazy).toEqual({ cached: true })
-      expect(invocationsAtCommit).toBe(0) // Cache override ran instead of real loader on commit.
-
-      gate.resolve()
+      await assertCachedPopBeforeLoaderRelease(router, '/lazy', gate, () => {
+        expect(lazyResolved).toBe(true)
+        expect(router.state.loaderData.lazy).toEqual({ cached: true })
+        expect(invocationsAtCommit).toBe(0) // Cache override ran instead of real loader on commit.
+      })
       await waitUntilIdle(router, () => (router.state.loaderData.lazy as { fresh?: boolean } | undefined)?.fresh === true)
       expect(loaderInvocations).toBe(1) // Exactly one post-commit revalidation ran the real loader.
       expect(router.state.loaderData.lazy).toEqual({ cached: false, fresh: true })
@@ -524,7 +571,7 @@ describe('React Router 8.5.3 createMemoryRouter integration', () => {
       detach()
       router.dispose()
     }
-  })
+  }, HELD_POP_TEST_TIMEOUT)
 
   test('revalidation error follows normal router error state and leaves cache unmodified', async () => {
     const controller = createPopCacheController()
@@ -558,11 +605,10 @@ describe('React Router 8.5.3 createMemoryRouter integration', () => {
 
       shouldFail = true
       gate = makeDeferred<void>()
-      await router.navigate(-1) // Warm POP commits v1 immediately
-      expect(router.state.loaderData.board).toEqual({ items: ['v1'] })
-      expect(router.state.errors).toBeNull()
-
-      gate.resolve()
+      await assertCachedPopBeforeLoaderRelease(router, '/board', gate, () => {
+        expect(router.state.loaderData.board).toEqual({ items: ['v1'] })
+        expect(router.state.errors).toBeNull()
+      })
       gate = null
       await waitUntilIdle(router, () => router.state.errors?.board instanceof Error)
       expect(calls).toBe(2)
@@ -574,7 +620,7 @@ describe('React Router 8.5.3 createMemoryRouter integration', () => {
       detach()
       router.dispose()
     }
-  })
+  }, HELD_POP_TEST_TIMEOUT)
 
   test('route action and fetcher mutations clear POP cache so subsequent POP is cold', async () => {
     const controller = createPopCacheController()

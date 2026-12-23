@@ -1,4 +1,4 @@
-import type { DataRouter, DataStrategyFunction, DataStrategyFunctionArgs, DataStrategyResult, Location } from 'react-router'
+import type { DataRouter, DataStrategyFunction, DataStrategyFunctionArgs, DataStrategyMatch, DataStrategyResult, Location } from 'react-router'
 
 // Bounded in-memory LRU cache for cache-first browser POP route loader data (NM-156).
 // Private router-data helper composed into main.tsx's DataStrategyFunction.
@@ -47,7 +47,12 @@ export function isRedirectDataResult(result: DataStrategyResult): boolean {
 function cloneCacheValue(value: unknown): { ok: true; value: unknown } | { ok: false } {
   if (!isResponseLike(value)) return { ok: true, value }
   if (typeof value.clone !== 'function' || value.bodyUsed) return { ok: false }
-  return { ok: true, value: value.clone() }
+  try {
+    return { ok: true, value: value.clone() }
+  } catch {
+    // A locked response body can throw even when bodyUsed is false.
+    return { ok: false }
+  }
 }
 
 export function shouldClearPopCache(args: PopCacheGateArgs): boolean {
@@ -145,6 +150,21 @@ export type PopCacheController = {
   attachRouter(router: DataRouter): () => void
 }
 
+function resolveMatches(matches: DataStrategyMatch[], cached?: unknown[]): Promise<DataStrategyResult[]> {
+  return Promise.all(matches.map((match, index) =>
+    cached === undefined ? match.resolve() : match.resolve(() => cached[index]),
+  ))
+}
+
+function resultsByRoute(matches: DataStrategyMatch[], results: DataStrategyResult[]) {
+  return Object.fromEntries(matches.map(({ route }, index) => [route.id, results[index]]))
+}
+
+function hasSuccessfulData(request: Request, results: DataStrategyResult[]): boolean {
+  return !request.signal.aborted
+    && results.every((result) => result.type === 'data' && !isRedirectDataResult(result))
+}
+
 export function createPopCacheController(options: PopCacheControllerOptions = {}): PopCacheController {
   const cache = createPopRouteCache(options.maxEntries ?? POP_CACHE_MAX_ENTRIES)
   const schedule = options.scheduleMicrotask ?? queueMicrotask
@@ -154,6 +174,22 @@ export function createPopCacheController(options: PopCacheControllerOptions = {}
   const scheduledRevalidations = new Set<string>()
   let detach: (() => void) | undefined
 
+  function populateCache(
+    args: DataStrategyFunctionArgs,
+    bypass: boolean,
+    canonicalUrl: string,
+    matches: DataStrategyMatch[],
+    results: DataStrategyResult[],
+  ) {
+    if (!canPopulatePopCache(args, bypass) || !hasSuccessfulData(args.request, results)) return
+    const storable = matches.flatMap((match, index) =>
+      match.route.loader !== undefined || results[index].result !== undefined
+        ? [{ routeId: match.route.id, value: results[index].result }]
+        : [],
+    )
+    if (storable.length > 0) cache.setAll(storable, canonicalUrl)
+  }
+
   const dataStrategy: DataStrategyFunction = async (args) => {
     const loading = args.matches.filter((match) => match.shouldCallHandler())
 
@@ -161,52 +197,34 @@ export function createPopCacheController(options: PopCacheControllerOptions = {}
       cache.clear()
       if (args.fetcherKey === null) pendingHit = null
       if (loading.length === 0) return {}
-      const results = await Promise.all(loading.map((match) => match.resolve()))
-      return Object.fromEntries(loading.map(({ route }, index) => [route.id, results[index]]))
+      return resultsByRoute(loading, await resolveMatches(loading))
     }
 
     const bypass = activeBypassToken !== null && args.fetcherKey === null
     if (bypass) activeBypassToken = null
 
+    const isNavigation = args.unstable_initiator === 'navigation' && args.fetcherKey === null
     if (loading.length === 0) {
-      if (args.unstable_initiator === 'navigation' && args.fetcherKey === null) pendingHit = null
+      if (isNavigation) pendingHit = null
       return {}
     }
 
     const canonicalUrl = canonicalRequestUrl(args.request.url)
-    const routeIds = loading.map((match) => match.route.id)
-
-    if (canReadPopCache(args, bypass)) {
-      const cached = cache.getAll(routeIds, canonicalUrl)
-      if (cached !== null) {
-        const results = await Promise.all(loading.map((match, index) => match.resolve(() => cached[index])))
-        const hitSucceeded = !args.request.signal.aborted
-          && results.every((result) => result.type === 'data' && !isRedirectDataResult(result))
-        pendingHit = hitSucceeded
-          ? { token: ++hitSeq, locationPath: canonicalLocationKey(new URL(canonicalUrl)) }
-          : null
-        return Object.fromEntries(loading.map(({ route }, index) => [route.id, results[index]]))
-      }
+    const cached = canReadPopCache(args, bypass)
+      ? cache.getAll(loading.map((match) => match.route.id), canonicalUrl)
+      : null
+    if (cached !== null) {
+      const results = await resolveMatches(loading, cached)
+      pendingHit = hasSuccessfulData(args.request, results)
+        ? { token: ++hitSeq, locationPath: canonicalLocationKey(new URL(canonicalUrl)) }
+        : null
+      return resultsByRoute(loading, results)
     }
 
-    if (args.unstable_initiator === 'navigation' && args.fetcherKey === null) pendingHit = null
-
-    const results = await Promise.all(loading.map((match) => match.resolve()))
-
-    if (
-      canPopulatePopCache(args, bypass)
-      && !args.request.signal.aborted
-      && results.every((result) => result.type === 'data' && !isRedirectDataResult(result))
-    ) {
-      const storable = loading.flatMap((match, index) =>
-        match.route.loader !== undefined || results[index].result !== undefined
-          ? [{ routeId: match.route.id, value: results[index].result }]
-          : [],
-      )
-      if (storable.length > 0) cache.setAll(storable, canonicalUrl)
-    }
-
-    return Object.fromEntries(loading.map(({ route }, index) => [route.id, results[index]]))
+    if (isNavigation) pendingHit = null
+    const results = await resolveMatches(loading)
+    populateCache(args, bypass, canonicalUrl, loading, results)
+    return resultsByRoute(loading, results)
   }
 
   function attachRouter(router: DataRouter) {
