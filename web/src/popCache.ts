@@ -174,6 +174,11 @@ export function createPopCacheController(options: PopCacheControllerOptions = {}
   const scheduledRevalidations = new Set<string>()
   let detach: (() => void) | undefined
 
+  function readCachedMatches(args: DataStrategyFunctionArgs, bypass: boolean, canonicalUrl: string, matches: DataStrategyMatch[]) {
+    if (!canReadPopCache(args, bypass)) return null
+    return cache.getAll(matches.map((match) => match.route.id), canonicalUrl)
+  }
+
   function populateCache(
     args: DataStrategyFunctionArgs,
     bypass: boolean,
@@ -210,9 +215,7 @@ export function createPopCacheController(options: PopCacheControllerOptions = {}
     }
 
     const canonicalUrl = canonicalRequestUrl(args.request.url)
-    const cached = canReadPopCache(args, bypass)
-      ? cache.getAll(loading.map((match) => match.route.id), canonicalUrl)
-      : null
+    const cached = readCachedMatches(args, bypass, canonicalUrl, loading)
     if (cached !== null) {
       const results = await resolveMatches(loading, cached)
       pendingHit = hasSuccessfulData(args.request, results)
