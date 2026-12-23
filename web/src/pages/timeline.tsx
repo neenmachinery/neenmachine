@@ -89,6 +89,55 @@ function ProfileAvatar({
   )
 }
 
+type MediaItemLayout = {
+  unavailableClass: string
+  linkClass: string
+  frameClass: string
+  imageClass: string
+}
+
+function postMediaLayout(count: number, index: number, compact: boolean): MediaItemLayout {
+  const unavailableBase =
+    'flex min-w-0 items-center justify-center border border-line-strong bg-stripe px-3 py-2 text-center font-mono text-xs text-muted'
+  const gridFrameBase = 'relative block w-full overflow-hidden border border-line-strong bg-stripe'
+  const gridImageClass = 'absolute inset-0 block h-full w-full object-contain'
+
+  if (count === 1) {
+    return {
+      unavailableClass:
+        'flex min-h-[44px] w-full items-center border border-line-strong bg-stripe px-3 py-2 font-mono text-xs text-muted',
+      linkClass: `${focusStyle} block w-fit max-w-full min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse [@media(max-width:700px)]:min-h-target-coarse [@media(max-width:700px)]:min-w-target-coarse`,
+      frameClass: 'flex max-w-full items-center justify-center overflow-hidden border border-line-strong bg-stripe',
+      imageClass: compact
+        ? 'block h-auto max-h-[240px] max-w-full object-contain'
+        : 'block h-auto max-h-[420px] max-[700px]:max-h-[320px] max-w-full object-contain',
+    }
+  }
+
+  if (count === 3 && index === 0) {
+    return {
+      unavailableClass: `${unavailableBase} row-span-2 h-full min-h-[56px]`,
+      linkClass: `${focusStyle} block min-w-0 min-h-target-coarse row-span-2 h-full`,
+      frameClass: `${gridFrameBase} ${
+        compact
+          ? 'h-full min-h-[120px] max-h-[326px]'
+          : 'h-full min-h-[160px] max-h-[414px] max-[700px]:min-h-[120px]'
+      }`,
+      imageClass: gridImageClass,
+    }
+  }
+
+  const defaultMaxHeight = count === 3 ? 'max-h-[204px]' : 'max-h-[240px]'
+  const maxHeight = compact ? 'max-h-[160px]' : defaultMaxHeight
+
+  return {
+    unavailableClass: `${unavailableBase} min-h-[56px]`,
+    linkClass: `${focusStyle} block min-w-0 min-h-target-coarse`,
+    frameClass: `${gridFrameBase} aspect-[4/3] ${maxHeight}`,
+    imageClass: gridImageClass,
+  }
+}
+
 function PostMediaItem({
   item,
   count,
@@ -101,84 +150,36 @@ function PostMediaItem({
   compact: boolean
 }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
-  const unavailable = failedUrl === item.raw_url
-  const isSingle = count === 1
-  const isTallLead = count === 3 && index === 0
+  const layout = postMediaLayout(count, index, compact)
 
-  if (unavailable) {
+  if (failedUrl === item.raw_url) {
     return (
       <div
         role="img"
         aria-label={`image unavailable: ${item.alt}`}
         data-media-unavailable={item.artifact_id}
-        className={
-          isSingle
-            ? 'flex min-h-[44px] w-full items-center border border-line-strong bg-stripe px-3 py-2 font-mono text-xs text-muted'
-            : `flex min-w-0 items-center justify-center border border-line-strong bg-stripe px-3 py-2 text-center font-mono text-xs text-muted ${isTallLead ? 'row-span-2 h-full min-h-[56px]' : 'min-h-[56px]'}`
-        }
+        className={layout.unavailableClass}
       >
         <span>image unavailable</span>
       </div>
     )
   }
 
-  if (isSingle) {
-    return (
-      <a
-        href={item.raw_url}
-        rel="noreferrer"
-        data-media-link={item.artifact_id}
-        className={`${focusStyle} block w-fit max-w-full min-h-target-pointer min-w-target-pointer pointer-coarse:min-h-target-coarse pointer-coarse:min-w-target-coarse [@media(max-width:700px)]:min-h-target-coarse [@media(max-width:700px)]:min-w-target-coarse`}
-      >
-        <span className="flex max-w-full items-center justify-center overflow-hidden border border-line-strong bg-stripe">
-          <img
-            src={item.raw_url}
-            alt={item.alt}
-            loading="lazy"
-            decoding="async"
-            onError={() => setFailedUrl(item.raw_url)}
-            className={
-              compact
-                ? 'block h-auto max-h-[240px] max-w-full object-contain'
-                : 'block h-auto max-h-[420px] max-[700px]:max-h-[320px] max-w-full object-contain'
-            }
-          />
-        </span>
-      </a>
-    )
-  }
-
-  const isThreeSecondary = count === 3 && index > 0
-
   return (
     <a
       href={item.raw_url}
       rel="noreferrer"
       data-media-link={item.artifact_id}
-      className={`${focusStyle} block min-w-0 min-h-target-coarse ${isTallLead ? 'row-span-2 h-full' : ''}`}
+      className={layout.linkClass}
     >
-      <span
-        className={`relative block w-full overflow-hidden border border-line-strong bg-stripe ${
-          isTallLead
-            ? compact
-              ? 'h-full min-h-[120px] max-h-[326px]'
-              : 'h-full min-h-[160px] max-h-[414px] max-[700px]:min-h-[120px]'
-            : isThreeSecondary
-              ? compact
-                ? 'aspect-[4/3] max-h-[160px]'
-                : 'aspect-[4/3] max-h-[204px]'
-              : compact
-                ? 'aspect-[4/3] max-h-[160px]'
-                : 'aspect-[4/3] max-h-[240px]'
-        }`}
-      >
+      <span className={layout.frameClass}>
         <img
           src={item.raw_url}
           alt={item.alt}
           loading="lazy"
           decoding="async"
           onError={() => setFailedUrl(item.raw_url)}
-          className="absolute inset-0 block h-full w-full object-contain"
+          className={layout.imageClass}
         />
       </span>
     </a>

@@ -1039,6 +1039,34 @@ def test_cli_media_argument_pairing_and_file_validation(fake):
     )
     assert bad_avatar.returncode == 2
     assert json.loads(bad_avatar.stdout)["code"] == "invalid_image"
+
+    # Help and unsupported-format image errors warn explicitly about preserved EXIF metadata
+    # and never rely on undefined "prepared" wording.
+    for help_args in (["--help"], ["post", "--help"], ["profile", "put", "--help"]):
+        help_proc = run(*help_args, flags=[])
+        assert help_proc.returncode == 0, help_proc.stderr
+        lower_help = " ".join(help_proc.stdout.lower().split())
+        assert "prepared" not in lower_help
+        assert "original metadata is preserved" in lower_help
+        assert "exif" in lower_help
+
+    bad_format = run(
+        "post",
+        "--profile",
+        "alpha",
+        "--text",
+        "hi",
+        "--image",
+        str(html_fake),
+        "--alt",
+        "not an image",
+        flags=["--server", _origin],
+    )
+    assert bad_format.returncode == 2
+    lower_err = bad_format.stderr.lower()
+    assert "prepared" not in lower_err
+    assert "original metadata is preserved" in lower_err
+    assert "exif" in lower_err
     assert requests == []
 
 
@@ -1173,13 +1201,64 @@ def test_cli_multipart_upload_shape_artifact_validation_and_leftover_ids(fake):
     )
 
     # 3. Invalid returned artifact responses are rejected (exit 6) without calling timeline.
+    # Invalid ids must never leak into uploaded_artifact_ids or error text; independently valid
+    # hex32 ids must be preserved because the artifact upload already committed server-side.
+    for bad_id in ("A" * 32, "short", None):
+        requests.clear()
+        reply({"id": bad_id, "kind": "image"}, status=201)
+        proc = run(
+            "post",
+            "--profile",
+            "alpha",
+            "--text",
+            "bad upload",
+            "--image",
+            str(png),
+            "--alt",
+            "desc",
+        )
+        assert proc.returncode == 6
+        err = json.loads(proc.stdout)
+        assert err["code"] == "invalid_artifact_response"
+        assert "uploaded_artifact_ids" not in err
+        if isinstance(bad_id, str):
+            assert bad_id not in proc.stdout
+        assert len(requests) == 1
+
+    # Earlier valid id is preserved without leaking a subsequent invalid id.
+    requests.clear()
+    reply({"id": id1, "kind": "image"}, status=201)
+    reply({"id": "A" * 32, "kind": "image"}, status=201)
+    bad_second_id = run(
+        "post",
+        "--profile",
+        "alpha",
+        "--text",
+        "bad second id",
+        "--image",
+        str(png),
+        "--alt",
+        "one",
+        "--image",
+        str(webp),
+        "--alt",
+        "two",
+    )
+    assert bad_second_id.returncode == 6
+    bad_second_err = json.loads(bad_second_id.stdout)
+    assert bad_second_err["code"] == "invalid_artifact_response"
+    assert bad_second_err["uploaded_artifact_ids"] == [id1]
+    assert "A" * 32 not in bad_second_id.stdout
+    assert len(requests) == 2
+
+    # Valid hex32 id with invalid kind or mismatched raw_url preserves the committed id on post,
+    # merges it with earlier uploaded ids, preserves it on profile put --avatar, and on upload_image.
     for bad_artifact in [
-        {"id": "A" * 32, "kind": "image"},
-        {"id": "short", "kind": "image"},
-        {"id": id1, "kind": "html"},
-        {"id": id1, "kind": "other"},
-        {"id": id1, "kind": "image", "raw_url": f"/artifacts/api/files/{id2}/raw"},
+        {"id": id2, "kind": "html"},
+        {"id": id2, "kind": "other"},
+        {"id": id2, "kind": "image", "raw_url": f"/artifacts/api/files/{id3}/raw"},
     ]:
+        # Single-image post preserves committed id in JSON and human stderr.
         requests.clear()
         reply(bad_artifact, status=201)
         proc = run(
@@ -1194,8 +1273,88 @@ def test_cli_multipart_upload_shape_artifact_validation_and_leftover_ids(fake):
             "desc",
         )
         assert proc.returncode == 6
-        assert json.loads(proc.stdout)["code"] == "invalid_artifact_response"
+        err = json.loads(proc.stdout)
+        assert err["code"] == "invalid_artifact_response"
+        assert err["uploaded_artifact_ids"] == [id2]
+        assert id2 in err["detail"]
+        assert err["detail"].count("uploaded artifact id(s):") == 1
         assert len(requests) == 1
+
+        requests.clear()
+        reply(bad_artifact, status=201)
+        proc_human = run(
+            "post",
+            "--profile",
+            "alpha",
+            "--text",
+            "bad upload human",
+            "--image",
+            str(png),
+            "--alt",
+            "desc",
+            flags=["--server", origin],
+        )
+        assert proc_human.returncode == 6
+        assert id2 in proc_human.stderr
+        assert proc_human.stderr.count("uploaded artifact id(s):") == 1
+        assert len(requests) == 1
+
+        # Multi-image post merges earlier uploaded id with the committed malformed-response id.
+        requests.clear()
+        reply({"id": id1, "kind": "image"}, status=201)
+        reply(bad_artifact, status=201)
+        merged = run(
+            "post",
+            "--profile",
+            "alpha",
+            "--text",
+            "bad second upload",
+            "--image",
+            str(png),
+            "--alt",
+            "one",
+            "--image",
+            str(webp),
+            "--alt",
+            "two",
+        )
+        assert merged.returncode == 6
+        merged_err = json.loads(merged.stdout)
+        assert merged_err["code"] == "invalid_artifact_response"
+        assert merged_err["uploaded_artifact_ids"] == [id1, id2]
+        assert id1 in merged_err["detail"] and id2 in merged_err["detail"]
+        assert merged_err["detail"].count("uploaded artifact id(s):") == 1
+        assert len(requests) == 2
+
+        # Profile --avatar preserves the committed id without calling timeline.
+        requests.clear()
+        reply(bad_artifact, status=201)
+        bad_avatar = run(
+            "profile",
+            "put",
+            "alpha",
+            "--display-name",
+            "Alpha",
+            "--avatar",
+            str(png),
+        )
+        assert bad_avatar.returncode == 6
+        avatar_err = json.loads(bad_avatar.stdout)
+        assert avatar_err["code"] == "invalid_artifact_response"
+        assert avatar_err["uploaded_artifact_ids"] == [id2]
+        assert id2 in avatar_err["detail"]
+        assert avatar_err["detail"].count("uploaded artifact id(s):") == 1
+        assert len(requests) == 1
+
+    # Direct TimelineClient.upload_image preserves valid hex32 id on invalid_artifact_response.
+    cli = _load_cli_module()
+    client = cli.TimelineClient(origin, None)
+    reply({"id": id2, "kind": "html"}, status=201)
+    with pytest.raises(cli.Failure) as direct_exc:
+        client.upload_image("chart.png", "image/png", PNG_BYTES)
+    assert direct_exc.value.exit_code == 6
+    assert direct_exc.value.error["code"] == "invalid_artifact_response"
+    assert direct_exc.value.error["uploaded_artifact_ids"] == [id2]
 
     # 4. Final post failure after uploading 2 images reports both leftover IDs and deletes nothing.
     requests.clear()

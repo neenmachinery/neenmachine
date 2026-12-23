@@ -41,7 +41,11 @@ IMAGE_TYPES = {
     "png": ("image/png", ".png"),
     "webp": ("image/webp", ".webp"),
 }
-COMMANDS = """commands:
+IMAGE_METADATA_WARNING = (
+    "original metadata is preserved; remove sensitive metadata including "
+    "EXIF location/device data before upload"
+)
+COMMANDS = f"""commands:
   configure SERVER_URL
   profile put HANDLE --display-name NAME [--bio TEXT] [--avatar PATH | --avatar-artifact ID] [--expected-version N]
   post --profile HANDLE (--text TEXT | --text-file PATH) [--link URL ...] [--image PATH --alt TEXT ...] [--reply-to POST_ID]
@@ -49,7 +53,8 @@ COMMANDS = """commands:
   list [--profile HANDLE] [--before CURSOR] [--limit N]
 
 --text-file - reads UTF-8 post text from stdin.
---image uploads prepared JPEG/PNG/WebP images to artifacts; repeat --alt once per --image.
+--avatar and --image upload original JPEG/PNG/WebP bytes to artifacts; repeat --alt once per --image.
+warning: {IMAGE_METADATA_WARNING}.
 server precedence: --server, NM_TIMELINE_SERVER, ~/.config/nm-timeline/config.json.
 author precedence: --as, NM_TIMELINE_AUTHOR, otherwise omitted so Serve login wins."""
 
@@ -57,6 +62,8 @@ author precedence: --as, NM_TIMELINE_AUTHOR, otherwise omitted so Serve login wi
 class Failure(Exception):
     def __init__(self, exit_code, code, detail, fix, *, status=None, extra=None):
         self.exit_code = exit_code
+        self.base_detail = detail
+        self.base_fix = fix
         self.fix = fix
         self.error = {"ok": False, "status": status, "code": code, "detail": detail}
         self.error.update(extra or {})
@@ -110,7 +117,11 @@ def parser():
     profile_put.add_argument("--display-name", required=True, metavar="NAME")
     profile_put.add_argument("--bio", metavar="TEXT")
     avatar = profile_put.add_mutually_exclusive_group()
-    avatar.add_argument("--avatar", metavar="PATH")
+    avatar.add_argument(
+        "--avatar",
+        metavar="PATH",
+        help=f"upload JPEG/PNG/WebP avatar ({IMAGE_METADATA_WARNING})",
+    )
     avatar.add_argument("--avatar-artifact", metavar="ID")
     profile_put.add_argument("--expected-version", type=positive_int_arg, metavar="N")
 
@@ -122,7 +133,16 @@ def parser():
         "--text-file", metavar="PATH", help="read UTF-8 text; - reads stdin"
     )
     post.add_argument("--link", action="append", default=[], metavar="URL")
-    post.add_argument("--image", action="append", default=[], metavar="PATH")
+    post.add_argument(
+        "--image",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help=(
+            f"upload JPEG/PNG/WebP image; repeat --alt once per --image "
+            f"({IMAGE_METADATA_WARNING})"
+        ),
+    )
     post.add_argument("--alt", action="append", default=[], metavar="TEXT")
     post.add_argument("--reply-to", metavar="POST_ID")
 
@@ -483,7 +503,7 @@ def read_image_file(raw_path):
             2,
             "invalid_image",
             "image must be a JPEG, PNG, or WebP file.",
-            "provide a prepared JPEG, PNG, or WebP image.",
+            f"provide a JPEG, PNG, or WebP image ({IMAGE_METADATA_WARNING}).",
         )
     content_type, ext = IMAGE_TYPES[kind]
     return safe_upload_filename(path, ext), content_type, data
@@ -613,14 +633,15 @@ def api_error(response, *, service="timeline"):
 
 
 def with_uploaded_artifacts(exc, uploaded_ids):
-    if not uploaded_ids:
+    existing = exc.error.get("uploaded_artifact_ids") or []
+    ids = list(dict.fromkeys([*uploaded_ids, *existing]))
+    if not ids:
         return exc
-    ids = list(dict.fromkeys(uploaded_ids))
     joined = ", ".join(ids)
     exc.error["uploaded_artifact_ids"] = ids
-    exc.error["detail"] = f"{exc.error['detail']} uploaded artifact id(s): {joined}."
+    exc.error["detail"] = f"{exc.base_detail} uploaded artifact id(s): {joined}."
     exc.fix = (
-        f"{exc.fix} uploaded artifact id(s) were kept in artifacts ({joined}); "
+        f"{exc.base_fix} uploaded artifact id(s) were kept in artifacts ({joined}); "
         "reuse or delete them manually if unwanted."
     )
     return exc
@@ -729,22 +750,27 @@ class TimelineClient:
             ) from None
         artifact_id = result.get("id")
         kind = result.get("kind")
+        valid_id = isinstance(artifact_id, str) and bool(
+            HEX32_RE.fullmatch(artifact_id)
+        )
         if (
-            not isinstance(artifact_id, str)
-            or not HEX32_RE.fullmatch(artifact_id)
+            not valid_id
             or kind != "image"
             or (
                 "raw_url" in result
                 and result["raw_url"] != f"/artifacts/api/files/{artifact_id}/raw"
             )
         ):
-            raise Failure(
+            exc = Failure(
                 6,
                 "invalid_artifact_response",
                 "artifacts did not return a valid image artifact.",
                 "check NM_TIMELINE_SERVER and confirm the artifacts API is running.",
                 status=status,
             )
+            if valid_id:
+                with_uploaded_artifacts(exc, [artifact_id])
+            raise exc
         return artifact_id
 
 
