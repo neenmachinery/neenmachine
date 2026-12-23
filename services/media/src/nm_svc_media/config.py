@@ -39,6 +39,8 @@ ENV_JELLYFIN_WEB_URL = "NM_JELLYFIN_WEB_URL"
 ENV_JELLYFIN_API_KEY = "JELLYFIN_API_KEY"
 
 _BASE10_INT_RE = re.compile(r"^[0-9]+$")
+_DEFAULT_SCHEME_PORTS: dict[str, int] = {"http": 80, "https": 443}
+_NETLOC_FORBIDDEN_CHARS: tuple[str, ...] = ("@", "\\", "%")
 _UUID_RE = re.compile(
     r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
 )
@@ -186,44 +188,87 @@ def parse_bounded_int(
     return value, None
 
 
+def _parse_port(port_text: str | None, *, default_port: int) -> int | None:
+    if port_text is None:
+        return default_port
+    if not port_text.isascii() or _BASE10_INT_RE.fullmatch(port_text) is None:
+        return None
+    port = int(port_text, 10)
+    return port if 1 <= port <= 65535 else None
+
+
+def _split_bracketed_netloc(netloc: str) -> tuple[str, str | None, bool] | None:
+    end = netloc.find("]")
+    if end <= 1:
+        return None
+    rest = netloc[end + 1 :]
+    if not rest:
+        return netloc[1:end], None, True
+    if rest.startswith(":"):
+        return netloc[1:end], rest[1:], True
+    return None
+
+
+def _split_netloc(netloc: str) -> tuple[str, str | None, bool] | None:
+    if not netloc or any(ch in netloc for ch in _NETLOC_FORBIDDEN_CHARS):
+        return None
+    if netloc.startswith("["):
+        return _split_bracketed_netloc(netloc)
+    if "]" in netloc:
+        return None
+    host, sep, port_text = netloc.partition(":")
+    if not host or (sep and ":" in port_text):
+        return None
+    return host, (port_text if sep else None), False
+
+
 def _parse_host_and_port(
     netloc: str, *, default_port: int
 ) -> tuple[str, int, bool] | None:
     """Strictly parse host[:port] without userinfo, backslashes, or percent-escapes."""
-    if not netloc or "@" in netloc or "\\" in netloc or "%" in netloc:
+    split = _split_netloc(netloc)
+    if split is None:
         return None
-    if netloc.startswith("["):
-        end = netloc.find("]")
-        if end <= 1:
-            return None
-        host = netloc[1:end]
-        rest = netloc[end + 1 :]
-        bracketed = True
-    else:
-        if "]" in netloc:
-            return None
-        bracketed = False
-        if ":" in netloc:
-            host, sep, port_str = netloc.partition(":")
-            if ":" in port_str or not sep:
-                return None
-            rest = f":{port_str}"
-        else:
-            host = netloc
-            rest = ""
-    if not host:
-        return None
-    if rest == "":
-        return host, default_port, bracketed
-    if not rest.startswith(":"):
-        return None
-    port_text = rest[1:]
-    if not port_text.isascii() or _BASE10_INT_RE.fullmatch(port_text) is None:
-        return None
-    port = int(port_text, 10)
-    if port < 1 or port > 65535:
+    host, port_text, bracketed = split
+    port = _parse_port(port_text, default_port=default_port)
+    if port is None:
         return None
     return host, port, bracketed
+
+
+def _has_forbidden_url_chars(value: str, *, origin_only: bool) -> bool:
+    if (
+        len(value) > MAX_WEB_URL_CHARS
+        or _has_control_chars(value)
+        or _has_whitespace(value)
+        or "\\" in value
+    ):
+        return True
+    return origin_only and ("?" in value or "#" in value)
+
+
+def _parse_http_url(
+    value: str, *, origin_only: bool
+) -> tuple[Literal["http", "https"], str, int, bool] | None:
+    if _has_forbidden_url_chars(value, origin_only=origin_only):
+        return None
+    try:
+        parts = urlsplit(value)
+        has_creds = parts.username is not None or parts.password is not None
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    default_port = _DEFAULT_SCHEME_PORTS.get(scheme)
+    if default_port is None or has_creds:
+        return None
+    if origin_only and (parts.path or parts.query or parts.fragment):
+        return None
+    parsed_host = _parse_host_and_port(parts.netloc, default_port=default_port)
+    if parsed_host is None:
+        return None
+    host, port, bracketed = parsed_host
+    literal_scheme: Literal["http", "https"] = "http" if scheme == "http" else "https"
+    return literal_scheme, host, port, bracketed
 
 
 def parse_jellyfin_api_origin(
@@ -231,39 +276,11 @@ def parse_jellyfin_api_origin(
 ) -> tuple[JellyfinApiOrigin | None, str | None]:
     """Validate a lexical loopback HTTP/HTTPS origin without credentials/path/query/fragment."""
     value = DEFAULT_JELLYFIN_API_ORIGIN if raw is None or raw == "" else raw
-    if (
-        len(value) > MAX_WEB_URL_CHARS
-        or _has_control_chars(value)
-        or _has_whitespace(value)
-        or "?" in value
-        or "#" in value
-        or "\\" in value
-    ):
+    parsed = _parse_http_url(value, origin_only=True)
+    if parsed is None:
         return None, "jellyfin_api_origin_invalid"
-    try:
-        parts = urlsplit(value)
-        username = parts.username
-        password = parts.password
-    except ValueError:
-        return None, "jellyfin_api_origin_invalid"
-    scheme = parts.scheme.lower()
-    if scheme not in ("http", "https"):
-        return None, "jellyfin_api_origin_invalid"
-    if (
-        parts.path != ""
-        or parts.query != ""
-        or parts.fragment != ""
-        or username is not None
-        or password is not None
-    ):
-        return None, "jellyfin_api_origin_invalid"
-    default_port = 80 if scheme == "http" else 443
-    parsed_host = _parse_host_and_port(parts.netloc, default_port=default_port)
-    if parsed_host is None:
-        return None, "jellyfin_api_origin_invalid"
-    host, port, bracketed = parsed_host
-    lower_host = host.lower()
-    if lower_host == "localhost":
+    scheme, host, port, bracketed = parsed
+    if host.lower() == "localhost":
         if bracketed:
             return None, "jellyfin_api_origin_invalid"
         return JellyfinApiOrigin(scheme=scheme, host="localhost", port=port), None
@@ -271,11 +288,7 @@ def parse_jellyfin_api_origin(
         ip = ipaddress.ip_address(host)
     except ValueError:
         return None, "jellyfin_api_origin_invalid"
-    if not ip.is_loopback:
-        return None, "jellyfin_api_origin_invalid"
-    if isinstance(ip, ipaddress.IPv6Address) and not bracketed:
-        return None, "jellyfin_api_origin_invalid"
-    if isinstance(ip, ipaddress.IPv4Address) and bracketed:
+    if not ip.is_loopback or isinstance(ip, ipaddress.IPv6Address) != bracketed:
         return None, "jellyfin_api_origin_invalid"
     return JellyfinApiOrigin(scheme=scheme, host=str(ip), port=port), None
 
@@ -303,47 +316,26 @@ def _is_private_hostname(host: str) -> bool:
     return False
 
 
+def _is_valid_private_host(host: str, *, bracketed: bool) -> bool:
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return not bracketed and _is_private_hostname(host)
+    return isinstance(ip, ipaddress.IPv6Address) == bracketed and _is_private_ip(ip)
+
+
 def parse_jellyfin_web_url(
     raw: str | None,
 ) -> tuple[str | None, CredentialState, str | None]:
     """Validate an absolute private HTTP/HTTPS URL for operator-facing UI navigation."""
     if raw is None or raw == "":
         return None, "missing", "jellyfin_web_url_missing"
-    if (
-        len(raw) > MAX_WEB_URL_CHARS
-        or _has_control_chars(raw)
-        or _has_whitespace(raw)
-        or "\\" in raw
-    ):
+    parsed = _parse_http_url(raw, origin_only=False)
+    if parsed is None:
         return None, "invalid", "jellyfin_web_url_invalid"
-    try:
-        parts = urlsplit(raw)
-        username = parts.username
-        password = parts.password
-    except ValueError:
+    _scheme, host, _port, bracketed = parsed
+    if not _is_valid_private_host(host, bracketed=bracketed):
         return None, "invalid", "jellyfin_web_url_invalid"
-    scheme = parts.scheme.lower()
-    if scheme not in ("http", "https"):
-        return None, "invalid", "jellyfin_web_url_invalid"
-    if username is not None or password is not None:
-        return None, "invalid", "jellyfin_web_url_invalid"
-    default_port = 80 if scheme == "http" else 443
-    parsed_host = _parse_host_and_port(parts.netloc, default_port=default_port)
-    if parsed_host is None:
-        return None, "invalid", "jellyfin_web_url_invalid"
-    host, _port, bracketed = parsed_host
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        if bracketed or not _is_private_hostname(host):
-            return None, "invalid", "jellyfin_web_url_invalid"
-    else:
-        if isinstance(ip, ipaddress.IPv6Address) and not bracketed:
-            return None, "invalid", "jellyfin_web_url_invalid"
-        if isinstance(ip, ipaddress.IPv4Address) and bracketed:
-            return None, "invalid", "jellyfin_web_url_invalid"
-        if not _is_private_ip(ip):
-            return None, "invalid", "jellyfin_web_url_invalid"
     return raw, "configured", None
 
 

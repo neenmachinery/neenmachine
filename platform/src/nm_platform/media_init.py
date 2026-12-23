@@ -191,20 +191,29 @@ def _close_quietly(stream) -> None:
         pass
 
 
+def _kill_process_group(process: subprocess.Popen[bytes]) -> None:
+    if not (isinstance(process, _REAL_POPEN) and hasattr(os, "killpg")):
+        return
+    try:
+        pgid = os.getpgid(process.pid)
+        if pgid > 0 and pgid != os.getpgrp():
+            os.killpg(pgid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def _terminate_process(process: subprocess.Popen[bytes]) -> None:
+    _kill_process_group(process)
+    if process.returncode is None:
+        try:
+            process.kill()
+        except OSError:
+            pass
+
+
 def _cleanup_process(process: subprocess.Popen[bytes], *, succeeded: bool) -> None:
     if not succeeded:
-        if isinstance(process, _REAL_POPEN) and hasattr(os, "killpg"):
-            try:
-                pgid = os.getpgid(process.pid)
-                if pgid > 0 and pgid != os.getpgrp():
-                    os.killpg(pgid, signal.SIGKILL)
-            except OSError:
-                pass
-        if process.returncode is None:
-            try:
-                process.kill()
-            except OSError:
-                pass
+        _terminate_process(process)
     _close_quietly(process.stdout)
     _close_quietly(process.stderr)
     if process.returncode is None:
@@ -212,6 +221,87 @@ def _cleanup_process(process: subprocess.Popen[bytes], *, succeeded: bool) -> No
             process.wait(timeout=_ABORT_WAIT_SECONDS)
         except subprocess.TimeoutExpired, OSError:
             pass
+
+
+def _read_pipe_chunk(
+    key: selectors.SelectorKey,
+    *,
+    stderr_stream: object,
+    stdout_buf: bytearray,
+    stderr_bytes: int,
+    pipes: selectors.BaseSelector,
+) -> tuple[int, str | None]:
+    try:
+        chunk = os.read(key.fd, _READ_CHUNK_BYTES)
+    except OSError:
+        return stderr_bytes, "helper_failed"
+    if not chunk:
+        pipes.unregister(key.fileobj)
+        return stderr_bytes, None
+    if key.fileobj is stderr_stream:
+        stderr_bytes += len(chunk)
+        if stderr_bytes > _MAX_STDERR_BYTES:
+            return stderr_bytes, "helper_failed"
+        return stderr_bytes, None
+    if len(stdout_buf) + len(chunk) > _MAX_STDOUT_BYTES:
+        return stderr_bytes, "helper_failed"
+    stdout_buf.extend(chunk)
+    return stderr_bytes, None
+
+
+def _drain_helper_pipes(
+    process: subprocess.Popen[bytes], *, deadline: float
+) -> tuple[bytes | None, str | None]:
+    assert process.stdout is not None and process.stderr is not None
+    stdout_buf = bytearray()
+    stderr_bytes = 0
+    with selectors.DefaultSelector() as pipes:
+        pipes.register(process.stdout, selectors.EVENT_READ)
+        pipes.register(process.stderr, selectors.EVENT_READ)
+        while pipes.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None, "helper_timeout"
+            readable = pipes.select(remaining)
+            if not readable:
+                return None, "helper_timeout"
+            for key, _ in readable:
+                stderr_bytes, err = _read_pipe_chunk(
+                    key,
+                    stderr_stream=process.stderr,
+                    stdout_buf=stdout_buf,
+                    stderr_bytes=stderr_bytes,
+                    pipes=pipes,
+                )
+                if err is not None:
+                    return None, err
+    return bytes(stdout_buf), None
+
+
+def _wait_and_validate_response(
+    process: subprocess.Popen[bytes],
+    stdout_bytes: bytes,
+    *,
+    verify_only: bool,
+    deadline: float,
+) -> tuple[tuple[str, int] | None, str | None]:
+    remaining = max(0.0, deadline - time.monotonic())
+    try:
+        returncode = process.wait(timeout=remaining)
+    except subprocess.TimeoutExpired:
+        return None, "helper_timeout"
+    except OSError:
+        return None, "helper_failed"
+
+    parsed = _parse_strict_json_line(stdout_bytes)
+    if parsed is None:
+        return None, "helper_failed"
+    if returncode == 0:
+        validated = _validate_success(parsed, verify_only=verify_only)
+        return (validated, None) if validated is not None else (None, "helper_failed")
+    if returncode == 2:
+        return None, _validate_error(parsed) or "helper_failed"
+    return None, "helper_failed"
 
 
 def run_command(
@@ -238,71 +328,16 @@ def run_command(
     except OSError:
         raise _format_error("helper_failed") from None
 
-    stdout_buf = bytearray()
-    stderr_bytes = 0
-    error_code: str | None = None
     result: tuple[str, int] | None = None
+    error_code: str | None = None
     succeeded = False
-
     try:
-        assert process.stdout is not None and process.stderr is not None
-        with selectors.DefaultSelector() as pipes:
-            pipes.register(process.stdout, selectors.EVENT_READ)
-            pipes.register(process.stderr, selectors.EVENT_READ)
-            while pipes.get_map():
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    error_code = "helper_timeout"
-                    break
-                readable = pipes.select(remaining)
-                if not readable:
-                    error_code = "helper_timeout"
-                    break
-                for key, _ in readable:
-                    try:
-                        chunk = os.read(key.fd, _READ_CHUNK_BYTES)
-                    except OSError:
-                        error_code = "helper_failed"
-                        break
-                    if not chunk:
-                        pipes.unregister(key.fileobj)
-                        continue
-                    if key.fileobj is process.stderr:
-                        stderr_bytes += len(chunk)
-                        if stderr_bytes > _MAX_STDERR_BYTES:
-                            error_code = "helper_failed"
-                            break
-                    else:
-                        if len(stdout_buf) + len(chunk) > _MAX_STDOUT_BYTES:
-                            error_code = "helper_failed"
-                            break
-                        stdout_buf.extend(chunk)
-                if error_code is not None:
-                    break
-
-        if error_code is None:
-            remaining = max(0.0, deadline - time.monotonic())
-            try:
-                returncode = process.wait(timeout=remaining)
-            except subprocess.TimeoutExpired:
-                error_code = "helper_timeout"
-            except OSError:
-                error_code = "helper_failed"
-            else:
-                parsed = _parse_strict_json_line(bytes(stdout_buf))
-                if parsed is None:
-                    error_code = "helper_failed"
-                elif returncode == 0:
-                    result = _validate_success(parsed, verify_only=verify_only)
-                    if result is None:
-                        error_code = "helper_failed"
-                    else:
-                        succeeded = True
-                elif returncode == 2:
-                    domain_code = _validate_error(parsed)
-                    error_code = domain_code or "helper_failed"
-                else:
-                    error_code = "helper_failed"
+        stdout_bytes, error_code = _drain_helper_pipes(process, deadline=deadline)
+        if error_code is None and stdout_bytes is not None:
+            result, error_code = _wait_and_validate_response(
+                process, stdout_bytes, verify_only=verify_only, deadline=deadline
+            )
+            succeeded = error_code is None and result is not None
     finally:
         _cleanup_process(process, succeeded=succeeded)
 

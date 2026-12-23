@@ -39,6 +39,8 @@ _DISKUTIL_PATH = "/usr/sbin/diskutil"
 _DISKUTIL_TIMEOUT_SECONDS = 10.0
 _MAX_DISKUTIL_BYTES = 2 * 1024 * 1024
 _SUBPROCESS_ENV = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"}
+_BOOT_VOLUME_FLAGS: tuple[str, ...] = ("Bootable", "SystemImage", "OSInternalMedia")
+_READ_ONLY_FLAGS: tuple[str, ...] = ("WritableVolume", "Writable")
 
 _O_OPEN_DIR = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 
@@ -207,6 +209,64 @@ def _normalize_mount_point(raw: Any) -> PurePosixPath | None:
     return PurePosixPath(raw)
 
 
+@dataclass(frozen=True, slots=True)
+class _InitVolumeProof:
+    """Verified parent, optional existing root, and mounted target volume facts."""
+
+    parent: PurePosixPath
+    parent_stat: os.stat_result
+    root_stat: os.stat_result | None
+    mount_stat: os.stat_result
+    mount_point: PurePosixPath
+
+
+def _is_boot_volume_info(
+    info: dict[str, Any],
+    mount_point: PurePosixPath,
+    target_dev: int,
+    boot_facts: BootVolumeFacts,
+) -> bool:
+    mount_str = str(mount_point)
+    if mount_str in {"/", "/System/Volumes"} or mount_str.startswith(
+        "/System/Volumes/"
+    ):
+        return True
+    if any(info.get(flag) is True for flag in _BOOT_VOLUME_FLAGS):
+        return True
+    group_id = info.get("APFSVolumeGroupID")
+    if (
+        boot_facts.volume_group_id is not None
+        and isinstance(group_id, str)
+        and group_id == boot_facts.volume_group_id
+    ):
+        return True
+    return target_dev in boot_facts.boot_devs
+
+
+def _check_diskutil_volume_flags(
+    info: dict[str, Any],
+    mount_point: PurePosixPath,
+    target_dev: int,
+    boot_facts: BootVolumeFacts,
+    expected_uuid: str,
+) -> str | None:
+    if _is_boot_volume_info(info, mount_point, target_dev, boot_facts):
+        return "boot_volume"
+    if info.get("Locked") is True:
+        return "volume_locked"
+    if any(info.get(flag) is False for flag in _READ_ONLY_FLAGS):
+        return "volume_read_only"
+    raw_uuid = info.get("VolumeUUID")
+    parsed_uuid, uuid_err = parse_volume_uuid(
+        raw_uuid if isinstance(raw_uuid, str) else None
+    )
+    if uuid_err is not None or parsed_uuid is None:
+        return "volume_uuid_unavailable"
+    if parsed_uuid != expected_uuid:
+        return "volume_uuid_mismatch"
+    return None
+
+
 def _validate_diskutil_volume(
     info: dict[str, Any] | None,
     *,
@@ -218,7 +278,6 @@ def _validate_diskutil_volume(
     """Validate mounted state, non-boot volume, exact VolumeUUID, and mount device."""
     if info is None:
         return None, None, "diskutil_unavailable"
-
     if "Mounted" in info and info["Mounted"] is not True:
         return None, None, "volume_unmounted"
 
@@ -226,46 +285,11 @@ def _validate_diskutil_volume(
     if mount_point is None:
         return None, None, "volume_unmounted"
 
-    mount_str = str(mount_point)
-    if (
-        mount_str == "/"
-        or mount_str == "/System/Volumes"
-        or mount_str.startswith("/System/Volumes/")
-    ):
-        return None, None, "boot_volume"
-
-    if (
-        info.get("Bootable") is True
-        or info.get("SystemImage") is True
-        or info.get("OSInternalMedia") is True
-    ):
-        return None, None, "boot_volume"
-
-    if (
-        boot_facts.volume_group_id is not None
-        and isinstance(info.get("APFSVolumeGroupID"), str)
-        and info["APFSVolumeGroupID"] == boot_facts.volume_group_id
-    ):
-        return None, None, "boot_volume"
-
-    if target_stat.st_dev in boot_facts.boot_devs:
-        return None, None, "boot_volume"
-
-    if info.get("Locked") is True:
-        return None, None, "volume_locked"
-
-    if info.get("WritableVolume") is False or info.get("Writable") is False:
-        return None, None, "volume_read_only"
-
-    raw_uuid = info.get("VolumeUUID")
-    parsed_uuid, uuid_err = parse_volume_uuid(
-        raw_uuid if isinstance(raw_uuid, str) else None
+    flag_err = _check_diskutil_volume_flags(
+        info, mount_point, target_stat.st_dev, boot_facts, expected_uuid
     )
-    if uuid_err is not None or parsed_uuid is None:
-        return None, None, "volume_uuid_unavailable"
-    if parsed_uuid != expected_uuid:
-        return None, None, "volume_uuid_mismatch"
-
+    if flag_err is not None:
+        return None, None, flag_err
     if not root.is_relative_to(mount_point):
         return None, None, "root_outside_mount"
 
@@ -278,6 +302,166 @@ def _validate_diskutil_volume(
         return None, None, "device_mismatch"
 
     return mount_stat, mount_point, None
+
+
+def _lstat_optional_dir(
+    path: PurePosixPath,
+) -> tuple[os.stat_result | None, str | None]:
+    """Inspect an optional directory without following symlinks."""
+    try:
+        st = os.lstat(str(path))
+    except FileNotFoundError:
+        return None, None
+    except OSError:
+        return None, "root_inaccessible"
+    if stat.S_ISLNK(st.st_mode):
+        return None, "root_symlink"
+    if not stat.S_ISDIR(st.st_mode):
+        return None, "root_not_directory"
+    return st, None
+
+
+def _stat_layout_child(
+    root_fd: int,
+    name: str,
+    expected_dev: int,
+    *,
+    missing_code: str,
+) -> tuple[os.stat_result | None, str | None]:
+    try:
+        child_stat = os.lstat(name, dir_fd=root_fd)
+    except FileNotFoundError:
+        return None, missing_code
+    except OSError:
+        return None, "root_inaccessible"
+    if stat.S_ISLNK(child_stat.st_mode):
+        return None, "layout_symlink"
+    if not stat.S_ISDIR(child_stat.st_mode):
+        return None, "layout_not_directory"
+    if child_stat.st_dev != expected_dev:
+        return None, "layout_device_mismatch"
+    return child_stat, None
+
+
+def _open_layout_children(
+    root_fd: int, expected_dev: int
+) -> tuple[dict[str, int] | None, str | None]:
+    child_fds: dict[str, int] = {}
+    try:
+        for name in LAYOUT_DIRS:
+            child_stat, stat_err = _stat_layout_child(
+                root_fd, name, expected_dev, missing_code="layout_missing"
+            )
+            if stat_err is not None or child_stat is None:
+                _close_fds(list(child_fds.values()))
+                return None, stat_err
+            child_fd, _child_fd_stat, child_err = _open_verified_dir(
+                name,
+                expected_dev=expected_dev,
+                expected_ino=child_stat.st_ino,
+                dir_fd=root_fd,
+                symlink_code="layout_symlink",
+                not_dir_code="layout_not_directory",
+                device_code="layout_device_mismatch",
+                missing_code="layout_missing",
+            )
+            if child_err is not None or child_fd is None:
+                _close_fds(list(child_fds.values()))
+                return None, child_err
+            child_fds[name] = child_fd
+    except BaseException:
+        _close_fds(list(child_fds.values()))
+        raise
+    return child_fds, None
+
+
+def _open_or_create_init_root(
+    root: PurePosixPath, proof: _InitVolumeProof
+) -> tuple[int | None, os.stat_result | None, bool, str | None]:
+    """Open the verified root directory, creating only `root` under its verified parent."""
+    if root == proof.mount_point:
+        root_fd, root_fd_stat, open_err = _open_verified_dir(
+            str(root),
+            expected_dev=proof.mount_stat.st_dev,
+            expected_ino=proof.root_stat.st_ino
+            if proof.root_stat is not None
+            else None,
+            symlink_code="root_symlink",
+            not_dir_code="root_not_directory",
+            device_code="device_mismatch",
+            missing_code="root_missing",
+        )
+        return root_fd, root_fd_stat, False, open_err
+
+    parent_fd, _parent_fd_stat, p_err = _open_verified_dir(
+        str(proof.parent),
+        expected_dev=proof.mount_stat.st_dev,
+        expected_ino=proof.parent_stat.st_ino,
+        symlink_code="root_symlink",
+        not_dir_code="root_not_directory",
+        device_code="device_mismatch",
+        missing_code="parent_missing",
+    )
+    if p_err is not None or parent_fd is None:
+        return None, None, False, p_err
+
+    try:
+        created_root = False
+        if proof.root_stat is None:
+            try:
+                os.mkdir(root.name, _ROOT_MODE, dir_fd=parent_fd)
+            except FileExistsError:
+                pass
+            except OSError:
+                return None, None, False, "root_inaccessible"
+            else:
+                created_root = True
+        root_fd, root_fd_stat, r_err = _open_verified_dir(
+            root.name,
+            expected_dev=proof.mount_stat.st_dev,
+            dir_fd=parent_fd,
+            symlink_code="root_symlink",
+            not_dir_code="root_not_directory",
+            device_code="device_mismatch",
+            missing_code="root_missing",
+        )
+        return root_fd, root_fd_stat, created_root, r_err
+    finally:
+        _close_fds([parent_fd])
+
+
+def _validate_existing_layout(
+    root_fd: int, expected_dev: int
+) -> tuple[frozenset[str] | None, str | None]:
+    """Refuse populated unknown layouts or invalid existing children before creating dirs."""
+    existing = os.listdir(root_fd)
+    if any(name not in _LAYOUT_DIR_SET for name in existing):
+        return None, "populated_unknown_layout"
+    for name in existing:
+        _child_stat, child_err = _stat_layout_child(
+            root_fd, name, expected_dev, missing_code="root_inaccessible"
+        )
+        if child_err is not None:
+            return None, child_err
+    return frozenset(existing), None
+
+
+def _create_missing_layout_dirs(
+    root_fd: int, existing: frozenset[str]
+) -> tuple[list[str], str | None]:
+    """Create missing fixed layout directories under a verified root_fd."""
+    created: list[str] = []
+    for name in LAYOUT_DIRS:
+        if name in existing:
+            continue
+        try:
+            os.mkdir(name, _LAYOUT_MODES[name], dir_fd=root_fd)
+        except FileExistsError:
+            continue
+        except OSError:
+            return created, "root_inaccessible"
+        created.append(name)
+    return created, None
 
 
 def _open_verified_dir(
@@ -388,7 +572,6 @@ class MountGuard:
         if vol_err is not None or mount_stat is None:
             return MountCheckResult(ok=False, reason=vol_err), None
 
-        opened_fds: list[int] = []
         root_fd, root_fd_stat, open_err = _open_verified_dir(
             str(root),
             expected_dev=mount_stat.st_dev,
@@ -400,53 +583,19 @@ class MountGuard:
         )
         if open_err is not None or root_fd is None or root_fd_stat is None:
             return MountCheckResult(ok=False, reason=open_err), None
-        opened_fds.append(root_fd)
 
         child_fds: dict[str, int] = {}
         try:
-            for name in LAYOUT_DIRS:
-                try:
-                    child_stat = os.lstat(name, dir_fd=root_fd)
-                except FileNotFoundError:
-                    _close_fds(opened_fds)
-                    return MountCheckResult(ok=False, reason="layout_missing"), None
-                except OSError:
-                    _close_fds(opened_fds)
-                    return MountCheckResult(ok=False, reason="root_inaccessible"), None
-                if stat.S_ISLNK(child_stat.st_mode):
-                    _close_fds(opened_fds)
-                    return MountCheckResult(ok=False, reason="layout_symlink"), None
-                if not stat.S_ISDIR(child_stat.st_mode):
-                    _close_fds(opened_fds)
-                    return (
-                        MountCheckResult(ok=False, reason="layout_not_directory"),
-                        None,
-                    )
-                if child_stat.st_dev != root_fd_stat.st_dev:
-                    _close_fds(opened_fds)
-                    return (
-                        MountCheckResult(ok=False, reason="layout_device_mismatch"),
-                        None,
-                    )
-                child_fd, _child_fd_stat, child_err = _open_verified_dir(
-                    name,
-                    expected_dev=root_fd_stat.st_dev,
-                    expected_ino=child_stat.st_ino,
-                    dir_fd=root_fd,
-                    symlink_code="layout_symlink",
-                    not_dir_code="layout_not_directory",
-                    device_code="layout_device_mismatch",
-                    missing_code="layout_missing",
-                )
-                if child_err is not None or child_fd is None:
-                    _close_fds(opened_fds)
-                    return MountCheckResult(ok=False, reason=child_err), None
-                opened_fds.append(child_fd)
-                child_fds[name] = child_fd
-
+            opened_children, child_err = _open_layout_children(
+                root_fd, root_fd_stat.st_dev
+            )
+            if child_err is not None or opened_children is None:
+                _close_fds([root_fd])
+                return MountCheckResult(ok=False, reason=child_err), None
+            child_fds = opened_children
             free_bytes = self._free_bytes_reader(root_fd)
         except BaseException:
-            _close_fds(opened_fds)
+            _close_fds([*child_fds.values(), root_fd])
             raise
 
         mount = VerifiedMount(
@@ -473,6 +622,74 @@ class MountGuard:
             mount.close()
         return result
 
+    def _prove_init_volume(
+        self, root: PurePosixPath, expected_uuid: str
+    ) -> tuple[_InitVolumeProof | None, str | None]:
+        """Prove mounted volume identity, non-boot target, and same-device parent/root."""
+        parent = root.parent
+        parent_stat, parent_err = _lstat_chain(parent, missing_code="parent_missing")
+        if parent_err is not None or parent_stat is None:
+            return None, parent_err
+
+        root_stat, root_err = _lstat_optional_dir(root)
+        if root_err is not None:
+            return None, root_err
+
+        boot_facts = self._boot_facts_reader()
+        probe_target = str(root) if root_stat is not None else str(parent)
+        probe_stat = root_stat if root_stat is not None else parent_stat
+        info = self._disk_info_reader(probe_target)
+        mount_stat, mount_point, vol_err = _validate_diskutil_volume(
+            info,
+            expected_uuid=expected_uuid,
+            root=root,
+            target_stat=probe_stat,
+            boot_facts=boot_facts,
+        )
+        if vol_err is not None or mount_stat is None or mount_point is None:
+            return None, vol_err
+
+        if root != mount_point and parent_stat.st_dev != mount_stat.st_dev:
+            return None, "device_mismatch"
+        if root_stat is not None and root_stat.st_dev != mount_stat.st_dev:
+            return None, "device_mismatch"
+
+        return (
+            _InitVolumeProof(
+                parent=parent,
+                parent_stat=parent_stat,
+                root_stat=root_stat,
+                mount_stat=mount_stat,
+                mount_point=mount_point,
+            ),
+            None,
+        )
+
+    def _verify_final_layout(self, *, created: tuple[str, ...] = ()) -> MediaInitResult:
+        """Run end-to-end MountGuard verification and refuse unknown top-level entries."""
+        result, mount = self.open_verified()
+        if not result.ok or mount is None:
+            return MediaInitResult(
+                ok=False,
+                action="failed",
+                error_code=result.reason or "root_inaccessible",
+            )
+        try:
+            unknown = _find_unknown_entries(mount.root_fd)
+        finally:
+            mount.close()
+        if unknown:
+            return MediaInitResult(
+                ok=False,
+                action="failed",
+                error_code="populated_unknown_layout",
+            )
+        return MediaInitResult(
+            ok=True,
+            action="initialized" if created else "verified",
+            created_dirs=created,
+        )
+
     def init_layout(self, *, verify_only: bool = False) -> MediaInitResult:
         """Verify or initialize the media root and four fixed layout directories.
 
@@ -486,211 +703,35 @@ class MountGuard:
             return MediaInitResult(ok=False, action="failed", error_code=cfg_err)
 
         if verify_only:
-            result, mount = self.open_verified()
-            if not result.ok or mount is None:
-                return MediaInitResult(
-                    ok=False,
-                    action="failed",
-                    error_code=result.reason or "root_inaccessible",
-                )
-            try:
-                unknown = _find_unknown_entries(mount.root_fd)
-            finally:
-                mount.close()
-            if unknown:
-                return MediaInitResult(
-                    ok=False,
-                    action="failed",
-                    error_code="populated_unknown_layout",
-                )
-            return MediaInitResult(ok=True, action="verified")
+            return self._verify_final_layout()
 
-        # Validate parent chain (parent must already exist on the mounted target volume).
-        parent = root.parent
-        parent_stat, parent_err = _lstat_chain(parent, missing_code="parent_missing")
-        if parent_err is not None or parent_stat is None:
-            return MediaInitResult(ok=False, action="failed", error_code=parent_err)
+        proof, proof_err = self._prove_init_volume(root, expected_uuid)
+        if proof_err is not None or proof is None:
+            return MediaInitResult(ok=False, action="failed", error_code=proof_err)
 
-        # Inspect root if it already exists without following symlinks.
-        root_exists = False
-        root_stat: os.stat_result | None = None
-        try:
-            root_stat = os.lstat(str(root))
-        except FileNotFoundError:
-            root_exists = False
-        except OSError:
-            return MediaInitResult(
-                ok=False, action="failed", error_code="root_inaccessible"
-            )
-        else:
-            root_exists = True
-            if stat.S_ISLNK(root_stat.st_mode):
-                return MediaInitResult(
-                    ok=False, action="failed", error_code="root_symlink"
-                )
-            if not stat.S_ISDIR(root_stat.st_mode):
-                return MediaInitResult(
-                    ok=False, action="failed", error_code="root_not_directory"
-                )
-
-        boot_facts = self._boot_facts_reader()
-        probe_target = str(root) if root_exists else str(parent)
-        probe_stat = root_stat if root_exists and root_stat is not None else parent_stat
-        info = self._disk_info_reader(probe_target)
-        mount_stat, mount_point, vol_err = _validate_diskutil_volume(
-            info,
-            expected_uuid=expected_uuid,
-            root=root,
-            target_stat=probe_stat,
-            boot_facts=boot_facts,
+        root_fd, root_fd_stat, created_root, open_err = _open_or_create_init_root(
+            root, proof
         )
-        if vol_err is not None or mount_stat is None or mount_point is None:
-            return MediaInitResult(ok=False, action="failed", error_code=vol_err)
+        if open_err is not None or root_fd is None or root_fd_stat is None:
+            return MediaInitResult(ok=False, action="failed", error_code=open_err)
 
-        if root != mount_point and parent_stat.st_dev != mount_stat.st_dev:
-            return MediaInitResult(
-                ok=False, action="failed", error_code="device_mismatch"
-            )
-        if (
-            root_exists
-            and root_stat is not None
-            and root_stat.st_dev != mount_stat.st_dev
-        ):
-            return MediaInitResult(
-                ok=False, action="failed", error_code="device_mismatch"
-            )
-
-        created: list[str] = []
-        root_fd: int | None = None
-        parent_fd: int | None = None
+        created: list[str] = ["."] if created_root else []
         try:
-            if root == mount_point:
-                root_fd, root_fd_stat, open_err = _open_verified_dir(
-                    str(root),
-                    expected_dev=mount_stat.st_dev,
-                    expected_ino=root_stat.st_ino if root_stat is not None else None,
-                    symlink_code="root_symlink",
-                    not_dir_code="root_not_directory",
-                    device_code="device_mismatch",
-                    missing_code="root_missing",
-                )
-                if open_err is not None or root_fd is None or root_fd_stat is None:
-                    return MediaInitResult(
-                        ok=False, action="failed", error_code=open_err
-                    )
-            else:
-                parent_fd, _parent_fd_stat, p_err = _open_verified_dir(
-                    str(parent),
-                    expected_dev=mount_stat.st_dev,
-                    expected_ino=parent_stat.st_ino,
-                    symlink_code="root_symlink",
-                    not_dir_code="root_not_directory",
-                    device_code="device_mismatch",
-                    missing_code="parent_missing",
-                )
-                if p_err is not None or parent_fd is None:
-                    return MediaInitResult(ok=False, action="failed", error_code=p_err)
-
-                if not root_exists:
-                    try:
-                        os.mkdir(root.name, _ROOT_MODE, dir_fd=parent_fd)
-                    except FileExistsError:
-                        pass
-                    except OSError:
-                        return MediaInitResult(
-                            ok=False, action="failed", error_code="root_inaccessible"
-                        )
-                    else:
-                        created.append(".")
-
-                root_fd, root_fd_stat, r_err = _open_verified_dir(
-                    root.name,
-                    expected_dev=mount_stat.st_dev,
-                    dir_fd=parent_fd,
-                    symlink_code="root_symlink",
-                    not_dir_code="root_not_directory",
-                    device_code="device_mismatch",
-                    missing_code="root_missing",
-                )
-                if r_err is not None or root_fd is None or root_fd_stat is None:
-                    return MediaInitResult(ok=False, action="failed", error_code=r_err)
-
-            # Refuse populated unknown layout or invalid existing children before creating anything.
-            existing = os.listdir(root_fd)
-            if any(name not in _LAYOUT_DIR_SET for name in existing):
-                return MediaInitResult(
-                    ok=False,
-                    action="failed",
-                    error_code="populated_unknown_layout",
-                )
-            for name in existing:
-                try:
-                    child_stat = os.lstat(name, dir_fd=root_fd)
-                except OSError:
-                    return MediaInitResult(
-                        ok=False, action="failed", error_code="root_inaccessible"
-                    )
-                if stat.S_ISLNK(child_stat.st_mode):
-                    return MediaInitResult(
-                        ok=False, action="failed", error_code="layout_symlink"
-                    )
-                if not stat.S_ISDIR(child_stat.st_mode):
-                    return MediaInitResult(
-                        ok=False, action="failed", error_code="layout_not_directory"
-                    )
-                if child_stat.st_dev != root_fd_stat.st_dev:
-                    return MediaInitResult(
-                        ok=False, action="failed", error_code="layout_device_mismatch"
-                    )
-
-            for name in LAYOUT_DIRS:
-                if name in existing:
-                    continue
-                try:
-                    os.mkdir(name, _LAYOUT_MODES[name], dir_fd=root_fd)
-                except FileExistsError:
-                    pass
-                except OSError:
-                    return MediaInitResult(
-                        ok=False, action="failed", error_code="root_inaccessible"
-                    )
-                else:
-                    created.append(name)
-        finally:
-            if root_fd is not None:
-                try:
-                    os.close(root_fd)
-                except OSError:
-                    pass
-            if parent_fd is not None:
-                try:
-                    os.close(parent_fd)
-                except OSError:
-                    pass
-
-        # Final end-to-end verification pass using the exact same guard.
-        final_result, final_mount = self.open_verified()
-        if not final_result.ok or final_mount is None:
-            return MediaInitResult(
-                ok=False,
-                action="failed",
-                error_code=final_result.reason or "root_inaccessible",
+            existing, layout_err = _validate_existing_layout(
+                root_fd, root_fd_stat.st_dev
             )
-        try:
-            unknown_after = _find_unknown_entries(final_mount.root_fd)
-        finally:
-            final_mount.close()
-        if unknown_after:
-            return MediaInitResult(
-                ok=False,
-                action="failed",
-                error_code="populated_unknown_layout",
+            if layout_err is not None or existing is None:
+                return MediaInitResult(ok=False, action="failed", error_code=layout_err)
+            created_children, create_err = _create_missing_layout_dirs(
+                root_fd, existing
             )
-        return MediaInitResult(
-            ok=True,
-            action="initialized" if created else "verified",
-            created_dirs=tuple(created),
-        )
+            if create_err is not None:
+                return MediaInitResult(ok=False, action="failed", error_code=create_err)
+            created.extend(created_children)
+        finally:
+            _close_fds([root_fd])
+
+        return self._verify_final_layout(created=tuple(created))
 
 
 def _find_unknown_entries(root_fd: int) -> list[str]:
