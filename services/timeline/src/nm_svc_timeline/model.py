@@ -1,9 +1,10 @@
-"""Strict timeline read models, cursor encoding, and domain errors."""
+"""Strict timeline models, validation, cursor encoding, and domain errors."""
 
 import base64
 import binascii
 import re
 import unicodedata
+from dataclasses import dataclass
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
@@ -25,6 +26,7 @@ MAX_HANDLE_LEN = 30
 MAX_DISPLAY_NAME_LEN = 80
 MAX_BIO_LEN = 160
 MAX_BODY_LEN = 280
+MAX_RAW_TEXT_LEN = 4096
 MAX_LINKS = 4
 MAX_URL_LEN = 2048
 MAX_MEDIA = 4
@@ -39,7 +41,13 @@ UTC_STAMP_RE = re.compile(
 )
 _CURSOR_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$", re.ASCII)
 _CURSOR_RAW_RE = re.compile(r"^v1:([1-9][0-9]{0,18})$", re.ASCII)
-_DISALLOWED_UNICODE = frozenset(("Cc", "Cf", "Cs"))
+_DISALLOWED_UNICODE = frozenset(("Cc", "Cf", "Cs", "Zl", "Zp"))
+
+
+@dataclass(frozen=True)
+class Author:
+    name: str
+    login: str | None = None
 
 
 class TimelineError(Exception):
@@ -119,22 +127,58 @@ def artifact_raw_url(artifact_id: str) -> str:
     return f"/artifacts/api/files/{artifact_id}/raw"
 
 
+def _normalize_single_line(value: str, *, min_len: int, max_len: int) -> str:
+    if len(value) > MAX_RAW_TEXT_LEN:
+        raise ValueError(f"must be at most {max_len} characters after trimming")
+    if any(unicodedata.category(ch) in _DISALLOWED_UNICODE for ch in value):
+        raise ValueError("must not contain control, format, or surrogate characters")
+    cleaned = value.strip()
+    if not min_len <= len(cleaned) <= max_len:
+        raise ValueError(f"must be {min_len} to {max_len} characters after trimming")
+    return cleaned
+
+
+def _normalize_multiline(value: str, *, min_len: int, max_len: int) -> str:
+    if len(value) > MAX_RAW_TEXT_LEN:
+        raise ValueError(f"must be at most {max_len} characters after trimming")
+    normalized = value.replace("\r\n", "\n").replace("\r", "\n")
+    if any(
+        ch not in ("\n", "\t") and unicodedata.category(ch) in _DISALLOWED_UNICODE
+        for ch in normalized
+    ):
+        raise ValueError("must not contain control, format, or surrogate characters")
+    cleaned = normalized.strip()
+    if min_len > 0 and not min_len <= len(cleaned) <= max_len:
+        raise ValueError(f"must be {min_len} to {max_len} characters after trimming")
+    if min_len == 0 and len(cleaned) > max_len:
+        raise ValueError(f"must be at most {max_len} characters after trimming")
+    return cleaned
+
+
 def _validate_link_url(value: str) -> str:
-    if not 1 <= len(value) <= MAX_URL_LEN or any(
-        ch.isspace() or unicodedata.category(ch) in _DISALLOWED_UNICODE for ch in value
+    if (
+        not 1 <= len(value) <= MAX_URL_LEN
+        or "\\" in value
+        or any(
+            ch.isspace() or unicodedata.category(ch) in _DISALLOWED_UNICODE
+            for ch in value
+        )
     ):
         raise ValueError(
             "must be a valid absolute http(s) URL without whitespace or control characters"
         )
     try:
         parts = urlsplit(value)
+        port = parts.port
     except ValueError as exc:
         raise ValueError("must be a valid absolute http(s) URL") from exc
     if (
         parts.scheme not in {"http", "https"}
         or not parts.hostname
+        or "@" in parts.netloc
         or parts.username is not None
         or parts.password is not None
+        or (port is not None and not 1 <= port <= 65535)
     ):
         raise ValueError("must be an absolute http(s) URL without credentials")
     return value
@@ -156,6 +200,49 @@ ArtifactRawUrlStr = Annotated[
     str, StringConstraints(pattern=r"^/artifacts/api/files/[0-9a-f]{32}/raw$")
 ]
 LinkUrlStr = Annotated[str, AfterValidator(_validate_link_url)]
+DisplayNameStr = Annotated[
+    str,
+    AfterValidator(
+        lambda value: _normalize_single_line(
+            value, min_len=1, max_len=MAX_DISPLAY_NAME_LEN
+        )
+    ),
+]
+BioStr = Annotated[
+    str,
+    AfterValidator(
+        lambda value: _normalize_multiline(value, min_len=0, max_len=MAX_BIO_LEN)
+    ),
+]
+BodyStr = Annotated[
+    str,
+    AfterValidator(
+        lambda value: _normalize_multiline(value, min_len=1, max_len=MAX_BODY_LEN)
+    ),
+]
+VersionInt = Annotated[int, Field(ge=1, le=MAX_INTEGER)]
+
+
+class ProfileUpsertRequest(StrictModel):
+    display_name: DisplayNameStr
+    bio: BioStr = ""
+    avatar_artifact_id: Hex32Str | None = None
+    expected_version: VersionInt | None = None
+
+
+class PostCreateRequest(StrictModel):
+    profile: HandleStr
+    body: BodyStr
+    links: Annotated[list[LinkUrlStr], Field(max_length=MAX_LINKS)] = Field(
+        default_factory=list
+    )
+    reply_to: Hex32Str | None = None
+
+    @model_validator(mode="after")
+    def check_unique_links(self) -> PostCreateRequest:
+        if len(set(self.links)) != len(self.links):
+            raise ValueError("links must be unique")
+        return self
 
 
 class ProfileSummary(StrictModel):
