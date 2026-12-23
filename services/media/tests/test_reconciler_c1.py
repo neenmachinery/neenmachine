@@ -1196,3 +1196,391 @@ def test_mutation_during_provider_lookup_aborts_import_and_review_plan_commit(
     review_cand = storage.get_candidate(review_cid, database=db_path)
     assert review_cand.state == "observing"
     assert all(f.sha256 is None for f in review_cand.files)
+
+
+_PRECOMMIT_VALIDATION_CASES = [
+    pytest.param(
+        ("Amber Horizon (2001).mkv", "Amber Horizon (2001).srt"),
+        True,
+        None,
+        None,
+        "queued",
+        1,
+        0,
+        0,
+        0,
+        1,
+        (
+            "incoming/Amber Horizon (2001).mkv",
+            "incoming/Amber Horizon (2001).srt",
+        ),
+        id="normal_success",
+    ),
+    pytest.param(
+        ("Amber Horizon (2001).mkv", "Amber Horizon (2001).srt"),
+        True,
+        "hash_second_member",
+        "mutate_first_member",
+        "observing",
+        0,
+        0,
+        1,
+        0,
+        0,
+        (
+            "incoming/Amber Horizon (2001).mkv",
+            "incoming/Amber Horizon (2001).srt",
+        ),
+        id="known_member_mutation_during_cross_member_hashing",
+    ),
+    pytest.param(
+        ("Amber Horizon (2001).mkv", "Amber Horizon (2001).srt"),
+        True,
+        "hash_second_member",
+        "add_companion_subtitle",
+        "observing",
+        0,
+        0,
+        1,
+        0,
+        0,
+        (
+            "incoming/Amber Horizon (2001).es.srt",
+            "incoming/Amber Horizon (2001).mkv",
+            "incoming/Amber Horizon (2001).srt",
+        ),
+        id="member_addition_during_cross_member_hashing",
+    ),
+    pytest.param(
+        ("Amber Horizon (2001).srt",),
+        True,
+        "hash_second_member",
+        "add_two_competing_videos",
+        "observing",
+        0,
+        0,
+        1,
+        0,
+        0,
+        ("incoming/Amber Horizon (2001).srt",),
+        id="group_kind_change_orphan_to_ambiguous_during_hashing",
+    ),
+    pytest.param(
+        ("Amber Horizon (2001).srt",),
+        True,
+        "hash_second_member",
+        "add_claiming_video",
+        "conflict",
+        0,
+        0,
+        0,
+        1,
+        0,
+        ("incoming/Amber Horizon (2001).srt",),
+        id="primary_role_lost_orphan_claimed_during_hashing",
+    ),
+    pytest.param(
+        ("Amber Horizon (2001).mkv",),
+        True,
+        "provider_lookup",
+        "add_companion_subtitle",
+        "observing",
+        0,
+        0,
+        1,
+        0,
+        1,
+        (
+            "incoming/Amber Horizon (2001).es.srt",
+            "incoming/Amber Horizon (2001).mkv",
+        ),
+        id="member_addition_during_provider_lookup_import_path",
+    ),
+    pytest.param(
+        ("Amber Horizon (2001).mkv",),
+        False,
+        "provider_lookup",
+        "add_companion_subtitle",
+        "observing",
+        0,
+        0,
+        1,
+        0,
+        1,
+        (
+            "incoming/Amber Horizon (2001).es.srt",
+            "incoming/Amber Horizon (2001).mkv",
+        ),
+        id="member_addition_during_provider_lookup_review_path",
+    ),
+    pytest.param(
+        ("Amber Horizon (2001).mkv", "Amber Horizon (2001).srt"),
+        True,
+        "provider_lookup",
+        "add_competing_video",
+        "observing",
+        0,
+        0,
+        1,
+        0,
+        1,
+        ("incoming/Amber Horizon (2001).mkv",),
+        id="competing_video_ambiguity_with_existing_sub_during_provider_lookup",
+    ),
+    pytest.param(
+        ("Amber Horizon (2001).mkv",),
+        True,
+        "provider_lookup",
+        "add_competing_video_and_subtitle",
+        "observing",
+        0,
+        0,
+        1,
+        0,
+        1,
+        ("incoming/Amber Horizon (2001).mkv",),
+        id="competing_video_and_sub_ambiguity_flag_during_provider_lookup",
+    ),
+    pytest.param(
+        ("Amber Horizon (2001).mkv", "Amber Horizon (2001).srt"),
+        True,
+        "provider_lookup",
+        "remove_companion_subtitle",
+        "observing",
+        0,
+        0,
+        1,
+        0,
+        1,
+        ("incoming/Amber Horizon (2001).mkv",),
+        id="companion_member_removal_during_provider_lookup",
+    ),
+    pytest.param(
+        ("Amber Horizon (2001).mkv", "Amber Horizon (2001).srt"),
+        True,
+        "provider_lookup",
+        "replace_companion_subtitle",
+        "observing",
+        0,
+        0,
+        1,
+        0,
+        1,
+        (
+            "incoming/Amber Horizon (2001).mkv",
+            "incoming/Amber Horizon (2001).srt",
+        ),
+        id="companion_member_replacement_during_provider_lookup",
+    ),
+    pytest.param(
+        ("Amber Horizon (2001).mkv", "Amber Horizon (2001).srt"),
+        True,
+        "provider_lookup",
+        "remove_primary_video",
+        "conflict",
+        0,
+        0,
+        0,
+        1,
+        1,
+        (
+            "incoming/Amber Horizon (2001).mkv",
+            "incoming/Amber Horizon (2001).srt",
+        ),
+        id="primary_member_removal_during_provider_lookup",
+    ),
+    pytest.param(
+        ("Amber Horizon (2001).mkv", "Amber Horizon (2001).srt"),
+        True,
+        "provider_lookup",
+        "replace_primary_video",
+        "conflict",
+        0,
+        0,
+        0,
+        1,
+        1,
+        (
+            "incoming/Amber Horizon (2001).mkv",
+            "incoming/Amber Horizon (2001).srt",
+        ),
+        id="primary_member_replacement_during_provider_lookup",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    (
+        "initial_files",
+        "provider_matches",
+        "hook_stage",
+        "mutation_kind",
+        "expected_state",
+        "expected_planned_imports",
+        "expected_planned_reviews",
+        "expected_observing",
+        "expected_conflicts",
+        "expected_jf_calls",
+        "expected_member_relpaths",
+    ),
+    _PRECOMMIT_VALIDATION_CASES,
+)
+def test_precommit_group_validation_matrix_through_reconcile_once(
+    tmp_path: Path,
+    initial_files: tuple[str, ...],
+    provider_matches: bool,
+    hook_stage: str | None,
+    mutation_kind: str | None,
+    expected_state: str,
+    expected_planned_imports: int,
+    expected_planned_reviews: int,
+    expected_observing: int,
+    expected_conflicts: int,
+    expected_jf_calls: int,
+    expected_member_relpaths: tuple[str, ...],
+):
+    media_root, db_path, cfg, guard = _setup_env(tmp_path, stable_seconds=30)
+    incoming = media_root / "incoming"
+    for name in initial_files:
+        (incoming / name).write_bytes(f"initial-{name}".encode())
+
+    video = incoming / "Amber Horizon (2001).mkv"
+    sub = incoming / "Amber Horizon (2001).srt"
+    orig_sub_ino = os.lstat(sub).st_ino if sub.exists() else None
+
+    responses = {
+        ("Amber Horizon", 2001): JellyfinSearchResult(
+            ok=True,
+            items=(
+                (
+                    JellyfinMovieMatch(
+                        title="Amber Horizon",
+                        year=2001,
+                        provider_kind="tmdb",
+                        provider_id="2001",
+                    ),
+                )
+                if provider_matches
+                else ()
+            ),
+        )
+    }
+
+    clock = _FakeClock()
+    # Scan 1: establish initial observing candidate.
+    s1 = reconcile_once(
+        config_loader=lambda: cfg,
+        mount_guard_factory=lambda _c: guard,
+        jellyfin_client=_StubJellyfin(responses),
+        database=db_path,
+        now_fn=clock,
+    )
+    assert s1.observing == 1
+    cid = storage.list_active_candidates(database=db_path)[0].id
+
+    # Advance past stable_seconds so Scan 2 hashes, matches, and attempts plan commit.
+    clock.advance(30)
+    mutated = False
+    snapshot_after_external_change: dict[str, tuple[int, int, int, int, int]] = (
+        _snapshot_tree(media_root)
+    )
+
+    def apply_external_mutation() -> None:
+        nonlocal mutated, snapshot_after_external_change
+        if mutated or mutation_kind is None:
+            return
+        mutated = True
+        if mutation_kind == "mutate_first_member":
+            with video.open("ab") as fh:
+                fh.write(b"-mutated-in-place")
+        elif mutation_kind == "add_companion_subtitle":
+            (incoming / "Amber Horizon (2001).es.srt").write_bytes(b"new-es-subtitle")
+        elif mutation_kind == "add_two_competing_videos":
+            (incoming / "Amber Horizon (2001).mkv").write_bytes(b"video-mkv")
+            (incoming / "Amber Horizon (2001).mp4").write_bytes(b"video-mp4")
+        elif mutation_kind == "add_claiming_video":
+            (incoming / "Amber Horizon (2001).mkv").write_bytes(b"claiming-video")
+        elif mutation_kind == "add_competing_video":
+            (incoming / "Amber Horizon (2001).mp4").write_bytes(b"competing-mp4")
+        elif mutation_kind == "add_competing_video_and_subtitle":
+            (incoming / "Amber Horizon (2001).mp4").write_bytes(b"competing-mp4")
+            (incoming / "Amber Horizon (2001).es.srt").write_bytes(b"contested-es-sub")
+        elif mutation_kind == "remove_companion_subtitle":
+            sub.unlink()
+        elif mutation_kind == "replace_companion_subtitle":
+            replacement = tmp_path / "replacement_sub.srt"
+            replacement.write_bytes(b"replaced-subtitle-inode")
+            os.replace(replacement, sub)
+        elif mutation_kind == "remove_primary_video":
+            video.unlink()
+        elif mutation_kind == "replace_primary_video":
+            replacement = tmp_path / "replacement_video.mkv"
+            replacement.write_bytes(b"replaced-video-inode")
+            os.replace(replacement, video)
+        else:
+            raise AssertionError(f"Unexpected mutation_kind: {mutation_kind}")
+        snapshot_after_external_change = _snapshot_tree(media_root)
+
+    def on_hash_chunk(rel: str, _chunk: int) -> None:
+        if (
+            hook_stage == "hash_second_member"
+            and rel == "incoming/Amber Horizon (2001).srt"
+        ):
+            apply_external_mutation()
+
+    class _HookJellyfin(_StubJellyfin):
+        def search_movies(
+            self, config: MediaConfig, *, title: str, year: int
+        ) -> JellyfinSearchResult:
+            res = super().search_movies(config, title=title, year=year)
+            if hook_stage == "provider_lookup":
+                apply_external_mutation()
+            return res
+
+    jf = _HookJellyfin(responses)
+    s2 = reconcile_once(
+        config_loader=lambda: cfg,
+        mount_guard_factory=lambda _c: guard,
+        jellyfin_client=jf,
+        database=db_path,
+        now_fn=clock,
+        on_hash_chunk=on_hash_chunk if hook_stage == "hash_second_member" else None,
+    )
+
+    # C1 itself never mutates the filesystem beyond the external mutation applied by the hook.
+    assert _snapshot_tree(media_root) == snapshot_after_external_change
+    if mutation_kind is not None:
+        assert mutated is True
+    assert len(jf.calls) == expected_jf_calls
+    assert s2.planned_imports == expected_planned_imports
+    assert s2.planned_reviews == expected_planned_reviews
+    assert s2.observing == expected_observing
+    assert s2.conflicts == expected_conflicts
+
+    cand = storage.get_candidate(cid, database=db_path)
+    assert cand.state == expected_state
+    assert tuple(f.current_relpath for f in cand.files) == expected_member_relpaths
+
+    if expected_state == "queued":
+        plan = storage.get_import_plan(cid, database=db_path)
+        assert plan is not None
+        assert plan.phase == "planned"
+        assert all(f.sha256 is not None for f in cand.files)
+    elif expected_state == "observing":
+        assert storage.get_import_plan(cid, database=db_path) is None
+        assert cand.review_reason is None
+        assert cand.stable_since == "2026-06-01T12:00:30.000000Z"
+        assert all(f.sha256 is None for f in cand.files)
+        if mutation_kind == "replace_companion_subtitle":
+            recorded_sub = next(
+                f
+                for f in cand.files
+                if f.current_relpath == "incoming/Amber Horizon (2001).srt"
+            )
+            assert recorded_sub.source_ino != orig_sub_ino
+            assert recorded_sub.source_ino == os.lstat(sub).st_ino
+    elif expected_state == "conflict":
+        assert storage.get_import_plan(cid, database=db_path) is None
+        assert cand.review_reason == "source_changed"
+    else:
+        raise AssertionError(f"Unexpected expected_state: {expected_state}")

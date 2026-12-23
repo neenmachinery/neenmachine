@@ -16,6 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 from . import storage
 from .config import CapacityState, MediaConfig, evaluate_capacity, load_config
@@ -26,7 +27,6 @@ from .discovery import (
     hash_observed_file,
     scan_incoming,
     scan_review_directories,
-    stat_regular_file,
 )
 from .jellyfin import JellyfinClient
 from .matching import (
@@ -36,7 +36,7 @@ from .matching import (
     parse_movie_filename,
 )
 from .model import CandidateFileInput, CandidateRecord, ConflictError
-from .mount import MountGuard
+from .mount import MountGuard, VerifiedMount
 
 logger = logging.getLogger("nm_core.media")
 _RECONCILE_LOCK = threading.Lock()
@@ -195,24 +195,102 @@ def _reconcile_review_dirs(
     return verified, conflicts
 
 
-def _handle_hash_failure(
-    incoming_fd: int,
-    expected_dev: int,
+GroupValidationStatus = Literal["unchanged", "changed", "primary_changed"]
+
+
+@dataclass(frozen=True, slots=True)
+class GroupValidationResult:
+    """Typed outcome of validating a hashed snapshot against a fresh `incoming/` rescan."""
+
+    status: GroupValidationStatus
+    reason: str
+    current_group: DiscoveredGroup | None = None
+
+
+def _validate_current_incoming_group(
+    mount: VerifiedMount,
+    expected: DiscoveredGroup,
+) -> GroupValidationResult:
+    """Rescan `incoming/`, resolve `expected` by primary path, and compare exact group state."""
+    current_scan = scan_incoming(mount)
+    current_group = next(
+        (
+            group
+            for group in current_scan.groups
+            if group.primary.relpath == expected.primary.relpath
+        ),
+        None,
+    )
+    if current_group is None:
+        return GroupValidationResult(
+            status="primary_changed",
+            reason="primary_missing",
+            current_group=None,
+        )
+    if current_group.primary.kind != expected.primary.kind or (
+        current_group.primary.source_dev,
+        current_group.primary.source_ino,
+    ) != (
+        expected.primary.source_dev,
+        expected.primary.source_ino,
+    ):
+        return GroupValidationResult(
+            status="primary_changed",
+            reason="primary_identity_changed",
+            current_group=None,
+        )
+    if current_group.group_kind != expected.group_kind:
+        return GroupValidationResult(
+            status="changed",
+            reason="group_kind_changed",
+            current_group=current_group,
+        )
+    if (
+        current_group.has_ambiguous_subtitle_claim
+        != expected.has_ambiguous_subtitle_claim
+    ):
+        return GroupValidationResult(
+            status="changed",
+            reason="ambiguity_changed",
+            current_group=current_group,
+        )
+    expected_member_keys = sorted((m.relpath, m.kind) for m in expected.members)
+    current_member_keys = sorted((m.relpath, m.kind) for m in current_group.members)
+    if current_member_keys != expected_member_keys:
+        return GroupValidationResult(
+            status="changed",
+            reason="members_changed",
+            current_group=current_group,
+        )
+    expected_member_stats = sorted(
+        (m.relpath, m.kind, m.stat_tuple) for m in expected.members
+    )
+    current_member_stats = sorted(
+        (m.relpath, m.kind, m.stat_tuple) for m in current_group.members
+    )
+    if current_member_stats != expected_member_stats:
+        return GroupValidationResult(
+            status="changed",
+            reason="member_stat_changed",
+            current_group=current_group,
+        )
+    return GroupValidationResult(
+        status="unchanged",
+        reason="unchanged",
+        current_group=current_group,
+    )
+
+
+def _restart_or_conflict_on_group_change(
     cand: CandidateRecord,
-    group: DiscoveredGroup,
+    expected_group: DiscoveredGroup,
+    validation: GroupValidationResult,
     *,
     now_iso: str,
     database: Path | None,
-) -> tuple[int, int]:
-    """Restart observation if primary inode survived in-place mutation, else mark conflict."""
-    primary_stat = stat_regular_file(
-        incoming_fd, group.primary.basename, expected_dev=expected_dev
-    )
-    if (
-        primary_stat is None
-        or primary_stat.st_dev != group.primary.source_dev
-        or primary_stat.st_ino != group.primary.source_ino
-    ):
+) -> tuple[int, int, int, int]:
+    """Restart observation for a surviving primary or mark conflict on primary identity change."""
+    if validation.status == "primary_changed" or validation.current_group is None:
         storage.mark_candidate_conflict(
             cand.id,
             expected_version=cand.version,
@@ -220,91 +298,76 @@ def _handle_hash_failure(
             now=now_iso,
             database=database,
         )
-        return 0, 1
+        return 0, 0, 0, 1
 
-    refreshed: list[CandidateFileInput] = []
-    for member in group.members:
-        st = stat_regular_file(incoming_fd, member.basename, expected_dev=expected_dev)
-        if st is None:
-            continue
-        refreshed.append(
-            CandidateFileInput(
-                kind=member.kind,
-                current_relpath=member.relpath,
-                source_dev=st.st_dev,
-                source_ino=st.st_ino,
-                size=st.st_size,
-                mtime_ns=st.st_mtime_ns,
-                sha256=None,
-                capture_phase="source",
-                source_relpath=None,
-                dest_basename=None,
+    current_group = validation.current_group
+    try:
+        storage.update_observing_candidate(
+            cand.id,
+            expected_version=cand.version,
+            source_relpath=current_group.primary.relpath,
+            files=_to_observing_inputs(current_group.members),
+            reset_stable_since=now_iso,
+            now=now_iso,
+            database=database,
+        )
+    except ConflictError as exc:
+        if exc.code != "active_observation_conflict":
+            raise
+        retained = tuple(
+            member
+            for member in current_group.members
+            if member.relpath in expected_group.relpaths
+        )
+        if not retained:
+            storage.mark_candidate_conflict(
+                cand.id,
+                expected_version=cand.version,
+                review_reason="source_changed",
+                now=now_iso,
+                database=database,
             )
-        )
-    if not refreshed:
-        storage.mark_candidate_conflict(
+            return 0, 0, 0, 1
+        storage.update_observing_candidate(
             cand.id,
             expected_version=cand.version,
-            review_reason="source_changed",
+            source_relpath=current_group.primary.relpath,
+            files=_to_observing_inputs(retained),
+            reset_stable_since=now_iso,
             now=now_iso,
             database=database,
         )
-        return 0, 1
-
-    storage.update_observing_candidate(
-        cand.id,
-        expected_version=cand.version,
-        source_relpath=group.primary.relpath,
-        files=refreshed,
-        reset_stable_since=now_iso,
-        now=now_iso,
-        database=database,
-    )
-    return 1, 0
+    return 1, 0, 0, 0
 
 
-def _verify_group_unchanged(
-    incoming_fd: int,
-    expected_dev: int,
-    members: tuple[ObservedFile, ...],
-) -> bool:
-    """Re-stat every group member via `dir_fd` and verify its exact observed tuple."""
-    for member in members:
-        st = stat_regular_file(incoming_fd, member.basename, expected_dev=expected_dev)
-        if st is None:
-            return False
-        if (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) != member.stat_tuple:
-            return False
-    return True
-
-
-def _hash_and_verify_group(
-    incoming_fd: int,
-    expected_dev: int,
-    members: tuple[ObservedFile, ...],
+def _hash_and_validate_group(
+    mount: VerifiedMount,
+    group: DiscoveredGroup,
     *,
     on_hash_chunk: HashChunkHook | None,
-) -> list[tuple[ObservedFile, str]] | None:
-    """Stream SHA-256 for every member, then re-stat the whole group for consistency."""
+) -> tuple[list[tuple[ObservedFile, str]] | None, GroupValidationResult]:
+    """Stream SHA-256 for every member, then validate against a fresh `incoming/` rescan."""
+    incoming_fd = mount.child_fds["incoming"]
     hashed: list[tuple[ObservedFile, str]] = []
-    for member in members:
+    for member in group.members:
         hres = hash_observed_file(
             incoming_fd,
             member,
-            expected_dev=expected_dev,
+            expected_dev=mount.root_dev,
             on_chunk=on_hash_chunk,
         )
         if not hres.ok or hres.sha256 is None:
-            return None
+            return None, _validate_current_incoming_group(mount, group)
         hashed.append((member, hres.sha256))
-    if not _verify_group_unchanged(incoming_fd, expected_dev, members):
-        return None
-    return hashed
+    validation = _validate_current_incoming_group(mount, group)
+    if validation.status != "unchanged":
+        return None, validation
+    return hashed, validation
 
 
 def _plan_stable_candidate(
     cfg: MediaConfig,
-    mount,
+    mount: VerifiedMount,
     jellyfin_client: JellyfinClient,
     cand: CandidateRecord,
     group: DiscoveredGroup,
@@ -314,31 +377,23 @@ def _plan_stable_candidate(
     database: Path | None,
     on_hash_chunk: HashChunkHook | None,
 ) -> tuple[int, int, int, int]:
-    """Hash, parse, match, re-verify, and commit either an import or review plan.
+    """Hash, parse, match, validate current group via rescan, and commit a plan.
 
     Returns `(observing_delta, planned_imports_delta, planned_reviews_delta, conflicts_delta)`.
     """
-    incoming_fd = mount.child_fds["incoming"]
-
-    def _abort_on_mutation() -> tuple[int, int, int, int]:
-        obs_d, conf_d = _handle_hash_failure(
-            incoming_fd,
-            mount.root_dev,
-            cand,
-            group,
-            now_iso=now_iso,
-            database=database,
-        )
-        return obs_d, 0, 0, conf_d
-
-    hashed = _hash_and_verify_group(
-        incoming_fd,
-        mount.root_dev,
-        group.members,
+    hashed, hash_validation = _hash_and_validate_group(
+        mount,
+        group,
         on_hash_chunk=on_hash_chunk,
     )
     if hashed is None:
-        return _abort_on_mutation()
+        return _restart_or_conflict_on_group_change(
+            cand,
+            group,
+            hash_validation,
+            now_iso=now_iso,
+            database=database,
+        )
 
     review_files = _to_review_plan_inputs(hashed)
 
@@ -350,8 +405,15 @@ def _plan_stable_candidate(
         proposed_title: str | None = None,
         proposed_year: int | None = None,
     ) -> tuple[int, int, int, int]:
-        if not _verify_group_unchanged(incoming_fd, mount.root_dev, group.members):
-            return _abort_on_mutation()
+        validation = _validate_current_incoming_group(mount, group)
+        if validation.status != "unchanged":
+            return _restart_or_conflict_on_group_change(
+                cand,
+                group,
+                validation,
+                now_iso=now_iso,
+                database=database,
+            )
         storage.commit_review_placement_plan(
             cand.id,
             expected_version=cand.version,
@@ -437,11 +499,17 @@ def _plan_stable_candidate(
             proposed_year=target_plan.year,
         )
 
-    if not _verify_group_unchanged(incoming_fd, mount.root_dev, group.members):
-        return _abort_on_mutation()
-
     dest_by_source = {t.source_basename: t.dest_basename for t in target_plan.members}
     import_files = _to_import_plan_inputs(hashed, dest_by_source)
+    validation = _validate_current_incoming_group(mount, group)
+    if validation.status != "unchanged":
+        return _restart_or_conflict_on_group_change(
+            cand,
+            group,
+            validation,
+            now_iso=now_iso,
+            database=database,
+        )
     try:
         storage.commit_import_plan(
             cand.id,
